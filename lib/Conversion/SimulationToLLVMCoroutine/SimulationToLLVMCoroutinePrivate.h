@@ -124,6 +124,11 @@ inline constexpr llvm::StringLiteral evalStepFourStateFallbackName =
 /// not the runtime, decides whether an NBA barrier is pending.
 inline constexpr llvm::StringLiteral evalDynamicNBAPendingName =
     "__talos_eval_nba_dynamic_pending_v1";
+/// The owner revocation table of a write-capable eval plan
+/// (talos_rt_native_owner_revocation). The generated main binds it after
+/// installing the plan.
+inline constexpr llvm::StringLiteral evalOwnerRevocationName =
+    "__talos_eval_owner_revocation_v1";
 /// Owner bits woken by NBA-equivalent stores (a clocked kernel's direct
 /// stores, which perform an NBA update early): a second ready set with the
 /// ingress layout. Generated fanout publishes these wakes here instead of into
@@ -350,6 +355,8 @@ splitNativeEvalGroup(mlir::LLVM::LLVMFuncOp original,
 mlir::LLVM::LLVMStructType
 getNativeSchedulePlanLLVMType(mlir::MLIRContext *context);
 uint64_t getNativeSchedulePlanSize(const llvm::DataLayout &dataLayout);
+/// The target size of talos_rt_native_owner_revocation.
+uint64_t getNativeOwnerRevocationSize(const llvm::DataLayout &dataLayout);
 
 using ReferenceArgumentMap =
     llvm::DenseMap<mlir::Operation *, mlir::SmallVector<unsigned>>;

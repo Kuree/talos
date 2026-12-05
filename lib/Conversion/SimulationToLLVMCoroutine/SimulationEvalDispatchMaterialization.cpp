@@ -35,10 +35,15 @@ constexpr StringLiteral terminationContextName =
 constexpr StringLiteral nbaKnownName = "__talos_eval_nba_known_v1";
 constexpr StringLiteral evalFourStateNBAHandoffName =
     "__talos_eval_four_state_nba_handoff_v1";
-constexpr StringLiteral writeRootsGuardName =
-    getNativeRuntimeSymbol(NativeRuntimeEntry::StaticSpecializationGuardRoots);
 constexpr StringLiteral evalWriteRootsGuardName =
     "__talos_eval_write_guard_roots_v1";
+constexpr StringLiteral evalRevokedOwnersName =
+    "__talos_eval_revoked_owners_v1";
+constexpr StringLiteral evalMixedUnitsName = "__talos_eval_mixed_units_v1";
+constexpr StringLiteral evalOwnerRootsName = "__talos_eval_owner_roots_v1";
+constexpr StringLiteral evalOwnerUnitStartsName =
+    "__talos_eval_owner_unit_starts_v1";
+constexpr StringLiteral evalOwnerUnitsName = "__talos_eval_owner_units_v1";
 
 } // namespace
 
@@ -288,6 +293,78 @@ void releaseNBAHeldWakesBeforeReturns(LLVM::LLVMFuncOp function) {
   }
 }
 
+/// The immutable owner revocation table of a write-capable plan, bound by
+/// the generated main after plan installation
+/// (talos_rt_v1_scheduler_bind_owner_revocation).
+static void
+emitOwnerRevocationTable(ModuleOp module, OpBuilder &builder, Location location,
+                         const NativeEvalCoordinatorPlan &plan,
+                         ArrayRef<SmallVector<uint32_t, 2>> ownerUnits,
+                         uint32_t unitCount) {
+  MLIRContext *context = module.getContext();
+  OpBuilder::InsertionGuard guard(builder);
+  builder.setInsertionPointToEnd(module.getBody());
+  Type pointer = LLVM::LLVMPointerType::get(context);
+  auto i32 = builder.getI32Type();
+  auto i64 = builder.getI64Type();
+  auto rowType =
+      LLVM::LLVMStructType::getLiteral(context, {i32, i32, i32, i32});
+  SmallVector<Attribute> rows;
+  for (const talos_rt_native_owner_root &row : plan.ownerRoots)
+    rows.push_back(integerStructAttr(
+        rowType, {row.owner, row.static_state, row.flags, row.reserved}));
+  if (!rows.empty())
+    makeConstantGlobal(module, location,
+                       LLVM::LLVMArrayType::get(rowType, rows.size()),
+                       evalOwnerRootsName, LLVM::Linkage::Internal, 4,
+                       ArrayAttr::get(context, rows));
+  SmallVector<uint64_t> starts{0}, units;
+  for (ArrayRef<uint32_t> owner : ownerUnits) {
+    llvm::append_range(units, owner);
+    starts.push_back(units.size());
+  }
+  makeConstantGlobal(module, location,
+                     LLVM::LLVMArrayType::get(i32, starts.size()),
+                     evalOwnerUnitStartsName, LLVM::Linkage::Internal, 4,
+                     integerArrayAttr(i32, starts));
+  if (!units.empty())
+    makeConstantGlobal(module, location,
+                       LLVM::LLVMArrayType::get(i32, units.size()),
+                       evalOwnerUnitsName, LLVM::Linkage::Internal, 4,
+                       integerArrayAttr(i32, units));
+  auto tableType = LLVM::LLVMStructType::getLiteral(
+      context,
+      {i32, i32, pointer, i64, pointer, pointer, i32, i32, pointer, pointer});
+  makeConstantGlobal(
+      module, location, tableType, evalOwnerRevocationName,
+      LLVM::Linkage::Internal, 8, [&](OpBuilder &init) -> Value {
+        auto constant = [&](Type type, uint64_t value) -> Value {
+          return llvmConstant(init, location, type, value);
+        };
+        auto address = [&](StringRef name, bool present) -> Value {
+          return present
+                     ? LLVM::AddressOfOp::create(init, location, pointer, name)
+                           .getResult()
+                     : LLVM::ZeroOp::create(init, location, pointer)
+                           .getResult();
+        };
+        Value fields[] = {constant(i32, plan.ownerRevocationSize),
+                          constant(i32, plan.fragments.size()),
+                          address(evalOwnerRootsName, !rows.empty()),
+                          constant(i64, rows.size()),
+                          address(evalOwnerUnitStartsName, true),
+                          address(evalOwnerUnitsName, !units.empty()),
+                          constant(i32, unitCount),
+                          constant(i32, 0),
+                          address(evalRevokedOwnersName, true),
+                          address(evalMixedUnitsName, true)};
+        Value table = LLVM::UndefOp::create(init, location, tableType);
+        for (auto [index, field] : llvm::enumerate(fields))
+          table = insertValue(init, location, table, field, index);
+        return table;
+      });
+}
+
 LogicalResult
 materializeNativeEvalDispatch(ModuleOp module,
                               const NativeEvalCoordinatorPlan &plan) {
@@ -312,6 +389,21 @@ materializeNativeEvalDispatch(ModuleOp module,
   const uint64_t activeBits =
       hasDeferred ? plan.firstDeferredBit : mergedFragments.size();
   auto swept = [&](uint32_t bit) { return sweep && bit < activeBits; };
+  // Write-capable full VPI transfers owners at ingress instead of testing
+  // them here (runtime/lib/OwnerRevocation.cpp). Each dispatch unit (a word
+  // function, or the coordinator's own owner switch) has a quiet form with no
+  // VPI test, used while the runtime keeps the unit's mixed bit clear, and a
+  // mixed form that sends each revoked owner to its source route. A read
+  // plan keeps its per-owner subscriber guard.
+  const bool revocable = plan.writableVPI && !plan.guardSubscriberActors;
+  const uint32_t wordUnits = sweep ? (activeBits + 63) / 64 : 0;
+  // The unit of every owner the coordinator's switch dispatches.
+  const uint32_t switchUnit = wordUnits;
+  // Set while the mixed form of a unit is emitted.
+  bool emitMixed = false;
+  auto guardOwners = [&] {
+    return plan.writableVPI && (!revocable || emitMixed);
+  };
 
   MLIRContext *context = module.getContext();
   OpBuilder builder(context);
@@ -361,12 +453,31 @@ materializeNativeEvalDispatch(ModuleOp module,
     LLVM::GlobalOp::create(builder, location, i64, false,
                            LLVM::Linkage::Internal, writerEpochName,
                            builder.getI64IntegerAttr(1), 8);
-  if (plan.writableVPI) {
-    // IEEE 1800-2023 38.34 and 10.6: a deposit/force invalidates only the
-    // affected source dependencies. Keep scheduling and knownness separate;
-    // a known forced value still requires override-aware fine execution.
-    // One shared cold roots query: native partitions cannot inline
-    // thousands of per-owner helpers.
+  if (revocable) {
+    schedule::set<schedule::Field::EvalWritableVpi>(module,
+                                                    builder.getUnitAttr());
+    // One bit per owner record and per dispatch unit, written only by the
+    // runtime (talos_rt_native_owner_revocation).
+    auto bitset = [&](StringRef name, uint64_t bits) {
+      auto type = LLVM::LLVMArrayType::get(
+          i64, std::max<uint64_t>(1, (bits + 63) / 64));
+      auto global =
+          LLVM::GlobalOp::create(builder, location, type, false,
+                                 LLVM::Linkage::Internal, name, Attribute{}, 8);
+      auto *init = new Block;
+      global.getInitializerRegion().push_back(init);
+      OpBuilder values = OpBuilder::atBlockBegin(init);
+      LLVM::ReturnOp::create(values, location,
+                             LLVM::ZeroOp::create(values, location, type));
+    };
+    bitset(evalRevokedOwnersName, mergedFragments.size());
+    bitset(evalMixedUnitsName, uint64_t{switchUnit} + 1);
+  }
+  if (plan.guardSubscriberActors) {
+    // A read plan routes an owner whose writer a client watches through its
+    // fine executor, which publishes each change (IEEE 1800-2023 38.36.1).
+    // One shared cold query: native partitions cannot inline thousands of
+    // per-owner helpers.
     SmallVector<Type> guardTypes{pointer, pointer, i64};
     if (plan.cacheReadOwnerGuard)
       guardTypes.push_back(pointer);
@@ -379,15 +490,13 @@ materializeNativeEvalDispatch(ModuleOp module,
     Block *entry = guard.addEntryBlock(builder);
     builder.setInsertionPointToStart(entry);
     SmallVector<Value> guardArgs(entry->getArguments());
-    StringRef runtimeGuard = writeRootsGuardName;
+    StringRef runtimeGuard =
+        getNativeRuntimeSymbol(NativeRuntimeEntry::ObservedWriterGuard);
     if (plan.cacheReadOwnerGuard) {
       guardArgs.push_back(LLVM::AddressOfOp::create(builder, location, pointer,
                                                     writerEpochName));
       runtimeGuard =
           getNativeRuntimeSymbol(NativeRuntimeEntry::ObservedWriterGuardCached);
-    } else if (plan.guardSubscriberActors) {
-      runtimeGuard =
-          getNativeRuntimeSymbol(NativeRuntimeEntry::ObservedWriterGuard);
     }
     Value checked = LLVM::CallOp::create(builder, location, TypeRange{i32},
                                          runtimeGuard, guardArgs)
@@ -411,10 +520,7 @@ materializeNativeEvalDispatch(ModuleOp module,
     SmallVector<uint32_t> readActors;
     size_t cachedSets = 0;
     auto bankName = builder.getStringAttr("__talos_eval_read_actor_guards_v1");
-    auto makeGuardTable = [&](ArrayRef<uint32_t> states,
-                              const Twine &name) -> GuardTable {
-      if (!plan.guardSubscriberActors)
-        return {emitTable(states, name.str()), 0};
+    auto makeGuardTable = [&](ArrayRef<uint32_t> states) -> GuardTable {
       size_t first = readActors.size();
       llvm::append_range(readActors, states);
       return {bankName, first, cachedSets++};
@@ -426,12 +532,10 @@ materializeNativeEvalDispatch(ModuleOp module,
         continue;
       auto [entry, inserted] = uniqueTables.try_emplace(states);
       if (inserted)
-        entry->second =
-            makeGuardTable(states, "__talos_eval_write_guard_states_" +
-                                       std::to_string(owner) + "_v1");
+        entry->second = makeGuardTable(states);
       guardTables[owner] = entry->second;
     }
-    if (plan.guardSubscriberActors && sweep) {
+    if (sweep) {
       llvm::MapVector<StringAttr, SmallVector<uint32_t>> members;
       for (auto [owner, name] : llvm::enumerate(plan.rankedGroupExecutors))
         if (!name.empty())
@@ -443,12 +547,9 @@ materializeNativeEvalDispatch(ModuleOp module,
         auto &guard = rankedGuards[name.getValue()];
         if (!states.empty()) {
           auto same = uniqueTables.find(states);
-          guard = {
-              same != uniqueTables.end()
-                  ? same->second
-                  : makeGuardTable(states,
-                                   (name.getValue() + ".watched_actors").str()),
-              states.size()};
+          guard = {same != uniqueTables.end() ? same->second
+                                              : makeGuardTable(states),
+                   states.size()};
         }
       }
     }
@@ -706,9 +807,44 @@ materializeNativeEvalDispatch(ModuleOp module,
     }
     return clean;
   };
+  // Whether the runtime has revoked `owner`: one load of its bitset word.
+  // A revoked owner's unit is mixed, so only mixed forms ask.
+  auto ownerRevoked = [&](unsigned owner) -> Value {
+    Value word = LLVM::LoadOp::create(
+        builder, location, i64,
+        byteGEP(builder, location,
+                LLVM::AddressOfOp::create(builder, location, pointer,
+                                          evalRevokedOwnersName),
+                uint64_t{owner / 64} * sizeof(uint64_t)),
+        8);
+    Value bit = arith::AndIOp::create(
+        builder, location, word,
+        llvmConstant(builder, location, i64, uint64_t{1} << (owner % 64)));
+    return arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
+                                 bit, llvmConstant(builder, location, i64, 0));
+  };
   auto ownerWritableClean = [&](unsigned owner, Value context) -> Value {
+    if (revocable)
+      return arith::XOrIOp::create(
+          builder, location, ownerRevoked(owner),
+          llvmConstant(builder, location, builder.getI1Type(), 1));
     return guardClean(guardTables[owner], plan.ownerGuardInputs[owner].size(),
                       context);
+  };
+  // Whether dispatch unit `unit` currently runs its mixed form.
+  auto unitMixed = [&](uint32_t unit) -> Value {
+    Value word = LLVM::LoadOp::create(
+        builder, location, i64,
+        byteGEP(builder, location,
+                LLVM::AddressOfOp::create(builder, location, pointer,
+                                          evalMixedUnitsName),
+                uint64_t{unit / 64} * sizeof(uint64_t)),
+        8);
+    Value bit = arith::AndIOp::create(
+        builder, location, word,
+        llvmConstant(builder, location, i64, uint64_t{1} << (unit % 64)));
+    return arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
+                                 bit, llvmConstant(builder, location, i64, 0));
   };
   auto clearIngressMask = [&](const APInt &mask, Value condition = Value{}) {
     updateReadyMask(builder, location, schedule::ReadySet::Ingress, readyLayout,
@@ -1116,9 +1252,6 @@ materializeNativeEvalDispatch(ModuleOp module,
     builder.setInsertionPointToStart(activeEmpty);
     emitActiveEmpty();
   }
-  SmallVector<APInt> cases;
-  SmallVector<Block *> destinations;
-  SmallVector<ValueRange> destinationOperands;
   // Every entry policy shares these groups and their local domain proofs.
   auto rankedExecutor = [&](unsigned index) -> StringRef {
     return index < plan.rankedGroupExecutors.size()
@@ -1174,9 +1307,11 @@ materializeNativeEvalDispatch(ModuleOp module,
     SmallVector<APInt> cases;
     SmallVector<Block *> destinations;
   };
-  std::map<uint64_t, Segment> segments, readMemberSegments;
+  std::map<uint64_t, Segment> segments, mixedSegments, readMemberSegments;
   auto segmentFor = [&](uint64_t index, bool readMember = false) -> Segment & {
-    auto &table = readMember ? readMemberSegments : segments;
+    auto &table = readMember  ? readMemberSegments
+                  : emitMixed ? mixedSegments
+                              : segments;
     auto [found, inserted] = table.try_emplace(index);
     Segment &segment = found->second;
     if (!inserted)
@@ -1186,7 +1321,7 @@ materializeNativeEvalDispatch(ModuleOp module,
     segment.function = LLVM::LLVMFuncOp::create(
         builder, location,
         (Twine(functionName) + (readMember ? ".read_member_" : ".segment_") +
-         Twine(index))
+         Twine(index) + (emitMixed && !readMember ? ".mixed" : ""))
             .str(),
         LLVM::LLVMFunctionType::get(i32, {pointer, i64, pointer}, false));
     schedule::addEvalRoles(segment.function, schedule::EvalRole::Dispatch);
@@ -1240,7 +1375,7 @@ materializeNativeEvalDispatch(ModuleOp module,
     }
     if (readyLayout.hasSummaries() && !supersedingRecords[record.bit].empty()) {
       Value parents;
-      if (plan.writableVPI) {
+      if (guardOwners()) {
         parents = llvmConstant(builder, location, i64, 0);
         for (unsigned parent : supersedingRecords[record.bit]) {
           Value pending = maskedReadyWords(
@@ -1271,7 +1406,7 @@ materializeNativeEvalDispatch(ModuleOp module,
       cf::BranchOp::create(builder, location, targets.dispatch);
       builder.setInsertionPointToStart(uncovered);
     }
-    if (plan.writableVPI) {
+    if (guardOwners()) {
       Block *clean = new Block, *fine = new Block;
       targets.body->push_back(clean);
       targets.body->push_back(fine);
@@ -1511,46 +1646,6 @@ materializeNativeEvalDispatch(ModuleOp module,
     cf::CondBranchOp::create(builder, location, stopping, targets.stopped,
                              ValueRange{}, targets.dispatch, ValueRange{});
   };
-  llvm::StringMap<Block *> rankedEntries;
-  for (auto [recordIndex, record] : llvm::enumerate(mergedFragments)) {
-    if (swept(record.bit) || executors[recordIndex].empty())
-      continue;
-    if (!allowedOwnerMask[record.bit])
-      continue;
-    StringRef ranked = rankedExecutor(recordIndex);
-    if (!ranked.empty() && !plan.guardSubscriberActors) {
-      auto [entry, inserted] = rankedEntries.try_emplace(ranked, nullptr);
-      if (inserted) {
-        Block *execute = new Block, *poll = new Block;
-        fastCoordinator.getBody().push_back(execute);
-        fastCoordinator.getBody().push_back(poll);
-        entry->second = execute;
-        builder.setInsertionPointToStart(execute);
-        emitRankedCall(ranked, coordinatorTargets, poll);
-      }
-      cases.push_back(APInt(64, record.bit));
-      destinations.push_back(entry->second);
-      destinationOperands.push_back(ValueRange{});
-      continue;
-    }
-    // Owners above one segment execute in their segment function.
-    Segment *segment =
-        segmented ? &segmentFor(record.bit >> segmentShift) : nullptr;
-    const OwnerTargets &targets =
-        segment ? segment->targets : coordinatorTargets;
-    Block *execute = new Block;
-    targets.body->push_back(execute);
-    if (segment) {
-      segment->cases.push_back(APInt(64, record.bit));
-      segment->destinations.push_back(execute);
-    } else {
-      cases.push_back(APInt(64, record.bit));
-      destinations.push_back(execute);
-      destinationOperands.push_back(ValueRange{});
-    }
-    builder.setInsertionPointToStart(execute);
-    emitOwnerExecution(recordIndex, record, targets);
-  }
   auto finishSegment = [&](Segment &segment) {
     // A segment runs one owner and returns: the coordinator selects the
     // next one (Active owners of a multi-word set are swept by word).
@@ -1570,49 +1665,121 @@ materializeNativeEvalDispatch(ModuleOp module,
       if (exit->hasNoPredecessors())
         exit->erase();
   };
-  Block *otherOwner = stopped;
-  if (segmented) {
-    // A segmented owner bit selects its segment; the segment's own switch
-    // stops on a bit that names no owner, exactly as the coordinator does.
-    otherOwner = new Block;
-    fastCoordinator.getBody().push_back(otherOwner);
-    SmallVector<APInt> segmentCases;
-    SmallVector<Block *> segmentCalls;
-    for (auto &[index, segment] : segments) {
-      finishSegment(segment);
-      Block *call = new Block;
-      fastCoordinator.getBody().push_back(call);
-      builder.setInsertionPointToStart(call);
-      Value status = LLVM::CallOp::create(builder, location, segment.function,
-                                          ValueRange{fastEntry->getArgument(1),
-                                                     bit, fourStateFallback})
-                         .getResult();
-      Value ok = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::eq, status,
-          llvmConstant(builder, location, i32, TALOS_RT_OK));
-      cf::CondBranchOp::create(builder, location, ok, dispatch, ValueRange{},
-                               failed, ValueRange{status});
-      segmentCases.push_back(APInt(64, index));
-      segmentCalls.push_back(call);
+  llvm::StringMap<Block *> rankedEntries;
+  // The coordinator's owner switch of the current form, at the end of
+  // `form`: the owners no word function sweeps.
+  auto emitOwnerSwitch = [&](Block *form) {
+    SmallVector<APInt> cases;
+    SmallVector<Block *> destinations;
+    SmallVector<ValueRange> destinationOperands;
+    for (auto [recordIndex, record] : llvm::enumerate(mergedFragments)) {
+      if (swept(record.bit) || executors[recordIndex].empty())
+        continue;
+      if (!allowedOwnerMask[record.bit])
+        continue;
+      StringRef ranked = rankedExecutor(recordIndex);
+      if (!ranked.empty() && !plan.guardSubscriberActors) {
+        auto [entry, inserted] = rankedEntries.try_emplace(ranked, nullptr);
+        if (inserted) {
+          Block *execute = new Block, *poll = new Block;
+          fastCoordinator.getBody().push_back(execute);
+          fastCoordinator.getBody().push_back(poll);
+          entry->second = execute;
+          builder.setInsertionPointToStart(execute);
+          emitRankedCall(ranked, coordinatorTargets, poll);
+        }
+        cases.push_back(APInt(64, record.bit));
+        destinations.push_back(entry->second);
+        destinationOperands.push_back(ValueRange{});
+        continue;
+      }
+      // Owners above one segment execute in their segment function.
+      Segment *segment =
+          segmented ? &segmentFor(record.bit >> segmentShift) : nullptr;
+      const OwnerTargets &targets =
+          segment ? segment->targets : coordinatorTargets;
+      Block *execute = new Block;
+      targets.body->push_back(execute);
+      if (segment) {
+        segment->cases.push_back(APInt(64, record.bit));
+        segment->destinations.push_back(execute);
+      } else {
+        cases.push_back(APInt(64, record.bit));
+        destinations.push_back(execute);
+        destinationOperands.push_back(ValueRange{});
+      }
+      builder.setInsertionPointToStart(execute);
+      emitOwnerExecution(recordIndex, record, targets);
     }
-    builder.setInsertionPointToStart(otherOwner);
-    Value segmentIndex = arith::ShRUIOp::create(
-        builder, location, bit,
-        llvmConstant(builder, location, i64, segmentShift));
-    LLVM::SwitchOp::create(
-        builder, location, segmentIndex, stopped, ValueRange{}, segmentCases,
-        segmentCalls,
-        SmallVector<ValueRange>(segmentCases.size(), ValueRange{}),
-        ArrayRef<int32_t>{});
+    Block *otherOwner = stopped;
+    if (segmented) {
+      // A segmented owner bit selects its segment; the segment's own switch
+      // stops on a bit that names no owner, exactly as the coordinator does.
+      otherOwner = new Block;
+      fastCoordinator.getBody().push_back(otherOwner);
+      SmallVector<APInt> segmentCases;
+      SmallVector<Block *> segmentCalls;
+      for (auto &[index, segment] : emitMixed ? mixedSegments : segments) {
+        finishSegment(segment);
+        Block *call = new Block;
+        fastCoordinator.getBody().push_back(call);
+        builder.setInsertionPointToStart(call);
+        Value status =
+            LLVM::CallOp::create(
+                builder, location, segment.function,
+                ValueRange{fastEntry->getArgument(1), bit, fourStateFallback})
+                .getResult();
+        Value ok = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::eq, status,
+            llvmConstant(builder, location, i32, TALOS_RT_OK));
+        cf::CondBranchOp::create(builder, location, ok, dispatch, ValueRange{},
+                                 failed, ValueRange{status});
+        segmentCases.push_back(APInt(64, index));
+        segmentCalls.push_back(call);
+      }
+      builder.setInsertionPointToStart(otherOwner);
+      Value segmentIndex = arith::ShRUIOp::create(
+          builder, location, bit,
+          llvmConstant(builder, location, i64, segmentShift));
+      LLVM::SwitchOp::create(
+          builder, location, segmentIndex, stopped, ValueRange{}, segmentCases,
+          segmentCalls,
+          SmallVector<ValueRange>(segmentCases.size(), ValueRange{}),
+          ArrayRef<int32_t>{});
+    }
+    builder.setInsertionPointToEnd(form);
+    LLVM::SwitchOp::create(builder, location, bit, otherOwner, ValueRange{},
+                           cases, destinations, destinationOperands,
+                           ArrayRef<int32_t>{});
+  };
+  SmallVector<Block *, 2> switchForms;
+  if (revocable) {
+    Block *quiet = new Block, *mixed = new Block;
+    fastCoordinator.getBody().push_back(quiet);
+    fastCoordinator.getBody().push_back(mixed);
+    switchForms = {quiet, mixed};
+    builder.setInsertionPointToEnd(switchBlock);
+    cf::CondBranchOp::create(builder, location, unitMixed(switchUnit), mixed,
+                             quiet);
+    emitOwnerSwitch(quiet);
+    emitMixed = true;
+    emitOwnerSwitch(mixed);
+    emitMixed = false;
+  } else {
+    emitOwnerSwitch(switchBlock);
   }
-  builder.setInsertionPointToEnd(switchBlock);
-  LLVM::SwitchOp::create(builder, location, bit, otherOwner, ValueRange{},
-                         cases, destinations, destinationOperands,
-                         ArrayRef<int32_t>{});
   // Without deferred owners a sweep leaves the switch unreachable. With them,
   // a runtime calendar's commit path branches here only once it is emitted.
-  if (!hasDeferred && switchBlock->hasNoPredecessors())
-    switchBlock->erase();
+  // The block branches to its forms, and they switch on its argument: drop
+  // every reference among them before erasing any.
+  if (!hasDeferred && switchBlock->hasNoPredecessors()) {
+    switchForms.push_back(switchBlock);
+    for (Block *block : switchForms)
+      block->dropAllReferences();
+    assert(bit.use_empty() && "only the switch forms select by owner bit");
+    for (Block *block : switchForms)
+      block->erase();
+  }
 
   // The word sweep's executors: one function per leaf word that holds Active
   // owners. It tests and runs them in rank order (lowest bit first; a ranked
@@ -1674,323 +1841,354 @@ materializeNativeEvalDispatch(ModuleOp module,
       if (!hasDeferred && activeBits % 64 != 0 && activeBits / 64 == word)
         items.push_back({StringRef{}, ~((uint64_t{1} << (activeBits % 64)) - 1),
                          std::nullopt});
-      OpBuilder::InsertionGuard guard(builder);
-      builder.setInsertionPointToEnd(module.getBody());
-      auto function = LLVM::LLVMFuncOp::create(
-          builder, location,
-          (Twine(functionName) + ".word_" + Twine(word)).str(),
-          LLVM::LLVMFunctionType::get(i32, {pointer, pointer}, false));
-      schedule::addEvalRoles(function, schedule::EvalRole::Dispatch);
-      Block *entry = function.addEntryBlock(builder);
-      Block *wordFailed = new Block, *wordStopped = new Block;
-      wordFailed->addArgument(i32, location);
-      function.getBody().push_back(wordFailed);
-      function.getBody().push_back(wordStopped);
-      builder.setInsertionPointToStart(wordFailed);
-      LLVM::ReturnOp::create(builder, location, wordFailed->getArgument(0));
-      builder.setInsertionPointToStart(wordStopped);
-      LLVM::ReturnOp::create(
-          builder, location,
-          llvmConstant(builder, location, i32, TALOS_RT_TIER_UNAVAILABLE));
-      Value wordContext = entry->getArgument(0);
-      Block *current = entry;
-      // Read plans retain an individual fallback for each actor. Dispatch a
-      // sparse word by set bit and share the post-execution check. Reload the
-      // word after each activation: later ranks woken by it run in this pass,
-      // and earlier ranks (including its own) wait for the next sweep (4.5).
-      // A word full of individually dispatched owners can see many active
-      // bits on one edge. Skip empty eight-owner groups, then test each
-      // occupied group in source rank order without an indirect branch per
-      // owner. Every test reloads live ingress after its predecessor runs.
-      constexpr unsigned groupSize = 8;
-      // An ordinary word can also have many distinct ranked executors.
-      // Test their combined trigger mask before walking an idle group. If
-      // any member is ready, its successors still read the live word after
-      // every activation, including publications made in the same sweep.
-      bool grouped = plan.guardSubscriberActors
-                         ? llvm::count_if(items, [](const Item &item) {
-                             return item.record && item.ranked.empty();
-                           }) >= 4 * groupSize
-                         : items.size() >= 2 * groupSize;
-      bool sparse = plan.guardSubscriberActors && items.size() >= 16 &&
-                    !grouped && !consecutiveReadRanks;
-      Block *groupEnd = nullptr;
-      Block *finished = nullptr, *advance = nullptr, *postExecution = nullptr;
-      SmallVector<Block *> sparseExecutors;
-      if (sparse) {
-        auto makeBlock = [&] {
-          auto *block = new Block;
-          function.getBody().push_back(block);
-          return block;
-        };
-        Block *select = makeBlock();
-        finished = makeBlock();
-        advance = makeBlock();
-        postExecution = (prioritySignalHandoff || plan.hasOrderedNBA)
-                            ? makeBlock()
-                            : advance;
-        select->addArgument(i64, location);
-        builder.setInsertionPointToEnd(entry);
-        cf::BranchOp::create(
-            builder, location, select,
-            ValueRange{llvmConstant(builder, location, i64, UINT64_MAX)});
-        builder.setInsertionPointToStart(select);
-        Value available = arith::AndIOp::create(
-            builder, location, select->getArgument(0),
-            loadReadyWord(builder, location, ingressSet, word));
-        Value first = LLVM::CountTrailingZerosOp::create(builder, location, i64,
-                                                         available, false);
-        // cttz(0) == 64 takes the default exit. Only set-bit cases reach
-        // advance, so its shift count is always in [0, 63].
-        SmallVector<APInt> bits;
-        SmallVector<Block *> actions;
-        for (const auto &item : items) {
-          Block *action = makeBlock();
-          sparseExecutors.push_back(action);
-          for (uint64_t mask = item.mask; mask; mask &= mask - 1) {
-            bits.emplace_back(64, llvm::countr_zero(mask));
-            actions.push_back(action);
-          }
-        }
-        LLVM::SwitchOp::create(
-            builder, location, first, finished, ValueRange{}, bits, actions,
-            SmallVector<ValueRange>(bits.size(), ValueRange{}));
-        builder.setInsertionPointToStart(advance);
-        Value remaining = arith::ShLIOp::create(
+      // The word's function in the current form (see `revocable`).
+      auto emitWordFunction = [&]() -> LLVM::LLVMFuncOp {
+        OpBuilder::InsertionGuard guard(builder);
+        builder.setInsertionPointToEnd(module.getBody());
+        auto function = LLVM::LLVMFuncOp::create(
             builder, location,
-            llvmConstant(builder, location, i64, UINT64_MAX - 1), first);
-        cf::BranchOp::create(builder, location, select, ValueRange{remaining});
-      }
-      auto emitInterOwnerCheck = [&](Block *check, Block *next) {
-        builder.setInsertionPointToStart(check);
-        // The coordinator's order: a queue failure before a handoff.
-        if (plan.hasOrderedNBA) {
-          Value status =
-              LLVM::LoadOp::create(builder, location, i32,
-                                   evalNBAQueueField(builder, location, 3), 4);
-          Block *proceed = next;
-          if (prioritySignalHandoff) {
-            proceed = new Block;
-            function.getBody().push_back(proceed);
-          }
-          cf::CondBranchOp::create(
-              builder, location,
-              arith::CmpIOp::create(
-                  builder, location, arith::CmpIPredicate::eq, status,
-                  llvmConstant(builder, location, i32, TALOS_RT_OK)),
-              proceed, ValueRange{}, wordFailed, ValueRange{status});
-          if (prioritySignalHandoff)
-            builder.setInsertionPointToStart(proceed);
-        }
-        if (prioritySignalHandoff) {
-          Value signal =
-              LLVM::CallOp::create(
-                  builder, location, TypeRange{i32},
-                  SymbolRefAttr::get(
-                      context,
-                      getNativeRuntimeSymbol(
-                          NativeRuntimeEntry::SchedulerPrioritySignalPending)),
-                  ValueRange{wordContext})
-                  .getResult();
-          Value pendingSignal = arith::CmpIOp::create(
-              builder, location, arith::CmpIPredicate::ne, signal,
-              llvmConstant(builder, location, i32, 0));
-          cf::CondBranchOp::create(
-              builder, location, pendingSignal, wordFailed,
-              ValueRange{llvmConstant(builder, location, i32,
-                                      TALOS_RT_AOT_CHECKPOINT)},
-              next, ValueRange{});
-        }
-      };
-      for (auto [index, item] : llvm::enumerate(items)) {
-        Block *execute, *next;
+            (Twine(functionName) + ".word_" + Twine(word) +
+             (emitMixed ? ".mixed" : ""))
+                .str(),
+            LLVM::LLVMFunctionType::get(i32, {pointer, pointer}, false));
+        schedule::addEvalRoles(function, schedule::EvalRole::Dispatch);
+        Block *entry = function.addEntryBlock(builder);
+        Block *wordFailed = new Block, *wordStopped = new Block;
+        wordFailed->addArgument(i32, location);
+        function.getBody().push_back(wordFailed);
+        function.getBody().push_back(wordStopped);
+        builder.setInsertionPointToStart(wordFailed);
+        LLVM::ReturnOp::create(builder, location, wordFailed->getArgument(0));
+        builder.setInsertionPointToStart(wordStopped);
+        LLVM::ReturnOp::create(
+            builder, location,
+            llvmConstant(builder, location, i32, TALOS_RT_TIER_UNAVAILABLE));
+        Value wordContext = entry->getArgument(0);
+        Block *current = entry;
+        // Read plans retain an individual fallback for each actor. Dispatch a
+        // sparse word by set bit and share the post-execution check. Reload the
+        // word after each activation: later ranks woken by it run in this pass,
+        // and earlier ranks (including its own) wait for the next sweep (4.5).
+        // A word full of individually dispatched owners can see many active
+        // bits on one edge. Skip empty eight-owner groups, then test each
+        // occupied group in source rank order without an indirect branch per
+        // owner. Every test reloads live ingress after its predecessor runs.
+        constexpr unsigned groupSize = 8;
+        // An ordinary word can also have many distinct ranked executors.
+        // Test their combined trigger mask before walking an idle group. If
+        // any member is ready, its successors still read the live word after
+        // every activation, including publications made in the same sweep.
+        bool grouped =
+            plan.guardSubscriberActors
+                ? llvm::count_if(items,
+                                 [](const Item &item) {
+                                   return item.record && item.ranked.empty();
+                                 }) >= 4 * groupSize
+                : items.size() >= 2 * groupSize;
+        bool sparse = plan.guardSubscriberActors && items.size() >= 16 &&
+                      !grouped && !consecutiveReadRanks;
+        Block *groupEnd = nullptr;
+        Block *finished = nullptr, *advance = nullptr, *postExecution = nullptr;
+        SmallVector<Block *> sparseExecutors;
         if (sparse) {
-          execute = sparseExecutors[index];
-          next = advance;
-        } else {
-          builder.setInsertionPointToEnd(current);
-          if (grouped && index % groupSize == 0) {
-            auto group = ArrayRef(items).slice(
-                index, std::min<size_t>(groupSize, items.size() - index));
-            uint64_t mask = 0;
-            for (const Item &member : group)
-              mask |= member.mask;
-            auto *test = new Block;
-            groupEnd = new Block;
-            function.getBody().push_back(test);
-            function.getBody().push_back(groupEnd);
-            Value readyWord =
-                loadReadyWord(builder, location, ingressSet, word);
-            Value candidates = arith::AndIOp::create(
-                builder, location, readyWord,
-                llvmConstant(builder, location, i64, mask));
-            Value nonempty = arith::CmpIOp::create(
-                builder, location, arith::CmpIPredicate::ne, candidates,
-                llvmConstant(builder, location, i64, 0));
-            cf::CondBranchOp::create(builder, location, nonempty, test,
-                                     groupEnd);
-            builder.setInsertionPointToEnd(test);
-          }
-          execute = new Block;
-          bool lastInGroup = grouped && ((index + 1) % groupSize == 0 ||
-                                         index + 1 == items.size());
-          next = lastInGroup ? groupEnd : new Block;
-          function.getBody().push_back(execute);
-          if (!lastInGroup)
-            function.getBody().push_back(next);
-          Value ready = loadReadyWord(builder, location, ingressSet, word);
-          Value pending = arith::AndIOp::create(
-              builder, location, ready,
-              llvmConstant(builder, location, i64, item.mask));
-          cf::CondBranchOp::create(
-              builder, location,
-              arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
-                                    pending,
-                                    llvmConstant(builder, location, i64, 0)),
-              execute, ValueRange{}, next, ValueRange{});
-        }
-        // A priority signal or a queue failure returns to the coordinator
-        // before executing another owner. It performs the last check itself.
-        Block *continuation =
-            sparse ? (index + 1 == items.size() ? finished : postExecution)
-                   : next;
-        if ((sparse ? index == 0
-                    : (index + 1 != items.size() &&
-                       (!item.ranked.empty() || item.record))) &&
-            (prioritySignalHandoff || plan.hasOrderedNBA)) {
-          if (!sparse) {
-            continuation = new Block;
-            function.getBody().push_back(continuation);
-          }
-          emitInterOwnerCheck(continuation, next);
-        }
-        builder.setInsertionPointToStart(execute);
-        const OwnerTargets targets{
-            &function.getBody(), wordContext, entry->getArgument(1),
-            continuation,        wordFailed,  wordStopped};
-        if (!item.ranked.empty() && plan.guardSubscriberActors) {
-          // A pure group contains no foreign calls and polls its original ready
-          // bits. If any member must publish, process this one ready owner
-          // through its individual guard; the other pending bits retain their
-          // rank.
-          auto guard = rankedGuards.find(item.ranked);
-          assert(guard != rankedGuards.end());
-          Block *fast = new Block, *individual = new Block;
-          function.getBody().push_back(fast);
-          function.getBody().push_back(individual);
-          cf::CondBranchOp::create(builder, location,
-                                   guardClean(guard->second.first,
-                                              guard->second.second,
-                                              wordContext),
-                                   fast, individual);
-          builder.setInsertionPointToStart(fast);
-          LLVM::CallOp::create(builder, location, TypeRange{},
-                               SymbolRefAttr::get(context, item.ranked),
-                               ValueRange{wordContext});
-          cf::BranchOp::create(builder, location, continuation);
-          builder.setInsertionPointToStart(individual);
-          // LRM 4.5, 4.10, 38.36.1. A callback can change the watched
-          // set, wake later ranks, or finish. On the observed path retest
-          // ingress and the individual writer at each original rank.
-          uint64_t pendingRanks = item.mask;
-          bool multiple = !llvm::has_single_bit(pendingRanks);
-          while (pendingRanks) {
-            unsigned bit = llvm::countr_zero(pendingRanks);
-            pendingRanks &= pendingRanks - 1;
-            unsigned record = bitRecords.lookup(word * 64 + bit);
-            Block *resume = continuation;
-            if (pendingRanks) {
-              resume = new Block;
-              function.getBody().push_back(resume);
+          auto makeBlock = [&] {
+            auto *block = new Block;
+            function.getBody().push_back(block);
+            return block;
+          };
+          Block *select = makeBlock();
+          finished = makeBlock();
+          advance = makeBlock();
+          postExecution = (prioritySignalHandoff || plan.hasOrderedNBA)
+                              ? makeBlock()
+                              : advance;
+          select->addArgument(i64, location);
+          builder.setInsertionPointToEnd(entry);
+          cf::BranchOp::create(
+              builder, location, select,
+              ValueRange{llvmConstant(builder, location, i64, UINT64_MAX)});
+          builder.setInsertionPointToStart(select);
+          Value available = arith::AndIOp::create(
+              builder, location, select->getArgument(0),
+              loadReadyWord(builder, location, ingressSet, word));
+          Value first = LLVM::CountTrailingZerosOp::create(
+              builder, location, i64, available, false);
+          // cttz(0) == 64 takes the default exit. Only set-bit cases reach
+          // advance, so its shift count is always in [0, 63].
+          SmallVector<APInt> bits;
+          SmallVector<Block *> actions;
+          for (const auto &item : items) {
+            Block *action = makeBlock();
+            sparseExecutors.push_back(action);
+            for (uint64_t mask = item.mask; mask; mask &= mask - 1) {
+              bits.emplace_back(64, llvm::countr_zero(mask));
+              actions.push_back(action);
             }
-            Block *after = resume;
-            if (multiple) {
-              auto *runMember = new Block;
-              function.getBody().push_back(runMember);
+          }
+          LLVM::SwitchOp::create(
+              builder, location, first, finished, ValueRange{}, bits, actions,
+              SmallVector<ValueRange>(bits.size(), ValueRange{}));
+          builder.setInsertionPointToStart(advance);
+          Value remaining = arith::ShLIOp::create(
+              builder, location,
+              llvmConstant(builder, location, i64, UINT64_MAX - 1), first);
+          cf::BranchOp::create(builder, location, select,
+                               ValueRange{remaining});
+        }
+        auto emitInterOwnerCheck = [&](Block *check, Block *next) {
+          builder.setInsertionPointToStart(check);
+          // The coordinator's order: a queue failure before a handoff.
+          if (plan.hasOrderedNBA) {
+            Value status = LLVM::LoadOp::create(
+                builder, location, i32, evalNBAQueueField(builder, location, 3),
+                4);
+            Block *proceed = next;
+            if (prioritySignalHandoff) {
+              proceed = new Block;
+              function.getBody().push_back(proceed);
+            }
+            cf::CondBranchOp::create(
+                builder, location,
+                arith::CmpIOp::create(
+                    builder, location, arith::CmpIPredicate::eq, status,
+                    llvmConstant(builder, location, i32, TALOS_RT_OK)),
+                proceed, ValueRange{}, wordFailed, ValueRange{status});
+            if (prioritySignalHandoff)
+              builder.setInsertionPointToStart(proceed);
+          }
+          if (prioritySignalHandoff) {
+            Value signal =
+                LLVM::CallOp::create(
+                    builder, location, TypeRange{i32},
+                    SymbolRefAttr::get(context,
+                                       getNativeRuntimeSymbol(
+                                           NativeRuntimeEntry::
+                                               SchedulerPrioritySignalPending)),
+                    ValueRange{wordContext})
+                    .getResult();
+            Value pendingSignal = arith::CmpIOp::create(
+                builder, location, arith::CmpIPredicate::ne, signal,
+                llvmConstant(builder, location, i32, 0));
+            cf::CondBranchOp::create(
+                builder, location, pendingSignal, wordFailed,
+                ValueRange{llvmConstant(builder, location, i32,
+                                        TALOS_RT_AOT_CHECKPOINT)},
+                next, ValueRange{});
+          }
+        };
+        for (auto [index, item] : llvm::enumerate(items)) {
+          Block *execute, *next;
+          if (sparse) {
+            execute = sparseExecutors[index];
+            next = advance;
+          } else {
+            builder.setInsertionPointToEnd(current);
+            if (grouped && index % groupSize == 0) {
+              auto group = ArrayRef(items).slice(
+                  index, std::min<size_t>(groupSize, items.size() - index));
+              uint64_t mask = 0;
+              for (const Item &member : group)
+                mask |= member.mask;
+              auto *test = new Block;
+              groupEnd = new Block;
+              function.getBody().push_back(test);
+              function.getBody().push_back(groupEnd);
               Value readyWord =
                   loadReadyWord(builder, location, ingressSet, word);
-              Value ready = arith::AndIOp::create(
+              Value candidates = arith::AndIOp::create(
                   builder, location, readyWord,
-                  llvmConstant(builder, location, i64, uint64_t{1} << bit));
-              Value active = arith::CmpIOp::create(
-                  builder, location, arith::CmpIPredicate::ne, ready,
+                  llvmConstant(builder, location, i64, mask));
+              Value nonempty = arith::CmpIOp::create(
+                  builder, location, arith::CmpIPredicate::ne, candidates,
                   llvmConstant(builder, location, i64, 0));
-              cf::CondBranchOp::create(builder, location, active, runMember,
-                                       resume);
-              if (pendingRanks &&
-                  (prioritySignalHandoff || plan.hasOrderedNBA)) {
-                after = new Block;
-                function.getBody().push_back(after);
-                emitInterOwnerCheck(after, resume);
-              }
-              builder.setInsertionPointToStart(runMember);
+              cf::CondBranchOp::create(builder, location, nonempty, test,
+                                       groupEnd);
+              builder.setInsertionPointToEnd(test);
             }
-            OwnerTargets memberTargets = targets;
-            memberTargets.dispatch = after;
-            if (plan.cacheReadOwnerGuard) {
-              // Share the exact member implementations in a cold segment.
-              // Its switch executes only for a group with a watched writer.
-              auto &segment = segmentFor(word, true);
-              uint64_t owner = mergedFragments[record].bit;
-              Block *action = new Block;
-              segment.targets.body->push_back(action);
-              segment.cases.emplace_back(64, owner);
-              segment.destinations.push_back(action);
-              {
-                OpBuilder::InsertionGuard guard(builder);
-                builder.setInsertionPointToStart(action);
-                emitOwnerExecution(record, mergedFragments[record],
-                                   segment.targets);
-              }
-              Value status =
-                  LLVM::CallOp::create(
-                      builder, location, segment.function,
-                      ValueRange{wordContext,
-                                 llvmConstant(builder, location, i64, owner),
-                                 entry->getArgument(1)})
-                      .getResult();
-              Value ok = arith::CmpIOp::create(
-                  builder, location, arith::CmpIPredicate::eq, status,
-                  llvmConstant(builder, location, i32, TALOS_RT_OK));
-              cf::CondBranchOp::create(builder, location, ok, after,
-                                       ValueRange{}, wordFailed,
-                                       ValueRange{status});
-            } else {
-              emitOwnerExecution(record, mergedFragments[record],
-                                 memberTargets);
-            }
-            if (pendingRanks)
-              builder.setInsertionPointToStart(resume);
+            execute = new Block;
+            bool lastInGroup = grouped && ((index + 1) % groupSize == 0 ||
+                                           index + 1 == items.size());
+            next = lastInGroup ? groupEnd : new Block;
+            function.getBody().push_back(execute);
+            if (!lastInGroup)
+              function.getBody().push_back(next);
+            Value ready = loadReadyWord(builder, location, ingressSet, word);
+            Value pending = arith::AndIOp::create(
+                builder, location, ready,
+                llvmConstant(builder, location, i64, item.mask));
+            cf::CondBranchOp::create(
+                builder, location,
+                arith::CmpIOp::create(builder, location,
+                                      arith::CmpIPredicate::ne, pending,
+                                      llvmConstant(builder, location, i64, 0)),
+                execute, ValueRange{}, next, ValueRange{});
           }
-        } else if (!item.ranked.empty()) {
-          // The coordinator polls termination after the word (see afterWord).
-          LLVM::CallOp::create(builder, location, TypeRange{},
-                               SymbolRefAttr::get(context, item.ranked),
-                               ValueRange{wordContext});
-          cf::BranchOp::create(builder, location, continuation);
-        } else if (item.record) {
-          emitOwnerExecution(*item.record, mergedFragments[*item.record],
-                             targets);
-        } else {
-          cf::BranchOp::create(builder, location, wordStopped);
+          // A priority signal or a queue failure returns to the coordinator
+          // before executing another owner. It performs the last check itself.
+          Block *continuation =
+              sparse ? (index + 1 == items.size() ? finished : postExecution)
+                     : next;
+          if ((sparse ? index == 0
+                      : (index + 1 != items.size() &&
+                         (!item.ranked.empty() || item.record))) &&
+              (prioritySignalHandoff || plan.hasOrderedNBA)) {
+            if (!sparse) {
+              continuation = new Block;
+              function.getBody().push_back(continuation);
+            }
+            emitInterOwnerCheck(continuation, next);
+          }
+          builder.setInsertionPointToStart(execute);
+          const OwnerTargets targets{
+              &function.getBody(), wordContext, entry->getArgument(1),
+              continuation,        wordFailed,  wordStopped};
+          if (!item.ranked.empty() && plan.guardSubscriberActors) {
+            // A pure group contains no foreign calls and polls its original
+            // ready bits. If any member must publish, process this one ready
+            // owner through its individual guard; the other pending bits retain
+            // their rank.
+            auto guard = rankedGuards.find(item.ranked);
+            assert(guard != rankedGuards.end());
+            Block *fast = new Block, *individual = new Block;
+            function.getBody().push_back(fast);
+            function.getBody().push_back(individual);
+            cf::CondBranchOp::create(builder, location,
+                                     guardClean(guard->second.first,
+                                                guard->second.second,
+                                                wordContext),
+                                     fast, individual);
+            builder.setInsertionPointToStart(fast);
+            LLVM::CallOp::create(builder, location, TypeRange{},
+                                 SymbolRefAttr::get(context, item.ranked),
+                                 ValueRange{wordContext});
+            cf::BranchOp::create(builder, location, continuation);
+            builder.setInsertionPointToStart(individual);
+            // LRM 4.5, 4.10, 38.36.1. A callback can change the watched
+            // set, wake later ranks, or finish. On the observed path retest
+            // ingress and the individual writer at each original rank.
+            uint64_t pendingRanks = item.mask;
+            bool multiple = !llvm::has_single_bit(pendingRanks);
+            while (pendingRanks) {
+              unsigned bit = llvm::countr_zero(pendingRanks);
+              pendingRanks &= pendingRanks - 1;
+              unsigned record = bitRecords.lookup(word * 64 + bit);
+              Block *resume = continuation;
+              if (pendingRanks) {
+                resume = new Block;
+                function.getBody().push_back(resume);
+              }
+              Block *after = resume;
+              if (multiple) {
+                auto *runMember = new Block;
+                function.getBody().push_back(runMember);
+                Value readyWord =
+                    loadReadyWord(builder, location, ingressSet, word);
+                Value ready = arith::AndIOp::create(
+                    builder, location, readyWord,
+                    llvmConstant(builder, location, i64, uint64_t{1} << bit));
+                Value active = arith::CmpIOp::create(
+                    builder, location, arith::CmpIPredicate::ne, ready,
+                    llvmConstant(builder, location, i64, 0));
+                cf::CondBranchOp::create(builder, location, active, runMember,
+                                         resume);
+                if (pendingRanks &&
+                    (prioritySignalHandoff || plan.hasOrderedNBA)) {
+                  after = new Block;
+                  function.getBody().push_back(after);
+                  emitInterOwnerCheck(after, resume);
+                }
+                builder.setInsertionPointToStart(runMember);
+              }
+              OwnerTargets memberTargets = targets;
+              memberTargets.dispatch = after;
+              if (plan.cacheReadOwnerGuard) {
+                // Share the exact member implementations in a cold segment.
+                // Its switch executes only for a group with a watched writer.
+                auto &segment = segmentFor(word, true);
+                uint64_t owner = mergedFragments[record].bit;
+                Block *action = new Block;
+                segment.targets.body->push_back(action);
+                segment.cases.emplace_back(64, owner);
+                segment.destinations.push_back(action);
+                {
+                  OpBuilder::InsertionGuard guard(builder);
+                  builder.setInsertionPointToStart(action);
+                  emitOwnerExecution(record, mergedFragments[record],
+                                     segment.targets);
+                }
+                Value status =
+                    LLVM::CallOp::create(
+                        builder, location, segment.function,
+                        ValueRange{wordContext,
+                                   llvmConstant(builder, location, i64, owner),
+                                   entry->getArgument(1)})
+                        .getResult();
+                Value ok = arith::CmpIOp::create(
+                    builder, location, arith::CmpIPredicate::eq, status,
+                    llvmConstant(builder, location, i32, TALOS_RT_OK));
+                cf::CondBranchOp::create(builder, location, ok, after,
+                                         ValueRange{}, wordFailed,
+                                         ValueRange{status});
+              } else {
+                emitOwnerExecution(record, mergedFragments[record],
+                                   memberTargets);
+              }
+              if (pendingRanks)
+                builder.setInsertionPointToStart(resume);
+            }
+          } else if (!item.ranked.empty()) {
+            // The coordinator polls termination after the word (see afterWord).
+            LLVM::CallOp::create(builder, location, TypeRange{},
+                                 SymbolRefAttr::get(context, item.ranked),
+                                 ValueRange{wordContext});
+            cf::BranchOp::create(builder, location, continuation);
+          } else if (item.record) {
+            emitOwnerExecution(*item.record, mergedFragments[*item.record],
+                               targets);
+          } else {
+            cf::BranchOp::create(builder, location, wordStopped);
+          }
+          current = next;
         }
-        current = next;
-      }
-      builder.setInsertionPointToEnd(sparse ? finished : current);
-      LLVM::ReturnOp::create(builder, location,
-                             llvmConstant(builder, location, i32, TALOS_RT_OK));
-      for (Block *exit : {wordFailed, wordStopped})
-        if (exit->hasNoPredecessors())
-          exit->erase();
+        builder.setInsertionPointToEnd(sparse ? finished : current);
+        LLVM::ReturnOp::create(
+            builder, location,
+            llvmConstant(builder, location, i32, TALOS_RT_OK));
+        for (Block *exit : {wordFailed, wordStopped})
+          if (exit->hasNoPredecessors())
+            exit->erase();
+        return function;
+      };
       Block *call = new Block;
       fastCoordinator.getBody().push_back(call);
-      builder.setInsertionPointToStart(call);
-      Value status = LLVM::CallOp::create(builder, location, function,
-                                          ValueRange{fastEntry->getArgument(1),
-                                                     fourStateFallback})
-                         .getResult();
-      cf::BranchOp::create(builder, location, afterWord,
-                           ValueRange{wordSwitch->getArgument(0), status});
+      auto emitWordCall = [&](Block *block, LLVM::LLVMFuncOp function) {
+        builder.setInsertionPointToStart(block);
+        Value status =
+            LLVM::CallOp::create(
+                builder, location, function,
+                ValueRange{fastEntry->getArgument(1), fourStateFallback})
+                .getResult();
+        cf::BranchOp::create(builder, location, afterWord,
+                             ValueRange{wordSwitch->getArgument(0), status});
+      };
+      if (revocable) {
+        // One test per word visit selects the form; the quiet form tests
+        // no owner.
+        LLVM::LLVMFuncOp quietFunction = emitWordFunction();
+        emitMixed = true;
+        LLVM::LLVMFuncOp mixedFunction = emitWordFunction();
+        emitMixed = false;
+        Block *quiet = new Block, *mixed = new Block;
+        fastCoordinator.getBody().push_back(quiet);
+        fastCoordinator.getBody().push_back(mixed);
+        builder.setInsertionPointToStart(call);
+        cf::CondBranchOp::create(builder, location, unitMixed(word), mixed,
+                                 quiet);
+        emitWordCall(quiet, quietFunction);
+        emitWordCall(mixed, mixedFunction);
+      } else {
+        emitWordCall(call, emitWordFunction());
+      }
       wordCases.push_back(APInt(64, word));
       wordCalls.push_back(call);
     }
@@ -2003,6 +2201,31 @@ materializeNativeEvalDispatch(ModuleOp module,
         SmallVector<ValueRange>(wordCases.size(), ValueRange{}),
         ArrayRef<int32_t>{});
   }
+
+  if (revocable)
+    emitOwnerRevocationTable(
+        module, builder, location, plan,
+        [&] {
+          // The units whose code consults each owner's revoked bit: the unit
+          // that dispatches it, and every unit whose members test it as a
+          // superseding parent (emitOwnerExecution).
+          auto unitOf = [&](uint32_t bit) {
+            return swept(bit) ? bit / 64 : switchUnit;
+          };
+          SmallVector<SmallVector<uint32_t, 2>> units(mergedFragments.size());
+          for (auto [recordIndex, record] : llvm::enumerate(mergedFragments)) {
+            units[recordIndex].push_back(unitOf(record.bit));
+            if (readyLayout.hasSummaries())
+              for (unsigned parent : supersedingRecords[record.bit])
+                units[parent].push_back(unitOf(record.bit));
+          }
+          for (auto &owner : units) {
+            llvm::sort(owner);
+            owner.erase(std::unique(owner.begin(), owner.end()), owner.end());
+          }
+          return units;
+        }(),
+        switchUnit + 1);
 
   // Wakes of NBA updates performed early (see evalNBAHeldWakesName) join the
   // ingress set once the updates of their NBA region are complete (IEEE

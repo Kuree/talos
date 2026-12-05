@@ -413,6 +413,11 @@ struct NativeEvalCoordinatorPlan {
   bool cacheReadOwnerGuard = false;
   mlir::ArrayRef<llvm::SmallVector<uint32_t>> ownerGuardInputs{};
   mlir::ArrayRef<llvm::APInt> ownerFineIngress{};
+  /// Write-capable plans: the owner/root membership rows the runtime binds
+  /// (talos_rt_native_owner_root, sorted by owner and root), and the target
+  /// size of talos_rt_native_owner_revocation.
+  mlir::ArrayRef<talos_rt_native_owner_root> ownerRoots{};
+  uint32_t ownerRevocationSize = 0;
   /// Owners at or above this bit resume in the Inactive region. The lowest
   /// pending bit is one of them only when every other owner is idle.
   uint32_t firstDeferredBit = UINT32_MAX;

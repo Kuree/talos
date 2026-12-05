@@ -1,0 +1,54 @@
+// RUN: talos-opt %S/simulation-native-group-external-clock.mlir --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-suspension),talos-sim-build-compute-graph{vpi=full},talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=full},convert-talos-sim-processes-to-llvm-coroutines)' -o %t.mlir
+// RUN: FileCheck %s --implicit-check-not=__talos_eval_write_guard --implicit-check-not="llvm.call @talos_rt_v1_static_specialization_guard_roots" < %t.mlir
+// RUN: talos-opt %t.mlir --emit-bytecode -o %t.mlirbc
+// RUN: talos-translate --mlir-to-llvmir %t.mlirbc | opt -passes=verify -disable-output
+
+// IEEE 1800-2023 38.34 and 10.6.2: a put, force or release invalidates only
+// the owners that depend on the affected roots. The runtime transfers those
+// owners when the intervention arrives (runtime/lib/OwnerRevocation.cpp), so
+// the coordinator keeps no per-owner root query. The owner rows are the exact
+// root dependencies the old guard tables held.
+// CHECK-DAG: llvm.mlir.global internal constant @__talos_eval_owner_roots_v1({{\[}}[0 : i32, 1 : i32, {{[0-9]+}} : i32, 0 : i32], [0 : i32, 2 : i32, {{[0-9]+}} : i32, 0 : i32], [1 : i32, 2 : i32, {{[0-9]+}} : i32, 0 : i32], [1 : i32, 3 : i32, {{[0-9]+}} : i32, 0 : i32], [2 : i32, 3 : i32, {{[0-9]+}} : i32, 0 : i32], [2 : i32, 4 : i32, {{[0-9]+}} : i32, 0 : i32]])
+// One dispatch unit (the coordinator's owner switch) dispatches all three.
+// CHECK-DAG: llvm.mlir.global internal constant @__talos_eval_owner_unit_starts_v1(dense<[0, 1, 2, 3]> : tensor<4xi32>)
+// CHECK-DAG: llvm.mlir.global internal constant @__talos_eval_owner_units_v1(dense<0> : tensor<3xi32>)
+// CHECK-DAG: llvm.mlir.global internal @__talos_eval_revoked_owners_v1()
+// CHECK-DAG: llvm.mlir.global internal @__talos_eval_mixed_units_v1()
+
+// The selected owner's unit picks the switch: the quiet one while no owner of
+// the unit is revoked. Its owners execute with no VPI test at all.
+// CHECK-LABEL: llvm.func @__talos_eval_dispatch_v1(
+// CHECK-NOT: specialization_fast
+// CHECK: %[[UNITS:.*]] = llvm.mlir.addressof @__talos_eval_mixed_units_v1
+// CHECK: %[[UNITWORD:.*]] = llvm.getelementptr %[[UNITS]][0]
+// CHECK: %[[MIXEDWORD:.*]] = llvm.load %[[UNITWORD]]
+// CHECK: %[[UNIT:.*]] = llvm.and %[[MIXEDWORD]], %{{.*}} : i64
+// CHECK: %[[ISMIXED:.*]] = llvm.icmp "ne" %[[UNIT]], %{{.*}} : i64
+// CHECK: llvm.cond_br %[[ISMIXED]], ^[[MIXED:bb[0-9]+]], ^[[QUIET:bb[0-9]+]]
+// CHECK: ^[[QUIET]]:
+// CHECK-NEXT: llvm.switch %{{.*}} : i64, ^{{bb[0-9]+}} [
+// CHECK-NEXT: 0: ^[[QUIET0:bb[0-9]+]],
+// CHECK: ^[[MIXED]]:
+// CHECK-NEXT: llvm.switch %{{.*}} : i64, ^{{bb[0-9]+}} [
+// CHECK-NEXT: 0: ^[[MIXED0:bb[0-9]+]],
+// CHECK: ^[[QUIET0]]:
+// CHECK-NOT: revoked_owners
+// CHECK-NOT: execute_aot_actor
+// The mixed form tests the owner's revoked bit and sends a revoked owner to
+// its source route.
+// CHECK: ^[[MIXED0]]:
+// CHECK-NEXT: %[[OWNERS:.*]] = llvm.mlir.addressof @__talos_eval_revoked_owners_v1
+// CHECK-NEXT: %[[OWNERWORD:.*]] = llvm.getelementptr %[[OWNERS]][0]
+// CHECK-NEXT: %[[REVOKEDWORD:.*]] = llvm.load %[[OWNERWORD]]
+// CHECK: %[[REVOKED:.*]] = llvm.icmp "ne"
+// CHECK: %[[CLEAN:.*]] = llvm.xor %[[REVOKED]]
+// CHECK: llvm.cond_br %[[CLEAN]], ^{{bb[0-9]+}}, ^[[FINE:bb[0-9]+]]
+// CHECK: ^[[FINE]]:
+// CHECK: llvm.call @talos_rt_v1_scheduler_execute_aot_actor
+
+// The generated main binds the table right after installing the plan.
+// CHECK-LABEL: llvm.func @main(
+// CHECK: llvm.call @talos_rt_v1_scheduler_install_aot
+// CHECK: %[[TABLE:.*]] = llvm.mlir.addressof @__talos_eval_owner_revocation_v1
+// CHECK: %[[BOUND:.*]] = llvm.call @talos_rt_v1_scheduler_bind_owner_revocation(%{{.*}}, %[[TABLE]])
+// CHECK: llvm.call @talos_rt_v1_scheduler_fail(%{{.*}}, %[[BOUND]])

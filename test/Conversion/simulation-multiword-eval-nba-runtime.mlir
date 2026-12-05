@@ -1,5 +1,6 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(test-talos-replicate,simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines)' -o %t.llvm.mlir
 // RUN: FileCheck %s --check-prefix=PLAN < %t.llvm.mlir
+// RUN: talos-opt %s --pass-pipeline='builtin.module(test-talos-replicate,simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph{vpi=full},talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=full},convert-talos-sim-processes-to-llvm-coroutines)' | FileCheck %s --check-prefix=FULL
 
 // test-talos-replicate expands the writer marked test.replicate into the
 // 65 single-bit writers (writer0 ... writer64) that span two ready words.
@@ -23,6 +24,27 @@
 // PLAN-LABEL: llvm.func @__talos_eval_dispatch_v1.word_1(
 // PLAN: llvm.mlir.addressof @__talos_aot_model_ingress_v1
 // PLAN-NEXT: llvm.getelementptr %{{.*}}[8]
+
+// Full VPI sweeps every owner too, so the coordinator's owner switch and its
+// quiet and mixed forms are unreachable and erased. Each word keeps a quiet
+// form and a mixed form, chosen by the word's mixed bit; only the mixed form
+// tests an owner's revoked bit (owner 64 is bit 0 of word 1).
+// FULL: llvm.mlir.global internal @__talos_eval_revoked_owners_v1()
+// FULL-SAME: !llvm.array<2 x i64>
+// FULL: llvm.mlir.global internal @__talos_eval_mixed_units_v1()
+// FULL-LABEL: llvm.func @__talos_eval_dispatch_v1(
+// FULL: llvm.mlir.addressof @__talos_eval_mixed_units_v1
+// FULL: llvm.call @__talos_eval_dispatch_v1.word_0(
+// FULL: llvm.call @__talos_eval_dispatch_v1.word_0.mixed(
+// FULL: llvm.mlir.addressof @__talos_eval_mixed_units_v1
+// FULL: llvm.call @__talos_eval_dispatch_v1.word_1(
+// FULL: llvm.call @__talos_eval_dispatch_v1.word_1.mixed(
+// FULL-LABEL: llvm.func @__talos_eval_dispatch_v1.word_1(
+// FULL-NOT: __talos_eval_revoked_owners_v1
+// FULL-LABEL: llvm.func @__talos_eval_dispatch_v1.word_1.mixed(
+// FULL: %[[REVOKED:.*]] = llvm.mlir.addressof @__talos_eval_revoked_owners_v1
+// FULL-NEXT: llvm.getelementptr %[[REVOKED]][8]
+// FULL: llvm.call @talos_rt_v1_scheduler_execute_aot_actor
 
 !bit = !simulation.logic<1>
 !clockref = !simulation.ref<!bit>

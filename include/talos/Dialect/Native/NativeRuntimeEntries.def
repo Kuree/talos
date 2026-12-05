@@ -1155,6 +1155,9 @@ TALOS_NATIVE_RUNTIME(SchedulerInertialPathStrengthPairPulse,
                      None)
 TALOS_NATIVE_RUNTIME(SchedulerInstallAot, talos_rt_v1_scheduler_install_aot,
                      SIG(I32, Ptr, Ptr), None)
+TALOS_NATIVE_RUNTIME(SchedulerBindOwnerRevocation,
+                     talos_rt_v1_scheduler_bind_owner_revocation,
+                     SIG(I32, Ptr, Ptr), None)
 TALOS_NATIVE_RUNTIME(SchedulerManagedNba, talos_rt_v1_scheduler_managed_nba,
                      SIG(I32, Ptr, Ptr, I64, Ptr, Ptr, I64, I64), None)
 TALOS_NATIVE_RUNTIME(SchedulerManagedNbaMasked,

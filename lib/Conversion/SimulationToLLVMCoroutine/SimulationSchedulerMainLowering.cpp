@@ -1107,6 +1107,24 @@ LogicalResult makeSchedulerMain(ModuleOp module,
         builder, location, TypeRange{},
         getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
         ValueRange{runtimeContext, installStatus});
+    // A write-capable eval plan binds its owner revocation table before any
+    // VPI routine runs (IEEE 1800-2023 36.10.2, lrm-2023.txt:65187-65210), so
+    // the first intervention already transfers exactly its owners.
+    if (module.lookupSymbol<LLVM::GlobalOp>(evalOwnerRevocationName)) {
+      Value table = LLVM::AddressOfOp::create(builder, location, pointer,
+                                              evalOwnerRevocationName);
+      Value bindStatus =
+          LLVM::CallOp::create(
+              builder, location, TypeRange{i32},
+              getNativeRuntimeCallee(
+                  context, NativeRuntimeEntry::SchedulerBindOwnerRevocation),
+              ValueRange{runtimeContext, table})
+              .getResult();
+      LLVM::CallOp::create(
+          builder, location, TypeRange{},
+          getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
+          ValueRange{runtimeContext, bindStatus});
+    }
   }
   // The driver asks for the startup steps; they run before the root process
   // spawns (IEEE 1800-2023 36.10.2: VPI startup routines and cbEndOfCompile
@@ -1293,6 +1311,9 @@ LogicalResult makeSchedulerMain(ModuleOp module,
     declareNativeRuntime(module, NativeRuntimeEntry::SaifFinish);
   }
   declareNativeRuntime(module, NativeRuntimeEntry::SchedulerInstallAot);
+  if (module.lookupSymbol<LLVM::GlobalOp>(evalOwnerRevocationName))
+    declareNativeRuntime(module,
+                         NativeRuntimeEntry::SchedulerBindOwnerRevocation);
   declareNativeRuntime(module, NativeRuntimeEntry::SchedulerRunAot);
   if (requiresEventSnapshotFeature)
     declareNativeRuntime(module, NativeRuntimeEntry::EventSnapshotLinkAnchor);

@@ -25,9 +25,8 @@ void declareNativeRuntimeABI(ModuleOp module) {
        Entry::SchedulerStaticTransition, Entry::SchedulerStaticTransitionOwned,
        Entry::SchedulerStaticTransitionProjected,
        Entry::SchedulerHandoffPending, Entry::SchedulerRealTransition,
-       Entry::StaticSpecializationGuard, Entry::StaticSpecializationGuardRoots,
-       Entry::ObservedWriterGuard, Entry::ObservedWriterGuardCached,
-       Entry::StaticNbaSpecializationGuard});
+       Entry::StaticSpecializationGuard, Entry::ObservedWriterGuard,
+       Entry::ObservedWriterGuardCached, Entry::StaticNbaSpecializationGuard});
   bool guardedVisibility = false;
   module.walk([&](Operation *op) {
     guardedVisibility |=

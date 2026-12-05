@@ -39,6 +39,7 @@
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/IR/DataLayout.h"
 #include <functional>
+#include <map>
 #include <numeric>
 
 using namespace mlir;
@@ -6725,6 +6726,7 @@ FailureOr<bool> makeNativeEvalPlan(
   coordinatorPlan.handoffPredecessorMasks = handoffPredecessorMasks;
   SmallVector<SmallVector<uint32_t>> ownerGuardInputs;
   SmallVector<APInt> ownerFineIngress;
+  SmallVector<talos_rt_native_owner_root> ownerRoots;
   if (vpi.requiresPublicationGuards()) {
     coordinatorPlan.guardSubscriberActors = !vpi.allowsWrite();
     coordinatorPlan.cacheReadOwnerGuard =
@@ -6732,14 +6734,18 @@ FailureOr<bool> makeNativeEvalPlan(
         !stateLayout.retainContinuousHistory;
     ownerGuardInputs.resize(mergedFragments.size());
     ownerFineIngress.assign(mergedFragments.size(), APInt(ownerCount, 0));
-    // Index certificates once. Full VPI needs the same exact dependency
-    // sets as read-only VPI, but scanning the entire design for every owner
-    // makes preparation quadratic even when no foreign write ever occurs.
-    llvm::DenseMap<uint32_t, SmallVector<uint32_t, 1>> staticStatesByActor;
-    for (const auto &dependency : actorRoots)
-      if (!coordinatorPlan.guardSubscriberActors && dependency.static_state)
-        staticStatesByActor[dependency.actor_slot].push_back(
-            dependency.static_state);
+    // Index certificates once. Full VPI needs the exact root dependencies of
+    // each owner, but scanning the entire design for every owner makes
+    // preparation quadratic even when no foreign write ever occurs.
+    llvm::DenseMap<uint32_t, SmallVector<std::pair<uint32_t, uint32_t>, 1>>
+        rootsByActor;
+    if (!coordinatorPlan.guardSubscriberActors)
+      for (const auto &dependency : actorRoots)
+        if (dependency.static_state)
+          rootsByActor[dependency.actor_slot].emplace_back(
+              dependency.static_state,
+              dependency.flags &
+                  (TALOS_RT_STATIC_ROOT_READ | TALOS_RT_STATIC_ROOT_WRITE));
     SmallVector<SmallVector<uint32_t, 1>> actorsByBit(ownerCount);
     SmallVector<SmallVector<unsigned, 1>> ownersByBit(ownerCount);
     for (auto [owner, record] : llvm::enumerate(mergedFragments)) {
@@ -6756,6 +6762,7 @@ FailureOr<bool> makeNativeEvalPlan(
             ownerFineIngress[owner].setBit(entry.merged_bit);
       }
     for (auto [owner, record] : llvm::enumerate(mergedFragments)) {
+      // An owner executes its own actor and every member it subsumes.
       llvm::SmallDenseSet<uint32_t, 8> actors;
       actors.insert(record.actor_slot);
       const APInt &members = ownerSubsumptionMasks[owner];
@@ -6764,29 +6771,37 @@ FailureOr<bool> makeNativeEvalPlan(
           for (uint32_t actor :
                actorsByBit[word * 64 + llvm::countr_zero(bits)])
             actors.insert(actor);
-      bool unscoped = false;
-      for (uint32_t actor : actors) {
-        if (coordinatorPlan.guardSubscriberActors) {
-          ownerGuardInputs[owner].push_back(actor);
-          continue;
-        }
-        auto states = staticStatesByActor.find(actor);
-        if (states != staticStatesByActor.end())
-          llvm::append_range(ownerGuardInputs[owner], states->second);
-        unscoped |= unscopedActors.contains(actor);
+      if (coordinatorPlan.guardSubscriberActors) {
+        // A read plan guards each owner by the writers a client watches.
+        ownerGuardInputs[owner].assign(actors.begin(), actors.end());
+        llvm::sort(ownerGuardInputs[owner]);
+        continue;
       }
-      if (unscoped)
-        // The dirty-path query on an unmapped root rejects this owner;
-        // no whole-model root scan is needed for an incomplete certificate.
-        ownerGuardInputs[owner].push_back(UINT32_MAX);
-      llvm::sort(ownerGuardInputs[owner]);
-      ownerGuardInputs[owner].erase(std::unique(ownerGuardInputs[owner].begin(),
-                                                ownerGuardInputs[owner].end()),
-                                    ownerGuardInputs[owner].end());
+      // A write-capable plan revokes the owner when one of its roots is
+      // disturbed. An incomplete source summary may touch any root: one
+      // UNSCOPED row stands for all of them, and every disturbance revokes
+      // the owner.
+      if (llvm::any_of(actors, [&](uint32_t actor) {
+            return unscopedActors.contains(actor);
+          })) {
+        ownerRoots.push_back({static_cast<uint32_t>(owner), 0,
+                              TALOS_RT_STATIC_ROOT_UNSCOPED, 0});
+        continue;
+      }
+      std::map<uint32_t, uint32_t> access;
+      for (uint32_t actor : actors)
+        for (auto [root, flags] : rootsByActor.lookup(actor))
+          access[root] |= flags;
+      // Every certified root row carries its direction (NativePlanning.cpp).
+      for (auto [root, flags] : access)
+        ownerRoots.push_back({static_cast<uint32_t>(owner), root, flags, 0});
     }
     coordinatorPlan.writableVPI = true;
     coordinatorPlan.ownerGuardInputs = ownerGuardInputs;
     coordinatorPlan.ownerFineIngress = ownerFineIngress;
+    coordinatorPlan.ownerRoots = ownerRoots;
+    coordinatorPlan.ownerRevocationSize =
+        getNativeOwnerRevocationSize(dataLayout);
   }
   // Body rewriting is complete: retain the existing ranked cost decisions,
   // then freeze exact group proof domains before emitting their helpers and

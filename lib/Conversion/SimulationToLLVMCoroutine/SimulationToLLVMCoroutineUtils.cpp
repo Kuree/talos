@@ -83,6 +83,17 @@ uint64_t getNativeSchedulePlanSize(const llvm::DataLayout &dataLayout) {
   return dataLayout.getTypeAllocSize(type).getFixedValue();
 }
 
+uint64_t getNativeOwnerRevocationSize(const llvm::DataLayout &dataLayout) {
+  llvm::LLVMContext context;
+  auto *i32 = llvm::Type::getInt32Ty(context);
+  auto *i64 = llvm::Type::getInt64Ty(context);
+  auto *pointer = llvm::PointerType::get(context, 0);
+  auto *type =
+      llvm::StructType::get(context, {i32, i32, pointer, i64, pointer, pointer,
+                                      i32, i32, pointer, pointer});
+  return dataLayout.getTypeAllocSize(type).getFixedValue();
+}
+
 namespace {
 // A sparse lattice on the queried SSA/CFG slice: bottom -> constant -> unknown.
 // Dependencies are registered with MLIR's solver. Diamonds and cycles share
