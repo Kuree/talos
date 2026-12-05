@@ -103,6 +103,11 @@ void checkPrimitiveDefinitions(llvm::ArrayRef<Primitive> expected,
     DefinitionBindingView row(image.data() + offset);
     if (unpackTableIndexKind(row.getSourceIndexAndTable()) != TableKind::Object)
       continue;
+    DefinitionView definition(image.data() + directory.getDefinitionOffset() +
+                              row.getDefinition() * DefinitionLayout.size);
+    if (definition.getVPIKind() != vpiGate &&
+        definition.getVPIKind() != vpiSwitch)
+      continue;
     ++primitiveBindings;
     if (!firstBinding)
       firstBinding = offset;

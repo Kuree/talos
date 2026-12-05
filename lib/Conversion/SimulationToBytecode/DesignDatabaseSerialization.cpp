@@ -957,7 +957,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
                                       VPIObjectRepresentation::StaticImage) &&
            (primitiveTerminal || reference ||
             !findVPIValuePolicy(anchor.getVpiKind()) ||
-            anchor.getImmutableValueAttr()) &&
+            anchor.getImmutableValueAttr() ||
+            sim::get<sim::metadata::VpiUdpRow>(anchor)) &&
            !indexed && !hasSemanticShape && !semanticIdentity &&
            !specializedOwner);
       uint16_t staticFlags =
@@ -3207,6 +3208,15 @@ SmallVector<uint8_t> serializeDesignDatabase(
             }
           }
         }
+        continue;
+      }
+      if (source.vpiKind == uint32_t(VPIObjectKind::UdpDefn) &&
+          target.vpiKind == uint32_t(VPIObjectKind::Initial)) {
+        if (failed(addRelation(anchor, source.table, source.index,
+                               source.vpiKind, target.vpiKind,
+                               VPITraversalMode::Handle, target.table,
+                               target.index, target.vpiKind)))
+          return {};
         continue;
       }
       if (target.vpiKind == static_cast<uint32_t>(VPIObjectKind::PrimTerm)) {
@@ -5929,6 +5939,43 @@ SmallVector<uint8_t> serializeDesignDatabase(
       frozenValueBindings.push_back({packedSource, *value});
     }
     for (auto anchor : anchors) {
+      auto row = sim::get<sim::metadata::VpiUdpRow>(anchor);
+      if (!row)
+        continue;
+      auto owner = anchorsBySymbol.lookup(anchor.getParentAttr().getValue());
+      uint32_t packedOwner = 0, packedEntry = 0;
+      auto ownerRef = anchorRefs.lookup(owner);
+      auto entryRef = anchorRefs.lookup(anchor);
+      if (!tryPackTableIndex(ownerRef.table, ownerRef.index, packedOwner) ||
+          !tryPackTableIndex(entryRef.table, entryRef.index, packedEntry) ||
+          !definitionForSource.count(packedOwner)) {
+        anchor.emitOpError(
+            "UDP table entry requires a bound source definition");
+        return {};
+      }
+      auto definition =
+          definitions[definitionForSource.lookup(packedOwner)].declaration;
+      bool sequential =
+          definition.getPrimitiveType() == vpiSequentialUdpPrimitive;
+      if (uint64_t(row.size()) !=
+          *owner.getPrimitiveInputCount() + 1 + sequential) {
+        anchor.emitOpError("UDP row size disagrees with the source definition");
+        return {};
+      }
+      SmallVector<uint8_t> payload;
+      for (uint16_t symbol : row.asArrayRef()) {
+        payload.push_back(symbol >> 8);
+        payload.push_back(symbol & 0xff);
+      }
+      auto value = internFrozenBytes(anchor,
+                                     uint32_t(FrozenValueKind::UdpTableEntry) |
+                                         (sequential ? udpTableSequential : 0),
+                                     payload.size() * 8, payload, {});
+      if (!value)
+        return {};
+      frozenValueBindings.push_back({packedEntry, *value});
+    }
+    for (auto anchor : anchors) {
       auto timing =
           anchor->getAttrOfType<sim::VPIPathTimingAttr>("vpi_path_timing");
       if (!timing)
@@ -6890,6 +6937,14 @@ SmallVector<uint8_t> serializeDesignDatabase(
         if (failed(addFixedProperty(operation, packedSource, exactKind, 2,
                                     member.getDebugNameAttr())))
           return failure();
+      if (auto row = sim::get<sim::metadata::VpiUdpRow>(operation)) {
+        constexpr uint32_t vpiSizeSelector = 4;
+        auto count = IntegerAttr::get(IntegerType::get(design.getContext(), 32),
+                                      row.size());
+        if (failed(addFixedProperty(operation, packedSource, exactKind,
+                                    vpiSizeSelector, count)))
+          return failure();
+      }
       // Most declaration names are the final hierarchy component. Keep a
       // sparse exact override only when that legacy derivation loses an
       // authoritative identifier (for example an escaped dotted name).

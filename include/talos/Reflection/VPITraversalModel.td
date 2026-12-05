@@ -411,7 +411,7 @@ def StatementRepresentationObjects
     : VPIObjectSet<"StatementRepresentationObjects", [], [StatementFamily]>;
 def StaticImageRepresentationObjects
     : VPIObjectSet<"StaticImageRepresentationObjects",
-                   [Package, ClockingBlock, GenScope, ModuleArray,
+                   [Package, ClockingBlock, GenScope, Initial, ModuleArray,
                     InterfaceArray, ProgramArray, GenScopeArray, InterconnectArray],
                    [DeclarationFamily, ExpressionFamily, TypespecFamily,
                     PrimitiveFamily, TimingFamily, AssertionFamily,
@@ -622,7 +622,7 @@ def StructuralSizeProperty : VPIProperty<"vpiSize", 4, IntegerProperty,
   "37.35; 37.36; 37.41; 37.59; 37.85", StaticProperty,
   DeniedWhenProtected, 0, DynamicSizePropertyObjects,
   ProtectedExpressionSizeObjects, DerivedProperty,
-  VPIObjectSet<"VoidFunctionSizeProperties", [Function]>,
+  VPIObjectSet<"FixedStructuralSizeObjects", [Function, TableEntry]>,
   DynamicSizePropertyObjects>;
 def StructuralPackedProperty : VPIProperty<"vpiPacked", 630,
   BooleanProperty, PackedPropertyObjects, "37.18; 37.24; 37.25; 37.26">;
@@ -821,7 +821,7 @@ def DefNameProperty : VPIProperty<"vpiDefName", 9, StringProperty,
   NoPropertyObjects, DerivedProperty,
   VPIObjectSet<"FixedDefinitionNameObjects", [Package, InterfaceTypespec]>,
   NoPropertyObjects, VPIObjectSet<"SharedDefinitionNameObjects",
-               [Module, Interface, Program, Gate, Switch]>>;
+               [Module, Interface, Program, Gate, Switch, Udp, UdpDefn]>>;
 def ProtectedProperty : VPIProperty<"vpiProtected", 10, BooleanProperty,
   ProtectedLegacyObjects, "37.10; 37.36; 37.85">;
 def DefNetTypeProperty : VPIProperty<"vpiDefNetType", 13, IntegerProperty,
@@ -938,7 +938,7 @@ def PrimTypeProperty : VPIProperty<"vpiPrimType", 33, IntegerProperty,
   PrimitiveDefinitionObjects, "37.35; 37.36", StaticProperty,
   DeniedWhenProtected, 1, NoPropertyObjects, NoPropertyObjects, DerivedProperty,
   NoPropertyObjects, NoPropertyObjects,
-  VPIObjectSet<"SharedPrimitiveDefinitionObjects", [Gate, Switch]>>;
+  VPIObjectSet<"SharedPrimitiveDefinitionObjects", [Gate, Switch, Udp, UdpDefn]>>;
 
 // Built-in definitions preserve the standard subtype and source spelling once.
 class VPIBuiltinPrimitive<int value_, string apiName_, string sourceName_,
@@ -1369,7 +1369,8 @@ def StaticImageObjects
            ClassDefn, Extends, Constraint, Modport, Task, FuncCall, TaskCall,
            MethodFuncCall, MethodTaskCall, SysFuncCall, SysTaskCall, Function,
            ClockingBlock, GenScope, PropertyDecl, SequenceDecl, Gate, Switch,
-           Udp, PrimTerm, NamedEvent, ModuleArray, InterfaceArray, ProgramArray,
+           Udp, UdpDefn, PrimTerm, NamedEvent, ModuleArray, InterfaceArray,
+           ProgramArray,
            GateArray, SwitchArray, UdpArray, NamedEventArray, GenScopeArray,
            InterconnectArray, LongIntTypespec, ShortRealTypespec, ByteTypespec,
            ShortIntTypespec, IntTypespec, ClassTypespec, StringTypespec,

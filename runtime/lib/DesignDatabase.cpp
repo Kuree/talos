@@ -6469,7 +6469,8 @@ bool validateDatabaseImpl(const Database &database) {
              : name.empty() && !unnamedTypespec && !unnamedInheritance &&
                    !primitive && !unnamedAssertion &&
                    !(kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT &&
-                     intrinsicKind == uint32_t(VPIKind::ClockingBlock))))
+                     (intrinsicKind == uint32_t(VPIKind::ClockingBlock) ||
+                      intrinsicKind == uint32_t(VPIKind::UdpDefn)))))
       return false;
     if (kind == TALOS_RT_DESIGN_RECORD_SCOPE) {
       const bool generated = (caps & TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR) != 0;
@@ -6524,7 +6525,8 @@ bool validateDatabaseImpl(const Database &database) {
         bool scalarPrimitive =
             intrinsicKind == static_cast<uint32_t>(VPIKind::Gate) ||
             intrinsicKind == static_cast<uint32_t>(VPIKind::Switch) ||
-            intrinsicKind == static_cast<uint32_t>(VPIKind::Udp);
+            intrinsicKind == static_cast<uint32_t>(VPIKind::Udp) ||
+            intrinsicKind == static_cast<uint32_t>(VPIKind::UdpDefn);
         uint64_t actor = read64(record + 80);
         if (actor) {
           if (intrinsicKind != uint32_t(VPIKind::Gate) ||
@@ -8873,6 +8875,38 @@ bool validateDatabaseImpl(const Database &database) {
       if (reserved || payloadSize > UINT64_MAX / 8 ||
           bitWidth != payloadSize * 8)
         return false;
+    } else if (isVPIUdpTableEntry(kindAndFlags)) {
+      bool sequential = kindAndFlags & udpTableSequential;
+      if (reserved || payloadSize % 2 || payloadSize / 2 > INT32_MAX ||
+          payloadSize < (sequential ? 6u : 4u) || bitWidth != payloadSize * 8)
+        return false;
+      unsigned transitions = 0;
+      for (uint64_t i = 0; i < payloadSize; i += 2) {
+        uint8_t first = payload[i], second = payload[i + 1];
+        auto level = [](uint8_t ch) {
+          return ch == '0' || ch == '1' || ch == 'x' || ch == 'X';
+        };
+        auto pattern = [&](uint8_t ch) {
+          return level(ch) || ch == '?' || ch == 'b' || ch == 'B';
+        };
+        if (i + 2 == payloadSize) {
+          if (second || !(level(first) || (sequential && first == '-')))
+            return false;
+        } else if (sequential && i + 4 == payloadSize) {
+          if (second || !pattern(first))
+            return false;
+        } else if (second) {
+          if (!sequential || !pattern(first) || !pattern(second) ||
+              ++transitions > 1)
+            return false;
+        } else if (!pattern(first)) {
+          if (!sequential ||
+              std::string_view("*rRfFpPnN").find(first) ==
+                  std::string_view::npos ||
+              ++transitions > 1)
+            return false;
+        }
+      }
     } else if (isVPIPathTiming(kindAndFlags)) {
       if (reserved ||
           !validPathTimingPayload(payload, kindAndFlags, bitWidth, payloadSize))
@@ -8980,6 +9014,14 @@ bool validateDatabaseImpl(const Database &database) {
     const uint8_t *record = database.data + database.frozenValues +
                             uint64_t{valueIndex} * kFrozenValueSize;
     uint32_t kindAndFlags = read32(record);
+    if (objectKind == VPIObjectKind::TableEntry ||
+        isVPIUdpTableEntry(kindAndFlags)) {
+      if (objectKind != VPIObjectKind::TableEntry ||
+          !isStaticObjectOffset(database, objectOffset) ||
+          !isVPIUdpTableEntry(kindAndFlags))
+        return false;
+      continue;
+    }
     if (objectKind == VPIObjectKind::ModPath || isVPIPathTiming(kindAndFlags)) {
       if (objectKind != VPIObjectKind::ModPath ||
           !isStaticObjectOffset(database, objectOffset) ||
@@ -9640,19 +9682,21 @@ bool validateDatabaseImpl(const Database &database) {
     bool primitive = kind == static_cast<uint16_t>(Kind::Gate) ||
                      kind == static_cast<uint16_t>(Kind::Switch);
     using namespace talos::reflection;
+    bool udp = kind == uint16_t(Kind::UdpDefn);
     const auto *primitiveType =
         primitive ? findVPIBuiltinPrimitive(flags) : nullptr;
     uint16_t netType = definitionDefaultNetType(flags);
     uint16_t drive = definitionUnconnectedDrive(flags);
-    if ((primitive
-             ? !primitiveType || primitiveType->objectKind != kind ||
-                   file != 0 || line != 0 || memberCount != 0 ||
-                   relationCount != 0
-             : !vpiObjectSetContains(VPIObjectSetID::DefinitionInstanceObjects,
-                                     kind) ||
-                   (flags & ~definitionDirectiveMask) ||
-                   (netType && !findVPIIntegerPropertyValue(13, netType)) ||
-                   (drive && !findVPIIntegerPropertyValue(14, drive))) ||
+    if ((primitive ? !primitiveType || primitiveType->objectKind != kind ||
+                         file != 0 || line != 0 || memberCount != 0 ||
+                         relationCount != 0
+         : udp ? !isVPIUdpPrimitive(flags) || file || line || memberCount ||
+                     relationCount
+               : !vpiObjectSetContains(
+                     VPIObjectSetID::DefinitionInstanceObjects, kind) ||
+                     (flags & ~definitionDirectiveMask) ||
+                     (netType && !findVPIIntegerPropertyValue(13, netType)) ||
+                     (drive && !findVPIIntegerPropertyValue(14, drive))) ||
         name == 0 || line > INT32_MAX || (file == 0) != (line == 0) ||
         (memberCount != 0 && firstMember != nextDefinitionMember) ||
         firstMember > database.definitionMemberCount ||
@@ -10010,13 +10054,16 @@ bool validateDatabaseImpl(const Database &database) {
         uint64_t{sourceIndex} * (primitive ? kObjectSize : kScopeSize);
     const uint8_t *definition = database.data + database.definitions +
                                 uint64_t{definitionIndex} * kDefinitionSize;
+    using Kind = talos::reflection::VPIObjectKind;
+    uint32_t sourceKind = recordVPIKind(source);
+    uint32_t definitionKind = read16(definition);
+    bool udpInstance = sourceKind == uint32_t(Kind::Udp) &&
+                       definitionKind == uint32_t(Kind::UdpDefn);
     if (primitive &&
         (recordKind(source) != TALOS_RT_DESIGN_RECORD_STATIC_OBJECT ||
-         (recordVPIKind(source) !=
-              static_cast<uint32_t>(talos::reflection::VPIObjectKind::Gate) &&
-          recordVPIKind(source) !=
-              static_cast<uint32_t>(
-                  talos::reflection::VPIObjectKind::Switch)) ||
+         (sourceKind != uint32_t(Kind::Gate) &&
+          sourceKind != uint32_t(Kind::Switch) &&
+          sourceKind != uint32_t(Kind::UdpDefn) && !udpInstance) ||
          specializationIndex != UINT32_MAX))
       return false;
     uint32_t memberCount = read32(definition + 20);
@@ -10033,7 +10080,7 @@ bool validateDatabaseImpl(const Database &database) {
         endpointCount >
             database.definitionMemberEndpointCount - firstMemberEndpoint)
       return false;
-    if (recordVPIKind(source) != read16(definition))
+    if (sourceKind != definitionKind && !udpInstance)
       return false;
     if (specializationIndex == UINT32_MAX && read32(definition + 20) != 0)
       return false;

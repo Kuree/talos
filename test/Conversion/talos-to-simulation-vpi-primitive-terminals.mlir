@@ -11,6 +11,7 @@
 module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", llvm.target_triple = "x86_64-unknown-linux-gnu"} {
   talos.sv.symbol.definition @top_def <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 1 : i64}> {}
   talos.sv.symbol.definition @other_def <{definition_kind = 0 : i32, hierarchical_name = "other", name = "other", node_id = 2 : i64}> {}
+  talos.sv.symbol.primitive @myudp <{hierarchical_name = "myudp", name = "myudp", node_id = 52 : i64}> attributes {udp_metadata = {name = "myudp", port_names = ["out", "a"], port_directions = array<i64: 1, 0>, is_sequential = false, is_edge_sensitive = false, table_inputs = ["0", "1"], table_states = array<i64: 0, 0>, table_outputs = array<i64: 48, 49>, table_edges = array<i64: 0, 0>}, simulation.vpi_udp_rows = [array<i16: 12288, 12288>, array<i16: 12544, 12544>]} {}
   talos.sv.symbol.root @root <{hierarchical_name = "\\$root ", name = "$root", node_id = 3 : i64}> {
     talos.sv.symbol.instance @top_i <{hierarchical_name = "top", name = "top", is_uninstantiated = false, referenced_path = "top", referenced_symbol = @top_def, node_id = 4 : i64}> {
       talos.sv.symbol.instance_body @top_body <{hierarchical_name = "top", name = "top", node_id = 5 : i64}> {
@@ -54,7 +55,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
         talos.sv.expression.named_value <{referenced_path = "top.y", referenced_symbol = @root::@top_i::@top_body::@y, semantic_type = !logic, node_id = 36 : i64}> attributes {is_signed = false} {}
         talos.sv.expression.named_value <{referenced_path = "top.a", referenced_symbol = @root::@top_i::@top_body::@a, semantic_type = !logic, node_id = 37 : i64}> attributes {is_signed = false} {}
       }
-      talos.sv.symbol.primitive_instance @u <{hierarchical_name = "top.u", name = "u", node_id = 38 : i64}> attributes {primitive_name = "myudp", time_unit_fs = 1000000 : i64, time_precision_fs = 1000000 : i64, udp_metadata = {name = "myudp", port_names = ["out", "a"], port_directions = array<i64: 1, 0>, is_sequential = false, is_edge_sensitive = false, table_inputs = ["0", "1"], table_states = array<i64: 0, 0>, table_outputs = array<i64: 48, 49>, table_edges = array<i64: 0, 0>}} {
+      talos.sv.symbol.primitive_instance @u <{hierarchical_name = "top.u", name = "u", node_id = 38 : i64}> attributes {primitive_name = "myudp", time_unit_fs = 1000000 : i64, time_precision_fs = 1000000 : i64, udp_metadata = {name = "myudp", port_names = ["out", "a"], port_directions = array<i64: 1, 0>, is_sequential = false, is_edge_sensitive = false, table_inputs = ["0", "1"], table_states = array<i64: 0, 0>, table_outputs = array<i64: 48, 49>, table_edges = array<i64: 0, 0>}, simulation.vpi_udp_definition = @myudp} {
         talos.sv.expression.assignment <{assignment_kind = 0 : i32, semantic_type = !logic, node_id = 39 : i64}> attributes {is_signed = false} {
           talos.sv.expression.named_value <{referenced_path = "top.uout", referenced_symbol = @root::@top_i::@top_body::@uout, semantic_type = !logic, node_id = 40 : i64}> attributes {is_signed = false} {}
           talos.sv.expression.empty_argument <{semantic_type = !logic, node_id = 41 : i64}> {}

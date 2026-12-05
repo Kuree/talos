@@ -17986,6 +17986,60 @@ void cacheValueRead(__vpiHandle *handle,
   read.ready = true;
 }
 
+static void readUdpTableEntry(__vpiHandle *handle, p_vpi_value destination) {
+  using namespace talos::reflection;
+  VPIFrozenValue row{};
+  if (talos_rt_cached_vpi_frozen_value(handle->owner->context, handle->cursor,
+                                       &row) != TALOS_RT_OK ||
+      !isVPIUdpTableEntry(row.kindAndFlags)) {
+    setError(handle->owner, "UDP table entry has no authored row", vpiInternal);
+    return;
+  }
+  size_t symbols = row.payloadSize / 2;
+  TALOS_RT_TRY {
+    if (destination->format == vpiStringVal) {
+      auto &text = handle->owner->valueStringScratch;
+      text.clear();
+      // LRM 56916–56922 and 72223–72237 describe the fields and show
+      // decompiled rows without whitespace or a terminating semicolon.
+      bool sequential = row.kindAndFlags & udpTableSequential;
+      size_t inputs = symbols - (sequential ? 2 : 1);
+      for (size_t index = 0; index < symbols; ++index) {
+        if (index >= inputs)
+          text.push_back(':');
+        char first = row.payload[index * 2];
+        char second = row.payload[index * 2 + 1];
+        if (second)
+          text.push_back('(');
+        text.push_back(first);
+        if (second) {
+          text.push_back(second);
+          text.push_back(')');
+        }
+      }
+      destination->value.str = text.data();
+    } else {
+      // LRM 72081–72087 and 72232–72237. Four two-byte symbols fit
+      // in each vector word pair, most-significant pair first.
+      constexpr size_t symbolsPerVector = 4;
+      auto &vector = handle->owner->vectorScratch;
+      vector.assign((symbols - 1) / symbolsPerVector + 1, {});
+      for (size_t index = 0; index < symbols; ++index) {
+        size_t slot = index % symbolsPerVector;
+        auto &word = vector[index / symbolsPerVector];
+        auto &plane = slot < 2 ? word.aval : word.bval;
+        uint32_t symbol =
+            udpTableSymbol(row.payload[index * 2], row.payload[index * 2 + 1]);
+        plane |= symbol << (slot % 2 == 0 ? 16 : 0);
+      }
+      destination->value.vector = vector.data();
+    }
+  }
+  TALOS_RT_CATCH_ALL {
+    setError(handle->owner, "could not format UDP table entry", vpiSystem);
+  }
+}
+
 extern "C" TALOS_VPI_EXPORT void vpi_get_value(vpiHandle opaque,
                                                p_vpi_value destination) {
   VPICallScope vpiCallScope;
@@ -18087,6 +18141,10 @@ extern "C" TALOS_VPI_EXPORT void vpi_get_value(vpiHandle opaque,
         !valueRequirementsSatisfied(handle, source, *source.policy))))
     return;
   const PLI_INT32 exactType = static_cast<PLI_INT32>(source.exactType);
+  if (exactType == vpiTableEntry) {
+    readUdpTableEntry(handle, destination);
+    return;
+  }
   VPIFrozenValue immutableValue{};
   bool immutableString =
       (exactType == vpiAttribute || exactType == vpiSpecParam) &&

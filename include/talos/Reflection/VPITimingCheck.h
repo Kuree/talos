@@ -3,6 +3,8 @@
 #ifndef TALOS_REFLECTION_VPITIMINGCHECK_H
 #define TALOS_REFLECTION_VPITIMINGCHECK_H
 
+#include "talos/Reflection/DesignReflection.h"
+
 #include <cstdint>
 
 namespace talos::reflection {
@@ -61,7 +63,8 @@ constexpr unsigned vpiTimingCheckNotifierOrdinal(uint16_t flags) {
 
 // One signed tick per effective limit. When all three distinct banks are
 // retained, two flag bits identify the active corner (one-based).
-inline constexpr uint32_t timingCheckLimitsKind = 7;
+inline constexpr uint32_t timingCheckLimitsKind =
+    uint32_t(FrozenValueKind::TimingCheckLimits);
 inline constexpr unsigned timingCheckActiveShift = 8;
 inline constexpr uint32_t timingCheckActiveMask = 3u << timingCheckActiveShift;
 inline constexpr uint32_t timingCheckLimitsInvariant = 1u << 10;
@@ -86,7 +89,8 @@ constexpr bool vpiTimingCheckSupportsWrite(uint32_t type) {
   // Nochange and skew timers retain history/deadlines in their original window.
   return vpiTimingCheckLayout(type) && type != 7 && type != 9 && type != 12;
 }
-inline constexpr uint32_t primitiveTimingKind = 8;
+inline constexpr uint32_t primitiveTimingKind =
+    uint32_t(FrozenValueKind::PrimitiveTiming);
 inline constexpr uint32_t delayBankFlags =
     timingCheckActiveMask | timingCheckLimitsInvariant |
     timingCheckWritePhaseMask | timingCheckWriteAllCorners;

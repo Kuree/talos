@@ -15,8 +15,8 @@
 // with its answer count and first VPI error; diff it before and after a change
 // to see which query moved.
 
-// Today: UDP definitions and ref objs are not reachable (IEEE 1800-2023
-// 37.15, 37.36). The generate scope array contributes two generated scopes,
+// The UDP definition contributes three IO declarations and three table rows
+// (LRM 68864–68891). The generate scope array contributes two generated scopes,
 // their indices and their local genvar parameters (37.85).
 // Array-net iteration reaches every element and its bits and indices (37.16).
 
@@ -75,7 +75,7 @@ module top;
   initial #3 vpi_object_model_audit();
 endmodule
 
-// CHECK: null objects=1 properties=3/5 relations=3/12 answers=6
+// CHECK: null objects=1 properties=3/5 relations=4/12 answers=7
 // CHECK-NEXT: vpiConstant objects=126 properties=8/10 relations=3/5 answers=915
 // CHECK-NEXT: vpiContAssign objects=7 properties=8/8 relations=4/6 answers=81
 // CHECK-NEXT: vpiDelayControl objects=2 properties=5/6 relations=3/5 answers=16
@@ -83,7 +83,7 @@ endmodule
 // CHECK-NEXT: vpiFunction objects=1 properties=17/19 relations=3/27 answers=20
 // CHECK-NEXT: vpiGate objects=1 properties=14/14 relations=3/6 answers=17
 // CHECK-NEXT: vpiInitial objects=2 properties=5/5 relations=4/5 answers=17
-// CHECK-NEXT: vpiIODecl objects=15 properties=11/11 relations=8/10 answers=229
+// CHECK-NEXT: vpiIODecl objects=18 properties=11/11 relations=9/10 answers=268
 // CHECK-NEXT: vpiModule objects=4 properties=23/27 relations=24/52 answers=135
 // CHECK-NEXT: vpiNet objects=19 properties=27/28 relations=18/24 answers=658
 // CHECK-NEXT: vpiNetBit objects=14 properties=25/28 relations=10/21 answers=466
@@ -96,8 +96,10 @@ endmodule
 // CHECK-NEXT: vpiPrimTerm objects=6 properties=7/7 relations=2/4 answers=54
 // CHECK-NEXT: vpiReg objects=4 properties=21/24 relations=12/24 answers=117
 // CHECK-NEXT: vpiRegBit objects=6 properties=21/24 relations=8/20 answers=166
+// CHECK-NEXT: vpiTableEntry objects=3 properties=6/6 relations=0/1 answers=18
 // CHECK-NEXT: vpiTimeQueue objects=2 properties=3/3 relations=0/1 answers=6
-// CHECK-NEXT: vpiUdp objects=1 properties=10/14 relations=2/7 answers=12
+// CHECK-NEXT: vpiUdp objects=1 properties=12/14 relations=3/7 answers=15
+// CHECK-NEXT: vpiUdpDefn objects=1 properties=9/9 relations=2/3 answers=11
 // CHECK-NEXT: vpiModuleArray objects=1 properties=8/8 relations=6/8 answers=14
 // CHECK-NEXT: vpiNetArray objects=1 properties=25/28 relations=6/22 answers=31
 // CHECK-NEXT: vpiRange objects=18 properties=6/6 relations=2/2 answers=142
@@ -111,7 +113,7 @@ endmodule
 // CHECK-NEXT: vpiIntTypespec objects=18 properties=5/6 relations=1/2 answers=82
 // CHECK-NEXT: vpiIntegerTypespec objects=2 properties=5/6 relations=1/2 answers=12
 // CHECK-NEXT: vpiBitTypespec objects=2 properties=4/7 relations=5/6 answers=14
-// CHECK-NEXT: vpiLogicTypespec objects=70 properties=6/7 relations=5/6 answers=544
+// CHECK-NEXT: vpiLogicTypespec objects=73 properties=6/7 relations=5/6 answers=562
 // CHECK-NEXT: vpiArrayTypespec objects=1 properties=6/7 relations=5/7 answers=11
 // CHECK-NEXT: vpiInterfaceTypespec objects=2 properties=7/8 relations=2/4 answers=17
 // CHECK-NEXT: audit end

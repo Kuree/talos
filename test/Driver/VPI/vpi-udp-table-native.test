@@ -1,0 +1,10 @@
+// RUN: %target_clang %target_pic -c %S/Inputs/vpi-udp-table.c -I%resource_dir/include -o %t.o
+// RUN: talos --std=1800-2023 --top=top --vpi=read -O1 --execution-tier=native %S/Inputs/vpi-udp-table.sv %t.o -o %t.exe
+// RUN: %t.exe | FileCheck %s --match-full-lines
+
+// CHECK: initial output=0
+// CHECK-NEXT: 0:0
+// CHECK-NEXT: 1:1
+// CHECK-NEXT: (01)1??:?:1
+// CHECK-NEXT: (x?)???:?:-
+// CHECK-NEXT: edge output=1 resolved net=0

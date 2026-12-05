@@ -729,6 +729,10 @@ using VpiTimingCheckHasNotifier =
     TalosSimulationDialect::VpiTimingCheckHasNotifierAttrHelper;
 using VpiTimingCheckWritePolicy =
     TalosSimulationDialect::VpiTimingCheckWritePolicyAttrHelper;
+using VpiUdpDefinition = TalosSimulationDialect::VpiUdpDefinitionAttrHelper;
+using VpiUdpRows = TalosSimulationDialect::VpiUdpRowsAttrHelper;
+using VpiUdpInitial = TalosSimulationDialect::VpiUdpInitialAttrHelper;
+using VpiUdpRow = TalosSimulationDialect::VpiUdpRowAttrHelper;
 using VpiLocal = TalosSimulationDialect::VpiLocalAttrHelper;
 using VpiDeclaredType = TalosSimulationDialect::VpiDeclaredTypeAttrHelper;
 using VpiIODirection = TalosSimulationDialect::VpiIoDirectionAttrHelper;

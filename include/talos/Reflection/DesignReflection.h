@@ -272,7 +272,26 @@ enum class FrozenValueKind : uint8_t {
   Real = 4,
   String = 5,
   PathTiming = 6,
+  TimingCheckLimits = 7,
+  PrimitiveTiming = 8,
+  UdpTableEntry = 9,
 };
+
+// An authored symbol occupies two ASCII bytes. The second byte is zero
+// for a simple field and carries the destination state for a transition.
+inline constexpr uint16_t udpTableSymbol(uint8_t first, uint8_t second = 0) {
+  return uint16_t(first) << 8 | second;
+}
+inline constexpr uint32_t udpTableSequential = UINT32_C(1) << 8;
+inline constexpr bool isVPIUdpTableEntry(uint32_t kindAndFlags) {
+  return (kindAndFlags & ~udpTableSequential) ==
+         uint32_t(FrozenValueKind::UdpTableEntry);
+}
+inline constexpr uint32_t vpiSequentialUdpPrimitive = 27;
+inline constexpr uint32_t vpiCombinationalUdpPrimitive = 28;
+inline constexpr bool isVPIUdpPrimitive(uint32_t type) {
+  return type == vpiSequentialUdpPrimitive || type == vpiCombinationalUdpPrimitive;
+}
 
 // PathTiming holds one bank of signed 64-bit design precision ticks followed
 // by the optional reject and error banks. BitWidth records one bank's width.

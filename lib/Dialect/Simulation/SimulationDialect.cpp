@@ -884,6 +884,8 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::VpiTimingCheckLimitCorners, metadata::VpiTimingCheckHasNotifier,
       metadata::VpiTimingCheckWritePolicy, metadata::VpiLocal,
       metadata::VpiDeclaredType, metadata::VpiIODirection,
+      metadata::VpiUdpDefinition, metadata::VpiUdpRows,
+      metadata::VpiUdpInitial, metadata::VpiUdpRow,
       metadata::VpiEnumTypespec,
       metadata::VpiStringConstant, metadata::VpiExpressionMemberIndex,
       metadata::VpiFrameInstrumentation, metadata::VpiAutomatic,

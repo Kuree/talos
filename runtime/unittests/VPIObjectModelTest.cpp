@@ -1914,8 +1914,9 @@ TEST(VPIObjectModel, ObjectRepresentationsExhaustivelyMatchIndependentOracle) {
          family(VPIObjectFamily::Assertion) ||
          family(VPIObjectFamily::Variable) ||
          listed(value,
-                {vpiPackage, vpiClockingBlock, vpiGenScope, vpiModuleArray,
-                 vpiInterfaceArray, vpiProgramArray, vpiGenScopeArray,
+                {vpiPackage, vpiClockingBlock, vpiGenScope, vpiInitial,
+                 vpiModuleArray, vpiInterfaceArray, vpiProgramArray,
+                 vpiGenScopeArray,
                  vpiNamedEvent, vpiNamedEventArray, vpiInterconnectArray})) &&
         !listed(value, {vpiPort, vpiInterModPath, vpiImmediateAssert,
                         vpiImmediateAssume, vpiImmediateCover, vpiExpectStmt,
@@ -2370,7 +2371,9 @@ TEST(VPIObjectModel, PropertyRealizationIsCompleteAndImageEquivalent) {
         descriptor.property == vpiModPathHasIfNone ||
         descriptor.property == vpiQualifier)
       expected = PropertyRealization::FixedImage;
-    if (descriptor.sourceType == vpiFunction && descriptor.property == vpiSize)
+    if ((descriptor.sourceType == vpiFunction ||
+         descriptor.sourceType == vpiTableEntry) &&
+        descriptor.property == vpiSize)
       expected = PropertyRealization::FixedImage;
     if ((descriptor.sourceType == vpiPrimTerm ||
          descriptor.sourceType == vpiPathTerm ||
@@ -2442,7 +2445,9 @@ TEST(VPIObjectModel, PropertyRealizationIsCompleteAndImageEquivalent) {
                                descriptor.property == vpiUnconnDrive))
       expected = PropertyRealization::DefinitionImage;
     if ((descriptor.sourceType == vpiGate ||
-         descriptor.sourceType == vpiSwitch) &&
+         descriptor.sourceType == vpiSwitch ||
+         descriptor.sourceType == vpiUdp ||
+         descriptor.sourceType == vpiUdpDefn) &&
         (descriptor.property == vpiDefName ||
          descriptor.property == vpiPrimType))
       expected = PropertyRealization::DefinitionImage;

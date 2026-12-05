@@ -997,15 +997,15 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
               return value.getUInt();
       return {};
     };
-    auto retainSubtype = [](ArityProof &proof, uint32_t kind,
-                            uint32_t subtype) {
-      const auto *primitive = reflection::findVPIBuiltinPrimitive(subtype);
-      if (kind != uint32_t(Kind::Udp) &&
-          (!primitive || primitive->objectKind != kind))
-        return;
+    auto retainArity = [](ArityProof &proof, unsigned limit) {
       ++proof.typedMembers;
-      proof.limit = std::min(
-          proof.limit, reflection::vpiPrimitiveDelayMaxArity(kind, subtype));
+      proof.limit = std::min(proof.limit, limit);
+    };
+    auto retainBuiltinSubtype = [&](ArityProof &proof, uint32_t kind,
+                                    uint32_t subtype) {
+      const auto *primitive = reflection::findVPIBuiltinPrimitive(subtype);
+      if (primitive && primitive->objectKind == kind)
+        retainArity(proof, reflection::vpiPrimitiveDelayMaxArity(kind, subtype));
     };
     for (auto anchor : design.getOps<SimVPIObjectAnchorOp>()) {
       uint32_t kind = anchor.getVpiKind();
@@ -1015,9 +1015,10 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
       updateProofs(anchor, [&](ArityProof &proof) {
         ++proof.members;
         if (kind == uint32_t(Kind::Udp))
-          retainSubtype(proof, kind, 0);
+          // UDP delay2 is independent of the definition's kind (LRM 57296–57306).
+          retainArity(proof, reflection::vpiPrimitiveDelayMaxArity(kind));
         else if (auto subtype = inlineSubtype(anchor))
-          retainSubtype(proof, kind, *subtype);
+          retainBuiltinSubtype(proof, kind, *subtype);
       });
     }
     for (auto binding : design.getOps<SimVPIDefinitionBindingOp>()) {
@@ -1031,8 +1032,8 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         auto definition = symbols.lookupSymbolIn<SimVPIDefinitionDeclOp>(
             design, binding.getDefinitionAttr());
         if (definition && definition.getPrimitiveType())
-          retainSubtype(proof, anchor.getVpiKind(),
-                        *definition.getPrimitiveType());
+          retainBuiltinSubtype(proof, anchor.getVpiKind(),
+                               *definition.getPrimitiveType());
       });
     }
     for (auto [relation, anchor] : primitiveDelays) {

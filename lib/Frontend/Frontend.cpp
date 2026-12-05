@@ -8,6 +8,7 @@
 #include "talos/Dialect/ForeachLoopMetadata.h"
 #include "talos/Dialect/Simulation/SimulationDialect.h"
 #include "talos/Dialect/Slang/SlangOps.h"
+#include "talos/Reflection/DesignReflection.h"
 #include "talos/Reflection/VPIAssertionExpressionSlots.h"
 #include "talos/Runtime/TimingPathDelays.h"
 
@@ -6031,7 +6032,68 @@ private:
       }
     }
 
+    if constexpr (std::same_as<T, slang::ast::PrimitiveSymbol>) {
+      if (collectVPIReflection &&
+          node.primitiveKind == slang::ast::PrimitiveSymbol::UserDefined) {
+        using namespace slang::syntax;
+        const auto *syntax =
+            node.getSyntax()
+                ? node.getSyntax()->template as_if<UdpDeclarationSyntax>()
+                : nullptr;
+        if (!syntax) {
+          emitError(sourceLocation(node.location))
+              << "UDP reflection requires the authored declaration syntax";
+          sawInvalidNode = true;
+          return;
+        }
+        // Use the syntax fields directly. Slang's execution table normalizes
+        // spellings such as (x?) to (xb).
+        SmallVector<Attribute> rows;
+        for (const UdpEntrySyntax *entry : syntax->body->entries) {
+          SmallVector<int16_t> symbols;
+          auto append = [&](const UdpFieldBaseSyntax &field) {
+            if (const auto *edge = field.as_if<UdpEdgeFieldSyntax>()) {
+              SmallString<2> transition(edge->first.rawText());
+              transition.append(edge->second.rawText());
+              if (transition.size() == 2)
+                symbols.push_back(
+                    reflection::udpTableSymbol(transition[0], transition[1]));
+            } else {
+              for (char character :
+                   field.as<UdpSimpleFieldSyntax>().field.rawText())
+                symbols.push_back(reflection::udpTableSymbol(character));
+            }
+          };
+          for (const UdpFieldBaseSyntax *field : entry->inputs)
+            append(*field);
+          if (entry->current)
+            append(*entry->current);
+          if (entry->next)
+            append(*entry->next);
+          size_t count = node.ports.size() + node.isSequential;
+          if (symbols.size() != count) {
+            emitError(sourceLocation(entry->getFirstToken().location()))
+                << "UDP reflection row has the wrong number of symbols";
+            sawInvalidNode = true;
+            return;
+          }
+          rows.push_back(DenseI16ArrayAttr::get(builder.getContext(), symbols));
+        }
+        attrs.set(sim::metadata::VpiUdpRows::getNameStr(),
+                  builder.getArrayAttr(rows));
+        if (const auto *initial = syntax->body->initialStmt)
+          attrs.set(sim::metadata::VpiUdpInitial::getNameStr(),
+                    sourceLocation(initial->initial.location()));
+      }
+    }
+
     if constexpr (std::same_as<T, slang::ast::PrimitiveInstanceSymbol>) {
+      if (collectVPIReflection && node.primitiveType.primitiveKind ==
+                                      slang::ast::PrimitiveSymbol::UserDefined)
+        currentPendingReferences.push_back(
+            {&node.primitiveType,
+             builder.getStringAttr(
+                 sim::metadata::VpiUdpDefinition::getNameStr())});
       attrs.set("primitive_name",
                 builder.getStringAttr(node.primitiveType.name));
       auto [strength0, strength1] = node.getDriveStrength();

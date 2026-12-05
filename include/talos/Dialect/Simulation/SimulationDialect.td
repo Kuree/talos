@@ -655,6 +655,12 @@ def TalosSimulationDialect : Dialect {
     // The active phase and corner policy of a VPI-writable timing check.
     "::mlir::IntegerAttr":$vpi_timing_check_write_policy,
     // Exact declaration and remapped source type retained until unit lowering.
+    // A UDP instance references its exact Slang declaration. Its authored
+    // rows are kept independently of the normalized execution table.
+    "::mlir::SymbolRefAttr":$vpi_udp_definition,
+    "::mlir::ArrayAttr":$vpi_udp_rows,
+    "::mlir::LocationAttr":$vpi_udp_initial,
+    "::mlir::DenseI16ArrayAttr":$vpi_udp_row,
     "::mlir::FlatSymbolRefAttr":$vpi_local,
     "::talos::sim::VPITypeSemanticsAttr":$vpi_declared_type,
     "::talos::sim::VPIIODirectionAttr":$vpi_io_direction,

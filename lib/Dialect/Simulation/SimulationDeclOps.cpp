@@ -405,6 +405,12 @@ LogicalResult SimVPIDefinitionDeclOp::verify() {
         return emitOpError("invalid unconnected port drive for a definition");
     return verifyDefinitionLocation(*this, getVpiKind(),
                                     getDefinitionLocAttr());
+  case Kind::UdpDefn:
+    if (getDefaultNetTypeAttr() || getUnconnectedDriveAttr() ||
+        getDefinitionLocAttr() ||
+        !reflection::isVPIUdpPrimitive(getPrimitiveType().value_or(0)))
+      return emitOpError("UDP definition requires its exact primitive kind");
+    return success();
   case Kind::Gate:
   case Kind::Switch: {
     if (getDefaultNetTypeAttr() || getUnconnectedDriveAttr())
@@ -437,9 +443,14 @@ LogicalResult SimVPIDefinitionBindingOp::verifySymbolUses(
   if (!source || !definition)
     return emitOpError("requires a primitive anchor and a shared definition");
   using Kind = reflection::VPIObjectKind;
-  if ((source.getVpiKind() != static_cast<uint32_t>(Kind::Gate) &&
-       source.getVpiKind() != static_cast<uint32_t>(Kind::Switch)) ||
-      source.getBackingAttr() || source.getVpiKind() != definition.getVpiKind())
+  Kind sourceKind = static_cast<Kind>(source.getVpiKind());
+  Kind definitionKind = static_cast<Kind>(definition.getVpiKind());
+  bool matches =
+      sourceKind == Kind::Udp || sourceKind == Kind::UdpDefn
+          ? definitionKind == Kind::UdpDefn
+          : (sourceKind == Kind::Gate || sourceKind == Kind::Switch) &&
+                sourceKind == definitionKind;
+  if (source.getBackingAttr() || !matches)
     return emitOpError(
         "primitive source and shared definition kinds must agree");
   return success();
@@ -1169,6 +1180,18 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
   }
   const bool primitive = anchorKind == Kind::Gate ||
                          anchorKind == Kind::Switch || anchorKind == Kind::Udp;
+  const bool udpDefinition = anchorKind == Kind::UdpDefn;
+  const bool udpChild =
+      anchorKind == Kind::TableEntry || anchorKind == Kind::Initial;
+  auto udpRow = get<metadata::VpiUdpRow>(*this);
+  if (bool(udpRow) != (anchorKind == Kind::TableEntry) ||
+      (udpRow && (udpRow.empty() || udpRow.size() > INT32_MAX)))
+    return emitOpError("UDP table entry requires its authored symbol row");
+  if (udpDefinition || udpChild)
+    if (!getHierarchicalName().empty() || !getDebugName().empty() ||
+        getBackingAttr() || getVpiTypeAttr() || getImmutableValueAttr() ||
+        getEnclosingScopeId() || bool(getParentAttr()) != udpChild)
+      return emitOpError("invalid UDP definition or lexical child anchor");
   const bool sourceExpression =
       anchorKind == Kind::Constant || anchorKind == Kind::Operation;
   bool propertyOccurrence =
@@ -1312,7 +1335,7 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
               ? "property requires unnamed immutable ownership"
               : "source expression or primitive terminal requires "
                 "unnamed immutable ownership");
-  } else if (getHierarchicalName().empty()) {
+  } else if (getHierarchicalName().empty() && !udpDefinition && !udpChild) {
     // IEEE 1800-2023 28.3 and 37.35. A scalar primitive can be discovered
     // by its owner even when the source supplies no name.
     // IEEE 1800-2023 14.3 and 37.48 allow unnamed clocking declarations.
@@ -1387,6 +1410,9 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
   case Kind::Gate:
   case Kind::Switch:
   case Kind::Udp:
+  case Kind::UdpDefn:
+  case Kind::TableEntry:
+  case Kind::Initial:
   case Kind::PrimTerm:
   case Kind::ModPath:
   case Kind::PathTerm:
@@ -1412,7 +1438,7 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
       break;
     return emitOpError("kind cannot be a persistent lexical source anchor");
   }
-  if (primitive != static_cast<bool>(getPrimitiveInputCountAttr()))
+  if ((primitive || udpDefinition) != bool(getPrimitiveInputCountAttr()))
     return emitOpError(
         primitive ? "scalar primitive anchor requires an input count"
                   : "primitive_input_count requires a scalar primitive");
@@ -1875,7 +1901,11 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
       break;
     case Kind::IODecl:
       legal = parentKind == Kind::Modport || parentKind == Kind::Task ||
-              parentKind == Kind::Function;
+              parentKind == Kind::Function || parentKind == Kind::UdpDefn;
+      break;
+    case Kind::TableEntry:
+    case Kind::Initial:
+      legal = parentKind == Kind::UdpDefn;
       break;
     case Kind::InterfaceTfDecl:
       legal = parentKind == Kind::Interface;
@@ -1993,7 +2023,8 @@ SimVPIObjectAnchorOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
     Kind kind = static_cast<Kind>(getVpiKind());
     if (kind != Kind::Package && kind != Kind::Module &&
         kind != Kind::Interface && kind != Kind::Program &&
-        kind != Kind::Attribute && !get<metadata::VpiStatementOwner>(*this))
+        kind != Kind::Attribute && kind != Kind::UdpDefn &&
+        !get<metadata::VpiStatementOwner>(*this))
       return emitOpError("kind requires a lexical parent anchor");
     if (getMemberIndicesAttr())
       return emitOpError(

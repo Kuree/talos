@@ -3010,6 +3010,123 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
         }
       });
   uint64_t nextSyntheticInventoryId = anchorSources.size();
+  if (preserveVPIMethodBindings) {
+    auto makeUdpAnchor = [&](Location location, VPIKind kind,
+                             FlatSymbolRefAttr owner, uint64_t ordinal,
+                             StringAttr name = {}, IntegerAttr inputCount = {},
+                             sim::VPITypeSemanticsAttr type = {}) {
+      uint64_t id = nextSyntheticInventoryId++;
+      return sim::SimVPIObjectAnchorOp::create(
+          builder, location, "__talos_vpi_udp_" + std::to_string(id), id,
+          uint32_t(kind), /*enclosing_scope_id=*/0, owner, ordinal,
+          builder.getStringAttr(""), name ? name : builder.getStringAttr(""),
+          UnitAttr{}, sim::VPIObjectBackingAttr{}, DenseI64ArrayAttr{},
+          DenseI64ArrayAttr{}, DenseI64ArrayAttr{}, DenseI64ArrayAttr{},
+          inputCount, type, sim::FrozenConstantAttr{}, UnitAttr{},
+          FlatSymbolRefAttr{}, UnitAttr{}, StringAttr{}, UnitAttr{});
+    };
+    auto addUdpDefinitionEdge = [&](sim::SimVPIObjectAnchorOp source,
+                                    FlatSymbolRefAttr definition) {
+      auto context = builder.getContext();
+      sim::SimVPIRelationDeclOp::create(
+          builder, source.getLoc(),
+          sim::VPIObjectRefAttr::get(context, FlatSymbolRefAttr::get(source)),
+          uint32_t(VPIKind::UdpDefn), sim::VPIRelationMode::Handle, 0,
+          sim::VPIObjectRefAttr::get(context, definition));
+    };
+    struct UdpDefinition {
+      FlatSymbolRefAttr inventory;
+      FlatSymbolRefAttr handle;
+    };
+    DenseMap<Operation *, UdpDefinition> udpDefinitions;
+    // UDPs are top-level definitions (LRM 56761–56764).
+    for (auto source : module.getOps<semantic::SVPrimitiveSymbolOp>()) {
+      auto rows = sim::get<sim::metadata::VpiUdpRows>(source);
+      auto udp = source->getAttrOfType<DictionaryAttr>("udp_metadata");
+      if (!udp)
+        continue;
+      auto ports = udp.getAs<ArrayAttr>("port_names");
+      auto sequential = udp.getAs<BoolAttr>("is_sequential");
+      auto name = udp.getAs<StringAttr>("name");
+      if (!rows || !ports || ports.size() < 2 || !sequential || !name ||
+          !llvm::all_of(ports, llvm::IsaPred<StringAttr>)) {
+        source.emitOpError("invalid UDP source definition for VPI reflection");
+        invalid = true;
+        continue;
+      }
+      Location location = getSemanticLocation(source);
+      auto declaration = sim::SimVPIDefinitionDeclOp::create(
+          builder, location,
+          "__talos_vpi_udp_definition_" +
+              std::to_string(nextSyntheticInventoryId),
+          uint32_t(VPIKind::UdpDefn), name.getValue(), LocationAttr{},
+          builder.getI32IntegerAttr(
+              sequential.getValue() ? reflection::vpiSequentialUdpPrimitive
+                                    : reflection::vpiCombinationalUdpPrimitive),
+          IntegerAttr{}, IntegerAttr{});
+      auto definition = makeUdpAnchor(
+          location, VPIKind::UdpDefn, {}, nextAnchorOrdinal[nullptr]++, {},
+          builder.getI64IntegerAttr(ports.size() - 1));
+      auto inventory = FlatSymbolRefAttr::get(declaration);
+      auto handle = FlatSymbolRefAttr::get(definition);
+      udpDefinitions.try_emplace(source, UdpDefinition{inventory, handle});
+      sim::SimVPIDefinitionBindingOp::create(builder, location, handle,
+                                             inventory);
+      // UDP ports are scalar and the first is the output (LRM 56862–56865).
+      auto logic =
+          semantic::IntegralType::get(builder.getContext(), 1, false, true, 0,
+                                      0, semantic::SVIntegralFlavor::Logic);
+      auto type = makeVPITypeSemantics(logic, location, {}, source);
+      if (failed(type)) {
+        invalid = true;
+        continue;
+      }
+      uint64_t ordinal = 0;
+      for (auto port : ports.getAsRange<StringAttr>()) {
+        auto io = makeUdpAnchor(location, VPIKind::IODecl, handle, ordinal,
+                                port, {}, *type);
+        sim::set<sim::metadata::VpiIODirection>(
+            io, sim::VPIIODirectionAttr::get(builder.getContext(),
+                                             ordinal == 0
+                                                 ? sim::VPIIODirection::Output
+                                                 : sim::VPIIODirection::Input));
+        addUdpDefinitionEdge(io, handle);
+        ++ordinal;
+      }
+      for (Attribute row : rows) {
+        auto symbols = dyn_cast<DenseI16ArrayAttr>(row);
+        if (!symbols ||
+            uint64_t(symbols.size()) != ports.size() + sequential.getValue()) {
+          source.emitOpError("invalid authored UDP table row");
+          invalid = true;
+          break;
+        }
+        auto entry =
+            makeUdpAnchor(location, VPIKind::TableEntry, handle, ordinal++);
+        sim::set<sim::metadata::VpiUdpRow>(entry, symbols);
+      }
+      if (auto initial = sim::get<sim::metadata::VpiUdpInitial>(source))
+        makeUdpAnchor(initial, VPIKind::Initial, handle, ordinal);
+    }
+    for (Operation *source : anchorSources) {
+      if (anchorKinds.lookup(source) != VPIKind::Udp)
+        continue;
+      auto reference = sim::get<sim::metadata::VpiUdpDefinition>(source);
+      auto found = reference ? udpDefinitions.find(SymbolTable::lookupSymbolIn(
+                                   module, reference))
+                             : udpDefinitions.end();
+      if (found == udpDefinitions.end()) {
+        source->emitOpError("UDP instance has no retained source definition");
+        invalid = true;
+        continue;
+      }
+      auto anchor = anchorDeclarations.lookup(source);
+      sim::SimVPIDefinitionBindingOp::create(builder, anchor.getLoc(),
+                                             FlatSymbolRefAttr::get(anchor),
+                                             found->second.inventory);
+      addUdpDefinitionEdge(anchor, found->second.handle);
+    }
+  }
   for (Operation *source : anchorSources) {
     auto eventArray = namedEventArrayRanges.find(source);
     if (eventArray == namedEventArrayRanges.end())
