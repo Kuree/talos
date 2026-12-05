@@ -8134,6 +8134,17 @@ struct VPISelectedSpan {
   uint64_t width = 0;
 };
 
+bool readKnownExpressionInteger(__vpiHandle *expression, int64_t &result) {
+  const auto *policy = valuePolicyFor(expression);
+  VPIValueSource source{};
+  std::vector<uint64_t> value, unknown;
+  return policy && valueSourceFor(expression, *policy, source) &&
+         valueRequirementsSatisfied(expression, source, *policy) &&
+         readValue(expression, source, value, unknown) &&
+         knownExpressionInteger(expression, source.semanticCursor,
+                                source.info.bit_width, value, unknown, result);
+}
+
 // Resolve source selections to their current underlying declaration and span.
 // Strength forwarding alone may look through scalar concat/replication. Those
 // Operation occurrences never become aliases for object comparison (38.3).
@@ -8166,17 +8177,7 @@ talos_rt_status selectedObjectSpan(__vpiHandle *handle,
   };
   auto integer = [&](uint32_t index, int64_t &result) {
     __vpiHandle child;
-    if (!operand(index, child))
-      return false;
-    const auto *policy = valuePolicyFor(&child);
-    VPIValueSource childSource{};
-    std::vector<uint64_t> value, unknown;
-    return policy && valueSourceFor(&child, *policy, childSource) &&
-           valueRequirementsSatisfied(&child, childSource, *policy) &&
-           readValue(&child, childSource, value, unknown) &&
-           knownExpressionInteger(&child, childSource.semanticCursor,
-                                  childSource.info.bit_width, value, unknown,
-                                  result);
+    return operand(index, child) && readKnownExpressionInteger(&child, result);
   };
   for (;;) {
     VPIExpressionInfo expression{};
@@ -13299,7 +13300,7 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
         step.semanticType, step.selectionOrdinal, vpiConstant, step.index);
   }
   if (handle->form == VPIObjectForm::Design && type == vpiIndex &&
-      !isSourceSelection(handle)) {
+      sourceType != vpiVarSelect && !isSourceSelection(handle)) {
     const auto *edge = talos::reflection::findVPITraversal(
         sourceType, vpiIndex, talos::reflection::VPITraversalMode::Handle);
     std::vector<VPISelectionStep> indices;
@@ -14051,7 +14052,8 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_iterate(PLI_INT32 type,
     }
     if (sourceType == vpiNamedEvent && type == vpiWaitingProcesses)
       return namedEventWaitingProcesses(handle);
-    if (type == vpiIndex && !isSourceSelection(handle) &&
+    if (type == vpiIndex && sourceType != vpiVarSelect &&
+        !isSourceSelection(handle) &&
         (handle->form == VPIObjectForm::Indexed ||
          handle->form == VPIObjectForm::Design)) {
       const auto *edge = talos::reflection::findVPITraversal(
@@ -17203,10 +17205,12 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
           ordered.push_back(token(")"));
         }
       } else if (talos::reflection::isVPIBitSelection(item.kind) ||
+                 item.kind == vpiVarSelect ||
                  item.kind == vpiPartSelect ||
                  item.kind == vpiIndexedPartSelect) {
-        bool bit = talos::reflection::isVPIBitSelection(item.kind);
-        if (children.size() != (bit ? 2u : 3u)) {
+        bool singleIndex = talos::reflection::isVPIBitSelection(item.kind) ||
+                           item.kind == vpiVarSelect;
+        if (children.size() != (singleIndex ? 2u : 3u)) {
           setError(handle->owner, "retained selection has the wrong operands",
                    vpiInternal);
           return false;
@@ -17214,7 +17218,7 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
         ordered.push_back(std::move(children[0]));
         ordered.push_back(token(" [ "));
         ordered.push_back(std::move(children[1]));
-        if (!bit) {
+        if (!singleIndex) {
           ordered.push_back(
               token(item.kind == vpiPartSelect ? std::string(decompileColon)
                     : expression.code == 1     ? " +: "
@@ -17658,6 +17662,37 @@ extern "C" TALOS_VPI_EXPORT PLI_BYTE8 *vpi_get_str(PLI_INT32 property,
     }
   }
   if (property == vpiName || property == vpiFullName) {
+    if (handle->form == VPIObjectForm::Design &&
+        (objectType == vpiBitSelect || objectType == vpiVarSelect)) {
+      vpiHandle indexHandle = vpi_handle(vpiIndex, opaque);
+      if (!indexHandle)
+        return nullptr;
+      int64_t index = 0;
+      bool known = readKnownExpressionInteger(findHandle(indexHandle), index);
+      vpi_release_handle(indexHandle);
+      if (!known) {
+        setError(handle->owner, "selected object has no known index",
+                 vpiNotice);
+        return nullptr;
+      }
+      vpiHandle parent = vpi_handle(vpiParent, opaque);
+      if (!parent)
+        return nullptr;
+      const char *base = vpi_get_str(property, parent);
+      vpi_release_handle(parent);
+      if (!base)
+        return nullptr;
+      TALOS_RT_TRY {
+        // The parent's name is already in this context's string buffer.
+        scratch += "[" + std::to_string(index) + "]";
+        return scratch.data();
+      }
+      TALOS_RT_CATCH_ALL {
+        setError(handle->owner, "could not materialize selection name",
+                 vpiSystem);
+        return nullptr;
+      }
+    }
     if ((objectType == vpiNetBit || objectType == vpiRegBit) &&
         isSourceSelection(handle)) {
       const auto *policy = valuePolicyFor(handle);

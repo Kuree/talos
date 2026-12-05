@@ -27,6 +27,7 @@ getSpecifyPathOperands(ir::SVTimingPathSymbolOp path);
 struct VPIExpressionEndpoint {
   sim::VPIObjectRefAttr reference;
   uint32_t kind;
+  sim::VPITypeSemanticsAttr semantic{};
 };
 
 /// Resolve a whole declaration use without replacing a selected, converted,

@@ -230,17 +230,21 @@ VPIExpressionResolver::resolveDeclaration(Operation *source) {
       return std::nullopt;
     Operation *declaration = symbols.lookupSymbolIn(design, symbol);
     uint32_t kind = 0;
-    if (auto local = dyn_cast_or_null<sim::SimVPILocalDeclOp>(declaration))
+    sim::VPITypeSemanticsAttr semantic;
+    if (auto local = dyn_cast_or_null<sim::SimVPILocalDeclOp>(declaration)) {
       kind = sim::vpiKindForClassMember(local.getVpiType());
-    else if (auto anchor =
-                 dyn_cast_or_null<sim::SimVPIObjectAnchorOp>(declaration))
+      semantic = local.getVpiType();
+    } else if (auto anchor =
+                   dyn_cast_or_null<sim::SimVPIObjectAnchorOp>(declaration)) {
       kind = anchor.getVpiKind();
+      semantic = anchor.getVpiTypeAttr();
+    }
     if (!kind)
       return std::nullopt;
     return VPIExpressionEndpoint{
         sim::VPIObjectRefAttr::get(source->getContext(),
                                    sim::VPIObjectRefKind::Symbol, {}, symbol),
-        kind};
+        kind, semantic};
   };
   if (auto member = sim::get<sim::metadata::VpiDefinitionMember>(source)) {
     if (failed(
@@ -301,7 +305,8 @@ VPIExpressionResolver::resolveDeclaration(Operation *source) {
         sim::VPIObjectRefAttr::get(source->getContext(),
                                    sim::VPIObjectRefKind::Storage,
                                    builder.getI64IntegerAttr(descriptor.id)),
-        sim::vpiKindForStorage(storage.getVpiTypeAttr())};
+        sim::vpiKindForStorage(storage.getVpiTypeAttr()),
+        storage.getVpiTypeAttr()};
   }
   return std::nullopt;
 }
@@ -1980,14 +1985,17 @@ VPIExpressionMaterializer::resolveImpl(
       auto layout = parentType
                         ? getSemanticSelectionLayout(parentType.getValue())
                         : std::nullopt;
-      if (parent && systemCallArgument && parentType &&
-          parent->kind == uint32_t(Kind::RegArray) &&
-          isa<semantic::RangedUnpackedArrayType, semantic::UnpackedArrayType,
-              semantic::DynArrayType, semantic::QueueType>(
-              parentType.getValue())) {
-        // IEEE 1800-2023 37.19: the occurrence retains both its array and the
-        // exact source index, whose value is read when VPI asks for it.
+      if (parent && parent->kind == uint32_t(Kind::RegArray) &&
+          parent->semantic && parent->semantic.getChildren().size() == 1 &&
+          (parent->semantic.getKind() == sim::VPITypeKind::UnpackedArray ||
+           parent->semantic.getKind() == sim::VPITypeKind::DynamicArray ||
+           parent->semantic.getKind() == sim::VPITypeKind::Queue)) {
+        // Keep the array and exact source index on the selection occurrence
+        // (LRM lines 67715–67740). Its typespec is the declaration's element,
+        // including any typedef identity and representation projection.
         kind = uint32_t(Kind::VarSelect);
+        plan[index].semantic = cast<sim::VPITypeSemanticsAttr>(
+            parent->semantic.getChildren()[0]);
       } else if (!parent || !layout || layout->elementWidth != 1 ||
                  !(kind =
                        reflection::vpiScalarBitSelectionKind(parent->kind))) {
@@ -2067,7 +2075,9 @@ VPIExpressionMaterializer::resolveImpl(
           (!floating && !integral(sourceType.getValue())))
         return unsupported();
       auto normalized = getNormalizedSemanticType(source);
-      auto declared = sim::get<sim::metadata::VpiDeclaredType>(source);
+      auto declared = plan[index].semantic
+                          ? plan[index].semantic
+                          : sim::get<sim::metadata::VpiDeclaredType>(source);
       if (code == 67 && source->hasAttr(vpiTypedefLayersAttrName) && !declared)
         return unsupported();
       FailureOr<sim::VPITypeSemanticsAttr> semantic =
