@@ -4785,7 +4785,7 @@ TEST(Scheduler, EventTriggeredSpansExactlyOneTimeSlot) {
 }
 
 struct RunHoldObservation {
-  ManagedRunHold *armed = nullptr;
+  SchedulerRunHold *armed = nullptr;
   talos_rt_gc_lane_v1 *runLane = nullptr;
   talos_rt_gc_lane_v1 *current = nullptr;
 };
@@ -4795,7 +4795,7 @@ talos_rt_status runHoldExecute(talos_rt_process_instance_v1 *instance) {
   if (!instance || !instance->context || !instance->action)
     return TALOS_RT_INVALID_ARGUMENT;
   instance->native_handle = instance;
-  ManagedRunHold *armed = armedManagedRunHold();
+  SchedulerRunHold *armed = armedManagedRunHold();
   runHoldObservations.push_back(
       {armed, armed ? armed->lane : nullptr,
        talos_rt_v1_gc_current_lane(instance->context)});

@@ -119,6 +119,16 @@ void NativeRangeSync::copyWords(CanonicalPlane &value, CanonicalPlane &unknown,
   counts.copiedWords += end - begin;
 }
 
+bool NativeRangeSync::importBeneathRun(CanonicalPlane &value,
+                                       CanonicalPlane &unknown,
+                                       const uint8_t *nativeValue,
+                                       const uint8_t *nativeUnknown) {
+  if (runningUnsuspended())
+    return false;
+  import(value, unknown, nativeValue, nativeUnknown);
+  return true;
+}
+
 uint64_t NativeRangeSync::import(CanonicalPlane &value, CanonicalPlane &unknown,
                                  const uint8_t *nativeValue,
                                  const uint8_t *nativeUnknown) {

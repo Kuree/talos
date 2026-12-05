@@ -281,7 +281,7 @@ ObjectMetadata *metadataFor(const talos_rt_object_v1 *object,
   // The scheduler's held lane keeps its heap alive until the next safepoint.
   // Pausing for foreign code disarms the hold. Outside it, including public
   // calls from other threads, resolve the handle under the directory lock.
-  ManagedRunHold *run = armedManagedRunHold();
+  SchedulerRunHold *run = armedManagedRunHold();
   ManagedHeap *heldHeap = run && run->lane ? run->heap : nullptr;
   if (heldHeap && heldHeap == entry.range.heap && entry.epoch == epoch &&
       entry.address == (entry.range.shift ? base : address)) {
@@ -2674,7 +2674,7 @@ talos_rt_status talos_rt_managed_execution_enter(talos_rt_context *context,
     *outLane = lane;
     return TALOS_RT_OK;
   };
-  ManagedRunHold *run = armedManagedRunHold();
+  SchedulerRunHold *run = armedManagedRunHold();
   if (run && run->heap == heap && run->lane &&
       run->lane->state.load(std::memory_order_relaxed) == LaneState::Active)
     return reuse(run->lane);
@@ -2742,13 +2742,13 @@ void talos_rt_managed_execution_leave(talos_rt_gc_lane_v1 *lane, bool entered) {
     leaveExecutionLane(lane);
 }
 
-void talos_rt_managed_run_hold_release(ManagedRunHold *hold) {
+void talos_rt_managed_run_hold_release(SchedulerRunHold *hold) {
   talos_rt_gc_lane_v1 *lane = hold->lane;
   hold->lane = nullptr;
   leaveExecutionLane(lane);
 }
 
-void talos_rt_managed_run_hold_pause(ManagedRunHold *hold) {
+void talos_rt_managed_run_hold_pause(SchedulerRunHold *hold) {
   talos_rt_gc_lane_v1 *lane = hold->lane;
   // Inside a scope the lane stays entered, as it did before runs held lanes.
   if (!lane || lane->scopeDepth != 0)
@@ -2757,7 +2757,7 @@ void talos_rt_managed_run_hold_pause(ManagedRunHold *hold) {
   leaveExecutionLane(lane);
 }
 
-void talos_rt_managed_run_hold_serve(ManagedRunHold *hold) {
+void talos_rt_managed_run_hold_serve(SchedulerRunHold *hold) {
   talos_rt_gc_lane_v1 *lane = hold->lane;
   if (lane && lane->scopeDepth == 0 && lane->heap->collectionIsRequested())
     (void)lane->heap->safepoint(lane);

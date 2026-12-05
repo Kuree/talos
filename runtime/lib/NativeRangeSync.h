@@ -13,11 +13,12 @@
 // verify-native-write-footprints), or the whole planes when its footprint is
 // open. A writer that runs is pending from its end until the next import;
 // one still running is copied by every import it is nested in, since it may
-// write again after it. While the planes are apart, the running writers are
-// suspended while the runtime runs the schedule (runScheduler), which
-// generated code reaches through several entries: they store nothing until
-// the call returns, so their stores so far are pending once, and the imports
-// nested in the call do not copy them again. The writers are counted only
+// write again after it. The running writers beneath a run of the schedule
+// (runScheduler), which generated code reaches through several entries,
+// store nothing until the run returns: from the first step of the run that
+// imports while the planes are apart, they are suspended until the run ends,
+// so their stores so far are pending once, and the imports nested in the run
+// do not copy them again. The writers are counted only
 // once a VPI application can run (talos_rt_vpi_applications_may_run_unlocked):
 // before, nothing can separate the planes, and an import that finds them
 // apart copies everything.
@@ -118,6 +119,10 @@ public:
     live = previous.live;
     untrackedSuspended = previous.untracked;
   }
+  /// Some running writer is not suspended.
+  bool runningUnsuspended() const {
+    return live != running.size() || untrackedSuspended != untracked;
+  }
   /// A writer with `footprint` ran while the planes were apart.
   void mark(Footprint footprint);
   /// The runtime wrote [bitOffset, bitOffset + bitWidth) of the generated
@@ -134,6 +139,11 @@ public:
   /// copying only stale words. Returns the words copied per plane.
   uint64_t import(CanonicalPlane &value, CanonicalPlane &unknown,
                   const uint8_t *nativeValue, const uint8_t *nativeUnknown);
+  /// Imports at a step of a scheduler run, the running writers waiting
+  /// beneath it; false, importing nothing, while some are not suspended.
+  bool importBeneathRun(CanonicalPlane &value, CanonicalPlane &unknown,
+                        const uint8_t *nativeValue,
+                        const uint8_t *nativeUnknown);
   uint64_t bitCount() const { return bits; }
 
   /// Imports, and the whole-plane copies among them with their reasons: an

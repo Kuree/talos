@@ -4041,29 +4041,31 @@ talos_rt_status talos_rt_managed_execution_enter(talos_rt_context *context,
                                                  talos_rt_gc_lane_v1 **outLane,
                                                  bool *outEntered);
 void talos_rt_managed_execution_leave(talos_rt_gc_lane_v1 *lane, bool entered);
-/// A scheduler run's claim on this thread's managed lane (two-tier B2 Q3).
-/// The outermost run on a thread arms it; the run's first execution scope
-/// enters the lane and the lane stays entered until the run ends, so the
-/// run's later scopes reuse it. Collection points reached with no scope open
-/// still collect with the held lane, and a scope opened there first serves a
-/// collector another thread requested.
-struct ManagedRunHold;
+/// What a scheduler run (runScheduler) holds until it ends. The managed
+/// lane (two-tier B2 Q3): the outermost run on a thread arms it; the run's
+/// first execution scope enters the lane and the lane stays entered until the
+/// run ends, so the run's later scopes reuse it. Collection points reached
+/// with no scope open still collect with the held lane, and a scope opened
+/// there first serves a collector another thread requested. And the native
+/// writers waiting beneath the run (NativeRangeSync.h), which the run
+/// suspends at its first step that imports while the planes are apart.
+struct SchedulerRunHold;
 /// The outermost run armed on this thread. A function-local thread_local of
 /// trivial type needs no initialization guard, so the run's arm and release
 /// stay a few inline instructions (see ContextMutex.h for the one-instance
 /// assumption).
-inline ManagedRunHold *&armedManagedRunHold() {
-  static thread_local ManagedRunHold *armed = nullptr;
+inline SchedulerRunHold *&armedManagedRunHold() {
+  static thread_local SchedulerRunHold *armed = nullptr;
   return armed;
 }
 /// Leaves the lane a run's first scope entered.
-void talos_rt_managed_run_hold_release(ManagedRunHold *hold);
+void talos_rt_managed_run_hold_release(SchedulerRunHold *hold);
 /// Leaves a lane the run holds between scopes; the run's next scope enters it
 /// again.
-void talos_rt_managed_run_hold_pause(ManagedRunHold *hold);
+void talos_rt_managed_run_hold_pause(SchedulerRunHold *hold);
 /// Serves a collector another thread requested while the run holds its lane
 /// between scopes.
-void talos_rt_managed_run_hold_serve(ManagedRunHold *hold);
+void talos_rt_managed_run_hold_serve(SchedulerRunHold *hold);
 using ManagedRootVisit = void (*)(void *, talos_rt_object_v1 **);
 using ManagedRootEnumerate = void (*)(void *, ManagedRootVisit, void *);
 
@@ -4373,31 +4375,49 @@ private:
   talos_rt_status status = TALOS_RT_OK;
 };
 
-struct ManagedRunHold {
-  explicit ManagedRunHold(talos_rt_context *context) {
-    ManagedRunHold *&slot = armedManagedRunHold();
+struct SchedulerRunHold {
+  explicit SchedulerRunHold(talos_rt_context *context) {
+    SchedulerRunHold *&slot = armedManagedRunHold();
     if (slot || !context->managedHeap)
       return;
     heap = context->managedHeap;
-    armed = true;
+    duties = kArmed;
     slot = this;
   }
-  ManagedRunHold(const ManagedRunHold &) = delete;
-  ManagedRunHold &operator=(const ManagedRunHold &) = delete;
-  ~ManagedRunHold() {
-    if (!armed)
+  SchedulerRunHold(const SchedulerRunHold &) = delete;
+  SchedulerRunHold &operator=(const SchedulerRunHold &) = delete;
+  ~SchedulerRunHold() {
+    if (!duties)
       return;
+    // A run that suspended writers ends out of line; an armed run, as one
+    // that holds only its lane, tests nothing more.
+    if (__builtin_expect(duties & kSuspendsWriters, 0)) {
+      release();
+      return;
+    }
     armedManagedRunHold() = nullptr;
-    armed = false;
+    duties = 0;
     if (lane)
       talos_rt_managed_run_hold_release(this);
   }
+  /// The run's import at a step while the planes are apart and some running
+  /// writers are not suspended (importNativeStatePlanesBeneathRunUnlocked):
+  /// they wait beneath the run and store nothing until it returns, so it
+  /// suspends them until the run ends, then imports. False if it suspended
+  /// none or the import fails.
+  bool importSuspendingWriters(talos_rt_context *context);
 
   ManagedHeap *heap = nullptr;
   /// The lane the run's first scope entered, if any.
   talos_rt_gc_lane_v1 *lane = nullptr;
-  /// Whether this is the thread's outermost run (nested runs do nothing).
-  bool armed = false;
+  /// kArmed: this is the thread's outermost run (nested runs hold no lane).
+  /// kSuspendsWriters: the run suspended the running writers. One byte, so
+  /// a run that holds neither tests it once at its end.
+  enum : uint8_t { kArmed = 1, kSuspendsWriters = 2 };
+  uint8_t duties = 0;
+
+private:
+  void release();
 };
 
 /// While user code runs (VPI callbacks, observer evaluators), the run holds
@@ -4421,13 +4441,13 @@ public:
   }
 
 private:
-  ManagedRunHold *run;
+  SchedulerRunHold *run;
 };
 
 /// At a time-slot boundary, serve a collector another thread requested while
 /// the run holds its lane between scopes.
 inline void serveManagedRunHold() {
-  if (ManagedRunHold *run = armedManagedRunHold(); run && run->lane)
+  if (SchedulerRunHold *run = armedManagedRunHold(); run && run->lane)
     talos_rt_managed_run_hold_serve(run);
 }
 

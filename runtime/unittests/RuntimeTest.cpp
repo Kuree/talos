@@ -7102,8 +7102,8 @@ TEST(ManagedHeap, HeldLaneCollectsOnlyWithNoScopeOpen) {
   ASSERT_EQ(talos_rt_v1_gc_set_threshold(context, statistics().live_bytes * 16),
             TALOS_RT_OK);
   {
-    ManagedRunHold idle(context);
-    EXPECT_TRUE(idle.armed);
+    SchedulerRunHold idle(context);
+    EXPECT_TRUE(idle.duties & SchedulerRunHold::kArmed);
   }
   EXPECT_EQ(talos_rt_v1_gc_current_lane(context), nullptr);
 
@@ -7113,8 +7113,8 @@ TEST(ManagedHeap, HeldLaneCollectsOnlyWithNoScopeOpen) {
   }
   std::thread other;
   {
-    ManagedRunHold run(context);
-    ASSERT_TRUE(run.armed);
+    SchedulerRunHold run(context);
+    ASSERT_TRUE(run.duties & SchedulerRunHold::kArmed);
     // A quiescent point before the run's first scope collects with a lane it
     // enters and leaves itself.
     EXPECT_EQ(talos_rt_managed_heap_collect_between_activations(context),
@@ -7142,8 +7142,8 @@ TEST(ManagedHeap, HeldLaneCollectsOnlyWithNoScopeOpen) {
         // Nested scopes and nested runs reuse the lane and defer too.
         ManagedExecutionScope nested(context);
         EXPECT_EQ(nested.getLane(), held);
-        ManagedRunHold nestedRun(context);
-        EXPECT_FALSE(nestedRun.armed);
+        SchedulerRunHold nestedRun(context);
+        EXPECT_FALSE(nestedRun.duties & SchedulerRunHold::kArmed);
       }
       allocateGarbage(held, 32);
       EXPECT_EQ(talos_rt_managed_heap_collect_between_activations(context),
@@ -7262,8 +7262,8 @@ TEST(ManagedHeap, HeldLaneCollectsOnlyWithNoScopeOpen) {
     // off; the lane stays entered until the outer scope closes.
     ManagedExecutionScope outer(context);
     {
-      ManagedRunHold run(context);
-      ASSERT_TRUE(run.armed);
+      SchedulerRunHold run(context);
+      ASSERT_TRUE(run.duties & SchedulerRunHold::kArmed);
       ManagedExecutionScope inner(context);
       EXPECT_EQ(inner.getLane(), outer.getLane());
       EXPECT_EQ(run.lane, nullptr);
@@ -7289,7 +7289,7 @@ TEST(ManagedHeap, RunLaneLeftWithRootsNeverCollectsAtQuiescentPoints) {
   talos_rt_object_v1 *rooted = nullptr;
   talos_rt_gc_lane_v1 *lane = nullptr;
   {
-    ManagedRunHold run(context);
+    SchedulerRunHold run(context);
     ManagedExecutionScope scope(context);
     ASSERT_EQ(scope.getStatus(), TALOS_RT_OK);
     lane = scope.getLane();

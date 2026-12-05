@@ -612,10 +612,10 @@ static bool hasBoundNativeStatePlanes(const talos_rt_context *context,
 // range sync copies the words that generated code or a runtime write to the
 // generated planes alone may have changed since the last import
 // (NativeRangeSync.h); any other source, or no tracker, copies everything.
-bool importNativeStatePlanesUnlocked(talos_rt_context *context,
-                                     const uint8_t *value,
-                                     const uint8_t *unknown,
-                                     uint64_t bitCount) {
+template <bool BeneathRun>
+__attribute__((always_inline)) static inline bool
+importPlanesUnlocked(talos_rt_context *context, const uint8_t *value,
+                     const uint8_t *unknown, uint64_t bitCount) {
   if (!validNativeStatePlanesUnlocked(context, value, unknown, bitCount))
     return false;
   if (context->stateValue.shared())
@@ -626,6 +626,9 @@ bool importNativeStatePlanesUnlocked(talos_rt_context *context,
   const talos_rt_native_schedule_plan *plan = context->nativeSchedulePlan;
   if (sync && plan && value == plan->state_value &&
       unknown == plan->state_unknown && bitCount == sync->bitCount()) {
+    if constexpr (BeneathRun)
+      return sync->importBeneathRun(context->stateValue, context->stateUnknown,
+                                    value, unknown);
     sync->import(context->stateValue, context->stateUnknown, value, unknown);
     return true;
   }
@@ -661,6 +664,22 @@ bool importNativeStatePlanesUnlocked(talos_rt_context *context,
     context->stateUnknown.back() &= mask;
   }
   return true;
+}
+
+bool importNativeStatePlanesUnlocked(talos_rt_context *context,
+                                     const uint8_t *value,
+                                     const uint8_t *unknown,
+                                     uint64_t bitCount) {
+  return importPlanesUnlocked</*BeneathRun=*/false>(context, value, unknown,
+                                                   bitCount);
+}
+
+bool importNativeStatePlanesBeneathRunUnlocked(talos_rt_context *context,
+                                               const uint8_t *value,
+                                               const uint8_t *unknown,
+                                               uint64_t bitCount) {
+  return importPlanesUnlocked</*BeneathRun=*/true>(context, value, unknown,
+                                                  bitCount);
 }
 
 void installNativeRangeSyncUnlocked(talos_rt_context *context,

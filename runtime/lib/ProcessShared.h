@@ -172,6 +172,14 @@ bool nativeMaskIntersectsRange(const std::vector<uint64_t> &mask,
 bool importNativeStatePlanesUnlocked(talos_rt_context *context,
                                      const uint8_t *value,
                                      const uint8_t *unknown, uint64_t bitCount);
+// The scheduler loop's import at each step (runScheduler), with the running
+// writers waiting beneath the run: while the planes are apart, it imports
+// nothing and returns false until the run has suspended them
+// (SchedulerRunHold::importSuspendingWriters).
+bool importNativeStatePlanesBeneathRunUnlocked(talos_rt_context *context,
+                                               const uint8_t *value,
+                                               const uint8_t *unknown,
+                                               uint64_t bitCount);
 bool importNativeRootInitializerPlanesUnlocked(talos_rt_context *context);
 bool exportNativeStatePlanesUnlocked(const talos_rt_context *context,
                                      uint8_t *value, uint8_t *unknown,
@@ -359,8 +367,6 @@ struct SchedulerRunOptions {
   // Use trailing padding: exceeding 16 bytes makes AArch64 pass the whole
   // options argument indirectly, taxing off/read calls as well.
   bool stopBeforeUnscopedActors = false;
-  // The running native writers are suspended for this run (NativeRangeSync.h).
-  bool writersSuspended = false;
 };
 static_assert(sizeof(SchedulerRunOptions) <= 16);
 talos_rt_status runScheduler(talos_rt_context *context,

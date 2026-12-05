@@ -78,30 +78,4 @@ private:
   bool tracked;
 };
 
-// Brackets a scheduler run: the running writers, the generated code that
-// reached the run through a runtime entry, are suspended until it returns.
-// While the planes are one image the run suspends nothing: a writer then is
-// only counted, and if the planes come apart during the run its footprint is
-// open until it ends.
-class NativeWritersSuspended {
-public:
-  explicit NativeWritersSuspended(talos_rt_context *context)
-      : sync(context && !context->stateValue.shared()
-                 ? context->nativeRangeSync.get()
-                 : nullptr) {
-    if (sync)
-      previous = sync->suspend(true);
-  }
-  NativeWritersSuspended(const NativeWritersSuspended &) = delete;
-  NativeWritersSuspended &operator=(const NativeWritersSuspended &) = delete;
-  ~NativeWritersSuspended() {
-    if (sync)
-      sync->resume(previous);
-  }
-
-private:
-  NativeRangeSync *sync;
-  NativeRangeSync::Suspension previous{};
-};
-
 #endif

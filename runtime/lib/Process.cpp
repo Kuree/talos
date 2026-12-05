@@ -1746,11 +1746,29 @@ talos_rt_v1_process_instance_frame(talos_rt_process_instance_v1 *instance,
   return TALOS_RT_OK;
 }
 
+__attribute__((always_inline)) static inline talos_rt_status
+executeNativeEntry(talos_rt_process_instance_v1 *instance) {
+  talos_rt_status status;
+  TALOS_RT_TRY { status = instance->descriptor->native_execute(instance); }
+  TALOS_RT_CATCH(const std::bad_alloc &) { status = TALOS_RT_OUT_OF_MEMORY; }
+  TALOS_RT_CATCH_ALL { status = TALOS_RT_INVALID_ARGUMENT; }
+  return status;
+}
+
 // `actorSlot` names the static actor whose bound instance this is, if any.
-static talos_rt_status executeProcessInstance(
-    talos_rt_process_instance_v1 *instance, talos_rt_context *context,
-    talos_rt_execution_tier requestedTier,
-    talos_rt_fragment_action_v1 *outAction, uint32_t actorSlot) {
+// Counted, the native entry is a writer to the range sync (NativeWriterScope):
+// an actor's descriptor entry stays in its footprint, whichever scheduler
+// runs it; any other process's is open. A caller that has read the
+// execution's flags may run it uncounted without TALOS_RT_EXECUTION_VPI_READ:
+// a VPI application needs that flag, and there is no range sync before one
+// can run (installNativeRangeSyncUnlocked).
+template <bool Counted>
+__attribute__((always_inline)) static inline talos_rt_status
+executeProcessInstance(talos_rt_process_instance_v1 *instance,
+                       talos_rt_context *context,
+                       talos_rt_execution_tier requestedTier,
+                       talos_rt_fragment_action_v1 *outAction,
+                       uint32_t actorSlot) {
   if (!outAction)
     return TALOS_RT_INVALID_ARGUMENT;
   *outAction = {TALOS_RT_FRAGMENT_TERMINATE, TALOS_RT_SUSPEND_NONE, 0, 0, 0, 0};
@@ -1863,15 +1881,15 @@ static talos_rt_status executeProcessInstance(
 
   talos_rt_status status;
   if (requestedTier == TALOS_RT_TIER_NATIVE) {
-    // An actor's descriptor entry stays in its footprint, whichever
-    // scheduler runs it; any other process's is open.
-    NativeWriterScope writer(context,
-                             actorSlot == UINT32_MAX ? NativeWriter::Open
-                                                     : NativeWriter::Actor,
-                             actorSlot);
-    TALOS_RT_TRY { status = instance->descriptor->native_execute(instance); }
-    TALOS_RT_CATCH(const std::bad_alloc &) { status = TALOS_RT_OUT_OF_MEMORY; }
-    TALOS_RT_CATCH_ALL { status = TALOS_RT_INVALID_ARGUMENT; }
+    if constexpr (Counted) {
+      NativeWriterScope writer(context,
+                               actorSlot == UINT32_MAX ? NativeWriter::Open
+                                                       : NativeWriter::Actor,
+                               actorSlot);
+      status = executeNativeEntry(instance);
+    } else {
+      status = executeNativeEntry(instance);
+    }
   } else {
     if (instance->descriptor->design_bytecode) {
       status = talos_rt_execute_design_bytecode(
@@ -1945,8 +1963,46 @@ talos_rt_v1_process_instance_execute(talos_rt_process_instance_v1 *instance,
                                      talos_rt_context *context,
                                      talos_rt_execution_tier requestedTier,
                                      talos_rt_fragment_action_v1 *outAction) {
-  return executeProcessInstance(instance, context, requestedTier, outAction,
-                                UINT32_MAX);
+  return executeProcessInstance</*Counted=*/true>(
+      instance, context, requestedTier, outAction, UINT32_MAX);
+}
+
+// The schedulers' call, with the execution's flags they have read: only a run
+// with TALOS_RT_EXECUTION_VPI_READ counts the entry, out of line. The
+// instance bound to the static actor slot `actorSlot` runs that actor's
+// descriptor entries, as executeAOTNode runs them.
+__attribute__((noinline)) static talos_rt_status
+executeUncountedProcessInstance(talos_rt_process_instance_v1 *instance,
+                                talos_rt_context *context,
+                                talos_rt_execution_tier requestedTier,
+                                talos_rt_fragment_action_v1 *outAction) {
+  return executeProcessInstance</*Counted=*/false>(
+      instance, context, requestedTier, outAction, UINT32_MAX);
+}
+__attribute__((noinline)) static talos_rt_status
+executeCountedProcessInstance(talos_rt_process_instance_v1 *instance,
+                              talos_rt_context *context,
+                              talos_rt_execution_tier requestedTier,
+                              talos_rt_fragment_action_v1 *outAction,
+                              uint32_t actorSlot) {
+  if (actorSlot >= context->nativeScheduleActors.size() ||
+      context->nativeScheduleActors[actorSlot] != instance)
+    actorSlot = UINT32_MAX;
+  return executeProcessInstance</*Counted=*/true>(
+      instance, context, requestedTier, outAction, actorSlot);
+}
+__attribute__((always_inline)) static inline talos_rt_status
+executeScheduledProcessInstance(talos_rt_process_instance_v1 *instance,
+                                talos_rt_context *context,
+                                talos_rt_execution_tier requestedTier,
+                                talos_rt_fragment_action_v1 *outAction,
+                                uint32_t executionFlags, uint32_t actorSlot) {
+  return __builtin_expect((executionFlags & TALOS_RT_EXECUTION_VPI_READ) != 0,
+                          0)
+             ? executeCountedProcessInstance(instance, context, requestedTier,
+                                             outAction, actorSlot)
+             : executeUncountedProcessInstance(instance, context,
+                                               requestedTier, outAction);
 }
 
 extern "C" talos_rt_status
@@ -5521,14 +5577,55 @@ drainClockedActiveProcesses(talos_rt_context *context, bool *drainedIdle) {
   return std::nullopt;
 }
 
-// The generated code that runs the schedule, through any runtime entry,
-// waits beneath this call: it stores nothing until the call returns.
-__attribute__((noinline, cold)) static talos_rt_status
-runSchedulerSuspendingWriters(talos_rt_context *context,
-                              SchedulerRunOptions options, bool *drainedIdle) {
-  NativeWritersSuspended suspended(context);
-  options.writersSuspended = true;
-  return runScheduler(context, options, drainedIdle);
+namespace {
+struct RunSuspension {
+  NativeRangeSync *sync;
+  NativeRangeSync::Suspension previous;
+};
+/// The writer suspensions of this thread's scheduler runs, innermost last:
+/// they nest as the runs do on the thread's stack. Kept here, so that a run's
+/// hold stays as small as a run that suspends nothing needs.
+std::vector<RunSuspension> &runSuspensions() {
+  static thread_local std::vector<RunSuspension> suspensions;
+  return suspensions;
+}
+} // namespace
+
+__attribute__((noinline, cold)) bool
+SchedulerRunHold::importSuspendingWriters(talos_rt_context *context) {
+  NativeRangeSync *sync = context->nativeRangeSync.get();
+  // A run suspends the writers beneath it once: those its own steps run have
+  // ended before its next step.
+  if ((duties & kSuspendsWriters) || !sync ||
+      context->stateValue.shared() || !sync->runningUnsuspended())
+    return false;
+  const auto *plan = context->nativeSchedulePlan;
+  // Recorded first, so that a failed allocation suspends nothing; unsuspended,
+  // the import copies the running writers again.
+  TALOS_RT_TRY { runSuspensions().push_back({sync, {}}); }
+  TALOS_RT_CATCH(const std::bad_alloc &) {
+    return importNativeStatePlanesUnlocked(context, plan->state_value,
+                                           plan->state_unknown,
+                                           plan->state_bit_count);
+  }
+  runSuspensions().back().previous = sync->suspend(true);
+  duties |= kSuspendsWriters;
+  return importNativeStatePlanesBeneathRunUnlocked(
+      context, plan->state_value, plan->state_unknown, plan->state_bit_count);
+}
+
+__attribute__((noinline, cold)) void SchedulerRunHold::release() {
+  if (duties & kSuspendsWriters) {
+    RunSuspension &innermost = runSuspensions().back();
+    innermost.sync->resume(innermost.previous);
+    runSuspensions().pop_back();
+  }
+  if (duties & kArmed) {
+    armedManagedRunHold() = nullptr;
+    if (lane)
+      talos_rt_managed_run_hold_release(this);
+  }
+  duties = 0;
 }
 
 talos_rt_status runScheduler(talos_rt_context *context,
@@ -5537,9 +5634,6 @@ talos_rt_status runScheduler(talos_rt_context *context,
     *drainedIdle = false;
   if (!context)
     return TALOS_RT_INVALID_ARGUMENT;
-  if (__builtin_expect(!context->stateValue.shared(), 0) &&
-      !options.writersSuspended && context->nativeRangeSync)
-    return runSchedulerSuspendingWriters(context, options, drainedIdle);
   if (options.nativePlan &&
       (!context->nativeSchedulePlan || activeNativeAOTContext != context ||
        lockedNativeAOTContext != context))
@@ -5555,7 +5649,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
   // Q3). Collection points between activations still collect with the held
   // lane, and each activation's scope first serves a collector another
   // thread requested.
-  ManagedRunHold managedRun(context);
+  SchedulerRunHold runHold(context);
   if (options.nativePlan && options.currentSlotOnly && options.stopBeforeNBA &&
       !options.returnGeneratedIngress && !options.stopBeforeUnscopedActors &&
       options.completeNBABarrier == UINT32_MAX &&
@@ -5915,12 +6009,15 @@ talos_rt_status runScheduler(talos_rt_context *context,
         // Retain the existing boundary materialization until native and
         // descriptor accesses share one authoritative plane. Executor choice
         // does not give the adapter a separate queue or region cursor.
+        // The first step that finds the planes apart suspends the writers
+        // waiting beneath the run, then imports (SchedulerRunHold).
         const auto *plan = context->nativeSchedulePlan;
         if (plan->state_bit_count != 0 &&
             (!reconcileNativeDirtyRootsToPlanesUnlocked(context, plan) ||
-             !importNativeStatePlanesUnlocked(context, plan->state_value,
-                                              plan->state_unknown,
-                                              plan->state_bit_count)))
+             (!importNativeStatePlanesBeneathRunUnlocked(
+                  context, plan->state_value, plan->state_unknown,
+                  plan->state_bit_count) &&
+              !runHold.importSuspendingWriters(context))))
           return TALOS_RT_LAYOUT_MISMATCH;
       }
       if ((context->nativeScheduleClockIngressPending ||
@@ -8468,15 +8565,9 @@ static talos_rt_status executeSelectedDescriptor(
   const ScheduledProcess &scheduled =
       context->scheduledProcesses[selectedIndex];
   const uint64_t selectedToken = scheduled.token;
-  // The instance bound to a static actor slot runs that actor's descriptor
-  // entries, as executeAOTNode runs them.
-  uint32_t actorSlot = scheduled.aotActorSlot;
-  if (actorSlot >= context->nativeScheduleActors.size() ||
-      context->nativeScheduleActors[actorSlot] != selected)
-    actorSlot = UINT32_MAX;
+  uint32_t executionFlags = context->execution ? context->execution->flags : 0;
   bool requireBytecode =
-      context->execution &&
-      (context->execution->flags & TALOS_RT_EXECUTION_REQUIRE_BYTECODE) != 0;
+      (executionFlags & TALOS_RT_EXECUTION_REQUIRE_BYTECODE) != 0;
   if (requireBytecode ||
       !(selected->descriptor->available_tiers & TALOS_RT_TIER_MASK_NATIVE)) {
     tier = TALOS_RT_TIER_BYTECODE;
@@ -8497,7 +8588,9 @@ static talos_rt_status executeSelectedDescriptor(
   talos_rt_status status =
       killedWaiting
           ? TALOS_RT_OK
-          : executeProcessInstance(selected, context, tier, &action, actorSlot);
+          : executeScheduledProcessInstance(selected, context, tier, &action,
+                                            executionFlags,
+                                            scheduled.aotActorSlot);
   if (killedWaiting)
     action = {TALOS_RT_FRAGMENT_TERMINATE, TALOS_RT_SUSPEND_NONE, 0, 0, 0, 0};
   uint64_t preparedCallID = 0;
@@ -8857,6 +8950,7 @@ talos_rt_v1_scheduler_prime(talos_rt_context *context,
     for (uint32_t step = 0; step != 1024; ++step) {
       size_t index = 0;
       talos_rt_execution_tier tier = TALOS_RT_TIER_NATIVE;
+      uint32_t executionFlags = 0;
       {
         ContextMutexLock lock(context);
         auto indexed = context->scheduledProcessIndices.find(token);
@@ -8875,9 +8969,9 @@ talos_rt_v1_scheduler_prime(talos_rt_context *context,
         context->activeExecRegion = scheduled.queuedRegion;
         context->activeWaitOrderFailed = false;
         context->activeControls = std::move(scheduled.controls);
+        executionFlags = context->execution ? context->execution->flags : 0;
         bool requireBytecode =
-            context->execution && (context->execution->flags &
-                                   TALOS_RT_EXECUTION_REQUIRE_BYTECODE) != 0;
+            (executionFlags & TALOS_RT_EXECUTION_REQUIRE_BYTECODE) != 0;
         if (requireBytecode || !(instance->descriptor->available_tiers &
                                  TALOS_RT_TIER_MASK_NATIVE))
           tier = TALOS_RT_TIER_BYTECODE;
@@ -8896,8 +8990,8 @@ talos_rt_v1_scheduler_prime(talos_rt_context *context,
       }
 
       talos_rt_fragment_action_v1 action{};
-      talos_rt_status status = talos_rt_v1_process_instance_execute(
-          instance, context, tier, &action);
+      talos_rt_status status = executeScheduledProcessInstance(
+          instance, context, tier, &action, executionFlags, UINT32_MAX);
       {
         ContextMutexLock lock(context);
         auto indexed = context->scheduledProcessIndices.find(token);
