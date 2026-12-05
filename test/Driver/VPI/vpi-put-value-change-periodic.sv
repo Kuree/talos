@@ -22,7 +22,7 @@
 // CHECK-NEXT: s t=35 s=104
 // CHECK-NEXT: final d=20 q=4 seen='{5, 5, 20, 20}
 // DIAG: talos-owner-transfer owner=0 reason=watch time=0
-// DIAG-NEXT: talos-periodic-reject=dirty-environment
+// DIAG-NEXT: talos-periodic-reject=transferred-owner
 
 //--- design.sv
 module top;

@@ -24,7 +24,7 @@
 // CHECK-NOT: {{.}}
 
 // DIAG: talos-owner-transfer owner=0 reason=watch time=12
-// DIAG-NEXT: talos-periodic-reject=dirty-environment
+// DIAG-NEXT: talos-periodic-reject=transferred-owner
 // DIAG: talos-owner-rejoin owner=0 reason=unwatch time=37
 
 //--- design.sv
