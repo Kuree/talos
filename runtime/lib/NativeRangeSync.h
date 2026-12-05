@@ -13,11 +13,11 @@
 // verify-native-write-footprints), or the whole planes when its footprint is
 // open. A writer that runs is pending from its end until the next import;
 // one still running is copied by every import it is nested in, since it may
-// write again after it. The running writers are suspended while the runtime
-// runs the schedule (runScheduler), which generated code reaches through
-// several entries: they store nothing until the call returns, so their stores
-// so far are pending once, and the imports nested in the call do not copy
-// them again.
+// write again after it. While the planes are apart, the running writers are
+// suspended while the runtime runs the schedule (runScheduler), which
+// generated code reaches through several entries: they store nothing until
+// the call returns, so their stores so far are pending once, and the imports
+// nested in the call do not copy them again.
 //
 // Invariant: after an import, every word of the canonical planes equals the
 // generated planes' word, so every runtime-visible byte equals its
