@@ -2432,6 +2432,18 @@ static bool vpiPreNBASyncDueUnlocked(talos_rt_context *context) {
          talos_rt_vpi_sync_due_unlocked(context, TALOS_RT_VPI_SYNC_PRE_NBA);
 }
 
+/// Whether VPI work must run before a generated clock loop's next step. A
+/// watched signal hands control back so its cbSignal callbacks run at the next
+/// slot (IEEE 1800-2023 38.36.3). A VPI Pre-NBA point still due once the step
+/// has committed its NBA updates (a put or a cbNBASynch made by a callback of
+/// those updates, such as a cbValueChange) keeps the slot going: "while (any
+/// region in [Active ... Pre-Postponed] is nonempty)" (4.5,
+/// lrm-2023.txt:3774), so the runtime runs its next pass before time
+/// advances.
+[[gnu::cold]] static bool vpiHandoffPendingUnlocked(talos_rt_context *context) {
+  return talos_rt_vpi_signals_pending() || vpiPreNBASyncDueUnlocked(context);
+}
+
 extern "C" uint32_t
 talos_rt_v1_scheduler_runtime_work_pending(talos_rt_context *context,
                                            uint32_t region) {
@@ -2464,13 +2476,13 @@ talos_rt_v1_scheduler_handoff_pending(talos_rt_context *context) {
   if (!context)
     return 1;
   ContextMutexLock lock(context);
-  // A watched signal hands control back so its cbSignal callbacks run at the
-  // next slot (IEEE 1800-2023 38.36.3); one byte test without any.
+  // VPI asks through one bit (kVPIHandoffSlotHook), so a run without VPI
+  // tests one byte.
   return context->schedulerStatus != TALOS_RT_OK ||
                  talos_rt_covergroup_strobes_pending_unlocked(context) ||
                  talos_rt_generated_deferred_reports_pending(context) ||
-                 ((context->preponedSlotHooks & kVPISignalSlotHook) &&
-                  talos_rt_vpi_signals_pending())
+                 ((context->preponedSlotHooks & kVPIHandoffSlotHook) &&
+                  vpiHandoffPendingUnlocked(context))
              ? 1
              : 0;
 }

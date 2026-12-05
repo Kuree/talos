@@ -3220,6 +3220,8 @@ struct talos_rt_context {
   // the compiler-reserved Preponed event dependency; it stays set because
   // those detached observers are design-lifetime services. The VPI signal bit
   // is set while a cbSignal callback is registered (IEEE 1800-2023 38.36.3).
+  // A generated clock loop's per-step handoff test reads the same byte
+  // (kVPIHandoffSlotHook).
   uint8_t preponedSlotHooks = 0;
   // End-of-slot (Postponed) work a generated periodic loop must hand to the
   // runtime: kDumpSlotHook while a VCD or extended VCD file is open (IEEE
@@ -5161,6 +5163,13 @@ inline constexpr uint8_t kPreponedObserverSlotHook = 1;
 inline constexpr uint8_t kVPISignalSlotHook = 2;
 inline constexpr uint8_t kPreponedSnapshotSlotHook = 4;
 inline constexpr uint8_t kVPINextTimeSlotHook = 8;
+// No Preponed work: VPI asks a generated clock loop to look at its state
+// after each step (talos_rt_v1_scheduler_handoff_pending), which tests this
+// one bit. Set while a cbSignal callback is registered (kVPISignalSlotHook)
+// or while a VPI synchronization point (a synchronization callback or a
+// scheduled put) is due at the current time; VPI keeps it current
+// (refreshVPIHandoffHook).
+inline constexpr uint8_t kVPIHandoffSlotHook = 16;
 talos_rt_status talos_rt_vpi_enter_time_slot_unlocked(talos_rt_context *);
 // talos_rt_context::postponedSlotHooks: something is selected for a value
 // change dump whose file is open.

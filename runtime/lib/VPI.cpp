@@ -1924,6 +1924,20 @@ inline void runPendingReset(VPIState *state) noexcept {
     runPendingClientReturn(state);
 }
 
+/// Keeps kVPIHandoffSlotHook: a generated clock loop asks VPI after each step
+/// while a signal is watched or a synchronization point is due now. A point
+/// made due inside a step comes from a VPI call, which refreshes this; one
+/// that falls due as time advances is the loop's runtime deadline
+/// (nextPeriodicRuntimeDeadlineUnlocked), where the loop hands back anyway.
+void refreshVPIHandoffHook(talos_rt_context *context) {
+  if ((context->preponedSlotHooks & kVPISignalSlotHook) ||
+      (context->nextVPISyncCallback &&
+       *context->nextVPISyncCallback <= context->schedulerTime))
+    context->preponedSlotHooks |= kVPIHandoffSlotHook;
+  else
+    context->preponedSlotHooks &= ~kVPIHandoffSlotHook;
+}
+
 #if TALOS_RT_VPI_SIGNALS
 /// Installs the handler for the first cbSignal callback on a signal.
 bool watchSignal(VPIState *state, int signal) {
@@ -1945,6 +1959,7 @@ bool watchSignal(VPIState *state, int signal) {
     if (state->watchedSignals++ == 0) {
       ContextMutexLock lock(state->context);
       state->context->preponedSlotHooks |= kVPISignalSlotHook;
+      refreshVPIHandoffHook(state->context);
     }
   }
   ++watch.callbacks;
@@ -1985,6 +2000,7 @@ void unwatchSignal(VPIState *state, int signal) {
     {
       ContextMutexLock lock(state->context);
       state->context->preponedSlotHooks &= ~kVPISignalSlotHook;
+      refreshVPIHandoffHook(state->context);
     }
     signalOwner.store(nullptr);
   }
@@ -2090,6 +2106,7 @@ void refreshSyncCallbackDeadline(VPIState *state) {
       (!next || state->scheduledPutQueue.begin()->first < *next))
     next = state->scheduledPutQueue.begin()->first;
   state->context->nextVPISyncCallback = next;
+  refreshVPIHandoffHook(state->context);
 }
 
 void acquireObservationDemand(VPIState *state, PLI_INT32 reason) {
@@ -12785,7 +12802,7 @@ talos_rt_v1_vpi_shutdown(talos_rt_context *context) {
       unwatchSignal(state, signal);
 #endif
   context->vpiState = nullptr;
-  context->preponedSlotHooks &= ~kVPINextTimeSlotHook;
+  context->preponedSlotHooks &= ~(kVPINextTimeSlotHook | kVPIHandoffSlotHook);
   context->nextVPITimeCallback.reset();
   context->nextVPISyncCallback.reset();
   clearActiveState(state);
