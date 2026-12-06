@@ -7,8 +7,8 @@
 // A first native watch begins only where the runtime holds the activation
 // that calls VPI, which then publishes each change itself: a calltf, whose
 // activation an eval plan hands to the runtime, the callback of a put it
-// makes, and (in the twins vpi-watch-first-native-callers-aot.test and
-// vpi-watch-first-native-callers-bytecode.test) a context import. The watch on
+// makes, and (in the twin vpi-watch-first-native-callers-aot.test) a context
+// import. The watch on
 // r and s precedes their writer, which the calltf's caller wakes later in the
 // same sweep. Under eval, the context import's caller is an owner the
 // generated coordinator runs, so neither it nor the callback of its put may
