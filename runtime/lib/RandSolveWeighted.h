@@ -7,18 +7,22 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
 namespace talos::runtime {
 
 struct WeightedInterval {
-  uint64_t lower;
+  struct Captures {
+    uint32_t lower;
+    uint32_t upper;
+  };
+
+  uint64_t lower = 0;
   // Zero is the complete 64-bit domain, whose count is 2^64.
-  uint64_t cardinality;
-  // In the wire representation these two fields are capture indices rather
-  // than bounds. Resolving them produces an ordinary interval or no interval.
-  bool captured = false;
+  uint64_t cardinality = 0;
+  std::optional<Captures> captures;
 };
 
 struct WeightedItem {
@@ -40,6 +44,7 @@ struct WeightedGroup {
   uint32_t softPriority;
   bool isSigned;
   bool expressionTarget;
+  bool hasExpressionBounds = false;
   std::vector<WeightedItem> items;
 };
 
@@ -154,8 +159,14 @@ inline bool parseWeightedGroups(const uint8_t *bytes, size_t size,
                    expressionWeight) {
       return false;
     }
-    group.items[found->second].intervals.push_back(
-        {lower, cardinality, captured});
+    auto &intervals = group.items[found->second].intervals;
+    if (captured) {
+      intervals.push_back(
+          {0, 0,
+           WeightedInterval::Captures{uint32_t(lower), uint32_t(cardinality)}});
+    } else {
+      intervals.push_back({lower, cardinality, std::nullopt});
+    }
   }
   for (const WeightedGroup &group : groups)
     if (group.items.empty())
@@ -166,53 +177,51 @@ inline bool parseWeightedGroups(const uint8_t *bytes, size_t size,
 /// Resolve captured endpoints and the default complement after captures have
 /// been laid out. The reader returns the unsigned value of a 64-bit capture.
 template <typename ReadCapture>
-inline bool resolveWeightedIntervals(std::vector<WeightedGroup> &groups,
+inline bool resolveWeightedIntervals(WeightedGroup &group,
                                      ReadCapture readCapture) {
-  for (WeightedGroup &group : groups) {
-    uint64_t mask =
-        group.width == 64 ? UINT64_MAX : (uint64_t{1} << group.width) - 1;
-    std::vector<std::pair<uint64_t, uint64_t>> explicitIntervals;
-    WeightedItem *defaultItem = nullptr;
-    for (WeightedItem &item : group.items) {
-      if (item.isDefault) {
-        defaultItem = &item;
-        continue;
-      }
-      std::vector<WeightedInterval> resolved;
-      for (const WeightedInterval &interval : item.intervals) {
-        uint64_t lower = interval.lower;
-        uint64_t upper = lower + interval.cardinality - 1;
-        if (interval.captured) {
-          if (!readCapture(interval.lower, lower) ||
-              !readCapture(interval.cardinality, upper) || lower > mask ||
-              upper > mask)
-            return false;
-          if (upper < lower)
-            continue;
-        }
-        resolved.push_back({lower, upper - lower + 1});
-        explicitIntervals.emplace_back(lower, upper);
-      }
-      item.intervals = std::move(resolved);
-    }
-    if (!defaultItem)
+  uint64_t mask =
+      group.width == 64 ? UINT64_MAX : (uint64_t{1} << group.width) - 1;
+  std::vector<std::pair<uint64_t, uint64_t>> explicitIntervals;
+  WeightedItem *defaultItem = nullptr;
+  for (WeightedItem &item : group.items) {
+    if (item.isDefault) {
+      defaultItem = &item;
       continue;
-    std::sort(explicitIntervals.begin(), explicitIntervals.end());
-    defaultItem->intervals.clear();
-    uint64_t next = 0;
-    bool exhausted = false;
-    for (auto [lower, upper] : explicitIntervals) {
-      if (next < lower)
-        defaultItem->intervals.push_back({next, lower - next});
-      if (upper == mask) {
-        exhausted = true;
-        break;
-      }
-      next = std::max(next, upper + 1);
     }
-    if (!exhausted)
-      defaultItem->intervals.push_back({next, mask - next + 1});
+    std::vector<WeightedInterval> resolved;
+    for (const WeightedInterval &interval : item.intervals) {
+      uint64_t lower = interval.lower;
+      uint64_t upper = lower + interval.cardinality - 1;
+      if (interval.captures) {
+        if (!readCapture(interval.captures->lower, lower) ||
+            !readCapture(interval.captures->upper, upper) || lower > mask ||
+            upper > mask)
+          return false;
+        if (upper < lower)
+          continue;
+      }
+      resolved.push_back({lower, upper - lower + 1, std::nullopt});
+      explicitIntervals.emplace_back(lower, upper);
+    }
+    item.intervals = std::move(resolved);
   }
+  if (!defaultItem)
+    return true;
+  std::sort(explicitIntervals.begin(), explicitIntervals.end());
+  defaultItem->intervals.clear();
+  uint64_t next = 0;
+  bool exhausted = false;
+  for (auto [lower, upper] : explicitIntervals) {
+    if (next < lower)
+      defaultItem->intervals.push_back({next, lower - next, std::nullopt});
+    if (upper == mask) {
+      exhausted = true;
+      break;
+    }
+    next = std::max(next, upper + 1);
+  }
+  if (!exhausted)
+    defaultItem->intervals.push_back({next, mask - next + 1, std::nullopt});
   return true;
 }
 

@@ -531,33 +531,35 @@ private:
 
 inline bool isDistExportInstruction(unsigned opcode) {
   return opcode == TALOS_RT_RANDOM_END_DIST_WEIGHT_BIT_V1 ||
-         opcode == TALOS_RT_RANDOM_END_DIST_TARGET_BIT_V1;
+         opcode == TALOS_RT_RANDOM_END_DIST_TARGET_BIT_V1 ||
+         opcode == TALOS_RT_RANDOM_END_DIST_BOUND_BIT_V1;
 }
 
-/// Weight and target roots are one contiguous, ascending bit sequence per
-/// weight capture or distribution group. Keep validation linear without
+/// Weight, bound and target roots are contiguous ascending bit sequences per
+/// capture or distribution group. Keep validation linear without
 /// accepting partial or repeated definitions. A reader that has not parsed
 /// the distribution footer passes no group count.
 class DistBitSequence {
 public:
   DistBitSequence(uint32_t captures, std::optional<uint32_t> groups,
                   bool weighted)
-      : weightSeen(captures, false), groups(groups), weighted(weighted) {}
+      : captureSeen(captures, false), groups(groups), weighted(weighted) {}
   bool visit(unsigned opcode, unsigned width, unsigned flags, unsigned operand,
              uint64_t bit) {
     if (!isDistExportInstruction(opcode))
       return next == 0;
-    bool weight = opcode == TALOS_RT_RANDOM_END_DIST_WEIGHT_BIT_V1;
+    bool capture = opcode != TALOS_RT_RANDOM_END_DIST_TARGET_BIT_V1;
     if (!weighted || !width || flags ||
-        operand >= (weight ? weightSeen.size() : groups.value_or(UINT32_MAX)))
+        (opcode == TALOS_RT_RANDOM_END_DIST_BOUND_BIT_V1 && width != 64) ||
+        operand >= (capture ? captureSeen.size() : groups.value_or(UINT32_MAX)))
       return false;
     if (next == 0) {
       bool repeated =
-          weight ? weightSeen[operand] : !targetSeen.insert(operand).second;
+          capture ? captureSeen[operand] : !targetSeen.insert(operand).second;
       if (bit || repeated)
         return false;
-      if (weight)
-        weightSeen[operand] = true;
+      if (capture)
+        captureSeen[operand] = true;
       active = opcode;
       owner = operand;
       bits = width;
@@ -571,7 +573,7 @@ public:
   bool complete() const { return next == 0; }
 
 private:
-  std::vector<bool> weightSeen;
+  std::vector<bool> captureSeen;
   std::unordered_set<uint32_t> targetSeen;
   std::optional<uint32_t> groups;
   bool weighted;
@@ -695,7 +697,8 @@ inline bool readSamplerPlan(const uint8_t *program, size_t size,
     if (!distBits.visit(opcode, bits, wide ? p[1] : p[2], operand,
                         wide ? planRead32(p + 12) : planRead64(p + 8)))
       return false;
-    if (opcode == TALOS_RT_RANDOM_END_DIST_WEIGHT_BIT_V1 &&
+    if ((opcode == TALOS_RT_RANDOM_END_DIST_WEIGHT_BIT_V1 ||
+         opcode == TALOS_RT_RANDOM_END_DIST_BOUND_BIT_V1) &&
         bits != (captureWidths ? captureWidths[operand] : 64))
       return false;
     // END_HARD, END_SOFT and END_DIST_GUARD are fixed C ABI opcodes.

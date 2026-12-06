@@ -1788,7 +1788,8 @@ compileRandomSamplerPlan(const uint8_t *program, size_t programSize,
     } else if (random::isDistExportInstruction(opcode)) {
       if (stack.size() != 1 || stack.back().real ||
           stack.back().width != bits ||
-          (opcode == TALOS_RT_RANDOM_END_DIST_WEIGHT_BIT_V1 &&
+          ((opcode == TALOS_RT_RANDOM_END_DIST_WEIGHT_BIT_V1 ||
+            opcode == TALOS_RT_RANDOM_END_DIST_BOUND_BIT_V1) &&
            bits != captureWidths[operand]))
         return std::nullopt;
       Bits selected{

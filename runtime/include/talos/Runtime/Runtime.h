@@ -5885,7 +5885,11 @@ typedef enum talos_rt_random_opcode_v1 {
   // Operand is the distribution group; auxiliary is the ascending bit index.
   // Width is the group's target width. Only the final bit pops the value.
   // Valid only under EXACT_WEIGHTED; flags are zero.
-  TALOS_RT_RANDOM_END_DIST_TARGET_BIT_V1 = 58
+  TALOS_RT_RANDOM_END_DIST_TARGET_BIT_V1 = 58,
+  // Export a bit of a clipped, biased interval bound whose value is
+  // determined by sampled companion variables. Operand is the bound's
+  // capture slot and auxiliary is the ascending bit index. Width is 64.
+  TALOS_RT_RANDOM_END_DIST_BOUND_BIT_V1 = 59
 } talos_rt_random_opcode_v1;
 
 // Context and error handling. Operations on one live context may be called

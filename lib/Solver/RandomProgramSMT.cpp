@@ -597,7 +597,8 @@ std::optional<RandomProgramSMT> buildRandomProgramSMT(const uint8_t *program,
       if (!decoded)
         return std::nullopt;
       if (decoded->opcode != TALOS_RT_RANDOM_PUSH_CAPTURE_V1 &&
-          decoded->opcode != TALOS_RT_RANDOM_END_DIST_WEIGHT_BIT_V1)
+          decoded->opcode != TALOS_RT_RANDOM_END_DIST_WEIGHT_BIT_V1 &&
+          decoded->opcode != TALOS_RT_RANDOM_END_DIST_BOUND_BIT_V1)
         continue;
       if (decoded->operand >= captureCount || decoded->width == 0)
         return std::nullopt;
@@ -671,8 +672,7 @@ std::optional<RandomProgramSMT> buildRandomProgramSMT(const uint8_t *program,
       return std::nullopt;
     if (version2 && opcode != TALOS_RT_RANDOM_PUSH_LITERAL_V1 &&
         opcode != TALOS_RT_RANDOM_END_SOFT_V1 &&
-        opcode != TALOS_RT_RANDOM_END_DIST_WEIGHT_BIT_V1 &&
-        opcode != TALOS_RT_RANDOM_END_DIST_TARGET_BIT_V1 && immediate != 0)
+        !random::isDistExportInstruction(opcode) && immediate != 0)
       return std::nullopt;
     bool signedOperation = (flags & TALOS_RT_RANDOM_INSTRUCTION_SIGNED) != 0;
     if (opcode == TALOS_RT_RANDOM_STORE_VALUE_V1) {
@@ -734,12 +734,11 @@ std::optional<RandomProgramSMT> buildRandomProgramSMT(const uint8_t *program,
       stack.clear();
       continue;
     }
-    if (opcode == TALOS_RT_RANDOM_END_DIST_WEIGHT_BIT_V1 ||
-        opcode == TALOS_RT_RANDOM_END_DIST_TARGET_BIT_V1) {
+    if (random::isDistExportInstruction(opcode)) {
       if (!weighted || flags ||
-          operand >= (opcode == TALOS_RT_RANDOM_END_DIST_WEIGHT_BIT_V1
-                          ? captureCount
-                          : guardSeen.size()) ||
+          operand >= (opcode == TALOS_RT_RANDOM_END_DIST_TARGET_BIT_V1
+                          ? guardSeen.size()
+                          : captureCount) ||
           stack.size() != 1 || stack.back().width != width ||
           immediate >= width)
         return std::nullopt;

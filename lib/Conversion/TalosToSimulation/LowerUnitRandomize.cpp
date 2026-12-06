@@ -3781,11 +3781,34 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     Operation *softSource;
   };
   SmallVector<DistPlan> distPlans;
+  llvm::DenseSet<Operation *> emptyDistributions;
+  struct DistIntervalExpression {
+    Operation *first;
+    Operation *last;
+    unsigned comparisonWidth;
+    unsigned targetWidth;
+    bool isSigned;
+  };
+  struct DistBoundExpression {
+    DistIntervalExpression interval;
+    bool upper;
+  };
+  struct DistMassExpression {
+    DistIntervalExpression interval;
+    uint32_t weightCapture;
+  };
+  llvm::DenseMap<uint32_t, DistBoundExpression> expressionBounds;
+  llvm::DenseMap<uint32_t, DistMassExpression> expressionMasses;
   // Expression weights share immutable program temporaries and export one
   // Boolean root per bit. The dummy capture retains their existing ABI width.
   SmallVector<Operation *> expressionWeightSources;
   SmallVector<std::optional<uint32_t>> expressionWeightSlots;
   SmallVector<std::optional<uint32_t>> expressionWeightScales;
+  auto hasExpressionWeight = [&](size_t capture) {
+    return (capture < expressionWeightSources.size() &&
+            expressionWeightSources[capture]) ||
+           expressionMasses.contains(capture);
+  };
   uint32_t activeProgramConstraintBlock =
       TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1;
   auto emitLiteral = [&](bool value) {
@@ -4283,8 +4306,94 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   std::function<LogicalResult(Operation *)> emitProgramExpression;
   std::function<LogicalResult(Operation *)> emitProgramNode;
   llvm::DenseMap<Operation *, uint32_t> emittedArithmeticValues;
-  auto emitWeightValue = [&](uint32_t capture, Value value) -> LogicalResult {
+  auto emitOrderedEndpoint =
+      [&](Operation *endpoint,
+          const DistIntervalExpression &interval) -> LogicalResult {
+    if (failed(emitProgramExpression(endpoint)))
+      return failure();
+    instruction(TALOS_RT_RANDOM_CAST_V1, interval.comparisonWidth,
+                isSignedNode(endpoint));
+    instruction(TALOS_RT_RANDOM_CAST_V1, interval.comparisonWidth + 1,
+                interval.isSigned);
+    return success();
+  };
+  auto domainBound = [&](const DistIntervalExpression &interval, bool upper) {
+    unsigned width = interval.comparisonWidth + 1;
+    if (!interval.isSigned)
+      return upper ? APInt::getLowBitsSet(width, interval.targetWidth)
+                   : APInt::getZero(width);
+    return (upper ? APInt::getSignedMaxValue(interval.targetWidth)
+                  : APInt::getSignedMinValue(interval.targetWidth))
+        .sext(width);
+  };
+  auto emitClippedBound = [&](const DistIntervalExpression &interval,
+                              bool upper) -> LogicalResult {
+    unsigned width = interval.comparisonWidth + 1;
+    APInt limit = domainBound(interval, upper);
+    if (failed(emitOrderedEndpoint(upper ? interval.last : interval.first,
+                                   interval)))
+      return failure();
+    literalInstruction(width, false, limit);
+    instruction(upper ? TALOS_RT_RANDOM_LE_V1 : TALOS_RT_RANDOM_GE_V1, 1,
+                /*isSigned=*/true);
+    if (failed(emitOrderedEndpoint(upper ? interval.last : interval.first,
+                                   interval)))
+      return failure();
+    literalInstruction(width, false, limit);
+    instruction(TALOS_RT_RANDOM_SELECT_V1, width);
+    return success();
+  };
+  auto emitBoundValue = [&](uint32_t capture) -> LogicalResult {
+    auto found = expressionBounds.find(capture);
+    if (found == expressionBounds.end()) {
+      instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, 64, false, capture);
+      return success();
+    }
+    const DistBoundExpression &bound = found->second;
+    const auto &interval = bound.interval;
+    if (failed(emitClippedBound(interval, /*upper=*/false)) ||
+        failed(emitClippedBound(interval, /*upper=*/true)))
+      return failure();
+    instruction(TALOS_RT_RANDOM_LE_V1, 1, /*isSigned=*/true);
+    if (failed(emitClippedBound(interval, bound.upper)))
+      return failure();
+    unsigned width = interval.comparisonWidth + 1;
+    literalInstruction(width, false, domainBound(interval, /*upper=*/false));
+    instruction(TALOS_RT_RANDOM_SUB_V1, width);
+    instruction(TALOS_RT_RANDOM_CAST_V1, 64);
+    // An inverted clipped interval denotes no in-domain member.
+    instruction(TALOS_RT_RANDOM_PUSH_LITERAL_V1, 64, false, 0, !bound.upper);
+    instruction(TALOS_RT_RANDOM_SELECT_V1, 64);
+    return success();
+  };
+  std::function<LogicalResult(uint32_t, Value)> emitWeightValue;
+  emitWeightValue = [&](uint32_t capture, Value value) -> LogicalResult {
     unsigned width = cast<IntegerType>(value.getType()).getWidth();
+    if (auto found = expressionMasses.find(capture);
+        found != expressionMasses.end()) {
+      const DistMassExpression &mass = found->second;
+      if (failed(emitWeightValue(mass.weightCapture,
+                                 programCaptures[mass.weightCapture])))
+        return failure();
+      instruction(TALOS_RT_RANDOM_CAST_V1, width);
+      const auto &interval = mass.interval;
+      if (failed(emitOrderedEndpoint(interval.first, interval)) ||
+          failed(emitOrderedEndpoint(interval.last, interval)))
+        return failure();
+      instruction(TALOS_RT_RANDOM_LE_V1, 1, /*isSigned=*/true);
+      if (failed(emitOrderedEndpoint(interval.last, interval)) ||
+          failed(emitOrderedEndpoint(interval.first, interval)))
+        return failure();
+      const unsigned boundWidth = interval.comparisonWidth + 1;
+      instruction(TALOS_RT_RANDOM_SUB_V1, boundWidth);
+      instruction(TALOS_RT_RANDOM_PUSH_LITERAL_V1, boundWidth, false, 0, 1);
+      instruction(TALOS_RT_RANDOM_ADD_V1, boundWidth);
+      instruction(TALOS_RT_RANDOM_PUSH_LITERAL_V1, boundWidth, false, 0, 0);
+      instruction(TALOS_RT_RANDOM_SELECT_V1, boundWidth);
+      instruction(TALOS_RT_RANDOM_CAST_V1, width);
+      instruction(TALOS_RT_RANDOM_MUL_V1, width);
+      return success();
+    }
     if (capture >= expressionWeightSources.size() ||
         !expressionWeightSources[capture]) {
       instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, width, false, capture);
@@ -4686,6 +4795,28 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         return parsed->value.ule(
             APInt::getLowBitsSet(*comparisonWidth, property.width));
       };
+      // An inverted range has no members and contributes no mass (11.4.13
+      // and 18.5.3, lrm-2023.txt:18630–18635,34757–34761).
+      llvm::erase_if(rawItems, [&](const RawDistItem &item) {
+        if (!isa<semantic::SVValueRangeExpressionOp>(item.value))
+          return false;
+        auto endpoints = getChildren(item.value);
+        if (endpoints.size() != 2 ||
+            llvm::any_of(endpoints, dependsOnCandidate))
+          return false;
+        auto left = contextualConstant(endpoints[0]);
+        auto right = contextualConstant(endpoints[1]);
+        if (failed(left) || failed(right) || !left->unknown.isZero() ||
+            !right->unknown.isZero())
+          return false;
+        return property.isSigned ? left->value.sgt(right->value)
+                                 : left->value.ugt(right->value);
+      });
+      if (rawItems.empty() && !defaultWeight) {
+        emptyDistributions.insert(expression);
+        emitLiteral(false);
+        return success();
+      }
       bool capturedIntervals = rawItems.empty() && defaultWeight;
       for (const RawDistItem &item : rawItems) {
         auto endpoints = isa<semantic::SVValueRangeExpressionOp>(item.value)
@@ -4769,6 +4900,40 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           if (endpoints.size() !=
               (isa<semantic::SVValueRangeExpressionOp>(item.value) ? 2u : 1u))
             return failure();
+          if (llvm::any_of(endpoints, dependsOnCandidate)) {
+            // Export candidate-dependent bounds with the other distribution
+            // inputs. Their clipped values become captures after the
+            // companion variables are sampled (18.5.3,
+            // lrm-2023.txt:34794–34809).
+            DistIntervalExpression interval{endpoints.front(), endpoints.back(),
+                                            *comparisonWidth, property.width,
+                                            property.isSigned};
+            uint32_t lowerCapture = capture(constant64(0));
+            uint32_t upperCapture = capture(constant64(0));
+            expressionBounds[lowerCapture] = {interval, /*upper=*/false};
+            expressionBounds[upperCapture] = {interval, /*upper=*/true};
+            bool weightSigned = false;
+            auto weight = materializeWeight(item.weight, weightSigned);
+            if (failed(weight))
+              return failure();
+            rawWeights.push_back(*weight);
+            Value mass = weight->second;
+            uint32_t massCapture = weight->first;
+            if (!item.perRange) {
+              Type massType = builder.getIntegerType(
+                  cast<IntegerType>(mass.getType()).getWidth() +
+                  orderedType.getWidth());
+              mass = arith::ConstantOp::create(
+                  builder, location, massType,
+                  builder.getIntegerAttr(massType, 0));
+              massCapture = capture(mass);
+              expressionMasses[massCapture] = {interval, weight->first};
+            }
+            plan.ranges.push_back({lowerCapture, upperCapture, 1, 1,
+                                   massCapture, false, mass, identity, true,
+                                   TALOS_RT_RANDOM_DIST_CAPTURED_INTERVAL});
+            continue;
+          }
           FailureOr<Value> first = endpointValue(endpoints.front());
           FailureOr<Value> second =
               endpoints.size() == 2 ? endpointValue(endpoints.back()) : first;
@@ -4776,13 +4941,15 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
             return failure();
           Value ascending = arith::CmpIOp::create(
               builder, location, arith::CmpIPredicate::sle, *first, *second);
-          Value lower = arith::SelectOp::create(builder, location, ascending,
-                                                *first, *second);
-          Value upper = arith::SelectOp::create(builder, location, ascending,
-                                                *second, *first);
-          Value cardinality = arith::AddIOp::create(
-              builder, location,
-              arith::SubIOp::create(builder, location, upper, lower), one);
+          Value lower = *first;
+          Value upper = *second;
+          Value distance =
+              arith::SubIOp::create(builder, location, upper, lower);
+          Value extent =
+              arith::AddIOp::create(builder, location, distance, one);
+          Value zero = orderedConstant(APInt(orderedType.getWidth(), 0));
+          Value cardinality = arith::SelectOp::create(builder, location,
+                                                      ascending, extent, zero);
           Value aboveMinimum = arith::CmpIOp::create(builder, location,
                                                      arith::CmpIPredicate::sge,
                                                      lower, domainMinimum);
@@ -4885,14 +5052,24 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           };
           if (failed(emitOrdinal()))
             return failure();
-          instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, 64, false, range.lower);
+          if (failed(emitBoundValue(range.lower)))
+            return failure();
           instruction(TALOS_RT_RANDOM_GE_V1, 1);
           if (failed(emitOrdinal()))
             return failure();
-          instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, 64, false,
-                      range.cardinality);
+          if (failed(emitBoundValue(range.cardinality)))
+            return failure();
           instruction(TALOS_RT_RANDOM_LE_V1, 1);
           instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+          if (auto bound = expressionBounds.find(range.lower);
+              bound != expressionBounds.end())
+            for (Operation *endpoint :
+                 {bound->second.interval.first, bound->second.interval.last})
+              if (Operation *valid = arithmeticValidity(endpoint)) {
+                if (failed(emitProgramExpression(valid)))
+                  return failure();
+                instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+              }
           return success();
         };
         auto emitPositive = [&](uint32_t index, Value weight) -> LogicalResult {
@@ -5023,8 +5200,8 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           FailureOr<uint64_t> second = constantBits(endpoints[1]);
           if (failed(first) || failed(second))
             return failure();
-          lower = std::min(*first, *second);
-          upper = std::max(*first, *second);
+          lower = *first;
+          upper = *second;
         } else {
           FailureOr<uint64_t> singleton = constantBits(item.value);
           if (failed(singleton))
@@ -5224,8 +5401,6 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           FailureOr<uint64_t> second = constantBits(endpoints[1]);
           if (failed(first) || failed(second))
             return failure();
-          if (*first > *second)
-            std::swap(endpoints[0], endpoints[1]);
           if (failed(emitProgramExpression(nested.front())) ||
               failed(emitProgramExpression(endpoints[0])))
             return failure();
@@ -8895,6 +9070,18 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       if (!target.intersects(rankedBits))
         conditioning |= unweightedCompanions;
       for (const DistRangePlan &range : plan.ranges)
+        if (auto bound = expressionBounds.find(range.lower);
+            (range.intervalFlags & TALOS_RT_RANDOM_DIST_CAPTURED_INTERVAL) &&
+            bound != expressionBounds.end())
+          for (Operation *endpoint :
+               {bound->second.interval.first, bound->second.interval.last})
+            if (!(priorityInputs(endpoint) & ~conditioning).isZero()) {
+              emitError(getSemanticLocation(endpoint))
+                  << "dist bound reads a distributed variable or a variable "
+                     "ordered outside the target's solve layer";
+              return failure();
+            }
+      for (const DistRangePlan &range : plan.ranges)
         if (range.weightCapture < expressionWeightSources.size() &&
             expressionWeightSources[range.weightCapture] &&
             !(priorityInputs(expressionWeightSources[range.weightCapture]) &
@@ -8966,8 +9153,16 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                       false, group, bit);
       }
     }
-    for (auto [capture, source] : llvm::enumerate(expressionWeightSources)) {
-      if (!source)
+    for (uint32_t capture = 0; capture < programCaptures.size(); ++capture) {
+      if (expressionBounds.contains(capture)) {
+        if (failed(emitBoundValue(capture)))
+          return failure();
+        for (unsigned bit = 0; bit != 64; ++bit)
+          instruction(TALOS_RT_RANDOM_END_DIST_BOUND_BIT_V1, 64, false, capture,
+                      bit);
+        continue;
+      }
+      if (!hasExpressionWeight(capture))
         continue;
       Value value = programCaptures[capture];
       if (failed(emitWeightValue(capture, value)))
@@ -9074,6 +9269,7 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         literalWords.append(literal.getRawData(), literal.getRawData() + words);
       } else if (encoded.opcode == TALOS_RT_RANDOM_END_SOFT_V1 ||
                  encoded.opcode == TALOS_RT_RANDOM_END_DIST_WEIGHT_BIT_V1 ||
+                 encoded.opcode == TALOS_RT_RANDOM_END_DIST_BOUND_BIT_V1 ||
                  encoded.opcode == TALOS_RT_RANDOM_END_DIST_TARGET_BIT_V1) {
         if (encoded.immediate > UINT32_MAX) {
           emitError(location) << "random soft priority exceeds 32 bits";
@@ -9184,8 +9380,7 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           if (range.perRange)
             flags |= TALOS_RT_RANDOM_DIST_PER_RANGE;
           flags |= range.intervalFlags;
-          if (range.weightCapture < expressionWeightSources.size() &&
-              expressionWeightSources[range.weightCapture])
+          if (hasExpressionWeight(range.weightCapture))
             flags |= TALOS_RT_RANDOM_DIST_EXPRESSION_WEIGHT;
         }
         if (plan.target.isSigned)
@@ -11211,6 +11406,8 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           return failure();
         }
         if (isa<semantic::SVDistExpressionOp>(nested.front())) {
+          if (emptyDistributions.contains(nested.front()))
+            return guardConstant(false);
           auto plan = llvm::find_if(distPlans, [&](const DistPlan &candidate) {
             return candidate.source == nested.front();
           });
@@ -11263,6 +11460,46 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
             if (range.intervalFlags & TALOS_RT_RANDOM_DIST_DEFAULT_COMPLEMENT) {
               intervalMatches.push_back({});
               continue;
+            } else if (auto found = expressionBounds.find(range.lower);
+                       (range.intervalFlags &
+                        TALOS_RT_RANDOM_DIST_CAPTURED_INTERVAL) &&
+                       found != expressionBounds.end()) {
+              const DistIntervalExpression &interval = found->second.interval;
+              auto first = safeConstraintValue(interval.first);
+              auto last = safeConstraintValue(interval.last);
+              if (failed(first) || failed(last))
+                return failure();
+              Type compareType =
+                  builder.getIntegerType(interval.comparisonWidth);
+              Type orderedType =
+                  builder.getIntegerType(interval.comparisonWidth + 1);
+              auto ordered = [&](Value input,
+                                 bool isSigned) -> FailureOr<Value> {
+                auto contextual =
+                    convert(input, compareType, isSigned, location, false);
+                if (failed(contextual))
+                  return failure();
+                return convert(*contextual, orderedType, interval.isSigned,
+                               location, false);
+              };
+              auto firstBound =
+                  ordered(first->value, isSignedNode(interval.first));
+              auto lastBound =
+                  ordered(last->value, isSignedNode(interval.last));
+              auto target = ordered(*scalar, property.isSigned);
+              if (failed(firstBound) || failed(lastBound) || failed(target))
+                return failure();
+              auto orderedMatch = [&](Value low, Value high) {
+                Value above = arith::CmpIOp::create(
+                    builder, location, arith::CmpIPredicate::sge, *target, low);
+                Value below = arith::CmpIOp::create(builder, location,
+                                                    arith::CmpIPredicate::sle,
+                                                    *target, high);
+                return guardAnd(above, below);
+              };
+              Value endpointsValid = guardAnd(first->valid, last->valid);
+              Value inRange = orderedMatch(*firstBound, *lastBound);
+              matches = guardAnd(endpointsValid, inRange);
             } else if (range.intervalFlags &
                        TALOS_RT_RANDOM_DIST_CAPTURED_INTERVAL) {
               Value atOrAbove = arith::CmpIOp::create(
@@ -11304,12 +11541,16 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
             arith::CmpIPredicate positivePredicate =
                 range.weightSigned ? arith::CmpIPredicate::sgt
                                    : arith::CmpIPredicate::ugt;
-            Value weight = range.weight;
+            uint32_t weightCapture = range.weightCapture;
+            if (auto mass = expressionMasses.find(weightCapture);
+                mass != expressionMasses.end())
+              weightCapture = mass->second.weightCapture;
+            Value weight = programCaptures[weightCapture];
             Value weightValid;
-            if (range.weightCapture < expressionWeightSources.size() &&
-                expressionWeightSources[range.weightCapture]) {
-              auto safe = safeConstraintValue(
-                  expressionWeightSources[range.weightCapture]);
+            if (weightCapture < expressionWeightSources.size() &&
+                expressionWeightSources[weightCapture]) {
+              auto safe =
+                  safeConstraintValue(expressionWeightSources[weightCapture]);
               auto scalar = succeeded(safe)
                                 ? toPackedScalar(safe->value, location)
                                 : FailureOr<Value>(failure());
@@ -11322,7 +11563,7 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
               weight = *converted;
               weightValid = safe->valid;
               if (Operation *valid = arithmeticValidity(
-                      expressionWeightSources[range.weightCapture])) {
+                      expressionWeightSources[weightCapture])) {
                 auto known = safeConstraintValue(valid);
                 auto predicate = succeeded(known)
                                      ? truthValue(known->value, location)
@@ -11331,11 +11572,10 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                   return failure();
                 weightValid = guardAnd(weightValid, *predicate);
               }
-              if (expressionWeightScales[range.weightCapture]) {
-                auto scale =
-                    convert(programCaptures
-                                [*expressionWeightScales[range.weightCapture]],
-                            weight.getType(), false, location, false);
+              if (expressionWeightScales[weightCapture]) {
+                auto scale = convert(
+                    programCaptures[*expressionWeightScales[weightCapture]],
+                    weight.getType(), false, location, false);
                 if (failed(scale))
                   return failure();
                 weight =
@@ -11345,8 +11585,8 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
             Value positive = arith::CmpIOp::create(
                 builder, location, positivePredicate, weight,
                 arith::ConstantOp::create(
-                    builder, location, range.weight.getType(),
-                    builder.getIntegerAttr(range.weight.getType(), 0)));
+                    builder, location, weight.getType(),
+                    builder.getIntegerAttr(weight.getType(), 0)));
             if (weightValid)
               positive = guardAnd(positive, weightValid);
             Value active =

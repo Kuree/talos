@@ -277,9 +277,10 @@ bool validateInstruction(const Instruction &instruction,
     break;
   case TALOS_RT_RANDOM_END_DIST_WEIGHT_BIT_V1:
   case TALOS_RT_RANDOM_END_DIST_TARGET_BIT_V1:
+  case TALOS_RT_RANDOM_END_DIST_BOUND_BIT_V1:
     if (instruction.flags || depth != 1 ||
         stackWidths.back() != instruction.width ||
-        (instruction.opcode == TALOS_RT_RANDOM_END_DIST_WEIGHT_BIT_V1 &&
+        (instruction.opcode != TALOS_RT_RANDOM_END_DIST_TARGET_BIT_V1 &&
          instruction.operand >= captureCount) ||
         instruction.immediate >= instruction.width)
       return false;
@@ -395,8 +396,7 @@ bool evaluate(const std::vector<Instruction> &instructions,
       stack.pop_back();
       continue;
     }
-    if (instruction.opcode == TALOS_RT_RANDOM_END_DIST_WEIGHT_BIT_V1 ||
-        instruction.opcode == TALOS_RT_RANDOM_END_DIST_TARGET_BIT_V1) {
+    if (talos::random::isDistExportInstruction(instruction.opcode)) {
       if (instruction.immediate + 1 == instruction.width)
         stack.pop_back();
       continue;

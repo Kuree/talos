@@ -552,9 +552,9 @@ bool parseWideProgram(const uint8_t *bytes, size_t size, WideProgram &result,
   for (const auto &group : weightedGroups)
     for (const auto &item : group.items)
       for (const auto &interval : item.intervals)
-        if (interval.captured) {
-          result.captureWidths[interval.lower] = 64;
-          result.captureWidths[interval.cardinality] = 64;
+        if (interval.captures) {
+          result.captureWidths[interval.captures->lower] = 64;
+          result.captureWidths[interval.captures->upper] = 64;
         }
   result.instructions.reserve(instructionCount);
   std::vector<uint8_t> literalUse(literalWordCount, 0);
@@ -675,6 +675,7 @@ bool parseWideProgram(const uint8_t *bytes, size_t size, WideProgram &result,
       depth = 0;
       break;
     case TALOS_RT_RANDOM_END_DIST_WEIGHT_BIT_V1:
+    case TALOS_RT_RANDOM_END_DIST_BOUND_BIT_V1:
       if (!weighted || instruction.flags || depth != 1 ||
           stackWidths.back() != instruction.width ||
           instruction.operand >= encodedCaptureCount ||
@@ -942,8 +943,7 @@ bool evaluate(const WideProgram &program, const WideValue &assignment,
       stack.pop_back();
       continue;
     }
-    if (instruction.opcode == TALOS_RT_RANDOM_END_DIST_WEIGHT_BIT_V1 ||
-        instruction.opcode == TALOS_RT_RANDOM_END_DIST_TARGET_BIT_V1) {
+    if (talos::random::isDistExportInstruction(instruction.opcode)) {
       if (instruction.auxiliary + 1 == instruction.width)
         stack.pop_back();
       continue;

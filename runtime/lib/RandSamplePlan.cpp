@@ -1196,6 +1196,7 @@ public:
            const std::vector<WeightedGroup> &groups,
            const std::vector<ID> &guards,
            const std::vector<Bits> &expressionWeights,
+           const std::vector<Bits> &expressionBounds,
            const std::vector<bool> &retainedSoft, uint64_t constraintMask,
            const uint64_t *captures, const uint32_t *captureWidths,
            const std::vector<size_t> &captureOffsets, const uint64_t *start,
@@ -1235,10 +1236,18 @@ public:
         continue;
       if (index < guards.size() && guards[index] != missing)
         input = partition.unite(input, partition.join(guards[index]));
-      for (const WeightedItem &item : group.items)
+      for (const WeightedItem &item : group.items) {
         if (item.expressionWeight)
           for (ID weightBit : expressionWeights[item.weightCapture])
             input = partition.unite(input, partition.join(weightBit));
+        if (group.hasExpressionBounds)
+          for (const auto &interval : item.intervals)
+            if (interval.captures)
+              for (uint32_t capture :
+                   {interval.captures->lower, interval.captures->upper})
+                for (ID bit : expressionBounds[capture])
+                  input = partition.unite(input, partition.join(bit));
+      }
       groupInputs[index] = input;
     }
     std::vector<size_t> components;
@@ -1270,8 +1279,8 @@ public:
         std::find(fixed.begin(), fixed.end(), true) != fixed.end()) {
       SamplerResult result = weightedComponent(
           predicate(), active, width, variable, bits, physicalBits, groups,
-          guards, expressionWeights, captures, captureWidths, captureOffsets,
-          masks, layerCount, nextState, value);
+          guards, expressionWeights, expressionBounds, captures, captureWidths,
+          captureOffsets, masks, layerCount, nextState, value);
       if (result != SamplerResult::Satisfiable)
         return result;
     } else {
@@ -1290,8 +1299,9 @@ public:
         std::vector<bool> sampled;
         SamplerResult result = weightedComponent(
             relation, included, width, variable, bits, physicalBits, groups,
-            guards, expressionWeights, captures, captureWidths, captureOffsets,
-            masks, layerCount, nextState, sampled);
+            guards, expressionWeights, expressionBounds, captures,
+            captureWidths, captureOffsets, masks, layerCount, nextState,
+            sampled);
         if (result != SamplerResult::Satisfiable)
           return result;
         for (size_t bit = 0; bit != bits.size(); ++bit)
@@ -1338,7 +1348,8 @@ public:
       const Bits &variable, const std::vector<ID> &bits,
       const std::vector<unsigned> &physicalBits,
       const std::vector<WeightedGroup> &groups, const std::vector<ID> &guards,
-      const std::vector<Bits> &expressionWeights, const uint64_t *captures,
+      const std::vector<Bits> &expressionWeights,
+      const std::vector<Bits> &expressionBounds, const uint64_t *captures,
       const uint32_t *captureWidths, const std::vector<size_t> &captureOffsets,
       const uint64_t *masks, size_t layerCount,
       talos_rt_random_state_v1 &nextState, std::vector<bool> &value) {
@@ -1347,6 +1358,36 @@ public:
       return SamplerResult::Invalid;
     size_t words = (uint64_t(width) + 63) / 64;
     std::vector<bool> accepted(bits.size(), false);
+    std::vector<bool> acceptedValues;
+    if (!expressionBounds.empty())
+      acceptedValues = fixedValues;
+    auto retain = [&](const std::vector<bool> &selection,
+                      const std::vector<bool> &mask) {
+      for (size_t bit = 0; bit < bits.size(); ++bit)
+        if (mask[bit]) {
+          accepted[bit] = true;
+          if (!acceptedValues.empty())
+            acceptedValues[bit] = selection[bit];
+        }
+    };
+    auto readIntervalBound = [&](uint64_t capture, uint64_t &bits) {
+      if (expressionBounds[capture].empty()) {
+        if (captureWidths && captureWidths[capture] != 64)
+          return false;
+        bits = captures[captureOffsets[capture]];
+        return true;
+      }
+      bits = 0;
+      for (unsigned index = 0; index < expressionBounds[capture].size();
+           ++index) {
+        ID value = circuit.restrict(expressionBounds[capture][index],
+                                    acceptedValues, accepted);
+        if (value > 1)
+          return false;
+        bits |= uint64_t{value} << index;
+      }
+      return true;
+    };
     struct Choice {
       ModelCounter region;
       ModelCount mass, count, coefficient;
@@ -1388,11 +1429,20 @@ public:
           continue;
         if (guards[index] != missing && guards[index] > 1)
           conditioningRoots.push_back(guards[index]);
-        for (const WeightedItem &item : group.items)
+        for (const WeightedItem &item : group.items) {
           if (item.expressionWeight)
             for (ID weightBit : expressionWeights[item.weightCapture])
               if (weightBit > 1)
                 conditioningRoots.push_back(weightBit);
+          if (group.hasExpressionBounds)
+            for (const auto &interval : item.intervals)
+              if (interval.captures)
+                for (uint32_t capture :
+                     {interval.captures->lower, interval.captures->upper})
+                  for (ID bit : expressionBounds[capture])
+                    if (bit > 1)
+                      conditioningRoots.push_back(bit);
+        }
       }
       if (!conditioningRoots.empty()) {
         std::vector<bool> conditioning(bits.size(), false);
@@ -1414,11 +1464,9 @@ public:
           auto sampled =
               counter.assignment(ModelCount::randomBelow(count, nextState));
           counter.restrict(sampled, conditioning);
+          retain(sampled, conditioning);
           for (size_t bit = 0; bit < bits.size(); ++bit)
-            if (conditioning[bit]) {
-              accepted[bit] = true;
-              keep[bit] = false;
-            }
+            keep[bit] = keep[bit] && !conditioning[bit];
         }
       }
       std::vector<bool> targets(bits.size(), false);
@@ -1426,13 +1474,14 @@ public:
       for (size_t groupIndex = 0; groupIndex != groups.size(); ++groupIndex) {
         if (!included[groupIndex])
           continue;
-        const WeightedGroup &group = groups[groupIndex];
+        const WeightedGroup &originalGroup = groups[groupIndex];
         std::vector<bool> target(bits.size(), false);
         bool current = false, later = false;
         for (size_t bit = 0; bit != bits.size(); ++bit) {
           target[bit] = !accepted[bit] &&
-                        physicalBits[bit] >= group.targetOffset &&
-                        physicalBits[bit] - group.targetOffset < group.width;
+                        physicalBits[bit] >= originalGroup.targetOffset &&
+                        physicalBits[bit] - originalGroup.targetOffset <
+                            originalGroup.width;
           current |= target[bit] && keep[bit];
           later |= target[bit] && !keep[bit];
         }
@@ -1456,6 +1505,13 @@ public:
         // that still varies needs a conditional, scale-invariant measure.
         if (!inactive.count().zero())
           return SamplerResult::Invalid;
+        std::optional<WeightedGroup> resolved;
+        if (originalGroup.hasExpressionBounds) {
+          resolved = originalGroup;
+          if (!resolveWeightedIntervals(*resolved, readIntervalBound))
+            return SamplerResult::Invalid;
+        }
+        const WeightedGroup &group = resolved ? *resolved : originalGroup;
         std::vector<Choice> eligible;
         ModelCount denominator(1);
         Bits field(variable.begin() + group.targetOffset,
@@ -1615,6 +1671,7 @@ public:
         auto selection = branch.assignment(
             ModelCount::randomBelow(branch.count(), nextState));
         counter.restrict(selection, targets);
+        retain(selection, targets);
       }
       counter.project(keep);
       ModelCount count = counter.count();
@@ -1623,8 +1680,7 @@ public:
       auto chosen =
           counter.assignment(ModelCount::randomBelow(count, nextState));
       counter.restrict(chosen, keep);
-      for (size_t bit = 0; bit != bits.size(); ++bit)
-        accepted[bit] = accepted[bit] || keep[bit];
+      retain(chosen, keep);
     }
     counter.project(std::vector<bool>(bits.size(), true));
     ModelCount count = counter.count();
@@ -2038,14 +2094,7 @@ SamplerResult sampleRandomPlan(
     size_t footerSize = TALOS_RT_RANDOM_DIST_HEADER_SIZE +
                         records * TALOS_RT_RANDOM_DIST_RECORD_SIZE;
     if (!parseWeightedGroups(program + domainsOffset, footerSize, width,
-                             captureCount, weightedGroups) ||
-        !resolveWeightedIntervals(
-            weightedGroups, [&](uint64_t index, uint64_t &value) {
-              if (captureWidths && captureWidths[index] != 64)
-                return false;
-              value = captures[captureOffsets[index]];
-              return true;
-            }))
+                             captureCount, weightedGroups))
       return SamplerResult::Unavailable;
     domainsOffset += footerSize;
   }
@@ -2104,6 +2153,7 @@ SamplerResult sampleRandomPlan(
     f.require(equivalence);
   std::vector<ID> distributionGuards(weightedGroups.size(), missing);
   std::vector<Bits> expressionWeights(captureCount);
+  std::vector<Bits> expressionBounds;
   std::vector<const PriorityInput *> hardInputs;
   std::vector<const PriorityInput *> softInputs;
   for (unsigned index = 0; index != instructions; ++index) {
@@ -2113,11 +2163,18 @@ SamplerResult sampleRandomPlan(
       continue;
     unsigned operand = read32(p + (wide ? 8 : 4));
     uint64_t auxiliary = wide ? read32(p + 12) : read64(p + 8);
-    if (opcode == TALOS_RT_RANDOM_END_DIST_WEIGHT_BIT_V1) {
-      if (!weighted || operand >= captureCount ||
-          auxiliary != expressionWeights[operand].size())
+    if (opcode == TALOS_RT_RANDOM_END_DIST_WEIGHT_BIT_V1 ||
+        opcode == TALOS_RT_RANDOM_END_DIST_BOUND_BIT_V1) {
+      if (!weighted || operand >= captureCount)
         return SamplerResult::Invalid;
-      expressionWeights[operand].push_back(roots[index]);
+      bool isBound = opcode == TALOS_RT_RANDOM_END_DIST_BOUND_BIT_V1;
+      if (isBound && expressionBounds.empty())
+        expressionBounds.resize(captureCount);
+      Bits &output =
+          isBound ? expressionBounds[operand] : expressionWeights[operand];
+      if (auxiliary != output.size())
+        return SamplerResult::Invalid;
+      output.push_back(roots[index]);
       continue;
     }
     if (opcode == TALOS_RT_RANDOM_END_DIST_TARGET_BIT_V1)
@@ -2151,6 +2208,23 @@ SamplerResult sampleRandomPlan(
       soft[auxiliary] = predicate;
       softInputs[auxiliary] = input;
     }
+  }
+  for (WeightedGroup &group : weightedGroups) {
+    if (!expressionBounds.empty())
+      for (const auto &item : group.items)
+        for (const auto &interval : item.intervals)
+          if (interval.captures &&
+              (!expressionBounds[interval.captures->lower].empty() ||
+               !expressionBounds[interval.captures->upper].empty()))
+            group.hasExpressionBounds = true;
+    if (!group.hasExpressionBounds &&
+        !resolveWeightedIntervals(group, [&](uint64_t index, uint64_t &value) {
+          if (captureWidths && captureWidths[index] != 64)
+            return false;
+          value = captures[captureOffsets[index]];
+          return true;
+        }))
+      return SamplerResult::Unavailable;
   }
   for (const WeightedGroup &group : weightedGroups)
     for (const WeightedItem &item : group.items)
@@ -2207,7 +2281,7 @@ SamplerResult sampleRandomPlan(
     for (size_t groupIndex = 0; groupIndex != weightedGroups.size();
          ++groupIndex) {
       const WeightedGroup &group = weightedGroups[groupIndex];
-      if (group.softPriority != UINT32_MAX ||
+      if (group.hasExpressionBounds || group.softPriority != UINT32_MAX ||
           (group.constraintBlock != TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1 &&
            ((constraintMask >> group.constraintBlock) & 1)))
         continue;
@@ -2393,11 +2467,11 @@ SamplerResult sampleRandomPlan(
     }
   }
   if (weighted)
-    return f.weighted(width, variable, booleanBits, physicalBits,
-                      weightedGroups, distributionGuards, expressionWeights,
-                      retainedSoft, constraintMask, captures, captureWidths,
-                      captureOffsets, start, mutableMask, *randomState,
-                      orderedMasks, orderedLayerCount, assignment);
+    return f.weighted(
+        width, variable, booleanBits, physicalBits, weightedGroups,
+        distributionGuards, expressionWeights, expressionBounds, retainedSoft,
+        constraintMask, captures, captureWidths, captureOffsets, start,
+        mutableMask, *randomState, orderedMasks, orderedLayerCount, assignment);
   if (prepared) {
     // Cache admission allocates too. Keep the sample tentative until both
     // sampling and admission finish, just as the uncached solver does.
