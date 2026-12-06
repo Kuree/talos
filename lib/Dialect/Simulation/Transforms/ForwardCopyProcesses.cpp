@@ -825,12 +825,13 @@ summarize(sim::SimFuncOp function,
   // Timing checks and specify paths observe the port nets themselves (their
   // coordinators name the captured nets): such a process keeps every root it
   // captures (IEEE 1800-2023 30, 31).
-  if (timing)
+  if (timing) {
     for (BlockArgument argument : function.getArguments())
       if (std::optional<Access> target = access(nullptr, argument))
         summary->captured.push_back(target->root);
       else if (isHandle(argument))
         unresolved(function.getOperation(), argument);
+  }
   return summary;
 }
 
