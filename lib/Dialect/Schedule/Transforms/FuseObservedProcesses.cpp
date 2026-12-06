@@ -768,6 +768,12 @@ void TalosSimFuseObservedProcessesPass::runOnOperation() {
         builder.clone(*first.suspend, mappings.front()));
     suspend->setSuccessor(activation, 0);
     suspend.getContinuationOperandsMutable().clear();
+    // Name the resumed CFG for the native read-mode access proof. Only the
+    // root spawns this kernel, so its activation runs from the scheduler and
+    // never inside an observer evaluation.
+    if (readable)
+      schedule::set<schedule::Field::FusedObservedResume>(
+          suspend, UnitAttr::get(&getContext()));
 
     auto enter = [&](OpBuilder &at, unsigned index) {
       Member &member = members[index];

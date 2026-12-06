@@ -176,6 +176,27 @@ ScheduleDialect::verifyOperationAttribute(Operation *operation,
     if (!isa<ModuleOp>(operation))
       return error() << "belongs on a module";
     return success();
+  case Field::FusedObservedResume: {
+    if (!isa<UnitAttr>(value))
+      return error() << "has the wrong payload kind";
+    if (!isa<sim::SimSuspendEdgeOp, NativeSuspendEdgeOp>(operation))
+      return error() << "belongs on an edge suspension";
+    // The resumed blocks are those this wait reaches. A callable runs in its
+    // caller's activation, so only the one wait of a spawned process names
+    // them.
+    auto function = dyn_cast<sim::SimFuncOp>(operation->getParentOp());
+    unsigned suspensions = 0;
+    if (function)
+      function.walk([&](Operation *nested) {
+        suspensions += sim::isSuspensionOp(nested);
+      });
+    if (!function || suspensions != 1 ||
+        llvm::is_contained({sim::EntryKind::Function, sim::EntryKind::Task,
+                            sim::EntryKind::Observer},
+                           function.getEntryKind()))
+      return error() << "belongs on the only suspension of a process";
+    return success();
+  }
   default:
     return success();
   }

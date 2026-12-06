@@ -350,6 +350,12 @@ def PeriodicControl : ScheduleField<"PeriodicControl", "schedule.periodic_contro
     "::mlir::UnitAttr">;
 def ProceduralEventWait : ScheduleField<"ProceduralEventWait", "schedule.procedural_event_wait",
     "::mlir::UnitAttr">;
+// The shared wait of a fused Observed kernel under VPI read
+// (talos-sim-fuse-observed-processes). The blocks it resumes run only as that
+// process's own activation, never inside an observer's publication view.
+// It names the resumed CFG and grants no address or publication permission.
+def FusedObservedResume : ScheduleField<"FusedObservedResume", "schedule.fused_observed_resume",
+    "::mlir::UnitAttr">;
 def RepeatingAlwaysWait : ScheduleField<"RepeatingAlwaysWait", "schedule.repeating_always_wait",
     "::mlir::UnitAttr">;
 def StaticBodyFusion : ScheduleField<"StaticBodyFusion", "schedule.static_body_fusion",
