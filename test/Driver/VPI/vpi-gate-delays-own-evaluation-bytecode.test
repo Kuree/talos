@@ -1,0 +1,6 @@
+// RUN: %target_clang %target_pic -c %S/Inputs/vpi-gate-delays.c -I%resource_dir/include -o %t.probe.o
+// RUN: talos --std=1800-2023 --top=top --vpi=full -O1 --execution-tier=bytecode %S/vpi-gate-delays-own-evaluation.sv %t.probe.o -o %t.exe
+// RUN: %t.exe | FileCheck %S/vpi-gate-delays-own-evaluation.sv
+
+// The bytecode tier produces the transitions
+// vpi-gate-delays-own-evaluation.sv checks.

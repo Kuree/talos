@@ -11118,11 +11118,29 @@ void TalosSimPreparePass::runOnOperation() {
       // one VPI cannot write. Once VPI sets its delays (38.32), the runtime
       // keeps them and moves the code holding the gate to its bytecode, which
       // schedules each output change with them (VPIDelaySiteAttr).
-      if (source.getDelayFs()) {
+      // A call in a terminal can run foreign code inside the gate's own
+      // evaluation, before its drive: a DPI import (35.5.3,
+      // lrm-2023.txt:64213), a system function's calltf (36.8.3,
+      // lrm-2023.txt:65053), or a value change callback (38.36.1,
+      // lrm-2023.txt:74040) on what the call writes. Only a call can (11.3.6,
+      // lrm-2023.txt:17634 forbids assignments in a gate's expressions). VPI
+      // may give the gate delays there, after the runtime has chosen the code
+      // that runs the evaluation, so that gate reads its delays from cells at
+      // each drive, as a delayed gate does.
+      bool evaluatesCalls = source
+                                ->walk([](semantic::SVCallExpressionOp) {
+                                  return WalkResult::interrupt();
+                                })
+                                .wasInterrupted();
+      if (source.getDelayFs() || evaluatesCalls) {
         auto cells = allocateDelayCells(anchor, unit.source);
         if (failed(cells))
           return abort();
         primitiveDelayCells[unit.id] = *cells;
+        // The same inertial site handles initial zero delays and any later
+        // change, reading the delays from the cells.
+        if (!source.getDelayFs())
+          source->setAttr("delay_fs", builder.getDenseI64ArrayAttr({0}));
         continue;
       }
       undelayedWritableGates[unit.id] = FlatSymbolRefAttr::get(anchor);

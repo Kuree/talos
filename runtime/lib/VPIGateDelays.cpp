@@ -3,7 +3,9 @@
 // IEEE 1800-2023 38.32 lets vpi_put_delays set the delays of a primitive. A
 // gate without a delay specification has zero delays (28.16, lrm-2023.txt:
 // 56479), and its generated code drives plainly: it has no delay cells, so a
-// design VPI may write runs exactly as one it may not. Its bytecode marks
+// design VPI may write runs exactly as one it may not. (A gate whose
+// terminals call subroutines keeps cells: VPI may give it delays during its
+// own evaluation.) Its bytecode marks
 // each output drive (TALOS_RT_DB_STORE_STATE_VPI_GATE_SITE), and the drive
 // goes through the gate's inertial site once the gate has delays.
 //
