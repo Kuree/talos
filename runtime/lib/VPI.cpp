@@ -1035,12 +1035,17 @@ void setError(VPIState *state, const char *message, int level = vpiError,
               const char *code = "TALOS_VPI") {
   if (!state)
     return;
+  // The level comes first, so that an error whose text cannot be stored,
+  // such as an allocation failure, is still reported.
+  state->errorLevel = level;
   TALOS_RT_TRY {
     state->errorMessage = message ? message : "VPI error";
     state->errorCode = code;
-    state->errorLevel = level;
   }
-  TALOS_RT_CATCH_ALL {}
+  TALOS_RT_CATCH_ALL {
+    state->errorMessage.clear();
+    state->errorCode.clear();
+  }
 }
 
 bool isSystemTfName(std::string_view name) noexcept {
@@ -20772,9 +20777,9 @@ extern "C" TALOS_VPI_EXPORT void vpi_put_delays(vpiHandle opaque,
     auto &overrides = primitive ? state->primitiveDelayOverrides
                                 : state->timingLimitOverrides;
     auto found = overrides.find(identity);
-    auto next = found == overrides.end()
-                    ? originalTimingLimits(frozen, frozen.bitWidth / 64)
-                    : found->second;
+    const bool overridden = found != overrides.end();
+    auto next = overridden ? found->second
+                           : originalTimingLimits(frozen, frozen.bitWidth / 64);
     for (unsigned phase = 0; phase != phases && !error; ++phase) {
       unsigned bank = phases == 3 ? phase : next.active;
       if (source->append_flag && !(next.available & (1u << bank))) {
@@ -20797,24 +20802,36 @@ extern "C" TALOS_VPI_EXPORT void vpi_put_delays(vpiHandle opaque,
             std::min(next.ticks[bank][0], next.ticks[bank][1]);
       next.available |= 1u << bank;
     }
-    if (!error) {
-      // Allocate the override before changing any executable state.
-      overrides.insert_or_assign(identity, next);
-      if (gate) {
-        ContextMutexLock contextLock(context);
-        const auto &ticks = next.ticks[next.active];
-        talos_rt_status status = talos_rt_vpi_gate_set_delays_unlocked(
-            context, identity,
-            {static_cast<uint64_t>(ticks[0]), static_cast<uint64_t>(ticks[1]),
-             static_cast<uint64_t>(ticks[2])});
-        if (status == TALOS_RT_INVALID_ARGUMENT) {
-          overrides.erase(identity);
-          error = "VPI-writable object has no executable delay cells";
-        } else if (status != TALOS_RT_OK) {
-          context->schedulerStatus = status;
-          error = "VPI could not move the gate's processes to bytecode";
-        }
+    // Allocate the reflected banks before changing any executable state, and
+    // publish them only once that change succeeds, so that a failed write
+    // leaves both as they were: vpi_get_delays reads the old banks, and a
+    // retried append adds its delta once.
+    std::remove_reference_t<decltype(overrides)> staged;
+    if (!error && !overridden) {
+      overrides.reserve(overrides.size() + 1);
+      staged.emplace(identity, next);
+    }
+    if (!error && gate) {
+      ContextMutexLock contextLock(context);
+      const auto &ticks = next.ticks[next.active];
+      talos_rt_status status = talos_rt_vpi_gate_set_delays_unlocked(
+          context, identity,
+          {static_cast<uint64_t>(ticks[0]), static_cast<uint64_t>(ticks[1]),
+           static_cast<uint64_t>(ticks[2])});
+      if (status == TALOS_RT_INVALID_ARGUMENT) {
+        error = "VPI-writable object has no executable delay cells";
+      } else if (status != TALOS_RT_OK) {
+        context->schedulerStatus = status;
+        error = "VPI could not move the gate's processes to bytecode";
       }
+    }
+    if (!error) {
+      // Neither store allocates: the node exists, and the reservation
+      // leaves room for it.
+      if (overridden)
+        found->second = next;
+      else
+        overrides.insert(staged.extract(staged.begin()));
       // IEEE 1800-2023 38.32 sets an object's delays but does not address
       // transitions already scheduled with the old ones. Talos (an
       // implementation choice) schedules the primitive's next output change

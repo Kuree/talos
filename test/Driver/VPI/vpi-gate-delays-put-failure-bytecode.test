@@ -1,0 +1,6 @@
+// RUN: %target_cxx %target_pic -c %S/Inputs/vpi-gate-delays-put-failure.cpp -I%resource_dir/include -o %t.probe.o
+// RUN: talos --std=1800-2023 --top=top --vpi=full -O1 --execution-tier=bytecode %S/vpi-gate-delays-put-failure.sv %t.probe.o -o %t.exe
+// RUN: %t.exe | FileCheck %S/vpi-gate-delays-put-failure.sv
+
+// The bytecode tier keeps a failed delay write from changing anything, as
+// vpi-gate-delays-put-failure.sv checks.
