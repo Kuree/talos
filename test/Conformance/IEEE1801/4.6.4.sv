@@ -1,7 +1,6 @@
 // CLAUSE: Logic sources, sinks, and literal supplies
+// SINCE: 0.3.0
 // REQUIRES: upf
-// XFAIL: *
-// An undriven internal port does not receive the required corrupt-value driver.
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/4.6.4/design.upf -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %t.exe
 // CHECK-DAG: {{^PASS$}}

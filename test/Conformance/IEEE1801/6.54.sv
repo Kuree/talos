@@ -1,7 +1,6 @@
 // CLAUSE: set_variation
+// SINCE: 0.3.0
 // REQUIRES: upf
-// XFAIL: *
-// UPF execution failed: invalid command name "set_variation"; the command is not implemented.
 // Pins: set_variation affects no simulated value, and its operands are still checked (IEEE 1801-2018 6.54).
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/6.54/base.upf -O3 --execution-tier=%tier %s -o %t.base.exe
 // RUN: %t.base.exe
