@@ -1,0 +1,2 @@
+# RUN: talos --execution-tier=bytecode %S/random-wide-container-draws.sv -o %t
+# RUN: %t | FileCheck %S/random-wide-container-draws.sv

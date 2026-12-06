@@ -756,8 +756,7 @@ RandomContainerAttr::verify(function_ref<InFlightDiagnostic()> emitError,
                             FlatSymbolRefAttr, Type, Type,
                             uint32_t elementWidth, uint32_t modeIndex,
                             bool inertClassHandles, RandomNestedObjectAttr) {
-  if (modeIndex >= kRandomModeBits || elementWidth > 64 ||
-      (elementWidth == 0 && !inertClassHandles))
+  if (modeIndex >= kRandomModeBits || (elementWidth == 0 && !inertClassHandles))
     return emitError() << "random container element width or mode index is "
                           "invalid";
   return success();

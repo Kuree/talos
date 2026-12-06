@@ -7773,11 +7773,12 @@ void TalosSimPreparePass::runOnOperation() {
             }
             std::optional<unsigned> elementWidth =
                 sim::getPackedWidth(elementType);
-            if (!elementWidth || *elementWidth == 0 || *elementWidth > 64) {
+            // Integral widths are not limited to one RNG word
+            // (18.4, lrm-2023.txt:34395–34405).
+            if (!elementWidth || *elementWidth == 0) {
               emitError(getSemanticLocation(property))
                   << "random dynamic container elements must be packed "
-                     "integral "
-                     "values no wider than 64 bits";
+                     "integral values";
               invalid = true;
               continue;
             }
@@ -8309,11 +8310,10 @@ void TalosSimPreparePass::runOnOperation() {
                     }
                     std::optional<unsigned> elementWidth =
                         sim::getPackedWidth(elementType);
-                    if (!elementWidth || *elementWidth == 0 ||
-                        *elementWidth > 64) {
+                    if (!elementWidth || *elementWidth == 0) {
                       emitError(getSemanticLocation(recursiveProperty))
                           << "recursive random dynamic containers require "
-                             "packed integral elements no wider than 64 bits";
+                             "packed integral elements";
                       return failure();
                     }
                     containerProperties.push_back(
@@ -8475,12 +8475,11 @@ void TalosSimPreparePass::runOnOperation() {
                           semantic::SVRandMode::RandC ||
                       nestedProperty.getLifetime() ==
                           semantic::SVVariableLifetime::Static ||
-                      !elementWidth || *elementWidth == 0 ||
-                      *elementWidth > 64) {
+                      !elementWidth || *elementWidth == 0) {
                     emitError(getSemanticLocation(nestedProperty))
                         << "nested random dynamic containers must be "
                            "non-static rand containers of packed integral "
-                           "values no wider than 64 bits";
+                           "values";
                     unsupportedNestedSemantics = true;
                     continue;
                   }

@@ -12778,11 +12778,33 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     }
     auto randomElement = [&, &property =
                                  property](Value &state) -> FailureOr<Value> {
-      Value bits = next64(state);
       Type scalarType =
           IntegerType::get(function.getContext(), property.elementWidth);
-      if (property.elementWidth != 64)
-        bits = arith::TruncIOp::create(builder, location, scalarType, bits);
+      // Draw every bit of the integral element (18.4,
+      // lrm-2023.txt:34395–34405). Keep the original first draw in the low bits
+      // to preserve the stream for all elements that fit in a single word.
+      constexpr unsigned wordWidth = std::numeric_limits<uint64_t>::digits;
+      Value bits;
+      for (uint64_t offset = 0; offset < property.elementWidth;
+           offset += wordWidth) {
+        unsigned width =
+            std::min<uint64_t>(wordWidth, property.elementWidth - offset);
+        Value word = next64(state);
+        if (width < wordWidth)
+          word = arith::TruncIOp::create(builder, location,
+                                         builder.getIntegerType(width), word);
+        if (width < property.elementWidth)
+          word = arith::ExtUIOp::create(builder, location, scalarType, word);
+        if (offset) {
+          Value shift = arith::ConstantOp::create(
+              builder, location, scalarType,
+              builder.getIntegerAttr(scalarType, offset));
+          word = arith::ShLIOp::create(builder, location, word, shift);
+        }
+        bits = bits ? arith::OrIOp::create(builder, location, bits, word)
+                          .getResult()
+                    : word;
+      }
       return convert(bits, property.elementType, false, location, false);
     };
     if (auto assoc = dyn_cast<sim::AssocArrayType>(property.type)) {
