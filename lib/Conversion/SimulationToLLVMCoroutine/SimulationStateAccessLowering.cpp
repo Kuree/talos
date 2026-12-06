@@ -628,10 +628,13 @@ public:
       uint64_t stateBitCount, const NativeStateLayout *directLayout,
       bool experimentalTwoState,
       const DenseMap<Operation *, NativeStateAccessInfo> &stateAccesses,
-      const LocalStorageLowering *locals, const NativeStateLayout *layout)
+      const LocalStorageLowering *locals, const NativeStateLayout *layout,
+      const NativeActivationReads *activationReads)
       : OpConversionPattern(converter, context), stateBitCount(stateBitCount),
-        directLayout(directLayout), experimentalTwoState(experimentalTwoState),
-        stateAccesses(stateAccesses), locals(locals), layout(layout) {}
+        ordinaryLayout(directLayout),
+        experimentalTwoState(experimentalTwoState),
+        stateAccesses(stateAccesses), locals(locals), layout(layout),
+        activationReads(activationReads) {}
 
   /// The unknown plane a value-only read observes: its root's steady pattern
   /// (`simulation.steady_unknown`), which the root's clear summary bit
@@ -656,6 +659,10 @@ public:
                   ConversionPatternRewriter &rewriter) const override {
     Type resultType = op.getResult().getType();
     bool twoState = readsKnownLocation(op, experimentalTwoState);
+    const NativeStateLayout *activationLayout =
+        activationReads ? activationReads->lookup(op) : nullptr;
+    const NativeStateLayout *directLayout =
+        activationLayout ? activationLayout : ordinaryLayout;
     auto proof = stateAccesses.find(op);
     const NativeStateAccessInfo *access =
         proof == stateAccesses.end() ? nullptr : &proof->second;
@@ -770,11 +777,12 @@ public:
 
 private:
   uint64_t stateBitCount;
-  const NativeStateLayout *directLayout;
+  const NativeStateLayout *ordinaryLayout;
   bool experimentalTwoState;
   const DenseMap<Operation *, NativeStateAccessInfo> &stateAccesses;
   const LocalStorageLowering *locals;
   const NativeStateLayout *layout;
+  const NativeActivationReads *activationReads;
 };
 
 class RefStoreConversion final
@@ -1204,14 +1212,20 @@ public:
   NetReadConversion(const TypeConverter &converter, MLIRContext *context,
                     uint64_t stateBitCount,
                     const NativeStateLayout *directLayout,
-                    bool experimentalTwoState)
+                    bool experimentalTwoState,
+                    const NativeActivationReads *activationReads)
       : OpConversionPattern(converter, context), stateBitCount(stateBitCount),
-        directLayout(directLayout), experimentalTwoState(experimentalTwoState) {
-  }
+        ordinaryLayout(directLayout),
+        experimentalTwoState(experimentalTwoState),
+        activationReads(activationReads) {}
 
   LogicalResult
   matchAndRewrite(sim::SimNetReadOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
+    const NativeStateLayout *activationLayout =
+        activationReads ? activationReads->lookup(op) : nullptr;
+    const NativeStateLayout *directLayout =
+        activationLayout ? activationLayout : ordinaryLayout;
     Type resultType = op.getResult().getType();
     bool twoState = readsKnownLocation(op, experimentalTwoState);
     std::optional<unsigned> width = nativeStateWidth(resultType);
@@ -1243,8 +1257,9 @@ public:
 
 private:
   uint64_t stateBitCount;
-  const NativeStateLayout *directLayout;
+  const NativeStateLayout *ordinaryLayout;
   bool experimentalTwoState;
+  const NativeActivationReads *activationReads;
 };
 
 class DriverReadConversion final
@@ -1556,15 +1571,22 @@ void populateStateReadWriteToLLVMConversionPatterns(
     uint64_t stateBitCount, const NativeStateLayout *directLayout,
     bool experimentalTwoState,
     const DenseMap<Operation *, NativeStateAccessInfo> &stateAccesses,
-    const LocalStorageLowering *locals, const NativeStateLayout *layout) {
+    const LocalStorageLowering *locals, const NativeStateLayout *layout,
+    const NativeActivationReads *activationReads) {
   patterns.add<KnownValueConversion>(converter, patterns.getContext());
   patterns.add<BulkRefCopyConversion>(converter, patterns.getContext(),
                                       stateBitCount, directLayout,
                                       experimentalTwoState);
-  patterns.add<RefLoadConversion, RefStoreConversion>(
+  patterns.add<RefLoadConversion>(
+      converter, patterns.getContext(), stateBitCount, directLayout,
+      experimentalTwoState, stateAccesses, locals, layout, activationReads);
+  patterns.add<RefStoreConversion>(
       converter, patterns.getContext(), stateBitCount, directLayout,
       experimentalTwoState, stateAccesses, locals, layout);
-  patterns.add<NetReadConversion, DriverReadConversion, NetWriteConversion>(
+  patterns.add<NetReadConversion>(converter, patterns.getContext(),
+                                  stateBitCount, directLayout,
+                                  experimentalTwoState, activationReads);
+  patterns.add<DriverReadConversion, NetWriteConversion>(
       converter, patterns.getContext(), stateBitCount, directLayout,
       experimentalTwoState);
   patterns.add<NetCountDriversConversion>(converter, patterns.getContext());

@@ -213,6 +213,11 @@ struct NativeStateLayout : analysis::NativeStateLayoutAnalysis {
   // no language override or sampled observer, proven static-root reads retain
   // their direct addressing proof on either route.
   bool directSubscriberReads = false;
+  // The same proof for a load that runs only as a process activation, such as
+  // a load in a fused Observed resume, when language observers exist. An
+  // observer evaluates in its own scoped publication view; no process
+  // activation runs inside one.
+  bool directActivationReads = false;
   // The roots some schedule.known.roots gate tests, by static handle ID,
   // mapped to their bit of the generated unknown summary, or `twoStateRoot`
   // for a root without an unknown plane. Bits follow the first test of each
@@ -264,6 +269,17 @@ inline constexpr llvm::StringLiteral unknownSummaryPatternsName =
     "__talos_state_unknown_summary_patterns_v1";
 inline constexpr llvm::StringLiteral unknownSummaryBackoffName =
     "__talos_state_unknown_summary_backoff_v1";
+
+/// Loads proved to run only as a process activation (directActivationReads),
+/// with the layout they read through.
+struct NativeActivationReads {
+  const NativeStateLayout *layout = nullptr;
+  llvm::DenseSet<mlir::Operation *> operations;
+  /// The layout for `operation`, or null when it keeps the ordinary one.
+  const NativeStateLayout *lookup(mlir::Operation *operation) const {
+    return layout && operations.contains(operation) ? layout : nullptr;
+  }
+};
 
 struct DirectStaticStateRange {
   uint64_t offset;
@@ -650,7 +666,8 @@ void populateStateReadWriteToLLVMConversionPatterns(
     const llvm::DenseMap<mlir::Operation *, NativeStateAccessInfo>
         &stateAccesses,
     const LocalStorageLowering *locals = nullptr,
-    const NativeStateLayout *layout = nullptr);
+    const NativeStateLayout *layout = nullptr,
+    const NativeActivationReads *activationReads = nullptr);
 void elideFreshConstructorStores(mlir::ModuleOp module);
 void specializePrivateClassFields(mlir::ModuleOp module);
 void materializeSmallValueTables(mlir::ModuleOp module);

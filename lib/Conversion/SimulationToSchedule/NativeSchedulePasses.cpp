@@ -425,10 +425,12 @@ LogicalResult NativePipelineAnalysis::planState() {
     stateLayout->closedTwoStateFrameStores =
         !dpi.anyCallMayAccessDesign() && dpi.exportsAreTransparent();
   }
-  stateLayout->directSubscriberReads =
+  stateLayout->directActivationReads =
       !vpi.allowsWrite() && vpi.requiresPublicationGuards() &&
-      !hasLanguageOverride && !hasLanguageObserver &&
+      !hasLanguageOverride &&
       !sim::has<sim::metadata::SnapshotPublications>(module);
+  stateLayout->directSubscriberReads =
+      stateLayout->directActivationReads && !hasLanguageObserver;
   if (!hasLanguageOverride &&
       (!vpi.requiresPublicationGuards() || !hasLanguageObserver)) {
     auto authorizeFixedHandles = [&](const auto &descriptors) {

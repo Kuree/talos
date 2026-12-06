@@ -410,6 +410,66 @@ NativeStateLayout makeCleanEvalStateLayout(const NativeStateLayout &layout) {
   return clean;
 }
 
+// The layout of a load that runs only as a process activation. Outside an
+// observer's scoped publication view, the checked load of a fixed in-bounds
+// range reads the plane that generated code owns
+// (talos_rt_v1_native_state_load_plane). Such a load therefore reads guarded
+// storage and fixed static nets in place, as directSubscriberReads loads do.
+// Driver contributions stay checked, and stores never take this layout.
+static NativeStateLayout
+makeActivationReadLayout(const NativeStateLayout &layout) {
+  NativeStateLayout reads = layout;
+  reads.directHandles.insert(reads.guardedHandles.begin(),
+                             reads.guardedHandles.end());
+  reads.guardedHandles.clear();
+  for (const auto &[descriptor, handle] : reads.nets) {
+    (void)descriptor;
+    talos_rt_stable_handle_v1 decoded{};
+    if (talos_rt_stable_handle_decode(handle, &decoded) &&
+        decoded.kind == TALOS_RT_STABLE_HANDLE_STATIC && decoded.offset == 0)
+      reads.directHandles.insert(decoded.id);
+  }
+  return reads;
+}
+
+// IEEE 1800-2023 4.4.2.5: a fused Observed kernel resumes all its members at
+// its one shared wait. Collect the loads and sampled reads of the blocks that
+// wait resumes. The kernel is a process (the marker's verifier requires its
+// only suspension), so these blocks run only as its own activation, never
+// inside an observer evaluator's publication view. Blocks that start-up also
+// reaches are left out: the root spawn runs those.
+static void collectFusedObservedResumeReads(ModuleOp module,
+                                            DenseSet<Operation *> &loads,
+                                            DenseSet<Operation *> &sampled) {
+  module.walk([&](sim::SimSuspendEdgeOp suspend) {
+    if (!schedule::has<schedule::Field::FusedObservedResume>(suspend))
+      return;
+    Block *wait = suspend->getBlock();
+    auto reach = [&](Block *start, DenseSet<Block *> &seen) {
+      SmallVector<Block *> work{start};
+      while (!work.empty()) {
+        Block *block = work.pop_back_val();
+        if (block == wait || !seen.insert(block).second)
+          continue;
+        llvm::append_range(work, block->getSuccessors());
+      }
+    };
+    DenseSet<Block *> startup, resumed;
+    reach(&wait->getParent()->front(), startup);
+    reach(suspend.getContinuation(), resumed);
+    for (Block *block : resumed) {
+      if (startup.contains(block))
+        continue;
+      for (Operation &operation : *block) {
+        if (isa<sim::SimRefLoadOp, sim::SimNetReadOp>(operation))
+          loads.insert(&operation);
+        else if (isa<sim::SimSampledReadOp>(operation))
+          sampled.insert(&operation);
+      }
+    }
+  });
+}
+
 // A source publication may invoke a value-change application; vpiFinish
 // takes effect when that application returns (38.4). A clean eval clone
 // cannot enter a subscriber, and its original source actor supplies these
@@ -627,6 +687,22 @@ LogicalResult lowerPackedSimulationOperations(
   auto sampledRanges = getSampledRangeLayout(module, stateLayout.bitCount);
   if (failed(sampledRanges))
     return failure();
+  // Collected before any rewrite; later only looked up, never dereferenced.
+  DenseSet<Operation *> resumeLoads, resumeSampledReads;
+  collectFusedObservedResumeReads(module, resumeLoads, resumeSampledReads);
+  // Fixed static net handles, by descriptor, for the sampled reads of a
+  // fused Observed resume.
+  auto staticNetOffset = [&](uint64_t descriptor) -> std::optional<uint64_t> {
+    auto handle = stateLayout.nets.find(descriptor);
+    auto offset = stateLayout.netOffsets.find(descriptor);
+    talos_rt_stable_handle_v1 decoded{};
+    if (handle == stateLayout.nets.end() ||
+        offset == stateLayout.netOffsets.end() ||
+        !talos_rt_stable_handle_decode(handle->second, &decoded) ||
+        decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC || decoded.offset != 0)
+      return std::nullopt;
+    return offset->second;
+  };
   DenseMap<Operation *, uint64_t> sampledOffsets;
   for (auto [index, function] : llvm::enumerate(proofFunctions)) {
     const auto &handles = handleProofs[index];
@@ -644,15 +720,28 @@ LogicalResult lowerPackedSimulationOperations(
         auto width = nativeStateWidth(read.getResult().getType());
         if (!dataLayout.isLittleEndian() || !width || *width > 4096 ||
             fact == provenance.end() || !fact->second.descriptor ||
-            fact->second.resource != schedule::ComputeResourceKind::Storage ||
             fact->second.dynamic || fact->second.width != *width ||
-            proof == handles.certificates.end() ||
-            !proof->second.constantAddress || !proof->second.inBounds)
+            proof == handles.certificates.end() || !proof->second.inBounds)
           return;
-        auto base = stateLayout.storageOffsets.find(*fact->second.descriptor);
-        if (base == stateLayout.storageOffsets.end())
+        std::optional<uint64_t> base;
+        if (fact->second.resource == schedule::ComputeResourceKind::Storage &&
+            proof->second.constantAddress) {
+          auto offset =
+              stateLayout.storageOffsets.find(*fact->second.descriptor);
+          if (offset != stateLayout.storageOffsets.end())
+            base = offset->second;
+        } else if (fact->second.resource ==
+                       schedule::ComputeResourceKind::Net &&
+                   !proof->second.clipped &&
+                   resumeSampledReads.contains(read)) {
+          // The runtime samples a net through its static handle's canonical
+          // bits, as it does a variable (Sampled.cpp resolveCanonicalRange),
+          // so a fixed selection of a static net reads its snapshot in place.
+          base = staticNetOffset(*fact->second.descriptor);
+        }
+        if (!base)
           return;
-        uint64_t start = base->second + fact->second.low;
+        uint64_t start = *base + fact->second.low;
         auto next =
             llvm::upper_bound(*sampledRanges, start,
                               [](uint64_t bit, const SampledRangeInfo &range) {
@@ -1393,6 +1482,26 @@ LogicalResult lowerPackedSimulationOperations(
     return failure();
   markTiming("managed lifetime inventory");
   NativeStateLayout cleanEvalLayout = makeCleanEvalStateLayout(stateLayout);
+  std::optional<NativeStateLayout> activationLayout;
+  NativeActivationReads activationReads;
+  if (native::has<native::DebugTiming>(module) &&
+      (!resumeLoads.empty() || !resumeSampledReads.empty()))
+    llvm::errs() << "talos fused Observed resume: loads=" << resumeLoads.size()
+                 << " direct="
+                 << (enableDirectStaticState &&
+                     stateLayout.directActivationReads)
+                 << " sampled=" << resumeSampledReads.size() << " fixed="
+                 << llvm::count_if(resumeSampledReads,
+                                   [&](Operation *read) {
+                                     return sampledOffsets.contains(read);
+                                   })
+                 << '\n';
+  if (enableDirectStaticState && stateLayout.directActivationReads &&
+      !resumeLoads.empty()) {
+    activationReads.operations = std::move(resumeLoads);
+    activationLayout = makeActivationReadLayout(stateLayout);
+    activationReads.layout = &*activationLayout;
+  }
   auto classLowering = collectNativeClassLowering(module);
   if (failed(classLowering))
     return failure();
@@ -1425,7 +1534,8 @@ LogicalResult lowerPackedSimulationOperations(
     populateStateReadWriteToLLVMConversionPatterns(
         patterns, c, stateLayout.bitCount,
         enableDirectStaticState ? &selectedLayout : nullptr,
-        experimentalTwoState, stateAccesses, locals, &stateLayout);
+        experimentalTwoState, stateAccesses, locals, &stateLayout,
+        cleanEval ? nullptr : &activationReads);
     populateKnownRootsToLLVMConversionPatterns(patterns, c, stateLayout);
     populateOverrideToLLVMConversionPatterns(patterns, c, stateLayout.bitCount,
                                              dataLayout);
