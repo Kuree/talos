@@ -1,4 +1,6 @@
 // REQUIRES: host-gcc
 // The shipped headers compile cleanly with GCC as C and as C++.
-// RUN: %host_gcc -Wall -Werror -I%resource_dir/include -include veriuser.h -include sv_vpi_user.h -include svdpi.h -x c -fsyntax-only /dev/null
-// RUN: %host_gcc -Wall -Werror -I%resource_dir/include -include veriuser.h -include sv_vpi_user.h -include svdpi.h -x c++ -fsyntax-only /dev/null
+// Annex L.1 (lrm-2023.txt:86354–86358) includes the compatibility header
+// through vpi_user.h.
+// RUN: %host_gcc -Wall -Wextra -Werror -I%resource_dir/include -include veriuser.h -include sv_vpi_user.h -include svdpi.h -x c -fsyntax-only /dev/null
+// RUN: %host_gcc -Wall -Wextra -Werror -I%resource_dir/include -include veriuser.h -include sv_vpi_user.h -include svdpi.h -x c++ -fsyntax-only /dev/null
