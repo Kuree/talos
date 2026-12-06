@@ -8,6 +8,7 @@
 // CHECK-SAME: complete = true
 // CHECK-SAME: name = "ON"
 // CHECK-SAME: simstate = normal
+// CHECK-SAME: logicCondition = <[#upf.token<opcode = control, control = "top.enable">]>
 // CHECK: upf.domain @PD
 // CHECK-SAME: policies = [@SS, @primary]
 
@@ -15,13 +16,14 @@
 #f = {power = @power, ground = @ground, nwell = @bias, pwell = @bias, deepnwell = @bias, deeppwell = @bias}
 #s = #upf.supply_token<opcode = state, supply = @power, function = "power">
 #e = #upf.supply_expression<[#s, #upf.supply_token<opcode = state_value, value = 1 : i32>, #upf.supply_token<opcode = eq>]>
+#logic = #upf.expression<[#upf.token<opcode = control, control = "top.enable">]>
 module {
   upf.supply @power names ["/top/VDD"] writable = true
   upf.supply @ground names ["/top/VSS"] writable = true
   upf.supply @bias names ["/top/BIAS"] writable = true
   upf.supply_set @SS functions #f required ["power", "ground"] <{
     associated = [@primary], complete = true,
-    states = [#upf.power_state<name = "ON", condition = #e, simstate = normal>,
+    states = [#upf.power_state<name = "ON", condition = #e, simstate = normal, logicCondition = #logic>,
               #upf.power_state<name = "DRAFT", simstate = unspecified>,
               #upf.power_state<name = "RET", simstate = not_normal, illegal = true>]
   }>
@@ -77,6 +79,11 @@ module {
 // -----
 // expected-error @+1 {{active power-state predicates require a supported simstate}}
 #bad = #upf.power_state<name = "LOW", condition = #upf.supply_expression<[#upf.supply_token<opcode = bool, value = true>]>, simstate = unspecified>
+// -----
+// IEEE 1801-2018 6.5.2 (upf.txt:5150-5154) and 9.3.2 (14368-14374):
+// a logic-only predicate also activates its state.
+// expected-error @+1 {{active power-state predicates require a supported simstate}}
+#bad = #upf.power_state<name = "LOW", simstate = unspecified, logicCondition = #upf.expression<[#upf.token<opcode = control, control = "top.enable">]>>
 // -----
 #f = {power = @power, ground = @ground, nwell = @bias, pwell = @bias, deepnwell = @bias, deeppwell = @bias}
 module {

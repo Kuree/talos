@@ -607,8 +607,8 @@ struct Lowering {
   Value normal(Location loc, Value ctx, ArrayRef<upf::UPFSupplySetOp> sets) {
     Value value = bit(loc, true);
     for (auto set : sets) {
-      auto evaluation =
-          evaluateSupplySet(set, b, loc, [&](FlatSymbolRefAttr ref) {
+      auto evaluation = evaluateSupplySet(
+          set, b, loc, ctx, o.descriptors, [&](FlatSymbolRefAttr ref) {
             return o.readSupply(b, loc, ctx, ref);
           });
       value = arith::AndIOp::create(b, loc, value, evaluation.normal);
@@ -1063,10 +1063,14 @@ struct Lowering {
       };
       for (auto descriptor : o.domainDependencies)
         add(descriptor);
-      for (auto set : llvm::concat<upf::UPFSupplySetOp>(s.primary, s.retention))
+      for (auto set :
+           llvm::concat<upf::UPFSupplySetOp>(s.primary, s.retention)) {
         for (auto ref : getSupplySetReferences(set))
           for (auto dependency : o.supplyDependencies(ref))
             add(dependency);
+        for (auto token : getSupplySetControlReferences(set))
+          add(o.descriptors.lookup(token.getControl().getValue()));
+      }
       for (auto path : Expression(s.attribute.getCondition()).controls) {
         auto found = o.descriptors.find(path);
         if (found == o.descriptors.end())

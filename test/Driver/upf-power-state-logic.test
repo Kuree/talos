@@ -1,0 +1,59 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/state
+# RUN: %t/state | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 6.5.2 (upf.txt:5150-5154) allows HDL controls in power-state
+# definitions. A logic-only state and a logic state with a supply requirement
+# react while VDD stays on. The second domain uses only the supply expression.
+# CHECK: normal=11
+# CHECK-NEXT: disabled=x1
+# CHECK-NEXT: inhibited=x1
+# CHECK-NEXT: unknown=x1
+# CHECK-NEXT: restored=11
+# CHECK-NEXT: supply-off=xx
+# CHECK-NEXT: supply-restored=11
+
+#--- design.sv
+module leaf(output wire q);
+  assign q = 1'b1;
+endmodule
+module top;
+  import UPF::*;
+  logic enable = 0, inhibit = 0;
+  wire q, supply_only;
+  leaf dut(q), ordinary(supply_only);
+  initial begin
+    void'(supply_on("/top/VDD", 0.9));
+    void'(supply_on("/top/VSS", 0.0));
+    #1 enable = 1;
+    #1 $display("normal=%b%b", q, supply_only);
+    enable = 0;
+    #1 $display("disabled=%b%b", q, supply_only);
+    inhibit = 1;
+    enable = 1;
+    #1 $display("inhibited=%b%b", q, supply_only);
+    enable = 1'bx;
+    inhibit = 0;
+    #1 $display("unknown=%b%b", q, supply_only);
+    enable = 1;
+    #1 $display("restored=%b%b", q, supply_only);
+    enable = 0;
+    void'(supply_off("/top/VDD"));
+    #1 $display("supply-off=%b%b", q, supply_only);
+    void'(supply_on("/top/VDD", 0.9));
+    enable = 1;
+    #1 $display("supply-restored=%b%b", q, supply_only);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary CORE}
+add_power_state CORE -state {ON -supply_expr {power == FULL_ON && ground == FULL_ON} -logic_expr {enable && !inhibit}} -state {IDLE -logic_expr {!enable || inhibit} -simstate CORRUPT}
+create_supply_set AUX -function {power VDD} -function {ground VSS}
+create_power_domain ORDINARY -elements ordinary -supply {primary AUX}
+add_power_state AUX -state {ON -supply_expr {power == FULL_ON && ground == FULL_ON}}

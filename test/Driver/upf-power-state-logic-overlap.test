@@ -1,0 +1,47 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/state
+# RUN: not %t/state 2>&1 | FileCheck %s
+
+# IEEE 1801-2018 4.7.3 (upf.txt:2731-2736) and 6.5.6(n) (5400-5402):
+# overlapping fundamental logic states and an active illegal state both error.
+# CHECK-NOT: UPF supply set
+# CHECK: selected=1
+# CHECK-NEXT: UPF supply set /top/CORE: overlapping power states
+# CHECK-NEXT: overlap=x
+# CHECK-NEXT: UPF supply set /top/CORE: illegal power state
+# CHECK-NEXT: illegal=x
+# CHECK-NOT: UPF supply set
+
+#--- design.sv
+module leaf(output wire q);
+  assign q = 1'b1;
+endmodule
+module top;
+  import UPF::*;
+  localparam int STDERR = 32'h8000_0002;
+  logic enable = 0, other = 0;
+  wire q;
+  leaf dut(q);
+  initial begin
+    void'(supply_on("/top/VDD", 0.9));
+    void'(supply_on("/top/VSS", 0.0));
+    #1 enable = 1;
+    #1 $fdisplay(STDERR, "selected=%b", q);
+    other = 1;
+    #1 $fdisplay(STDERR, "overlap=%b", q);
+    enable = 0;
+    #1 $fdisplay(STDERR, "illegal=%b", q);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary CORE}
+add_power_state CORE \
+    -state {ON -logic_expr {enable}} \
+    -state {REDUNDANT -logic_expr {enable && other} -simstate NORMAL} \
+    -state {FAULT -logic_expr {!enable && other} -simstate CORRUPT -illegal}

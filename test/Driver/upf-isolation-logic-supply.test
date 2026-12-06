@@ -1,0 +1,44 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/isolation
+# RUN: %t/isolation | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 9.3.2 and 9.8 (upf.txt:14345-14350,14930-14946):
+# changing an input to the stage's power-state predicate changes its output.
+# The physical rails, input data, and isolation request stay constant.
+# CHECK: clamped=0
+# CHECK-NEXT: logic-off=x
+# CHECK-NEXT: logic-restored=0
+
+#--- design.sv
+module leaf(input logic a, output logic q);
+  always_comb q = a;
+endmodule
+module top;
+  import UPF::*;
+  logic a = 1, isolate = 1, pass_power = 0;
+  wire q;
+  leaf dut(a, q);
+  initial begin
+    void'(supply_on("/top/VDD", 0.9));
+    void'(supply_on("/top/VSS", 0.0));
+    void'(supply_on("/top/VISO", 0.8));
+    #1 pass_power = 1;
+    #1 $display("clamped=%b", q);
+    pass_power = 0;
+    #1 $display("logic-off=%b", q);
+    pass_power = 1;
+    #1 $display("logic-restored=%b", q);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_net VISO
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_supply_set ISO_POWER -function {power VISO} -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary CORE}
+add_power_state ISO_POWER -state {ON -logic_expr {pass_power}}
+set_isolation ISO -domain PD -applies_to outputs -location parent -isolation_supply ISO_POWER -clamp_value 0 -isolation_signal isolate -diff_supply_only false

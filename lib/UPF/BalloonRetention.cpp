@@ -119,11 +119,13 @@ struct BalloonLowering {
   }
   Value normal(Value ctx, ArrayRef<upf::UPFSupplySetOp> sets) {
     Value result = bit(true);
-    for (auto set : sets)
-      result = and_(result,
-                    evaluateSupplySet(set, b, loc, [&](FlatSymbolRefAttr ref) {
-                      return o.readSupply(b, loc, ctx, ref);
-                    }).normal);
+    for (auto set : sets) {
+      auto evaluation = evaluateSupplySet(
+          set, b, loc, ctx, o.descriptors, [&](FlatSymbolRefAttr ref) {
+            return o.readSupply(b, loc, ctx, ref);
+          });
+      result = and_(result, evaluation.normal);
+    }
     return result;
   }
   Value primary(Value ctx) {
@@ -460,10 +462,13 @@ struct BalloonLowering {
     for (auto d : o.domainDependencies)
       add(d);
     for (auto set :
-         llvm::concat<const upf::UPFSupplySetOp>(primarySets, retentionSets))
+         llvm::concat<const upf::UPFSupplySetOp>(primarySets, retentionSets)) {
       for (auto ref : getSupplySetReferences(set))
         for (auto d : o.supplyDependencies(ref))
           add(d);
+      for (auto token : getSupplySetControlReferences(set))
+        add(o.descriptors.lookup(token.getControl().getValue()));
+    }
     llvm::SetVector<StringRef> paths;
     for (auto expression :
          {strategy.getCondition(), strategy.getSaveCondition(),

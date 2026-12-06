@@ -147,14 +147,14 @@ SmallVector<FlatSymbolRefAttr> getSupplySetReferences(upf::UPFSupplySetOp set) {
   if (auto states = set.getStatesAttr())
     for (auto attr : states) {
       auto state = cast<upf::PowerStateAttr>(attr);
-      if (!state.getCondition())
-        continue;
-      if (state.getName().getValue() == "ON")
+      if (state.getName().getValue() == "ON" &&
+          (state.getCondition() || state.getLogicCondition()))
         defaultOn = false;
-      for (auto attr : state.getCondition().getTokens())
-        if (auto supply =
-                cast<upf::SupplyExpressionTokenAttr>(attr).getSupply())
-          refs.insert(supply);
+      if (auto condition = state.getCondition())
+        for (auto attr : condition.getTokens())
+          if (auto supply =
+                  cast<upf::SupplyExpressionTokenAttr>(attr).getSupply())
+            refs.insert(supply);
     }
   if (defaultOn)
     for (auto function : set.getRequired())
@@ -165,8 +165,23 @@ SmallVector<FlatSymbolRefAttr> getSupplySetReferences(upf::UPFSupplySetOp set) {
     result.push_back(cast<FlatSymbolRefAttr>(ref));
   return result;
 }
+SmallVector<upf::ExpressionTokenAttr>
+getSupplySetControlReferences(upf::UPFSupplySetOp set) {
+  llvm::SetVector<upf::ExpressionTokenAttr> controls;
+  if (auto states = set.getStatesAttr())
+    for (auto state : states.getAsRange<upf::PowerStateAttr>())
+      if (auto expression = state.getLogicCondition())
+        for (auto token :
+             expression.getTokens().getAsRange<upf::ExpressionTokenAttr>())
+          if (token.getOpcode() == upf::ExpressionOpcode::Control)
+            controls.insert(token);
+  return SmallVector<upf::ExpressionTokenAttr>(controls.begin(),
+                                               controls.end());
+}
 SupplyStateEvaluation
 evaluateSupplySet(upf::UPFSupplySetOp set, OpBuilder &b, Location loc,
+                  Value context,
+                  const llvm::StringMap<upf_detail::Descriptor> &descriptors,
                   llvm::function_ref<Value(FlatSymbolRefAttr)> read,
                   ActiveSupplyStates *activeStates) {
   auto translation = upf::getPartialOnTranslation(set);
@@ -174,10 +189,26 @@ evaluateSupplySet(upf::UPFSupplySetOp set, OpBuilder &b, Location loc,
   auto negate = [&](Value value) -> Value {
     return arith::XOrIOp::create(b, loc, value, bit(true));
   };
+  Value supplyMismatch;
   auto condition = [&](upf::PowerStateAttr state) -> Value {
-    return state && state.getCondition()
-               ? predicate(state.getCondition(), b, loc, read, translation)
-               : bit(false);
+    Value supply;
+    if (state && state.getCondition())
+      supply = predicate(state.getCondition(), b, loc, read, translation);
+    if (!state || !state.getLogicCondition())
+      return supply ? supply : bit(false);
+    Value active = upf_detail::Expression(state.getLogicCondition())
+                       .predicate(b, loc, context, descriptors);
+    // IEEE 1801-2018 9.3.2 (upf.txt:14368-14374): the defining logic
+    // expression activates the state. Its supply expression is checked
+    // separately while that state is active.
+    if (supply) {
+      Value mismatch = arith::AndIOp::create(b, loc, active, negate(supply));
+      supplyMismatch =
+          supplyMismatch
+              ? arith::OrIOp::create(b, loc, supplyMismatch, mismatch)
+              : mismatch;
+    }
+    return active;
   };
   upf::PowerStateAttr onState, offState;
   if (auto states = set.getStatesAttr())
@@ -189,7 +220,7 @@ evaluateSupplySet(upf::UPFSupplySetOp set, OpBuilder &b, Location loc,
         offState = state;
     }
   Value on;
-  if (onState && onState.getCondition())
+  if (onState && (onState.getCondition() || onState.getLogicCondition()))
     on = condition(onState);
   else {
     // 4.7.4: infer FULL_ON only for an unmodified ON definition.
@@ -241,6 +272,6 @@ evaluateSupplySet(upf::UPFSupplySetOp set, OpBuilder &b, Location loc,
   // 4.7.3: flat fundamental rows are exclusive; corruption precedence
   // between independent sets must not hide an overlap within one set.
   normal = arith::AndIOp::create(b, loc, normal, negate(conflict));
-  return {normal, conflict, illegal};
+  return {normal, conflict, illegal, supplyMismatch};
 }
 } // namespace talos

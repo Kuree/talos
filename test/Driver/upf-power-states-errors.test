@@ -87,7 +87,8 @@ foreach expression {
 expect_error {add_power_state Foreign -state {}} {*requires a name*}
 expect_error {add_power_state Foreign -state {ON.SUB -simstate NORMAL}} {*hierarchical*not implemented*}
 expect_error {add_power_state Foreign -state {ERROR -simstate CORRUPT}} {*explicit edits*not implemented*}
-expect_error {add_power_state Foreign -state {S -logic_expr {enable}}} {*unsupported power-state option*}
+expect_error {add_power_state Foreign -state {S -logic_expr {enable}}} {*design object not found: enable*}
+expect_error {add_power_state Foreign -state {S -logic_expr}} {*missing value for -logic_expr*}
 expect_error {add_power_state Foreign -state {S -power_expr {1.0}}} {*unsupported power-state option*}
 expect_error {add_power_state Foreign -state {S -simstate CORRUPT_ON_ACTIVITY}} {*unsupported power-state simstate*}
 expect_error {add_power_state Foreign -state {S -simstate}} {*missing value*}

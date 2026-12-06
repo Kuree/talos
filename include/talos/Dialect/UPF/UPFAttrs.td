@@ -153,7 +153,8 @@ def UPFPowerStateAttr : UPFAttr<"PowerState", "power_state"> {
   let parameters = (ins "::mlir::StringAttr":$name,
       OptionalParameter<"::talos::upf::SupplyExpressionAttr">:$condition,
       EnumParameter<UPFSimstate>:$simstate,
-      DefaultValuedParameter<"bool", "false">:$illegal);
+      DefaultValuedParameter<"bool", "false">:$illegal,
+      OptionalParameter<"::talos::upf::ExpressionAttr">:$logicCondition);
   let assemblyFormat = "`<` struct(params) `>`";
   let genVerifyDecl = 1;
 }

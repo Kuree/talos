@@ -1,0 +1,40 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/state
+# RUN: not %t/state 2>&1 | FileCheck %s
+
+# IEEE 1801-2018 9.3.2 (upf.txt:14368-14374) checks the supply expression
+# while the defining logic expression is active.
+# CHECK-NOT: active power state has a false supply expression
+# CHECK: normal=1
+# CHECK-NEXT: UPF supply set /top/CORE: active power state has a false supply expression
+# CHECK-NEXT: active-despite-mismatch=1
+# CHECK-NOT: active power state has a false supply expression
+
+#--- design.sv
+module leaf(output wire q);
+  assign q = 1'b1;
+endmodule
+module top;
+  import UPF::*;
+  localparam int STDERR = 32'h8000_0002;
+  logic enable = 0;
+  wire q;
+  leaf dut(q);
+  initial begin
+    void'(supply_on("/top/VDD", 0.9));
+    void'(supply_on("/top/VSS", 0.0));
+    #1 enable = 1;
+    #1 $fdisplay(STDERR, "normal=%b", q);
+    void'(supply_on("/top/VDD", 0.8));
+    #1 $fdisplay(STDERR, "active-despite-mismatch=%b", q);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary CORE}
+add_power_state CORE -state {ON -supply_expr {power == {FULL_ON 0.9} && ground == FULL_ON} -logic_expr {enable}}

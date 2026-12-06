@@ -48,6 +48,7 @@
         "-supply",
         "-state",
         "-supply_expr",
+        "-logic_expr",
         "-simstate",
         "-legal",
         "-illegal",
@@ -59,10 +60,9 @@
         "-group",
         "-model",
         "-instance",
-        "-logic_expr",
         "-power_expr"
       ],
-      "limits": "Supply-set/handle fundamental states only; NORMAL, CORRUPT, NOT_NORMAL; bounded structural refinements. Domain/group/model states, hierarchical states, logic/power expressions, activity simstates and general predicate satisfiability remain missing.",
+      "limits": "Supply-set/handle fundamental states only; NORMAL, CORRUPT, NOT_NORMAL; bounded structural refinements. Logic expressions support HDL control signals and use the supply expression as a runtime requirement while the state is active. References to other power states, temporal terms, power expressions, domain/group/model states, hierarchical states, activity simstates and general predicate satisfiability remain missing.",
       "implementation": [
         "lib/UPF/Execute.cpp"
       ]
@@ -1101,7 +1101,7 @@
       ],
       "missing": [
         "Domain/group/model states and hierarchical state refinements",
-        "Logic and power expressions, refined power-state transitions and legacy PSTs",
+        "Power-state references and temporal terms in logic expressions, power expressions, refined power-state transitions and legacy PSTs",
         "Activity/change-dependent corruption simstates and custom simstate behaviors",
         "Assertion/corruption/replay controls",
         "General predicate consistency/satisfiability beyond existing bounded structural analysis",

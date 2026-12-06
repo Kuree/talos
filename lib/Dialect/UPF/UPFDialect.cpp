@@ -530,12 +530,13 @@ mlir::LogicalResult SupplyExpressionAttr::verify(
 mlir::LogicalResult
 PowerStateAttr::verify(llvm::function_ref<mlir::InFlightDiagnostic()> error,
                        mlir::StringAttr name, SupplyExpressionAttr condition,
-                       Simstate simstate, bool illegal) {
+                       Simstate simstate, bool illegal,
+                       ExpressionAttr logicCondition) {
   if (!name || name.getValue().empty() || name.getValue().contains('.') ||
       name.getValue() == "ERROR" || name.getValue() == "UNDEFINED")
     return error() << "power state requires a supported simple state name";
   if (simstate > Simstate::NotNormal ||
-      (condition && simstate == Simstate::Unspecified))
+      ((condition || logicCondition) && simstate == Simstate::Unspecified))
     return error()
            << "active power-state predicates require a supported simstate";
   if ((name.getValue() == "ON" && simstate != Simstate::Normal) ||
@@ -727,6 +728,8 @@ mlir::LogicalResult UPFSupplySetOp::verify() {
         return emitOpError("duplicate power-state name");
       if (state.getCondition())
         tokens += state.getCondition().getTokens().size();
+      if (state.getLogicCondition())
+        tokens += state.getLogicCondition().getTokens().size();
     }
     if (tokens > 65536)
       return emitOpError("power-state catalog exceeds 65536 tokens");

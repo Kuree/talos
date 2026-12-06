@@ -108,9 +108,15 @@ struct SupplySet {
   std::optional<Location> location;
   struct State {
     std::optional<SupplyExpression> condition;
+    upf::ExpressionAttr logicCondition;
     std::optional<Location> location;
     upf::Simstate simstate = upf::Simstate::Unspecified;
     bool illegal = false;
+
+    size_t tokenCount() const {
+      return (condition ? condition->tokens.size() : 0) +
+             (logicCondition ? logicCondition.getTokens().size() : 0);
+    }
   };
   std::map<std::string, State> states;
   std::optional<std::string> stateScope;
@@ -2041,8 +2047,7 @@ struct Session {
       Location stateLocation = declarationLocation();
       size_t catalogTokens = 0;
       for (auto &[name, state] : set.states)
-        if (state.condition)
-          catalogTokens += state.condition->tokens.size();
+        catalogTokens += state.tokenCount();
       for (auto row : rows) {
         std::vector<std::string> fields;
         if (!list(row, fields))
@@ -2070,7 +2075,7 @@ struct Session {
         else if (predefined)
           state.simstate =
               name == "ON" ? upf::Simstate::Normal : upf::Simstate::Corrupt;
-        size_t oldTokens = state.condition ? state.condition->tokens.size() : 0;
+        size_t oldTokens = state.tokenCount();
         std::set<std::string> options;
         for (size_t i = 1; i < fields.size(); ++i) {
           StringRef option = fields[i];
@@ -2157,10 +2162,32 @@ struct Session {
                                 expression->required.end());
             state.condition = std::move(*expression);
             state.location = stateLocation;
+          } else if (option == "-logic_expr") {
+            if (++i == fields.size())
+              return error("missing value for -logic_expr");
+            // IEEE 1801-2018 6.5.2 and 6.5.6(b)
+            // (upf.txt:5150-5154,5351-5355) permit HDL signal references.
+            auto resolve = [&](StringRef name)
+                -> FailureOr<upf::ExpressionTokenAttr> {
+              auto signal = reference(name);
+              if (failed(signal))
+                return failure();
+              return signal->token(module.getContext());
+            };
+            auto expression = parseUPFBooleanExpression(
+                fields[i], module.getContext(), resolve,
+                [&](const llvm::Twine &message) { error(message); });
+            if (failed(expression))
+              return TCL_ERROR;
+            if (state.logicCondition && state.logicCondition != *expression)
+              return error(
+                  "conflicting or unsupported logic-expression refinement");
+            state.logicCondition = *expression;
+            state.location = stateLocation;
           } else
             return error("unsupported power-state option: " + option);
         }
-        size_t newTokens = state.condition ? state.condition->tokens.size() : 0;
+        size_t newTokens = state.tokenCount();
         catalogTokens = catalogTokens - oldTokens + newTokens;
         if (catalogTokens > 65536)
           return error(
@@ -2169,8 +2196,7 @@ struct Session {
       }
       size_t tokens = 0;
       for (auto &[name, state] : set.states)
-        if (state.condition)
-          tokens += state.condition->tokens.size();
+        tokens += state.tokenCount();
       if (set.states.size() > 256 || tokens > 65536)
         return error("power-state catalog exceeds 256 states or 65536 tokens");
       set.complete |= complete;
@@ -3572,7 +3598,7 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
   };
   for (auto &[name, set] : session.supplySets)
     for (auto &[stateName, state] : set.states) {
-      if (!state.condition)
+      if (!state.condition && !state.logicCondition)
         continue;
       if (state.simstate == upf::Simstate::Unspecified)
         return emitError(state.location.value_or(
@@ -3580,6 +3606,8 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
                << "active power states without a simstate require history "
                   "semantics and are not implemented: "
                << stateName;
+      if (!state.condition)
+        continue;
       bool powerOrGround = false;
       // Later bindings can make previously independent references equivalent.
       // Recheck 5.10/6.5.2 after resolving the final supply topology.
@@ -3813,7 +3841,7 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
           module.getContext(), builder.getStringAttr(stateName),
           state.condition ? expressionAttr(*state.condition, name)
                           : upf::SupplyExpressionAttr{},
-          state.simstate, state.illegal));
+          state.simstate, state.illegal, state.logicCondition));
     for (auto &other : associated[name])
       links.push_back(FlatSymbolRefAttr::get(module.getContext(), other));
     auto declaration = upf::UPFSupplySetOp::create(

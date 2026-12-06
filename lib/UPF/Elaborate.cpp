@@ -89,13 +89,18 @@ struct PowerCondition {
       policies.push_back(
           SymbolTable::lookupNearestSymbolFrom<upf::UPFSupplySetOp>(domain,
                                                                     primary));
-    llvm::DenseSet<uint64_t> policyIDs;
-    for (auto policy : policies)
-      for (auto ref : getSupplySetReferences(policy)) {
-        auto descriptor = supplies.lookup(ref.getValue());
-        if (policyIDs.insert(descriptor.id).second)
-          policyInputs.push_back(descriptor);
-      }
+    std::set<std::tuple<uint64_t, bool, bool>> policyIDs;
+    auto addPolicyInput = [&](Descriptor descriptor) {
+      if (policyIDs.emplace(descriptor.id, descriptor.net, descriptor.driver)
+              .second)
+        policyInputs.push_back(descriptor);
+    };
+    for (auto policy : policies) {
+      for (auto ref : getSupplySetReferences(policy))
+        addPolicyInput(supplies.lookup(ref.getValue()));
+      for (auto token : getSupplySetControlReferences(policy))
+        addPolicyInput(descriptors.lookup(token.getControl().getValue()));
+    }
     if (auto primary = domain.getPrimaryAttr()) {
       auto set = SymbolTable::lookupNearestSymbolFrom<upf::UPFSupplySetOp>(
           domain, primary);
@@ -189,7 +194,8 @@ struct PowerCondition {
       Value result = arith::ConstantIntOp::create(b, loc, 1, 1);
       for (auto policy : policies) {
         auto value = evaluateSupplySet(
-            policy, b, loc, [&](FlatSymbolRefAttr ref) -> Value {
+            policy, b, loc, context, descriptors,
+            [&](FlatSymbolRefAttr ref) -> Value {
               auto source = supplies.lookup(ref.getValue());
               // Evaluate our output inline, preserving clock/NBA ordering when
               // source voltage or controls changed in this same activation.
@@ -720,7 +726,7 @@ struct Lowering {
     // corruption owner merely because they remain in source inventory.
     SmallVector<Attribute> attributes;
     for (Operation &op : design->getParentOp()->getRegion(0).front())
-      if (isa<upf::UPFDomainOp>(op)) {
+      if (isa<upf::UPFDomainOp, upf::UPFSupplySetOp>(op)) {
         for (auto attr : op.getAttrs())
           attributes.push_back(attr.getValue());
         if (auto domain = dyn_cast<upf::UPFDomainOp>(op))
@@ -999,9 +1005,10 @@ struct Lowering {
         builder.getI32IntegerAttr(delaySite), builder.getBoolAttr(false),
         builder.getBoolAttr(false));
 
-    auto state = evaluateSupplySet(power, builder, loc, [&](FlatSymbolRefAttr ref) {
-      return readSupply(loc, context, supplies.lookup(ref.getValue()));
-    });
+    auto state = evaluateSupplySet(
+        power, builder, loc, context, descriptors, [&](FlatSymbolRefAttr ref) {
+          return readSupply(loc, context, supplies.lookup(ref.getValue()));
+        });
     Value noError = arith::XOrIOp::create(
         builder, loc, error, arith::ConstantIntOp::create(builder, loc, 1, 1));
     Value valid = arith::AndIOp::create(builder, loc, state.normal, noError);
@@ -1029,6 +1036,8 @@ struct Lowering {
     for (auto ref : getSupplySetReferences(power))
       for (auto source : supplyInputs(supplies.lookup(ref.getValue())))
         watch(source);
+    for (auto token : getSupplySetControlReferences(power))
+      watch(descriptors.lookup(token.getControl().getValue()));
     sim::SimSuspendAnyOp::create(
         builder, loc, watched,
         builder.getDenseI32ArrayAttr(SmallVector<int32_t>(watched.size(), 0)),
@@ -1063,7 +1072,7 @@ struct Lowering {
         if (input.id != condition.power.id)
           pending.push_back(input);
       for (Descriptor input : condition.policyInputs)
-        if (input.id != condition.power.id)
+        if (input.net || input.driver || input.id != condition.power.id)
           pending.push_back(input);
     }
     return result;
@@ -1174,14 +1183,16 @@ struct Lowering {
       cf::BranchOp::create(builder, loc, loop);
       builder.setInsertionPointToEnd(loop);
       ActiveSupplyStates activeStates;
-      auto state =
-          evaluateSupplySet(set, builder, loc, [&](FlatSymbolRefAttr ref) {
+      auto state = evaluateSupplySet(
+          set, builder, loc, context, descriptors,
+          [&](FlatSymbolRefAttr ref) {
             auto supply = supplies.lookup(ref.getValue());
             if (auto condition = computed.find(supply.id);
                 condition != computed.end())
               return condition->second->drivenSupply(builder, loc, context);
             return load(builder, loc, handle(builder, loc, context, supply));
-          }, checksTransitions ? &activeStates : nullptr);
+          },
+          checksTransitions ? &activeStates : nullptr);
       auto report = [&](Value error, StringRef reason, StringRef clause) {
         auto *message = new Block, *next = new Block;
         monitor.getBody().push_back(message);
@@ -1206,6 +1217,9 @@ struct Lowering {
       // NORMAL row still has NORMAL behavior; only current ERROR corrupts.
       report(state.conflict, "overlapping power states", "4.7.3/9.3.2");
       report(state.illegal, "illegal power state", "6.5.6n");
+      if (state.supplyMismatch)
+        report(state.supplyMismatch,
+               "active power state has a false supply expression", "9.3.2");
       if (checksTransitions)
         monitorTransitions(catalog, context, activeStates, report);
       cf::BranchOp::create(builder, loc, wait);
@@ -1229,6 +1243,8 @@ struct Lowering {
         } else
           watch(supply);
       }
+      for (auto token : getSupplySetControlReferences(set))
+        watch(descriptors.lookup(token.getControl().getValue()));
       if (watched.empty())
         sim::SimReturnOp::create(builder, loc, ValueRange{});
       else
@@ -1248,6 +1264,19 @@ struct Lowering {
                               ValueRange{root.getArgument(0)}, ArrayAttr{},
                               ArrayAttr{});
     }
+    return success();
+  }
+  LogicalResult validateSupplySetControls(ArrayRef<upf::UPFSupplySetOp> sets) {
+    for (auto set : sets)
+      for (auto token : getSupplySetControlReferences(set)) {
+        StringRef path = token.getControl().getValue();
+        auto found = descriptors.find(path);
+        if (found == descriptors.end() ||
+            sim::getPackedWidth(found->second.type) != token.getSourceWidth())
+          return set.emitError("power-state control is absent or has an "
+                               "incompatible width: ")
+                 << path;
+      }
     return success();
   }
   LogicalResult prepareSupplies(ArrayRef<upf::UPFSupplyOp> roots) {
@@ -1376,10 +1405,15 @@ struct Lowering {
       return success();
     };
     for (const auto &stage : stages) {
-      if (auto set = std::get_if<upf::UPFSupplySetOp>(&stage))
+      if (auto set = std::get_if<upf::UPFSupplySetOp>(&stage)) {
         for (auto ref : getSupplySetReferences(*set))
           if (failed(watchSupply(supplies.lookup(ref.getValue()))))
             return failure();
+        for (auto token : getSupplySetControlReferences(*set))
+          if (failed(watchSupply(
+                  descriptors.lookup(token.getControl().getValue()))))
+            return failure();
+      }
       if (auto rail = std::get_if<Descriptor>(&stage))
         if (failed(watchSupply(*rail)))
           return failure();
@@ -1424,9 +1458,13 @@ struct Lowering {
     for (auto [index, stage] : llvm::enumerate(stages)) {
       Value powered;
       if (auto set = std::get_if<upf::UPFSupplySetOp>(&stage))
-        powered = evaluateSupplySet(*set, builder, loc, [&](FlatSymbolRefAttr ref) {
-                    return readSupply(loc, ctx, supplies.lookup(ref.getValue()));
-                  }).normal;
+        powered =
+            evaluateSupplySet(*set, builder, loc, ctx, descriptors,
+                              [&](FlatSymbolRefAttr ref) {
+                                return readSupply(
+                                    loc, ctx, supplies.lookup(ref.getValue()));
+                              })
+                .normal;
       if (auto rail = std::get_if<Descriptor>(&stage)) {
         constexpr int32_t fullOn = 1;
         Value state = interpretedSupplyState(
@@ -2447,7 +2485,8 @@ struct Lowering {
       if (!condition.input || supply.id != condition.power.id)
         watch(supply);
     for (auto supply : condition.policyInputs)
-      if (!condition.input || supply.id != condition.power.id)
+      if (!condition.input || supply.net || supply.driver ||
+          supply.id != condition.power.id)
         watch(supply);
     cf::BranchOp::create(builder, loc, loop);
     builder.setInsertionPointToEnd(loop);
@@ -2616,7 +2655,8 @@ struct ElaborateUPFPass
       return;
     }
     Lowering lowering(*designs.begin(), preserve, portSupplies);
-    if (failed(lowering.driveUndrivenPorts(domains)) ||
+    if (failed(lowering.validateSupplySetControls(sets)) ||
+        failed(lowering.driveUndrivenPorts(domains)) ||
         failed(lowering.prepareSupplies(supplies))) {
       signalPassFailure();
       return;
