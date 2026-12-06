@@ -2274,7 +2274,8 @@ LogicalResult NativePipelineAnalysis::prepareFragments(
           module, dataLayout, *stateLayout, enableDirectStaticState,
           directDriverStores, staticNBA ? &staticNBAPlan : nullptr,
           vpi.requiresPublicationGuards(),
-          /*experimentalTwoState=*/false, threadStatuses)))
+          /*experimentalTwoState=*/false,
+          /*generatedPlanOwnsPlanes=*/useAOT, threadStatuses)))
     return failure();
   // Constructor edges were consumed when class allocation was lowered.
   module.walk([](sim::SimClassDeclOp declaration) {

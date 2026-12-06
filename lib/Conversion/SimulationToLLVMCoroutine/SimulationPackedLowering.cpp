@@ -412,10 +412,11 @@ NativeStateLayout makeCleanEvalStateLayout(const NativeStateLayout &layout) {
 
 // The layout of a load that runs only as a process activation. Outside an
 // observer's scoped publication view, the checked load of a fixed in-bounds
-// range reads the plane that generated code owns
-// (talos_rt_v1_native_state_load_plane). Such a load therefore reads guarded
-// storage and fixed static nets in place, as directSubscriberReads loads do.
-// Driver contributions stay checked, and stores never take this layout.
+// range reads the plane that an installed generated plan owns
+// (talos_rt_v1_native_state_load_plane). Such a load of a fixed range
+// therefore reads guarded storage and static nets in place, as
+// directSubscriberReads loads do. Only loads admitted site by site take it:
+// dynamic selections, driver contributions and stores never do.
 static NativeStateLayout
 makeActivationReadLayout(const NativeStateLayout &layout) {
   NativeStateLayout reads = layout;
@@ -434,17 +435,71 @@ makeActivationReadLayout(const NativeStateLayout &layout) {
 
 // IEEE 1800-2023 4.4.2.5: a fused Observed kernel resumes all its members at
 // its one shared wait. Collect the loads and sampled reads of the blocks that
-// wait resumes. The kernel is a process (the marker's verifier requires its
-// only suspension), so these blocks run only as its own activation, never
-// inside an observer evaluator's publication view. Blocks that start-up also
-// reaches are left out: the root spawn runs those.
-static void collectFusedObservedResumeReads(ModuleOp module,
-                                            DenseSet<Operation *> &loads,
-                                            DenseSet<Operation *> &sampled) {
+// wait resumes, and count the markers whose proof no longer holds.
+//
+// The producer (FuseObservedProcesses) proves the kernel an Observed process
+// that only the root initializer spawns, once, with its only suspension an
+// Observed edge wait outside the entry block, and with start-up blocks that
+// reach the wait and are disjoint from the resumed ones. Any pass in between
+// may have changed that, so the marker is trusted only while all of it still
+// holds; otherwise it is ignored and every read stays checked.
+//
+// The resumed blocks then run only as the kernel's own activation, which the
+// scheduler starts, never inside an observer evaluation, whose scoped
+// publication view the checked loads apply. An observer evaluator is an
+// expression: it can enable no task (13.4 b, lrm-2023.txt:21962-21963), nor
+// call an exported task through an import (35.8, lrm-2023.txt:64743-64744),
+// the only ways back into the scheduler beneath it, and the runtime defers
+// value-change callbacks at nonzero observer depth.
+static unsigned
+collectFusedObservedResumeReads(ModuleOp module, DenseSet<Operation *> &loads,
+                                DenseSet<Operation *> &sampled) {
+  unsigned stale = 0;
   module.walk([&](sim::SimSuspendEdgeOp suspend) {
     if (!schedule::has<schedule::Field::FusedObservedResume>(suspend))
       return;
+    auto function = suspend->getParentOfType<sim::SimFuncOp>();
+    auto design = function ? function->getParentOfType<sim::SimDesignOp>()
+                           : sim::SimDesignOp{};
+    std::optional<sim::EventRegion> resume = suspend.getResumeRegion();
     Block *wait = suspend->getBlock();
+    Block *entry = wait->isEntryBlock() ? nullptr : &wait->getParent()->front();
+    Block *continuation = suspend.getContinuation();
+    if (!design || function.getHomeRegion() != sim::EventRegion::Observed ||
+        !resume || *resume != sim::EventRegion::Observed ||
+        suspend->getParentRegion() != &function.getBody() || !entry ||
+        continuation == wait) {
+      ++stale;
+      return;
+    }
+    // Spawned once, by the root initializer's entry block, with no handle,
+    // and never called.
+    StringAttr name = function.getSymNameAttr();
+    SmallVector<Operation *, 1> spawns;
+    bool called = false;
+    design.walk([&](Operation *operation) {
+      if (auto spawn = dyn_cast<sim::SimSpawnOp>(operation)) {
+        if (spawn.getCalleeAttr().getAttr() == name)
+          spawns.push_back(operation);
+      } else if (auto spawn = dyn_cast<schedule::NativeSpawnOp>(operation)) {
+        if (spawn.getCalleeAttr().getAttr() == name)
+          spawns.push_back(operation);
+      } else if (auto call = dyn_cast<CallOpInterface>(operation)) {
+        auto callee =
+            dyn_cast_if_present<SymbolRefAttr>(call.getCallableForCallee());
+        called |= callee && callee.getRootReference() == name;
+      }
+    });
+    auto root = spawns.size() == 1
+                    ? dyn_cast<sim::SimFuncOp>(spawns.front()->getParentOp())
+                    : sim::SimFuncOp{};
+    if (called || !root ||
+        root.getEntryKind() != sim::EntryKind::RootInitializer ||
+        spawns.front()->getBlock() != &root.getBody().front() ||
+        !spawns.front()->getResult(0).use_empty()) {
+      ++stale;
+      return;
+    }
     auto reach = [&](Block *start, DenseSet<Block *> &seen) {
       SmallVector<Block *> work{start};
       while (!work.empty()) {
@@ -455,19 +510,26 @@ static void collectFusedObservedResumeReads(ModuleOp module,
       }
     };
     DenseSet<Block *> startup, resumed;
-    reach(&wait->getParent()->front(), startup);
-    reach(suspend.getContinuation(), resumed);
-    for (Block *block : resumed) {
-      if (startup.contains(block))
-        continue;
+    reach(entry, startup);
+    reach(continuation, resumed);
+    if (llvm::none_of(startup,
+                      [&](Block *block) {
+                        return llvm::is_contained(block->getSuccessors(), wait);
+                      }) ||
+        llvm::any_of(resumed,
+                     [&](Block *block) { return startup.contains(block); })) {
+      ++stale;
+      return;
+    }
+    for (Block *block : resumed)
       for (Operation &operation : *block) {
         if (isa<sim::SimRefLoadOp, sim::SimNetReadOp>(operation))
           loads.insert(&operation);
         else if (isa<sim::SimSampledReadOp>(operation))
           sampled.insert(&operation);
       }
-    }
   });
+  return stale;
 }
 
 // A source publication may invoke a value-change application; vpiFinish
@@ -553,6 +615,7 @@ LogicalResult lowerPackedSimulationOperations(
     const NativeStateLayout &stateLayout, bool enableDirectStaticState,
     bool directDriverStores, const NativeStaticNBAPlan *staticNBAPlan,
     bool vpiAllowsWrite, bool experimentalTwoState,
+    bool generatedPlanOwnsPlanes,
     llvm::function_ref<LogicalResult()> threadStatuses) {
   MLIRContext *context = module.getContext();
   if (stateLayout.directContinuous) {
@@ -688,8 +751,51 @@ LogicalResult lowerPackedSimulationOperations(
   if (failed(sampledRanges))
     return failure();
   // Collected before any rewrite; later only looked up, never dereferenced.
+  // The producer marks a resume only under --vpi=read; a marker that another
+  // mode retains, or one whose proof another pass broke, admits nothing.
   DenseSet<Operation *> resumeLoads, resumeSampledReads;
-  collectFusedObservedResumeReads(module, resumeLoads, resumeSampledReads);
+  unsigned staleResumes = stateLayout.directActivationReads
+                              ? collectFusedObservedResumeReads(
+                                    module, resumeLoads, resumeSampledReads)
+                              : 0;
+  // A resumed load reads in place only with a generated plan that owns the
+  // planes it reads: without one, the checked load can read the canonical
+  // image instead (talos_rt_v1_native_state_load_plane), which a guarded
+  // store may have updated alone.
+  std::optional<NativeStateLayout> activationLayout;
+  if (enableDirectStaticState && generatedPlanOwnsPlanes &&
+      !resumeLoads.empty())
+    activationLayout = makeActivationReadLayout(stateLayout);
+  // A resumed load of a fixed in-bounds range of a context projection whose
+  // root the activation layout reads in place. A dynamic selection, or a
+  // captured handle that names its root only in metadata, stays checked.
+  DenseSet<Operation *> activationLoads;
+  auto admitActivationLoad = [&](const analysis::HandleDataflowResult &handles,
+                                 Operation *load, Value source) {
+    if (!activationLayout || !resumeLoads.contains(load))
+      return;
+    auto fact = handles.facts.find(source);
+    auto proof = handles.certificates.find(source);
+    if (fact == handles.facts.end() || proof == handles.certificates.end() ||
+        !fact->second.descriptor || fact->second.dynamic ||
+        !proof->second.projected || !proof->second.inBounds ||
+        proof->second.clipped)
+      return;
+    if (fact->second.resource != schedule::ComputeResourceKind::Storage &&
+        fact->second.resource != schedule::ComputeResourceKind::Net)
+      return;
+    const auto &roots =
+        fact->second.resource == schedule::ComputeResourceKind::Storage
+            ? stateLayout.storage
+            : stateLayout.nets;
+    auto handle = roots.find(*fact->second.descriptor);
+    talos_rt_stable_handle_v1 decoded{};
+    if (handle != roots.end() &&
+        talos_rt_stable_handle_decode(handle->second, &decoded) &&
+        decoded.kind == TALOS_RT_STABLE_HANDLE_STATIC && decoded.offset == 0 &&
+        activationLayout->directHandles.contains(decoded.id))
+      activationLoads.insert(load);
+  };
   // Fixed static net handles, by descriptor, for the sampled reads of a
   // fused Observed resume.
   auto staticNetOffset = [&](uint64_t descriptor) -> std::optional<uint64_t> {
@@ -732,11 +838,13 @@ LogicalResult lowerPackedSimulationOperations(
             base = offset->second;
         } else if (fact->second.resource ==
                        schedule::ComputeResourceKind::Net &&
-                   !proof->second.clipped &&
+                   proof->second.projected && !proof->second.clipped &&
                    resumeSampledReads.contains(read)) {
           // The runtime samples a net through its static handle's canonical
           // bits, as it does a variable (Sampled.cpp resolveCanonicalRange),
           // so a fixed selection of a static net reads its snapshot in place.
+          // A captured net names its descriptor in metadata alone; the spawn
+          // can pass another net, which only the checked read follows.
           base = staticNetOffset(*fact->second.descriptor);
         }
         if (!base)
@@ -758,10 +866,13 @@ LogicalResult lowerPackedSimulationOperations(
         sampledOffsets.try_emplace(read, bit);
         return;
       }
+      if (auto read = dyn_cast<sim::SimNetReadOp>(operation))
+        return admitActivationLoad(handles, read, read.getNet());
       Value reference;
-      if (auto load = dyn_cast<sim::SimRefLoadOp>(operation))
+      if (auto load = dyn_cast<sim::SimRefLoadOp>(operation)) {
         reference = load.getReference();
-      else if (auto store = dyn_cast<sim::SimRefStoreOp>(operation))
+        admitActivationLoad(handles, load, reference);
+      } else if (auto store = dyn_cast<sim::SimRefStoreOp>(operation))
         reference = store.getReference();
       else
         return;
@@ -1482,24 +1593,21 @@ LogicalResult lowerPackedSimulationOperations(
     return failure();
   markTiming("managed lifetime inventory");
   NativeStateLayout cleanEvalLayout = makeCleanEvalStateLayout(stateLayout);
-  std::optional<NativeStateLayout> activationLayout;
+  // Candidates are the loads and sampled reads of the resumed blocks; the
+  // admitted ones read in place and from the Preponed snapshot in place.
   NativeActivationReads activationReads;
   if (native::has<native::DebugTiming>(module) &&
-      (!resumeLoads.empty() || !resumeSampledReads.empty()))
+      (staleResumes || !resumeLoads.empty() || !resumeSampledReads.empty()))
     llvm::errs() << "talos fused Observed resume: loads=" << resumeLoads.size()
-                 << " direct="
-                 << (enableDirectStaticState &&
-                     stateLayout.directActivationReads)
-                 << " sampled=" << resumeSampledReads.size() << " fixed="
+                 << " in_place=" << activationLoads.size()
+                 << " sampled=" << resumeSampledReads.size() << " in_snapshot="
                  << llvm::count_if(resumeSampledReads,
                                    [&](Operation *read) {
                                      return sampledOffsets.contains(read);
                                    })
-                 << '\n';
-  if (enableDirectStaticState && stateLayout.directActivationReads &&
-      !resumeLoads.empty()) {
-    activationReads.operations = std::move(resumeLoads);
-    activationLayout = makeActivationReadLayout(stateLayout);
+                 << " stale_markers=" << staleResumes << '\n';
+  if (!activationLoads.empty()) {
+    activationReads.operations = std::move(activationLoads);
     activationReads.layout = &*activationLayout;
   }
   auto classLowering = collectNativeClassLowering(module);

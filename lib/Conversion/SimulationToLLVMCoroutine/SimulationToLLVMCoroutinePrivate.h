@@ -216,7 +216,7 @@ struct NativeStateLayout : analysis::NativeStateLayoutAnalysis {
   // The same proof for a load that runs only as a process activation, such as
   // a load in a fused Observed resume, when language observers exist. An
   // observer evaluates in its own scoped publication view; no process
-  // activation runs inside one.
+  // activation runs inside one. Holds only under --vpi=read.
   bool directActivationReads = false;
   // The roots some schedule.known.roots gate tests, by static handle ID,
   // mapped to their bit of the generated unknown summary, or `twoStateRoot`
@@ -270,8 +270,9 @@ inline constexpr llvm::StringLiteral unknownSummaryPatternsName =
 inline constexpr llvm::StringLiteral unknownSummaryBackoffName =
     "__talos_state_unknown_summary_backoff_v1";
 
-/// Loads proved to run only as a process activation (directActivationReads),
-/// with the layout they read through.
+/// Loads of fixed ranges proved to run only as a process activation
+/// (directActivationReads) under an installed generated plan, with the layout
+/// they read through.
 struct NativeActivationReads {
   const NativeStateLayout *layout = nullptr;
   llvm::DenseSet<mlir::Operation *> operations;

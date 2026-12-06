@@ -69,6 +69,7 @@ struct ReferenceValue {
     // lowering certificate loses its constant-address proof below.
     a.dynamic |= b.dynamic || !inBounds;
     lhs.proof.constantAddress &= rhs.proof.constantAddress && exact;
+    lhs.proof.projected &= rhs.proof.projected && exact;
     lhs.proof.inBounds &= rhs.proof.inBounds;
     lhs.proof.inBoundsIfKnown &= rhs.proof.inBoundsIfKnown;
     for (Value selector : rhs.proof.knownSelectors)
@@ -117,7 +118,8 @@ public:
         propagateIfChanged(result, result->join(value));
     };
     auto declare = [&](Value result, schedule::ComputeResourceKind resource,
-                       std::optional<uint64_t> descriptor) {
+                       std::optional<uint64_t> descriptor,
+                       bool projected = false) {
       auto width = sim::getElementStorageSpan(result.getType());
       if (!width || resource == schedule::ComputeResourceKind::Unknown)
         return put(ReferenceValue::unknown());
@@ -132,6 +134,7 @@ public:
                      false,
                      {}};
       value.proof.inBounds = value.proof.inBoundsIfKnown = true;
+      value.proof.projected = projected;
       put(value);
     };
     auto forgetSelection = [&]() {
@@ -301,7 +304,7 @@ public:
                             : std::optional<uint64_t>{1};
         bool lane = !p.dynamic && c.laneKnown && *width && stride &&
                     (!array || c.width % *stride == 0);
-        c.constantAddress = false;
+        c.constantAddress = c.projected = false;
         c.laneKnown = lane;
         if (lane) {
           c.width = *width;
@@ -322,10 +325,11 @@ public:
     llvm::TypeSwitch<Operation *>(op)
         .Case<sim::SimContextStorageOp>([&](auto x) {
           declare(x.getResult(), schedule::ComputeResourceKind::Storage,
-                  x.getId());
+                  x.getId(), /*projected=*/true);
         })
         .Case<sim::SimContextNetOp>([&](auto x) {
-          declare(x.getResult(), schedule::ComputeResourceKind::Net, x.getId());
+          declare(x.getResult(), schedule::ComputeResourceKind::Net, x.getId(),
+                  /*projected=*/true);
         })
         .Case<sim::SimContextEventOp>([&](auto x) {
           declare(x.getResult(), schedule::ComputeResourceKind::Event,

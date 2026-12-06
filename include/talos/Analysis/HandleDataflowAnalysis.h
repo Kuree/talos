@@ -61,10 +61,16 @@ struct HandleCertificate {
   /// prove the selectors known may treat the access as valid.
   bool inBoundsIfKnown = false;
   llvm::SmallVector<mlir::Value, 2> knownSelectors{};
+  /// The value is a context projection (simulation.context.storage or
+  /// simulation.context.net) under fixed selections only, so its fact's
+  /// descriptor names the root it addresses. A captured argument's descriptor
+  /// is its metadata alone, which the spawn operand need not supply.
+  bool projected = false;
   bool operator==(const HandleCertificate &rhs) const {
     return constantAddress == rhs.constantAddress &&
-           laneKnown == rhs.laneKnown && low == rhs.low && width == rhs.width &&
-           stride == rhs.stride && clipped == rhs.clipped &&
+           projected == rhs.projected && laneKnown == rhs.laneKnown &&
+           low == rhs.low && width == rhs.width && stride == rhs.stride &&
+           clipped == rhs.clipped &&
            directDynamicSelection == rhs.directDynamicSelection &&
            inBounds == rhs.inBounds && inBoundsIfKnown == rhs.inBoundsIfKnown &&
            knownSelectors == rhs.knownSelectors;

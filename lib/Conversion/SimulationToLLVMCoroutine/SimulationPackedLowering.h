@@ -30,6 +30,7 @@ mlir::LogicalResult lowerPackedSimulationOperations(
     const NativeStateLayout &stateLayout, bool enableDirectStaticState,
     bool directDriverStores, const NativeStaticNBAPlan *staticNBAPlan,
     bool vpiAllowsWrite, bool experimentalTwoState,
+    bool generatedPlanOwnsPlanes,
     llvm::function_ref<mlir::LogicalResult()> threadStatuses);
 
 } // namespace talos::detail
