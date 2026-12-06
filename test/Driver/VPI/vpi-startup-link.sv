@@ -11,11 +11,15 @@
 // RUN: llvm-readelf --dyn-syms %t.dir/bin/simulator | FileCheck %s --check-prefix=EXPORTS
 
 module vpi_top;
-  initial $display("run");
+  bit value;
+  initial begin
+    if (!value) $fatal(1, "startup VPI write was not visible");
+    $display("run");
+  end
   final $display("final marker");
 endmodule
 
-// OUTPUT: startup first
+// OUTPUT: startup first value=1
 // OUTPUT-NEXT: startup second
 // OUTPUT-NEXT: start simulation
 // OUTPUT-NEXT: run
