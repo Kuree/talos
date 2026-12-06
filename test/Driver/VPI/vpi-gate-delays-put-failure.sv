@@ -1,4 +1,4 @@
-// RUN: %target_cxx %target_pic -c %S/Inputs/vpi-gate-delays-put-failure.cpp -I%resource_dir/include -o %t.probe.o
+// RUN: %target_plugin_cxx %target_pic -c %S/Inputs/vpi-gate-delays-put-failure.cpp -I%resource_dir/include -o %t.probe.o
 // RUN: talos --std=1800-2023 --top=top --vpi=full -O1 %s %t.probe.o -o %t.exe
 // RUN: %t.exe | FileCheck %s
 
