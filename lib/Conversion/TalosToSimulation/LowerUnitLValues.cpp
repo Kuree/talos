@@ -4193,27 +4193,41 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
     setCurrent(accepted);
     return success();
   };
-  // 11.4.14.3 makes a source with fewer bits than the targets need an error,
-  // and this has to settle before the stream is reordered: the reordering
-  // below covers the bits the targets consume, which is only a position in the
-  // stream once there are that many.
-  Value enough =
-      arith::CmpIOp::create(builder, location, arith::CmpIPredicate::uge,
-                            sourceSize, i64Constant(fixedWidth));
+  // IEEE 1800-2023 11.4.14.3 (LRM lines 18823–18828): reorder the
+  // consumed source prefix, and report a source that cannot fill the targets.
+  std::optional<uint64_t> prefixWidth;
+  if (everyTargetFixed)
+    prefixWidth = fixedWidth;
+  else if (destination.getIsFixedSize() && destination.getBitstreamWidth())
+    prefixWidth = destination.getBitstreamWidth();
+  Value enough = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::uge, sourceSize,
+      i64Constant(prefixWidth.value_or(fixedWidth)));
   if (failed(requireRuntime(enough,
                             "streaming assignment source has too few bits")))
     return failure();
-  // IEEE 1800-2017 11.4.14.3: "If the source expression contains more bits
-  // than are needed, the appropriate number of bits shall be consumed from its
-  // left (most significant) end." The reordering then applies to those bits
-  // alone -- reordering the whole source first and taking its front instead
-  // would hand a left-to-right stream the source's rightmost bits. Targets
-  // that include a dynamic container consume the whole source (11.4.14.4's
-  // greedy resize), so there is nothing to leave behind there.
-  FailureOr<Value> reordered = reorderBitStream(
-      *generic, destination.getSliceSize(), StreamOperation::Unpack, location,
-      everyTargetFixed ? i64Constant(fixedWidth) : Value{});
-  if (failed(reordered))
+
+  Value reordered;
+  auto reorderPrefix = [&](Value limit) -> LogicalResult {
+    FailureOr<Value> stream =
+        reorderBitStream(*generic, destination.getSliceSize(),
+                         StreamOperation::Unpack, location, limit);
+    if (failed(stream))
+      return failure();
+    reordered = *stream;
+    return success();
+  };
+  // A leading range can determine the runtime extent when the remaining
+  // targets have fixed widths. Evaluating it at the first unpack preserves
+  // the sequencing required by 11.4.14.4 (LRM lines 18885–18891).
+  bool useLeadingRange =
+      destination.getSliceSize() != 0 && !prefixWidth &&
+      infos.front().withRange &&
+      llvm::all_of(ArrayRef(infos).drop_front(), [](const TargetInfo &info) {
+        return info.fixedWidth.has_value();
+      });
+  if (!useLeadingRange &&
+      failed(reorderPrefix(prefixWidth ? i64Constant(*prefixWidth) : Value{})))
     return failure();
 
   Value fixedPacked;
@@ -4223,7 +4237,7 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
         fourState ? Type(sim::LogicType::get(function.getContext(), fixedWidth))
                   : Type(IntegerType::get(function.getContext(), fixedWidth));
     fixedPacked = sim::SimContainerExportBitstreamOp::create(
-        builder, location, packedType, *reordered);
+        builder, location, packedType, reordered);
   }
 
   bool usedGreedy = false;
@@ -4237,7 +4251,7 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
           fixedPacked
               ? unflattenBitStreamValue(fixedPacked, fixedHighBit, info.type,
                                         getSemanticLocation(info.node))
-              : readBitStreamTarget(*reordered, cursor, info.type,
+              : readBitStreamTarget(reordered, cursor, info.type,
                                     getSemanticLocation(info.node));
       if (failed(value) || failed(writeLValue(info.node, *value, false, false,
                                               getSemanticLocation(info.node))))
@@ -4345,6 +4359,14 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
       Value ascends = compare(arith::CmpIPredicate::sle, left, right);
       Value narrowCount = arith::TruncIOp::create(builder, targetLocation,
                                                   builder.getI64Type(), count);
+      if (!reordered) {
+        Value selectedBits = arith::MulIOp::create(builder, targetLocation,
+                                                   narrowCount, elementWidth);
+        Value consumed = arith::AddIOp::create(
+            builder, targetLocation, neededForOtherTargets, selectedBits);
+        if (failed(reorderPrefix(consumed)))
+          return failure();
+      }
       Block *header = addBlock();
       header->addArgument(builder.getI64Type(), targetLocation);
       header->addArgument(fixedArray, targetLocation);
@@ -4363,7 +4385,7 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
                                 arith::MulIOp::create(builder, targetLocation,
                                                       ordinal, elementWidth));
       FailureOr<Value> element = readBitStreamTarget(
-          *reordered, start, info.elementType, targetLocation);
+          reordered, start, info.elementType, targetLocation);
       if (failed(element))
         return failure();
       Value offset =
@@ -4494,18 +4516,27 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
         }
       }
 
-      Value selectedBits = arith::MulIOp::create(
-          builder, location, count, i64Constant(info.elementWidth));
-      Value consumed = arith::AddIOp::create(
-          builder, location, cursor,
-          arith::AddIOp::create(builder, location, selectedBits,
-                                i64Constant(subsequentFixed)));
+      Value reserved = arith::AddIOp::create(builder, location, cursor,
+                                             i64Constant(subsequentFixed));
+      Value remaining =
+          arith::SubIOp::create(builder, location, sourceSize, reserved);
+      Value elementWidth = i64Constant(info.elementWidth);
+      Value capacity =
+          arith::DivUIOp::create(builder, location, remaining, elementWidth);
       Value available = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::ule, consumed, sourceSize);
+          builder, location, arith::CmpIPredicate::ule, count, capacity);
       if (failed(requireRuntime(
               available,
               "streaming with range consumes more bits than the source")))
         return failure();
+      if (!reordered) {
+        Value selectedBits =
+            arith::MulIOp::create(builder, location, count, elementWidth);
+        Value consumed =
+            arith::AddIOp::create(builder, location, reserved, selectedBits);
+        if (failed(reorderPrefix(consumed)))
+          return failure();
+      }
     } else if (!usedGreedy) {
       Value remaining = arith::SubIOp::create(
           builder, location,
@@ -4633,7 +4664,7 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
         arith::MulIOp::create(builder, location, elementIndex,
                               i64Constant(info.elementWidth)));
     FailureOr<Value> element =
-        readBitStreamValue(*reordered, elementStart, info.elementType,
+        readBitStreamValue(reordered, elementStart, info.elementType,
                            getSemanticLocation(info.node));
     if (failed(element))
       return failure();

@@ -1,0 +1,3 @@
+# RUN: talos --std=1800-2023 --vpi=off -O0 --execution-tier=bytecode %S/streaming-unpack-runtime-prefix-errors.sv -o %t
+# RUN: not --status=19 %t +zero 2>&1 | FileCheck %S/streaming-unpack-runtime-prefix-errors.sv --check-prefix=ZERO
+# RUN: not --status=19 %t +long 2>&1 | FileCheck %S/streaming-unpack-runtime-prefix-errors.sv --check-prefix=LONG

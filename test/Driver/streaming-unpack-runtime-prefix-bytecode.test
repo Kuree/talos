@@ -1,0 +1,2 @@
+# RUN: talos --std=1800-2023 --vpi=off -O0 --execution-tier=bytecode %S/streaming-unpack-runtime-prefix.sv -o %t
+# RUN: %t | FileCheck %S/streaming-unpack-runtime-prefix.sv

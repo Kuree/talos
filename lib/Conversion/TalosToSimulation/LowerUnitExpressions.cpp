@@ -1486,8 +1486,8 @@ FailureOr<Value> UnitLowering::reorderBitStream(Value stream, uint64_t slice,
   Value one = i64Constant(1);
   // `limit` names how many of the stream's leading bits the reordering covers;
   // without one it covers the whole stream.
-  // An unpack with a runtime-sized with range can consume a shorter prefix.
-  // The caller currently evaluates that range after reordering.
+  // The unpack caller can provide a runtime prefix when its range is known
+  // before the first write. Later ranges may depend on earlier unpacked values.
   Value totalWidth =
       limit ? limit
             : Value(sim::SimContainerSizeOp::create(

@@ -9,8 +9,10 @@
 // CHECK: %[[LENGTH64:.*]] = arith.extui %[[LENGTH]]
 // CHECK: arith.cmpi sgt
 // CHECK: %[[RESIZED:.*]] = arith.addi %[[LENGTH64]],
-// CHECK: arith.muli %[[LENGTH64]],
-// CHECK: arith.cmpi ule
+// The available bit budget is divided by the element width before the
+// range length is checked.
+// CHECK: %[[CAPACITY:.*]] = arith.divui
+// CHECK-NEXT: {{.*}} = arith.cmpi ule, %[[LENGTH64]], %[[CAPACITY]]
 // CHECK: %[[OLD:.*]] = simulation.ref.load {{.*}} : !simulation.ref<!simulation.dynamic_array<i8>> -> !simulation.dynamic_array<i8>
 // CHECK: %[[OLD_SIZE:.*]] = simulation.container.size %[[OLD]]
 // CHECK: %[[NEW_SIZE:.*]] = arith.maxui %[[OLD_SIZE]], %[[RESIZED]]
