@@ -6394,6 +6394,73 @@ void TalosSimPreparePass::runOnOperation() {
     return compatibleClasses;
   };
 
+  // A constraint may call a side-effect-free function through a state object
+  // (18.5.11, lrm-2023.txt:35533–35546). Keep that receiver and inventory
+  // every implementation a virtual call could dispatch to.
+  auto resolveConstraintHelperReceiver =
+      [&](semantic::SVCallExpressionOp call,
+          semantic::SVSubroutineSymbolOp target,
+          Operation *receiver) -> FailureOr<RandomConstraintCallTarget> {
+    auto type = receiver->getAttrOfType<TypeAttr>("semantic_type");
+    auto handle = type ? dyn_cast<semantic::ClassHandleType>(type.getValue())
+                       : semantic::ClassHandleType{};
+    auto declaredClass =
+        handle ? semanticClasses.find(handle.getClassName().getLeafReference())
+               : semanticClasses.end();
+    if (declaredClass == semanticClasses.end()) {
+      emitError(getSemanticLocation(call))
+          << "constraint instance function has no typed receiver";
+      return failure();
+    }
+    if (!target.getIsVirtual().value_or(false) || call.getIsSuperClass())
+      return RandomConstraintCallTarget{target, {target}};
+
+    auto slot = virtualMethodSlots.find(target);
+    if (slot == virtualMethodSlots.end() || slot->second == UINT32_MAX) {
+      emitError(getSemanticLocation(call))
+          << "constraint helper function has no virtual dispatch slot";
+      return failure();
+    }
+    auto classes = getCompatibleConcreteClasses(declaredClass->second,
+                                                "constraint helper dispatch");
+    if (failed(classes))
+      return failure();
+    RandomConstraintCallTarget result{target, {}};
+    for (const auto &candidate : *classes) {
+      SmallVector<semantic::SVClassTypeOp> hierarchy;
+      if (failed(collectClassHierarchy(candidate.classType, hierarchy,
+                                       "constraint helper dispatch")))
+        return failure();
+      semantic::SVSubroutineSymbolOp method;
+      for (semantic::SVClassTypeOp classType : llvm::reverse(hierarchy)) {
+        for (Operation *member : getChildren(classType)) {
+          auto override = getClassMethod(member);
+          auto candidateSlot = virtualMethodSlots.find(override);
+          if (override && candidateSlot != virtualMethodSlots.end() &&
+              candidateSlot->second == slot->second) {
+            method = override;
+            break;
+          }
+        }
+        if (method)
+          break;
+      }
+      if (!method) {
+        emitError(getSemanticLocation(call))
+            << "constraint helper dispatch has no concrete method";
+        return failure();
+      }
+      if (!llvm::is_contained(result.receiverMethods, method))
+        result.receiverMethods.push_back(method);
+    }
+    if (result.receiverMethods.empty()) {
+      emitError(getSemanticLocation(call))
+          << "constraint helper dispatch has no concrete receiver class";
+      return failure();
+    }
+    return result;
+  };
+
   using EffectiveConstraintGroup =
       SmallVector<semantic::SVConstraintBlockSymbolOp, 2>;
   auto collectEffectiveConstraints =
@@ -6983,7 +7050,7 @@ void TalosSimPreparePass::runOnOperation() {
         return true;
       }
     auto resolveScopeFunction = [&](semantic::SVCallExpressionOp function)
-        -> FailureOr<semantic::SVSubroutineSymbolOp> {
+        -> FailureOr<RandomConstraintCallTarget> {
       auto reference =
           function->getAttrOfType<SymbolRefAttr>("referenced_symbol");
       auto symbol = reference
@@ -7005,14 +7072,18 @@ void TalosSimPreparePass::runOnOperation() {
       }
       bool instanceMethod =
           getOwningClass(target) && !target.getIsStatic().value_or(false);
+      auto operands = getChildren(function);
+      if (instanceMethod && function.getHasThisClass() &&
+          operands.size() == function.getArgumentCount() + 1)
+        return resolveConstraintHelperReceiver(function, target, operands[0]);
       if (instanceMethod || function.getHasThisClass() ||
-          getChildren(function).size() != function.getArgumentCount()) {
+          operands.size() != function.getArgumentCount()) {
         emitError(getSemanticLocation(function))
             << "scope constraint instance functions require a frozen receiver "
                "plan";
         return failure();
       }
-      return target;
+      return RandomConstraintCallTarget{target, {}};
     };
     if (failed(expandRandomConstraintFunctions(
             constraintRoots, semanticSymbols, builder, randomIndices,
@@ -9625,7 +9696,7 @@ void TalosSimPreparePass::runOnOperation() {
     randomValueOwner = nullptr;
 
     auto resolveConstraintFunction = [&](semantic::SVCallExpressionOp function)
-        -> FailureOr<semantic::SVSubroutineSymbolOp> {
+        -> FailureOr<RandomConstraintCallTarget> {
       if (function.getIsSystemCall()) {
         emitError(getSemanticLocation(function))
             << "system function calls in constraints are not executable yet";
@@ -9667,12 +9738,6 @@ void TalosSimPreparePass::runOnOperation() {
       ArrayRef<Operation *> receiverChildren =
           ArrayRef(callChildren).drop_back(argumentCount);
       if (instanceMethod) {
-        if (!llvm::is_contained(hierarchy, owner)) {
-          emitError(getSemanticLocation(function))
-              << "constraint instance functions currently require the "
-                 "randomized object as their receiver";
-          return failure();
-        }
         if (function.getHasThisClass()) {
           if (receiverChildren.size() != 1) {
             emitError(getSemanticLocation(function))
@@ -9691,16 +9756,18 @@ void TalosSimPreparePass::runOnOperation() {
                   ? semantic::SVVariableSymbolOp{}
                   : dyn_cast<semantic::SVVariableSymbolOp>(receiver->second);
           if (!variable || variable.getName().value_or("") != "this" ||
-              !variable.getIsCompilerGenerated().value_or(false)) {
-            emitError(getSemanticLocation(function))
-                << "constraint instance functions currently require the "
-                   "randomized object as their receiver";
-            return failure();
-          }
+              !variable.getIsCompilerGenerated().value_or(false))
+            return resolveConstraintHelperReceiver(function, target,
+                                                   receiverChildren.front());
         } else if (!receiverChildren.empty()) {
           emitError(getSemanticLocation(function))
               << "constraint instance function has unexpected receiver "
                  "metadata";
+          return failure();
+        }
+        if (!llvm::is_contained(hierarchy, owner)) {
+          emitError(getSemanticLocation(function))
+              << "constraint instance function has no compatible this";
           return failure();
         }
       } else if (!receiverChildren.empty()) {
@@ -9735,7 +9802,7 @@ void TalosSimPreparePass::runOnOperation() {
             break;
         }
       }
-      return target;
+      return RandomConstraintCallTarget{target, {}};
     };
 
     auto isRandomContainerSizeCall = [&](semantic::SVCallExpressionOp call) {

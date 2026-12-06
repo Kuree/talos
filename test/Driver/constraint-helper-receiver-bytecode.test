@@ -1,0 +1,2 @@
+# RUN: talos --execution-tier=bytecode %S/constraint-helper-receiver.sv -o %t
+# RUN: %t | FileCheck %S/constraint-helper-receiver.sv

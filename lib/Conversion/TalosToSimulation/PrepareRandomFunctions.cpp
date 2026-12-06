@@ -2520,11 +2520,14 @@ private:
 // automatic value call graph only after checking every write and call,
 // including in unused initializers or return values. Operations whose ERROR
 // state needs constraint-specific instrumentation retain expression lowering.
+// With requireDirectBodyCalls, the caller has inventoried the receiver's
+// entry overrides, and each checked body must make only direct calls.
 static bool
 canExecuteNativeConstraintFunction(semantic::SVSubroutineSymbolOp entry,
                                    const llvm::StringMap<Operation *> &symbols,
                                    bool &hasCallees, bool &hasRealValues,
-                                   bool &hasAggregateValues) {
+                                   bool &hasAggregateValues,
+                                   bool requireDirectBodyCalls = false) {
   llvm::SmallPtrSet<Operation *, 16> visited;
   auto resolve = [&](Operation *expression) -> Operation * {
     auto reference =
@@ -2683,7 +2686,8 @@ canExecuteNativeConstraintFunction(semantic::SVSubroutineSymbolOp entry,
         function.getIsDpiImport().value_or(false) ||
         function.getIsConstructor().value_or(false) ||
         function.getIsBuiltin().value_or(false) ||
-        function.getIsVirtual().value_or(false))
+        (function.getIsVirtual().value_or(false) &&
+         !(requireDirectBodyCalls && function == entry)))
       return false;
     auto result = function.getReturnVariableSymbol();
     Operation *returnVariable =
@@ -2789,6 +2793,9 @@ canExecuteNativeConstraintFunction(semantic::SVSubroutineSymbolOp entry,
           auto target =
               dyn_cast_or_null<semantic::SVSubroutineSymbolOp>(resolve(call));
           if (!target || !validate(target))
+            return WalkResult::interrupt();
+          if (requireDirectBodyCalls && target.getIsVirtual().value_or(false) &&
+              !call.getIsSuperClass())
             return WalkResult::interrupt();
           // An explicit receiver must be this, rather than a nullable handle.
           if (call.getHasThisClass()) {
@@ -2953,7 +2960,7 @@ LogicalResult expandRandomConstraintFunctions(
     const llvm::DenseMap<Operation *, unsigned> &,
     llvm::function_ref<bool(semantic::SVCallExpressionOp)> isAdmittedCall,
     llvm::function_ref<
-        FailureOr<semantic::SVSubroutineSymbolOp>(semantic::SVCallExpressionOp)>
+        FailureOr<RandomConstraintCallTarget>(semantic::SVCallExpressionOp)>
         resolveConstraintFunction) {
   ExpansionBudget budget;
   std::function<FailureOr<Operation *>(
@@ -2983,18 +2990,19 @@ LogicalResult expandRandomConstraintFunctions(
 
     if (auto callExpression = dyn_cast<semantic::SVCallExpressionOp>(source);
         callExpression && !isAdmittedCall(callExpression)) {
-      FailureOr<semantic::SVSubroutineSymbolOp> function =
+      FailureOr<RandomConstraintCallTarget> target =
           resolveConstraintFunction(callExpression);
-      if (failed(function))
+      if (failed(target))
         return failure();
-      if (llvm::is_contained(callStack, function->getOperation())) {
+      semantic::SVSubroutineSymbolOp function = target->declaration;
+      if (llvm::is_contained(callStack, function.getOperation())) {
         emitError(getSemanticLocation(callExpression))
             << "recursive constraint function calls are not executable";
         return failure();
       }
 
       SmallVector<semantic::SVFormalArgumentSymbolOp> formals;
-      for (Operation *child : getChildren(*function))
+      for (Operation *child : getChildren(function))
         if (auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(child))
           formals.push_back(formal);
       SmallVector<Operation *> children = getChildren(callExpression);
@@ -3031,10 +3039,29 @@ LogicalResult expandRandomConstraintFunctions(
       bool hasCallees = false;
       bool hasRealValues = false;
       bool hasAggregateValues = false;
-      if (!functionBody && inputs &&
-          canExecuteNativeConstraintFunction(*function, semanticSymbols,
-                                             hasCallees, hasRealValues,
-                                             hasAggregateValues)) {
+      const bool preserveReceiver = !target->receiverMethods.empty();
+      bool canUseNative = !functionBody && inputs;
+      if (preserveReceiver) {
+        canUseNative = canUseNative &&
+                       llvm::all_of(target->receiverMethods,
+                                    [&](semantic::SVSubroutineSymbolOp method) {
+                                      return canExecuteNativeConstraintFunction(
+                                          method, semanticSymbols, hasCallees,
+                                          hasRealValues, hasAggregateValues,
+                                          /*requireDirectBodyCalls=*/true);
+                                    });
+        if (!canUseNative) {
+          emitError(getSemanticLocation(callExpression))
+              << "constraint helper call requires a checked side-effect-free "
+                 "body for every possible receiver";
+          return failure();
+        }
+      } else if (canUseNative) {
+        canUseNative = canExecuteNativeConstraintFunction(
+            function, semanticSymbols, hasCallees, hasRealValues,
+            hasAggregateValues);
+      }
+      if (canUseNative) {
         // Keep inexpensive integral leaves and proved bounded bodies available
         // for folding. A failed trial consumes neither the shared expansion
         // budget nor a diagnostic: the validated native body is the fallback.
@@ -3043,7 +3070,8 @@ LogicalResult expandRandomConstraintFunctions(
         // IEEE real operations round inside the function after its arguments
         // become state. Keep even inexpensive real bodies opaque rather than
         // asking the relation compiler to encode their floating-point graph.
-        if (!hasCallees && !hasRealValues && !hasAggregateValues) {
+        if (!preserveReceiver && !hasCallees && !hasRealValues &&
+            !hasAggregateValues) {
           // A native fallback makes a large speculative expansion unnecessary.
           // Keep the folding trial cheap even for exponentially reused locals.
           uint64_t allowance = budget.available();
@@ -3052,7 +3080,7 @@ LogicalResult expandRandomConstraintFunctions(
           ExpansionBudget trial(allowance);
           ScopedDiagnosticHandler handler(
               source->getContext(), [](Diagnostic &) { return success(); });
-          result = getConstraintFunctionResult(*function, callExpression,
+          result = getConstraintFunctionResult(function, callExpression,
                                                semanticSymbols, builder,
                                                functionExpressions, trial);
           if (succeeded(result))
@@ -3129,12 +3157,12 @@ LogicalResult expandRandomConstraintFunctions(
         functionSubstitutions[formal.getOperation()] = &actual;
 
       if (failed(result))
-        result = getConstraintFunctionResult(*function, callExpression,
+        result = getConstraintFunctionResult(function, callExpression,
                                              semanticSymbols, builder,
                                              functionExpressions, budget);
       if (failed(result))
         return failure();
-      callStack.push_back(function->getOperation());
+      callStack.push_back(function.getOperation());
       FailureOr<Operation *> cloned = cloneConstraintExpression(
           *result, functionSubstitutions, true, callStack);
       callStack.pop_back();

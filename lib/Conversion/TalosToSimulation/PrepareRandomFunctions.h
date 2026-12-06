@@ -7,6 +7,7 @@
 #include "talos/Dialect/Talos/TalosOps.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 
 #include <optional>
@@ -105,6 +106,13 @@ mlir::LogicalResult freezeRandomConstraintPriorityInputs(
         getStructureField,
     bool hasFunctionCalls);
 
+struct RandomConstraintCallTarget {
+  ir::SVSubroutineSymbolOp declaration;
+  /// Methods that can run for an explicit receiver outside the solve object.
+  /// A call with this inventory must preserve its receiver during lowering.
+  llvm::SmallVector<ir::SVSubroutineSymbolOp, 2> receiverMethods;
+};
+
 /// Expand validated pure expression calls. Actual arguments remain constraint
 /// variables; non-argument random reads introduced by a body become state.
 /// Eligible automatic value calls retain their ordinary body when expansion
@@ -116,7 +124,7 @@ mlir::LogicalResult expandRandomConstraintFunctions(
     const llvm::DenseMap<mlir::Operation *, unsigned> &randomIndices,
     llvm::function_ref<bool(ir::SVCallExpressionOp)> isAdmittedCall,
     llvm::function_ref<
-        mlir::FailureOr<ir::SVSubroutineSymbolOp>(ir::SVCallExpressionOp)>
+        mlir::FailureOr<RandomConstraintCallTarget>(ir::SVCallExpressionOp)>
         resolveFunction);
 
 } // namespace talos::simlowering

@@ -7358,6 +7358,15 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         valid = guardConstant(false);
         errors = guardConstant(false);
       }
+      if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
+          call && call.getHasThisClass() && !values.empty() &&
+          sim::has<sim::metadata::RandomNativeFunction>(call) &&
+          isa<sim::ClassHandleType>(values.front().value.getType()) &&
+          !nonNullReceivers.contains(values.front().value)) {
+        Value missingReceiver = sim::SimManagedIsNullOp::create(
+            builder, location, builder.getI1Type(), values.front().value);
+        requireSafeRead(guardNot(missingReceiver));
+      }
       if (isa<semantic::SVMemberAccessExpressionOp>(expression) &&
           !values.empty() && sim::has<sim::metadata::ClassField>(expression) &&
           isa<sim::ClassHandleType>(values.front().value.getType()) &&
