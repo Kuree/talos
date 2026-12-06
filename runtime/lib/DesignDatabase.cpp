@@ -3,6 +3,7 @@
 #include "ProcessPacking.h"
 #include "ProcessShared.h"
 #include "RuntimeInternal.h"
+#include "VPIDesignForce.h"
 #include "VPIExpressionValue.h"
 #include "VPITimingCheckAccess.h"
 #include "talos/Reflection/DesignReflection.h"
@@ -18084,35 +18085,11 @@ static void selectCanonicalReadPlanesUnlocked(const talos_rt_context *context,
   }
 }
 
-static talos_rt_status accessState(talos_rt_context *context,
-                                   talos_rt_design_cursor_v1 cursor,
-                                   uint64_t *value, uint64_t *unknown,
-                                   uint64_t bitWidth, bool write,
-                                   bool overrideForce = false) {
-  if (!context || !value || bitWidth == 0 || !context->execution)
-    return TALOS_RT_INVALID_ARGUMENT;
-  ContextTransaction transaction(context);
-  const Database *database = cachedDatabase(context);
-  const uint8_t *record;
-  uint32_t kind;
-  if (!database || !getRecord(*database, cursor.offset, record, kind) ||
-      kind < TALOS_RT_DESIGN_RECORD_STORAGE ||
-      (kind > TALOS_RT_DESIGN_RECORD_DRIVER &&
-       kind != TALOS_RT_DESIGN_RECORD_PORT))
-    return TALOS_RT_INVALID_HANDLE;
-  uint32_t capabilities = read32(record + 4);
-  if ((capabilities &
-       (write ? TALOS_RT_DESIGN_CAP_WRITE : TALOS_RT_DESIGN_CAP_READ)) == 0)
-    return TALOS_RT_PERMISSION_DENIED;
-  uint64_t stateOffset = read64(record + 80);
-  uint64_t width = read64(record + 56);
-  if (bitWidth != width || stateOffset > context->execution->state_bit_count ||
-      width > context->execution->state_bit_count - stateOffset)
-    return TALOS_RT_INVALID_HANDLE;
+static talos_rt_status
+accessStateRange(talos_rt_context *context, uint32_t kind, uint64_t stateOffset,
+                 uint64_t width, bool fourState, uint64_t *value,
+                 uint64_t *unknown, bool write, bool overrideForce = false) {
   uint64_t limbs = (width + 63) / 64;
-  const uint8_t *typeRecord = database->data + read64(record + 48);
-  bool fourState =
-      ((read32(typeRecord + 4) >> 8) & TALOS_RT_DESIGN_TYPE_FOUR_STATE) != 0;
   if (write && !overrideForce && kind == TALOS_RT_DESIGN_RECORD_NET) {
     bool connected = false;
     talos_rt_status status = talos_rt_design_net_is_connected(
@@ -18164,6 +18141,12 @@ static talos_rt_status accessState(talos_rt_context *context,
       // The change test below and the deposit's whole-root hand-back read
       // the runtime's planes: take the current clean roots first.
       refreshCleanRootsFromGeneratedPlanesUnlocked(context, stateOffset, width);
+      if (overrideForce) {
+        if (context->forceMask.empty())
+          context->forceMask.assign(context->stateValue.size(), 0);
+        for (uint64_t bit = stateOffset; bit != stateOffset + width; ++bit)
+          context->setForceBits(bit / 64, uint64_t{1} << (bit % 64));
+      }
     }
     const uint8_t *canonicalValuePlane = nullptr;
     const uint8_t *canonicalUnknownPlane = nullptr;
@@ -18232,7 +18215,7 @@ static talos_rt_status accessState(talos_rt_context *context,
                                   context, signalBase, stateOffset, width);
         if (!synchronized)
           talos_rt_aot_external_write_handle_unlocked(
-              context, signalBase, stateOffset, width, false);
+              context, signalBase, stateOffset, width, overrideForce);
         if (!talos_rt_publish_native_signal_transition_unlocked(
                 context, signalBase, width, changedBytes.data(),
                 posedgeBytes.data(), negedgeBytes.data(), oldValueBytes.data(),
@@ -18317,7 +18300,7 @@ static talos_rt_status accessState(talos_rt_context *context,
                                   context, signalBase, stateOffset, width);
         if (!synchronized)
           talos_rt_aot_external_write_handle_unlocked(
-              context, signalBase, stateOffset, width, false);
+              context, signalBase, stateOffset, width, overrideForce);
         if (!talos_rt_publish_native_signal_transition_unlocked(
                 context, signalBase, width, wideTransitions->changed(),
                 wideTransitions->posedge(), wideTransitions->negedge(),
@@ -18329,6 +18312,10 @@ static talos_rt_status accessState(talos_rt_context *context,
             context->nativeSchedulePlan->clock_kernel_count != 0;
       }
     }
+    // A force still has to protect the range when the value is unchanged.
+    if (overrideForce && !stateChanged)
+      talos_rt_aot_external_write_handle_unlocked(
+          context, signalBase, stateOffset, width, /*persistent=*/true);
   }
   if (!write && width % 64 != 0) {
     uint64_t mask = (uint64_t{1} << (width % 64)) - 1;
@@ -18342,7 +18329,7 @@ static talos_rt_status accessState(talos_rt_context *context,
     if (status != TALOS_RT_OK)
       return status;
   }
-  if (write) {
+  if (write && !overrideForce) {
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     auto *feature = context->exactEvents.get();
     if (feature && !feature->snapshots.empty()) {
@@ -18361,6 +18348,37 @@ static talos_rt_status accessState(talos_rt_context *context,
       return status;
   }
   return TALOS_RT_OK;
+}
+
+static talos_rt_status accessState(talos_rt_context *context,
+                                   talos_rt_design_cursor_v1 cursor,
+                                   uint64_t *value, uint64_t *unknown,
+                                   uint64_t bitWidth, bool write) {
+  if (!context || !value || bitWidth == 0 || !context->execution)
+    return TALOS_RT_INVALID_ARGUMENT;
+  ContextTransaction transaction(context);
+  const Database *database = cachedDatabase(context);
+  const uint8_t *record;
+  uint32_t kind;
+  if (!database || !getRecord(*database, cursor.offset, record, kind) ||
+      kind < TALOS_RT_DESIGN_RECORD_STORAGE ||
+      (kind > TALOS_RT_DESIGN_RECORD_DRIVER &&
+       kind != TALOS_RT_DESIGN_RECORD_PORT))
+    return TALOS_RT_INVALID_HANDLE;
+  uint32_t capabilities = read32(record + 4);
+  if ((capabilities &
+       (write ? TALOS_RT_DESIGN_CAP_WRITE : TALOS_RT_DESIGN_CAP_READ)) == 0)
+    return TALOS_RT_PERMISSION_DENIED;
+  uint64_t stateOffset = read64(record + 80);
+  uint64_t width = read64(record + 56);
+  if (bitWidth != width || stateOffset > context->execution->state_bit_count ||
+      width > context->execution->state_bit_count - stateOffset)
+    return TALOS_RT_INVALID_HANDLE;
+  const uint8_t *typeRecord = database->data + read64(record + 48);
+  bool fourState =
+      ((read32(typeRecord + 4) >> 8) & TALOS_RT_DESIGN_TYPE_FOUR_STATE) != 0;
+  return accessStateRange(context, kind, stateOffset, width, fourState, value,
+                          unknown, write);
 }
 
 talos_rt_status talos_rt_store_vpi_delay_cell(talos_rt_context *context,
@@ -18597,10 +18615,53 @@ talos_rt_status talos_rt_write_design_string(talos_rt_context *context,
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_DESIGN; }
 }
 
-extern "C" talos_rt_status talos_rt_v1_design_force(
-    talos_rt_context *context, talos_rt_design_cursor_v1 cursor,
-    const uint64_t *value, const uint64_t *unknown, uint64_t bitWidth) {
-  if (!context || !value || bitWidth == 0 || !context->execution)
+// The operation has replaced or removed this range's procedural force.
+// Detach its old RHS writer so a subsequent RHS change cannot restore it.
+static talos_rt_status finishDesignOverride(talos_rt_context *context,
+                                            uint32_t kind, uint64_t offset,
+                                            uint64_t width) {
+  TALOS_RT_TRY {
+    std::vector<uint64_t> retiredOwners;
+    {
+      ContextMutexLock lock(context);
+      if (!context->dynamicForceOwners.empty()) {
+        retiredOwners.reserve(
+            std::min<uint64_t>(width, context->dynamicForceOwners.size()));
+        if (kind == TALOS_RT_DESIGN_RECORD_NET) {
+          for (uint64_t bit = offset; bit != offset + width; ++bit) {
+            const uint64_t canonical =
+                talos_rt_canonical_net_bit_unlocked(context, bit);
+            talos_rt_release_override_range_unlocked(
+                context, canonical, 1, /*assign=*/false, retiredOwners);
+          }
+        } else {
+          talos_rt_release_override_range_unlocked(
+              context, offset, width, /*assign=*/false, retiredOwners);
+        }
+      }
+      if (context->schedulerStatus != TALOS_RT_OK)
+        return context->schedulerStatus;
+      auto *feature = context->exactEvents.get();
+      if (feature && !feature->snapshots.empty()) {
+        auto flush = feature->snapshotFlush;
+        auto status = flush ? flush(context) : TALOS_RT_INVALID_DESIGN;
+        if (status != TALOS_RT_OK) {
+          context->schedulerStatus = status;
+          return status;
+        }
+      }
+    }
+    return talos_rt_retire_override_owners(context, std::move(retiredOwners));
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_DESIGN; }
+}
+
+static talos_rt_status
+forceDesignState(talos_rt_context *context, talos_rt_design_cursor_v1 cursor,
+                 uint64_t bitOffset, uint64_t bitWidth, const uint64_t *value,
+                 const uint64_t *unknown, bool requireWholeObject) {
+  if (!context || !context->execution || !value || !bitWidth)
     return TALOS_RT_INVALID_ARGUMENT;
   ContextTransaction transaction(context);
   const Database *database = cachedDatabase(context);
@@ -18609,58 +18670,62 @@ extern "C" talos_rt_status talos_rt_v1_design_force(
   if (!database || !getRecord(*database, cursor.offset, record, kind) ||
       (kind != TALOS_RT_DESIGN_RECORD_STORAGE &&
        kind != TALOS_RT_DESIGN_RECORD_NET) ||
-      (read32(record + 4) & TALOS_RT_DESIGN_CAP_WRITE) == 0 ||
-      read64(record + 56) != bitWidth)
+      (read32(record + 4) & TALOS_RT_DESIGN_CAP_WRITE) == 0)
     return TALOS_RT_PERMISSION_DENIED;
-  uint64_t stateOffset = read64(record + 80);
-  if (stateOffset > context->execution->state_bit_count ||
-      bitWidth > context->execution->state_bit_count - stateOffset)
+  const uint64_t rootWidth = read64(record + 56);
+  if (requireWholeObject && bitWidth != rootWidth)
+    return TALOS_RT_PERMISSION_DENIED;
+  const uint64_t rootOffset = read64(record + 80);
+  if (bitOffset > rootWidth || bitWidth > rootWidth - bitOffset ||
+      rootOffset > context->execution->state_bit_count ||
+      rootWidth > context->execution->state_bit_count - rootOffset)
     return TALOS_RT_INVALID_HANDLE;
-  if (kind == TALOS_RT_DESIGN_RECORD_NET) {
-    talos_rt_status status =
-        talos_rt_force_design_nets(context, stateOffset, bitWidth,
-                                   reinterpret_cast<const uint8_t *>(value),
-                                   reinterpret_cast<const uint8_t *>(unknown));
+
+  const uint64_t stateOffset = rootOffset + bitOffset;
+  TALOS_RT_TRY {
+    talos_rt_status status;
+    if (kind == TALOS_RT_DESIGN_RECORD_NET) {
+      status = talos_rt_force_design_nets(
+          context, stateOffset, bitWidth,
+          reinterpret_cast<const uint8_t *>(value),
+          reinterpret_cast<const uint8_t *>(unknown));
+    } else {
+      const uint8_t *typeRecord = database->data + read64(record + 48);
+      bool fourState =
+          ((read32(typeRecord + 4) >> 8) & TALOS_RT_DESIGN_TYPE_FOUR_STATE) != 0;
+      status = accessStateRange(context, kind, stateOffset, bitWidth, fourState,
+                                const_cast<uint64_t *>(value),
+                                const_cast<uint64_t *>(unknown),
+                                /*write=*/true, /*overrideForce=*/true);
+    }
     if (status != TALOS_RT_OK)
       return status;
-    std::lock_guard<TalosContextMutex> lock(context->mutex);
-    auto *feature = context->exactEvents.get();
-    if (feature && !feature->snapshots.empty()) {
-      auto flush = feature->snapshotFlush;
-      talos_rt_status status = flush ? flush(context) : TALOS_RT_INVALID_DESIGN;
-      if (status != TALOS_RT_OK)
-        context->schedulerStatus = status;
-      return status;
-    }
-    return TALOS_RT_OK;
-  }
-  TALOS_RT_TRY {
-    {
-      std::lock_guard<TalosContextMutex> lock(context->mutex);
-      if (context->forceMask.empty())
-        context->forceMask.assign(context->stateValue.size(), 0);
-      for (uint64_t bit = 0; bit != bitWidth; ++bit) {
-        uint64_t absolute = stateOffset + bit;
-        context->setForceBits(absolute / 64, uint64_t{1} << (absolute % 64));
-      }
-    }
-    talos_rt_status status =
-        accessState(context, cursor, const_cast<uint64_t *>(value),
-                    const_cast<uint64_t *>(unknown), bitWidth, true, true);
-    if (status == TALOS_RT_OK) {
-      std::lock_guard<TalosContextMutex> lock(context->mutex);
-      talos_rt_aot_external_write_range_unlocked(context, stateOffset, bitWidth,
-                                                 true);
-    }
-    return status;
+    return finishDesignOverride(context, kind, stateOffset, bitWidth);
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_DESIGN; }
 }
 
-extern "C" talos_rt_status
-talos_rt_v1_design_release(talos_rt_context *context,
-                           talos_rt_design_cursor_v1 cursor) {
+extern "C" talos_rt_status talos_rt_v1_design_force(
+    talos_rt_context *context, talos_rt_design_cursor_v1 cursor,
+    const uint64_t *value, const uint64_t *unknown, uint64_t bitWidth) {
+  return forceDesignState(context, cursor, 0, bitWidth, value, unknown,
+                          /*requireWholeObject=*/true);
+}
+
+talos_rt_status talos_rt_force_design_slice(talos_rt_context *context,
+                                            talos_rt_design_cursor_v1 cursor,
+                                            uint64_t bitOffset,
+                                            uint64_t bitWidth,
+                                            const uint64_t *value,
+                                            const uint64_t *unknown) {
+  return forceDesignState(context, cursor, bitOffset, bitWidth, value, unknown,
+                          /*requireWholeObject=*/false);
+}
+
+static talos_rt_status
+releaseDesignState(talos_rt_context *context, talos_rt_design_cursor_v1 cursor,
+                   uint64_t bitOffset, std::optional<uint64_t> selectionWidth) {
   if (!context || !context->execution)
     return TALOS_RT_INVALID_ARGUMENT;
   ContextTransaction transaction(context);
@@ -18673,25 +18738,19 @@ talos_rt_v1_design_release(talos_rt_context *context,
       (read32(record + 4) & TALOS_RT_DESIGN_CAP_WRITE) == 0)
     return TALOS_RT_INVALID_HANDLE;
   uint64_t stateOffset = read64(record + 80);
-  uint64_t bitWidth = read64(record + 56);
-  if (stateOffset > context->execution->state_bit_count ||
-      bitWidth > context->execution->state_bit_count - stateOffset)
+  const uint64_t rootWidth = read64(record + 56);
+  const uint64_t bitWidth = selectionWidth.value_or(rootWidth);
+  if (!bitWidth || bitOffset > rootWidth || bitWidth > rootWidth - bitOffset ||
+      stateOffset > context->execution->state_bit_count ||
+      rootWidth > context->execution->state_bit_count - stateOffset)
     return TALOS_RT_INVALID_HANDLE;
+  stateOffset += bitOffset;
   if (kind == TALOS_RT_DESIGN_RECORD_NET) {
     talos_rt_status status =
         talos_rt_release_design_nets(context, stateOffset, bitWidth);
     if (status != TALOS_RT_OK)
       return status;
-    std::lock_guard<TalosContextMutex> lock(context->mutex);
-    auto *feature = context->exactEvents.get();
-    if (feature && !feature->snapshots.empty()) {
-      auto flush = feature->snapshotFlush;
-      talos_rt_status status = flush ? flush(context) : TALOS_RT_INVALID_DESIGN;
-      if (status != TALOS_RT_OK)
-        context->schedulerStatus = status;
-      return status;
-    }
-    return TALOS_RT_OK;
+    return finishDesignOverride(context, kind, stateOffset, bitWidth);
   }
   if (bitWidth > UINT64_MAX - 7)
     return TALOS_RT_OUT_OF_RESOURCES;
@@ -18728,7 +18787,7 @@ talos_rt_v1_design_release(talos_rt_context *context,
       bool oldUnknownBit = (context->stateUnknown[limb] & mask) != 0;
       bool newValueBit = oldValueBit;
       bool newUnknownBit = oldUnknownBit;
-      if (kind == TALOS_RT_DESIGN_RECORD_STORAGE && (assigned || retained)) {
+      if (assigned || retained) {
         newValueBit = assigned ? (context->assignValue[limb] & mask) != 0
                                : (context->continuousValue[limb] & mask) != 0;
         newUnknownBit = assigned
@@ -18759,23 +18818,24 @@ talos_rt_v1_design_release(talos_rt_context *context,
   }
   // A procedural variable retains the forced value. Continuously driven
   // storage and nets immediately reveal their retained driver state.
-  if (stateChanged) {
+  if (stateChanged)
     publishOverrideTransition(context, signalBase, bitWidth, oldValue.data(),
                               oldUnknown.data(), newValue.data(),
                               newUnknown.data());
-    std::lock_guard<TalosContextMutex> lock(context->mutex);
-    if (context->schedulerStatus != TALOS_RT_OK)
-      return context->schedulerStatus;
-    auto *feature = context->exactEvents.get();
-    if (feature && !feature->snapshots.empty()) {
-      auto flush = feature->snapshotFlush;
-      talos_rt_status status = flush ? flush(context) : TALOS_RT_INVALID_DESIGN;
-      if (status != TALOS_RT_OK)
-        context->schedulerStatus = status;
-      return status;
-    }
-  }
-  return TALOS_RT_OK;
+  return finishDesignOverride(context, kind, stateOffset, bitWidth);
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_design_release(talos_rt_context *context,
+                           talos_rt_design_cursor_v1 cursor) {
+  return releaseDesignState(context, cursor, 0, std::nullopt);
+}
+
+talos_rt_status talos_rt_release_design_slice(talos_rt_context *context,
+                                              talos_rt_design_cursor_v1 cursor,
+                                              uint64_t bitOffset,
+                                              uint64_t bitWidth) {
+  return releaseDesignState(context, cursor, bitOffset, bitWidth);
 }
 
 talos_rt_status

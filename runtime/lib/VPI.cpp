@@ -8,6 +8,7 @@
 
 #include "DesignBytecodeNets.h"
 #include "ProcessContext.h"
+#include "VPIDesignForce.h"
 #include "VPIExpressionValue.h"
 #include "VPIHandleToken.h"
 #include "VPIInternal.h"
@@ -9316,7 +9317,7 @@ void writeDecodedValue(__vpiHandle *handle, talos_rt_design_cursor_v1 storage,
                        const talos_rt_design_info_v1 &info, bool selection,
                        uint64_t selectionOffset, const uint64_t *value,
                        const uint64_t *unknown, PLI_INT32 flags) {
-  if (selection) {
+  if (selection && flags != vpiForceFlag) {
     writeSelection(handle->owner, storage, selectionOffset, value, unknown,
                    info.bit_width);
     return;
@@ -9328,11 +9329,16 @@ void writeDecodedValue(__vpiHandle *handle, talos_rt_design_cursor_v1 storage,
     if (!prepareVPIMutationUnlocked(handle->owner))
       return;
   }
-  talos_rt_status status =
-      flags == vpiForceFlag ? talos_rt_v1_design_force(context, storage, value,
-                                                       unknown, info.bit_width)
-                            : talos_rt_v1_design_write(context, storage, value,
-                                                       unknown, info.bit_width);
+  talos_rt_status status;
+  if (flags != vpiForceFlag)
+    status = talos_rt_v1_design_write(context, storage, value, unknown,
+                                      info.bit_width);
+  else if (selection)
+    status = talos_rt_force_design_slice(context, storage, selectionOffset,
+                                         info.bit_width, value, unknown);
+  else
+    status = talos_rt_v1_design_force(context, storage, value, unknown,
+                                      info.bit_width);
   if (status != TALOS_RT_OK && flags == vpiForceFlag)
     setError(handle->owner, "VPI force failed");
   else if (status != TALOS_RT_OK)
@@ -18700,9 +18706,32 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
              vpiNotice);
     return nullptr;
   }
-  const bool sourceSelection = isSourceSelection(handle);
+  VPIExpressionInfo selectionExpression{};
+  const bool sourceSelection = isSourceSelection(handle, &selectionExpression);
   const bool selection =
       handle->form == VPIObjectForm::Indexed || sourceSelection;
+  talos_rt_design_info_v1 info{};
+  if (!infoFor(handle, info) || info.kind == TALOS_RT_DESIGN_RECORD_DRIVER) {
+    setError(handle->owner, "VPI driver writes are not supported");
+    return nullptr;
+  }
+  // VPI force and release use the procedural target rules (IEEE 1800-2023
+  // 38.34, lrm-2023.txt:73601-73603,73617-73618). A selected target must
+  // be a constant bit or part select of a vector net or a word of a net
+  // array (10.6.2, lrm-2023.txt:16466-16468).
+  const bool forceOrRelease = flags == vpiForceFlag || flags == vpiReleaseFlag;
+  constexpr const char *forceSelectionNotice =
+      "VPI force and release of selections require a constant net select "
+      "(IEEE 1800-2023 10.6.2, 38.34)";
+  if (forceOrRelease &&
+      (writtenType == vpiVarSelect ||
+       (sourceSelection && !selectionExpression.constantSelect) ||
+       (selection && (classMember || handle->dynamicObject)) ||
+       (info.kind == TALOS_RT_DESIGN_RECORD_STORAGE &&
+        (selection || isIndexedArrayMember(handle))))) {
+    setError(handle->owner, forceSelectionNotice, vpiNotice);
+    return nullptr;
+  }
   if (selection && (classMember || handle->dynamicObject)) {
     setError(handle->owner,
              "writes to a selection of a class member are not supported",
@@ -18712,17 +18741,6 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
   if (selection && selectsTaggedUnionMember(handle)) {
     setError(handle->owner, "writes to a tagged union member are not supported",
              vpiNotice);
-    return nullptr;
-  }
-  if (selection && (flags == vpiForceFlag || flags == vpiReleaseFlag)) {
-    setError(handle->owner,
-             "force and release of a selected element are not supported",
-             vpiNotice);
-    return nullptr;
-  }
-  talos_rt_design_info_v1 info{};
-  if (!infoFor(handle, info) || info.kind == TALOS_RT_DESIGN_RECORD_DRIVER) {
-    setError(handle->owner, "VPI driver writes are not supported");
     return nullptr;
   }
   talos_rt_design_type_info_v1 writtenShape{};
@@ -18757,6 +18775,15 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
     } else if (talos_rt_cached_design_info(context, storage, &span.info) !=
                TALOS_RT_OK) {
       setError(handle->owner, "VPI select has no writable root", vpiNotice);
+      return nullptr;
+    }
+    if (forceOrRelease &&
+        (span.info.kind != TALOS_RT_DESIGN_RECORD_NET ||
+         std::any_of(handle->selectionSteps.begin(), handle->selectionSteps.end(),
+                     [](const VPISelectionStep &step) {
+                       return step.memberSelection;
+                     }))) {
+      setError(handle->owner, forceSelectionNotice, vpiNotice);
       return nullptr;
     }
     if (!(span.info.capabilities & TALOS_RT_DESIGN_CAP_WRITE)) {
@@ -18831,7 +18858,11 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
       if (!prepareVPIMutationUnlocked(handle->owner))
         return nullptr;
     }
-    if (talos_rt_v1_design_release(context, storage) != TALOS_RT_OK)
+    auto status = selection ? talos_rt_release_design_slice(context, storage,
+                                                            selectionOffset,
+                                                            info.bit_width)
+                            : talos_rt_v1_design_release(context, storage);
+    if (status != TALOS_RT_OK)
       setError(handle->owner, "VPI release failed");
     else if (source)
       // IEEE 1800-2023 38.34: release returns the object's resolved value.

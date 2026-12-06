@@ -9,9 +9,11 @@
 // waiting on the written element wakes; one waiting on another element does
 // not. A 2-state target, even inside a 4-state variable, stores x and z as 0
 // (6.11.2). Writes Talos does not support yet (a tagged union member, which
-// would bypass its tag (7.3.2), forcing a selection, a selection of a class
-// member) give a notice and leave the object unchanged. String puts assign
-// the string value while keeping neighboring array elements intact.
+// would bypass its tag (7.3.2), a selection of a class member) give a notice
+// and leave the object unchanged. Force and release follow the procedural
+// target rules and refuse variable selections, including unpacked array words
+// (IEEE 1800-2023 lrm-2023.txt:16466-16468,73601-73603,73617-73618).
+// String puts assign the string value while keeping neighboring elements intact.
 // vpiReturnEvent without a delay still writes
 // and returns NULL. A bit put on a driven net holds while its driver is
 // re-evaluated to the same value (vec & f0 stays 00 when vec becomes 06) and
@@ -38,6 +40,8 @@ module top;
   string names [2] = '{"ab", "cd"};
   string name = "ef";
   wire [7:0] driven = vec & 8'hf0;
+  wire [3:0] vec_slice;
+  assign vec_slice = vec[7:4];
   import "DPI-C" context function void write_elements();
   always @(ints[1]) $display("woke on ints[1]=%0d", ints[1]);
   always @(ints[0]) $display("woke on ints[0]");
@@ -66,8 +70,14 @@ endmodule
 // CHECK-NEXT: top.packed_s.hi=1111: written
 // CHECK-NEXT: top.unpacked_s.a=111: written
 // CHECK-NEXT: top.tagged_u.word=1: writes to a tagged union member are not supported
-// CHECK-NEXT: top.ints[2]=1: force and release of a selected element are not supported
-// CHECK-NEXT: top.ints[2]=1: force and release of a selected element are not supported
+// CHECK-NEXT: top.ints[2]=1: VPI force and release of selections require a constant net select (IEEE 1800-2023 10.6.2, 38.34) (notice)
+// CHECK-NEXT: top.ints[2]=1: VPI force and release of selections require a constant net select (IEEE 1800-2023 10.6.2, 38.34) (notice)
+// CHECK-NEXT: top.vec[7]=1: VPI force and release of selections require a constant net select (IEEE 1800-2023 10.6.2, 38.34) (notice)
+// CHECK-NEXT: top.vec[7]=1: VPI force and release of selections require a constant net select (IEEE 1800-2023 10.6.2, 38.34) (notice)
+// CHECK-NEXT: top.vec[7:4]=1: VPI force and release of selections require a constant net select (IEEE 1800-2023 10.6.2, 38.34) (notice)
+// CHECK-NEXT: top.vec[7:4]=1: VPI force and release of selections require a constant net select (IEEE 1800-2023 10.6.2, 38.34) (notice)
+// CHECK-NEXT: top.packed_s.lo=1: VPI force and release of selections require a constant net select (IEEE 1800-2023 10.6.2, 38.34) (notice)
+// CHECK-NEXT: top.packed_s.lo=1: VPI force and release of selections require a constant net select (IEEE 1800-2023 10.6.2, 38.34) (notice)
 // CHECK-NEXT: top.obj.items[0]=1: writes to a selection of a class member are not supported
 // CHECK-NEXT: top.wide[1]=1000000000000000000000000000000000000001: written
 // CHECK-NEXT: top.mixed.a=zx1: written
