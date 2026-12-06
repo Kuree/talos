@@ -7171,6 +7171,42 @@ void TalosSimPreparePass::runOnOperation() {
     return true;
   };
 
+  auto createEnclosingThis =
+      [&](semantic::SVCallExpressionOp call) -> Operation * {
+    auto method = call->getParentOfType<semantic::SVSubroutineSymbolOp>();
+    std::optional<SymbolRefAttr> reference =
+        method ? method.getThisVariableSymbol() : std::nullopt;
+    auto symbol = reference
+                      ? semanticSymbols.find(reference->getLeafReference())
+                      : semanticSymbols.end();
+    if (symbol == semanticSymbols.end()) {
+      // A static method has no implicit this (8.10, lrm-2023.txt:11661–11681).
+      auto diagnostic = emitError(getSemanticLocation(call));
+      diagnostic << call.getCalleeName() << "() ";
+      if (method && method.getIsStatic().value_or(false))
+        diagnostic << "has no implicit this in a static class method";
+      else
+        diagnostic << "without a receiver requires an enclosing class method";
+      invalid = true;
+      return nullptr;
+    }
+    OperationState state(
+        call.getLoc(), semantic::SVNamedValueExpressionOp::getOperationName());
+    for (StringRef name :
+         {"node_id", "original_source_range", "source_range", "source_file",
+          "source_end_line", "source_end_column"})
+      if (Attribute value = call->getAttr(name))
+        state.addAttribute(name, value);
+    state.addAttribute("is_signed", builder.getBoolAttr(false));
+    state.addAttribute("referenced_symbol", *reference);
+    if (Attribute path = symbol->second->getAttr("hierarchical_name"))
+      state.addAttribute("referenced_path", path);
+    state.addAttribute("semantic_type",
+                       symbol->second->getAttr("semantic_type"));
+    state.addRegion()->push_back(new Block());
+    return Operation::create(state);
+  };
+
   std::function<bool(semantic::SVCallExpressionOp)> freezeRandomizeContract;
   freezeRandomizeContract = [&](semantic::SVCallExpressionOp call) -> bool {
     if (!call.getIsSystemCall() || call.getCalleeName() != "randomize")
@@ -7185,36 +7221,10 @@ void TalosSimPreparePass::runOnOperation() {
     if (argumentCount == 0 && call->hasAttr("talos.implicit_this_randomize")) {
       // randomize() inside a class method is this.randomize(). Make the
       // receiver explicit, as slang does for a written `this`.
-      auto method = call->getParentOfType<semantic::SVSubroutineSymbolOp>();
-      std::optional<SymbolRefAttr> thisReference =
-          method ? method.getThisVariableSymbol() : std::nullopt;
-      auto thisSymbol =
-          thisReference
-              ? semanticSymbols.find(thisReference->getLeafReference())
-              : semanticSymbols.end();
-      if (thisSymbol == semanticSymbols.end()) {
-        emitError(getSemanticLocation(call))
-            << "randomize() without a receiver requires an enclosing class "
-               "method";
-        invalid = true;
+      Operation *receiver = createEnclosingThis(call);
+      if (!receiver)
         return true;
-      }
-      OperationState state(
-          call.getLoc(),
-          semantic::SVNamedValueExpressionOp::getOperationName());
-      for (StringRef name :
-           {"node_id", "original_source_range", "source_range", "source_file",
-            "source_end_line", "source_end_column"})
-        if (Attribute value = call->getAttr(name))
-          state.addAttribute(name, value);
-      state.addAttribute("is_signed", builder.getBoolAttr(false));
-      state.addAttribute("referenced_symbol", *thisReference);
-      if (Attribute path = thisSymbol->second->getAttr("hierarchical_name"))
-        state.addAttribute("referenced_path", path);
-      state.addAttribute("semantic_type",
-                         thisSymbol->second->getAttr("semantic_type"));
-      state.addRegion()->push_back(new Block());
-      call->getRegion(0).front().push_back(Operation::create(state));
+      call->getRegion(0).front().push_back(receiver);
       call->removeAttr("talos.implicit_this_randomize");
       call->setAttr("argument_count", builder.getI64IntegerAttr(1));
       call->setAttr("defaulted_arguments", builder.getDenseI64ArrayAttr({0}));
@@ -10702,6 +10712,34 @@ void TalosSimPreparePass::runOnOperation() {
                                             call.getReferencedSymbolAttr(),
                                             semanticSymbols, builder);
   });
+  // An unqualified class builtin uses the enclosing method's this (8.11,
+  // lrm-2023.txt:11705–11709). Materialize it before planning mode changes
+  // (18.8–18.9, lines 36301–36313 and 36405–36417) and object RNG calls
+  // (18.13.3–18.13.5, lines 36752–36782).
+  for (semantic::SVCallExpressionOp call : semanticCalls) {
+    if (call.getHasThisClass() || call.getIsSystemCall() ||
+        !llvm::StringSwitch<bool>(call.getCalleeName())
+             .Cases({"rand_mode", "constraint_mode", "srandom", "get_randstate",
+                     "set_randstate"},
+                    true)
+             .Default(false))
+      continue;
+    auto reference = call.getReferencedSymbolAttr();
+    auto symbol = reference ? semanticSymbols.find(reference.getLeafReference())
+                            : semanticSymbols.end();
+    if (symbol == semanticSymbols.end())
+      continue;
+    auto target = dyn_cast<semantic::SVSubroutineSymbolOp>(symbol->second);
+    if (!target || !target.getIsBuiltin().value_or(false) ||
+        !getOwningClass(target))
+      continue;
+    if (Operation *receiver = createEnclosingThis(call)) {
+      // A symbol call places the receiver before arguments. System
+      // randomize() appends its receiver after any inline constraints.
+      call->getRegion(0).front().push_front(receiver);
+      call.setHasThisClass(true);
+    }
+  }
   // Randomize plans record which constraint blocks no constraint_mode() call
   // can disable, so resolve every such call first.
   for (semantic::SVCallExpressionOp call : semanticCalls)
