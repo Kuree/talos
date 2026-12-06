@@ -1461,6 +1461,7 @@ FailureOr<Value> UnitLowering::appendToBitStream(Value value, Value stream,
 }
 
 FailureOr<Value> UnitLowering::reorderBitStream(Value stream, uint64_t slice,
+                                                StreamOperation operation,
                                                 Location location,
                                                 Value limit) {
   if (slice == 0)
@@ -1481,6 +1482,8 @@ FailureOr<Value> UnitLowering::reorderBitStream(Value stream, uint64_t slice,
   Value one = i64Constant(1);
   // `limit` names how many of the stream's leading bits the reordering covers;
   // without one it covers the whole stream.
+  // An unpack with a runtime-sized with range can consume a shorter prefix.
+  // The caller currently evaluates that range after reordering.
   Value totalWidth =
       limit ? limit
             : Value(sim::SimContainerSizeOp::create(
@@ -1490,6 +1493,15 @@ FailureOr<Value> UnitLowering::reorderBitStream(Value stream, uint64_t slice,
       arith::DivUIOp::create(builder, location, totalWidth, sliceValue);
   Value fullBits =
       arith::MulIOp::create(builder, location, fullBlocks, sliceValue);
+  // IEEE 1800-2023 11.4.14.2–11.4.14.3 (lines 18807–18810 and 18823–18827):
+  // packing writes the short block last. Unpacking puts it first and reverses
+  // the remaining full blocks, preserving the bit order within each block.
+  bool unpack = operation == StreamOperation::Unpack;
+  Value partialWidth;
+  if (unpack)
+    partialWidth =
+        arith::SubIOp::create(builder, location, totalWidth, fullBits);
+
   Block *header = addBlock();
   header->addArgument(builder.getI64Type(), location);
   Block *body = addBlock();
@@ -1507,24 +1519,37 @@ FailureOr<Value> UnitLowering::reorderBitStream(Value stream, uint64_t slice,
                            ValueRange{});
   setCurrent(body);
   Value inFull = arith::CmpIOp::create(
-      builder, location, arith::CmpIPredicate::ult, destination, fullBits);
+      builder, location,
+      unpack ? arith::CmpIPredicate::uge : arith::CmpIPredicate::ult,
+      destination, unpack ? partialWidth : fullBits);
   cf::CondBranchOp::create(builder, location, inFull, full, ValueRange{},
                            partial, ValueRange{});
   setCurrent(full);
+  Value fullDestination = destination;
+  if (unpack)
+    fullDestination =
+        arith::SubIOp::create(builder, location, destination, partialWidth);
   Value block =
-      arith::DivUIOp::create(builder, location, destination, sliceValue);
+      arith::DivUIOp::create(builder, location, fullDestination, sliceValue);
   Value within =
-      arith::RemUIOp::create(builder, location, destination, sliceValue);
+      arith::RemUIOp::create(builder, location, fullDestination, sliceValue);
   Value blockEnd = arith::MulIOp::create(
       builder, location, arith::AddIOp::create(builder, location, block, one),
       sliceValue);
   Value source = arith::AddIOp::create(
       builder, location,
-      arith::SubIOp::create(builder, location, totalWidth, blockEnd), within);
+      arith::SubIOp::create(builder, location, unpack ? fullBits : totalWidth,
+                            blockEnd),
+      within);
   cf::BranchOp::create(builder, location, copy, ValueRange{source});
   setCurrent(partial);
-  Value partialSource =
-      arith::SubIOp::create(builder, location, destination, fullBits);
+  Value partialSource;
+  if (unpack)
+    partialSource =
+        arith::AddIOp::create(builder, location, destination, fullBits);
+  else
+    partialSource =
+        arith::SubIOp::create(builder, location, destination, fullBits);
   cf::BranchOp::create(builder, location, copy, ValueRange{partialSource});
   setCurrent(copy);
   Value sourceIndex = copy->getArgument(0);
@@ -2091,8 +2116,8 @@ UnitLowering::lowerStreaming(semantic::SVStreamingConcatenationExpressionOp op,
     Value totalWidth = sim::SimContainerSizeOp::create(
         builder, location, builder.getI64Type(), *generic);
 
-    FailureOr<Value> stream =
-        reorderBitStream(*generic, op.getSliceSize(), location);
+    FailureOr<Value> stream = reorderBitStream(*generic, op.getSliceSize(),
+                                               StreamOperation::Pack, location);
     if (failed(stream))
       return failure();
 

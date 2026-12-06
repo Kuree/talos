@@ -4066,9 +4066,9 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
     return emitError(location)
                << "fixed streaming assignment width is not representable",
            failure();
-  FailureOr<Value> reordered =
-      reorderBitStream(*generic, destination.getSliceSize(), location,
-                       everyTargetFixed ? i64Constant(fixedWidth) : Value{});
+  FailureOr<Value> reordered = reorderBitStream(
+      *generic, destination.getSliceSize(), StreamOperation::Unpack, location,
+      everyTargetFixed ? i64Constant(fixedWidth) : Value{});
   if (failed(reordered))
     return failure();
 

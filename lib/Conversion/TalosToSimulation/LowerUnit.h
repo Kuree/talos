@@ -198,8 +198,10 @@ private:
   appendToBitStream(::mlir::Value value, ::mlir::Value stream,
                     ::mlir::Value outputIndex, bool fourState,
                     ::mlir::Location location, bool allowHiddenRoot = false);
+  enum class StreamOperation { Pack, Unpack };
   ::mlir::FailureOr<::mlir::Value> reorderBitStream(::mlir::Value stream,
                                                     uint64_t slice,
+                                                    StreamOperation operation,
                                                     ::mlir::Location location,
                                                     ::mlir::Value limit = {});
   ::mlir::FailureOr<::mlir::Value> materializeDynamicBitStreamTarget(
