@@ -8301,13 +8301,11 @@ void TalosSimPreparePass::runOnOperation() {
                     continue;
                   }
                   std::optional<unsigned> width =
-                      isa<FloatType>(*recursiveType)
-                          ? getRandomPropertyWidth(*recursiveType)
-                          : sim::getPackedWidth(*recursiveType);
+                      getRandomPropertyWidth(*recursiveType);
                   if (!width || *width == 0) {
                     emitError(getSemanticLocation(recursiveProperty))
-                        << "recursive rand object leaves must be packed "
-                           "integral values or IEEE real values";
+                        << "recursive rand object leaves must have a fixed "
+                           "integral or IEEE real bitstream";
                     return failure();
                   }
                   SmallVector<RandomSubdomain> domains;
@@ -8487,12 +8485,11 @@ void TalosSimPreparePass::runOnOperation() {
                   }
                   continue;
                 }
+                // Fixed arrays remain rand inside a rand object handle
+                // (18.4, lrm-2023.txt:34395–34400,34427–34430).
                 std::optional<unsigned> nestedWidth =
-                    succeeded(nestedType)
-                        ? (isa<FloatType>(*nestedType)
-                               ? getRandomPropertyWidth(*nestedType)
-                               : sim::getPackedWidth(*nestedType))
-                        : std::nullopt;
+                    succeeded(nestedType) ? getRandomPropertyWidth(*nestedType)
+                                          : std::nullopt;
                 if (failed(nestedType) || !semanticNestedType || !nestedWidth ||
                     *nestedWidth == 0 ||
                     nestedProperty.getRandMode() ==
@@ -8501,7 +8498,8 @@ void TalosSimPreparePass::runOnOperation() {
                         semantic::SVVariableLifetime::Static) {
                   emitError(getSemanticLocation(nestedProperty))
                       << "nested rand object properties must be non-static "
-                         "packed integral or IEEE real rand values";
+                         "rand values with fixed integral or IEEE real "
+                         "bitstreams";
                   unsupportedNestedSemantics = true;
                   continue;
                 }

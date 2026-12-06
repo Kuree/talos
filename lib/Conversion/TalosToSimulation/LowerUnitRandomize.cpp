@@ -576,6 +576,7 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     FlatSymbolRefAttr nestedObjectRootField;
     Value nestedObjectID;
     Value elementModeReference{};
+    FlatSymbolRefAttr nestedElementModeField{};
     unsigned elementWidth = 0;
     Value disabledElements{};
     Value originalScalar{};
@@ -755,6 +756,7 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         property.getElementModeStorage();
     std::optional<uint32_t> elementWidth = property.getElementWidth();
     Value elementModeReference;
+    FlatSymbolRefAttr nestedElementModeField;
     if (elementWidth) {
       auto layout = getFixedRandomArrayLayout(type);
       if (!layout || *elementWidth != layout->elementWidth ||
@@ -762,7 +764,9 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         emitError(location) << "randomize array element modes are malformed";
         return failure();
       }
-      if (!sim::has<sim::metadata::RandomizeExplicitProperties>(op)) {
+      if (isNestedObject) {
+        nestedElementModeField = elementModeField;
+      } else if (!sim::has<sim::metadata::RandomizeExplicitProperties>(op)) {
         Type bitmapType = builder.getIntegerType(layout->elementCount);
         if (elementModeField)
           elementModeReference = sim::SimClassFieldRefOp::create(
@@ -935,6 +939,7 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
          nestedObjectField,
          {}});
     planned.back().elementModeReference = elementModeReference;
+    planned.back().nestedElementModeField = nestedElementModeField;
     planned.back().randcDomainReference = randcDomainReference;
     planned.back().storagePath = storagePath;
     planned.back().storageType = storageType;
@@ -2129,7 +2134,7 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   llvm::DenseMap<unsigned, unsigned> realPropertyOffsets;
   bool hasArrayElementModes =
       llvm::any_of(planned, [](const Property &property) {
-        return static_cast<bool>(property.elementModeReference);
+        return property.elementModeReference || property.nestedElementModeField;
       });
   SmallVector<uint32_t> propertyOffsets;
   uint64_t currentOffset = 0;
@@ -2150,17 +2155,28 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         mergeBlock->addArgument(property.type, location);
         mergeBlock->addArgument(builder.getI1Type(), location);
         mergeBlock->addArgument(i64, location);
+        IntegerType modeBitmapType;
+        if (property.nestedElementModeField) {
+          auto layout = getFixedRandomArrayLayout(property.type);
+          modeBitmapType = builder.getIntegerType(layout->elementCount);
+          mergeBlock->addArgument(modeBitmapType, location);
+        }
         cf::CondBranchOp::create(builder, location, isNull, nullBlock,
                                  ValueRange{}, objectBlock, ValueRange{});
 
         setCurrent(nullBlock);
-        cf::BranchOp::create(
-            builder, location, mergeBlock,
-            ValueRange{createDefaultValue(builder, location, property.type),
-                       arith::ConstantOp::create(builder, location,
-                                                 builder.getI1Type(),
-                                                 builder.getBoolAttr(false)),
-                       constant64(0)});
+        SmallVector<Value, 4> noObject{
+            createDefaultValue(builder, location, property.type),
+            arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                      builder.getBoolAttr(false)),
+            constant64(0)};
+        if (modeBitmapType)
+          noObject.push_back(arith::ConstantOp::create(
+              builder, location, modeBitmapType,
+              builder.getIntegerAttr(
+                  modeBitmapType,
+                  APInt::getAllOnes(modeBitmapType.getWidth()))));
+        cf::BranchOp::create(builder, location, mergeBlock, noObject);
 
         setCurrent(objectBlock);
         Value object = *loadedObject;
@@ -2253,13 +2269,27 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         } else if (property.isContainerElements) {
           value = loadContainerElements(property, *value);
         }
-        cf::BranchOp::create(
-            builder, location, mergeBlock,
-            ValueRange{*value, childEnabled,
-                       sim::SimClassIdOp::create(builder, location, object)});
+        SmallVector<Value, 4> snapshot{
+            *value, childEnabled,
+            sim::SimClassIdOp::create(builder, location, object)};
+        if (modeBitmapType) {
+          // A selected element's mode belongs to the object whose array
+          // field is being solved (18.8, lrm-2023.txt:36328–36350).
+          Type referenceType =
+              sim::ManagedRefType::get(function.getContext(), modeBitmapType,
+                                       concreteType.getClassName());
+          Value reference = sim::SimClassFieldRefOp::create(
+              builder, location, referenceType, object,
+              property.nestedElementModeField);
+          snapshot.push_back(sim::SimManagedLoadOp::create(
+              builder, location, modeBitmapType, reference));
+        }
+        cf::BranchOp::create(builder, location, mergeBlock, snapshot);
         setCurrent(mergeBlock);
         nestedEnabled = mergeBlock->getArgument(1);
         property.nestedObjectID = mergeBlock->getArgument(2);
+        if (modeBitmapType)
+          property.disabledElements = mergeBlock->getArgument(3);
         return mergeBlock->getArgument(0);
       }
       if (!property.isContainerSize && !property.isContainerElements)
@@ -2363,7 +2393,9 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       if (failed(bitmap))
         return failure();
       property.disabledElements = *bitmap;
-      auto bitmapType = cast<IntegerType>((*bitmap).getType());
+    }
+    if (Value bitmap = property.disabledElements) {
+      auto bitmapType = cast<IntegerType>(bitmap.getType());
       auto bitmapConstant = [&](APInt value) -> Value {
         return arith::ConstantOp::create(
             builder, location, bitmapType,
@@ -2373,10 +2405,10 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       Value allDisabled =
           bitmapConstant(APInt::getAllOnes(bitmapType.getWidth()));
       Value anyActive = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::ne, *bitmap, allDisabled);
+          builder, location, arith::CmpIPredicate::ne, bitmap, allDisabled);
       enabled = arith::AndIOp::create(builder, location, enabled, anyActive);
       Value allActive = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::eq, *bitmap, zero);
+          builder, location, arith::CmpIPredicate::eq, bitmap, zero);
       randomizationEnabled = arith::AndIOp::create(
           builder, location, randomizationEnabled, allActive);
       // Solver masks describe representation bits, while the persistent
@@ -2384,7 +2416,7 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       // those bits with logarithmically many shifts, then fill each leaf's
       // representation. Do not emit an aggregate-width constant per element.
       Value activeBits =
-          arith::XOrIOp::create(builder, location, *bitmap, allDisabled);
+          arith::XOrIOp::create(builder, location, bitmap, allDisabled);
       FailureOr<Value> extendedModes =
           convert(activeBits, assignmentType, false, location);
       if (failed(extendedModes))

@@ -729,7 +729,7 @@ LogicalResult RandomPropertyAttr::verify(
                           "storage";
   bool elementModes = elementModeField || elementModeStorage;
   if (elementModes != elementWidth.has_value() ||
-      (elementModes && (containerSize || nested || containerElements)))
+      (elementModes && (containerSize || containerElements)))
     return emitError() << "random element modes are malformed";
   if (failed(verifyElementModes(emitError, static_cast<bool>(field),
                                 elementModeField, elementModeStorage)))
