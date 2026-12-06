@@ -1,0 +1,126 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/transitions
+# RUN: not %t/transitions 2>&1 | FileCheck %s
+
+# IEEE 1801-2018 4.7.10, 6.7 and 9.4 (upf.txt:3042-3067,5591-5594,14400-14409):
+# The legal edge passes. An intermediate named state breaks the direct
+# illegal edge. The later direct HI-to-LO edge reports one error.
+# CHECK-NOT: illegal power state transition
+# CHECK: start=1
+# CHECK-NOT: illegal power state transition
+# CHECK: legal=1
+# CHECK-NOT: illegal power state transition
+# CHECK: indirect=1
+# CHECK-NOT: illegal power state transition
+# CHECK: direct begins
+# CHECK: UPF supply set {{.*}}: illegal power state transition DOWN
+# CHECK-NOT: illegal power state transition
+# CHECK: direct=1
+# CHECK-NOT: illegal power state transition
+# CHECK: many-first begins
+# CHECK-NEXT: UPF supply set {{.*}}: illegal power state transition MANY
+# CHECK-NEXT: many-first=1
+# CHECK-NOT: illegal power state transition
+# CHECK: many-second begins
+# CHECK-NEXT: UPF supply set {{.*}}: illegal power state transition MANY
+# CHECK-NEXT: many-second=1
+# CHECK-NOT: illegal power state transition
+# CHECK: wildcard begins
+# CHECK-NEXT: UPF supply set {{.*}}: illegal power state transition ANY_FROM
+# CHECK-NEXT: UPF supply set {{.*}}: illegal power state transition ANY_TO
+# CHECK-NEXT: wildcard=1
+# CHECK-NOT: illegal power state transition
+# CHECK: rebound begins
+# CHECK-NOT: illegal power state transition
+# CHECK: rebound complete
+# CHECK-NOT: illegal power state transition
+# CHECK: compressed begins
+# CHECK-NEXT: UPF supply set {{.*}}: illegal power state transition COMPRESSED
+# CHECK-NEXT: compressed complete
+# CHECK-NOT: illegal power state transition
+
+#--- design.sv
+module leaf(output wire q);
+  assign q = 1;
+endmodule
+module top;
+  import UPF::*;
+  // Match the diagnostic stream (IEEE 1800-2023 21.3.1, lrm-2023.txt:43881-43883).
+  localparam int STDERR = 32'h8000_0002;
+  wire q;
+  leaf dut(q);
+  initial begin
+    void'(supply_on("/top/VSS", 0.0));
+    void'(supply_on("/top/VDD", 0.8));
+    #1 $fdisplay(STDERR, "start=%b", q);
+    void'(supply_on("/top/VDD", 1.0));
+    #1 $fdisplay(STDERR, "legal=%b", q);
+    void'(supply_on("/top/VDD", 0.85));
+    #1 void'(supply_on("/top/VDD", 0.8));
+    #1 $fdisplay(STDERR, "indirect=%b", q);
+    void'(supply_on("/top/VDD", 1.0));
+    #1 $fdisplay(STDERR, "direct begins");
+    void'(supply_on("/top/VDD", 0.8));
+    #1 $fdisplay(STDERR, "direct=%b", q);
+
+    void'(supply_on("/top/VDD", 0.5));
+    #1 $fdisplay(STDERR, "many-first begins");
+    void'(supply_on("/top/VDD", 0.7));
+    #1 $fdisplay(STDERR, "many-first=%b", q);
+    void'(supply_on("/top/VDD", 0.6));
+    #1 $fdisplay(STDERR, "many-second begins");
+    void'(supply_on("/top/VDD", 0.75));
+    #1 $fdisplay(STDERR, "many-second=%b", q);
+    void'(supply_on("/top/VDD", 0.76));
+    #1 $fdisplay(STDERR, "wildcard begins");
+    void'(supply_on("/top/VDD", 0.77));
+    #1 $fdisplay(STDERR, "wildcard=%b", q);
+
+    void'(supply_on("/top/RA", 0.8));
+    void'(supply_on("/top/RB", 0.8));
+    void'(supply_on("/top/RC", 0.8));
+    #1 $fdisplay(STDERR, "rebound begins");
+    // These distinct supply updates traverse HI -> LO -> HI within one
+    // time step. The monitor observes the last published state.
+    void'(supply_on("/top/RB", 0.9));
+    void'(supply_on("/top/RA", 0.9));
+    #1 $fdisplay(STDERR, "rebound complete");
+    void'(supply_on("/top/RA", 0.8));
+    void'(supply_on("/top/RB", 0.8));
+    #1 $fdisplay(STDERR, "compressed begins");
+    // HI -> MID -> LO in one time step exposes HI -> LO to the monitor.
+    void'(supply_on("/top/RA", 0.9));
+    void'(supply_on("/top/RC", 0.9));
+    #1 $fdisplay(STDERR, "compressed complete");
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary CORE}
+add_power_state -supply CORE -state {ON -supply_expr {power == {FULL_ON 2.0} && ground == FULL_ON}}
+add_power_state -supply CORE -update -state {LO -supply_expr {power == {FULL_ON 0.8}} -simstate NORMAL}
+add_power_state -supply CORE -update -state {MID -supply_expr {power == {FULL_ON 0.85}} -simstate NORMAL}
+add_power_state -supply CORE -update -state {HI -supply_expr {power == {FULL_ON 1.0}} -simstate NORMAL}
+add_power_state -supply CORE -update -state {SRC1 -supply_expr {power == {FULL_ON 0.5}} -simstate NORMAL} -state {SRC2 -supply_expr {power == {FULL_ON 0.6}} -simstate NORMAL}
+add_power_state -supply CORE -update -state {DST1 -supply_expr {power == {FULL_ON 0.7}} -simstate NORMAL} -state {DST2 -supply_expr {power == {FULL_ON 0.75}} -simstate NORMAL}
+add_power_state -supply CORE -update -state {WILD_SRC -supply_expr {power == {FULL_ON 0.76}} -simstate NORMAL} -state {WILD_DST -supply_expr {power == {FULL_ON 0.77}} -simstate NORMAL}
+add_state_transition -supply CORE -transition {UP -from LO -to HI -legal}
+add_state_transition -supply CORE -update -transition {DOWN -paired {{HI LO}} -illegal}
+add_state_transition -supply CORE -update -transition {MANY -from {SRC1 SRC2} -to {DST1 DST2} -illegal}
+add_state_transition -supply CORE -update -transition {ANY_FROM -from {} -to WILD_DST -illegal}
+add_state_transition -supply CORE -update -transition {ANY_TO -from WILD_SRC -to {} -illegal}
+
+create_supply_net RA
+create_supply_net RB
+create_supply_net RC
+create_supply_set EVENTS -function {power RA} -function {ground RB} -function {nwell RC}
+add_power_state -supply EVENTS -state {ON -supply_expr {power == {FULL_ON 2.0}}}
+add_power_state -supply EVENTS -update -state {HI -supply_expr {((power == {FULL_ON 0.8} && ground == {FULL_ON 0.8}) || (power == {FULL_ON 0.9} && ground == {FULL_ON 0.9})) && nwell == {FULL_ON 0.8}} -simstate NORMAL}
+add_power_state -supply EVENTS -update -state {MID -supply_expr {power == {FULL_ON 0.9} && ground == {FULL_ON 0.8} && nwell == {FULL_ON 0.8}} -simstate NORMAL}
+add_power_state -supply EVENTS -update -state {LO -supply_expr {(power == {FULL_ON 0.8} && ground == {FULL_ON 0.9} && nwell == {FULL_ON 0.8}) || (power == {FULL_ON 0.9} && ground == {FULL_ON 0.8} && nwell == {FULL_ON 0.9})} -simstate NORMAL}
+add_state_transition -supply EVENTS -transition {COMPRESSED -paired {{HI LO}} -illegal}

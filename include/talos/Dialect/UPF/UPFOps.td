@@ -20,6 +20,15 @@ def UPFSupplyCorrelationOp : Op<UPFDialect, "supply_correlation", [
   let assemblyFormat = "$supplies attr-dict";
   let hasVerifier = 1;
 }
+def UPFStateTransitionsOp : Op<UPFDialect, "state_transitions", [
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
+  let summary = "named transitions for a supply-set power-state catalog";
+  let arguments = (ins FlatSymbolRefAttr:$supply_set,
+      UPFStateTransitionArrayAttr:$transitions,
+      DefaultValuedAttr<BoolAttr, "false">:$complete);
+  let assemblyFormat = "$supply_set $transitions prop-dict attr-dict";
+  let hasVerifier = 1;
+}
 def UPFSupplyEquivalenceOp : Op<UPFDialect, "equivalent", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
   let summary = "declared supply equivalence and substitution constraints";

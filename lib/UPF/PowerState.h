@@ -3,6 +3,7 @@
 #include "mlir/IR/Builders.h"
 #include "talos/Dialect/UPF/UPFOps.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include <utility>
 namespace talos {
 struct SupplyStateEvaluation {
   mlir::Value normal, conflict, illegal;
@@ -21,8 +22,15 @@ llvm::SmallVector<upf::UPFSupplySetOp>
 getRetentionSupplyPolicies(mlir::Operation *from, mlir::FlatSymbolRefAttr root,
                            mlir::SymbolTableCollection *symbols = nullptr,
                            llvm::function_ref<bool()> charge = {});
+// The transition monitor samples this set at stable supply publication
+// boundaries, so a same-step HI -> LO -> HI excursion contributes no edge.
+// IEEE 1801-2018 9.4 (upf.txt:14398-14416) defines transitions using active
+// states. Sampling only the stable publication is Talos's scheduling choice.
+using ActiveSupplyStates =
+    llvm::SmallVector<std::pair<llvm::StringRef, mlir::Value>>;
 SupplyStateEvaluation evaluateSupplySet(
     upf::UPFSupplySetOp set, mlir::OpBuilder &builder, mlir::Location location,
-    llvm::function_ref<mlir::Value(mlir::FlatSymbolRefAttr)> read);
+    llvm::function_ref<mlir::Value(mlir::FlatSymbolRefAttr)> read,
+    ActiveSupplyStates *activeStates = nullptr);
 } // namespace talos
 #endif

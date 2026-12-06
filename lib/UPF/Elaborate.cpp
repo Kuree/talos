@@ -643,9 +643,97 @@ struct Lowering {
     }
     return result;
   }
-  LogicalResult monitorStates(ArrayRef<upf::UPFSupplySetOp> sets) {
+  void monitorTransitions(
+      upf::UPFStateTransitionsOp catalog, Value context,
+      const ActiveSupplyStates &states,
+      llvm::function_ref<void(Value, StringRef, StringRef)> report) {
+    Location loc = catalog.getLoc();
+    unsigned width = states.size();
+    auto type = builder.getIntegerType(width);
+    auto constant = [&](const APInt &bits) -> Value {
+      return arith::ConstantOp::create(builder, loc,
+                                       builder.getIntegerAttr(type, bits));
+    };
+    Descriptor history;
+    {
+      OpBuilder::InsertionGuard guard(builder);
+      history = storage(
+          loc, (Twine("__upf_states.") + catalog.getSupplySet() + ".previous").str(),
+          type);
+    }
+    Value previousRef = handle(builder, loc, context, history);
+    Value previous = load(builder, loc, previousRef);
+    Value zero = constant(APInt(width, 0));
+    Value current = zero;
+    llvm::StringMap<unsigned> indices;
+    for (auto [index, state] : llvm::enumerate(states)) {
+      indices.try_emplace(state.first, index);
+      Value bit = arith::ExtUIOp::create(builder, loc, type, state.second);
+      Value positioned = arith::ShLIOp::create(
+          builder, loc, bit, constant(APInt(width, index)));
+      current = arith::OrIOp::create(builder, loc, current, positioned);
+    }
+    store(builder, loc, previousRef, current);
+    Value missing = arith::XOrIOp::create(
+        builder, loc, previous, constant(APInt::getAllOnes(width)));
+    Value entered = arith::AndIOp::create(builder, loc, current, missing);
+    auto intersects = [&](Value bits, const APInt &mask) -> Value {
+      Value common = arith::AndIOp::create(builder, loc, bits, constant(mask));
+      return arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::ne,
+                                   common, zero);
+    };
+    auto stateMask = [&](ArrayAttr names) {
+      APInt mask(width, 0);
+      for (auto name : names.getAsRange<StringAttr>())
+        mask.setBit(indices.find(name.getValue())->second);
+      return mask;
+    };
+    auto matching = [&](const APInt &from, const APInt &to) -> Value {
+      return arith::AndIOp::create(builder, loc, intersects(previous, from),
+                                   intersects(entered, to));
+    };
+    for (auto row :
+         catalog.getTransitions().getAsRange<upf::StateTransitionAttr>()) {
+      if (!row.getIllegal())
+        continue;
+      // IEEE 1801-2018 4.7.10 and 9.4 (upf.txt:3048-3067,14400-14409):
+      // a direct edge needs a newly active destination and a source active
+      // in the immediately previous observation.
+      Value occurred =
+          matching(stateMask(row.getFrom()), stateMask(row.getTo()));
+      for (auto pair : row.getPaired().getAsRange<ArrayAttr>()) {
+        APInt from(width, 0), to(width, 0);
+        from.setBit(indices.find(cast<StringAttr>(pair[0]).getValue())->second);
+        to.setBit(indices.find(cast<StringAttr>(pair[1]).getValue())->second);
+        occurred =
+            arith::OrIOp::create(builder, loc, occurred, matching(from, to));
+      }
+      report(occurred,
+             (Twine("illegal power state transition ") + row.getName().getValue())
+                 .str(),
+             "6.7/9.4");
+    }
+  }
+
+  LogicalResult monitorStates(ArrayRef<upf::UPFSupplySetOp> sets,
+                              ArrayRef<upf::UPFStateTransitionsOp> transitions) {
+    llvm::StringMap<upf::UPFStateTransitionsOp> bySet;
+    SymbolTableCollection symbols;
+    for (auto catalog : transitions) {
+      if (failed(catalog.verifySymbolUses(symbols)))
+        return failure();
+      if (!bySet.try_emplace(catalog.getSupplySet(), catalog).second)
+        return catalog.emitError("requires one transition catalog per supply set");
+    }
     for (auto set : sets) {
-      if (!set.getStatesAttr() || set.getStatesAttr().empty())
+      auto catalog = bySet.lookup(set.getSymName());
+      bool checksTransitions =
+          catalog &&
+          llvm::any_of(
+              catalog.getTransitions().getAsRange<upf::StateTransitionAttr>(),
+              [](upf::StateTransitionAttr row) { return row.getIllegal(); });
+      if ((!set.getStatesAttr() || set.getStatesAttr().empty()) &&
+          !checksTransitions)
         continue;
       Location loc = set.getLoc();
       auto monitor = function(loc, "__upf_states." + set.getSymName().str(),
@@ -660,6 +748,7 @@ struct Lowering {
       Value context = entry.getArgument(0);
       cf::BranchOp::create(builder, loc, loop);
       builder.setInsertionPointToEnd(loop);
+      ActiveSupplyStates activeStates;
       auto state =
           evaluateSupplySet(set, builder, loc, [&](FlatSymbolRefAttr ref) {
             auto supply = supplies.lookup(ref.getValue());
@@ -667,7 +756,7 @@ struct Lowering {
                 condition != computed.end())
               return condition->second->drivenSupply(builder, loc, context);
             return load(builder, loc, handle(builder, loc, context, supply));
-          });
+          }, checksTransitions ? &activeStates : nullptr);
       auto report = [&](Value error, StringRef reason, StringRef clause) {
         auto *message = new Block, *next = new Block;
         monitor.getBody().push_back(message);
@@ -692,6 +781,8 @@ struct Lowering {
       // NORMAL row still has NORMAL behavior; only current ERROR corrupts.
       report(state.conflict, "overlapping power states", "4.7.3/9.3.2");
       report(state.illegal, "illegal power state", "6.5.6n");
+      if (checksTransitions)
+        monitorTransitions(catalog, context, activeStates, report);
       cf::BranchOp::create(builder, loc, wait);
       builder.setInsertionPointToEnd(wait);
       std::set<std::tuple<uint64_t, bool, bool>> ids;
@@ -2117,7 +2208,9 @@ struct ElaborateUPFPass
       signalPassFailure();
       return;
     }
-    if (failed(lowering.monitorStates(sets))) {
+    SmallVector<upf::UPFStateTransitionsOp> transitions(
+        getOperation().getOps<upf::UPFStateTransitionsOp>());
+    if (failed(lowering.monitorStates(sets, transitions))) {
       signalPassFailure();
       return;
     }
@@ -2146,6 +2239,8 @@ struct ElaborateUPFPass
       value.getResult().replaceAllUsesWith(value.getInput());
       value.erase();
     }
+    for (auto catalog : transitions)
+      catalog.erase();
     for (auto set : sets)
       set.erase();
     for (auto equivalence : equivalences)

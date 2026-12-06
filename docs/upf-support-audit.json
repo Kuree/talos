@@ -18,8 +18,8 @@
     "cell_tcl_commands": 6,
     "query_tcl_commands": 5,
     "total_tcl_commands": 68,
-    "registered_tcl_commands": 24,
-    "unregistered_tcl_commands": 44,
+    "registered_tcl_commands": 25,
+    "unregistered_tcl_commands": 43,
     "enumerated_hdl_functions": 25,
     "available_hdl_functions": 9,
     "unavailable_hdl_functions": 16
@@ -78,8 +78,9 @@
     {
       "clause": "6.7",
       "command": "add_state_transition",
-      "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
+      "status": "partial",
+      "accepted_options": ["-supply", "-update", "-transition", "-complete"],
+      "description": "Preserves named supply-set transitions and reports their explicitly illegal direct edges. State refinements and transitions on other object classes remain pending.",
       "workstream": "state_and_policy"
     },
     {
@@ -1100,7 +1101,7 @@
       ],
       "missing": [
         "Domain/group/model states and hierarchical state refinements",
-        "Logic and power expressions, legal state transitions and legacy PSTs",
+        "Logic and power expressions, refined power-state transitions and legacy PSTs",
         "Activity/change-dependent corruption simstates and custom simstate behaviors",
         "Assertion/corruption/replay controls",
         "General predicate consistency/satisfiability beyond existing bounded structural analysis",

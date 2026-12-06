@@ -18,6 +18,7 @@
 #include "llvm/ADT/IntEqClasses.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 #include <cmath>
@@ -134,6 +135,17 @@ struct SupplyCorrelationDeclaration {
   std::vector<SupplyObject> supplies;
   Location location;
 };
+struct StateTransition {
+  std::optional<std::vector<std::string>> from, to;
+  std::vector<std::pair<std::string, std::string>> paired;
+  bool illegal = false;
+};
+struct TransitionCatalog {
+  std::string scope;
+  std::map<std::string, StateTransition> transitions;
+  bool complete = false;
+  Location location;
+};
 struct Session {
   ModuleOp module;
   Tcl_Interp *interp;
@@ -164,6 +176,7 @@ struct Session {
   std::vector<SupplyEquivalenceDeclaration> supplyEquivalences;
   std::vector<SupplyVariationDeclaration> supplyVariations;
   std::vector<SupplyCorrelationDeclaration> supplyCorrelations;
+  std::map<std::string, TransitionCatalog> transitionCatalogs;
   size_t supplyEquivalenceCost = 0;
   std::vector<CompositeStrategyEdit> compositeStrategies;
   size_t compositeStrategyCost = 0;
@@ -1399,6 +1412,126 @@ struct Session {
     }
     return distributeStrategy(target, std::move(edit));
   }
+  int parseTransition(Tcl_Obj *row, TransitionCatalog &catalog) {
+    Tcl_Size count;
+    Tcl_Obj **fields;
+    if (Tcl_ListObjGetElements(interp, row, &count, &fields) != TCL_OK)
+      return TCL_ERROR;
+    if (!count)
+      return error("a power state transition requires a name");
+    StringRef name = Tcl_GetString(fields[0]);
+    if (!identifier(name))
+      return TCL_ERROR;
+    StateTransition transition;
+    bool hasLegality = false;
+    std::set<std::string> options;
+    for (Tcl_Size i = 1; i < count; ++i) {
+      StringRef option = Tcl_GetString(fields[i]);
+      if (!options.insert(option.str()).second)
+        return error("duplicate state-transition option: " + option);
+      if (option == "-legal" || option == "-illegal") {
+        if (hasLegality)
+          return error("a transition must have only one legality");
+        hasLegality = true;
+        transition.illegal = option == "-illegal";
+        continue;
+      }
+      if (++i == count)
+        return error("missing value for " + option);
+      if (option == "-from" || option == "-to") {
+        auto &endpoints =
+            option == "-from" ? transition.from : transition.to;
+        if (!list(fields[i], endpoints.emplace()))
+          return TCL_ERROR;
+      } else if (option == "-paired") {
+        Tcl_Size size;
+        Tcl_Obj **pairs;
+        if (Tcl_ListObjGetElements(interp, fields[i], &size, &pairs) !=
+            TCL_OK)
+          return TCL_ERROR;
+        for (Tcl_Size pair = 0; pair < size; ++pair) {
+          std::vector<std::string> endpoints;
+          if (!list(pairs[pair], endpoints))
+            return TCL_ERROR;
+          if (endpoints.size() != 2 || endpoints[0] == endpoints[1])
+            return error("a paired transition requires two distinct power states");
+          transition.paired.emplace_back(std::move(endpoints[0]),
+                                         std::move(endpoints[1]));
+        }
+      } else
+        return error("unsupported state-transition option: " + option);
+    }
+    // IEEE 1801-2018 6.7 (upf.txt:5573-5578,5610-5611): a row
+    // has both endpoint lists, one or more explicit pairs, or both forms.
+    if (transition.from.has_value() != transition.to.has_value() ||
+        (!transition.from && transition.paired.empty()))
+      return error(
+          "a transition requires -from and -to or a nonempty -paired list");
+    if (transition.from) {
+      llvm::StringSet<> from;
+      for (auto &source : *transition.from)
+        from.insert(source);
+      if (llvm::any_of(*transition.to, [&](StringRef state) {
+            return from.contains(state);
+          }))
+        return error(
+            "a transition cannot explicitly name the same from and to state");
+    }
+    if (!catalog.transitions.try_emplace(name.str(), std::move(transition)).second)
+      return error("duplicate state transition: " + name);
+    return TCL_OK;
+  }
+  int addStateTransitions(Tcl_Size objc, Tcl_Obj *const objv[]) {
+    StringRef object;
+    SmallVector<Tcl_Obj *> rows;
+    std::set<std::string> flags;
+    for (Tcl_Size i = 1; i < objc; ++i) {
+      StringRef word = Tcl_GetString(objv[i]);
+      if (word == "-transition") {
+        if (++i == objc)
+          return error("missing value for -transition");
+        rows.push_back(objv[i]);
+      } else if (word == "-update" || word == "-complete" || word == "-supply") {
+        if (!flags.insert(word.str()).second)
+          return error("duplicate UPF option " + word);
+      } else if (word.starts_with('-'))
+        return error("unsupported add_state_transition option: " + word);
+      else {
+        if (!object.empty())
+          return error("add_state_transition requires one supply set");
+        object = word;
+      }
+    }
+    if (object.empty())
+      return error("add_state_transition requires a supply set or handle");
+    std::string key = supplySetKey(object);
+    auto set = supplySets.find(key);
+    if (set == supplySets.end())
+      return error("unknown transition supply set or handle: " + object);
+    if (!accessScope(set->second.scope, true))
+      return TCL_ERROR;
+    auto existing = transitionCatalogs.find(key);
+    bool update = flags.count("-update");
+    if (existing == transitionCatalogs.end() && update)
+      return error("add_state_transition -update requires a previous catalog");
+    if (existing != transitionCatalogs.end() && !update)
+      return error("subsequent add_state_transition commands require -update");
+    TransitionCatalog catalog = update
+                                    ? existing->second
+                                    : TransitionCatalog{scope, {}, false,
+                                                        declarationLocation()};
+    if (catalog.scope != scope)
+      return error("transition updates must use the original execution scope");
+    if (catalog.complete)
+      return error("cannot update a complete state transition catalog");
+    for (Tcl_Obj *row : rows)
+      if (parseTransition(row, catalog) != TCL_OK)
+        return TCL_ERROR;
+    catalog.complete = flags.count("-complete");
+    transitionCatalogs.insert_or_assign(key, std::move(catalog));
+    Tcl_ResetResult(interp);
+    return TCL_OK;
+  }
   int run(StringRef command, Tcl_Size objc, Tcl_Obj *const objv[]) {
     Options opts;
     // IEEE 1801-2018 5.11: command failures are Tcl errors, so catch/proc
@@ -1714,6 +1847,8 @@ struct Session {
         return strategyTransaction(commit);
       return commit();
     }
+    if (command == "add_state_transition")
+      return addStateTransitions(objc, objv);
     if (command == "add_power_state") {
       // IEEE 1801-2018 5.10/6.5: stage catalog, command scope, requirements
       // and completion together. A caught error commits none of those fields.
@@ -2753,6 +2888,7 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
                            "set_variation",
                            "set_correlated",
                            "add_power_state",
+                           "add_state_transition",
                            "set_partial_on_translation",
                            "set_retention",
                            "set_retention_elements",
@@ -3581,6 +3717,39 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
                                  [&](const SupplyObject &supply) {
                                    return supplySymbol(rootFor(supply));
                                  });
+  for (const auto &[key, catalog] : session.transitionCatalogs) {
+    const auto &set = session.supplySets.at(key);
+    std::set<std::string> legal{"ON", "OFF"};
+    for (const auto &[name, state] : set.states)
+      if (state.illegal)
+        legal.erase(name);
+      else
+        legal.insert(name);
+    auto listOfStates = [&](const std::optional<std::vector<std::string>> &names) {
+      SmallVector<Attribute> result;
+      if (names && names->empty())
+        for (const auto &name : legal)
+          result.push_back(builder.getStringAttr(name));
+      else if (names)
+        for (const auto &name : *names)
+          result.push_back(builder.getStringAttr(name));
+      return builder.getArrayAttr(result);
+    };
+    SmallVector<Attribute> transitions;
+    for (const auto &[name, row] : catalog.transitions) {
+      SmallVector<Attribute> pairs;
+      for (const auto &[from, to] : row.paired)
+        pairs.push_back(builder.getArrayAttr(
+            {builder.getStringAttr(from), builder.getStringAttr(to)}));
+      transitions.push_back(upf::StateTransitionAttr::get(
+          module.getContext(), builder.getStringAttr(name),
+          listOfStates(row.from), listOfStates(row.to),
+          builder.getArrayAttr(pairs), row.illegal));
+    }
+    upf::UPFStateTransitionsOp::create(
+        builder, catalog.location, key,
+        builder.getArrayAttr(transitions), catalog.complete);
+  }
   for (const auto &variation : session.supplyVariations)
     for (const auto &supply : variation.supplies)
       upf::UPFSupplyVariationOp::create(

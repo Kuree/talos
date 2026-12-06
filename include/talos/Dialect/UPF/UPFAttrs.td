@@ -146,4 +146,13 @@ def UPFPowerStateAttr : UPFAttr<"PowerState", "power_state"> {
   let genVerifyDecl = 1;
 }
 def UPFPowerStateArrayAttr : TypedArrayAttrBase<UPFPowerStateAttr, "UPF supply power-state array">;
+def UPFStateTransitionAttr : UPFAttr<"StateTransition", "state_transition"> {
+  let summary = "named transition between power states (IEEE 1801 6.7)";
+  let parameters = (ins "::mlir::StringAttr":$name, "::mlir::ArrayAttr":$from,
+      "::mlir::ArrayAttr":$to, "::mlir::ArrayAttr":$paired, "bool":$illegal);
+  let assemblyFormat = "`<` struct(params) `>`";
+  let genVerifyDecl = 1;
+}
+def UPFStateTransitionArrayAttr : TypedArrayAttrBase<UPFStateTransitionAttr,
+    "UPF named power-state transitions">;
 #endif

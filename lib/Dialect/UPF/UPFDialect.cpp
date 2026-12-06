@@ -17,6 +17,59 @@
 #define GET_OP_CLASSES
 #include "talos/Dialect/UPF/UPFOps.cpp.inc"
 namespace talos::upf {
+mlir::LogicalResult StateTransitionAttr::verify(
+    llvm::function_ref<mlir::InFlightDiagnostic()> error,
+    mlir::StringAttr name, mlir::ArrayAttr from, mlir::ArrayAttr to,
+    mlir::ArrayAttr paired, bool /*illegal*/) {
+  auto named = [](mlir::Attribute value) {
+    auto state = mlir::dyn_cast<mlir::StringAttr>(value);
+    return state && !state.getValue().empty();
+  };
+  if (name.getValue().empty() || !llvm::all_of(from, named) ||
+      !llvm::all_of(to, named))
+    return error() << "transition and endpoint names must be nonempty";
+  for (auto pair : paired) {
+    auto endpoints = mlir::dyn_cast<mlir::ArrayAttr>(pair);
+    if (!endpoints || endpoints.size() != 2 ||
+        !llvm::all_of(endpoints, named) || endpoints[0] == endpoints[1])
+      return error() << "paired transitions require two distinct state names";
+  }
+  return mlir::success();
+}
+mlir::LogicalResult UPFStateTransitionsOp::verify() {
+  if (!mlir::isa<mlir::ModuleOp>((*this)->getParentOp()))
+    return emitOpError("state transitions must be a module-level declaration");
+  llvm::StringSet<> names;
+  for (auto row : getTransitions().getAsRange<StateTransitionAttr>())
+    if (!names.insert(row.getName().getValue()).second)
+      return emitOpError("duplicate transition name ") << row.getName();
+  return mlir::success();
+}
+mlir::LogicalResult
+UPFStateTransitionsOp::verifySymbolUses(mlir::SymbolTableCollection &symbols) {
+  auto set =
+      symbols.lookupNearestSymbolFrom<UPFSupplySetOp>(*this, getSupplySetAttr());
+  if (!set)
+    return emitOpError("state transitions reference an unknown supply set");
+  llvm::StringSet<> states{"ON", "OFF", "ERROR", "UNDEFINED"};
+  if (auto catalog = set.getStatesAttr())
+    for (auto state : catalog.getAsRange<PowerStateAttr>())
+      states.insert(state.getName().getValue());
+  auto known = [&](mlir::ArrayAttr endpoints) {
+    return llvm::all_of(endpoints.getAsRange<mlir::StringAttr>(),
+                        [&](mlir::StringAttr state) {
+                          return states.contains(state.getValue());
+                        });
+  };
+  for (auto row : getTransitions().getAsRange<StateTransitionAttr>()) {
+    if (!known(row.getFrom()) || !known(row.getTo()))
+      return emitOpError("transition references an unknown power state");
+    for (auto pair : row.getPaired().getAsRange<mlir::ArrayAttr>())
+      if (!known(pair))
+        return emitOpError("paired transition references an unknown power state");
+  }
+  return mlir::success();
+}
 mlir::LogicalResult UPFSupplyVariationOp::verify() {
   if (!mlir::isa<mlir::ModuleOp>((*this)->getParentOp()))
     return emitOpError("supply variation must be a module-level declaration");

@@ -167,7 +167,8 @@ SmallVector<FlatSymbolRefAttr> getSupplySetReferences(upf::UPFSupplySetOp set) {
 }
 SupplyStateEvaluation
 evaluateSupplySet(upf::UPFSupplySetOp set, OpBuilder &b, Location loc,
-                  llvm::function_ref<Value(FlatSymbolRefAttr)> read) {
+                  llvm::function_ref<Value(FlatSymbolRefAttr)> read,
+                  ActiveSupplyStates *activeStates) {
   auto translation = upf::getPartialOnTranslation(set);
   auto bit = [&](bool value) { return integer(b, loc, value, 1); };
   auto negate = [&](Value value) -> Value {
@@ -214,19 +215,29 @@ evaluateSupplySet(upf::UPFSupplySetOp set, OpBuilder &b, Location loc,
       illegal = arith::OrIOp::create(b, loc, illegal, active);
   };
   add(on, true, onState && onState.getIllegal());
+  if (activeStates)
+    activeStates->emplace_back("ON", on);
   if (auto states = set.getStatesAttr())
     for (auto attr : states) {
       auto state = cast<upf::PowerStateAttr>(attr);
       auto name = state.getName().getValue();
       if (name == "ON" || name == "OFF")
         continue;
-      add(condition(state), state.getSimstate() == upf::Simstate::Normal,
+      Value active = condition(state);
+      add(active, state.getSimstate() == upf::Simstate::Normal,
           state.getIllegal());
+      if (activeStates)
+        activeStates->emplace_back(name, active);
     }
   // 9.3.2/6.5.6(m): explicit OFF does not remove the fallback. Gaps are
   // still OFF, including under -complete. Illegal rows retain their simstate.
   Value off = arith::OrIOp::create(b, loc, condition(offState), negate(seen));
   add(off, false, offState && offState.getIllegal());
+  if (activeStates) {
+    activeStates->emplace_back("OFF", off);
+    activeStates->emplace_back("ERROR", conflict);
+    activeStates->emplace_back("UNDEFINED", negate(seen));
+  }
   // 4.7.3: flat fundamental rows are exclusive; corruption precedence
   // between independent sets must not hide an overlap within one set.
   normal = arith::AndIOp::create(b, loc, normal, negate(conflict));
