@@ -21838,14 +21838,13 @@ talos_rt_vpi_bind_static_change_target(talos_rt_context *context, void *object,
     // retaining its own callback handle and format (38.36.1, lines 74042–74048).
     VPISelectedSpan span{};
     if (selectedObjectSpan(handle, source, source.info.bit_width, false,
-                           span) != TALOS_RT_OK ||
-        span.info.kind != TALOS_RT_DESIGN_RECORD_NET)
+                           span) != TALOS_RT_OK)
       return TALOS_RT_TIER_UNAVAILABLE;
     if (span.info.capabilities & TALOS_RT_DESIGN_CAP_FRAME_LOCAL)
       return TALOS_RT_PERMISSION_DENIED;
     backing = span.cursor;
     selectedOffset = span.offset;
-    isNet = true;
+    isNet = span.info.kind == TALOS_RT_DESIGN_RECORD_NET;
   }
   VPIStaticChangeTarget target;
   if (talos_rt_design_state_location(context, backing,
