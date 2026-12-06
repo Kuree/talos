@@ -3,7 +3,7 @@
 // IEEE 1800-2023 11.4.14.2–11.4.14.3 (LRM lines 18807–18810 and
 // 18823–18829): the short block is last in a packed stream and first in the
 // unpacked result. Index it from bit eight of the consumed ten-bit prefix.
-// Input bits ten through thirteen are outside that prefix.
+// The source is a queue whose elements after that prefix remain unused.
 
 module {
   talos.sv.symbol.definition @top <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64}> {
@@ -13,7 +13,7 @@ module {
     }
     talos.sv.symbol.instance @instance <{hierarchical_name = "top", is_uninstantiated = false, name = "top", node_id = 3 : i64, referenced_path = "top", referenced_symbol = @top}> {
       talos.sv.symbol.instance_body @body <{hierarchical_name = "top", name = "top", node_id = 4 : i64}> {
-        talos.sv.symbol.variable @src <{hierarchical_name = "top.src", lifetime = 1 : i32, name = "src", node_id = 5 : i64, semantic_type = !talos.integral<14, false, true, 13 : 0, logic>}> {
+        talos.sv.symbol.variable @src <{hierarchical_name = "top.src", lifetime = 1 : i32, name = "src", node_id = 5 : i64, semantic_type = !talos.queue<!talos.integral<1, false, true, 0 : 0, logic>, 0>}> {
         }
         talos.sv.symbol.variable @dst <{hierarchical_name = "top.dst", lifetime = 1 : i32, name = "dst", node_id = 6 : i64, semantic_type = !talos.integral<10, false, true, 9 : 0, logic>}> {
         }
@@ -24,7 +24,7 @@ module {
                 talos.sv.expression.named_value <{node_id = 11 : i64, referenced_path = "top.dst", referenced_symbol = @root::@instance::@body::@dst, semantic_type = !talos.integral<10, false, true, 9 : 0, logic>}> attributes {is_signed = false} {
                 }
               }
-              talos.sv.expression.named_value <{node_id = 12 : i64, referenced_path = "top.src", referenced_symbol = @root::@instance::@body::@src, semantic_type = !talos.integral<14, false, true, 13 : 0, logic>}> attributes {is_signed = false} {
+              talos.sv.expression.named_value <{node_id = 12 : i64, referenced_path = "top.src", referenced_symbol = @root::@instance::@body::@src, semantic_type = !talos.queue<!talos.integral<1, false, true, 0 : 0, logic>, 0>}> attributes {is_signed = false} {
               }
             }
           }

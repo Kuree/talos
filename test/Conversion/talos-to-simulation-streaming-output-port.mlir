@@ -40,5 +40,8 @@ module {
 }
 
 // CHECK: simulation.code_unit.decl {{[0-9]+}} in {{[0-9]+}} port_output
-// CHECK: simulation.container.export_bitstream %{{.*}} -> !simulation.logic<8>
+// CHECK: %[[OUT:.*]] = simulation.ref.load %arg2
+// CHECK-NEXT: %[[PACKED:.*]] = simulation.packed.flatten %[[OUT]] {{.*}} -> !simulation.logic<8>
+// CHECK-NEXT: %[[VALUE:.*]] = simulation.aggregate.import_bitstream %[[PACKED]]
+// CHECK-NEXT: simulation.ref.store %[[VALUE]] to %arg1 {simulation.continuous_store}
 // CHECK-NOT: talos.sv.

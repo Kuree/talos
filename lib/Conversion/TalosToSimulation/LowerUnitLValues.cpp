@@ -12,6 +12,7 @@
 #include "mlir/IR/Matchers.h"
 
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Support/SaveAndRestore.h"
 
 #include <algorithm>
@@ -3846,6 +3847,150 @@ FailureOr<Value> UnitLowering::readBitStreamTarget(Value stream, Value &cursor,
       .getResult();
 }
 
+static Value extractBitStreamWindow(OpBuilder &builder, Location location,
+                                    Value packed, unsigned low,
+                                    unsigned width) {
+  if (auto logic = dyn_cast<sim::LogicType>(packed.getType())) {
+    if (low == 0 && width == logic.getWidth())
+      return packed;
+    return sim::SimLogicExtractOp::create(
+        builder, location, sim::LogicType::get(builder.getContext(), width),
+        packed, low);
+  }
+  auto fullType = cast<IntegerType>(packed.getType());
+  if (low) {
+    Value amount = arith::ConstantOp::create(
+        builder, location, fullType, builder.getIntegerAttr(fullType, low));
+    packed = arith::ShRUIOp::create(builder, location, packed, amount);
+  }
+  if (width == fullType.getWidth())
+    return packed;
+  return arith::TruncIOp::create(builder, location,
+                                 builder.getIntegerType(width), packed);
+}
+
+// IEEE 1800-2023 11.4.14.2–11.4.14.3 (LRM lines 18807–18810 and
+// 18823–18829): the input's trailing short block becomes the result's leading
+// block. Each full block keeps its internal bit order.
+static Value unpackPackedStream(OpBuilder &builder, Location location,
+                                Value packed, unsigned width, unsigned slice) {
+  constexpr unsigned groupLimit = 128;
+  unsigned sourceWidth = *sim::getPackedWidth(packed.getType());
+  unsigned sourceLow = sourceWidth - width;
+  bool reorder = slice != 0 && width > slice;
+  unsigned partial = reorder ? width % slice : 0;
+  unsigned resultWidth = width <= groupLimit ? width : sourceWidth;
+
+  if (isa<sim::LogicType>(packed.getType())) {
+    if (!reorder && (sourceLow == 0 || width <= groupLimit))
+      return extractBitStreamWindow(builder, location, packed, sourceLow,
+                                    width);
+
+    SmallVector<Value> blocks;
+    // Preserve the original packed type if a narrowed prefix would introduce
+    // a new wide type. Supply known zeros above the consumed prefix.
+    for (unsigned padding = resultWidth - width; padding != 0;) {
+      unsigned size = std::min(padding, groupLimit);
+      auto zeroType = builder.getIntegerType(size);
+      blocks.push_back(sim::SimLogicConstantOp::create(
+          builder, location, sim::LogicType::get(builder.getContext(), size),
+          builder.getIntegerAttr(zeroType, 0),
+          builder.getIntegerAttr(zeroType, 0)));
+      padding -= size;
+    }
+    auto appendWindow = [&](unsigned low, unsigned size) {
+      while (size) {
+        unsigned chunkWidth = std::min(size, groupLimit);
+        size -= chunkWidth;
+        blocks.push_back(extractBitStreamWindow(
+            builder, location, packed, sourceLow + low + size, chunkWidth));
+      }
+    };
+    if (reorder) {
+      appendWindow(0, partial);
+      for (unsigned low = partial; low < width; low += slice)
+        appendWindow(low, slice);
+    } else {
+      appendWindow(0, width);
+    }
+    return sim::SimLogicConcatOp::create(
+        builder, location,
+        sim::LogicType::get(builder.getContext(), resultWidth), blocks);
+  }
+
+  if (!reorder)
+    return extractBitStreamWindow(builder, location, packed, sourceLow,
+                                  resultWidth);
+
+  auto resultType = builder.getIntegerType(resultWidth);
+  Value result = arith::ConstantOp::create(
+      builder, location, resultType, builder.getIntegerAttr(resultType, 0));
+  unsigned remaining = width;
+  auto append = [&](Value chunk) {
+    unsigned chunkWidth = cast<IntegerType>(chunk.getType()).getWidth();
+    remaining -= chunkWidth;
+    if (chunk.getType() != resultType)
+      chunk = arith::ExtUIOp::create(builder, location, resultType, chunk);
+    if (remaining) {
+      Value amount = arith::ConstantOp::create(
+          builder, location, resultType,
+          builder.getIntegerAttr(resultType, remaining));
+      chunk = arith::ShLIOp::create(builder, location, chunk, amount);
+    }
+    result = arith::OrIOp::create(builder, location, result, chunk);
+  };
+
+  // Limit newly constructed integer types to 128 bits. Assemble wide results
+  // in the source type. Copy a block that exceeds the group limit from most to
+  // least significant so that its internal bit order is preserved.
+  auto appendWindow = [&](unsigned low, unsigned size) {
+    while (size) {
+      unsigned chunkWidth = std::min(size, groupLimit);
+      size -= chunkWidth;
+      append(extractBitStreamWindow(builder, location, packed,
+                                    sourceLow + low + size, chunkWidth));
+    }
+  };
+  appendWindow(0, partial);
+  for (unsigned low = partial; low < width;) {
+    if (slice > groupLimit) {
+      appendWindow(low, slice);
+      low += slice;
+      continue;
+    }
+
+    // Power-of-two group sizes allow parallel block swaps inside each group.
+    unsigned availableBlocks =
+        std::min((width - low) / slice, groupLimit / slice);
+    unsigned groupBlocks = 1U << llvm::Log2_32(availableBlocks);
+    unsigned groupWidth = groupBlocks * slice;
+    Value blocks = extractBitStreamWindow(builder, location, packed,
+                                          sourceLow + low, groupWidth);
+    auto groupType = cast<IntegerType>(blocks.getType());
+    auto integerConstant = [&](const APInt &value) -> Value {
+      return arith::ConstantOp::create(
+          builder, location, groupType,
+          builder.getIntegerAttr(groupType, value));
+    };
+    for (unsigned distance = slice; distance < groupWidth; distance *= 2) {
+      APInt mask = APInt::getSplat(
+          groupWidth, APInt::getLowBitsSet(2 * distance, distance));
+      Value amount = integerConstant(APInt(groupWidth, distance));
+      Value maskValue = integerConstant(mask);
+      Value lower = arith::AndIOp::create(builder, location, blocks, maskValue);
+      Value upper = arith::AndIOp::create(
+          builder, location,
+          arith::ShRUIOp::create(builder, location, blocks, amount), maskValue);
+      blocks = arith::OrIOp::create(
+          builder, location,
+          arith::ShLIOp::create(builder, location, lower, amount), upper);
+    }
+    append(blocks);
+    low += groupWidth;
+  }
+  return result;
+}
+
 FailureOr<Value> UnitLowering::unflattenBitStreamValue(Value packed,
                                                        uint64_t &highBit,
                                                        Type type,
@@ -3859,28 +4004,8 @@ FailureOr<Value> UnitLowering::unflattenBitStreamValue(Value packed,
                  << "streaming assignment target has no bit-stream window",
              failure();
     highBit -= width;
-    Type windowType =
-        isa<sim::LogicType>(packed.getType())
-            ? Type(sim::LogicType::get(function.getContext(), width))
-            : Type(IntegerType::get(function.getContext(), width));
-    Value window;
-    if (isa<sim::LogicType>(packed.getType())) {
-      window = sim::SimLogicExtractOp::create(builder, location, windowType,
-                                              packed, highBit);
-    } else {
-      auto full = cast<IntegerType>(packed.getType());
-      Value shifted = packed;
-      if (highBit) {
-        Value amount = arith::ConstantOp::create(
-            builder, location, full, builder.getIntegerAttr(full, highBit));
-        shifted = arith::ShRUIOp::create(builder, location, packed, amount);
-      }
-      window =
-          width == full.getWidth()
-              ? shifted
-              : arith::TruncIOp::create(builder, location, windowType, shifted)
-                    .getResult();
-    }
+    Value window =
+        extractBitStreamWindow(builder, location, packed, highBit, width);
     SmallVector<int64_t> encoded;
     encoded.reserve(plan->size());
     llvm::transform(*plan, std::back_inserter(encoded),
@@ -3897,27 +4022,8 @@ FailureOr<Value> UnitLowering::unflattenBitStreamValue(Value packed,
                  << "streaming assignment target has no bit-stream window",
              failure();
     highBit -= *width;
-    Value window;
-    if (isa<sim::LogicType>(packed.getType())) {
-      window = sim::SimLogicExtractOp::create(
-          builder, location, sim::LogicType::get(function.getContext(), *width),
-          packed, highBit);
-    } else {
-      auto full = cast<IntegerType>(packed.getType());
-      Value shifted = packed;
-      if (highBit) {
-        Value amount = arith::ConstantOp::create(
-            builder, location, full, builder.getIntegerAttr(full, highBit));
-        shifted = arith::ShRUIOp::create(builder, location, packed, amount);
-      }
-      window =
-          *width == full.getWidth()
-              ? shifted
-              : arith::TruncIOp::create(
-                    builder, location,
-                    IntegerType::get(function.getContext(), *width), shifted)
-                    .getResult();
-    }
+    Value window =
+        extractBitStreamWindow(builder, location, packed, highBit, *width);
     FailureOr<Value> converted = convert(window, scalarType, false, location);
     if (failed(converted))
       return failure();
@@ -3965,19 +4071,6 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
     Operation *withRange = withFlag ? inventory[nextChild++] : nullptr;
     targets.emplace_back(target, withRange);
   }
-
-  bool fourState = streamContainsFourState(source.getType());
-  FailureOr<Value> generic = createBitStream(fourState, location);
-  if (failed(generic))
-    return failure();
-  Value zero = arith::ConstantOp::create(
-      builder, location, builder.getI64Type(), builder.getI64IntegerAttr(0));
-  Value one = arith::ConstantOp::create(builder, location, builder.getI64Type(),
-                                        builder.getI64IntegerAttr(1));
-  if (failed(appendToBitStream(source, *generic, zero, fourState, location)))
-    return failure();
-  Value sourceSize = sim::SimContainerSizeOp::create(
-      builder, location, builder.getI64Type(), *generic);
 
   struct TargetInfo {
     Operation *node;
@@ -4037,6 +4130,53 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
                      elementWidth.value_or(0)});
   }
 
+  bool everyTargetFixed = llvm::all_of(infos, [](const TargetInfo &info) {
+    return info.fixedWidth.has_value();
+  });
+  bool hasRange = llvm::any_of(
+      infos, [](const TargetInfo &info) { return info.withRange; });
+  if (everyTargetFixed && fixedWidth > std::numeric_limits<unsigned>::max())
+    return emitError(location)
+               << "fixed streaming assignment width is not representable",
+           failure();
+
+  std::optional<unsigned> sourceWidth = sim::getPackedWidth(source.getType());
+  if (everyTargetFixed && !hasRange &&
+      sim::getPackedScalarType(source.getType()) && sourceWidth &&
+      fixedWidth <= *sourceWidth) {
+    FailureOr<Value> packed = toPackedScalar(source, location);
+    if (failed(packed))
+      return failure();
+    // The consumed window is known at compile time. Keep it in packed form all
+    // the way to the target instead of allocating one queue element per bit.
+    unsigned slice = std::min<uint64_t>(destination.getSliceSize(), fixedWidth);
+    Value reordered =
+        unpackPackedStream(builder, location, *packed, fixedWidth, slice);
+    uint64_t highBit = fixedWidth;
+    for (const TargetInfo &info : infos) {
+      Location targetLocation = getSemanticLocation(info.node);
+      FailureOr<Value> value = unflattenBitStreamValue(
+          reordered, highBit, info.type, targetLocation);
+      if (failed(value) ||
+          failed(writeLValue(info.node, *value, false, false, targetLocation)))
+        return failure();
+    }
+    return source;
+  }
+
+  bool fourState = streamContainsFourState(source.getType());
+  FailureOr<Value> generic = createBitStream(fourState, location);
+  if (failed(generic))
+    return failure();
+  Value zero = arith::ConstantOp::create(
+      builder, location, builder.getI64Type(), builder.getI64IntegerAttr(0));
+  Value one = arith::ConstantOp::create(builder, location, builder.getI64Type(),
+                                        builder.getI64IntegerAttr(1));
+  if (failed(appendToBitStream(source, *generic, zero, fourState, location)))
+    return failure();
+  Value sourceSize = sim::SimContainerSizeOp::create(
+      builder, location, builder.getI64Type(), *generic);
+
   auto i64Constant = [&](uint64_t value) -> Value {
     return arith::ConstantOp::create(builder, location, builder.getI64Type(),
                                      builder.getI64IntegerAttr(value));
@@ -4070,13 +4210,6 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
   // would hand a left-to-right stream the source's rightmost bits. Targets
   // that include a dynamic container consume the whole source (11.4.14.4's
   // greedy resize), so there is nothing to leave behind there.
-  bool everyTargetFixed = llvm::all_of(infos, [](const TargetInfo &info) {
-    return info.fixedWidth.has_value();
-  });
-  if (everyTargetFixed && fixedWidth > std::numeric_limits<unsigned>::max())
-    return emitError(location)
-               << "fixed streaming assignment width is not representable",
-           failure();
   FailureOr<Value> reordered = reorderBitStream(
       *generic, destination.getSliceSize(), StreamOperation::Unpack, location,
       everyTargetFixed ? i64Constant(fixedWidth) : Value{});
@@ -4085,9 +4218,7 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
 
   Value fixedPacked;
   uint64_t fixedHighBit = fixedWidth;
-  if (everyTargetFixed && llvm::none_of(infos, [](const TargetInfo &info) {
-        return info.withRange;
-      })) {
+  if (everyTargetFixed && !hasRange) {
     Type packedType =
         fourState ? Type(sim::LogicType::get(function.getContext(), fixedWidth))
                   : Type(IntegerType::get(function.getContext(), fixedWidth));

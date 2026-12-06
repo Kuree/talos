@@ -34,7 +34,10 @@ module {
   }
 }
 
-// The export reads only the leading six bits. Truncation must not synthesize a
-// loop that deletes each unused bit from the internal queue.
-// CHECK-NOT: simulation.queue.delete
-// CHECK: simulation.container.export_bitstream %{{.*}} -> !simulation.logic<6>
+// The leading six bits are the window starting at bit two of the packed source.
+// CHECK-LABEL: simulation.func private @unit_0
+// CHECK-NOT: simulation.container.
+// CHECK: %[[PACKED:.*]] = simulation.packed.flatten {{.*}} -> !simulation.logic<8>
+// CHECK-NEXT: %[[PREFIX:.*]] = simulation.logic.extract %[[PACKED]] from 2 : !simulation.logic<8> -> !simulation.logic<6>
+// CHECK-NEXT: %[[VALUE:.*]] = simulation.aggregate.import_bitstream %[[PREFIX]]
+// CHECK-NEXT: simulation.ref.store %[[VALUE]]

@@ -44,14 +44,20 @@ module {
   }
 }
 
-// The reordering is bounded by the target's six-bit bit-stream width, not by
-// the size of the eight-bit source stream.
-// CHECK: %[[WIDTH:.*]] = arith.constant 6 : i64
-// CHECK: arith.cmpi ult, %{{.*}}, %[[WIDTH]]
+// The six leading source bits are concatenated from low to high.
+// CHECK-LABEL: simulation.func private @unit_0
+// CHECK: %[[PACKED:.*]] = simulation.packed.flatten {{.*}} -> !simulation.logic<8>
+// CHECK-NEXT: %[[BIT2:.*]] = simulation.logic.extract %[[PACKED]] from 2 : !simulation.logic<8> -> !simulation.logic<1>
+// CHECK-NEXT: %[[BIT3:.*]] = simulation.logic.extract %[[PACKED]] from 3 : !simulation.logic<8> -> !simulation.logic<1>
+// CHECK-NEXT: %[[BIT4:.*]] = simulation.logic.extract %[[PACKED]] from 4 : !simulation.logic<8> -> !simulation.logic<1>
+// CHECK-NEXT: %[[BIT5:.*]] = simulation.logic.extract %[[PACKED]] from 5 : !simulation.logic<8> -> !simulation.logic<1>
+// CHECK-NEXT: %[[BIT6:.*]] = simulation.logic.extract %[[PACKED]] from 6 : !simulation.logic<8> -> !simulation.logic<1>
+// CHECK-NEXT: %[[BIT7:.*]] = simulation.logic.extract %[[PACKED]] from 7 : !simulation.logic<8> -> !simulation.logic<1>
+// CHECK-NEXT: %[[REVERSED:.*]] = simulation.logic.concat %[[BIT2]], %[[BIT3]], %[[BIT4]], %[[BIT5]], %[[BIT6]], %[[BIT7]] {{.*}} -> !simulation.logic<6>
 
 // The fixed aggregate is imported through one compact repeat-aware plan. This
 // keeps wide target lowering independent of its element count.
-// CHECK-COUNT-1: simulation.aggregate.import_bitstream
+// CHECK-COUNT-1: simulation.aggregate.import_bitstream %[[REVERSED]]
 // CHECK-SAME: plan [5407724624, 2, 6, 6, 4294967298, 0, 3, 2, 2, 2,
 // CHECK-SAME: 3, 0, 2, 0, 0, 2]
 // CHECK-SAME: -> !simulation.unpacked_array<0 : 2 x !simulation.packed_array<1 : 0 x !simulation.logic<1>>>
