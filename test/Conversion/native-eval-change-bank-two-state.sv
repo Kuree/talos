@@ -1,5 +1,6 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval sim-opt-level=3' --mlir-print-ir-after=materialize-native-processes -o /dev/null 2>&1 | FileCheck %s --check-prefix=FOUR
-// RUN: talos -emit-slang %s | talos-opt '--test-talos-set-module-attributes=attrs="{native.two_state}"' --test-talos-native-backend='scheduler=eval sim-opt-level=3' --mlir-print-ir-after=materialize-native-processes -o /dev/null 2>&1 | FileCheck %s --check-prefix=TWO --implicit-check-not=change_bank_0.unknown
+// RUN: talos -emit-slang %s -o %t.slang.mlir
+// RUN: talos-opt %t.slang.mlir --test-talos-native-backend='scheduler=eval sim-opt-level=3' --mlir-print-ir-after=materialize-native-processes -o /dev/null 2>&1 | FileCheck %s --check-prefix=FOUR
+// RUN: talos-opt %t.slang.mlir '--test-talos-set-module-attributes=attrs="{native.two_state}"' --test-talos-native-backend='scheduler=eval sim-opt-level=3' --mlir-print-ir-after=materialize-native-processes -o /dev/null 2>&1 | FileCheck %s --check-prefix=TWO --implicit-check-not=change_bank_0.unknown
 
 // Two nonblocking assignments to all of a wide root whose watchers wait only
 // for a change stage the complete value in a whole-value change bank (IEEE
