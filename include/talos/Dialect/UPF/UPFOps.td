@@ -20,6 +20,14 @@ def UPFSupplyCorrelationOp : Op<UPFDialect, "supply_correlation", [
   let assemblyFormat = "$supplies attr-dict";
   let hasVerifier = 1;
 }
+def UPFStateGroupOp : Op<UPFDialect, "state_group", [Symbol,
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
+  let summary = "scoped catalog of joint power states (IEEE 1801 6.21)";
+  let arguments = (ins SymbolNameAttr:$sym_name, UPFGroupStateArrayAttr:$states,
+      DefaultValuedAttr<BoolAttr, "false">:$complete);
+  let assemblyFormat = "$sym_name $states prop-dict attr-dict";
+  let hasVerifier = 1;
+}
 def UPFStateTransitionsOp : Op<UPFDialect, "state_transitions", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
   let summary = "named transitions for a supply-set power-state catalog";

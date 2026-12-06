@@ -544,6 +544,78 @@ PowerStateAttr::verify(llvm::function_ref<mlir::InFlightDiagnostic()> error,
     return error() << "predefined ON/OFF simstates are fixed NORMAL/CORRUPT";
   return mlir::success();
 }
+mlir::LogicalResult
+StateReferenceAttr::verify(llvm::function_ref<mlir::InFlightDiagnostic()> error,
+                           mlir::FlatSymbolRefAttr object,
+                           mlir::StringAttr state) {
+  if (!object || object.getValue().empty() || !state ||
+      state.getValue().empty())
+    return error() << "power-state reference requires an object and a state";
+  return mlir::success();
+}
+
+mlir::LogicalResult
+GroupStateAttr::verify(llvm::function_ref<mlir::InFlightDiagnostic()> error,
+                       mlir::StringAttr name, StateLogicAttr condition,
+                       bool illegal) {
+  if (!name || name.getValue().empty() || name.getValue().contains('.') ||
+      name.getValue() == "ERROR" || name.getValue() == "UNDEFINED")
+    return error() << "group power state requires a supported simple name";
+  return mlir::success();
+}
+
+mlir::LogicalResult UPFStateGroupOp::verify() {
+  llvm::StringSet<> names;
+  size_t tokens = 0;
+  for (auto row : getStates().getAsRange<GroupStateAttr>()) {
+    if (!names.insert(row.getName().getValue()).second)
+      return emitOpError("duplicate group power-state name");
+    if (auto condition = row.getCondition())
+      tokens += condition.getTokens().size();
+  }
+  if (names.size() > 256 || tokens > 65536)
+    return emitOpError("group catalog exceeds 256 states or 65536 tokens");
+  return mlir::success();
+}
+
+mlir::LogicalResult
+UPFStateGroupOp::verifySymbolUses(mlir::SymbolTableCollection &symbols) {
+  for (auto row : getStates().getAsRange<GroupStateAttr>()) {
+    if (!row.getCondition())
+      continue;
+    for (auto attr : row.getCondition().getTokens()) {
+      auto ref = mlir::dyn_cast<StateReferenceAttr>(attr);
+      if (!ref)
+        continue;
+      auto target = symbols.lookupNearestSymbolFrom(*this, ref.getObject());
+      auto set = mlir::dyn_cast_or_null<UPFSupplySetOp>(target);
+      auto group = mlir::dyn_cast_or_null<UPFStateGroupOp>(target);
+      if (!set && !group)
+        return emitOpError(
+                   "requires a supply set or group for state reference ")
+               << ref.getObject();
+      auto state = ref.getState();
+      if (state.getValue() == "ERROR" || state.getValue() == "UNDEFINED")
+        continue;
+      if (set && (state.getValue() == "ON" || state.getValue() == "OFF"))
+        continue;
+      if (set && set.getStatesAttr() &&
+          llvm::any_of(
+              set.getStatesAttr().getAsRange<PowerStateAttr>(),
+              [&](auto candidate) { return candidate.getName() == state; }))
+        continue;
+      if (group && llvm::any_of(group.getStates().getAsRange<GroupStateAttr>(),
+                                [&](auto candidate) {
+                                  return candidate.getName() == state;
+                                }))
+        continue;
+      return emitOpError("references unknown power state ")
+             << state << " of " << ref.getObject();
+    }
+  }
+  return mlir::success();
+}
+
 mlir::LogicalResult UPFSupplyOp::verify() {
   // 6.50/9.7.1: anonymous verification retention supplies are sources with
   // fixed FULL_ON values, distinct from a switch's computed output root.
@@ -1246,9 +1318,9 @@ mlir::LogicalResult ExpressionTokenAttr::verify(
   return mlir::success();
 }
 
-mlir::LogicalResult
-ExpressionAttr::verify(llvm::function_ref<mlir::InFlightDiagnostic()> emitError,
-                       mlir::ArrayAttr tokens) {
+static mlir::LogicalResult
+verifyExpression(llvm::function_ref<mlir::InFlightDiagnostic()> emitError,
+                 mlir::ArrayAttr tokens, bool allowStateReferences) {
   // IEEE 1801-2018 5.4: preserve the expression and every referenced object,
   // including operands masked by constants (the unknown rule in 6.22).
   if (!tokens || tokens.empty() || tokens.size() > 4096)
@@ -1259,6 +1331,10 @@ ExpressionAttr::verify(llvm::function_ref<mlir::InFlightDiagnostic()> emitError,
   };
   llvm::SmallVector<State> stack;
   for (auto attribute : tokens) {
+    if (allowStateReferences && mlir::isa<StateReferenceAttr>(attribute)) {
+      stack.push_back({1, 1, true});
+      continue;
+    }
     auto token = mlir::dyn_cast<ExpressionTokenAttr>(attribute);
     if (!token)
       return emitError() << "expression contains a non-token attribute";
@@ -1311,5 +1387,15 @@ ExpressionAttr::verify(llvm::function_ref<mlir::InFlightDiagnostic()> emitError,
   if (!stack.back().boolean)
     return emitError() << "wide Boolean value requires an explicit comparison";
   return mlir::success();
+}
+mlir::LogicalResult
+ExpressionAttr::verify(llvm::function_ref<mlir::InFlightDiagnostic()> emitError,
+                       mlir::ArrayAttr tokens) {
+  return verifyExpression(emitError, tokens, /*allowStateReferences=*/false);
+}
+mlir::LogicalResult
+StateLogicAttr::verify(llvm::function_ref<mlir::InFlightDiagnostic()> emitError,
+                       mlir::ArrayAttr tokens) {
+  return verifyExpression(emitError, tokens, /*allowStateReferences=*/true);
 }
 } // namespace talos::upf

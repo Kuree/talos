@@ -49,6 +49,29 @@ def UPFExpressionAttr : UPFAttr<"Expression", "expression"> {
   let assemblyFormat = "`<` $tokens `>`";
   let genVerifyDecl = 1;
 }
+def UPFStateReferenceAttr : UPFAttr<"StateReference", "state_reference"> {
+  let summary = "active power state of a resolved UPF object (1801 6.5.2)";
+  let parameters = (ins "::mlir::FlatSymbolRefAttr":$object,
+      "::mlir::StringAttr":$state);
+  let assemblyFormat = "`<` $object `,` $state `>`";
+  let genVerifyDecl = 1;
+}
+def UPFStateLogicAttr : UPFAttr<"StateLogic", "state_logic"> {
+  let summary = "postfix power-state predicate with HDL and state operands";
+  let parameters = (ins "::mlir::ArrayAttr":$tokens);
+  let assemblyFormat = "`<` $tokens `>`";
+  let genVerifyDecl = 1;
+}
+def UPFGroupStateAttr : UPFAttr<"GroupState", "group_state"> {
+  let summary = "named power state of a group (1801 6.21)";
+  let parameters = (ins "::mlir::StringAttr":$name,
+      OptionalParameter<"::talos::upf::StateLogicAttr">:$condition,
+      DefaultValuedParameter<"bool", "false">:$illegal);
+  let assemblyFormat = "`<` struct(params) `>`";
+  let genVerifyDecl = 1;
+}
+def UPFGroupStateArrayAttr : TypedArrayAttrBase<UPFGroupStateAttr,
+    "UPF power-state group rows">;
 def UPFRetentionElementAttr : UPFAttr<"RetentionElement", "retention_element"> {
   let summary = "resolved retention selector with precedence provenance (1801 5.7.3)";
   let parameters = (ins "::mlir::StringAttr":$path,

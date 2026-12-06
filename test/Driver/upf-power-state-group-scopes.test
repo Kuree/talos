@@ -1,0 +1,65 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: not %talos --top=top --upf %t/outside.upf -emit-sim %t/design.sv -o %t/outside.mlir 2>&1 | FileCheck %s --check-prefix=OUTSIDE
+# RUN: not %talos --top=top --upf %t/domain.upf -emit-sim %t/design.sv -o %t/domain.mlir 2>&1 | FileCheck %s --check-prefix=DOMAIN
+# RUN: not %talos --top=top --upf %t/update.upf -emit-sim %t/design.sv -o %t/update.mlir 2>&1 | FileCheck %s --check-prefix=UPDATE
+# RUN: %talos --top=top --upf %t/nested.upf -O1 %t/design.sv -o %t/group
+# RUN: not %t/group 2>&1 | FileCheck %s --check-prefix=NESTED
+
+# IEEE 1801-2018 6.21 (upf.txt:7253-7268) allows a group's own scope and
+# its descendants. Section 6.5.1 (upf.txt:5052-5053) requires the original
+# execution scope for an update. Domain state catalogs remain unsupported.
+# OUTSIDE: power-state group reference is outside its scope: /ROOT
+# DOMAIN: domain power-state references are not implemented: PD
+# UPDATE: power-state updates must use the original execution scope
+# NESTED-NOT: illegal power state
+# NESTED: before=0
+# NESTED-NEXT: UPF power state group /top/u/G: illegal power state ACTIVE
+# NESTED-NEXT: after=1
+# NESTED-NOT: illegal power state
+
+#--- design.sv
+module leaf;
+endmodule
+module sub;
+  leaf dut();
+endmodule
+module top;
+  import UPF::*;
+  localparam int STDERR = 32'h8000_0002;
+  sub u();
+  initial begin
+    #1 $fdisplay(STDERR, "before=%0d", get_supply_state(get_supply_value("/top/u/dut/INNER.power")));
+    void'(supply_on("/top/u/dut/INNER.power", 0.8));
+    void'(supply_on("/top/u/dut/INNER.ground", 0.0));
+    #1 $fdisplay(STDERR, "after=%0d", get_supply_state(get_supply_value("/top/u/dut/INNER.power")));
+    $finish;
+  end
+endmodule
+
+#--- outside.upf
+create_supply_set ROOT
+set_scope u
+create_power_state_group G
+add_power_state -group G -state {ACTIVE -logic_expr {/ROOT == ON}}
+
+#--- domain.upf
+create_supply_set SS
+create_power_domain PD -elements u -supply {primary SS}
+create_power_state_group G
+add_power_state -group G -state {ACTIVE -logic_expr {PD == ON}}
+
+#--- update.upf
+create_power_state_group G
+add_power_state -group G -state {ACTIVE -logic_expr {1}}
+set_scope u
+add_power_state -group /G -update -state {ACTIVE -illegal}
+
+#--- nested.upf
+set_scope u
+create_power_state_group G
+set_scope dut
+create_supply_set INNER
+add_power_state INNER -state {ON -supply_expr {power == FULL_ON && ground == FULL_ON}}
+set_scope ..
+add_power_state -group G -state {ACTIVE -logic_expr {dut/INNER == ON} -illegal}

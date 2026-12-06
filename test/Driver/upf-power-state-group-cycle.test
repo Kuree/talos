@@ -1,0 +1,17 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: not %talos --top=top --upf %t/cycle.upf -emit-sim %t/design.sv -o %t/sim.mlir 2>&1 | FileCheck %s
+
+# IEEE 1801-2018 6.5.6(q) (upf.txt:5410-5411) forbids indirect references to
+# the same active state. Two groups are legal until their dependencies cycle.
+# CHECK: upf.state_group{{.*}}cyclic power-state definition of "ACTIVE"
+
+#--- design.sv
+module top;
+endmodule
+
+#--- cycle.upf
+create_power_state_group A
+create_power_state_group B
+add_power_state -group A -state {ACTIVE -logic_expr {B == ACTIVE}}
+add_power_state -group B -state {ACTIVE -logic_expr {A == ACTIVE}}

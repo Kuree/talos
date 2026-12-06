@@ -1,0 +1,39 @@
+// RUN: %split-file %s %t
+// RUN: talos-opt %t/valid.mlir | talos-opt | FileCheck %s
+// RUN: talos-opt --split-input-file --verify-diagnostics %t/invalid.mlir
+// IEEE 1801-2018 6.5.2(d) (upf.txt:5171-5174) and 6.21 (7253-7272):
+// group states preserve the referenced object's identity and active state.
+// CHECK: upf.state_group @base
+// CHECK-SAME: name = "READY"
+// CHECK: upf.state_group @joint
+// CHECK-SAME: name = "ACTIVE"
+// CHECK-SAME: #upf.state_reference<@base, "READY">
+// CHECK-SAME: illegal = true
+// CHECK-SAME: complete = true
+
+//--- valid.mlir
+#yes = #upf.state_logic<[#upf.token<opcode = constant, value = true, unknown = false>]>
+#active = #upf.state_logic<[#upf.state_reference<@base, "READY">]>
+module {
+  upf.state_group @base [#upf.group_state<name = "READY", condition = #yes>]
+  upf.state_group @joint [#upf.group_state<name = "ACTIVE", condition = #active, illegal = true>] <{complete = true}>
+}
+
+//--- invalid.mlir
+#bad = #upf.state_logic<[#upf.state_reference<@unknown, "READY">]>
+module {
+  // expected-error @+1 {{requires a supply set or group for state reference @unknown}}
+  upf.state_group @joint [#upf.group_state<name = "ACTIVE", condition = #bad>]
+}
+// -----
+#bad = #upf.state_logic<[#upf.state_reference<@base, "READY">]>
+module {
+  upf.state_group @base []
+  // expected-error @+1 {{references unknown power state "READY" of @base}}
+  upf.state_group @joint [#upf.group_state<name = "ACTIVE", condition = #bad>]
+}
+// -----
+module {
+  // expected-error @+1 {{duplicate group power-state name}}
+  upf.state_group @base [#upf.group_state<name = "READY">, #upf.group_state<name = "READY">]
+}

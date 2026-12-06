@@ -5,6 +5,7 @@
 #include "OrdinaryWrites.h"
 #include "PortSupply.h"
 #include "PowerState.h"
+#include "PowerStateGroup.h"
 #include "PublicationCallback.h"
 #include "ReferenceWindow.h"
 #include "Retention.h"
@@ -726,7 +727,8 @@ struct Lowering {
     // corruption owner merely because they remain in source inventory.
     SmallVector<Attribute> attributes;
     for (Operation &op : design->getParentOp()->getRegion(0).front())
-      if (isa<upf::UPFDomainOp, upf::UPFSupplySetOp>(op)) {
+      if (isa<upf::UPFDomainOp, upf::UPFSupplySetOp, upf::UPFStateGroupOp>(
+              op)) {
         for (auto attr : op.getAttrs())
           attributes.push_back(attr.getValue());
         if (auto domain = dyn_cast<upf::UPFDomainOp>(op))
@@ -1149,6 +1151,19 @@ struct Lowering {
     }
   }
 
+  void spawnPowerStateMonitor(Location loc, sim::SimFuncOp monitor) {
+    Operation *first = root.getBody().front().getTerminator();
+    for (auto &op : root.getBody().front())
+      if (isa<sim::SimSpawnOp>(op)) {
+        first = &op;
+        break;
+      }
+    builder.setInsertionPoint(first);
+    sim::SimSpawnOp::create(builder, loc, monitor.getSymNameAttr(),
+                            ValueRange{root.getArgument(0)}, ArrayAttr{},
+                            ArrayAttr{});
+  }
+
   LogicalResult monitorStates(ArrayRef<upf::UPFSupplySetOp> sets,
                               ArrayRef<upf::UPFStateTransitionsOp> transitions) {
     llvm::StringMap<upf::UPFStateTransitionsOp> bySet;
@@ -1253,16 +1268,7 @@ struct Lowering {
             builder.getDenseI32ArrayAttr(
                 SmallVector<int32_t>(watched.size(), 0)),
             schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, loop);
-      Operation *first = root.getBody().front().getTerminator();
-      for (auto &op : root.getBody().front())
-        if (isa<sim::SimSpawnOp>(op)) {
-          first = &op;
-          break;
-        }
-      builder.setInsertionPoint(first);
-      sim::SimSpawnOp::create(builder, loc, monitor.getSymNameAttr(),
-                              ValueRange{root.getArgument(0)}, ArrayAttr{},
-                              ArrayAttr{});
+      spawnPowerStateMonitor(loc, monitor);
     }
     return success();
   }
@@ -2596,6 +2602,8 @@ struct ElaborateUPFPass
         getOperation().getOps<upf::UPFSupplyOp>());
     SmallVector<upf::UPFSupplySetOp> sets(
         getOperation().getOps<upf::UPFSupplySetOp>());
+    SmallVector<upf::UPFStateGroupOp> groups(
+        getOperation().getOps<upf::UPFStateGroupOp>());
     SmallVector<upf::UPFCompositeDomainOp> composites(
         getOperation().getOps<upf::UPFCompositeDomainOp>());
     SmallVector<upf::UPFHierarchyOp> hierarchies(
@@ -2616,10 +2624,10 @@ struct ElaborateUPFPass
                       upf::UPFPortBindingOp, upf::UPFPortValueOp>(op);
     });
     if (domains.empty() && composites.empty() && supplies.empty() &&
-        sets.empty() && equivalences.empty() && hierarchies.empty() &&
-        retentionElements.empty() && modelAttributes.empty() &&
-        designAttributes.empty() && portAttributes.empty() &&
-        contexts.empty() && !accesses) {
+        sets.empty() && groups.empty() && equivalences.empty() &&
+        hierarchies.empty() && retentionElements.empty() &&
+        modelAttributes.empty() && designAttributes.empty() &&
+        portAttributes.empty() && contexts.empty() && !accesses) {
       getOperation()->removeAttr(upf::partialOnTranslationName);
       return;
     }
@@ -2753,6 +2761,30 @@ struct ElaborateUPFPass
       signalPassFailure();
       return;
     }
+    auto readSupply = [&](Location loc, Value context, FlatSymbolRefAttr ref) {
+      return lowering.readSupply(loc, context,
+                                 lowering.supplies.lookup(ref.getValue()));
+    };
+    auto supplyDependencies = [&](FlatSymbolRefAttr ref) {
+      return lowering.supplyInputs(lowering.supplies.lookup(ref.getValue()));
+    };
+    auto createMonitor = [&](Location loc, StringRef name) {
+      auto context = sim::ContextType::get(&getContext());
+      auto monitor =
+          lowering.function(loc, (Twine("__upf_group.") + name).str(),
+                            {context}, sim::EntryKind::Always);
+      sim::mark<sim::metadata::PowerMonitor>(monitor);
+      lowering.spawnPowerStateMonitor(loc, monitor);
+      return monitor;
+    };
+    if (failed(lowerPowerStateGroups(
+            groups, {lowering.builder, lowering.descriptors, readSupply,
+                     supplyDependencies, createMonitor}))) {
+      signalPassFailure();
+      return;
+    }
+    for (auto group : groups)
+      group.erase();
     for (auto composite : composites)
       composite.erase();
     for (auto hierarchy : hierarchies)

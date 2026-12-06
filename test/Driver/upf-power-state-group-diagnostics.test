@@ -1,0 +1,40 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/group
+# RUN: not %t/group 2>&1 | FileCheck %s
+
+# IEEE 1801-2018 6.21 (upf.txt:7288-7292): independent fundamental states
+# must be exclusive, and a complete group must have an active legal state.
+# CHECK-NOT: UPF power state group
+# CHECK: one=10
+# CHECK-NEXT: UPF power state group /top/policy: overlapping power states
+# CHECK-NEXT: overlap=11
+# CHECK-NEXT: switched=01
+# CHECK-NEXT: UPF power state group /top/policy: no legal power state is active in the complete group
+# CHECK-NEXT: absent=00
+# CHECK-NOT: UPF power state group
+
+#--- design.sv
+module top;
+  localparam int STDERR = 32'h8000_0002;
+  logic first = 1, second = 0;
+  initial begin
+    #1 $fdisplay(STDERR, "one=%b%b", first, second);
+    second = 1;
+    #1 $fdisplay(STDERR, "overlap=%b%b", first, second);
+    first = 0;
+    #1 $fdisplay(STDERR, "switched=%b%b", first, second);
+    second = 0;
+    #1 $fdisplay(STDERR, "absent=%b%b", first, second);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_power_state_group policy
+add_power_state policy -state {FIRST -logic_expr {first}}
+if {![catch {add_power_state policy -update -complete -state {EXTRA -logic_expr {second}} -state {BROKEN -simstate NORMAL}} message] ||
+    $message ne {group power states do not support -simstate (IEEE 1801-2018 6.5.6)}} {
+  error "unexpected group update result: $message"
+}
+add_power_state policy -update -state {SECOND -logic_expr {second}} -complete

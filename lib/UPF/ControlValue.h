@@ -103,19 +103,35 @@ using Opcode = upf::ExpressionOpcode;
 struct Expression {
   struct Node {
     upf::ExpressionTokenAttr token;
+    upf::StateReferenceAttr state;
     unsigned left = 0, right = 0, width = 1;
     bool isSigned = false;
   };
   SmallVector<Node> nodes;
   llvm::SetVector<StringRef> controls;
   llvm::SetVector<upf::ExpressionTokenAttr> references;
-  Expression(upf::ExpressionAttr expression) {
-    if (!expression)
+  llvm::SetVector<upf::StateReferenceAttr> stateReferences;
+  using StateValue = llvm::function_ref<Value(upf::StateReferenceAttr)>;
+
+  Expression(upf::ExpressionAttr expression)
+      : Expression(expression ? expression.getTokens() : ArrayAttr{}) {}
+  explicit Expression(upf::StateLogicAttr expression)
+      : Expression(expression ? expression.getTokens() : ArrayAttr{}) {}
+
+private:
+  explicit Expression(ArrayAttr tokens) {
+    if (!tokens)
       return;
     SmallVector<unsigned> stack;
-    for (auto attr : expression.getTokens()) {
+    for (auto attr : tokens) {
+      if (auto state = dyn_cast<upf::StateReferenceAttr>(attr)) {
+        stateReferences.insert(state);
+        stack.push_back(nodes.size());
+        nodes.push_back(Node{{}, state});
+        continue;
+      }
       auto token = cast<upf::ExpressionTokenAttr>(attr);
-      Node node{token};
+      Node node{token, {}};
       switch (token.getOpcode()) {
       case Opcode::Control:
         controls.insert(token.getControl().getValue());
@@ -152,6 +168,8 @@ struct Expression {
       nodes.push_back(node);
     }
   }
+
+public:
   static Value reference(OpBuilder &b, Location loc, Value context,
                          const llvm::StringMap<Descriptor> &descriptors,
                          upf::ExpressionTokenAttr token) {
@@ -174,7 +192,8 @@ struct Expression {
   }
   Value emit(OpBuilder &b, Location loc, Value context,
              const llvm::StringMap<Descriptor> &descriptors, unsigned index,
-             unsigned width = 0, bool isSigned = false) const {
+             unsigned width = 0, bool isSigned = false,
+             StateValue stateValue = {}) const {
     const Node &node = nodes[index];
     if (!width) {
       width = node.width;
@@ -186,8 +205,14 @@ struct Expression {
         return value;
       return sim::SimLogicResizeOp::create(b, loc, type, value, sign);
     };
+    if (node.state) {
+      Value active = stateValue(node.state);
+      auto scalar = sim::LogicType::get(b.getContext(), 1);
+      Value value = sim::SimLogicFromBitsOp::create(b, loc, scalar, active);
+      return resize(value, false);
+    }
     auto child = [&](unsigned index, unsigned width = 0, bool sign = false) {
-      return emit(b, loc, context, descriptors, index, width, sign);
+      return emit(b, loc, context, descriptors, index, width, sign, stateValue);
     };
     switch (node.token.getOpcode()) {
     case Opcode::Control: {
@@ -224,17 +249,18 @@ struct Expression {
           node.token.getOpcode() == Opcode::BitAnd   ? sim::BinaryKind::And
           : node.token.getOpcode() == Opcode::BitXor ? sim::BinaryKind::Xor
                                                      : sim::BinaryKind::Or;
-      return sim::SimLogicBinaryOp::create(b, loc, type, kind,
-                                           child(node.left, width, isSigned),
-                                           child(node.right, width, isSigned));
+      Value left = child(node.left, width, isSigned);
+      Value right = child(node.right, width, isSigned);
+      return sim::SimLogicBinaryOp::create(b, loc, type, kind, left, right);
     }
     case Opcode::And:
     case Opcode::Or: {
       auto kind = node.token.getOpcode() == Opcode::And ? sim::LogicalKind::And
                                                         : sim::LogicalKind::Or;
+      Value left = child(node.left);
+      Value right = child(node.right);
       Value value = sim::SimLogicLogicalOp::create(
-          b, loc, sim::LogicType::get(b.getContext(), 1), kind,
-          child(node.left), child(node.right));
+          b, loc, sim::LogicType::get(b.getContext(), 1), kind, left, right);
       return resize(value, false);
     }
     default: {
@@ -264,17 +290,19 @@ struct Expression {
       default:
         llvm_unreachable("verified UPF expression opcode");
       }
+      Value left = child(node.left, operandWidth, sign);
+      Value right = child(node.right, operandWidth, sign);
       Value value = sim::SimLogicCompareOp::create(
-          b, loc, sim::LogicType::get(b.getContext(), 1), kind,
-          child(node.left, operandWidth, sign),
-          child(node.right, operandWidth, sign));
+          b, loc, sim::LogicType::get(b.getContext(), 1), kind, left, right);
       return resize(value, false);
     }
     }
   }
   Value predicate(OpBuilder &b, Location loc, Value context,
-                  const llvm::StringMap<Descriptor> &descriptors) const {
-    Value value = emit(b, loc, context, descriptors, nodes.size() - 1);
+                  const llvm::StringMap<Descriptor> &descriptors,
+                  StateValue stateValue = {}) const {
+    Value value = emit(b, loc, context, descriptors, nodes.size() - 1, 0, false,
+                       stateValue);
     unsigned width = cast<sim::LogicType>(value.getType()).getWidth();
     // IEEE 1801-2018 5.4 defines True as the known value 1, otherwise False.
     auto integer = b.getIntegerType(width);

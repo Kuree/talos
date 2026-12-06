@@ -1,0 +1,55 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/group
+# RUN: not %t/group 2>&1 | FileCheck %s
+
+# IEEE 1801-2018 6.21 (upf.txt:7253-7272,7284-7292): a group combines
+# states of other objects. Another group and an HDL control qualify the
+# illegal combination without changing the member domains' simstates.
+# CHECK-NOT: illegal power state
+# CHECK: first=1x
+# CHECK-NEXT: both-allowed=11
+# CHECK-NEXT: UPF power state group /top/policy: illegal power state CONFLICT
+# CHECK-NEXT: both-blocked=11
+# CHECK-NEXT: second=x1
+# CHECK-NOT: illegal power state
+
+#--- design.sv
+module leaf(output wire q);
+  assign q = 1'b1;
+endmodule
+module top;
+  import UPF::*;
+  localparam int STDERR = 32'h8000_0002;
+  wire first, second;
+  logic block_joint = 0;
+  leaf a(first), b(second);
+  initial begin
+    void'(supply_on("/top/A.power", 0.9));
+    void'(supply_on("/top/A.ground", 0.0));
+    void'(supply_on("/top/B.ground", 0.0));
+    #1 $fdisplay(STDERR, "first=%b%b", first, second);
+    void'(supply_on("/top/B.power", 0.7));
+    #1 $fdisplay(STDERR, "both-allowed=%b%b", first, second);
+    block_joint = 1;
+    #1 $fdisplay(STDERR, "both-blocked=%b%b", first, second);
+    void'(supply_off("/top/A.power"));
+    #1 $fdisplay(STDERR, "second=%b%b", first, second);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_set A
+create_supply_set B
+create_power_domain P -elements a -supply {primary A}
+create_power_domain Q -elements b -supply {primary B}
+create_power_state_group combinations
+add_power_state -group combinations -complete \
+  -state {NONE -logic_expr {A != ON && B != ON}} \
+  -state {FIRST -logic_expr {A == ON && B != ON}} \
+  -state {SECOND -logic_expr {A != ON && B == ON}} \
+  -state {BOTH -logic_expr {A == ON && B == ON}}
+create_power_state_group policy
+add_power_state -group policy \
+  -state {CONFLICT -logic_expr {combinations == BOTH && block_joint} -illegal}

@@ -18,8 +18,8 @@
     "cell_tcl_commands": 6,
     "query_tcl_commands": 5,
     "total_tcl_commands": 68,
-    "registered_tcl_commands": 25,
-    "unregistered_tcl_commands": 43,
+    "registered_tcl_commands": 26,
+    "unregistered_tcl_commands": 42,
     "enumerated_hdl_functions": 25,
     "available_hdl_functions": 9,
     "unavailable_hdl_functions": 16
@@ -46,6 +46,7 @@
       "status": "partial",
       "accepted_options": [
         "-supply",
+        "-group",
         "-state",
         "-supply_expr",
         "-logic_expr",
@@ -57,12 +58,11 @@
       ],
       "unsupported_options": [
         "-domain",
-        "-group",
         "-model",
         "-instance",
         "-power_expr"
       ],
-      "limits": "Supply-set/handle fundamental states only; NORMAL, CORRUPT, NOT_NORMAL; bounded structural refinements. Logic expressions support HDL control signals and use the supply expression as a runtime requirement while the state is active. References to other power states, temporal terms, power expressions, domain/group/model states, hierarchical states, activity simstates and general predicate satisfiability remain missing.",
+      "limits": "Supply-set/handle and group fundamental states; NORMAL, CORRUPT, NOT_NORMAL for supply sets; bounded structural refinements. Logic expressions support HDL control signals and use the supply expression as a runtime requirement while the state is active. Groups can also read active states of supply sets and other groups. Temporal terms, power expressions, domain/model/instance catalogs, hierarchical states, activity simstates and general predicate satisfiability remain missing.",
       "implementation": [
         "lib/UPF/Execute.cpp"
       ]
@@ -227,8 +227,14 @@
     {
       "clause": "6.21",
       "command": "create_power_state_group",
-      "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
+      "status": "partial",
+      "accepted_options": [],
+      "unsupported_options": [],
+      "limits": "Scoped state groups support HDL conditions and active-state comparisons of supply sets and groups. Illegal states, overlapping fundamental states, and complete groups without an active legal state are diagnosed. Domain, model and instance states, same-group references and refinement relations remain pending.",
+      "implementation": [
+        "lib/UPF/Execute.cpp",
+        "lib/UPF/PowerStateGroup.cpp"
+      ],
       "workstream": "state_and_policy"
     },
     {
@@ -1100,7 +1106,7 @@
         "9.6"
       ],
       "missing": [
-        "Domain/group/model states and hierarchical state refinements",
+        "Domain/model/instance states and hierarchical state refinements",
         "Power-state references and temporal terms in logic expressions, power expressions, refined power-state transitions and legacy PSTs",
         "Activity/change-dependent corruption simstates and custom simstate behaviors",
         "Assertion/corruption/replay controls",

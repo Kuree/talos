@@ -16,7 +16,8 @@ class Parser {
   StringRef text;
   size_t cursor = 0;
   MLIRContext *context;
-  llvm::function_ref<FailureOr<upf::ExpressionTokenAttr>(StringRef)> resolve;
+  ResolveUPFControl resolve;
+  ResolveUPFStateObject resolveStateObject;
   llvm::function_ref<void(const Twine &)> report;
   SmallVector<Attribute> tokens;
   SmallVector<unsigned> heights;
@@ -33,7 +34,7 @@ class Parser {
     while (cursor < text.size() && isSpace(text[cursor]))
       ++cursor;
   }
-  bool append(upf::ExpressionTokenAttr token, unsigned arity = 0) {
+  bool append(Attribute token, unsigned arity = 0) {
     if (tokens.size() == 4096)
       return error("expression exceeds 4096 tokens");
     unsigned height = 0;
@@ -157,6 +158,33 @@ class Parser {
         context, Opcode::Constant, {}, IntegerAttr::get(type, value),
         IntegerAttr::get(type, unknown), isSigned, fill, 1, 1, 0));
   }
+  // IEEE 1801-2018 6.5.2(d/e) (upf.txt:5171-5179): these comparisons
+  // read a named state's active membership and produce a Boolean operand.
+  bool stateComparison(StringRef name, bool &matched) {
+    if (!resolveStateObject)
+      return true;
+    StringRef rest = text.drop_front(cursor).ltrim();
+    bool negate = rest.consume_front("!=");
+    if ((!negate && !rest.consume_front("==")) || rest.starts_with('='))
+      return true;
+    auto object = resolveStateObject(name);
+    if (mlir::failed(object)) {
+      failed = true;
+      return false;
+    }
+    if (!*object)
+      return true;
+    StringRef state = rest.ltrim().take_until([](char ch) {
+      return isSpace(ch) || StringRef("!~<>=&^|()+*%?:,;{}").contains(ch);
+    });
+    if (state.empty())
+      return error("expected a power-state name after the comparison");
+    cursor = state.end() - text.begin();
+    matched = true;
+    auto reference = upf::StateReferenceAttr::get(
+        context, *object, StringAttr::get(context, state));
+    return append(reference) && (!negate || operation(Opcode::Not, 1));
+  }
   bool primary(unsigned depth) {
     if (depth > 256)
       return error("expression nesting exceeds 256 levels");
@@ -211,7 +239,13 @@ class Parser {
     }
     if (begin == cursor)
       return error("expected a control or literal; unsupported operator");
-    auto token = resolve(text.slice(begin, cursor));
+    StringRef name = text.slice(begin, cursor);
+    bool matched = false;
+    if (!stateComparison(name, matched))
+      return false;
+    if (matched)
+      return true;
+    auto token = resolve(name);
     if (mlir::failed(token)) {
       failed = true;
       return false;
@@ -239,12 +273,12 @@ class Parser {
   }
 
 public:
-  Parser(StringRef text, MLIRContext *context,
-         llvm::function_ref<FailureOr<upf::ExpressionTokenAttr>(StringRef)>
-             resolve,
+  Parser(StringRef text, MLIRContext *context, ResolveUPFControl resolve,
+         ResolveUPFStateObject resolveStateObject,
          llvm::function_ref<void(const Twine &)> report)
-      : text(text), context(context), resolve(resolve), report(report) {}
-  FailureOr<upf::ExpressionAttr> parse() {
+      : text(text), context(context), resolve(resolve),
+        resolveStateObject(resolveStateObject), report(report) {}
+  template <typename Predicate> FailureOr<Predicate> parse() {
     if (text.size() > 64 * 1024) {
       error("expression exceeds 64 KiB");
       return failure();
@@ -262,18 +296,28 @@ public:
       error(diagnostic.str());
       return success();
     });
-    auto result = upf::ExpressionAttr::getChecked(
+    auto result = Predicate::getChecked(
         [&] { return emitError(UnknownLoc::get(context)); }, context,
         ArrayAttr::get(context, tokens));
-    return result ? FailureOr<upf::ExpressionAttr>(result)
-                  : FailureOr<upf::ExpressionAttr>(failure());
+    if (!result)
+      return failure();
+    return result;
   }
 };
 } // namespace
-FailureOr<upf::ExpressionAttr> parseUPFBooleanExpression(
-    StringRef text, MLIRContext *context,
-    llvm::function_ref<FailureOr<upf::ExpressionTokenAttr>(StringRef)> resolve,
-    llvm::function_ref<void(const Twine &)> report) {
-  return Parser(text, context, resolve, report).parse();
+FailureOr<upf::ExpressionAttr>
+parseUPFBooleanExpression(StringRef text, MLIRContext *context,
+                          ResolveUPFControl resolve,
+                          llvm::function_ref<void(const Twine &)> report) {
+  return Parser(text, context, resolve, {}, report)
+      .parse<upf::ExpressionAttr>();
+}
+FailureOr<upf::StateLogicAttr>
+parseUPFStateLogic(StringRef text, MLIRContext *context,
+                   ResolveUPFControl resolve,
+                   ResolveUPFStateObject resolveObject,
+                   llvm::function_ref<void(const Twine &)> report) {
+  return Parser(text, context, resolve, resolveObject, report)
+      .parse<upf::StateLogicAttr>();
 }
 } // namespace talos

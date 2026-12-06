@@ -151,6 +151,13 @@ struct StateTransition {
   std::vector<std::pair<std::string, std::string>> paired;
   bool illegal = false;
 };
+struct StateGroup {
+  std::string scope;
+  Location location;
+  std::optional<std::string> stateScope;
+  std::map<std::string, upf::GroupStateAttr> states;
+  bool complete = false;
+};
 struct TransitionCatalog {
   std::string scope;
   std::map<std::string, StateTransition> transitions;
@@ -188,6 +195,7 @@ struct Session {
   std::vector<SupplyVariationDeclaration> supplyVariations;
   std::vector<SupplyCorrelationDeclaration> supplyCorrelations;
   std::map<std::string, TransitionCatalog> transitionCatalogs;
+  std::map<std::string, StateGroup> stateGroups;
   size_t supplyEquivalenceCost = 0;
   std::vector<CompositeStrategyEdit> compositeStrategies;
   size_t compositeStrategyCost = 0;
@@ -728,9 +736,9 @@ struct Session {
     // Strategies live inside a domain instead (10.6.1.1), so they are not
     // peers of objects in the surrounding HDL scope.
     std::string path = key(name);
-    return hasNamedSet(name) || declaredHDLNames.count(path) ||
-           domains.count(path) || switches.count(path) ||
-           retentionElements.count(path) ||
+    return hasNamedSet(name) || stateGroups.count(supplySetKey(name)) ||
+           declaredHDLNames.count(path) || domains.count(path) ||
+           switches.count(path) || retentionElements.count(path) ||
            (!allowSupplyPair && (nets.count(path) || supplyPorts.count(path)));
   }
   bool functionSupply(const SupplyObject &object) {
@@ -1599,6 +1607,129 @@ struct Session {
       return error("duplicate state transition: " + name);
     return TCL_OK;
   }
+  // IEEE 1801-2018 6.5.6(e-g) (upf.txt:5365-5371): group predicates may
+  // read other objects' active states and HDL signals. Groups have no simstate.
+  FailureOr<upf::StateLogicAttr> parseGroupCondition(StringRef expression,
+                                                     StringRef groupScope) {
+    auto control = [&](StringRef name) -> FailureOr<upf::ExpressionTokenAttr> {
+      auto signal = reference(name);
+      if (failed(signal))
+        return failure();
+      return signal->token(module.getContext());
+    };
+    auto powerObject = [&](StringRef name) -> FailureOr<FlatSymbolRefAttr> {
+      std::string id = supplySetKey(name);
+      if (id.empty())
+        return failure();
+      StringRef referencedScope;
+      if (auto group = stateGroups.find(id); group != stateGroups.end()) {
+        referencedScope = group->second.scope;
+        if (!accessScope(referencedScope))
+          return failure();
+      } else if (auto set = supplySets.find(id); set != supplySets.end()) {
+        referencedScope = set->second.scope;
+      } else {
+        if (domains.count(key(name))) {
+          error("domain power-state references are not implemented: " + name);
+          return failure();
+        }
+        return FlatSymbolRefAttr{};
+      }
+      // IEEE 1801-2018 6.21 (upf.txt:7265-7268): referenced states belong
+      // to objects in this group's scope or its descendant subtree.
+      if (!upf::isWithinPath(referencedScope, groupScope)) {
+        error("power-state group reference is outside its scope: " + name);
+        return failure();
+      }
+      return FlatSymbolRefAttr::get(module.getContext(), id);
+    };
+    return parseUPFStateLogic(
+        expression, module.getContext(), control, powerObject,
+        [&](const llvm::Twine &message) { error(message); });
+  }
+
+  int addGroupState(StateGroup &group, Tcl_Obj *row) {
+    std::vector<std::string> fields;
+    if (!list(row, fields))
+      return TCL_ERROR;
+    if (fields.empty())
+      return error("group power state requires a name");
+    StringRef name = fields.front();
+    if (name.contains('.'))
+      return error("hierarchical power-state refinements are not implemented");
+    if (!identifier(name))
+      return TCL_ERROR;
+    if (name == "ERROR" || name == "UNDEFINED")
+      return error("cannot edit a predefined group power state: " + name);
+    auto found = group.states.find(name.str());
+    if (group.complete && found == group.states.end())
+      return error("cannot add a fundamental power state after -complete");
+    auto prior =
+        found == group.states.end() ? upf::GroupStateAttr{} : found->second;
+    auto condition = prior ? prior.getCondition() : upf::StateLogicAttr{};
+    bool illegal = prior && prior.getIllegal();
+    llvm::StringSet<> options;
+    for (size_t i = 1; i < fields.size(); ++i) {
+      StringRef option = fields[i];
+      if (!options.insert(option).second)
+        return error("duplicate power-state option: " + option);
+      if (option == "-logic_expr") {
+        if (++i == fields.size())
+          return error("missing value for -logic_expr");
+        auto parsed = parseGroupCondition(fields[i], group.scope);
+        if (failed(parsed))
+          return TCL_ERROR;
+        if (condition && condition != *parsed)
+          return error(
+              "conflicting or unsupported logic-expression refinement");
+        condition = *parsed;
+      } else if (option == "-illegal" || option == "-legal") {
+        if (options.contains("-legal") && options.contains("-illegal"))
+          return error("group power state cannot be both -legal and -illegal");
+        if (option == "-legal" && illegal)
+          return error("illegal power state cannot be made legal");
+        illegal = option == "-illegal";
+      } else if (option == "-supply_expr" || option == "-simstate") {
+        return error("group power states do not support " + option +
+                     " (IEEE 1801-2018 6.5.6)");
+      } else {
+        return error("unsupported power-state option: " + option);
+      }
+    }
+    auto nameAttr = StringAttr::get(module.getContext(), name);
+    group.states.insert_or_assign(
+        name.str(), upf::GroupStateAttr::get(module.getContext(), nameAttr,
+                                             condition, illegal));
+    return TCL_OK;
+  }
+
+  int addGroupStates(StateGroup &group, ArrayRef<Tcl_Obj *> rows, bool update,
+                     bool complete) {
+    if (!accessScope(group.scope, true))
+      return TCL_ERROR;
+    if (group.stateScope && *group.stateScope != scope)
+      return error("power-state updates must use the original execution scope");
+    if (group.stateScope.has_value() != update)
+      return error(
+          update ? "a first command defining new power states must omit -update"
+                 : "subsequent add_power_state commands require -update");
+    StateGroup pending = group;
+    for (auto row : rows)
+      if (addGroupState(pending, row) != TCL_OK)
+        return TCL_ERROR;
+    size_t tokens = 0;
+    for (auto &[name, row] : pending.states)
+      if (auto condition = row.getCondition())
+        tokens += condition.getTokens().size();
+    if (pending.states.size() > 256 || tokens > 65536)
+      return error("group catalog exceeds 256 states or 65536 tokens");
+    pending.complete |= complete;
+    pending.stateScope = scope;
+    group = std::move(pending);
+    Tcl_ResetResult(interp);
+    return TCL_OK;
+  }
+
   int addStateTransitions(Tcl_Size objc, Tcl_Obj *const objv[]) {
     StringRef object;
     SmallVector<Tcl_Obj *> rows;
@@ -1978,6 +2109,23 @@ struct Session {
         return strategyTransaction(commit);
       return commit();
     }
+    if (command == "create_power_state_group") {
+      // IEEE 1801-2018 6.21 (upf.txt:7253-7272): a group is a separate
+      // catalog owned by the current scope, with no physical supply or domain.
+      if (objc != 2)
+        return error("usage: create_power_state_group group_name");
+      StringRef name = Tcl_GetString(objv[1]);
+      if (!identifier(name) || !creationScope(scope))
+        return TCL_ERROR;
+      if (hasNamedObject(name))
+        return error(
+            "power state group name conflicts with an existing object");
+      stateGroups.try_emplace(
+          supplySetKey(name),
+          StateGroup{scope, declarationLocation(), {}, {}, false});
+      Tcl_SetObjResult(interp, objv[1]);
+      return TCL_OK;
+    }
     if (command == "add_state_transition")
       return addStateTransitions(objc, objv);
     if (command == "add_power_state") {
@@ -1985,7 +2133,8 @@ struct Session {
       // and completion together. A caught error commits none of those fields.
       StringRef objectName;
       bool sawObject = false;
-      bool update = false, complete = false, supplyKind = false;
+      bool update = false, complete = false;
+      StringRef kind;
       std::vector<Tcl_Obj *> rows;
       for (Tcl_Size i = 1; i < objc; ++i) {
         StringRef word = Tcl_GetString(objv[i]);
@@ -2001,10 +2150,12 @@ struct Session {
           if (complete)
             return error("duplicate UPF option -complete");
           complete = true;
-        } else if (word == "-supply") {
-          if (supplyKind)
-            return error("duplicate UPF option -supply");
-          supplyKind = true;
+        } else if (word == "-supply" || word == "-group") {
+          if (kind == word)
+            return error("duplicate UPF option " + word);
+          if (!kind.empty())
+            return error("add_power_state requires one object kind");
+          kind = word;
         } else if (word.starts_with('-'))
           return error("unsupported add_power_state option: " + word);
         else if (sawObject)
@@ -2015,8 +2166,17 @@ struct Session {
         }
       }
       if (objectName.empty())
-        return error("add_power_state requires a supply set or handle");
+        return error(kind == "-group"
+                         ? "add_power_state requires a power state group name"
+                         : "add_power_state requires a supply set or handle");
       std::string id = supplySetKey(objectName);
+      if (kind != "-supply") {
+        auto group = stateGroups.find(id);
+        if (group != stateGroups.end())
+          return addGroupStates(group->second, rows, update, complete);
+        if (kind == "-group")
+          return error("unknown power state group: " + objectName);
+      }
       auto found = supplySets.find(id);
       if (found == supplySets.end())
         return error("unknown supply set or handle: " + objectName);
@@ -3129,6 +3289,7 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
                            "set_equivalent",
                            "set_variation",
                            "set_correlated",
+                           "create_power_state_group",
                            "add_power_state",
                            "add_state_transition",
                            "set_partial_on_translation",
@@ -3824,6 +3985,13 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
                              supplySymbol(id).getValue(),
                              builder.getArrayAttr(names), root.writable,
                              initial, anonymousRoots.count(id));
+  }
+  for (auto &[name, group] : session.stateGroups) {
+    SmallVector<Attribute> states;
+    for (auto &[stateName, state] : group.states)
+      states.push_back(state);
+    upf::UPFStateGroupOp::create(builder, group.location, name,
+                                 builder.getArrayAttr(states), group.complete);
   }
   for (auto &[name, set] : session.supplySets) {
     NamedAttrList bindings;
