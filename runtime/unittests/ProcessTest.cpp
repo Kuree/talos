@@ -5227,6 +5227,25 @@ TEST(Scheduler, AOTPlanInstallBindRunAndExclusiveMutableState) {
   EXPECT_EQ(schedulerPromotionReadyCount, 0u);
 }
 
+TEST(Scheduler, AOTEmptyStaticWakeBeforeNodeTableInstallation) {
+  AOTTestState state;
+  talos_rt_native_schedule_plan plan = makeAOTPlan(state);
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+
+  // The runtime can drain the NBA barrier before entering the node loop.
+  // The generated barrier has a bitmap allocated for nodes, but no wakes.
+  const uint64_t empty = 0;
+  talos_rt_v1_scheduler_activate_static_nodes(context, &empty, 1);
+  EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+
+  const uint64_t pending = 1;
+  talos_rt_v1_scheduler_activate_static_nodes(context, &pending, 1);
+  EXPECT_EQ(context->schedulerStatus, TALOS_RT_INVALID_LIFECYCLE);
+  talos_rt_v1_context_destroy(context);
+}
+
 // Two-tier P1e: a design with process control keeps only the processes a
 // handle can name out of the generated plan (IEEE 1800-2023 9.7). Under a live
 // plan, control of a runtime process proceeds; control of an actor the plan

@@ -4579,16 +4579,18 @@ extern "C" void talos_rt_v1_scheduler_activate_static_nodes(
     talos_rt_context *context, const uint64_t *nodeWords, uint32_t wordCount) {
   if (!context || !nodeWords)
     return;
-  if (!context->nativeSchedulePlan ||
-      wordCount != context->nativeScheduleReadyNodes.wordCount()) {
-    context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
-    return;
-  }
+  // A runtime drain can reach the barrier before the AOT node table is
+  // installed. An empty bitmap has no wake to deliver to that table.
   bool hasNodes = false;
   for (uint32_t word = 0; word != wordCount; ++word)
     hasNodes |= nodeWords[word] != 0;
   if (!hasNodes)
     return;
+  if (!context->nativeSchedulePlan ||
+      wordCount != context->nativeScheduleReadyNodes.wordCount()) {
+    context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+    return;
+  }
   // The generated NBA barrier computes these wakes with exact edge tests on
   // the values it commits (IEEE 1800-2023 9.4.2, 10.4.2). Inside the generated
   // plan they are node wakes of the runtime-driven node loop even before the
