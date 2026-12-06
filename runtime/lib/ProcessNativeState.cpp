@@ -952,7 +952,10 @@ bool importGeneratedPlanesUnlocked(talos_rt_context *context) {
 // current value of every clean root. While the runtime keeps a copy of its
 // own (a VPI observer, SAIF or coverage), that copy can be older than a
 // generated store, so the write first takes its clean roots from the
-// generated planes. A dirty root's current value is the copy's.
+// generated planes. A write that marks a root dirty leaves its current value
+// in the runtime copy. A watch alone does not change that authority: the
+// publishing barrier must read any earlier staged generated NBA from the
+// generated planes (10.4.2, 38.36.1, lrm-2023.txt:16255-16258, 74042-74048).
 void refreshCleanRootsFromGeneratedPlanesUnlocked(talos_rt_context *context,
                                                   uint64_t bitOffset,
                                                   uint64_t bitWidth) {
@@ -967,7 +970,7 @@ void refreshCleanRootsFromGeneratedPlanesUnlocked(talos_rt_context *context,
         static_cast<__int128>(state.bitOffset) >= end ||
         static_cast<__int128>(bitOffset) >=
             static_cast<__int128>(state.bitOffset) + state.bitWidth ||
-        nativeStaticRootDirty(context, id))
+        nativeStaticRootMarkedDirty(context, id))
       return;
     for (uint64_t local = 0; local < state.bitWidth; local += 64) {
       uint64_t absolute = state.bitOffset + local;

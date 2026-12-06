@@ -2,23 +2,20 @@
 // RUN: %split-file %s %t
 // RUN: %target_clang -fPIC -shared -nostdlib %t/plugin.c -I%resource_dir/include -o %t/plugin.so
 // RUN: talos -O1 --vpi=full --execution-tier=native --native-scheduler=eval %t/design.sv %t/plugin.so -o %t/sim
-// RUN: %t/sim | FileCheck %s --check-prefix=CHECK --check-prefix=UNHELD --implicit-check-not=p= --implicit-check-not=q=
+// RUN: %t/sim | FileCheck %s --check-prefix=CHECK --check-prefix=HELD --implicit-check-not=refused
 //
-// A first native watch begins only where the runtime holds the activation
-// that calls VPI, which then publishes each change itself: a calltf, whose
-// activation an eval plan hands to the runtime, the callback of a put it
-// makes, and (in the twin vpi-watch-first-native-callers-aot.test) a context
-// import. The watch on
+// Both eval and AOT can attach the first watch from a calltf, a context
+// import, or the nested callback of a put made by either one. The runtime
+// holds each activation so its stores can publish changes. The watch on
 // r and s precedes their writer, which the calltf's caller wakes later in the
-// same sweep. Under eval, the context import's caller is an owner the
-// generated coordinator runs, so neither it nor the callback of its put may
-// begin a watch; its put still lands.
+// same sweep. The context import and its nested callback attach before the
+// staged NBAs on p and q commit. The runtime mirrors those changed values
+// from the generated planes after the put separates the planes (IEEE
+// 1800-2023 10.4.2, 38.36.1, lrm-2023.txt:16255-16258, 74042-74048).
 
 // CHECK: edge 10
 // CHECK-DAG: w=1 t=15
 // CHECK-DAG: w=2 t=15
-// UNHELD-DAG: watch top.p refused
-// UNHELD-DAG: watch top.q refused
 // CHECK-DAG: r=2 t=15
 // CHECK-DAG: s=4 t=15
 // HELD-DAG: p=6 t=15

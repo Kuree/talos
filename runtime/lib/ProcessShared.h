@@ -201,6 +201,8 @@ void refreshCleanRootsFromGeneratedPlanesUnlocked(talos_rt_context *context,
                                                   uint64_t bitWidth);
 bool nativeStaticRootDirty(const talos_rt_context *context,
                            uint32_t staticState);
+bool nativeStaticRootMarkedDirty(const talos_rt_context *context,
+                                 uint32_t staticState);
 bool nativeStaticSpecializationEnvironmentClean(
     const talos_rt_context *context);
 bool nativePeriodicAOTEnvironmentClean(const talos_rt_context *context);

@@ -3072,6 +3072,46 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
   if (routes.empty())
     return success();
 
+  DenseSet<Operation *> contextImportCallers;
+  if (!native::has<native::NoVPIApplication>(module) &&
+      (native::has<native::ReadableEvalState>(module) ||
+       schedule::has<schedule::Field::EvalWritableVpi>(module))) {
+    SmallVector<LLVM::LLVMFuncOp> pending;
+    module.walk([&](LLVM::CallOp call) {
+      if (callsNativeRuntime(call, NativeRuntimeEntry::ImportCall) ||
+          callsNativeRuntime(call, NativeRuntimeEntry::ImportCallGuarded))
+        if (auto caller = call->getParentOfType<LLVM::LLVMFuncOp>())
+          pending.push_back(caller);
+    });
+    if (!pending.empty()) {
+      DenseMap<Operation *, SmallVector<LLVM::LLVMFuncOp>> callers;
+      module.walk([&](LLVM::CallOp call) {
+        auto caller = call->getParentOfType<LLVM::LLVMFuncOp>();
+        if (!caller)
+          return;
+        auto recordCaller = [&](StringRef name) {
+          if (auto callee = inputSymbols.lookup<LLVM::LLVMFuncOp>(name);
+              callee && !callee.isExternal())
+            callers[callee].push_back(caller);
+        };
+        if (auto name = call.getCallee()) {
+          recordCaller(*name);
+        } else if (auto allowed =
+                       schedule::get<schedule::Field::EvalAllowedCallees>(call)) {
+          // The eval verifier requires a closed target set for an indirect call.
+          for (Attribute attribute : allowed)
+            if (auto target = dyn_cast<FlatSymbolRefAttr>(attribute))
+              recordCaller(target.getValue());
+        }
+      });
+      while (!pending.empty()) {
+        auto caller = pending.pop_back_val();
+        if (contextImportCallers.insert(caller).second)
+          llvm::append_range(pending, callers.lookup(caller));
+      }
+    }
+  }
+
   LLVM::LLVMFuncOp run =
       inputSymbols.lookup<LLVM::LLVMFuncOp>("__talos_aot_schedule_run_v1");
   if (!run || run.empty())
@@ -3242,6 +3282,7 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
         builder, module.getLoc(),
         NativeRuntimeEntry::SchedulerTerminationRequested);
   LLVM::LLVMFuncOp syncCheckpointStateFunction;
+  LLVM::LLVMFuncOp executeCheckpointActor;
   auto fractureCheckpoints = [&](LLVM::LLVMFuncOp function) {
     llvm::MapVector<Block *, Operation *> checkpointBlocks;
     function.walk([&](LLVM::CallOp call) {
@@ -3324,13 +3365,25 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
           return route.fourState.emitError(
               "checkpoint callback body must have type i32 (ptr)");
 
-        route.checkpointBody = cast<LLVM::LLVMFuncOp>(route.fourState->clone());
-        route.checkpointBody.setSymName(route.checkpointBodyName);
-        // The copy runs only after a checkpoint, off the hot path: none of the
-        // body's roles applies to it.
-        schedule::remove<schedule::Field::EvalRole>(route.checkpointBody);
-        route.checkpointBody.setPrivate();
-        module.getBody()->push_back(route.checkpointBody);
+        // Context imports may access the design through VPI (IEEE
+        // 1800-2023 35.5.1.3, lrm-2023.txt:64138-64141). Talos runs the
+        // source actor through the scheduler so stores after registration
+        // publish to the new watch (38.36.1, lines 74042-74048). The
+        // side-effect-free path probe reaches this checkpoint before the
+        // activation executes; other paths can keep their generated bodies.
+        if (contextImportCallers.contains(route.fourState)) {
+          if (!executeCheckpointActor)
+            executeCheckpointActor = declareNativeRuntime(
+                module, NativeRuntimeEntry::SchedulerExecuteAotActor);
+        } else {
+          route.checkpointBody = cast<LLVM::LLVMFuncOp>(route.fourState->clone());
+          route.checkpointBody.setSymName(route.checkpointBodyName);
+          // The copy runs only after a checkpoint, off the hot path: none of
+          // the body's roles applies to it.
+          schedule::remove<schedule::Field::EvalRole>(route.checkpointBody);
+          route.checkpointBody.setPrivate();
+          module.getBody()->push_back(route.checkpointBody);
+        }
         if (failed(fractureCheckpoints(route.twoState)) ||
             failed(fractureCheckpoints(route.fourState)))
           return failure();
@@ -3487,10 +3540,19 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
                                       pointer, fastRoots.getSymName()),
             8);
       SmallVector<Value> callbackArguments(callbackEntry->getArguments());
-      auto bodyCall =
-          LLVM::CallOp::create(builder, route.fourState.getLoc(),
-                               route.checkpointBody, callbackArguments);
-      // IEEE 1800-2023 4.5/4.6, 10.4.2: execute the shared body once after
+      LLVM::LLVMFuncOp body = route.checkpointBody;
+      if (!body) {
+        if (!route.checkpointActor)
+          return route.fourState.emitError(
+              "context import checkpoint has no source actor");
+        body = executeCheckpointActor;
+        callbackArguments.push_back(detail::llvmConstant(
+            builder, route.fourState.getLoc(), builder.getI32Type(),
+            *route.checkpointActor));
+      }
+      auto bodyCall = LLVM::CallOp::create(builder, route.fourState.getLoc(),
+                                           body, callbackArguments);
+      // IEEE 1800-2023 4.5/4.6, 10.4.2: execute this activation once after
       // recording four-state NBA provenance and before resuming the slot.
       bodyCall.setNoInline(true);
       Value bodyStatus = bodyCall.getResult();

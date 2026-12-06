@@ -251,8 +251,8 @@ bool staticNBARootNeedsTransitions(const talos_rt_context *context,
 
 // A root an external write or an override left dirty: its current value is
 // the runtime's copy until reconciled to the generated planes.
-static bool nativeStaticRootMarkedDirty(const talos_rt_context *context,
-                                        uint32_t staticState) {
+bool nativeStaticRootMarkedDirty(const talos_rt_context *context,
+                                 uint32_t staticState) {
   auto dirty = [staticState](const std::vector<uint64_t> &mask,
                              const std::unordered_set<uint32_t> &sparse) {
     uint64_t word = staticState / 64;
