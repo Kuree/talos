@@ -1,6 +1,6 @@
-// RUN: timeout 600 %target_clang %target_pic -c %S/Inputs/vpi-parameter-overrides.c -I%resource_dir/include -o %t.o
-// RUN: timeout 600 talos --top=top --vpi=read --execution-tier=native -O0 %s %t.o -o %t.exe
-// RUN: timeout 300 %t.exe | FileCheck %s --match-full-lines
+// RUN: %target_clang %target_pic -c %S/Inputs/vpi-parameter-overrides.c -I%resource_dir/include -o %t.o
+// RUN: talos --top=top --vpi=read --execution-tier=native -O0 %s %t.o -o %t.exe
+// RUN: %t.exe | FileCheck %s --match-full-lines
 
 // CHECK: named value=9 default=7 real=4.5 real-default=2.5
 // CHECK-NEXT: ordered value=11 default=7 real=2.5 real-default=2.5

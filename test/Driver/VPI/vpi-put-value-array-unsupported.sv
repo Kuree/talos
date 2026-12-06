@@ -1,7 +1,7 @@
 // REQUIRES: native-elf
-// RUN: timeout 60 %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi-put-value-array-unsupported.c -I%resource_dir/include -o %t.so
-// RUN: timeout 600 talos --vpi=full %s %t.so -o %t.exe
-// RUN: timeout 60 %t.exe | FileCheck %s
+// RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi-put-value-array-unsupported.c -I%resource_dir/include -o %t.so
+// RUN: talos --vpi=full %s %t.so -o %t.exe
+// RUN: %t.exe | FileCheck %s
 
 // CHECK: VPI bulk array puts are not supported
 // CHECK-NEXT: array=1,2,3

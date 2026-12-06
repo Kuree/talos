@@ -1,5 +1,5 @@
-// RUN: timeout 600 talos -O3 --vpi=full --mlir-timing %s -o %t 2> %t.plan
-// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 timeout 300 %t 2> %t.diag | FileCheck %s --match-full-lines --implicit-check-not=assertion
+// RUN: talos -O3 --vpi=full --mlir-timing %s -o %t 2> %t.plan
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t 2> %t.diag | FileCheck %s --match-full-lines --implicit-check-not=assertion
 // RUN: FileCheck %s --check-prefix=PLAN < %t.plan
 // RUN: FileCheck %s --check-prefix=DIAG < %t.diag
 

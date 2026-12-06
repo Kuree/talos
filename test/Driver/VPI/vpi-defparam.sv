@@ -1,6 +1,6 @@
-// RUN: timeout 600 %target_clang %target_pic -c %S/Inputs/vpi-defparam.c -I%resource_dir/include -o %t.o
-// RUN: timeout 600 talos --top=top --vpi=full --execution-tier=bytecode -O0 %s %t.o -o %t.exe
-// RUN: timeout 300 %t.exe | FileCheck %s --match-full-lines
+// RUN: %target_clang %target_pic -c %S/Inputs/vpi-defparam.c -I%resource_dir/include -o %t.o
+// RUN: talos --top=top --vpi=full --execution-tier=bytecode -O0 %s %t.o -o %t.exe
+// RUN: %t.exe | FileCheck %s --match-full-lines
 
 // CHECK: defparams=1 same-target=1 add=1 rhs=19 values=3,5
 

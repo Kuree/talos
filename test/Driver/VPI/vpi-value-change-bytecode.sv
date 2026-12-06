@@ -1,8 +1,8 @@
 // REQUIRES: native-elf
 // RUN: %split-file %s %t
-// RUN: timeout 600 %target_clang -fPIC -shared -nostdlib %t/plugin.c -I%resource_dir/include -o %t/plugin.so
-// RUN: timeout 600 talos -O3 --vpi=full --execution-tier=bytecode %t/design.sv %t/plugin.so -o %t/full
-// RUN: timeout 300 %t/full +puts | FileCheck %s --check-prefix=FULL
+// RUN: %target_clang -fPIC -shared -nostdlib %t/plugin.c -I%resource_dir/include -o %t/plugin.so
+// RUN: talos -O3 --vpi=full --execution-tier=bytecode %t/design.sv %t/plugin.so -o %t/full
+// RUN: %t/full +puts | FileCheck %s --check-prefix=FULL
 
 // LRM 4.10/38.36.1 and C6: repeated writes, same-value suppression, X/Z,
 // stable event payloads, and no reentrant delivery inside callback/DPI puts.

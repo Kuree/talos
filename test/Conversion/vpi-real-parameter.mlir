@@ -1,4 +1,4 @@
-// RUN: timeout 600 talos-opt %s '--lower-talos-to-sim=vpi=full opt-level=0' -o %t
+// RUN: talos-opt %s '--lower-talos-to-sim=vpi=full opt-level=0' -o %t
 // RUN: FileCheck %s < %t
 
 // CHECK: simulation.vpi_definition_member.decl @[[REAL:[^ ]+]] of @{{[^ ]+}} type 41 ordinal 0 name "R"

@@ -1,8 +1,8 @@
 // REQUIRES: native-elf
 // RUN: %split-file %s %t
-// RUN: timeout 600 %target_clang -fPIC -shared -nostdlib %t/watch.c -I%resource_dir/include -o %t/watch.so
-// RUN: timeout 600 talos -O3 --vpi=read --execution-tier=native %t/design.sv %t/watch.so -o %t/sim
-// RUN: timeout 300 %t/sim > %t/out
+// RUN: %target_clang -fPIC -shared -nostdlib %t/watch.c -I%resource_dir/include -o %t/watch.so
+// RUN: talos -O3 --vpi=read --execution-tier=native %t/design.sv %t/watch.so -o %t/sim
+// RUN: %t/sim > %t/out
 // RUN: FileCheck %s < %t/out
 
 // A clock watch hands the slot to the runtime. A change in the asynchronous

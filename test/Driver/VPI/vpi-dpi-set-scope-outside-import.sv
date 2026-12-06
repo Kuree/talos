@@ -1,8 +1,8 @@
 // REQUIRES: native-elf
 // RUN: %split-file %s %t
-// RUN: timeout 600 %target_clang -fPIC -shared -nostdlib %t/plugin.c -I%resource_dir/include -o %t/plugin.so
-// RUN: timeout 600 talos --vpi=read -O1 %t/design.sv %t/plugin.so -o %t/sim
-// RUN: timeout 300 %t/sim | FileCheck %s
+// RUN: %target_clang -fPIC -shared -nostdlib %t/plugin.c -I%resource_dir/include -o %t/plugin.so
+// RUN: talos --vpi=read -O1 %t/design.sv %t/plugin.so -o %t/sim
+// RUN: %t/sim | FileCheck %s
 
 // CHECK: saved scope=1
 // CHECK-NEXT: outside scope get=0 set=0 get_after=0

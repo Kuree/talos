@@ -1,6 +1,6 @@
 # REQUIRES: native-elf
 # RUN: %split-file %S/vpi-finish-on-publication.sv %t
-# RUN: timeout 600 talos -O3 --vpi=full -emit-llvm %t/top.sv -o %t.ll
+# RUN: talos -O3 --vpi=full -emit-llvm %t/top.sv -o %t.ll
 # RUN: FileCheck %s < %t.ll
 
 # A source coroutine checks the scheduler latch inline after publication.

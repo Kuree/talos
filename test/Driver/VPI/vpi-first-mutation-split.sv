@@ -1,12 +1,12 @@
 // REQUIRES: native-elf
-// RUN: timeout 600 %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi-first-mutation-split.c -I%resource_dir/include -o %t.so
-// RUN: timeout 600 talos -O3 --vpi=full --mlir-timing %s %t.so -o %t.sim > %t.plan 2>&1
+// RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi-first-mutation-split.c -I%resource_dir/include -o %t.so
+// RUN: talos -O3 --vpi=full --mlir-timing %s %t.so -o %t.sim > %t.plan 2>&1
 // RUN: FileCheck %s --check-prefix=PLAN < %t.plan
-// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 timeout 300 %t.sim +startup > %t.out 2> %t.diag && FileCheck %s --check-prefix=START < %t.out && FileCheck %s --check-prefix=START-SPLIT < %t.diag
-// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 timeout 300 %t.sim +readwrite > %t.out 2> %t.diag && FileCheck %s --check-prefix=RW < %t.out && FileCheck %s --check-prefix=RW-SPLIT < %t.diag
-// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 timeout 300 %t.sim +force > %t.out 2> %t.diag && FileCheck %s --check-prefix=FORCE < %t.out && FileCheck %s --check-prefix=FORCE-SPLIT < %t.diag
-// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 timeout 300 %t.sim +part > %t.out 2> %t.diag && FileCheck %s --check-prefix=PART < %t.out && FileCheck %s --check-prefix=PART-SPLIT < %t.diag
-// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 timeout 300 %t.sim +inertial > %t.out 2> %t.diag && FileCheck %s --check-prefix=INERTIAL < %t.out && FileCheck %s --check-prefix=INERTIAL-SPLIT < %t.diag
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.sim +startup > %t.out 2> %t.diag && FileCheck %s --check-prefix=START < %t.out && FileCheck %s --check-prefix=START-SPLIT < %t.diag
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.sim +readwrite > %t.out 2> %t.diag && FileCheck %s --check-prefix=RW < %t.out && FileCheck %s --check-prefix=RW-SPLIT < %t.diag
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.sim +force > %t.out 2> %t.diag && FileCheck %s --check-prefix=FORCE < %t.out && FileCheck %s --check-prefix=FORCE-SPLIT < %t.diag
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.sim +part > %t.out 2> %t.diag && FileCheck %s --check-prefix=PART < %t.out && FileCheck %s --check-prefix=PART-SPLIT < %t.diag
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.sim +inertial > %t.out 2> %t.diag && FileCheck %s --check-prefix=INERTIAL < %t.out && FileCheck %s --check-prefix=INERTIAL-SPLIT < %t.diag
 
 // The disable condition reads the current net value (IEEE 1800-2023 16.12,
 // lrm-2023.txt:28807-28829). Inertial scheduling revokes

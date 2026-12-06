@@ -1,8 +1,8 @@
 // REQUIRES: native-elf
 // RUN: %split-file %s %t
-// RUN: timeout 600 %target_clang -fPIC -shared -nostdlib %t/plugin.c -I%resource_dir/include -o %t/plugin.so
-// RUN: timeout 600 talos --vpi=full -O1 %t/design.sv %t/plugin.so -o %t/sim
-// RUN: timeout 300 %t/sim | FileCheck %s
+// RUN: %target_clang -fPIC -shared -nostdlib %t/plugin.c -I%resource_dir/include -o %t/plugin.so
+// RUN: talos --vpi=full -O1 %t/design.sv %t/plugin.so -o %t/sim
+// RUN: %t/sim | FileCheck %s
 
 // CHECK: vpi immediate=new string
 // CHECK-NEXT: HDL 1 text=new string

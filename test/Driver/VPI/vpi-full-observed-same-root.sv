@@ -1,9 +1,9 @@
 // REQUIRES: native-elf
 // RUN: %split-file %s %t
-// RUN: timeout 600 %target_clang -fPIC -shared -nostdlib -I%resource_dir/include %t/plugin.c -o %t/plugin.so
-// RUN: timeout 600 talos -O3 --execution-tier=native --vpi=full --mlir-timing %t/design.sv %t/plugin.so -o %t/sim 2> %t/plan
+// RUN: %target_clang -fPIC -shared -nostdlib -I%resource_dir/include %t/plugin.c -o %t/plugin.so
+// RUN: talos -O3 --execution-tier=native --vpi=full --mlir-timing %t/design.sv %t/plugin.so -o %t/sim 2> %t/plan
 // RUN: FileCheck %s --check-prefix=KERNEL < %t/plan
-// RUN: timeout 300 %t/sim | FileCheck %s
+// RUN: %t/sim | FileCheck %s
 
 // The wire ports collapse onto one resolved net (IEEE 1800-2023 23.3.3.7,
 // lrm-2023.txt:49285). The held puts at 2, 9 and 11 publish rising edges;

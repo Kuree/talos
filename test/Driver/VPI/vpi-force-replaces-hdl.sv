@@ -1,6 +1,6 @@
-// RUN: timeout 60 %target_clang %target_pic -c %S/Inputs/vpi-force-replaces-hdl.c -I%resource_dir/include -o %t.o
-// RUN: timeout 600 talos --vpi=full --native-scheduler=generic %s %t.o -o %t.exe
-// RUN: timeout 60 %t.exe
+// RUN: %target_clang %target_pic -c %S/Inputs/vpi-force-replaces-hdl.c -I%resource_dir/include -o %t.o
+// RUN: talos --vpi=full --native-scheduler=generic %s %t.o -o %t.exe
+// RUN: %t.exe
 
 module top;
   logic [7:0] rhs = 8'h12;

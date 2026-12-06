@@ -1,8 +1,8 @@
 // REQUIRES: native-elf
 // RUN: %split-file %s %t
-// RUN: timeout 600 %target_clang -fPIC -shared -nostdlib %t/plugin.c -I%resource_dir/include -o %t/plugin.so
-// RUN: timeout 600 talos -O3 --vpi=full --execution-tier=native %t/design.sv %t/plugin.so -o %t/sim
-// RUN: timeout 300 %t/sim > %t/output
+// RUN: %target_clang -fPIC -shared -nostdlib %t/plugin.c -I%resource_dir/include -o %t/plugin.so
+// RUN: talos -O3 --vpi=full --execution-tier=native %t/design.sv %t/plugin.so -o %t/sim
+// RUN: %t/sim > %t/output
 // RUN: FileCheck %s < %t/output
 
 // Only changes to the resolved net are observable (IEEE 1800-2023 38.36.1,

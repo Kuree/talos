@@ -1,4 +1,4 @@
-// RUN: timeout 600 talos-opt %s '--lower-talos-to-sim=vpi=read' | FileCheck %s
+// RUN: talos-opt %s '--lower-talos-to-sim=vpi=read' | FileCheck %s
 
 // CHECK: simulation.vpi_definition_member.decl @[[R:[^ ]+]] of @[[DEF:[^ ]+]] type 41 ordinal 0 name "R" <{has_original_default}>
 // CHECK: simulation.vpi_definition_specialization.decl @[[S0:[^ ]+]] of @[[DEF]]

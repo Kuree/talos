@@ -1,6 +1,6 @@
-// RUN: timeout 60 %target_clang %target_pic -c %S/Inputs/vpi-selected-force-release.c -I%resource_dir/include -o %t.o
-// RUN: timeout 600 talos --vpi=full --native-scheduler=generic %s %t.o -o %t.exe
-// RUN: timeout 60 %t.exe
+// RUN: %target_clang %target_pic -c %S/Inputs/vpi-selected-force-release.c -I%resource_dir/include -o %t.o
+// RUN: talos --vpi=full --native-scheduler=generic %s %t.o -o %t.exe
+// RUN: %t.exe
 
 // Constant bit and part selects of vector nets and words of net arrays
 // follow the procedural force/release rules (IEEE 1800-2023

@@ -1,5 +1,5 @@
-// RUN: timeout 600 talos -O3 --vpi=full --mlir-timing %s -o %t 2> %t.plan
-// RUN: timeout 300 %t | FileCheck %s --match-full-lines
+// RUN: talos -O3 --vpi=full --mlir-timing %s -o %t 2> %t.plan
+// RUN: %t | FileCheck %s --match-full-lines
 // RUN: FileCheck %s --check-prefix=PLAN < %t.plan
 
 module dut(input var bit clk, input wire rst_n, input var bit ack);

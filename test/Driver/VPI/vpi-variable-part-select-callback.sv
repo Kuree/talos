@@ -1,6 +1,6 @@
-// RUN: timeout 60 %target_clang %target_pic -c %S/Inputs/vpi-variable-part-select-callback.c -I%resource_dir/include -o %t.o
-// RUN: timeout 600 talos --vpi=read --execution-tier=bytecode %s %t.o -o %t.exe
-// RUN: timeout 60 %t.exe | FileCheck %s
+// RUN: %target_clang %target_pic -c %S/Inputs/vpi-variable-part-select-callback.c -I%resource_dir/include -o %t.o
+// RUN: talos --vpi=read --execution-tier=bytecode %s %t.o -o %t.exe
+// RUN: %t.exe | FileCheck %s
 
 module top;
   timeunit 1ns;

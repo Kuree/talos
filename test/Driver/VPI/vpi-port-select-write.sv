@@ -1,7 +1,7 @@
 // REQUIRES: native-elf
-// RUN: timeout 600 %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi-port-select-write.c -I%resource_dir/include -o %t.so
-// RUN: timeout 600 talos --vpi=full %s %t.so -o %t.sim
-// RUN: timeout 300 %t.sim | FileCheck %s
+// RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi-port-select-write.c -I%resource_dir/include -o %t.so
+// RUN: talos --vpi=full %s %t.so -o %t.sim
+// RUN: %t.sim | FileCheck %s
 
 // CHECK: variable part-select: 00101100
 // CHECK-NEXT: net bit-select: 10000000

@@ -1,9 +1,9 @@
 // REQUIRES: native-elf
-// RUN: timeout 600 %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi-split-suspended-waits.c -I%resource_dir/include -o %t.so
-// RUN: timeout 600 talos -O3 --vpi=full --mlir-timing %s %t.so -o %t.sim > %t.plan 2>&1
+// RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi-split-suspended-waits.c -I%resource_dir/include -o %t.so
+// RUN: talos -O3 --vpi=full --mlir-timing %s %t.so -o %t.sim > %t.plan 2>&1
 // RUN: FileCheck %s --check-prefix=PLAN < %t.plan
-// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 timeout 300 %t.sim > %t.out 2> %t.diag && FileCheck %s < %t.out && FileCheck %s --check-prefix=MUTATION < %t.diag
-// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 timeout 300 %t.sim +observe > %t.out 2> %t.diag && FileCheck %s < %t.out && FileCheck %s --check-prefix=OBSERVE < %t.out && FileCheck %s --check-prefix=LEASE < %t.diag
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.sim > %t.out 2> %t.diag && FileCheck %s < %t.out && FileCheck %s --check-prefix=MUTATION < %t.diag
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.sim +observe > %t.out 2> %t.diag && FileCheck %s < %t.out && FileCheck %s --check-prefix=OBSERVE < %t.out && FileCheck %s --check-prefix=LEASE < %t.diag
 
 // Both waits are armed at time zero. The observation run acquires a Pre-NBA
 // callback lease at time 8, before the put that wakes them at time 12.

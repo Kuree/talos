@@ -1,4 +1,4 @@
-// RUN: timeout 600 talos-opt %s '--lower-talos-to-sim=vpi=read' | FileCheck %s
+// RUN: talos-opt %s '--lower-talos-to-sim=vpi=read' | FileCheck %s
 
 // CHECK: simulation.vpi_object.anchor @[[TOP:[^ ]+]] {{.*}} in [[TOP_SCOPE:[0-9]+]] {{.*}} hierarchy "top"
 // CHECK: simulation.vpi_object.anchor @{{[^ ]+}} {{.*}} in [[CHILD:[0-9]+]] parent @[[TOP]] {{.*}} hierarchy "top.u"

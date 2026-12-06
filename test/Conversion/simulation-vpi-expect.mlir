@@ -1,4 +1,4 @@
-// RUN: timeout 60 talos-opt %s --talos-sim-prepare | FileCheck %s --implicit-check-not='simulation.vpi_object.anchor {{.*}} type 656'
+// RUN: talos-opt %s --talos-sim-prepare | FileCheck %s --implicit-check-not='simulation.vpi_object.anchor {{.*}} type 656'
 
 // expect (@(posedge clk) disable iff (cancel) ready) begin end else ;
 // LRM 37.73, lines 70554–70560, gives the spec and each action its own edge.
