@@ -8,7 +8,8 @@
 // runs inside a generated writer during the run (IEEE 1800-2023 36.9.1,
 // lrm-2023.txt:65102-65105): the runtime counts the generated writers in a
 // range sync. vpi-range-sync-dormant.sv leaves a task never called uncounted.
-// CHECK: tick count=02
+// CHECK: bound task ran
+// CHECK-NEXT: tick count=02
 // CHECK: talos-range-sync ranged=
 
 //--- tb.sv
@@ -28,13 +29,17 @@ endmodule
 
 //--- app.c
 #include "vpi_user.h"
+#include <assert.h>
 
-static PLI_INT32 calltf(PLI_BYTE8 *data) { return 0; }
+static PLI_INT32 calltf(PLI_BYTE8 *data) {
+  vpi_printf("bound task ran\n");
+  return 0;
+}
 
 static void install(void) {
   s_vpi_systf_data data = {.type = vpiSysTask, .tfname = "$tick",
                            .calltf = calltf};
-  vpi_register_systf(&data);
+  assert(vpi_register_systf(&data));
 }
 
 void (*vlog_startup_routines[])(void) = {install, 0};
