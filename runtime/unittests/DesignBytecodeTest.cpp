@@ -4522,7 +4522,7 @@ TEST(DesignBytecode, NativeMethodsKeepDispatchPlanesAndReceiverRoots) {
         const talos_rt_interface_descriptor_v1 interface{3, signatures, 1,
                                                          nullptr, 0};
         talos_rt_method_descriptor_v1 baseMethod{
-            17, TALOS_RT_METHOD_PURE, 1, nullptr, nullptr, 0};
+            17, TALOS_RT_METHOD_PURE, 1, nullptr, nullptr, 0, nullptr};
         talos_rt_class_descriptor_v1 base{};
         base.version = TALOS_RT_VERSION;
         base.flags = TALOS_RT_CLASS_ABSTRACT;
@@ -4534,7 +4534,7 @@ TEST(DesignBytecode, NativeMethodsKeepDispatchPlanesAndReceiverRoots) {
         base.methods = &baseMethod;
         base.method_count = 1;
         talos_rt_method_descriptor_v1 method{
-            17, 0, 1, native ? nativeOddMethod : nullptr, nullptr, 0};
+            17, 0, 1, native ? nativeOddMethod : nullptr, nullptr, 0, nullptr};
         talos_rt_class_descriptor_v1 derived = base;
         derived.flags = 0;
         derived.class_id = 2;
@@ -4600,7 +4600,8 @@ TEST(DesignBytecode, NativeMethodsMarshalManagedArgumentsAndReals) {
     talos_rt_gc_lane_v1 *lane = nullptr;
     ASSERT_EQ(talos_rt_v1_gc_lane_create(context, &lane), TALOS_RT_OK);
     ASSERT_EQ(talos_rt_v1_gc_lane_enter(lane), TALOS_RT_OK);
-    talos_rt_method_descriptor_v1 method{17, 0, 1, nullptr, nullptr, 0};
+    talos_rt_method_descriptor_v1 method{17, 0, 1, nullptr, nullptr, 0,
+                                         nullptr};
     if (managed)
       method.native_entry =
           +[](talos_rt_context *, talos_rt_gc_lane_v1 *lane,
@@ -4702,7 +4703,7 @@ TEST(DesignBytecode, NativeMethodsKeepStringsAliveAcrossCollection) {
     std::memcpy(result, &output, 8);
     return status;
   };
-  talos_rt_method_descriptor_v1 method{17, 0, 1, entry, nullptr, 0};
+  talos_rt_method_descriptor_v1 method{17, 0, 1, entry, nullptr, 0, nullptr};
   talos_rt_class_descriptor_v1 owner{};
   owner.version = TALOS_RT_VERSION;
   owner.class_id = 1;
@@ -4782,7 +4783,7 @@ TEST(DesignBytecode, NativeMethodsPreserveManagedAndArgumentReferenceAliases) {
       std::memcpy(result, words, count == 1 ? 24 : 16);
       return TALOS_RT_OK;
     };
-    talos_rt_method_descriptor_v1 method{17, 0, 1, entry, nullptr, 0};
+    talos_rt_method_descriptor_v1 method{17, 0, 1, entry, nullptr, 0, nullptr};
     talos_rt_class_descriptor_v1 owner{};
     owner.version = TALOS_RT_VERSION;
     owner.class_id = 1;
@@ -4983,7 +4984,8 @@ TEST(DesignBytecode, NativeMethodsPreserveStateViewsAndLocalFallback) {
                               : (initial[0] >> (kind == 1 ? 5 : 1)) |
                                     (initial[1] << (kind == 1 ? 59 : 63));
       talos_rt_method_descriptor_v1 method{
-          17, 0, 1, native ? nativeStateReferenceMethod : nullptr, nullptr, 0};
+          17, 0, 1, native ? nativeStateReferenceMethod : nullptr, nullptr, 0,
+          nullptr};
       talos_rt_class_descriptor_v1 descriptor{};
       descriptor.version = TALOS_RT_VERSION;
       descriptor.class_id = 1;
@@ -5462,10 +5464,10 @@ TEST(DesignBytecode, ExactNativeMethodsKeepBaseBindingAndFallback) {
         +[](talos_rt_context *, talos_rt_gc_lane_v1 *, talos_rt_object_v1 *,
             const talos_rt_method_argument_v1 *, uint32_t, void *,
             uint64_t) -> talos_rt_status { return TALOS_RT_INVALID_ARGUMENT; };
-    talos_rt_direct_method_v1 exact{1, 0, nativeOddMethod};
-    talos_rt_direct_method_v1 override{1, 0, wrongEntry};
-    talos_rt_method_descriptor_v1 virtualOverride{17,         0,       1,
-                                                  wrongEntry, nullptr, 0};
+    talos_rt_direct_method_v1 exact{1, 0, nativeOddMethod, nullptr};
+    talos_rt_direct_method_v1 override{1, 0, wrongEntry, nullptr};
+    talos_rt_method_descriptor_v1 virtualOverride{
+        17, 0, 1, wrongEntry, nullptr, 0, nullptr};
     talos_rt_class_descriptor_v1 base{};
     base.version = TALOS_RT_VERSION;
     base.class_id = 1;
@@ -5541,7 +5543,7 @@ TEST(DesignBytecode, StaticNativeMethodsNeedNoReceiverAndKeepFallback) {
       std::memcpy(result, &value, 8);
       return TALOS_RT_OK;
     };
-    talos_rt_direct_method_v1 method{1, TALOS_RT_METHOD_STATIC, entry};
+    talos_rt_direct_method_v1 method{1, TALOS_RT_METHOD_STATIC, entry, nullptr};
     talos_rt_class_descriptor_v1 owner{};
     owner.version = TALOS_RT_VERSION;
     owner.class_id = 1;

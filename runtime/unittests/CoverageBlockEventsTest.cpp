@@ -202,7 +202,10 @@ TEST_F(CoverageBlockEventsTest,
                                                      0,
                                                      0,
                                                      0,
-                                                     0};
+                                                     0,
+                                                     nullptr,
+                                                     0,
+                                                     nullptr};
   talos_rt_gc_lane_v1 *lane = nullptr;
   ASSERT_EQ(talos_rt_v1_gc_lane_create(context, &lane), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_gc_lane_enter(lane), TALOS_RT_OK);

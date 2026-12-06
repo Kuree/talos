@@ -1554,7 +1554,9 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
          initialActivation, /*tier2Convergence=*/false,
          pending.runtimeCheckpoint,
          inactiveResumptions.contains(
-             {pending.actor.getOperation(), pending.continuation})});
+             {pending.actor.getOperation(), pending.continuation}),
+         /*readClockCaptureOnly=*/false, /*handoffActor=*/false,
+         /*handoffContinuation=*/false, /*handoffPeerSlots=*/{}});
     if (ArrayAttr handoffs =
             ::talos::schedule::get<::talos::schedule::Field::EvalHandoffBodies>(
                 pending.actor);

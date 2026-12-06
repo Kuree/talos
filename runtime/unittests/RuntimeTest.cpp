@@ -4874,9 +4874,10 @@ talos_rt_status derivedValueMethod(talos_rt_context *context,
 }
 
 const talos_rt_method_descriptor_v1 nodeMethods[]{
-    {42, 0, TALOS_RT_METHOD_NO_BYTECODE, nodeValueMethod, nullptr, 0}};
+    {42, 0, TALOS_RT_METHOD_NO_BYTECODE, nodeValueMethod, nullptr, 0, nullptr}};
 const talos_rt_method_descriptor_v1 derivedMethods[]{
-    {42, 0, TALOS_RT_METHOD_NO_BYTECODE, derivedValueMethod, nullptr, 0}};
+    {42, 0, TALOS_RT_METHOD_NO_BYTECODE, derivedValueMethod, nullptr, 0,
+     nullptr}};
 const char nodeName[] = "node";
 const char derivedName[] = "derived_node";
 const talos_rt_class_descriptor_v1 nodeDescriptor{TALOS_RT_VERSION,
@@ -4897,7 +4898,10 @@ const talos_rt_class_descriptor_v1 nodeDescriptor{TALOS_RT_VERSION,
                                                   0,
                                                   0,
                                                   0,
-                                                  0};
+                                                  0,
+                                                  nullptr,
+                                                  0,
+                                                  nullptr};
 const talos_rt_random_edge_v1 randomNodeEdge{kNodeLinkOffset, kNodeValueOffset,
                                              UINT64_C(2)};
 constexpr uint64_t kRandomNodeValueOffset = kSlot * 3;
@@ -4933,7 +4937,10 @@ const talos_rt_class_descriptor_v1 randomNodeDescriptor{TALOS_RT_VERSION,
                                                         0,
                                                         0,
                                                         0,
-                                                        0};
+                                                        0,
+                                                        nullptr,
+                                                        0,
+                                                        nullptr};
 const talos_rt_trace_entry_v1 randomDerivedTraceEntries[]{
     {0, 0, 1, TALOS_RT_TRACE_EMBEDDED, TALOS_RT_MANAGED_SLOT_INVALID,
      &randomNodeTraceLayout},
@@ -4972,7 +4979,10 @@ const talos_rt_class_descriptor_v1 randomDerivedDescriptor{
     0,
     0,
     0,
-    0};
+    0,
+    nullptr,
+    0,
+    nullptr};
 const talos_rt_class_descriptor_v1 derivedDescriptor{TALOS_RT_VERSION,
                                                      TALOS_RT_CLASS_FINAL,
                                                      2,
@@ -4991,7 +5001,10 @@ const talos_rt_class_descriptor_v1 derivedDescriptor{TALOS_RT_VERSION,
                                                      0,
                                                      0,
                                                      0,
-                                                     0};
+                                                     0,
+                                                     nullptr,
+                                                     0,
+                                                     nullptr};
 // One handle slot followed by a 128-bit packed payload. Spelling the payload
 // as two more pointers happened to be right at 64 bits and leaves the object
 // too small at 32.
@@ -5016,7 +5029,10 @@ const talos_rt_class_descriptor_v1 planeDescriptor{TALOS_RT_VERSION,
                                                    0,
                                                    0,
                                                    0,
-                                                   0};
+                                                   0,
+                                                   nullptr,
+                                                   0,
+                                                   nullptr};
 const talos_rt_trace_entry_v1 weakTraceEntry{
     sizeof(talos_rt_managed_word_v1), 0,      1, TALOS_RT_TRACE_WEAK,
     TALOS_RT_MANAGED_SLOT_CLASS,      nullptr};
@@ -5047,7 +5063,10 @@ const talos_rt_class_descriptor_v1 weakDescriptor{
     0,
     0,
     0,
-    0};
+    0,
+    nullptr,
+    0,
+    nullptr};
 
 class ManagedHeapTest : public ::testing::Test {
 protected:

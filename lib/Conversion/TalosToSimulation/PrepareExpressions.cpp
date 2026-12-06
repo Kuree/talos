@@ -4756,7 +4756,7 @@ LogicalResult synthesizeFreeCheckerVariables(semantic::SVRootSymbolOp root,
         if (sameClockEvent(candidate.clock, clock))
           group = &candidate;
       if (!group) {
-        groups.push_back({clock, {}});
+        groups.push_back({clock, /*constraints=*/{}, /*checkedOnly=*/{}});
         group = &groups.back();
       }
       if (Operation *boolean = booleanOf(property)) {

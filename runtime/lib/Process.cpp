@@ -210,7 +210,7 @@ struct ProcessAllocationMetadata {
   }
   // Recent suspensions validateAction accepted (two-tier B2 Q6), allocated
   // on the first cacheable suspension.
-  std::unique_ptr<talos::process::ValidatedSuspension> validatedSuspension;
+  std::unique_ptr<talos::process::ValidatedSuspension> validatedSuspension{};
 };
 
 constexpr size_t kProcessAllocationMetadataOffset =

@@ -202,7 +202,10 @@ const talos_rt_class_descriptor_v1 referenceWeakDescriptor{
     0,
     0,
     0,
-    0};
+    0,
+    nullptr,
+    0,
+    nullptr};
 
 constexpr uint64_t emptyAssocHash = 0;
 constexpr uint64_t stringTagMask = 3;
