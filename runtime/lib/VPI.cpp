@@ -12750,7 +12750,9 @@ talos_rt_status compileUserSystemTasks(VPIState &state) {
 
 extern "C" TALOS_VPI_EXPORT talos_rt_status
 talos_rt_v1_vpi_end_compile(talos_rt_context *context) {
-  if (!context || context->vpiState != currentState())
+  // A failed startup leaves no state; the generated main goes on to report
+  // its status.
+  if (!context || !context->vpiState || context->vpiState != currentState())
     return TALOS_RT_INVALID_ARGUMENT;
   ContextTransaction transaction(context);
   auto *state = static_cast<VPIState *>(context->vpiState);
@@ -12782,7 +12784,7 @@ talos_rt_v1_vpi_user_system_task(talos_rt_context *context, uint32_t slot) {
 
 extern "C" TALOS_VPI_EXPORT talos_rt_status
 talos_rt_v1_vpi_start_simulation(talos_rt_context *context) {
-  if (!context || context->vpiState != currentState())
+  if (!context || !context->vpiState || context->vpiState != currentState())
     return TALOS_RT_INVALID_ARGUMENT;
   ContextTransaction transaction(context);
   auto *state = static_cast<VPIState *>(context->vpiState);
@@ -12808,7 +12810,7 @@ talos_rt_v1_vpi_start_simulation(talos_rt_context *context) {
 
 extern "C" TALOS_VPI_EXPORT talos_rt_status
 talos_rt_v1_vpi_end_simulation(talos_rt_context *context) {
-  if (!context || context->vpiState != currentState())
+  if (!context || !context->vpiState || context->vpiState != currentState())
     return TALOS_RT_INVALID_ARGUMENT;
   ContextTransaction transaction(context);
   auto *state = static_cast<VPIState *>(context->vpiState);
