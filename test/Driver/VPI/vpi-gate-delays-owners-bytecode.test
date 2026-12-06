@@ -1,7 +1,13 @@
 // REQUIRES: native-elf
 // RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi-gate-delays-plugin.c -I%resource_dir/include -o %t.plugin.so
 // RUN: talos -O1 --vpi=full --execution-tier=bytecode %S/vpi-gate-delays-owners.sv %t.plugin.so -o %t.sim
-// RUN: %t.sim | FileCheck %S/vpi-gate-delays-owners.sv
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.sim > %t.out 2> %t.diag
+// RUN: FileCheck %S/vpi-gate-delays-owners.sv < %t.out
+// RUN: FileCheck %s < %t.diag
 
 // The bytecode tier produces the transitions vpi-gate-delays-owners.sv
 // checks.
+
+// Every process already runs on bytecode, so none moves; the written gate's
+// marked stores schedule through its sites.
+// CHECK: talos-vpi-gate-delays sites=1 written=1 route=runtime moved_functions=1 moved_processes=0 site_stores={{[1-9][0-9]*}} deoptimized=0

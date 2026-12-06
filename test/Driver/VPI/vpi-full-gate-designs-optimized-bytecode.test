@@ -1,5 +1,7 @@
 // RUN: talos --vpi=full --execution-tier=bytecode %S/vpi-full-gate-designs-optimized.sv -o %t.bytecode
-// RUN: %t.bytecode | FileCheck %S/vpi-full-gate-designs-optimized.sv
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.bytecode > %t.out 2> %t.diag
+// RUN: FileCheck %S/vpi-full-gate-designs-optimized.sv < %t.out
+// RUN: FileCheck %S/vpi-full-gate-designs-optimized.sv --check-prefix=DIAG < %t.diag
 
-// The bytecode tier produces the values vpi-full-gate-designs-optimized.sv
-// checks.
+// The bytecode tier produces the values and the gate report
+// vpi-full-gate-designs-optimized.sv checks.

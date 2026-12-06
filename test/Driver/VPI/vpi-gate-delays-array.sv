@@ -1,14 +1,17 @@
 // RUN: %target_clang %target_pic -c %S/Inputs/vpi-gate-delays.c -I%resource_dir/include -o %t.probe.o
 // RUN: talos --std=1800-2023 --top=top --vpi=full -O1 %s %t.probe.o -o %t.exe
-// RUN: %t.exe | FileCheck %s
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.exe > %t.out 2> %t.diag
+// RUN: FileCheck %s < %t.out
+// RUN: FileCheck %s --check-prefix=DIAG < %t.diag
 
-// IEEE 1800-2023 38.32: vpi_put_delays gives delays to b[1] and b[2] of the
-// gate array b, which has no delay specification (zero delays, 28.16). The
-// array's elements share their code, which moves to bytecode, but b[0] and
-// b[3] keep zero delays. The bytecode twin
-// (vpi-gate-delays-array-bytecode.test) expects the same transitions.
+// IEEE 1800-2023 38.32 (lrm-2023.txt:73304): vpi_put_delays gives delays to
+// b[1] and b[2] of the gate array b, which has no delay specification (zero
+// delays, 28.16, lrm-2023.txt:56479). The array's elements share their code,
+// which moves to bytecode, but b[0] and b[3] keep zero delays. The bytecode
+// twin (vpi-gate-delays-array-bytecode.test) expects the same transitions.
 // CHECK: 0 0000
-// b[2] rises after 2 and b[1] after 3 (Table 28-9); b[0] and b[3] at once.
+// b[2] rises after 2 and b[1] after 3 (Table 28-9, lrm-2023.txt:56495);
+// b[0] and b[3] at once.
 // CHECK-NEXT: 10 1001
 // CHECK-NEXT: 12 1101
 // CHECK-NEXT: 13 1111
@@ -18,6 +21,10 @@
 // CHECK-NEXT: 33 1110
 // CHECK-NEXT: 36 1010
 // CHECK-NOT: {{.}}
+
+// The array's four outputs are four sites of one process, which moves to
+// bytecode (DIAG).
+// DIAG: talos-vpi-gate-delays sites=4 written=2 route=runtime moved_functions=1 moved_processes=1 site_stores={{[1-9][0-9]*}} deoptimized=0
 
 `timescale 1ns / 1ns
 module top;

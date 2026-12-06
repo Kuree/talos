@@ -1,22 +1,26 @@
 // RUN: %target_clang %target_pic -c %S/Inputs/vpi-gate-delays.c -I%resource_dir/include -o %t.probe.o
 // RUN: talos --std=1800-2023 --top=top --vpi=full -O1 %s %t.probe.o -o %t.exe
-// RUN: %t.exe | FileCheck %s
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.exe > %t.out 2> %t.diag
+// RUN: FileCheck %s < %t.out
+// RUN: FileCheck %s --check-prefix=DIAG < %t.diag
 
-// IEEE 1800-2023 38.32: vpi_put_delays gives delays to xor gs[2].x, a gate
-// without a delay specification (zero delays, 28.16) inside a chain of
-// gates; the other gates keep driving plainly. The bytecode twin
-// (vpi-gate-delays-chain-bytecode.test) expects the same transitions.
+// IEEE 1800-2023 38.32 (lrm-2023.txt:73304): vpi_put_delays gives delays to xor
+// gs[2].x, a gate without a delay specification (zero delays, 28.16,
+// lrm-2023.txt:56479) inside a chain of gates; the other gates keep driving
+// plainly. The bytecode twin (vpi-gate-delays-chain-bytecode.test) expects the
+// same transitions.
 // CHECK: 0 1111
 // CHECK-NEXT: 10 0101
-// A rise of y[1] makes y[2] fall after its fall delay, 4 (Table 28-9).
+// A rise of y[1] makes y[2] fall after its fall delay, 4 (Table 28-9,
+// lrm-2023.txt:56495).
 // CHECK-NEXT: 20 0110
 // CHECK-NEXT: 24 1010
 // CHECK-NEXT: 30 1001
 // CHECK-NEXT: 33 0101
 // CHECK-NEXT: 40 0110
 // An input change that restores the output deschedules the pending fall and
-// schedules nothing, the rule of a continuous assignment's delay (10.3.3),
-// which Talos applies to gate delays.
+// schedules nothing, the rule of a continuous assignment's delay (10.3.3,
+// lrm-2023.txt:15960), which Talos applies to gate delays.
 // CHECK-NEXT: 42 0101
 // CHECK-NEXT: 50 0110
 // Zero delays again: the next change still cancels the pending fall, then a
@@ -24,6 +28,10 @@
 // CHECK-NEXT: 52 0101
 // CHECK-NEXT: 60 1010
 // CHECK-NOT: {{.}}
+
+// The runtime scheduler moves the one process that drives gs[2].x to
+// bytecode; the other three gates keep driving natively (DIAG).
+// DIAG: talos-vpi-gate-delays sites=4 written=1 route=runtime moved_functions=1 moved_processes=1 site_stores={{[1-9][0-9]*}} deoptimized=0
 
 `timescale 1ns / 1ns
 module top;

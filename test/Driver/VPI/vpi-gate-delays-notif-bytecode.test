@@ -1,0 +1,11 @@
+// RUN: %target_clang %target_pic -c %S/Inputs/vpi-gate-delays.c -I%resource_dir/include -o %t.probe.o
+// RUN: talos --std=1800-2023 --top=top --vpi=full -O1 --execution-tier=bytecode %S/vpi-gate-delays-notif.sv %t.probe.o -o %t.exe
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.exe > %t.out 2> %t.diag
+// RUN: FileCheck %S/vpi-gate-delays-notif.sv < %t.out
+// RUN: FileCheck %s < %t.diag
+
+// The bytecode tier produces the transitions vpi-gate-delays-notif.sv checks.
+
+// Every process already runs on bytecode, so none moves; the written gate's
+// marked stores schedule through its sites.
+// CHECK: talos-vpi-gate-delays sites=2 written=1 route=runtime moved_functions=1 moved_processes=0 site_stores={{[1-9][0-9]*}} deoptimized=0

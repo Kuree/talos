@@ -1,5 +1,7 @@
 // RUN: talos --vpi=full --execution-tier=native %s -o %t.native
-// RUN: %t.native | FileCheck %s
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.native > %t.out 2> %t.diag
+// RUN: FileCheck %s < %t.out
+// RUN: FileCheck %s --check-prefix=DIAG < %t.diag
 
 // IEEE 1800-2023 38.32 (lrm-2023.txt:73304): under --vpi=full a gate without
 // delays may get some, so its drives name its output drivers. The optimizing
@@ -42,3 +44,8 @@ endmodule
 // CHECK-NEXT: 2 321 0 0 0 z 0 01
 // CHECK-NEXT: 3 c29 0 0 0 1 0 00
 // CHECK-NEXT: 4 c29 1 1 1 0 0 10
+
+// The gates' eight output drivers (the bufif1's two polarity banks) are
+// sites. VPI gives none of them delays, so every process keeps its native
+// code and no stores go through a site (DIAG).
+// DIAG: talos-vpi-gate-delays sites=8 written=0 route=none moved_functions=0 moved_processes=0 site_stores=0 deoptimized=0
