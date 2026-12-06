@@ -1,0 +1,8 @@
+// REQUIRES: native-elf
+// RUN: %split-file %S/vpi-watch-staged-nba-order.sv %t
+// RUN: %target_clang -fPIC -shared -nostdlib %t/plugin.c -I%resource_dir/include -o %t/plugin.so
+// RUN: talos -O1 --vpi=read --execution-tier=native --native-scheduler=eval %t/design.sv %t/plugin.so -o %t/sim
+// RUN: %t/sim | FileCheck %S/vpi-watch-staged-nba-order.sv
+
+// The order holds under --vpi=read as under --vpi=full (see
+// vpi-watch-staged-nba-order.sv).

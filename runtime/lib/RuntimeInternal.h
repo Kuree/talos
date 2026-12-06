@@ -1027,6 +1027,11 @@ struct ScheduledNBA {
   bool inertialNetInitialProjection = false;
   bool inertialNetChargeDecay = false;
   bool cancelled = false;
+  // An update of a root first watched in this time slot, staged once its
+  // writers publish while the coordinator holds the NBA staging its owners
+  // made before the watch: it commits after that staging
+  // (kVPINBACaptureHolding; IEEE 1800-2023 4.6(b), 10.4.2).
+  bool followsGeneratedStaging = false;
 
   uint8_t powerGuardHalf() const {
     return commitGuard >= NBACommitGuard::PowerFirst
@@ -2835,6 +2840,8 @@ struct talos_rt_context {
   // cut's region (Inactive: deferred owners; Observed: staging), or earlier for
   // new ingress. Progress is schedulerSlotProgress at the yield.
   bool nativeScheduleCoordinatorYielded = false;
+  // Set while the scheduler loop's call of the coordinator runs.
+  bool nativeScheduleCoordinatorRunning = false;
   uint32_t nativeScheduleCoordinatorYieldRegion = 0;
   uint64_t nativeScheduleCoordinatorYieldProgress = 0;
   std::vector<talos_rt_native_schedule_node> nativeScheduleNodes;
@@ -3627,6 +3634,9 @@ struct talos_rt_context {
   // the first cut of a call the runtime would have passed as FIRST_CUT.
   uint8_t vpiNBACapture = 0;
   uint64_t vpiNBACaptureTime = 0;
+  // Whether a static root belongs to a root of that capture. Set by VPI when
+  // it arms one, so the scheduler links no VPI code for it.
+  bool (*vpiNBAHandoffRoot)(const talos_rt_context *, uint32_t) = nullptr;
   talos_rt_context();
   ~talos_rt_context();
 };
@@ -5280,6 +5290,21 @@ inline constexpr uint8_t kVPIHandoffSlotHook = 16;
 // talos_rt_context::vpiNBACapture.
 inline constexpr uint8_t kVPINBACapturePending = 1;
 inline constexpr uint8_t kVPINBACaptureFirstCut = 2;
+// An NBA event of a root first watched in the capture slot waits for the
+// coordinator's commit of the staging that precedes it
+// (ScheduledNBA::followsGeneratedStaging): the runtime's barrier and its due
+// queries pass it over until the staging commits or the coordinator holds none.
+inline constexpr uint8_t kVPINBACaptureHolding = 4;
+inline bool nbaHeldBehindGeneratedStaging(const talos_rt_context *context,
+                                          const ScheduledNBA &update) {
+  return update.followsGeneratedStaging &&
+         (context->vpiNBACapture & kVPINBACaptureHolding);
+}
+// Ends the hold: the coordinator's staging committed, or it holds none.
+void releaseNBAsHeldBehindGeneratedStagingUnlocked(talos_rt_context *context);
+// Ends the capture of a time slot (talos_rt_context::vpiNBACapture), with any
+// hold.
+void clearVPINBACaptureUnlocked(talos_rt_context *context);
 talos_rt_status talos_rt_vpi_enter_time_slot_unlocked(talos_rt_context *);
 // talos_rt_context::postponedSlotHooks: something is selected for a value
 // change dump whose file is open.

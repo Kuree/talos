@@ -106,12 +106,16 @@ struct DueUpdateCursor {
   size_t scanned = 0;
 
   template <typename Update>
-  std::optional<size_t> peek(const std::vector<Update> &entries, uint64_t time,
+  std::optional<size_t> peek(const talos_rt_context *context,
+                             const std::vector<Update> &entries, uint64_t time,
                              uint32_t region) {
     consumed.resize(entries.size());
     for (; scanned != entries.size(); ++scanned) {
       const Update &entry = entries[scanned];
-      if (entry.dueTime <= time && entry.execRegion == region) {
+      bool held = false;
+      if constexpr (std::is_same_v<Update, ScheduledNBA>)
+        held = nbaHeldBehindGeneratedStaging(context, entry);
+      if (entry.dueTime <= time && entry.execRegion == region && !held) {
         auto inserted = ordered.emplace(entry.sequence, scanned).first;
         if (next == ordered.end() || entry.sequence < next->first)
           next = inserted;
@@ -2536,7 +2540,7 @@ nbaCaptureCutAnswerUnlocked(talos_rt_context *context, uint32_t region,
                             bool work) {
   if (context->vpiNBACaptureTime != context->schedulerTime) {
     // The staging of an earlier slot has committed.
-    context->vpiNBACapture = 0;
+    clearVPINBACaptureUnlocked(context);
     return work ? 1 : 0;
   }
   if (context->nativeScheduleSingleStep) {
@@ -4531,10 +4535,12 @@ uint32_t nextDueNBABarrierRegionUnlocked(const talos_rt_context *context,
   // predicate outside the ordinary queue scan (IEEE 1800-2023 4.5).
   // Reaching the queue's conservative region bound proves the minimum even
   // with future or cancelled entries. Otherwise inspect the complete queue.
+  // An update held behind the coordinator's staging is not due before it.
   if (context->schedulerDrainingReactive) {
     for (const ScheduledNBA &entry : context->scheduledNBAs) {
       if (!entry.cancelled && entry.dueTime <= context->schedulerTime &&
-          schedulerRegionEligible(context, entry.execRegion))
+          schedulerRegionEligible(context, entry.execRegion) &&
+          !nbaHeldBehindGeneratedStaging(context, entry))
         barrierRegion = std::min(barrierRegion, entry.execRegion);
       if (barrierRegion != UINT32_MAX &&
           barrierRegion == context->scheduledNBARegionLowerBound)
@@ -4542,7 +4548,8 @@ uint32_t nextDueNBABarrierRegionUnlocked(const talos_rt_context *context,
     }
   } else {
     for (const ScheduledNBA &entry : context->scheduledNBAs) {
-      if (!entry.cancelled && entry.dueTime <= context->schedulerTime)
+      if (!entry.cancelled && entry.dueTime <= context->schedulerTime &&
+          !nbaHeldBehindGeneratedStaging(context, entry))
         barrierRegion = std::min(barrierRegion, entry.execRegion);
       if (barrierRegion != UINT32_MAX &&
           barrierRegion == context->scheduledNBARegionLowerBound)
@@ -4975,7 +4982,9 @@ callNativeCoordinatorUnlocked(talos_rt_context *context,
   talos_rt_status status;
   {
     NativeWriterScope writer(context, NativeWriter::Open);
+    context->nativeScheduleCoordinatorRunning = true;
     status = plan->timeslot_coordinator(plan->mutable_state, context);
+    context->nativeScheduleCoordinatorRunning = false;
   }
   // Outside the native-plan loop, which imports at its next step, the
   // runtime next reads (VPI, SAIF, finals) or exports its own planes.
@@ -4995,6 +5004,10 @@ callNativeCoordinatorUnlocked(talos_rt_context *context,
         context->schedulerSlotProgress;
     *yield = TALOS_RT_RUNTIME_YIELD_COMMIT;
   }
+  // A coordinator that did not yield holds no staging for an update to wait
+  // behind.
+  if (!context->nativeScheduleCoordinatorYielded) [[likely]]
+    releaseNBAsHeldBehindGeneratedStagingUnlocked(context);
   return status;
 }
 
@@ -8001,7 +8014,9 @@ talos_rt_status runScheduler(talos_rt_context *context,
             ScheduledNBA &update = context->scheduledNBAs[index];
             bool due =
                 update.cancelled || (update.dueTime <= context->schedulerTime &&
-                                     update.execRegion == barrierRegion);
+                                     update.execRegion == barrierRegion &&
+                                     !nbaHeldBehindGeneratedStaging(context,
+                                                                    update));
             if (!due) {
               if (retained != index)
                 context->scheduledNBAs[retained] = std::move(update);
@@ -8074,7 +8089,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
             uint64_t nativeSequence = UINT64_MAX;
             size_t nativeIndex = 0;
             if (auto index =
-                    queues.native.peek(context->scheduledNBAs,
+                    queues.native.peek(context, context->scheduledNBAs,
                                        context->schedulerTime, barrierRegion)) {
               nativeIndex = *index;
               nativeSequence = context->scheduledNBAs[*index].sequence;
@@ -8082,7 +8097,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
             uint64_t eventSequence = UINT64_MAX;
             size_t eventIndex = 0;
             if (auto index =
-                    queues.events.peek(context->scheduledDesignEvents,
+                    queues.events.peek(context, context->scheduledDesignEvents,
                                        context->schedulerTime, barrierRegion)) {
               eventIndex = *index;
               eventSequence = context->scheduledDesignEvents[*index].sequence;
@@ -8114,7 +8129,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
             uint64_t designSequence = UINT64_MAX;
             size_t designIndex = 0;
             if (auto index =
-                    queues.design.peek(context->scheduledDesignNBAs,
+                    queues.design.peek(context, context->scheduledDesignNBAs,
                                        context->schedulerTime, barrierRegion)) {
               designIndex = *index;
               designSequence = context->scheduledDesignNBAs[*index].sequence;

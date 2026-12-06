@@ -416,6 +416,23 @@ static talos_rt_status schedulerNBA(
     if (watched)
       staticSite =
           UINT64_MAX; // Keep a separate ordered event for each source NBA.
+    // IEEE 1800-2023 4.6(b), 10.4.2: a root first watched in this slot may
+    // still have updates its generated owners staged before the watch, which
+    // the coordinator commits through its publishing barrier. This update
+    // was executed after them, so it commits after them.
+    if (watched && delay == 0 && update.execRegion == TALOS_RT_REGION_NBA &&
+        (context->vpiNBACapture & kVPINBACapturePending) &&
+        context->vpiNBACaptureTime == context->schedulerTime) [[unlikely]] {
+      const auto *plan = context->nativeSchedulePlan;
+      if (plan && plan->runtime_yield &&
+          (context->nativeScheduleCoordinatorRunning ||
+           context->nativeScheduleCoordinatorYielded) &&
+          context->vpiNBAHandoffRoot &&
+          context->vpiNBAHandoffRoot(context, staticID)) {
+        update.followsGeneratedStaging = true;
+        context->vpiNBACapture |= kVPINBACaptureHolding;
+      }
+    }
     // LRM 4.6(b), 10.4.2: capture runtime initializer/fallback writes in the
     // generated batch at their execution point, preserving order even when
     // they share a root with clocked work. The barrier still masks forces and
@@ -795,6 +812,19 @@ talos_rt_v1_power_cancel_nba(talos_rt_context *context, uint64_t target,
            context->scheduledNBAs.back().retainedAutomaticID == 0)
       context->scheduledNBAs.pop_back();
   return TALOS_RT_OK;
+}
+
+void releaseNBAsHeldBehindGeneratedStagingUnlocked(talos_rt_context *context) {
+  if (!(context->vpiNBACapture & kVPINBACaptureHolding))
+    return;
+  context->vpiNBACapture &= ~kVPINBACaptureHolding;
+  for (ScheduledNBA &update : context->scheduledNBAs)
+    update.followsGeneratedStaging = false;
+}
+
+void clearVPINBACaptureUnlocked(talos_rt_context *context) {
+  releaseNBAsHeldBehindGeneratedStagingUnlocked(context);
+  context->vpiNBACapture = 0;
 }
 
 void talos_rt_context::indexGenericNBAEnqueue() {

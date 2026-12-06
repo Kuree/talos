@@ -22181,6 +22181,24 @@ vpiHandle valueChangeObject(VPIState *state, VPIValueChangeBinding &binding) {
   }
 }
 
+// talos_rt_context::vpiNBAHandoffRoot: whether `staticRoot` belongs to a root
+// first watched in the current time slot from code that may run beneath
+// generated code (VPIState::watchHandoffRoots).
+bool nbaHandoffRoot(const talos_rt_context *context, uint32_t staticRoot) {
+  const auto *state = static_cast<const VPIState *>(context->vpiState);
+  if (!state || state->watchHandoffTime != context->schedulerTime)
+    return false;
+  for (uint64_t alias : state->watchHandoffRoots) {
+    auto found = state->valueChangeRoots.find(alias);
+    if (found != state->valueChangeRoots.end() && found->second &&
+        std::find(found->second->watchedRoots.begin(),
+                  found->second->watchedRoots.end(),
+                  staticRoot) != found->second->watchedRoots.end())
+      return true;
+  }
+  return false;
+}
+
 vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
   if (!requireState()) {
     if (state->phase == VPIPhase::StartupRestricted)
@@ -22403,12 +22421,13 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
         const uint64_t now = context->schedulerTime;
         if (state->watchHandoffTime != now) {
           state->watchHandoffRoots.clear();
-          context->vpiNBACapture = 0;
+          clearVPINBACaptureUnlocked(context);
         }
         state->watchHandoffRoots.push_back(root.offset);
         state->watchHandoffTime = now;
         context->vpiNBACapture |= kVPINBACapturePending;
         context->vpiNBACaptureTime = now;
+        context->vpiNBAHandoffRoot = nbaHandoffRoot;
       }
     }
     rollback.demand = true;
@@ -22736,7 +22755,7 @@ talos_rt_v1_vpi_capture_nba_commit(talos_rt_context *context, uint32_t last) {
   if (last) {
     // The staging that preceded the watches has committed.
     state->watchHandoffRoots.clear();
-    context->vpiNBACapture = 0;
+    clearVPINBACaptureUnlocked(context);
   }
   return TALOS_RT_OK;
 }

@@ -4498,6 +4498,7 @@ void talos_rt_release_native_schedule_plan(talos_rt_context *context) noexcept {
   context->nativePeriodicAliasSlots.clear();
   context->nativeScheduleClockIngressPending = false;
   context->nativeScheduleCoordinatorYielded = false;
+  releaseNBAsHeldBehindGeneratedStagingUnlocked(context);
   context->nativeScheduleDirectActorSlot = UINT32_MAX;
   context->nativeScheduleCheckpointActorSlot = UINT32_MAX;
   context->nativeScheduleCheckpointContinuation = 0;
