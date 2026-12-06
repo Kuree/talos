@@ -3018,7 +3018,14 @@ LogicalResult expandRandomConstraintFunctions(
         }
       }
 
-      auto functionExpressions = std::make_unique<Block>();
+      Block functionExpressions;
+      llvm::scope_exit discardExpressions([&] {
+        // Scratch expressions are nested trees. Clear their references once
+        // and erase children first so each block destructor sees an empty
+        // block instead of walking its entire subtree again.
+        functionExpressions.dropAllReferences();
+        functionExpressions.walk([](Operation *op) { op->erase(); });
+      });
       FailureOr<Operation *> result = failure();
       auto inputs = sim::get<sim::metadata::RandomGuardInputs>(source);
       bool hasCallees = false;
@@ -3047,7 +3054,7 @@ LogicalResult expandRandomConstraintFunctions(
               source->getContext(), [](Diagnostic &) { return success(); });
           result = getConstraintFunctionResult(*function, callExpression,
                                                semanticSymbols, builder,
-                                               *functionExpressions, trial);
+                                               functionExpressions, trial);
           if (succeeded(result))
             budget.spend(allowance - trial.available());
         }
@@ -3124,7 +3131,7 @@ LogicalResult expandRandomConstraintFunctions(
       if (failed(result))
         result = getConstraintFunctionResult(*function, callExpression,
                                              semanticSymbols, builder,
-                                             *functionExpressions, budget);
+                                             functionExpressions, budget);
       if (failed(result))
         return failure();
       callStack.push_back(function->getOperation());
