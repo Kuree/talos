@@ -1,0 +1,3 @@
+# RUN: %target_clang %target_pic -c %S/Inputs/vpi-put-value-array.c -I%resource_dir/include -o %t.o
+# RUN: talos --execution-tier=bytecode --vpi=full -O1 %S/vpi-put-value-array.sv %t.o -o %t.exe
+# RUN: %t.exe | FileCheck %S/vpi-put-value-array.sv

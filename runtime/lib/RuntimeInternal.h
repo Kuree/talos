@@ -5097,6 +5097,13 @@ talos_rt_status talos_rt_write_design_string(talos_rt_context *context,
                                              talos_rt_design_cursor_v1 cursor,
                                              uint64_t bitOffset,
                                              talos_rt_string_v1 value);
+enum class DesignWritePropagation { Notify, Suppress };
+talos_rt_status talos_rt_write_design_value(talos_rt_context *context,
+                                            talos_rt_design_cursor_v1 cursor,
+                                            const uint64_t *value,
+                                            const uint64_t *unknown,
+                                            uint64_t bitWidth,
+                                            DesignWritePropagation propagation);
 // Normalize a flat design-plane range to the stable identity used by native
 // waits and publications. The caller holds context->mutex.
 uint64_t
@@ -5124,12 +5131,21 @@ bool talos_rt_net_deposit_holds_unlocked(talos_rt_context *context,
 // changes value. Returns
 // TALOS_RT_PERMISSION_DENIED for a net in a switch network, with a delay or
 // with charge storage, which this does not model.
-talos_rt_status talos_rt_deposit_design_nets(talos_rt_context *context,
-                                             uint64_t begin, uint64_t width,
-                                             uint64_t offset,
-                                             uint64_t selectedWidth,
-                                             const uint8_t *value,
-                                             const uint8_t *unknown) noexcept;
+talos_rt_status talos_rt_deposit_design_nets(
+    talos_rt_context *context, uint64_t begin, uint64_t width, uint64_t offset,
+    uint64_t selectedWidth, const uint8_t *value, const uint8_t *unknown,
+    DesignWritePropagation propagation =
+        DesignWritePropagation::Notify) noexcept;
+talos_rt_status talos_rt_validate_net_array_deposit(talos_rt_context *context,
+                                                    uint64_t begin,
+                                                    uint64_t stride,
+                                                    uint64_t elementWidth,
+                                                    uint32_t count) noexcept;
+// Update the comparison baseline for a suppressed VPI write. Requires the
+// context mutex and a coherent canonical state range.
+talos_rt_status
+talos_rt_vpi_sync_quiet_change_unlocked(talos_rt_context *context,
+                                        uint64_t offset, uint64_t width);
 talos_rt_status talos_rt_release_design_nets(talos_rt_context *context,
                                              uint64_t begin,
                                              uint64_t width) noexcept;

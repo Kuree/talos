@@ -516,6 +516,25 @@ bool isComplementaryDriverPair(const Image &image, talos_rt_context *context,
   return width <= pair->width - local && highOffset == pair->highOffset + local;
 }
 
+static inline bool storeNetBits(talos_rt_context *context,
+                                const std::vector<NetPublication> &publications,
+                                bool &changed) {
+  for (const NetPublication &publication : publications) {
+    changed |= publication.oldValue != publication.value ||
+               publication.oldUnknown != publication.unknown;
+    setBit(context->stateValue, publication.destination, publication.value);
+    setBit(context->stateUnknown, publication.destination, publication.unknown);
+    talos_rt_sync_native_state_range_unlocked(context, publication.destination,
+                                              1);
+    // Keep the generated plane coherent with the canonical image.
+    if (!storeNativeScheduleStateUnlocked(context, publication.destination, 1,
+                                          publication.value ? 1 : 0,
+                                          publication.unknown ? 1 : 0))
+      return false;
+  }
+  return true;
+}
+
 bool publishNetBits(talos_rt_context *context, const NetAliasCache &cache,
                     std::vector<NetPublication> &publications, bool &changed) {
   // A resolved component is one publication, even when its logical aliases
@@ -557,22 +576,8 @@ bool publishNetBits(talos_rt_context *context, const NetAliasCache &cache,
             [](const NetPublication &lhs, const NetPublication &rhs) {
               return lhs.destination < rhs.destination;
             });
-  for (const NetPublication &publication : publications) {
-    changed |= publication.oldValue != publication.value ||
-               publication.oldUnknown != publication.unknown;
-    setBit(context->stateValue, publication.destination, publication.value);
-    setBit(context->stateUnknown, publication.destination, publication.unknown);
-    talos_rt_sync_native_state_range_unlocked(context, publication.destination,
-                                              1);
-    // A generated schedule reads its own state planes, so a net resolved here
-    // has to reach those as well as the canonical image. Otherwise the value an
-    // IEEE 1800-2017 10.3.3 delayed continuous assignment finally publishes
-    // stays invisible to the design waiting on it.
-    if (!storeNativeScheduleStateUnlocked(context, publication.destination, 1,
-                                          publication.value ? 1 : 0,
-                                          publication.unknown ? 1 : 0))
-      return false;
-  }
+  if (!storeNetBits(context, publications, changed))
+    return false;
   // Commit every logical alias first. Route occurrences by observer range so
   // each range is published and evaluated exactly once against the completed
   // component state.
@@ -2534,12 +2539,71 @@ talos_rt_status talos_rt_force_design_nets(talos_rt_context *context,
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_BYTECODE; }
 }
 
-talos_rt_status talos_rt_deposit_design_nets(talos_rt_context *context,
-                                             uint64_t begin, uint64_t width,
-                                             uint64_t offset,
-                                             uint64_t selectedWidth,
-                                             const uint8_t *value,
-                                             const uint8_t *unknown) noexcept {
+static talos_rt_status validateNetDepositRoot(const NetAliasCache &cache,
+                                              uint64_t root) {
+  auto members = cache.members.find(root);
+  if (members == cache.members.end())
+    return TALOS_RT_INVALID_HANDLE;
+  // Switch networks, net delays and charge storage change how and when a
+  // net takes its drivers' value; a held put is not modeled for them.
+  if (cache.passComponentByRoot.count(root) ||
+      cache.uniformDelayedRootsByRoot.count(root) ||
+      cache.delayedMosBySource.count(root) ||
+      cache.delayedMosByDestination.count(root) ||
+      cache.resolutionByRoot.at(root) == 9 /* trireg */)
+    return TALOS_RT_PERMISSION_DENIED;
+  for (uint64_t member : members->second) {
+    const NetAliasRange *net = cache.netContaining(member);
+    if (net && !net->propagationDelays.empty() &&
+        net->propagationDelays[member - net->valueOffset])
+      return TALOS_RT_PERMISSION_DENIED;
+  }
+  return TALOS_RT_OK;
+}
+
+talos_rt_status talos_rt_validate_net_array_deposit(talos_rt_context *context,
+                                                    uint64_t begin,
+                                                    uint64_t stride,
+                                                    uint64_t elementWidth,
+                                                    uint32_t count) noexcept {
+  if (!context || !context->execution || !count || !elementWidth ||
+      elementWidth > stride || elementWidth > UINT64_MAX - begin ||
+      count - 1 > (UINT64_MAX - begin - elementWidth) / stride)
+    return TALOS_RT_INVALID_ARGUMENT;
+  TALOS_RT_TRY {
+    ContextTransaction transaction(context);
+    talos_rt_design_bytecode_entry_v1 entry{context->execution, 0, 0};
+    Image image;
+    if (!loadValidatedImage(entry, context, image, /*inventoryOnly=*/true))
+      return TALOS_RT_INVALID_BYTECODE;
+    ContextMutexLock lock(context);
+    const NetAliasCache *cache = getNetAliasCache(image, context);
+    if (!cache)
+      return TALOS_RT_INVALID_HANDLE;
+    if (count > UINT64_MAX - context->nextNetDepositGroup)
+      return TALOS_RT_OUT_OF_RESOURCES;
+    std::unordered_set<uint64_t> checkedRoots;
+    for (uint32_t element = 0; element < count; ++element)
+      for (uint64_t bit = 0; bit < elementWidth; ++bit) {
+        auto found = cache->rootByBit.find(begin + element * stride + bit);
+        if (found == cache->rootByBit.end())
+          return TALOS_RT_INVALID_HANDLE;
+        if (!checkedRoots.insert(found->second).second)
+          continue;
+        talos_rt_status status = validateNetDepositRoot(*cache, found->second);
+        if (status != TALOS_RT_OK)
+          return status;
+      }
+    return TALOS_RT_OK;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_BYTECODE; }
+}
+
+talos_rt_status talos_rt_deposit_design_nets(
+    talos_rt_context *context, uint64_t begin, uint64_t width, uint64_t offset,
+    uint64_t selectedWidth, const uint8_t *value, const uint8_t *unknown,
+    DesignWritePropagation propagation) noexcept {
   if (!context || !context->execution || !value || selectedWidth == 0 ||
       begin > UINT64_MAX - width || offset > width ||
       selectedWidth > width - offset)
@@ -2567,26 +2631,10 @@ talos_rt_status talos_rt_deposit_design_nets(talos_rt_context *context,
           (unknown[index / 8] & static_cast<uint8_t>(1u << (index % 8))) != 0;
       depositedRoots[found->second] = {nextValue, nextUnknown};
     }
-    // Switch networks, net delays and charge storage change how and when a
-    // net takes its drivers' value; a held put is not modeled for them.
-    std::vector<uint64_t> roots;
     for (const auto &[root, ignored] : depositedRoots) {
-      auto members = cache->members.find(root);
-      if (members == cache->members.end())
-        return TALOS_RT_INVALID_HANDLE;
-      if (cache->passComponentByRoot.count(root) ||
-          cache->uniformDelayedRootsByRoot.count(root) ||
-          cache->delayedMosBySource.count(root) ||
-          cache->delayedMosByDestination.count(root) ||
-          cache->resolutionByRoot.at(root) == 9 /* trireg */)
-        return TALOS_RT_PERMISSION_DENIED;
-      for (uint64_t member : members->second) {
-        const NetAliasRange *net = cache->netContaining(member);
-        if (net && !net->propagationDelays.empty() &&
-            net->propagationDelays[member - net->valueOffset])
-          return TALOS_RT_PERMISSION_DENIED;
-      }
-      roots.push_back(root);
+      talos_rt_status status = validateNetDepositRoot(*cache, root);
+      if (status != TALOS_RT_OK)
+        return status;
     }
     const bool useNativeState = context->nativeStateValue != nullptr;
     talos_rt_context::NetDepositGroup deposit;
@@ -2660,12 +2708,31 @@ talos_rt_status talos_rt_deposit_design_nets(talos_rt_context *context,
     }
     context->netDepositGroups.emplace(group, std::move(deposit));
     bool changed = false;
-    if (!publishNetBits(context, *cache, publications, changed))
-      return context->schedulerStatus;
+    const bool notify = propagation == DesignWritePropagation::Notify;
+    if (notify) {
+      if (!publishNetBits(context, *cache, publications, changed))
+        return context->schedulerStatus;
+    } else {
+      // vpiPropagateOff changes every alias without notifying the fanout
+      // (lrm-2023.txt:73865–73871).
+      if (!storeNetBits(context, publications, changed))
+        return TALOS_RT_INVALID_DESIGN;
+      for (const NetPublication &publication : publications) {
+        auto status = talos_rt_vpi_sync_quiet_change_unlocked(
+            context, publication.destination, 1);
+        if (status != TALOS_RT_OK)
+          return status;
+        uint64_t handle = talos_rt_canonical_state_handle_unlocked(
+            context, publication.destination, 1);
+        if (handle == UINT64_MAX)
+          return TALOS_RT_INVALID_HANDLE;
+        talos_rt_invalidate_signal_snapshots_unlocked(context, handle, 1);
+      }
+    }
     for (uint64_t bit : replaced)
       talos_rt_aot_release_range_unlocked(context, bit, 1);
     auto *feature = context->exactEvents.get();
-    if (feature && !feature->snapshots.empty()) {
+    if (notify && feature && !feature->snapshots.empty()) {
       auto flush = feature->snapshotFlush;
       talos_rt_status status = flush ? flush(context) : TALOS_RT_INVALID_DESIGN;
       if (status != TALOS_RT_OK) {

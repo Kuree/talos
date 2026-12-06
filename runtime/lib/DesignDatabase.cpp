@@ -18085,11 +18085,13 @@ static void selectCanonicalReadPlanesUnlocked(const talos_rt_context *context,
   }
 }
 
-static talos_rt_status
-accessStateRange(talos_rt_context *context, uint32_t kind, uint64_t stateOffset,
-                 uint64_t width, bool fourState, uint64_t *value,
-                 uint64_t *unknown, bool write, bool overrideForce = false) {
+static talos_rt_status accessStateRange(
+    talos_rt_context *context, uint32_t kind, uint64_t stateOffset,
+    uint64_t width, bool fourState, uint64_t *value, uint64_t *unknown,
+    bool write, bool overrideForce = false,
+    DesignWritePropagation propagation = DesignWritePropagation::Notify) {
   uint64_t limbs = (width + 63) / 64;
+  const bool notify = propagation == DesignWritePropagation::Notify;
   if (write && !overrideForce && kind == TALOS_RT_DESIGN_RECORD_NET) {
     bool connected = false;
     talos_rt_status status = talos_rt_design_net_is_connected(
@@ -18103,7 +18105,7 @@ accessStateRange(talos_rt_context *context, uint32_t kind, uint64_t stateOffset,
       return talos_rt_deposit_design_nets(
           context, stateOffset, width, /*offset=*/0, width,
           reinterpret_cast<const uint8_t *>(value),
-          reinterpret_cast<const uint8_t *>(unknown));
+          reinterpret_cast<const uint8_t *>(unknown), propagation);
   }
   std::optional<PackedSignalTransitionBuffer> wideTransitions;
   constexpr size_t inlinePublishedBytes = 32;
@@ -18216,15 +18218,21 @@ accessStateRange(talos_rt_context *context, uint32_t kind, uint64_t stateOffset,
         if (!synchronized)
           talos_rt_aot_external_write_handle_unlocked(
               context, signalBase, stateOffset, width, overrideForce);
-        if (!talos_rt_publish_native_signal_transition_unlocked(
-                context, signalBase, width, changedBytes.data(),
-                posedgeBytes.data(), negedgeBytes.data(), oldValueBytes.data(),
-                oldUnknownBytes.data(), valueBytes.data(), unknownBytes.data(),
-                synchronized, overrideForce))
-          return context->schedulerStatus;
-        runClockCoordinator |=
-            synchronized && context->nativeSchedulePlan &&
-            context->nativeSchedulePlan->clock_kernel_count != 0;
+        if (notify) {
+          if (!talos_rt_publish_native_signal_transition_unlocked(
+                  context, signalBase, width, changedBytes.data(),
+                  posedgeBytes.data(), negedgeBytes.data(),
+                  oldValueBytes.data(), oldUnknownBytes.data(),
+                  valueBytes.data(), unknownBytes.data(), synchronized,
+                  overrideForce))
+            return context->schedulerStatus;
+          runClockCoordinator |=
+              synchronized && context->nativeSchedulePlan &&
+              context->nativeSchedulePlan->clock_kernel_count != 0;
+        } else {
+          talos_rt_invalidate_signal_snapshots_unlocked(context, signalBase,
+                                                        width);
+        }
         stateChanged = true;
       }
     } else {
@@ -18301,15 +18309,20 @@ accessStateRange(talos_rt_context *context, uint32_t kind, uint64_t stateOffset,
         if (!synchronized)
           talos_rt_aot_external_write_handle_unlocked(
               context, signalBase, stateOffset, width, overrideForce);
-        if (!talos_rt_publish_native_signal_transition_unlocked(
-                context, signalBase, width, wideTransitions->changed(),
-                wideTransitions->posedge(), wideTransitions->negedge(),
-                publishedOldValue, publishedOldUnknown, publishedValue,
-                publishedUnknown, synchronized, overrideForce))
-          return context->schedulerStatus;
-        runClockCoordinator |=
-            synchronized && context->nativeSchedulePlan &&
-            context->nativeSchedulePlan->clock_kernel_count != 0;
+        if (notify) {
+          if (!talos_rt_publish_native_signal_transition_unlocked(
+                  context, signalBase, width, wideTransitions->changed(),
+                  wideTransitions->posedge(), wideTransitions->negedge(),
+                  publishedOldValue, publishedOldUnknown, publishedValue,
+                  publishedUnknown, synchronized, overrideForce))
+            return context->schedulerStatus;
+          runClockCoordinator |=
+              synchronized && context->nativeSchedulePlan &&
+              context->nativeSchedulePlan->clock_kernel_count != 0;
+        } else {
+          talos_rt_invalidate_signal_snapshots_unlocked(context, signalBase,
+                                                        width);
+        }
       }
     }
     // A force still has to protect the range when the value is unchanged.
@@ -18350,10 +18363,10 @@ accessStateRange(talos_rt_context *context, uint32_t kind, uint64_t stateOffset,
   return TALOS_RT_OK;
 }
 
-static talos_rt_status accessState(talos_rt_context *context,
-                                   talos_rt_design_cursor_v1 cursor,
-                                   uint64_t *value, uint64_t *unknown,
-                                   uint64_t bitWidth, bool write) {
+static talos_rt_status accessState(
+    talos_rt_context *context, talos_rt_design_cursor_v1 cursor,
+    uint64_t *value, uint64_t *unknown, uint64_t bitWidth, bool write,
+    DesignWritePropagation propagation = DesignWritePropagation::Notify) {
   if (!context || !value || bitWidth == 0 || !context->execution)
     return TALOS_RT_INVALID_ARGUMENT;
   ContextTransaction transaction(context);
@@ -18378,7 +18391,7 @@ static talos_rt_status accessState(talos_rt_context *context,
   bool fourState =
       ((read32(typeRecord + 4) >> 8) & TALOS_RT_DESIGN_TYPE_FOUR_STATE) != 0;
   return accessStateRange(context, kind, stateOffset, width, fourState, value,
-                          unknown, write);
+                          unknown, write, /*overrideForce=*/false, propagation);
 }
 
 talos_rt_status talos_rt_store_vpi_delay_cell(talos_rt_context *context,
@@ -18554,8 +18567,19 @@ talos_rt_status talos_rt_read_state_word(talos_rt_context *context,
 extern "C" talos_rt_status talos_rt_v1_design_write(
     talos_rt_context *context, talos_rt_design_cursor_v1 cursor,
     const uint64_t *value, const uint64_t *unknown, uint64_t bitWidth) {
+  return talos_rt_write_design_value(context, cursor, value, unknown, bitWidth,
+                                     DesignWritePropagation::Notify);
+}
+
+talos_rt_status talos_rt_write_design_value(
+    talos_rt_context *context, talos_rt_design_cursor_v1 cursor,
+    const uint64_t *value, const uint64_t *unknown, uint64_t bitWidth,
+    DesignWritePropagation propagation) {
+  // A bulk VPI put may suppress fanout while still updating authoritative
+  // state and its native mirrors (lrm-2023.txt:73865–73871).
   return accessState(context, cursor, const_cast<uint64_t *>(value),
-                     const_cast<uint64_t *>(unknown), bitWidth, true);
+                     const_cast<uint64_t *>(unknown), bitWidth, /*write=*/true,
+                     propagation);
 }
 
 talos_rt_status talos_rt_write_design_string(talos_rt_context *context,

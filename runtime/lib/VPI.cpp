@@ -9377,16 +9377,20 @@ bool prepareVPIMutationUnlocked(VPIState *state) {
   return false;
 }
 
-void writeSelection(VPIState *state, talos_rt_design_cursor_v1 storage,
-                    uint64_t offset, const uint64_t *value,
-                    const uint64_t *unknown, uint64_t width) {
+enum class VPINetDepositScope { Declaration, ArrayElement };
+
+bool writeSelection(
+    VPIState *state, talos_rt_design_cursor_v1 storage, uint64_t offset,
+    const uint64_t *value, const uint64_t *unknown, uint64_t width,
+    DesignWritePropagation propagation = DesignWritePropagation::Notify,
+    VPINetDepositScope scope = VPINetDepositScope::Declaration) {
   talos_rt_context *context = state->context;
   talos_rt_design_info_v1 root{};
   if (talos_rt_cached_design_info(context, storage, &root) != TALOS_RT_OK ||
       root.bit_width == 0 || offset > root.bit_width ||
       width > root.bit_width - offset) {
     setError(state, "selected VPI write has an invalid layout", vpiInternal);
-    return;
+    return false;
   }
   // Keep the read and the write one transaction so no other write lands
   // between them.
@@ -9394,7 +9398,7 @@ void writeSelection(VPIState *state, talos_rt_design_cursor_v1 storage,
   {
     ContextMutexLock lock(context);
     if (!prepareVPIMutationUnlocked(state))
-      return;
+      return false;
   }
   if (root.kind == TALOS_RT_DESIGN_RECORD_NET) {
     uint64_t stateOffset = 0;
@@ -9407,15 +9411,20 @@ void writeSelection(VPIState *state, talos_rt_design_cursor_v1 storage,
     // IEEE 1800-2023 38.34 (lrm-2023.txt:73592-73595): a net put holds
     // against its drivers. Rewriting sibling bits would replace their
     // existing holds and could give them a different release condition.
-    if (status == TALOS_RT_OK && connected)
+    if (status == TALOS_RT_OK && connected) {
+      // A bulk put holds each net array element until one of that
+      // element's drivers changes (lrm-2023.txt:73880–73881,73896–73897).
+      const bool arrayElement = scope == VPINetDepositScope::ArrayElement;
       status = talos_rt_deposit_design_nets(
-          context, stateOffset, root.bit_width, offset, width,
-          reinterpret_cast<const uint8_t *>(value),
-          reinterpret_cast<const uint8_t *>(unknown));
+          context, arrayElement ? stateOffset + offset : stateOffset,
+          arrayElement ? width : root.bit_width, arrayElement ? 0 : offset,
+          width, reinterpret_cast<const uint8_t *>(value),
+          reinterpret_cast<const uint8_t *>(unknown), propagation);
+    }
     if (status != TALOS_RT_OK)
       reportWriteFailure(state, root, status);
     if (status != TALOS_RT_OK || connected)
-      return;
+      return status == TALOS_RT_OK;
   }
   // For ordinary storage the observers and force masks compare old and new
   // bits, so a whole-root write publishes only changes in the selection.
@@ -9426,17 +9435,31 @@ void writeSelection(VPIState *state, talos_rt_design_cursor_v1 storage,
                                 rootUnknown.data(),
                                 root.bit_width) != TALOS_RT_OK) {
       setError(state, "VPI write failed");
-      return;
+      return false;
     }
     depositBits(rootValue, offset, value, width);
     depositBits(rootUnknown, offset, unknown, width);
-    talos_rt_status status = talos_rt_v1_design_write(
-        context, storage, rootValue.data(), rootUnknown.data(), root.bit_width);
+    talos_rt_status status = talos_rt_write_design_value(
+        context, storage, rootValue.data(), rootUnknown.data(), root.bit_width,
+        propagation);
+    if (status == TALOS_RT_OK &&
+        propagation == DesignWritePropagation::Suppress) {
+      uint64_t stateOffset = 0;
+      status =
+          talos_rt_design_state_offset(context, storage, offset, &stateOffset);
+      if (status == TALOS_RT_OK) {
+        ContextMutexLock lock(context);
+        status = talos_rt_vpi_sync_quiet_change_unlocked(context, stateOffset,
+                                                         width);
+      }
+    }
     if (status != TALOS_RT_OK)
       reportWriteFailure(state, root, status);
+    return status == TALOS_RT_OK;
   }
   TALOS_RT_CATCH_ALL {
     setError(state, "VPI write buffer is out of memory", vpiSystem);
+    return false;
   }
 }
 
@@ -21142,6 +21165,155 @@ void failArrayValueQuery(VPIState *state, p_vpi_arrayvalue destination,
   setError(state, message, level);
 }
 
+struct VPIArraySection {
+  __vpiHandle first;
+  talos_rt_design_info_v1 info{};
+  uint64_t stride = 0;
+};
+
+// Both array routines use the declared left-to-right order, advancing the
+// rightmost unpacked index first (lrm-2023.txt:73853–73863).
+static bool resolveVPIArraySection(__vpiHandle *source,
+                                   const PLI_INT32 *indices, PLI_UINT32 num,
+                                   VPIArraySection &section,
+                                   PLI_INT32 argumentError) {
+  VPIState *state = source->owner;
+  if (source->kind != VPIHandleKind::Object || source->classDefinitionOrigin ||
+      (source->form != VPIObjectForm::Design &&
+       source->form != VPIObjectForm::Indexed)) {
+    setError(state, "VPI array query requires static design storage");
+    return false;
+  }
+  const uint32_t sourceType = static_cast<uint32_t>(vpiTypeForHandle(source));
+  if (sourceType != vpiRegArray && sourceType != vpiNetArray &&
+      sourceType != vpiInterconnectArray) {
+    setError(state, "VPI array query requires an unpacked array object",
+             argumentError);
+    return false;
+  }
+  if (num == 0 || !indices) {
+    setError(state, "VPI array query requires a start index and values");
+    return false;
+  }
+  const auto *access = talos::reflection::findVPIIndexedAccess(sourceType);
+  const auto accessKind =
+      source->form == VPIObjectForm::Indexed ? source->selectionAccessKind
+      : access                               ? access->accessKind
+               : talos::reflection::VPIIndexedAccessKind::RelationElement;
+  if (!access ||
+      accessKind == talos::reflection::VPIIndexedAccessKind::RelationElement) {
+    setError(state, "VPI array query has no fixed storage geometry",
+             argumentError);
+    return false;
+  }
+  const uint32_t rootType = source->form == VPIObjectForm::Indexed
+                                ? source->selectionRootType
+                                : sourceType;
+  std::vector<VPISelectionStep> baseSteps;
+  std::vector<VPIArrayDimension> dimensions;
+  TALOS_RT_TRY {
+    if (source->form == VPIObjectForm::Indexed)
+      baseSteps = source->selectionSteps;
+  }
+  TALOS_RT_CATCH_ALL {
+    setError(state, "could not allocate VPI array selection", vpiSystem);
+    return false;
+  }
+
+  talos_rt_design_info_v1 object{};
+  if (!infoFor(source, object) || object.type_offset == 0) {
+    setError(state, "VPI array storage metadata is unavailable", vpiInternal);
+    return false;
+  }
+  talos_rt_design_cursor_v1 physical{
+      baseSteps.empty() ? object.type_offset
+                        : baseSteps.back().physicalType.offset};
+  talos_rt_design_type_info_v1 elementType{};
+  uint64_t elementCount = 1;
+  TALOS_RT_TRY {
+    for (;;) {
+      if (talos_rt_cached_design_type_info(state->context, physical,
+                                           &elementType) != TALOS_RT_OK) {
+        setError(state, "VPI array type metadata is invalid", vpiInternal);
+        return false;
+      }
+      if (elementType.kind != TALOS_RT_DESIGN_TYPE_ARRAY ||
+          (elementType.flags & TALOS_RT_DESIGN_TYPE_PACKED) != 0)
+        break;
+      uint64_t ignored = 0, extent = 0;
+      if (!sourceIndexOrdinal(elementType.range_left, elementType.range_right,
+                              elementType.range_left, ignored, extent) ||
+          extent == 0 || elementCount > UINT64_MAX / extent) {
+        setError(state, "VPI array range metadata is invalid", vpiInternal);
+        return false;
+      }
+      dimensions.push_back(
+          {elementType.range_left, elementType.range_right, extent});
+      section.stride = elementType.bit_width / extent;
+      elementCount *= extent;
+      physical = elementType.element_type;
+    }
+  }
+  TALOS_RT_CATCH_ALL {
+    setError(state, "could not allocate VPI array geometry", vpiSystem);
+    return false;
+  }
+  if (dimensions.empty() || elementType.bit_width == 0 ||
+      ((elementType.kind == TALOS_RT_DESIGN_TYPE_STRUCT ||
+        elementType.kind == TALOS_RT_DESIGN_TYPE_UNION) &&
+       (elementType.flags & TALOS_RT_DESIGN_TYPE_PACKED) == 0)) {
+    setError(state, "VPI array element is not a packed static value",
+             argumentError);
+    return false;
+  }
+
+  uint64_t first = 0;
+  for (size_t dimension = 0; dimension != dimensions.size(); ++dimension) {
+    uint64_t ordinal = 0, extent = 0;
+    const VPIArrayDimension &range = dimensions[dimension];
+    if (!sourceIndexOrdinal(range.left, range.right, indices[dimension],
+                            ordinal, extent) ||
+        first > (UINT64_MAX - ordinal) / extent) {
+      setError(state, "VPI array start index is out of range", argumentError);
+      return false;
+    }
+    first = first * extent + ordinal;
+  }
+  if (first >= elementCount ||
+      static_cast<uint64_t>(num) > elementCount - first) {
+    setError(state, "VPI array section exceeds the declared range",
+             argumentError);
+    return false;
+  }
+
+  TALOS_RT_TRY {
+    if (!prepareArrayElement(source, accessKind, rootType, baseSteps,
+                             dimensions, first, section.first, section.info)) {
+      setError(state, "VPI array element metadata is unavailable", vpiInternal);
+      return false;
+    }
+  }
+  TALOS_RT_CATCH_ALL {
+    setError(state, "could not allocate VPI array element", vpiSystem);
+    return false;
+  }
+  return true;
+}
+
+static bool arrayValueGroups(PLI_UINT32 format, uint64_t width,
+                             size_t &groups) {
+  groups = 1;
+  if (format == vpiVectorVal)
+    return checkedWordCount(width, 32, groups);
+  if (format != vpiRawTwoStateVal && format != vpiRawFourStateVal)
+    return true;
+  if (!checkedWordCount(width, 8, groups))
+    return false;
+  if (format == vpiRawTwoStateVal)
+    return true;
+  return checkedArrayProduct(groups, 2, groups);
+}
+
 extern "C" TALOS_VPI_EXPORT void
 vpi_get_value_array(vpiHandle opaque, p_vpi_arrayvalue destination,
                     PLI_INT32 *indices, PLI_UINT32 num) {
@@ -21161,26 +21333,6 @@ vpi_get_value_array(vpiHandle opaque, p_vpi_arrayvalue destination,
   if (!allowProtectedSource(source, "vpi_get_value_array") ||
       rejectUnavailableVariableValue(source))
     return;
-  if (source->kind != VPIHandleKind::Object || source->classDefinitionOrigin ||
-      (source->form != VPIObjectForm::Design &&
-       source->form != VPIObjectForm::Indexed)) {
-    failArrayValueQuery(state, destination,
-                        "VPI array query requires static design storage");
-    return;
-  }
-  const uint32_t sourceType = static_cast<uint32_t>(vpiTypeForHandle(source));
-  if (sourceType != vpiRegArray && sourceType != vpiNetArray &&
-      sourceType != vpiInterconnectArray) {
-    failArrayValueQuery(state, destination,
-                        "VPI array query requires an unpacked array object",
-                        vpiNotice);
-    return;
-  }
-  if (num == 0 || !indices) {
-    failArrayValueQuery(state, destination,
-                        "VPI array query requires a start index and values");
-    return;
-  }
   if ((destination->flags & ~vpiUserAllocFlag) != 0) {
     failArrayValueQuery(state, destination,
                         "VPI array query has invalid allocation flags");
@@ -21188,120 +21340,12 @@ vpi_get_value_array(vpiHandle opaque, p_vpi_arrayvalue destination,
   }
   const bool userAllocated = (destination->flags & vpiUserAllocFlag) != 0;
 
-  const auto *access = talos::reflection::findVPIIndexedAccess(sourceType);
-  const auto accessKind =
-      source->form == VPIObjectForm::Indexed ? source->selectionAccessKind
-      : access                               ? access->accessKind
-               : talos::reflection::VPIIndexedAccessKind::RelationElement;
-  if (!access ||
-      accessKind == talos::reflection::VPIIndexedAccessKind::RelationElement) {
-    failArrayValueQuery(state, destination,
-                        "VPI array query has no fixed storage geometry",
-                        vpiNotice);
+  VPIArraySection section;
+  if (!resolveVPIArraySection(source, indices, num, section, vpiNotice))
     return;
-  }
-  const uint32_t rootType = source->form == VPIObjectForm::Indexed
-                                ? source->selectionRootType
-                                : sourceType;
-  std::vector<VPISelectionStep> baseSteps;
-  std::vector<VPIArrayDimension> dimensions;
-  TALOS_RT_TRY {
-    if (source->form == VPIObjectForm::Indexed)
-      baseSteps = source->selectionSteps;
-  }
-  TALOS_RT_CATCH_ALL {
-    failArrayValueQuery(state, destination,
-                        "could not allocate VPI array selection", vpiSystem);
-    return;
-  }
-
-  talos_rt_design_info_v1 object{};
-  if (!infoFor(source, object) || object.type_offset == 0)
-    return;
-  talos_rt_design_cursor_v1 physical{
-      baseSteps.empty() ? object.type_offset
-                        : baseSteps.back().physicalType.offset};
-  talos_rt_design_type_info_v1 elementType{};
-  uint64_t elementCount = 1;
-  uint64_t elementStride = 0;
-  TALOS_RT_TRY {
-    for (;;) {
-      if (talos_rt_cached_design_type_info(state->context, physical,
-                                           &elementType) != TALOS_RT_OK) {
-        failArrayValueQuery(state, destination,
-                            "VPI array type metadata is invalid", vpiInternal);
-        return;
-      }
-      if (elementType.kind != TALOS_RT_DESIGN_TYPE_ARRAY ||
-          (elementType.flags & TALOS_RT_DESIGN_TYPE_PACKED) != 0)
-        break;
-      uint64_t ignored = 0, extent = 0;
-      if (!sourceIndexOrdinal(elementType.range_left, elementType.range_right,
-                              elementType.range_left, ignored, extent) ||
-          extent == 0 || elementCount > UINT64_MAX / extent) {
-        failArrayValueQuery(state, destination,
-                            "VPI array range metadata is invalid", vpiInternal);
-        return;
-      }
-      dimensions.push_back(
-          {elementType.range_left, elementType.range_right, extent});
-      elementStride = elementType.bit_width / extent;
-      elementCount *= extent;
-      physical = elementType.element_type;
-    }
-  }
-  TALOS_RT_CATCH_ALL {
-    failArrayValueQuery(state, destination,
-                        "could not allocate VPI array geometry", vpiSystem);
-    return;
-  }
-  if (dimensions.empty() || elementType.bit_width == 0 ||
-      ((elementType.kind == TALOS_RT_DESIGN_TYPE_STRUCT ||
-        elementType.kind == TALOS_RT_DESIGN_TYPE_UNION) &&
-       (elementType.flags & TALOS_RT_DESIGN_TYPE_PACKED) == 0)) {
-    failArrayValueQuery(state, destination,
-                        "VPI array element is not a packed static value",
-                        vpiNotice);
-    return;
-  }
-
-  uint64_t first = 0;
-  for (size_t dimension = 0; dimension != dimensions.size(); ++dimension) {
-    uint64_t ordinal = 0, extent = 0;
-    const VPIArrayDimension &range = dimensions[dimension];
-    if (!sourceIndexOrdinal(range.left, range.right, indices[dimension],
-                            ordinal, extent) ||
-        first > (UINT64_MAX - ordinal) / extent) {
-      failArrayValueQuery(state, destination,
-                          "VPI array start index is out of range", vpiNotice);
-      return;
-    }
-    first = first * extent + ordinal;
-  }
-  if (first >= elementCount ||
-      static_cast<uint64_t>(num) > elementCount - first) {
-    failArrayValueQuery(state, destination,
-                        "VPI array section exceeds the declared range",
-                        vpiNotice);
-    return;
-  }
-
-  __vpiHandle firstElement;
-  talos_rt_design_info_v1 firstInfo{};
-  TALOS_RT_TRY {
-    if (!prepareArrayElement(source, accessKind, rootType, baseSteps,
-                             dimensions, first, firstElement, firstInfo)) {
-      failArrayValueQuery(state, destination,
-                          "VPI array element metadata is unavailable",
-                          vpiInternal);
-      return;
-    }
-  }
-  TALOS_RT_CATCH_ALL {
-    failArrayValueQuery(state, destination,
-                        "could not allocate VPI array element", vpiSystem);
-    return;
-  }
+  auto &firstElement = section.first;
+  const auto &firstInfo = section.info;
+  const uint64_t elementStride = section.stride;
   const uint32_t elementVPIType = firstElement.exactVpiType;
   if (!talos::reflection::acceptsVPIArrayValueFormat(destination->format,
                                                      elementVPIType)) {
@@ -21317,29 +21361,10 @@ vpi_get_value_array(vpiHandle opaque, p_vpi_arrayvalue destination,
   }
   const bool signedElement = valueSigned(&firstElement, firstInfo);
 
-  size_t groups = 1;
-  if (destination->format == vpiVectorVal) {
-    if (!checkedWordCount(firstInfo.bit_width, 32, groups)) {
-      failArrayValueQuery(state, destination,
-                          "VPI array vector width exceeds host capacity",
-                          vpiSystem);
-      return;
-    }
-  } else if (destination->format == vpiRawTwoStateVal ||
-             destination->format == vpiRawFourStateVal) {
-    if (!checkedWordCount(firstInfo.bit_width, 8, groups) ||
-        (destination->format == vpiRawFourStateVal &&
-         groups > std::numeric_limits<size_t>::max() / 2)) {
-      failArrayValueQuery(state, destination,
-                          "VPI array raw width exceeds host capacity",
-                          vpiSystem);
-      return;
-    }
-    if (destination->format == vpiRawFourStateVal)
-      groups *= 2;
-  }
+  size_t groups = 0;
   size_t outputCount = 0;
-  if (!checkedArrayProduct(groups, static_cast<size_t>(num), outputCount)) {
+  if (!arrayValueGroups(destination->format, firstInfo.bit_width, groups) ||
+      !checkedArrayProduct(groups, static_cast<size_t>(num), outputCount)) {
     failArrayValueQuery(state, destination,
                         "VPI array result exceeds host capacity", vpiSystem);
     return;
@@ -21547,10 +21572,278 @@ vpi_get_value_array(vpiHandle opaque, p_vpi_arrayvalue destination,
   }
 }
 
-extern "C" TALOS_VPI_EXPORT void
-vpi_put_value_array(vpiHandle, p_vpi_arrayvalue, PLI_INT32 *, PLI_UINT32) {
+static bool acceptsArrayPutFormat(PLI_UINT32 format, PLI_INT32 type) {
+  // The two specialized integer input layouts have different accepted
+  // element types from array reads (lrm-2023.txt:73806–73811).
+  switch (format) {
+  case vpiShortIntVal:
+    return type == vpiShortIntVar || type == vpiIntVar || type == vpiLongIntVar;
+  case vpiLongIntVal:
+    return type == vpiLongIntVar;
+  default:
+    return talos::reflection::acceptsVPIArrayValueFormat(format, type);
+  }
+}
+
+static bool decodeArrayPutElement(VPIArraySection &section,
+                                  const s_vpi_arrayvalue &input, size_t index,
+                                  size_t groups, bool fourState,
+                                  std::vector<uint64_t> &value,
+                                  std::vector<uint64_t> &unknown) {
+  const uint64_t width = section.info.bit_width;
+  const PLI_INT32 type = section.first.exactVpiType;
+  s_vpi_value scalar{};
+  switch (input.format) {
+  case vpiIntVal:
+    scalar.format = vpiIntVal;
+    scalar.value.integer = input.value.integers[index];
+    break;
+  case vpiShortIntVal:
+    scalar.format = vpiIntVal;
+    scalar.value.integer = input.value.shortints[index];
+    break;
+  case vpiLongIntVal:
+    value[0] = static_cast<uint64_t>(input.value.longints[index]);
+    return true;
+  case vpiRealVal:
+    scalar.format = vpiRealVal;
+    scalar.value.real = input.value.reals[index];
+    break;
+  case vpiShortRealVal:
+    scalar.format = vpiRealVal;
+    scalar.value.real = input.value.shortreals[index];
+    break;
+  case vpiTimeVal:
+    scalar.format = vpiTimeVal;
+    scalar.value.time = &input.value.times[index];
+    break;
+  case vpiVectorVal:
+    scalar.format = vpiVectorVal;
+    scalar.value.vector = &input.value.vectors[index * groups];
+    break;
+  case vpiRawTwoStateVal:
+  case vpiRawFourStateVal: {
+    std::fill(value.begin(), value.end(), 0);
+    std::fill(unknown.begin(), unknown.end(), 0);
+    const bool rawFour = input.format == vpiRawFourStateVal;
+    const size_t bytesPerPlane = rawFour ? groups / 2 : groups;
+    const PLI_BYTE8 *aval = input.value.rawvals + index * groups;
+    const PLI_BYTE8 *bval =
+        rawFour && fourState ? aval + bytesPerPlane : nullptr;
+    // Raw A and B groups are little-endian. Ignore the B group on a
+    // two-state target (lrm-2023.txt:73783–73805,73845–73851).
+    for (size_t byte = 0; byte < bytesPerPlane; ++byte) {
+      const uint64_t a = static_cast<uint8_t>(aval[byte]);
+      const uint64_t b = bval ? static_cast<uint8_t>(bval[byte]) : 0;
+      const unsigned shift = (byte % 8) * 8;
+      value[byte / 8] |= (a ^ b) << shift;
+      unknown[byte / 8] |= b << shift;
+    }
+    maskValueWidth(value, width);
+    maskValueWidth(unknown, width);
+    return true;
+  }
+  default:
+    setError(section.first.owner, "unsupported VPI array value format");
+    return false;
+  }
+  if (!decodeValue(&section.first, &scalar, width, type, value, unknown))
+    return false;
+  if (!fourState)
+    for (size_t limb = 0; limb < value.size(); ++limb) {
+      value[limb] &= ~unknown[limb];
+      unknown[limb] = 0;
+    }
+  return true;
+}
+
+extern "C" TALOS_VPI_EXPORT void vpi_put_value_array(vpiHandle opaque,
+                                                     p_vpi_arrayvalue input,
+                                                     PLI_INT32 *indices,
+                                                     PLI_UINT32 num) {
   VPICallScope vpiCallScope;
-  setError(currentState(), "VPI bulk array puts are not supported", vpiError);
+  if (rejectCompiletfMutation(
+          currentState(),
+          "vpi_put_value_array is not available during compiletf"))
+    return;
+  __vpiHandle *array = validate(opaque);
+  if (!array)
+    return;
+  VPIState *state = array->owner;
+  talos_rt_context *context = state->context;
+  if (!context->execution ||
+      (context->execution->flags & TALOS_RT_EXECUTION_VPI_WRITE) == 0) {
+    setError(state, "VPI mutation requires --vpi=full");
+    return;
+  }
+  if (state->activeTimeReason == cbReadOnlySynch) {
+    setError(state, "VPI writes are forbidden in the Postponed region");
+    return;
+  }
+  if (!allowProtectedSource(array, "vpi_put_value_array") ||
+      rejectUnavailableVariableValue(array))
+    return;
+  if (!input) {
+    setError(state, "VPI array put has no value structure");
+    return;
+  }
+  // The flags select only immediate puts, optional notification suppression,
+  // and reuse of a single element (lrm-2023.txt:73865–73878).
+  constexpr PLI_UINT32 validFlags = vpiNoDelay | vpiOneValue | vpiPropagateOff;
+  if ((input->flags & ~validFlags) != 0) {
+    setError(state, "VPI array put has invalid flags");
+    return;
+  }
+  const PLI_INT32 kind = vpiTypeForHandle(array);
+  if ((kind != vpiRegArray && kind != vpiNetArray) || array->dynamicObject ||
+      array->frameActivation) {
+    setError(state, "VPI array put requires a static unpacked variable or net");
+    return;
+  }
+  VPIArraySection section;
+  if (!resolveVPIArraySection(array, indices, num, section, vpiError))
+    return;
+  if (!acceptsArrayPutFormat(input->format, section.first.exactVpiType)) {
+    setError(state, "VPI array put format does not match its element type");
+    return;
+  }
+  if (!arrayValueCallerBuffer(input)) {
+    setError(state, "VPI array put value buffer is null");
+    return;
+  }
+
+  talos_rt_design_info_v1 root{};
+  if (talos_rt_cached_design_info(context, array->cursor, &root) !=
+          TALOS_RT_OK ||
+      (root.kind != TALOS_RT_DESIGN_RECORD_NET &&
+       root.kind != TALOS_RT_DESIGN_RECORD_STORAGE) ||
+      selectsTaggedUnionMember(array)) {
+    setError(state, "VPI array put has no writable design storage");
+    return;
+  }
+  if ((root.capabilities & TALOS_RT_DESIGN_CAP_WRITE) == 0) {
+    reportWriteFailure(state, root, TALOS_RT_PERMISSION_DENIED);
+    return;
+  }
+  VPIFixedPropertyValue netType{};
+  if (root.kind == TALOS_RT_DESIGN_RECORD_NET &&
+      talos_rt_cached_vpi_fixed_property(context, array->cursor, vpiNetType,
+                                         &netType) == TALOS_RT_OK &&
+      netType.payload == vpiNettypeNet) {
+    setError(state, "VPI cannot write a select of a user-defined net");
+    return;
+  }
+  const uint64_t width = section.info.bit_width;
+  uint64_t offset = section.first.selectionBitOffset;
+  if (width == 0 || width > section.stride || offset > root.bit_width ||
+      width > root.bit_width - offset ||
+      num - 1 > (root.bit_width - offset - width) / section.stride) {
+    setError(state, "VPI array put has an invalid storage range", vpiInternal);
+    return;
+  }
+  talos_rt_design_type_info_v1 shape{};
+  if (talos_rt_cached_design_type_info(context, {section.info.type_offset},
+                                       &shape) != TALOS_RT_OK) {
+    setError(state, "VPI array put has no element type metadata", vpiInternal);
+    return;
+  }
+  const bool fourState = !context->twoState() &&
+                         (shape.flags & TALOS_RT_DESIGN_TYPE_FOUR_STATE) != 0;
+  const bool oneValue = (input->flags & vpiOneValue) != 0;
+  const size_t inputElements = oneValue ? 1 : num;
+  size_t groups = 0, inputCount = 0, limbs = 0, decodedLimbs = 0;
+  if (!arrayValueGroups(input->format, width, groups) ||
+      !checkedArrayProduct(groups, inputElements, inputCount) ||
+      !checkedWordCount(width, 64, limbs) ||
+      !checkedArrayProduct(limbs, inputElements, decodedLimbs)) {
+    setError(state, "VPI array put exceeds host capacity", vpiSystem);
+    return;
+  }
+  if (input->format == vpiTimeVal)
+    for (size_t index = 0; index < inputElements; ++index)
+      if (input->value.times[index].type != vpiSimTime) {
+        setError(state, "vpiTimeVal write requires vpiSimTime");
+        return;
+      }
+  const DesignWritePropagation propagation =
+      (input->flags & vpiPropagateOff) != 0 ? DesignWritePropagation::Suppress
+                                            : DesignWritePropagation::Notify;
+  TALOS_RT_TRY {
+    // Decode before publishing any part of the section. In particular, a
+    // malformed value for a later element must not write the earlier ones.
+    std::vector<uint64_t> value(limbs), unknown(limbs);
+    std::vector<uint64_t> decodedValues(decodedLimbs);
+    std::vector<uint64_t> decodedUnknowns(decodedLimbs);
+    for (size_t index = 0; index < inputElements; ++index) {
+      if (!decodeArrayPutElement(section, *input, index, groups, fourState,
+                                 value, unknown))
+        return;
+      std::copy(value.begin(), value.end(),
+                decodedValues.data() + index * limbs);
+      std::copy(unknown.begin(), unknown.end(),
+                decodedUnknowns.data() + index * limbs);
+    }
+
+    ContextTransaction transaction(context);
+    bool connected = false;
+    uint64_t stateOffset = 0;
+    if (root.kind == TALOS_RT_DESIGN_RECORD_NET) {
+      talos_rt_status status =
+          talos_rt_design_state_offset(context, array->cursor, 0, &stateOffset);
+      if (status == TALOS_RT_OK)
+        status = talos_rt_design_net_is_connected(
+            context, stateOffset, stateOffset + root.bit_width, &connected);
+      if (status == TALOS_RT_OK && connected)
+        status = talos_rt_validate_net_array_deposit(
+            context, stateOffset + offset, section.stride, width, num);
+      if (status != TALOS_RT_OK) {
+        reportWriteFailure(state, root, status);
+        return;
+      }
+    }
+
+    if (connected) {
+      for (size_t index = 0; index < num; ++index, offset += section.stride) {
+        const size_t source = oneValue ? 0 : index * limbs;
+        if (!writeSelection(state, array->cursor, offset,
+                            decodedValues.data() + source,
+                            decodedUnknowns.data() + source, width, propagation,
+                            VPINetDepositScope::ArrayElement))
+          return;
+      }
+      return;
+    }
+
+    // Plain storage needs just one publication. Preserve any padding between
+    // elements as well as the values outside the section.
+    const uint64_t sectionWidth = (num - 1) * section.stride + width;
+    size_t sectionLimbs = 0;
+    if (!checkedWordCount(sectionWidth, 64, sectionLimbs)) {
+      setError(state, "VPI array put exceeds host capacity", vpiSystem);
+      return;
+    }
+    value.assign(sectionLimbs, 0);
+    unknown.assign(sectionLimbs, 0);
+    if (section.stride != width &&
+        talos_rt_read_design_slice(context, array->cursor, offset, sectionWidth,
+                                   value.data(),
+                                   unknown.data()) != TALOS_RT_OK) {
+      setError(state, "VPI array put could not read its storage padding");
+      return;
+    }
+    for (size_t index = 0; index < num; ++index) {
+      const size_t source = oneValue ? 0 : index * limbs;
+      const uint64_t bit = index * section.stride;
+      depositBits(value, bit, decodedValues.data() + source, width);
+      depositBits(unknown, bit, decodedUnknowns.data() + source, width);
+    }
+    if (!writeSelection(state, array->cursor, offset, value.data(),
+                        unknown.data(), sectionWidth, propagation))
+      return;
+  }
+  TALOS_RT_CATCH_ALL {
+    setError(state, "could not allocate VPI array write buffer", vpiSystem);
+  }
 }
 
 extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle_multi(PLI_INT32 type,
@@ -22884,6 +23177,45 @@ bool talos_rt_vpi_capture_change_unlocked(talos_rt_context *context,
   }
   TALOS_RT_CATCH_ALL { context->schedulerStatus = TALOS_RT_FATAL; }
   return false;
+}
+
+talos_rt_status
+talos_rt_vpi_sync_quiet_change_unlocked(talos_rt_context *context,
+                                        uint64_t offset, uint64_t width) {
+  auto *state = static_cast<VPIState *>(context->vpiState);
+  if (!state)
+    return TALOS_RT_OK;
+  // The next notifying write compares against the quiet put's new value
+  // (lrm-2023.txt:73865–73871,74040–74048). Update only snapshot bits the put
+  // covered and leave the delivery queue alone.
+  for (const auto &[alias, entry] : state->valueChangeRoots) {
+    if (!entry || !entry->registrations)
+      continue;
+    VPIValueChangeRoot &root = *entry;
+    const uint64_t begin = root.offset + root.spanStart;
+    const uint64_t end = root.offset + root.spanEnd;
+    const uint64_t overlap = std::min(end, offset + width);
+    const uint64_t spanWidth = end - begin;
+    const size_t limbs = (spanWidth + 63) / 64;
+    const bool wide = spanWidth > 64;
+    for (uint64_t bit = std::max(begin, offset); bit < overlap;) {
+      const size_t word = (bit - begin) / 64;
+      const unsigned shift = (bit - begin) % 64;
+      const uint64_t count = std::min<uint64_t>(overlap - bit, 64 - shift);
+      uint64_t value = 0, unknown = 0;
+      if (!readValueChangeSpan(state, bit, count, value, unknown) ||
+          (wide && root.wide.size() != 4 * limbs))
+        return TALOS_RT_INVALID_HANDLE;
+      const uint64_t mask =
+          (count == 64 ? UINT64_MAX : (uint64_t{1} << count) - 1) << shift;
+      auto &oldValue = wide ? root.wide[word] : root.value;
+      auto &oldUnknown = wide ? root.wide[limbs + word] : root.unknown;
+      oldValue = (oldValue & ~mask) | (value << shift);
+      oldUnknown = (oldUnknown & ~mask) | (unknown << shift);
+      bit += count;
+    }
+  }
+  return TALOS_RT_OK;
 }
 
 bool talos_rt_vpi_deliver_changes_unlocked(talos_rt_context *context) {
