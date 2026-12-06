@@ -80,6 +80,10 @@ TEST(VPIValueChangeQueue, RegistrationFrontierIsCapturedAtEachPublication) {
   queue.drain(
       [&](uint64_t, unsigned number, const VPIPackedChangePublication &event) {
         seen.emplace_back(number, event.newValue);
+        // This callback is added during delivery, after both events were
+        // captured. It starts with the next publication.
+        if (number == 1 && event.newValue == 1)
+          queue.add(7, 4);
       });
   EXPECT_EQ(seen, (decltype(seen){{1, 1}, {1, 2}, {2, 2}}));
   ASSERT_TRUE(queue.publish(change(2, 3)));
@@ -91,7 +95,7 @@ TEST(VPIValueChangeQueue, RegistrationFrontierIsCapturedAtEachPublication) {
       [&](uint64_t, unsigned number, const VPIPackedChangePublication &event) {
         seen.emplace_back(number, event.newValue);
       });
-  EXPECT_EQ(seen, (decltype(seen){{2, 3}}));
+  EXPECT_EQ(seen, (decltype(seen){{2, 3}, {4, 3}}));
 }
 
 TEST(VPIValueChangeQueue, FourStateChangesAndSelectionsUseBothCoherentPlanes) {

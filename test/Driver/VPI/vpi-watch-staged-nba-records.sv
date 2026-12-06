@@ -12,15 +12,20 @@
 // in the order it was executed (IEEE 1800-2023 10.4.2,
 // lrm-2023.txt:16255-16258), and each change calls the watch (38.36.1,
 // cbValueChange "After value change on some variables", lrm-2023.txt:74046),
-// round trips and an X/Z one included. The two-state twin is
-// vpi-watch-staged-nba-records-2s.test.
+// round trips and an X-to-Z transition included. A packed-bit watch removed
+// during delivery must be skipped (38.39, lrm-2023.txt:74817-74820), while a
+// second watch on the same bit still receives both captured records. The
+// two-state twin is vpi-watch-staged-nba-records-2s.test.
 
 // CHECK: registered t=15
 // CHECK-NEXT: trip=001 t=15
+// CHECK-NEXT: surviving bit=1 t=15
 // CHECK-NEXT: trip=000 t=15
+// CHECK-NEXT: surviving bit=0 t=15
 // CHECK-NEXT: pair=001 t=15
 // CHECK-NEXT: pair=010 t=15
 // FOUR-NEXT: unknown=00x t=15
+// FOUR-NEXT: unknown=00z t=15
 // FOUR-NEXT: unknown=000 t=15
 // CHECK-NEXT: fixed=1 t=15
 // CHECK-NEXT: fixed=0 t=15
@@ -48,6 +53,7 @@ module top;
     pair[index[0] +: 2] <= 2'b01;
     pair[index[0] +: 2] <= 2'b10;
     unknown[index[0]] <= 1'bx;
+    unknown[index[0]] <= 1'bz;
     unknown[index[0]] <= 1'b0;
     fixed <= 1;
     fixed <= 0;
@@ -61,24 +67,49 @@ endmodule
 
 //--- plugin.c
 #include "vpi_user.h"
+#include <assert.h>
+#include <string.h>
 
-static void watch(const char *name, PLI_INT32 (*routine)(p_cb_data)) {
+static vpiHandle removed;
+
+static vpiHandle watch_object(vpiHandle object,
+                              PLI_INT32 (*routine)(p_cb_data),
+                              const char *label) {
   static s_vpi_time time = {vpiSimTime};
   static s_vpi_value value = {vpiBinStrVal};
-  s_cb_data callback = {cbValueChange, routine,
-                        vpi_handle_by_name((PLI_BYTE8 *)name, 0), &time, &value};
-  if (!vpi_register_cb(&callback))
-    vpi_printf("watch %s refused\n", name);
+  s_cb_data callback = {cbValueChange, routine, object, &time, &value, 0,
+                        (PLI_BYTE8 *)label};
+  vpiHandle result = vpi_register_cb(&callback);
+  assert(result);
+  return result;
+}
+
+static void watch(const char *name, PLI_INT32 (*routine)(p_cb_data)) {
+  watch_object(vpi_handle_by_name((PLI_BYTE8 *)name, 0), routine, name);
 }
 
 static PLI_INT32 changed(p_cb_data data) {
-  vpi_printf("%s=%s t=%u\n", vpi_get_str(vpiName, data->obj),
-             data->value->value.str, data->time->low);
+  const char *name = vpi_get_str(vpiName, data->obj);
+  vpi_printf("%s=%s t=%u\n", name, data->value->value.str, data->time->low);
+  if (removed && !strcmp(name, "trip")) {
+    assert(vpi_remove_cb(removed));
+    removed = 0;
+  }
+  return 0;
+}
+
+static PLI_INT32 selected(p_cb_data data) {
+  vpi_printf("%s=%s t=%u\n", data->user_data, data->value->value.str,
+             data->time->low);
   return 0;
 }
 
 static PLI_INT32 triggered(p_cb_data data) {
   watch("top.trip", changed);
+  vpiHandle bit = vpi_handle_by_index(vpi_handle_by_name("top.trip", 0), 0);
+  assert(bit);
+  removed = watch_object(bit, selected, "removed bit");
+  watch_object(bit, selected, "surviving bit");
   watch("top.pair", changed);
   watch("top.unknown", changed);
   watch("top.fixed", changed);

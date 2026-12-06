@@ -6,6 +6,7 @@
 // RUN: FileCheck %s < %t/eval.out
 // RUN: talos -O3 --vpi=full --native-scheduler=eval -emit-llvm %t/design.sv -o %t.ll
 // RUN: FileCheck %s --check-prefix=QUEUE < %t.ll
+// RUN: env WATCH_WIDE_NBA=1 %t/eval | FileCheck %s --check-prefix=WIDE
 
 // Force an entire wide register across clocked overlapping NBA updates.
 // Release and X/Z deposits must retain
@@ -48,9 +49,17 @@ endmodule
 // CHECK-NEXT: recovered=00000000000000010000000000000002
 // QUEUE: @__talos_eval_ordered_nba_queue_v1
 // QUEUE: call i32 @talos_rt_v1_static_nba_commit_ordered
+// The t=0 NBA updates both limbs of the watched value in one event
+// (IEEE 1800-2023 4.9.4 and 38.36.1, lrm-2023.txt:3924-3929 and 74046).
+// WIDE: wide=00000000000000000000000000000000
+// WIDE-NEXT: wide=ffffffffffffffffffffffffffffffff
+// WIDE-NEXT: wide=00000000000000000000000000000007
+// WIDE-NEXT: initialized=00000000000000000000000000000007
 
 //--- plugin.c
 #include "vpi_user.h"
+#include <assert.h>
+#include <stdlib.h>
 
 int mutate(int action) {
   vpiHandle handle = vpi_handle_by_name("$root.shared_ordered_nba_vpi.wide", 0);
@@ -68,4 +77,26 @@ int mutate(int action) {
   return vpi_chk_error(0) ? -1 : 0;
 }
 
-void (*vlog_startup_routines[])(void) = {0};
+static PLI_INT32 changed(p_cb_data data) {
+  if (data->time->low == 0 && data->time->high == 0)
+    vpi_printf("wide=%s\n", data->value->value.str);
+  return 0;
+}
+
+static PLI_INT32 start(p_cb_data data) {
+  s_vpi_time time = {vpiSimTime};
+  s_vpi_value value = {vpiHexStrVal};
+  vpiHandle wide = vpi_handle_by_name("$root.shared_ordered_nba_vpi.wide", 0);
+  s_cb_data callback = {cbValueChange, changed, wide, &time, &value};
+  assert(vpi_register_cb(&callback));
+  return 0;
+}
+
+static void startup(void) {
+  if (getenv("WATCH_WIDE_NBA")) {
+    s_cb_data callback = {cbStartOfSimulation, start};
+    assert(vpi_register_cb(&callback));
+  }
+}
+
+void (*vlog_startup_routines[])(void) = {startup, 0};
