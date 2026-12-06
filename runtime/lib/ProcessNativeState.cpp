@@ -682,28 +682,13 @@ bool importNativeStatePlanesBeneathRunUnlocked(talos_rt_context *context,
                                                   bitCount);
 }
 
-void installNativeRangeSyncUnlocked(talos_rt_context *context,
-                                    const talos_rt_native_schedule_plan *plan) {
-  // Nothing counts the generated writers before a VPI application can run
-  // (talos_rt_vpi_applications_may_run_unlocked), so no footprint is needed.
-  if (!context->vpiApplicationsMayRun)
-    return;
-  const talos_rt_static_actor_root *rows = plan ? plan->actor_roots : nullptr;
+// Adds the footprints of `plan`'s writers to `sync`, which tracks its planes.
+static void
+addNativeRangeSyncFootprintsUnlocked(talos_rt_context *context,
+                                     const talos_rt_native_schedule_plan *plan,
+                                     NativeRangeSync &sync) {
+  const talos_rt_static_actor_root *rows = plan->actor_roots;
   uint64_t rowCount = rows ? plan->actor_root_count : 0;
-  // Without scope records the rows are no complete write footprints. The
-  // installer has validated the rows (sorted, scope records for every slot).
-  bool scoped = false;
-  for (uint64_t index = 0; index != rowCount && !scoped; ++index)
-    scoped = rows[index].static_state == 0;
-  if (!scoped || plan->state_bit_count == 0) {
-    if (context->nativeRangeSync)
-      context->nativeRangeSync->configure(0);
-    return;
-  }
-  if (!context->nativeRangeSync)
-    context->nativeRangeSync = std::make_unique<NativeRangeSync>();
-  NativeRangeSync &sync = *context->nativeRangeSync;
-  sync.configure(plan->state_bit_count);
   using WordRange = NativeRangeSync::WordRange;
   auto addRoot = [&](std::vector<WordRange> &words, uint32_t id) {
     // The root's container lies in the words of its bits: a container of at
@@ -738,7 +723,43 @@ void installNativeRangeSyncUnlocked(talos_rt_context *context,
   sync.nbaCommit = sync.addFootprint(words);
 }
 
-void talos_rt_vpi_applications_may_run_unlocked(talos_rt_context *context) {
+void installNativeRangeSyncUnlocked(
+    talos_rt_context *context,
+    const talos_rt_native_schedule_plan *plan) noexcept {
+  // Nothing counts the generated writers before a VPI application can run
+  // (talos_rt_vpi_applications_may_run_unlocked), so no footprint is needed.
+  if (!context->vpiApplicationsMayRun)
+    return;
+  const talos_rt_static_actor_root *rows = plan ? plan->actor_roots : nullptr;
+  uint64_t rowCount = rows ? plan->actor_root_count : 0;
+  // Without scope records the rows are no complete write footprints. The
+  // installer has validated the rows (sorted, scope records for every slot).
+  bool scoped = false;
+  for (uint64_t index = 0; index != rowCount && !scoped; ++index)
+    scoped = rows[index].static_state == 0;
+  if (!scoped || plan->state_bit_count == 0) {
+    if (context->nativeRangeSync)
+      context->nativeRangeSync->disable();
+    return;
+  }
+  // The footprints are built aside and adopted whole. Without them, every
+  // import copies the whole planes: running out of memory here costs time,
+  // not correctness, and leaves no partial table behind.
+  TALOS_RT_TRY {
+    NativeRangeSync next(plan->state_bit_count);
+    addNativeRangeSyncFootprintsUnlocked(context, plan, next);
+    if (!context->nativeRangeSync)
+      context->nativeRangeSync = std::make_unique<NativeRangeSync>();
+    context->nativeRangeSync->adopt(std::move(next));
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) {
+    if (context->nativeRangeSync)
+      context->nativeRangeSync->disable();
+  }
+}
+
+void talos_rt_vpi_applications_may_run_unlocked(
+    talos_rt_context *context) noexcept {
   if (!context || context->vpiApplicationsMayRun)
     return;
   context->vpiApplicationsMayRun = true;
@@ -753,7 +774,8 @@ void talos_rt_vpi_applications_may_run_unlocked(talos_rt_context *context) {
     installNativeRangeSyncUnlocked(context, context->nativeSchedulePlan);
 }
 
-void installDeferredNativeRangeSyncUnlocked(talos_rt_context *context) {
+void installDeferredNativeRangeSyncUnlocked(
+    talos_rt_context *context) noexcept {
   if (!context->nativeRangeSyncDeferred)
     return;
   context->nativeRangeSyncDeferred = false;

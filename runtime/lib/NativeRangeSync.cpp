@@ -20,6 +20,36 @@ void NativeRangeSync::configure(uint64_t bitCount) {
   stale = otherwise;
 }
 
+void NativeRangeSync::adopt(NativeRangeSync &&next) noexcept {
+  bits = next.bits;
+  words = next.words;
+  offsets = std::move(next.offsets);
+  ranges = std::move(next.ranges);
+  pendingIn = std::move(next.pendingIn);
+  pending = std::move(next.pending);
+  marked = std::move(next.marked);
+  actors = std::move(next.actors);
+  nbaCommit = next.nbaCommit;
+  std::fill(running.begin(), running.end(), whole);
+  stale = otherwise;
+}
+
+void NativeRangeSync::disable() noexcept {
+  bits = 0;
+  words = 0;
+  // Footprint 0 (whole) keeps its entries; shrinking allocates nothing.
+  offsets.erase(std::min(offsets.begin() + 1, offsets.end()), offsets.end());
+  ranges.clear();
+  pendingIn.erase(std::min(pendingIn.begin() + 1, pendingIn.end()),
+                  pendingIn.end());
+  pending.clear();
+  marked.clear();
+  actors.clear();
+  nbaCommit = whole;
+  std::fill(running.begin(), running.end(), whole);
+  stale = otherwise;
+}
+
 NativeRangeSync::WordRange NativeRangeSync::wordsOfBits(uint64_t bitOffset,
                                                         uint64_t bitWidth) {
   if (bitWidth == 0 || bitOffset > UINT64_MAX - bitWidth)

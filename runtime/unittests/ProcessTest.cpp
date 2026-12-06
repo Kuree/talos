@@ -11,6 +11,7 @@
 #include "../lib/DesignBytecodeExecution.h"
 #include "../lib/DesignBytecodeImage.h"
 #include "../lib/DesignBytecodeNets.h"
+#include "../lib/NativeRangeSync.h"
 #include "../lib/OwnerRevocation.h"
 #include "../lib/ProcessObservers.h"
 #include "../lib/ProcessPacking.h"
@@ -38,6 +39,27 @@
 #include <thread>
 #include <unordered_set>
 #include <vector>
+
+namespace {
+// Set by a test to make an allocation of this thread fail once that many more
+// have succeeded; cleared when it fails.
+thread_local int allocationsBeforeFailure = -1;
+} // namespace
+
+// The binary's allocation functions, unchanged but for the injected failure.
+void *operator new(std::size_t size) {
+  if (allocationsBeforeFailure == 0) {
+    allocationsBeforeFailure = -1;
+    throw std::bad_alloc();
+  }
+  if (allocationsBeforeFailure > 0)
+    --allocationsBeforeFailure;
+  if (void *memory = std::malloc(size ? size : 1))
+    return memory;
+  throw std::bad_alloc();
+}
+void operator delete(void *memory) noexcept { std::free(memory); }
+void operator delete(void *memory, std::size_t) noexcept { std::free(memory); }
 
 namespace {
 
@@ -5347,6 +5369,56 @@ TEST(Scheduler, ScopedRootInventoryRequiresEveryActorExactlyOnce) {
   // This plan has no guarded Tier 1 coordinator and allocates no index.
   EXPECT_FALSE(context->nativeScopedWrite);
   talos_rt_v1_context_destroy(context);
+}
+
+// An application's first callback or system task builds the range sync, which
+// can run out of memory. That fails neither the registration nor the run:
+// without the footprints every import copies the whole planes, so the tracker
+// is complete, or tracks nothing, never part of the plan.
+TEST(Scheduler, RangeSyncInstallOutOfMemoryCopiesWholePlanes) {
+  for (int succeeding = 0;; ++succeeding) {
+    AOTTestState state;
+    uint8_t value = 0, unknown = 0;
+    const talos_rt_static_actor_root roots[] = {
+        {0, 0, TALOS_RT_STATIC_ROOT_COMPLETE, 0},
+        {0, 1, TALOS_RT_STATIC_ROOT_WRITE, 0},
+        {1, 0, TALOS_RT_STATIC_ROOT_COMPLETE, 0},
+        {1, 2, TALOS_RT_STATIC_ROOT_WRITE, 0},
+    };
+    auto plan = makeAOTPlan(state);
+    plan.actor_roots = roots;
+    plan.actor_root_count = std::size(roots);
+    plan.state_value = &value;
+    plan.state_unknown = &unknown;
+    plan.state_bit_count = 4;
+    talos_rt_execution_descriptor_v1 execution{};
+    execution.version = TALOS_RT_VERSION;
+    execution.state_bit_count = 4;
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+              TALOS_RT_OK);
+    for (uint32_t id = 1; id <= 2; ++id)
+      ASSERT_EQ(
+          talos_rt_v1_native_state_register_static(context, id, id - 1, 1),
+          TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+    allocationsBeforeFailure = succeeding;
+    EXPECT_NO_THROW(talos_rt_vpi_applications_may_run_unlocked(context));
+    const bool failed = allocationsBeforeFailure == -1;
+    allocationsBeforeFailure = -1;
+    const NativeRangeSync *sync = context->nativeRangeSync.get();
+    if (failed) {
+      EXPECT_TRUE(!sync || sync->bitCount() == 0) << succeeding;
+    } else {
+      ASSERT_TRUE(sync);
+      EXPECT_EQ(sync->bitCount(), 4u);
+      EXPECT_NE(sync->actor(0), NativeRangeSync::whole);
+      EXPECT_NE(sync->actor(1), NativeRangeSync::whole);
+    }
+    talos_rt_v1_context_destroy(context);
+    if (!failed || HasFailure())
+      break;
+  }
 }
 
 TEST(Scheduler, PeriodicWriteFootprintTracksInstalledPlanOwnership) {

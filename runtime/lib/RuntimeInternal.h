@@ -4571,7 +4571,8 @@ void talos_rt_aot_observation_demand_changed_unlocked(talos_rt_context *context,
 // H.9.5, lrm-2023.txt:82890-82895), registers from beneath the generated
 // writer that calls it, which no bracket counts. Call it before the
 // registered routine can run; only the first call has an effect.
-void talos_rt_vpi_applications_may_run_unlocked(talos_rt_context *context);
+void talos_rt_vpi_applications_may_run_unlocked(
+    talos_rt_context *context) noexcept;
 // Physical overlap includes aliased storage. The lists belong to one watched
 // root and let removal release exactly the routes registration acquired.
 talos_rt_status

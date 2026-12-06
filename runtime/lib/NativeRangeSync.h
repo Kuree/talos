@@ -59,6 +59,14 @@ public:
   /// open footprint. The tracker lives as long as its context, so a writer
   /// scope never outlives it.
   void configure(uint64_t bitCount);
+  /// Takes the footprints of `next`, a tracker of the same planes built
+  /// aside, so that running out of memory while building them leaves this
+  /// one as it was. As after configure, a writer still running keeps
+  /// running with an open footprint, and the next import copies all.
+  void adopt(NativeRangeSync &&next) noexcept;
+  /// Tracks no planes, so every import copies all, as after configure(0),
+  /// but allocating nothing.
+  void disable() noexcept;
 
   /// Adds the next footprint, the words that cover `bits` ([offset, width)
   /// pairs). Footprints are numbered from 1 in the order they are added.
