@@ -287,7 +287,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Build and check wheel
+      - name: Build and check both wheels
         run: |
           # Reuse the tested native build and install only the Talos component.
           python -m build --wheel --no-isolation --outdir dist \
@@ -295,14 +295,17 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             python -m auditwheel show dist/*.whl
             python -m auditwheel repair --only-plat \
-              --plat "${{ matrix.wheel_platform }}" --wheel-dir wheelhouse dist/*.whl
+              --plat "${{ matrix.wheel_platform }}" --wheel-dir wheel-reference dist/*.whl
           elif [ "$RUNNER_OS" = macOS ]; then
             MACOSX_DEPLOYMENT_TARGET=15.0 delocate-wheel --require-archs arm64 \
-              --wheel-dir wheelhouse dist/*.whl
+              --wheel-dir wheel-reference dist/*.whl
           else
-            mkdir -p wheelhouse
-            cp dist/*.whl wheelhouse/
+            mkdir -p wheel-reference
+            cp dist/*.whl wheel-reference/
           fi
+          # Repair the complete install payload before splitting it.
+          python -m utils.packaging.split_wheel wheel-reference/*.whl --wheel-dir wheelhouse
+          python -m utils.packaging.check_wheel_payload wheel-reference/*.whl --wheel-dir wheelhouse
           python -m utils.packaging.check_wheels --wheel-dir wheelhouse \
             --require-platform "${{ matrix.wheel_platform }}"
 
@@ -318,7 +321,7 @@ jobs:
           compression-level: 0
           retention-days: 1
 
-      - name: Test installed wheel
+      - name: Test installed wheel pair
         run: |
           python -m venv "$RUNNER_TEMP/talos-wheel-smoke"
           if [ "$RUNNER_OS" = Windows ]; then
@@ -438,7 +441,7 @@ jobs:
             --require-target aarch64-apple-macosx15.0
 
   publish-pypi:
-    name: Publish tagged wheels to PyPI
+    name: Publish tagged driver and runtime wheels to PyPI
     needs: build-and-test
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
@@ -455,8 +458,19 @@ jobs:
           path: dist
           merge-multiple: true
 
-      # Configure PyPI's Trusted Publisher for Kuree/talos, ci.yml, environment pypi.
-      - name: Publish all platform wheels
+      - name: Stage runtime wheels
+        run: |
+          mkdir runtime-dist
+          mv dist/talos_sv_runtime-*.whl runtime-dist/
+
+      # Configure both PyPI projects for Kuree/talos, ci.yml, environment pypi.
+      - name: Publish all runtime wheels
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: runtime-dist/
+          skip-existing: true
+
+      - name: Publish all driver wheels
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           skip-existing: true

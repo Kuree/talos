@@ -6,7 +6,9 @@ from pathlib import Path
 import struct
 from zipfile import ZipFile
 
+from packaging.requirements import Requirement
 from packaging.tags import parse_tag
+from packaging.utils import canonicalize_name, parse_wheel_filename
 
 from utils.packaging.check_install import check_windows_binary, check_windows_dlls
 from utils.packaging.publish_dev import validate_wheels
@@ -29,9 +31,7 @@ def check_binary(stream, platform):
 
 
 def check_contents(wheel, expected_version):
-    from packaging.utils import parse_wheel_filename
-
-    _, _, _, tags = parse_wheel_filename(wheel.name)
+    name, _, _, tags = parse_wheel_filename(wheel.name)
     platforms = {tag.platform for tag in tags}
     if len(platforms) != 1:
         raise ValueError("Expected one platform per wheel")
@@ -41,13 +41,21 @@ def check_contents(wheel, expected_version):
             check_windows_dlls(zipped.namelist())
         metadata_path = next(name for name in zipped.namelist() if name.endswith(".dist-info/METADATA"))
         metadata = BytesParser().parsebytes(zipped.read(metadata_path))
-        if metadata["Name"] != "talos-sv" or metadata["Version"] != expected_version:
+        if metadata["Name"] != name or metadata["Version"] != expected_version:
             raise ValueError("Wheel metadata disagrees with VERSION")
         wheel_metadata_path = metadata_path.rsplit("/", 1)[0] + "/WHEEL"
         wheel_metadata = BytesParser().parsebytes(zipped.read(wheel_metadata_path))
         recorded_tags = set().union(*(parse_tag(tag) for tag in wheel_metadata.get_all("Tag", [])))
         if tags != recorded_tags:
             raise ValueError("Wheel filename disagrees with its recorded tags")
+        dependencies = [Requirement(value) for value in metadata.get_all("Requires-Dist", [])]
+        if name == "talos-sv-runtime":
+            if dependencies:
+                raise ValueError("Runtime wheel must have no dependencies")
+            return
+        runtime = [req for req in dependencies if canonicalize_name(req.name) == "talos-sv-runtime"]
+        if runtime != [Requirement(f"talos-sv-runtime=={expected_version}")]:
+            raise ValueError("Driver wheel must pin the runtime wheel to its own version")
         suffix = ".exe" if platform.startswith("win_") else ""
         for tool in ("talos", "talos-cov"):
             with zipped.open("talos_sv/bin/" + tool + suffix) as stream:

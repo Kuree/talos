@@ -17,6 +17,7 @@ DEV_TAG = "dev"
 STAGING_TAG = "dev-staging"
 RELEASE_TITLE = "Development binaries"
 STAGING_TITLE = "Development binaries (staging)"
+WHEEL_PROJECTS = ("talos-sv", "talos-sv-runtime")
 
 
 def gh(*args, output=None):
@@ -33,10 +34,11 @@ def list_api(endpoint):
 
 
 def validate_wheels(wheels, required_platforms, development=True):
-    versions, platforms = set(), set()
+    versions = set()
+    platforms = {project: set() for project in WHEEL_PROJECTS}
     for wheel in wheels:
         name, version, _, tags = parse_wheel_filename(wheel.name)
-        if name != "talos-sv" or (development and not version.is_devrelease):
+        if name not in platforms or (development and not version.is_devrelease):
             raise ValueError("Unexpected Talos wheel name/version: " + wheel.name)
         if {tag.interpreter for tag in tags} != {"py2", "py3"}:
             raise ValueError("Expected py2.py3 wheel: " + wheel.name)
@@ -46,12 +48,13 @@ def validate_wheels(wheels, required_platforms, development=True):
         if any(not platform.startswith(("manylinux_", "macosx_", "win_"))
                for platform in wheel_platforms):
             raise ValueError("Expected a supported platform wheel: " + wheel.name)
-        if platforms & wheel_platforms:
-            raise ValueError("More than one wheel for the same platform")
-        platforms.update(wheel_platforms)
+        if platforms[name] & wheel_platforms:
+            raise ValueError(f"More than one {name} wheel for the same platform")
+        platforms[name].update(wheel_platforms)
         versions.add(str(version))
-    if len(versions) != 1 or not set(required_platforms) <= platforms:
-        raise ValueError("Provide one version and every required platform")
+    driver, runtime = (platforms[project] for project in WHEEL_PROJECTS)
+    if len(versions) != 1 or driver != runtime or not set(required_platforms) <= driver:
+        raise ValueError("Provide both Talos wheels at one version for every required platform")
     return versions.pop()
 
 
@@ -72,9 +75,13 @@ def validate_archives(archives, version, required_targets):
         raise ValueError("Missing required native archives")
 
 
+def wheel_asset(name):
+    return name.startswith(("talos_sv-", "talos_sv_runtime-")) and name.endswith(".whl")
+
+
 def managed_asset(name):
-    return (name.startswith("talos_sv-") and name.endswith(".whl")) or (
-        name.startswith("talos-sv-") and name.endswith((".tar.gz", ".zip")))
+    return wheel_asset(name) or (name.startswith("talos-sv-")
+                                 and name.endswith((".tar.gz", ".zip")))
 
 
 def asset_metadata(path):
@@ -117,7 +124,7 @@ def publish(repo, commit, wheels, required_platforms=(), archives=(), required_t
     staged_assets = list_api(f"{endpoint}/{staging['id']}/assets") if staging else []
     for asset in current_assets + staged_assets:
         name = asset["name"]
-        if name.startswith("talos_sv-") and name.endswith(".whl"):
+        if wheel_asset(name):
             _, current_version, _, _ = parse_wheel_filename(name)
             if current_version > build_version:
                 raise ValueError("Refusing to replace a newer development release")
@@ -126,7 +133,10 @@ def publish(repo, commit, wheels, required_platforms=(), archives=(), required_t
                "https://github.com/{}/releases/expanded_assets/dev talos-sv".format(repo))
     notes = ("Development binaries for `{}` from commit `{}`.\n\n"
              "```sh\n{}\n```\n\n"
-             "Wheels contain `talos` and `talos-cov`. Native `.tar.gz` "
+             "The wheel install includes `talos`, `talos-cov`, and the matching "
+             "`talos-sv-runtime` package. If upgrading from a single-wheel release, "
+             "run `python -m pip uninstall talos-sv` before the first split-wheel install.\n\n"
+             "Native `.tar.gz` "
              "and Windows `.zip` archives contain all four tools, headers, runtime "
              "archives, and license notices. Extract an archive and add its `bin` "
              "directory to PATH.\n\n"

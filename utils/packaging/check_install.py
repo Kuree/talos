@@ -51,6 +51,7 @@ def main():
         import talos_sv
         package = Path(talos_sv.__file__).resolve().parent
         expected = version("talos-sv")
+        assert version("talos-sv-runtime") == expected, "The runtime wheel version must match"
         driver, coverage = "talos", "talos-cov"
     if os.name == "nt":
         check_windows_dlls((package / "bin").glob("*.dll"))

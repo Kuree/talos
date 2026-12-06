@@ -15,8 +15,8 @@ from utils.packaging.publish_dev import publish, validate_archives, validate_whe
 
 
 def wheels(version="0.1.0.dev12"):
-    return [Path("talos_sv-{}-py2.py3-none-manylinux_2_39_{}.whl".format(version, arch))
-            for arch in ("x86_64", "aarch64")]
+    return [Path(f"{name}-{version}-py2.py3-none-manylinux_2_39_{arch}.whl")
+            for arch in ("x86_64", "aarch64") for name in ("talos_sv", "talos_sv_runtime")]
 
 
 class DevReleaseRepository:
@@ -200,7 +200,8 @@ class ReleaseTest(unittest.TestCase):
     def test_validate_complete_set(self):
         required = ["manylinux_2_39_" + arch for arch in ("x86_64", "aarch64")]
         self.assertEqual(validate_wheels(wheels(), required), "0.1.0.dev12")
-        for inputs in ([], wheels("0.1.0"), wheels() + wheels("0.1.0.dev13"), wheels()[:1]):
+        for inputs in ([], wheels("0.1.0"), wheels() + wheels("0.1.0.dev13"), wheels()[:2],
+                       wheels()[:-1], wheels()[::2], wheels()[1::2]):
             with self.subTest(inputs=inputs), self.assertRaises(ValueError):
                 validate_wheels(inputs, required)
 
@@ -213,12 +214,13 @@ class ReleaseTest(unittest.TestCase):
     def test_replacement_stages_all_assets_before_deleting_current_release(self):
         repo = DevReleaseRepository("previous")
         current = repo.release("dev", "previous")
-        repo.attach(current, wheels("0.1.0.dev11")[0].name)
+        for wheel in wheels("0.1.0.dev11"):
+            repo.attach(current, wheel.name)
         repo.attach(current, "unrelated.zip", b"attachment", "Useful attachment")
-        first, second, archive = self.local_files(
+        *wheel_files, archive = self.local_files(
             wheels() + [Path("talos-sv-0.1.0.dev12-x86_64-pc-windows-msvc.zip")])
         with patch("utils.packaging.publish_dev.gh", side_effect=repo):
-            publish("owner/repo", "abc123", [first, second], archives=[archive])
+            publish("owner/repo", "abc123", wheel_files, archives=[archive])
         self.assertEqual(len(repo.releases), 1)
         replacement = next(iter(repo.releases.values()))
         self.assertNotEqual(replacement["id"], current)
@@ -226,7 +228,8 @@ class ReleaseTest(unittest.TestCase):
         self.assertFalse(replacement["draft"])
         self.assertEqual(repo.tag_commit, "abc123")
         assets = repo.assets[replacement["id"]]
-        self.assertEqual(set(assets), {first.name, second.name, archive.name, "unrelated.zip"})
+        self.assertEqual(set(assets), {path.name for path in [*wheel_files, archive]}
+                         | {"unrelated.zip"})
         self.assertEqual(repo.contents[assets["unrelated.zip"]["id"]], b"attachment")
         self.assertEqual(assets["unrelated.zip"]["label"], "Useful attachment")
         verify = ("api", "--paginate", "--slurp", f"{repo.endpoint}/{replacement['id']}/assets")
