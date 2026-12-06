@@ -21320,6 +21320,12 @@ vpi_get_value_array(vpiHandle opaque, p_vpi_arrayvalue destination,
   }
 }
 
+extern "C" TALOS_VPI_EXPORT void
+vpi_put_value_array(vpiHandle, p_vpi_arrayvalue, PLI_INT32 *, PLI_UINT32) {
+  VPICallScope vpiCallScope;
+  setError(currentState(), "VPI bulk array puts are not supported", vpiError);
+}
+
 extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle_multi(PLI_INT32 type,
                                                        vpiHandle first,
                                                        vpiHandle second, ...) {
