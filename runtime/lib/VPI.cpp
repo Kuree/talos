@@ -12723,6 +12723,11 @@ talos_rt_status compileUserSystemTasks(VPIState &state) {
               });
     state.userTasks = std::move(bound);
     state.userTasksByCursor = std::move(byCursor);
+    // Their calltfs run when the design calls them, inside generated writers.
+    if (!state.userTasks.empty()) {
+      ContextMutexLock lock(state.context);
+      talos_rt_vpi_applications_may_run_unlocked(state.context);
+    }
   }
   TALOS_RT_CATCH(const std::bad_alloc &) {
     setError(&state, "could not bind user-defined system tasks", vpiSystem);
@@ -19543,6 +19548,8 @@ extern "C" TALOS_VPI_EXPORT PLI_INT32 vpi_put_userdata(vpiHandle opaque,
   return 1;
 }
 
+static vpiHandle registerCallback(VPIState *state, p_cb_data callbackData);
+
 extern "C" TALOS_VPI_EXPORT vpiHandle vpi_register_cb(p_cb_data callbackData) {
   VPICallScope vpiCallScope;
   VPIState *state = currentState();
@@ -19550,11 +19557,19 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_register_cb(p_cb_data callbackData) {
     setError(state, "VPI callback registration requires data and a routine");
     return nullptr;
   }
-  {
-    // The routine may run while generated writers run.
+  vpiHandle handle = registerCallback(state, callbackData);
+  // The routine of an admitted registration may run while generated writers
+  // run, unless it runs only before or after the simulation run, or at
+  // elaboration (IEEE 1800-2023 38.36.3).
+  if (handle && !isLifecycleReason(callbackData->reason) &&
+      callbackData->reason != cbUnresolvedSystf) {
     ContextMutexLock lock(state->context);
     talos_rt_vpi_applications_may_run_unlocked(state->context);
   }
+  return handle;
+}
+
+static vpiHandle registerCallback(VPIState *state, p_cb_data callbackData) {
   const std::optional<uint32_t> sync = syncCallbackStage(callbackData->reason);
   const bool nextTime = callbackData->reason == cbNextSimTime;
   const bool startTime = callbackData->reason == cbAtStartOfSimTime;
@@ -19849,11 +19864,6 @@ vpi_register_systf(p_vpi_systf_data registration) {
     setError(state, "VPI system task/function registration must occur before "
                     "elaboration");
     return nullptr;
-  }
-  {
-    // Its calltf runs when the design calls it, inside a generated writer.
-    ContextMutexLock lock(state->context);
-    talos_rt_vpi_applications_may_run_unlocked(state->context);
   }
   if (registration->type != vpiSysTask && registration->type != vpiSysFunc) {
     setError(state,
