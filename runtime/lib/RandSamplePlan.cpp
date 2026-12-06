@@ -1371,6 +1371,56 @@ public:
               std::all_of(
                   auxiliarySupport[bit].begin(), auxiliarySupport[bit].end(),
                   [&](size_t input) { return accepted[input] || keep[input]; });
+      std::vector<ID> conditioningRoots;
+      std::vector<bool> currentTargets(bits.size(), false);
+      for (size_t index = 0; index < groups.size(); ++index) {
+        if (!included[index])
+          continue;
+        const WeightedGroup &group = groups[index];
+        bool current = false;
+        for (size_t bit = 0; bit < bits.size(); ++bit)
+          if (keep[bit] && physicalBits[bit] >= group.targetOffset &&
+              physicalBits[bit] - group.targetOffset < group.width) {
+            current = true;
+            currentTargets[bit] = true;
+          }
+        if (!current)
+          continue;
+        if (guards[index] != missing && guards[index] > 1)
+          conditioningRoots.push_back(guards[index]);
+        for (const WeightedItem &item : group.items)
+          if (item.expressionWeight)
+            for (ID weightBit : expressionWeights[item.weightCapture])
+              if (weightBit > 1)
+                conditioningRoots.push_back(weightBit);
+      }
+      if (!conditioningRoots.empty()) {
+        std::vector<bool> conditioning(bits.size(), false);
+        bool needed = false;
+        for (size_t input : circuitSupport(circuit, conditioningRoots))
+          if (keep[input] && !currentTargets[input]) {
+            conditioning[input] = true;
+            needed = true;
+          }
+        if (needed) {
+          // Sample the marginal of the unweighted companion variables from
+          // the current layer's legal assignments. Then normalize each
+          // item's mass given the sampled context
+          // (lrm-2023.txt:34794–34809,35304–35310).
+          counter.project(keep);
+          ModelCount count = counter.count();
+          if (count.zero())
+            return SamplerResult::Invalid;
+          auto sampled =
+              counter.assignment(ModelCount::randomBelow(count, nextState));
+          counter.restrict(sampled, conditioning);
+          for (size_t bit = 0; bit < bits.size(); ++bit)
+            if (conditioning[bit]) {
+              accepted[bit] = true;
+              keep[bit] = false;
+            }
+        }
+      }
       std::vector<bool> targets(bits.size(), false);
       std::vector<std::vector<Choice>> choices;
       for (size_t groupIndex = 0; groupIndex != groups.size(); ++groupIndex) {

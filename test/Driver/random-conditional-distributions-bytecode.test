@@ -1,0 +1,3 @@
+# REQUIRES: compiled-sampler
+# RUN: talos --execution-tier=bytecode %S/random-conditional-distributions.sv -o %t
+# RUN: %t | FileCheck %S/random-conditional-distributions.sv

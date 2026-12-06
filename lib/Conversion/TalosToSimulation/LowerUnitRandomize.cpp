@@ -8842,12 +8842,18 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     for (const OrderClass &orderClass : orderClasses)
       if (orderClass.ranked)
         rankedBits |= orderClass.bits;
+    auto distributionTarget = [&](const DistPlan &plan) -> APInt {
+      return plan.target.exported
+                 ? priorityInputs(plan.target.value)
+                 : APInt::getBitsSet(assignmentWidth, plan.target.offset,
+                                     plan.target.offset + plan.target.width);
+    };
+    APInt weightedBits = APInt::getZero(assignmentWidth);
+    for (const DistPlan &plan : distPlans)
+      weightedBits |= distributionTarget(plan);
+    const APInt unweightedCompanions = ~weightedBits;
     for (auto [group, plan] : llvm::enumerate(distPlans)) {
-      APInt target =
-          plan.target.exported
-              ? priorityInputs(plan.target.value)
-              : APInt::getBitsSet(assignmentWidth, plan.target.offset,
-                                  plan.target.offset + plan.target.width);
+      APInt target = distributionTarget(plan);
       if (plan.target.exported)
         for (auto [index, property] : llvm::enumerate(planned))
           if (property.isRandC && !(target & propertyMasks[index]).isZero()) {
@@ -8881,23 +8887,30 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           break;
       }
       predecessors &= ~target;
+      // A guard or weight may depend on an unweighted companion variable
+      // in the same layer. Its marginal and the conditional distribution
+      // are sampled separately (lrm-2023.txt:34794–34809,35075–35082,
+      // 35304–35310).
+      APInt conditioning = predecessors;
+      if (!target.intersects(rankedBits))
+        conditioning |= unweightedCompanions;
       for (const DistRangePlan &range : plan.ranges)
         if (range.weightCapture < expressionWeightSources.size() &&
             expressionWeightSources[range.weightCapture] &&
             !(priorityInputs(expressionWeightSources[range.weightCapture]) &
-              ~(predecessors | target))
+              ~(conditioning | target))
                  .isZero()) {
           emitError(
               getSemanticLocation(expressionWeightSources[range.weightCapture]))
-              << "candidate dist weight inputs must be the distributed target "
-                 "or solved before that complete target";
+              << "dist weight reads a variable weighted by another "
+                 "distribution or ordered outside the target's solve layer";
           return failure();
         }
       auto emitGuard = [&](Operation *guard, bool positive) -> LogicalResult {
-        if (!(priorityInputs(guard) & ~predecessors).isZero()) {
+        if (!(priorityInputs(guard) & ~conditioning).isZero()) {
           emitError(getSemanticLocation(guard))
-              << "candidate-dependent dist activation requires its inputs to "
-                 "be solved before the complete distributed target";
+              << "dist activation reads a distributed variable or a variable "
+                 "ordered outside the target's solve layer";
           return failure();
         }
         if (failed(emitProgramExpression(guard)))

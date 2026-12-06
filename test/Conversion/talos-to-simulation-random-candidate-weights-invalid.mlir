@@ -1,8 +1,8 @@
 // RUN: not talos-opt %s '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s
 // REQUIRES: compiled-sampler
 
-// The general joint conditional weight measure remains explicit.
-// CHECK: error: candidate dist weight inputs must be the distributed target or solved before that complete target
+// The companion is explicitly solved after the distributed target.
+// CHECK: error: dist weight reads a variable weighted by another distribution or ordered outside the target's solve layer
 
 module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", llvm.target_triple = "aarch64-unknown-linux-gnu", coverage.language_version = 2023 : i32} {
   talos.sv.symbol.definition @s0.top <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64}> {
@@ -15,7 +15,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
         talos.sv.symbol.class_property @s5.companion <{hierarchical_name = "C::companion", name = "companion", node_id = 5 : i64, rand_mode = 1 : i32, semantic_type = !talos.ranged_packed_array<1 : 0 x !talos.integral<1, false, false, 0 : 0, bit>>}> {
         }
         talos.sv.symbol.constraint_block @s6.weights <{hierarchical_name = "C::weights", name = "weights", node_id = 6 : i64, this_variable_path = "C::weights.this", this_variable_symbol = @s1.$root::@s2::@s3.C::@s6.weights::@s7.this}> {
-          talos.sv.constraint.list <{item_count = 1 : i64, node_id = 7 : i64}> {
+          talos.sv.constraint.list <{item_count = 2 : i64, node_id = 7 : i64}> {
+            talos.sv.constraint.solve_before <{solve_count = 1 : i64, after_count = 1 : i64, node_id = 101 : i64}> {
+              talos.sv.expression.named_value <{node_id = 102 : i64, referenced_path = "C::x", referenced_symbol = @s1.$root::@s2::@s3.C::@s4.x, semantic_type = !talos.ranged_packed_array<1 : 0 x !talos.integral<1, false, false, 0 : 0, bit>>}> {}
+              talos.sv.expression.named_value <{node_id = 103 : i64, referenced_path = "C::companion", referenced_symbol = @s1.$root::@s2::@s3.C::@s5.companion, semantic_type = !talos.ranged_packed_array<1 : 0 x !talos.integral<1, false, false, 0 : 0, bit>>}> {}
+            }
             talos.sv.constraint.expression <{is_soft = false, node_id = 8 : i64}> {
               talos.sv.expression.dist <{default_weight_kind = 0 : i64, has_default_weight = false, item_count = 2 : i64, item_has_weight = array<i64: 1, 1>, item_weight_kinds = array<i64: 1, 1>, node_id = 9 : i64, semantic_type = !talos.void}> attributes {is_signed = false} {
                 talos.sv.expression.conversion <{node_id = 10 : i64, semantic_type = !talos.ranged_packed_array<31 : 0 x !talos.integral<1, false, false, 0 : 0, bit>>}> attributes {is_implicit = true, is_signed = false} {

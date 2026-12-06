@@ -3,7 +3,7 @@
 // RUN: not talos-opt %t/partial.mlir '--lower-talos-to-sim=opt-level=0' 2>&1 | FileCheck %s --check-prefix=PARTIAL
 // RUN: not talos-opt %t/default.mlir '--lower-talos-to-sim=opt-level=0' 2>&1 | FileCheck %s --check-prefix=DEFAULT
 // REQUIRES: compiled-sampler
-// GUARD: candidate-dependent dist activation requires its inputs to be solved before the complete distributed target
+// GUARD: dist activation reads a distributed variable or a variable ordered outside the target's solve layer
 // PARTIAL: dist target split by selected solve before paths requires a conditional weight measure across those paths
 // DEFAULT: a default dist specification must use the :/ operator
 
@@ -21,7 +21,11 @@ module {
         talos.sv.symbol.class_property @s <{hierarchical_name = "C::s", name = "s", rand_mode = 1 : i32, semantic_type = !talos.integral<1, false, false, 0 : 0, bit>, node_id = 91007 : i64}> {
         }
         talos.sv.symbol.constraint_block @constraints <{hierarchical_name = "C::constraints", name = "constraints", node_id = 91008 : i64}> {
-          talos.sv.constraint.list <{item_count = 1 : i64, node_id = 91009 : i64}> {
+          talos.sv.constraint.list <{item_count = 2 : i64, node_id = 91009 : i64}> {
+            talos.sv.constraint.solve_before <{solve_count = 1 : i64, after_count = 1 : i64, node_id = 91101 : i64}> {
+              talos.sv.expression.named_value <{referenced_path = "C::t", referenced_symbol = @root::@unit::@C::@t, semantic_type = !talos.integral<1, false, false, 0 : 0, bit>, node_id = 91102 : i64}> {}
+              talos.sv.expression.named_value <{referenced_path = "C::g", referenced_symbol = @root::@unit::@C::@g, semantic_type = !talos.integral<1, false, false, 0 : 0, bit>, node_id = 91103 : i64}> {}
+            }
             talos.sv.constraint.implication <{node_id = 91010 : i64}> {
               talos.sv.expression.named_value <{referenced_path = "C::g", referenced_symbol = @root::@unit::@C::@g, semantic_type = !talos.integral<1, false, false, 0 : 0, bit>, node_id = 91011 : i64}> {
               }
