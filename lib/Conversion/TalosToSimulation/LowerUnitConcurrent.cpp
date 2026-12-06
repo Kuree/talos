@@ -4441,11 +4441,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
   if (succeeded(compiledMultiClock) && compiledMultiClock->changesClock) {
     multiClockSequence = std::move(*compiledMultiClock);
     if (localMonitor || disable || expectMonitor || firstMatch ||
-        killControlled || actionControlled ||
+        actionControlled ||
         op.getAssertionKind() == semantic::SVAssertionKind::CoverSequence)
       return emitError(getSemanticLocation(property))
                  << "multi-clock sequence handoff currently requires a plain "
-                    "property directive without locals, disable iff, Kill or "
+                    "property directive without locals, disable iff, "
                     "action control, expect, or cover-sequence per-match "
                     "accounting",
              failure();
@@ -10558,6 +10558,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                              ValueRange{}, wait, ValueRange{});
 
     setCurrent(process);
+    // IEEE 1800-2023 20.11 (LRM 42096–42104) kills all live attempts.
+    // Clear every clock destination's pending tokens before this cohort
+    // consumes them, even if $asserton ran after the kill.
+    if (failed(cancelKilledSample(tokenStorages)))
+      return failure();
     // Direct iff handles stay on the scheduler hot path. Arbitrary explicit
     // and declared clocking-block iff expressions are sampled once for the
     // finalized occurrence cohort and mask only their corresponding clock.

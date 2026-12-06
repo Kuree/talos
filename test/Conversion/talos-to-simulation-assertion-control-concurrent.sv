@@ -10,8 +10,7 @@
 // assertion with Lock, Unlock, Off, and On; $assertkill selects its first ten
 // single-clock assertions across deterministic, branching,
 // aggregate-persistent, abort, and disable monitor families. The final
-// multi-clock assertion remains an On/Off case because Kill is conservatively
-// rejected for detached multi-clock attempts.
+// multi-clock assertion exercises only On and Off in this fixture.
 // All eleven concurrent directives receive stable IDs. Lock/Unlock mutate
 // only runtime control state; Off/On additionally cause exactly one enabled
 // query in each monitor and no action-state query.
