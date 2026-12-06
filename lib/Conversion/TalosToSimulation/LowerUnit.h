@@ -274,7 +274,11 @@ private:
   lowerAssignment(semantic::SVAssignmentExpressionOp op);
   ::mlir::FailureOr<::mlir::Value> lowerStreamingAssignment(
       semantic::SVStreamingConcatenationExpressionOp destination,
-      ::mlir::Value source);
+      ::mlir::Value source, semantic::SVAssignmentExpressionOp assignment = {},
+      ::mlir::Operation *control = nullptr, bool nonblocking = false);
+  ::mlir::FailureOr<::llvm::SmallVector<::mlir::Value>>
+  suspendAssignmentValues(::mlir::Operation *control, ::mlir::ValueRange values,
+                          ::mlir::Location location);
   ::mlir::FailureOr<::mlir::Value>
   readBitStreamValue(::mlir::Value stream, ::mlir::Value start,
                      ::mlir::Type type, ::mlir::Location location);
@@ -781,6 +785,10 @@ private:
   /// Lowers a repeat count to i64, mapping an unknown or high-impedance count
   /// to zero (IEEE 1800-2023 12.7.2, 9.4.5).
   ::mlir::FailureOr<::mlir::Value> lowerRepeatCount(::mlir::Operation *count);
+  ::mlir::LogicalResult
+  emitStreamingRangeNBA(const CapturedLValue &target, ::mlir::Value values,
+                        ::mlir::Value first, ::mlir::Value ascends,
+                        ::mlir::Value delay, ::mlir::Location location);
   ::mlir::LogicalResult
   emitDeferredNBAEvent(semantic::SVAssignmentExpressionOp assignment,
                        ::mlir::Operation *control, CapturedLValue target,

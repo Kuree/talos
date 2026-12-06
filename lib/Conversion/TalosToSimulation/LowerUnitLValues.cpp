@@ -4051,8 +4051,35 @@ FailureOr<Value> UnitLowering::unflattenBitStreamValue(Value packed,
       .getResult();
 }
 
+FailureOr<SmallVector<Value>>
+UnitLowering::suspendAssignmentValues(Operation *control, ValueRange values,
+                                      Location location) {
+  Block *continuation = addBlock();
+  for (Value value : values)
+    continuation->addArgument(value.getType(), location);
+  if (isa<semantic::SVDelayControlOp>(control)) {
+    FailureOr<Value> delay = lowerDelayValue(control);
+    if (failed(delay))
+      return failure();
+    sim::SimSuspendDelayOp::create(
+        builder, location, *delay, schedule::TimingSiteAttr{}, values,
+        schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, continuation);
+  } else if (isa<semantic::SVRepeatedEventControlOp>(control)) {
+    if (failed(emitRepeatedEventSuspend(control, continuation, values)))
+      return failure();
+  } else {
+    llvm::SaveAndRestore<bool> procedural(proceduralEventControl, true);
+    if (failed(emitEventSuspend(control, continuation, values)))
+      return failure();
+  }
+  setCurrent(continuation);
+  return SmallVector<Value>(continuation->getArguments());
+}
+
 FailureOr<Value> UnitLowering::lowerStreamingAssignment(
-    semantic::SVStreamingConcatenationExpressionOp destination, Value source) {
+    semantic::SVStreamingConcatenationExpressionOp destination, Value source,
+    semantic::SVAssignmentExpressionOp assignment, Operation *control,
+    bool nonblocking) {
   Location location = getSemanticLocation(destination);
   ArrayRef<int64_t> withFlags = destination.getStreamWithFlags();
   SmallVector<Operation *> inventory = getChildren(destination);
@@ -4064,6 +4091,92 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
       inventory.size() != destination.getStreamCount() + withCount)
     return destination.emitError("malformed streaming target inventory"),
            failure();
+  bool eventControlledNBA =
+      nonblocking && control && !isa<semantic::SVDelayControlOp>(control);
+  Value nbaDelay;
+  SmallVector<DeferredPayload> payload;
+  SmallVector<std::function<LogicalResult(UnitLowering &, ValueRange)>>
+      deferredWrites;
+  auto snapshotAcrossControl = [&](Value snapshot) -> FailureOr<Value> {
+    // IEEE 1800-2023 9.4.5 and 10.4 (LRM lines 15107–15124,
+    // 16100–16105, 16149–16154): capture the source before waiting and
+    // resolve a blocking destination at resumption. NBA destinations are
+    // captured while the statement executes.
+    if (!control)
+      return snapshot;
+    if (!nonblocking) {
+      FailureOr<SmallVector<Value>> captured = suspendAssignmentValues(
+          control, ValueRange{source, snapshot}, location);
+      if (failed(captured))
+        return failure();
+      source = (*captured)[0];
+      return (*captured)[1];
+    }
+    if (!eventControlledNBA) {
+      FailureOr<Value> delay = lowerDelayValue(control);
+      if (failed(delay))
+        return failure();
+      nbaDelay = *delay;
+    }
+    return snapshot;
+  };
+  using DeferredTargetAction = std::function<LogicalResult(
+      UnitLowering &, CapturedLValue &, ValueRange)>;
+  auto deferTarget = [&](CapturedLValue target, ValueRange values,
+                         DeferredTargetAction action) {
+    SmallVector<Value> captures;
+    appendCapturedValues(target, captures);
+    unsigned start = payload.size();
+    unsigned count = captures.size();
+    unsigned valueCount = values.size();
+    for (Value capture : captures)
+      payload.push_back({capture, sim::CaptureKind::Formal, true});
+    for (Value value : values)
+      payload.push_back({value, sim::CaptureKind::Value, false});
+    deferredWrites.emplace_back(
+        [target = std::move(target), start, count, valueCount,
+         action = std::move(action)](UnitLowering &lowering,
+                                     ValueRange arguments) {
+          CapturedLValue destination = target;
+          unsigned next = 0;
+          if (failed(lowering.replaceCapturedValues(
+                  destination, arguments.slice(start, count), next)) ||
+              next != count)
+            return failure();
+          return action(lowering, destination,
+                        arguments.slice(start + count, valueCount));
+        });
+  };
+  auto writeTarget = [&](Operation *target, Value value,
+                         Location targetLocation) -> LogicalResult {
+    if (!eventControlledNBA)
+      return writeLValue(target, value, false, nonblocking, targetLocation,
+                         nbaDelay);
+    FailureOr<CapturedLValue> destination =
+        captureLValue(target, targetLocation);
+    if (failed(destination))
+      return failure();
+    deferTarget(std::move(*destination), ValueRange{value},
+                [targetLocation](UnitLowering &lowering,
+                                 CapturedLValue &captured, ValueRange values) {
+                  return lowering.writeCapturedLValue(
+                      captured, values.front(), false, true, targetLocation);
+                });
+    return success();
+  };
+  auto finishUnpack = [&]() -> FailureOr<Value> {
+    if (eventControlledNBA &&
+        failed(emitDeferredEventAction(
+            assignment, control, payload, location,
+            [&](UnitLowering &lowering, ValueRange arguments) -> LogicalResult {
+              for (auto &write : deferredWrites)
+                if (failed(write(lowering, arguments)))
+                  return failure();
+              return success();
+            })))
+      return failure();
+    return source;
+  };
   SmallVector<std::pair<Operation *, Operation *>> targets;
   size_t nextChild = 0;
   for (int64_t withFlag : withFlags) {
@@ -4109,6 +4222,14 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
       spanWidth = fixedBitStreamWidth(*type);
     }
 
+    // IEEE 1800-2023 10.4.2 (LRM lines 16139–16140) excludes
+    // nonblocking assignments to elements of dynamically sized arrays.
+    if (nonblocking && withRange &&
+        isa<sim::DynamicArrayType, sim::QueueType>(*type))
+      return emitError(getSemanticLocation(withRange))
+                 << "nonblocking streaming range selects a dynamically sized "
+                    "array",
+             failure();
     if (elementType && !isa<sim::UnpackedArrayType>(*type) &&
         sim::getPackedScalarType(elementType))
       elementWidth = sim::getPackedWidth(elementType);
@@ -4150,18 +4271,20 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
     // The consumed window is known at compile time. Keep it in packed form all
     // the way to the target instead of allocating one queue element per bit.
     unsigned slice = std::min<uint64_t>(destination.getSliceSize(), fixedWidth);
-    Value reordered =
-        unpackPackedStream(builder, location, *packed, fixedWidth, slice);
+    FailureOr<Value> reordered = snapshotAcrossControl(
+        unpackPackedStream(builder, location, *packed, fixedWidth, slice));
+    if (failed(reordered))
+      return failure();
     uint64_t highBit = fixedWidth;
     for (const TargetInfo &info : infos) {
       Location targetLocation = getSemanticLocation(info.node);
       FailureOr<Value> value = unflattenBitStreamValue(
-          reordered, highBit, info.type, targetLocation);
+          *reordered, highBit, info.type, targetLocation);
       if (failed(value) ||
-          failed(writeLValue(info.node, *value, false, false, targetLocation)))
+          failed(writeTarget(info.node, *value, targetLocation)))
         return failure();
     }
-    return source;
+    return finishUnpack();
   }
 
   bool fourState = streamContainsFourState(source.getType());
@@ -4173,6 +4296,11 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
   Value one = arith::ConstantOp::create(builder, location, builder.getI64Type(),
                                         builder.getI64IntegerAttr(1));
   if (failed(appendToBitStream(source, *generic, zero, fourState, location)))
+    return failure();
+  // The private bit stream is a value snapshot, including when the original
+  // source was a mutable array, queue, or object.
+  generic = snapshotAcrossControl(*generic);
+  if (failed(generic))
     return failure();
   Value sourceSize = sim::SimContainerSizeOp::create(
       builder, location, builder.getI64Type(), *generic);
@@ -4253,7 +4381,7 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
                                         getSemanticLocation(info.node))
               : readBitStreamTarget(reordered, cursor, info.type,
                                     getSemanticLocation(info.node));
-      if (failed(value) || failed(writeLValue(info.node, *value, false, false,
+      if (failed(value) || failed(writeTarget(info.node, *value,
                                               getSemanticLocation(info.node))))
         return failure();
       continue;
@@ -4353,9 +4481,13 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
           captureLValue(info.node, targetLocation);
       if (failed(target))
         return failure();
-      FailureOr<Value> original = loadCapturedLValue(*target, targetLocation);
-      if (failed(original))
-        return failure();
+      Value original;
+      if (!nonblocking) {
+        FailureOr<Value> loaded = loadCapturedLValue(*target, targetLocation);
+        if (failed(loaded))
+          return failure();
+        original = *loaded;
+      }
       Value ascends = compare(arith::CmpIPredicate::sle, left, right);
       Value narrowCount = arith::TruncIOp::create(builder, targetLocation,
                                                   builder.getI64Type(), count);
@@ -4367,16 +4499,34 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
         if (failed(reorderPrefix(consumed)))
           return failure();
       }
+      Value rangeValues;
+      if (nonblocking) {
+        auto type =
+            sim::DynamicArrayType::get(function.getContext(), info.elementType);
+        FailureOr<ContainerElementDescriptor> descriptor =
+            describeContainerElement(info.elementType, targetLocation);
+        if (failed(descriptor))
+          return failure();
+        rangeValues = sim::SimContainerCreateOp::create(
+            builder, targetLocation, type, narrowCount, descriptor->typeID,
+            descriptor->kind, descriptor->flags, descriptor->valueSize,
+            descriptor->alignment, descriptor->bitWidth,
+            builder.getDenseI64ArrayAttr(descriptor->traceOffsets),
+            builder.getDenseI32ArrayAttr(descriptor->traceKinds),
+            sim::ContainerKind::DynamicArray, 0);
+      }
       Block *header = addBlock();
       header->addArgument(builder.getI64Type(), targetLocation);
-      header->addArgument(fixedArray, targetLocation);
+      if (!nonblocking)
+        header->addArgument(fixedArray, targetLocation);
       Block *body = addBlock();
       Block *exit = addBlock();
-      cf::BranchOp::create(builder, targetLocation, header,
-                           ValueRange{zero, *original});
+      SmallVector<Value> initial{zero};
+      if (original)
+        initial.push_back(original);
+      cf::BranchOp::create(builder, targetLocation, header, initial);
       setCurrent(header);
       Value ordinal = header->getArgument(0);
-      Value currentArray = header->getArgument(1);
       Value more = compare(arith::CmpIPredicate::ult, ordinal, narrowCount);
       cf::CondBranchOp::create(builder, targetLocation, more, body, exit);
       setCurrent(body);
@@ -4388,26 +4538,48 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
           reordered, start, info.elementType, targetLocation);
       if (failed(element))
         return failure();
-      Value offset =
-          arith::ExtUIOp::create(builder, targetLocation, indexType, ordinal);
-      Value ascendingIndex =
-          arith::AddIOp::create(builder, targetLocation, left, offset);
-      Value descendingIndex =
-          arith::SubIOp::create(builder, targetLocation, left, offset);
-      Value index = arith::SelectOp::create(builder, targetLocation, ascends,
-                                            ascendingIndex, descendingIndex);
-      // Array insertion preserves the array at invalid indices (IEEE 1800-2023
-      // 7.4.5, LRM lines 9652–9656). The valid portion is committed before the
-      // range diagnostic below.
-      Value updated = sim::SimArrayDynInsertOp::create(
-          builder, targetLocation, fixedArray, currentArray, *element, index);
+      Value updatedArray;
+      if (nonblocking) {
+        sim::SimContainerWriteOp::create(builder, targetLocation, rangeValues,
+                                         ordinal, *element);
+      } else {
+        Value offset =
+            arith::ExtUIOp::create(builder, targetLocation, indexType, ordinal);
+        Value ascendingIndex =
+            arith::AddIOp::create(builder, targetLocation, left, offset);
+        Value descendingIndex =
+            arith::SubIOp::create(builder, targetLocation, left, offset);
+        Value index = arith::SelectOp::create(builder, targetLocation, ascends,
+                                              ascendingIndex, descendingIndex);
+        // Array insertion preserves the array at invalid indices
+        // (7.4.5, LRM lines 9652–9656).
+        updatedArray = sim::SimArrayDynInsertOp::create(
+            builder, targetLocation, fixedArray, header->getArgument(1),
+            *element, index);
+      }
       Value next = arith::AddIOp::create(builder, targetLocation, ordinal, one);
-      cf::BranchOp::create(builder, targetLocation, header,
-                           ValueRange{next, updated});
+      SmallVector<Value> nextArguments{next};
+      if (updatedArray)
+        nextArguments.push_back(updatedArray);
+      cf::BranchOp::create(builder, targetLocation, header, nextArguments);
       setCurrent(exit);
-      if (failed(writeCapturedLValue(*target, currentArray, false, false,
-                                     targetLocation)))
+      if (eventControlledNBA) {
+        deferTarget(
+            std::move(*target), ValueRange{rangeValues, left, ascends},
+            [targetLocation](UnitLowering &lowering, CapturedLValue &captured,
+                             ValueRange values) {
+              return lowering.emitStreamingRangeNBA(captured, values[0],
+                                                    values[1], values[2], {},
+                                                    targetLocation);
+            });
+      } else if (nonblocking) {
+        if (failed(emitStreamingRangeNBA(*target, rangeValues, left, ascends,
+                                         nbaDelay, targetLocation)))
+          return failure();
+      } else if (failed(writeCapturedLValue(*target, header->getArgument(1),
+                                            false, false, targetLocation))) {
         return failure();
+      }
       int64_t minIndex = std::min(fixedArray.getLeft(), fixedArray.getRight());
       int64_t maxIndex = std::max(fixedArray.getLeft(), fixedArray.getRight());
       Value lowerInBounds =
@@ -4692,15 +4864,85 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
     Value next = arith::AddIOp::create(builder, location, elementIndex, one);
     cf::BranchOp::create(builder, location, header, ValueRange{next});
     setCurrent(exit);
-    if (failed(writeLValue(info.node, container, false, false,
-                           getSemanticLocation(info.node))))
+    if (failed(
+            writeTarget(info.node, container, getSemanticLocation(info.node))))
       return failure();
     cursor =
         arith::AddIOp::create(builder, location, cursor,
                               arith::MulIOp::create(builder, location, count,
                                                     i64Constant(info.elementWidth)));
   }
-  return source;
+  return finishUnpack();
+}
+
+LogicalResult UnitLowering::emitStreamingRangeNBA(const CapturedLValue &target,
+                                                  Value values, Value first,
+                                                  Value ascends, Value delay,
+                                                  Location location) {
+  auto array = cast<sim::UnpackedArrayType>(target.type);
+  auto indexType = cast<IntegerType>(first.getType());
+  auto constantIndex = [&](int64_t index) -> Value {
+    return arith::ConstantOp::create(
+        builder, location, indexType,
+        builder.getIntegerAttr(indexType,
+                               APInt(indexType.getWidth(), index, true)));
+  };
+  Value zero = arith::ConstantOp::create(
+      builder, location, builder.getI64Type(), builder.getI64IntegerAttr(0));
+  Value one = arith::ConstantOp::create(builder, location, builder.getI64Type(),
+                                        builder.getI64IntegerAttr(1));
+  Value count = sim::SimContainerSizeOp::create(builder, location,
+                                                builder.getI64Type(), values);
+  Value lower = constantIndex(std::min(array.getLeft(), array.getRight()));
+  Value upper = constantIndex(std::max(array.getLeft(), array.getRight()));
+  Block *header = addBlock();
+  header->addArgument(builder.getI64Type(), location);
+  Block *body = addBlock();
+  Block *write = addBlock();
+  Block *step = addBlock();
+  Block *exit = addBlock();
+  cf::BranchOp::create(builder, location, header, ValueRange{zero});
+  setCurrent(header);
+  Value ordinal = header->getArgument(0);
+  Value more = arith::CmpIOp::create(builder, location,
+                                     arith::CmpIPredicate::ult, ordinal, count);
+  cf::CondBranchOp::create(builder, location, more, body, exit);
+  setCurrent(body);
+  Value offset = arith::ExtUIOp::create(builder, location, indexType, ordinal);
+  Value ascendingIndex =
+      arith::AddIOp::create(builder, location, first, offset);
+  Value descendingIndex =
+      arith::SubIOp::create(builder, location, first, offset);
+  Value index = arith::SelectOp::create(builder, location, ascends,
+                                        ascendingIndex, descendingIndex);
+  Value aboveMin = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::sge, index, lower);
+  Value belowMax = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::sle, index, upper);
+  Value inBounds = arith::AndIOp::create(builder, location, aboveMin, belowMax);
+  cf::CondBranchOp::create(builder, location, inBounds, write, step);
+  setCurrent(write);
+  CapturedLValue element;
+  element.kind = CapturedLValue::Kind::AggregateDynamicElement;
+  element.semanticNode = target.semanticNode;
+  element.type = array.getElementType();
+  element.index = index;
+  element.children.push_back(target);
+  Value value = sim::SimContainerReadOp::create(builder, location, element.type,
+                                                values, ordinal);
+  if (isClassBackedSelection(element)) {
+    if (failed(enqueueClassBackedSelectionNBA(element, value, location, delay)))
+      return failure();
+  } else if (failed(writeCapturedLValue(element, value, false, true, location,
+                                        delay))) {
+    return failure();
+  }
+  cf::BranchOp::create(builder, location, step);
+  setCurrent(step);
+  Value next = arith::AddIOp::create(builder, location, ordinal, one);
+  cf::BranchOp::create(builder, location, header, ValueRange{next});
+  setCurrent(exit);
+  return success();
 }
 
 LogicalResult UnitLowering::emitDeferredNBAEvent(
@@ -5068,12 +5310,11 @@ UnitLowering::lowerAssignment(semantic::SVAssignmentExpressionOp op) {
     return failure();
   if (auto streaming = dyn_cast<semantic::SVStreamingConcatenationExpressionOp>(
           destination)) {
-    if (compound || nonblocking || timed)
+    if (compound)
       return emitError(location)
-                 << "a streaming assignment target requires an untimed "
-                    "blocking simple assignment",
+                 << "a streaming target requires a simple assignment",
              failure();
-    return lowerStreamingAssignment(streaming, *rhs);
+    return lowerStreamingAssignment(streaming, *rhs, op, control, nonblocking);
   }
   FailureOr<Type> destinationType = getNormalizedSemanticType(destination);
   if (failed(destinationType))
