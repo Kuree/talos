@@ -4,6 +4,9 @@ EXPORTS
   vpi_release_value
   vpi_release_net
   vpi_force_release_value
+//--- startup.def
+EXPORTS
+  vlog_startup_routines DATA
 //--- dpi.def
 EXPORTS
   dpi_add

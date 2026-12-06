@@ -1,4 +1,5 @@
-# Export lists let foreign DLLs import the simulator's standard DPI/VPI API.
+# Export lists let foreign DLLs import the simulator's standard DPI/VPI API and
+# the IEEE 1364 tf_dofinish/tf_dostop routines declared in veriuser.h.
 # Leave the image name to the caller: llvm-dlltool -D simulator.exe -d ...
 execute_process(
   COMMAND "${LLVM_NM}" --defined-only --extern-only --just-symbol-name "${RUNTIME}"
@@ -8,7 +9,7 @@ if(NOT status EQUAL 0)
 endif()
 string(REPLACE "\r" "" symbols "${symbols}")
 string(REPLACE "\n" ";" symbols "${symbols}")
-list(FILTER symbols INCLUDE REGEX "^(sv[A-Z][A-Za-z0-9_]*|vpi_[A-Za-z0-9_]+)$")
+list(FILTER symbols INCLUDE REGEX "^(sv[A-Z][A-Za-z0-9_]*|vpi_[A-Za-z0-9_]+|tf_dofinish|tf_dostop)$")
 list(REMOVE_DUPLICATES symbols)
 list(SORT symbols)
 string(JOIN "\n  " exports ${symbols})

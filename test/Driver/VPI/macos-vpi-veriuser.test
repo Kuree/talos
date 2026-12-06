@@ -1,0 +1,8 @@
+// REQUIRES: native-macho
+// The simulator exports tf_dofinish to a dylib that includes veriuser.h.
+// RUN: %split-file %S/vpi-veriuser-finish.sv %t.src
+// RUN: mkdir -p %t.dir/lib %t.dir/bin
+// RUN: %target_clang -dynamiclib -Wl,-undefined,dynamic_lookup -Wl,-install_name,@rpath/plugin.dylib %t.src/plugin.c -I%resource_dir/include -o %t.dir/lib/plugin.dylib
+// RUN: cd %t.dir && %talos --vpi=read %t.src/design.sv lib/plugin.dylib -o bin/simulator
+// RUN: cd %t.dir && ./bin/simulator +callback 2>&1 | FileCheck %S/vpi-veriuser-finish.sv --check-prefix=CALLBACK
+// RUN: cd %t.dir && ./bin/simulator 2>&1 | FileCheck %S/vpi-veriuser-finish.sv --check-prefix=TASK

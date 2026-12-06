@@ -70,7 +70,8 @@ def main():
         assert rejected.returncode != 0, "Launcher did not preserve a failing tool's exit code"
         resource = Path(run(driver, "--print-resource-dir", cwd=workdir)).resolve()
         assert resource == package / "lib/talos", resource
-        for header in ("svdpi.h", "vpi_user.h", "sv_vpi_user.h"):
+        for header in ("svdpi.h", "svdpi_src.h", "vpi_user.h", "sv_vpi_user.h",
+                       "vpi_compatibility.h", "veriuser.h"):
             assert (resource / "include" / header).is_file(), header
         for notice in ("slang-LICENSE", "z3-LICENSE.txt", "fmt-LICENSE", "tomlplusplus-LICENSE",
                        "BS-thread-pool-LICENSE.txt", "llvm-LICENSE.TXT", "zstd-LICENSE"):

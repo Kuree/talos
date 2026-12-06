@@ -1,0 +1,10 @@
+// REQUIRES: windows
+// The host import library lists tf_dofinish, so a VPI DLL that includes
+// veriuser.h links against the simulator image.
+// RUN: %split-file %S/vpi-veriuser-finish.sv %t.src
+// RUN: %split-file %S/../Inputs/windows-pi.defs %t.dir
+// RUN: %llvm_dist/bin/llvm-dlltool -m %dlltool_machine -D simulator.exe -d %native_support/talos-pi.def -l %t.dir/host.lib
+// RUN: %target_clang -fuse-ld=lld -shared %t.src/plugin.c -I%resource_dir/include %t.dir/host.lib -Xlinker /def:%t.dir/startup.def -o %t.dir/plugin.dll
+// RUN: talos --vpi=read %t.src/design.sv %t.dir/plugin.dll -o %t.dir/simulator.exe
+// RUN: %t.dir/simulator.exe +callback 2>&1 | FileCheck %S/vpi-veriuser-finish.sv --check-prefix=CALLBACK
+// RUN: %t.dir/simulator.exe 2>&1 | FileCheck %S/vpi-veriuser-finish.sv --check-prefix=TASK
