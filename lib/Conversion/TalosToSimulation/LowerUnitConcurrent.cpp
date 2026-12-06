@@ -5084,7 +5084,9 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         (consequentHorizon != 1 || branchingSequence || branchingAntecedent ||
          branchingConsequent)) ||
        hasPersistentDelay || hasPersistentUnary || hasPersistentUntil ||
-       hasPersistentRepetition || nonoverlapped ||
+       hasPersistentRepetition ||
+       (nonoverlapped &&
+        (localMonitor || branchingAntecedent || branchingConsequent)) ||
        (implication && antecedentHorizon != 1) ||
        (consequentHorizon != 1 &&
         (branchingSequence || branchingAntecedent || branchingConsequent)) ||
@@ -5092,7 +5094,8 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     return emitError(location)
                << "concurrent assertion action control currently requires a "
                   "fixed bounded single-clock directive without expect, "
-                  "abort, multicycle locals, persistent state, nonoverlapped handoff, "
+                  "abort, multicycle locals, persistent state, branching "
+                  "nonoverlapped handoff, "
                   "multicycle branching, or a vacuous branching-antecedent "
                   "consequent",
            failure();
@@ -6286,14 +6289,13 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     stateStorage = sim::SimRefAllocOp::create(
         builder, location, sim::RefType::get(function.getContext(), stateType),
         zero);
-  // IEEE 1800-2017 20.12 says an action-control change does not affect an
-  // assertion already executing. Keep one bitset beside the bounded attempt
-  // state for each action class so every live age retains its start-time
-  // permission. Linear monitors have at most one attempt at each age; the
-  // ordinary one-cycle and uncontrolled paths allocate none of this state.
+  // An action-control change leaves an executing attempt unaffected (IEEE
+  // 1800-2023 20.11, LRM 42105–42127). Save one bitset per action class
+  // across the nonoverlapped handoff and multicycle consequents. Linear
+  // monitors have one attempt per age, and uncontrolled paths need no bits.
   SmallVector<Value, 3> attemptActionStateStorages;
   if (actionControlled && !branchingSequence && !branchingAntecedent &&
-      !branchingConsequent && consequentHorizon > 1) {
+      !branchingConsequent && (consequentHorizon > 1 || nonoverlapped)) {
     attemptActionStateStorages.reserve(3);
     for (unsigned index = 0; index != 3; ++index) {
       Value storage = sim::SimRefAllocOp::create(
@@ -13163,6 +13165,10 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       Value started = arith::SelectOp::create(builder, location, triggered,
                                               firstMask, zero);
       nextState = arith::OrIOp::create(builder, location, nextState, started);
+      // Action-control tasks do not affect an already executing attempt
+      // (IEEE 1800-2023 20.11, LRM 42105–42127). Carry the permissions
+      // through the clock separating the antecedent from the consequent.
+      startCapturedAction(triggered, 0);
       return success();
     }
 
