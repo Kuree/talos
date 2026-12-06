@@ -1,0 +1,3 @@
+# RUN: %split-file %S/sdf-escaped-paths.sv %t
+# RUN: cd %t && talos --execution-tier=bytecode design.sv -o %t.exe
+# RUN: %t.exe | FileCheck %S/sdf-escaped-paths.sv

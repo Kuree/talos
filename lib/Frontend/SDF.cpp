@@ -26,6 +26,7 @@
 #include "slang/parsing/KnownSystemName.h"
 #include "slang/syntax/SyntaxTree.h"
 #include "slang/syntax/SyntaxVisitor.h"
+#include "slang/text/CharInfo.h"
 #include "slang/text/SourceManager.h"
 
 #include "llvm/ADT/StringMap.h"
@@ -947,10 +948,64 @@ annotationScope(const slang::ast::CallExpression &call,
   return symbol ? symbol->as_if<slang::ast::InstanceSymbol>() : nullptr;
 }
 
+struct SDFPathComponent {
+  std::string name;
+  StringRef indices;
+};
+
+static SmallVector<SDFPathComponent, 4> parseSDFPath(StringRef value,
+                                                     char divider) {
+  SmallVector<SDFPathComponent, 4> path;
+  while (!value.empty()) {
+    std::string name;
+    size_t indices = StringRef::npos;
+    size_t end = 0;
+    // The existing reader also accepts dot-separated hierarchy when the
+    // SDF header selects '/'. Escaped dots stay in the current name.
+    for (; end < value.size() && value[end] != divider && value[end] != '.';
+         ++end) {
+      char character = value[end];
+      if (character == '\\') {
+        if (end + 1 == value.size())
+          return {};
+        character = value[++end];
+      } else if (character == '[' && indices == StringRef::npos) {
+        indices = end;
+      }
+      if (indices == StringRef::npos)
+        name.push_back(character);
+    }
+    if (name.empty() || (end < value.size() && end + 1 == value.size()))
+      return {};
+    path.push_back({std::move(name), indices == StringRef::npos
+                                         ? StringRef()
+                                         : value.slice(indices, end)});
+    value = value.drop_front(std::min(end + 1, value.size()));
+  }
+  return path;
+}
+
 static std::string normalizeInstance(StringRef value, char divider) {
-  std::string result = value.str();
-  if (divider != '.')
-    std::replace(result.begin(), result.end(), divider, '.');
+  // IEEE 1497-2001 3.2.5, 3.2.7 and 3.2.8 distinguish character escapes
+  // from bit indices and hierarchy dividers. Use the escaped SystemVerilog
+  // identifier spelling of IEEE 1800-2023 5.6.1 (lrm-2023.txt:4140–4148).
+  std::string result;
+  for (const auto &[name, indices] : parseSDFPath(value, divider)) {
+    if (!result.empty())
+      result.push_back('.');
+    bool escaped = !name.empty() &&
+                   (!slang::isValidCIdChar(name.front()) ||
+                    slang::isDecimalDigit(name.front()) ||
+                    llvm::any_of(StringRef(name).drop_front(), [](char c) {
+                      return !slang::isValidCIdChar(c) && c != '$';
+                    }));
+    if (escaped)
+      result.push_back('\\');
+    result.append(name);
+    if (escaped)
+      result.push_back(' ');
+    result.append(indices);
+  }
   return result;
 }
 
@@ -1290,21 +1345,23 @@ static bool timingEventMatches(const slang::ast::SystemTimingCheckSymbol &check,
 static const slang::ast::PortSymbol *
 resolveModulePort(const slang::ast::InstanceSymbol &scope, StringRef path,
                   char divider) {
-  std::string normalized = normalizeInstance(path, divider);
-  StringRef rest = normalized;
+  auto components = parseSDFPath(path, divider);
+  if (components.empty())
+    return nullptr;
   const slang::ast::InstanceSymbol *instance = &scope;
-  while (true) {
-    auto [head, tail] = rest.split('.');
-    if (tail.empty()) {
-      const slang::ast::Symbol *port = instance->body.findPort(head);
-      return port ? port->as_if<slang::ast::PortSymbol>() : nullptr;
-    }
-    const slang::ast::Symbol *child = instance->body.find(head);
+  for (const auto &[name, indices] : ArrayRef(components).drop_back()) {
+    if (!indices.empty())
+      return nullptr;
+    const slang::ast::Symbol *child = instance->body.find(name);
     instance = child ? child->as_if<slang::ast::InstanceSymbol>() : nullptr;
     if (!instance)
       return nullptr;
-    rest = tail;
   }
+  const auto &[name, indices] = components.back();
+  if (!indices.empty())
+    return nullptr;
+  const slang::ast::Symbol *port = instance->body.findPort(name);
+  return port ? port->as_if<slang::ast::PortSymbol>() : nullptr;
 }
 
 static void callDiagnostic(const slang::SourceManager &sourceManager,
@@ -2874,9 +2931,11 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
         // Accept an already-rooted spelling only when it is still contained
         // by that hierarchy; never fall back to a global sibling instance.
         bool rootedInScope =
-            relative == scopePath ||
-            (StringRef(relative).starts_with(scopePath) &&
-             StringRef(relative).drop_front(scopePath.size()).starts_with("."));
+            !relative.empty() && (relative == scopePath ||
+                                  (StringRef(relative).starts_with(scopePath) &&
+                                   StringRef(relative)
+                                       .drop_front(scopePath.size())
+                                       .starts_with(".")));
         if (!target && rootedInScope) {
           auto rooted = inventory.instances.find(relative);
           if (rooted != inventory.instances.end())
