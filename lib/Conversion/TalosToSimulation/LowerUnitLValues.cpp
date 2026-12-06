@@ -3984,8 +3984,8 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
     Operation *withRange;
     Type type;
     Type elementType;
-    uint64_t width;
-    bool dynamic;
+    std::optional<uint64_t> fixedWidth;
+    uint64_t elementWidth;
   };
   SmallVector<TargetInfo> infos;
   uint64_t fixedWidth = 0;
@@ -3994,37 +3994,47 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
     if (failed(type))
       return failure();
     Type elementType;
+    std::optional<uint64_t> spanWidth;
+    std::optional<uint64_t> elementWidth;
     if (auto array = dyn_cast<sim::DynamicArrayType>(*type))
       elementType = array.getElementType();
     else if (auto queue = dyn_cast<sim::QueueType>(*type))
       elementType = queue.getElementType();
-    bool dynamic = static_cast<bool>(elementType);
-    std::optional<uint64_t> width;
-    if (dynamic) {
-      std::optional<unsigned> packed = sim::getPackedWidth(elementType);
-      if (packed && *packed && sim::getPackedScalarType(elementType))
-        width = *packed;
+    else if (withRange) {
+      auto array = dyn_cast<sim::UnpackedArrayType>(*type);
+      if (!array)
+        return emitError(getSemanticLocation(target))
+                   << "a streaming with range requires an unpacked array",
+               failure();
+      elementType = array.getElementType();
+      elementWidth = fixedBitStreamWidth(elementType);
+      FailureOr<Type> rangeType = getNormalizedSemanticType(withRange);
+      if (failed(rangeType))
+        return failure();
+      spanWidth = fixedBitStreamWidth(*rangeType);
     } else {
-      width = fixedBitStreamWidth(*type);
+      spanWidth = fixedBitStreamWidth(*type);
     }
-    if (!width)
+
+    if (elementType && !isa<sim::UnpackedArrayType>(*type) &&
+        sim::getPackedScalarType(elementType))
+      elementWidth = sim::getPackedWidth(elementType);
+    if ((elementType && (!elementWidth || *elementWidth == 0)) ||
+        (!elementType && !spanWidth))
       return emitError(getSemanticLocation(target))
                  << "streaming assignment targets must be packed values, "
                     "fixed unpacked aggregates of them, or sequential "
                     "containers of packed values",
              failure();
-    if (!dynamic) {
-      if (fixedWidth > std::numeric_limits<uint64_t>::max() - *width)
+    if (spanWidth) {
+      if (fixedWidth > std::numeric_limits<uint64_t>::max() - *spanWidth)
         return emitError(location)
                    << "streaming assignment width is not representable",
                failure();
-      fixedWidth += *width;
+      fixedWidth += *spanWidth;
     }
-    if (withRange && !dynamic)
-      return emitError(getSemanticLocation(target))
-                 << "a streaming with range requires a sequential container",
-             failure();
-    infos.push_back({target, withRange, *type, elementType, *width, dynamic});
+    infos.push_back({target, withRange, *type, elementType, spanWidth,
+                     elementWidth.value_or(0)});
   }
 
   auto i64Constant = [&](uint64_t value) -> Value {
@@ -4060,8 +4070,9 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
   // would hand a left-to-right stream the source's rightmost bits. Targets
   // that include a dynamic container consume the whole source (11.4.14.4's
   // greedy resize), so there is nothing to leave behind there.
-  bool everyTargetFixed =
-      llvm::none_of(infos, [](const TargetInfo &info) { return info.dynamic; });
+  bool everyTargetFixed = llvm::all_of(infos, [](const TargetInfo &info) {
+    return info.fixedWidth.has_value();
+  });
   if (everyTargetFixed && fixedWidth > std::numeric_limits<unsigned>::max())
     return emitError(location)
                << "fixed streaming assignment width is not representable",
@@ -4074,7 +4085,9 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
 
   Value fixedPacked;
   uint64_t fixedHighBit = fixedWidth;
-  if (everyTargetFixed) {
+  if (everyTargetFixed && llvm::none_of(infos, [](const TargetInfo &info) {
+        return info.withRange;
+      })) {
     Type packedType =
         fourState ? Type(sim::LogicType::get(function.getContext(), fixedWidth))
                   : Type(IntegerType::get(function.getContext(), fixedWidth));
@@ -4083,10 +4096,12 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
   }
 
   bool usedGreedy = false;
+  uint64_t subsequentFixed = fixedWidth;
   Value cursor = zero;
   for (size_t targetIndex = 0; targetIndex < infos.size(); ++targetIndex) {
     TargetInfo &info = infos[targetIndex];
-    if (!info.dynamic) {
+    subsequentFixed -= info.fixedWidth.value_or(0);
+    if (!info.elementType) {
       FailureOr<Value> value =
           fixedPacked
               ? unflattenBitStreamValue(fixedPacked, fixedHighBit, info.type,
@@ -4096,6 +4111,161 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
       if (failed(value) || failed(writeLValue(info.node, *value, false, false,
                                               getSemanticLocation(info.node))))
         return failure();
+      continue;
+    }
+
+    if (auto fixedArray = dyn_cast<sim::UnpackedArrayType>(info.type)) {
+      // IEEE 1800-2023 11.4.14.4 (lines 18885–18896 and 18911–18912):
+      // evaluate the range at this point in the unpack, update only the
+      // selected elements, and report any portion outside the array.
+      Location targetLocation = getSemanticLocation(info.withRange);
+      auto range =
+          dyn_cast<semantic::SVRangeSelectExpressionOp>(info.withRange);
+      SmallVector<Operation *> children = getChildren(info.withRange);
+      if (children.size() != (range ? 3u : 2u))
+        return emitError(targetLocation) << "malformed streaming with range",
+               failure();
+
+      // Keep the sign of a source index and leave room for computing either
+      // endpoint of an indexed range before checking it against the array.
+      constexpr unsigned indexWidth = std::numeric_limits<uint64_t>::digits + 2;
+      auto indexType = IntegerType::get(function.getContext(), indexWidth);
+      auto makeIndex = [&](int64_t value) -> Value {
+        return arith::ConstantOp::create(
+            builder, targetLocation, indexType,
+            builder.getIntegerAttr(indexType, APInt(indexWidth, value, true)));
+      };
+      auto lowerIndex = [&](Operation *index) -> FailureOr<Value> {
+        FailureOr<Value> value = lowerExpression(index);
+        if (failed(value))
+          return failure();
+        FailureOr<Value> scalar = toPackedScalar(*value, targetLocation);
+        if (failed(scalar))
+          return failure();
+        return convert(*scalar, indexType, isSignedNode(index), targetLocation);
+      };
+      auto compare = [&](arith::CmpIPredicate predicate, Value lhs,
+                         Value rhs) -> Value {
+        return arith::CmpIOp::create(builder, targetLocation, predicate, lhs,
+                                     rhs);
+      };
+      auto first = lowerIndex(children[1]);
+      if (failed(first))
+        return failure();
+      Value left = *first;
+      Value right = *first;
+      Value indexOne = makeIndex(1);
+      if (range) {
+        auto second = lowerIndex(children[2]);
+        if (failed(second))
+          return failure();
+        auto kind = range.getSelectionKind();
+        if (kind == semantic::SVRangeSelectionKind::Simple) {
+          right = *second;
+        } else {
+          if (failed(requireRuntime(
+                  compare(arith::CmpIPredicate::sgt, *second, makeIndex(0)),
+                  "streaming with indexed range has a nonpositive width")))
+            return failure();
+          Value distance =
+              arith::SubIOp::create(builder, targetLocation, *second, indexOne);
+          Value other = kind == semantic::SVRangeSelectionKind::IndexedUp
+                            ? Value(arith::AddIOp::create(
+                                  builder, targetLocation, *first, distance))
+                            : Value(arith::SubIOp::create(
+                                  builder, targetLocation, *first, distance));
+          bool baseIsLeft =
+              (kind == semantic::SVRangeSelectionKind::IndexedUp) ==
+              (fixedArray.getLeft() <= fixedArray.getRight());
+          left = baseIsLeft ? *first : other;
+          right = baseIsLeft ? other : *first;
+        }
+      }
+
+      Value lower =
+          arith::MinSIOp::create(builder, targetLocation, left, right);
+      Value upper =
+          arith::MaxSIOp::create(builder, targetLocation, left, right);
+      Value count = arith::AddIOp::create(
+          builder, targetLocation,
+          arith::SubIOp::create(builder, targetLocation, upper, lower),
+          indexOne);
+      Value neededForOtherTargets = arith::AddIOp::create(
+          builder, targetLocation, cursor, i64Constant(subsequentFixed));
+      Value available = arith::SubIOp::create(
+          builder, targetLocation, sourceSize, neededForOtherTargets);
+      Value elementWidth = i64Constant(info.elementWidth);
+      Value maxElements = arith::DivUIOp::create(builder, targetLocation,
+                                                 available, elementWidth);
+      Value wideMax = arith::ExtUIOp::create(builder, targetLocation, indexType,
+                                             maxElements);
+      if (failed(requireRuntime(
+              compare(arith::CmpIPredicate::ule, count, wideMax),
+              "streaming with range consumes more bits than the source")))
+        return failure();
+
+      FailureOr<CapturedLValue> target =
+          captureLValue(info.node, targetLocation);
+      if (failed(target))
+        return failure();
+      FailureOr<Value> original = loadCapturedLValue(*target, targetLocation);
+      if (failed(original))
+        return failure();
+      Value ascends = compare(arith::CmpIPredicate::sle, left, right);
+      Value narrowCount = arith::TruncIOp::create(builder, targetLocation,
+                                                  builder.getI64Type(), count);
+      Block *header = addBlock();
+      header->addArgument(builder.getI64Type(), targetLocation);
+      header->addArgument(fixedArray, targetLocation);
+      Block *body = addBlock();
+      Block *exit = addBlock();
+      cf::BranchOp::create(builder, targetLocation, header,
+                           ValueRange{zero, *original});
+      setCurrent(header);
+      Value ordinal = header->getArgument(0);
+      Value currentArray = header->getArgument(1);
+      Value more = compare(arith::CmpIPredicate::ult, ordinal, narrowCount);
+      cf::CondBranchOp::create(builder, targetLocation, more, body, exit);
+      setCurrent(body);
+      Value start =
+          arith::AddIOp::create(builder, targetLocation, cursor,
+                                arith::MulIOp::create(builder, targetLocation,
+                                                      ordinal, elementWidth));
+      FailureOr<Value> element = readBitStreamTarget(
+          *reordered, start, info.elementType, targetLocation);
+      if (failed(element))
+        return failure();
+      Value offset =
+          arith::ExtUIOp::create(builder, targetLocation, indexType, ordinal);
+      Value index = arith::SelectOp::create(
+          builder, targetLocation, ascends,
+          arith::AddIOp::create(builder, targetLocation, left, offset),
+          arith::SubIOp::create(builder, targetLocation, left, offset));
+      // Array insertion preserves the array at invalid indices (IEEE 1800-2023
+      // 7.4.5, LRM lines 9652–9656). The valid portion is committed before the
+      // range diagnostic below.
+      Value updated = sim::SimArrayDynInsertOp::create(
+          builder, targetLocation, fixedArray, currentArray, *element, index);
+      Value next = arith::AddIOp::create(builder, targetLocation, ordinal, one);
+      cf::BranchOp::create(builder, targetLocation, header,
+                           ValueRange{next, updated});
+      setCurrent(exit);
+      if (failed(writeCapturedLValue(*target, currentArray, false, false,
+                                     targetLocation)))
+        return failure();
+      int64_t minIndex = std::min(fixedArray.getLeft(), fixedArray.getRight());
+      int64_t maxIndex = std::max(fixedArray.getLeft(), fixedArray.getRight());
+      Value inBounds = arith::AndIOp::create(
+          builder, targetLocation,
+          compare(arith::CmpIPredicate::sge, lower, makeIndex(minIndex)),
+          compare(arith::CmpIPredicate::sle, upper, makeIndex(maxIndex)));
+      if (failed(requireRuntime(
+              inBounds, "streaming with fixed array range is out of bounds")))
+        return failure();
+      cursor = arith::AddIOp::create(
+          builder, targetLocation, cursor,
+          arith::MulIOp::create(builder, targetLocation, narrowCount,
+                                elementWidth));
       continue;
     }
 
@@ -4189,12 +4359,8 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
         }
       }
 
-      uint64_t subsequentFixed = 0;
-      for (size_t later = targetIndex + 1; later < infos.size(); ++later)
-        if (!infos[later].dynamic)
-          subsequentFixed += infos[later].width;
-      Value selectedBits = arith::MulIOp::create(builder, location, count,
-                                                 i64Constant(info.width));
+      Value selectedBits = arith::MulIOp::create(
+          builder, location, count, i64Constant(info.elementWidth));
       Value consumed = arith::AddIOp::create(
           builder, location, cursor,
           arith::AddIOp::create(builder, location, selectedBits,
@@ -4206,15 +4372,11 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
               "streaming with range consumes more bits than the source")))
         return failure();
     } else if (!usedGreedy) {
-      uint64_t subsequentFixed = 0;
-      for (size_t later = targetIndex + 1; later < infos.size(); ++later)
-        if (!infos[later].dynamic)
-          subsequentFixed += infos[later].width;
       Value remaining = arith::SubIOp::create(
           builder, location,
           arith::SubIOp::create(builder, location, sourceSize, cursor),
           i64Constant(subsequentFixed));
-      Value elementWidth = i64Constant(info.width);
+      Value elementWidth = i64Constant(info.elementWidth);
       Value residue =
           arith::RemUIOp::create(builder, location, remaining, elementWidth);
       Value divisible = arith::CmpIOp::create(
@@ -4334,7 +4496,7 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
     Value elementStart = arith::AddIOp::create(
         builder, location, cursor,
         arith::MulIOp::create(builder, location, elementIndex,
-                              i64Constant(info.width)));
+                              i64Constant(info.elementWidth)));
     FailureOr<Value> element =
         readBitStreamValue(*reordered, elementStart, info.elementType,
                            getSemanticLocation(info.node));
@@ -4370,7 +4532,7 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
     cursor =
         arith::AddIOp::create(builder, location, cursor,
                               arith::MulIOp::create(builder, location, count,
-                                                    i64Constant(info.width)));
+                                                    i64Constant(info.elementWidth)));
   }
   return source;
 }
