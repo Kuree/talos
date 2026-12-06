@@ -1,9 +1,15 @@
 # REQUIRES: upf
 # RUN: %split-file %s %t
 # RUN: talos --upf-assume-powered-inputs --upf %t/design.upf -emit-slang %t/design.sv -o %t/design.mlir | FileCheck %s
-# IEEE 1801-2018 6.24.3: unresolved nets have one driver. Cascaded supply
-# evaluation (9.2.2-9.2.3) is deferred; test both declaration orders explicitly.
+# RUN: FileCheck %s --check-prefix=GRAPH --input-file=%t/design.mlir
+# IEEE 1801-2018 6.24.3 and 9.2.2 (upf.txt:7964-7968,14149-14154):
+# An unresolved net has one driver. Cascades can name a supplying switch
+# declared before or after the consuming switch.
 # CHECK: multiple-switch error cases passed
+# GRAPH-DAG: upf.supply [[FIRST:@[^ ]+]] names ["/top/FIRST"
+# GRAPH-DAG: upf.supply [[FUTURE:@[^ ]+]] names ["/top/FUTURE"
+# GRAPH-DAG: upf.domain @top.Second {{.*}}input = [[FIRST]]
+# GRAPH-DAG: upf.domain @top.Third {{.*}}input = [[FUTURE]]
 
 #--- design.sv
 module leaf(input logic d, output logic q);
@@ -11,8 +17,8 @@ module leaf(input logic d, output logic q);
 endmodule
 module top;
   logic d, power_en;
-  wire q, q2, q3;
-  leaf a(d, q), b(d, q2), c(d, q3);
+  wire q, q2, q3, q4;
+  leaf a(d, q), b(d, q2), c(d, q3), future(d, q4);
 endmodule
 
 #--- design.upf
@@ -23,7 +29,7 @@ proc expect_error {script pattern} {
     }
 }
 foreach net {VDD FIRST SECOND THIRD FUTURE} {create_supply_net $net}
-foreach {domain element} {First a Second b Third c} {
+foreach {domain element} {First a Second b Third c Fourth future} {
     create_power_domain $domain -elements $element
 }
 proc switch {name domain input output} {
@@ -33,9 +39,8 @@ proc switch {name domain input output} {
 }
 switch SW_First First VDD FIRST
 expect_error {switch SW_Second Second VDD FIRST} {*same unresolved supply net*}
-expect_error {switch SW_Second Second FIRST SECOND} {*cascaded power switches*}
-# Validation failures above must leave the domain and switch name usable.
-switch SW_Second Second FUTURE SECOND
-expect_error {switch SW_Third Third VDD FUTURE} {*cascaded power switches*}
-switch SW_Third Third VDD THIRD
+# The failed declaration leaves the domain and switch name usable.
+switch SW_Second Second FIRST SECOND
+switch SW_Third Third FUTURE THIRD
+switch SW_Future Fourth VDD FUTURE
 puts "multiple-switch error cases passed"

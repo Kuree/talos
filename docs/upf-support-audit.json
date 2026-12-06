@@ -253,7 +253,7 @@
         "-instances",
         "-update"
       ],
-      "limits": "One input and one switch per domain, scalar control-port aliases, bounded SV-style Boolean expressions. No multiple-input resolution, cascades, acknowledgments, implementation cell mapping, vector port inheritance or delayed switch behavior.",
+      "limits": "One switch per domain, with named input ports, scalar control-port aliases and bounded SV-style Boolean expressions. ON and PARTIAL_ON states contribute the state and voltage of their selected input. Conflicting powered voltages produce UNDETERMINED. Acyclic cascades propagate voltage and state through computed switch inputs. Cyclic switch dependencies are diagnosed. Acknowledgments, implementation cell mapping, vector port inheritance and delayed switch behavior remain pending.",
       "implementation": [
         "lib/UPF/Execute.cpp"
       ]
@@ -1075,8 +1075,8 @@
         "9.2"
       ],
       "missing": [
-        "Resolved and multi-source networks, inout connections and switch cascades",
-        "Multiple switch inputs, multiple switches per domain, acknowledgments/delays and implementations",
+        "Resolved and multi-source networks, inout connections and cyclic switch dependencies",
+        "Multiple switches per domain, acknowledgments/delays and implementations",
         "Automatic PG connectivity, terminal PG availability/extent and implemented HDL supply objects",
         "Logic nets/ports, voltage conversion tables and dynamic supply-state control",
         "Equivalence on resolved/inout/implemented HDL supplies, ambiguous upstream provenance, independent computed-switch functional proofs and dynamic user-constraint validation for independently stimulated functional rails"

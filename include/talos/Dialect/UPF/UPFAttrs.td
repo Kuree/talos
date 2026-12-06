@@ -106,7 +106,8 @@ def UPFRetentionArrayAttr
 }
 def UPFSwitchStateAttr : UPFAttr<"SwitchState", "state"> {
   let summary = "named abstract power-switch condition (1801 6.22)";
-  let parameters = (ins "::mlir::StringAttr":$name, UPFExpressionAttr:$condition);
+  let parameters = (ins "::mlir::StringAttr":$name, UPFExpressionAttr:$condition,
+      OptionalParameter<"::mlir::StringAttr">:$inputPort);
   let assemblyFormat = "`<` struct(params) `>`";
   let genVerifyDecl = 1;
 }

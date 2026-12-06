@@ -1,0 +1,87 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/cascade
+# RUN: %t/cascade | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 9.2.2 and 9.2.3 (upf.txt:14147-14183,14204-14214).
+# A switch consuming another switch's output follows its state and voltage.
+# CHECK: start=x OFF
+# CHECK-NEXT: first-only=x OFF
+# CHECK-NEXT: first-two=x OFF
+# CHECK-NEXT: cascade-latency=0
+# CHECK-NEXT: on=1 FULL_ON 900000
+# CHECK-NEXT: voltage-change=1 FULL_ON 750000
+# CHECK-NEXT: limited=x PARTIAL_ON 750000
+# CHECK-NEXT: middle-error=x UNDETERMINED
+# CHECK-NEXT: restored=1 FULL_ON 750000
+# CHECK-NEXT: middle-off=x OFF
+# CHECK-NEXT: upstream-off=x OFF
+
+#--- design.sv
+module leaf(input logic a, output logic q);
+  always_comb q = a;
+endmodule
+module top;
+  import UPF::*;
+  logic e0 = 0, e1 = 0, e2 = 0, limit = 0, bad = 0;
+  wire q;
+  leaf dut(1'b1, q);
+  supply_net_type sample;
+  time enabled;
+  initial begin
+    void'(supply_on("/top/VDD", 0.9));
+    void'(supply_on("/top/VSS", 0.0));
+    #1 sample = get_supply_value("/top/SW.power");
+    $display("start=%b %s", q, sample.state.name());
+    e0 = 1;
+    #1 sample = get_supply_value("/top/SW.power");
+    $display("first-only=%b %s", q, sample.state.name());
+    e1 = 1;
+    #1 sample = get_supply_value("/top/SW.power");
+    $display("first-two=%b %s", q, sample.state.name());
+    e0 = 0;
+    e2 = 1;
+    #1 enabled = $time;
+    e0 = 1;
+    wait (q === 1'b1);
+    $display("cascade-latency=%0d", $time - enabled);
+    #1 sample = get_supply_value("/top/SW.power");
+    $display("on=%b %s %0d", q, sample.state.name(), sample.voltage);
+    void'(supply_on("/top/VDD", 0.75));
+    #1 sample = get_supply_value("/top/SW.power");
+    $display("voltage-change=%b %s %0d", q, sample.state.name(), sample.voltage);
+    limit = 1;
+    #1 sample = get_supply_value("/top/SW.power");
+    $display("limited=%b %s %0d", q, sample.state.name(), sample.voltage);
+    bad = 1;
+    #1 sample = get_supply_value("/top/SW.power");
+    $display("middle-error=%b %s", q, sample.state.name());
+    bad = 0;
+    limit = 0;
+    #1 sample = get_supply_value("/top/SW.power");
+    $display("restored=%b %s %0d", q, sample.state.name(), sample.voltage);
+    e1 = 0;
+    #1 sample = get_supply_value("/top/SW.power");
+    $display("middle-off=%b %s", q, sample.state.name());
+    e1 = 1;
+    e0 = 0;
+    #1 sample = get_supply_value("/top/SW.power");
+    $display("upstream-off=%b %s", q, sample.state.name());
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_net MID
+create_supply_net MID2
+create_supply_set MIDSET -function {power MID} -function {ground VSS}
+create_supply_set MIDSET2 -function {power MID2} -function {ground VSS}
+create_supply_set SW -function {ground VSS}
+create_power_domain FIRST_DOMAIN -elements {} -supply {primary MIDSET}
+create_power_domain SECOND_DOMAIN -elements {} -supply {primary MIDSET2}
+create_power_domain PD -elements dut -supply {primary SW}
+create_power_switch FIRST -domain FIRST_DOMAIN -input_supply_port {I VDD} -output_supply_port {O MID} -control_port {E e0} -on_state {ON I E}
+create_power_switch SECOND -domain SECOND_DOMAIN -input_supply_port {I MID} -output_supply_port {O MID2} -control_port {E e1} -control_port {L limit} -control_port {B bad} -on_state {ON I {E && !L}} -on_partial_state {LIMITED I {E && L}} -error_state {BAD B}
+create_power_switch THIRD -domain PD -input_supply_port {I MID2} -output_supply_port {O SW.power} -control_port {E e2} -on_state {ON I E}

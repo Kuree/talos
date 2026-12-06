@@ -1,0 +1,89 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/switch
+# RUN: %t/switch | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 6.22 (upf.txt:7471-7477,7491-7512).
+# Each state's input contributes its own state and voltage. Unknown control
+# on an OFF input contributes no uncertainty.
+# CHECK: first=1 FULL_ON 900000
+# CHECK-NEXT: second=1 FULL_ON 750000
+# CHECK-NEXT: conflicting=x UNDETERMINED
+# CHECK-NEXT: equal=1 FULL_ON 900000
+# CHECK-NEXT: full-and-partial=1 FULL_ON 900000
+# CHECK-NEXT: partial=x PARTIAL_ON 700000
+# CHECK-NEXT: unknown=x UNDETERMINED
+# CHECK-NEXT: unknown-while-off=1 FULL_ON 700000
+# CHECK-NEXT: off=x OFF
+# CHECK-NEXT: third=1 FULL_ON 800000
+# CHECK-NEXT: error=x UNDETERMINED
+# CHECK-NEXT: conflict-across-off=x UNDETERMINED
+# CHECK-NEXT: equal-across-off=1 FULL_ON 900000
+
+#--- design.sv
+module leaf(input logic a, output logic q);
+  always_comb q = a;
+endmodule
+module top;
+  import UPF::*;
+  logic first = 1, second = 0, partial = 0, third = 0, bad = 0;
+  wire q;
+  leaf dut(1'b1, q);
+  task automatic show(string label);
+    supply_net_type v = get_supply_value("/top/SW.power");
+    if (v.state == FULL_ON || v.state == PARTIAL_ON)
+      $display("%s=%b %s %0d", label, q, v.state.name(), v.voltage);
+    else
+      $display("%s=%b %s", label, q, v.state.name());
+  endtask
+  initial begin
+    void'(supply_on("/top/VDD", 0.9));
+    void'(supply_on("/top/VBACK", 0.75));
+    void'(supply_on("/top/VTHIRD", 0.8));
+    void'(supply_on("/top/VSS", 0.0));
+    #1 show("first");
+    first = 0;
+    second = 1;
+    #1 show("second");
+    first = 1;
+    #1 show("conflicting");
+    void'(supply_on("/top/VBACK", 0.9));
+    #1 show("equal");
+    second = 0;
+    partial = 1;
+    #1 show("full-and-partial");
+    first = 0;
+    void'(supply_on("/top/VBACK", 0.7));
+    #1 show("partial");
+    partial = 0;
+    second = 1;
+    first = 1'bx;
+    #1 show("unknown");
+    void'(supply_off("/top/VDD"));
+    #1 show("unknown-while-off");
+    second = 0;
+    #1 show("off");
+    third = 1;
+    #1 show("third");
+    bad = 1;
+    #1 show("error");
+    bad = 0;
+    void'(supply_off("/top/VBACK"));
+    void'(supply_on("/top/VDD", 0.9));
+    first = 1;
+    second = 1;
+    #1 show("conflict-across-off");
+    void'(supply_on("/top/VTHIRD", 0.9));
+    #1 show("equal-across-off");
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VBACK
+create_supply_net VTHIRD
+create_supply_net VSS
+create_supply_set SW -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary SW}
+create_power_switch PS -domain PD -input_supply_port {IA VDD} -input_supply_port {IB VBACK} -input_supply_port {IC VTHIRD} -output_supply_port {O SW.power} -control_port {A first} -control_port {B second} -control_port {P partial} -control_port {C third} -control_port {BAD bad} -on_state {FIRST IA A} -on_state {SECOND IB B} -on_state {THIRD IC C} -on_partial_state {LIMITED IB P} -error_state {ERROR BAD}

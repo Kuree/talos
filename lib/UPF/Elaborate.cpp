@@ -39,7 +39,17 @@ namespace talos {
 namespace {
 using namespace upf_detail;
 struct PowerCondition {
+  struct SwitchInput {
+    Descriptor supply;
+    const PowerCondition *producer = nullptr;
+    SmallVector<Expression> on, partial;
+    llvm::SetVector<upf::ExpressionTokenAttr> references;
+
+    explicit SwitchInput(Descriptor supply) : supply(supply) {}
+  };
+  Location switchLocation;
   SmallVector<Expression> on, partial, errors;
+  SmallVector<SwitchInput, 0> switchInputs;
   Expression off;
   llvm::SetVector<StringRef> controls;
   llvm::SetVector<upf::ExpressionTokenAttr> references, onReferences;
@@ -52,10 +62,14 @@ struct PowerCondition {
   SmallVector<Descriptor> required;
   std::optional<upf::PartialOnTranslation> translation;
   const PowerCondition *inherited = nullptr;
+  const PowerCondition *upstream = nullptr;
   PowerCondition(upf::UPFDomainOp domain,
                  const llvm::StringMap<Descriptor> &descriptors,
                  const llvm::StringMap<Descriptor> &supplies)
-      : off(domain.getOffAttr() ? domain.getOffAttr().getCondition()
+      : switchLocation(domain.getSwitchLocationAttr()
+                           ? Location(domain.getSwitchLocationAttr())
+                           : domain.getLoc()),
+        off(domain.getOffAttr() ? domain.getOffAttr().getCondition()
                                 : upf::ExpressionAttr{}),
         descriptors(descriptors), supplies(supplies),
         power(supplies.lookup(domain.getPowerAttr().getValue())),
@@ -103,15 +117,31 @@ struct PowerCondition {
           onReferences.insert(token);
       }
     };
-    for (auto attr : domain.getOn()) {
-      on.emplace_back(cast<upf::SwitchStateAttr>(attr).getCondition());
-      collect(on.back(), true);
-    }
-    if (auto states = domain.getPartialAttr())
-      for (auto attr : states) {
-        partial.emplace_back(cast<upf::SwitchStateAttr>(attr).getCondition());
-        collect(partial.back(), true);
+    llvm::DenseMap<StringAttr, unsigned> portIndices;
+    if (auto ports = domain.getSwitchInputsAttr())
+      for (auto port : ports) {
+        portIndices.try_emplace(port.getName(), switchInputs.size());
+        auto supply = cast<FlatSymbolRefAttr>(port.getValue());
+        switchInputs.emplace_back(supplies.lookup(supply.getValue()));
       }
+    auto addState = [&](Attribute attr, bool partialState) {
+      auto state = cast<upf::SwitchStateAttr>(attr);
+      auto &group = partialState ? partial : on;
+      auto &expression = group.emplace_back(state.getCondition());
+      collect(expression, true);
+      if (auto port = state.getInputPort()) {
+        auto &input = switchInputs[portIndices.find(port)->second];
+        auto &expressions = partialState ? input.partial : input.on;
+        expressions.push_back(expression);
+        input.references.insert(expression.references.begin(),
+                                expression.references.end());
+      }
+    };
+    for (auto attr : domain.getOn())
+      addState(attr, /*partialState=*/false);
+    if (auto states = domain.getPartialAttr())
+      for (auto attr : states)
+        addState(attr, /*partialState=*/true);
     collect(off, false);
     if (auto states = domain.getErrorsAttr())
       for (auto attr : states) {
@@ -127,14 +157,15 @@ struct PowerCondition {
           b, loc, result, expression.predicate(b, loc, context, descriptors));
     return result;
   }
-  Value knownOn(OpBuilder &b, Location loc, Value context) const {
+  Value knownOn(OpBuilder &b, Location loc, Value context,
+                ArrayRef<upf::ExpressionTokenAttr> references) const {
     // IEEE 1801-2018 6.22: use the references before expression folding.
     // Any X/Z object referenced by ON/PARTIAL contributes UNDETERMINED, even
     // when masked by a constant or in an inactive ON/PARTIAL state. Unused,
     // OFF-only and ERROR-only controls do not participate in this knownness
     // check.
     Value result = arith::ConstantIntOp::create(b, loc, 1, 1);
-    for (auto token : onReferences) {
+    for (auto token : references) {
       Value value = Expression::reference(b, loc, context, descriptors, token);
       auto logic = sim::LogicType::get(b.getContext(), 1);
       Value x = logicConstant(b, loc, logic, false, true);
@@ -190,11 +221,62 @@ struct PowerCondition {
         result = arith::AndIOp::create(b, loc, result, full(supply));
     return result;
   }
+  unsigned inputCount() const {
+    return switchInputs.empty() ? 1 : switchInputs.size();
+  }
+  Descriptor inputAt(unsigned index) const {
+    return switchInputs.empty() ? *input : switchInputs[index].supply;
+  }
+  const PowerCondition *producerAt(unsigned index) const {
+    return switchInputs.empty() ? upstream : switchInputs[index].producer;
+  }
+  void setProducer(unsigned index, const PowerCondition *producer) {
+    if (switchInputs.empty())
+      upstream = producer;
+    else
+      switchInputs[index].producer = producer;
+  }
+  void gatherInputs(SmallVectorImpl<Descriptor> &result) const {
+    if (input)
+      for (unsigned index = 0; index < inputCount(); ++index)
+        result.push_back(inputAt(index));
+  }
   Value drivenSupply(OpBuilder &b, Location loc, Value context) const {
+    if (switchInputs.empty() && !upstream)
+      return switchOutput(b, loc, context,
+                          load(b, loc, handle(b, loc, context, *input)));
+    // IEEE 1801-2018 9.2.2/9.2.3 (upf.txt:14149-14154,14204-14214):
+    // evaluate each dependency before its consumer so inline reads agree
+    // with propagation through the network before monitor dispatch.
+    SmallVector<std::pair<const PowerCondition *, unsigned>> pending{{this, 0}};
+    llvm::DenseMap<const PowerCondition *, Value> outputs;
+    while (!pending.empty()) {
+      const auto *stage = pending.back().first;
+      unsigned &next = pending.back().second;
+      if (next < stage->inputCount()) {
+        auto producer = stage->producerAt(next++);
+        if (producer && !outputs.contains(producer))
+          pending.push_back({producer, 0});
+        continue;
+      }
+      auto read = [&](unsigned index) {
+        if (auto producer = stage->producerAt(index))
+          return outputs.find(producer)->second;
+        return load(b, loc, handle(b, loc, context, stage->inputAt(index)));
+      };
+      Value output = stage->switchInputs.empty()
+                         ? stage->switchOutput(b, loc, context, read(0))
+                         : stage->mergeSwitchInputs(b, loc, context, read);
+      outputs.try_emplace(stage, output);
+      pending.pop_back();
+    }
+    return outputs.find(this)->second;
+  }
+  Value switchOutput(OpBuilder &b, Location loc, Value context,
+                     Value value) const {
     auto integer = [&](int64_t v) -> Value {
       return arith::ConstantIntOp::create(b, loc, v, 64);
     };
-    Value value = load(b, loc, handle(b, loc, context, *input));
     Value state = arith::AndIOp::create(b, loc, value, integer(3));
     // 6.22: ON passes the input; PARTIAL degrades only FULL_ON. A full
     // contribution wins over a partial one from this same input supply.
@@ -209,9 +291,9 @@ struct PowerCondition {
                                      output);
     Value notOff = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ne,
                                          state, integer(0));
-    Value unknown =
-        arith::XOrIOp::create(b, loc, knownOn(b, loc, context),
-                              arith::ConstantIntOp::create(b, loc, 1, 1));
+    Value unknown = arith::XOrIOp::create(
+        b, loc, knownOn(b, loc, context, onReferences.getArrayRef()),
+        arith::ConstantIntOp::create(b, loc, 1, 1));
     unknown = arith::AndIOp::create(b, loc, unknown, notOff);
     // IEEE 1801-2018 6.22: unknown ON/PARTIAL controls contribute UNDETERMINED
     // only when the input is not OFF. ERROR and explicit OFF conflicts take
@@ -230,6 +312,82 @@ struct PowerCondition {
     Value volts = arith::AndIOp::create(b, loc, value, integer(0x3fffffffcULL));
     volts = arith::SelectOp::create(b, loc, powered, volts, integer(0));
     return arith::OrIOp::create(b, loc, output, volts);
+  }
+  static constexpr int64_t offState = 0, fullState = 1, partialState = 2,
+                           unknownState = 3;
+  struct SwitchContribution {
+    Value full, partial, voltage, invalid;
+  };
+  SwitchContribution inputContribution(OpBuilder &b, Location loc,
+                                       Value context, const SwitchInput &route,
+                                       Value value) const {
+    // IEEE 1801-2018 6.22 (upf.txt:7491-7499) calculates each input's
+    // contribution independently, including unknown controls and current
+    // limiting.
+    constexpr int64_t stateMask = 3, voltageMask = 0x3fffffffcULL;
+    auto integer = [&](int64_t value) -> Value {
+      return arith::ConstantIntOp::create(b, loc, value, 64);
+    };
+    auto equals = [&](Value value, int64_t state) -> Value {
+      return arith::CmpIOp::create(b, loc, arith::CmpIPredicate::eq, value,
+                                   integer(state));
+    };
+    Value state = arith::AndIOp::create(b, loc, value, integer(stateMask));
+    Value degraded = arith::SelectOp::create(
+        b, loc, equals(state, fullState), integer(partialState), state);
+    Value contribution = arith::SelectOp::create(
+        b, loc, any(b, loc, context, route.partial), degraded,
+        integer(offState));
+    contribution = arith::SelectOp::create(
+        b, loc, any(b, loc, context, route.on), state, contribution);
+    Value one = arith::ConstantIntOp::create(b, loc, 1, 1);
+    Value unknownControl = arith::XOrIOp::create(
+        b, loc, knownOn(b, loc, context, route.references.getArrayRef()), one);
+    Value inputOn = arith::XOrIOp::create(b, loc, equals(state, offState), one);
+    Value unknown = arith::AndIOp::create(b, loc, unknownControl, inputOn);
+    Value invalid = arith::OrIOp::create(
+        b, loc, unknown, equals(contribution, unknownState));
+    return {equals(contribution, fullState), equals(contribution, partialState),
+            arith::AndIOp::create(b, loc, value, integer(voltageMask)), invalid};
+  }
+
+  Value mergeSwitchInputs(OpBuilder &b, Location loc, Value context,
+                          llvm::function_ref<Value(unsigned)> read) const {
+    auto integer = [&](int64_t value) -> Value {
+      return arith::ConstantIntOp::create(b, loc, value, 64);
+    };
+    auto bit = [&](bool value) -> Value {
+      return arith::ConstantIntOp::create(b, loc, value, 1);
+    };
+    Value invalid = any(b, loc, context, errors);
+    if (!off.nodes.empty())
+      invalid =
+          arith::OrIOp::create(b, loc, invalid, conflict(b, loc, context));
+    Value sawFull = bit(false), sawPartial = bit(false), volts = integer(0);
+    for (auto [index, route] : llvm::enumerate(switchInputs)) {
+      // IEEE 1801-2018 6.22 (upf.txt:7501-7512) merges the powered
+      // contributions. OFF has no defined voltage to compare.
+      auto source = inputContribution(b, loc, context, route, read(index));
+      Value powered =
+          arith::OrIOp::create(b, loc, source.full, source.partial);
+      Value previous = arith::OrIOp::create(b, loc, sawFull, sawPartial);
+      Value different = arith::CmpIOp::create(
+          b, loc, arith::CmpIPredicate::ne, volts, source.voltage);
+      Value compare = arith::AndIOp::create(b, loc, previous, powered);
+      invalid = arith::OrIOp::create(
+          b, loc, invalid, arith::AndIOp::create(b, loc, compare, different));
+      invalid = arith::OrIOp::create(b, loc, invalid, source.invalid);
+      volts = arith::SelectOp::create(b, loc, powered, source.voltage, volts);
+      sawFull = arith::OrIOp::create(b, loc, sawFull, source.full);
+      sawPartial = arith::OrIOp::create(b, loc, sawPartial, source.partial);
+    }
+    Value partialOrOff = arith::SelectOp::create(
+        b, loc, sawPartial, integer(partialState), integer(offState));
+    Value state = arith::SelectOp::create(
+        b, loc, sawFull, integer(fullState), partialOrOff);
+    Value result = arith::OrIOp::create(b, loc, state, volts);
+    return arith::SelectOp::create(b, loc, invalid, integer(unknownState),
+                                  result);
   }
   Value conflict(OpBuilder &b, Location loc, Value context) const {
     Value active = arith::OrIOp::create(b, loc, any(b, loc, context, on),
@@ -630,8 +788,7 @@ struct Lowering {
       const PowerCondition &condition = *found->second;
       for (auto path : condition.controls)
         pending.push_back(descriptors.lookup(path));
-      if (condition.input)
-        pending.push_back(*condition.input);
+      condition.gatherInputs(pending);
       if (condition.ground)
         pending.push_back(*condition.ground);
       for (Descriptor input : condition.required)
@@ -795,7 +952,10 @@ struct Lowering {
         auto supply = supplies.lookup(ref.getValue());
         if (auto condition = computed.find(supply.id);
             condition != computed.end()) {
-          watch(*condition->second->input);
+          SmallVector<Descriptor> inputs;
+          condition->second->gatherInputs(inputs);
+          for (auto input : inputs)
+            watch(input);
           for (auto path : condition->second->controls)
             watch(descriptors.lookup(path));
         } else
@@ -1507,7 +1667,10 @@ struct Lowering {
     };
     for (StringRef path : condition.controls)
       watch(descriptors.lookup(path));
-    watch(*condition.input);
+    SmallVector<Descriptor> inputs;
+    condition.gatherInputs(inputs);
+    for (auto input : inputs)
+      watch(input);
     cf::BranchOp::create(builder, loc, loop);
     builder.setInsertionPointToEnd(loop);
     // 6.20 permits an empty extent. The abstract switch remains a real supply
@@ -1537,7 +1700,14 @@ struct Lowering {
   LogicalResult apply(upf::UPFDomainOp domain) {
     if (!root)
       return domain.emitError("UPF needs an executable design root");
-    PowerCondition condition(domain, descriptors, supplies);
+    std::optional<PowerCondition> localCondition;
+    auto planned = computed.find(supplies.lookup(domain.getPower()).id);
+    if (domain.getInputAttr() && planned == computed.end())
+      return domain.emitError("no planned source for power-switch output");
+    PowerCondition &condition =
+        domain.getInputAttr()
+            ? *planned->second
+            : localCondition.emplace(domain, descriptors, supplies);
     // Borrow the supplying switch's evaluation without making the anonymous
     // owner a second driver. Published observations remain published; inline
     // callers use the same source controls/voltage as the physical parent.
@@ -1868,7 +2038,12 @@ struct Lowering {
       };
       for (auto path : controls)
         watch(descriptors.lookup(path));
-      watch(condition.input.value_or(condition.power));
+      SmallVector<Descriptor> inputs;
+      condition.gatherInputs(inputs);
+      if (inputs.empty())
+        inputs.push_back(condition.power);
+      for (auto input : inputs)
+        watch(input);
       if (condition.ground)
         watch(*condition.ground);
       for (auto source : condition.required)
@@ -1986,7 +2161,12 @@ struct Lowering {
       if (supplyIDs.insert(supply.id).second)
         watched.push_back(handle(builder, loc, context, supply));
     };
-    watch(condition.input.value_or(condition.power));
+    SmallVector<Descriptor> inputs;
+    condition.gatherInputs(inputs);
+    if (inputs.empty())
+      inputs.push_back(condition.power);
+    for (auto input : inputs)
+      watch(input);
     if (condition.ground)
       watch(*condition.ground);
     for (auto supply : condition.required)
@@ -2174,6 +2354,51 @@ struct ElaborateUPFPass
         lowering.computed.try_emplace(condition->power.id,
                                       std::move(condition));
       }
+    for (auto &entry : lowering.computed) {
+      auto &condition = *entry.second;
+      for (unsigned index = 0; index < condition.inputCount(); ++index)
+        if (auto source = lowering.computed.find(condition.inputAt(index).id);
+            source != lowering.computed.end())
+          condition.setProducer(index, source->second.get());
+    }
+    llvm::DenseSet<const PowerCondition *> checked;
+    // Visit switch roots in domain IR order for a stable diagnostic when
+    // the same cycle can be reached from more than one switch.
+    for (auto domain : domains) {
+      if (!domain.getInputAttr())
+        continue;
+      auto planned = lowering.computed.find(
+          lowering.supplies.lookup(domain.getPower()).id);
+      if (planned == lowering.computed.end()) {
+        domain.emitError("no planned source for power-switch output");
+        signalPassFailure();
+        return;
+      }
+      const PowerCondition *start = planned->second.get();
+      if (checked.contains(start))
+        continue;
+      llvm::DenseSet<const PowerCondition *> path{start};
+      SmallVector<std::pair<const PowerCondition *, unsigned>> pending{{start, 0}};
+      while (!pending.empty()) {
+        auto &[stage, next] = pending.back();
+        if (next == stage->inputCount()) {
+          path.erase(stage);
+          checked.insert(stage);
+          pending.pop_back();
+          continue;
+        }
+        auto producer = stage->producerAt(next++);
+        if (!producer || checked.contains(producer))
+          continue;
+        if (!path.insert(producer).second) {
+          emitError(producer->switchLocation,
+                    "cyclic UPF power switch dependency");
+          signalPassFailure();
+          return;
+        }
+        pending.push_back({producer, 0});
+      }
+    }
     if (failed(planRetentions(lowering.design, lowering.root,
                               lowering.descriptors, lowering.supplies,
                               lowering.retentionPlans))) {

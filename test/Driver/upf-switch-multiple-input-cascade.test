@@ -1,0 +1,55 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/switch
+# RUN: %t/switch | FileCheck %s --match-full-lines
+# RUN: %talos --top=top --upf %t/design.upf -emit-talos %t/design.sv -o - | FileCheck %s --check-prefix=MODEL
+
+# IEEE 1801-2018 6.22 and 9.2.2 (upf.txt:7491-7512,14149-14154).
+# The middle switch can select an upstream computed rail or a direct source.
+# CHECK: upstream=1 FULL_ON 900000
+# CHECK-NEXT: upstream-off=x OFF
+# CHECK-NEXT: direct=1 FULL_ON 800000
+# MODEL: upf.supply [[BACK:@[^ ]+]] names [{{[^]]*}}"/top/VBACK"
+# MODEL: upf.domain @top.B
+# MODEL-SAME: input = [[BACK]]
+
+#--- design.sv
+module leaf(input logic a, output logic q);
+  always_comb q = a;
+endmodule
+module top;
+  import UPF::*;
+  logic upstream = 1, direct = 0;
+  wire q;
+  leaf dut(1'b1, q);
+  task automatic show(string label);
+    supply_net_type v = get_supply_value("/top/LAST.power");
+    if (v.state == FULL_ON)
+      $display("%s=%b %s %0d", label, q, v.state.name(), v.voltage);
+    else
+      $display("%s=%b %s", label, q, v.state.name());
+  endtask
+  initial begin
+    void'(supply_on("/top/VDD", 0.9));
+    void'(supply_on("/top/VBACK", 0.8));
+    void'(supply_on("/top/VSS", 0.0));
+    #1 show("upstream");
+    upstream = 0;
+    #1 show("upstream-off");
+    direct = 1;
+    #1 show("direct");
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+foreach rail {VDD VBACK VSS FIRST_NET MIDDLE_NET} {create_supply_net $rail}
+create_supply_set FIRST -function {power FIRST_NET} -function {ground VSS}
+create_supply_set MIDDLE -function {power MIDDLE_NET} -function {ground VSS}
+create_supply_set LAST -function {ground VSS}
+create_power_domain A -elements {} -supply {primary FIRST}
+create_power_domain B -elements {} -supply {primary MIDDLE}
+create_power_domain C -elements dut -supply {primary LAST}
+create_power_switch FIRST_SW -domain A -input_supply_port {I VDD} -output_supply_port {O FIRST_NET} -control_port {E upstream} -on_state {ON I E}
+create_power_switch MID_SW -domain B -input_supply_port {B VBACK} -input_supply_port {A FIRST_NET} -output_supply_port {O MIDDLE_NET} -control_port {D direct} -on_state {UPSTREAM A {!D}} -on_state {DIRECT B D}
+create_power_switch LAST_SW -domain C -input_supply_port {I MIDDLE_NET} -output_supply_port {O LAST.power} -on_state {ON I 1}

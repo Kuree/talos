@@ -766,6 +766,13 @@ UPFDomainOp::verifySymbolUses(mlir::SymbolTableCollection &symbols) {
   for (auto ref : {getPowerAttr(), getGroundAttr(), getInputAttr()})
     if (ref && !symbols.lookupNearestSymbolFrom<UPFSupplyOp>(*this, ref))
       return emitOpError("references an unknown supply root: ") << ref;
+  if (auto ports = getSwitchInputsAttr())
+    for (auto port : ports) {
+      auto ref = mlir::dyn_cast<mlir::FlatSymbolRefAttr>(port.getValue());
+      if (!ref || !symbols.lookupNearestSymbolFrom<UPFSupplyOp>(*this, ref))
+        return emitOpError("references an unknown switch input supply root: ")
+               << port.getValue();
+    }
   if (auto supplies = getIsolationSuppliesAttr())
     for (auto ref : supplies.getAsRange<mlir::FlatSymbolRefAttr>())
       if (!symbols.lookupNearestSymbolFrom<UPFSupplySetOp>(*this, ref))
@@ -925,12 +932,26 @@ UPFDomainOp::verifySymbolUses(mlir::SymbolTableCollection &symbols) {
   if (auto input = getInputAttr()) {
     if (source(getPowerAttr()))
       return emitOpError("switch output supply root must not be writable");
-    if (!source(input))
-      return emitOpError("switch input supply root must be writable");
+    llvm::DenseSet<mlir::FlatSymbolRefAttr> computed;
+    bool duplicateOutput = false;
     for (auto other : (*this)->getBlock()->getOps<UPFDomainOp>())
-      if (other != *this && other.getInputAttr() &&
-          other.getPowerAttr() == getPowerAttr())
-        return emitOpError("multiple switches drive the same supply root");
+      if (other != *this && other.getInputAttr()) {
+        computed.insert(other.getPowerAttr());
+        duplicateOutput |= other.getPowerAttr() == getPowerAttr();
+      }
+    auto supplied = [&](mlir::FlatSymbolRefAttr ref) {
+      return source(ref) || computed.contains(ref);
+    };
+    if (!supplied(input))
+      return emitOpError(
+          "switch input supply root must be writable or have a supplying switch");
+    if (auto ports = getSwitchInputsAttr())
+      for (auto port : ports)
+        if (!supplied(mlir::cast<mlir::FlatSymbolRefAttr>(port.getValue())))
+          return emitOpError(
+              "switch input supply root must be writable or have a supplying switch");
+    if (duplicateOutput)
+      return emitOpError("multiple switches drive the same supply root");
   } else if (!source(getPowerAttr()) && !anonymousParent) {
     return emitOpError("direct domain power supply root must be writable");
   }
@@ -992,23 +1013,54 @@ mlir::LogicalResult UPFDomainOp::verify() {
     return emitOpError("isolation supplies require an isolation control");
   if (!getInputAttr() &&
       (!getOn().empty() || (getPartialAttr() && !getPartialAttr().empty()) ||
-       getOffAttr() || (getErrorsAttr() && !getErrorsAttr().empty())))
+       getOffAttr() || (getErrorsAttr() && !getErrorsAttr().empty()) ||
+       getSwitchLocationAttr() || getSwitchInputsAttr()))
     return emitOpError("switch conditions require an input supply root");
   if (getInputAttr() == getPowerAttr())
     return emitOpError("switch input and output supply roots must differ");
   // IEEE 1801-2018 6.22: state names share one namespace for this switch.
   // Bound the combined inventory, not only each individual expression.
   llvm::SmallVector<SwitchStateAttr> states;
+  auto ports = getSwitchInputsAttr();
+  if (ports) {
+    bool containsInput = false;
+    for (auto port : ports) {
+      auto supply = mlir::dyn_cast<mlir::FlatSymbolRefAttr>(port.getValue());
+      if (!supply || port.getName().getValue().empty() ||
+          supply == getPowerAttr())
+        return emitOpError("requires valid, distinct switch input and output roots");
+      containsInput |= supply == getInputAttr();
+    }
+    if (!containsInput || ports.size() < 2)
+      return emitOpError("multiple switch inputs must include the input supply root");
+  }
+  auto addDriving = [&](mlir::Attribute attr) -> mlir::LogicalResult {
+    auto state = mlir::cast<SwitchStateAttr>(attr);
+    auto name = state.getInputPort();
+    if (ports ? !name || !ports.get(name.getValue()) : bool(name))
+      return emitOpError("on/partial state must select a declared switch input");
+    states.push_back(state);
+    return mlir::success();
+  };
   for (auto attr : getOn())
-    states.push_back(mlir::cast<SwitchStateAttr>(attr));
+    if (mlir::failed(addDriving(attr)))
+      return mlir::failure();
   if (auto partial = getPartialAttr())
     for (auto attr : partial)
-      states.push_back(mlir::cast<SwitchStateAttr>(attr));
-  if (auto off = getOffAttr())
+      if (mlir::failed(addDriving(attr)))
+        return mlir::failure();
+  if (auto off = getOffAttr()) {
+    if (off.getInputPort())
+      return emitOpError("off state cannot select a switch input");
     states.push_back(off);
+  }
   if (auto errors = getErrorsAttr())
-    for (auto attr : errors)
-      states.push_back(mlir::cast<SwitchStateAttr>(attr));
+    for (auto attr : errors) {
+      auto state = mlir::cast<SwitchStateAttr>(attr);
+      if (state.getInputPort())
+        return emitOpError("error state cannot select a switch input");
+      states.push_back(state);
+    }
   if (states.size() > 256)
     return emitOpError("power switch exceeds 256 states");
   llvm::StringSet<> names;
@@ -1111,11 +1163,14 @@ mlir::LogicalResult RetentionAttr::verify(
 
 mlir::LogicalResult SwitchStateAttr::verify(
     llvm::function_ref<mlir::InFlightDiagnostic()> emitError,
-    mlir::StringAttr name, ExpressionAttr condition) {
+    mlir::StringAttr name, ExpressionAttr condition,
+    mlir::StringAttr inputPort) {
   if (!name || name.getValue().empty())
     return emitError() << "switch state requires a nonempty name";
   if (!condition)
     return emitError() << "switch state requires a Boolean expression";
+  if (inputPort && inputPort.getValue().empty())
+    return emitError() << "switch state input port must be nonempty";
   return mlir::success();
 }
 

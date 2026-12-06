@@ -4,7 +4,7 @@
 // RUN: not talos --upf %t/multiple.upf -emit-slang %t/design.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=MULTIPLE
 // RUN: not talos --upf %t/cycle.upf -emit-slang %t/design.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=CYCLE
 // RUN: not talos --upf %t/short.upf -emit-slang %t/design.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=SHORT
-// RUN: not talos --upf %t/cascade.upf -emit-slang %t/design.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=CASCADE
+// RUN: not talos --upf %t/cascade.upf -emit-sim %t/design.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=CASCADE
 // RUN: not talos --upf %t/shared.upf -emit-slang %t/design.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=SHARED
 // RUN: not talos --upf %t/ground.upf -emit-slang %t/design.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=GROUND
 // IEEE 1801-2018 4.5.4.3/6.14: legal connection scopes and one net per side.
@@ -14,7 +14,7 @@
 // MULTIPLE: multiple sources drive one unresolved supply group
 // CYCLE: cyclic directional supply network has no supported root driver
 // SHORT: a switch must have distinct input and output supplies
-// CASCADE: cascaded power switches are not implemented
+// CASCADE: cascade.upf":4:1): error: cyclic UPF power switch dependency
 // SHARED: sharing a switched supply across power domains is not implemented
 // GROUND: switched primary ground is not implemented
 
@@ -91,9 +91,15 @@ create_power_switch PS -domain A \
     -input_supply_port {vin VDD} -output_supply_port {vout VDD}
 
 //--- cascade.upf
-source [file join [file dirname [info script]] switch.upf]
+source [file join [file dirname [info script]] base.upf]
+set_domain_supply_net A -primary_power_net SW -primary_ground_net VSS
+set_domain_supply_net B -primary_power_net SW2 -primary_ground_net VSS
+create_power_switch PS -domain A \
+    -input_supply_port {vin SW2} -output_supply_port {vout SW} \
+    -control_port {en enable} -on_state {ON vin en}
 create_power_switch PS2 -domain B \
-    -input_supply_port {vin SW} -output_supply_port {vout SW2}
+    -input_supply_port {vin SW} -output_supply_port {vout SW2} \
+    -control_port {en enable} -on_state {ON vin en}
 
 //--- shared.upf
 source [file join [file dirname [info script]] switch.upf]

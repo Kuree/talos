@@ -74,9 +74,10 @@ struct CompositeStrategyEdit {
   std::set<std::string> applied;
 };
 struct Domain {
-  std::string name, scope, switchInput, switchOutput, isolation;
-  std::string inputPort, outputPort;
-  std::optional<SupplyObject> inputSupply, outputSupply;
+  std::string name, scope, switchOutput, isolation;
+  std::string outputPort;
+  std::vector<std::pair<std::string, SupplyObject>> switchInputs;
+  std::optional<SupplyObject> outputSupply;
   std::string primary;
   std::string isolationName, isolationTop;
   std::optional<std::vector<std::string>> isolationSupplies;
@@ -92,6 +93,7 @@ struct Domain {
   int64_t clamp = 0;
   bool primaryAssociated = false;
   std::optional<Location> location;
+  std::optional<Location> switchLocation;
   std::map<std::string, Retention> retentions;
 };
 struct SupplySet {
@@ -585,15 +587,16 @@ struct Session {
     size_t work = aliases->size();
     std::set<unsigned> computed;
     for (const auto &[name, domain] : domains) {
-      if (!domain.inputSupply)
+      if (domain.switchInputs.empty())
         continue;
       if (++work > 1048576)
         return error(
             "current supply relation validation exceeds 1048576 work units");
       unsigned output = aliases->at({SupplyObject::Port, domain.outputPort});
-      if (id(*domain.inputSupply) == output)
-        return error("power-switch input and output cannot be declared "
-                     "electrically equivalent");
+      for (const auto &[port, input] : domain.switchInputs)
+        if (id(input) == output)
+          return error("power-switch input and output cannot be declared "
+                       "electrically equivalent");
       if (!computed.insert(output).second)
         return error("declared electrical equivalence merges distinct computed "
                      "switch supply sources");
@@ -2515,7 +2518,8 @@ struct Session {
     if (command == "create_power_switch") {
       // IEEE 1801-2018 6.22: -domain uses the owning domain's scope, and
       // control expressions reference the switch's declared control-port names.
-      RepeatedOptions repeated{{"-control_port", {}},
+      RepeatedOptions repeated{{"-input_supply_port", {}},
+                               {"-control_port", {}},
                                {"-on_state", {}},
                                {"-on_partial_state", {}},
                                {"-error_state", {}}};
@@ -2544,24 +2548,39 @@ struct Session {
         return error("duplicate power switch");
       if (hasNamedObject(Tcl_GetString(objv[1])))
         return error("power switch name conflicts with an existing object");
-      std::vector<std::string> input, output;
-      for (StringRef required : {"-input_supply_port", "-output_supply_port"})
-        if (!opts.count(required.str()))
-          return error("missing power-switch option " + required);
-      if (!list(opts["-input_supply_port"], input) ||
-          !list(opts["-output_supply_port"], output))
+      std::vector<std::string> output;
+      if (repeated["-input_supply_port"].empty())
+        return error("missing power-switch option -input_supply_port");
+      if (!opts.count("-output_supply_port"))
+        return error("missing power-switch option -output_supply_port");
+      if (!list(opts["-output_supply_port"], output))
         return TCL_ERROR;
-      if (input.size() != 2 || output.size() != 2)
-        return error("expected single input/output supply");
-      if (!identifier(input[0]) || !identifier(output[0]))
+      if (output.size() != 2)
+        return error("expected a bound output supply port");
+      if (!identifier(output[0]))
         return TCL_ERROR;
-      if (input[0] == output[0])
-        return error("duplicate power-switch port name");
-      auto inputSupply = supply(input[1]), outputSupply = supply(output[1]);
-      if (!inputSupply || !outputSupply)
+      auto outputSupply = supply(output[1]);
+      if (!outputSupply)
         return error("power switch references an unknown supply net");
-      if (*inputSupply == *outputSupply)
-        return error("a switch must have distinct input and output supplies");
+      std::vector<std::pair<std::string, SupplyObject>> inputSupplies;
+      llvm::StringSet<> inputNames;
+      for (auto port : repeated["-input_supply_port"]) {
+        std::vector<std::string> input;
+        if (!list(port, input))
+          return TCL_ERROR;
+        if (input.size() != 2)
+          return error("expected a bound input supply port");
+        if (!identifier(input[0]))
+          return TCL_ERROR;
+        if (input[0] == output[0] || !inputNames.insert(input[0]).second)
+          return error("duplicate power-switch port name: " + input[0]);
+        auto source = supply(input[1]);
+        if (!source)
+          return error("power switch references an unknown supply net");
+        if (*source == *outputSupply)
+          return error("a switch must have distinct input and output supplies");
+        inputSupplies.emplace_back(std::move(input[0]), std::move(*source));
+      }
       std::map<std::string, ControlReference> aliases;
       for (auto port : repeated["-control_port"]) {
         std::vector<std::string> pair;
@@ -2571,7 +2590,7 @@ struct Session {
           return error("control port requires {alias design_object}");
         if (!identifier(pair[0]))
           return TCL_ERROR;
-        if (pair[0] == input[0] || pair[0] == output[0] ||
+        if (inputNames.contains(pair[0]) || pair[0] == output[0] ||
             aliases.count(pair[0]))
           return error("duplicate power-switch port name: " + pair[0]);
         auto resolved = reference(pair[1]);
@@ -2638,7 +2657,7 @@ struct Session {
           error("duplicate power-switch state name: " + fields[0]);
           return failure();
         }
-        if (on && fields[1] != input[0]) {
+        if (on && !inputNames.contains(fields[1])) {
           error("on-state references an unknown input supply port");
           return failure();
         }
@@ -2651,9 +2670,13 @@ struct Session {
           error("power switch exceeds 65536 expression tokens");
           return failure();
         }
+        StringAttr inputPort;
+        if (on && inputSupplies.size() > 1)
+          inputPort = StringAttr::get(module.getContext(), fields[1]);
         return upf::SwitchStateAttr::get(
             module.getContext(),
-            StringAttr::get(module.getContext(), fields[0]), *expression);
+            StringAttr::get(module.getContext(), fields[0]), *expression,
+            inputPort);
       };
       SmallVector<Attribute> onStates, partialStates, errorStates;
       for (auto obj : repeated["-on_state"]) {
@@ -2682,45 +2705,46 @@ struct Session {
         errorStates.push_back(*parsed);
       }
       // IEEE 1801-2018 6.24.3: unresolved supplies cannot have multiple
-      // drivers. This slice also requires independently powered input rails;
-      // reject switch cascades in either declaration order (9.2.2-9.2.3).
+      // drivers. An output may supply a later switch (9.2.2-9.2.3,
+      // upf.txt:14149-14154,14204-14214).
       for (auto &[name, other] : domains) {
         if (&other == dom || other.switchOutput.empty())
           continue;
         if (other.outputSupply == outputSupply)
           return error(
               "multiple switches drive the same unresolved supply net");
-        if (other.outputSupply == inputSupply ||
-            other.inputSupply == outputSupply)
-          return error("cascaded power switches are not implemented");
       }
       std::string switchName = key(Tcl_GetString(objv[1]));
-      std::string inputPort = switchName + "." + input[0];
       std::string outputPort = switchName + "." + output[0];
-      if (supplyPorts.count(inputPort) || supplyPorts.count(outputPort))
+      if (supplyPorts.count(outputPort))
         return error("power-switch supply port already exists");
       auto bindings = supplyBindings;
-      for (auto [net, port] : {std::make_pair(*inputSupply, inputPort),
-                               std::make_pair(*outputSupply, outputPort)})
-        if (failed(bindSupply(
-                net, port, bindings,
-                [&](const llvm::Twine &message) { error(message); })))
+      if (failed(bindSupply(*outputSupply, outputPort, bindings, report)))
+        return TCL_ERROR;
+      for (const auto &[name, source] : inputSupplies) {
+        std::string path = switchName + "." + name;
+        if (supplyPorts.count(path))
+          return error("power-switch supply port already exists");
+        if (failed(bindSupply(source, path, bindings, report)))
           return TCL_ERROR;
+      }
       if (!switches.insert(switchName).second)
         return error("duplicate power switch");
       dom->on = std::move(onStates);
       dom->partial = std::move(partialStates);
       dom->off = offState;
       dom->errors = std::move(errorStates);
-      dom->switchInput = inputSupply->path;
       dom->switchOutput = outputSupply->path;
-      dom->inputSupply = *inputSupply;
+      dom->switchLocation = declarationLocation();
+      dom->switchInputs = std::move(inputSupplies);
       dom->outputSupply = *outputSupply;
-      dom->inputPort = inputPort;
       dom->outputPort = outputPort;
-      supplyPorts.insert(inputPort);
       supplyPorts.insert(outputPort);
-      supplyPortInfo[inputPort] = {SupplyPort::In, false};
+      for (const auto &[name, source] : dom->switchInputs) {
+        std::string path = switchName + "." + name;
+        supplyPorts.insert(path);
+        supplyPortInfo[path] = {SupplyPort::In, false};
+      }
       supplyPortInfo[outputPort] = {SupplyPort::Out, true};
       supplyBindings = std::move(bindings);
       return TCL_OK;
@@ -3424,7 +3448,10 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
     unsigned ground = supplies.functions.at(domain.primary + ".ground");
     std::optional<unsigned> input;
     if (!domain.switchOutput.empty()) {
-      input = rootFor(*domain.inputSupply);
+      // IEEE 1801-2018 6.22 (upf.txt:7471-7477) selects each contribution
+      // by its state and port. Preserve declaration order for the original
+      // scalar input operand. The named input map drives multi-input lookup.
+      input = rootFor(domain.switchInputs.front().second);
       unsigned output = supplies.ports.at(domain.outputPort);
       if (power != output) {
         if (!domain.primaryAssociated)
@@ -3435,12 +3462,10 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
         return emitError(domain.location.value_or(module.getLoc()))
                << "switch output does not drive the domain primary supply";
       }
-      if (*input == output)
-        return emitError(domain.location.value_or(module.getLoc()))
-               << "power-switch input and output are electrically connected";
-      if (!supplies.roots[*input].writable)
-        return emitError(domain.location.value_or(module.getLoc()))
-               << "cascaded power switches are not implemented";
+      for (const auto &[port, source] : domain.switchInputs)
+        if (rootFor(source) == output)
+          return emitError(domain.location.value_or(module.getLoc()))
+                 << "power-switch input and output are electrically connected";
     } else if (!supplies.roots[power].writable) {
       return emitError(domain.location.value_or(module.getLoc()))
              << "sharing a switched supply across power domains is not "
@@ -3681,6 +3706,13 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
         supplies.push_back(FlatSymbolRefAttr::get(module.getContext(), supply));
       isolationSupplies = builder.getArrayAttr(supplies);
     }
+    DictionaryAttr switchInputs;
+    if (domain.switchInputs.size() > 1) {
+      NamedAttrList inputs;
+      for (const auto &[port, supply] : domain.switchInputs)
+        inputs.set(port, supplySymbol(rootFor(supply)));
+      switchInputs = inputs.getDictionary(module.getContext());
+    }
     upf::UPFDomainOp::create(
         builder, domain.location.value_or(module.getLoc()), name,
         builder.getArrayAttr(elements),
@@ -3711,7 +3743,10 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
             : builder.getStringAttr(domain.isolationTop),
         FlatSymbolRefAttr{}, domain.isolationUseFunctionalEquivalence,
         domain.isolationLatchClamp ? builder.getUnitAttr() : UnitAttr{},
-        isolationSupplies);
+        isolationSupplies,
+        domain.switchLocation ? LocationAttr(*domain.switchLocation)
+                              : LocationAttr{},
+        switchInputs);
   }
   session.emitSupplyEquivalences(builder, module.getLoc(),
                                  [&](const SupplyObject &supply) {
