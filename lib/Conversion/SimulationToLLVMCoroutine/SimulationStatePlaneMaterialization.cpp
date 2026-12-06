@@ -382,22 +382,29 @@ materializeVPIGateSites(ModuleOp module, sim::SimDesignOp design,
     return failure();
   if (table->sites.empty())
     return success();
-  // A kernel or eval body made from a gate's code runs only inside the native
-  // plan: the runtime hands its owners to their source processes, or the
-  // plan to the runtime, once the gate has delays. Only source processes
-  // need bytecode.
+  // The runtime selects the tier of a spawned process at each of its
+  // activations, so it moves those that drive the gate to their bytecode once
+  // the gate has delays. A kernel or eval body made from a gate's code and
+  // not spawned runs only where the native plan calls it, without that
+  // selection, whether or not it also has bytecode (--bytecode-scope=all):
+  // the runtime hands its owners to their source processes, or the plan to
+  // the runtime, instead.
   constexpr schedule::EvalRole planCode = schedule::EvalRole::ClockedKernel |
                                           schedule::EvalRole::FusedKernel |
                                           schedule::EvalRole::EvalBody;
+  llvm::DenseSet<StringRef> spawned;
+  design.walk(
+      [&](sim::SimSpawnOp spawn) { spawned.insert(spawn.getCallee()); });
   SmallVector<uint64_t> siteFlags(table->sites.size(), 0);
   SmallVector<std::array<uint64_t, 2>> functions;
   for (auto [site, function] : table->drives) {
-    if (auto index = runtime::get<runtime::BytecodeFunction>(function))
+    if (!spawned.contains(function.getSymName()) &&
+        schedule::bitEnumContainsAny(schedule::getEvalRoles(function),
+                                     planCode))
+      siteFlags[site] |= TALOS_RT_VPI_GATE_SITE_PLAN_CODE;
+    else if (auto index = runtime::get<runtime::BytecodeFunction>(function))
       functions.push_back(
           {table->sites[site].codeUnit, index.getValue().getZExtValue()});
-    else if (schedule::bitEnumContainsAny(schedule::getEvalRoles(function),
-                                          planCode))
-      siteFlags[site] |= TALOS_RT_VPI_GATE_SITE_PLAN_CODE;
     else
       return function.emitOpError("drives a VPI-writable gate's output but "
                                   "has no bytecode body");

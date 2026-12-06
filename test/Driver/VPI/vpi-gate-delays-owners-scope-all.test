@@ -1,0 +1,11 @@
+// REQUIRES: native-elf
+// RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi-gate-delays-plugin.c -I%resource_dir/include -o %t.plugin.so
+// RUN: talos -O1 --vpi=full --native-scheduler=eval --bytecode-scope=all %S/vpi-gate-delays-owners.sv %t.plugin.so -o %t.sim
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.sim > %t.out 2> %t.diag
+// RUN: FileCheck %S/vpi-gate-delays-owners.sv < %t.out
+// RUN: FileCheck %S/vpi-gate-delays-owners.sv --check-prefix=DIAG < %t.diag
+
+// --bytecode-scope=all gives the eval body that runs g's code bytecode too.
+// The coordinator still calls that body natively, so the plan hands the
+// owners that run g to their source processes exactly as without it, and
+// produces the transitions and route vpi-gate-delays-owners.sv checks.
