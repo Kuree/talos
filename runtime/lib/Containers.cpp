@@ -7872,10 +7872,11 @@ static talos_rt_status assocTraverse(talos_rt_gc_lane_v1 *lane,
                                                     uint64_t size) {
               if (size < header->capacity * stride)
                 return TALOS_RT_INVALID_HANDLE;
-              if (!traverse->endpoint &&
-                  header->keyKind == TALOS_RT_ASSOC_KEY_ELEMENT) {
-                // Comparing an element key serializes the stored key, so
-                // search the sorted order rather than scanning it.
+              if (!traverse->endpoint) {
+                // IEEE 1800-2023 7.9.6–7.9.7 (LRM lines 10412–10415,
+                // 10445–10447) permit a starting index absent from the
+                // array. Search for the strict successor or predecessor in
+                // the same key order used to build the cache.
                 uint64_t low = 0;
                 uint64_t high = header->size;
                 while (low < high) {
@@ -7896,36 +7897,6 @@ static talos_rt_status assocTraverse(talos_rt_gc_lane_v1 *lane,
                 ordinal = traverse->direction > 0
                               ? static_cast<int64_t>(low)
                               : static_cast<int64_t>(low) - 1;
-              } else if (!traverse->endpoint) {
-                if (traverse->direction > 0) {
-                  for (uint64_t index = 0; index != header->size; ++index) {
-                    auto *slot = reinterpret_cast<AssocSlot *>(
-                        data + indices[index] * stride);
-                    int comparison = 0;
-                    talos_rt_status compared = compareAssocSlotWithKey(
-                        *header, *slot, *traverse->current, comparison);
-                    if (compared != TALOS_RT_OK)
-                      return compared;
-                    if (comparison > 0) {
-                      ordinal = static_cast<int64_t>(index);
-                      break;
-                    }
-                  }
-                } else {
-                  for (uint64_t index = header->size; index != 0; --index) {
-                    auto *slot = reinterpret_cast<AssocSlot *>(
-                        data + indices[index - 1] * stride);
-                    int comparison = 0;
-                    talos_rt_status compared = compareAssocSlotWithKey(
-                        *header, *slot, *traverse->current, comparison);
-                    if (compared != TALOS_RT_OK)
-                      return compared;
-                    if (comparison < 0) {
-                      ordinal = static_cast<int64_t>(index - 1);
-                      break;
-                    }
-                  }
-                }
               }
               if (ordinal < 0 || static_cast<uint64_t>(ordinal) >= header->size)
                 return TALOS_RT_OK;
