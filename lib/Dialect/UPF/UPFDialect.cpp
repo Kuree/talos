@@ -778,6 +778,9 @@ UPFDomainOp::verifySymbolUses(mlir::SymbolTableCollection &symbols) {
       if (!symbols.lookupNearestSymbolFrom<UPFSupplySetOp>(*this, ref))
         return emitOpError("isolation references an unknown supply set: ")
                << ref;
+  if (auto supply = getSwitchSupplyAttr())
+    if (!symbols.lookupNearestSymbolFrom<UPFSupplySetOp>(*this, supply))
+      return emitOpError("switch references an unknown auxiliary supply set");
   // IEEE 1801-2018 5.3.3.2/6.10: strategy supply handles have a role distinct
   // from domain-wide auxiliary suppliers, even when their roots are shared.
   if (auto retentions = getRetentionsAttr()) {
@@ -1014,8 +1017,17 @@ mlir::LogicalResult UPFDomainOp::verify() {
   if (!getInputAttr() &&
       (!getOn().empty() || (getPartialAttr() && !getPartialAttr().empty()) ||
        getOffAttr() || (getErrorsAttr() && !getErrorsAttr().empty()) ||
-       getSwitchLocationAttr() || getSwitchInputsAttr()))
+       getSwitchLocationAttr() || getSwitchInputsAttr() ||
+       getSwitchSupplyAttr() || getAcknowledgmentsAttr()))
     return emitOpError("switch conditions require an input supply root");
+  if (auto acks = getAcknowledgmentsAttr(); acks && !acks.empty()) {
+    if (!getSwitchSupplyAttr())
+      return emitOpError("switch acknowledgment ports require a supply set");
+    llvm::StringSet<> names;
+    for (auto ack : acks.getAsRange<SwitchAcknowledgmentAttr>())
+      if (!names.insert(ack.getName().getValue()).second)
+        return emitOpError("duplicate switch acknowledgment port");
+  }
   if (getInputAttr() == getPowerAttr())
     return emitOpError("switch input and output supply roots must differ");
   // IEEE 1801-2018 6.22: state names share one namespace for this switch.
@@ -1171,6 +1183,27 @@ mlir::LogicalResult SwitchStateAttr::verify(
     return emitError() << "switch state requires a Boolean expression";
   if (inputPort && inputPort.getValue().empty())
     return emitError() << "switch state input port must be nonempty";
+  return mlir::success();
+}
+mlir::LogicalResult SwitchAcknowledgmentAttr::verify(
+    llvm::function_ref<mlir::InFlightDiagnostic()> emitError,
+    mlir::StringAttr name, ExpressionAttr expression, mlir::StringAttr target,
+    mlir::IntegerAttr delayTicks, mlir::FloatAttr delayFemtoseconds) {
+  if (!name || name.getValue().empty() || !expression)
+    return emitError() << "acknowledgment requires a name and a Boolean value";
+  if (target && target.getValue().empty())
+    return emitError() << "acknowledgment target must be a nonempty path";
+  if (delayTicks && delayFemtoseconds)
+    return emitError() << "acknowledgment delay must use ticks or time units";
+  if (delayTicks &&
+      (delayTicks.getValue().getBitWidth() != 64 ||
+       delayTicks.getValue().isNegative()))
+    return emitError() << "acknowledgment tick delay must be nonnegative i64";
+  if (delayFemtoseconds &&
+      (!delayFemtoseconds.getType().isF64() ||
+       !std::isfinite(delayFemtoseconds.getValueAsDouble()) ||
+       delayFemtoseconds.getValueAsDouble() < 0))
+    return emitError() << "acknowledgment time delay must be finite and nonnegative";
   return mlir::success();
 }
 

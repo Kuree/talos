@@ -22,6 +22,7 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 #include <cmath>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -94,6 +95,8 @@ struct Domain {
   bool primaryAssociated = false;
   std::optional<Location> location;
   std::optional<Location> switchLocation;
+  std::string switchSupply;
+  SmallVector<Attribute> acknowledgments;
   std::map<std::string, Retention> retentions;
 };
 struct SupplySet {
@@ -776,6 +779,38 @@ struct Session {
     for (Tcl_Size i = 0; i < count; ++i)
       out.emplace_back(Tcl_GetString(items[i]));
     return true;
+  }
+  LogicalResult parseAcknowledgmentDelay(StringRef spelling,
+                                         IntegerAttr &ticks, FloatAttr &time) {
+    Builder builder(module.getContext());
+    uint64_t count;
+    if (!spelling.getAsInteger(10, count)) {
+      if (count > std::numeric_limits<int64_t>::max()) {
+        error("acknowledgment delay exceeds the simulation time range");
+        return failure();
+      }
+      ticks = builder.getI64IntegerAttr(count);
+      return success();
+    }
+    // IEEE 1801-2018 6.22 (upf.txt:7533-7542): an integer uses simulation
+    // ticks. A duration with units is rounded only at design precision.
+    constexpr std::pair<llvm::StringLiteral, double> units[] = {
+        {"fs", 1}, {"ps", 1e3}, {"ns", 1e6},
+        {"us", 1e9}, {"ms", 1e12}, {"s", 1e15}};
+    for (auto [unit, scale] : units) {
+      StringRef number = spelling;
+      if (!number.consume_back(unit))
+        continue;
+      double value;
+      if (!number.trim().getAsDouble(value) && value >= 0 &&
+          std::isfinite(value * scale)) {
+        time = builder.getF64FloatAttr(value * scale);
+        return success();
+      }
+      break;
+    }
+    error("expected a nonnegative acknowledgment delay with time units or in simulation ticks");
+    return failure();
   }
   using Options = std::map<std::string, Tcl_Obj *>;
   using RepeatedOptions = std::map<std::string, std::vector<Tcl_Obj *>>;
@@ -2522,12 +2557,15 @@ struct Session {
                                {"-control_port", {}},
                                {"-on_state", {}},
                                {"-on_partial_state", {}},
-                               {"-error_state", {}}};
+                               {"-error_state", {}},
+                               {"-ack_port", {}},
+                               {"-ack_delay", {}}};
       if (objc < 2 ||
           !options(objc, objv, 2,
                    {"-domain", "-input_supply_port", "-output_supply_port",
                     "-control_port", "-on_state", "-on_partial_state",
-                    "-off_state", "-error_state"},
+                    "-off_state", "-error_state", "-ack_port", "-ack_delay",
+                    "-supply_set"},
                    opts, &repeated))
         return TCL_ERROR;
       Domain *dom = domain(opts);
@@ -2704,6 +2742,68 @@ struct Session {
           return TCL_ERROR;
         errorStates.push_back(*parsed);
       }
+      std::string switchSupply;
+      if (auto found = opts.find("-supply_set"); found != opts.end()) {
+        StringRef name = Tcl_GetString(found->second);
+        switchSupply = supplySetKey(name);
+        if (!supplySets.count(switchSupply))
+          return error("unknown switch supply set or handle: " + name);
+      }
+      // IEEE 1801-2018 6.22 (upf.txt:7530-7553) defaults the Boolean
+      // value to 1. An explicit supply set powers all acknowledgments.
+      if (!repeated["-ack_port"].empty() && switchSupply.empty())
+        return error("switch acknowledgment ports require -supply_set");
+      struct Ack {
+        StringAttr target;
+        upf::ExpressionAttr expression;
+        IntegerAttr ticks;
+        FloatAttr time;
+      };
+      std::map<std::string, Ack> acknowledgments;
+      for (auto obj : repeated["-ack_port"]) {
+        std::vector<std::string> fields;
+        if (!list(obj, fields))
+          return TCL_ERROR;
+        if (fields.size() < 2 || fields.size() > 3)
+          return error("acknowledgment port requires {name target [expression]}");
+        if (!identifier(fields[0]))
+          return TCL_ERROR;
+        if (inputNames.contains(fields[0]) || fields[0] == output[0] ||
+            aliases.count(fields[0]) || acknowledgments.count(fields[0]))
+          return error("duplicate power-switch port name: " + fields[0]);
+        Ack ack;
+        if (!fields[1].empty()) {
+          auto target = reference(fields[1]);
+          if (failed(target))
+            return TCL_ERROR;
+          if (target->width != 1 || target->sourceWidth != 1)
+            return error("acknowledgment target requires a scalar logic net or port");
+          ack.target = StringAttr::get(module.getContext(), target->path);
+        }
+        auto expression = parseUPFBooleanExpression(
+            fields.size() == 3 ? StringRef(fields[2]) : StringRef("1"),
+            module.getContext(), resolveControl, report);
+        if (failed(expression))
+          return TCL_ERROR;
+        ack.expression = *expression;
+        acknowledgments.emplace(std::move(fields[0]), ack);
+      }
+      for (auto obj : repeated["-ack_delay"]) {
+        std::vector<std::string> fields;
+        if (!list(obj, fields))
+          return TCL_ERROR;
+        if (fields.size() != 2)
+          return error("acknowledgment delay requires {port delay}");
+        auto ack = acknowledgments.find(fields[0]);
+        if (ack == acknowledgments.end())
+          return error("delay references an unknown acknowledgment port: " +
+                       fields[0]);
+        if (ack->second.ticks || ack->second.time)
+          return error("duplicate delay for acknowledgment port: " + fields[0]);
+        if (failed(parseAcknowledgmentDelay(
+                fields[1], ack->second.ticks, ack->second.time)))
+          return TCL_ERROR;
+      }
       // IEEE 1801-2018 6.24.3: unresolved supplies cannot have multiple
       // drivers. An output may supply a later switch (9.2.2-9.2.3,
       // upf.txt:14149-14154,14204-14214).
@@ -2736,6 +2836,11 @@ struct Session {
       dom->errors = std::move(errorStates);
       dom->switchOutput = outputSupply->path;
       dom->switchLocation = declarationLocation();
+      dom->switchSupply = std::move(switchSupply);
+      for (const auto &[name, ack] : acknowledgments)
+        dom->acknowledgments.push_back(upf::SwitchAcknowledgmentAttr::get(
+            module.getContext(), StringAttr::get(module.getContext(), name),
+            ack.expression, ack.target, ack.ticks, ack.time));
       dom->switchInputs = std::move(inputSupplies);
       dom->outputSupply = *outputSupply;
       dom->outputPort = outputPort;
@@ -2957,6 +3062,12 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
                   "condition (IEEE 1801-2018 6.50)";
   SupplyFunctions functions;
   SupplyEquivalences equivalences;
+  for (const auto &[name, domain] : session.domains)
+    if (!domain.acknowledgments.empty()) {
+      auto &required = session.supplySets.at(domain.switchSupply).required;
+      required.insert("power");
+      required.insert("ground");
+    }
   for (const auto &[name, domain] : session.domains)
     if (domain.isolationSupplies)
       for (const auto &supply : *domain.isolationSupplies) {
@@ -3746,7 +3857,13 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
         isolationSupplies,
         domain.switchLocation ? LocationAttr(*domain.switchLocation)
                               : LocationAttr{},
-        switchInputs);
+        switchInputs,
+        domain.switchSupply.empty()
+            ? FlatSymbolRefAttr{}
+            : FlatSymbolRefAttr::get(module.getContext(), domain.switchSupply),
+        domain.acknowledgments.empty()
+            ? ArrayAttr{}
+            : builder.getArrayAttr(domain.acknowledgments));
   }
   session.emitSupplyEquivalences(builder, module.getLoc(),
                                  [&](const SupplyObject &supply) {

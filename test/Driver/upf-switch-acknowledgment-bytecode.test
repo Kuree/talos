@@ -1,0 +1,4 @@
+# REQUIRES: upf
+# RUN: %split-file %S/upf-switch-acknowledgment.test %t
+# RUN: %talos --top=top --upf %t/design.upf -O0 --execution-tier=bytecode %t/design.sv -o %t/ack
+# RUN: %t/ack | FileCheck %S/upf-switch-acknowledgment.test --match-full-lines

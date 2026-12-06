@@ -243,17 +243,17 @@
         "-on_state",
         "-on_partial_state",
         "-off_state",
-        "-error_state"
-      ],
-      "unsupported_options": [
+        "-error_state",
         "-ack_port",
         "-ack_delay",
-        "-supply_set",
+        "-supply_set"
+      ],
+      "unsupported_options": [
         "-switch_type",
         "-instances",
         "-update"
       ],
-      "limits": "One switch per domain, with named input ports, scalar control-port aliases and bounded SV-style Boolean expressions. ON and PARTIAL_ON states contribute the state and voltage of their selected input. Conflicting powered voltages produce UNDETERMINED. Acyclic cascades propagate voltage and state through computed switch inputs. Cyclic switch dependencies are diagnosed. Acknowledgments, implementation cell mapping, vector port inheritance and delayed switch behavior remain pending.",
+      "limits": "One switch per domain, with named input ports, scalar control-port aliases and bounded SV-style Boolean expressions. ON and PARTIAL_ON states contribute the state and voltage of their selected input. Conflicting powered voltages produce UNDETERMINED. Acyclic cascades propagate voltage and state through computed switch inputs. Cyclic switch dependencies are diagnosed. Scalar acknowledgments support inertial delays in simulation ticks or physical units, with immediate ERROR and auxiliary-supply corruption. Selected multi-bit targets, custom net resolution, implementation cell mapping and vector port inheritance remain pending.",
       "implementation": [
         "lib/UPF/Execute.cpp"
       ]
@@ -1076,7 +1076,7 @@
       ],
       "missing": [
         "Resolved and multi-source networks, inout connections and cyclic switch dependencies",
-        "Multiple switches per domain, acknowledgments/delays and implementations",
+        "Multiple switches per domain and mapped implementations",
         "Automatic PG connectivity, terminal PG availability/extent and implemented HDL supply objects",
         "Logic nets/ports, voltage conversion tables and dynamic supply-state control",
         "Equivalence on resolved/inout/implemented HDL supplies, ambiguous upstream provenance, independent computed-switch functional proofs and dynamic user-constraint validation for independently stimulated functional rails"

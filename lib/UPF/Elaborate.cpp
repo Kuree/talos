@@ -30,6 +30,8 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/IR/DerivedTypes.h"
+#include <cmath>
+#include <limits>
 #include <memory>
 #include <set>
 #include <tuple>
@@ -487,6 +489,10 @@ struct Lowering {
   sim::SimFuncOp root;
   std::unique_ptr<ReferenceWindows> nbaWindows;
   std::unique_ptr<ClockSnapshots> clocks;
+  struct AcknowledgmentIDs {
+    uint64_t net = 0, driver = 0;
+  };
+  std::optional<AcknowledgmentIDs> acknowledgmentIDs;
   SmallVector<sim::SimFuncOp> originalFunctions;
   llvm::DenseSet<uint64_t> originalStorage;
   SmallVector<WriteDomain, 1> writeDomains;
@@ -532,7 +538,7 @@ struct Lowering {
                                  return function(loc, name, inputs, kind);
                                }});
   }
-  LogicalResult driveUndrivenPorts() {
+  LogicalResult driveUndrivenPorts(ArrayRef<upf::UPFDomainOp> domains) {
     if (design.getOps<sim::SimPortDeclOp>().empty())
       return success();
     analysis::NetConnectivityAnalysis connectivity(design);
@@ -584,6 +590,14 @@ struct Lowering {
         markDriven(driver.getNetId(), driver.getDrivenLow().value_or(0),
                    driver.getDrivenWidth().value_or(*width));
     }
+    for (auto domain : domains)
+      if (auto acks = domain.getAcknowledgmentsAttr())
+        for (auto ack : acks.getAsRange<upf::SwitchAcknowledgmentAttr>())
+          if (auto target = ack.getTarget()) {
+            auto found = descriptors.find(target.getValue());
+            if (found != descriptors.end() && found->second.net)
+              markDriven(found->second.id, 0, 1);
+          }
     for (auto connection : design.getOps<sim::SimPassSwitchDeclOp>()) {
       markDriven(connection.getLhsNetId(), connection.getLhsOffset(),
                  connection.getWidth());
@@ -769,6 +783,260 @@ struct Lowering {
         builder.getStringAttr(name), builder.getStringAttr(name),
         schedule::ComputeObservabilityKindAttr{}, sim::VPITypeSemanticsAttr{});
     return result;
+  }
+  AcknowledgmentIDs &ackIDs() {
+    if (!acknowledgmentIDs) {
+      auto &ids = acknowledgmentIDs.emplace();
+      for (auto net : design.getOps<sim::SimNetDeclOp>())
+        ids.net = std::max(ids.net, net.getId() + 1);
+      for (auto driver : design.getOps<sim::SimDriverDeclOp>())
+        ids.driver = std::max(ids.driver, driver.getId() + 1);
+    }
+    return *acknowledgmentIDs;
+  }
+  Descriptor acknowledgmentDriver(Location loc, StringRef name,
+                                   sim::SimNetDeclOp net) {
+    builder.setInsertionPointAfter(net);
+    uint64_t id = ackIDs().driver++;
+    sim::SimDriverDeclOp::create(
+        builder, loc, id, net.getScopeId(), net.getId(), net.getType(),
+        sim::Lifetime::Design, builder.getStringAttr(name),
+        builder.getStringAttr(name), builder.getI64IntegerAttr(0),
+        builder.getI64IntegerAttr(1));
+    return {id, net.getType(), false, true};
+  }
+  Value readSupply(Location loc, Value context, Descriptor supply) {
+    if (auto found = computed.find(supply.id); found != computed.end())
+      return found->second->drivenSupply(builder, loc, context);
+    return load(builder, loc, handle(builder, loc, context, supply));
+  }
+  FailureOr<int64_t> acknowledgmentDelay(upf::SwitchAcknowledgmentAttr ack,
+                                         Location loc) {
+    if (auto ticks = ack.getDelayTicks())
+      return ticks.getInt();
+    if (auto duration = ack.getDelayFemtoseconds()) {
+      auto precision = design.getTimePrecisionFs();
+      if (!precision)
+        return emitError(loc, "acknowledgment delay requires design time precision");
+      auto ticks = std::round(
+          static_cast<long double>(duration.getValueAsDouble()) / *precision);
+      if (ticks > std::numeric_limits<int64_t>::max())
+        return emitError(loc, "acknowledgment delay exceeds simulation time range");
+      return static_cast<int64_t>(ticks);
+    }
+    return int64_t{0};
+  }
+  FailureOr<Descriptor> acknowledgmentDestination(Location loc, StringRef name,
+                                                   StringAttr targetPath) {
+    auto found = descriptors.find(targetPath.getValue());
+    if (found == descriptors.end() ||
+        sim::getPackedWidth(found->second.type) != 1)
+      return emitError(loc, "acknowledgment requires a scalar logic target: ")
+             << targetPath;
+    if (!found->second.net)
+      return found->second;
+    auto nets = design.getOps<sim::SimNetDeclOp>();
+    auto target = llvm::find_if(nets, [&](sim::SimNetDeclOp net) {
+      return net.getId() == found->second.id;
+    });
+    if (target == nets.end() || (*target).getNettypeAttr())
+      return emitError(loc, "acknowledgment requires built-in net resolution");
+    return acknowledgmentDriver(loc, name, *target);
+  }
+
+  struct AcknowledgmentState {
+    Descriptor mode, value;
+  };
+  enum : unsigned {
+    acknowledgmentOff,
+    acknowledgmentOn,
+    acknowledgmentPartial,
+    acknowledgmentError
+  };
+
+  Value acknowledgmentValue(Location loc, Value context, sim::LogicType logic,
+                            const PowerCondition &condition,
+                            const Expression &expression,
+                            const std::optional<AcknowledgmentState> &history,
+                            Value error) {
+    Value bit = expression.predicate(builder, loc, context, descriptors);
+    auto logicBit = [&](Value value) -> Value {
+      return sim::SimLogicFromBitsOp::create(builder, loc, logic, value);
+    };
+    Value desired = logicBit(bit);
+    if (!history)
+      return desired;
+
+    // IEEE 1801-2018 9.2.2 (upf.txt:14156-14186): entering PARTIAL
+    // depends on whether the preceding logical state was ON or OFF.
+    auto invert = [&](Value input) -> Value {
+      return arith::XOrIOp::create(
+          builder, loc, input, arith::ConstantIntOp::create(builder, loc, 1, 1));
+    };
+    auto modeConstant = [&](unsigned value) -> Value {
+      return arith::ConstantIntOp::create(builder, loc, value, 2);
+    };
+    Value on = condition.any(builder, loc, context, condition.on);
+    Value partial = condition.any(builder, loc, context, condition.partial);
+    Value off = invert(arith::OrIOp::create(builder, loc, on, partial));
+    Value modeRef = handle(builder, loc, context, history->mode);
+    Value valueRef = handle(builder, loc, context, history->value);
+    Value oldMode = load(builder, loc, modeRef);
+    Value oldValue = load(builder, loc, valueRef);
+    auto was = [&](unsigned value) -> Value {
+      return arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::eq,
+                                   oldMode, modeConstant(value));
+    };
+    Value rising = arith::OrIOp::create(
+        builder, loc, on,
+        arith::AndIOp::create(builder, loc, partial, was(acknowledgmentOff)));
+    Value falling = arith::OrIOp::create(
+        builder, loc, off,
+        arith::AndIOp::create(builder, loc, partial, was(acknowledgmentOn)));
+    Value changed = logicSelect(
+        builder, loc, rising, desired,
+        logicSelect(builder, loc, falling, logicBit(invert(bit)), oldValue));
+    desired = logicSelect(builder, loc, error, oldValue, changed);
+    Value mode = arith::SelectOp::create(
+        builder, loc, partial, modeConstant(acknowledgmentPartial),
+        modeConstant(acknowledgmentOff));
+    mode = arith::SelectOp::create(builder, loc, on,
+                                  modeConstant(acknowledgmentOn), mode);
+    mode = arith::SelectOp::create(builder, loc, error,
+                                  modeConstant(acknowledgmentError), mode);
+    store(builder, loc, modeRef, mode);
+    store(builder, loc, valueRef, desired);
+    return desired;
+  }
+
+  void initializeAcknowledgment(Location loc, sim::LogicType logic,
+                                const Expression &expression,
+                                const std::optional<AcknowledgmentState> &history,
+                                Descriptor driver, sim::SimFuncOp monitor) {
+    // Seed the delayed value before HDL startup. The publication gate still
+    // applies auxiliary supply corruption when the monitor starts.
+    builder.setInsertionPointToStart(&root.getBody().front());
+    Value context = root.getArgument(0);
+    Value initial = corrupt(builder, loc, logic);
+    if (history) {
+      Value bit = expression.predicate(builder, loc, context, descriptors);
+      Value opposite = arith::XOrIOp::create(
+          builder, loc, bit, arith::ConstantIntOp::create(builder, loc, 1, 1));
+      initial = sim::SimLogicFromBitsOp::create(builder, loc, logic, opposite);
+      store(builder, loc, handle(builder, loc, context, history->mode),
+            arith::ConstantIntOp::create(builder, loc, acknowledgmentOff, 2));
+      store(builder, loc, handle(builder, loc, context, history->value), initial);
+    }
+    store(builder, loc, handle(builder, loc, context, driver), initial);
+    Operation *first = root.getBody().front().getTerminator();
+    for (auto &op : root.getBody().front())
+      if (isa<sim::SimSpawnOp>(op)) {
+        first = &op;
+        break;
+      }
+    builder.setInsertionPoint(first);
+    sim::SimSpawnOp::create(builder, loc, monitor.getSymNameAttr(),
+                            ValueRange{context}, ArrayAttr{}, ArrayAttr{});
+  }
+
+  LogicalResult lowerAcknowledgment(upf::UPFDomainOp domain,
+                                    const PowerCondition &condition,
+                                    upf::UPFSupplySetOp power,
+                                    upf::SwitchAcknowledgmentAttr ack) {
+    if (!ack.getTarget())
+      return success();
+    Location loc = condition.switchLocation;
+    auto delay = acknowledgmentDelay(ack, loc);
+    if (failed(delay))
+      return failure();
+    std::string name =
+        (Twine("__upf_") + domain.getSymName() + ".ack." +
+         ack.getName().getValue()).str();
+    auto destination = acknowledgmentDestination(loc, name, ack.getTarget());
+    if (failed(destination))
+      return failure();
+
+    auto logic = sim::LogicType::get(builder.getContext(), 1);
+    auto delayedName = builder.getStringAttr(name + ".delayed");
+    builder.setInsertionPointToStart(&design.getBody().front());
+    auto delayed = sim::SimNetDeclOp::create(
+        builder, loc, ackIDs().net++, uint64_t{0}, logic,
+        sim::Lifetime::Design, delayedName, delayedName,
+        schedule::ComputeObservabilityKindAttr{}, sim::NetResolutionKind::Wire,
+        DenseI64ArrayAttr{}, sim::StrengthAttr{}, builder.getUnitAttr(),
+        sim::VPITypeSemanticsAttr{}, FlatSymbolRefAttr{});
+    Descriptor delayedNet{delayed.getId(), logic, true};
+    Descriptor delayedDriver = acknowledgmentDriver(loc, name, delayed);
+    Expression expression(ack.getExpression());
+    std::optional<AcknowledgmentState> history;
+    if (expression.controls.empty())
+      history = AcknowledgmentState{
+          storage(loc, name + ".mode", builder.getIntegerType(2)),
+          storage(loc, name + ".value", logic)};
+    auto contextType = sim::ContextType::get(builder.getContext());
+    auto monitor = function(loc, name, {contextType}, sim::EntryKind::Always);
+    sim::mark<sim::metadata::PowerMonitor>(monitor);
+    auto *step = new Block;
+    monitor.getBody().push_back(step);
+    Value context = monitor.getArgument(0);
+    builder.setInsertionPointToEnd(&monitor.getBody().front());
+    cf::BranchOp::create(builder, loc, step);
+    builder.setInsertionPointToEnd(step);
+
+    Value error = condition.any(builder, loc, context, condition.errors);
+    if (!condition.off.nodes.empty())
+      error = arith::OrIOp::create(
+          builder, loc, error, condition.conflict(builder, loc, context));
+    Value desired = acknowledgmentValue(loc, context, logic, condition,
+                                         expression, history, error);
+    Value time = sim::SimTimeConstantOp::create(
+        builder, loc, sim::TimeType::get(builder.getContext()),
+        builder.getI64IntegerAttr(*delay));
+    constexpr unsigned delaySite = 0;
+    sim::SimDriverDriveInertialOp::create(
+        builder, loc, handle(builder, loc, context, delayedDriver), desired,
+        time, time, time, monitor.getCodeUnitIdAttr(),
+        builder.getI32IntegerAttr(delaySite), builder.getBoolAttr(false),
+        builder.getBoolAttr(false));
+
+    auto state = evaluateSupplySet(power, builder, loc, [&](FlatSymbolRefAttr ref) {
+      return readSupply(loc, context, supplies.lookup(ref.getValue()));
+    });
+    Value noError = arith::XOrIOp::create(
+        builder, loc, error, arith::ConstantIntOp::create(builder, loc, 1, 1));
+    Value valid = arith::AndIOp::create(builder, loc, state.normal, noError);
+    Value delayedRef = handle(builder, loc, context, delayedNet);
+    Value value = logicSelect(builder, loc, valid, load(builder, loc, delayedRef),
+                              corrupt(builder, loc, logic));
+    Type scalar = sim::getPackedScalarType(destination->type);
+    if (isa<IntegerType>(scalar))
+      value = sim::SimLogicToBitsOp::create(builder, loc, scalar, value);
+    if (value.getType() != destination->type)
+      value = sim::SimPackedUnflattenOp::create(builder, loc, destination->type,
+                                               value);
+    store(builder, loc, handle(builder, loc, context, *destination), value);
+
+    SmallVector<Value> watched{delayedRef};
+    std::set<std::tuple<uint64_t, bool, bool>> visited;
+    auto watch = [&](Descriptor source) {
+      if (visited.emplace(source.id, source.net, source.driver).second)
+        watched.push_back(handle(builder, loc, context, source));
+    };
+    for (StringRef path : condition.controls)
+      watch(descriptors.lookup(path));
+    for (StringRef path : expression.controls)
+      watch(descriptors.lookup(path));
+    for (auto ref : getSupplySetReferences(power))
+      for (auto source : supplyInputs(supplies.lookup(ref.getValue())))
+        watch(source);
+    sim::SimSuspendAnyOp::create(
+        builder, loc, watched,
+        builder.getDenseI32ArrayAttr(SmallVector<int32_t>(watched.size(), 0)),
+        schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, step);
+
+    initializeAcknowledgment(loc, logic, expression, history, delayedDriver,
+                             monitor);
+    return success();
   }
   SmallVector<Descriptor> supplyInputs(Descriptor source) {
     SmallVector<Descriptor> result;
@@ -1151,23 +1419,18 @@ struct Lowering {
     Value active = equalsLevel(builder, loc, input, domain.getIsolationHigh());
     Value inactive =
         equalsLevel(builder, loc, input, !domain.getIsolationHigh());
-    auto readSupply = [&](Descriptor supply) {
-      if (auto found = computed.find(supply.id); found != computed.end())
-        return found->second->drivenSupply(builder, loc, ctx);
-      return load(builder, loc, handle(builder, loc, ctx, supply));
-    };
     // IEEE 1801-2018 9.8 (upf.txt:14930-14947,14967-14986): each supplied
     // stage qualifies its own output and latch before feeding the next stage.
     for (auto [index, stage] : llvm::enumerate(stages)) {
       Value powered;
       if (auto set = std::get_if<upf::UPFSupplySetOp>(&stage))
         powered = evaluateSupplySet(*set, builder, loc, [&](FlatSymbolRefAttr ref) {
-                    return readSupply(supplies.lookup(ref.getValue()));
+                    return readSupply(loc, ctx, supplies.lookup(ref.getValue()));
                   }).normal;
       if (auto rail = std::get_if<Descriptor>(&stage)) {
         constexpr int32_t fullOn = 1;
-        Value state = interpretedSupplyState(builder, loc, readSupply(*rail),
-                                              std::nullopt);
+        Value state = interpretedSupplyState(
+            builder, loc, readSupply(loc, ctx, *rail), std::nullopt);
         powered = arith::CmpIOp::create(
             builder, loc, arith::CmpIPredicate::eq, state,
             arith::ConstantIntOp::create(builder, loc, fullOn, 32));
@@ -1717,6 +1980,17 @@ struct Lowering {
         condition.inherited = source->second.get();
         condition.controls = source->second->controls;
       }
+    if (auto acknowledgments = domain.getAcknowledgmentsAttr();
+        acknowledgments && !acknowledgments.empty()) {
+      auto power = SymbolTable::lookupNearestSymbolFrom<upf::UPFSupplySetOp>(
+          domain, domain.getSwitchSupplyAttr());
+      if (!power)
+        return domain.emitError("acknowledgment supply set is missing");
+      for (auto ack :
+           acknowledgments.getAsRange<upf::SwitchAcknowledgmentAttr>())
+        if (failed(lowerAcknowledgment(domain, condition, power, ack)))
+          return failure();
+    }
     const auto &controls = condition.controls;
     for (StringRef path : controls) {
       auto found = descriptors.find(path);
@@ -2342,7 +2616,7 @@ struct ElaborateUPFPass
       return;
     }
     Lowering lowering(*designs.begin(), preserve, portSupplies);
-    if (failed(lowering.driveUndrivenPorts()) ||
+    if (failed(lowering.driveUndrivenPorts(domains)) ||
         failed(lowering.prepareSupplies(supplies))) {
       signalPassFailure();
       return;

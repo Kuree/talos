@@ -1,0 +1,37 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -emit-talos %t/design.sv -o - | FileCheck %s
+
+# IEEE 1801-2018 6.22 (upf.txt:7396-7405,7530-7553).
+# Acknowledgment ports need a supply set and a defined delay-port name.
+# An empty net name retains the port without a signal connection.
+# CHECK: acknowledgment argument checks passed
+# CHECK: upf.domain @top.PD
+# CHECK-SAME: acknowledgments = [#upf.acknowledgment<name = "UNUSED"
+# CHECK-NOT: target =
+# CHECK-SAME: delayTicks = 2 : i64>]
+
+#--- design.sv
+module top;
+  wire ack;
+endmodule
+
+#--- design.upf
+proc expect_error {script pattern} {
+    set code [catch {uplevel 1 $script} message]
+    if {$code != 1 || ![string match $pattern $message]} {
+        error "expected <$pattern>, got code $code <$message>"
+    }
+}
+foreach rail {VDD VSS} {create_supply_net $rail}
+create_supply_set AON -function {power VDD} -function {ground VSS}
+create_supply_set SW -function {ground VSS}
+create_power_domain PD -elements {} -supply {primary SW}
+set base {create_power_switch PS -domain PD -input_supply_port {I VDD} -output_supply_port {O SW.power} -on_state {ON I 1}}
+expect_error [list {*}$base -ack_port {ACK ack}] {*require -supply_set}
+expect_error [list {*}$base -supply_set AON -ack_port {ACK}] {*requires*target*}
+expect_error [list {*}$base -supply_set AON -ack_delay {ACK 2}] {*unknown acknowledgment port: ACK}
+expect_error [list {*}$base -supply_set AON -ack_port {ACK ack} -ack_port {ACK ""}] {*duplicate power-switch port name: ACK}
+expect_error [list {*}$base -supply_set AON -ack_port {ACK ack} -ack_delay {ACK 1} -ack_delay {ACK 2}] {*duplicate delay for acknowledgment port: ACK}
+{*}$base -supply_set AON -ack_port {UNUSED ""} -ack_delay {UNUSED 2}
+puts {acknowledgment argument checks passed}

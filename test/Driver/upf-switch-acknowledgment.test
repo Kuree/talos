@@ -1,0 +1,75 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/ack
+# RUN: %t/ack | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 6.22 and 9.2.2 (upf.txt:7530-7553,14156-14169,14181-14186).
+# The inertial delay cancels a pulse shorter than the delay. The output
+# gate responds directly to ERROR and loss of the acknowledgment supply.
+# CHECK: initial=0
+# CHECK-NEXT: zero-latency=0.0
+# CHECK-NEXT: early=01
+# CHECK-NEXT: enabled=1
+# CHECK-NEXT: short-off=10
+# CHECK-NEXT: short-pulse=1
+# CHECK-NEXT: error=x
+# CHECK-NEXT: error-cleared=1
+# CHECK-NEXT: ack-supply-off=x
+# CHECK-NEXT: ack-supply-restored=1
+# CHECK-NEXT: partial-from-on=0
+# CHECK-NEXT: partial-from-off=1
+
+#--- design.sv
+module leaf(input logic a, output logic q);
+  timeunit 1ns;
+  timeprecision 100ps;
+  always_comb q = a;
+endmodule
+module top;
+  timeunit 1ns;
+  timeprecision 100ps;
+  import UPF::*;
+  logic en = 0, bad = 0, limit = 0;
+  wire ack, expr_ack, immediate_ack, q;
+  realtime enabled_at;
+  leaf dut(1'b1, q);
+  initial begin
+    void'(supply_on("/top/VDD", 0.9));
+    void'(supply_on("/top/VSS", 0.0));
+    void'(supply_on("/top/VACK", 0.9));
+    #1 $display("initial=%b", ack);
+    enabled_at = $realtime;
+    en = 1;
+    wait (immediate_ack === 1'b1);
+    $display("zero-latency=%0.1f", $realtime - enabled_at);
+    #0.2 $display("early=%b", {ack, expr_ack});
+    #4.8 $display("enabled=%b", ack);
+    en = 0;
+    #2 $display("short-off=%b", {ack, expr_ack});
+    en = 1;
+    #3 $display("short-pulse=%b", ack);
+    bad = 1;
+    #1 $display("error=%b", ack);
+    bad = 0;
+    #1 $display("error-cleared=%b", ack);
+    void'(supply_off("/top/VACK"));
+    #1 $display("ack-supply-off=%b", ack);
+    void'(supply_on("/top/VACK", 0.9));
+    #1 $display("ack-supply-restored=%b", ack);
+    limit = 1;
+    #5 $display("partial-from-on=%b", ack);
+    en = 0;
+    #1 en = 1;
+    #5 $display("partial-from-off=%b", ack);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_net VACK
+create_supply_set AON -function {power VACK} -function {ground VSS}
+create_supply_set SW -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary SW}
+create_power_switch PS -domain PD -input_supply_port {I VDD} -output_supply_port {O SW.power} -control_port {E en} -control_port {BAD bad} -control_port {LIMIT limit} -on_state {ON I {E && !LIMIT}} -on_partial_state {P I {E && LIMIT}} -error_state {ERROR BAD} -supply_set AON -ack_port {ACK ack} -ack_delay {ACK 4ns} -ack_port {EXPR expr_ack E} -ack_delay {EXPR 1} -ack_port {NOW immediate_ack E}

@@ -115,6 +115,17 @@ def UPFSwitchStateArrayAttr
     : TypedArrayAttrBase<UPFSwitchStateAttr, "UPF switch-state array"> {
   let constBuilderCall = "$_builder.getArrayAttr($0)";
 }
+def UPFSwitchAcknowledgmentAttr : UPFAttr<"SwitchAcknowledgment", "acknowledgment"> {
+  let summary = "switch acknowledgment port, Boolean value and inertial delay";
+  let parameters = (ins "::mlir::StringAttr":$name, UPFExpressionAttr:$expression,
+      OptionalParameter<"::mlir::StringAttr">:$target,
+      OptionalParameter<"::mlir::IntegerAttr">:$delayTicks,
+      OptionalParameter<"::mlir::FloatAttr">:$delayFemtoseconds);
+  let assemblyFormat = "`<` struct(params) `>`";
+  let genVerifyDecl = 1;
+}
+def UPFSwitchAcknowledgmentArrayAttr : TypedArrayAttrBase<
+    UPFSwitchAcknowledgmentAttr, "UPF switch acknowledgments">;
 def UPFSupplyExpressionTokenAttr : UPFAttr<"SupplyExpressionToken", "supply_token"> {
   let summary = "typed supply predicate operand/operator (1801 6.5.4)";
   let description = [{
