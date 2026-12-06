@@ -368,6 +368,8 @@ def SimRegionPrePostponed
     : I32EnumAttrCase<"PrePostponed", 15, "pre_postponed">;
 def SimRegionPostponed
     : I32EnumAttrCase<"Postponed", 16, "postponed">;
+def SimRegionObservedEnd
+    : I32EnumAttrCase<"ObservedEnd", 17, "observed_end">;
 def SimEventRegion
     : I32EnumAttr<"EventRegion", "IEEE executable event-region queue", [
         SimRegionPreponed, SimRegionPreActive, SimRegionActive,
@@ -375,7 +377,7 @@ def SimEventRegion
         SimRegionPreObserved, SimRegionObserved, SimRegionPostObserved,
         SimRegionReactive, SimRegionReInactive, SimRegionPreReNBA,
         SimRegionReNBA, SimRegionPostReNBA, SimRegionPrePostponed,
-        SimRegionPostponed
+        SimRegionPostponed, SimRegionObservedEnd
       ]> {
   let cppNamespace = "::talos::sim";
 }

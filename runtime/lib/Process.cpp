@@ -1135,13 +1135,13 @@ talos_rt_status promoteInactiveResumptionsUnlocked(talos_rt_context *context,
 static PostObservedPromotion
 promotePostObservedProcess(talos_rt_context &context, uint64_t token) {
   ScheduledProcess *process = findScheduledProcess(&context, token);
-  if (!process || !process->instance || !process->postObserved ||
+  if (!process || !process->instance || !process->postObserved() ||
       process->queuedRegion != TALOS_RT_REGION_OBSERVED)
     return PostObservedPromotion::Stale;
   if (!nativeProcessReadyImpl<false>(context, *process))
     return PostObservedPromotion::Waiting;
   process->queuedRegion = process->homeRegion;
-  process->postObserved = false;
+  process->observedResumption = ObservedResumption::Ordinary;
   context.nativePollCandidates.insert(token);
   return PostObservedPromotion::Promoted;
 }
@@ -3628,8 +3628,8 @@ addAOTProcess(talos_rt_context *context, talos_rt_process_instance_v1 *instance,
         found->urgent = false;
         if (!talos_rt_next_queued_region(
                 found->homeRegion, found->suspendKind, 1, start->action_flags,
-                found->queuedRegion, found->postObserved) ||
-            found->postObserved)
+                found->queuedRegion, found->observedResumption) ||
+            found->postObserved())
           status = TALOS_RT_INVALID_ARGUMENT;
       }
       if (status == TALOS_RT_OK)
@@ -4930,9 +4930,9 @@ adoptScheduledSuspendUnlocked(talos_rt_context *context,
       action.suspend_kind == TALOS_RT_SUSPEND_DELAY ? wait->payload : 1;
   if (!talos_rt_next_queued_region(
           scheduled.homeRegion, action.suspend_kind, delayPayload, action.flags,
-          scheduled.queuedRegion, scheduled.postObserved))
+          scheduled.queuedRegion, scheduled.observedResumption))
     return TALOS_RT_INVALID_ARGUMENT;
-  if (scheduled.postObserved)
+  if (scheduled.postObserved())
     context->postObservedResumptions.push_back(kNativeLogicalProcessTag |
                                                scheduled.token);
   if (action.suspend_kind == TALOS_RT_SUSPEND_EVENT) {
@@ -5179,7 +5179,7 @@ static bool nativeSignalWaitsAfterNBACut(talos_rt_context *context) {
       return false;
     observedOnly &= process.homeRegion == TALOS_RT_REGION_OBSERVED &&
                     process.queuedRegion == TALOS_RT_REGION_OBSERVED &&
-                    !process.postObserved && !process.prioritySignal &&
+                    !process.postObserved() && !process.prioritySignal &&
                     !process.phase;
   }
   if (observedOnly) {
@@ -5485,7 +5485,7 @@ selectBeforeNBACutUnlocked(talos_rt_context *context) {
       return std::nullopt;
     const auto &process = processes[index];
     if (!process.instance || !process.started || process.phase ||
-        process.postObserved || process.explicitlySuspended || process.urgent ||
+        process.postObserved() || process.explicitlySuspended || process.urgent ||
         (process.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
          process.suspendKind != TALOS_RT_SUSPEND_EDGE &&
          process.suspendKind != TALOS_RT_SUSPEND_NONE &&
@@ -6206,7 +6206,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
               peer.aotActorSlot == UINT32_MAX ||
               peer.suspendedAOTActorSlot != UINT32_MAX || !peer.started ||
               peer.phase != 0 || peer.urgent || peer.prioritySignal ||
-              peer.explicitlySuspended || peer.postObserved ||
+              peer.explicitlySuspended || peer.postObserved() ||
               peer.homeRegion != TALOS_RT_REGION_OBSERVED ||
               peer.queuedRegion != TALOS_RT_REGION_OBSERVED ||
               (peer.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
@@ -6239,7 +6239,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
                 !nativeProcessReady(*context, peer) || peer.urgent ||
                 peer.prioritySignal ||
                 peer.queuedRegion != TALOS_RT_REGION_OBSERVED ||
-                peer.postObserved || talos_rt_scheduler_rank(peer) != rank ||
+                peer.postObserved() || talos_rt_scheduler_rank(peer) != rank ||
                 peer.insertionSequence != insertion)
               break;
             auto status = executeSelectedAOT(context, index, false,
@@ -6942,7 +6942,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
       if (selected) {
         ScheduledProcess &candidate =
             context->scheduledProcesses[selectedIndex];
-        bool afterObserved = candidate.postObserved &&
+        bool afterObserved = candidate.postObserved() &&
                              candidate.queuedRegion == TALOS_RT_REGION_OBSERVED;
         // Observed work, such as a clocking block's samples, comes with its
         // clocking block event (IEEE 1800-2023 14.10, 14.13), so a process it

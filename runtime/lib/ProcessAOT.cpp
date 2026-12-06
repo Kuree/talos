@@ -1700,9 +1700,9 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
         scheduled.urgent = false;
         if (!talos_rt_next_queued_region(
                 scheduled.homeRegion, action.suspend_kind, delay, action.flags,
-                scheduled.queuedRegion, scheduled.postObserved))
+                scheduled.queuedRegion, scheduled.observedResumption))
           return TALOS_RT_INVALID_ARGUMENT;
-        if (scheduled.postObserved)
+        if (scheduled.postObserved())
           context->postObservedResumptions.push_back(kNativeLogicalProcessTag |
                                                      scheduled.token);
         if (action.suspend_kind == TALOS_RT_SUSPEND_DELAY) {
@@ -1886,9 +1886,9 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
           action.suspend_kind == TALOS_RT_SUSPEND_DELAY ? wait->payload : 1;
       if (!talos_rt_next_queued_region(
               scheduled.homeRegion, action.suspend_kind, delayPayload,
-              action.flags, scheduled.queuedRegion, scheduled.postObserved))
+              action.flags, scheduled.queuedRegion, scheduled.observedResumption))
         return TALOS_RT_INVALID_ARGUMENT;
-      if (scheduled.postObserved)
+      if (scheduled.postObserved())
         context->postObservedResumptions.push_back(kNativeLogicalProcessTag |
                                                    scheduled.token);
       if (action.suspend_kind == TALOS_RT_SUSPEND_DELAY) {

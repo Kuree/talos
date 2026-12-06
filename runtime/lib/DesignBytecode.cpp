@@ -7134,7 +7134,7 @@ talos_rt_promote_post_observed_design_task_unlocked(talos_rt_context *context,
       indexed->second >= context->scheduledDesignTasks.size())
     return PostObservedPromotion::Stale;
   ScheduledDesignTask &task = context->scheduledDesignTasks[indexed->second];
-  if (task.id != taskID || task.terminated || !task.postObserved ||
+  if (task.id != taskID || task.terminated || !task.postObserved() ||
       task.queuedRegion != TALOS_RT_REGION_OBSERVED)
     return PostObservedPromotion::Stale;
   uint32_t activePhase = context->schedulerRunningFinals ? 1u : 0u;
@@ -7146,7 +7146,7 @@ talos_rt_promote_post_observed_design_task_unlocked(talos_rt_context *context,
       !readiness.runnable)
     return PostObservedPromotion::Waiting;
   task.queuedRegion = task.homeRegion;
-  task.postObserved = false;
+  task.observedResumption = ObservedResumption::Ordinary;
   context->designPollCandidates.insert(taskID);
   return PostObservedPromotion::Promoted;
 }
@@ -7584,7 +7584,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
         // leaving this exact selected continuation and its frame intact.
         return TALOS_RT_TIER_UNAVAILABLE;
       // A Reactive home follows what the same promotion returns to Active.
-      if (found->postObserved &&
+      if (found->postObserved() &&
           found->queuedRegion == TALOS_RT_REGION_OBSERVED &&
           found->homeRegion != TALOS_RT_REGION_ACTIVE) {
         talos_rt_promote_post_observed_resumptions_unlocked(context);
@@ -7595,7 +7595,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
       if ((isInactiveSchedulerRegion(found->queuedRegion) ||
            context->schedulerCohortEnabled) &&
           !context->nativeScheduleDesignTaskFilterActive &&
-          !(found->postObserved &&
+          !(found->postObserved() &&
             found->queuedRegion == TALOS_RT_REGION_OBSERVED)) {
         bool retry = false;
         talos_rt_status status =
@@ -7644,7 +7644,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
         else
           readyCohort->valid = false;
       }
-      if (found->postObserved &&
+      if (found->postObserved() &&
           found->queuedRegion == TALOS_RT_REGION_OBSERVED)
         talos_rt_promote_post_observed_resumptions_unlocked(context);
       // Observed work comes with its clocking block event (IEEE 1800-2023
@@ -7818,11 +7818,11 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
           task.urgent = false;
           if (!talos_rt_next_queued_region(task.homeRegion, action.suspend_kind,
                                            1, action.flags, task.queuedRegion,
-                                           task.postObserved)) {
+                                           task.observedResumption)) {
             finalizeStatus = TALOS_RT_INVALID_BYTECODE;
             break;
           }
-          if (task.postObserved)
+          if (task.postObserved())
             context->postObservedResumptions.push_back(task.id);
           if (!task.signalSubscriptions.empty() ||
               task.computedObserverWaitRegistered ||
@@ -8031,11 +8031,11 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
         task.urgent = false;
         if (!talos_rt_next_queued_region(
                 task.homeRegion, action.suspend_kind, wait->payload,
-                action.flags, task.queuedRegion, task.postObserved)) {
+                action.flags, task.queuedRegion, task.observedResumption)) {
           finalizeStatus = TALOS_RT_INVALID_BYTECODE;
           break;
         }
-        if (task.postObserved)
+        if (task.postObserved())
           context->postObservedResumptions.push_back(task.id);
         if (action.suspend_kind == TALOS_RT_SUSPEND_EVENT) {
           task.waitGenerations.reserve(wait->count);

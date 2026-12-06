@@ -1,0 +1,2 @@
+# RUN: talos -O1 --execution-tier=bytecode +define+REVERSE %S/clocking-iff-before-waiters.sv -o %t
+# RUN: %t | FileCheck %S/clocking-iff-before-waiters.sv --match-full-lines

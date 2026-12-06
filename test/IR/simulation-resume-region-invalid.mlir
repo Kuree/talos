@@ -12,7 +12,7 @@ simulation.design @wrong_inactive {
   simulation.func @program(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, home_region = 10 : i32}> {
     cf.br ^wait
   ^wait:
-    // expected-error @+1 {{resume region must be an executable process home region, the Inactive region of the process home, or Post-Observed}}
+    // expected-error @+1 {{resume region must be an executable process home region, the Inactive region of the process home, Observed end, or Post-Observed}}
     simulation.suspend.edge posedge %clk to ^wait <{resume_region = 3 : i32}> : !ref
   }
 }
@@ -25,7 +25,7 @@ simulation.design @wrong_re_inactive {
   simulation.func @module(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32}> {
     cf.br ^wait
   ^wait:
-    // expected-error @+1 {{resume region must be an executable process home region, the Inactive region of the process home, or Post-Observed}}
+    // expected-error @+1 {{resume region must be an executable process home region, the Inactive region of the process home, Observed end, or Post-Observed}}
     simulation.suspend.edge posedge %clk to ^wait <{resume_region = 11 : i32}> : !ref
   }
 }
@@ -38,7 +38,7 @@ simulation.design @observed_post_observed {
   simulation.func @monitor(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, home_region = 8 : i32}> {
     cf.br ^wait
   ^wait:
-    // expected-error @+1 {{resume region must be an executable process home region, the Inactive region of the process home, or Post-Observed}}
+    // expected-error @+1 {{resume region must be an executable process home region, the Inactive region of the process home, Observed end, or Post-Observed}}
     simulation.suspend.edge posedge %clk to ^wait <{resume_region = 9 : i32}> : !ref
   }
 }

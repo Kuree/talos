@@ -1677,50 +1677,59 @@ TEST(RuntimeInternals, TerminatedTokenRangesMatchReferenceSet) {
 
 TEST(RuntimeInternals, ResumeOverridesRequireExecutableHomeRegions) {
   uint32_t queuedRegion = UINT32_MAX;
-  bool postObserved = true;
+  auto resumption = ObservedResumption::Post;
   uint32_t postponed =
       TALOS_RT_ACTION_RESUME_REGION_VALID |
       (TALOS_RT_REGION_POSTPONED << TALOS_RT_ACTION_RESUME_REGION_SHIFT);
   EXPECT_TRUE(talos_rt_next_queued_region(TALOS_RT_REGION_ACTIVE,
                                           TALOS_RT_SUSPEND_CHANGE, 1, postponed,
-                                          queuedRegion, postObserved));
+                                          queuedRegion, resumption));
   EXPECT_EQ(queuedRegion, TALOS_RT_REGION_POSTPONED);
-  EXPECT_FALSE(postObserved);
+  EXPECT_EQ(resumption, ObservedResumption::Ordinary);
 
   uint32_t nba = TALOS_RT_ACTION_RESUME_REGION_VALID |
                  (TALOS_RT_REGION_NBA << TALOS_RT_ACTION_RESUME_REGION_SHIFT);
-  EXPECT_FALSE(talos_rt_next_queued_region(TALOS_RT_REGION_ACTIVE,
-                                           TALOS_RT_SUSPEND_CHANGE, 1, nba,
-                                           queuedRegion, postObserved));
+  EXPECT_FALSE(talos_rt_valid_resume_action_flags(nba));
 }
 
 TEST(RuntimeInternals, PostObservedResumesTheHomeIterationAfterObserved) {
   // IEEE 1800-2023 9.4.2.4, 14.10: a process of either home queues with
   // Observed, after its other work, as a Reactive event has yet to reach it.
   uint32_t queuedRegion = UINT32_MAX;
-  bool postObserved = false;
+  auto resumption = ObservedResumption::Ordinary;
   EXPECT_TRUE(talos_rt_next_queued_region(
       TALOS_RT_REGION_ACTIVE, TALOS_RT_SUSPEND_CHANGE, 1,
-      TALOS_RT_ACTION_RESUME_POST_OBSERVED, queuedRegion, postObserved));
+      TALOS_RT_ACTION_RESUME_POST_OBSERVED, queuedRegion, resumption));
   EXPECT_EQ(queuedRegion, TALOS_RT_REGION_OBSERVED);
-  EXPECT_TRUE(postObserved);
+  EXPECT_EQ(resumption, ObservedResumption::Post);
   EXPECT_TRUE(talos_rt_next_queued_region(
       TALOS_RT_REGION_REACTIVE, TALOS_RT_SUSPEND_CHANGE, 1,
-      TALOS_RT_ACTION_RESUME_POST_OBSERVED, queuedRegion, postObserved));
+      TALOS_RT_ACTION_RESUME_POST_OBSERVED, queuedRegion, resumption));
   EXPECT_EQ(queuedRegion, TALOS_RT_REGION_OBSERVED);
-  EXPECT_TRUE(postObserved);
+  EXPECT_EQ(resumption, ObservedResumption::Post);
   EXPECT_FALSE(talos_rt_next_queued_region(
       TALOS_RT_REGION_OBSERVED, TALOS_RT_SUSPEND_CHANGE, 1,
-      TALOS_RT_ACTION_RESUME_POST_OBSERVED, queuedRegion, postObserved));
+      TALOS_RT_ACTION_RESUME_POST_OBSERVED, queuedRegion, resumption));
   EXPECT_FALSE(talos_rt_valid_resume_action_flags(
       TALOS_RT_ACTION_RESUME_POST_OBSERVED |
       TALOS_RT_ACTION_RESUME_REGION(TALOS_RT_REGION_REACTIVE)));
 
+  EXPECT_TRUE(talos_rt_next_queued_region(
+      TALOS_RT_REGION_ACTIVE, TALOS_RT_SUSPEND_CHANGE, 1,
+      TALOS_RT_ACTION_RESUME_OBSERVED_END, queuedRegion, resumption));
+  EXPECT_EQ(queuedRegion, TALOS_RT_REGION_OBSERVED);
+  EXPECT_EQ(resumption, ObservedResumption::End);
+  EXPECT_FALSE(talos_rt_valid_resume_action_flags(
+      TALOS_RT_ACTION_RESUME_OBSERVED_END |
+      TALOS_RT_ACTION_RESUME_REGION(TALOS_RT_REGION_REACTIVE)));
+
   ScheduledProcess process;
   process.scheduleRank = 3;
-  process.postObserved = true;
+  process.observedResumption = ObservedResumption::Post;
   process.queuedRegion = TALOS_RT_REGION_OBSERVED;
   EXPECT_EQ(talos_rt_scheduler_rank(process), UINT32_MAX);
+  process.observedResumption = ObservedResumption::End;
+  EXPECT_EQ(talos_rt_scheduler_rank(process), kObservedEndSchedulerRank);
   process.queuedRegion = TALOS_RT_REGION_ACTIVE;
   EXPECT_EQ(talos_rt_scheduler_rank(process), 3u);
 }

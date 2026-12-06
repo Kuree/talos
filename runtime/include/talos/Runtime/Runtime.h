@@ -2083,6 +2083,10 @@ typedef struct talos_rt_fragment_action_v1 {
 // in Reactive. The region is relative to the running process, so a task
 // resumes in its caller's region. Exclusive with RESUME_REGION_VALID.
 #define TALOS_RT_ACTION_RESUME_POST_OBSERVED (UINT32_C(1) << 5)
+// Resume after the other Observed work, before post-Observed resumptions.
+// IEEE 1800-2023 14.10 and 14.13 (lrm-2023.txt:23310-23312, 23484-23499).
+#define TALOS_RT_ACTION_RESUME_OBSERVED_END                                     \
+  (TALOS_RT_ACTION_RESUME_POST_OBSERVED | TALOS_RT_ACTION_RESUME_REGION_VALID)
 
 typedef talos_rt_status (*talos_rt_native_fragment_v1)(
     talos_rt_context *context, void *frame, uint64_t frame_size,

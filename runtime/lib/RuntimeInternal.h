@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <charconv>
 #include <cstdio>
 #include <cstdlib>
@@ -558,15 +559,18 @@ inline constexpr uint32_t kResumeActionFlags =
     TALOS_RT_ACTION_RESUME_REGION_VALID | TALOS_RT_ACTION_RESUME_REGION_MASK |
     TALOS_RT_ACTION_RESUME_POST_OBSERVED;
 
-/// Whether the resume bits of `flags` are well formed: no override, one
-/// explicit resume region, or the post-Observed iteration of the home region.
+/// An ordinary resumption, or work ordered at the end of or after Observed.
+enum class ObservedResumption : uint8_t { Ordinary = 0, Post = 1, End = 2 };
+
+/// Whether the resume bits of `flags` request at most one region override.
 inline bool talos_rt_valid_resume_action_flags(uint32_t flags) {
   uint32_t region = (flags & TALOS_RT_ACTION_RESUME_REGION_MASK) >>
                     TALOS_RT_ACTION_RESUME_REGION_SHIFT;
   if ((flags & TALOS_RT_ACTION_RESUME_REGION_VALID) == 0)
     return region == 0;
-  return (flags & TALOS_RT_ACTION_RESUME_POST_OBSERVED) == 0 &&
-         talos_rt_is_process_resume_region(region);
+  if ((flags & TALOS_RT_ACTION_RESUME_POST_OBSERVED) != 0)
+    return region == 0;
+  return talos_rt_is_process_resume_region(region);
 }
 
 inline bool talos_rt_decode_schedule_flags(uint32_t flags, uint32_t &phase,
@@ -585,46 +589,49 @@ inline bool talos_rt_decode_schedule_flags(uint32_t flags, uint32_t &phase,
          (phase == 0 || homeRegion == TALOS_RT_REGION_ACTIVE);
 }
 
-/// Computes the region a suspension queues its resumption in. A post-Observed
-/// resumption queues with Observed and sets `postObserved`, which orders it
-/// after all other work there.
+/// Computes the region and distinct Observed positions for a resumption.
 inline bool
 talos_rt_next_queued_region(uint32_t homeRegion, uint32_t suspendKind,
                             uint64_t delayPayload, uint32_t actionFlags,
-                            uint32_t &queuedRegion, bool &postObserved) {
-  if ((actionFlags &
-       ~(TALOS_RT_ACTION_FRAME_WAIT_RECORD | kResumeActionFlags)) != 0 ||
-      !talos_rt_valid_resume_action_flags(actionFlags))
-    return false;
-  postObserved = false;
+                            uint32_t &queuedRegion,
+                            ObservedResumption &observedResumption) {
+  // The process-action or bytecode validator has checked the flag encoding.
+  assert((actionFlags &
+          ~(TALOS_RT_ACTION_FRAME_WAIT_RECORD | kResumeActionFlags)) == 0 &&
+         talos_rt_valid_resume_action_flags(actionFlags));
+  observedResumption = ObservedResumption::Ordinary;
+  if ((actionFlags & kResumeActionFlags) == 0) [[likely]] {
+    if (suspendKind == TALOS_RT_SUSPEND_DELAY && delayPayload == 0) {
+      if (!talos_rt_is_mutable_home_region(homeRegion))
+        return false;
+      queuedRegion = homeRegion + 1;
+    } else {
+      queuedRegion = homeRegion;
+    }
+    return true;
+  }
   if ((actionFlags & TALOS_RT_ACTION_RESUME_POST_OBSERVED) != 0) {
-    // IEEE 1800-2023 9.4.2.4, 14.10: the process executes in the first
-    // iteration of its home region set after the Observed region. An event of
-    // the Reactive region set is yet to reach that region.
+    // Post-Observed returns to the home iteration. An Observed-end check
+    // runs after sampling while still in Observed (IEEE 1800-2023 14.13,
+    // lrm-2023.txt:23484-23499).
     if (!talos_rt_is_mutable_home_region(homeRegion))
       return false;
-    postObserved = true;
+    observedResumption = actionFlags & TALOS_RT_ACTION_RESUME_REGION_VALID
+                             ? ObservedResumption::End
+                             : ObservedResumption::Post;
     queuedRegion = TALOS_RT_REGION_OBSERVED;
     return true;
   }
-  if ((actionFlags & TALOS_RT_ACTION_RESUME_REGION_VALID) != 0) {
-    queuedRegion = (actionFlags & TALOS_RT_ACTION_RESUME_REGION_MASK) >>
-                   TALOS_RT_ACTION_RESUME_REGION_SHIFT;
-    // IEEE 1800-2023 4.4.2.3: resuming in the Inactive region of the home
-    // iteration is the resumption `@(event) #0` would make, in one step.
-    if (talos_rt_is_mutable_home_region(homeRegion) &&
-        queuedRegion == homeRegion + 1)
-      return true;
-    return talos_rt_is_process_home_region(queuedRegion);
-  }
-  if (suspendKind == TALOS_RT_SUSPEND_DELAY && delayPayload == 0) {
-    if (!talos_rt_is_mutable_home_region(homeRegion))
-      return false;
-    queuedRegion = homeRegion + 1;
+  queuedRegion = (actionFlags & TALOS_RT_ACTION_RESUME_REGION_MASK) >>
+                 TALOS_RT_ACTION_RESUME_REGION_SHIFT;
+  // An explicit resume in the home iteration's Inactive region is the same
+  // position as @(event) #0 (IEEE 1800-2023 4.4.2.3). Other explicit regions
+  // have already been validated as process home regions.
+  if (queuedRegion != TALOS_RT_REGION_INACTIVE &&
+      queuedRegion != TALOS_RT_REGION_RE_INACTIVE)
     return true;
-  }
-  queuedRegion = homeRegion;
-  return true;
+  return talos_rt_is_mutable_home_region(homeRegion) &&
+         queuedRegion == homeRegion + 1;
 }
 
 inline uint32_t talos_rt_commit_region(uint32_t homeRegion) {
@@ -700,9 +707,11 @@ struct ScheduledProcess {
   // Executable event-region ordinal. Normally the immutable home region,
   // temporarily an inactive region after #0 or an explicit resume override.
   uint32_t queuedRegion = 0;
-  // Set with a post-Observed resumption queued in Observed; meaningful only
-  // while queuedRegion is Observed (see talos_rt_scheduler_rank).
-  bool postObserved = false;
+  // Meaningful while queuedRegion is Observed (talos_rt_scheduler_rank).
+  ObservedResumption observedResumption = ObservedResumption::Ordinary;
+  bool postObserved() const {
+    return observedResumption == ObservedResumption::Post;
+  }
   bool started = false;
   bool urgent = false;
   bool prioritySignal = false;
@@ -1198,8 +1207,11 @@ struct ScheduledDesignTask {
   uint32_t homeRegion = TALOS_RT_REGION_ACTIVE;
   uint32_t scheduleRank = UINT32_MAX;
   uint32_t queuedRegion = 0;
-  // See ScheduledProcess::postObserved.
-  bool postObserved = false;
+  // See ScheduledProcess::observedResumption.
+  ObservedResumption observedResumption = ObservedResumption::Ordinary;
+  bool postObserved() const {
+    return observedResumption == ObservedResumption::Post;
+  }
   uint64_t insertionSequence = 0;
   uint64_t waitSequence = 0;
   talos_rt_random_state_v1 random{};
@@ -1216,6 +1228,10 @@ struct ScheduledDesignTask {
   uint64_t vpiSourceCallID = 0;
 };
 
+// The generated sampler ranks precede the qualifier. Post-Observed
+// resumptions use UINT32_MAX.
+inline constexpr uint32_t kObservedEndSchedulerRank = UINT32_MAX - 1;
+
 /// The scheduler rank that orders a queued process or design task within its
 /// region. IEEE 1800-2023 9.4.2.4, 14.10: a post-Observed resumption executes
 /// in the first iteration of its home region after the Observed region, so it
@@ -1223,10 +1239,10 @@ struct ScheduledDesignTask {
 /// samples.
 template <typename Process>
 inline uint32_t talos_rt_scheduler_rank(const Process &process) {
-  return process.postObserved &&
-                 process.queuedRegion == TALOS_RT_REGION_OBSERVED
-             ? UINT32_MAX
-             : process.scheduleRank;
+  if (process.observedResumption != ObservedResumption::Ordinary &&
+      process.queuedRegion == TALOS_RT_REGION_OBSERVED)
+    return process.postObserved() ? UINT32_MAX : kObservedEndSchedulerRank;
+  return process.scheduleRank;
 }
 
 // IEEE 18.14.1 startup streams, allocated only when a compiled lexical scope

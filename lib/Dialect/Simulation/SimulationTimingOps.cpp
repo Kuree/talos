@@ -665,11 +665,12 @@ LogicalResult verifyContinuation(Operation *op, ValueRange continuationOperands,
         region == EventRegion::PostObserved &&
         (home == EventRegion::Active || home == EventRegion::Reactive);
     if (!inactive && !postObserved && region != EventRegion::Active &&
-        region != EventRegion::Observed && region != EventRegion::Reactive &&
+        region != EventRegion::Observed && region != EventRegion::ObservedEnd &&
+        region != EventRegion::Reactive &&
         region != EventRegion::Postponed)
       return op->emitOpError(
           "resume region must be an executable process home region, the "
-          "Inactive region of the process home, or Post-Observed");
+          "Inactive region of the process home, Observed end, or Post-Observed");
   }
   return success();
 }

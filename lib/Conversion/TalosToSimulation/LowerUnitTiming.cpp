@@ -877,16 +877,11 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     }
 
     // IEEE 1800-2023 9.4.2.3: the event occurs when the event expression
-    // occurs with the iff condition true, and the condition is evaluated when
-    // the event expression occurs. A clocking block event occurs in the
-    // Observed region (14.10), where no design process runs, so the process
-    // resumes there to read the condition, then waits for zero time to run
-    // after that region like @(cb). The condition adds no sensitivity.
-    // A condition that reads a clocking variable reads the sample the block
-    // takes in that region before it triggers its event (14.13), and a
-    // process resuming there is not ordered after the samplers. It reads such
-    // a condition after the region instead, where another process woken by
-    // the same event may have run first.
+    // occurs with the iff condition true (lrm-2023.txt:14964-14967). Evaluate
+    // the qualifier at the end of Observed after the block samples its inputs
+    // and before its waiters run (14.10, 14.13, lines 23310-23329 and
+    // 23484-23499). A successful wait runs its body in the following region
+    // iteration, just like @(cb).
     if (proceduralEventControl && clockingBlockEvent && !globalClockEvent) {
       auto addCarrier = [&] {
         Block *block = addBlock();
@@ -894,14 +889,8 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
           block->addArgument(operand.getType(), location);
         return block;
       };
-      bool readsSample = false;
-      children[1]->walk([&](Operation *operation) {
-        readsSample |= operation->hasAttr(clockingAccessDirectionAttrName);
-      });
-      sim::EventRegionAttr checkRegion =
-          readsSample ? clockingResume()
-                      : sim::EventRegionAttr::get(function.getContext(),
-                                                  sim::EventRegion::Observed);
+      auto checkRegion = sim::EventRegionAttr::get(
+          function.getContext(), sim::EventRegion::ObservedEnd);
       Block *wait = addCarrier();
       Block *check = addCarrier();
       Block *enabled = addCarrier();
@@ -929,11 +918,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                                check->getArguments(), wait,
                                check->getArguments());
       setCurrent(enabled);
-      if (readsSample)
-        cf::BranchOp::create(builder, location, continuation,
-                             enabled->getArguments());
-      else
-        emitZeroWait(continuation, enabled->getArguments(), clockingResume());
+      emitZeroWait(continuation, enabled->getArguments(), clockingResume());
       recordClockingOccurrence(*handle, edge);
       // The wait on the edge is the one an always repeats.
       setCurrent(wait);

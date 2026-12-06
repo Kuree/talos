@@ -42,6 +42,8 @@ inline uint32_t getRuntimeResumeActionFlags(mlir::Operation *operation) {
     return 0;
   if (region.getValue() == sim::EventRegion::PostObserved)
     return TALOS_RT_ACTION_RESUME_POST_OBSERVED;
+  if (region.getValue() == sim::EventRegion::ObservedEnd)
+    return TALOS_RT_ACTION_RESUME_OBSERVED_END;
   uint32_t ordinal = getRuntimeEventRegion(region.getValue());
   return ordinal == std::numeric_limits<uint32_t>::max()
              ? ordinal
