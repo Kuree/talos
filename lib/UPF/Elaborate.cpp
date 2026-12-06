@@ -1534,7 +1534,7 @@ struct Lowering {
           (!preserveStorage && !referencedStorage.contains(decl.getId()) &&
            !decl.getObservabilityAttr()))
         continue;
-      if (!supportedState(decl.getType()))
+      if (!sim::getPackedScalarType(decl.getType()))
         return decl.emitError(
             "initial UPF corruption supports packed integral state");
       targets.push_back({decl.getId(), decl.getType()});
@@ -1542,8 +1542,7 @@ struct Lowering {
     for (auto decl : design.getOps<sim::SimDriverDeclOp>()) {
       if (!ownedDrivers.contains(decl.getId()))
         continue;
-      if (!supportedState(decl.getType()) ||
-          !isa_and_nonnull<sim::LogicType>(
+      if (!isa_and_nonnull<sim::LogicType>(
               sim::getPackedScalarType(decl.getType())))
         return decl.emitError(
             "initial UPF corruption supports packed logic drivers");

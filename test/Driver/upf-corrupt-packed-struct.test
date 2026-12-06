@@ -1,0 +1,48 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/packed
+# RUN: %t/packed | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 9.5 (upf.txt:14462-14468) uses the HDL type's
+# default initial value. IEEE 1800-2023 6.8 and 7.2.1
+# (lrm-2023.txt:6347-6355,9060-9067) make the whole mixed packed structure
+# four-state and convert the bit member to two-state when it is read.
+# CHECK: default=xx bit=0
+# CHECK-NEXT: on=11 bit=1
+# CHECK-NEXT: off=xx bit=0 logic=x
+# CHECK-NEXT: restored=11 bit=1
+
+#--- design.sv
+typedef struct packed { logic ready; bit flag; } mixed;
+
+module leaf(output logic [1:0] q);
+  mixed stored;
+  always_comb begin
+    stored = 2'b11;
+    q = stored;
+  end
+endmodule
+
+module top;
+  import UPF::*;
+  mixed plain;
+  wire [1:0] q;
+  leaf dut(q);
+  initial begin
+    $display("default=%b bit=%b", plain, plain.flag);
+    void'(supply_on("/top/VDD", 0.9));
+    void'(supply_on("/top/VSS", 0.0));
+    #1 $display("on=%b bit=%b", q, dut.stored.flag);
+    void'(supply_off("/top/VDD"));
+    #1 $display("off=%b bit=%b logic=%b", q, dut.stored.flag, dut.stored.ready);
+    void'(supply_on("/top/VDD", 0.9));
+    #1 $display("restored=%b bit=%b", q, dut.stored.flag);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary CORE}

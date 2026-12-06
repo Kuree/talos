@@ -78,6 +78,10 @@ inline Value flatten(OpBuilder &b, Location loc, Value value) {
   return sim::SimPackedFlattenOp::create(b, loc, scalar, value);
 }
 inline Value corrupt(OpBuilder &b, Location loc, Type type) {
+  // IEEE 1801-2018 9.5 (upf.txt:14462-14468) uses the HDL type's default.
+  // IEEE 1800-2023 6.8 and 7.2.1 (lrm-2023.txt:6347-6355,9060-9067)
+  // make a mixed packed struct a four-state vector as a whole. Its two-state
+  // members convert to two-state when read.
   if (Type scalar = sim::getPackedScalarType(type); scalar != type) {
     Value value = corrupt(b, loc, scalar);
     return sim::SimPackedUnflattenOp::create(b, loc, type, value);

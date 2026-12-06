@@ -1016,6 +1016,12 @@
       "supported": "An anonymous driver corrupts undriven bits of reflected packed four-state internal ports with built-in net resolution. Existing structural drivers and primary inputs are accounted for across collapsed nets.",
       "limits": "Undriven ports of user-defined nettypes and ports without an executable initializer keep their HDL behavior and issue a diagnostic warning.",
       "test": "test/Conversion/upf-undriven-port.mlir"
+    },
+    {
+      "clause": "9.5.3",
+      "status": "partial",
+      "supported": "Domain corruption constructs the HDL default corrupt value for fixed-width packed integral aggregates, including SystemVerilog packed structures.",
+      "test": "test/Conversion/upf-corrupt-packed-struct.mlir"
     }
   ],
   "remaining_functionality": [
