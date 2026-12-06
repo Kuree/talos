@@ -661,9 +661,12 @@ materializeNativeEvalDispatch(ModuleOp module,
   // `yieldedWord`; the runtime calls again once that work is done. FIRST_CUT
   // passes one cut without asking. Generated drivers leave the word at
   // COMMIT and pay one load and branch here. The plan's runtime_yield field
-  // points at this word (makeNativeEvalPlan).
+  // points at this word (makeNativeEvalPlan). At an NBA cut with a
+  // `publish` block, the answer TALOS_RT_RUNTIME_WORK_PUBLISH selects it
+  // instead of `proceed`; only that answer pays the extra test.
   auto emitRuntimeCut = [&](uint32_t cutRegion, uint32_t yieldedWord,
-                            Block *proceed, ValueRange proceedOperands) {
+                            Block *proceed, ValueRange proceedOperands,
+                            Block *publish = nullptr) {
     constexpr unsigned wordAlignment = alignof(uint32_t);
     if (!module.lookupSymbol(evalRuntimeYieldName)) {
       OpBuilder::InsertionGuard guard(builder);
@@ -710,11 +713,26 @@ materializeNativeEvalDispatch(ModuleOp module,
             ValueRange{runtimeContext,
                        llvmConstant(builder, location, i32, cutRegion)})
             .getResult();
+    Block *nonzero = yield;
+    if (publish) {
+      nonzero = new Block;
+      fastCoordinator.getBody().push_back(nonzero);
+    }
     cf::CondBranchOp::create(
         builder, location,
         arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
                               pending, llvmConstant(builder, location, i32, 0)),
-        yield, ValueRange{}, proceed, proceedOperands);
+        nonzero, ValueRange{}, proceed, proceedOperands);
+    if (publish) {
+      builder.setInsertionPointToStart(nonzero);
+      cf::CondBranchOp::create(
+          builder, location,
+          arith::CmpIOp::create(
+              builder, location, arith::CmpIPredicate::eq, pending,
+              llvmConstant(builder, location, i32,
+                           TALOS_RT_RUNTIME_WORK_PUBLISH)),
+          publish, ValueRange{}, yield, ValueRange{});
+    }
     builder.setInsertionPointToStart(yield);
     // The call that commits starts from the step's four-state evidence:
     // keep what this call's owners staged (it selects the commit path).
@@ -2464,11 +2482,19 @@ materializeNativeEvalDispatch(ModuleOp module,
   }
 
   builder.setInsertionPointToStart(performCommit);
+  // IEEE 1800-2023 38.36.1, 10.4.2: a VPI value-change watch first registered
+  // beneath this coordinator call, after its owners staged NBA updates of the
+  // watched root, receives each change those updates make when they commit.
+  // The runtime then answers the NBA cut with TALOS_RT_RUNTIME_WORK_PUBLISH,
+  // and the staging commits through the publishing barrier, which captures
+  // after each record; HDL fanout is that of the four-state barrier.
+  // Placed after the blocks of the commit, which runs in every slot.
+  Block *publishCommit = plan.publishingNBACommit ? new Block : nullptr;
   {
     Block *commitBody = new Block;
     fastCoordinator.getBody().push_back(commitBody);
     emitRuntimeCut(TALOS_RT_REGION_OBSERVED, TALOS_RT_RUNTIME_YIELD_STAGED,
-                   commitBody, ValueRange{});
+                   commitBody, ValueRange{}, publishCommit);
     // The commit below continues in commitBody.
     builder.setInsertionPointToStart(commitBody);
   }
@@ -2519,6 +2545,50 @@ materializeNativeEvalDispatch(ModuleOp module,
                                     {pointer, pointer, i32, pointer});
       return SymbolRefAttr::get(context, name);
     };
+    if (publishCommit) {
+      OpBuilder::InsertionGuard guard(builder);
+      fastCoordinator.getBody().push_back(publishCommit);
+      builder.setInsertionPointToStart(publishCommit);
+      // As the commit below: this step's dispatcher fallback joins the
+      // call's four-state evidence, and the barrier reports its changes.
+      Value flag = LLVM::LoadOp::create(
+          builder, location, builder.getI8Type(),
+          LLVM::AddressOfOp::create(builder, location, pointer,
+                                    evalStepFourStateFallbackName),
+          1);
+      Value prior = LLVM::LoadOp::create(builder, location,
+                                         builder.getI1Type(), fourStateFallback,
+                                         1);
+      LLVM::StoreOp::create(
+          builder, location,
+          arith::OrIOp::create(
+              builder, location, prior,
+              arith::CmpIOp::create(
+                  builder, location, arith::CmpIPredicate::ne, flag,
+                  llvmConstant(builder, location, builder.getI8Type(), 0))),
+          fourStateFallback, 1);
+      LLVM::StoreOp::create(builder, location,
+                            llvmConstant(builder, location, i32, 0), changed,
+                            4);
+      // The four-state barrier is exact for every staging; its copy adds
+      // only the captures.
+      Value status =
+          LLVM::CallOp::create(
+              builder, location, TypeRange{i32},
+              barrierVariant(staticNBACommitPublishingName, i32),
+              ValueRange{fastEntry->getArgument(0), fastEntry->getArgument(1),
+                         llvmConstant(builder, location, i32,
+                                      TALOS_RT_REGION_NBA),
+                         changed})
+              .getResult();
+      // Fixed roots commit without record boundaries: capture once more.
+      LLVM::CallOp::create(
+          builder, location,
+          declareNativeRuntime(module, NativeRuntimeEntry::VpiCaptureNbaCommit),
+          ValueRange{fastEntry->getArgument(1),
+                     llvmConstant(builder, location, i32, 1)});
+      cf::BranchOp::create(builder, location, commitJoin, ValueRange{status});
+    }
     auto tryStaticPublication = [&](StringRef variant) {
       auto attempt = LLVM::CallOp::create(
           builder, location, TypeRange{builder.getI1Type()},

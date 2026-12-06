@@ -8,6 +8,7 @@
 
 #include "DesignBytecodeNets.h"
 #include "ProcessContext.h"
+#include "ProcessShared.h"
 #include "VPIDesignForce.h"
 #include "VPIExpressionValue.h"
 #include "VPIHandleToken.h"
@@ -833,12 +834,13 @@ struct VPIState {
   const void *simulationThread = nullptr;
   VPILiveState live{this};
   // The roots on which a first native value-change watch was registered in
-  // the time slot watchHandoffTime, until the slot's Post-NBA point, from
-  // code that may run beneath generated code (not at a region boundary, see
-  // callbackAtRegionBoundary). That generated code may hold NBA updates of
-  // such a root that it staged before the root's writers began to publish,
-  // and its NBA commit stores them without publishing them. The point
-  // delivers any such change (deliverWatchHandoffs).
+  // the time slot watchHandoffTime from code that may run beneath generated
+  // code (not at a region boundary, see callbackAtRegionBoundary). That
+  // generated code may hold NBA updates of such a root that it staged before
+  // the root's writers began to publish. Its coordinator then commits them
+  // through its publishing barrier (talos_rt_context::vpiNBACapture), which
+  // captures each such root's change after each update it commits
+  // (talos_rt_v1_vpi_capture_nba_commit).
   std::vector<uint64_t> watchHandoffRoots;
   uint64_t watchHandoffTime = 0;
 };
@@ -2126,16 +2128,9 @@ bool scheduledPutDue(const VPIState *state, uint64_t now) {
          state->scheduledPutQueue.begin()->first <= now;
 }
 
-/// Whether the new watches' hand-off (VPIState::watchHandoffRoots) is due by
-/// `now`.
-bool watchHandoffDue(const VPIState *state, uint64_t now) {
-  return !state->watchHandoffRoots.empty() && state->watchHandoffTime <= now;
-}
-
-/// The earliest synchronization point: a synchronization callback, a
-/// scheduled put, due where the Pre-NBA callbacks run (see
-/// applyScheduledPuts), or the new watches' hand-off, due where the Post-NBA
-/// callbacks run.
+/// The earliest synchronization point: a synchronization callback, or a
+/// scheduled put, which lands where the Pre-NBA callbacks run (see
+/// applyScheduledPuts).
 void refreshSyncCallbackDeadline(VPIState *state) {
   std::optional<uint64_t> next;
   if (!state->syncCallbacks.empty())
@@ -2143,29 +2138,8 @@ void refreshSyncCallbackDeadline(VPIState *state) {
   if (!state->scheduledPutQueue.empty() &&
       (!next || state->scheduledPutQueue.begin()->first < *next))
     next = state->scheduledPutQueue.begin()->first;
-  if (!state->watchHandoffRoots.empty() &&
-      (!next || state->watchHandoffTime < *next))
-    next = state->watchHandoffTime;
   state->context->nextVPISyncCallback = next;
   refreshVPIHandoffHook(state->context);
-}
-
-/// Delivers to the watches of VPIState::watchHandoffRoots the change of their
-/// roots since each was registered or last delivered: a watch was registered
-/// before the slot's NBA updates, so it receives their changes (IEEE
-/// 1800-2023 38.36.1, cbValueChange "After value change on some variables").
-/// The runtime imported the generated planes on its way to this point.
-talos_rt_status deliverWatchHandoffs(VPIState *state) {
-  auto *context = state->context;
-  std::vector<uint64_t> roots;
-  roots.swap(state->watchHandoffRoots);
-  refreshSyncCallbackDeadline(state);
-  for (uint64_t root : roots)
-    if (!talos_rt_vpi_capture_change_unlocked(context, root))
-      return context->schedulerStatus;
-  if (!deliverValueChanges(state, false))
-    return context->schedulerStatus;
-  return TALOS_RT_OK;
 }
 
 void acquireObservationDemand(VPIState *state, PLI_INT32 reason) {
@@ -11455,8 +11429,6 @@ bool talos_rt_vpi_sync_due_unlocked(talos_rt_context *context, uint32_t stage) {
   const uint64_t now = context->schedulerTime;
   if (stage == TALOS_RT_VPI_SYNC_PRE_NBA && scheduledPutDue(state, now))
     return true;
-  if (stage == TALOS_RT_VPI_SYNC_POST_NBA && watchHandoffDue(state, now))
-    return true;
   const auto &callbacks = state->syncCallbacks;
   if (callbacks.empty() || std::get<0>(*callbacks.begin()) > now)
     return false;
@@ -11495,15 +11467,6 @@ talos_rt_vpi_dispatch_sync_callbacks_unlocked(talos_rt_context *context,
   if (stage == TALOS_RT_VPI_SYNC_READ_ONLY &&
       talos_rt_vpi_sync_due_unlocked(context, TALOS_RT_VPI_SYNC_END_TIME))
     stage = TALOS_RT_VPI_SYNC_END_TIME;
-  // The slot's NBA updates are done (4.4.3.4): the new watches receive the
-  // changes generated code made without publishing them, before the Post-NBA
-  // callbacks run.
-  if (stage == TALOS_RT_VPI_SYNC_POST_NBA &&
-      watchHandoffDue(state, context->schedulerTime))
-    if (talos_rt_status status = deliverWatchHandoffs(state);
-        status != TALOS_RT_OK || context->destroyPending ||
-        context->schedulerFinishRequested.load(std::memory_order_relaxed))
-      return status;
   std::vector<uint64_t> due;
   TALOS_RT_TRY {
     for (const auto &[dueTime, entryStage, id] : state->syncCallbacks) {
@@ -22287,15 +22250,20 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
       root.watchedActors = std::move(actors);
       root.resolvedNet = target.isNet;
       // From now on the writers publish each change, but an update that
-      // generated code beneath this registration staged before it still
-      // commits unpublished (VPIState::watchHandoffRoots).
+      // generated code beneath this registration staged before it commits
+      // through the coordinator's publishing barrier
+      // (VPIState::watchHandoffRoots).
       if (handsOff) {
-        const uint64_t now = state->context->schedulerTime;
-        if (state->watchHandoffTime != now)
+        auto *context = state->context;
+        const uint64_t now = context->schedulerTime;
+        if (state->watchHandoffTime != now) {
           state->watchHandoffRoots.clear();
+          context->vpiNBACapture = 0;
+        }
         state->watchHandoffRoots.push_back(root.offset);
         state->watchHandoffTime = now;
-        refreshSyncCallbackDeadline(state);
+        context->vpiNBACapture |= kVPINBACapturePending;
+        context->vpiNBACaptureTime = now;
       }
     }
     rollback.demand = true;
@@ -22598,6 +22566,34 @@ void shutdownValueChangeCallbacks(VPIState *state) {
   pending.erase(std::remove(pending.begin(), pending.end(), 0), pending.end());
 }
 } // namespace
+
+extern "C" void talos_rt_v1_vpi_capture_nba_commit(talos_rt_context *context,
+                                                   uint32_t last) {
+  if (!context)
+    return;
+  ContextMutexLock lock(context);
+  auto *state = static_cast<VPIState *>(context->vpiState);
+  if (!(context->vpiNBACapture & kVPINBACapturePending) || !state ||
+      state->watchHandoffTime != context->schedulerTime)
+    return;
+  for (uint64_t alias : state->watchHandoffRoots) {
+    auto found = state->valueChangeRoots.find(alias);
+    if (found == state->valueChangeRoots.end() || !found->second)
+      continue;
+    // The barrier stored the update in the generated planes; a runtime copy
+    // of its own takes it from there before the comparison.
+    const auto &root = *found->second;
+    refreshCleanRootsFromGeneratedPlanesUnlocked(
+        context, root.offset + root.spanStart, root.spanEnd - root.spanStart);
+    if (!talos_rt_vpi_capture_change_unlocked(context, alias))
+      return;
+  }
+  if (last) {
+    // The staging that preceded the watches has committed.
+    state->watchHandoffRoots.clear();
+    context->vpiNBACapture = 0;
+  }
+}
 
 bool talos_rt_vpi_capture_change_unlocked(talos_rt_context *context,
                                           uint64_t alias) {

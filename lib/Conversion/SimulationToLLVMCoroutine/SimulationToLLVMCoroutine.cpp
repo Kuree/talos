@@ -4449,7 +4449,54 @@ LogicalResult materializeEvalNBACommitVariants(
   return success();
 }
 
+/// Defines the coordinator's publishing NBA barrier, when it calls one: a copy
+/// of the four-state barrier that captures VPI value changes before each
+/// ordered record or latch it commits (talos_rt_v1_vpi_capture_nba_commit,
+/// IEEE 1800-2023 38.36.1, 10.4.2). The copy takes the source before its
+/// two-state variants exist; the boundaries are then removed everywhere.
+static LogicalResult materializeEvalPublishingNBACommit(ModuleOp module) {
+  auto source =
+      module.lookupSymbol<LLVM::LLVMFuncOp>(detail::staticNBACommitName);
+  auto declared = module.lookupSymbol<LLVM::LLVMFuncOp>(
+      detail::staticNBACommitPublishingName);
+  if (declared && declared.isExternal()) {
+    if (!source || source.isExternal())
+      return declared.emitError("NBA barrier variant has no defined source ")
+             << detail::staticNBACommitName;
+    LLVM::LLVMFuncOp publishing = detail::defineNBABarrierVariant(
+        module, source, detail::staticNBACommitPublishingName);
+    // Runs only in a slot with a new watch: keep it out of the hot layout.
+    OpBuilder builder(publishing);
+    publishing->setAttr("passthrough",
+                        builder.getArrayAttr({builder.getStringAttr("noinline"),
+                                              builder.getStringAttr("cold")}));
+    LLVM::LLVMFuncOp capture = declareNativeRuntime(
+        module, NativeRuntimeEntry::VpiCaptureNbaCommit);
+    Value context = publishing.getBody().front().getArgument(1);
+    publishing.walk([&](Operation *operation) {
+      if (!schedule::remove<schedule::Field::EvalNbaRecordBoundary>(operation))
+        return;
+      builder.setInsertionPoint(operation);
+      LLVM::CallOp::create(
+          builder, operation->getLoc(), capture,
+          ValueRange{context, detail::llvmConstant(builder, operation->getLoc(),
+                                                   builder.getI32Type(), 0)});
+    });
+    publishing.walk([](Operation *operation) {
+      detail::clearNativeLatchDestination(operation);
+    });
+  }
+  // The barrier was the only holder of boundaries.
+  if (source)
+    source.walk([](LLVM::LoadOp load) {
+      schedule::remove<schedule::Field::EvalNbaRecordBoundary>(load);
+    });
+  return success();
+}
+
 LogicalResult materializeEvalTwoStateNBACommit(ModuleOp module) {
+  if (failed(materializeEvalPublishingNBACommit(module)))
+    return failure();
   llvm::StringMap<StringRef> redirects;
   if (failed(materializeEvalNBACommitVariants(
           module, detail::staticNBACommitName,

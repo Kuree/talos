@@ -91,6 +91,13 @@ ScheduleDialect::verifyOperationAttribute(Operation *operation,
            << attribute.getName().strref() << "' ";
   };
   switch (*field) {
+  case Field::EvalNbaRecordBoundary:
+    if (!isa<UnitAttr>(value))
+      return error() << "has the wrong payload kind";
+    if (!isa<LLVM::LoadOp>(operation))
+      return error() << "belongs on a load an NBA barrier reaches before a "
+                        "record";
+    return success();
   case Field::EvalInlineWordImport:
     if (!isa<UnitAttr>(value))
       return error() << "has the wrong payload kind";

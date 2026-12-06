@@ -4156,6 +4156,10 @@ void talos_rt_v1_native_promotion_publish_window(
 #define TALOS_RT_RUNTIME_YIELD_STAGED UINT32_C(2)
 #define TALOS_RT_RUNTIME_YIELD_FIRST_CUT UINT32_C(3)
 #define TALOS_RT_RUNTIME_YIELD_DEFERRED UINT32_C(4)
+// Answer of talos_rt_v1_scheduler_runtime_work_pending at an NBA cut: no
+// runtime work precedes it, and the coordinator commits its staging through
+// its publishing barrier, which calls talos_rt_v1_vpi_capture_nba_commit.
+#define TALOS_RT_RUNTIME_WORK_PUBLISH UINT32_C(2)
 
 typedef struct talos_rt_native_schedule_plan {
   uint32_t size;
@@ -4354,9 +4358,17 @@ uint32_t talos_rt_v1_scheduler_handoff_pending(talos_rt_context *context);
 // Whether the runtime may still have work of the current time slot in a region
 // below `region` (TALOS_RT_REGION_INACTIVE or TALOS_RT_REGION_OBSERVED). It
 // may over-report, never under-report. Called by a generated coordinator at a
-// cut when runtime_yield is ALLOWED.
+// cut when runtime_yield is ALLOWED. At the NBA cut (TALOS_RT_REGION_OBSERVED)
+// it may instead answer TALOS_RT_RUNTIME_WORK_PUBLISH.
 uint32_t talos_rt_v1_scheduler_runtime_work_pending(talos_rt_context *context,
                                                     uint32_t region);
+// Called by a generated coordinator's publishing NBA barrier: after each
+// ordered NBA record it commits (last = 0), and once after the whole barrier
+// (last = 1). Captures the change of each root first watched mid-slot, whose
+// earlier staged updates commit here, for the watches registered now (IEEE
+// 1800-2023 38.36.1, 10.4.2). Errors set the scheduler status.
+void talos_rt_v1_vpi_capture_nba_commit(talos_rt_context *context,
+                                        uint32_t last);
 // Publish one exact cold continuation after the generated coordinator
 // returns. The callback is invoked outside the hot Tier-1/Tier-2 call graph;
 // its generated thunk resumes the same slot's ready-mask/NBA transaction.

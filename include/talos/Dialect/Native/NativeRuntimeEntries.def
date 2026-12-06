@@ -46,6 +46,8 @@ TALOS_NATIVE_RUNTIME(SchedulerTime, talos_rt_v1_scheduler_time, SIG(I64, Ptr),
 TALOS_NATIVE_RUNTIME(SchedulerRuntimeWorkPending,
                      talos_rt_v1_scheduler_runtime_work_pending,
                      SIG(I32, Ptr, I32), EvalInline | PendingTransparent)
+TALOS_NATIVE_RUNTIME(VpiCaptureNbaCommit, talos_rt_v1_vpi_capture_nba_commit,
+                     SIG(V, Ptr, I32), EvalInline | PendingTransparent | Cold)
 TALOS_NATIVE_RUNTIME(SchedulerHandoffPending,
                      talos_rt_v1_scheduler_handoff_pending, SIG(I32, Ptr),
                      PendingTransparent)

@@ -3613,6 +3613,14 @@ struct talos_rt_context {
   // code called from an activation the runtime does not hold
   // (UnheldApplicationCall).
   uint32_t vpiUnheldCallers = 0;
+  // Set while a root first watched mid-slot may still have NBA updates that
+  // generated code staged before its writers began to publish, in time slot
+  // vpiNBACaptureTime (VPIState::watchHandoffRoots). The coordinator's next
+  // NBA cut then commits through its publishing barrier
+  // (TALOS_RT_RUNTIME_WORK_PUBLISH). kVPINBACaptureFirstCut: the next cut is
+  // the first cut of a call the runtime would have passed as FIRST_CUT.
+  uint8_t vpiNBACapture = 0;
+  uint64_t vpiNBACaptureTime = 0;
   talos_rt_context();
   ~talos_rt_context();
 };
@@ -5261,6 +5269,9 @@ inline constexpr uint8_t kVPINextTimeSlotHook = 8;
 // scheduled put) is due at the current time; VPI keeps it current
 // (refreshVPIHandoffHook).
 inline constexpr uint8_t kVPIHandoffSlotHook = 16;
+// talos_rt_context::vpiNBACapture.
+inline constexpr uint8_t kVPINBACapturePending = 1;
+inline constexpr uint8_t kVPINBACaptureFirstCut = 2;
 talos_rt_status talos_rt_vpi_enter_time_slot_unlocked(talos_rt_context *);
 // talos_rt_context::postponedSlotHooks: something is selected for a value
 // change dump whose file is open.

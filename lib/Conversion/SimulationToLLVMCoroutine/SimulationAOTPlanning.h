@@ -333,6 +333,12 @@ inline constexpr llvm::StringLiteral staticNBACommitTwoStateName =
     "__talos_aot_static_nba_commit_two_state_v1";
 inline constexpr llvm::StringLiteral staticNBACommitFastName =
     "__talos_aot_static_nba_commit_two_state_fast_v1";
+// The four-state barrier with a VPI value-change capture at each ordered
+// record boundary (schedule.eval.nba_record_boundary) and none other: the
+// coordinator commits through it when the runtime asks at its NBA cut
+// (TALOS_RT_RUNTIME_WORK_PUBLISH).
+inline constexpr llvm::StringLiteral staticNBACommitPublishingName =
+    "__talos_aot_static_nba_commit_publishing_v1";
 inline constexpr llvm::StringLiteral staticNBAPublicationName =
     "__talos_eval_static_nba_publication_v1";
 inline constexpr llvm::StringLiteral staticNBAPublicationTwoStateName =
@@ -426,6 +432,9 @@ struct NativeEvalCoordinatorPlan {
   // independent. These exact source actor dependencies and clock ingress bits
   // retain the original fine activations when a whole owner is fractured.
   bool writableVPI = false;
+  /// A VPI value-change watch can begin mid-slot (--vpi=read or full): the NBA
+  /// cut can select the publishing barrier (staticNBACommitPublishingName).
+  bool publishingNBACommit = false;
   bool guardSubscriberActors = false;
   bool cacheReadOwnerGuard = false;
   mlir::ArrayRef<llvm::SmallVector<uint32_t>> ownerGuardInputs{};

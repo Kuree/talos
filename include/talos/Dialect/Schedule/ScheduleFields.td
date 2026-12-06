@@ -236,6 +236,13 @@ def EvalRuntimeCalendar : ScheduleField<"EvalRuntimeCalendar", "schedule.eval.ru
 // Readiness of the NBA barrier after all generated deferred owners have run.
 def EvalNbaBarrierRead : ScheduleField<"EvalNbaBarrierRead", "schedule.eval.nba_barrier_read",
     "::mlir::UnitAttr">;
+// A load an NBA barrier reaches before it commits a staged record: the
+// ordered queue drain's load of the queue size (also reached after the last
+// record) or a one-entry latch's valid flag. The coordinator's publishing
+// barrier, a copy of the barrier, captures VPI value changes there
+// (talos_rt_v1_vpi_capture_nba_commit). Removed once that copy exists.
+def EvalNbaRecordBoundary : ScheduleField<"EvalNbaRecordBoundary",
+    "schedule.eval.nba_record_boundary", "::mlir::UnitAttr">;
 def EvalAssertionObservers : ScheduleField<"EvalAssertionObservers", "schedule.eval.assertion_observers",
     "::mlir::BoolAttr">;
 def EvalRuntimeNbaFallback : ScheduleField<"EvalRuntimeNbaFallback", "schedule.eval.runtime_nba_fallback",

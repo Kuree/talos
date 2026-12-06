@@ -6724,6 +6724,7 @@ FailureOr<bool> makeNativeEvalPlan(
       hasDynamicNBASlots,    hasOrderedNBA};
   coordinatorPlan.firstDeferredBit = firstDeferredBit;
   coordinatorPlan.handoffPredecessorMasks = handoffPredecessorMasks;
+  coordinatorPlan.publishingNBACommit = vpi.allowsRead();
   SmallVector<SmallVector<uint32_t>> ownerGuardInputs;
   SmallVector<APInt> ownerFineIngress;
   SmallVector<talos_rt_native_owner_root> ownerRoots;
@@ -7059,6 +7060,9 @@ FailureOr<bool> makeNativeEvalPlan(
     LLVM::ReturnOp::create(builder, location, error);
     builder.setInsertionPointToStart(head);
     Value count = evalNBAQueueSize(builder, location);
+    if (vpi.allowsRead())
+      ::talos::schedule::set<::talos::schedule::Field::EvalNbaRecordBoundary>(
+          count.getDefiningOp(), builder.getUnitAttr());
     Value pending =
         arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ult,
                               head->getArgument(0), count);
@@ -7286,8 +7290,13 @@ FailureOr<bool> makeNativeEvalPlan(
     } else {
       validAddress = LLVM::AddressOfOp::create(builder, location, pointer,
                                                entry.validName);
-      Value valid =
+      auto valid =
           LLVM::LoadOp::create(builder, location, i32, validAddress, 4);
+      // Each latch holds one site's update (siteExecutesAtMostOnce): a
+      // publishing barrier captures the change of each one.
+      if (vpi.allowsRead())
+        ::talos::schedule::set<::talos::schedule::Field::EvalNbaRecordBoundary>(
+            valid, builder.getUnitAttr());
       active =
           arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
                                 valid, llvmConstant(builder, location, i32, 0));

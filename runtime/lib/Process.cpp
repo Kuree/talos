@@ -2520,6 +2520,33 @@ static bool vpiPreNBASyncDueUnlocked(talos_rt_context *context) {
           !context->vpiTimeCallbackActive && !context->schedulerRunningFinals);
 }
 
+/// talos_rt_v1_scheduler_runtime_work_pending while a root first watched
+/// mid-slot may still have unpublished staged NBA updates
+/// (talos_rt_context::vpiNBACapture). With no runtime work below the NBA cut,
+/// the coordinator commits through its publishing barrier. A cut the call's
+/// word would have passed (coordinatorYieldWordUnlocked: every cut of a single
+/// step, the first of a FIRST_CUT call) passes the same way, without the
+/// query's over-report.
+[[gnu::cold]] static uint32_t
+nbaCaptureCutAnswerUnlocked(talos_rt_context *context, uint32_t region,
+                            bool work) {
+  if (context->vpiNBACaptureTime != context->schedulerTime) {
+    // The staging of an earlier slot has committed.
+    context->vpiNBACapture = 0;
+    return work ? 1 : 0;
+  }
+  if (context->nativeScheduleSingleStep) {
+    work = false;
+  } else if (context->vpiNBACapture & kVPINBACaptureFirstCut) {
+    context->vpiNBACapture &= ~kVPINBACaptureFirstCut;
+    work = false;
+  }
+  if (work)
+    return 1;
+  return region == TALOS_RT_REGION_OBSERVED ? TALOS_RT_RUNTIME_WORK_PUBLISH
+                                            : 0;
+}
+
 extern "C" uint32_t
 talos_rt_v1_scheduler_runtime_work_pending(talos_rt_context *context,
                                            uint32_t region) {
@@ -2534,17 +2561,16 @@ talos_rt_v1_scheduler_runtime_work_pending(talos_rt_context *context,
   // The VPI Pre-NBA point precedes the NBA commit (IEEE 1800-2023 4.4.3.3):
   // a cbNBASynch callback or a scheduled put due there (applyScheduledPuts)
   // runs before the coordinator commits its staged NBA updates.
-  return !context->nativePollCandidates.empty() ||
-                 !context->designPollCandidates.empty() ||
-                 (context->designReadyCohort &&
-                  context->designReadyCohort->valid) ||
-                 nextDueNBABarrierRegionUnlocked(context,
-                                                 /*includeGenerated=*/false) <
-                     region ||
-                 (region > TALOS_RT_REGION_NBA &&
-                  vpiPreNBASyncDueUnlocked(context))
-             ? 1
-             : 0;
+  const bool work =
+      !context->nativePollCandidates.empty() ||
+      !context->designPollCandidates.empty() ||
+      (context->designReadyCohort && context->designReadyCohort->valid) ||
+      nextDueNBABarrierRegionUnlocked(context, /*includeGenerated=*/false) <
+          region ||
+      (region > TALOS_RT_REGION_NBA && vpiPreNBASyncDueUnlocked(context));
+  if (context->vpiNBACapture) [[unlikely]]
+    return nbaCaptureCutAnswerUnlocked(context, region, work);
+  return work ? 1 : 0;
 }
 
 extern "C" uint32_t
@@ -4968,6 +4994,26 @@ callNativeCoordinatorUnlocked(talos_rt_context *context,
   return status;
 }
 
+/// The yield word of a coordinator call: COMMIT for a single step, which
+/// passes every cut, FIRST_CUT for a call that passes its first cut, and
+/// ALLOWED otherwise. While a publishing NBA commit is pending
+/// (talos_rt_context::vpiNBACapture) the coordinator asks at every cut, and
+/// the runtime passes the cuts the word would have passed there.
+static uint32_t coordinatorYieldWordUnlocked(talos_rt_context *context,
+                                             bool firstCut) {
+  const uint32_t word = context->nativeScheduleSingleStep
+                            ? TALOS_RT_RUNTIME_YIELD_COMMIT
+                        : firstCut ? TALOS_RT_RUNTIME_YIELD_FIRST_CUT
+                                   : TALOS_RT_RUNTIME_YIELD_ALLOWED;
+  if (word == TALOS_RT_RUNTIME_YIELD_ALLOWED ||
+      !(context->vpiNBACapture & kVPINBACapturePending) ||
+      context->vpiNBACaptureTime != context->schedulerTime) [[likely]]
+    return word;
+  if (word == TALOS_RT_RUNTIME_YIELD_FIRST_CUT)
+    context->vpiNBACapture |= kVPINBACaptureFirstCut;
+  return TALOS_RT_RUNTIME_YIELD_ALLOWED;
+}
+
 /// Whether a yielded coordinator waits for runtime work below its cut: it
 /// does until new ingress, Active work that precedes the Inactive region
 /// (IEEE 1800-2023 4.4.2.3, 4.5), needs it.
@@ -6715,10 +6761,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
           context->nativeScheduleCoordinatorYieldProgress ==
               context->schedulerSlotProgress;
       talos_rt_status status = callNativeCoordinatorUnlocked(
-          context, plan,
-          context->nativeScheduleSingleStep ? TALOS_RT_RUNTIME_YIELD_COMMIT
-          : firstCut                        ? TALOS_RT_RUNTIME_YIELD_FIRST_CUT
-                                            : TALOS_RT_RUNTIME_YIELD_ALLOWED,
+          context, plan, coordinatorYieldWordUnlocked(context, firstCut),
           !options.nativePlan);
       if (status == TALOS_RT_TIER_UNAVAILABLE)
         status = resumeAbortedCoordinatorUnlocked(context);
