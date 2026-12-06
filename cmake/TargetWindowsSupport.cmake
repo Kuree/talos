@@ -18,7 +18,7 @@ set(_talos_windows_runtime_sources
   ScanFormat DynamicScanBytecode ContainerBitstream RecursiveBitstream
   ContainerBitstreamBytecode ClassBitstream ClassBitstreamBytecode DPIExport
   DPIExportBytecode EventSnapshot DPIOpenArray DPIAggregate StaticSpecializationGuard
-  OwnerRevocation)
+  OwnerRevocation LegacyPLI)
 set(_talos_windows_runtime_headers
   "${CMAKE_BINARY_DIR}/include/talos/Reflection/DesignReflectionLayout.h.inc"
   "${CMAKE_BINARY_DIR}/include/talos/Reflection/VPIObjectModel.h.inc"

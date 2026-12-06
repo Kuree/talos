@@ -190,6 +190,8 @@ linkELFExecutable(ArrayRef<std::string> modulePaths, StringRef outputPath,
     owned.push_back("--export-dynamic-symbol=sv*");
   if (vpiEnabled) {
     owned.push_back("--export-dynamic-symbol=vpi*");
+    owned.push_back("--export-dynamic-symbol=tf_dofinish");
+    owned.push_back("--export-dynamic-symbol=tf_dostop");
     owned.push_back("--export-dynamic-symbol=talos_rt_v1_vpi_object_model");
   }
   owned.push_back((Twine("--threads=") + Twine(linkThreads)).str());

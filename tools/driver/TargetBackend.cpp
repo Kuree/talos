@@ -207,6 +207,8 @@ ArrayRef<StringLiteral> getRuntimeVPIEntryPoints() {
       "vpi_printf", "vpi_put_userdata", "vpi_put_value", "vpi_register_cb",
       "vpi_register_systf", "vpi_release_handle", "vpi_remove_cb", "vpi_scan",
       "vpi_vprintf",
+      // Legacy PLI simulation control.
+      "tf_dofinish", "tf_dostop",
       // Talos's object-model query for VPI applications.
       "talos_rt_v1_vpi_object_model"};
   return names;

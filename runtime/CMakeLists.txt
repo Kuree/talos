@@ -68,6 +68,7 @@ set(_talos_runtime_cold_tail_sources
   lib/DPIAggregate.cpp
   lib/StaticSpecializationGuard.cpp
   lib/OwnerRevocation.cpp
+  lib/LegacyPLI.cpp
 )
 add_library(talos_rt STATIC
   ${_talos_runtime_common_sources}

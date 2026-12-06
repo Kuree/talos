@@ -108,7 +108,7 @@ set(_talos_target_runtime_cold_tail_sources
     ScanFormat DynamicScanBytecode ContainerBitstream RecursiveBitstream
     ContainerBitstreamBytecode ClassBitstream ClassBitstreamBytecode DPIExport
     DPIExportBytecode EventSnapshot StaticSpecializationGuard
-    OwnerRevocation)
+    OwnerRevocation LegacyPLI)
 set(_talos_target_runtime_check_sources
     DesignReflectionABI VPIObjectModelABI)
 set(_talos_target_runtime_objects)
@@ -122,6 +122,10 @@ foreach(source IN LISTS _talos_target_runtime_common_sources
   if(source STREQUAL "VPI")
     list(APPEND source_dependencies
       "${_talos_target_reflection_include_dir}/talos/Version.h")
+  endif()
+  if(source STREQUAL "LegacyPLI")
+    list(APPEND source_dependencies
+      "${_talos_runtime_source_dir}/include/veriuser.h")
   endif()
   if(source STREQUAL "CoverageDatabase")
     list(APPEND source_dependencies
