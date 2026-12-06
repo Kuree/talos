@@ -1,0 +1,50 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/state
+# RUN: %t/state | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 9.3.1 (upf.txt:14226-14230) and 11.2.3.3.7
+# (21243-21259): direct state changes preserve the physical voltage.
+# Both names refer to the same root and an ordinary voltage write still works.
+# CHECK: initial state=1 uV=850000 out=1
+# CHECK-NEXT: partial state=2 uV=850000 out=x
+# CHECK-NEXT: undetermined state=3 uV=850000 out=x
+# CHECK-NEXT: off state=0 uV=850000 out=x
+# CHECK-NEXT: restored state=1 uV=850000 out=1
+# CHECK-NEXT: voltage-write state=1 uV=900000 out=1
+
+#--- design.sv
+module leaf(output wire q);
+  assign q = 1'b1;
+endmodule
+module top;
+  import UPF::*;
+  wire q;
+  leaf dut(q);
+  task automatic sample(string tag);
+    upfSupplyTypeT value = get_supply_value("/top/VDD");
+    $display("%s state=%0d uV=%0d out=%b", tag, value.state, value.voltage, q);
+  endtask
+  initial begin
+    if (!supply_on("/top/VDD", 0.85) || !supply_on("/top/VSS", 0.0))
+      $fatal(1, "initial supply write failed");
+    #1 sample("initial");
+    if (!set_supply_state("/top/CORE.power", PARTIAL_ON)) $fatal(1, "partial");
+    #1 sample("partial");
+    if (!set_supply_state("/top/VDD", UNDETERMINED)) $fatal(1, "undetermined");
+    #1 sample("undetermined");
+    if (!set_supply_state("/top/CORE.power", OFF)) $fatal(1, "off");
+    #1 sample("off");
+    if (!set_supply_state("/top/VDD", FULL_ON)) $fatal(1, "full on");
+    #1 sample("restored");
+    if (!supply_on("/top/VDD", 0.9)) $fatal(1, "voltage write");
+    #1 sample("voltage-write");
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary CORE}

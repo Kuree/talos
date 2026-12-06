@@ -226,8 +226,9 @@ unsigned specializeSingleProcessQueues(sim::SimDesignOp design) {
             sim::SimDumpFlushOp, sim::SimDumpPortsOp,
             sim::SimDumpPortsControlOp, sim::SimOverrideOp,
             sim::SimReleaseOverrideOp, sim::SimDynamicOverrideOp,
-            sim::SimSupplyControlOp, sim::SimPowerCancelNBAOp,
-            sim::SimPowerNBAOp, sim::SimPowerNBAViewOp>(op))
+            sim::SimSupplyControlOp, sim::SimSupplyStateSetOp,
+            sim::SimPowerCancelNBAOp, sim::SimPowerNBAOp,
+            sim::SimPowerNBAViewOp>(op))
       return true;
     if (!op->getParentOfType<sim::SimFuncOp>())
       return false;

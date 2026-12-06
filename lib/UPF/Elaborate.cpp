@@ -447,7 +447,7 @@ LogicalResult synchronousHelper(sim::SimCallOp call) {
       if (isa<sim::SimSupplyReadOp, sim::SimEventSnapshotFlushOp,
               sim::SimNBAEnqueueOp>(op))
         return WalkResult::advance();
-      if (isa<sim::SimSupplyControlOp>(op)) {
+      if (isa<sim::SimSupplyControlOp, sim::SimSupplyStateSetOp>(op)) {
         op->emitError("power-control calls from a switched actor require "
                       "caller-continuation analysis and are not implemented");
         return WalkResult::interrupt();
@@ -2620,8 +2620,10 @@ struct ElaborateUPFPass
         getOperation().getOps<upf::UPFContextsOp>());
     bool accesses = false;
     getOperation().walk([&](Operation *op) {
-      accesses |= isa<sim::SimSupplyControlOp, sim::SimSupplyReadOp,
-                      upf::UPFPortBindingOp, upf::UPFPortValueOp>(op);
+      accesses |=
+          isa<sim::SimSupplyControlOp, sim::SimSupplyStateSetOp,
+              sim::SimSupplyReadOp, upf::UPFPortBindingOp, upf::UPFPortValueOp>(
+              op);
     });
     if (domains.empty() && composites.empty() && supplies.empty() &&
         sets.empty() && groups.empty() && equivalences.empty() &&
@@ -2751,7 +2753,11 @@ struct ElaborateUPFPass
       signalPassFailure();
       return;
     }
-    if (failed(lowerSupplyAccesses(*designs.begin(), lowering.supplyTable))) {
+    auto supplyStorage = [&](Location loc, StringRef name, Type type) {
+      return lowering.storage(loc, name, type).id;
+    };
+    if (failed(lowerSupplyAccesses(*designs.begin(), lowering.supplyTable,
+                                   supplyStorage))) {
       signalPassFailure();
       return;
     }

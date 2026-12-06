@@ -2,14 +2,16 @@
 #define TALOS_UPF_ELABORATESUPPLY_H
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 namespace talos {
 struct SupplyTableEntry {
   mlir::StringAttr name;
   uint64_t storage;
   bool writable;
 };
-mlir::LogicalResult
-lowerSupplyAccesses(sim::SimDesignOp design,
-                    llvm::ArrayRef<SupplyTableEntry> entries);
+mlir::LogicalResult lowerSupplyAccesses(
+    sim::SimDesignOp design, llvm::ArrayRef<SupplyTableEntry> entries,
+    llvm::function_ref<uint64_t(mlir::Location, llvm::StringRef, mlir::Type)>
+        createStorage);
 } // namespace talos
 #endif

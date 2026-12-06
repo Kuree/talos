@@ -4005,6 +4005,24 @@ def SimSupplyControlOp : SimOp<"supply.control", [
   let assemblyFormat = "$execution_context $name `voltage` $voltage `state` $state attr-dict";
 }
 
+def SimSupplyStateSetOp : SimOp<"supply.set_state", [
+  MemoryEffects<[MemRead<SimStorageResource>, MemWrite<SimStorageResource>,
+                 MemRead<SimHeapResource>, MemWrite<SimIOResource>,
+                 MemWrite<SimSchedulerResource>]>
+]> {
+  let summary = "change a UPF root supply's state, preserving voltage";
+  let description = [{
+    IEEE 1801-2018 9.3.1/11.2.3.3.7: writes the specified state to a writable
+    root using the public four-value supply-state enum. UPF elaboration lowers
+    name resolution, diagnostics and the packed storage update before target
+    lowering.
+  }];
+  let arguments = (ins SimContextType:$execution_context, SimStringType:$name,
+                       I32:$state);
+  let results = (outs I1:$success);
+  let assemblyFormat = "$execution_context $name `state` $state attr-dict";
+}
+
 def SimSupplyReadOp : SimOp<"supply.read", [
   MemoryEffects<[MemRead<SimStorageResource>, MemRead<SimHeapResource>,
                  MemWrite<SimIOResource>, MemWrite<SimSchedulerResource>]>

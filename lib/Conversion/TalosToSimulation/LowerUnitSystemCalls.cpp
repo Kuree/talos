@@ -796,6 +796,18 @@ UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
         builder, location, builder.getI1Type(), context, *supply, *real, *state));
   }
 
+  if (name == "$talos_upf_supply_set_state") {
+    if (children.size() != 2)
+      return emitError(location) << "malformed UPF supply-state intrinsic",
+             failure();
+    auto supply = lowerExpression(children[0]);
+    auto state = lowerInteger(children[1], i32);
+    if (failed(supply) || failed(state))
+      return failure();
+    return convertResult(sim::SimSupplyStateSetOp::create(
+        builder, location, builder.getI1Type(), context, *supply, *state));
+  }
+
   if (name == "$talos_upf_supply_read") {
     // IEEE 1801-2018 11.2.3.2.6: the registered nonconstant intrinsic samples
     // exactly once. Retain diagnostics even when the public result is unused.

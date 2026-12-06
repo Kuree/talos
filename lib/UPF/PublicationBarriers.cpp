@@ -86,7 +86,7 @@ std::optional<Value> publicationTarget(Operation *operation) {
           sim::SimDriverDriveInertialPathStrengthPairOp,
           sim::SimDriverDriveDelayedNetOp, sim::SimPassSwitchControlOp,
           sim::SimPassSwitchControlDelayedOp, sim::SimMosDriveDelayedOp,
-          sim::SimSupplyControlOp>(operation))
+          sim::SimSupplyControlOp, sim::SimSupplyStateSetOp>(operation))
     return Value{};
   return std::nullopt;
 }

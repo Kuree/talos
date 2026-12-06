@@ -1,0 +1,67 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/state
+# RUN: not %t/state 2>&1 | FileCheck %s
+
+# IEEE 1801-2018 11.2.3.3.7 (upf.txt:21243-21259): conflict detection is per
+# resolved root. Repeating a value is legal; a conflicting write retains the
+# earlier state and its voltage, even through a different alias.
+# CHECK: duplicate-status=11
+# CHECK-NEXT: UPF set_supply_state failed for /top/VDD: different supply states in one simulation time slot
+# CHECK-NEXT: conflict-status=0 state=2 uV=850000
+# CHECK-NEXT: UPF set_supply_state failed for /top/VDD: unknown/protected root or invalid state
+# CHECK-NEXT: invalid-status=0 state=2 uV=850000
+# CHECK-NEXT: UPF set_supply_state failed for /top/MISSING: unknown/protected root or invalid state
+# CHECK-NEXT: unknown-status=0
+# CHECK-NEXT: next-slot-status=1 state=0 uV=850000
+# CHECK-NEXT: UPF set_supply_state failed for /top/SWITCHED.power:
+# CHECK-SAME: unknown/protected root or invalid state
+# CHECK-NEXT: protected-status=0 state=1 uV=850000
+
+#--- design.sv
+module leaf;
+endmodule
+module top;
+  import UPF::*;
+  localparam int STDERR = 32'h8000_0002;
+  bit first, duplicate, status;
+  logic enable = 1;
+  leaf dut();
+  upfSupplyTypeT sample;
+  initial begin
+    void'(supply_on("/top/VDD", 0.85));
+    #1 first = set_supply_state("/top/VDD", PARTIAL_ON);
+    duplicate = set_supply_state("/top/CORE.power", PARTIAL_ON);
+    $fdisplay(STDERR, "duplicate-status=%b%b", first, duplicate);
+    #0 status = set_supply_state("/top/VDD", FULL_ON);
+    sample = get_supply_value("/top/CORE.power");
+    $fdisplay(STDERR, "conflict-status=%b state=%0d uV=%0d",
+              status, sample.state, sample.voltage);
+    #1 status = set_supply_state("/top/VDD", upfSupplyStateE'(4));
+    sample = get_supply_value("/top/VDD");
+    $fdisplay(STDERR, "invalid-status=%b state=%0d uV=%0d",
+              status, sample.state, sample.voltage);
+    status = set_supply_state("/top/MISSING", FULL_ON);
+    $fdisplay(STDERR, "unknown-status=%b", status);
+    status = set_supply_state("/top/CORE.power", OFF);
+    sample = get_supply_value("/top/VDD");
+    $fdisplay(STDERR, "next-slot-status=%b state=%0d uV=%0d",
+              status, sample.state, sample.voltage);
+    #1 void'(supply_on("/top/VDD", 0.85));
+    #1 status = set_supply_state("/top/SWITCHED.power", OFF);
+    sample = get_supply_value("/top/SWITCHED.power");
+    $fdisplay(STDERR, "protected-status=%b state=%0d uV=%0d",
+              status, sample.state, sample.voltage);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_supply_set SWITCHED -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary SWITCHED}
+create_power_switch PS -domain PD -input_supply_port {vin VDD} \
+    -output_supply_port {vout SWITCHED.power} -control_port {en enable} \
+    -on_state {ON vin en}

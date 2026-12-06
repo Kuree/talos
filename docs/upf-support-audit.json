@@ -21,8 +21,8 @@
     "registered_tcl_commands": 26,
     "unregistered_tcl_commands": 42,
     "enumerated_hdl_functions": 25,
-    "available_hdl_functions": 9,
-    "unavailable_hdl_functions": 16
+    "available_hdl_functions": 10,
+    "unavailable_hdl_functions": 15
   },
   "tcl_commands": [
     {
@@ -962,8 +962,9 @@
     {
       "clause": "11.2.3.3.7",
       "function": "set_supply_state",
-      "status": "unsupported",
-      "missing": "No general HDL information-model access/control/mirror implementation."
+      "status": "partial",
+      "limits": "Updates the current state of a named writable supply root and preserves voltage. Rejects invalid states, missing or protected roots, and conflicting direct state writes through root aliases in any region of the same simulation time slot. supply_on and supply_off are governed by their own write rules and do not participate in this conflict history. General information-model mirrors and handle APIs remain unavailable.",
+      "implementation": ["lib/UPF/ElaborateSupply.cpp"]
     },
     {
       "clause": "11.2.3.3.8",
