@@ -507,6 +507,11 @@ private:
                       ::mlir::Location location);
   void applyArraySortOrder(::mlir::Value receiver, ::mlir::Value order,
                            ::mlir::Value size, ::mlir::Location location);
+  ::mlir::LogicalResult
+  lookupUniqueHashKey(::mlir::Value seen, ::mlir::Value key,
+                      ::mlir::Value candidate, ::mlir::Value inputIndex,
+                      ::mlir::Block *append, ::mlir::Block *outerStep,
+                      ::mlir::Location location);
   ::mlir::FailureOr<::mlir::Value>
   lowerArrayMethod(semantic::SVCallExpressionOp op,
                    ::mlir::Value receiverOverride = {},

@@ -376,6 +376,70 @@ void UnitLowering::applyArraySortOrder(Value receiver, Value sorted, Value size,
   setCurrent(exit);
 }
 
+LogicalResult UnitLowering::lookupUniqueHashKey(Value seen, Value lookupKey,
+                                                Value candidate,
+                                                Value inputIndex, Block *append,
+                                                Block *outerStep,
+                                                Location location) {
+  Value present = arith::ConstantOp::create(
+      builder, location, builder.getI1Type(), builder.getBoolAttr(true));
+  Value valueSet = seen;
+  if (auto logicKey = dyn_cast<sim::LogicType>(lookupKey.getType())) {
+    auto tableType = cast<sim::AssocArrayType>(seen.getType());
+    auto valueSetType = cast<sim::AssocArrayType>(tableType.getElementType());
+    auto bitsType = cast<IntegerType>(tableType.getKeyType());
+    // The mask selects a value set. Its members preserve both known ones
+    // and the positions of Z bits, which distinguishes XZ from ZX.
+    auto ones = builder.getIntegerAttr(bitsType,
+                                       APInt::getAllOnes(bitsType.getWidth()));
+    Value bits =
+        sim::SimLogicToBitsOp::create(builder, location, bitsType, lookupKey);
+    Value known =
+        sim::SimLogicFromBitsOp::create(builder, location, logicKey, bits);
+    Value unknown = sim::SimLogicCaseDifferenceMaskOp::create(
+        builder, location, bitsType, lookupKey, known);
+    Value highImpedance = sim::SimLogicConstantOp::create(builder, location,
+                                                          logicKey, ones, ones);
+    Value differsFromZ = sim::SimLogicCaseDifferenceMaskOp::create(
+        builder, location, bitsType, lookupKey, highImpedance);
+    Value mask = arith::ConstantOp::create(builder, location, bitsType, ones);
+    Value z = arith::XOrIOp::create(builder, location, differsFromZ, mask);
+    lookupKey = arith::OrIOp::create(builder, location, bits, z);
+
+    Value currentSet = sim::SimAssocReadOp::create(builder, location,
+                                                   valueSetType, seen, unknown);
+    Value missing = sim::SimManagedIsNullOp::create(
+        builder, location, builder.getI1Type(), currentSet);
+    Block *createSet = addBlock();
+    Block *setReady = addBlock();
+    cf::CondBranchOp::create(builder, location, missing, createSet, setReady);
+    setCurrent(createSet);
+    FailureOr<Value> newSet = createAssocArray(valueSetType, location);
+    if (failed(newSet))
+      return failure();
+    // The outer store copies the nested array. Insert the first entry
+    // before storing it so the copy includes that representative.
+    sim::SimAssocWriteOp::create(builder, location, *newSet, lookupKey,
+                                 present);
+    sim::SimAssocWriteOp::create(builder, location, seen, unknown, *newSet);
+    cf::BranchOp::create(builder, location, append,
+                         ValueRange{candidate, inputIndex});
+    setCurrent(setReady);
+    valueSet = currentSet;
+  }
+
+  Value existing = sim::SimAssocExistsOp::create(
+      builder, location, builder.getI1Type(), valueSet, lookupKey);
+  Block *insert = addBlock();
+  cf::CondBranchOp::create(builder, location, existing, outerStep,
+                           ValueRange{inputIndex}, insert, ValueRange{});
+  setCurrent(insert);
+  sim::SimAssocWriteOp::create(builder, location, valueSet, lookupKey, present);
+  cf::BranchOp::create(builder, location, append,
+                       ValueRange{candidate, inputIndex});
+  return success();
+}
+
 FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
                                                 Value receiverOverride,
                                                 Value iteratorKeys) {
@@ -1617,9 +1681,7 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
       return failure();
     FailureOr<ContainerElementDescriptor> resultDescriptor =
         describeContainerElement(resultQueue.getElementType(), location);
-    FailureOr<ContainerElementDescriptor> keyDescriptor =
-        describeContainerElement(*keyType, location);
-    if (failed(resultDescriptor) || failed(keyDescriptor))
+    if (failed(resultDescriptor))
       return failure();
     uint64_t resultBound =
         resultQueue.getBound() ? resultQueue.getBound() : UINT64_MAX;
@@ -1631,29 +1693,100 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
         builder.getDenseI64ArrayAttr(resultDescriptor->traceOffsets),
         builder.getDenseI32ArrayAttr(resultDescriptor->traceKinds),
         sim::ContainerKind::Queue, resultBound);
-    Type keyQueueType = sim::QueueType::get(function.getContext(), *keyType, 0);
-    Value keys = sim::SimContainerCreateOp::create(
-        builder, location, keyQueueType, indexConstant(0),
-        keyDescriptor->typeID, keyDescriptor->kind, keyDescriptor->flags,
-        keyDescriptor->valueSize, keyDescriptor->alignment,
-        keyDescriptor->bitWidth,
-        builder.getDenseI64ArrayAttr(keyDescriptor->traceOffsets),
-        builder.getDenseI32ArrayAttr(keyDescriptor->traceKinds),
-        sim::ContainerKind::Queue, UINT64_MAX);
-    SavedIterator saved = saveIterator(*path);
+    // Each expression value contributes one representative (7.12.1, LRM
+    // lines 10903–10909). X and Z are values in their own right (6.3.1, lines
+    // 5092–5099), so both membership paths compare their full bit patterns.
+    Type scalarKey = sim::getPackedScalarType(*keyType);
+    auto logicKey = dyn_cast_or_null<sim::LogicType>(scalarKey);
+    Type hashKeyType;
+    if (isa<sim::StringType>(*keyType))
+      hashKeyType = *keyType;
+    else if (isa_and_nonnull<IntegerType>(scalarKey))
+      hashKeyType = scalarKey;
+    else if (logicKey)
+      hashKeyType = builder.getIntegerType(logicKey.getWidth());
+
+    auto keyQueueType = sim::QueueType::get(function.getContext(), *keyType, 0);
+    auto createKeyQueue = [&]() -> FailureOr<Value> {
+      FailureOr<ContainerElementDescriptor> descriptor =
+          describeContainerElement(*keyType, location);
+      if (failed(descriptor))
+        return failure();
+      return sim::SimContainerCreateOp::create(
+                 builder, location, keyQueueType, indexConstant(0),
+                 descriptor->typeID, descriptor->kind, descriptor->flags,
+                 descriptor->valueSize, descriptor->alignment,
+                 descriptor->bitWidth,
+                 builder.getDenseI64ArrayAttr(descriptor->traceOffsets),
+                 builder.getDenseI32ArrayAttr(descriptor->traceKinds),
+                 sim::ContainerKind::Queue, UINT64_MAX)
+          .getResult();
+    };
+
     Value size = inputSize();
+    Value keys;
+    Value seen;
+    Value useHash;
+    if (hashKeyType) {
+      auto valueSetType =
+          sim::AssocArrayType::get(function.getContext(), hashKeyType,
+                                   builder.getI1Type(), false, false);
+      auto tableType =
+          logicKey
+              ? sim::AssocArrayType::get(function.getContext(), hashKeyType,
+                                         valueSetType, false, false)
+              : valueSetType;
+      // A short scan avoids allocating a hash table for a handful of values.
+      constexpr uint64_t smallUniqueLimit = 8;
+      useHash =
+          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ugt,
+                                size, indexConstant(smallUniqueLimit));
+      Block *hashSetup = addBlock();
+      Block *scanSetup = addBlock();
+      Block *ready = addBlock();
+      ready->addArgument(tableType, location);
+      ready->addArgument(keyQueueType, location);
+      cf::CondBranchOp::create(builder, location, useHash, hashSetup,
+                               scanSetup);
+
+      setCurrent(hashSetup);
+      FailureOr<Value> table = createAssocArray(tableType, location);
+      if (failed(table))
+        return failure();
+      Value noQueue =
+          sim::SimManagedNullOp::create(builder, location, keyQueueType);
+      cf::BranchOp::create(builder, location, ready,
+                           ValueRange{*table, noQueue});
+
+      setCurrent(scanSetup);
+      FailureOr<Value> queue = createKeyQueue();
+      if (failed(queue))
+        return failure();
+      Value noTable =
+          sim::SimManagedNullOp::create(builder, location, tableType);
+      cf::BranchOp::create(builder, location, ready,
+                           ValueRange{noTable, *queue});
+      setCurrent(ready);
+      seen = ready->getArgument(0);
+      keys = ready->getArgument(1);
+    } else {
+      FailureOr<Value> queue = createKeyQueue();
+      if (failed(queue))
+        return failure();
+      keys = *queue;
+    }
+
+    SavedIterator saved = saveIterator(*path);
     Block *outerHeader = addBlock();
     outerHeader->addArgument(builder.getI64Type(), location);
     Block *outerBody = addBlock();
-    Block *innerHeader = addBlock();
-    innerHeader->addArgument(builder.getI64Type(), location);
-    innerHeader->addArgument(elementType, location);
-    innerHeader->addArgument(*keyType, location);
-    innerHeader->addArgument(builder.getI64Type(), location);
-    Block *innerBody = addBlock();
+    Block *scan = addBlock();
+    scan->addArgument(builder.getI64Type(), location);
+    Block *compare = addBlock();
+    Block *continueScan = addBlock();
+    Block *remember = addBlock();
     Block *append = addBlock();
     append->addArgument(elementType, location);
-    append->addArgument(*keyType, location);
     append->addArgument(builder.getI64Type(), location);
     Block *outerStep = addBlock();
     outerStep->addArgument(builder.getI64Type(), location);
@@ -1664,8 +1797,7 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
     Value inputIndex = outerHeader->getArgument(0);
     Value more = arith::CmpIOp::create(
         builder, location, arith::CmpIPredicate::ult, inputIndex, size);
-    cf::CondBranchOp::create(builder, location, more, outerBody, ValueRange{},
-                             exit, ValueRange{});
+    cf::CondBranchOp::create(builder, location, more, outerBody, exit);
     setCurrent(outerBody);
     Value candidate = readInput(inputIndex);
     FailureOr<Value> candidateKey =
@@ -1676,43 +1808,62 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
         convert(*candidateKey, *keyType, keyIsSigned(), location);
     if (failed(convertedKey))
       return failure();
-    cf::BranchOp::create(
-        builder, location, innerHeader,
-        ValueRange{indexConstant(0), candidate, *convertedKey, inputIndex});
-    setCurrent(innerHeader);
-    Value keyIndex = innerHeader->getArgument(0);
-    Value outputSize = sim::SimContainerSizeOp::create(
+    if (useHash) {
+      Block *hashLookup = addBlock();
+      Block *scanLookup = addBlock();
+      cf::CondBranchOp::create(builder, location, useHash, hashLookup,
+                               scanLookup);
+      setCurrent(hashLookup);
+      Value key = *convertedKey;
+      if (scalarKey) {
+        FailureOr<Value> scalar = toPackedScalar(key, location);
+        if (failed(scalar))
+          return failure();
+        key = *scalar;
+      }
+      if (failed(lookupUniqueHashKey(seen, key, candidate, inputIndex, append,
+                                     outerStep, location)))
+        return failure();
+      setCurrent(scanLookup);
+    }
+
+    Value knownCount = sim::SimContainerSizeOp::create(
         builder, location, builder.getI64Type(), keys);
+    cf::BranchOp::create(builder, location, scan, ValueRange{indexConstant(0)});
+    setCurrent(scan);
+    Value keyIndex = scan->getArgument(0);
     Value search = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::ult, keyIndex, outputSize);
-    cf::CondBranchOp::create(
-        builder, location, search, innerBody, ValueRange{}, append,
-        ValueRange{innerHeader->getArgument(1), innerHeader->getArgument(2),
-                   innerHeader->getArgument(3)});
-    setCurrent(innerBody);
+        builder, location, arith::CmpIPredicate::ult, keyIndex, knownCount);
+    cf::CondBranchOp::create(builder, location, search, compare, remember);
+    setCurrent(compare);
     Value existingKey = sim::SimContainerReadOp::create(
         builder, location, *keyType, keys, keyIndex);
+    // The case comparison recurses through aggregate fields. Real fields use
+    // numeric equality: signed zeros are equal, and NaNs are unordered.
     FailureOr<Value> equal = conditionalEqual(
-        existingKey, innerHeader->getArgument(2), *keyType, location);
+        existingKey, *convertedKey, *keyType, location, /*caseEquality=*/true);
     if (failed(equal))
       return failure();
-    Block *innerNext = addBlock();
     cf::CondBranchOp::create(builder, location, *equal, outerStep,
-                             ValueRange{innerHeader->getArgument(3)}, innerNext,
+                             ValueRange{inputIndex}, continueScan,
                              ValueRange{});
-    setCurrent(innerNext);
+    setCurrent(continueScan);
     Value nextKeyIndex =
         arith::AddIOp::create(builder, location, keyIndex, indexConstant(1));
-    cf::BranchOp::create(builder, location, innerHeader,
-                         ValueRange{nextKeyIndex, innerHeader->getArgument(1),
-                                    innerHeader->getArgument(2),
-                                    innerHeader->getArgument(3)});
+    cf::BranchOp::create(builder, location, scan, ValueRange{nextKeyIndex});
+    setCurrent(remember);
+    sim::SimContainerWriteOp::create(builder, location, keys, knownCount,
+                                     *convertedKey);
+    cf::BranchOp::create(builder, location, append,
+                         ValueRange{candidate, inputIndex});
+
     setCurrent(append);
     Value resultValue = append->getArgument(0);
+    Value resultIndex = append->getArgument(1);
     if (method == ArrayMethod::UniqueIndex) {
       FailureOr<Value> convertedIndex =
-          convert(sourceIndex(append->getArgument(2)),
-                  resultQueue.getElementType(), true, location, true);
+          convert(sourceIndex(resultIndex), resultQueue.getElementType(), true,
+                  location, true);
       if (failed(convertedIndex))
         return failure();
       resultValue = *convertedIndex;
@@ -1721,10 +1872,7 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
         builder, location, builder.getI64Type(), result);
     sim::SimContainerWriteOp::create(builder, location, result, appendIndex,
                                      resultValue);
-    sim::SimContainerWriteOp::create(builder, location, keys, appendIndex,
-                                     append->getArgument(1));
-    cf::BranchOp::create(builder, location, outerStep,
-                         ValueRange{append->getArgument(2)});
+    cf::BranchOp::create(builder, location, outerStep, ValueRange{resultIndex});
     setCurrent(outerStep);
     Value nextInput = arith::AddIOp::create(
         builder, location, outerStep->getArgument(0), indexConstant(1));
