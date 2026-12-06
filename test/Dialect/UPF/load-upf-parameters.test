@@ -1,0 +1,64 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -emit-talos %t/design.sv -o - | FileCheck %s
+
+# IEEE 1801-2018 6.33 (upf.txt:8904-8913,8921-8925,8939-8941):
+# Every scoped invocation gets its defaulted formal in the current Tcl
+# namespace, with the surrounding Tcl variables still visible.
+# CHECK: load parameters passed
+# CHECK-DAG: upf.domain @top.a.PD elements ["top.a.dut"]
+# CHECK-DAG: upf.domain @top.b.PD elements ["top.b.dut"]
+
+#--- design.sv
+module leaf;
+endmodule
+module block_model;
+  leaf dut();
+  leaf unused();
+endmodule
+module top;
+  block_model a();
+  block_model b();
+endmodule
+
+#--- design.upf
+set DATA visible
+set child [file join [file dirname [info script]] child.upf]
+set failing [file join [file dirname [info script]] failing.upf]
+load_upf $child -scope {a b} -parameters {{ELEMENT dut}}
+if {[info exists ELEMENT]} {error "formal escaped the load"}
+if {![catch {load_upf $failing -parameters {{DEFAULT foo}}} message] ||
+    $message ne {failed with foo} || [info exists DEFAULT]} {error "formal escaped a failed load"}
+set binding [file join [file dirname [info script]] binding.upf]
+set CALLED 0
+if {![catch {load_upf $binding -parameters {BARE}} message] ||
+    $message ne {load_upf formal requires a caller variable: BARE} ||
+    $CALLED != 0} {error "wrong missing-formal result: $message"}
+if {![catch {load_upf $binding -parameters {{DEFAULT value} BARE}} message] ||
+    $message ne {required load_upf formal follows a defaulted formal: BARE}} {
+  error "wrong argument-order result: $message"
+}
+set BARE caller
+set CALLER_DEFAULT actual
+load_upf $binding -parameters {BARE {CALLER_DEFAULT ignored} {LOCAL default}}
+if {$BARE ne {caller:child} || $CALLER_DEFAULT ne {actual:child} ||
+    [info exists LOCAL] || $CALLED != 1} {error "incorrect caller binding"}
+puts {load parameters passed}
+
+#--- child.upf
+if {$DATA ne {visible}} {error "Tcl namespace changed"}
+create_supply_net VDD
+create_supply_net VSS
+create_supply_set S -function {power VDD} -function {ground VSS}
+create_power_domain PD -elements $ELEMENT -supply {primary S}
+set ELEMENT unused
+
+#--- failing.upf
+error "failed with $DEFAULT"
+
+#--- binding.upf
+incr CALLED
+if {$LOCAL ne {default}} {error "default was not applied"}
+append BARE :child
+append CALLER_DEFAULT :child
+set LOCAL changed

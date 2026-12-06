@@ -780,6 +780,80 @@ struct Session {
       out.emplace_back(Tcl_GetString(items[i]));
     return true;
   }
+  struct LoadParameter {
+    Tcl_Obj *name, *defaultValue;
+  };
+  int readLoadParameters(Tcl_Obj *obj, SmallVectorImpl<LoadParameter> &out) {
+    Tcl_Size count;
+    Tcl_Obj **parameters;
+    if (Tcl_ListObjGetElements(interp, obj, &count, &parameters) != TCL_OK)
+      return TCL_ERROR;
+    llvm::StringSet<> names;
+    bool sawDefault = false;
+    for (Tcl_Size i = 0; i < count; ++i) {
+      Tcl_Size fields;
+      Tcl_Obj **parts;
+      if (Tcl_ListObjGetElements(interp, parameters[i], &fields, &parts) !=
+          TCL_OK)
+        return TCL_ERROR;
+      if (fields != 1 && fields != 2)
+        return error("expected {parameter_name ?default_value?} in load_upf");
+      StringRef name = Tcl_GetString(parts[0]);
+      if (name.empty() || name.contains("::") ||
+          (name.contains('(') && name.ends_with(')')))
+        return error("load_upf requires a simple scalar formal name");
+      if (!names.insert(name).second)
+        return error("duplicate load_upf formal parameter: " + name);
+      Tcl_Obj *defaultValue = fields == 2 ? parts[1] : nullptr;
+      if (sawDefault && !defaultValue)
+        return error("required load_upf formal follows a defaulted formal: " +
+                     name);
+      sawDefault |= defaultValue != nullptr;
+      Tcl_IncrRefCount(parts[0]);
+      if (defaultValue)
+        Tcl_IncrRefCount(defaultValue);
+      out.push_back({parts[0], defaultValue});
+    }
+    return TCL_OK;
+  }
+  int evaluateLoadedFile(ArrayRef<LoadParameter> parameters) {
+    if (parameters.empty())
+      return Tcl_EvalFile(interp, file.c_str());
+    // IEEE 1801-2018 6.33 (upf.txt:8915-8925,8939-8941): a caller
+    // variable supplies the actual argument in the same Tcl namespace.
+    // Only defaults created for this invocation need cleanup.
+    SmallVector<LoadParameter> defaults;
+    for (auto parameter : parameters) {
+      if (Tcl_ObjGetVar2(interp, parameter.name, nullptr, 0))
+        continue;
+      if (!parameter.defaultValue)
+        return error("load_upf formal requires a caller variable: " +
+                     StringRef(Tcl_GetString(parameter.name)));
+      defaults.push_back(parameter);
+    }
+    int result = TCL_OK;
+    SmallVector<Tcl_Obj *> installed;
+    for (auto parameter : defaults) {
+      if (!Tcl_ObjSetVar2(interp, parameter.name, nullptr, parameter.defaultValue,
+                         TCL_LEAVE_ERR_MSG)) {
+        result = TCL_ERROR;
+        Tcl_InterpState errorState = Tcl_SaveInterpState(interp, result);
+        if (Tcl_ObjGetVar2(interp, parameter.name, nullptr, 0))
+          installed.push_back(parameter.name);
+        Tcl_RestoreInterpState(interp, errorState);
+        break;
+      }
+      installed.push_back(parameter.name);
+    }
+    if (result == TCL_OK)
+      result = Tcl_EvalFile(interp, file.c_str());
+    if (installed.empty())
+      return result;
+    Tcl_InterpState state = Tcl_SaveInterpState(interp, result);
+    for (auto *name : llvm::reverse(installed))
+      Tcl_UnsetVar2(interp, Tcl_GetString(name), nullptr, 0);
+    return Tcl_RestoreInterpState(interp, state);
+  }
   LogicalResult parseAcknowledgmentDelay(StringRef spelling,
                                          IntegerAttr &ticks, FloatAttr &time) {
     Builder builder(module.getContext());
@@ -1666,13 +1740,26 @@ struct Session {
     if (command == "load_upf") {
       // IEEE 1801-2018 6.33 and 8.3.1(a): scoped loads establish a fresh
       // top-instance/module/scope context for EACH requested instance.
-      if (objc < 2 || !options(objc, objv, 2, {"-scope"}, opts))
+      if (objc < 2 ||
+          !options(objc, objv, 2, {"-scope", "-parameters"}, opts))
+        return TCL_ERROR;
+      SmallVector<LoadParameter> parameters;
+      auto release = llvm::scope_exit([&] {
+        for (auto parameter : parameters) {
+          Tcl_DecrRefCount(parameter.name);
+          if (parameter.defaultValue)
+            Tcl_DecrRefCount(parameter.defaultValue);
+        }
+      });
+      if (auto found = opts.find("-parameters");
+          found != opts.end() &&
+          readLoadParameters(found->second, parameters) != TCL_OK)
         return TCL_ERROR;
       std::string oldFile = file;
       auto restoreFile = llvm::scope_exit([&] { file = oldFile; });
       file = Tcl_GetString(objv[1]);
       if (!opts.count("-scope")) {
-        int result = Tcl_EvalFile(interp, file.c_str());
+        int result = evaluateLoadedFile(parameters);
         if (result == TCL_OK)
           Tcl_ResetResult(interp);
         return result;
@@ -1699,7 +1786,7 @@ struct Session {
         scope = top = next;
         contexts.insert(top);
         designModule = model(next);
-        int result = Tcl_EvalFile(interp, file.c_str());
+        int result = evaluateLoadedFile(parameters);
         if (result != TCL_OK)
           return result;
       }

@@ -374,13 +374,13 @@
       "command": "load_upf",
       "status": "partial",
       "accepted_options": [
-        "-scope"
+        "-scope",
+        "-parameters"
       ],
       "unsupported_options": [
-        "-parameters",
         "-hide_globals"
       ],
-      "limits": "Tcl file execution and repeated scoped loads with top/scope restoration. No power-model parameterization or hidden-global handling.",
+      "limits": "Tcl file execution and repeated scoped loads with top/scope restoration. Each formal uses a same-named caller variable when present, and child writes to it remain visible. A missing caller variable uses the formal default for that scoped invocation or raises a Tcl error if no default was supplied. Power-model parameterization and hidden-global handling remain pending.",
       "implementation": [
         "lib/UPF/Execute.cpp"
       ]
