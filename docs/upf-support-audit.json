@@ -1009,6 +1009,15 @@
       ]
     }
   ],
+  "hdl_semantics": [
+    {
+      "clause": "4.6.4",
+      "status": "partial",
+      "supported": "An anonymous driver corrupts undriven bits of reflected packed four-state internal ports with built-in net resolution. Existing structural drivers and primary inputs are accounted for across collapsed nets.",
+      "limits": "Undriven ports of user-defined nettypes and ports without an executable initializer keep their HDL behavior and issue a diagnostic warning.",
+      "test": "test/Conversion/upf-undriven-port.mlir"
+    }
+  ],
   "remaining_functionality": [
     {
       "area": "Design queries and object identity",

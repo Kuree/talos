@@ -16,11 +16,13 @@
 #include "mlir/Interfaces/ViewLikeInterface.h"
 #include "mlir/Pass/Pass.h"
 #include "talos/Analysis/DPIEffectAnalysis.h"
+#include "talos/Analysis/NetConnectivityAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/UPF/UPFOps.h"
 #include "talos/Frontend/UPF.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
@@ -370,6 +372,154 @@ struct Lowering {
                                    ArrayRef<Type> inputs, sim::EntryKind kind) {
                                  return function(loc, name, inputs, kind);
                                }});
+  }
+  LogicalResult driveUndrivenPorts() {
+    if (design.getOps<sim::SimPortDeclOp>().empty())
+      return success();
+    analysis::NetConnectivityAnalysis connectivity(design);
+    llvm::DenseSet<uint64_t> rootScopes;
+    llvm::DenseMap<uint64_t, sim::SimNetDeclOp> nets;
+    llvm::DenseMap<uint64_t, llvm::BitVector> driven;
+    for (auto scope : design.getOps<sim::SimScopeDeclOp>())
+      if (!scope.getParent())
+        rootScopes.insert(scope.getId());
+    // SV lowering puts the elaborated top modules directly under its
+    // synthetic root. Hand-written IR can also place a module at the root.
+    llvm::DenseSet<uint64_t> primaryScopes = rootScopes;
+    for (auto scope : design.getOps<sim::SimScopeDeclOp>())
+      if (auto parent = scope.getParent();
+          parent && rootScopes.contains(*parent))
+        primaryScopes.insert(scope.getId());
+    auto markDriven = [&](uint64_t id, uint64_t low, uint64_t width) {
+      auto net = nets.find(id);
+      if (net == nets.end())
+        return;
+      auto totalWidth = sim::getPackedWidth(net->second.getType());
+      if (!totalWidth)
+        return;
+      auto &bits = driven.try_emplace(id, *totalWidth).first->second;
+      bits.set(low, low + width);
+    };
+    for (auto net : design.getOps<sim::SimNetDeclOp>())
+      nets.try_emplace(net.getId(), net);
+    // We assume the HDL pull and supply defaults count as structural drivers
+    // under 4.6.4 (upf.txt:2380-2386), which leaves implicit HDL sources open
+    // to interpretation. This preserves their built-in values.
+    for (auto net : design.getOps<sim::SimNetDeclOp>()) {
+      switch (net.getResolutionKind()) {
+      case sim::NetResolutionKind::Tri0:
+      case sim::NetResolutionKind::Tri1:
+      case sim::NetResolutionKind::Supply0:
+      case sim::NetResolutionKind::Supply1:
+        if (auto width = sim::getPackedWidth(net.getType()))
+          markDriven(net.getId(), 0, *width);
+        break;
+      default:
+        break;
+      }
+    }
+    uint64_t nextDriver = 0;
+    for (auto driver : design.getOps<sim::SimDriverDeclOp>()) {
+      nextDriver = std::max(nextDriver, driver.getId() + 1);
+      if (auto width = sim::getPackedWidth(driver.getType()))
+        markDriven(driver.getNetId(), driver.getDrivenLow().value_or(0),
+                   driver.getDrivenWidth().value_or(*width));
+    }
+    for (auto connection : design.getOps<sim::SimPassSwitchDeclOp>()) {
+      markDriven(connection.getLhsNetId(), connection.getLhsOffset(),
+                 connection.getWidth());
+      // A MOS/CMOS channel contributes only to its output on the left.
+      auto directed = connection->getAttrOfType<BoolAttr>("directed");
+      if (!directed || !directed.getValue())
+        markDriven(connection.getRhsNetId(), connection.getRhsOffset(),
+                   connection.getWidth());
+    }
+    for (auto port : design.getOps<sim::SimPortDeclOp>())
+      if (port.getSourceIsNet() && primaryScopes.contains(port.getScopeId()) &&
+          port.getDirection() != sim::PortDirection::Output)
+        if (auto width = sim::getPackedWidth(port.getType()))
+          markDriven(port.getSourceId(), port.getSourceLow(), *width);
+
+    auto hasDriver = [&](analysis::NetBit bit) {
+      auto found = driven.find(bit.net);
+      return found != driven.end() && found->second.test(bit.offset);
+    };
+    llvm::DenseSet<std::pair<uint64_t, uint64_t>> drivenConnections;
+    auto canonicalKey = [&](analysis::NetBit bit) {
+      auto member = connectivity.getCanonical(bit);
+      return std::make_pair(member.net, member.offset);
+    };
+    for (auto bit : connectivity.getConnectedBits())
+      if (hasDriver(bit))
+        drivenConnections.insert(canonicalKey(bit));
+    auto isDriven = [&](analysis::NetBit bit) {
+      return hasDriver(bit) || drivenConnections.contains(canonicalKey(bit));
+    };
+    // IEEE 1801-2018 4.6.4 (upf.txt:2380-2386) models each undriven
+    // internal logic port with an anonymous driver that always drives a
+    // corrupted value. Use the collapsed HDL net to avoid adding two drivers
+    // when several logical ports name the same bit.
+    for (auto port : design.getOps<sim::SimPortDeclOp>()) {
+      if (!port.getSourceIsNet() || primaryScopes.contains(port.getScopeId()) ||
+          !sim::containsFourStateLeaf(port.getType()))
+        continue;
+      auto net = nets.lookup(port.getSourceId());
+      auto logic = dyn_cast_or_null<sim::LogicType>(
+          sim::getPackedScalarType(net.getType()));
+      const uint64_t netId = net.getId();
+      const uint64_t end =
+          port.getSourceLow() + *sim::getPackedWidth(port.getType());
+      uint64_t low = port.getSourceLow();
+      while (low < end) {
+        if (isDriven({netId, low})) {
+          ++low;
+          continue;
+        }
+        if (!root) {
+          port.emitWarning("UPF default driver requires a design initializer");
+          break;
+        }
+        if (net.getNettypeAttr()) {
+          port.emitWarning(
+              "UPF default driver is unavailable for user-defined net resolution");
+          break;
+        }
+        if (!logic) {
+          port.emitWarning("UPF default driver requires a packed four-state net");
+          break;
+        }
+        uint64_t high = low;
+        do {
+          drivenConnections.insert(canonicalKey({netId, high}));
+          ++high;
+        } while (high < end && !isDriven({netId, high}));
+        Location loc = port.getLoc();
+        builder.setInsertionPoint(root);
+        auto driver = sim::SimDriverDeclOp::create(
+            builder, loc, nextDriver++, port.getScopeId(), netId, net.getType(),
+            sim::Lifetime::Design, port.getHierarchicalNameAttr(),
+            builder.getStringAttr("UPF default driver"),
+            builder.getI64IntegerAttr(low),
+            builder.getI64IntegerAttr(high - low));
+        builder.setInsertionPointToStart(&root.getBody().front());
+        auto planeType = builder.getIntegerType(logic.getWidth());
+        APInt mask = APInt::getBitsSet(logic.getWidth(), low, high);
+        Value value = sim::SimLogicConstantOp::create(
+            builder, loc, logic, builder.getIntegerAttr(planeType, ~mask),
+            builder.getIntegerAttr(planeType,
+                                   APInt::getAllOnes(logic.getWidth())));
+        if (net.getType() != logic)
+          value = sim::SimPackedUnflattenOp::create(builder, loc, net.getType(),
+                                                    value);
+        store(builder, loc,
+              handle(builder, loc, root.getArgument(0),
+                     {driver.getId(), net.getType(), false, true}),
+              value);
+        markDriven(netId, low, high - low);
+        low = high;
+      }
+    }
+    return success();
   }
   void collectReferencedStorage() {
     SymbolTableCollection retentionSymbols;
@@ -1806,7 +1956,8 @@ struct ElaborateUPFPass
       return;
     }
     Lowering lowering(*designs.begin(), preserve, portSupplies);
-    if (failed(lowering.prepareSupplies(supplies))) {
+    if (failed(lowering.driveUndrivenPorts()) ||
+        failed(lowering.prepareSupplies(supplies))) {
       signalPassFailure();
       return;
     }

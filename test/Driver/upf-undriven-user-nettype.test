@@ -1,0 +1,27 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/user-nettype 2>&1 | FileCheck %s --check-prefix=WARNING
+# RUN: %t/user-nettype | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 4.6.4 (upf.txt:2380-2386): user-defined net resolution
+# keeps its existing HDL result until it can consume the anonymous driver.
+# WARNING: warning: UPF default driver is unavailable for user-defined net resolution
+# CHECK: resolved=z
+
+#--- design.sv
+function automatic logic resolve(input logic drivers[]);
+  return drivers.size() ? drivers[0] : 1'bz;
+endfunction
+nettype logic resolved with resolve;
+module leaf(input resolved a);
+endmodule
+module top;
+  leaf dut(.a());
+  initial begin
+    #1 $display("resolved=%b", dut.a);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD

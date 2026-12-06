@@ -1,0 +1,28 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/ports
+# RUN: %t/ports | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 4.6.4 (upf.txt:2380-2386): a corrupting driver fills
+# floating internal port bits without replacing a real driver's Z.
+# CHECK: open=x partial=xz1x driven=z
+
+#--- design.sv
+module leaf(input wire open, input wire [3:0] partial, input wire driven);
+endmodule
+module wrapper;
+  wire [3:0] partial;
+  assign partial[2:1] = 2'bz1;
+  leaf dut(.open(), .partial(partial), .driven(1'bz));
+endmodule
+module top;
+  wrapper child();
+  initial begin
+    #1 $display("open=%b partial=%b driven=%b",
+                child.dut.open, child.dut.partial, child.dut.driven);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
