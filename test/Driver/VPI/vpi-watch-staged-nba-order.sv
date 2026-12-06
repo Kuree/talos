@@ -3,6 +3,8 @@
 // RUN: %target_clang -fPIC -shared -nostdlib %t/plugin.c -I%resource_dir/include -o %t/plugin.so
 // RUN: talos -O1 --vpi=full --execution-tier=native --native-scheduler=eval %t/design.sv %t/plugin.so -o %t/sim
 // RUN: %t/sim | FileCheck %s
+// RUN: %t/sim +startup | FileCheck %s --check-prefix=STARTUP
+// RUN: %t/sim +late | FileCheck %s --check-prefix=STARTUP
 //
 // At 15 the clocked owner stages target <= 1 and level <= 1, then go wakes the
 // owner whose trigger = 1 registers the first watches on target and level.
@@ -13,6 +15,11 @@
 // lrm-2023.txt:16255-16258): both watches see 1 and then the later value, and
 // the later value is final, including level's return to its old value
 // (38.36.1, lrm-2023.txt:74046).
+// With +startup only go2 is watched. Its reader uses the source route
+// even though target and level are unwatched and their first writes are
+// eligible for generated staging. With +late the watch on go2 is installed
+// after those first writes are already staged, so the source route joins
+// behind the generated prefix.
 
 // CHECK: registered t=15
 // CHECK-NEXT: target=1 t=15
@@ -21,6 +28,9 @@
 // CHECK-NEXT: level=0 t=15
 // CHECK-NEXT: final target=2 level=0
 // CHECK-NOT: {{.}}
+// STARTUP: registered t=15
+// STARTUP-NEXT: final target=2 level=0
+// STARTUP-NOT: {{.}}
 
 //--- design.sv
 module top;
@@ -48,6 +58,10 @@ endmodule
 
 //--- plugin.c
 #include "vpi_user.h"
+#include <string.h>
+
+static int startup_only;
+static int late_watch;
 
 static void watch(const char *name, PLI_INT32 (*routine)(p_cb_data)) {
   static s_vpi_time time = {vpiSimTime};
@@ -65,16 +79,29 @@ static PLI_INT32 changed(p_cb_data data) {
   return 0;
 }
 
+static PLI_INT32 ignore(p_cb_data data) { return 0; }
+
 static PLI_INT32 triggered(p_cb_data data) {
-  watch("top.target", changed);
-  watch("top.level", changed);
+  if (late_watch) {
+    watch("top.go2", ignore);
+  } else if (!startup_only) {
+    watch("top.target", changed);
+    watch("top.level", changed);
+  }
   vpi_printf("registered t=%u\n", data->time->low);
   return 0;
 }
 
 static PLI_INT32 start(p_cb_data data) {
   (void)data;
-  watch("top.trigger", triggered);
+  s_vpi_vlog_info info;
+  if (vpi_get_vlog_info(&info)) {
+    for (int i = 0; i < info.argc; ++i) {
+      startup_only |= !strcmp(info.argv[i], "+startup");
+      late_watch |= !strcmp(info.argv[i], "+late");
+    }
+  }
+  watch(startup_only ? "top.go2" : "top.trigger", triggered);
   return 0;
 }
 

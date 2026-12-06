@@ -4,6 +4,7 @@
 #include "DesignBytecodeEvents.h"
 #include "DesignBytecodeExecution.h"
 #include "DesignBytecodeNets.h"
+#include "OwnerRevocation.h"
 #include "ProcessValidation.h"
 #include "RuntimeInternal.h"
 #include "VPIValueChange.h"
@@ -4014,6 +4015,10 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
                            : context->schedulerTime + delay;
       if (context->saif)
         talos_rt_saif_event_issued_unlocked(context, update);
+      if (!delay && boundedStatic && update.execRegion == TALOS_RT_REGION_NBA &&
+          (context->vpiNBACapture & kVPINBACaptureHolding))
+        update.followsGeneratedStaging =
+            talos_rt_owner_revocation_holds_nba_unlocked(context, objectID);
       if (!delay && boundedStatic && context->observedWriters &&
           context->observedWriters->rootUsers.count(objectID))
         context->postponedSlotHooks |= kVPIWriterSlotHook;

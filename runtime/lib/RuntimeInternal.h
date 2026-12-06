@@ -2719,7 +2719,14 @@ struct NativeOwnerRevocationState {
   std::vector<uint32_t> rootOwners;
   std::vector<uint32_t> unscopedOwners;
   std::vector<uint8_t> rootHeld;
+  // Each owner maps to its NBA group's representative. The linked lists
+  // start at the representative and list every owner in that group.
+  std::vector<uint32_t> ownerGroup;
+  std::vector<uint32_t> nextGroupMember;
   std::vector<uint32_t> ownerHolds;
+  std::unordered_map<uint32_t, uint32_t> nbaRootGroup;
+  std::vector<uint8_t> groupHasStaging;
+  std::vector<uint32_t> groupsWithStaging;
   std::vector<uint32_t> unitHolds;
   // Owners with a nonzero hold.
   uint32_t transferredOwners = 0;
@@ -5290,7 +5297,7 @@ inline constexpr uint8_t kVPIHandoffSlotHook = 16;
 // talos_rt_context::vpiNBACapture.
 inline constexpr uint8_t kVPINBACapturePending = 1;
 inline constexpr uint8_t kVPINBACaptureFirstCut = 2;
-// An NBA event of a root first watched in the capture slot waits for the
+// An NBA event issued after its writers transferred waits for the
 // coordinator's commit of the staging that precedes it
 // (ScheduledNBA::followsGeneratedStaging): the runtime's barrier and its due
 // queries pass it over until the staging commits or the coordinator holds none.

@@ -22,6 +22,11 @@ void talos_rt_owner_revocation_refresh_unlocked(talos_rt_context *context,
 void talos_rt_owner_revocation_roots_cleared_unlocked(
     talos_rt_context *context, const std::vector<uint32_t> &roots,
     const char *reason);
+// A private NBA group transferred before its generated prefix committed.
+bool talos_rt_owner_revocation_holds_nba_unlocked(
+    const talos_rt_context *context, uint32_t root);
+void talos_rt_owner_revocation_release_nba_staging_unlocked(
+    talos_rt_context *context);
 // Unbind at plan release, clearing the generated bitsets for a later install.
 void talos_rt_owner_revocation_release_unlocked(talos_rt_context *context);
 // One summary line for the signal diagnostics report.

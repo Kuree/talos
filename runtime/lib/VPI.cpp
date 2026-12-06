@@ -22396,8 +22396,14 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
     const bool handsOff = observedRun && root.registrations == 1 &&
                           state->phase == VPIPhase::Running &&
                           !callbackAtRegionBoundary(state);
-    if (handsOff)
+    if (handsOff) {
+      if (state->watchHandoffTime != state->context->schedulerTime) {
+        state->watchHandoffRoots.clear();
+        if (state->context->vpiNBACapture & kVPINBACapturePending)
+          clearVPINBACaptureUnlocked(state->context);
+      }
       state->watchHandoffRoots.reserve(state->watchHandoffRoots.size() + 1);
+    }
     if (observedRun && root.registrations == 1) {
       std::vector<uint32_t> roots, actors;
       auto status = talos_rt_observe_writers_unlocked(
@@ -22419,11 +22425,6 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
       if (handsOff) {
         auto *context = state->context;
         const uint64_t now = context->schedulerTime;
-        if (state->watchHandoffTime != now) {
-          state->watchHandoffRoots.clear();
-          if (context->vpiNBACapture & kVPINBACapturePending)
-            clearVPINBACaptureUnlocked(context);
-        }
         state->watchHandoffRoots.push_back(root.offset);
         state->watchHandoffTime = now;
         context->vpiNBACapture |= kVPINBACapturePending;

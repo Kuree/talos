@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cinttypes>
 #include <cstdio>
+#include <numeric>
 
 namespace {
 
@@ -128,12 +129,10 @@ void setBit(uint64_t *words, uint32_t bit, bool value) {
     words[bit / 64] &= ~mask;
 }
 
-void adjustOwner(talos_rt_context *context, NativeOwnerRevocationState &state,
-                 uint32_t owner, bool hold, const char *reason) {
+void setOwnerTransferred(talos_rt_context *context,
+                         NativeOwnerRevocationState &state, uint32_t owner,
+                         bool hold, const char *reason) {
   const talos_rt_native_owner_revocation &table = *state.table;
-  uint32_t &holds = state.ownerHolds[owner];
-  if (hold ? holds++ != 0 : --holds != 0)
-    return;
   setBit(table.revoked, owner, hold);
   state.transferredOwners += hold ? 1 : -1;
   for (uint32_t index = table.unit_starts[owner];
@@ -156,7 +155,111 @@ void adjustOwner(talos_rt_context *context, NativeOwnerRevocationState &state,
   std::fputc('\n', stderr);
 }
 
+void adjustOwner(talos_rt_context *context, NativeOwnerRevocationState &state,
+                 uint32_t owner, bool hold, const char *reason) {
+  uint32_t group = state.ownerGroup[owner];
+  uint32_t &holds = state.ownerHolds[group];
+  if (hold ? holds++ != 0 : --holds != 0)
+    return;
+  if (state.groupHasStaging[group])
+    return;
+  // A group can transfer between two Active activations. Keep its source
+  // route through the commit of any private prefix, even if its last
+  // disturbance is removed in this slot.
+  if (hold && state.nextGroupMember[group] != UINT32_MAX &&
+      (context->nativeScheduleCoordinatorRunning ||
+       context->nativeScheduleCoordinatorYielded)) {
+    state.groupHasStaging[group] = true;
+    state.groupsWithStaging.push_back(group);
+    context->vpiNBACapture |= kVPINBACaptureHolding;
+  }
+  for (uint32_t member = group; member != UINT32_MAX;
+       member = state.nextGroupMember[member])
+    setOwnerTransferred(context, state, member, hold, reason);
+}
+
+void buildNBAOwnerGroups(const talos_rt_context *context,
+                         NativeOwnerRevocationState &state) {
+  const auto &table = *state.table;
+  auto &groups = state.ownerGroup;
+  groups.resize(table.owner_count);
+  std::iota(groups.begin(), groups.end(), 0);
+  state.nextGroupMember.assign(table.owner_count, UINT32_MAX);
+  state.groupHasStaging.assign(table.owner_count, false);
+  // An exclusive coordinator and the runtime drain separate queues. Keep
+  // the writers of a shared NBA root on the same route so their updates
+  // retain execution order (IEEE 1800-2023 4.6(b), 10.4.2,
+  // lrm-2023.txt:3833 and 16255-16258).
+  if (!context->nativeSchedulePlan->runtime_yield ||
+      context->nativeScheduleNBARootCount == 0)
+    return;
+  auto representative = [&](uint32_t owner) {
+    while (groups[owner] != owner) {
+      groups[owner] = groups[groups[owner]];
+      owner = groups[owner];
+    }
+    return owner;
+  };
+  std::unordered_map<uint32_t, uint32_t> firstWriter;
+  for (uint32_t index = 0; index != context->nativeScheduleNBARootCount;
+       ++index)
+    firstWriter.try_emplace(context->nativeScheduleNBARoots[index].static_state,
+                            UINT32_MAX);
+  for (uint64_t index = 0; index != table.root_count; ++index) {
+    const auto &row = table.roots[index];
+    if (!(row.flags & TALOS_RT_STATIC_ROOT_WRITE))
+      continue;
+    auto writer = firstWriter.find(row.static_state);
+    if (writer == firstWriter.end())
+      continue;
+    uint32_t &first = writer->second;
+    if (first == UINT32_MAX) {
+      first = row.owner;
+      continue;
+    }
+    uint32_t lhs = representative(first), rhs = representative(row.owner);
+    groups[std::max(lhs, rhs)] = std::min(lhs, rhs);
+  }
+  for (uint32_t owner = 0; owner != table.owner_count; ++owner) {
+    uint32_t group = groups[owner] = representative(owner);
+    if (group != owner) {
+      state.nextGroupMember[owner] = state.nextGroupMember[group];
+      state.nextGroupMember[group] = owner;
+    }
+  }
+  for (const auto &[root, writer] : firstWriter)
+    if (writer != UINT32_MAX && state.nextGroupMember[groups[writer]] != UINT32_MAX)
+      state.nbaRootGroup.emplace(root, groups[writer]);
+  state.groupsWithStaging.reserve(table.owner_count);
+}
+
 } // namespace
+
+bool talos_rt_owner_revocation_holds_nba_unlocked(
+    const talos_rt_context *context, uint32_t root) {
+  const auto *state = context->nativeOwnerRevocation.get();
+  if (!state || state->groupsWithStaging.empty())
+    return false;
+  auto group = state->nbaRootGroup.find(root);
+  return group != state->nbaRootGroup.end() &&
+         state->groupHasStaging[group->second];
+}
+
+void talos_rt_owner_revocation_release_nba_staging_unlocked(
+    talos_rt_context *context) {
+  auto *state = context->nativeOwnerRevocation.get();
+  if (!state)
+    return;
+  for (uint32_t group : state->groupsWithStaging) {
+    state->groupHasStaging[group] = false;
+    if (state->ownerHolds[group] != 0)
+      continue;
+    for (uint32_t member = group; member != UINT32_MAX;
+         member = state->nextGroupMember[member])
+      setOwnerTransferred(context, *state, member, false, "nba-commit");
+  }
+  state->groupsWithStaging.clear();
+}
 
 void talos_rt_owner_revocation_root_changed_unlocked(talos_rt_context *context,
                                                      uint32_t root,
@@ -268,6 +371,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_bind_owner_revocation(
     state->rootHeld.assign(uint64_t{maximumRoot} + 1, 0);
     state->ownerHolds.assign(revocation->owner_count, 0);
     state->unitHolds.assign(revocation->unit_count, 0);
+    buildNBAOwnerGroups(context, *state);
     context->nativeOwnerRevocation = std::move(state);
     // A disturbance that precedes binding transfers its owners now.
     for (uint32_t root = 1; root <= maximumRoot; ++root)

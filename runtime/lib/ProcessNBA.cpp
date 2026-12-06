@@ -8,6 +8,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "DesignBytecodeNets.h"
+#include "OwnerRevocation.h"
 #include "ProcessAllocation.h"
 #include "ProcessContext.h"
 #include "ProcessObservers.h"
@@ -416,6 +417,12 @@ static talos_rt_status schedulerNBA(
     if (watched)
       staticSite =
           UINT64_MAX; // Keep a separate ordered event for each source NBA.
+    if (boundedStatic && delay == 0 && update.execRegion == TALOS_RT_REGION_NBA &&
+        (context->vpiNBACapture & kVPINBACaptureHolding) &&
+        talos_rt_owner_revocation_holds_nba_unlocked(context, staticID)) {
+      update.followsGeneratedStaging = true;
+      staticSite = UINT64_MAX;
+    }
     // IEEE 1800-2023 4.6(b), 10.4.2: a root first watched in this slot may
     // still have updates its generated owners staged before the watch, which
     // the coordinator commits through its publishing barrier. This update
@@ -818,6 +825,7 @@ void releaseNBAsHeldBehindGeneratedStagingUnlocked(talos_rt_context *context) {
   if (!(context->vpiNBACapture & kVPINBACaptureHolding))
     return;
   context->vpiNBACapture &= ~kVPINBACaptureHolding;
+  talos_rt_owner_revocation_release_nba_staging_unlocked(context);
   for (ScheduledNBA &update : context->scheduledNBAs)
     update.followsGeneratedStaging = false;
 }
