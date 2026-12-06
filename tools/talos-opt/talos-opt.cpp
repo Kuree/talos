@@ -57,6 +57,7 @@ int main(int argc, char **argv) {
   talos::registerBytecodeImageTestPass();
   talos::registerClockInferenceAnalysisTestPass();
   talos::registerDPIEffectAnalysisTestPass();
+  talos::registerVPIGateExposureAnalysisTestPass();
   talos::registerClassDispatchAnalysisTestPass();
   talos::registerNativeMethodEligibilityAnalysisTestPass();
   talos::registerBytecodeBootstrapTestPass();

@@ -11,6 +11,7 @@ void registerActivationPhaseAnalysisTestPass();
 void registerBytecodeImageTestPass();
 void registerClockInferenceAnalysisTestPass();
 void registerDPIEffectAnalysisTestPass();
+void registerVPIGateExposureAnalysisTestPass();
 void registerClassDispatchAnalysisTestPass();
 void registerNativeMethodEligibilityAnalysisTestPass();
 void registerBytecodeBootstrapTestPass();

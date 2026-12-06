@@ -22341,6 +22341,17 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
     }
   } rollback{state};
   TALOS_RT_TRY {
+    // Code that publishes the watched bits and then drives a VPI-writable
+    // gate's site in the same activation moves to bytecode first: this
+    // callback may give that gate delays (38.32) between the two.
+    if (talos_rt_vpi_gate_watch_unlocked(state->context, target.selectedOffset,
+                                         target.selectedWidth) != TALOS_RT_OK) {
+      setError(state,
+               "value-change callback could not move the code that drives a "
+               "VPI-writable gate after the watched object to bytecode",
+               vpiSystem);
+      return nullptr;
+    }
     auto &binding = source->changeBinding;
     if (!binding || binding->target.object.offset != target.object.offset ||
         binding->target.selectedOffset != target.selectedOffset ||

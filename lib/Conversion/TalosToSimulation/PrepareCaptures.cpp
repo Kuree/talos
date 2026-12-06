@@ -870,10 +870,25 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
           analysisUnits.resolveDirectCallee(call, semanticSymbols);
       if (target && targets.insert(target).second)
         callEdges[unit.source].push_back(target);
-      for (const PreparedVirtualInterfaceCallee *candidate :
-           analysisUnits.resolveVirtualInterfaceCallees(call))
+      SmallVector<const PreparedVirtualInterfaceCallee *> candidates =
+          analysisUnits.resolveVirtualInterfaceCallees(call);
+      for (const PreparedVirtualInterfaceCallee *candidate : candidates)
         if (targets.insert(candidate->source).second)
           callEdges[unit.source].push_back(candidate->source);
+      // A resolved subroutine runs foreign code only through its own calls,
+      // which the closure below propagates; a built-in system call or method
+      // runs none.
+      auto subroutine =
+          dyn_cast_or_null<semantic::SVSubroutineSymbolOp>(target);
+      bool foreign =
+          call.getIsUserSystemTask() ||
+          (subroutine
+               ? subroutine.getIsDpiImport().value_or(false) &&
+                     subroutine.getIsDpiContext().value_or(false)
+               : !target && candidates.empty() && !call.getIsSystemCall() &&
+                     !call.getIsBuiltinMethod());
+      if (foreign)
+        result.mayRunForeignCode.insert(unit.source);
       auto addRandomizeHook = [&](sim::RandomizeHookAttr hook) {
         auto source =
             hook ? semanticSymbols.find(hook.getSource().getLeafReference())
@@ -1221,6 +1236,9 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
       }
       if (result.mayPublishSchedulerState.contains(source) &&
           result.mayPublishSchedulerState.insert(destination).second)
+        changed = true;
+      if (result.mayRunForeignCode.contains(source) &&
+          result.mayRunForeignCode.insert(destination).second)
         changed = true;
       if (changed)
         enqueue(destination);

@@ -833,6 +833,11 @@ inline constexpr llvm::StringLiteral vpiGateSitesGlobalName =
     "__talos_vpi_gate_sites";
 inline constexpr llvm::StringLiteral vpiGateFunctionsGlobalName =
     "__talos_vpi_gate_functions";
+/// The state ranges each such body publishes before one of its site drives
+/// in the same activation (VPIGateExposureAnalysis). Absent when no body has
+/// any.
+inline constexpr llvm::StringLiteral vpiGateExposuresGlobalName =
+    "__talos_vpi_gate_exposures";
 mlir::LogicalResult
 materializeVPIDelayCells(mlir::ModuleOp module,
                          const NativeStateLayout &stateLayout);

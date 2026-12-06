@@ -10991,6 +10991,13 @@ void TalosSimPreparePass::runOnOperation() {
     sim::set<sim::metadata::VpiDelayCells>(anchor, cells);
     return cells;
   };
+  // The writable gates below need the transitive foreign-code summary. The
+  // delay cells they allocate are not yet descriptors here; no unit names one,
+  // and none starts with the automatic-local prefix the analysis reserves.
+  FailureOr<PreparedCaptures> preparedCaptures = analyzeCodeUnitCaptures(
+      *preparedUnits, descriptors, semanticSymbols, classSources);
+  if (failed(preparedCaptures))
+    return abort();
   llvm::DenseMap<uint64_t, DenseI64ArrayAttr> primitiveDelayCells;
   llvm::DenseMap<uint64_t, FlatSymbolRefAttr> undelayedWritableGates;
   if (preserveVPIMethodBindings) {
@@ -11118,21 +11125,20 @@ void TalosSimPreparePass::runOnOperation() {
       // one VPI cannot write. Once VPI sets its delays (38.32), the runtime
       // keeps them and moves the code holding the gate to its bytecode, which
       // schedules each output change with them (VPIDelaySiteAttr).
-      // A call in a terminal can run foreign code inside the gate's own
-      // evaluation, before its drive: a DPI import (35.5.3,
-      // lrm-2023.txt:64213), a system function's calltf (36.8.3,
-      // lrm-2023.txt:65053), or a value change callback (38.36.1,
-      // lrm-2023.txt:74040) on what the call writes. Only a call can (11.3.6,
-      // lrm-2023.txt:17634 forbids assignments in a gate's expressions). VPI
-      // may give the gate delays there, after the runtime has chosen the code
-      // that runs the evaluation, so that gate reads its delays from cells at
-      // each drive, as a delayed gate does.
-      bool evaluatesCalls = source
-                                ->walk([](semantic::SVCallExpressionOp) {
-                                  return WalkResult::interrupt();
-                                })
-                                .wasInterrupted();
-      if (source.getDelayFs() || evaluatesCalls) {
+      // A call in a terminal that can run foreign code runs it inside the
+      // gate's own evaluation, before its drive: a context import (35.5.3,
+      // lrm-2023.txt:64300) or a user-defined system task's calltf (36.8.3,
+      // lrm-2023.txt:65055), directly or through the subroutines it calls.
+      // Only a call can (11.3.6, lrm-2023.txt:17634 forbids assignments in a
+      // gate's expressions). VPI may give the gate delays there, after the
+      // runtime has chosen the code that runs the evaluation, so that gate
+      // reads its delays from cells at each drive, as a delayed gate does.
+      // Any other call can reach VPI only through a value change callback
+      // (38.36.1, lrm-2023.txt:74040) on design state it writes: the runtime
+      // moves the gate's code to bytecode when such a callback is registered
+      // (VPIGateExposureAnalysis).
+      if (source.getDelayFs() ||
+          preparedCaptures->mayRunForeignCode.contains(source)) {
         auto cells = allocateDelayCells(anchor, unit.source);
         if (failed(cells))
           return abort();
@@ -11165,10 +11171,6 @@ void TalosSimPreparePass::runOnOperation() {
     }
   }
 
-  FailureOr<PreparedCaptures> preparedCaptures = analyzeCodeUnitCaptures(
-      *preparedUnits, descriptors, semanticSymbols, classSources);
-  if (failed(preparedCaptures))
-    return abort();
   if (preserveVPIMethodBindings &&
       failed(materializeProceduralLocals(
           design, *preparedUnits, *preparedCaptures, descriptors, builder)))

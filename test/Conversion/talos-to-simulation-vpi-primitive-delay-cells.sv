@@ -110,14 +110,16 @@ endmodule
 // load the cells as state. Before them it binds the undelayed gates' sites
 // {driver bit offset, width, gate code unit, component, flags} in the order
 // the bytecode stores name them (undelayed, then open_tri's two banks), and
-// the bytecode function of each gate, by code unit.
+// the bytecode function of each gate, by code unit. No gate publishes state
+// before a site drive in one activation: open_tri's low bank leaves the net
+// unresolved, so the exposure table is empty.
 // LLVM: @__talos_vpi_delay_cells = internal constant [6 x i64] [i64 [[C0:[0-9]+]], i64 [[C1:[0-9]+]], i64 [[C2:[0-9]+]], i64 [[C3:[0-9]+]], i64 [[C4:[0-9]+]], i64 [[C5:[0-9]+]]]
 // LLVM: @__talos_vpi_delay_cell_owners = internal constant [8 x i64] [i64 1, i64 {{[0-9]+}}, i64 {{[03]}}, i64 3, i64 1, i64 {{[0-9]+}}, i64 {{[03]}}, i64 3]
 // LLVM-NEXT: @__talos_vpi_gate_sites = internal constant [15 x i64] [i64 {{[0-9]+}}, i64 1, i64 [[U_UNIT:[0-9]+]], i64 0, i64 0, i64 {{[0-9]+}}, i64 1, i64 [[T_UNIT:[0-9]+]], i64 0, i64 0, i64 {{[0-9]+}}, i64 1, i64 [[T_UNIT]], i64 0, i64 0]
 // LLVM-NEXT: @__talos_vpi_gate_functions = internal constant [4 x i64] [i64 [[T_UNIT]], i64 {{[0-9]+}}, i64 [[U_UNIT]], i64 {{[0-9]+}}]
 // LLVM: @__talos_state_initializers_v1 = {{.*}}[i64 {{[0-9]+}}, i64 1, i64 1, i64 0, i64 [[C1]], i64 2, i64 1, i64 0, i64 {{[0-9]+}}, i64 1, i64 1, i64 0, i64 [[C3]], i64 1, i64 1, i64 0, i64 {{[0-9]+}}, i64 1, i64 1, i64 0, i64 [[C5]], i64 2, i64 1, i64 0,
 // LLVM: call i32 @talos_rt_v1_native_state_initialize(
-// LLVM: call i32 @talos_rt_v1_vpi_bind_gate_sites(ptr %{{.*}}, ptr @__talos_vpi_gate_sites, i64 3, ptr @__talos_vpi_gate_functions, i64 2)
+// LLVM: call i32 @talos_rt_v1_vpi_bind_gate_sites(ptr %{{.*}}, ptr @__talos_vpi_gate_sites, i64 3, ptr @__talos_vpi_gate_functions, i64 2, ptr null, i64 0)
 // LLVM: call i32 @talos_rt_v1_vpi_bind_delay_cells(ptr %{{.*}}, ptr @__talos_vpi_delay_cells, i64 6, ptr @__talos_vpi_delay_cell_owners, i64 2)
 // LLVM-NOT: @__talos_vpi_delay_cells
 

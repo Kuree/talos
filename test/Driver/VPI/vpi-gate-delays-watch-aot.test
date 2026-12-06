@@ -1,0 +1,11 @@
+// REQUIRES: native-elf
+// RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi-gate-delays-watch.c -I%resource_dir/include -o %t.plugin.so
+// RUN: talos --std=1800-2023 --top=top --vpi=full -O1 --native-scheduler=aot %S/vpi-gate-delays-watch.sv %t.plugin.so -o %t.sim
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.sim > %t.out 2> %t.diag
+// RUN: FileCheck %S/vpi-gate-delays-watch.sv < %t.out
+// RUN: FileCheck %s < %t.diag
+
+// The AOT plan runs every actor through the runtime's tier selection, so the
+// watch moving the kernel's actor to bytecode is enough: the plan stays
+// installed and produces the transitions vpi-gate-delays-watch.sv checks.
+// CHECK: talos-vpi-gate-delays sites=2 written=1 route=pin moved_functions=1 moved_processes=1 site_stores=2 deoptimized=0

@@ -2755,6 +2755,9 @@ struct VPIGateDelayState {
   // Whether generated plan code drives a gate VPI gave delays
   // (TALOS_RT_VPI_GATE_SITE_PLAN_CODE).
   bool planCode = false;
+  // The sorted bytecode functions the runtime moved to bytecode: those that
+  // drive a gate VPI gave delays, and those that publish watched state before
+  // a site drive (talos_rt_vpi_gate_watch_unlocked).
   std::vector<uint32_t> bytecodeFunctions;
   // The tokens of the processes moved to bytecode and the drives the
   // written sites scheduled, for diagnostics.
@@ -3681,13 +3684,16 @@ struct talos_rt_context {
   // Whether a static root belongs to a root of that capture. Set by VPI when
   // it arms one, so the scheduler links no VPI code for it.
   bool (*vpiNBAHandoffRoot)(const talos_rt_context *, uint32_t) = nullptr;
-  // The generated --vpi=full gate-site table
+  // The generated --vpi=full gate site, function and exposure tables
   // (talos_rt_v1_vpi_bind_gate_sites), owned by the generated module, and
-  // the delays VPI gave those gates (null until the first such put).
+  // the delays VPI gave those gates and the code moved to bytecode (null
+  // until the first such put or exposed watch).
   const uint64_t *vpiGateSites = nullptr;
   uint64_t vpiGateSiteCount = 0;
   const uint64_t *vpiGateFunctions = nullptr;
   uint64_t vpiGateFunctionCount = 0;
+  const uint64_t *vpiGateExposures = nullptr;
+  uint64_t vpiGateExposureCount = 0;
   std::unique_ptr<VPIGateDelayState> vpiGateDelays;
   // A native plan that cannot run one actor on bytecode by itself leaves for
   // the runtime scheduler at its next boundary (talos_rt_v1_scheduler_run_aot,

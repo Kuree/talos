@@ -28,6 +28,7 @@ add_mlir_library(TalosAnalysisTestPasses
   ModuleTestPasses.cpp
   NativeBackendTestPipeline.cpp
   ValueInterfacesTestPass.cpp
+  VPIGateExposureAnalysisTestPass.cpp
 
   EXCLUDE_FROM_LIBMLIR
   DISABLE_INSTALL

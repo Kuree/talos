@@ -8659,8 +8659,9 @@ static talos_rt_status executeSelectedDescriptor(
              std::binary_search(scheduled.bytecodeContinuations.begin(),
                                 scheduled.bytecodeContinuations.end(),
                                 selected->continuation)) {
-    // A process VPI moved to bytecode (VPIGateDelays.cpp); before VPI gives
-    // a gate delays, no process has moved.
+    // A process VPI moved to bytecode (VPIGateDelays.cpp); until VPI gives
+    // a gate delays or watches what such a process publishes before a gate
+    // drive, none has moved.
     tier = TALOS_RT_TIER_BYTECODE;
   }
   if (tier != TALOS_RT_TIER_NATIVE && tier != TALOS_RT_TIER_BYTECODE)

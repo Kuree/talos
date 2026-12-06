@@ -3,6 +3,7 @@
 #include "SimulationToLLVMCoroutinePrivate.h"
 #include "talos/Analysis/ActivationMemoryAnalysis.h"
 #include "talos/Analysis/NativeStorageLayout.h"
+#include "talos/Analysis/VPIGateExposureAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Runtime/RuntimeDialect.h"
 #include "talos/Dialect/Schedule/EvalRoles.h"
@@ -397,21 +398,95 @@ materializeVPIGateSites(ModuleOp module, sim::SimDesignOp design,
       [&](sim::SimSpawnOp spawn) { spawned.insert(spawn.getCallee()); });
   SmallVector<uint64_t> siteFlags(table->sites.size(), 0);
   SmallVector<std::array<uint64_t, 2>> functions;
+  SmallVector<std::pair<sim::SimFuncOp, uint64_t>> runtimeBodies;
   for (auto [site, function] : table->drives) {
     if (!spawned.contains(function.getSymName()) &&
         schedule::bitEnumContainsAny(schedule::getEvalRoles(function),
                                      planCode))
       siteFlags[site] |= TALOS_RT_VPI_GATE_SITE_PLAN_CODE;
-    else if (auto index = runtime::get<runtime::BytecodeFunction>(function))
+    else if (auto index = runtime::get<runtime::BytecodeFunction>(function)) {
       functions.push_back(
           {table->sites[site].codeUnit, index.getValue().getZExtValue()});
-    else
+      runtimeBodies.push_back({function, index.getValue().getZExtValue()});
+    } else
       return function.emitOpError("drives a VPI-writable gate's output but "
                                   "has no bytecode body");
   }
   llvm::sort(functions);
   functions.erase(std::unique(functions.begin(), functions.end()),
                   functions.end());
+  // IEEE 1800-2023 38.36.1: a value change callback on what a body publishes
+  // before one of its site drives, in the same activation, may give the gate
+  // delays (38.32) that drive must use. The runtime moves such a body to
+  // bytecode once a callback watches state its exposed ranges overlap. Plan
+  // code needs no rows: a watch transfers the owners that write the watched
+  // state to their source processes (OwnerRevocation.cpp).
+  llvm::sort(runtimeBodies, [](const auto &lhs, const auto &rhs) {
+    return lhs.second < rhs.second;
+  });
+  runtimeBodies.erase(std::unique(runtimeBodies.begin(), runtimeBodies.end()),
+                      runtimeBodies.end());
+  analysis::VPIGateExposureAnalysis exposureAnalysis(design);
+  SmallVector<std::array<uint64_t, 3>> exposures;
+  for (auto [function, bytecode] : runtimeBodies) {
+    FailureOr<analysis::VPIGateExposure> exposure =
+        exposureAnalysis.analyze(function);
+    if (failed(exposure))
+      return failure();
+    SmallVector<std::pair<uint64_t, uint64_t>> bits;
+    bool unknown = exposure->unknown;
+    for (const auto &range : exposure->ranges) {
+      if (range.resource == schedule::ComputeResourceKind::Storage) {
+        auto offset = stateLayout.storageOffsets.find(range.descriptor);
+        if (offset == stateLayout.storageOffsets.end()) {
+          unknown = true;
+          continue;
+        }
+        bits.push_back({offset->second + range.low, range.width});
+        continue;
+      }
+      // A net bit changes every net bit connected to it (port collapsing).
+      for (uint64_t bit = range.low; bit != range.low + range.width; ++bit) {
+        std::pair<uint64_t, uint64_t> netBit{range.descriptor, bit};
+        auto canonical = stateLayout.connectivityCanonical.find(netBit);
+        auto component =
+            canonical == stateLayout.connectivityCanonical.end()
+                ? stateLayout.connectivityComponents.end()
+                : stateLayout.connectivityComponents.find(canonical->second);
+        SmallVector<std::pair<uint64_t, uint64_t>, 1> members{netBit};
+        if (component != stateLayout.connectivityComponents.end()) {
+          members.clear();
+          for (const analysis::NetBit &member : component->second)
+            members.push_back({member.net, member.offset});
+        }
+        for (auto [net, memberBit] : members) {
+          auto offset = stateLayout.netOffsets.find(net);
+          if (offset == stateLayout.netOffsets.end())
+            unknown = true;
+          else
+            bits.push_back({offset->second + memberBit, 1});
+        }
+      }
+    }
+    if (unknown)
+      bits.assign({{0, stateLayout.bitCount}});
+    llvm::sort(bits);
+    std::optional<std::pair<uint64_t, uint64_t>> pending;
+    for (auto [offset, width] : bits) {
+      if (pending && offset <= pending->first + pending->second) {
+        pending->second =
+            std::max(pending->first + pending->second, offset + width) -
+            pending->first;
+        continue;
+      }
+      if (pending)
+        exposures.push_back({pending->first, pending->second, bytecode});
+      pending = {offset, width};
+    }
+    if (pending)
+      exposures.push_back({pending->first, pending->second, bytecode});
+  }
+  llvm::sort(exposures);
   llvm::DenseMap<uint64_t, const NativeStateLayout::Driver *> drivers;
   for (const auto &driver : stateLayout.driverLayouts)
     drivers[driver.id] = &driver;
@@ -431,19 +506,31 @@ materializeVPIGateSites(ModuleOp module, sim::SimDesignOp design,
         {driver->offset, driver->width, site.codeUnit, site.component, flags});
   }
   static_assert(TALOS_RT_VPI_GATE_SITE_WORDS == 5 &&
-                    TALOS_RT_VPI_GATE_FUNCTION_WORDS == 2,
-                "gate tables are {offset, width, code unit, component, flags} "
-                "and {code unit, function}");
-  SmallVector<uint64_t> siteWords, functionWords;
+                    TALOS_RT_VPI_GATE_FUNCTION_WORDS == 2 &&
+                    TALOS_RT_VPI_GATE_EXPOSURE_WORDS == 4,
+                "gate tables are {offset, width, code unit, component, flags}, "
+                "{code unit, function} and {offset, width, function, reach}");
+  SmallVector<uint64_t> siteWords, functionWords, exposureWords;
   for (const auto &site : sites)
     llvm::append_range(siteWords, site);
   for (const auto &function : functions)
     llvm::append_range(functionWords, function);
+  // Each exposure record also holds the furthest end of the records up to
+  // it, so the runtime finds those overlapping a watch with one search.
+  uint64_t reach = 0;
+  for (const auto &[offset, width, function] : exposures) {
+    reach = std::max(reach, offset + width);
+    llvm::append_range(exposureWords,
+                       ArrayRef<uint64_t>{offset, width, function, reach});
+  }
   OpBuilder builder(module.getContext());
   builder.setInsertionPointToStart(module.getBody());
   createI64Table(builder, design.getLoc(), vpiGateSitesGlobalName, siteWords);
   createI64Table(builder, design.getLoc(), vpiGateFunctionsGlobalName,
                  functionWords);
+  if (!exposureWords.empty())
+    createI64Table(builder, design.getLoc(), vpiGateExposuresGlobalName,
+                   exposureWords);
   return success();
 }
 

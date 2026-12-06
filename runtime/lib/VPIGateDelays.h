@@ -14,9 +14,18 @@ talos_rt_status
 talos_rt_vpi_gate_set_delays_unlocked(talos_rt_context *context,
                                       uint64_t codeUnit,
                                       const std::array<uint64_t, 3> &delays);
+// A value change callback is about to watch state bits [offset, offset +
+// width). Move to bytecode the bodies that publish any of them before a site
+// drive in the same activation (the exposure records of
+// talos_rt_v1_vpi_bind_gate_sites): the callback may give that site's gate
+// delays (IEEE 1800-2023 38.36.1, 38.32), which only bytecode checks at each
+// drive. Changes nothing unless it returns OK.
+talos_rt_status talos_rt_vpi_gate_watch_unlocked(talos_rt_context *context,
+                                                 uint64_t offset,
+                                                 uint64_t width);
 // Move a process just scheduled, or just bound to its AOT actor slot, to
-// bytecode when its body drives a gate VPI gave delays. Until VPI gives one
-// delays, the scheduler pays a load.
+// bytecode when its body is one the runtime moved. Until it moves one, the
+// scheduler pays a load.
 talos_rt_status
 talos_rt_vpi_gate_bind_moved_process_unlocked(talos_rt_context *context,
                                               ScheduledProcess &scheduled);

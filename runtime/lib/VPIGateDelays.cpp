@@ -22,6 +22,15 @@
 // single actor, so it deoptimizes to the runtime scheduler at its next
 // boundary.
 //
+// A value change callback runs after the change (38.36.1, lrm-2023.txt:74046);
+// the runtime calls it at the publication, while the publishing code still
+// runs. If generated code publishes a change and then reaches a site drive in
+// the same activation, a callback on that change may give the site's gate
+// delays before the drive. When a callback starts to watch such state, the
+// bodies that publish it that way (their exposure records) move to bytecode
+// as well, before they next run. Plan code needs no records: the watch hands
+// the owners that write the watched state to their source processes.
+//
 //===----------------------------------------------------------------------===//
 
 #include "VPIGateDelays.h"
@@ -185,6 +194,70 @@ bool routesSingleActors(const talos_rt_context *context) {
 
 } // namespace
 
+talos_rt_status talos_rt_vpi_gate_watch_unlocked(talos_rt_context *context,
+                                                 uint64_t offset,
+                                                 uint64_t width) {
+  if (!context->vpiGateExposureCount || !width)
+    return TALOS_RT_OK;
+  if (offset > UINT64_MAX - width)
+    return TALOS_RT_INVALID_ARGUMENT;
+  // The records before the first that starts at or after the watch's end,
+  // back to the last whose reach (the furthest end up to it) passes its
+  // start, are those that can overlap it.
+  constexpr uint64_t words = TALOS_RT_VPI_GATE_EXPOSURE_WORDS;
+  const uint64_t *records = context->vpiGateExposures;
+  uint64_t end = offset + width;
+  uint64_t low = 0, high = context->vpiGateExposureCount;
+  while (low != high) {
+    uint64_t middle = low + (high - low) / 2;
+    if (records[middle * words] < end)
+      low = middle + 1;
+    else
+      high = middle;
+  }
+  std::unique_ptr<VPIGateDelayState> fresh;
+  if (!context->vpiGateDelays) {
+    fresh = std::make_unique<VPIGateDelayState>();
+    fresh->writtenSites.assign(context->vpiGateSiteCount, 0);
+  }
+  VPIGateDelayState &gates = fresh ? *fresh : *context->vpiGateDelays;
+  std::vector<uint32_t> functions = gates.bytecodeFunctions, added;
+  for (uint64_t index = low; index-- != 0;) {
+    const uint64_t *record = records + index * words;
+    if (record[3] <= offset)
+      break;
+    if (record[0] + record[1] <= offset)
+      continue;
+    auto function = static_cast<uint32_t>(record[2]);
+    auto position =
+        std::lower_bound(functions.begin(), functions.end(), function);
+    if (position != functions.end() && *position == function)
+      continue;
+    functions.insert(position, function);
+    added.insert(std::lower_bound(added.begin(), added.end(), function),
+                 function);
+  }
+  if (added.empty())
+    return TALOS_RT_OK;
+  std::vector<ProcessMove> moves;
+  for (ScheduledProcess &scheduled : context->scheduledProcesses)
+    if (scheduled.instance)
+      if (talos_rt_status status =
+              prepareMove(context, added, scheduled, moves);
+          status != TALOS_RT_OK)
+        return status;
+  std::unordered_set<uint64_t> processes = gates.movedProcesses;
+  for (const ProcessMove &move : moves)
+    processes.insert(move.scheduled->token);
+  // Publish without allocating.
+  if (fresh)
+    context->vpiGateDelays = std::move(fresh);
+  gates.bytecodeFunctions.swap(functions);
+  gates.movedProcesses.swap(processes);
+  commitMoves(moves);
+  return TALOS_RT_OK;
+}
+
 talos_rt_status
 talos_rt_vpi_gate_bind_moved_process_unlocked(talos_rt_context *context,
                                               ScheduledProcess &scheduled) {
@@ -231,8 +304,8 @@ void talos_rt_vpi_gate_report_unlocked(const talos_rt_context *context) {
                "deoptimized=%d\n",
                static_cast<unsigned long long>(context->vpiGateSiteCount),
                written ? gates->delays.size() : 0, route,
-               written ? gates->bytecodeFunctions.size() : 0,
-               written ? gates->movedProcesses.size() : 0,
+               gates ? gates->bytecodeFunctions.size() : 0,
+               gates ? gates->movedProcesses.size() : 0,
                static_cast<unsigned long long>(written ? gates->siteStores : 0),
                context->nativeScheduleDeoptimized ? 1 : 0);
 }
@@ -328,11 +401,13 @@ talos_rt_vpi_gate_set_delays_unlocked(talos_rt_context *context,
 
 extern "C" talos_rt_status talos_rt_v1_vpi_bind_gate_sites(
     talos_rt_context *context, const uint64_t *sites, uint64_t siteCount,
-    const uint64_t *functions, uint64_t functionCount) {
+    const uint64_t *functions, uint64_t functionCount,
+    const uint64_t *exposures, uint64_t exposureCount) {
   if (!context || !context->execution || !siteCount || !sites ||
-      !functionCount || !functions ||
+      !functionCount || !functions || (exposureCount && !exposures) ||
       siteCount > UINT64_MAX / TALOS_RT_VPI_GATE_SITE_WORDS ||
-      functionCount > UINT64_MAX / TALOS_RT_VPI_GATE_FUNCTION_WORDS)
+      functionCount > UINT64_MAX / TALOS_RT_VPI_GATE_FUNCTION_WORDS ||
+      exposureCount > UINT64_MAX / TALOS_RT_VPI_GATE_EXPOSURE_WORDS)
     return TALOS_RT_INVALID_ARGUMENT;
   // Sites are driver ranges inside the state, and function records are
   // ordered and name every gate a site belongs to, so vpi_put_delays can
@@ -356,6 +431,20 @@ extern "C" talos_rt_status talos_rt_v1_vpi_bind_gate_sites(
         std::make_pair(record[0], record[1]))
       return TALOS_RT_INVALID_ARGUMENT;
   }
+  // Exposures are nonempty state ranges in offset order, each carrying the
+  // furthest end so far, which the watch search relies on.
+  uint64_t reach = 0;
+  for (uint64_t index = 0; index != exposureCount; ++index) {
+    const uint64_t *record =
+        exposures + index * TALOS_RT_VPI_GATE_EXPOSURE_WORDS;
+    if (record[1] == 0 || record[0] > stateBits ||
+        record[1] > stateBits - record[0] || record[2] > UINT32_MAX ||
+        (index && record[0] < record[-TALOS_RT_VPI_GATE_EXPOSURE_WORDS]))
+      return TALOS_RT_INVALID_ARGUMENT;
+    reach = std::max(reach, record[0] + record[1]);
+    if (record[3] != reach)
+      return TALOS_RT_INVALID_ARGUMENT;
+  }
   ContextTransaction transaction(context);
   ContextMutexLock lock(context);
   if (context->vpiGateSites)
@@ -375,5 +464,7 @@ extern "C" talos_rt_status talos_rt_v1_vpi_bind_gate_sites(
       return TALOS_RT_INVALID_ARGUMENT;
     }
   }
+  context->vpiGateExposures = exposures;
+  context->vpiGateExposureCount = exposureCount;
   return TALOS_RT_OK;
 }

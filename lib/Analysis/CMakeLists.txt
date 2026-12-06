@@ -36,6 +36,7 @@ add_mlir_library(TalosSimulationAnalysis
   NativeStorageLayout.cpp
   NetConnectivityAnalysis.cpp
   DPIEffectAnalysis.cpp
+  VPIGateExposureAnalysis.cpp
   PrivateStorageAnalysis.cpp
   SimulationCopyProcessAnalysis.cpp
   SimulationEffectAnalysis.cpp

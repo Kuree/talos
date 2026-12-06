@@ -268,7 +268,8 @@ struct DelayCellFixture {
               target, gateSites.data(),
               gateSites.size() / TALOS_RT_VPI_GATE_SITE_WORDS,
               gateFunctions.data(),
-              gateFunctions.size() / TALOS_RT_VPI_GATE_FUNCTION_WORDS);
+              gateFunctions.size() / TALOS_RT_VPI_GATE_FUNCTION_WORDS, nullptr,
+              0);
           status != TALOS_RT_OK)
         return status;
     return bind(target);

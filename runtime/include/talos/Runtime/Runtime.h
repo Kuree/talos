@@ -3622,17 +3622,25 @@ talos_rt_status talos_rt_v1_vpi_bind_delay_cells(talos_rt_context *context,
 // unit, inertial site component, flags} per output driver, in the site order
 // the bytecode stores name, and one record {gate actor code unit, bytecode
 // function} per bytecode body that drives the gate, ordered by code unit and
-// then function. Both arrays belong to the caller and must outlive the
-// context.
-enum { TALOS_RT_VPI_GATE_SITE_WORDS = 5, TALOS_RT_VPI_GATE_FUNCTION_WORDS = 2 };
+// then function. A value change callback on state such a body publishes
+// before one of its site drives, in the same activation, may give that gate
+// delays (38.36.1, 38.32), so the runtime moves the body to bytecode once a
+// callback watches that state: one exposure record {state bit offset, bit
+// width, bytecode function, the largest end of the records up to this one}
+// per such range, ordered by offset, width and function. The exposures may
+// be empty. All arrays belong to the caller and must outlive the context.
+enum {
+  TALOS_RT_VPI_GATE_SITE_WORDS = 5,
+  TALOS_RT_VPI_GATE_FUNCTION_WORDS = 2,
+  TALOS_RT_VPI_GATE_EXPOSURE_WORDS = 4
+};
 // Generated plan code (a fused kernel or eval body) also drives the site, so
 // a native plan that runs it must leave it once the gate has delays.
 #define TALOS_RT_VPI_GATE_SITE_PLAN_CODE UINT64_C(1)
-talos_rt_status talos_rt_v1_vpi_bind_gate_sites(talos_rt_context *context,
-                                                const uint64_t *sites,
-                                                uint64_t site_count,
-                                                const uint64_t *functions,
-                                                uint64_t function_count);
+talos_rt_status talos_rt_v1_vpi_bind_gate_sites(
+    talos_rt_context *context, const uint64_t *sites, uint64_t site_count,
+    const uint64_t *functions, uint64_t function_count,
+    const uint64_t *exposures, uint64_t exposure_count);
 
 // Complete elaboration, enter time zero, and finish simulation respectively.
 // These are cold lifecycle boundaries; they never add scheduler polling.

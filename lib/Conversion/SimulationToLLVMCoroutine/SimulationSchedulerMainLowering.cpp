@@ -404,6 +404,15 @@ LogicalResult makeSchedulerMain(ModuleOp module,
     auto count = [](LLVM::GlobalOp global) {
       return cast<LLVM::LLVMArrayType>(global.getGlobalType()).getNumElements();
     };
+    auto exposures =
+        module.lookupSymbol<LLVM::GlobalOp>(vpiGateExposuresGlobalName);
+    Value exposureTable =
+        exposures ? LLVM::AddressOfOp::create(builder, location, exposures)
+                        .getResult()
+                  : LLVM::ZeroOp::create(
+                        builder, location,
+                        LLVM::LLVMPointerType::get(builder.getContext()))
+                        .getResult();
     Value status =
         LLVM::CallOp::create(
             builder, location, TypeRange{i32},
@@ -417,7 +426,12 @@ LogicalResult makeSchedulerMain(ModuleOp module,
                 LLVM::AddressOfOp::create(builder, location, functions),
                 llvmConstant(builder, location, i64,
                              count(functions) /
-                                 TALOS_RT_VPI_GATE_FUNCTION_WORDS)})
+                                 TALOS_RT_VPI_GATE_FUNCTION_WORDS),
+                exposureTable,
+                llvmConstant(builder, location, i64,
+                             exposures ? count(exposures) /
+                                             TALOS_RT_VPI_GATE_EXPOSURE_WORDS
+                                       : 0)})
             .getResult();
     LLVM::CallOp::create(
         builder, location, TypeRange{},
