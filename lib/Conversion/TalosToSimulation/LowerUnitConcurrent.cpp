@@ -3968,13 +3968,13 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         else
           nestedLocalInstances.push_back(instance);
       });
-  // IEEE 1800-2023 16.11: subroutine calls attached to a sequence match run
-  // once per matching attempt, which the per-attempt monitor of assertion
-  // locals provides even when the property declares no local.
+  // Match calls run once per matching attempt (IEEE 1800-2023 16.11,
+  // LRM 28568–28571). The one-shot expect monitor owns its only attempt.
+  // A concurrent property uses the per-attempt monitor even without locals.
   bool matchItems = false;
   children[prefix]->walk(
       [&](semantic::SVSequenceWithMatchExprOp) { matchItems = true; });
-  bool localMonitor = localInstance || matchItems;
+  bool localMonitor = localInstance || (matchItems && !expectMonitor);
 
   Operation *property = unwrapAssertionInstance(children[prefix]);
   if (!property)
@@ -5127,7 +5127,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                   "guaranteed empty antecedent without first_match, case "
                   "guards, or match items",
            failure();
-  if (implication && !localMonitor &&
+  if (implication && !localMonitor && !expectMonitor &&
       (hasMatchItems(antecedentSequence) ||
        llvm::any_of(antecedentAlternatives, hasMatchItems)))
     return emitError(getSemanticLocation(implication))
@@ -5324,13 +5324,15 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         builder.getStringAttr(
             semantic::stringifySVAssertionAbortAction(abort.getAction())));
   }
-  if (branchingSequence && (localInstance || implication ||
-                            (expectMonitor && !expectBoundedBranching)))
+  if (expectMonitor && branchingSequence && !expectBoundedBranching)
+    return emitError(getSemanticLocation(property))
+               << "branching expect requires at most one outer first_match "
+                  "and does not support match items",
+           failure();
+  if (branchingSequence && (localInstance || implication))
     return emitError(getSemanticLocation(property))
                << "branching bounded sequences currently require a "
-                  "concurrent directive without locals or implication, or "
-                  "an expect statement with at most one outer first_match "
-                  "and no match items",
+                  "concurrent directive without locals or implication",
            failure();
   if (endStrength && (implication || hasPersistentUntil || hasPersistentUnary ||
                       coverSequence))
@@ -5362,14 +5364,261 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                << "branching bounded sequences do not yet support match "
                   "items",
            failure();
-  if (!localMonitor &&
-      llvm::any_of(sequence.ages, [](const FixedSequenceAge &age) {
-        return !age.matchItems.empty();
-      }))
+  if (!localMonitor && !expectMonitor && hasMatchItems(sequence))
     return emitError(getSemanticLocation(property))
                << "assertion match items require a supported local-variable "
                   "assertion instance",
            failure();
+
+  struct OutlinedMatchCall {
+    sim::SimFuncOp function;
+    SmallVector<Value> captures;
+    Location location;
+  };
+  auto scheduleMatchCalls =
+      [&](ArrayRef<OutlinedMatchCall> calls, uint64_t node) -> LogicalResult {
+    if (calls.empty())
+      return success();
+    if (calls.size() == 1) {
+      sim::SimSpawnOp::create(
+          builder, calls.front().location,
+          cast<StringAttr>(calls.front().function->getAttr(
+              SymbolTable::getSymbolAttrName())),
+          calls.front().captures, ArrayAttr{}, ArrayAttr{});
+      return success();
+    }
+
+    // IEEE 1800-2023 16.11 (LRM 28568–28571) requires endpoint calls to run
+    // in source order, while assertion evaluation itself does not wait for
+    // them. A detached coordinator serializes the outlined Reactive calls.
+    Value context = calls.front().captures.front();
+    SmallVector<Type> inputs{context.getType()};
+    SmallVector<Value> captures{context};
+    SmallVector<DictionaryAttr> argumentAttrs{
+        captureMetadata(builder, sim::CaptureKind::Context)};
+    SmallVector<unsigned> callArgumentStarts;
+    for (const OutlinedMatchCall &call : calls) {
+      assert(!call.captures.empty() && call.captures.front() == context &&
+             "match-call actors must share their monitor context");
+      callArgumentStarts.push_back(inputs.size());
+      for (Value capture : ArrayRef(call.captures).drop_front()) {
+        inputs.push_back(capture.getType());
+        captures.push_back(capture);
+        DictionaryAttr baseMetadata =
+            captureMetadata(builder, sim::CaptureKind::Formal);
+        SmallVector<NamedAttribute> metadata(baseMetadata.begin(),
+                                             baseMetadata.end());
+        if (isa<sim::RefType>(capture.getType()))
+          metadata.push_back(
+              sim::named<sim::metadata::AutomaticReferenceCapture>(
+                  builder.getUnitAttr()));
+        argumentAttrs.push_back(builder.getDictionaryAttr(metadata));
+      }
+    }
+
+    uint64_t occurrence = nextForkOrdinal++;
+    std::string identity =
+        (function.getSymName() + ".$concurrent_match_chain." + Twine(node) +
+         "." + Twine(occurrence))
+            .str();
+    uint64_t codeUnitID = stableCodeUnitID(identity);
+    uint64_t parentID = function.getCodeUnitId().value_or(0);
+    uint64_t scopeID = 0;
+    std::string parentHierarchy = function.getSymName().str();
+    auto design = function->getParentOfType<sim::SimDesignOp>();
+    if (!design)
+      return function.emitError(
+          "ordered assertion match calls require a simulation design");
+    for (sim::SimCodeUnitDeclOp declaration :
+         design.getBody().front().getOps<sim::SimCodeUnitDeclOp>()) {
+      if (declaration.getId() != parentID)
+        continue;
+      scopeID = declaration.getScopeId();
+      parentHierarchy = declaration.getHierarchicalName().str();
+      break;
+    }
+    std::string hierarchy = (Twine(parentHierarchy) +
+                             ".$concurrent_match_chain." + Twine(occurrence))
+                                .str();
+
+    OpBuilder outlineBuilder(function);
+    outlineBuilder.setInsertionPoint(function);
+    sim::SimCodeUnitDeclOp::create(
+        outlineBuilder, calls.front().location, codeUnitID, scopeID,
+        sim::EntryKind::Fork, outlineBuilder.getStringAttr(hierarchy),
+        outlineBuilder.getStringAttr("ordered assertion match calls"),
+        outlineBuilder.getUnitAttr());
+    SmallVector<NamedAttribute> attributes{
+        outlineBuilder.getNamedAttr(
+            "code_unit_id", outlineBuilder.getI64IntegerAttr(codeUnitID)),
+        outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
+        outlineBuilder.getNamedAttr(
+            "home_region",
+            sim::EventRegionAttr::get(function.getContext(),
+                                      sim::EventRegion::Reactive)),
+        outlineBuilder.getNamedAttr(
+            "domain",
+            sim::ExecutionDomainAttr::get(function.getContext(),
+                                          sim::ExecutionDomain::Design)),
+        sim::named<sim::metadata::HierarchicalName>(
+            outlineBuilder.getStringAttr(hierarchy)),
+        sim::named<sim::metadata::ConcurrentMatchCallChain>(
+            outlineBuilder.getUnitAttr()),
+        ::talos::schedule::named<::talos::schedule::Field::DetachedControls>(
+            outlineBuilder.getUnitAttr()),
+    };
+    auto coordinator = sim::SimFuncOp::create(
+        outlineBuilder, calls.front().location,
+        (function.getSymName() + ".$concurrent_match_chain." +
+         Twine(occurrence))
+            .str(),
+        FunctionType::get(function.getContext(), inputs, TypeRange{}),
+        sim::EntryKind::Fork, attributes, argumentAttrs);
+    SymbolTable::setSymbolVisibility(coordinator,
+                                     SymbolTable::Visibility::Private);
+
+    Block *currentCall = &coordinator.getBody().front();
+    for (auto [index, call] : llvm::enumerate(calls)) {
+      OpBuilder callBuilder = OpBuilder::atBlockEnd(currentCall);
+      SmallVector<Value> operands{coordinator.getArgument(0)};
+      unsigned start = callArgumentStarts[index];
+      unsigned count = call.captures.size() - 1;
+      llvm::append_range(operands,
+                         coordinator.getArguments().slice(start, count));
+      Value process =
+          sim::SimSpawnOp::create(callBuilder, call.location,
+                                  cast<StringAttr>(call.function->getAttr(
+                                      SymbolTable::getSymbolAttrName())),
+                                  operands, ArrayAttr{}, ArrayAttr{});
+      if (index + 1 == calls.size()) {
+        sim::SimReturnOp::create(callBuilder, call.location, ValueRange{});
+        break;
+      }
+      Block *nextCall = new Block();
+      coordinator.getBody().push_back(nextCall);
+      sim::SimSuspendAwaitOp::create(
+          callBuilder, call.location, process, ValueRange{},
+          schedule::ContinuationSiteAttr{},
+          sim::EventRegionAttr::get(function.getContext(),
+                                    sim::EventRegion::Reactive),
+          nextCall);
+      currentCall = nextCall;
+    }
+    sim::mark<sim::metadata::Lowered>(coordinator);
+    sim::SimSpawnOp::create(builder, calls.front().location,
+                            coordinator.getSymNameAttr(), captures,
+                            ArrayAttr{}, ArrayAttr{});
+    return success();
+  };
+  auto outlineSampledMatchCall =
+      [&](semantic::SVCallExpressionOp call, uint64_t node,
+          llvm::function_ref<bool(StringRef)> isLocal)
+      -> FailureOr<OutlinedMatchCall> {
+    Operation *item = call.getOperation();
+    if (call.getHasOutputArguments() || call.getHasThisClass())
+      return emitError(getSemanticLocation(item))
+                 << "bounded assertion match calls require value-only "
+                    "arguments and no implicit receiver",
+             failure();
+    SmallVector<std::pair<Operation *, Value>> sampledArguments;
+    for (Operation *argument : getChildren(call)) {
+      bool usesNonlocalValue = false;
+      bool hasUnsupportedEvaluation = false;
+      bool hasUnsampledStorage = false;
+      argument->walk([&](Operation *nested) {
+        if (isa<semantic::SVCallExpressionOp,
+                semantic::SVAssignmentExpressionOp>(nested))
+          hasUnsupportedEvaluation = true;
+        if (auto unary =
+                dyn_cast<semantic::SVUnaryExpressionOp>(nested)) {
+          semantic::SVUnaryOperator kind = unary.getOperatorKind();
+          hasUnsupportedEvaluation |=
+              kind == semantic::SVUnaryOperator::Preincrement ||
+              kind == semantic::SVUnaryOperator::Predecrement ||
+              kind == semantic::SVUnaryOperator::Postincrement ||
+              kind == semantic::SVUnaryOperator::Postdecrement;
+        }
+        StringRef path;
+        if (auto named =
+                dyn_cast<semantic::SVNamedValueExpressionOp>(nested)) {
+          path = named.getReferencedPath();
+          if (sim::has<sim::metadata::ClassField>(named))
+            hasUnsupportedEvaluation = true;
+        } else if (auto hierarchical = dyn_cast<
+                       semantic::SVHierarchicalValueExpressionOp>(
+                       nested)) {
+          path = hierarchical.getReferencedPath();
+        } else if (auto member =
+                       dyn_cast<semantic::SVMemberAccessExpressionOp>(
+                           nested)) {
+          path = member.getReferencedPath();
+          if (sim::has<sim::metadata::ClassField>(member))
+            hasUnsupportedEvaluation = true;
+        }
+        bool nonlocal = !path.empty() && !isLocal(path);
+        usesNonlocalValue |= nonlocal;
+        if (nonlocal) {
+          FailureOr<Type> type = getNormalizedSemanticType(nested);
+          hasUnsampledStorage |=
+              failed(type) || !sim::getPackedWidth(*type);
+        }
+      });
+      if (!usesNonlocalValue)
+        continue;
+      if (hasUnsupportedEvaluation)
+        return emitError(getSemanticLocation(argument))
+                   << "sampled nonlocal assertion match-call arguments "
+                      "must be side-effect-free value expressions",
+               failure();
+      if (hasUnsampledStorage)
+        return emitError(getSemanticLocation(argument))
+                   << "sampled nonlocal assertion match-call arguments "
+                      "currently require every referenced storage leaf "
+                      "to have a fixed packed type",
+               failure();
+      FailureOr<Value> sampled = lowerExpression(argument);
+      if (failed(sampled))
+        return failure();
+      if (!sim::getPackedWidth((*sampled).getType()))
+        return emitError(getSemanticLocation(argument))
+                   << "sampled nonlocal assertion match-call arguments "
+                      "must have a fixed packed value type",
+               failure();
+      sampledArguments.emplace_back(argument, *sampled);
+    }
+    auto itemNode = item->getAttrOfType<IntegerAttr>("node_id");
+    uint64_t itemID = itemNode ? itemNode.getValue().getZExtValue() : 0;
+    uint64_t occurrence = nextForkOrdinal;
+    std::string identity =
+        (function.getSymName() + ".$concurrent_match_call." +
+         Twine(node) + "." + Twine(itemID) + "." + Twine(occurrence))
+            .str();
+    auto previousCodeUnit = sim::get<sim::metadata::ForkCodeUnitId>(item);
+    sim::set<sim::metadata::ForkCodeUnitId>(
+        item, builder.getI64IntegerAttr(stableCodeUnitID(identity)));
+    FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> callback =
+        outlineForkBranch(item, node,
+                          3 + static_cast<unsigned>(occurrence),
+                          /*captureReferences=*/false, sampledArguments);
+    if (previousCodeUnit)
+      sim::set<sim::metadata::ForkCodeUnitId>(item, previousCodeUnit);
+    else
+      sim::remove<sim::metadata::ForkCodeUnitId>(item);
+    if (failed(callback))
+      return failure();
+    callback->first->setAttr(
+        "home_region",
+        sim::EventRegionAttr::get(function.getContext(),
+                                  sim::EventRegion::Reactive));
+    callback->first->setAttr("domain", sim::ExecutionDomainAttr::get(
+                                           function.getContext(),
+                                           sim::ExecutionDomain::Design));
+    sim::mark<sim::metadata::ConcurrentMatchCall>(callback->first);
+    ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
+        callback->first, builder.getUnitAttr());
+    return OutlinedMatchCall{callback->first, std::move(callback->second),
+                             getSemanticLocation(item)};
+  };
 
   if (expectMonitor) {
     // IEEE 1800-2023 16.17 admits any property. One attempt over a
@@ -5384,25 +5633,14 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
          consequentUniformIntrinsicEndStrong.has_value());
     if (localMonitor || (implication && !expectDeterministicImplication) ||
         disable || (branchingSequence && !expectBoundedBranching) ||
-        !sequence.firstMatchBoundaries.empty() ||
-        llvm::any_of(sequence.ages,
-                     [](const FixedSequenceAge &age) {
-                       return !age.matchItems.empty();
-                     }) ||
-        llvm::any_of(sequenceAlternatives,
-                     [](const FixedSequence &alternative) {
-                       return !alternative.firstMatchBoundaries.empty() ||
-                              llvm::any_of(alternative.ages,
-                                           [](const FixedSequenceAge &age) {
-                                             return !age.matchItems.empty();
-                                           });
-                     }))
+        !sequence.firstMatchBoundaries.empty())
       return emitError(location)
                  << "expect currently requires one deterministic fixed "
                     "sequence, optionally with outer first_match, bounded "
                     "alternatives with at most one outer first_match, or an "
                     "implication/followed-by between deterministic "
-                    "sequences, without locals, disable iff, or match items",
+                    "sequences, without locals, disable iff, or branching "
+                    "match items",
              failure();
     auto donePath = sim::get<sim::metadata::ExpectDonePath>(op);
     auto resultPath = sim::get<sim::metadata::ExpectResultPath>(op);
@@ -5925,8 +6163,28 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         if (failed(matches))
           return failure();
         Block *matched = index + 1 == steps.size() ? successBlock : addBlock();
-        cf::CondBranchOp::create(builder, location, *matches, matched,
+        Block *runItems = step.age->matchItems.empty() ? matched : addBlock();
+        cf::CondBranchOp::create(builder, location, *matches, runItems,
                                  ValueRange{}, step.mismatch, ValueRange{});
+        if (runItems != matched) {
+          setCurrent(runItems);
+          SmallVector<OutlinedMatchCall> calls;
+          for (Operation *item : step.age->matchItems) {
+            auto call = dyn_cast<semantic::SVCallExpressionOp>(item);
+            if (!call)
+              return emitError(getSemanticLocation(item))
+                         << "expect match items must be subroutine calls",
+                     failure();
+            FailureOr<OutlinedMatchCall> callback = outlineSampledMatchCall(
+                call, expectNode, [](StringRef) { return false; });
+            if (failed(callback))
+              return failure();
+            calls.push_back(std::move(*callback));
+          }
+          if (failed(scheduleMatchCalls(calls, expectNode)))
+            return failure();
+          emitBranch(matched);
+        }
         wait = matched;
       }
     }
@@ -12223,147 +12481,6 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       }
       return result;
     };
-    struct OutlinedMatchCall {
-      sim::SimFuncOp function;
-      SmallVector<Value> captures;
-      Location location;
-    };
-    auto scheduleMatchCalls =
-        [&](ArrayRef<OutlinedMatchCall> calls) -> LogicalResult {
-      if (calls.empty())
-        return success();
-      if (calls.size() == 1) {
-        sim::SimSpawnOp::create(
-            builder, calls.front().location,
-            cast<StringAttr>(calls.front().function->getAttr(
-                SymbolTable::getSymbolAttrName())),
-            calls.front().captures, ArrayAttr{}, ArrayAttr{});
-        return success();
-      }
-
-      // IEEE 1800-2017 16.11 requires calls attached to one endpoint to run
-      // in source order, while assertion evaluation itself does not wait for
-      // them. A detached coordinator serializes the already outlined and
-      // epoch-guarded call actors without blocking the Observed monitor.
-      Value context = calls.front().captures.front();
-      SmallVector<Type> inputs{context.getType()};
-      SmallVector<Value> captures{context};
-      SmallVector<DictionaryAttr> argumentAttrs{
-          captureMetadata(builder, sim::CaptureKind::Context)};
-      SmallVector<unsigned> callArgumentStarts;
-      for (const OutlinedMatchCall &call : calls) {
-        assert(!call.captures.empty() && call.captures.front() == context &&
-               "match-call actors must share their monitor context");
-        callArgumentStarts.push_back(inputs.size());
-        for (Value capture : ArrayRef(call.captures).drop_front()) {
-          inputs.push_back(capture.getType());
-          captures.push_back(capture);
-          DictionaryAttr baseMetadata =
-              captureMetadata(builder, sim::CaptureKind::Formal);
-          SmallVector<NamedAttribute> metadata(baseMetadata.begin(),
-                                               baseMetadata.end());
-          if (isa<sim::RefType>(capture.getType()))
-            metadata.push_back(
-                sim::named<sim::metadata::AutomaticReferenceCapture>(
-                    builder.getUnitAttr()));
-          argumentAttrs.push_back(builder.getDictionaryAttr(metadata));
-        }
-      }
-
-      uint64_t occurrence = nextForkOrdinal++;
-      std::string identity =
-          (function.getSymName() + ".$concurrent_match_chain." + Twine(node) +
-           "." + Twine(occurrence))
-              .str();
-      uint64_t codeUnitID = stableCodeUnitID(identity);
-      uint64_t parentID = function.getCodeUnitId().value_or(0);
-      uint64_t scopeID = 0;
-      std::string parentHierarchy = function.getSymName().str();
-      auto design = function->getParentOfType<sim::SimDesignOp>();
-      if (!design)
-        return function.emitError(
-            "ordered assertion match calls require a simulation design");
-      for (sim::SimCodeUnitDeclOp declaration :
-           design.getBody().front().getOps<sim::SimCodeUnitDeclOp>()) {
-        if (declaration.getId() != parentID)
-          continue;
-        scopeID = declaration.getScopeId();
-        parentHierarchy = declaration.getHierarchicalName().str();
-        break;
-      }
-      std::string hierarchy = (Twine(parentHierarchy) +
-                               ".$concurrent_match_chain." + Twine(occurrence))
-                                  .str();
-
-      OpBuilder outlineBuilder(function);
-      outlineBuilder.setInsertionPoint(function);
-      sim::SimCodeUnitDeclOp::create(
-          outlineBuilder, calls.front().location, codeUnitID, scopeID,
-          sim::EntryKind::Fork, outlineBuilder.getStringAttr(hierarchy),
-          outlineBuilder.getStringAttr("ordered assertion match calls"),
-          outlineBuilder.getUnitAttr());
-      SmallVector<NamedAttribute> attributes{
-          outlineBuilder.getNamedAttr(
-              "code_unit_id", outlineBuilder.getI64IntegerAttr(codeUnitID)),
-          outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
-          outlineBuilder.getNamedAttr(
-              "home_region",
-              sim::EventRegionAttr::get(function.getContext(),
-                                        sim::EventRegion::Reactive)),
-          outlineBuilder.getNamedAttr(
-              "domain",
-              sim::ExecutionDomainAttr::get(function.getContext(),
-                                            sim::ExecutionDomain::Design)),
-          sim::named<sim::metadata::HierarchicalName>(
-              outlineBuilder.getStringAttr(hierarchy)),
-          sim::named<sim::metadata::ConcurrentMatchCallChain>(
-              outlineBuilder.getUnitAttr()),
-          ::talos::schedule::named<::talos::schedule::Field::DetachedControls>(
-              outlineBuilder.getUnitAttr()),
-      };
-      auto coordinator = sim::SimFuncOp::create(
-          outlineBuilder, calls.front().location,
-          (function.getSymName() + ".$concurrent_match_chain." +
-           Twine(occurrence))
-              .str(),
-          FunctionType::get(function.getContext(), inputs, TypeRange{}),
-          sim::EntryKind::Fork, attributes, argumentAttrs);
-      SymbolTable::setSymbolVisibility(coordinator,
-                                       SymbolTable::Visibility::Private);
-
-      Block *currentCall = &coordinator.getBody().front();
-      for (auto [index, call] : llvm::enumerate(calls)) {
-        OpBuilder callBuilder = OpBuilder::atBlockEnd(currentCall);
-        SmallVector<Value> operands{coordinator.getArgument(0)};
-        unsigned start = callArgumentStarts[index];
-        unsigned count = call.captures.size() - 1;
-        llvm::append_range(operands,
-                           coordinator.getArguments().slice(start, count));
-        Value process =
-            sim::SimSpawnOp::create(callBuilder, call.location,
-                                    cast<StringAttr>(call.function->getAttr(
-                                        SymbolTable::getSymbolAttrName())),
-                                    operands, ArrayAttr{}, ArrayAttr{});
-        if (index + 1 == calls.size()) {
-          sim::SimReturnOp::create(callBuilder, call.location, ValueRange{});
-          break;
-        }
-        Block *nextCall = new Block();
-        coordinator.getBody().push_back(nextCall);
-        sim::SimSuspendAwaitOp::create(
-            callBuilder, call.location, process, ValueRange{},
-            schedule::ContinuationSiteAttr{},
-            sim::EventRegionAttr::get(function.getContext(),
-                                      sim::EventRegion::Reactive),
-            nextCall);
-        currentCall = nextCall;
-      }
-      sim::mark<sim::metadata::Lowered>(coordinator);
-      sim::SimSpawnOp::create(builder, calls.front().location,
-                              coordinator.getSymNameAttr(), captures,
-                              ArrayAttr{}, ArrayAttr{});
-      return success();
-    };
     auto applyMatchItems =
         [&](ArrayRef<Operation *> items,
             SmallVector<Value> localValues) -> FailureOr<SmallVector<Value>> {
@@ -12378,115 +12495,18 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                        << "bounded assertion local flow supports assignment "
                           "and subroutine-call match items",
                    failure();
-          if (call.getHasOutputArguments() || call.getHasThisClass())
-            return emitError(getSemanticLocation(item))
-                       << "bounded assertion match calls require value-only "
-                          "arguments and no implicit receiver",
-                   failure();
           bindLocals(localValues);
-          SmallVector<std::pair<Operation *, Value>> sampledArguments;
-          for (Operation *argument : operands) {
-            bool usesNonlocalValue = false;
-            bool hasUnsupportedEvaluation = false;
-            bool hasUnsampledStorage = false;
-            argument->walk([&](Operation *nested) {
-              if (isa<semantic::SVCallExpressionOp,
-                      semantic::SVAssignmentExpressionOp>(nested))
-                hasUnsupportedEvaluation = true;
-              if (auto unary =
-                      dyn_cast<semantic::SVUnaryExpressionOp>(nested)) {
-                semantic::SVUnaryOperator kind = unary.getOperatorKind();
-                hasUnsupportedEvaluation |=
-                    kind == semantic::SVUnaryOperator::Preincrement ||
-                    kind == semantic::SVUnaryOperator::Predecrement ||
-                    kind == semantic::SVUnaryOperator::Postincrement ||
-                    kind == semantic::SVUnaryOperator::Postdecrement;
-              }
-              StringRef path;
-              if (auto named =
-                      dyn_cast<semantic::SVNamedValueExpressionOp>(nested)) {
-                path = named.getReferencedPath();
-                if (sim::has<sim::metadata::ClassField>(named))
-                  hasUnsupportedEvaluation = true;
-              } else if (auto hierarchical = dyn_cast<
-                             semantic::SVHierarchicalValueExpressionOp>(
-                             nested)) {
-                path = hierarchical.getReferencedPath();
-              } else if (auto member =
-                             dyn_cast<semantic::SVMemberAccessExpressionOp>(
-                                 nested)) {
-                path = member.getReferencedPath();
-                if (sim::has<sim::metadata::ClassField>(member))
-                  hasUnsupportedEvaluation = true;
-              }
-              bool nonlocal = !path.empty() && !localIndices.contains(path);
-              usesNonlocalValue |= nonlocal;
-              if (nonlocal) {
-                FailureOr<Type> type = getNormalizedSemanticType(nested);
-                hasUnsampledStorage |=
-                    failed(type) || !sim::getPackedWidth(*type);
-              }
-            });
-            if (!usesNonlocalValue)
-              continue;
-            if (hasUnsupportedEvaluation)
-              return emitError(getSemanticLocation(argument))
-                         << "sampled nonlocal assertion match-call arguments "
-                            "must be side-effect-free value expressions",
-                     failure();
-            if (hasUnsampledStorage)
-              return emitError(getSemanticLocation(argument))
-                         << "sampled nonlocal assertion match-call arguments "
-                            "currently require every referenced storage leaf "
-                            "to have a fixed packed type",
-                     failure();
-            FailureOr<Value> sampled = lowerExpression(argument);
-            if (failed(sampled))
-              return failure();
-            if (!sim::getPackedWidth((*sampled).getType()))
-              return emitError(getSemanticLocation(argument))
-                         << "sampled nonlocal assertion match-call arguments "
-                            "must have a fixed packed value type",
-                     failure();
-            sampledArguments.emplace_back(argument, *sampled);
-          }
-          auto itemNode = item->getAttrOfType<IntegerAttr>("node_id");
-          uint64_t itemID = itemNode ? itemNode.getValue().getZExtValue() : 0;
-          uint64_t occurrence = nextForkOrdinal;
-          std::string identity =
-              (function.getSymName() + ".$concurrent_match_call." +
-               Twine(node) + "." + Twine(itemID) + "." + Twine(occurrence))
-                  .str();
-          auto previousCodeUnit = sim::get<sim::metadata::ForkCodeUnitId>(item);
-          sim::set<sim::metadata::ForkCodeUnitId>(
-              item, builder.getI64IntegerAttr(stableCodeUnitID(identity)));
-          FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> callback =
-              outlineForkBranch(item, node,
-                                3 + static_cast<unsigned>(occurrence),
-                                /*captureReferences=*/false, sampledArguments);
-          if (previousCodeUnit)
-            sim::set<sim::metadata::ForkCodeUnitId>(item, previousCodeUnit);
-          else
-            sim::remove<sim::metadata::ForkCodeUnitId>(item);
+          FailureOr<OutlinedMatchCall> callback = outlineSampledMatchCall(
+              call, node,
+              [&](StringRef path) { return localIndices.contains(path); });
           if (failed(callback))
             return failure();
-          callback->first->setAttr(
-              "home_region",
-              sim::EventRegionAttr::get(function.getContext(),
-                                        sim::EventRegion::Reactive));
-          callback->first->setAttr("domain", sim::ExecutionDomainAttr::get(
-                                                 function.getContext(),
-                                                 sim::ExecutionDomain::Design));
-          sim::mark<sim::metadata::ConcurrentMatchCall>(callback->first);
-          ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
-              callback->first, builder.getUnitAttr());
           guardReactiveCallback(
-              callback->first, callback->second, getSemanticLocation(item),
+              callback->function, callback->captures, callback->location,
               sim::metadata::ConcurrentMatchCallKillEpoch::getNameStr());
-          SmallVector<Value> captures = materializeReactiveCallbackCaptures(
-              callback->second, getSemanticLocation(item));
-          calls.push_back({callback->first, std::move(captures),
-                           getSemanticLocation(item)});
+          callback->captures = materializeReactiveCallbackCaptures(
+              callback->captures, callback->location);
+          calls.push_back(std::move(*callback));
           continue;
         }
         if (assignment.getHasTimingControl() || assignment.getOperatorKind() ||
@@ -12519,7 +12539,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
           return failure();
         localValues[index] = *converted;
       }
-      if (failed(scheduleMatchCalls(calls)))
+      if (failed(scheduleMatchCalls(calls, node)))
         return failure();
       return localValues;
     };

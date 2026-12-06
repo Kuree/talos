@@ -1,0 +1,2 @@
+# RUN: talos --std=1800-2023 --vpi=off -O0 --execution-tier=bytecode %S/sva-expect-match-calls.sv -o %t
+# RUN: %t | FileCheck %S/sva-expect-match-calls.sv --match-full-lines

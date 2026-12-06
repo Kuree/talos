@@ -49,4 +49,4 @@ module {
   }
 }
 
-// CHECK: branching bounded sequences currently require a concurrent directive without locals or implication, or an expect statement with at most one outer first_match and no match items
+// CHECK: branching expect requires at most one outer first_match and does not support match items
