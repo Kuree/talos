@@ -8655,10 +8655,12 @@ static talos_rt_status executeSelectedDescriptor(
     // External writes fracture the fused Tier-1 schedule, but supported
     // fragments remain native while the fine scheduler converges them.
     // Only an explicitly bytecode-only continuation enters Tier 3.
-  } else if (std::binary_search(scheduled.bytecodeContinuations.begin(),
+  } else if (context->vpiGateDelays &&
+             std::binary_search(scheduled.bytecodeContinuations.begin(),
                                 scheduled.bytecodeContinuations.end(),
                                 selected->continuation)) {
-    // A process VPI moved to bytecode (VPIGateDelays.cpp).
+    // A process VPI moved to bytecode (VPIGateDelays.cpp); before VPI gives
+    // a gate delays, no process has moved.
     tier = TALOS_RT_TIER_BYTECODE;
   }
   if (tier != TALOS_RT_TIER_NATIVE && tier != TALOS_RT_TIER_BYTECODE)
@@ -9062,7 +9064,8 @@ talos_rt_v1_scheduler_prime(talos_rt_context *context,
               scheduled.bytecodeContinuations.end(), instance->continuation);
           tier =
               bytecodeFragment ? TALOS_RT_TIER_BYTECODE : TALOS_RT_TIER_NATIVE;
-        } else if (std::binary_search(scheduled.bytecodeContinuations.begin(),
+        } else if (context->vpiGateDelays &&
+                   std::binary_search(scheduled.bytecodeContinuations.begin(),
                                       scheduled.bytecodeContinuations.end(),
                                       instance->continuation)) {
           // A process VPI moved to bytecode (VPIGateDelays.cpp).
