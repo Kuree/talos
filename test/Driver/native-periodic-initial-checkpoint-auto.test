@@ -1,0 +1,4 @@
+# RUN: talos -O3 --native-scheduler=auto --top=top %S/native-periodic-initial-checkpoint.sv -o %t
+# RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t > %t.out 2> %t.diag
+# RUN: FileCheck %S/native-periodic-initial-checkpoint.sv --match-full-lines < %t.out
+# RUN: FileCheck %S/native-periodic-initial-checkpoint.sv --check-prefix=PERIODIC < %t.diag

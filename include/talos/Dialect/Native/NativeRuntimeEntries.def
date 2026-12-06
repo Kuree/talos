@@ -51,6 +51,10 @@ TALOS_NATIVE_RUNTIME(VpiCaptureNbaCommit, talos_rt_v1_vpi_capture_nba_commit,
 TALOS_NATIVE_RUNTIME(SchedulerHandoffPending,
                      talos_rt_v1_scheduler_handoff_pending, SIG(I32, Ptr),
                      PendingTransparent)
+TALOS_NATIVE_RUNTIME(SchedulerSignalWaitArmed,
+                     talos_rt_v1_scheduler_signal_wait_armed,
+                     SIG(I32, Ptr, I32, I32),
+                     EvalInline | PendingTransparent | ReadinessTransparent)
 
 // Pure combination of the strength ranges of two signals on one net (IEEE
 // 1800-2023 28.12, the scale of Figure 28-2, and the wired logic of 28.12.4):

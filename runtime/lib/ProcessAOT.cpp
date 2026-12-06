@@ -9,6 +9,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "OwnerRevocation.h"
+#include "PrivateEntries.h"
 #include "ProcessAllocation.h"
 #include "ProcessContext.h"
 #include "ProcessObservers.h"
@@ -903,6 +904,32 @@ uint32_t findNativeAOTNodeUnlocked(const talos_rt_context *context,
     return UINT32_MAX;
   return lookupNativeContinuation(context->nativeScheduleActorNodes[actorSlot],
                                   continuation, UINT32_MAX);
+}
+
+static const ScheduledProcess *findArmedSignalWait(
+    const talos_rt_context *context, uint32_t actorSlot, uint32_t continuation) {
+  if (actorSlot >= context->nativeScheduleActors.size() ||
+      actorSlot >= context->nativeScheduleActorIndices.size())
+    return nullptr;
+  const auto *actor = context->nativeScheduleActors[actorSlot];
+  size_t processIndex = context->nativeScheduleActorIndices[actorSlot];
+  if (!actor || actor->continuation != continuation ||
+      actor->lifecycle != TALOS_RT_PROCESS_SUSPENDED ||
+      processIndex >= context->scheduledProcesses.size())
+    return nullptr;
+  const ScheduledProcess &scheduled = context->scheduledProcesses[processIndex];
+  if (scheduled.instance != actor || !scheduled.started ||
+      scheduled.phase != 0 ||
+      (scheduled.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
+       scheduled.suspendKind != TALOS_RT_SUSPEND_EDGE &&
+       scheduled.suspendKind != TALOS_RT_SUSPEND_OBSERVER))
+    return nullptr;
+  return &scheduled;
+}
+
+extern "C" uint32_t talos_rt_v1_scheduler_signal_wait_armed(
+    const talos_rt_context *context, uint32_t actorSlot, uint32_t continuation) {
+  return context && findArmedSignalWait(context, actorSlot, continuation);
 }
 
 bool markNativeAOTActorReadyUnlocked(talos_rt_context *context,
@@ -2537,25 +2564,9 @@ static talos_rt_status preparePeriodicClock(
                  localBit - entry.low_bit < entry.bit_width;
         };
     auto isLiveFanout = [&](const talos_rt_static_fanout_entry &entry) {
-      if (entry.actor_slot >= context->nativeScheduleActors.size() ||
-          entry.actor_slot >= context->nativeScheduleActorIndices.size())
-        return false;
-      talos_rt_process_instance_v1 *actor =
-          context->nativeScheduleActors[entry.actor_slot];
-      if (!actor || actor->continuation != entry.continuation)
-        return false;
-      size_t processIndex =
-          context->nativeScheduleActorIndices[entry.actor_slot];
-      if (processIndex >= context->scheduledProcesses.size())
-        return false;
-      const ScheduledProcess &scheduled =
-          context->scheduledProcesses[processIndex];
-      return scheduled.instance == actor && scheduled.started &&
-             scheduled.phase == 0 && !scheduled.signalTriggered &&
-             actor->lifecycle == TALOS_RT_PROCESS_SUSPENDED &&
-             (scheduled.suspendKind == TALOS_RT_SUSPEND_CHANGE ||
-              scheduled.suspendKind == TALOS_RT_SUSPEND_EDGE ||
-              scheduled.suspendKind == TALOS_RT_SUSPEND_OBSERVER);
+      const ScheduledProcess *scheduled = findArmedSignalWait(
+          context, entry.actor_slot, entry.continuation);
+      return scheduled && !scheduled->signalTriggered;
     };
     auto isPeriodicFanout = [&](const talos_rt_static_fanout_entry &entry) {
       for (uint32_t clockIndex = 0; clockIndex != clockCount; ++clockIndex)

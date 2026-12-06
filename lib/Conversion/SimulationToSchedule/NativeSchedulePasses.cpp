@@ -2315,6 +2315,58 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
     if (failed(ownership))
       return failure();
     evalOwnership = std::move(*ownership);
+    // A periodic edge can select a checkpoint even after its initial actor
+    // has finished (IEEE 1800-2023 9.2.1, lrm-2023.txt:14011-14013). Check
+    // that the exact signal wait is still armed before publishing it; the
+    // common calendar ordinarily makes that check when it publishes an edge.
+    if (!periodicClocks.empty()) {
+      llvm::SmallDenseSet<uint32_t, 8> initialSlots;
+      for (auto actor : metadataDesign.getOps<sim::SimFuncOp>())
+        if (actor.getEntryKind() == sim::EntryKind::Initial)
+          if (auto slot = aotActorSlotFor(actor))
+            initialSlots.insert(*slot);
+      llvm::SmallDenseSet<unsigned, 8> guarded;
+      for (auto [index, entry] : llvm::enumerate(staticFanoutPlan.entries)) {
+        const NativeEvalFanoutOwner &owner =
+            evalOwnership.periodicFanoutOwners[index];
+        if (owner.kind != NativeEvalFanoutOwnerKind::Direct ||
+            !initialSlots.contains(entry.actor_slot) ||
+            !(*directFragments)[owner.directFragment].runtimeCheckpoint ||
+            !watchesPeriodicSource(*stateLayout, periodicClocks,
+                                   sourceCalendarAliases(), entry) ||
+            !guarded.insert(owner.directFragment).second)
+          continue;
+        const NativeDirectFragment &checkpoint =
+            (*directFragments)[owner.directFragment];
+        auto wrapper = evalSymbols.lookupSymbolIn<LLVM::LLVMFuncOp>(
+            module, FlatSymbolRefAttr::get(context, checkpoint.wrapper));
+        if (!wrapper)
+          return module.emitError("periodic checkpoint wrapper is missing");
+        auto query = NativeRuntimeEntry::SchedulerSignalWaitArmed;
+        declareNativeRuntime(module, query);
+        Block &start = wrapper.getBody().front();
+        Block *armed = start.splitBlock(start.begin());
+        OpBuilder builder(context);
+        Block *unarmed = builder.createBlock(&wrapper.getBody());
+        Location loc = wrapper.getLoc();
+        Type i32 = builder.getI32Type();
+        LLVM::ReturnOp::create(builder, loc,
+                               llvmConstant(builder, loc, i32, TALOS_RT_OK));
+        builder.setInsertionPointToEnd(&start);
+        Value actor = llvmConstant(builder, loc, i32, checkpoint.actorSlot);
+        Value continuation =
+            llvmConstant(builder, loc, i32, checkpoint.continuation);
+        Value live = LLVM::CallOp::create(
+                         builder, loc, TypeRange{i32},
+                         getNativeRuntimeCallee(context, query),
+                         ValueRange{start.getArgument(0), actor, continuation})
+                         .getResult();
+        Value isArmed = arith::CmpIOp::create(
+            builder, loc, arith::CmpIPredicate::ne, live,
+            llvmConstant(builder, loc, i32, 0));
+        cf::CondBranchOp::create(builder, loc, isArmed, armed, unarmed);
+      }
+    }
     // IEEE 1800-2023 9.4.2: an entry without a generated owner keeps a
     // runtime-routed wait, for example a testbench loop that carries
     // plusarg state. A generated writer of its root (a forwarded clock copy)

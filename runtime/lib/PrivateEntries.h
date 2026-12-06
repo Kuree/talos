@@ -60,6 +60,8 @@ void talos_rt_v1_gc_eval_lane_release(talos_rt_gc_lane_v1 *lane,
 // The address of the context's termination word: nonzero once the end of the
 // simulation was requested. Valid for the lifetime of the context.
 uint32_t *talos_rt_v1_scheduler_termination_word(talos_rt_context *context);
+uint32_t talos_rt_v1_scheduler_signal_wait_armed(
+    const talos_rt_context *context, uint32_t actorSlot, uint32_t continuation);
 
 // Non-FIFO work that can invalidate an equal-value NBA capture.
 uint32_t talos_rt_v1_eval_nba_runtime_pending(talos_rt_context *context,
