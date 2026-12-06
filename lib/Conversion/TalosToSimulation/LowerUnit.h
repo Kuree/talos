@@ -493,6 +493,20 @@ private:
       semantic::SVCovergroupTypeOp covergroup, ::mlir::Value handle);
   semantic::SVCovergroupTypeOp
   findSemanticCovergroup(::mlir::Operation *operation);
+  using ArrayOrderPredicate =
+      ::llvm::function_ref<::mlir::FailureOr<::mlir::Value>(::mlir::Value,
+                                                            ::mlir::Value)>;
+  ::mlir::LogicalResult sortSmallArray(::mlir::Value receiver,
+                                       ::mlir::Value keys, ::mlir::Value size,
+                                       ::mlir::Type keyType,
+                                       ArrayOrderPredicate precedes,
+                                       ::mlir::Location location);
+  ::mlir::FailureOr<::mlir::Value>
+  mergeArraySortOrder(::mlir::Value keys, ::mlir::Value size,
+                      ::mlir::Type keyType, ArrayOrderPredicate precedes,
+                      ::mlir::Location location);
+  void applyArraySortOrder(::mlir::Value receiver, ::mlir::Value order,
+                           ::mlir::Value size, ::mlir::Location location);
   ::mlir::FailureOr<::mlir::Value>
   lowerArrayMethod(semantic::SVCallExpressionOp op,
                    ::mlir::Value receiverOverride = {},

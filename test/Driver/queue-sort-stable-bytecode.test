@@ -1,0 +1,2 @@
+# RUN: talos --std=1800-2023 --vpi=off -O0 --execution-tier=bytecode %S/queue-sort-stable.sv -o %t
+# RUN: env TALOS_RT_GC_THRESHOLD=1 %t | FileCheck %S/queue-sort-stable.sv

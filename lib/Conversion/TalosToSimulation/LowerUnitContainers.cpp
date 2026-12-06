@@ -7,6 +7,7 @@
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "llvm/ADT/StringSwitch.h"
 
+#include <initializer_list>
 #include <string>
 #include <utility>
 
@@ -92,6 +93,288 @@ ArrayMethod classifyArrayMethod(StringRef name) {
 }
 
 } // namespace
+
+LogicalResult UnitLowering::sortSmallArray(Value receiver, Value keys,
+                                           Value size, Type keyType,
+                                           ArrayOrderPredicate precedes,
+                                           Location location) {
+  Value zero = arith::ConstantOp::create(
+      builder, location, builder.getI64Type(), builder.getI64IntegerAttr(0));
+  Value one = arith::ConstantOp::create(builder, location, builder.getI64Type(),
+                                        builder.getI64IntegerAttr(1));
+  Block *nextKey = addBlock();
+  nextKey->addArgument(builder.getI64Type(), location);
+  Block *insertKey = addBlock();
+  insertKey->addArgument(builder.getI64Type(), location);
+  Block *compare = addBlock();
+  Block *swap = addBlock();
+  Block *advance = addBlock();
+  Block *exit = addBlock();
+  cf::BranchOp::create(builder, location, nextKey, ValueRange{one});
+
+  setCurrent(nextKey);
+  Value position = nextKey->getArgument(0);
+  Value more = arith::CmpIOp::create(builder, location,
+                                     arith::CmpIPredicate::ult, position, size);
+  cf::CondBranchOp::create(builder, location, more, insertKey,
+                           ValueRange{position}, exit, ValueRange{});
+  setCurrent(insertKey);
+  Value current = insertKey->getArgument(0);
+  Value hasPrevious = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::ne, current, zero);
+  cf::CondBranchOp::create(builder, location, hasPrevious, compare, advance);
+  setCurrent(compare);
+  Value previous = arith::SubIOp::create(builder, location, current, one);
+  Value currentKey = sim::SimContainerReadOp::create(builder, location, keyType,
+                                                     keys, current);
+  Value previousKey = sim::SimContainerReadOp::create(builder, location,
+                                                      keyType, keys, previous);
+  FailureOr<Value> move = precedes(currentKey, previousKey);
+  if (failed(move))
+    return failure();
+  cf::CondBranchOp::create(builder, location, *move, swap, advance);
+  setCurrent(swap);
+  sim::SimContainerSwapOp::create(builder, location, receiver, previous,
+                                  current);
+  if (receiver != keys)
+    sim::SimContainerSwapOp::create(builder, location, keys, previous, current);
+  cf::BranchOp::create(builder, location, insertKey, ValueRange{previous});
+
+  setCurrent(advance);
+  Value next = arith::AddIOp::create(builder, location, position, one);
+  cf::BranchOp::create(builder, location, nextKey, ValueRange{next});
+  setCurrent(exit);
+  return success();
+}
+
+FailureOr<Value> UnitLowering::mergeArraySortOrder(Value keys, Value size,
+                                                   Type keyType,
+                                                   ArrayOrderPredicate precedes,
+                                                   Location location) {
+  Type indexType = builder.getI64Type();
+  auto indexArrayType =
+      sim::DynamicArrayType::get(function.getContext(), indexType);
+  FailureOr<ContainerElementDescriptor> indexDescriptor =
+      describeContainerElement(indexType, location);
+  if (failed(indexDescriptor))
+    return failure();
+  auto createIndexArray = [&]() -> Value {
+    return sim::SimContainerCreateOp::create(
+        builder, location, indexArrayType, size, indexDescriptor->typeID,
+        indexDescriptor->kind, indexDescriptor->flags,
+        indexDescriptor->valueSize, indexDescriptor->alignment,
+        indexDescriptor->bitWidth,
+        builder.getDenseI64ArrayAttr(indexDescriptor->traceOffsets),
+        builder.getDenseI32ArrayAttr(indexDescriptor->traceKinds),
+        sim::ContainerKind::DynamicArray, 0);
+  };
+  Value order = createIndexArray();
+  Value scratch = createIndexArray();
+  // Relational comparisons involving X/Z yield X (IEEE 1800-2023 11.4.4,
+  // LRM lines 17885–17888). The previous adjacent comparisons also kept
+  // unordered real keys in place. Assign each such key its own run so the
+  // merge retains it and sorts the comparable runs on either side.
+  Value segments;
+  if (isa_and_nonnull<sim::LogicType>(sim::getPackedScalarType(keyType)) ||
+      isa<FloatType>(keyType))
+    segments = createIndexArray();
+  Value zero = arith::ConstantOp::create(builder, location, indexType,
+                                         builder.getI64IntegerAttr(0));
+  Value one = arith::ConstantOp::create(builder, location, indexType,
+                                        builder.getI64IntegerAttr(1));
+  Block *initialize = addBlock();
+  initialize->addArgument(indexType, location);
+  SmallVector<Value> initial{zero};
+  if (segments) {
+    initialize->addArgument(indexType, location);
+    initial.push_back(zero);
+  }
+  Block *initBody = addBlock();
+  Block *initDone = addBlock();
+  cf::BranchOp::create(builder, location, initialize, initial);
+  setCurrent(initialize);
+  Value index = initialize->getArgument(0);
+  Value needsIndex = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::ult, index, size);
+  cf::CondBranchOp::create(builder, location, needsIndex, initBody, initDone);
+  setCurrent(initBody);
+  sim::SimContainerWriteOp::create(builder, location, order, index, index);
+  SmallVector<Value> next{arith::AddIOp::create(builder, location, index, one)};
+  if (segments) {
+    Value key = sim::SimContainerReadOp::create(builder, location, keyType,
+                                                keys, index);
+    FailureOr<Value> comparable = conditionalEqual(key, key, keyType, location);
+    if (failed(comparable))
+      return failure();
+    Value trueValue = arith::ConstantOp::create(
+        builder, location, builder.getI1Type(), builder.getBoolAttr(true));
+    Value barrier =
+        arith::XOrIOp::create(builder, location, *comparable, trueValue);
+    Value step = arith::ExtUIOp::create(builder, location, indexType, barrier);
+    Value segment = arith::AddIOp::create(builder, location,
+                                          initialize->getArgument(1), step);
+    sim::SimContainerWriteOp::create(builder, location, segments, index,
+                                     segment);
+    next.push_back(arith::AddIOp::create(builder, location, segment, step));
+  }
+  cf::BranchOp::create(builder, location, initialize, next);
+  setCurrent(initDone);
+
+  auto sortBlock = [&](std::initializer_list<Type> types) {
+    Block *block = addBlock();
+    for (Type type : types)
+      block->addArgument(type, location);
+    return block;
+  };
+  auto before = [&](Value lhs, Value rhs) -> Value {
+    return arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ult,
+                                 lhs, rhs);
+  };
+  auto readIndex = [&](Value indices, Value index) -> Value {
+    return sim::SimContainerReadOp::create(builder, location, indexType,
+                                           indices, index);
+  };
+  auto add = [&](Value lhs, Value rhs) -> Value {
+    return arith::AddIOp::create(builder, location, lhs, rhs);
+  };
+  auto minimum = [&](Value lhs, Value rhs) -> Value {
+    return arith::MinUIOp::create(builder, location, lhs, rhs);
+  };
+  Block *pass = sortBlock({indexType, indexArrayType, indexArrayType});
+  Block *run = sortBlock({indexType});
+  Block *startMerge = addBlock();
+  Block *merge = sortBlock({indexType, indexType, indexType});
+  Block *leftReady = addBlock();
+  Block *rightOnly = addBlock();
+  Block *compare = addBlock();
+  Block *takeLeft = addBlock();
+  Block *takeRight = addBlock();
+  Block *advancePass = addBlock();
+  Block *permutation = sortBlock({indexArrayType});
+  cf::BranchOp::create(builder, location, pass,
+                       ValueRange{one, order, scratch});
+
+  setCurrent(pass);
+  Value runWidth = pass->getArgument(0);
+  Value input = pass->getArgument(1);
+  Value output = pass->getArgument(2);
+  cf::CondBranchOp::create(builder, location, before(runWidth, size), run,
+                           ValueRange{zero}, permutation, ValueRange{input});
+
+  setCurrent(run);
+  Value start = run->getArgument(0);
+  cf::CondBranchOp::create(builder, location, before(start, size), startMerge,
+                           advancePass);
+  setCurrent(startMerge);
+  Value middle = minimum(add(start, runWidth), size);
+  Value end = minimum(add(middle, runWidth), size);
+  cf::BranchOp::create(builder, location, merge,
+                       ValueRange{start, middle, start});
+  setCurrent(merge);
+  Value left = merge->getArgument(0);
+  Value right = merge->getArgument(1);
+  Value position = merge->getArgument(2);
+  cf::CondBranchOp::create(builder, location, before(left, middle), leftReady,
+                           rightOnly);
+  setCurrent(leftReady);
+  cf::CondBranchOp::create(builder, location, before(right, end), compare,
+                           takeLeft);
+  setCurrent(rightOnly);
+  cf::CondBranchOp::create(builder, location, before(right, end), takeRight,
+                           ValueRange{}, run, ValueRange{end});
+  setCurrent(compare);
+  Value leftIndex = readIndex(input, left);
+  Value rightIndex = readIndex(input, right);
+  Value leftKey = sim::SimContainerReadOp::create(builder, location, keyType,
+                                                  keys, leftIndex);
+  Value rightKey = sim::SimContainerReadOp::create(builder, location, keyType,
+                                                   keys, rightIndex);
+  FailureOr<Value> rightFirst = precedes(rightKey, leftKey);
+  if (failed(rightFirst))
+    return failure();
+  if (segments) {
+    // The left run precedes the right run in original index order. Its
+    // segment can only sort after the right key within the same segment.
+    Value sameSegment = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::eq,
+        readIndex(segments, leftIndex), readIndex(segments, rightIndex));
+    rightFirst = Value(
+        arith::AndIOp::create(builder, location, *rightFirst, sameSegment));
+  }
+  cf::CondBranchOp::create(builder, location, *rightFirst, takeRight, takeLeft);
+  setCurrent(takeLeft);
+  sim::SimContainerWriteOp::create(builder, location, output, position,
+                                   readIndex(input, left));
+  cf::BranchOp::create(builder, location, merge,
+                       ValueRange{add(left, one), right, add(position, one)});
+  setCurrent(takeRight);
+  sim::SimContainerWriteOp::create(builder, location, output, position,
+                                   readIndex(input, right));
+  cf::BranchOp::create(builder, location, merge,
+                       ValueRange{left, add(right, one), add(position, one)});
+
+  setCurrent(advancePass);
+  Value nextWidth = minimum(add(runWidth, runWidth), size);
+  cf::BranchOp::create(builder, location, pass,
+                       ValueRange{nextWidth, output, input});
+
+  setCurrent(permutation);
+  return permutation->getArgument(0);
+}
+
+void UnitLowering::applyArraySortOrder(Value receiver, Value sorted, Value size,
+                                       Location location) {
+  Type indexType = builder.getI64Type();
+  Value zero = arith::ConstantOp::create(builder, location, indexType,
+                                         builder.getIntegerAttr(indexType, 0));
+  Value one = arith::ConstantOp::create(builder, location, indexType,
+                                        builder.getIntegerAttr(indexType, 1));
+  auto sortBlock = [&](std::initializer_list<Type> types) {
+    Block *block = addBlock();
+    for (Type type : types)
+      block->addArgument(type, location);
+    return block;
+  };
+  auto before = [&](Value lhs, Value rhs) -> Value {
+    return arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ult,
+                                 lhs, rhs);
+  };
+  auto readIndex = [&](Value indices, Value index) -> Value {
+    return sim::SimContainerReadOp::create(builder, location, indexType,
+                                           indices, index);
+  };
+  auto add = [&](Value lhs, Value rhs) -> Value {
+    return arith::AddIOp::create(builder, location, lhs, rhs);
+  };
+  // Apply each permutation cycle with element swaps so queue references
+  // continue to identify the original elements.
+  Block *anchorLoop = sortBlock({indexType});
+  Block *cycle = sortBlock({indexType});
+  Block *swap = addBlock();
+  Block *cycleDone = addBlock();
+  Block *exit = addBlock();
+  cf::BranchOp::create(builder, location, anchorLoop, ValueRange{zero});
+
+  setCurrent(anchorLoop);
+  Value anchor = anchorLoop->getArgument(0);
+  cf::CondBranchOp::create(builder, location, before(anchor, size), cycle,
+                           ValueRange{anchor}, exit, ValueRange{});
+  setCurrent(cycle);
+  Value current = cycle->getArgument(0);
+  Value next = readIndex(sorted, current);
+  sim::SimContainerWriteOp::create(builder, location, sorted, current, current);
+  Value closed = arith::CmpIOp::create(builder, location,
+                                       arith::CmpIPredicate::eq, next, anchor);
+  cf::CondBranchOp::create(builder, location, closed, cycleDone, swap);
+  setCurrent(swap);
+  sim::SimContainerSwapOp::create(builder, location, receiver, current, next);
+  cf::BranchOp::create(builder, location, cycle, ValueRange{next});
+  setCurrent(cycleDone);
+  cf::BranchOp::create(builder, location, anchorLoop,
+                       ValueRange{add(anchor, one)});
+
+  setCurrent(exit);
+}
 
 FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
                                                 Value receiverOverride,
@@ -977,135 +1260,90 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
   };
 
   if (method == ArrayMethod::Sort || method == ArrayMethod::RSort) {
+    // IEEE 1800-2023 7.12.2 (LRM lines 10969–10976): order by the
+    // evaluated key and retain the source order across equal keys.
     FailureOr<StringRef> path = iteratorPath();
     FailureOr<Type> keyType = clause ? getNormalizedSemanticType(clause)
                                      : FailureOr<Type>(elementType);
     if (failed(path) || failed(keyType))
       return failure();
-    SavedIterator saved = saveIterator(*path);
     Value size = inputSize();
-    FailureOr<ContainerElementDescriptor> keyDescriptor =
-        describeContainerElement(*keyType, location);
-    if (failed(keyDescriptor))
+    auto evaluateKeys = [&]() -> FailureOr<Value> {
+      if (!clause)
+        return *receiver;
+      FailureOr<ContainerElementDescriptor> keyDescriptor =
+          describeContainerElement(*keyType, location);
+      if (failed(keyDescriptor))
+        return failure();
+      Type keyContainerType =
+          sim::DynamicArrayType::get(function.getContext(), *keyType);
+      Value keys = sim::SimContainerCreateOp::create(
+          builder, location, keyContainerType, size, keyDescriptor->typeID,
+          keyDescriptor->kind, keyDescriptor->flags, keyDescriptor->valueSize,
+          keyDescriptor->alignment, keyDescriptor->bitWidth,
+          builder.getDenseI64ArrayAttr(keyDescriptor->traceOffsets),
+          builder.getDenseI32ArrayAttr(keyDescriptor->traceKinds),
+          sim::ContainerKind::DynamicArray, 0);
+      SavedIterator saved = saveIterator(*path);
+      Block *header = addBlock();
+      header->addArgument(builder.getI64Type(), location);
+      Block *body = addBlock();
+      Block *exit = addBlock();
+      cf::BranchOp::create(builder, location, header,
+                           ValueRange{indexConstant(0)});
+      setCurrent(header);
+      Value index = header->getArgument(0);
+      Value more = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::ult, index, size);
+      cf::CondBranchOp::create(builder, location, more, body, exit);
+      setCurrent(body);
+      Value element = sim::SimContainerReadOp::create(
+          builder, location, elementType, *receiver, index);
+      FailureOr<Value> key = evaluateClause(*path, element, index);
+      if (failed(key))
+        return failure();
+      FailureOr<Value> converted =
+          convert(*key, *keyType, keyIsSigned(), location);
+      if (failed(converted))
+        return failure();
+      sim::SimContainerWriteOp::create(builder, location, keys, index,
+                                       *converted);
+      Value next =
+          arith::AddIOp::create(builder, location, index, indexConstant(1));
+      cf::BranchOp::create(builder, location, header, ValueRange{next});
+      restoreIterator(saved);
+      setCurrent(exit);
+      return keys;
+    };
+    FailureOr<Value> keys = evaluateKeys();
+    if (failed(keys))
       return failure();
-    Type keyContainerType =
-        sim::DynamicArrayType::get(function.getContext(), *keyType);
-    Value keys = sim::SimContainerCreateOp::create(
-        builder, location, keyContainerType, size, keyDescriptor->typeID,
-        keyDescriptor->kind, keyDescriptor->flags, keyDescriptor->valueSize,
-        keyDescriptor->alignment, keyDescriptor->bitWidth,
-        builder.getDenseI64ArrayAttr(keyDescriptor->traceOffsets),
-        builder.getDenseI32ArrayAttr(keyDescriptor->traceKinds),
-        sim::ContainerKind::DynamicArray, 0);
-    Block *keyHeader = addBlock();
-    keyHeader->addArgument(builder.getI64Type(), location);
-    Block *keyBody = addBlock();
-    Block *keysReady = addBlock();
-    cf::BranchOp::create(builder, location, keyHeader,
-                         ValueRange{indexConstant(0)});
-    setCurrent(keyHeader);
-    Value keyIndex = keyHeader->getArgument(0);
-    Value needsKey = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::ult, keyIndex, size);
-    cf::CondBranchOp::create(builder, location, needsKey, keyBody, ValueRange{},
-                             keysReady, ValueRange{});
-    setCurrent(keyBody);
-    Value keyElement = sim::SimContainerReadOp::create(
-        builder, location, elementType, *receiver, keyIndex);
-    FailureOr<Value> evaluatedKey = evaluateClause(*path, keyElement, keyIndex);
-    if (failed(evaluatedKey))
+    auto precedes = [&](Value left, Value right) {
+      return orderedCompare(left, right, *keyType, method == ArrayMethod::Sort,
+                            keyIsSigned());
+    };
+    // Short arrays use stable insertion sort without the merge index buffers.
+    constexpr uint64_t smallSortLimit = 16;
+    Block *small = addBlock();
+    Block *large = addBlock();
+    Block *done = addBlock();
+    Value shortArray =
+        arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ule,
+                              size, indexConstant(smallSortLimit));
+    cf::CondBranchOp::create(builder, location, shortArray, small, large);
+    setCurrent(small);
+    if (failed(sortSmallArray(*receiver, *keys, size, *keyType, precedes,
+                              location)))
       return failure();
-    FailureOr<Value> convertedKey =
-        convert(*evaluatedKey, *keyType, keyIsSigned(), location);
-    if (failed(convertedKey))
+    cf::BranchOp::create(builder, location, done);
+    setCurrent(large);
+    FailureOr<Value> order =
+        mergeArraySortOrder(*keys, size, *keyType, precedes, location);
+    if (failed(order))
       return failure();
-    sim::SimContainerWriteOp::create(builder, location, keys, keyIndex,
-                                     *convertedKey);
-    Value nextKey =
-        arith::AddIOp::create(builder, location, keyIndex, indexConstant(1));
-    cf::BranchOp::create(builder, location, keyHeader, ValueRange{nextKey});
-    restoreIterator(saved);
-    setCurrent(keysReady);
-    Block *outerHeader = addBlock();
-    outerHeader->addArgument(builder.getI64Type(), location);
-    Block *innerInit = addBlock();
-    Block *innerHeader = addBlock();
-    innerHeader->addArgument(builder.getI64Type(), location);
-    innerHeader->addArgument(builder.getI64Type(), location);
-    Block *innerBody = addBlock();
-    Block *swap = addBlock();
-    swap->addArgument(elementType, location);
-    swap->addArgument(elementType, location);
-    swap->addArgument(*keyType, location);
-    swap->addArgument(*keyType, location);
-    swap->addArgument(builder.getI64Type(), location);
-    Block *innerStep = addBlock();
-    innerStep->addArgument(builder.getI64Type(), location);
-    innerStep->addArgument(builder.getI64Type(), location);
-    Block *outerStep = addBlock();
-    outerStep->addArgument(builder.getI64Type(), location);
-    Block *exit = addBlock();
-    cf::BranchOp::create(builder, location, outerHeader,
-                         ValueRange{indexConstant(0)});
-    setCurrent(outerHeader);
-    Value pass = outerHeader->getArgument(0);
-    Value anotherPass = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::ult, pass, size);
-    cf::CondBranchOp::create(builder, location, anotherPass, innerInit,
-                             ValueRange{}, exit, ValueRange{});
-    setCurrent(innerInit);
-    Value remaining = arith::SubIOp::create(builder, location, size, pass);
-    Value limit =
-        arith::SubIOp::create(builder, location, remaining, indexConstant(1));
-    cf::BranchOp::create(builder, location, innerHeader,
-                         ValueRange{indexConstant(0), limit});
-    setCurrent(innerHeader);
-    Value index = innerHeader->getArgument(0);
-    Value innerLimit = innerHeader->getArgument(1);
-    Value more = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::ult, index, innerLimit);
-    cf::CondBranchOp::create(builder, location, more, innerBody, ValueRange{},
-                             outerStep, ValueRange{pass});
-    setCurrent(innerBody);
-    Value rightIndex =
-        arith::AddIOp::create(builder, location, index, indexConstant(1));
-    Value left = sim::SimContainerReadOp::create(builder, location, elementType,
-                                                 *receiver, index);
-    Value right = sim::SimContainerReadOp::create(
-        builder, location, elementType, *receiver, rightIndex);
-    Value convertedLeft = sim::SimContainerReadOp::create(
-        builder, location, *keyType, keys, index);
-    Value convertedRight = sim::SimContainerReadOp::create(
-        builder, location, *keyType, keys, rightIndex);
-    FailureOr<Value> outOfOrder =
-        orderedCompare(convertedRight, convertedLeft, *keyType,
-                       method == ArrayMethod::Sort, keyIsSigned());
-    if (failed(outOfOrder))
-      return failure();
-    cf::CondBranchOp::create(
-        builder, location, *outOfOrder, swap,
-        ValueRange{left, right, convertedLeft, convertedRight, index},
-        innerStep, ValueRange{index, innerLimit});
-    setCurrent(swap);
-    Value swapIndex = swap->getArgument(4);
-    Value swapRightIndex =
-        arith::AddIOp::create(builder, location, swapIndex, indexConstant(1));
-    sim::SimContainerSwapOp::create(builder, location, *receiver, swapIndex,
-                                    swapRightIndex);
-    sim::SimContainerSwapOp::create(builder, location, keys, swapIndex,
-                                    swapRightIndex);
-    cf::BranchOp::create(builder, location, innerStep,
-                         ValueRange{swapIndex, innerLimit});
-    setCurrent(innerStep);
-    Value nextIndex = arith::AddIOp::create(
-        builder, location, innerStep->getArgument(0), indexConstant(1));
-    cf::BranchOp::create(builder, location, innerHeader,
-                         ValueRange{nextIndex, innerStep->getArgument(1)});
-    setCurrent(outerStep);
-    Value nextPass = arith::AddIOp::create(
-        builder, location, outerStep->getArgument(0), indexConstant(1));
-    cf::BranchOp::create(builder, location, outerHeader, ValueRange{nextPass});
-    setCurrent(exit);
+    applyArraySortOrder(*receiver, *order, size, location);
+    cf::BranchOp::create(builder, location, done);
+    setCurrent(done);
     sim::SimContainerSwapOp::create(builder, location, *receiver,
                                     indexConstant(0), indexConstant(0));
     return mutatedResult(arith::ConstantOp::create(
