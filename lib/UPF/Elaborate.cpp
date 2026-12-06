@@ -33,6 +33,7 @@
 #include <memory>
 #include <set>
 #include <tuple>
+#include <variant>
 using namespace mlir;
 namespace talos {
 namespace {
@@ -793,17 +794,97 @@ struct Lowering {
     }
     return success();
   }
+  using IsolationSupply =
+      std::variant<std::monostate, upf::UPFSupplySetOp, Descriptor>;
+
+  FailureOr<SmallVector<IsolationSupply>>
+  isolationSourceSupplies(sim::SimFuncOp fn, upf::UPFDomainOp domain) {
+    auto refs = domain.getIsolationSuppliesAttr();
+    if (!refs)
+      return SmallVector<IsolationSupply>{std::monostate{}};
+    SmallVector<IsolationSupply> result;
+    if (!refs.empty()) {
+      for (auto ref : refs.getAsRange<FlatSymbolRefAttr>()) {
+        auto set = SymbolTable::lookupNearestSymbolFrom<upf::UPFSupplySetOp>(
+            domain, ref);
+        if (!set)
+          return domain.emitError("isolation references an unknown supply set");
+        result.emplace_back(set);
+      }
+      return result;
+    }
+    // IEEE 1801-2018 6.45 and 9.8 (upf.txt:10236-10240,14972-14974):
+    // an explicitly empty list uses the location's primary rail. For parent
+    // isolation with a binary clamp, ground supplies 0 and power supplies 1.
+    if (domain.getIsolationLatchClamp())
+      return fn.emitError("cannot infer one primary supply rail for a latch clamp");
+    auto port = fn.getCodeUnitId()
+                    ? portSupplies.portForActor(*fn.getCodeUnitId())
+                    : sim::SimPortDeclOp{};
+    if (!port)
+      return fn.emitError("cannot infer the isolation supply without a port binding");
+    auto parent = portSupplies.parentPrimarySupply(port);
+    if (failed(parent))
+      return failure();
+    if (!*parent)
+      return fn.emitError("the isolation location has no primary supply set");
+    auto primary = SymbolTable::lookupNearestSymbolFrom<upf::UPFSupplySetOp>(
+        domain, *parent);
+    if (!primary)
+      return fn.emitError("the isolation location has no primary supply set");
+    auto rail = primary.getFunctions().getAs<FlatSymbolRefAttr>(
+        domain.getClamp() == 1 ? "power" : "ground");
+    if (!rail)
+      return fn.emitError("the isolation location has no primary clamp rail");
+    return SmallVector<IsolationSupply>{supplies.lookup(rail.getValue())};
+  }
+
+  LogicalResult watchIsolation(sim::SimFuncOp fn, Descriptor control,
+                               ArrayRef<IsolationSupply> stages) {
+    if (failed(watch(fn, control)))
+      return failure();
+    if (stages.size() == 1 &&
+        std::holds_alternative<std::monostate>(stages.front()))
+      return success();
+    std::set<std::tuple<uint64_t, bool, bool>> watched{
+        {control.id, control.net, control.driver}};
+    auto watchSupply = [&](Descriptor supply) -> LogicalResult {
+      for (auto dependency : supplyInputs(supply))
+        if (watched.emplace(dependency.id, dependency.net, dependency.driver)
+                .second &&
+            failed(watch(fn, dependency)))
+          return failure();
+      return success();
+    };
+    for (const auto &stage : stages) {
+      if (auto set = std::get_if<upf::UPFSupplySetOp>(&stage))
+        for (auto ref : getSupplySetReferences(*set))
+          if (failed(watchSupply(supplies.lookup(ref.getValue()))))
+            return failure();
+      if (auto rail = std::get_if<Descriptor>(&stage))
+        if (failed(watchSupply(*rail)))
+          return failure();
+    }
+    return success();
+  }
+
   Value isolateValue(sim::SimFuncOp fn, upf::UPFDomainOp domain,
-                     Descriptor control, Operation *before, Value value,
-                     unsigned publication = 0) {
+                     Descriptor control, ArrayRef<IsolationSupply> stages,
+                     Operation *before, Value value, unsigned publication = 0) {
     Location loc = before->getLoc();
     Type outputType = value.getType();
     auto logic = cast<sim::LogicType>(sim::getPackedScalarType(outputType));
-    std::optional<Descriptor> latch;
-    if (domain.getIsolationLatchClamp())
-      latch = storage(loc, (Twine("__upf_") + fn.getSymName() +
-                            ".isolation_latch." + Twine(publication)).str(),
-                      logic);
+    SmallVector<Descriptor> latches;
+    if (domain.getIsolationLatchClamp()) {
+      std::string prefix =
+          (Twine("__upf_") + fn.getSymName() + ".isolation_latch." +
+           Twine(publication)).str();
+      for (unsigned index = 0; index < stages.size(); ++index) {
+        std::string name =
+            stages.size() == 1 ? prefix : prefix + "." + std::to_string(index);
+        latches.push_back(storage(loc, name, logic));
+      }
+    }
     builder.setInsertionPoint(before);
     Value ctx = fn.getArgument(0);
     Value data = flatten(builder, loc, value);
@@ -819,24 +900,54 @@ struct Lowering {
     Value active = equalsLevel(builder, loc, input, domain.getIsolationHigh());
     Value inactive =
         equalsLevel(builder, loc, input, !domain.getIsolationHigh());
-    Value transparent =
-        logicSelect(builder, loc, inactive, data, corrupt(builder, loc, logic));
-    Value latchRef =
-        latch ? handle(builder, loc, ctx, *latch) : Value{};
-    Value clamp = latchRef
-                      ? load(builder, loc, latchRef)
-                      : logicConstant(builder, loc, logic, domain.getClamp());
-    Value result = logicSelect(builder, loc, active, clamp, transparent);
-    if (latchRef)
-      store(builder, loc, latchRef, result);
-    if (result.getType() != outputType)
-      result =
-          sim::SimPackedUnflattenOp::create(builder, loc, outputType, result);
-    return result;
+    auto readSupply = [&](Descriptor supply) {
+      if (auto found = computed.find(supply.id); found != computed.end())
+        return found->second->drivenSupply(builder, loc, ctx);
+      return load(builder, loc, handle(builder, loc, ctx, supply));
+    };
+    // IEEE 1801-2018 9.8 (upf.txt:14930-14947,14967-14986): each supplied
+    // stage qualifies its own output and latch before feeding the next stage.
+    for (auto [index, stage] : llvm::enumerate(stages)) {
+      Value powered;
+      if (auto set = std::get_if<upf::UPFSupplySetOp>(&stage))
+        powered = evaluateSupplySet(*set, builder, loc, [&](FlatSymbolRefAttr ref) {
+                    return readSupply(supplies.lookup(ref.getValue()));
+                  }).normal;
+      if (auto rail = std::get_if<Descriptor>(&stage)) {
+        constexpr int32_t fullOn = 1;
+        Value state = interpretedSupplyState(builder, loc, readSupply(*rail),
+                                              std::nullopt);
+        powered = arith::CmpIOp::create(
+            builder, loc, arith::CmpIPredicate::eq, state,
+            arith::ConstantIntOp::create(builder, loc, fullOn, 32));
+      }
+      Value stageActive = active, stageInactive = inactive;
+      if (powered) {
+        stageActive = arith::AndIOp::create(builder, loc, powered, active);
+        stageInactive = arith::AndIOp::create(builder, loc, powered, inactive);
+      }
+      Value transparent = logicSelect(builder, loc, stageInactive, data,
+                                      corrupt(builder, loc, logic));
+      Value latchRef;
+      if (!latches.empty())
+        latchRef = handle(builder, loc, ctx, latches[index]);
+      Value clamp = latchRef
+                        ? load(builder, loc, latchRef)
+                        : logicConstant(builder, loc, logic, domain.getClamp());
+      data = logicSelect(builder, loc, stageActive, clamp, transparent);
+      if (latchRef)
+        store(builder, loc, latchRef, data);
+    }
+    if (data.getType() != outputType)
+      data = sim::SimPackedUnflattenOp::create(builder, loc, outputType, data);
+    return data;
   }
   LogicalResult isolation(sim::SimFuncOp fn, upf::UPFDomainOp domain,
                           Descriptor control,
                           std::optional<unsigned> portWidth = {}) {
+    auto stages = isolationSourceSupplies(fn, domain);
+    if (failed(stages))
+      return failure();
     if (portWidth) {
       if (!fn.getCodeUnitId() ||
           !portSupplies.publicationIsProven(*fn.getCodeUnitId()))
@@ -905,13 +1016,13 @@ struct Lowering {
       if (!logic || !supportedState(outputType))
         return marker.emitError(
             "UPF isolation requires four-state packed outputs");
-      if (failed(watch(fn, control)))
+      if (failed(watchIsolation(fn, control, *stages)))
         return failure();
       marker.getInputMutable().assign(
-          isolateValue(fn, domain, control, marker, marker.getInput()));
+          isolateValue(fn, domain, control, *stages, marker, marker.getInput()));
       return success();
     }
-    if (failed(watch(fn, control)))
+    if (failed(watchIsolation(fn, control, *stages)))
       return failure();
     SmallVector<Operation *> writes;
     fn.walk([&](Operation *op) {
@@ -939,7 +1050,8 @@ struct Lowering {
       if (!logic || !supportedState(outputType))
         return op->emitError(
             "initial UPF isolation requires four-state packed outputs");
-      Value result = isolateValue(fn, domain, control, op, value, publication);
+      Value result =
+          isolateValue(fn, domain, control, *stages, op, value, publication);
       if (auto drive = dyn_cast<sim::SimDriverDriveOp>(op))
         drive.getValueMutable().assign(result);
       if (auto write = dyn_cast<sim::SimRefStoreOp>(op))

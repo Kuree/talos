@@ -1,0 +1,4 @@
+# REQUIRES: upf
+# RUN: %split-file %S/upf-isolation-supply-latch.test %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/isolation
+# RUN: %t/isolation | FileCheck %S/upf-isolation-supply-latch.test --match-full-lines

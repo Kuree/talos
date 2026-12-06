@@ -1,0 +1,66 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O0 --execution-tier=bytecode %t/design.sv -o %t/isolation
+# RUN: %t/isolation | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 9.8 (upf.txt:14954-14986).
+# Each stage owns its saved value. The downstream latch can hold its own
+# prior value when upstream power fails. Losing its own supply clears it.
+# CHECK: normal=1
+# CHECK-NEXT: upstream-off=1
+# CHECK-NEXT: downstream-off=x
+# CHECK-NEXT: downstream-restored=x
+# CHECK-NEXT: upstream-restored=x
+# CHECK-NEXT: released=0
+# CHECK-NEXT: reasserted=0
+# CHECK-NEXT: unknown-control=x
+# CHECK-NEXT: recovered=1
+
+#--- design.sv
+module leaf(input logic a, output logic q);
+  always_comb q = a;
+endmodule
+module top;
+  import UPF::*;
+  logic a = 1, iso = 0;
+  wire q;
+  leaf dut(a, q);
+  initial begin
+    void'(supply_on("/top/VDD", 0.9));
+    void'(supply_on("/top/VSS", 0.0));
+    void'(supply_on("/top/VFIRST", 0.9));
+    void'(supply_on("/top/VLAST", 0.9));
+    #1 $display("normal=%b", q);
+    iso = 1;
+    #1 void'(supply_off("/top/VFIRST"));
+    #1 $display("upstream-off=%b", q);
+    void'(supply_off("/top/VLAST"));
+    #1 $display("downstream-off=%b", q);
+    void'(supply_on("/top/VLAST", 0.9));
+    #1 $display("downstream-restored=%b", q);
+    void'(supply_on("/top/VFIRST", 0.9));
+    a = 0;
+    #1 $display("upstream-restored=%b", q);
+    iso = 0;
+    #1 $display("released=%b", q);
+    iso = 1;
+    #1 a = 1;
+    #1 $display("reasserted=%b", q);
+    iso = 1'bx;
+    #1 $display("unknown-control=%b", q);
+    iso = 0;
+    #1 $display("recovered=%b", q);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_net VFIRST
+create_supply_net VLAST
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_supply_set FIRST -function {power VFIRST} -function {ground VSS}
+create_supply_set LAST -function {power VLAST} -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary CORE}
+set_isolation ISO -domain PD -applies_to outputs -location parent -isolation_supply {FIRST LAST} -clamp_value latch -isolation_signal iso -diff_supply_only false

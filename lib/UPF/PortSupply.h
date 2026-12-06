@@ -19,6 +19,8 @@ public:
     return !actors.empty() || hasSupplies || hasOpaque;
   }
   sim::SimPortDeclOp portForActor(uint64_t actor) const;
+  mlir::FailureOr<mlir::FlatSymbolRefAttr>
+  parentPrimarySupply(sim::SimPortDeclOp port);
   bool publicationIsProven(uint64_t actor) const {
     return provenPublications.contains(actor);
   }

@@ -259,7 +259,7 @@ LogicalResult resolveUPFDomainExtents(ModuleOp module) {
             builder.getArrayAttr({}), ArrayAttr{}, upf::SwitchStateAttr{},
             ArrayAttr{}, StringAttr{}, true, 0, ArrayAttr{}, StringAttr{}, true,
             ArrayAttr{}, upf::DomainExtentAttr{}, false, StringAttr{},
-            parentRef, true, UnitAttr{});
+            parentRef, true, UnitAttr{}, ArrayAttr{});
         SymbolTable::setSymbolVisibility(domain,
                                          SymbolTable::Visibility::Private);
         plan.domain = domain;

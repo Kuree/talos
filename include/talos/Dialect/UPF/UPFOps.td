@@ -249,7 +249,8 @@ def UPFDomainOp : Op<UPFDialect, "domain", [Symbol,
       // supply and policies, without copying its strategies or switch.
       OptionalAttr<FlatSymbolRefAttr>:$anonymous_parent,
       DefaultValuedAttr<BoolAttr, "true">:$isolation_use_functional_equivalence,
-      OptionalAttr<UnitAttr>:$isolation_latch_clamp);
+      OptionalAttr<UnitAttr>:$isolation_latch_clamp,
+      OptionalAttr<FlatSymbolRefArrayAttr>:$isolation_supplies);
   let assemblyFormat = "$sym_name `elements` $elements `power` $power `on` $on prop-dict attr-dict";
   let hasVerifier = 1;
   let extraClassDeclaration = [{

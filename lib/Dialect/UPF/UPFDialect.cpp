@@ -713,6 +713,11 @@ UPFDomainOp::verifySymbolUses(mlir::SymbolTableCollection &symbols) {
   for (auto ref : {getPowerAttr(), getGroundAttr(), getInputAttr()})
     if (ref && !symbols.lookupNearestSymbolFrom<UPFSupplyOp>(*this, ref))
       return emitOpError("references an unknown supply root: ") << ref;
+  if (auto supplies = getIsolationSuppliesAttr())
+    for (auto ref : supplies.getAsRange<mlir::FlatSymbolRefAttr>())
+      if (!symbols.lookupNearestSymbolFrom<UPFSupplySetOp>(*this, ref))
+        return emitOpError("isolation references an unknown supply set: ")
+               << ref;
   // IEEE 1801-2018 5.3.3.2/6.10: strategy supply handles have a role distinct
   // from domain-wide auxiliary suppliers, even when their roots are shared.
   if (auto retentions = getRetentionsAttr()) {
@@ -896,7 +901,7 @@ mlir::LogicalResult UPFDomainOp::verify() {
        (getPartialAttr() && !getPartialAttr().empty()) || getOffAttr() ||
        (getErrorsAttr() && !getErrorsAttr().empty()) || getIsolationControl() ||
        getIsolationName() || getIsolationTop() || getClamp() != 0 ||
-       getIsolationLatchClamp() ||
+       getIsolationLatchClamp() || getIsolationSuppliesAttr() ||
        (getRetentionsAttr() && !getRetentionsAttr().empty()) || getAtomic() ||
        (getExcludedElementsAttr() && !getExcludedElementsAttr().empty())))
     return emitOpError("anonymous domain cannot define its own switch, "
@@ -930,6 +935,8 @@ mlir::LogicalResult UPFDomainOp::verify() {
   if (getIsolationLatchClamp() && (!getIsolationControl() || getClamp() != 0))
     return emitOpError(
         "latch isolation requires a control and excludes a numeric clamp");
+  if (getIsolationSuppliesAttr() && !getIsolationControl())
+    return emitOpError("isolation supplies require an isolation control");
   if (!getInputAttr() &&
       (!getOn().empty() || (getPartialAttr() && !getPartialAttr().empty()) ||
        getOffAttr() || (getErrorsAttr() && !getErrorsAttr().empty())))

@@ -554,6 +554,19 @@ sim::SimPortDeclOp PortSupplyAnalysis::portForActor(uint64_t actor) const {
   return actors.lookup(actor);
 }
 FailureOr<FlatSymbolRefAttr>
+PortSupplyAnalysis::parentPrimarySupply(sim::SimPortDeclOp port) {
+  auto owner = scopes.lookup(port.getScopeId());
+  if (!owner || !owner.getParent())
+    return FlatSymbolRefAttr{};
+  auto parent = scopes.lookup(*owner.getParent());
+  if (!parent || !parent.getHierarchicalName())
+    return FlatSymbolRefAttr{};
+  auto location = domain(*parent.getHierarchicalName());
+  if (failed(location))
+    return failure();
+  return *location ? (*location)->primary : FlatSymbolRefAttr{};
+}
+FailureOr<FlatSymbolRefAttr>
 PortSupplyAnalysis::driver(sim::SimPortDeclOp port) {
   if (port.getSourceIsNet())
     return FlatSymbolRefAttr{};

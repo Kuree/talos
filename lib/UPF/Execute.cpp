@@ -61,6 +61,7 @@ struct RetentionElements {
 struct IsolationEdit {
   std::string name, scope, top, control;
   std::optional<Location> location;
+  std::optional<std::vector<std::string>> supplies;
   bool high = true, diffSupplyOnly = true, useFunctionalEquivalence = true;
   bool latchClamp = false;
   int64_t clamp = 0;
@@ -77,6 +78,7 @@ struct Domain {
   std::optional<SupplyObject> inputSupply, outputSupply;
   std::string primary;
   std::string isolationName, isolationTop;
+  std::optional<std::vector<std::string>> isolationSupplies;
   SmallVector<Attribute> on, partial, errors;
   upf::SwitchStateAttr off;
   std::vector<std::string> elements, excluded, subdomains;
@@ -1040,6 +1042,7 @@ struct Session {
     dom.isolation = edit.control;
     dom.isolationName = edit.name;
     dom.isolationTop = edit.top;
+    dom.isolationSupplies = edit.supplies;
     dom.isolationHigh = edit.high;
     dom.clamp = edit.clamp;
     dom.isolationLatchClamp = edit.latchClamp;
@@ -2612,6 +2615,7 @@ struct Session {
         }
         if (!llvm::is_contained(
                 ArrayRef<StringRef>{"-domain", "-isolation_signal",
+                                    "-isolation_supply",
                                     "-isolation_sense", "-clamp_value",
                                     "-applies_to", "-location"},
                 option))
@@ -2652,6 +2656,21 @@ struct Session {
       edit.high = sense != "low";
       edit.clamp = clamp == "1";
       edit.latchClamp = clamp == "latch";
+      // IEEE 1801-2018 6.45 (upf.txt:10181-10188,10225-10243):
+      // preserve the supply order and distinguish an explicitly empty list
+      // from the omitted option.
+      if (auto supplies = opts.find("-isolation_supply"); supplies != opts.end()) {
+        std::vector<std::string> names;
+        if (!list(supplies->second, names))
+          return TCL_ERROR;
+        auto &resolved = edit.supplies.emplace();
+        for (const auto &name : names) {
+          auto key = supplySetKey(name);
+          if (!supplySets.count(key))
+            return error("unknown isolation supply set or handle: " + name);
+          resolved.push_back(std::move(key));
+        }
+      }
       edit.diffSupplyOnly = diffSupplyOnly;
       edit.useFunctionalEquivalence = useFunctionalEquivalence;
       return distributeStrategy(dom->name, std::move(edit));
@@ -2778,6 +2797,13 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
                   "condition (IEEE 1801-2018 6.50)";
   SupplyFunctions functions;
   SupplyEquivalences equivalences;
+  for (const auto &[name, domain] : session.domains)
+    if (domain.isolationSupplies)
+      for (const auto &supply : *domain.isolationSupplies) {
+        auto &required = session.supplySets.at(supply).required;
+        required.insert("power");
+        required.insert("ground");
+      }
   for (auto &[name, set] : session.supplySets) {
     for (StringRef function : upf::getSupplyFunctionNames())
       functions[name + "." + function.str()] = set.scope;
@@ -3512,6 +3538,13 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
           retention.saveRestoreCorrupt.value_or(true),
           builder.getStringAttr(retention.top)));
     }
+    ArrayAttr isolationSupplies;
+    if (domain.isolationSupplies) {
+      SmallVector<Attribute> supplies;
+      for (const auto &supply : *domain.isolationSupplies)
+        supplies.push_back(FlatSymbolRefAttr::get(module.getContext(), supply));
+      isolationSupplies = builder.getArrayAttr(supplies);
+    }
     upf::UPFDomainOp::create(
         builder, domain.location.value_or(module.getLoc()), name,
         builder.getArrayAttr(elements),
@@ -3541,7 +3574,8 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
             ? StringAttr{}
             : builder.getStringAttr(domain.isolationTop),
         FlatSymbolRefAttr{}, domain.isolationUseFunctionalEquivalence,
-        domain.isolationLatchClamp ? builder.getUnitAttr() : UnitAttr{});
+        domain.isolationLatchClamp ? builder.getUnitAttr() : UnitAttr{},
+        isolationSupplies);
   }
   session.emitSupplyEquivalences(builder, module.getLoc(),
                                  [&](const SupplyObject &supply) {

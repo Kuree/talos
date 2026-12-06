@@ -1,0 +1,65 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/isolation
+# RUN: %t/isolation | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 6.45 and 9.8 (upf.txt:10181-10188,10225-10235,14930-14947,14976-14986):
+# The downstream stage can clamp data corrupted by an upstream stage.
+# An unpowered downstream stage instead corrupts its own output.
+# The second output has only the upstream stage.
+# CHECK: normal=11
+# CHECK-NEXT: upstream-corrupt-transparent=xx
+# CHECK-NEXT: upstream-corrupt-clamped=0x
+# CHECK-NEXT: downstream-off=xx
+# CHECK-NEXT: upstream-on-downstream-off=x0
+# CHECK-NEXT: downstream-restored=00
+# CHECK-NEXT: released=11
+# CHECK-NEXT: unknown-control=xx
+
+#--- design.sv
+module leaf(input logic a, output logic q);
+  always_comb q = a;
+endmodule
+module top;
+  import UPF::*;
+  logic a = 1, iso = 0;
+  wire q, single_q;
+  leaf dut(a, q);
+  leaf single(a, single_q);
+  initial begin
+    void'(supply_on("/top/VDD", 0.9));
+    void'(supply_on("/top/VSS", 0.0));
+    void'(supply_on("/top/VFIRST", 0.9));
+    void'(supply_on("/top/VLAST", 0.9));
+    #1 $display("normal=%b", {q, single_q});
+    void'(supply_on("/top/VFIRST", 0.8));
+    #1 $display("upstream-corrupt-transparent=%b", {q, single_q});
+    iso = 1;
+    #1 $display("upstream-corrupt-clamped=%b", {q, single_q});
+    void'(supply_off("/top/VLAST"));
+    #1 $display("downstream-off=%b", {q, single_q});
+    void'(supply_on("/top/VFIRST", 0.9));
+    #1 $display("upstream-on-downstream-off=%b", {q, single_q});
+    void'(supply_on("/top/VLAST", 0.9));
+    #1 $display("downstream-restored=%b", {q, single_q});
+    iso = 0;
+    #1 $display("released=%b", {q, single_q});
+    iso = 1'bx;
+    #1 $display("unknown-control=%b", {q, single_q});
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_net VFIRST
+create_supply_net VLAST
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_supply_set FIRST -function {power VFIRST} -function {ground VSS}
+create_supply_set LAST -function {power VLAST} -function {ground VSS}
+add_power_state FIRST -state {ON -supply_expr {power == {FULL_ON 0.9} && ground == FULL_ON}} -state {LOW -supply_expr {power == {FULL_ON 0.8}} -simstate CORRUPT}
+create_power_domain PD -elements dut -supply {primary CORE}
+create_power_domain SINGLE -elements single -supply {primary CORE}
+set_isolation ISO -domain PD -applies_to outputs -location parent -isolation_supply {FIRST LAST} -clamp_value 0 -isolation_signal iso -diff_supply_only false
+set_isolation ISO -domain SINGLE -applies_to outputs -location parent -isolation_supply FIRST -clamp_value 0 -isolation_signal iso -diff_supply_only false

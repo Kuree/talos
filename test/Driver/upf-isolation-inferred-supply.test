@@ -1,0 +1,60 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/isolation
+# RUN: %t/isolation | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 6.45 and 9.8 (upf.txt:10236-10240,14972-14974):
+# An empty list selects the ground rail for clamp 0 and the power rail
+# for clamp 1 in the location domain.
+# CHECK: normal=10
+# CHECK-NEXT: isolated=01
+# CHECK-NEXT: parent-power-off=0x
+# CHECK-NEXT: parent-ground-off=xx
+# CHECK-NEXT: parent-ground-restored=0x
+# CHECK-NEXT: parent-power-restored=01
+
+#--- design.sv
+module leaf(input logic a, output logic q);
+  always_comb q = a;
+endmodule
+module shell(input logic a, b, output wire q, r);
+  leaf dut(a, q);
+  leaf dut1(b, r);
+endmodule
+module top;
+  import UPF::*;
+  logic a = 1, b = 0, iso = 0;
+  wire q, r;
+  shell wrapper(a, b, q, r);
+  initial begin
+    void'(supply_on("/top/VDD", 0.9));
+    void'(supply_on("/top/VSS", 0.0));
+    void'(supply_on("/top/VPARENT", 0.9));
+    void'(supply_on("/top/GPARENT", 0.0));
+    #1 $display("normal=%b", {q,r});
+    iso = 1;
+    #1 $display("isolated=%b", {q,r});
+    void'(supply_off("/top/VPARENT"));
+    #1 $display("parent-power-off=%b", {q,r});
+    void'(supply_off("/top/GPARENT"));
+    #1 $display("parent-ground-off=%b", {q,r});
+    void'(supply_on("/top/GPARENT", 0.0));
+    #1 $display("parent-ground-restored=%b", {q,r});
+    void'(supply_on("/top/VPARENT", 0.9));
+    #1 $display("parent-power-restored=%b", {q,r});
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_net VPARENT
+create_supply_net GPARENT
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_supply_set PARENT -function {power VPARENT} -function {ground GPARENT}
+create_power_domain LOC -elements wrapper -supply {primary PARENT}
+create_power_domain PD -elements wrapper/dut -supply {primary CORE}
+create_power_domain PD1 -elements wrapper/dut1 -supply {primary CORE}
+set_isolation ISO -domain PD -applies_to outputs -location parent -isolation_supply {} -clamp_value 0 -isolation_signal iso -diff_supply_only false
+set_isolation ISO -domain PD1 -applies_to outputs -location parent -isolation_supply {} -clamp_value 1 -isolation_signal iso -diff_supply_only false
