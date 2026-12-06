@@ -3500,7 +3500,7 @@ FailureOr<SmallVector<Value, 3>>
 UnitLowering::loadVPIDelayCells(DenseI64ArrayAttr cells, Location location) {
   auto arguments = sim::getVPIDelayCellArguments(function);
   Type i64 = builder.getI64Type();
-  if (failed(arguments) || arguments->size() != cells.size() ||
+  if (failed(arguments) || arguments->size() != cells.asArrayRef().size() ||
       llvm::any_of(*arguments, [&](BlockArgument argument) {
         auto type = dyn_cast<sim::RefType>(argument.getType());
         return !type || type.getElementType() != i64;

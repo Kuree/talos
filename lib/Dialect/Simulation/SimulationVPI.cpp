@@ -524,10 +524,11 @@ mlir::FailureOr<VPIDelayCellTable> buildVPIDelayCellTable(SimDesignOp design) {
     if (!owner)
       return anchor.emitOpError(
           "delay cells require a VPI-writable primitive or timing check");
-    if (cells.size() != owner->delays.size())
+    auto cellIDs = cells.asArrayRef();
+    if (cellIDs.size() != owner->delays.size())
       return anchor.emitOpError("requires one delay cell per writable delay");
     placed.push_back({table.cells.size(), owner->delays.size(), *owner});
-    for (int64_t cell : cells.asArrayRef())
+    for (int64_t cell : cellIDs)
       table.cells.push_back(static_cast<uint64_t>(cell));
   }
   llvm::sort(placed, [](const Placed &left, const Placed &right) {
@@ -600,10 +601,11 @@ mlir::FailureOr<VPIGateSiteTable> buildVPIGateSiteTable(SimDesignOp design) {
         sim::has<metadata::VpiDelayCells>(anchor))
       return anchor.emitOpError(
           "delay sites require a VPI-writable primitive without delay cells");
-    if (drivers.size() % 2 != 0)
+    auto driverSites = drivers.asArrayRef();
+    if (driverSites.size() % 2 != 0)
       return anchor.emitOpError("requires {driver, component} delay sites");
-    for (size_t index = 0; index != drivers.size(); index += 2) {
-      int64_t driver = drivers[index], component = drivers[index + 1];
+    for (size_t index = 0; index != driverSites.size(); index += 2) {
+      int64_t driver = driverSites[index], component = driverSites[index + 1];
       if (driver < 0 || component < 0 || component > UINT32_MAX ||
           table.sites.size() == UINT32_MAX ||
           !siteOfDriver.try_emplace(driver, table.sites.size()).second)

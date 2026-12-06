@@ -1252,7 +1252,7 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
            hasNotifier))
         return emitOpError("invalid unavailable timing-check arguments");
       size_t count = layout->limits;
-      if (limits && limits.size() != count)
+      if (limits && limits.asArrayRef().size() != count)
         return emitOpError(
             "effective timing-check limits have the wrong arity");
       if (auto bits = timingPolicy) {
@@ -1271,10 +1271,10 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
               "alternate timing writes require retained corners");
       }
       if (auto corners = limitCorners) {
-        if (!limits || corners.size() != 1 + 3 * count)
+        auto values = corners.asArrayRef();
+        if (!limits || values.size() != 1 + 3 * count)
           return emitOpError(
               "retained timing-check corners have the wrong arity");
-        auto values = corners.asArrayRef();
         if (values[0] < 0 || values[0] > 2 ||
             values.slice(1 + values[0] * count, count) != limits.asArrayRef())
           return emitOpError(

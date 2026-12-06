@@ -1212,9 +1212,11 @@ LogicalResult materializeNativePromotionWindows(ModuleOp module) {
     uint64_t begin, end, certificate;
   };
   std::vector<Entry> narrow, wide;
-  for (size_t index = 0; index < flat.size(); index += 3) {
-    Entry entry{uint64_t(flat[index]), uint64_t(flat[index + 1]),
-                uint64_t(flat[index + 2])};
+  ArrayRef<int64_t> proofEntries = flat.asArrayRef();
+  for (size_t index = 0; index < proofEntries.size(); index += 3) {
+    Entry entry{uint64_t(proofEntries[index]),
+                uint64_t(proofEntries[index + 1]),
+                uint64_t(proofEntries[index + 2])};
     (entry.end - entry.begin <= kNarrowBits ? narrow : wide).push_back(entry);
   }
   llvm::sort(narrow, [](const Entry &left, const Entry &right) {

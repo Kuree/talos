@@ -1898,7 +1898,7 @@ materializeNativeEvalDispatch(ModuleOp module,
         // bits on one edge. Skip empty eight-owner groups, then test each
         // occupied group in source rank order without an indirect branch per
         // owner. Every test reloads live ingress after its predecessor runs.
-        constexpr unsigned groupSize = 8;
+        constexpr int groupSize = 8;
         // An ordinary word can also have many distinct ranked executors.
         // Test their combined trigger mask before walking an idle group. If
         // any member is ready, its successors still read the live word after
