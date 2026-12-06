@@ -423,9 +423,11 @@ LogicalResult materializeNativeRoutePromotionScan(
   Block *nextBit = block(true), *inspect = block(), *owner = block();
   Block *check = block(), *advanceWord = block(), *done = block();
   builder.setInsertionPointToStart(entry);
-  if (!dirtyName.empty())
-    LLVM::StoreOp::create(builder, loc, llvmConstant(builder, loc, i8, 0),
-                          address(dirtyName), 1);
+  if (!dirtyName.empty()) {
+    Value clear = llvmConstant(builder, loc, i8, 0);
+    Value dirty = address(dirtyName);
+    LLVM::StoreOp::create(builder, loc, clear, dirty, 1);
+  }
   LLVM::BrOp::create(builder, loc, ValueRange{constant(0)}, nextWord);
   builder.setInsertionPointToStart(nextWord);
   Value word = nextWord->getArgument(0);
