@@ -218,11 +218,14 @@ LogicalResult Encoder::emitDrive(FunctionPlan &plan, Operation *drive,
       return drive->emitOpError("has no VPI delay site");
     store.flags |= TALOS_RT_DB_STORE_STATE_VPI_GATE_SITE;
     store.immediate = index->second;
+    // A gate terminal cannot connect a net of a user-defined nettype (the
+    // frontend rejects one), so the site never publishes a raw drive.
+    if (sim::has<sim::metadata::UserNetRawDrive>(drive))
+      return drive->emitOpError(
+          "drives a user-defined net through a VPI delay site");
     if (bank)
       store.flags |= *bank == 0 ? TALOS_RT_DB_STORE_STATE_VPI_GATE_LOW_BANK
                                 : TALOS_RT_DB_STORE_STATE_VPI_GATE_HIGH_BANK;
-    else if (sim::has<sim::metadata::UserNetRawDrive>(drive))
-      store.flags |= TALOS_RT_DB_STORE_STATE_VPI_GATE_PUBLISH_RAW;
   }
   emit(store);
   return success();

@@ -76,20 +76,17 @@ bool validRange(uint64_t offset, uint64_t count, uint64_t stride,
 constexpr uint16_t kVPIGateSiteFlags =
     TALOS_RT_DB_STORE_STATE_VPI_GATE_SITE |
     TALOS_RT_DB_STORE_STATE_VPI_GATE_LOW_BANK |
-    TALOS_RT_DB_STORE_STATE_VPI_GATE_HIGH_BANK |
-    TALOS_RT_DB_STORE_STATE_VPI_GATE_PUBLISH_RAW;
+    TALOS_RT_DB_STORE_STATE_VPI_GATE_HIGH_BANK;
 
-// A gate site store has at most one polarity bank, and a bank is never a raw
-// user-defined net drive; the other flags need the site. Its immediate is the
-// site index.
+// A gate site store has at most one polarity bank, which needs the site. Its
+// immediate is the site index.
 bool validVPIGateSiteFlags(uint16_t flags) {
   uint16_t gate = flags & kVPIGateSiteFlags;
   if (!(gate & TALOS_RT_DB_STORE_STATE_VPI_GATE_SITE))
     return gate == 0;
   uint16_t kind = gate & ~TALOS_RT_DB_STORE_STATE_VPI_GATE_SITE;
   return kind == 0 || kind == TALOS_RT_DB_STORE_STATE_VPI_GATE_LOW_BANK ||
-         kind == TALOS_RT_DB_STORE_STATE_VPI_GATE_HIGH_BANK ||
-         kind == TALOS_RT_DB_STORE_STATE_VPI_GATE_PUBLISH_RAW;
+         kind == TALOS_RT_DB_STORE_STATE_VPI_GATE_HIGH_BANK;
 }
 
 uint64_t imageChecksum(const uint8_t *data, uint64_t size) {

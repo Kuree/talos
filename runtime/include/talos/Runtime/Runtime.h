@@ -1164,13 +1164,11 @@ enum {
 // scheduled store changes nothing now (CHANGED reports false). The bank
 // flags mark a conditional gate's polarity banks (28.6): the low bank's
 // drive waits for the high bank's, which schedules both as one strength
-// pair. PUBLISH_RAW marks a single drive of a user-defined net. The
-// immediate is the site's index in the bound gate site table
+// pair. The immediate is the site's index in the bound gate site table
 // (talos_rt_v1_vpi_bind_gate_sites).
 #define TALOS_RT_DB_STORE_STATE_VPI_GATE_SITE UINT16_C(8)
 #define TALOS_RT_DB_STORE_STATE_VPI_GATE_LOW_BANK UINT16_C(16)
 #define TALOS_RT_DB_STORE_STATE_VPI_GATE_HIGH_BANK UINT16_C(32)
-#define TALOS_RT_DB_STORE_STATE_VPI_GATE_PUBLISH_RAW UINT16_C(64)
 
 typedef uint16_t talos_rt_design_extract_kind;
 enum {

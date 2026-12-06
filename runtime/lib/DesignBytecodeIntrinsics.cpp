@@ -399,13 +399,8 @@ talos_rt_status driveVPIGateSite(const Image &image, talos_rt_context *context,
     stash.unknown.assign(value.unknown.begin(), value.unknown.end());
     return TALOS_RT_OK;
   }
-  uint32_t inertialFlags =
-      (flags & TALOS_RT_DB_STORE_STATE_VPI_GATE_PUBLISH_RAW)
-          ? TALOS_RT_INERTIAL_DRIVER_DEFER_RESOLUTION |
-                TALOS_RT_INERTIAL_DRIVER_PUBLISH_RAW
-          : 0;
   return scheduleInertialDrive(context, value, handleBytes, delays, codeUnit,
-                               static_cast<uint32_t>(component), inertialFlags);
+                               static_cast<uint32_t>(component), 0);
 }
 
 talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
