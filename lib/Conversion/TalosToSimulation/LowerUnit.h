@@ -528,7 +528,8 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   lowerUserSystemTask(semantic::SVCallExpressionOp op);
   ::mlir::FailureOr<::mlir::Value>
-  lowerSampledValue(::mlir::Operation *expression, ::mlir::Location location);
+  lowerSampledValue(::mlir::Operation *expression, ::mlir::Location location,
+                    bool allowString = false);
   ::mlir::FailureOr<::mlir::Value>
   lowerAlternateClockSample(::mlir::Operation *expression,
                             ::mlir::Operation *gateExpression,

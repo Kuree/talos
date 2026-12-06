@@ -703,12 +703,16 @@ UnitLowering::lowerReferencedValue(Operation *op, StringRef path, bool lvalue) {
   if (auto ref = dyn_cast<sim::RefType>(value.getType())) {
     recordSensitivity(value);
     if (sampleAssertionValues && isSampledReference(value)) {
+      if (isa<sim::StringType>(ref.getElementType()) && !getSignalCapture(value))
+        return emitError(location)
+                   << "sampled strings require scalar static storage",
+               failure();
       // Preserve an aggregate reference until selections have narrowed it to
       // packed storage. sampled_read snapshots packed state ranges; sampling
       // the containing unpacked array both loses the selected identity and is
       // outside the operation's contract.
       if (!sim::getPackedWidth(ref.getElementType()) &&
-          !isa<FloatType>(ref.getElementType()))
+          !isa<FloatType, sim::StringType>(ref.getElementType()))
         return value;
       if (clockedHistoryRead)
         return lowerClockedHistoryOperand(op, location);

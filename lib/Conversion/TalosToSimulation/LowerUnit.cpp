@@ -972,6 +972,10 @@ FailureOr<Value> UnitLowering::loadReference(Value reference,
                                              Location location) {
   if (auto type = dyn_cast<sim::RefType>(reference.getType())) {
     if (sampleAssertionValues && isSampledReference(reference) &&
+        isa<sim::StringType>(type.getElementType()))
+      return emitError(location) << "sampled strings require scalar static storage",
+             failure();
+    if (sampleAssertionValues && isSampledReference(reference) &&
         sim::getPackedWidth(type.getElementType())) {
       // Clocked samplers record whole variables. canLowerClockedHistory
       // admits only operands that read one before any selection.

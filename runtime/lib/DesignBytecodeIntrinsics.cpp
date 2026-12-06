@@ -5860,12 +5860,13 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     std::memcpy(&end, frame.data + source.offset + 24, sizeof(end));
     if (start != kInvalidHandleStart && end <= start)
       stable = UINT64_MAX;
-    // IEEE 1800-2023 16.5.1 samples a real variable as its stored IEEE 754
-    // bit pattern.
+    // IEEE 1800-2023 16.5.1 (LRM 25521–25525) reads the Preponed
+    // value. Real bits and immutable string handles both fit in one word.
     if (output.kind == TALOS_RT_DBREG_REAL32 ||
-        output.kind == TALOS_RT_DBREG_REAL64) {
+        output.kind == TALOS_RT_DBREG_REAL64 ||
+        output.kind == TALOS_RT_DBREG_STRING) {
       uint64_t value = 0, unknown = 0;
-      uint64_t width = output.kind == TALOS_RT_DBREG_REAL64 ? 64 : 32;
+      uint64_t width = output.kind == TALOS_RT_DBREG_REAL32 ? 32 : 64;
       if (output.size * 8 != width)
         return TALOS_RT_INVALID_BYTECODE;
       talos_rt_status status = talos_rt_v1_sampled_read(

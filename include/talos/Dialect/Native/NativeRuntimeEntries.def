@@ -1056,6 +1056,9 @@ TALOS_NATIVE_RUNTIME(SampledHistory, talos_rt_v1_sampled_history,
                      None)
 TALOS_NATIVE_RUNTIME(SampledPlane, talos_rt_v1_sampled_plane,
                      SIG(Ptr, Ptr, I32), None)
+TALOS_NATIVE_RUNTIME(SampledStringRootsRegister,
+                     talos_rt_v1_sampled_string_roots_register,
+                     SIG(I32, Ptr, Ptr, I64), Cold)
 TALOS_NATIVE_RUNTIME(SampledRead, talos_rt_v1_sampled_read,
                      SIG(I32, Ptr, I64, I64, Ptr, Ptr), None)
 TALOS_NATIVE_RUNTIME(SampledWord, talos_rt_v1_sampled_word,

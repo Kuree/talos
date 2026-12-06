@@ -580,7 +580,8 @@ FailureOr<Value> UnitLowering::lowerClockedHistoryOperand(Operation *operand,
 }
 
 FailureOr<Value> UnitLowering::lowerSampledValue(Operation *expression,
-                                                 Location location) {
+                                                 Location location,
+                                                 bool allowString) {
   // IEEE 1800-2023 16.5.1 defines expression sampling recursively. Evaluate
   // operators on sampled operands, including nested sampled-value calls;
   // the expression itself need not denote storage. Reuse assertion rvalue
@@ -592,6 +593,8 @@ FailureOr<Value> UnitLowering::lowerSampledValue(Operation *expression,
   sampleAssertionValues = savedSampleAssertionValues;
   if (failed(sampled))
     return failure();
+  if (allowString && isa<sim::StringType>((*sampled).getType()))
+    return *sampled;
   if (!sim::getPackedWidth((*sampled).getType()) &&
       !isa<FloatType>((*sampled).getType())) {
     emitError(getSemanticLocation(expression))
@@ -1530,7 +1533,8 @@ UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
       emitError(location) << "$sampled requires exactly one argument";
       return failure();
     }
-    FailureOr<Value> sampled = sampledValue(children.front());
+    FailureOr<Value> sampled =
+        lowerSampledValue(children.front(), location, /*allowString=*/true);
     return failed(sampled) ? FailureOr<Value>(failure())
                            : convertResult(*sampled);
   }

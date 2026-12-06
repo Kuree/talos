@@ -1284,6 +1284,8 @@ ABI_FUNCTION(talos_rt_v1_sampled_plane,
              const uint64_t *(*)(const talos_rt_context *, uint32_t));
 ABI_FUNCTION(talos_rt_v1_sampled_word,
              uint64_t (*)(talos_rt_context *, uint64_t, uint32_t));
+ABI_FUNCTION(talos_rt_v1_sampled_string_roots_register,
+             talos_rt_status (*)(talos_rt_context *, const uint64_t *, uint64_t));
 ABI_FUNCTION(talos_rt_v1_sampled_read,
              talos_rt_status (*)(talos_rt_context *, uint64_t, uint64_t,
                                  uint8_t *, uint8_t *));

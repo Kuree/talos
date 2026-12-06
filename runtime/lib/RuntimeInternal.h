@@ -3381,8 +3381,12 @@ struct talos_rt_context {
   struct SampledCapturePlan {
     std::vector<SampledByteCopy> bytes;
     std::vector<talos_rt_sampled_range_v1> ranges;
+    // Canonical offsets of scalar static strings in this snapshot.
+    // Capture, registration and tracing use the scheduler context mutex.
+    std::vector<uint64_t> stringRootOffsets;
   };
   std::unique_ptr<SampledCapturePlan> sampledCapturePlan;
+  // The context mutex protects Preponed plane resizing, capture and tracing.
   std::vector<uint64_t> preponedValue;
   std::vector<uint64_t> preponedUnknown;
   struct {
@@ -4469,6 +4473,9 @@ talos_rt_status talos_rt_reference_path_shape(talos_rt_object_v1 *path,
 talos_rt_status
 talos_rt_reference_path_element(talos_rt_object_v1 *path,
                                 const talos_rt_element_type_v1 **outElement);
+talos_rt_managed_word_v1 talos_rt_sampled_string_root(
+    const talos_rt_context *context,
+    uint64_t canonicalBitOffset) noexcept;
 void talos_rt_enumerate_design_managed_roots(talos_rt_context *context,
                                              ManagedRootVisit visit,
                                              void *visitorEnvironment) noexcept;

@@ -5390,6 +5390,9 @@ uint64_t talos_rt_v1_sampled_word(talos_rt_context *context, uint64_t word,
 // Read one packed value from the once-per-time-slot Preponed snapshot. The
 // stable handle and width are compiler-resolved; automatic storage is rejected
 // because its lifetime is not part of the canonical design plane.
+talos_rt_status talos_rt_v1_sampled_string_roots_register(
+    talos_rt_context *context, const uint64_t *canonical_bit_offsets,
+    uint64_t count);
 talos_rt_status talos_rt_v1_sampled_read(talos_rt_context *context,
                                          uint64_t stable_id, uint64_t bit_width,
                                          uint8_t *out_value,

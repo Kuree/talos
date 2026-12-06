@@ -101,6 +101,94 @@ bool resolveSnapshotRange(const talos_rt_context *context,
 
 } // namespace
 
+static void prepareSampledCapturePlanUnlocked(
+    talos_rt_context *context, const uint64_t *offsets = nullptr,
+    size_t count = 0) {
+  const talos_rt_execution_extension_v1 &extension =
+      *executionExtension(*context->execution);
+  auto plan = std::make_unique<talos_rt_context::SampledCapturePlan>();
+  for (uint64_t i = 0; i < extension.sampled_range_count; ++i) {
+    auto range = extension.sampled_ranges[i];
+    unsigned shift = range.source_bit_offset % 8;
+    if (range.bit_width <= 8 - shift) {
+      plan->bytes.push_back({range.source_bit_offset / 8,
+                             range.snapshot_byte_offset, uint8_t(shift),
+                             uint8_t((1u << range.bit_width) - 1)});
+      continue;
+    }
+    // Adjacent whole bytes have the same layout in both planes. A
+    // partial range keeps its own mask and public sampled bounds.
+    if (!plan->ranges.empty() && shift == 0 && range.bit_width % 8 == 0) {
+      auto &prev = plan->ranges.back();
+      if (prev.source_bit_offset % 8 == 0 && prev.bit_width % 8 == 0 &&
+          prev.source_bit_offset + prev.bit_width ==
+              range.source_bit_offset &&
+          prev.snapshot_byte_offset + prev.bit_width / 8 ==
+              range.snapshot_byte_offset) {
+        prev.bit_width += range.bit_width;
+        continue;
+      }
+    }
+    plan->ranges.push_back(range);
+  }
+  const auto &last =
+      extension.sampled_ranges[extension.sampled_range_count - 1];
+  uint64_t snapshotBytes =
+      last.snapshot_byte_offset + (last.bit_width + 7) / 8;
+  size_t words = static_cast<size_t>((snapshotBytes + 7) / 8);
+  context->preponedValue.resize(words);
+  if (!context->twoState())
+    context->preponedUnknown.resize(words);
+  context->preponedPlanes = {context->preponedValue.data(),
+                             context->preponedUnknown.data()};
+
+  if (count)
+    plan->stringRootOffsets.assign(offsets, offsets + count);
+  context->sampledCapturePlan = std::move(plan);
+}
+
+extern "C" talos_rt_status talos_rt_v1_sampled_string_roots_register(
+    talos_rt_context *context, const uint64_t *offsets, uint64_t count) {
+  if (!context || !offsets || count == 0 ||
+      count > std::numeric_limits<size_t>::max())
+    return TALOS_RT_INVALID_ARGUMENT;
+  TALOS_RT_TRY {
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    if (!context->execution ||
+        !(context->execution->flags & TALOS_RT_EXECUTION_PREPONED_SNAPSHOT))
+      return TALOS_RT_INVALID_DESIGN;
+    if (context->sampledCapturePlan)
+      return TALOS_RT_INVALID_LIFECYCLE;
+    constexpr uint64_t width = sizeof(talos_rt_string_v1) * 8;
+    for (size_t index = 0; index != count; ++index) {
+      uint64_t snapshot = 0;
+      if ((index && offsets[index - 1] >= offsets[index]) ||
+          !resolveSnapshotRange(context, offsets[index], width, snapshot))
+        return TALOS_RT_INVALID_DESIGN;
+    }
+    prepareSampledCapturePlanUnlocked(context, offsets, count);
+    return TALOS_RT_OK;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
+}
+
+talos_rt_managed_word_v1 talos_rt_sampled_string_root(
+    const talos_rt_context *context, uint64_t canonicalBitOffset) noexcept {
+  if (context->preponedValue.empty())
+    return 0;
+  constexpr uint64_t width = sizeof(talos_rt_string_v1) * 8;
+  uint64_t snapshotStart = 0;
+  if (!resolveSnapshotRange(context, canonicalBitOffset, width, snapshotStart))
+    return 0;
+  talos_rt_managed_word_v1 saved = 0;
+  const auto &plane = context->preponedValue;
+  copyPackedRange(reinterpret_cast<uint8_t *>(&saved),
+                  reinterpret_cast<const uint8_t *>(plane.data()),
+                  plane.size() * sizeof(uint64_t), snapshotStart, width);
+  return saved;
+}
+
 talos_rt_status
 talos_rt_capture_preponed_unlocked(talos_rt_context *context,
                                    talos_rt_sampled_plane_copy copy) {
@@ -111,46 +199,8 @@ talos_rt_capture_preponed_unlocked(talos_rt_context *context,
     return TALOS_RT_OK;
   TALOS_RT_TRY {
     const talos_rt_execution_descriptor_v1 &execution = *context->execution;
-    const talos_rt_execution_extension_v1 &extension =
-        *executionExtension(execution);
-    if (!context->sampledCapturePlan) {
-      auto plan = std::make_unique<talos_rt_context::SampledCapturePlan>();
-      for (uint64_t i = 0; i < extension.sampled_range_count; ++i) {
-        auto range = extension.sampled_ranges[i];
-        unsigned shift = range.source_bit_offset % 8;
-        if (range.bit_width <= 8 - shift) {
-          plan->bytes.push_back({range.source_bit_offset / 8,
-                                 range.snapshot_byte_offset, uint8_t(shift),
-                                 uint8_t((1u << range.bit_width) - 1)});
-          continue;
-        }
-        // Adjacent whole bytes have the same layout in both planes. A
-        // partial range keeps its own mask and public sampled bounds.
-        if (!plan->ranges.empty() && shift == 0 && range.bit_width % 8 == 0) {
-          auto &prev = plan->ranges.back();
-          if (prev.source_bit_offset % 8 == 0 && prev.bit_width % 8 == 0 &&
-              prev.source_bit_offset + prev.bit_width ==
-                  range.source_bit_offset &&
-              prev.snapshot_byte_offset + prev.bit_width / 8 ==
-                  range.snapshot_byte_offset) {
-            prev.bit_width += range.bit_width;
-            continue;
-          }
-        }
-        plan->ranges.push_back(range);
-      }
-      const auto &last =
-          extension.sampled_ranges[extension.sampled_range_count - 1];
-      uint64_t snapshotBytes =
-          last.snapshot_byte_offset + (last.bit_width + 7) / 8;
-      size_t words = static_cast<size_t>((snapshotBytes + 7) / 8);
-      context->preponedValue.resize(words);
-      if (!context->twoState())
-        context->preponedUnknown.resize(words);
-      context->preponedPlanes = {context->preponedValue.data(),
-                                 context->preponedUnknown.data()};
-      context->sampledCapturePlan = std::move(plan);
-    }
+    if (!context->sampledCapturePlan)
+      prepareSampledCapturePlanUnlocked(context);
 
     const uint8_t *value = nullptr;
     const uint8_t *unknown = nullptr;

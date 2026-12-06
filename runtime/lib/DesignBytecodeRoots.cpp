@@ -115,6 +115,16 @@ void talos_rt_enumerate_design_managed_roots(
           loadValidatedImage(entry, context, image, /*inventoryOnly=*/true);
     }
     std::lock_guard<TalosContextMutex> lock(context->mutex);
+    // Preponed capture runs on the scheduler thread under the same mutex.
+    // The collector reads canonical snapshot offsets, not live root slots.
+    if (const auto &plan = context->sampledCapturePlan)
+      for (uint64_t bit : plan->stringRootOffsets) {
+        auto word = talos_rt_v1_gc_candidate_root(
+            context, talos_rt_sampled_string_root(context, bit),
+            TALOS_RT_MANAGED_ROOT_KIND_STRING);
+        visitManagedWord(reinterpret_cast<const uint8_t *>(&word), visit,
+                         visitorEnvironment);
+      }
     for (auto &[id, state] : context->nativeAutomaticStates) {
       (void)id;
       if (state.managedRootRegistered)

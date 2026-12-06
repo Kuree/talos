@@ -86,6 +86,7 @@ collectSampledAccesses(sim::SimDesignOp design) {
   SmallVector<SampledAccess> accesses;
   bool invalidSampledRange = false;
   std::optional<analysis::HandleDataflowAnalysis> provenanceAnalysis;
+  std::optional<llvm::DenseSet<uint64_t>> scalarStringStorages;
   design.walk([&](sim::SimFuncOp function) {
     std::optional<analysis::HandleFacts> provenance;
     function.walk([&](sim::SimSampledReadOp sampled) {
@@ -100,6 +101,26 @@ collectSampledAccesses(sim::SimDesignOp design) {
       auto found = provenance->find(sampled.getSource());
       Type resultType = sampled.getResult().getType();
       std::optional<unsigned> width = sim::getSampledValueWidth(resultType);
+      if (isa<sim::StringType>(resultType)) {
+        if (!scalarStringStorages) {
+          scalarStringStorages.emplace();
+          for (auto decl : design.getOps<sim::SimStorageDeclOp>())
+            if (isa<sim::StringType>(decl.getType()) &&
+                decl.getLifetime() != sim::Lifetime::Automatic)
+              scalarStringStorages->insert(decl.getId());
+        }
+        constexpr unsigned stringWidth = sizeof(talos_rt_string_v1) * 8;
+        if (found == provenance->end() || !found->second.descriptor ||
+            found->second.resource != schedule::ComputeResourceKind::Storage ||
+            !scalarStringStorages->contains(*found->second.descriptor) ||
+            found->second.dynamic || found->second.low ||
+            found->second.width != stringWidth) {
+          sampled.emitOpError("sampled strings require scalar static storage");
+          invalidSampledRange = true;
+          return;
+        }
+        width = stringWidth;
+      }
       if (found == provenance->end() || !found->second.descriptor || !width) {
         sampled.emitOpError("requires a proven canonical descriptor and a "
                             "fixed-width sampled result");

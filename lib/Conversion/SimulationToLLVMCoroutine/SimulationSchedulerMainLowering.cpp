@@ -4,6 +4,7 @@
 #include "SimulationAOTPlanning.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
 
+#include "talos/Conversion/RuntimeToLLVM.h"
 #include "talos/Dialect/Native/EmbeddedDesignValidator.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Runtime/RuntimeDialect.h"
@@ -683,6 +684,55 @@ LogicalResult makeSchedulerMain(ModuleOp module,
         builder, location, TypeRange{},
         getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
         ValueRange{runtimeContext, status});
+  }
+  if (runtime::has<runtime::SampledRanges>(module)) {
+    auto sampled = getSampledRangeLayout(module, stateLayout.bitCount);
+    if (mlir::failed(sampled))
+      return failure();
+    SmallVector<uint64_t> offsets;
+    constexpr uint64_t width = sizeof(talos_rt_string_v1) * 8;
+    for (const NativeStateLayout::Bound &bound : stateLayout.bounds) {
+      for (const sim::ManagedHandleSlot &root : bound.managedRootSlots) {
+        if (!(root.kindMask & TALOS_RT_MANAGED_ROOT_KIND_STRING))
+          continue;
+        uint64_t bit = bound.offset + root.bitOffset;
+        auto next = llvm::upper_bound(*sampled, bit,
+                                      [](uint64_t offset, const auto &range) {
+                                        return offset < range.sourceBitOffset;
+                                      });
+        if (next == sampled->begin())
+          continue;
+        const auto &range = *std::prev(next);
+        uint64_t relative = bit - range.sourceBitOffset;
+        if (relative <= range.bitWidth && width <= range.bitWidth - relative)
+          offsets.push_back(bit);
+      }
+    }
+    if (!offsets.empty()) {
+      llvm::sort(offsets);
+      offsets.erase(std::unique(offsets.begin(), offsets.end()), offsets.end());
+      constexpr StringLiteral name = "__talos_sampled_string_offsets_v1";
+      SmallVector<Attribute> rows;
+      for (uint64_t offset : offsets)
+        rows.push_back(builder.getI64IntegerAttr(offset));
+      makeConstantGlobal(module, location,
+                         LLVM::LLVMArrayType::get(i64, rows.size()), name,
+                         LLVM::Linkage::Internal, 8,
+                         builder.getArrayAttr(rows));
+      declareNativeRuntime(module, NativeRuntimeEntry::SampledStringRootsRegister);
+      Value table = LLVM::AddressOfOp::create(builder, location, pointer, name);
+      Value status = LLVM::CallOp::create(
+          builder, location, TypeRange{i32},
+          getNativeRuntimeCallee(context,
+                                 NativeRuntimeEntry::SampledStringRootsRegister),
+          ValueRange{runtimeContext, table,
+                     llvmConstant(builder, location, i64, rows.size())})
+                         .getResult();
+      LLVM::CallOp::create(
+          builder, location, TypeRange{},
+          getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
+          ValueRange{runtimeContext, status});
+    }
   }
   auto emitBoundRegistration =
       [&](OpBuilder &builder, Value runtimeContext,

@@ -1523,7 +1523,8 @@ LogicalResult SimSampledReadOp::verify() {
     return emitOpError("source must be a storage or net reference");
   // IEEE 1800-2023 16.5.1 samples real variables too; their storage is the
   // IEEE 754 bit pattern.
-  if (element != getResult().getType() || !getSampledValueWidth(element))
+  if (element != getResult().getType() ||
+      (!isa<StringType>(element) && !getSampledValueWidth(element)))
     return emitOpError(
         "source element and result must have the same sampleable value type");
   return success();
