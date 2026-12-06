@@ -1072,16 +1072,14 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
         entry = std::make_unique<analysis::NativeHotPathReachability>(function);
       return *entry;
     };
-    // Admit one eval body of `actor`: its activation entry, or the
-    // continuation of one of its Active handoffs.
-    auto admitBody = [&](sim::SimFuncOp actor, FlatSymbolRefAttr body) {
-      sim::SimFuncOp function =
-          body ? planningSymbols.lookupSymbolIn<sim::SimFuncOp>(metadataDesign,
-                                                                body)
-               : sim::SimFuncOp{};
-      if (!function)
-        return;
-      if (inlineWordImports)
+    // Admit `function`, which runs an activation of `actor`: one of its eval
+    // bodies (its activation entry, or the continuation of one of its Active
+    // handoffs), or the actor itself when the generated evaluator runs its
+    // own body. Returns whether the activation needs the runtime, which then
+    // runs it at a checkpoint.
+    auto admitBody = [&](sim::SimFuncOp actor, sim::SimFuncOp function) {
+      bool evalBody = function != actor;
+      if (inlineWordImports && evalBody)
         markInlineWordImports(function);
       bool runtimeLocal = false;
       Operation *runtimeOperation = nullptr;
@@ -1340,6 +1338,10 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
               requiresRuntime = runtimeStore(store.getNet());
             else if (auto drive = dyn_cast<sim::SimDriverDriveOp>(operation))
               requiresRuntime = runtimeStore(drive.getDriver());
+            // A fused kernel's drive publishes as the ordinary drive does.
+            else if (auto drive =
+                         dyn_cast<sim::SimDriverDriveChangedOp>(operation))
+              requiresRuntime = runtimeStore(drive.getDriver());
             else if (auto enqueue = dyn_cast<sim::SimNBAEnqueueOp>(operation)) {
               // LRM 4.6(b), 10.4.2: roots excluded from static NBA
               // specialization (including delayed/immediate mixtures)
@@ -1385,8 +1387,9 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
         });
       }
       if (runtimeLocal) {
-        ::talos::schedule::set<::talos::schedule::Field::EvalCheckpointOnly>(
-            function, UnitAttr::get(module.getContext()));
+        if (evalBody)
+          ::talos::schedule::set<::talos::schedule::Field::EvalCheckpointOnly>(
+              function, UnitAttr::get(module.getContext()));
         if (reportFallbacks) {
           // List every runtime-requiring operation, not only the first: one
           // is enough to demote the body, so each one is a blocker.
@@ -1420,20 +1423,60 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
           llvm::errs() << '\n';
         }
       }
+      return runtimeLocal;
     };
-    auto admitActor = [&](sim::SimFuncOp actor) {
+    auto lookupBody = [&](FlatSymbolRefAttr body) {
+      return body ? planningSymbols.lookupSymbolIn<sim::SimFuncOp>(
+                        metadataDesign, body)
+                  : sim::SimFuncOp{};
+    };
+    auto admitActor = [&](sim::SimFuncOp actor) -> LogicalResult {
       if (!aotActorSlotFor(actor))
-        return;
-      admitBody(actor,
-                ::talos::schedule::get<::talos::schedule::Field::EvalBody>(actor));
-      if (auto handoffs = ::talos::schedule::get<
-              ::talos::schedule::Field::EvalHandoffBodies>(actor))
+        return success();
+      auto body =
+          ::talos::schedule::get<::talos::schedule::Field::EvalBody>(actor);
+      if (sim::SimFuncOp function = lookupBody(body))
+        (void)admitBody(actor, function);
+      auto handoffs =
+          ::talos::schedule::get<::talos::schedule::Field::EvalHandoffBodies>(
+              actor);
+      if (handoffs)
         for (Attribute handoff : handoffs)
-          admitBody(actor, cast<FlatSymbolRefAttr>(handoff));
+          if (sim::SimFuncOp function =
+                  lookupBody(cast<FlatSymbolRefAttr>(handoff)))
+            (void)admitBody(actor, function);
+      // A generated region kernel without an eval body is its own direct
+      // activation (materializeDirectFragments). One whose activation needs
+      // the runtime, such as a drive of a net that a runtime waiter observes
+      // (runtimeStore), runs every continuation at an exact runtime
+      // checkpoint, as an eval body that needs it does.
+      if (body || handoffs ||
+          !::talos::schedule::has<schedule::metadata::nativeRegionBody>(
+              actor) ||
+          !::talos::schedule::has<
+              schedule::metadata::evalReconstructsContinuationArgs>(actor) ||
+          !admitBody(actor, actor))
+        return success();
+      IntegerAttr codeUnit = actor.getCodeUnitIdAttr();
+      auto analyzed = analyses.find(actor.getOperation());
+      if (!codeUnit || analyzed == analyses.end())
+        return actor.emitOpError(
+            "runtime-observed region kernel has no process analysis");
+      if (runtime::has<runtime::BytecodeImage>(module) &&
+          !runtime::has<runtime::BytecodeFunction>(actor))
+        return actor.emitOpError(
+            "runtime checkpoint requires retained bytecode");
+      for (const ProcessSuspension &suspension :
+           analyzed->second->getSuspensions())
+        runtimeCheckpointContinuations.insert(
+            {codeUnit.getUInt(), suspension.continuationID});
+      checkpointOnlyActors.insert(codeUnit.getUInt());
+      return success();
     };
     for (sim::SimFuncOp actor :
          analysis::collectInWalkOrder<sim::SimFuncOp>(metadataDesign))
-      admitActor(actor);
+      if (failed(admitActor(actor)))
+        return failure();
     // An admitted eval access certified its string roots as direct
     // (stringRoot); their lowering needs direct state as well.
     directStaticState |= staticSpecialization && vpi.hasComputeGraph() &&
