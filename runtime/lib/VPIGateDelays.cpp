@@ -325,13 +325,15 @@ void talos_rt_vpi_gate_report_unlocked(const talos_rt_context *context) {
   std::fprintf(stderr,
                "talos-vpi-gate-delays sites=%llu written=%zu route=%s "
                "moved_functions=%zu moved_processes=%zu site_stores=%llu "
-               "deoptimized=%d\n",
+               "deoptimized=%d unwritten_bytecode_stores=%llu\n",
                static_cast<unsigned long long>(context->vpiGateSiteCount),
                written ? gates->delays.size() : 0, route,
                gates ? gates->bytecodeFunctions.size() : 0,
                gates ? gates->movedProcesses.size() : 0,
                static_cast<unsigned long long>(written ? gates->siteStores : 0),
-               context->nativeScheduleDeoptimized ? 1 : 0);
+               context->nativeScheduleDeoptimized ? 1 : 0,
+               static_cast<unsigned long long>(
+                   context->signalDiagnostics.vpiGateUnwrittenBytecodeStores));
 }
 
 talos_rt_status

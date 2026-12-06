@@ -1,0 +1,9 @@
+// RUN: %target_clang %target_pic -c %S/Inputs/vpi-gate-delays.c -I%resource_dir/include -o %t.probe.o
+// RUN: talos --std=1800-2023 --top=top --vpi=full -O0 --execution-tier=bytecode %S/vpi-gate-delays-mixed.sv %t.probe.o -o %t.exe
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.exe > %t.out 2> %t.diag
+// RUN: FileCheck %S/vpi-gate-delays-mixed.sv < %t.out
+// RUN: FileCheck %s < %t.diag
+
+// The bytecode tier produces the transitions vpi-gate-delays-mixed.sv checks.
+// Every drive runs on bytecode: g's before the write at 1 and h's throughout.
+// CHECK: talos-vpi-gate-delays sites=2 written=1 route=runtime moved_functions=1 moved_processes=0 site_stores=2 deoptimized=0 unwritten_bytecode_stores={{[1-9][0-9]*$}}

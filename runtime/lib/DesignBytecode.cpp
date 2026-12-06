@@ -3137,9 +3137,14 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
       if (!isLoad && context &&
           context->activeExecRegion == TALOS_RT_REGION_POSTPONED)
         return TALOS_RT_INVALID_LIFECYCLE;
-      if (!isLoad && !isOverride &&
+      bool gateSite =
+          !isLoad && !isOverride &&
           (instruction.flags & TALOS_RT_DB_STORE_STATE_VPI_GATE_SITE) &&
-          context && vpiGateSiteWritten(context, instruction.immediate)) {
+          context;
+      if (gateSite && !vpiGateSiteWritten(context, instruction.immediate)) {
+        if (context->signalDiagnosticsEnabled)
+          ++context->signalDiagnostics.vpiGateUnwrittenBytecodeStores;
+      } else if (gateSite) {
         bool scheduled = false;
         talos_rt_status gateStatus = driveVPIGateSite(
             image, context, read(instruction.source1),

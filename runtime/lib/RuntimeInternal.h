@@ -1660,6 +1660,9 @@ struct SignalSubscriptionDiagnostics {
   uint64_t periodicPreparations = 0;
   uint64_t periodicSlotDrains = 0;
   uint64_t periodicClocksHighWater = 0;
+  // Bytecode visits of drives of VPI-writable gates without delays (the
+  // marked stores of unwritten sites): zero while every such gate runs native.
+  uint64_t vpiGateUnwrittenBytecodeStores = 0;
   uint64_t aotActorExecutions[64] = {};
   uint64_t aotRegionPasses = 0;
   uint64_t aotFanoutEntries = 0;

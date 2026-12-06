@@ -1,7 +1,9 @@
 // RUN: talos --vpi=full --execution-tier=bytecode %S/vpi-full-gate-designs-optimized.sv -o %t.bytecode
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.bytecode > %t.out 2> %t.diag
 // RUN: FileCheck %S/vpi-full-gate-designs-optimized.sv < %t.out
-// RUN: FileCheck %S/vpi-full-gate-designs-optimized.sv --check-prefix=DIAG < %t.diag
+// RUN: FileCheck %s < %t.diag
 
-// The bytecode tier produces the values and the gate report
-// vpi-full-gate-designs-optimized.sv checks.
+// The bytecode tier produces the values vpi-full-gate-designs-optimized.sv
+// checks. Its gate report differs in one count: the gates' drives run on
+// bytecode.
+// CHECK: talos-vpi-gate-delays sites=8 written=0 route=none moved_functions=0 moved_processes=0 site_stores=0 deoptimized=0 unwritten_bytecode_stores={{[1-9][0-9]*$}}

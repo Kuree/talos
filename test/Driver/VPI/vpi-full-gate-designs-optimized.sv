@@ -47,5 +47,6 @@ endmodule
 
 // The gates' eight output drivers (the bufif1's two polarity banks) are
 // sites. VPI gives none of them delays, so every process keeps its native
-// code and no stores go through a site (DIAG).
-// DIAG: talos-vpi-gate-delays sites=8 written=0 route=none moved_functions=0 moved_processes=0 site_stores=0 deoptimized=0
+// code: no stores go through a site, and none of the gates' drives runs on
+// bytecode (DIAG), while the twin's run them all there.
+// DIAG: talos-vpi-gate-delays sites=8 written=0 route=none moved_functions=0 moved_processes=0 site_stores=0 deoptimized=0 unwritten_bytecode_stores=0{{$}}

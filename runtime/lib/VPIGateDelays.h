@@ -57,7 +57,8 @@ inline bool talos_rt_vpi_gate_unscoped_writer(const talos_rt_context *context) {
 // `deoptimized` reports apart whether the plan deoptimized, for any reason.
 // `site_stores` counts the visits of written sites' drives that took the
 // inertial path (VPIGateDelayState::siteStores), not the transitions they
-// scheduled.
+// scheduled, and `unwritten_bytecode_stores` the drives of gates without
+// delays that ran on bytecode.
 void talos_rt_vpi_gate_report_unlocked(const talos_rt_context *context);
 // Leave an installed native plan for the runtime scheduler at its next
 // boundary (ProcessAOT.cpp).
