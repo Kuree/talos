@@ -8106,6 +8106,21 @@ long double logicToReal(const std::vector<uint64_t> &value,
   return negative ? -result : result;
 }
 
+// The rightmost character supplies the low eight bits (IEEE 1800-2023
+// 6.16, lrm-2023.txt:6721-6727). The destination has been zero-initialized.
+void packStringBits(std::string_view bytes, uint64_t width,
+                    std::vector<uint64_t> &value) {
+  constexpr unsigned characterBits = 8;
+  const uint64_t count = std::min<uint64_t>(
+      bytes.size(), width / characterBits + (width % characterBits != 0));
+  for (uint64_t byte = 0; byte < count; ++byte) {
+    const uint64_t bit = byte * characterBits;
+    const auto character = static_cast<uint8_t>(bytes[bytes.size() - 1 - byte]);
+    value[bit / 64] |= uint64_t{character} << (bit % 64);
+  }
+  maskValueWidth(value, width);
+}
+
 bool packStringValue(std::string_view bytes, std::vector<uint64_t> &value,
                      std::vector<uint64_t> &unknown, uint64_t &width) {
   if (static_cast<uint64_t>(bytes.size()) > UINT64_MAX / 8)
@@ -8116,13 +8131,7 @@ bool packStringValue(std::string_view bytes, std::vector<uint64_t> &value,
     return false;
   value.assign(words, 0);
   unknown.assign(words, 0);
-  for (size_t byte = 0; byte != bytes.size(); ++byte) {
-    const uint8_t character =
-        static_cast<uint8_t>(bytes[bytes.size() - 1 - byte]);
-    for (unsigned bit = 0; bit != 8; ++bit)
-      if ((character & (uint8_t{1} << bit)) != 0)
-        setLogicBit(value, static_cast<uint64_t>(byte) * 8 + bit);
-  }
+  packStringBits(bytes, width, value);
   return true;
 }
 
@@ -8988,6 +8997,76 @@ bool preparePrimitiveValue(__vpiHandle *handle, VPIValueSource &source) {
   return true;
 }
 
+// IEEE 1800-2023 38.15 Table 38-3 (lrm-2023.txt:71949-71963)
+// distinguishes mixed groups with uppercase X/Z on reads. Either case on
+// input supplies an X or Z for the whole group, since the individual bits
+// of a mixed group cannot be recovered.
+bool decodeRadixValue(__vpiHandle *handle, std::string_view text,
+                      uint64_t width, unsigned digitBits,
+                      std::vector<uint64_t> &value,
+                      std::vector<uint64_t> &unknown) {
+  uint64_t offset = 0;
+  for (auto it = text.rbegin(); it != text.rend(); ++it) {
+    const char c = *it;
+    if (c == '_')
+      continue;
+    const bool x = c == 'x' || c == 'X';
+    const bool z = c == 'z' || c == 'Z' || (digitBits == 1 && c == '?');
+    constexpr unsigned invalidDigit = 16;
+    unsigned digit = invalidDigit;
+    if (c >= '0' && c <= '9')
+      digit = c - '0';
+    else if (c >= 'a' && c <= 'f')
+      digit = c - 'a' + 10;
+    else if (c >= 'A' && c <= 'F')
+      digit = c - 'A' + 10;
+    if (!x && !z && digit >= (1u << digitBits)) {
+      const char *message = digitBits == 1 ? "invalid binary digit in VPI write"
+                            : digitBits == 3
+                                ? "invalid octal digit in VPI write"
+                                : "invalid hexadecimal digit in VPI write";
+      setError(handle->owner, message);
+      return false;
+    }
+    // Retain the least significant bits and validate even discarded digits.
+    const unsigned bits = std::min<uint64_t>(digitBits, width - offset);
+    for (unsigned bit = 0; bit < bits; ++bit) {
+      if (z || (!x && (digit & (1u << bit))))
+        setLogicBit(value, offset + bit);
+      if (x || z)
+        setLogicBit(unknown, offset + bit);
+    }
+    offset += bits;
+  }
+  return true;
+}
+
+// Table 38-3 specifies decimal digits (lrm-2023.txt:71957). Keep the
+// low limbs of the unsigned magnitude as each digit is accumulated.
+bool decodeDecimalValue(__vpiHandle *handle, std::string_view text,
+                        std::vector<uint64_t> &value) {
+  bool haveDigit = false;
+  for (char digit : text) {
+    if (digit == '_')
+      continue;
+    if (digit < '0' || digit > '9') {
+      setError(handle->owner, "invalid decimal digit in VPI write");
+      return false;
+    }
+    haveDigit = true;
+    uint64_t carry = digit - '0';
+    for (uint64_t &word : value) {
+      const unsigned __int128 accumulated =
+          static_cast<unsigned __int128>(word) * 10 + carry;
+      word = static_cast<uint64_t>(accumulated);
+      carry = static_cast<uint64_t>(accumulated >> 64);
+    }
+  }
+  if (!haveDigit)
+    setError(handle->owner, "empty decimal value in VPI write");
+  return haveDigit;
+}
+
 bool decodeValue(__vpiHandle *handle, const s_vpi_value *source, uint64_t width,
                  PLI_INT32 exactType, std::vector<uint64_t> &value,
                  std::vector<uint64_t> &unknown) {
@@ -8996,9 +9075,17 @@ bool decodeValue(__vpiHandle *handle, const s_vpi_value *source, uint64_t width,
     return false;
   }
   TALOS_RT_TRY {
-    size_t limbs = static_cast<size_t>((width + 63) / 64);
+    size_t limbs = 0;
+    if (!checkedWordCount(width, 64, limbs)) {
+      setError(handle->owner, "invalid VPI write width");
+      return false;
+    }
     value.assign(limbs, 0);
     unknown.assign(limbs, 0);
+    const bool realTarget = isShortRealVPIType(exactType) ||
+                            exactType == vpiRealVar || exactType == vpiRealNet;
+    // IEEE 1800-2023 38.34 (lrm-2023.txt:73552-73554) uses the input
+    // encodings in 38.15 Table 38-3 (lrm-2023.txt:71945-71982).
     switch (source->format) {
     case vpiVectorVal:
       if (!source->value.vector)
@@ -9038,44 +9125,90 @@ bool decodeValue(__vpiHandle *handle, const s_vpi_value *source, uint64_t width,
                           value[0]))
         return false;
       break;
-    case vpiBinStrVal: {
-      if (!source->value.str)
+    case vpiBinStrVal:
+    case vpiOctStrVal:
+    case vpiDecStrVal:
+    case vpiHexStrVal: {
+      if (!source->value.str) {
+        setError(handle->owner, "VPI digit string is null");
         return false;
-      std::string text(source->value.str);
-      size_t bit = 0;
-      for (auto iterator = text.rbegin(); iterator != text.rend(); ++iterator) {
-        char digit = *iterator;
-        if (digit == '_')
-          continue;
-        if (digit != '0' && digit != '1' && digit != 'x' && digit != 'X' &&
-            digit != 'z' && digit != 'Z' && digit != '?') {
-          setError(handle->owner, "invalid binary digit in VPI write");
+      }
+      const std::string_view text(source->value.str);
+      // Four bits per digit also bounds the size of a decimal magnitude.
+      const unsigned digitBits = source->format == vpiBinStrVal   ? 1
+                                 : source->format == vpiOctStrVal ? 3
+                                                                  : 4;
+      // Keep the existing binary put behavior. The new numeric formats
+      // convert to real without truncating the intermediate integer.
+      const bool convertToReal = realTarget && source->format != vpiBinStrVal;
+      uint64_t decodedWidth = width;
+      if (convertToReal) {
+        size_t decodedLimbs = 0;
+        if (text.size() > UINT64_MAX / digitBits) {
+          setError(handle->owner, "VPI digit string exceeds host capacity",
+                   vpiSystem);
           return false;
         }
-        if (bit < width) {
-          uint64_t mask = uint64_t{1} << (bit % 64);
-          if (digit == '1')
-            value[bit / 64] |= mask;
-          else if (digit == 'x' || digit == 'X')
-            unknown[bit / 64] |= mask;
-          else if (digit == 'z' || digit == 'Z' || digit == '?') {
-            value[bit / 64] |= mask;
-            unknown[bit / 64] |= mask;
-          }
+        decodedWidth = std::max<uint64_t>(1, uint64_t{text.size()} * digitBits);
+        if (!checkedWordCount(decodedWidth, 64, decodedLimbs)) {
+          setError(handle->owner, "VPI digit string exceeds host capacity",
+                   vpiSystem);
+          return false;
         }
-        ++bit;
+        value.assign(decodedLimbs, 0);
+        unknown.assign(decodedLimbs, 0);
       }
+      const bool decoded = source->format == vpiDecStrVal
+                               ? decodeDecimalValue(handle, text, value)
+                               : decodeRadixValue(handle, text, decodedWidth,
+                                                  digitBits, value, unknown);
+      if (!decoded)
+        return false;
+      if (convertToReal) {
+        const auto number = static_cast<double>(
+            logicToReal(value, unknown, decodedWidth, /*isSigned=*/false));
+        value.resize(limbs);
+        unknown.assign(limbs, 0);
+        return encodeRealBits(handle, exactType, width, number, value[0]);
+      }
+      break;
+    }
+    case vpiStringVal:
+      // 38.34 (lrm-2023.txt:73597-73598) forbids this format for real
+      // variables and real system function returns.
+      if (realTarget) {
+        setError(handle->owner,
+                 "vpiStringVal is not valid for a real VPI write");
+        return false;
+      }
+      if (!source->value.str) {
+        setError(handle->owner, "VPI string is null");
+        return false;
+      }
+      packStringBits(source->value.str, width, value);
+      break;
+    case vpiTimeVal: {
+      // Table 38-3 defines a two-word integer (lrm-2023.txt:71975).
+      // Figure 38-14 assigns those words to vpiSimTime (73661-73668).
+      const s_vpi_time *time = source->value.time;
+      if (!time || time->type != vpiSimTime) {
+        setError(handle->owner, "vpiTimeVal write requires vpiSimTime");
+        return false;
+      }
+      constexpr unsigned timeWordBits = std::numeric_limits<PLI_UINT32>::digits;
+      const uint64_t ticks = (uint64_t{time->high} << timeWordBits) | time->low;
+      if (realTarget)
+        return encodeRealBits(handle, exactType, width,
+                              static_cast<double>(ticks), value[0]);
+      value[0] = ticks;
       break;
     }
     default:
       setError(handle->owner, "unsupported VPI value format");
       return false;
     }
-    if (width % 64 != 0) {
-      uint64_t mask = (uint64_t{1} << (width % 64)) - 1;
-      value.back() &= mask;
-      unknown.back() &= mask;
-    }
+    maskValueWidth(value, width);
+    maskValueWidth(unknown, width);
     return true;
   }
   TALOS_RT_CATCH_ALL {
