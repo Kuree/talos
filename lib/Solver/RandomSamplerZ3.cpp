@@ -1428,7 +1428,7 @@ public:
   void prepare(std::vector<std::pair<unsigned, ID>> &roots,
                const std::vector<unsigned> &boundaries,
                const std::vector<bool> &descending) {
-    auto nodes = circuit.getNodes();
+    const auto &nodes = circuit.getNodes();
     std::vector<unsigned> bitColumns(boundaries.back());
     for (size_t field = 1; field != boundaries.size(); ++field)
       for (unsigned bit = boundaries[field - 1]; bit != boundaries[field];
@@ -1933,7 +1933,7 @@ compileRandomSamplerPlan(const uint8_t *program, size_t programSize,
   // Retain all random inputs, including unconstrained fields. Everything else
   // is reachable from an atom root; unused captures and replaced arithmetic
   // gates consume no target bytes or specialization work.
-  auto nodes = builder.circuit.getNodes();
+  const auto &nodes = builder.circuit.getNodes();
   std::vector<bool> reached(nodes.size(), false);
   std::vector<ID> pending;
   for (auto root : roots)
@@ -1949,20 +1949,29 @@ compileRandomSamplerPlan(const uint8_t *program, size_t programSize,
       pending.push_back(nodes[index].b);
     }
   }
-  BooleanCircuit compact;
-  std::vector<ID> rewritten(nodes.size());
-  auto handle = [&](ID id) { return rewritten[id / 2] ^ (id & 1); };
-  for (uint32_t index = 1; index != nodes.size(); ++index) {
-    const auto &node = nodes[index];
-    if (!reached[index] && node.opcode != PlanOpcode::RandomBit)
-      continue;
-    rewritten[index] = node.opcode == PlanOpcode::And
-                           ? compact.conjunction(handle(node.a), handle(node.b))
-                           : compact.input(node.opcode, node.a, node.b);
-  }
-  for (auto &root : roots)
-    root.second = handle(root.second);
+  auto retained = [&](uint32_t index) {
+    return index == 0 || reached[index] ||
+           nodes[index].opcode == PlanOpcode::RandomBit;
+  };
+  uint32_t nodeCount = 0;
+  for (uint32_t index = 0; index != nodes.size(); ++index)
+    nodeCount += retained(index);
+  const size_t freeFieldCount = std::count_if(
+      builder.freeFields.begin(), builder.freeFields.end(),
+      [&](const PlanBuilder::FreeField &field) {
+        return reached[field.node / 2];
+      });
+  uint64_t encodedSize = random::samplerPlanHeaderSize +
+                         uint64_t(nodeCount) * random::samplerPlanNodeSize +
+                         uint64_t(roots.size()) * random::samplerPlanRootSize +
+                         random::samplerPlanTrailerSize;
+  if (freeFieldCount)
+    encodedSize += random::samplerFreeFieldHeaderSize +
+                   uint64_t(freeFieldCount) * random::samplerFreeFieldSize;
   std::vector<uint8_t> plan;
+  if (encodedSize > plan.max_size())
+    return std::nullopt;
+  plan.reserve(static_cast<size_t>(encodedSize));
   auto append32 = [&](uint32_t value) {
     for (unsigned byte = 0; byte != 4; ++byte)
       plan.push_back(static_cast<uint8_t>(value >> (byte * 8)));
@@ -1973,32 +1982,41 @@ compileRandomSamplerPlan(const uint8_t *program, size_t programSize,
   };
   append32(random::samplerPlanMagic);
   append32(random::samplerPlanVersion);
-  append32(static_cast<uint32_t>(compact.getNodes().size()));
+  append32(nodeCount);
   append32(static_cast<uint32_t>(roots.size()));
   append32(width);
   append32(static_cast<uint32_t>(captures.size()));
   append64(programSize);
-  for (const auto &node : compact.getNodes()) {
+  // The circuit has already simplified and interned its gates. Compaction
+  // preserves their topological order, so each AND only needs its two signed
+  // input IDs remapped. Inputs retain their original payload fields.
+  std::vector<ID> rewritten(nodes.size());
+  auto handle = [&](ID id) { return rewritten[id / 2] ^ (id & 1); };
+  ID nextID = 0;
+  for (uint32_t index = 0; index != nodes.size(); ++index) {
+    if (!retained(index))
+      continue;
+    const auto &node = nodes[index];
+    rewritten[index] = nextID;
+    nextID += 2;
     append32(static_cast<uint32_t>(node.opcode));
-    append32(node.a);
-    append32(node.b);
+    append32(node.opcode == PlanOpcode::And ? handle(node.a) : node.a);
+    append32(node.opcode == PlanOpcode::And ? handle(node.b) : node.b);
     append32(0);
   }
   for (auto [instruction, root] : roots) {
     append32(instruction);
-    append32(root);
+    append32(handle(root));
   }
-  std::vector<PlanBuilder::FreeField> freeFields;
-  for (const auto &free : builder.freeFields)
-    if (reached[free.node / 2])
-      freeFields.push_back({handle(free.node), free.offset, free.width});
-  if (!freeFields.empty()) {
+  if (freeFieldCount) {
     append32(random::samplerFreeFieldMagic);
-    append32(static_cast<uint32_t>(freeFields.size()));
-    for (const auto &free : freeFields) {
-      append32(free.node);
-      append32(free.offset);
-      append32(free.width);
+    append32(static_cast<uint32_t>(freeFieldCount));
+    for (const auto &field : builder.freeFields) {
+      if (!reached[field.node / 2])
+        continue;
+      append32(handle(field.node));
+      append32(field.offset);
+      append32(field.width);
       append32(0);
     }
   }
