@@ -29,6 +29,7 @@
 #include "llvm/ADT/SetVector.h"
 
 #include <cstddef>
+#include <iterator>
 #include <limits>
 
 using namespace mlir;
@@ -691,7 +692,8 @@ void shareObservedSampledPlanes(
     return seen;
   };
   auto initial = reachable(&entry), resumed = reachable(resume);
-  for (auto [selector, calls] : llvm::enumerate(reads)) {
+  for (size_t selector = 0; selector < std::size(reads); ++selector) {
+    auto &calls = reads[selector];
     if (calls.size() < 2)
       continue;
     OpBuilder builder = OpBuilder::atBlockBegin(&entry);

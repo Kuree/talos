@@ -2023,9 +2023,10 @@ TEST(RuntimeInternals, StaticSignalBucketIndexReachesExactlyTheMapBuckets) {
       const auto *pages = talos_rt_static_signal_bucket_pages(
           context, TALOS_RT_STABLE_HANDLE_STATIC, key.id);
       if (!pages ||
-          std::count_if(pages->begin(), pages->end(), [&](const auto &entry) {
-            return entry.page == key.page && entry.bucket == &bucket;
-          }) != 1)
+          std::count_if(pages->begin(), pages->end(),
+                        [page = key.page, bucket = &bucket](const auto &entry) {
+                          return entry.page == page && entry.bucket == bucket;
+                        }) != 1)
         return false;
     }
     size_t entries = 0;

@@ -2746,10 +2746,11 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
           if (entry.actor_slot < actorsBySlot.size())
             if (sim::SimFuncOp actor = actorsBySlot[entry.actor_slot]) {
               location = actor.getLoc();
+              const uint32_t continuation = entry.continuation;
               actor.walk([&](Operation *operation) {
                 auto site = operation->getAttrOfType<
                     schedule::ContinuationSiteAttr>("site");
-                if (site && site.getId() == entry.continuation)
+                if (site && site.getId() == continuation)
                   location = operation->getLoc();
               });
             }

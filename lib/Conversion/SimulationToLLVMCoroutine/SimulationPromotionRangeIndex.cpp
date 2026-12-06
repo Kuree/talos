@@ -1015,7 +1015,7 @@ public:
                 constantBytes && at != UINT64_MAX
                     ? std::optional<uint64_t>((*constantBytes + at) * 8)
                     : std::nullopt,
-                offset, delta, [&] { return next; });
+                offset, delta, [next = next] { return next; });
       };
       constexpr uint64_t kUnrolledBytes = 64;
       uint64_t words = total / 8;

@@ -1663,7 +1663,8 @@ void TalosSimPreparePass::runOnOperation() {
           port.getDirection().value_or(semantic::SVArgumentDirection::In) !=
               semantic::SVArgumentDirection::In)
         continue;
-      instance->walk([&](semantic::SVAssignmentExpressionOp assignment) {
+      instance->walk([&invalid, path = path](
+                         semantic::SVAssignmentExpressionOp assignment) {
         SmallVector<Operation *> operands = getChildren(assignment);
         auto target = operands.empty()
                           ? StringAttr{}

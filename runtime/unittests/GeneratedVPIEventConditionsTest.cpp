@@ -430,7 +430,8 @@ encodeSourceTimingFixture(talos::EncodedSimulationDesign &result,
   if (delayCells) {
     std::vector<std::array<uint64_t, TALOS_RT_VPI_GATE_FUNCTION_WORDS>> rows;
     for (const auto &[gate, symbol] : gateDrives) {
-      auto function = llvm::find_if(result.functions, [&](const auto &entry) {
+      auto function = llvm::find_if(result.functions,
+                                    [&symbol = symbol](const auto &entry) {
         return entry.symbol == symbol;
       });
       ASSERT_NE(function, result.functions.end());

@@ -980,7 +980,7 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
     for (auto [index, scope] : llvm::enumerate(scopes)) {
       if (scope.getId() != index)
         return scope.emitOpError("DPI scope IDs must be dense from zero");
-      auto scale = [&](StringRef field) {
+      auto scale = [&, scope = scope](StringRef field) {
         auto attr = scope->getAttrOfType<IntegerAttr>(field);
         return attr ? attr.getValue().getZExtValue() : designPrecisionFs;
       };
