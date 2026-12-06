@@ -361,6 +361,10 @@ private:
                                     ::mlir::Value delay = {});
   ::mlir::FailureOr<::mlir::Value> lowerUnary(semantic::SVUnaryExpressionOp op);
   ::mlir::FailureOr<::mlir::Value>
+  incrementOrDecrement(::mlir::Value oldValue, ::mlir::Type destinationType,
+                       bool increment, bool isSigned,
+                       ::mlir::Location location);
+  ::mlir::FailureOr<::mlir::Value>
   lowerBinary(semantic::SVBinaryExpressionOp op);
   ::mlir::FailureOr<::mlir::Value>
   lowerConditionalExpression(semantic::SVConditionalExpressionOp op,

@@ -12495,6 +12495,38 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       for (Operation *item : items) {
         auto assignment = dyn_cast<semantic::SVAssignmentExpressionOp>(item);
         SmallVector<Operation *> operands = getChildren(item);
+        if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(item)) {
+          using Operator = semantic::SVUnaryOperator;
+          Operator kind = unary.getOperatorKind();
+          bool increment = kind == Operator::Preincrement ||
+                           kind == Operator::Postincrement;
+          bool decrement = kind == Operator::Predecrement ||
+                           kind == Operator::Postdecrement;
+          auto destination = operands.size() == 1
+                                 ? dyn_cast<semantic::SVNamedValueExpressionOp>(
+                                       operands.front())
+                                 : semantic::SVNamedValueExpressionOp{};
+          auto found = destination
+                           ? localIndices.find(destination.getReferencedPath())
+                           : localIndices.end();
+          Location at = getSemanticLocation(item);
+          if ((!increment && !decrement) || found == localIndices.end())
+            return emitError(at)
+                       << "assertion increment or decrement requires a local "
+                          "variable",
+                   failure();
+          // IEEE 1800-2023 16.10 and 16.11 (LRM 28189–28200, 28532–28539)
+          // permit increment/decrement match items. The operand's new value
+          // belongs to this attempt, including for the postfix form.
+          unsigned index = found->second;
+          FailureOr<Value> updated = incrementOrDecrement(
+              localValues[index], locals[index].type, increment,
+              isSignedNode(destination), at);
+          if (failed(updated))
+            return failure();
+          localValues[index] = *updated;
+          continue;
+        }
         if (!assignment) {
           auto call = dyn_cast<semantic::SVCallExpressionOp>(item);
           if (!call)

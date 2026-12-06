@@ -14,6 +14,47 @@ using namespace mlir;
 
 namespace talos::simlowering {
 
+FailureOr<Value> UnitLowering::incrementOrDecrement(
+    Value oldValue, Type destinationType, bool increment, bool isSigned,
+    Location location) {
+  if (isa<FloatType>(oldValue.getType())) {
+    Value one = arith::ConstantOp::create(
+        builder, location, oldValue.getType(),
+        builder.getFloatAttr(oldValue.getType(), 1.0));
+    Value newValue =
+        increment
+            ? Value(arith::AddFOp::create(builder, location, oldValue, one))
+            : Value(arith::SubFOp::create(builder, location, oldValue, one));
+    return newValue;
+  }
+  FailureOr<Value> oldScalar = toPackedScalar(oldValue, location);
+  if (failed(oldScalar))
+    return failure();
+  Value one;
+  Value newScalar;
+  if (auto logic = dyn_cast<sim::LogicType>((*oldScalar).getType())) {
+    auto planeType =
+        IntegerType::get(function.getContext(), logic.getWidth());
+    one = sim::SimLogicConstantOp::create(
+        builder, location, logic, builder.getIntegerAttr(planeType, 1),
+        builder.getIntegerAttr(planeType, 0));
+    newScalar = sim::SimLogicBinaryOp::create(
+        builder, location, logic,
+        increment ? sim::BinaryKind::Add : sim::BinaryKind::Sub, *oldScalar,
+        one);
+  } else {
+    auto integer = cast<IntegerType>((*oldScalar).getType());
+    one = arith::ConstantOp::create(builder, location, integer,
+                                    builder.getIntegerAttr(integer, 1));
+    newScalar =
+        increment
+            ? Value(arith::AddIOp::create(builder, location, *oldScalar, one))
+            : Value(
+                  arith::SubIOp::create(builder, location, *oldScalar, one));
+  }
+  return convert(newScalar, destinationType, isSigned, location);
+}
+
 FailureOr<Value> UnitLowering::lowerUnary(semantic::SVUnaryExpressionOp op) {
   Location location = getSemanticLocation(op);
   SmallVector<Operation *> children = getChildren(op);
@@ -46,49 +87,10 @@ FailureOr<Value> UnitLowering::lowerUnary(semantic::SVUnaryExpressionOp op) {
     if (failed(loaded))
       return failure();
     Value oldValue = *loaded;
-    if (isa<FloatType>(oldValue.getType())) {
-      Value one = arith::ConstantOp::create(
-          builder, location, oldValue.getType(),
-          builder.getFloatAttr(oldValue.getType(), 1.0));
-      Value newValue =
-          increment
-              ? Value(arith::AddFOp::create(builder, location, oldValue, one))
-              : Value(arith::SubFOp::create(builder, location, oldValue, one));
-      if (!projectingDPIOutputShape &&
-          failed(writeCapturedLValue(*destination, newValue, false, false,
-                                     location)))
-        return failure();
-      bool post = kind == semantic::SVUnaryOperator::Postincrement ||
-                  kind == semantic::SVUnaryOperator::Postdecrement;
-      return convert(post ? oldValue : newValue, *resultType, false, location);
-    }
-    FailureOr<Value> oldScalar = toPackedScalar(oldValue, location);
-    if (failed(oldScalar))
-      return failure();
-    Value one;
-    Value newScalar;
-    if (auto logic = dyn_cast<sim::LogicType>((*oldScalar).getType())) {
-      auto planeType =
-          IntegerType::get(function.getContext(), logic.getWidth());
-      one = sim::SimLogicConstantOp::create(
-          builder, location, logic, builder.getIntegerAttr(planeType, 1),
-          builder.getIntegerAttr(planeType, 0));
-      newScalar = sim::SimLogicBinaryOp::create(
-          builder, location, logic,
-          increment ? sim::BinaryKind::Add : sim::BinaryKind::Sub, *oldScalar,
-          one);
-    } else {
-      auto integer = cast<IntegerType>((*oldScalar).getType());
-      one = arith::ConstantOp::create(builder, location, integer,
-                                      builder.getIntegerAttr(integer, 1));
-      newScalar =
-          increment
-              ? Value(arith::AddIOp::create(builder, location, *oldScalar, one))
-              : Value(
-                    arith::SubIOp::create(builder, location, *oldScalar, one));
-    }
-    FailureOr<Value> newValue = convert(
-        newScalar, destinationType, isSignedNode(children.front()), location);
+    bool isSigned = !isa<FloatType>(oldValue.getType()) &&
+                    isSignedNode(children.front());
+    FailureOr<Value> newValue = incrementOrDecrement(
+        oldValue, destinationType, increment, isSigned, location);
     if (failed(newValue))
       return failure();
     if (!projectingDPIOutputShape &&
@@ -97,8 +99,8 @@ FailureOr<Value> UnitLowering::lowerUnary(semantic::SVUnaryExpressionOp op) {
       return failure();
     bool post = kind == semantic::SVUnaryOperator::Postincrement ||
                 kind == semantic::SVUnaryOperator::Postdecrement;
-    return convert(post ? oldValue : *newValue, *resultType,
-                   isSignedNode(children.front()), location);
+    return convert(post ? oldValue : *newValue, *resultType, isSigned,
+                   location);
   }
 
   FailureOr<Value> input = lowerExpression(children.front());
