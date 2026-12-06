@@ -21,8 +21,9 @@
 // CHECK-NEXT: vpi t=56 count=06 bus=a5 q=5a
 // CHECK-NEXT: vpi t=66 count=07 bus=5a q=a5
 // CHECK-NEXT: sv count=07 bus=5a q=a5 pad=1
-// The ranged imports copy some words, fewer than pad's 128.
-// SYNC: talos-range-sync ranged={{[1-9][0-9]*}} whole={{[0-9]+}} open={{[0-9]+}} overflow={{[0-9]+}} words={{[0-9]+}} ranged_words={{[1-9][0-9]?}}{{$}}
+// The bootstrap and periodic handoffs can use at most 20 whole copies.
+// The ranged imports together copy fewer words than pad's 128.
+// SYNC: talos-range-sync ranged={{[1-9][0-9]*}} whole={{([0-9]|1[0-9]|20)}} open={{[0-9]+}} overflow=0 words={{[0-9]+}} ranged_words={{[1-9][0-9]?}}{{$}}
 
 module tb;
   timeunit 1ns;
