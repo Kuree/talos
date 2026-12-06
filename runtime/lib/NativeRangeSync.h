@@ -80,7 +80,7 @@ public:
   /// A writer with `footprint` starts or ends while the planes are apart,
   /// in LIFO order with every other writer.
   void enter(Footprint footprint) { running.push_back(footprint); }
-  void leave(bool separated) {
+  void leave(bool separated) noexcept {
     Footprint footprint = running.back();
     running.pop_back();
     if (separated)
@@ -89,7 +89,7 @@ public:
   /// A writer starts while the planes are one image, or ends. It is only
   /// counted: if the planes come apart while it runs, its footprint is open.
   void enterShared() { ++untracked; }
-  void leaveShared(bool separated) {
+  void leaveShared(bool separated) noexcept {
     --untracked;
     if (separated)
       stale |= open;
@@ -102,7 +102,7 @@ public:
     size_t suspended;
     uint32_t untracked;
   };
-  Suspension suspend(bool separated) {
+  Suspension suspend(bool separated) noexcept {
     if (separated) {
       for (size_t index = suspended; index != running.size(); ++index)
         mark(running[index]);
@@ -123,10 +123,12 @@ public:
     return suspended != running.size() || untrackedSuspended != untracked;
   }
   /// A writer with `footprint` ran while the planes were apart.
-  void mark(Footprint footprint);
+  /// Marking allocates nothing: it runs as writers end, in destructors and
+  /// suspensions. The storage it fills is reserved as footprints are added.
+  void mark(Footprint footprint) noexcept;
   /// The runtime wrote [bitOffset, bitOffset + bitWidth) of the generated
   /// planes only while the planes were apart.
-  void markBits(uint64_t bitOffset, uint64_t bitWidth);
+  void markBits(uint64_t bitOffset, uint64_t bitWidth) noexcept;
   /// The canonical planes may differ anywhere: the next import copies all.
   void invalidate() { stale |= otherwise; }
   /// The canonical planes equal the generated planes.

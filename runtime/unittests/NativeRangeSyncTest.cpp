@@ -3,8 +3,27 @@
 #include "../lib/NativeRangeSync.h"
 #include "gtest/gtest.h"
 
+#include <cstdlib>
 #include <cstring>
+#include <new>
 #include <vector>
+
+namespace {
+// Set by a test that checks a call allocates nothing; counts the allocations
+// of this thread meanwhile.
+thread_local bool countAllocations = false;
+thread_local unsigned allocations = 0;
+} // namespace
+
+// The binary's allocation functions, unchanged but for the count.
+void *operator new(std::size_t size) {
+  allocations += countAllocations;
+  if (void *memory = std::malloc(size ? size : 1))
+    return memory;
+  throw std::bad_alloc();
+}
+void operator delete(void *memory) noexcept { std::free(memory); }
+void operator delete(void *memory, std::size_t) noexcept { std::free(memory); }
 
 namespace {
 
@@ -251,6 +270,30 @@ TEST(NativeRangeSync, SuspendedWriterIsCopiedOnce) {
   sync.leave(true);
   EXPECT_TRUE(planes.stale().empty());
   EXPECT_EQ(sync.statistics().rangedImports, 1u);
+}
+
+// A writer ends in a destructor, and a suspension leaves the record of the
+// writers it suspends behind: neither may fail for want of memory. Marking
+// fills only storage reserved as footprints are added.
+TEST(NativeRangeSync, MarkingAllocatesNothing) {
+  Planes planes(1024);
+  NativeRangeSync sync(planes.bits);
+  std::vector<NativeRangeSync::Footprint> writers;
+  for (uint64_t word = 0; word != 6; ++word)
+    writers.push_back(sync.addFootprint({{word, word + 1}}));
+  planes.import(sync);
+  for (NativeRangeSync::Footprint writer : writers)
+    sync.enter(writer);
+  countAllocations = true;
+  NativeRangeSync::Suspension previous = sync.suspend(true);
+  sync.resume(previous);
+  for (size_t index = writers.size(); index != 0; --index)
+    sync.leave(true);
+  for (uint64_t word = 8; word != 16; word += 2)
+    sync.markBits(word * 64, 1);
+  countAllocations = false;
+  EXPECT_EQ(allocations, 0u);
+  EXPECT_EQ(planes.import(sync), 10u);
 }
 
 TEST(NativeRangeSync, WriterStartedSharedIsOpenOnceApart) {

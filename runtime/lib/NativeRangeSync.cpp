@@ -13,6 +13,7 @@ void NativeRangeSync::configure(uint64_t bitCount) {
   pendingIn.assign(1, 0);
   pending.clear();
   marked.clear();
+  marked.reserve(maximumMarkedRanges);
   actors.clear();
   nbaCommit = whole;
   std::fill(running.begin(), running.end(), whole);
@@ -46,10 +47,13 @@ NativeRangeSync::addFootprint(const std::vector<WordRange> &words) {
   }
   offsets.push_back(ranges.size());
   pendingIn.push_back(0);
+  // mark() holds each footprint at most once.
+  if (pending.capacity() < offsets.size() - 1)
+    pending.reserve(2 * (offsets.size() - 1));
   return static_cast<Footprint>(offsets.size() - 1);
 }
 
-void NativeRangeSync::mark(Footprint footprint) {
+void NativeRangeSync::mark(Footprint footprint) noexcept {
   if (footprint == whole || footprint >= offsets.size()) {
     stale |= open;
     return;
@@ -60,7 +64,7 @@ void NativeRangeSync::mark(Footprint footprint) {
   pending.push_back(footprint);
 }
 
-void NativeRangeSync::markBits(uint64_t bitOffset, uint64_t bitWidth) {
+void NativeRangeSync::markBits(uint64_t bitOffset, uint64_t bitWidth) noexcept {
   if (bitWidth == 0 || stale)
     return;
   if (bitOffset > UINT64_MAX - bitWidth) {
