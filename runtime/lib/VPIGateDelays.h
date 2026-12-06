@@ -49,10 +49,15 @@ inline bool talos_rt_vpi_gate_root_written(const talos_rt_context *context,
 inline bool talos_rt_vpi_gate_unscoped_writer(const talos_rt_context *context) {
   return context->vpiGateDelays && context->vpiGateDelays->unscopedWriter;
 }
-// Under signal diagnostics, name the route a delay write to a gate takes:
-// runtime (no native plan), pin (no plan code drives a gate, so moving its
+// Under signal diagnostics, name the routes the delay writes to gates took
+// when they were applied, joined by '+': runtime (no native plan runs, or it
+// has deoptimized), pin (no plan code drives a written gate, so moving its
 // processes is enough), per-owner (the plan transfers the owners that run
 // moved processes) or deopt (the plan leaves for the runtime scheduler).
+// `deoptimized` reports apart whether the plan deoptimized, for any reason.
+// `site_stores` counts the visits of written sites' drives that took the
+// inertial path (VPIGateDelayState::siteStores), not the transitions they
+// scheduled.
 void talos_rt_vpi_gate_report_unlocked(const talos_rt_context *context);
 // Leave an installed native plan for the runtime scheduler at its next
 // boundary (ProcessAOT.cpp).

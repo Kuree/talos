@@ -42,6 +42,7 @@
 #include <cstdio>
 #include <memory>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -192,6 +193,24 @@ bool routesSingleActors(const talos_rt_context *context) {
           TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL);
 }
 
+// The routes a delay write can take (talos_rt_vpi_gate_report_unlocked).
+enum VPIGateRoute : uint8_t {
+  kRouteRuntime = 1,
+  kRoutePin = 2,
+  kRoutePerOwner = 4,
+  kRouteDeopt = 8,
+};
+
+// The route a delay write applied now takes, given whether plan code drives
+// a written gate.
+VPIGateRoute currentRoute(const talos_rt_context *context, bool planCode) {
+  if (!context->nativeSchedulePlan || context->nativeScheduleDeoptimized)
+    return kRouteRuntime;
+  if (!planCode)
+    return kRoutePin;
+  return routesSingleActors(context) ? kRoutePerOwner : kRouteDeopt;
+}
+
 } // namespace
 
 talos_rt_status talos_rt_vpi_gate_watch_unlocked(talos_rt_context *context,
@@ -289,15 +308,20 @@ void talos_rt_vpi_gate_route_unlocked(talos_rt_context *context) {
 void talos_rt_vpi_gate_report_unlocked(const talos_rt_context *context) {
   if (!context || !context->vpiGateSites)
     return;
-  // The route the written gates take; an unwritten gate takes none, whatever
-  // code drives it.
+  // The routes the delay writes took when they were applied; an unwritten
+  // gate takes none, whatever code drives it. Whether the plan deoptimized,
+  // for this or any other reason, is reported apart.
   const VPIGateDelayState *gates = context->vpiGateDelays.get();
   bool written = gates && !gates->delays.empty();
-  const char *route = !written                       ? "none"
-                      : !context->nativeSchedulePlan ? "runtime"
-                      : !gates->planCode             ? "pin"
-                      : routesSingleActors(context)  ? "per-owner"
-                                                     : "deopt";
+  char route[32] = "none";
+  size_t length = 0;
+  for (auto [bit, name] :
+       {std::pair{kRouteRuntime, "runtime"}, std::pair{kRoutePin, "pin"},
+        std::pair{kRoutePerOwner, "per-owner"},
+        std::pair{kRouteDeopt, "deopt"}})
+    if (written && (gates->routes & bit))
+      length += std::snprintf(route + length, sizeof(route) - length, "%s%s",
+                              length ? "+" : "", name);
   std::fprintf(stderr,
                "talos-vpi-gate-delays sites=%llu written=%zu route=%s "
                "moved_functions=%zu moved_processes=%zu site_stores=%llu "
@@ -376,8 +400,10 @@ talos_rt_vpi_gate_set_delays_unlocked(talos_rt_context *context,
         collectWrittenRoots(context, scheduled.aotActorSlot, roots, added,
                             unscoped);
     }
+  VPIGateRoute route = currentRoute(context, planCode);
   // Publish. Only the first store can fail, and it changes nothing then.
   gates.delays.insert_or_assign(codeUnit, delays);
+  gates.routes |= route;
   if (fresh)
     context->vpiGateDelays = std::move(fresh);
   // The gate's outputs go through its inertial site from now on.

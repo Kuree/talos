@@ -27,7 +27,9 @@
 // CHECK-NEXT: seen=00111110
 // CHECK-NOT: {{.}}
 
-// DIAG: talos-vpi-gate-delays sites=1 written=1 route=deopt moved_functions=1 moved_processes=1 site_stores={{[1-9][0-9]*}} deoptimized=1
+// The write at 12 takes the plan to the runtime scheduler, and the write at
+// 56, after the plan has left, takes the runtime route.
+// DIAG: talos-vpi-gate-delays sites=1 written=1 route=runtime+deopt moved_functions=1 moved_processes=1 site_stores={{[1-9][0-9]*}} deoptimized=1
 
 module top;
   timeunit 1ns; timeprecision 1ns;

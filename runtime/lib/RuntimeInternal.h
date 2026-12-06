@@ -2759,9 +2759,13 @@ struct VPIGateDelayState {
   // drive a gate VPI gave delays, and those that publish watched state before
   // a site drive (talos_rt_vpi_gate_watch_unlocked).
   std::vector<uint32_t> bytecodeFunctions;
-  // The tokens of the processes moved to bytecode and the drives the
-  // written sites scheduled, for diagnostics.
+  // For diagnostics: the tokens of the processes moved to bytecode, the
+  // routes the delay writes took when they were applied (VPIGateRoute bits),
+  // and the visits of written sites' drives that took the inertial path
+  // (each bank of a strength pair is one visit, and a visit whose target
+  // equals the pending one counts though it schedules nothing new).
   std::unordered_set<uint64_t> movedProcesses;
+  uint8_t routes = 0;
   uint64_t siteStores = 0;
   std::unordered_set<uint32_t> writtenRoots;
   bool unscopedWriter = false;
