@@ -27,6 +27,9 @@ public:
   unsigned interchangeableLeader(unsigned index) const {
     return interchangeable.findLeader(index);
   }
+  unsigned functionalLeader(unsigned index) const {
+    return functional.findLeader(index);
+  }
 
 private:
   mlir::ModuleOp module;

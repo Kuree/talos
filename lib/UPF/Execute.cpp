@@ -20,6 +20,7 @@
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
+#include <cmath>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -122,6 +123,15 @@ struct SupplyEquivalenceDeclaration {
   std::vector<SupplyObject> supplies;
   std::optional<Location> location;
 };
+struct SupplyVariationDeclaration {
+  std::vector<SupplyObject> supplies;
+  double low, high;
+  Location location;
+};
+struct SupplyCorrelationDeclaration {
+  std::vector<SupplyObject> supplies;
+  Location location;
+};
 struct Session {
   ModuleOp module;
   Tcl_Interp *interp;
@@ -150,6 +160,8 @@ struct Session {
   std::map<std::string, SupplySet> supplySets;
   std::vector<std::pair<std::string, std::string>> setAssociations;
   std::vector<SupplyEquivalenceDeclaration> supplyEquivalences;
+  std::vector<SupplyVariationDeclaration> supplyVariations;
+  std::vector<SupplyCorrelationDeclaration> supplyCorrelations;
   size_t supplyEquivalenceCost = 0;
   std::vector<CompositeStrategyEdit> compositeStrategies;
   size_t compositeStrategyCost = 0;
@@ -542,6 +554,18 @@ struct Session {
     auto id = [&](const SupplyObject &object) {
       return aliases->at({object.kind, object.path});
     };
+    // IEEE 1801-2018 6.54 (upf.txt:12120-12124) shares a range across
+    // electrically equivalent supplies and diagnoses contradictory ranges.
+    std::map<unsigned, std::pair<double, double>> ranges;
+    for (const auto &declaration : supplyVariations) {
+      auto range = std::pair{declaration.low, declaration.high};
+      for (const auto &supply : declaration.supplies) {
+        auto [existing, inserted] = ranges.try_emplace(id(supply), range);
+        if (!inserted && existing->second != range)
+          return error(
+              "conflicting variation for electrically equivalent supplies");
+      }
+    }
     llvm::IntEqClasses interchangeable(aliases->size());
     size_t work = aliases->size();
     std::set<unsigned> computed;
@@ -1969,6 +1993,91 @@ struct Session {
       Tcl_ResetResult(interp);
       return TCL_OK;
     }
+    if (command == "set_variation") {
+      if (!options(objc, objv, 1, {"-supply", "-range"}, opts))
+        return TCL_ERROR;
+      if (!opts.count("-supply") || !opts.count("-range"))
+        return error("set_variation requires -supply and -range");
+      std::vector<std::string> names;
+      if (!list(opts.at("-supply"), names))
+        return TCL_ERROR;
+      if (names.empty())
+        return error("set_variation requires at least one supply");
+      Tcl_Size count;
+      Tcl_Obj **range;
+      if (Tcl_ListObjGetElements(interp, opts.at("-range"), &count, &range) !=
+          TCL_OK)
+        return TCL_ERROR;
+      double low, high;
+      if (count != 2)
+        return error("set_variation -range requires two factors");
+      if (Tcl_GetDoubleFromObj(interp, range[0], &low) != TCL_OK ||
+          Tcl_GetDoubleFromObj(interp, range[1], &high) != TCL_OK)
+        return TCL_ERROR;
+      if (!std::isfinite(low) || !std::isfinite(high) || low > high)
+        return error("set_variation requires a finite, ordered range");
+      SupplyVariationDeclaration declaration{
+          {}, low, high, declarationLocation()};
+      for (const auto &name : names) {
+        auto object = supply(name, /*allowPort=*/true);
+        if (!object)
+          return error("unknown variation supply port, net or function: " +
+                       name);
+        declaration.supplies.push_back(std::move(*object));
+      }
+      supplyVariations.push_back(std::move(declaration));
+      if (validateCurrentEquivalenceConstraints() != TCL_OK) {
+        supplyVariations.pop_back();
+        return TCL_ERROR;
+      }
+      Tcl_ResetResult(interp);
+      return TCL_OK;
+    }
+    if (command == "set_correlated") {
+      if (!options(objc, objv, 1, {"-nets", "-sets"}, opts))
+        return TCL_ERROR;
+      if (opts.count("-nets") + opts.count("-sets") != 1)
+        return error("set_correlated requires exactly one of -nets or -sets");
+      bool useSets = opts.count("-sets");
+      Tcl_Size count;
+      Tcl_Obj **groups;
+      if (Tcl_ListObjGetElements(interp, opts.at(useSets ? "-sets" : "-nets"),
+                                 &count, &groups) != TCL_OK)
+        return TCL_ERROR;
+      SmallVector<SupplyCorrelationDeclaration> declarations;
+      Location loc = declarationLocation();
+      for (Tcl_Size i = 0; i != count; ++i) {
+        std::vector<std::string> names;
+        if (!list(groups[i], names))
+          return TCL_ERROR;
+        if (names.size() < 2)
+          return error("set_correlated requires at least two supplies per group");
+        SupplyCorrelationDeclaration first{{}, loc}, ground{{}, loc};
+        for (const auto &name : names) {
+          if (useSets) {
+            std::string key = supplySetKey(name);
+            if (!supplySets.count(key))
+              return error("unknown correlation supply set or handle: " + name);
+            // IEEE 1801-2018 6.40 (upf.txt:9506-9515) correlates like
+            // functions independently, so power and ground stay separate.
+            first.supplies.push_back(function(key, "power"));
+            ground.supplies.push_back(function(key, "ground"));
+          } else {
+            auto object = supply(name, /*allowPort=*/true);
+            if (!object)
+              return error("unknown correlation supply port, net or function: " +
+                           name);
+            first.supplies.push_back(std::move(*object));
+          }
+        }
+        declarations.push_back(std::move(first));
+        if (useSets)
+          declarations.push_back(std::move(ground));
+      }
+      llvm::append_range(supplyCorrelations, std::move(declarations));
+      Tcl_ResetResult(interp);
+      return TCL_OK;
+    }
     if (command == "set_equivalent") {
       bool functionOnly = false, interchangeable = true,
            sawInterchangeable = false;
@@ -2622,6 +2731,8 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
                            "create_supply_set",
                            "associate_supply_set",
                            "set_equivalent",
+                           "set_variation",
+                           "set_correlated",
                            "add_power_state",
                            "set_partial_on_translation",
                            "set_retention",
@@ -3436,6 +3547,19 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
                                  [&](const SupplyObject &supply) {
                                    return supplySymbol(rootFor(supply));
                                  });
+  for (const auto &variation : session.supplyVariations)
+    for (const auto &supply : variation.supplies)
+      upf::UPFSupplyVariationOp::create(
+          builder, variation.location, supplySymbol(rootFor(supply)),
+          builder.getF64FloatAttr(variation.low),
+          builder.getF64FloatAttr(variation.high));
+  for (const auto &correlation : session.supplyCorrelations) {
+    SmallVector<Attribute> members;
+    for (const auto &supply : correlation.supplies)
+      members.push_back(supplySymbol(rootFor(supply)));
+    upf::UPFSupplyCorrelationOp::create(builder, correlation.location,
+                                        builder.getArrayAttr(members));
+  }
   if (failed(normalizeUPFSupplyEquivalences(module)))
     return failure();
   if (failed(resolveUPFDomainExtents(module)))

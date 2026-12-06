@@ -12,9 +12,96 @@
 
 using namespace mlir;
 namespace talos {
+namespace {
+LogicalResult normalizeVoltageAnnotations(ModuleOp module) {
+  SmallVector<upf::UPFSupplyVariationOp> variations(
+      module.getOps<upf::UPFSupplyVariationOp>());
+  SmallVector<upf::UPFSupplyCorrelationOp> correlations(
+      module.getOps<upf::UPFSupplyCorrelationOp>());
+  if (variations.empty() && correlations.empty())
+    return success();
+  SupplyRelations relations(module);
+  if (failed(relations.initialize()))
+    return failure();
+  llvm::StringMap<unsigned> indices;
+  auto roots = relations.supplies();
+  for (unsigned index = 0; index < roots.size(); ++index) {
+    auto supply = roots[index];
+    indices.try_emplace(supply.getSymName(), index);
+  }
+  auto indexOf = [&](FlatSymbolRefAttr ref) {
+    return indices.find(ref.getValue())->second;
+  };
+
+  // IEEE 1801-2018 6.54 (upf.txt:12110-12124): one variation range is
+  // shared by electrically equivalent supplies.
+  SymbolTableCollection symbols;
+  llvm::DenseMap<unsigned, upf::UPFSupplyVariationOp> ranges;
+  SmallVector<upf::UPFSupplyVariationOp> duplicates;
+  for (auto variation : variations) {
+    if (failed(variation.verify()) ||
+        failed(variation.verifySymbolUses(symbols)))
+      return failure();
+    unsigned leader =
+        relations.electricalLeader(indexOf(variation.getSupplyAttr()));
+    auto [existing, inserted] = ranges.try_emplace(leader, variation);
+    if (inserted)
+      continue;
+    auto prior = existing->second;
+    if (prior.getLowAttr().getValueAsDouble() !=
+            variation.getLowAttr().getValueAsDouble() ||
+        prior.getHighAttr().getValueAsDouble() !=
+            variation.getHighAttr().getValueAsDouble())
+      return variation.emitError(
+          "conflicting variation for electrically equivalent supplies");
+    duplicates.push_back(variation);
+  }
+
+  // IEEE 1801-2018 4.5.8 and 6.40 (upf.txt:2276-2293,9506-9515):
+  // correlation is transitive and includes already equivalent supplies.
+  llvm::IntEqClasses related(roots.size());
+  for (unsigned index = 0; index < roots.size(); ++index)
+    related.join(index, relations.functionalLeader(index));
+  for (auto declaration : correlations) {
+    if (failed(declaration.verify()) ||
+        failed(declaration.verifySymbolUses(symbols)))
+      return failure();
+    auto members = declaration.getSupplies().getAsRange<FlatSymbolRefAttr>();
+    unsigned first = indexOf(*members.begin());
+    for (auto member : members)
+      related.join(first, indexOf(member));
+  }
+  std::map<unsigned, SmallVector<Attribute>> groups;
+  for (unsigned index = 0; index < roots.size(); ++index) {
+    auto supply = roots[index];
+    groups[related.findLeader(index)].push_back(
+        FlatSymbolRefAttr::get(supply.getSymNameAttr()));
+  }
+  OpBuilder builder(module.getContext());
+  if (correlations.empty())
+    builder.setInsertionPointToEnd(module.getBody());
+  else
+    builder.setInsertionPoint(correlations.front());
+  Location loc =
+      correlations.empty() ? module.getLoc() : correlations.front().getLoc();
+  for (auto &[leader, members] : groups)
+    if (members.size() > 1)
+      upf::UPFSupplyCorrelationOp::create(builder, loc,
+                                         builder.getArrayAttr(members));
+  for (auto declaration : correlations)
+    declaration.erase();
+  for (auto duplicate : duplicates)
+    duplicate.erase();
+  return success();
+}
+} // namespace
 LogicalResult normalizeUPFSupplyEquivalences(ModuleOp module) {
   bool hasEquivalences = !module.getOps<upf::UPFSupplyEquivalenceOp>().empty();
-  if (!hasEquivalences && module.getOps<upf::UPFCompositeDomainOp>().empty())
+  bool hasVoltageAnnotations =
+      !module.getOps<upf::UPFSupplyVariationOp>().empty() ||
+      !module.getOps<upf::UPFSupplyCorrelationOp>().empty();
+  if (!hasEquivalences && !hasVoltageAnnotations &&
+      module.getOps<upf::UPFCompositeDomainOp>().empty())
     return success();
   bool encoded = native::has<native::PartitionManifests>(module) ||
                  native::has<native::PhysicalPartitionManifest>(module) ||
@@ -37,7 +124,7 @@ LogicalResult normalizeUPFSupplyEquivalences(ModuleOp module) {
   if (failed(validateUPFCompositeDomains(module, relations)))
     return failure();
   if (!hasEquivalences)
-    return success();
+    return normalizeVoltageAnnotations(module);
   auto roots = relations.supplies();
   llvm::StringMap<unsigned> indices;
   for (auto [index, supply] : llvm::enumerate(roots)) {
@@ -130,7 +217,7 @@ LogicalResult normalizeUPFSupplyEquivalences(ModuleOp module) {
                       writable, alwaysOn});
   }
   if (merges.empty())
-    return success();
+    return normalizeVoltageAnnotations(module);
   // Rewriting typed references must preserve lexical symbol lookup. An inner
   // symbol named like a supply is not that supply. Plan all edits before
   // changing declarations, including nested attribute references.
@@ -246,7 +333,7 @@ LogicalResult normalizeUPFSupplyEquivalences(ModuleOp module) {
   }
   for (auto &entry : replacements)
     entry.first->erase();
-  return success();
+  return normalizeVoltageAnnotations(module);
 }
 namespace {
 struct NormalizeEquivalencesPass

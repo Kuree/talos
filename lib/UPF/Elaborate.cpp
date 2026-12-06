@@ -2038,6 +2038,14 @@ struct ElaborateUPFPass
       set.erase();
     for (auto equivalence : equivalences)
       equivalence.erase();
+    // IEEE 1801-2018 4.5.8 (upf.txt:2276-2293) uses these annotations
+    // for voltage compatibility analysis. They have no simulation effects.
+    for (auto variation : llvm::make_early_inc_range(
+             getOperation().getOps<upf::UPFSupplyVariationOp>()))
+      variation.erase();
+    for (auto correlation : llvm::make_early_inc_range(
+             getOperation().getOps<upf::UPFSupplyCorrelationOp>()))
+      correlation.erase();
     for (auto supply : supplies)
       supply.erase();
     getOperation()->removeAttr(upf::partialOnTranslationName);

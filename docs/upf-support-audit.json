@@ -18,8 +18,8 @@
     "cell_tcl_commands": 6,
     "query_tcl_commands": 5,
     "total_tcl_commands": 68,
-    "registered_tcl_commands": 22,
-    "unregistered_tcl_commands": 46,
+    "registered_tcl_commands": 24,
+    "unregistered_tcl_commands": 44,
     "enumerated_hdl_functions": 25,
     "available_hdl_functions": 9,
     "unavailable_hdl_functions": 16
@@ -430,8 +430,9 @@
     {
       "clause": "6.40",
       "command": "set_correlated",
-      "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
+      "status": "supported",
+      "accepted_options": ["-nets", "-sets"],
+      "description": "Resolves and composes transitive supply correlations for voltage analysis. Supply sets correlate their corresponding power and ground functions independently. The annotation leaves simulation values unchanged.",
       "workstream": "supply_and_logic_connectivity"
     },
     {
@@ -708,8 +709,9 @@
     {
       "clause": "6.54",
       "command": "set_variation",
-      "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
+      "status": "supported",
+      "accepted_options": ["-supply", "-range"],
+      "description": "Records nominal-voltage multipliers on resolved supply roots and diagnoses conflicting ranges across electrical aliases. The annotation leaves simulation values unchanged.",
       "workstream": "state_and_policy"
     },
     {
@@ -1075,7 +1077,7 @@
         "Resolved and multi-source networks, inout connections and switch cascades",
         "Multiple switch inputs, multiple switches per domain, acknowledgments/delays and implementations",
         "Automatic PG connectivity, terminal PG availability/extent and implemented HDL supply objects",
-        "Logic nets/ports, voltage conversion tables, correlation and dynamic supply-state control",
+        "Logic nets/ports, voltage conversion tables and dynamic supply-state control",
         "Equivalence on resolved/inout/implemented HDL supplies, ambiguous upstream provenance, independent computed-switch functional proofs and dynamic user-constraint validation for independently stimulated functional rails"
       ]
     },
@@ -1100,7 +1102,7 @@
         "Domain/group/model states and hierarchical state refinements",
         "Logic and power expressions, legal state transitions and legacy PSTs",
         "Activity/change-dependent corruption simstates and custom simstate behaviors",
-        "Assertion/corruption/replay controls and supply variation",
+        "Assertion/corruption/replay controls",
         "General predicate consistency/satisfiability beyond existing bounded structural analysis",
         "Exact published loss and pending clock qualification cover ordinary packed roots without owned drivers. External directed-edge writes and synchronous helper contexts now preserve independent source/target issue and due epochs. Resolved-driver exact loss, external level restoration, blocking timed writes and opaque/indirect producers remain incomplete. Master RTC/retention policy remains exact for admitted retained registers.",
         "Force/procedural-assign/release of snapshot-owned ordinary roots remains diagnosed pending mask-aware loss updates. External level/timed/opaque writers, mixed physical reference roots, mutable driver-owning source lifetimes and caller interruption/noninterference for power-control helpers remain incomplete."

@@ -1,0 +1,57 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top -emit-talos --upf %t/valid.upf %t/design.sv -o %t/intent.mlir
+# RUN: FileCheck %s --input-file=%t/intent.mlir
+# RUN: FileCheck %s --check-prefix=RANGE --input-file=%t/intent.mlir
+# RUN: not %talos --top=top -emit-talos --upf %t/conflict.upf %t/design.sv -o - 2>&1 | FileCheck %s --check-prefix=CONFLICT
+# RUN: %talos --top=top -emit-sim --upf %t/valid.upf %t/design.sv -o - | FileCheck %s --check-prefix=SIM --implicit-check-not=upf.supply_
+
+# IEEE 1801-2018 4.5.8, 6.40 and 6.54 (upf.txt:2276-2293,9506-9515,12110-12124).
+# Variation follows electrical aliases, while correlation is transitive.
+# Supply-set correlation pairs power with power and ground with ground.
+# CHECK-DAG: upf.supply [[A:@[^ ]+]] names ["/top/A"
+# CHECK-DAG: upf.supply [[B:@[^ ]+]] names ["/top/B"
+# CHECK-DAG: upf.supply [[C:@[^ ]+]] names ["/top/C"
+# CHECK-DAG: upf.supply [[D:@[^ ]+]] names ["/top/D"
+# CHECK-DAG: upf.supply [[G1:@[^ ]+]] names ["/top/G1"
+# CHECK-DAG: upf.supply [[G2:@[^ ]+]] names ["/top/G2"
+# CHECK-DAG: upf.supply_variation [[A]] range {{(0\.8750*|8\.750*e-01)}}, {{1\.1250*([eE]\+00)?}}
+# CHECK-DAG: upf.supply_variation [[B]] range {{(0\.750*|7\.50*e-01)}}, {{1\.250*([eE]\+00)?}}
+# CHECK-DAG: upf.supply_correlation {{\[}}[[A]], [[B]], [[C]], [[D]]]
+# CHECK-DAG: upf.supply_correlation {{\[}}[[G1]], [[G2]]]
+# RANGE-COUNT-2: upf.supply_variation
+# RANGE-NOT: upf.supply_variation
+# CONFLICT: conflicting variation for electrically equivalent supplies
+# SIM-LABEL: simulation.design
+
+#--- design.sv
+module top;
+  initial $finish;
+endmodule
+
+#--- valid.upf
+create_supply_net A
+create_supply_net B
+create_supply_net C
+create_supply_net D
+create_supply_net G1
+create_supply_net G2
+create_supply_set S1 -function {power A} -function {ground G1}
+create_supply_set S2 -function {power B} -function {ground G2}
+set_variation -supply {A S1.power} -range {0.875 1.125}
+set_variation -supply {B} -range {0.75 1.25}
+if {![catch {set_variation -supply S1.power -range {0.8 1.2}} message] ||
+    $message ne {conflicting variation for electrically equivalent supplies}} {error "aliased range conflict was not diagnosed"}
+if {![catch {set_correlated -nets {{A G1} {C UNKNOWN}}}]} {error "invalid correlation was accepted"}
+if {![catch {set_correlated -sets {{S1 UNKNOWN}}} message] ||
+    $message ne {unknown correlation supply set or handle: UNKNOWN}} {error "unknown correlation set was not diagnosed"}
+set_correlated -sets {{S1 S2}}
+set_correlated -nets {{B C}}
+set_equivalent -nets {C D} -function_only
+
+#--- conflict.upf
+create_supply_net A
+create_supply_port P -direction in
+set_variation -supply {A} -range {0.95 1.05}
+set_variation -supply {P} -range {0.9 1.1}
+connect_supply_net A -ports {P}

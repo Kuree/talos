@@ -6,6 +6,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/TypeSwitch.h"
+#include <cmath>
 #include <map>
 #include <optional>
 
@@ -16,6 +17,36 @@
 #define GET_OP_CLASSES
 #include "talos/Dialect/UPF/UPFOps.cpp.inc"
 namespace talos::upf {
+mlir::LogicalResult UPFSupplyVariationOp::verify() {
+  if (!mlir::isa<mlir::ModuleOp>((*this)->getParentOp()))
+    return emitOpError("supply variation must be a module-level declaration");
+  double low = getLowAttr().getValueAsDouble();
+  double high = getHighAttr().getValueAsDouble();
+  if (!std::isfinite(low) || !std::isfinite(high) || low > high)
+    return emitOpError("requires a finite, ordered supply variation range");
+  return mlir::success();
+}
+mlir::LogicalResult
+UPFSupplyVariationOp::verifySymbolUses(mlir::SymbolTableCollection &symbols) {
+  if (!symbols.lookupNearestSymbolFrom<UPFSupplyOp>(*this, getSupplyAttr()))
+    return emitOpError("variation references an unknown supply root");
+  return mlir::success();
+}
+mlir::LogicalResult UPFSupplyCorrelationOp::verify() {
+  if (!mlir::isa<mlir::ModuleOp>((*this)->getParentOp()))
+    return emitOpError("supply correlation must be a module-level declaration");
+  if (getSupplies().size() < 2)
+    return emitOpError("correlation requires at least two supplies");
+  return mlir::success();
+}
+mlir::LogicalResult
+UPFSupplyCorrelationOp::verifySymbolUses(mlir::SymbolTableCollection &symbols) {
+  for (auto value : getSupplies())
+    if (!symbols.lookupNearestSymbolFrom<UPFSupplyOp>(
+            *this, mlir::cast<mlir::FlatSymbolRefAttr>(value)))
+      return emitOpError("correlation references an unknown supply root");
+  return mlir::success();
+}
 mlir::LogicalResult UPFSupplyEquivalenceOp::verify() {
   if (!mlir::isa<mlir::ModuleOp>((*this)->getParentOp()))
     return emitOpError("supply equivalence must be a module-level declaration");

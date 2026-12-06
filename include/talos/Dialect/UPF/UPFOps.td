@@ -6,6 +6,20 @@ include "mlir/IR/OpBase.td"
 include "mlir/IR/SymbolInterfaces.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
 include "mlir/Interfaces/InferTypeOpInterface.td"
+def UPFSupplyVariationOp : Op<UPFDialect, "supply_variation", [
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
+  let summary = "voltage variation factors for a resolved supply root";
+  let arguments = (ins FlatSymbolRefAttr:$supply, F64Attr:$low, F64Attr:$high);
+  let assemblyFormat = "$supply `range` $low `,` $high attr-dict";
+  let hasVerifier = 1;
+}
+def UPFSupplyCorrelationOp : Op<UPFDialect, "supply_correlation", [
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
+  let summary = "analysis correlation of supply voltage ranges";
+  let arguments = (ins FlatSymbolRefArrayAttr:$supplies);
+  let assemblyFormat = "$supplies attr-dict";
+  let hasVerifier = 1;
+}
 def UPFSupplyEquivalenceOp : Op<UPFDialect, "equivalent", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
   let summary = "declared supply equivalence and substitution constraints";
