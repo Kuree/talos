@@ -22712,15 +22712,15 @@ void shutdownValueChangeCallbacks(VPIState *state) {
 }
 } // namespace
 
-extern "C" void talos_rt_v1_vpi_capture_nba_commit(talos_rt_context *context,
-                                                   uint32_t last) {
+extern "C" talos_rt_status
+talos_rt_v1_vpi_capture_nba_commit(talos_rt_context *context, uint32_t last) {
   if (!context)
-    return;
+    return TALOS_RT_INVALID_ARGUMENT;
   ContextMutexLock lock(context);
   auto *state = static_cast<VPIState *>(context->vpiState);
   if (!(context->vpiNBACapture & kVPINBACapturePending) || !state ||
       state->watchHandoffTime != context->schedulerTime)
-    return;
+    return TALOS_RT_OK;
   for (uint64_t alias : state->watchHandoffRoots) {
     auto found = state->valueChangeRoots.find(alias);
     if (found == state->valueChangeRoots.end() || !found->second)
@@ -22731,13 +22731,14 @@ extern "C" void talos_rt_v1_vpi_capture_nba_commit(talos_rt_context *context,
     refreshCleanRootsFromGeneratedPlanesUnlocked(
         context, root.offset + root.spanStart, root.spanEnd - root.spanStart);
     if (!talos_rt_vpi_capture_change_unlocked(context, alias))
-      return;
+      return context->schedulerStatus;
   }
   if (last) {
     // The staging that preceded the watches has committed.
     state->watchHandoffRoots.clear();
     context->vpiNBACapture = 0;
   }
+  return TALOS_RT_OK;
 }
 
 bool talos_rt_vpi_capture_change_unlocked(talos_rt_context *context,

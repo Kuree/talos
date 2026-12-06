@@ -4363,9 +4363,10 @@ uint32_t talos_rt_v1_scheduler_runtime_work_pending(talos_rt_context *context,
 // ordered NBA record it commits (last = 0), and once after the whole barrier
 // (last = 1). Captures the change of each root first watched mid-slot, whose
 // earlier staged updates commit here, for the watches registered now (IEEE
-// 1800-2023 38.36.1, 10.4.2). Errors set the scheduler status.
-void talos_rt_v1_vpi_capture_nba_commit(talos_rt_context *context,
-                                        uint32_t last);
+// 1800-2023 38.36.1, 10.4.2). An error sets the scheduler status and is
+// returned; the barrier then stops, as for a failed record commit.
+talos_rt_status talos_rt_v1_vpi_capture_nba_commit(talos_rt_context *context,
+                                                   uint32_t last);
 // Publish one exact cold continuation after the generated coordinator
 // returns. The callback is invoked outside the hot Tier-1/Tier-2 call graph;
 // its generated thunk resumes the same slot's ready-mask/NBA transaction.

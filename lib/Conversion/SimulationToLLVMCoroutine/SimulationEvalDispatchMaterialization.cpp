@@ -2581,13 +2581,27 @@ materializeNativeEvalDispatch(ModuleOp module,
                                       TALOS_RT_REGION_NBA),
                          changed})
               .getResult();
-      // Fixed roots commit without record boundaries: capture once more.
-      LLVM::CallOp::create(
+      // Fixed roots commit without record boundaries: capture once more
+      // after a complete barrier, and fail the commit as it would.
+      auto *captureLast = new Block;
+      fastCoordinator.getBody().push_back(captureLast);
+      cf::CondBranchOp::create(
           builder, location,
-          declareNativeRuntime(module, NativeRuntimeEntry::VpiCaptureNbaCommit),
-          ValueRange{fastEntry->getArgument(1),
-                     llvmConstant(builder, location, i32, 1)});
-      cf::BranchOp::create(builder, location, commitJoin, ValueRange{status});
+          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                status,
+                                llvmConstant(builder, location, i32,
+                                             TALOS_RT_OK)),
+          captureLast, ValueRange{}, commitJoin, ValueRange{status});
+      builder.setInsertionPointToStart(captureLast);
+      Value captured =
+          LLVM::CallOp::create(
+              builder, location,
+              declareNativeRuntime(module,
+                                   NativeRuntimeEntry::VpiCaptureNbaCommit),
+              ValueRange{fastEntry->getArgument(1),
+                         llvmConstant(builder, location, i32, 1)})
+              .getResult();
+      cf::BranchOp::create(builder, location, commitJoin, ValueRange{captured});
     }
     auto tryStaticPublication = [&](StringRef variant) {
       auto attempt = LLVM::CallOp::create(

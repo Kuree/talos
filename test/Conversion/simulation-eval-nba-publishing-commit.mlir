@@ -121,9 +121,13 @@ module attributes {
 // READ-NEXT: llvm.cond_br %[[IS]], ^[[COPY:bb[0-9]+]], ^{{bb[0-9]+}}
 // READ: ^[[COPY]]:
 // READ: %[[STATUS:.*]] = llvm.call @__talos_aot_static_nba_commit_publishing_v1(%arg0, %arg1, %{{.*}}, %{{.*}})
+// READ-NEXT: %[[OK:.*]] = llvm.mlir.constant(0 : i32) : i32
+// READ-NEXT: %[[DONE:.*]] = llvm.icmp "eq" %[[STATUS]], %[[OK]] : i32
+// READ-NEXT: llvm.cond_br %[[DONE]], ^[[FINAL:bb[0-9]+]], ^[[JOIN:bb[0-9]+]](%[[STATUS]] : i32)
+// READ: ^[[FINAL]]:
 // READ-NEXT: %[[LAST:.*]] = llvm.mlir.constant(1 : i32) : i32
-// READ-NEXT: llvm.call @talos_rt_v1_vpi_capture_nba_commit(%arg1, %[[LAST]])
-// READ-NEXT: llvm.br ^{{bb[0-9]+}}(%[[STATUS]] : i32)
+// READ-NEXT: %[[CAPTURED:.*]] = llvm.call @talos_rt_v1_vpi_capture_nba_commit(%arg1, %[[LAST]]) : (!llvm.ptr, i32) -> i32
+// READ-NEXT: llvm.br ^[[JOIN]](%[[CAPTURED]] : i32)
 
 // The barrier itself captures nothing.
 // READ-LABEL: llvm.func @__talos_aot_static_nba_commit_v1(
@@ -131,12 +135,18 @@ module attributes {
 // READ: llvm.return
 
 // The copy captures where its drain loads the queue size: before each record
-// and after the last.
+// and after the last. A failed capture returns its status at once.
 // READ-LABEL: llvm.func internal @__talos_aot_static_nba_commit_publishing_v1(
 // READ-SAME: passthrough = ["noinline", "cold"]
 // READ: %[[SIZE:.*]] = llvm.getelementptr %{{.*}}[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(ptr, i32, i32, i32)>
 // READ-NEXT: %[[BEFORE:.*]] = llvm.mlir.constant(0 : i32) : i32
-// READ-NEXT: llvm.call @talos_rt_v1_vpi_capture_nba_commit(%arg1, %[[BEFORE]])
+// READ-NEXT: %[[CAPTURE:.*]] = llvm.call @talos_rt_v1_vpi_capture_nba_commit(%arg1, %[[BEFORE]]) : (!llvm.ptr, i32) -> i32
+// READ-NEXT: %[[CLEAN:.*]] = llvm.mlir.constant(0 : i32) : i32
+// READ-NEXT: %[[KEEP:.*]] = llvm.icmp "eq" %[[CAPTURE]], %[[CLEAN]] : i32
+// READ-NEXT: llvm.cond_br %[[KEEP]], ^[[LOAD:bb[0-9]+]], ^[[STOP:bb[0-9]+]]
+// READ-NEXT: ^[[STOP]]:
+// READ-NEXT: llvm.return %[[CAPTURE]] : i32
+// READ-NEXT: ^[[LOAD]]:
 // READ-NEXT: llvm.load %[[SIZE]]
 
 // OFF-LABEL: llvm.func @__talos_eval_dispatch_v1(

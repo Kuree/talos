@@ -4474,15 +4474,35 @@ static LogicalResult materializeEvalPublishingNBACommit(ModuleOp module) {
     LLVM::LLVMFuncOp capture = declareNativeRuntime(
         module, NativeRuntimeEntry::VpiCaptureNbaCommit);
     Value context = publishing.getBody().front().getArgument(1);
+    SmallVector<Operation *> boundaries;
     publishing.walk([&](Operation *operation) {
-      if (!schedule::remove<schedule::Field::EvalNbaRecordBoundary>(operation))
-        return;
-      builder.setInsertionPoint(operation);
-      LLVM::CallOp::create(
-          builder, operation->getLoc(), capture,
-          ValueRange{context, detail::llvmConstant(builder, operation->getLoc(),
-                                                   builder.getI32Type(), 0)});
+      if (schedule::remove<schedule::Field::EvalNbaRecordBoundary>(operation))
+        boundaries.push_back(operation);
     });
+    // A failed capture stops the barrier where it stands, as a failed record
+    // commit does: no later record is applied past a lost publication.
+    Type i32 = builder.getI32Type();
+    for (Operation *boundary : boundaries) {
+      Location location = boundary->getLoc();
+      Block *before = boundary->getBlock();
+      Block *rest = before->splitBlock(boundary);
+      auto *failed = new Block;
+      publishing.getBody().getBlocks().insert(Region::iterator(rest), failed);
+      builder.setInsertionPointToEnd(before);
+      Value status =
+          LLVM::CallOp::create(
+              builder, location, capture,
+              ValueRange{context,
+                         detail::llvmConstant(builder, location, i32, 0)})
+              .getResult();
+      Value ok = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq, status,
+          detail::llvmConstant(builder, location, i32, TALOS_RT_OK));
+      cf::CondBranchOp::create(builder, location, ok, rest, ValueRange{},
+                               failed, ValueRange{});
+      builder.setInsertionPointToStart(failed);
+      LLVM::ReturnOp::create(builder, location, status);
+    }
     publishing.walk([](Operation *operation) {
       detail::clearNativeLatchDestination(operation);
     });
