@@ -5227,6 +5227,19 @@ TEST(Scheduler, AOTPlanInstallBindRunAndExclusiveMutableState) {
   EXPECT_EQ(schedulerPromotionReadyCount, 0u);
 }
 
+TEST(Scheduler, AOTRunReportsTheRefusedInstall) {
+  AOTTestState state;
+  talos_rt_native_schedule_plan plan = makeAOTPlan(state);
+  plan.size -= 1;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  talos_rt_status install = talos_rt_v1_scheduler_install_aot(context, &plan);
+  EXPECT_EQ(install, TALOS_RT_INVALID_ARGUMENT);
+  talos_rt_v1_scheduler_fail(context, install);
+  EXPECT_EQ(talos_rt_v1_scheduler_run_aot(context), TALOS_RT_INVALID_ARGUMENT);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, AOTEmptyStaticWakeBeforeNodeTableInstallation) {
   AOTTestState state;
   talos_rt_native_schedule_plan plan = makeAOTPlan(state);

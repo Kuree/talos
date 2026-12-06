@@ -2501,8 +2501,16 @@ template <typename Key> static bool hasDuplicateKey(std::vector<Key> keys) {
 extern "C" talos_rt_status
 talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
                                   const talos_rt_native_schedule_plan *plan) {
-  if (!context || !plan || plan->size != sizeof(talos_rt_native_schedule_plan))
+  if (!context || !plan)
     return TALOS_RT_INVALID_ARGUMENT;
+  if (plan->size != sizeof(talos_rt_native_schedule_plan)) {
+    if (context->signalDiagnosticsEnabled)
+      std::fprintf(stderr,
+                   "talos-aot-install-reject plan-size=%llu runtime=%zu\n",
+                   static_cast<unsigned long long>(plan->size),
+                   sizeof(talos_rt_native_schedule_plan));
+    return TALOS_RT_INVALID_ARGUMENT;
+  }
   bool actorStorageFits = plan->mutable_state_size >=
                           uint64_t{plan->actor_capacity} * sizeof(void *);
   bool nbaTablesValid =
@@ -2634,8 +2642,24 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
                        TALOS_RT_NATIVE_SCHEDULE_ASSERTION_OBSERVERS |
                        TALOS_RT_NATIVE_SCHEDULE_FORWARDED_ASSERTION_INPUTS |
                        TALOS_RT_NATIVE_SCHEDULE_POSTPONED_HOOKS)) != 0 ||
-      !plan->bind || !plan->run || !plan->fallback_snapshot)
+      !plan->bind || !plan->run || !plan->fallback_snapshot) {
+    if (context->signalDiagnosticsEnabled)
+      std::fprintf(
+          stderr,
+          "talos-aot-install-reject invalid-plan state=%d actors=%d "
+          "planes=%d nba=%d fanout=%d actor-roots=%d clock-kernels=%d "
+          "nba-commit=%d nba-dirty=%d specialization=%d superstep=%d "
+          "island=%d eval=%d calendar=%d flags=0x%llx entries=%d\n",
+          plan->mutable_state && plan->mutable_state_size != 0,
+          plan->actor_capacity != 0 && actorStorageFits, statePlanesValid,
+          nbaTablesValid, fanoutTableValid, actorRootTableValid,
+          clockKernelTableValid, nbaCommitValid, nbaDirtyRootsValid,
+          specializationFastValid, cleanSuperstepValid, staticEvalIslandValid,
+          evalSchedulerValid, runtimeCalendarEvalValid,
+          static_cast<unsigned long long>(plan->flags),
+          plan->bind && plan->run && plan->fallback_snapshot);
     return TALOS_RT_INVALID_ARGUMENT;
+  }
   const talos_rt_static_nba_root *nbaRoots = plan->nba_roots;
   uint32_t nbaRootCount = plan->nba_root_count;
   const talos_rt_static_nba_site *nbaSites = plan->nba_sites;

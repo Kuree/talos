@@ -3675,8 +3675,12 @@ talos_rt_v1_scheduler_run_aot(talos_rt_context *context) {
   {
     ContextMutexLock lock(context);
     plan = context->nativeSchedulePlan;
+    // Without a plan, report the failure generated main recorded when the
+    // install was refused rather than the missing plan it caused.
     if (!plan)
-      return TALOS_RT_INVALID_LIFECYCLE;
+      return context->schedulerStatus != TALOS_RT_OK
+                 ? context->schedulerStatus
+                 : TALOS_RT_INVALID_LIFECYCLE;
     if (context->nativeScheduleRunning)
       return TALOS_RT_INVALID_LIFECYCLE;
     if (context->nativeScheduleDeoptimized)
