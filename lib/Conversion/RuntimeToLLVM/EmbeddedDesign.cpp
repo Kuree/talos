@@ -1120,8 +1120,10 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
   // makes that offset a plain target-layout constant and avoids the unsupported
   // wasm32 pointer-to-i64 static relocation. Compute both ABI sizes from the
   // selected target DataLayout; sizeof() here would describe the compiler host
-  // when a native compiler cross-emits wasm32.
+  // when a native compiler cross-emits wasm32. The layout is local to this
+  // context because DataLayout caches struct layouts by type address.
   llvm::LLVMContext layoutContext;
+  llvm::DataLayout targetLayout(dataLayout.getStringRepresentation());
   llvm::Type *layoutPointer = llvm::PointerType::get(layoutContext, 0);
   llvm::Type *layoutI32 = llvm::Type::getInt32Ty(layoutContext);
   llvm::Type *layoutI64 = llvm::Type::getInt64Ty(layoutContext);
@@ -1138,9 +1140,9 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
   auto *layoutStorage =
       llvm::StructType::get(layoutContext, {layoutExecution, layoutExtension});
   uint64_t extensionOffset =
-      dataLayout.getStructLayout(layoutStorage)->getElementOffset(1);
+      targetLayout.getStructLayout(layoutStorage)->getElementOffset(1);
   uint64_t extensionSize =
-      dataLayout.getTypeAllocSize(layoutExtension).getFixedValue();
+      targetLayout.getTypeAllocSize(layoutExtension).getFixedValue();
   uint64_t checksum = bytecode ? read64(bytecode.asArrayRef(), 32) : 0;
 
   makeAggregateGlobal(

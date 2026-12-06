@@ -73,8 +73,12 @@ LLVM::LLVMStructType getNativeSchedulePlanLLVMType(MLIRContext *context) {
                    LLVM::LLVMPointerType::get(context)));
 }
 
-uint64_t getNativeSchedulePlanSize(const llvm::DataLayout &dataLayout) {
+uint64_t getNativeSchedulePlanSize(const llvm::DataLayout &targetLayout) {
   llvm::LLVMContext context;
+  // DataLayout caches struct layouts by type address. A layout local to this
+  // context keeps a later context's type at a reused address from reading this
+  // entry.
+  llvm::DataLayout dataLayout(targetLayout.getStringRepresentation());
   auto *type =
       llvm::StructType::get(context, nativeSchedulePlanFieldTypes<llvm::Type *>(
                                          llvm::Type::getInt32Ty(context),
@@ -83,8 +87,9 @@ uint64_t getNativeSchedulePlanSize(const llvm::DataLayout &dataLayout) {
   return dataLayout.getTypeAllocSize(type).getFixedValue();
 }
 
-uint64_t getNativeOwnerRevocationSize(const llvm::DataLayout &dataLayout) {
+uint64_t getNativeOwnerRevocationSize(const llvm::DataLayout &targetLayout) {
   llvm::LLVMContext context;
+  llvm::DataLayout dataLayout(targetLayout.getStringRepresentation());
   auto *i32 = llvm::Type::getInt32Ty(context);
   auto *i64 = llvm::Type::getInt64Ty(context);
   auto *pointer = llvm::PointerType::get(context, 0);
