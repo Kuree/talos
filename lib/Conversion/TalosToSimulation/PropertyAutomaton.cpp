@@ -958,12 +958,20 @@ Compiler::buildTemporalUnary(semantic::SVUnaryAssertionExprOp unary) {
 }
 
 FailureOr<int> Compiler::buildProperty(Operation *operation) {
-  if (!isProperty(operation)) {
-    FailureOr<int> sequence = buildSequence(operation);
+  auto sequenceProperty = [&](Operation *sequenceExpr,
+                              bool strong) -> FailureOr<int> {
+    FailureOr<int> sequence = buildSequence(sequenceExpr);
     if (failed(sequence))
       return failure();
-    return fSequence(*sequence, strongSequences);
-  }
+    // IEEE 1800-2023 16.12.2 (LRM 28848–28851) forbids empty matches for
+    // sequences used as properties, independently of their other matches.
+    if (nullable(*sequence))
+      return reject(sequenceExpr,
+                    "a sequence used as a property cannot admit an empty match");
+    return fSequence(*sequence, strong);
+  };
+  if (!isProperty(operation))
+    return sequenceProperty(operation, strongSequences);
   if (auto instance =
           dyn_cast<semantic::SVAssertionInstanceExpressionOp>(operation))
     return buildInstanceProperty(instance);
@@ -980,13 +988,10 @@ FailureOr<int> Compiler::buildProperty(Operation *operation) {
   // a property can have (16.12).
   if (auto disabled = dyn_cast<semantic::SVDisableIffAssertionExprOp>(operation))
     return buildProperty(getChildren(disabled).back());
-  if (auto strong = dyn_cast<semantic::SVStrongWeakAssertionExprOp>(operation)) {
-    FailureOr<int> sequence = buildSequence(getChildren(strong).front());
-    if (failed(sequence))
-      return failure();
-    return fSequence(*sequence, strong.getStrength() ==
-                                    semantic::SVAssertionStrength::Strong);
-  }
+  if (auto strong = dyn_cast<semantic::SVStrongWeakAssertionExprOp>(operation))
+    return sequenceProperty(getChildren(strong).front(),
+                            strong.getStrength() ==
+                                semantic::SVAssertionStrength::Strong);
   if (auto unary = dyn_cast<semantic::SVUnaryAssertionExprOp>(operation))
     return buildTemporalUnary(unary);
   if (auto conditional =
@@ -1175,6 +1180,25 @@ static bool scanInstance(semantic::SVAssertionInstanceExpressionOp instance,
   return found;
 }
 
+// An unbounded gap or nonconsecutive repetition can be followed by a
+// sequence (IEEE 1800-2023 16.9.2, LRM 25983–26032 and 26771–26792).
+// The automaton can concatenate the full suffix after the gap.
+static bool hasPersistentTerm(semantic::SVSequenceConcatExprOp concat) {
+  if (llvm::any_of(concat.getDelays(), [](Attribute attr) {
+        return cast<DictionaryAttr>(attr)
+            .getAs<BoolAttr>("is_unbounded")
+            .getValue();
+      }))
+    return true;
+  return llvm::any_of(getChildren(concat), [](Operation *operand) {
+    auto simple = dyn_cast<semantic::SVSimpleAssertionExprOp>(operand);
+    return simple && simple.getHasRepetition() &&
+           (simple.getRepetitionIsUnbounded() ||
+            simple.getRepetitionKind() !=
+                semantic::SVSequenceRepetitionKind::Consecutive);
+  });
+}
+
 static bool hasNestedTemporal(Operation *operation,
                               SmallVectorImpl<StringRef> &active) {
   if (auto instance =
@@ -1191,6 +1215,9 @@ static bool hasNestedTemporal(Operation *operation,
   if (auto binary = dyn_cast<semantic::SVBinaryAssertionExprOp>(operation);
       binary && isImplication(binary))
     return true;
+  if (auto concat = dyn_cast<semantic::SVSequenceConcatExprOp>(operation);
+      concat && hasPersistentTerm(concat))
+    return true;
   for (Operation *child : getChildren(operation))
     if (isa<semantic::SVAssertionInstanceExpressionOp,
             semantic::SVSimpleAssertionExprOp, semantic::SVBinaryAssertionExprOp,
@@ -1198,31 +1225,11 @@ static bool hasNestedTemporal(Operation *operation,
             semantic::SVConditionalAssertionExprOp,
             semantic::SVAbortAssertionExprOp,
             semantic::SVStrongWeakAssertionExprOp,
-            semantic::SVClockingAssertionExprOp>(child) &&
+            semantic::SVClockingAssertionExprOp,
+            semantic::SVSequenceConcatExprOp>(child) &&
         hasNestedTemporal(child, active))
       return true;
   return false;
-}
-
-static bool isFiniteSequenceConcatenation(Operation *operation) {
-  if (!isa<semantic::SVSequenceConcatExprOp>(operation))
-    return false;
-  return !operation->walk([](Operation *part) {
-    if (auto concat = dyn_cast<semantic::SVSequenceConcatExprOp>(part)) {
-      for (Attribute attr : concat.getDelays())
-        if (cast<DictionaryAttr>(attr)
-                .getAs<BoolAttr>("is_unbounded")
-                .getValue())
-          return WalkResult::interrupt();
-    }
-    if (auto simple = dyn_cast<semantic::SVSimpleAssertionExprOp>(part);
-        simple && simple.getHasRepetition() &&
-        (simple.getRepetitionIsUnbounded() ||
-         simple.getRepetitionKind() !=
-             semantic::SVSequenceRepetitionKind::Consecutive))
-      return WalkResult::interrupt();
-    return WalkResult::advance();
-  }).wasInterrupted();
 }
 
 /// Look through instances and clocking to the first property operator.
@@ -1248,7 +1255,7 @@ static bool needsAutomatonAtRoot(Operation *operation,
   Operation *sequence = operation;
   if (isa<semantic::SVStrongWeakAssertionExprOp>(operation))
     sequence = getChildren(operation).front();
-  if (isFiniteSequenceConcatenation(sequence))
+  if (isa<semantic::SVSequenceConcatExprOp>(sequence))
     return true;
   if (auto binary = dyn_cast<semantic::SVBinaryAssertionExprOp>(operation)) {
     SmallVector<Operation *> operands = getChildren(binary);

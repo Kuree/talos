@@ -1,10 +1,19 @@
 // RUN: %split-file %s %t
-// RUN: not talos-opt %t/multicycle-antecedent.mlir '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=MULTICYCLE
+// RUN: talos-opt %t/multicycle-antecedent.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=MULTICYCLE
 // RUN: talos-opt %t/explicit-prefix.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=PREFIX
 // RUN: talos-opt %t/explicit-prefix.mlir '--lower-talos-to-sim=opt-level=3' -o /dev/null
 // RUN: talos-opt %t/explicit-prefix.mlir '--lower-talos-to-sim=opt-level=3' '--encode-talos-sim-to-bytecode=vpi=off' -o /dev/null
 
-// MULTICYCLE: error: unbounded implication/followed-by delay currently requires one Boolean antecedent and a deterministic bounded consequent prefix before the final ##[M:$] Boolean terminal
+// The multicycle antecedent and unbounded consequent share one automaton
+// attempt (IEEE 1800-2023 16.9.2 and 16.12.7, lrm-2023.txt:26022–26032,
+// 28961–28969). The predicates feed counted state after the resolved edge.
+// MULTICYCLE-LABEL: simulation.func private @unit_0.$concurrent_eos.9.fail.automaton_fail(
+// MULTICYCLE: simulation.ref.load
+// MULTICYCLE-LABEL: simulation.func private @unit_0(
+// MULTICYCLE: simulation.suspend.edge
+// MULTICYCLE: simulation.assert.sampled_read {{.*}} from %arg2
+// MULTICYCLE: simulation.assert.sampled_read {{.*}} from %arg3
+// MULTICYCLE: arith.addi
 
 // A successful antecedent is handed off for one clock and then activates,
 // rather than bypasses, the two-cycle deterministic prefix. Prefix failures
