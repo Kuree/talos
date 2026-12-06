@@ -6118,6 +6118,13 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
                   mode->size, &descriptor);
     return sentinel(0, status == TALOS_RT_OK ? descriptor : 0);
   }
+  case TALOS_RT_INTRINSIC_V1_SDF_ANNOTATION_LOG: {
+    talos_rt_string_v1 path = 0, entries = 0;
+    if (!readString(inputRegister(0), path) ||
+        !readString(inputRegister(1), entries))
+      return TALOS_RT_INVALID_BYTECODE;
+    return talos_rt_v1_sdf_annotation_log(context, path, entries);
+  }
   case TALOS_RT_INTRINSIC_V1_FILE_OPEN_STRING_MCD:
   case TALOS_RT_INTRINSIC_V1_FILE_OPEN_STRING: {
     talos_rt_string_v1 path = 0;

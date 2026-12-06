@@ -233,6 +233,9 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
   if (auto op = dyn_cast<sim::SimFileErrorStringOp>(operation))
     return emitIntrinsic(plan, kIntrinsicFileErrorString, {op.getDescriptor()},
                          {op.getMessage(), op.getCode()});
+  if (auto op = dyn_cast<sim::SimSDFAnnotationLogOp>(operation))
+    return emitIntrinsic(plan, TALOS_RT_INTRINSIC_V1_SDF_ANNOTATION_LOG,
+                         {op.getPath(), op.getEntries()}, {});
   if (auto op = dyn_cast<sim::SimFileCloseOp>(operation))
     return emitIntrinsic(plan, kIntrinsicFileClose, {op.getDescriptor()}, {});
   if (auto op = dyn_cast<sim::SimFileFlushOp>(operation))

@@ -2815,6 +2815,7 @@ struct talos_rt_context {
   std::vector<FileEntry> files;
   std::vector<uint32_t> freeFiles;
   std::vector<uint32_t> freeMCDs;
+  std::unique_ptr<std::unordered_set<std::string>> sdfAnnotationLogs;
   // Command-line arguments introduced by '+', stored without that prefix in
   // the order they were given. $test$plusargs and $value$plusargs match
   // against these.

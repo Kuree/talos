@@ -1,5 +1,8 @@
 // RUN: cd %S && talos -O3 --native-scheduler=aot %s -o %t.aot-o3
-// RUN: %t.aot-o3 | FileCheck %s
+// RUN: mkdir -p %t.runtime
+// RUN: cd %t.runtime && %t.aot-o3 | FileCheck %s
+// RUN: ls -A %t.runtime > %t.files
+// RUN: test ! -s %t.files
 
 `timescale 1ns / 1ns
 

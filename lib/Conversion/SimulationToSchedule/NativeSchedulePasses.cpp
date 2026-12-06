@@ -1220,7 +1220,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
             // activation at the runtime boundary with the source process.
             bool requiresRuntime = isa<
                 sim::SimFileOpenMCDOp, sim::SimFileOpenOp, sim::SimFileCloseOp,
-                sim::SimFileGetcOp, sim::SimFileUngetcOp, sim::SimFileGetlineOp,
+                sim::SimSDFAnnotationLogOp, sim::SimFileGetcOp,
+                sim::SimFileUngetcOp, sim::SimFileGetlineOp,
                 sim::SimFileReadPackedOp, sim::SimFileEofOp, sim::SimFileSeekOp,
                 sim::SimFileTellOp, sim::SimFileRewindOp, sim::SimDumpOpenOp,
                 sim::SimDumpOpenStringOp, sim::SimDumpTimescaleOp,

@@ -397,6 +397,30 @@ public:
   }
 };
 
+class SDFAnnotationLogConversion final
+    : public OpConversionPattern<sim::SimSDFAnnotationLogOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(sim::SimSDFAnnotationLogOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (adaptor.getPath().size() != 1 || adaptor.getEntries().size() != 1)
+      return failure();
+    auto [context, lane] = managedContextAndLane(rewriter, op.getLoc());
+    Value status =
+        LLVM::CallOp::create(
+            rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
+            getNativeRuntimeCallee(rewriter.getContext(),
+                                   NativeRuntimeEntry::SDFAnnotationLog),
+            ValueRange{context, adaptor.getPath().front(),
+                       adaptor.getEntries().front()})
+            .getResult();
+    reportManagedStatus(rewriter, op.getLoc(), context, status);
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
 class StringDumpOpenConversion final
     : public OpConversionPattern<sim::SimDumpOpenStringOp> {
 public:
@@ -1161,24 +1185,24 @@ public:
 void populateManagedStringToLLVMConversionPatterns(RewritePatternSet &patterns,
                                                    TypeConverter &converter) {
   MLIRContext *context = patterns.getContext();
-  patterns
-      .add<StringLiteralConversion, StringFromPackedConversion,
-           StringToPackedConversion, StringToPackedExactConversion,
-           StringConcatConversion, StringLengthConversion, StringGetcConversion,
-           StringCompareConversion, StringScanFieldConversion,
-           DynamicScanValidateConversion,
-           DynamicScanConversion<sim::SimStringScanDynamicOp, false>,
-           RawScanConversion<sim::SimStringScanRawOp, false, false>,
-           RawScanConversion<sim::SimStringSkipRawOp, false, true>,
-           FileScanFieldConversion,
-           DynamicScanConversion<sim::SimFileScanDynamicOp, true>,
-           RawScanConversion<sim::SimFileScanRawOp, true, false>,
-           RawScanConversion<sim::SimFileSkipRawOp, true, true>,
-           StringParseLogicConversion, PlusargParseLogicConversion,
-           PlusargTestConversion, PlusargValueConversion, PlusargScanConversion,
-           SystemConversion, StringDumpOpenConversion,
-           StringDumpPortsConversion, StringDumpPortsControlConversion>(
-          converter, context);
+  patterns.add<StringLiteralConversion, StringFromPackedConversion,
+               StringToPackedConversion, StringToPackedExactConversion,
+               StringConcatConversion, StringLengthConversion,
+               StringGetcConversion, StringCompareConversion,
+               StringScanFieldConversion, DynamicScanValidateConversion,
+               DynamicScanConversion<sim::SimStringScanDynamicOp, false>,
+               RawScanConversion<sim::SimStringScanRawOp, false, false>,
+               RawScanConversion<sim::SimStringSkipRawOp, false, true>,
+               FileScanFieldConversion,
+               DynamicScanConversion<sim::SimFileScanDynamicOp, true>,
+               RawScanConversion<sim::SimFileScanRawOp, true, false>,
+               RawScanConversion<sim::SimFileSkipRawOp, true, true>,
+               StringParseLogicConversion, PlusargParseLogicConversion,
+               PlusargTestConversion, PlusargValueConversion,
+               PlusargScanConversion, SystemConversion,
+               StringDumpOpenConversion, SDFAnnotationLogConversion,
+               StringDumpPortsConversion, StringDumpPortsControlConversion>(
+      converter, context);
   patterns.add<StringFileOpenConversion<sim::SimFileOpenStringMCDOp>,
                StringFileOpenConversion<sim::SimFileOpenStringOp>>(converter,
                                                                    context);

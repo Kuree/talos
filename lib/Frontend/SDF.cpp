@@ -4,6 +4,7 @@
 
 #include "talos/Dialect/SDF/SDFOps.h"
 #include "talos/Frontend/SDF.h"
+#include "talos/Runtime/SDFAnnotationLog.h"
 
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Verifier.h"
@@ -33,6 +34,7 @@
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
@@ -885,7 +887,8 @@ enum class SDFMTMSelection { Minimum, Typical, Maximum, ToolControl };
 
 static std::optional<SDFMTMSelection>
 annotationMTMSelection(const slang::ast::CallExpression &call,
-                       const slang::SourceManager &sourceManager) {
+                       const slang::SourceManager &sourceManager,
+                       std::optional<std::string> &logFilename) {
   OptionalStringArgument config = constantOptionalString(call, 2);
   OptionalStringArgument log = constantOptionalString(call, 3);
   OptionalStringArgument mtm = constantOptionalString(call, 4);
@@ -897,11 +900,10 @@ annotationMTMSelection(const slang::ast::CallExpression &call,
                    "$sdf_annotate control arguments must be constant strings");
     return std::nullopt;
   }
-  if ((config.value && !config.value->empty()) ||
-      (log.value && !log.value->empty())) {
+  if (config.value && !config.value->empty()) {
     callDiagnostic(sourceManager, call, "error",
-                   "static $sdf_annotate does not support nonempty config_file "
-                   "or log_file arguments");
+                   "static $sdf_annotate does not support a nonempty "
+                   "config_file argument");
     return std::nullopt;
   }
   if ((factors.value && !factors.value->empty()) ||
@@ -911,6 +913,9 @@ annotationMTMSelection(const slang::ast::CallExpression &call,
                    "scale_type arguments");
     return std::nullopt;
   }
+
+  if (log.value && !log.value->empty())
+    logFilename = std::move(log.value);
 
   // IEEE 1800-2023 32.9, Table 32-5: mtm_spec selects one member of every
   // min:typ:max triple. Only an omitted argument defaults to TOOL_CONTROL;
@@ -2662,6 +2667,12 @@ SDFAnnotationDatabase::getInterconnectAnnotations(
   return found == interconnectAnnotations.end() ? nullptr : &found->second;
 }
 
+const SDFAnnotationDatabase::AnnotationLog *
+SDFAnnotationDatabase::getLog(const slang::ast::CallExpression &call) const {
+  auto found = logs.find(&call);
+  return found == logs.end() ? nullptr : &found->second;
+}
+
 bool SDFAnnotationDatabase::isAppliedCall(
     const slang::ast::CallExpression &call) const {
   return appliedCalls.contains(&call);
@@ -2798,8 +2809,9 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
       invalid = true;
       continue;
     }
+    std::optional<std::string> logFilename;
     std::optional<SDFMTMSelection> mtm =
-        annotationMTMSelection(*call, sourceManager);
+        annotationMTMSelection(*call, sourceManager, logFilename);
     if (!mtm) {
       invalid = true;
       continue;
@@ -2898,6 +2910,46 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
       newCacheEntry->second.contents = sdf;
     }
 
+    // IEEE 1800-2023 32.9 (lrm-2023.txt:61511–61512) calls for one log
+    // entry per annotation. Freeze Talos's text format here and write it
+    // when the system task executes. Source locations use the SDF basename
+    // and one-based line and column. Values are in femtoseconds.
+    std::string logText;
+    StringRef basename = sys::path::filename(*filename);
+    auto logSkipped = [&](unsigned line, unsigned column, StringRef kind,
+                          StringRef detail) {
+      if (logFilename)
+        sdf::appendAnnotationLogEntry(logText, basename, line, column, kind,
+                                      detail, {}, /*skipped=*/true);
+    };
+    auto logUpdate = [&](StringRef kind, const slang::ast::Symbol &symbol,
+                         const SDFAnnotationDatabase::DelayAnnotation &update) {
+      if (!logFilename)
+        return;
+      std::vector<sdf::AnnotationLogField> fields;
+      auto collectFields =
+          [&](std::string_view name,
+              const SDFAnnotationDatabase::DelayFields &values) {
+            for (auto [index, value] : llvm::enumerate(values.delays))
+              if (value)
+                fields.push_back({name, index, std::to_string(*value) + "fs"});
+          };
+      collectFields("value", update);
+      if (update.limits) {
+        collectFields("reject", (*update.limits)[0]);
+        collectFields("error", (*update.limits)[1]);
+      }
+      unsigned corner = unsigned(*mtm);
+      if (update.percentLimits && corner < update.percentLimits->size())
+        for (auto [index, percent] :
+             llvm::enumerate((*update.percentLimits)[corner]))
+          if (percent)
+            fields.push_back({"percent", index, *percent});
+      sdf::appendAnnotationLogEntry(logText, basename, update.line,
+                                    update.column, kind,
+                                    symbol.getHierarchicalPath(), fields);
+    };
+
     std::string scopePath = scope->getHierarchicalPath();
     for (const ParsedCell &cell : sdf->cells) {
       SmallVector<const slang::ast::InstanceSymbol *, 2> targets;
@@ -2946,6 +2998,8 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
       }
 
       if (targets.empty()) {
+        logSkipped(cell.line, cell.column, "CELL",
+                   cell.instance.empty() ? cell.cellType : cell.instance);
         // IEEE 1800-2017 32.3 requires a warning for timing data that cannot
         // be annotated, while unrelated SDF constructs are ignored silently.
         errs() << *filename << ':' << cell.line << ':' << cell.column
@@ -2954,11 +3008,14 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
       }
 
       for (const ParsedCell::UnsupportedTimingData &unsupported :
-           cell.unsupportedTimingData)
+           cell.unsupportedTimingData) {
+        logSkipped(unsupported.line, unsupported.column, "CELL item",
+                   unsupported.description);
         errs() << *filename << ':' << unsupported.line << ':'
                << unsupported.column
                << ": warning: unsupported SDF timing data in matching CELL: "
                << unsupported.description << '\n';
+      }
 
       for (const slang::ast::InstanceSymbol *target : targets) {
         auto [cached, inserted] = pathCache.try_emplace(target);
@@ -3038,12 +3095,16 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
             // addition observable in annotation order. Retain only this
             // bounded compile-time sequence; semantic import folds it into
             // the existing Clause 30 delay attribute.
+            logUpdate("IOPATH", *path, update);
             result->timingPathAnnotations[path].push_back(std::move(update));
           }
-          if (!matched)
+          if (!matched) {
+            logSkipped(annotation.line, annotation.column, "IOPATH",
+                       target->getHierarchicalPath());
             errs() << *filename << ':' << annotation.line << ':'
                    << annotation.column
                    << ": warning: SDF IOPATH did not match a specify path\n";
+          }
         }
 
         if (cell.timingChecks.empty() && cell.labels.empty() &&
@@ -3164,13 +3225,17 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
               return nullptr;
             }
             ++matchedDelayUpdates;
+            logUpdate("TIMINGCHECK", *check, update);
             result->timingCheckAnnotations[check].push_back(std::move(update));
           }
-          if (!matched)
+          if (!matched) {
+            logSkipped(annotation.line, annotation.column, "TIMINGCHECK",
+                       target->getHierarchicalPath());
             errs() << *filename << ':' << annotation.line << ':'
                    << annotation.column
                    << ": warning: SDF TIMINGCHECK did not match a timing "
                       "check\n";
+          }
         }
 
         // IEEE 1800-2023 32.4.3: LABEL annotates the specparam of that name.
@@ -3207,13 +3272,17 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
               return nullptr;
             }
             ++matchedDelayUpdates;
+            logUpdate("LABEL", *specparam, update);
             result->specparamAnnotations[specparam].push_back(
                 std::move(update));
           }
-          if (!matched)
+          if (!matched) {
+            logSkipped(annotation.line, annotation.column, "LABEL",
+                       target->getHierarchicalPath());
             errs() << *filename << ':' << annotation.line << ':'
                    << annotation.column
                    << ": warning: SDF LABEL did not match a specparam\n";
+          }
         }
 
         // IEEE 1800-2023 32.4.4: annotate the internal net of the load port.
@@ -3229,6 +3298,8 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
           if (!load || !load->internalSymbol ||
               load->direction == ArgumentDirection::Out ||
               load->direction == ArgumentDirection::Ref) {
+            logSkipped(annotation.line, annotation.column, "INTERCONNECT",
+                       annotation.load.name);
             errs() << *filename << ':' << annotation.line << ':'
                    << annotation.column
                    << ": warning: SDF interconnect load did not match an "
@@ -3238,6 +3309,8 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
           // An inout's net carries signals both ways, so one direction's delay
           // cannot be a delayed driver of the load's net.
           if (load->direction == ArgumentDirection::InOut) {
+            logSkipped(annotation.line, annotation.column, "INTERCONNECT",
+                       annotation.load.name);
             errs() << *filename << ':' << annotation.line << ':'
                    << annotation.column
                    << ": warning: SDF interconnect delay to an inout module "
@@ -3291,6 +3364,7 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
             return nullptr;
           }
           ++matchedDelayUpdates;
+          logUpdate("INTERCONNECT", *load->internalSymbol, update);
           result->interconnectAnnotations[load->internalSymbol].push_back(
               std::move(update));
         }
@@ -3364,15 +3438,24 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
             }
             ++matchedDelayUpdates;
             matched = true;
+            logUpdate("PATHPULSE", *path, update);
             result->pathPulseAnnotations[path].push_back(std::move(update));
           }
-          if (!matched)
+          if (!matched) {
+            logSkipped(annotation.line, annotation.column, "PATHPULSE",
+                       target->getHierarchicalPath());
             errs() << *filename << ':' << annotation.line << ':'
                    << annotation.column
                    << ": warning: SDF PATHPULSE did not match a specify "
                       "path\n";
+          }
         }
       }
+    }
+    if (logFilename) {
+      result->logs.try_emplace(
+          call, SDFAnnotationDatabase::AnnotationLog{std::move(*logFilename),
+                                                     std::move(logText)});
     }
     result->appliedCalls.insert(call);
   }

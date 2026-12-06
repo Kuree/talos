@@ -6581,6 +6581,13 @@ private:
         attrs.set("talos.implicit_this_randomize", builder.getUnitAttr());
       if (sdfAnnotations.isAppliedCall(node))
         attrs.set("talos.sdf_compile_time_applied", builder.getUnitAttr());
+      if (const auto *log = sdfAnnotations.getLog(node))
+        SET_OP_ATTR(
+            SdfLog,
+            builder.getDictionaryAttr(
+                {builder.getNamedAttr("path", builder.getStringAttr(log->path)),
+                 builder.getNamedAttr("entries",
+                                      builder.getStringAttr(log->entries))}));
       bool isSuperClass = false;
       slang::SourceRange callRange = getSourceRange(node);
       if (callRange.start().valid() && callRange.end().valid() &&

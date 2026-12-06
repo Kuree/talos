@@ -8,6 +8,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -678,6 +679,75 @@ talos_rt_v1_file_open_string(talos_rt_context *context, talos_rt_string_v1 path,
              ? talos_rt_v1_file_open(context, pathBytes, pathSize, modeBytes,
                                      modeSize, outDescriptor)
              : status;
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_sdf_annotation_log(talos_rt_context *context,
+                               talos_rt_string_v1 path,
+                               talos_rt_string_v1 entries) {
+  if (!context)
+    return TALOS_RT_INVALID_ARGUMENT;
+  return guarded(context, [&]() -> talos_rt_status {
+    char pathScratch[8] = {}, entryScratch[8] = {};
+    const char *pathBytes = nullptr, *entryBytes = nullptr;
+    uint64_t pathSize = 0, entrySize = 0;
+    talos_rt_status status =
+        talos_rt_v1_string_view(path, pathScratch, &pathBytes, &pathSize);
+    if (status != TALOS_RT_OK)
+      return status;
+    status =
+        talos_rt_v1_string_view(entries, entryScratch, &entryBytes, &entrySize);
+    if (status != TALOS_RT_OK)
+      return status;
+    std::optional<std::string> name = copyCStringBytes(pathBytes, pathSize);
+    if (!name || name->empty() || entrySize > SIZE_MAX) {
+      setLastError(context, "invalid SDF annotation log path or data size");
+      return TALOS_RT_INVALID_ARGUMENT;
+    }
+    std::error_code error;
+    std::filesystem::path absolute = std::filesystem::absolute(*name, error);
+    std::filesystem::path canonical;
+    if (!error)
+      canonical = std::filesystem::weakly_canonical(absolute, error);
+    if (error) {
+      setLastError(context, "could not resolve SDF annotation log '" + *name +
+                                "': " + error.message());
+      return TALOS_RT_IO_ERROR;
+    }
+    std::string key = canonical.generic_string();
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    if (!context->sdfAnnotationLogs)
+      context->sdfAnnotationLogs =
+          std::make_unique<std::unordered_set<std::string>>();
+    auto [position, first] = context->sdfAnnotationLogs->insert(std::move(key));
+    // Truncate once per simulation. Further annotation calls naming this
+    // file append even when their relative path spellings differ.
+    errno = 0;
+    FILE *stream = std::fopen(name->c_str(), first ? "wb" : "ab");
+    talos_rt_close_on_exec(stream);
+    if (!stream) {
+      int failure = errno ? errno : EIO;
+      if (first)
+        context->sdfAnnotationLogs->erase(position);
+      setLastErrorUnlocked(context, "could not open SDF annotation log '" +
+                                        *name +
+                                        "': " + hostErrorMessage(failure));
+      return TALOS_RT_IO_ERROR;
+    }
+    int failure = 0;
+    if (entrySize != 0 &&
+        std::fwrite(entryBytes, 1, entrySize, stream) != entrySize)
+      failure = errno ? errno : EIO;
+    if (std::fclose(stream) != 0 && !failure)
+      failure = errno ? errno : EIO;
+    if (failure) {
+      setLastErrorUnlocked(context, "could not write SDF annotation log '" +
+                                        *name +
+                                        "': " + hostErrorMessage(failure));
+      return TALOS_RT_IO_ERROR;
+    }
+    return TALOS_RT_OK;
+  });
 }
 
 extern "C" talos_rt_status talos_rt_v1_file_close(talos_rt_context *context,

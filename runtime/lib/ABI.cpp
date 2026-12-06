@@ -1474,6 +1474,9 @@ ABI_FUNCTION(talos_rt_v1_file_open,
 ABI_FUNCTION(talos_rt_v1_file_open_string_mcd,
              talos_rt_status (*)(talos_rt_context *, talos_rt_string_v1,
                                  uint32_t *));
+ABI_FUNCTION(talos_rt_v1_sdf_annotation_log,
+             talos_rt_status (*)(talos_rt_context *, talos_rt_string_v1,
+                                 talos_rt_string_v1));
 ABI_FUNCTION(talos_rt_v1_file_open_string,
              talos_rt_status (*)(talos_rt_context *, talos_rt_string_v1,
                                  talos_rt_string_v1, uint32_t *));

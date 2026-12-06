@@ -824,8 +824,22 @@ UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
       op->hasAttr("talos.sdf_compile_time_applied")) {
     // IEEE 1800-2017 32.9 makes this task load timing data. The frontend has
     // already resolved this statically named file into the exact Clause 30
-    // attributes, so executing a runtime reader would duplicate annotation
-    // and put a name lookup on the AOT path.
+    // attributes. The log belongs to execution of the task (1800-2023 32.9,
+    // lrm-2023.txt:61511–61512).
+    if (auto log = op.getSdfLogAttr()) {
+      auto path = log.getAs<StringAttr>("path");
+      auto entries = log.getAs<StringAttr>("entries");
+      if (!path || !entries)
+        return emitError(location) << "invalid SDF annotation log metadata",
+               failure();
+      auto stringType = sim::StringType::get(builder.getContext());
+      Value outputPath = sim::SimStringLiteralOp::create(
+          builder, location, stringType, path.getValue());
+      Value outputEntries = sim::SimStringLiteralOp::create(
+          builder, location, stringType, entries.getValue());
+      sim::SimSDFAnnotationLogOp::create(builder, location, context, outputPath,
+                                         outputEntries);
+    }
     return dummyTaskResult();
   }
 

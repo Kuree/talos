@@ -28,12 +28,16 @@ void declareNativeRuntimeABI(ModuleOp module) {
        Entry::StaticSpecializationGuard, Entry::ObservedWriterGuard,
        Entry::ObservedWriterGuardCached, Entry::StaticNbaSpecializationGuard});
   bool guardedVisibility = false;
+  bool hasSDFLog = false;
   module.walk([&](Operation *op) {
     guardedVisibility |=
         schedule::has<schedule::Field::NbaGuardedPrivateInfluence>(op);
+    hasSDFLog |= isa<sim::SimSDFAnnotationLogOp>(op);
   });
   if (guardedVisibility)
     declareNativeRuntime(module, Entry::StaticNbaSpecializationGuardWrite);
+  if (hasSDFLog)
+    declareNativeRuntime(module, Entry::SDFAnnotationLog);
   declareNativeRuntimes(module, {Entry::SchedulerEvent,
                                  Entry::SchedulerEventCreate,
                                  Entry::SchedulerEventAfter,

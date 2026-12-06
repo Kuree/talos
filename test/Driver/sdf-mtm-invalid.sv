@@ -16,5 +16,5 @@ endmodule
 
 // CHECK-DAG: error: invalid $sdf_annotate mtm_spec; expected MINIMUM, TYPICAL, MAXIMUM, or TOOL_CONTROL
 // CHECK-DAG: error: invalid $sdf_annotate mtm_spec; expected MINIMUM, TYPICAL, MAXIMUM, or TOOL_CONTROL
-// CHECK-DAG: error: static $sdf_annotate does not support nonempty config_file or log_file arguments
+// CHECK-DAG: error: static $sdf_annotate does not support a nonempty config_file argument
 // CHECK-DAG: error: static $sdf_annotate does not support scale_factors or scale_type arguments

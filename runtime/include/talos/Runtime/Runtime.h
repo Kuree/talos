@@ -1309,6 +1309,7 @@ enum {
   TALOS_RT_INTRINSIC_V1_SYSTEM = UINT32_C(0x00010115),
   TALOS_RT_INTRINSIC_V1_PLUSARG_PARSE_LOGIC = UINT32_C(0x00010116),
   TALOS_RT_INTRINSIC_V1_PLUSARG_PARSE_REAL = UINT32_C(0x00010117),
+  TALOS_RT_INTRINSIC_V1_SDF_ANNOTATION_LOG = UINT32_C(0x00010118),
   TALOS_RT_INTRINSIC_V1_SPAWN = UINT32_C(0x00010200),
   TALOS_RT_INTRINSIC_V1_NBA = UINT32_C(0x00010201),
   // Statically planned NBA. The final i64 input is the NBASiteAttr identity;
@@ -6542,6 +6543,9 @@ talos_rt_status talos_rt_v1_file_open(talos_rt_context *context,
 talos_rt_status talos_rt_v1_file_open_string_mcd(talos_rt_context *context,
                                                  talos_rt_string_v1 path,
                                                  uint32_t *out_descriptor);
+talos_rt_status talos_rt_v1_sdf_annotation_log(talos_rt_context *context,
+                                               talos_rt_string_v1 path,
+                                               talos_rt_string_v1 entries);
 talos_rt_status talos_rt_v1_file_open_string(talos_rt_context *context,
                                              talos_rt_string_v1 path,
                                              talos_rt_string_v1 mode,

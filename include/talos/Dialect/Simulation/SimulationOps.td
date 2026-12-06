@@ -4303,6 +4303,13 @@ def SimFileOpenStringOp : SimFileOp<"file.open_string",
   let summary = "open a string-valued path with an explicit mode";
 }
 
+def SimSDFAnnotationLogOp : SimFileOp<"file.sdf_annotation_log",
+    (ins SimContextType:$execution_context, SimStringType:$path,
+         SimStringType:$entries), (outs),
+    [MemRead<SimHeapResource>, MemWrite<SimIOResource>]> {
+  let summary = "write elaborated SDF log entries when the annotation task executes";
+}
+
 def SimFileCloseOp : SimFileOp<"file.close",
     (ins SimContextType:$execution_context, I32:$descriptor), (outs)> {
   let summary = "close the streams selected by a file descriptor";

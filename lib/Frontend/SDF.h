@@ -104,6 +104,11 @@ public:
   const DelayAnnotations *
   getInterconnectAnnotations(const slang::ast::Symbol &portNet) const;
   bool isAppliedCall(const slang::ast::CallExpression &call) const;
+  struct AnnotationLog {
+    std::string path;
+    std::string entries;
+  };
+  const AnnotationLog *getLog(const slang::ast::CallExpression &call) const;
 
 private:
   friend std::unique_ptr<SDFAnnotationDatabase>
@@ -122,6 +127,7 @@ private:
   llvm::DenseMap<const slang::ast::Symbol *, DelayAnnotations>
       interconnectAnnotations;
   llvm::DenseSet<const slang::ast::CallExpression *> appliedCalls;
+  llvm::DenseMap<const slang::ast::CallExpression *, AnnotationLog> logs;
 };
 
 /// Parse and resolve every statically supported `$sdf_annotate` call in the

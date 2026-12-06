@@ -1,0 +1,5 @@
+# RUN: %split-file %S/sdf-annotation-log-runtime.sv %t
+# RUN: cd %t && talos --execution-tier=bytecode design.sv -o %t.exe
+# RUN: mkdir -p %t/run
+# RUN: cd %t/run && %t.exe | FileCheck %S/sdf-annotation-log-runtime.sv --check-prefix=SIM
+# RUN: FileCheck %S/sdf-annotation-log-runtime.sv --check-prefix=LOG < %t/run/annotation.log
