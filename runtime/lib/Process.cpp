@@ -2532,18 +2532,19 @@ static bool vpiPreNBASyncDueUnlocked(talos_rt_context *context) {
 /// mid-slot may still have unpublished staged NBA updates
 /// (talos_rt_context::vpiNBACapture). With no runtime work below the NBA cut,
 /// the coordinator commits through its publishing barrier. A cut the call's
-/// word would have passed (coordinatorYieldWordUnlocked: every cut of a single
-/// step, the first of a FIRST_CUT call) passes the same way, without the
+/// word would have passed (armCaptureYieldWordUnlocked: every cut of a COMMIT
+/// call, the first of a FIRST_CUT call) passes the same way, without the
 /// query's over-report.
 [[gnu::cold]] static uint32_t
 nbaCaptureCutAnswerUnlocked(talos_rt_context *context, uint32_t region,
                             bool work) {
+  const bool noYield = context->vpiNBACapture & kVPINBACaptureNoYield;
   if (context->vpiNBACaptureTime != context->schedulerTime) {
     // The staging of an earlier slot has committed.
     clearVPINBACaptureUnlocked(context);
-    return work ? 1 : 0;
+    return work && !noYield ? 1 : 0;
   }
-  if (context->nativeScheduleSingleStep) {
+  if (noYield) {
     work = false;
   } else if (context->vpiNBACapture & kVPINBACaptureFirstCut) {
     context->vpiNBACapture &= ~kVPINBACaptureFirstCut;
@@ -2576,7 +2577,7 @@ talos_rt_v1_scheduler_runtime_work_pending(talos_rt_context *context,
       nextDueNBABarrierRegionUnlocked(context, /*includeGenerated=*/false) <
           region ||
       (region > TALOS_RT_REGION_NBA && vpiPreNBASyncDueUnlocked(context));
-  if (context->vpiNBACapture) [[unlikely]]
+  if (context->vpiNBACapture & kVPINBACapturePending) [[unlikely]]
     return nbaCaptureCutAnswerUnlocked(context, region, work);
   return work ? 1 : 0;
 }
@@ -5015,19 +5016,26 @@ callNativeCoordinatorUnlocked(talos_rt_context *context,
 /// passes every cut, FIRST_CUT for a call that passes its first cut, and
 /// ALLOWED otherwise. While a publishing NBA commit is pending
 /// (talos_rt_context::vpiNBACapture) the coordinator asks at every cut, and
-/// the runtime passes the cuts the word would have passed there.
+/// the runtime passes the cuts the word would have passed there
+/// (armCaptureYieldWordUnlocked).
 static uint32_t coordinatorYieldWordUnlocked(talos_rt_context *context,
                                              bool firstCut) {
   const uint32_t word = context->nativeScheduleSingleStep
-                            ? TALOS_RT_RUNTIME_YIELD_COMMIT
-                        : firstCut ? TALOS_RT_RUNTIME_YIELD_FIRST_CUT
-                                   : TALOS_RT_RUNTIME_YIELD_ALLOWED;
-  if (word == TALOS_RT_RUNTIME_YIELD_ALLOWED ||
-      !(context->vpiNBACapture & kVPINBACapturePending) ||
-      context->vpiNBACaptureTime != context->schedulerTime) [[likely]]
+                      ? TALOS_RT_RUNTIME_YIELD_COMMIT
+                  : firstCut ? TALOS_RT_RUNTIME_YIELD_FIRST_CUT
+                             : TALOS_RT_RUNTIME_YIELD_ALLOWED;
+  if (!context->vpiNBACapture) [[likely]]
     return word;
-  if (word == TALOS_RT_RUNTIME_YIELD_FIRST_CUT)
-    context->vpiNBACapture |= kVPINBACaptureFirstCut;
+  // The flags describe the call that sets them.
+  context->vpiNBACapture &=
+      ~(kVPINBACaptureFirstCut | kVPINBACaptureNoYield);
+  if (!(context->vpiNBACapture & kVPINBACapturePending) ||
+      context->vpiNBACaptureTime != context->schedulerTime ||
+      word == TALOS_RT_RUNTIME_YIELD_ALLOWED)
+    return word;
+  context->vpiNBACapture |= word == TALOS_RT_RUNTIME_YIELD_FIRST_CUT
+                                ? kVPINBACaptureFirstCut
+                                : kVPINBACaptureNoYield;
   return TALOS_RT_RUNTIME_YIELD_ALLOWED;
 }
 
@@ -6125,10 +6133,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
           // cuts (runtime_yield). A single-step caller resumes the generated
           // driver next, which takes no yield.
           talos_rt_status status = callNativeCoordinatorUnlocked(
-              context, plan,
-              context->nativeScheduleSingleStep
-                  ? TALOS_RT_RUNTIME_YIELD_COMMIT
-                  : TALOS_RT_RUNTIME_YIELD_ALLOWED,
+              context, plan, coordinatorYieldWordUnlocked(context, false),
               !options.nativePlan);
           if (status == TALOS_RT_TIER_UNAVAILABLE)
             status = resumeAbortedCoordinatorUnlocked(context);

@@ -824,7 +824,27 @@ void releaseNBAsHeldBehindGeneratedStagingUnlocked(talos_rt_context *context) {
 
 void clearVPINBACaptureUnlocked(talos_rt_context *context) {
   releaseNBAsHeldBehindGeneratedStagingUnlocked(context);
+  // A call armed from COMMIT passes its remaining cuts as before.
+  const auto *plan = context->nativeSchedulePlan;
+  if ((context->vpiNBACapture & kVPINBACaptureNoYield) && plan &&
+      plan->runtime_yield &&
+      *plan->runtime_yield == TALOS_RT_RUNTIME_YIELD_ALLOWED)
+    *plan->runtime_yield = TALOS_RT_RUNTIME_YIELD_COMMIT;
   context->vpiNBACapture = 0;
+}
+
+void armCaptureYieldWordUnlocked(talos_rt_context *context) {
+  const auto *plan = context->nativeSchedulePlan;
+  if (!plan || !plan->runtime_yield)
+    return;
+  uint32_t &word = *plan->runtime_yield;
+  if (word == TALOS_RT_RUNTIME_YIELD_COMMIT)
+    context->vpiNBACapture |= kVPINBACaptureNoYield;
+  else if (word == TALOS_RT_RUNTIME_YIELD_FIRST_CUT)
+    context->vpiNBACapture |= kVPINBACaptureFirstCut;
+  else
+    return;
+  word = TALOS_RT_RUNTIME_YIELD_ALLOWED;
 }
 
 void talos_rt_context::indexGenericNBAEnqueue() {

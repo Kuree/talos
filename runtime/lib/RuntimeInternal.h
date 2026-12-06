@@ -5295,6 +5295,14 @@ inline constexpr uint8_t kVPINBACaptureFirstCut = 2;
 // (ScheduledNBA::followsGeneratedStaging): the runtime's barrier and its due
 // queries pass it over until the staging commits or the coordinator holds none.
 inline constexpr uint8_t kVPINBACaptureHolding = 4;
+// The coordinator's current call runs with a word that yields at no cut
+// (COMMIT): the runtime answers its cuts as COMMIT would pass them, only
+// selecting the publishing barrier at its NBA cut.
+inline constexpr uint8_t kVPINBACaptureNoYield = 8;
+// Arms the publishing barrier for a coordinator call that runs now: a live
+// yield word that would pass the NBA cut without asking (COMMIT, FIRST_CUT)
+// becomes ALLOWED with the flag that passes the cuts it would have passed.
+void armCaptureYieldWordUnlocked(talos_rt_context *context);
 inline bool nbaHeldBehindGeneratedStaging(const talos_rt_context *context,
                                           const ScheduledNBA &update) {
   return update.followsGeneratedStaging &&

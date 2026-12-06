@@ -22421,13 +22421,17 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
         const uint64_t now = context->schedulerTime;
         if (state->watchHandoffTime != now) {
           state->watchHandoffRoots.clear();
-          clearVPINBACaptureUnlocked(context);
+          if (context->vpiNBACapture & kVPINBACapturePending)
+            clearVPINBACaptureUnlocked(context);
         }
         state->watchHandoffRoots.push_back(root.offset);
         state->watchHandoffTime = now;
         context->vpiNBACapture |= kVPINBACapturePending;
         context->vpiNBACaptureTime = now;
         context->vpiNBAHandoffRoot = nbaHandoffRoot;
+        // A coordinator running beneath with a word that passes its NBA cut
+        // (a generated loop's step, a single step) asks there instead.
+        armCaptureYieldWordUnlocked(context);
       }
     }
     rollback.demand = true;
