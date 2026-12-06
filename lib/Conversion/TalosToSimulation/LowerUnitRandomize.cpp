@@ -6284,60 +6284,6 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   assignSoftPriorities(/*inlineConstraints=*/false);
   assignSoftPriorities(/*inlineConstraints=*/true);
 
-  // Only references inside the soft expression count. An enclosing
-  // implication/if guard does not make its variables targets of disable soft
-  // (IEEE 1800-2023 18.5.13.2). Stop at a precise packed selection so a
-  // reference to x[0] does not accidentally become a reference to all of x.
-  struct SoftReference {
-    uint64_t offset;
-    uint64_t width;
-    SymbolRefAttr symbol;
-  };
-  auto collectSoftReferences = [&](Operation *expression) {
-    SmallVector<SoftReference> references;
-    expression->walk<WalkOrder::PreOrder>([&](Operation *nested) -> WalkResult {
-      if (auto inputs = sim::get<sim::metadata::RandomGuardInputs>(nested)) {
-        APInt mask = inputs.getValue().zextOrTrunc(assignmentWidth);
-        while (!mask.isZero()) {
-          unsigned offset = mask.countTrailingZeros();
-          unsigned width = mask.lshr(offset).countTrailingOnes();
-          references.push_back({offset, width, {}});
-          mask.clearBits(offset, offset + width);
-        }
-        // The retained input inventory also carries direct non-rand symbol
-        // references used by disable soft. Expanded body reads are marked
-        // indirect separately below.
-        return WalkResult::advance();
-      }
-      // Reads introduced by expanding a constraint function's body are
-      // indirect references, not references written in the soft expression.
-      if (sim::has<sim::metadata::RandomFunctionState>(nested))
-        return WalkResult::skip();
-      if (auto offset =
-              sim::get<sim::metadata::RandomVariableBitOffset>(nested)) {
-        auto type = getNormalizedSemanticType(nested);
-        auto width =
-            succeeded(type) ? getRandomPropertyWidth(*type) : std::nullopt;
-        if (width) {
-          references.push_back({offset.getValue().getZExtValue(), *width, {}});
-          return WalkResult::skip();
-        }
-      }
-      if (auto variable = sim::get<sim::metadata::RandomVariable>(nested)) {
-        uint64_t index = variable.getValue().getZExtValue();
-        if (index < planned.size()) {
-          uint64_t offset = propertyOffsets[index];
-          references.push_back({offset, planned[index].width, {}});
-          return WalkResult::skip();
-        }
-      }
-      if (auto symbol =
-              nested->getAttrOfType<SymbolRefAttr>("referenced_symbol"))
-        references.push_back({0, 0, symbol});
-      return WalkResult::advance();
-    });
-    return references;
-  };
   struct PriorityInputRecord {
     uint32_t index;
     APInt references, arguments;
@@ -8252,12 +8198,88 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     }
     return success();
   };
+  // Only references inside the soft expression count. An enclosing
+  // implication/if guard does not make its variables targets of disable soft
+  // (18.5.13.2, lrm-2023.txt:35930–35933,35952). Record the selected bits
+  // rather than the whole variable, including when a state index selects
+  // an element (lrm-2023.txt:34399–34400).
+  struct SoftReference {
+    uint64_t offset;
+    uint64_t width;
+    SymbolRefAttr symbol;
+    Operation *selection = nullptr;
+  };
+  auto isStateSelectedReference = [&](Operation *source) {
+    return !sim::has<sim::metadata::RandomFunctionState>(source) &&
+           !sim::has<sim::metadata::RandomVariable>(source) &&
+           !sim::has<sim::metadata::RandomVariableBitOffset>(source) &&
+           selectedStorage(source);
+  };
+  auto collectSoftReferences = [&](Operation *expression) {
+    SmallVector<SoftReference> references;
+    std::function<WalkResult(Operation *)> collect;
+    collect = [&](Operation *nested) -> WalkResult {
+      if (isStateSelectedReference(nested)) {
+        references.push_back({0, 0, {}, nested});
+        // Address expressions are still direct references in a preference.
+        // Walk the indices without recording the storage base again.
+        for (Operation *path = nested; isStateSelectedReference(path);) {
+          auto operands = getChildren(path);
+          for (Operation *operand : ArrayRef(operands).drop_front())
+            operand->walk<WalkOrder::PreOrder>(collect);
+          path = operands.front();
+        }
+        return WalkResult::skip();
+      }
+      if (auto inputs = sim::get<sim::metadata::RandomGuardInputs>(nested)) {
+        APInt mask = inputs.getValue().zextOrTrunc(assignmentWidth);
+        while (!mask.isZero()) {
+          unsigned offset = mask.countTrailingZeros();
+          unsigned width = mask.lshr(offset).countTrailingOnes();
+          references.push_back({offset, width, {}});
+          mask.clearBits(offset, offset + width);
+        }
+        // The retained input inventory also carries direct non-rand symbol
+        // references used by disable soft. Expanded body reads are marked
+        // indirect separately below.
+        return WalkResult::advance();
+      }
+      // Reads introduced by expanding a constraint function's body are
+      // indirect references, not references written in the soft expression.
+      if (sim::has<sim::metadata::RandomFunctionState>(nested))
+        return WalkResult::skip();
+      if (auto offset =
+              sim::get<sim::metadata::RandomVariableBitOffset>(nested)) {
+        auto type = getNormalizedSemanticType(nested);
+        auto width =
+            succeeded(type) ? getRandomPropertyWidth(*type) : std::nullopt;
+        if (width) {
+          references.push_back({offset.getValue().getZExtValue(), *width, {}});
+          return WalkResult::skip();
+        }
+      }
+      if (auto variable = sim::get<sim::metadata::RandomVariable>(nested)) {
+        uint64_t index = variable.getValue().getZExtValue();
+        if (index < planned.size()) {
+          uint64_t offset = propertyOffsets[index];
+          references.push_back({offset, planned[index].width, {}});
+          return WalkResult::skip();
+        }
+      }
+      if (auto symbol =
+              nested->getAttrOfType<SymbolRefAttr>("referenced_symbol"))
+        references.push_back({0, 0, symbol});
+      return WalkResult::advance();
+    };
+    expression->walk<WalkOrder::PreOrder>(collect);
+    return references;
+  };
   struct SoftDisabler {
     const SoftDisable *declaration;
-    // Empty for a direct reference. Aliased paths discard the preference
-    // only while the two captured handles identify the same non-null object.
-    Value aliasMatch;
-    uint32_t aliasCapture = 0;
+    // Empty for a match known at compile time. State-selected or aliased
+    // references discard the preference only when their selections overlap.
+    Value referenceMatch;
+    uint32_t matchCapture = 0;
   };
   llvm::DenseMap<Operation *, SmallVector<SoftDisabler>> softDisablers;
   llvm::DenseMap<std::pair<unsigned, unsigned>, Value> aliasObjects;
@@ -8266,6 +8288,17 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       aliasObjects[{alias.leftProperty, alias.rightProperty}] =
           alias.sameObject;
   llvm::DenseMap<std::pair<unsigned, unsigned>, Value> softAliasMatches;
+  auto nonNullSoftAlias = [&](std::pair<unsigned, unsigned> key,
+                              Value identity) -> Value {
+    Value &same = softAliasMatches[key];
+    if (!same) {
+      Value nonNull = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::ne,
+          planned[key.first].nestedObjectID, constant64(0));
+      same = guardAnd(identity, nonNull);
+    }
+    return same;
+  };
   auto aliasReferenceMatch = [&](const SoftReference &target,
                                  const SoftReference &reference) -> Value {
     if (target.symbol || reference.symbol || !target.width ||
@@ -8296,14 +8329,59 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       auto identity = aliasObjects.find(key);
       if (identity == aliasObjects.end())
         continue;
-      Value &same = softAliasMatches[key];
-      if (!same) {
-        Value nonNull = arith::CmpIOp::create(
-            builder, location, arith::CmpIPredicate::ne,
-            planned[key.first].nestedObjectID, constant64(0));
-        same = guardAnd(identity->second, nonNull);
-      }
+      Value same = nonNullSoftAlias(key, identity->second);
       matches = matches ? guardOr(matches, same) : same;
+    }
+    return matches;
+  };
+  llvm::DenseMap<Operation *, Value> softSelectionMasks;
+  auto softReferenceMask =
+      [&](const SoftReference &reference) -> FailureOr<Value> {
+    if (!reference.selection)
+      return constantAssignment(
+          APInt::getBitsSet(assignmentWidth, reference.offset,
+                            reference.offset + reference.width));
+    if (Value known = softSelectionMasks.lookup(reference.selection))
+      return known;
+    auto selected = selectedStorageInputs(reference.selection);
+    if (succeeded(selected))
+      softSelectionMasks[reference.selection] = *selected;
+    return selected;
+  };
+  auto dynamicSoftReferenceMatch =
+      [&](const SoftReference &target,
+          const SoftReference &reference) -> FailureOr<Value> {
+    if (target.symbol || reference.symbol)
+      return Value{};
+    auto targetMask = softReferenceMask(target);
+    auto referenceMask = softReferenceMask(reference);
+    if (failed(targetMask) || failed(referenceMask))
+      return failure();
+    auto overlaps = [&](Value left, Value right) -> Value {
+      Value bits = arith::AndIOp::create(builder, location, left, right);
+      return arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
+                                   bits, zeroAssignment);
+    };
+    auto localMask = [&](Value bits, unsigned property) -> Value {
+      if (unsigned offset = propertyOffsets[property])
+        bits = arith::ShRUIOp::create(builder, location, bits,
+                                      constantAssignment64(offset));
+      return arith::AndIOp::create(
+          builder, location, bits,
+          constantAssignment(
+              APInt::getLowBitsSet(assignmentWidth, planned[property].width)));
+    };
+    Value matches = overlaps(*targetMask, *referenceMask);
+    for (const AliasEquality &alias : aliasEqualities) {
+      unsigned left = alias.leftProperty, right = alias.rightProperty;
+      Value shared = guardOr(overlaps(localMask(*targetMask, left),
+                                      localMask(*referenceMask, right)),
+                             overlaps(localMask(*targetMask, right),
+                                      localMask(*referenceMask, left)));
+      matches = guardOr(
+          matches,
+          guardAnd(nonNullSoftAlias(std::minmax(left, right), alias.sameObject),
+                   shared));
     }
     return matches;
   };
@@ -8318,20 +8396,33 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           << "disable soft requires one variable target";
       return failure();
     }
-    SmallVector<SoftReference> targetReferences =
-        collectSoftReferences(targets.front());
+    SmallVector<SoftReference> targetReferences;
+    if (isStateSelectedReference(targets.front()))
+      targetReferences.push_back({0, 0, {}, targets.front()});
+    else
+      targetReferences = collectSoftReferences(targets.front());
     if (targetReferences.size() != 1) {
       emitError(getSemanticLocation(disable.source))
-          << "disable soft requires a direct variable or fixed packed path";
+          << "disable soft requires a direct variable or fixed storage "
+             "selection";
       return failure();
     }
     const SoftReference &target = targetReferences.front();
     for (auto [soft, order] : softDeclarationOrder) {
       if (order >= disable.declarationOrder)
         continue;
-      Value aliases;
+      Value conditionalMatch;
       bool direct = false;
       for (const SoftReference &reference : softReferences[soft]) {
+        if (target.selection || reference.selection) {
+          auto match = dynamicSoftReferenceMatch(target, reference);
+          if (failed(match))
+            return failure();
+          if (*match)
+            conditionalMatch =
+                conditionalMatch ? guardOr(conditionalMatch, *match) : *match;
+          continue;
+        }
         bool overlaps = [&]() {
           if (target.symbol || reference.symbol)
             return target.symbol && target.symbol == reference.symbol;
@@ -8343,15 +8434,16 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           break;
         }
         if (Value match = aliasReferenceMatch(target, reference))
-          aliases = aliases ? guardOr(aliases, match) : match;
+          conditionalMatch =
+              conditionalMatch ? guardOr(conditionalMatch, match) : match;
       }
       if (direct) {
         softDisablers[soft].push_back({&disable, {}});
-      } else if (aliases) {
+      } else if (conditionalMatch) {
         uint32_t capture = static_cast<uint32_t>(programCaptures.size());
         programCaptures.push_back(
-            arith::ExtUIOp::create(builder, location, i64, aliases));
-        softDisablers[soft].push_back({&disable, aliases, capture});
+            arith::ExtUIOp::create(builder, location, i64, conditionalMatch));
+        softDisablers[soft].push_back({&disable, conditionalMatch, capture});
       }
     }
   }
@@ -8364,9 +8456,9 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       else
         instruction(TALOS_RT_RANDOM_PUSH_CONSTRAINT_ENABLED_V1, 1, false,
                     disable->block);
-      if (disabler.aliasMatch) {
+      if (disabler.referenceMatch) {
         instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, 1, false,
-                    disabler.aliasCapture);
+                    disabler.matchCapture);
         instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
       }
       for (auto [guard, positive] : disable->guards) {
@@ -8830,9 +8922,9 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           else
             instruction(TALOS_RT_RANDOM_PUSH_CONSTRAINT_ENABLED_V1, 1, false,
                         disable->block);
-          if (disabler.aliasMatch) {
+          if (disabler.referenceMatch) {
             instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, 1, false,
-                        disabler.aliasCapture);
+                        disabler.matchCapture);
             instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
           }
           for (auto [guard, positive] : disable->guards)
@@ -11276,8 +11368,8 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                               arith::CmpIPredicate::eq,
                                               selected, constant64(0));
             }
-            if (disabler.aliasMatch)
-              enabled = guardAnd(enabled, disabler.aliasMatch);
+            if (disabler.referenceMatch)
+              enabled = guardAnd(enabled, disabler.referenceMatch);
             for (auto [guard, positive] : disable->guards) {
               FailureOr<SafeConstraintValue> value = safeConstraintValue(guard);
               if (failed(value))
