@@ -240,6 +240,19 @@ TEST(PromotionSlices, RecoveryRescansFailedDependentsWhateverTheCount) {
   EXPECT_EQ(aggregateInvalidations, 1u);
 }
 
+TEST(PromotionBucketIndex, ByteBudgetUses64BitArithmetic) {
+  using talos::runtime::promotionBucketByteBudget;
+  // Exercise the wasm32 multiplication boundary without allocating the index.
+  constexpr uint32_t dependencies = UINT32_MAX / 64 + 1;
+  EXPECT_EQ(promotionBucketByteBudget(dependencies - 1),
+            (uint64_t{1} << 32) - 64);
+  EXPECT_EQ(promotionBucketByteBudget(dependencies), uint64_t{1} << 32);
+  EXPECT_EQ(promotionBucketByteBudget(dependencies + 1),
+            (uint64_t{1} << 32) + 64);
+  EXPECT_EQ(promotionBucketByteBudget(UINT64_MAX / 64), UINT64_MAX - 63);
+  EXPECT_EQ(promotionBucketByteBudget(UINT64_MAX / 64 + 1), uint64_t{0});
+}
+
 TEST(PromotionBucketIndex, BudgetAndEncodingRejectUnboundedExpansion) {
   talos::runtime::PromotionBucketIndex buckets;
   auto build = [&](std::vector<talos_rt_native_promotion_dependency> entries,

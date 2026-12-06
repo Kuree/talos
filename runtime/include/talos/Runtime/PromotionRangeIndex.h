@@ -102,6 +102,15 @@ struct PromotionBucketIndex {
   std::vector<uint64_t> records;
 };
 
+// Cap the bucket table at twice the size of the replaced interval table.
+constexpr uint64_t promotionBucketByteBudget(uint64_t dependencyCount) {
+  constexpr uint64_t bytesPerDependency =
+      2 * sizeof(talos_rt_native_promotion_dependency);
+  return dependencyCount <= UINT64_MAX / bytesPerDependency
+             ? dependencyCount * bytesPerDependency
+             : 0;
+}
+
 inline bool buildPromotionBucketIndex(
     const std::vector<talos_rt_native_promotion_dependency> &entries,
     uint64_t maxBytes, PromotionBucketIndex &result) {

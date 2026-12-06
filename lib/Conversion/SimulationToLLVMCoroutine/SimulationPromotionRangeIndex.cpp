@@ -303,8 +303,9 @@ LogicalResult materializeNativePromotionRangeIndex(ModuleOp module,
         .push_back(dependency);
   runtime::PromotionBucketIndex buckets;
   bool bucketed =
-      narrow.size() >= bucketMinEntries && narrow.size() <= UINT64_MAX / 64 &&
-      runtime::buildPromotionBucketIndex(narrow, narrow.size() * 64, buckets);
+      narrow.size() >= bucketMinEntries &&
+      runtime::buildPromotionBucketIndex(
+          narrow, runtime::promotionBucketByteBudget(narrow.size()), buckets);
   if (native::has<native::DebugTiming>(module))
     llvm::errs() << "talos proof index: certificates=" << certificates.size()
                  << " dependencies=" << entries.size()
