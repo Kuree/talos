@@ -8,4 +8,4 @@
 // The AOT plan runs every actor through the runtime's tier selection, and no
 // plan code drives g, so moving g to bytecode is enough: the plan stays
 // installed and produces the transitions vpi-gate-delays-deopt.sv checks.
-// CHECK: talos-vpi-gate-delays sites=1 route=pin written=1 moved_functions=1 deoptimized=0
+// CHECK: talos-vpi-gate-delays sites=1 written=1 route=pin moved_functions=1 moved_processes=1 site_stores={{[1-9][0-9]*}} deoptimized=0

@@ -2756,6 +2756,10 @@ struct VPIGateDelayState {
   // (TALOS_RT_VPI_GATE_SITE_PLAN_CODE).
   bool planCode = false;
   std::vector<uint32_t> bytecodeFunctions;
+  // The tokens of the processes moved to bytecode and the drives the
+  // written sites scheduled, for diagnostics.
+  std::unordered_set<uint64_t> movedProcesses;
+  uint64_t siteStores = 0;
   std::unordered_set<uint32_t> writtenRoots;
   bool unscopedWriter = false;
   struct LowBank {

@@ -31,6 +31,9 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <memory>
+#include <unordered_set>
+#include <vector>
 
 namespace {
 
@@ -71,22 +74,81 @@ processBody(const talos_rt_context *context,
   return scheduled.instance;
 }
 
-bool movedToBytecode(const talos_rt_context *context,
-                     const talos_rt_process_instance_v1 *body) {
-  const auto &functions = context->vpiGateDelays->bytecodeFunctions;
+// Whether `body` runs one of `functions`, the sorted bytecode functions of
+// the gates VPI gave delays.
+bool runsFunction(const talos_rt_process_instance_v1 *body,
+                  const std::vector<uint32_t> &functions) {
   return body && body->descriptor && body->descriptor->design_bytecode &&
          std::binary_search(functions.begin(), functions.end(),
                             body->descriptor->design_bytecode->function);
 }
 
-// Record the roots a moved AOT actor writes. Owners that run the actor, as
-// their own or as a member they subsume, have a row on each such root.
-void recordWrittenRoots(talos_rt_context *context, uint32_t slot,
-                        std::vector<uint32_t> &added) {
-  VPIGateDelayState &gates = *context->vpiGateDelays;
+// A process VPI moves to bytecode, prepared before anything is published.
+struct ProcessMove {
+  ScheduledProcess *scheduled = nullptr;
+  // Every continuation of the body: each runs on bytecode from its next
+  // activation, and the executor retires the native frame first
+  // (process_instance_execute).
+  std::vector<uint32_t> continuations;
+  // A watched writer already publishes through its bytecode continuations
+  // and restores its original ones when the watch ends: it keeps these then.
+  std::vector<uint32_t> *watchOriginal = nullptr;
+  std::vector<uint32_t> watchContinuations;
+};
+
+// Prepare the move of `scheduled` when its body runs one of `functions`.
+talos_rt_status prepareMove(const talos_rt_context *context,
+                            const std::vector<uint32_t> &functions,
+                            ScheduledProcess &scheduled,
+                            std::vector<ProcessMove> &moves) {
+  const talos_rt_process_instance_v1 *body = processBody(context, scheduled);
+  if (!runsFunction(body, functions))
+    return TALOS_RT_OK;
+  if (!(body->descriptor->available_tiers & TALOS_RT_TIER_MASK_BYTECODE))
+    return TALOS_RT_TIER_UNAVAILABLE;
+  ProcessMove move;
+  move.scheduled = &scheduled;
+  const auto &layout = *body->descriptor->frame_layout;
+  move.continuations.assign(layout.continuations,
+                            layout.continuations + layout.continuation_count);
+  std::sort(move.continuations.begin(), move.continuations.end());
+  move.continuations.erase(
+      std::unique(move.continuations.begin(), move.continuations.end()),
+      move.continuations.end());
+  uint32_t slot = scheduled.aotActorSlot;
+  if (auto *observed = context->observedWriters.get();
+      observed && slot != UINT32_MAX) {
+    auto route = observed->netWriters.find(slot);
+    if (route != observed->netWriters.end() &&
+        route->second.token == scheduled.token) {
+      move.watchOriginal = &route->second.originalContinuations;
+      move.watchContinuations = move.continuations;
+    }
+  }
+  moves.push_back(std::move(move));
+  return TALOS_RT_OK;
+}
+
+// Publish prepared moves without allocating.
+void commitMoves(std::vector<ProcessMove> &moves) {
+  for (ProcessMove &move : moves) {
+    if (move.watchOriginal)
+      move.watchOriginal->swap(move.watchContinuations);
+    move.scheduled->bytecodeContinuations.swap(move.continuations);
+  }
+}
+
+// Add to `roots` the roots a moved AOT actor writes, listing those it adds.
+// Owners that run the actor, as their own or as a member they subsume, have a
+// row on each such root.
+void collectWrittenRoots(const talos_rt_context *context, uint32_t slot,
+                         std::unordered_set<uint32_t> &roots,
+                         std::vector<uint32_t> &added, bool &unscoped) {
+  if (slot == UINT32_MAX)
+    return;
   if (!context->nativeScheduleActorRoots ||
       slot >= context->nativeScheduleActorRootRanges.size()) {
-    gates.unscopedWriter = true;
+    unscoped = true;
     return;
   }
   auto [first, end] = context->nativeScheduleActorRootRanges[slot];
@@ -94,11 +156,21 @@ void recordWrittenRoots(talos_rt_context *context, uint32_t slot,
     const talos_rt_static_actor_root &row =
         context->nativeScheduleActorRoots[index];
     if (row.flags & TALOS_RT_STATIC_ROOT_UNSCOPED)
-      gates.unscopedWriter = true;
+      unscoped = true;
     else if ((row.flags & TALOS_RT_STATIC_ROOT_WRITE) &&
-             gates.writtenRoots.insert(row.static_state).second)
+             roots.insert(row.static_state).second)
       added.push_back(row.static_state);
   }
+}
+
+// Plan code that drives a written gate must stop running: hand the owners
+// that run the moved actors, those with rows on the roots they write, to
+// their source routes.
+void transferOwners(talos_rt_context *context,
+                    const std::vector<uint32_t> &added) {
+  for (uint32_t root : added)
+    talos_rt_owner_revocation_root_changed_unlocked(context, root, "vpi-delay");
+  talos_rt_owner_revocation_refresh_unlocked(context, "vpi-delay");
 }
 
 // Whether the native plan can keep every owner but the moved ones native: a
@@ -116,43 +188,20 @@ bool routesSingleActors(const talos_rt_context *context) {
 talos_rt_status
 talos_rt_vpi_gate_bind_moved_process_unlocked(talos_rt_context *context,
                                               ScheduledProcess &scheduled) {
-  const talos_rt_process_instance_v1 *body = processBody(context, scheduled);
-  if (!movedToBytecode(context, body))
-    return TALOS_RT_OK;
-  if (!(body->descriptor->available_tiers & TALOS_RT_TIER_MASK_BYTECODE))
-    return TALOS_RT_TIER_UNAVAILABLE;
-  // Every continuation of the body runs on bytecode from its next activation;
-  // the executor retires the native frame first (process_instance_execute).
-  const auto &layout = *body->descriptor->frame_layout;
-  std::vector<uint32_t> continuations(
-      layout.continuations, layout.continuations + layout.continuation_count);
-  std::sort(continuations.begin(), continuations.end());
-  continuations.erase(std::unique(continuations.begin(), continuations.end()),
-                      continuations.end());
-  uint32_t slot = scheduled.aotActorSlot;
-  if (slot == UINT32_MAX) {
-    scheduled.bytecodeContinuations = std::move(continuations);
-    return TALOS_RT_OK;
-  }
-  // A watched writer already publishes through its bytecode continuations
-  // and restores its original ones when the watch ends: keep this actor on
-  // bytecode then too.
-  if (auto *observed = context->observedWriters.get()) {
-    auto route = observed->netWriters.find(slot);
-    if (route != observed->netWriters.end() &&
-        route->second.token == scheduled.token)
-      route->second.originalContinuations = continuations;
-  }
-  scheduled.bytecodeContinuations = std::move(continuations);
-  // Plan code that drives the gate must stop running: the owners that run
-  // it are those with rows on the roots this actor writes.
-  if (!context->vpiGateDelays->planCode)
-    return TALOS_RT_OK;
+  VPIGateDelayState &gates = *context->vpiGateDelays;
+  std::vector<ProcessMove> moves;
+  if (talos_rt_status status =
+          prepareMove(context, gates.bytecodeFunctions, scheduled, moves);
+      status != TALOS_RT_OK || moves.empty())
+    return status;
   std::vector<uint32_t> added;
-  recordWrittenRoots(context, slot, added);
-  for (uint32_t root : added)
-    talos_rt_owner_revocation_root_changed_unlocked(context, root, "vpi-delay");
-  talos_rt_owner_revocation_refresh_unlocked(context, "vpi-delay");
+  if (gates.planCode)
+    collectWrittenRoots(context, scheduled.aotActorSlot, gates.writtenRoots,
+                        added, gates.unscopedWriter);
+  gates.movedProcesses.insert(scheduled.token);
+  commitMoves(moves);
+  if (gates.planCode)
+    transferOwners(context, added);
   return TALOS_RT_OK;
 }
 
@@ -167,22 +216,24 @@ void talos_rt_vpi_gate_route_unlocked(talos_rt_context *context) {
 void talos_rt_vpi_gate_report_unlocked(const talos_rt_context *context) {
   if (!context || !context->vpiGateSites)
     return;
-  bool planCode = false;
-  for (uint64_t index = 0; index != context->vpiGateSiteCount; ++index)
-    planCode |=
-        (context->vpiGateSites[index * TALOS_RT_VPI_GATE_SITE_WORDS + 4] &
-         TALOS_RT_VPI_GATE_SITE_PLAN_CODE) != 0;
-  const char *route = !context->nativeSchedulePlan  ? "runtime"
-                      : !planCode                   ? "pin"
-                      : routesSingleActors(context) ? "per-owner"
-                                                    : "deopt";
+  // The route the written gates take; an unwritten gate takes none, whatever
+  // code drives it.
   const VPIGateDelayState *gates = context->vpiGateDelays.get();
+  bool written = gates && !gates->delays.empty();
+  const char *route = !written                       ? "none"
+                      : !context->nativeSchedulePlan ? "runtime"
+                      : !gates->planCode             ? "pin"
+                      : routesSingleActors(context)  ? "per-owner"
+                                                     : "deopt";
   std::fprintf(stderr,
-               "talos-vpi-gate-delays sites=%llu route=%s written=%zu "
-               "moved_functions=%zu deoptimized=%d\n",
+               "talos-vpi-gate-delays sites=%llu written=%zu route=%s "
+               "moved_functions=%zu moved_processes=%zu site_stores=%llu "
+               "deoptimized=%d\n",
                static_cast<unsigned long long>(context->vpiGateSiteCount),
-               route, gates ? gates->delays.size() : 0,
-               gates ? gates->bytecodeFunctions.size() : 0,
+               written ? gates->delays.size() : 0, route,
+               written ? gates->bytecodeFunctions.size() : 0,
+               written ? gates->movedProcesses.size() : 0,
+               static_cast<unsigned long long>(written ? gates->siteStores : 0),
                context->nativeScheduleDeoptimized ? 1 : 0);
 }
 
@@ -193,40 +244,84 @@ talos_rt_vpi_gate_set_delays_unlocked(talos_rt_context *context,
   auto [first, last] = gateFunctions(context, codeUnit);
   if (first == last)
     return TALOS_RT_INVALID_ARGUMENT;
+  // Prepare the complete write before publishing any of it, so that a
+  // failure (a body without bytecode, or an allocation) leaves every gate,
+  // process and owner as it was.
+  std::unique_ptr<VPIGateDelayState> fresh;
   if (!context->vpiGateDelays) {
-    context->vpiGateDelays = std::make_unique<VPIGateDelayState>();
-    context->vpiGateDelays->writtenSites.assign(context->vpiGateSiteCount, 0);
+    fresh = std::make_unique<VPIGateDelayState>();
+    fresh->writtenSites.assign(context->vpiGateSiteCount, 0);
   }
-  VPIGateDelayState &gates = *context->vpiGateDelays;
-  gates.delays.insert_or_assign(codeUnit, delays);
-  // The gate's outputs go through its inertial site from now on.
-  for (uint64_t index = 0; index != context->vpiGateSiteCount; ++index) {
-    const uint64_t *site =
-        context->vpiGateSites + index * TALOS_RT_VPI_GATE_SITE_WORDS;
-    if (site[2] != codeUnit)
-      continue;
-    gates.writtenSites[index] = 1;
-    gates.planCode |= (site[4] & TALOS_RT_VPI_GATE_SITE_PLAN_CODE) != 0;
-  }
+  VPIGateDelayState &gates = fresh ? *fresh : *context->vpiGateDelays;
+  std::vector<uint32_t> functions = gates.bytecodeFunctions;
   bool moved = false;
   for (const uint64_t *record = first; record != last;
        record += TALOS_RT_VPI_GATE_FUNCTION_WORDS) {
     auto function = static_cast<uint32_t>(record[1]);
-    auto position = std::lower_bound(gates.bytecodeFunctions.begin(),
-                                     gates.bytecodeFunctions.end(), function);
-    if (position != gates.bytecodeFunctions.end() && *position == function)
-      continue;
-    gates.bytecodeFunctions.insert(position, function);
-    moved = true;
+    auto position =
+        std::lower_bound(functions.begin(), functions.end(), function);
+    if (position == functions.end() || *position != function) {
+      functions.insert(position, function);
+      moved = true;
+    }
   }
+  bool planCode = gates.planCode;
+  for (uint64_t index = 0; index != context->vpiGateSiteCount; ++index) {
+    const uint64_t *site =
+        context->vpiGateSites + index * TALOS_RT_VPI_GATE_SITE_WORDS;
+    if (site[2] == codeUnit)
+      planCode |= (site[4] & TALOS_RT_VPI_GATE_SITE_PLAN_CODE) != 0;
+  }
+  // Moving a function moves every process whose body runs it. Once plan code
+  // drives a written gate, the owners of every moved actor transfer, those
+  // moved before included: this gate's functions may already be moved for
+  // another gate that shares them and whose code the plan does not run.
+  bool transfer = planCode && (moved || !gates.planCode);
+  std::vector<ProcessMove> moves;
+  std::unordered_set<uint64_t> processes;
+  std::unordered_set<uint32_t> roots;
+  std::vector<uint32_t> added;
+  bool unscoped = gates.unscopedWriter;
   if (moved)
-    for (ScheduledProcess &scheduled : context->scheduledProcesses)
-      if (scheduled.instance)
-        if (talos_rt_status status =
-                talos_rt_vpi_gate_bind_moved_process_unlocked(context,
-                                                              scheduled);
-            status != TALOS_RT_OK)
-          return status;
+    processes = gates.movedProcesses;
+  if (transfer)
+    roots = gates.writtenRoots;
+  if (moved || transfer)
+    for (ScheduledProcess &scheduled : context->scheduledProcesses) {
+      if (!scheduled.instance)
+        continue;
+      size_t before = moves.size();
+      if (talos_rt_status status =
+              prepareMove(context, functions, scheduled, moves);
+          status != TALOS_RT_OK)
+        return status;
+      if (moves.size() == before)
+        continue;
+      if (moved)
+        processes.insert(scheduled.token);
+      if (transfer)
+        collectWrittenRoots(context, scheduled.aotActorSlot, roots, added,
+                            unscoped);
+    }
+  // Publish. Only the first store can fail, and it changes nothing then.
+  gates.delays.insert_or_assign(codeUnit, delays);
+  if (fresh)
+    context->vpiGateDelays = std::move(fresh);
+  // The gate's outputs go through its inertial site from now on.
+  for (uint64_t index = 0; index != context->vpiGateSiteCount; ++index)
+    if (context->vpiGateSites[index * TALOS_RT_VPI_GATE_SITE_WORDS + 2] ==
+        codeUnit)
+      gates.writtenSites[index] = 1;
+  gates.planCode = planCode;
+  gates.bytecodeFunctions.swap(functions);
+  if (moved)
+    gates.movedProcesses.swap(processes);
+  commitMoves(moves);
+  if (transfer) {
+    gates.writtenRoots.swap(roots);
+    gates.unscopedWriter = unscoped;
+    transferOwners(context, added);
+  }
   talos_rt_vpi_gate_route_unlocked(context);
   return TALOS_RT_OK;
 }
@@ -252,10 +347,13 @@ extern "C" talos_rt_status talos_rt_v1_vpi_bind_gate_sites(
   for (uint64_t index = 0; index != functionCount; ++index) {
     const uint64_t *record =
         functions + index * TALOS_RT_VPI_GATE_FUNCTION_WORDS;
+    if (record[1] > UINT32_MAX)
+      return TALOS_RT_INVALID_ARGUMENT;
+    if (index == 0)
+      continue;
     const uint64_t *previous = record - TALOS_RT_VPI_GATE_FUNCTION_WORDS;
-    if (record[1] > UINT32_MAX ||
-        (index && std::make_pair(previous[0], previous[1]) >=
-                      std::make_pair(record[0], record[1])))
+    if (std::make_pair(previous[0], previous[1]) >=
+        std::make_pair(record[0], record[1]))
       return TALOS_RT_INVALID_ARGUMENT;
   }
   ContextTransaction transaction(context);

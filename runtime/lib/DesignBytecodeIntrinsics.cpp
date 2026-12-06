@@ -368,6 +368,7 @@ talos_rt_status driveVPIGateSite(const Image &image, talos_rt_context *context,
     std::copy(stash.value.begin(), stash.value.end(), low.value.begin());
     std::copy(stash.unknown.begin(), stash.unknown.end(), low.unknown.begin());
     scheduled = true;
+    ++gates.siteStores;
     return scheduleInertialStrengthPair(
         context, low, stash.handle.data(), value, handleBytes,
         strengthPairTransition(low, value), delays, codeUnit, component);
@@ -388,6 +389,7 @@ talos_rt_status driveVPIGateSite(const Image &image, talos_rt_context *context,
                                      static_cast<uint64_t>(handle.start) +
                                          value.width));
   scheduled = true;
+  ++gates.siteStores;
   if (flags & TALOS_RT_DB_STORE_STATE_VPI_GATE_LOW_BANK) {
     stash.pending = true;
     stash.codeUnit = codeUnit;
