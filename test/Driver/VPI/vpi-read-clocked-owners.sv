@@ -6,6 +6,10 @@
 // RUN: env SIGNAL=top.b %t/native | FileCheck %s
 // RUN: talos -O0 --execution-tier=bytecode --vpi=read %t/top.sv %t/watch.so -o %t/bytecode
 // RUN: env SIGNAL=top.b %t/bytecode | FileCheck %s
+// Watching the blocking writer b must still commit the unwatched NBA to a
+// before the next edge (IEEE 1800-2023 4.4.2.4 and 4.5,
+// lrm-2023.txt:3534-3538 and 3774).
+// CHECK: final a=3 b=3
 // CHECK: changes=3 final=3
 
 //--- top.sv
@@ -15,8 +19,11 @@ module top;
   bit [7:0] a, b;
   always #5 clk = !clk;
   always_ff @(posedge clk) a <= a + 1;
-  always @(posedge clk) b <= b + 1;
+  // Watching this blocking writer exercises the guarded source route.
+  always @(posedge clk) b = b + 1;
   initial #26 $finish;
+  // Read the unwatched counter after the last clock edge.
+  final $display("final a=%0d b=%0d", a, b);
 endmodule
 
 //--- watch.c

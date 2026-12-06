@@ -5319,7 +5319,7 @@ talos_rt_status talos_rt_vpi_enter_time_slot_unlocked(talos_rt_context *);
 inline constexpr uint8_t kDumpSlotHook = 1;
 // talos_rt_context::postponedSlotHooks: a $monitor waits on its arguments.
 inline constexpr uint8_t kMonitorSlotHook = 2;
-// A watched writer queued work outside the generated periodic NBA barrier.
+// A source route queued work outside the generated periodic NBA barrier.
 inline constexpr uint8_t kVPIWriterSlotHook = 4;
 // End of the current time slot (IEEE 1800-2023 4.4.2.9, 21.2.3): evaluate every
 // postponed observer wait and wake the waiters whose observed value changed.

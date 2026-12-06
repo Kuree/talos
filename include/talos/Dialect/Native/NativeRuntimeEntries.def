@@ -1111,6 +1111,9 @@ TALOS_NATIVE_RUNTIME(SchedulerEventTriggered,
 TALOS_NATIVE_RUNTIME(SchedulerExecuteAotActor,
                      talos_rt_v1_scheduler_execute_aot_actor,
                      SIG(I32, Ptr, I32), None)
+TALOS_NATIVE_RUNTIME(SchedulerExecuteReadGuardedActor,
+                     talos_rt_v1_scheduler_execute_read_guarded_actor,
+                     SIG(I32, Ptr, I32), None)
 TALOS_NATIVE_RUNTIME(SchedulerHandoffPeriodicAot,
                      talos_rt_v1_scheduler_handoff_periodic_aot,
                      SIG(I32, Ptr, Ptr, I32, Ptr), None)

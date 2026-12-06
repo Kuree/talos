@@ -4340,6 +4340,10 @@ talos_rt_v1_scheduler_direct_fragment_leave(talos_rt_context *context,
 talos_rt_status
 talos_rt_v1_scheduler_execute_aot_actor(talos_rt_context *context,
                                         uint32_t actor_slot);
+// Source route of a tripped read-VPI writer guard in a private coordinator
+// with a periodic slot-end hook.
+talos_rt_status talos_rt_v1_scheduler_execute_read_guarded_actor(
+    talos_rt_context *context, uint32_t actor_slot);
 // Returns nonzero when a priority signal-resumed process must run before the
 // generated coordinator executes another owner in the current event region.
 uint32_t

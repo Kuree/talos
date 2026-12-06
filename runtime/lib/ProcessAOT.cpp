@@ -3467,6 +3467,28 @@ talos_rt_v1_scheduler_execute_aot_actor(talos_rt_context *context,
   return status;
 }
 
+extern "C" talos_rt_status talos_rt_v1_scheduler_execute_read_guarded_actor(
+    talos_rt_context *context, uint32_t actorSlot) {
+  // Only the exclusive periodic loop calls a private dispatcher directly
+  // during plan->run. Runtime-owned calls set nativeScheduleCoordinatorRunning;
+  // outlined checkpoints run after plan->run returns.
+  if (!context || activeNativeAOTContext != context ||
+      lockedNativeAOTContext != context || !context->nativeScheduleRunning ||
+      context->nativeScheduleCoordinatorRunning)
+    return talos_rt_v1_scheduler_execute_aot_actor(context, actorSlot);
+
+  uint64_t sequence = context->nextSchedulerSequence;
+  auto status = talos_rt_v1_scheduler_execute_aot_actor(context, actorSlot);
+  // The source route can enqueue to unwatched destinations. Its ordinary
+  // runtime NBA events must commit before the next generated edge (IEEE
+  // 1800-2023 4.4.2.4 and 4.5, lrm-2023.txt:3534-3538 and 3774).
+  if (status == TALOS_RT_OK && sequence != context->nextSchedulerSequence &&
+      nextDueNBABarrierRegionUnlocked(context, /*includeGenerated=*/false) !=
+          UINT32_MAX)
+    context->postponedSlotHooks |= kVPIWriterSlotHook;
+  return status;
+}
+
 extern "C" talos_rt_status talos_rt_v1_scheduler_queue_aot_checkpoint(
     talos_rt_context *context, uint32_t actorSlot, uint32_t continuation,
     talos_rt_native_checkpoint_callback callback) {

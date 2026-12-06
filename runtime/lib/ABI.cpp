@@ -1715,6 +1715,8 @@ ABI_FUNCTION(talos_rt_v1_scheduler_direct_fragment_leave,
              talos_rt_status (*)(talos_rt_context *, uint32_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_execute_aot_actor,
              talos_rt_status (*)(talos_rt_context *, uint32_t));
+ABI_FUNCTION(talos_rt_v1_scheduler_execute_read_guarded_actor,
+             talos_rt_status (*)(talos_rt_context *, uint32_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_priority_signal_pending,
              uint32_t (*)(talos_rt_context *));
 ABI_FUNCTION(talos_rt_v1_scheduler_priority_signal_flag,

@@ -914,6 +914,12 @@ materializeNativeEvalDispatch(ModuleOp module,
   bool runtimeCalendar =
       ::talos::schedule::has<::talos::schedule::Field::EvalRuntimeCalendar>(
           module);
+  auto sourceActorEntry = NativeRuntimeEntry::SchedulerExecuteAotActor;
+  if (plan.guardSubscriberActors && !runtimeCalendar &&
+      schedule::has<schedule::Field::EvalPostponedObservers>(module)) {
+    sourceActorEntry = NativeRuntimeEntry::SchedulerExecuteReadGuardedActor;
+    declareNativeRuntime(module, sourceActorEntry);
+  }
   APInt deferredOwnerMask(ownerCount, 0);
   if (hasDeferred)
     deferredOwnerMask.setBits(plan.firstDeferredBit, mergedFragments.size());
@@ -1452,8 +1458,7 @@ materializeNativeEvalDispatch(ModuleOp module,
         Value status =
             LLVM::CallOp::create(
                 builder, location, TypeRange{i32},
-                getNativeRuntimeSymbol(
-                    NativeRuntimeEntry::SchedulerExecuteAotActor),
+                getNativeRuntimeSymbol(sourceActorEntry),
                 ValueRange{targets.context, llvmConstant(builder, location, i32,
                                                          record.actor_slot)})
                 .getResult();

@@ -540,8 +540,10 @@ LogicalResult verifyGeneratedEvalCallClosures(ModuleOp module) {
         // Owner code may sit in a coordinator segment function.
         if (writableEval &&
             schedule::hasEvalRoles(function, schedule::EvalRole::Dispatch) &&
-            *callee == getNativeRuntimeSymbol(
-                           NativeRuntimeEntry::SchedulerExecuteAotActor) &&
+            (*callee == getNativeRuntimeSymbol(
+                            NativeRuntimeEntry::SchedulerExecuteAotActor) ||
+             *callee == getNativeRuntimeSymbol(
+                            NativeRuntimeEntry::SchedulerExecuteReadGuardedActor)) &&
             call.getArgOperands().size() == 2 &&
             call.getArgOperands()[1].getDefiningOp<LLVM::ConstantOp>())
           return WalkResult::advance();
