@@ -6839,6 +6839,7 @@ void TalosSimPreparePass::runOnOperation() {
     }
 
     struct ScopeProperty {
+      FlatSymbolRefAttr field;
       StringAttr path;
       SymbolRefAttr symbol;
       Type type;
@@ -6911,10 +6912,25 @@ void TalosSimPreparePass::runOnOperation() {
         invalid = true;
         return true;
       }
+      // A class instance property is a variable in the method's scope
+      // (8.11 and 18.12, lrm-2023.txt:11705–11709,36569–36582).
+      FlatSymbolRefAttr field;
+      if (auto property =
+              dyn_cast<semantic::SVClassPropertySymbolOp>(symbol->second);
+          property &&
+          property.getLifetime() != semantic::SVVariableLifetime::Static) {
+        field = classFieldSymbols.lookup(property);
+        if (!field) {
+          emitError(getSemanticLocation(variable))
+              << "std::randomize instance property has no class field";
+          invalid = true;
+          return true;
+        }
+      }
       unsigned index = properties.size();
       randomIndices[symbol->second] = index;
       properties.push_back(
-          ScopeProperty{path, reference, *type, *width,
+          ScopeProperty{field, path, reference, *type, *width,
                         isSignedSemanticType(semanticTypeAttr.getValue()),
                         std::move(domains)});
       totalWidth += *width;
@@ -7117,7 +7133,9 @@ void TalosSimPreparePass::runOnOperation() {
     propertyAttrs.reserve(properties.size());
     for (auto [index, property] : llvm::enumerate(properties))
       propertyAttrs.push_back(sim::RandomPropertyAttr::get(
-          context, /*field=*/{}, property.path, property.symbol, property.type,
+          context, property.field,
+          property.field ? StringAttr{} : property.path,
+          property.field ? SymbolRefAttr{} : property.symbol, property.type,
           property.width, index, property.isSigned, /*isRandC=*/false,
           /*modeStorage=*/std::nullopt, /*containerSize=*/{}, /*nested=*/{},
           /*member=*/{}, /*elementModeField=*/{},

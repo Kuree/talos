@@ -728,14 +728,23 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         return failure();
       }
     } else if (field) {
+      // Scope randomization keeps the process stream even when one of the
+      // variables is a field of the enclosing this (lrm-2023.txt:36569–36582).
+      Value owner = scopeRandomize ? thisObject : receiver;
+      auto ownerType = owner ? dyn_cast<sim::ClassHandleType>(owner.getType())
+                             : sim::ClassHandleType{};
+      if (!ownerType) {
+        emitError(location) << "randomized class field has no owning object";
+        return failure();
+      }
       Type referencedType = isContainerSize     ? containerSize.getType()
                             : containerElements ? containerElements.getType()
                             : storagePath       ? storageType
                                                 : type;
       Type referenceType = sim::ManagedRefType::get(
-          function.getContext(), referencedType, objectType.getClassName());
-      reference = sim::SimClassFieldRefOp::create(
-          builder, location, referenceType, receiver, field);
+          function.getContext(), referencedType, ownerType.getClassName());
+      reference = sim::SimClassFieldRefOp::create(builder, location,
+                                                  referenceType, owner, field);
     } else {
       reference = lvalues.lookup(referencePath.getValue());
       if (!reference || getReferenceElementType(reference) !=
