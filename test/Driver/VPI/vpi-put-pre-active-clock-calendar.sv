@@ -38,6 +38,7 @@
 // A lease per put would also make the runtime take the slots of the other
 // toggles (11 preparations).
 // DIAG: periodic_preparations=7 periodic_clocks_high_water=
+// DIAG-SAME: periodic_slot_drains={{[1-9][0-9]*}}{{$}}
 
 module top;
   timeunit 1ns; timeprecision 1ns;
