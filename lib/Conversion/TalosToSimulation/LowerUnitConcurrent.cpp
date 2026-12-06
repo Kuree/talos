@@ -1456,7 +1456,8 @@ static LogicalResult appendFixedSequence(FixedSequence &result,
     }
     // (seq ##n empty), n>0, is (seq ##(n-1) true). An empty ##0
     // fusion never matches and remains outside the executable property subset.
-    if (offset == 0 || result.ages.size() + offset - 1 > 63)
+    if (offset == 0 ||
+        result.ages.size() + offset - 1 > kMaxBoundedMonitorCycles)
       return failure();
     result.ages.resize(result.ages.size() + offset - 1);
     return success();
@@ -1476,7 +1477,7 @@ static LogicalResult appendFixedSequence(FixedSequence &result,
     return failure();
   uint64_t start = result.ages.size() - 1 + offset;
   uint64_t required = start + nested.ages.size();
-  if (required > 63)
+  if (required > kMaxBoundedMonitorCycles)
     return failure();
   result.ages.resize(std::max<uint64_t>(result.ages.size(), required));
   for (auto [age, nestedAge] : llvm::enumerate(nested.ages)) {
@@ -1535,7 +1536,8 @@ static void qualifyFirstMatchGroups(FixedSequence &sequence, Operation *owner,
 static LogicalResult mergeFixedSequenceAt(FixedSequence &result,
                                           const FixedSequence &nested,
                                           uint64_t start) {
-  if (nested.ages.empty() || start + nested.ages.size() > 63 ||
+  if (nested.ages.empty() ||
+      start + nested.ages.size() > kMaxBoundedMonitorCycles ||
       nested.vacuousSuccess)
     return failure();
   result.ages.resize(
@@ -6048,9 +6050,8 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
   if (stateStorage)
     fixedStateStorages.push_back(stateStorage);
   llvm::append_range(fixedStateStorages, attemptActionStateStorages);
-  // The automaton: the live attempts in each state, and masks with one bit per
-  // attempt that ends passing or failing if the run ends. Disable and kill clear
-  // these as they clear any monitor's state.
+  // The automaton counts the live attempts per state and the attempts that
+  // pass or fail if the run ends. Disable and kill clear these counts.
   auto automatonRef = [&]() -> Value {
     return sim::SimRefAllocOp::create(
         builder, location, sim::RefType::get(function.getContext(), stateType),
@@ -7506,7 +7507,8 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
           size_t firstLiveAge, std::optional<bool> operandStrongOverride,
           std::optional<bool> completionPassedOverride = std::nullopt,
           StringRef identitySuffix = {},
-          ArrayRef<Value> actionStateStorages = {}) -> LogicalResult {
+          ArrayRef<Value> actionStateStorages = {},
+          Value pendingCount = {}) -> LogicalResult {
     if (!endStrengthSource)
       return success();
     bool operandStrong = operandStrongOverride.value_or(
@@ -7560,8 +7562,9 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     }
     std::optional<ReportCallback> *selectedReport =
         completionPassed ? &passReport : &failReport;
-    if (horizon > firstLiveAge && !liveStateStorages.empty() &&
-        selectedReport && *selectedReport) {
+    if ((pendingCount ||
+         (horizon > firstLiveAge && !liveStateStorages.empty())) &&
+        *selectedReport) {
       auto design = function->getParentOfType<sim::SimDesignOp>();
       if (!design)
         return function.emitError(
@@ -7642,6 +7645,14 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         if (inserted)
           captures.push_back(storage);
         stateCaptureIndices.push_back(entry->second);
+      }
+      std::optional<unsigned> countCaptureIndex;
+      if (pendingCount) {
+        auto [entry, inserted] =
+            captureIndices.try_emplace(pendingCount, captures.size());
+        if (inserted)
+          captures.push_back(pendingCount);
+        countCaptureIndex = entry->second;
       }
       std::optional<unsigned> actionStateCaptureIndex;
       if (actionStateStorage) {
@@ -7744,6 +7755,55 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       Value finalZero = arith::ConstantOp::create(
           coordinatorBuilder, getSemanticLocation(endStrengthSource), stateType,
           coordinatorBuilder.getI64IntegerAttr(0));
+      auto spawnReport = [&](OpBuilder &reportBuilder) {
+        SmallVector<Value> reportOperands;
+        reportOperands.reserve(reportCaptureIndices.size() +
+                               static_cast<size_t>(disableEpoch != nullptr));
+        for (auto [capture, index] :
+             llvm::zip_equal(report.captures, reportCaptureIndices)) {
+          Value argument = coordinator.getBody().front().getArgument(index);
+          reportOperands.push_back(argument);
+          if (capture == disableEpoch || capture == killEpochStorage)
+            reportOperands.push_back(sim::SimRefLoadOp::create(
+                reportBuilder, report.location, stateType, argument));
+        }
+        sim::SimSpawnOp::create(reportBuilder, report.location,
+                                finalReport.getSymNameAttr(), reportOperands,
+                                ArrayAttr{}, ArrayAttr{});
+      };
+      if (countCaptureIndex) {
+        // The automaton classifies every pending attempt using the strong
+        // and weak rules of IEEE 1800-2023 16.12.2 (LRM 28847–28852).
+        Location at = getSemanticLocation(endStrengthSource);
+        Value count = sim::SimRefLoadOp::create(
+            coordinatorBuilder, at, stateType,
+            current->getArgument(*countCaptureIndex));
+        Block *loop = new Block;
+        BlockArgument remaining = loop->addArgument(stateType, at);
+        Block *reportBlock = new Block;
+        Block *done = new Block;
+        coordinator.getBody().push_back(loop);
+        coordinator.getBody().push_back(reportBlock);
+        coordinator.getBody().push_back(done);
+        cf::BranchOp::create(coordinatorBuilder, at, loop, ValueRange{count});
+
+        coordinatorBuilder.setInsertionPointToEnd(loop);
+        Value hasPending = arith::CmpIOp::create(
+            coordinatorBuilder, at, arith::CmpIPredicate::ne, remaining,
+            finalZero);
+        cf::CondBranchOp::create(coordinatorBuilder, at, hasPending,
+                                 reportBlock, ValueRange{}, done, ValueRange{});
+
+        coordinatorBuilder.setInsertionPointToEnd(reportBlock);
+        spawnReport(coordinatorBuilder);
+        Value one = arith::ConstantOp::create(
+            coordinatorBuilder, at, stateType,
+            coordinatorBuilder.getI64IntegerAttr(1));
+        Value next = arith::SubIOp::create(coordinatorBuilder, at, remaining,
+                                          one);
+        cf::BranchOp::create(coordinatorBuilder, at, loop, ValueRange{next});
+        current = done;
+      }
       Value live = finalZero;
       for (unsigned index : stateCaptureIndices) {
         Value alternative = sim::SimRefLoadOp::create(
@@ -7795,20 +7855,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
             reportBlock, ValueRange{}, continuation, ValueRange{});
 
         OpBuilder reportBuilder = OpBuilder::atBlockEnd(reportBlock);
-        SmallVector<Value> reportOperands;
-        reportOperands.reserve(reportCaptureIndices.size() +
-                               static_cast<size_t>(disableEpoch != nullptr));
-        for (auto [capture, index] :
-             llvm::zip_equal(report.captures, reportCaptureIndices)) {
-          Value argument = coordinator.getBody().front().getArgument(index);
-          reportOperands.push_back(argument);
-          if (capture == disableEpoch || capture == killEpochStorage)
-            reportOperands.push_back(sim::SimRefLoadOp::create(
-                reportBuilder, report.location, stateType, argument));
-        }
-        sim::SimSpawnOp::create(reportBuilder, report.location,
-                                finalReport.getSymNameAttr(), reportOperands,
-                                ArrayAttr{}, ArrayAttr{});
+        spawnReport(reportBuilder);
         cf::BranchOp::create(reportBuilder,
                              getSemanticLocation(endStrengthSource),
                              continuation);
@@ -7827,12 +7874,12 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
 
   if (automaton) {
     endStrengthSource = property;
-    if (failed(outlineEndOfSimulationReports({automatonPassesAtEnd}, 63, 0,
-                                             std::nullopt, true,
-                                             "automaton_pass")) ||
-        failed(outlineEndOfSimulationReports({automatonFailsAtEnd}, 63, 0,
-                                             std::nullopt, false,
-                                             "automaton_fail")))
+    if (failed(outlineEndOfSimulationReports({}, 0, 0, std::nullopt, true,
+                                             "automaton_pass", {},
+                                             automatonPassesAtEnd)) ||
+        failed(outlineEndOfSimulationReports({}, 0, 0, std::nullopt, false,
+                                             "automaton_fail", {},
+                                             automatonFailsAtEnd)))
       return failure();
     // IEEE 1800-2023 16.12.14: an asynchronous abort condition acts "at the
     // granularity of the simulation time step" with its sampled value. Like a
@@ -8087,7 +8134,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         }
         current = next;
       }
-      // The end-of-run masks follow the attempts that moved.
+      // The end-of-run counts follow the attempts that moved.
       actorBuilder.setInsertionPointToEnd(current);
       Value atEndPass = integerIn(0), atEndFail = integerIn(0);
       for (auto [state, description] : llvm::enumerate(automaton->states)) {
@@ -8096,17 +8143,9 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
             actorBuilder, at, total,
             loadIn(entry.getArgument(countIndices[state])));
       }
-      auto maskOf = [&](Value attempts) -> Value {
-        Value limited =
-            arith::MinUIOp::create(actorBuilder, at, attempts, integerIn(63));
-        return arith::SubIOp::create(
-            actorBuilder, at,
-            arith::ShLIOp::create(actorBuilder, at, integerIn(1), limited),
-            integerIn(1));
-      };
-      sim::SimRefStoreOp::create(actorBuilder, at, maskOf(atEndPass),
+      sim::SimRefStoreOp::create(actorBuilder, at, atEndPass,
                                  entry.getArgument(passAtEndIndex));
-      sim::SimRefStoreOp::create(actorBuilder, at, maskOf(atEndFail),
+      sim::SimRefStoreOp::create(actorBuilder, at, atEndFail,
                                  entry.getArgument(failAtEndIndex));
       cf::BranchOp::create(actorBuilder, at, waitAbort);
 
@@ -8229,16 +8268,8 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       total = arith::AddIOp::create(builder, location, total,
                                     load(automatonCounts[index]));
     }
-    auto attemptMask = [&](Value attempts) -> Value {
-      Value limited = arith::MinUIOp::create(builder, location, attempts,
-                                             integer(63));
-      return arith::SubIOp::create(
-          builder, location,
-          arith::ShLIOp::create(builder, location, integer(1), limited),
-          integer(1));
-    };
-    store(attemptMask(atEndPass), automatonPassesAtEnd);
-    store(attemptMask(atEndFail), automatonFailsAtEnd);
+    store(atEndPass, automatonPassesAtEnd);
+    store(atEndFail, automatonFailsAtEnd);
 
     // Each attempt that finished on this letter reports once (16.14.1), and a
     // vacuous success is a success for a cover too (16.14.3).

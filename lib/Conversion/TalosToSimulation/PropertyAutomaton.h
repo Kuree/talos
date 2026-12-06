@@ -16,7 +16,13 @@
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
+#include <cstdint>
+
 namespace talos::simlowering {
+
+// The bounded monitor packs live ages into an i64 and reserves one bit for
+// advancing and resolving the last age.
+inline constexpr int64_t kMaxBoundedMonitorCycles = 63;
 
 struct PropertyAutomaton {
   /// Outcomes of a step, as a leaf target; a nonnegative target is a state.

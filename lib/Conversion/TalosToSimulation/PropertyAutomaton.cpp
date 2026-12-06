@@ -1204,8 +1204,28 @@ static bool hasNestedTemporal(Operation *operation,
   return false;
 }
 
-/// Same walk, only down the positions at the root of the property: instances
-/// and clocking keep the root, and the first real operator decides.
+static bool isFiniteSequenceConcatenation(Operation *operation) {
+  if (!isa<semantic::SVSequenceConcatExprOp>(operation))
+    return false;
+  return !operation->walk([](Operation *part) {
+    if (auto concat = dyn_cast<semantic::SVSequenceConcatExprOp>(part)) {
+      for (Attribute attr : concat.getDelays())
+        if (cast<DictionaryAttr>(attr)
+                .getAs<BoolAttr>("is_unbounded")
+                .getValue())
+          return WalkResult::interrupt();
+    }
+    if (auto simple = dyn_cast<semantic::SVSimpleAssertionExprOp>(part);
+        simple && simple.getHasRepetition() &&
+        (simple.getRepetitionIsUnbounded() ||
+         simple.getRepetitionKind() !=
+             semantic::SVSequenceRepetitionKind::Consecutive))
+      return WalkResult::interrupt();
+    return WalkResult::advance();
+  }).wasInterrupted();
+}
+
+/// Look through instances and clocking to the first property operator.
 static bool needsAutomatonAtRoot(Operation *operation,
                                  SmallVectorImpl<StringRef> &active) {
   if (auto instance =
@@ -1219,9 +1239,17 @@ static bool needsAutomatonAtRoot(Operation *operation,
            isa<semantic::SVAssertionInstanceExpressionOp>(children.front()) &&
            needsAutomatonAtRoot(children.front(), active);
   }
-  if (isa<semantic::SVClockingAssertionExprOp, semantic::SVDisableIffAssertionExprOp>(
-          operation))
+  if (isa<semantic::SVClockingAssertionExprOp,
+          semantic::SVDisableIffAssertionExprOp>(operation))
     return needsAutomatonAtRoot(getChildren(operation).back(), active);
+  // IEEE 1800-2023 16.9.2 (LRM 25983–26032) measures concatenation in
+  // clock ticks. Try the bounded builder first; its horizon accounts for
+  // the operand lengths as well as the delays between operands.
+  Operation *sequence = operation;
+  if (isa<semantic::SVStrongWeakAssertionExprOp>(operation))
+    sequence = getChildren(operation).front();
+  if (isFiniteSequenceConcatenation(sequence))
+    return true;
   if (auto binary = dyn_cast<semantic::SVBinaryAssertionExprOp>(operation)) {
     SmallVector<Operation *> operands = getChildren(binary);
     if (operands.size() != 2)
