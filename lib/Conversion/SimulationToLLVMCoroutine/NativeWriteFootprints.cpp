@@ -41,6 +41,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 
+#include <functional>
 #include <map>
 
 using namespace mlir;
@@ -173,7 +174,7 @@ private:
   /// The actors whose footprint is complete, by slot; the NBA commit; the
   /// entries that write no state.
   std::map<uint32_t, Owner> actors;
-  Owner nbaCommit, stateless;
+  Owner nbaCommit, stateless, destroys;
   /// Whether the actor-root table carries scope records.
   bool scoped = false;
   llvm::DenseMap<Operation *, FunctionFacts> functionFacts;
@@ -294,6 +295,7 @@ LogicalResult FootprintVerifier::readActorRoots() {
 // destroy entries. A table process extends the descriptor with its table
 // plan, whose functions the runtime table executor runs.
 void FootprintVerifier::addActorEntries() {
+  destroys.name = "the process destroy callbacks";
   for (auto global : module.getOps<LLVM::GlobalOp>()) {
     if (!global.getSymName().ends_with(".__talos_spawn_plan"))
       continue;
@@ -312,6 +314,8 @@ void FootprintVerifier::addActorEntries() {
     auto first = dyn_cast<LLVM::LLVMStructType>(type.getBody().front());
     bool table = first && !first.getBody().empty() &&
                  isa<LLVM::LLVMStructType>(first.getBody().front());
+    // The runtime calls a destroy callback (field 8) outside the actor's
+    // writer bracket, on a tier switch or a cancellation: it stores nothing.
     for (int64_t field : {6, 7, 8}) {
       SmallVector<int64_t, 2> path;
       if (table)
@@ -320,7 +324,7 @@ void FootprintVerifier::addActorEntries() {
       if (auto function = symbols.lookup<LLVM::LLVMFuncOp>(
               symbolField(aggregateField(value, path)));
           function && !function.isExternal())
-        owner->entries.push_back(function);
+        (field == 8 ? destroys : *owner).entries.push_back(function);
     }
     if (table)
       if (auto tablePlan = symbols.lookup<LLVM::GlobalOp>(
@@ -400,16 +404,34 @@ FootprintVerifier::facts(LLVM::LLVMFuncOp function) {
       open(operation, "stores to a state plane at bytes the IR does not "
                       "bound");
   };
-  // A plane's base or window address is written through as the destination
-  // of a fill or copy, or by a generated function it is handed to. A native
-  // runtime entry that writes through it records its own writes.
-  auto escape = [&](Operation *address, schedule::StatePlane plane,
-                    std::optional<uint64_t> offset) {
-    if (!schedule::isCanonicalStatePlane(plane))
-      return;
-    for (OpOperand &use : address->getResult(0).getUses()) {
+  // A plane's base or window address, or an address derived from it, is
+  // written through as the destination of a store, fill or copy, or by a
+  // generated function it is handed to. A native runtime entry that writes
+  // through it records its own writes. A use the walk does not follow could
+  // write anywhere.
+  std::function<void(Value, std::optional<uint64_t>)> follow =
+      [&](Value pointer, std::optional<uint64_t> offset) {
+    for (OpOperand &use : pointer.getUses()) {
       Operation *user = use.getOwner();
-      if (auto copy = dyn_cast<LLVM::MemcpyOp>(user)) {
+      if (isa<LLVM::LoadOp, LLVM::ICmpOp>(user))
+        continue;
+      if (auto store = dyn_cast<LLVM::StoreOp>(user)) {
+        if (store.getAddr() == use.get())
+          bound(user, offset, storedBytes(store.getValue().getType()), {});
+        else
+          open(user, "stores a state plane's address");
+      } else if (auto derived = dyn_cast<LLVM::GEPOp>(user)) {
+        // Only a byte offset the IR states keeps the derived address bound.
+        std::optional<uint64_t> at;
+        auto indices = derived.getIndices();
+        if (offset && derived.getElemType().isInteger(8) &&
+            indices.size() == 1)
+          if (auto bytes = dyn_cast<IntegerAttr>(indices[0]);
+              bytes && !bytes.getValue().isNegative() &&
+              bytes.getValue().getZExtValue() <= UINT64_MAX - *offset)
+            at = *offset + bytes.getValue().getZExtValue();
+        follow(derived.getResult(), at);
+      } else if (auto copy = dyn_cast<LLVM::MemcpyOp>(user)) {
         if (copy.getDst() == use.get())
           bound(user, offset, constantField(copy.getLen()), {});
       } else if (auto move = dyn_cast<LLVM::MemmoveOp>(user)) {
@@ -426,8 +448,16 @@ FootprintVerifier::facts(LLVM::LLVMFuncOp function) {
         std::optional<StringRef> callee = call.getCallee();
         if (!callee || !isNativeRuntimeSymbol(*callee))
           open(user, "hands a state plane's address to generated code");
+      } else {
+        open(user, "uses a state plane's address in a way the write "
+                   "footprint check does not follow");
       }
     }
+  };
+  auto escape = [&](Operation *address, schedule::StatePlane plane,
+                    std::optional<uint64_t> offset) {
+    if (schedule::isCanonicalStatePlane(plane))
+      follow(address->getResult(0), offset);
   };
   function.walk([&](Operation *operation) {
     if (auto store = dyn_cast<schedule::NativeStateStoreOp>(operation)) {
@@ -543,6 +573,7 @@ LogicalResult FootprintVerifier::run() {
     verified &= succeeded(check(owner));
   verified &= succeeded(check(nbaCommit));
   verified &= succeeded(check(stateless));
+  verified &= succeeded(check(destroys));
   return success(verified);
 }
 
