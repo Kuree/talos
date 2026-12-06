@@ -1,0 +1,38 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O0 -emit-sim %t/design.sv -o - | FileCheck %s
+
+# IEEE 1801-2018 6.45 and 9.8 (upf.txt:10190-10201,10229-10235,14954-14970):
+# The output publishes each transparent input, holds the saved value while
+# isolated, and corrupts both the publication and saved value for X/Z control.
+# CHECK: simulation.storage.decl [[ID:[0-9]+]] in 0 : !simulation.logic<1> design hierarchy "{{.*}}.isolation_latch.0"
+# CHECK: [[X:%[a-zA-Z0-9]+]] = simulation.logic.constant false, true {simulation.rematerialized}
+# CHECK-NEXT: [[TRANSPARENT:%[a-zA-Z0-9]+]] = arith.select %{{.*}}, %{{.*}}, [[X]]
+# CHECK: [[REF:%[a-zA-Z0-9]+]] = simulation.context.storage %{{[a-zA-Z0-9]+\[}}[[ID]]]
+# CHECK: [[OLD:%[a-zA-Z0-9]+]] = simulation.ref.load [[REF]]
+# CHECK: [[VALUE:%[a-zA-Z0-9]+]] = arith.select %{{.*}}, [[OLD]], [[TRANSPARENT]]
+# CHECK: simulation.ref.store [[VALUE]] to [[REF]]
+# CHECK: simulation.driver.drive {{.*}}[[VALUE]]
+
+#--- design.sv
+module leaf(input logic d, output logic q);
+  always_comb q = d;
+endmodule
+module top;
+  logic d = 0;
+  logic iso = 0;
+  wire q;
+  leaf dut(d, q);
+  initial begin
+    #1 d = 1;
+    #1 iso = 1;
+    #1 $display("%b", q);
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary CORE}
+set_isolation ISO -domain PD -applies_to outputs -location parent -clamp_value latch -isolation_signal iso -diff_supply_only false

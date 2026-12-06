@@ -1,0 +1,81 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/latch
+# RUN: %t/latch | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 6.45 and 9.8 (upf.txt:10199,10229-10235,14954-14970):
+# Each path holds its own last transparent value. Unknown control clears the
+# saved state. The enable changes in Active while data changes in NBA.
+# Omitted isolation supply allows the active latch to hold across source
+# power loss. Releasing the latch then publishes the corrupted source.
+# CHECK: transparent=1x1
+# CHECK-NEXT: held=1x1
+# CHECK-NEXT: unknown=xxx
+# CHECK-NEXT: unknown-held=xxx
+# CHECK-NEXT: released=010
+# CHECK-NEXT: assert-active-data-nba=010
+# CHECK-NEXT: release-active-data-nba=001
+# CHECK-NEXT: source-off-held=001
+# CHECK-NEXT: source-off-release=xxx
+# CHECK-NEXT: source-off-reassert=xxx
+# CHECK-NEXT: source-restored=001
+# CHECK-NEXT: source-off-transparent=xxx
+
+#--- design.sv
+module leaf(input logic d, alternate, output logic q, output logic [1:0] r);
+  always_comb begin
+    q = d;
+    r = alternate ? 2'b01 : (d ? 2'bx1 : 2'b10);
+  end
+endmodule
+module top;
+  import UPF::*;
+  logic d = 1, alternate = 0, iso = 0;
+  wire q;
+  wire [1:0] r;
+  leaf dut(d, alternate, q, r);
+  initial begin
+    void'(supply_on("/top/VDD", 0.9));
+    void'(supply_on("/top/VSS", 0.0));
+    #2 $display("transparent=%b", {q,r});
+    iso = 1;
+    #1 d = 0;
+    #1 $display("held=%b", {q,r});
+    iso = 1'bx;
+    #1 $display("unknown=%b", {q,r});
+    iso = 1;
+    #1 $display("unknown-held=%b", {q,r});
+    iso = 0;
+    #1 $display("released=%b", {q,r});
+
+    iso = 1;
+    d <= 1;
+    #1 $display("assert-active-data-nba=%b", {q,r});
+    iso = 0;
+    d <= 0;
+    alternate <= 1;
+    #1 $display("release-active-data-nba=%b", {q,r});
+
+    iso = 1;
+    #1 void'(supply_off("/top/VDD"));
+    #1 $display("source-off-held=%b", {q,r});
+    iso = 0;
+    #1 $display("source-off-release=%b", {q,r});
+    iso = 1;
+    #1 $display("source-off-reassert=%b", {q,r});
+
+    iso = 0;
+    void'(supply_on("/top/VDD", 0.9));
+    #1 $display("source-restored=%b", {q,r});
+    void'(supply_off("/top/VDD"));
+    #1 $display("source-off-transparent=%b", {q,r});
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary CORE}
+set_isolation ISO -domain PD -applies_to outputs -location parent -clamp_value latch -isolation_signal iso -diff_supply_only false

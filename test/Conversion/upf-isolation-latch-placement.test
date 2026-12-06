@@ -1,0 +1,26 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: not %talos --top=top --upf %t/input.upf -emit-talos %t/design.sv -o - 2>&1 | FileCheck %s
+# RUN: not %talos --top=top --upf %t/self.upf -emit-talos %t/design.sv -o - 2>&1 | FileCheck %s
+
+# IEEE 1801-2018 6.45 (upf.txt:10093-10097,10130-10139,10199).
+# A latch strategy retains the existing diagnostics for unsupported placements.
+# CHECK: UPF execution failed: initial isolation support requires -applies_to outputs -location parent
+
+#--- design.sv
+module leaf(input logic d, output logic q);
+  assign q = d;
+endmodule
+module top;
+  logic d, iso;
+  wire q;
+  leaf dut(d, q);
+endmodule
+
+#--- input.upf
+create_power_domain PD -elements dut
+set_isolation ISO -domain PD -applies_to inputs -location parent -clamp_value latch -isolation_signal iso
+
+#--- self.upf
+create_power_domain PD -elements dut
+set_isolation ISO -domain PD -applies_to outputs -location self -clamp_value latch -isolation_signal iso

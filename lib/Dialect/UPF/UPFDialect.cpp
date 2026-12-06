@@ -865,6 +865,7 @@ mlir::LogicalResult UPFDomainOp::verify() {
        (getPartialAttr() && !getPartialAttr().empty()) || getOffAttr() ||
        (getErrorsAttr() && !getErrorsAttr().empty()) || getIsolationControl() ||
        getIsolationName() || getIsolationTop() || getClamp() != 0 ||
+       getIsolationLatchClamp() ||
        (getRetentionsAttr() && !getRetentionsAttr().empty()) || getAtomic() ||
        (getExcludedElementsAttr() && !getExcludedElementsAttr().empty())))
     return emitOpError("anonymous domain cannot define its own switch, "
@@ -895,6 +896,9 @@ mlir::LogicalResult UPFDomainOp::verify() {
     return emitOpError("isolation supply filter requires an isolation control");
   if (getClamp() != 0 && getClamp() != 1)
     return emitOpError("isolation clamp must be zero or one");
+  if (getIsolationLatchClamp() && (!getIsolationControl() || getClamp() != 0))
+    return emitOpError(
+        "latch isolation requires a control and excludes a numeric clamp");
   if (!getInputAttr() &&
       (!getOn().empty() || (getPartialAttr() && !getPartialAttr().empty()) ||
        getOffAttr() || (getErrorsAttr() && !getErrorsAttr().empty())))

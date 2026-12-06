@@ -548,7 +548,7 @@
         "-name_prefix",
         "-name_suffix"
       ],
-      "limits": "One parent-located output strategy per domain; scalar control and clamp 0/1. Own-context terminal/design-top output receiver assumptions support power/ground-only different-supply filtering with proved whole internal variable drivers. -use_functional_equivalence defaults to TRUE (including omitted/bare forms): PG filtering accepts functional equivalence, including non-interchangeable declarations; FALSE requires electrical PG equivalence. Unknown source/sink endpoints pass TRUE. Full-source and marked-publication identities precede filtering/mux insertion. No general input/inout/per-path selection, endpoint inference, per-bit filtering, other locations, X/Z/latch/any clamps, strategy supplies, mapped cells or effective RET-supply filtering. diff_supply_only FALSE permits unconditional RET-powered output isolation. Opaque or split/side-effectful output publications are explicitly staged. Physical and composite targets support caller-scope control resolution independently of leaf creation scope; late members receive the common strategy transactionally. Isolation predefined supply handles remain unimplemented.",
+      "limits": "One parent-located output strategy per domain; scalar control and clamp 0, 1 or latch. A latch retains the last unisolated publication and corrupts its saved value when the control is unknown. Control and data changes follow HDL event ordering within the same time slot; unordered Active events can race. Explicit isolation supplies and their non-NORMAL behavior remain unsupported. Own-context terminal/design-top output receiver assumptions support power/ground-only different-supply filtering with proved whole internal variable drivers. -use_functional_equivalence defaults to TRUE (including omitted/bare forms): PG filtering accepts functional equivalence, including non-interchangeable declarations; FALSE requires electrical PG equivalence. Unknown source/sink endpoints pass TRUE. Full-source and marked-publication identities precede filtering/mux insertion. No general input/inout/per-path selection, endpoint inference, per-bit filtering, other locations, X/Z/any clamps, mapped cells or effective RET-supply filtering. diff_supply_only FALSE permits unconditional RET-powered output isolation. Opaque or split/side-effectful output publications are explicitly staged. Physical and composite targets support caller-scope control resolution independently of leaf creation scope; late members receive the common strategy transactionally. Isolation predefined supply handles remain unimplemented.",
       "implementation": [
         "lib/UPF/Execute.cpp",
         "lib/UPF/PortSupply.cpp",
@@ -1121,7 +1121,7 @@
       "missing": [
         "Input/inout and per-path strategies, sink/source filters and general endpoint supply inference; own-context terminal output receiver assumptions and proved whole-variable PG filtering are available",
         "Locations beyond parent, isolation supplies, updates and multiple strategies",
-        "X/Z/latch/any clamp semantics and effective RET-supply filtering",
+        "X/Z/any clamp semantics and effective RET-supply filtering",
         "Level shifters, repeaters, combo interface cells and mapped implementations"
       ]
     },

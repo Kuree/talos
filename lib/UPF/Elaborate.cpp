@@ -793,6 +793,47 @@ struct Lowering {
     }
     return success();
   }
+  Value isolateValue(sim::SimFuncOp fn, upf::UPFDomainOp domain,
+                     Descriptor control, Operation *before, Value value,
+                     unsigned publication = 0) {
+    Location loc = before->getLoc();
+    Type outputType = value.getType();
+    auto logic = cast<sim::LogicType>(sim::getPackedScalarType(outputType));
+    std::optional<Descriptor> latch;
+    if (domain.getIsolationLatchClamp())
+      latch = storage(loc, (Twine("__upf_") + fn.getSymName() +
+                            ".isolation_latch." + Twine(publication)).str(),
+                      logic);
+    builder.setInsertionPoint(before);
+    Value ctx = fn.getArgument(0);
+    Value data = flatten(builder, loc, value);
+    Value input = load(builder, loc, handle(builder, loc, ctx, control));
+    // IEEE 1801-2018 9.8 (upf.txt:14954-14970) uses the previous
+    // transparent value while latched. Unknown control corrupts both the
+    // output and the saved value. An omitted isolation supply does not
+    // introduce a power condition (6.45, upf.txt:10229-10235).
+    // With data and control events in the same time slot, the saved value
+    // comes from the last transparent evaluation before assertion (6.45,
+    // upf.txt:10199). Unordered Active events can race as in an HDL latch
+    // (IEEE 1800-2023 4.7, lrm-2023.txt:3851-3859).
+    Value active = equalsLevel(builder, loc, input, domain.getIsolationHigh());
+    Value inactive =
+        equalsLevel(builder, loc, input, !domain.getIsolationHigh());
+    Value transparent =
+        logicSelect(builder, loc, inactive, data, corrupt(builder, loc, logic));
+    Value latchRef =
+        latch ? handle(builder, loc, ctx, *latch) : Value{};
+    Value clamp = latchRef
+                      ? load(builder, loc, latchRef)
+                      : logicConstant(builder, loc, logic, domain.getClamp());
+    Value result = logicSelect(builder, loc, active, clamp, transparent);
+    if (latchRef)
+      store(builder, loc, latchRef, result);
+    if (result.getType() != outputType)
+      result =
+          sim::SimPackedUnflattenOp::create(builder, loc, outputType, result);
+    return result;
+  }
   LogicalResult isolation(sim::SimFuncOp fn, upf::UPFDomainOp domain,
                           Descriptor control,
                           std::optional<unsigned> portWidth = {}) {
@@ -866,30 +907,10 @@ struct Lowering {
             "UPF isolation requires four-state packed outputs");
       if (failed(watch(fn, control)))
         return failure();
-      builder.setInsertionPoint(marker);
-      Value data = flatten(builder, marker.getLoc(), marker.getInput());
-      Value input =
-          load(builder, marker.getLoc(),
-               handle(builder, marker.getLoc(), fn.getArgument(0), control));
-      Value active = equalsLevel(builder, marker.getLoc(), input,
-                                 domain.getIsolationHigh());
-      Value inactive = equalsLevel(builder, marker.getLoc(), input,
-                                   !domain.getIsolationHigh());
-      data = logicSelect(builder, marker.getLoc(), inactive, data,
-                         corrupt(builder, marker.getLoc(), logic));
-      Value result = logicSelect(builder, marker.getLoc(), active,
-                                 logicConstant(builder, marker.getLoc(), logic,
-                                               domain.getClamp() != 0),
-                                 data);
-      if (result.getType() != outputType)
-        result = sim::SimPackedUnflattenOp::create(builder, marker.getLoc(),
-                                                   outputType, result);
-      marker.getInputMutable().assign(result);
+      marker.getInputMutable().assign(
+          isolateValue(fn, domain, control, marker, marker.getInput()));
       return success();
     }
-    // IEEE 1801-2018 9.8: an unknown isolation control corrupts the output,
-    // even when data equals the clamp. Explicit known-level tests avoid the
-    // equal-bit merging that an ordinary SystemVerilog conditional would use.
     if (failed(watch(fn, control)))
       return failure();
     SmallVector<Operation *> writes;
@@ -901,7 +922,7 @@ struct Lowering {
     if (writes.empty())
       return fn.emitError(
           "UPF isolation requires an explicit scalar output connection");
-    for (Operation *op : writes) {
+    for (auto [publication, op] : llvm::enumerate(writes)) {
       Value value;
       if (auto drive = dyn_cast<sim::SimDriverDriveOp>(op))
         value = drive.getValue();
@@ -918,24 +939,7 @@ struct Lowering {
       if (!logic || !supportedState(outputType))
         return op->emitError(
             "initial UPF isolation requires four-state packed outputs");
-      builder.setInsertionPoint(op);
-      value = flatten(builder, op->getLoc(), value);
-      Value input =
-          load(builder, op->getLoc(),
-               handle(builder, op->getLoc(), fn.getArgument(0), control));
-      Value active =
-          equalsLevel(builder, op->getLoc(), input, domain.getIsolationHigh());
-      Value inactive =
-          equalsLevel(builder, op->getLoc(), input, !domain.getIsolationHigh());
-      Value data = logicSelect(builder, op->getLoc(), inactive, value,
-                               corrupt(builder, op->getLoc(), logic));
-      Value result = logicSelect(
-          builder, op->getLoc(), active,
-          logicConstant(builder, op->getLoc(), logic, domain.getClamp() != 0),
-          data);
-      if (result.getType() != outputType)
-        result = sim::SimPackedUnflattenOp::create(builder, op->getLoc(),
-                                                   outputType, result);
+      Value result = isolateValue(fn, domain, control, op, value, publication);
       if (auto drive = dyn_cast<sim::SimDriverDriveOp>(op))
         drive.getValueMutable().assign(result);
       if (auto write = dyn_cast<sim::SimRefStoreOp>(op))

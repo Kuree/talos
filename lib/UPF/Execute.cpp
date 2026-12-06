@@ -61,6 +61,7 @@ struct IsolationEdit {
   std::string name, scope, top, control;
   std::optional<Location> location;
   bool high = true, diffSupplyOnly = true, useFunctionalEquivalence = true;
+  bool latchClamp = false;
   int64_t clamp = 0;
 };
 using StrategyEdit = std::variant<RetentionEdit, IsolationEdit>;
@@ -83,6 +84,7 @@ struct Domain {
   bool isolationHigh = true;
   bool isolationDiffSupplyOnly = true;
   bool isolationUseFunctionalEquivalence = true;
+  bool isolationLatchClamp = false;
   int64_t clamp = 0;
   bool primaryAssociated = false;
   std::optional<Location> location;
@@ -1016,6 +1018,7 @@ struct Session {
     dom.isolationTop = edit.top;
     dom.isolationHigh = edit.high;
     dom.clamp = edit.clamp;
+    dom.isolationLatchClamp = edit.latchClamp;
     dom.isolationDiffSupplyOnly = edit.diffSupplyOnly;
     dom.isolationUseFunctionalEquivalence = edit.useFunctionalEquivalence;
     return TCL_OK;
@@ -2527,8 +2530,10 @@ struct Session {
       if (!sense.empty() && sense != "high" && sense != "low")
         return error("isolation sense must be high or low");
       StringRef clamp = value(opts, "-clamp_value");
-      if (clamp != "0" && clamp != "1")
-        return error("initial isolation clamp must be 0 or 1");
+      // IEEE 1801-2018 6.45 (upf.txt:10190-10201) allows a latch clamp
+      // independently of the supported constant-valued clamps.
+      if (clamp != "0" && clamp != "1" && clamp != "latch")
+        return error("isolation clamp must be 0, 1, or latch");
       IsolationEdit edit;
       edit.name = isolationName.str();
       edit.scope = scope;
@@ -2537,6 +2542,7 @@ struct Session {
       edit.control = std::move(isolation);
       edit.high = sense != "low";
       edit.clamp = clamp == "1";
+      edit.latchClamp = clamp == "latch";
       edit.diffSupplyOnly = diffSupplyOnly;
       edit.useFunctionalEquivalence = useFunctionalEquivalence;
       return distributeStrategy(dom->name, std::move(edit));
@@ -3423,7 +3429,8 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
         domain.isolationTop.empty()
             ? StringAttr{}
             : builder.getStringAttr(domain.isolationTop),
-        FlatSymbolRefAttr{}, domain.isolationUseFunctionalEquivalence);
+        FlatSymbolRefAttr{}, domain.isolationUseFunctionalEquivalence,
+        domain.isolationLatchClamp ? builder.getUnitAttr() : UnitAttr{});
   }
   session.emitSupplyEquivalences(builder, module.getLoc(),
                                  [&](const SupplyObject &supply) {
