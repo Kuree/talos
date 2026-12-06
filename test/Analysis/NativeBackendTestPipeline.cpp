@@ -63,6 +63,11 @@ struct NativeBackendTestPipelineOptions
       llvm::cl::desc("print one record per tier-1 fallback, as "
                      "--fallback-report does"),
       llvm::cl::init(false)};
+  Option<std::string> vpi{
+      *this, "vpi",
+      llvm::cl::desc("VPI mode the design is lowered and encoded for: off, "
+                     "read or full, as the driver's --vpi does"),
+      llvm::cl::init("off")};
   Option<std::string> stopAfter{
       *this, "stop-after",
       llvm::cl::desc("stop after 'lowering' (simulation IR with the backend "
@@ -147,6 +152,10 @@ void buildNativeBackendTestPipeline(
   // Spelled only when not the default, so existing pipelines are unchanged.
   std::string handoffs =
       options.activeHandoffs == "runtime" ? " eval-handoffs=false" : "";
+  if (options.vpi != "off" && options.vpi != "read" && options.vpi != "full")
+    llvm::report_fatal_error("test-talos-native-backend: unknown vpi '" +
+                             Twine(options.vpi) + "'");
+  std::string vpi = "vpi=" + options.vpi;
   StringRef stopAfter = options.stopAfter;
   if (!stopAfter.empty() && stopAfter != "lowering" && stopAfter != "graph" &&
       stopAfter != "materialize")
@@ -173,8 +182,8 @@ void buildNativeBackendTestPipeline(
   // build at that level, which represents Auto as Eval plus auto_requested
   // until the backend resolves it.
   std::string loweringAttributes = "schedule.native_scheduler = 1 : i32";
-  std::string lowering = "lower-talos-to-sim{opt-level=0 vpi=off "
-                         "static-specialization=off clocked-kernels=off "
+  std::string lowering = "lower-talos-to-sim{opt-level=0 " + vpi +
+                         " static-specialization=off clocked-kernels=off "
                          "early-symbol-dce=true" +
                          handoffs + "}";
   if (options.simOptLevel >= 0) {
@@ -186,8 +195,8 @@ void buildNativeBackendTestPipeline(
                   .str();
     lowering =
         "lower-talos-to-sim{opt-level=" + std::to_string(options.simOptLevel) +
-        " vpi=off static-specialization=" +
-        std::string(*mode == 3 ? "on" : "auto") +
+        " " + vpi +
+        " static-specialization=" + std::string(*mode == 3 ? "on" : "auto") +
         " clocked-kernels=" + options.clockedKernels +
         " early-symbol-dce=true" + handoffs + "}";
   }
@@ -199,11 +208,11 @@ void buildNativeBackendTestPipeline(
       "llvm.target_triple = \\\"x86_64-unknown-linux-gnu\\\"}\"}," +
       lowering + ",test-talos-set-module-attributes{attrs=\"{" +
       backendAttributes + "}\"}";
+  std::string graph = "talos-sim-build-compute-graph{" + vpi + "}";
   if (stopAfter == "graph") {
     pipeline += ",simulation.design(simulation.func("
-                "talos-sim-thread-process-cfg),"
-                "talos-sim-build-compute-graph,"
-                "talos-sim-verify-compute-graph)";
+                "talos-sim-thread-process-cfg)," +
+                graph + ",talos-sim-verify-compute-graph)";
   } else if (stopAfter.empty() && *mode == 1) {
     pipeline += ",talos-sim-insert-gc-polls,"
                 "convert-talos-sim-processes-to-llvm-coroutines";
@@ -213,15 +222,18 @@ void buildNativeBackendTestPipeline(
     // region rewrites.
     pipeline +=
         ",talos-sim-insert-gc-polls,"
-        "simulation.design(simulation.func(talos-sim-thread-process-cfg),"
-        "talos-sim-build-compute-graph,talos-sim-verify-compute-graph,"
+        "simulation.design(simulation.func(talos-sim-thread-process-cfg)," +
+        graph +
+        ",talos-sim-verify-compute-graph,"
         "talos-sim-materialize-compute-fusion{materialize-eval-bodies=true" +
-        std::string(handoffs.empty() ? "" : " handoff-bodies=false") + "},"
-        "talos-sim-build-compute-graph,"
-        "talos-sim-materialize-graph-regions,"
+        std::string(handoffs.empty() ? "" : " handoff-bodies=false") + "}," +
+        graph +
+        ",talos-sim-materialize-graph-regions,"
         "talos-sim-specialize-static-state-nba,"
         "talos-sim-plan-static-superstep),"
-        "encode-talos-sim-to-bytecode{vpi=off prune-native=true},"
+        "encode-talos-sim-to-bytecode{" +
+        vpi +
+        " prune-native=true},"
         "simulation.design(talos-sim-optimize-native-regions),";
     pipeline += stopAfter.empty()
                     ? std::string("convert-talos-sim-processes-to-llvm-"
