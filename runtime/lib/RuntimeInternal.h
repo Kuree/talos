@@ -3686,8 +3686,9 @@ struct talos_rt_context {
   uint64_t vpiGateFunctionCount = 0;
   std::unique_ptr<VPIGateDelayState> vpiGateDelays;
   // A native plan that cannot run one actor on bytecode by itself leaves for
-  // the runtime scheduler at its next boundary (talos_rt_v1_scheduler_run_aot).
-  bool nativeScheduleDeoptRequested = false;
+  // the runtime scheduler at its next boundary (talos_rt_v1_scheduler_run_aot,
+  // which reads it without the lock it is stored under).
+  std::atomic<bool> nativeScheduleDeoptRequested{false};
   talos_rt_context();
   ~talos_rt_context();
 };

@@ -3935,14 +3935,15 @@ retryNativeSchedule:;
     }
   }
   // A requested deoptimization (VPIGateDelays.cpp) leaves the plan here,
-  // from the entry, a checkpoint or a transient handoff alike.
-  {
-    ContextMutexLock lock(context);
-    if (context->nativeScheduleDeoptRequested) {
+  // from the entry, a checkpoint or a transient handoff alike. The request is
+  // stored under the context lock, which the deoptimization takes.
+  if (context->nativeScheduleDeoptRequested.load(std::memory_order_relaxed)) {
+    {
+      ContextMutexLock lock(context);
       context->nativeScheduleRunning = false;
-      status = TALOS_RT_TIER_UNAVAILABLE;
-      goto deoptimizeNativeSchedule;
     }
+    status = TALOS_RT_TIER_UNAVAILABLE;
+    goto deoptimizeNativeSchedule;
   }
   {
     if (context->nativeStateSharingAllowed && !context->stateValue.shared()) {
@@ -4417,7 +4418,8 @@ deoptimizeNativeSchedule:
       }
     }
     context->nativeScheduleDeoptimized = true;
-    context->nativeScheduleDeoptRequested = false;
+    context->nativeScheduleDeoptRequested.store(false,
+                                                std::memory_order_relaxed);
     talos_rt_owner_revocation_refresh_unlocked(context, "deoptimize");
     refreshStateSlowRootsUnlocked(context);
     invalidateNativeStaticSpecializationFastUnlocked(context);
@@ -4636,9 +4638,9 @@ static void disturbNativeScheduleUnlocked(talos_rt_context *context,
 
 void talos_rt_request_native_deopt_unlocked(talos_rt_context *context) {
   if (!context->nativeSchedulePlan || context->nativeScheduleDeoptimized ||
-      context->nativeScheduleDeoptRequested)
+      context->nativeScheduleDeoptRequested.load(std::memory_order_relaxed))
     return;
-  context->nativeScheduleDeoptRequested = true;
+  context->nativeScheduleDeoptRequested.store(true, std::memory_order_relaxed);
   // The plan returns at its next runtime boundary; run_aot then
   // deoptimizes instead of handing back.
   disturbNativeScheduleUnlocked(context);

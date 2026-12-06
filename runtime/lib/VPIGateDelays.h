@@ -2,12 +2,10 @@
 #ifndef TALOS_RUNTIME_LIB_VPIGATEDELAYS_H
 #define TALOS_RUNTIME_LIB_VPIGATEDELAYS_H
 
-#include "talos/Runtime/Runtime.h"
+#include "RuntimeInternal.h"
 
 #include <array>
 #include <cstdint>
-
-struct ScheduledProcess;
 
 // Give VPI-writable gate `codeUnit`, which has no delay cells, the rise, fall
 // and turn-off delays VPI set (IEEE 1800-2023 38.32), and move the processes
@@ -17,18 +15,31 @@ talos_rt_vpi_gate_set_delays_unlocked(talos_rt_context *context,
                                       uint64_t codeUnit,
                                       const std::array<uint64_t, 3> &delays);
 // Move a process just scheduled, or just bound to its AOT actor slot, to
-// bytecode when its body drives a gate VPI gave delays.
+// bytecode when its body drives a gate VPI gave delays. Until VPI gives one
+// delays, the scheduler pays a load.
 talos_rt_status
+talos_rt_vpi_gate_bind_moved_process_unlocked(talos_rt_context *context,
+                                              ScheduledProcess &scheduled);
+inline talos_rt_status
 talos_rt_vpi_gate_bind_process_unlocked(talos_rt_context *context,
-                                        ScheduledProcess &scheduled);
+                                        ScheduledProcess &scheduled) {
+  return context->vpiGateDelays
+             ? talos_rt_vpi_gate_bind_moved_process_unlocked(context, scheduled)
+             : TALOS_RT_OK;
+}
 // Deoptimize an installed native plan whose code drives a gate VPI gave
 // delays and that cannot hand single owners to their source processes.
 void talos_rt_vpi_gate_route_unlocked(talos_rt_context *context);
 // Whether a moved AOT actor writes `root`, or has an unknown footprint: the
 // owners that run it stay on their source route.
-bool talos_rt_vpi_gate_root_written(const talos_rt_context *context,
-                                    uint32_t root);
-bool talos_rt_vpi_gate_unscoped_writer(const talos_rt_context *context);
+inline bool talos_rt_vpi_gate_root_written(const talos_rt_context *context,
+                                           uint32_t root) {
+  return context->vpiGateDelays &&
+         context->vpiGateDelays->writtenRoots.count(root);
+}
+inline bool talos_rt_vpi_gate_unscoped_writer(const talos_rt_context *context) {
+  return context->vpiGateDelays && context->vpiGateDelays->unscopedWriter;
+}
 // Under signal diagnostics, name the route a delay write to a gate takes:
 // runtime (no native plan), pin (no plan code drives a gate, so moving its
 // processes is enough), per-owner (the plan transfers the owners that run

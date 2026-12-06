@@ -111,21 +111,9 @@ bool routesSingleActors(const talos_rt_context *context) {
 
 } // namespace
 
-bool talos_rt_vpi_gate_root_written(const talos_rt_context *context,
-                                    uint32_t root) {
-  return context->vpiGateDelays &&
-         context->vpiGateDelays->writtenRoots.count(root);
-}
-
-bool talos_rt_vpi_gate_unscoped_writer(const talos_rt_context *context) {
-  return context->vpiGateDelays && context->vpiGateDelays->unscopedWriter;
-}
-
 talos_rt_status
-talos_rt_vpi_gate_bind_process_unlocked(talos_rt_context *context,
-                                        ScheduledProcess &scheduled) {
-  if (!context->vpiGateDelays)
-    return TALOS_RT_OK;
+talos_rt_vpi_gate_bind_moved_process_unlocked(talos_rt_context *context,
+                                              ScheduledProcess &scheduled) {
   const talos_rt_process_instance_v1 *body = processBody(context, scheduled);
   if (!movedToBytecode(context, body))
     return TALOS_RT_OK;
@@ -233,7 +221,8 @@ talos_rt_vpi_gate_set_delays_unlocked(talos_rt_context *context,
     for (ScheduledProcess &scheduled : context->scheduledProcesses)
       if (scheduled.instance)
         if (talos_rt_status status =
-                talos_rt_vpi_gate_bind_process_unlocked(context, scheduled);
+                talos_rt_vpi_gate_bind_moved_process_unlocked(context,
+                                                              scheduled);
             status != TALOS_RT_OK)
           return status;
   talos_rt_vpi_gate_route_unlocked(context);
