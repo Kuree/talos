@@ -66,7 +66,6 @@ public:
   /// The words that cover [bitOffset, bitOffset + bitWidth); empty (begin ==
   /// end) for no bits.
   static WordRange wordsOfBits(uint64_t bitOffset, uint64_t bitWidth);
-  size_t footprintCount() const { return offsets.size() - 1; }
 
   /// The footprints of the generated writers the runtime calls: each
   /// actor's entries by slot and the NBA commit. Any other generated entry,
@@ -100,28 +99,28 @@ public:
   /// resume(), which nests with the writers' starts and ends. Returns the
   /// writers suspended before, for resume().
   struct Suspension {
-    size_t live;
+    size_t suspended;
     uint32_t untracked;
   };
   Suspension suspend(bool separated) {
     if (separated) {
-      for (size_t index = live; index != running.size(); ++index)
+      for (size_t index = suspended; index != running.size(); ++index)
         mark(running[index]);
       if (untracked != untrackedSuspended)
         stale |= open;
     }
-    Suspension previous{live, untrackedSuspended};
-    live = running.size();
+    Suspension previous{suspended, untrackedSuspended};
+    suspended = running.size();
     untrackedSuspended = untracked;
     return previous;
   }
   void resume(Suspension previous) {
-    live = previous.live;
+    suspended = previous.suspended;
     untrackedSuspended = previous.untracked;
   }
   /// Some running writer is not suspended.
   bool runningUnsuspended() const {
-    return live != running.size() || untrackedSuspended != untracked;
+    return suspended != running.size() || untrackedSuspended != untracked;
   }
   /// A writer with `footprint` ran while the planes were apart.
   void mark(Footprint footprint);
@@ -132,7 +131,6 @@ public:
   void invalidate() { stale |= otherwise; }
   /// The canonical planes equal the generated planes.
   void synchronized();
-  bool wholeImportPending() const { return stale != 0; }
 
   /// Brings `value` and `unknown` current from the generated planes of
   /// `bitCount` bits it tracks (`nativeUnknown` null for two-state planes),
@@ -173,8 +171,8 @@ private:
   std::vector<Footprint> pending;
   std::vector<WordRange> marked;
   std::vector<Footprint> running;
-  /// running[0, live) are suspended.
-  size_t live = 0;
+  /// running[0, suspended) are suspended.
+  size_t suspended = 0;
   /// Writers started while the planes were one image; the first
   /// `untrackedSuspended` of them are suspended.
   uint32_t untracked = 0;

@@ -133,7 +133,7 @@ uint64_t NativeRangeSync::import(CanonicalPlane &value, CanonicalPlane &unknown,
                                  const uint8_t *nativeValue,
                                  const uint8_t *nativeUnknown) {
   uint64_t before = counts.copiedWords;
-  auto first = running.begin() + static_cast<std::ptrdiff_t>(live);
+  auto first = running.begin() + static_cast<std::ptrdiff_t>(suspended);
   if (untracked != untrackedSuspended ||
       std::find(first, running.end(), whole) != running.end())
     stale |= open;
