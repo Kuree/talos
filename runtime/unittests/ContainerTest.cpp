@@ -1795,6 +1795,70 @@ TEST_F(ManagedValueTest,
   EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &arrayRoot), TALOS_RT_OK);
 }
 
+// IEEE 1800-2023 7.9.4–7.9.5 (LRM lines 10380–10381 and 10396–10397)
+// require the extrema. Once known, these queries can follow insertions
+// without materializing an ordered index for all keys.
+TEST_F(ManagedValueTest, AssociativeExtremaSurviveInsertionsWithoutSorting) {
+  ASSERT_EQ(talos_rt_v1_gc_set_threshold(context, UINT64_MAX), TALOS_RT_OK);
+  talos_rt_object_v1 *array = nullptr;
+  ASSERT_EQ(talos_rt_v1_assoc_create(lane, &wordElement,
+                                     TALOS_RT_ASSOC_KEY_SIGNED, 16, &array),
+            TALOS_RT_OK);
+  talos_rt_gc_root_v1 root{};
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &root, &array), TALOS_RT_OK);
+
+  auto insert = [&](int16_t index) {
+    talos_rt_assoc_key_v1 key{TALOS_RT_ASSOC_KEY_SIGNED,      0,   16,
+                              {static_cast<uint16_t>(index)}, {0}, 0};
+    uint64_t value = 0;
+    ASSERT_EQ(talos_rt_v1_assoc_write(lane, array, &key, &value, nullptr),
+              TALOS_RT_OK);
+  };
+  auto expectEnds = [&](int16_t first, int16_t last) {
+    talos_rt_assoc_key_v1 cursor{};
+    uint32_t success = 0;
+    ASSERT_EQ(talos_rt_v1_assoc_first(lane, array, &cursor, &success),
+              TALOS_RT_OK);
+    ASSERT_EQ(success, 1u);
+    EXPECT_EQ(static_cast<int16_t>(cursor.value), first);
+    ASSERT_EQ(talos_rt_v1_assoc_last(lane, array, &cursor, &success),
+              TALOS_RT_OK);
+    ASSERT_EQ(success, 1u);
+    EXPECT_EQ(static_cast<int16_t>(cursor.value), last);
+  };
+  insert(-2);
+  insert(9);
+  expectEnds(-2, 9);
+
+  for (int16_t i = 10; i < 100; ++i)
+    insert(i);
+  insert(-400);
+  insert(32767);
+
+  auto expectNoAllocation = [&](int16_t first, int16_t last) {
+    talos_rt_gc_statistics_v1 before{};
+    ASSERT_EQ(talos_rt_v1_gc_statistics(context, &before), TALOS_RT_OK);
+    expectEnds(first, last);
+    talos_rt_gc_statistics_v1 after{};
+    ASSERT_EQ(talos_rt_v1_gc_statistics(context, &after), TALOS_RT_OK);
+    EXPECT_EQ(after.live_objects, before.live_objects);
+  };
+  expectNoAllocation(-400, 32767);
+
+  talos_rt_assoc_key_v1 cursor{TALOS_RT_ASSOC_KEY_SIGNED,     0,   16,
+                               {static_cast<uint16_t>(-400)}, {0}, 0};
+  uint32_t success = 0;
+  ASSERT_EQ(talos_rt_v1_assoc_next(lane, array, &cursor, &success),
+            TALOS_RT_OK);
+  ASSERT_EQ(success, 1u);
+  EXPECT_EQ(static_cast<int16_t>(cursor.value), -2);
+
+  cursor.value = static_cast<uint16_t>(-400);
+  ASSERT_EQ(talos_rt_v1_assoc_delete(array, &cursor), TALOS_RT_OK);
+  expectNoAllocation(-2, 32767);
+  EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &root), TALOS_RT_OK);
+}
+
 TEST_F(ManagedValueTest,
        WideIntegralAssociativeKeysPreserveBitsAndSignedOrder) {
   constexpr uint64_t width = 129;

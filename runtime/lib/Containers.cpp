@@ -3753,9 +3753,48 @@ std::optional<uint64_t> findAssocSlot(const ContainerHeader &header,
   return std::nullopt;
 }
 
-talos_rt_status insertAssocCandidate(const ContainerHeader &header,
-                                     uint8_t *data, uint64_t dataSize,
-                                     std::vector<uint8_t> &candidate) {
+// Extrema are cached in the backing buffer so other kinds of containers keep
+// their existing storage layout. Slot positions move with Robin Hood probing.
+constexpr uint64_t noAssocEndpoint = UINT64_MAX;
+struct AssocEndpoints {
+  // An unknown endpoint stays unset until queried or after it is deleted.
+  uint64_t first = noAssocEndpoint;
+  uint64_t last = noAssocEndpoint;
+};
+
+static AssocEndpoints *assocEndpoints(const ContainerHeader &header,
+                                      uint8_t *data, uint64_t size) {
+  uint64_t slotBytes;
+  if (!multiplyFits(header.capacity, assocSlotStride(header.element),
+                    slotBytes) ||
+      slotBytes > size || size - slotBytes < sizeof(AssocEndpoints))
+    return nullptr;
+  return reinterpret_cast<AssocEndpoints *>(data + slotBytes);
+}
+
+struct AssocEndpointTracking {
+  AssocEndpoints indices;
+  bool incomingFirst = false;
+  bool incomingLast = false;
+
+  void place(uint64_t index) {
+    auto update = [&](uint64_t &endpoint, bool &incoming) {
+      bool displaced = endpoint == index;
+      if (incoming)
+        endpoint = index;
+      else if (displaced)
+        endpoint = noAssocEndpoint;
+      incoming = displaced;
+    };
+    update(indices.first, incomingFirst);
+    update(indices.last, incomingLast);
+  }
+};
+
+talos_rt_status
+insertAssocCandidate(const ContainerHeader &header, uint8_t *data,
+                     uint64_t dataSize, std::vector<uint8_t> &candidate,
+                     AssocEndpointTracking *tracking = nullptr) {
   uint64_t stride = assocSlotStride(header.element);
   if (candidate.size() != stride || dataSize < header.capacity * stride)
     return TALOS_RT_INVALID_HANDLE;
@@ -3766,10 +3805,14 @@ talos_rt_status insertAssocCandidate(const ContainerHeader &header,
     uint8_t *address = data + index * stride;
     auto *slot = reinterpret_cast<AssocSlot *>(address);
     if (slot->hash == emptyAssocHash) {
+      if (tracking)
+        tracking->place(index);
       std::memcpy(address, candidate.data(), static_cast<size_t>(stride));
       return TALOS_RT_OK;
     }
     if (slot->distance < incoming->distance) {
+      if (tracking)
+        tracking->place(index);
       for (uint64_t byte = 0; byte != stride; ++byte)
         std::swap(address[byte], candidate[byte]);
       incoming = reinterpret_cast<AssocSlot *>(candidate.data());
@@ -3802,7 +3845,12 @@ talos_rt_status ensureAssocCapacity(talos_rt_gc_lane_v1 *lane,
       return TALOS_RT_OUT_OF_RESOURCES;
     uint64_t stride = assocSlotStride(snapshot.element);
     talos_rt_object_v1 *replacement = nullptr;
-    status = allocateBuffer(lane, capacity, stride, &replacement);
+    uint64_t slotBytes;
+    if (!multiplyFits(capacity, stride, slotBytes) ||
+        slotBytes > UINT64_MAX - sizeof(AssocEndpoints))
+      return TALOS_RT_OUT_OF_RESOURCES;
+    status = allocateBuffer(lane, 1, slotBytes + sizeof(AssocEndpoints),
+                            &replacement);
     if (status != TALOS_RT_OK)
       return status;
     ScopedManagedRoot replacementRoot(lane, &replacement);
@@ -3837,12 +3885,23 @@ talos_rt_status ensureAssocCapacity(talos_rt_gc_lane_v1 *lane,
           talos_rt_status rehash =
               accessBuffer(publish->replacement, [&](uint8_t *destination,
                                                      uint64_t destinationSize) {
+                AssocEndpoints *newEndpoints = assocEndpoints(
+                    replacementHeader, destination, destinationSize);
+                if (!newEndpoints)
+                  return TALOS_RT_INVALID_HANDLE;
+                *newEndpoints = {};
                 if (!header->buffer)
                   return TALOS_RT_OK;
                 return accessBuffer(header->buffer, [&](uint8_t *source,
                                                         uint64_t sourceSize) {
-                  if (sourceSize < header->capacity * stride)
+                  const AssocEndpoints *oldEndpoints =
+                      assocEndpoints(*header, source, sourceSize);
+                  if (!oldEndpoints)
                     return TALOS_RT_INVALID_HANDLE;
+                  AssocEndpointTracking tracking;
+                  bool trackEndpoints =
+                      oldEndpoints->first != noAssocEndpoint ||
+                      oldEndpoints->last != noAssocEndpoint;
                   for (uint64_t index = 0; index != header->capacity; ++index) {
                     uint8_t *address = source + index * stride;
                     auto *slot = reinterpret_cast<AssocSlot *>(address);
@@ -3850,12 +3909,16 @@ talos_rt_status ensureAssocCapacity(talos_rt_gc_lane_v1 *lane,
                       continue;
                     std::memcpy(publish->candidate->data(), address,
                                 static_cast<size_t>(stride));
+                    tracking.incomingFirst = oldEndpoints->first == index;
+                    tracking.incomingLast = oldEndpoints->last == index;
                     talos_rt_status inserted = insertAssocCandidate(
                         replacementHeader, destination, destinationSize,
-                        *publish->candidate);
+                        *publish->candidate,
+                        trackEndpoints ? &tracking : nullptr);
                     if (inserted != TALOS_RT_OK)
                       return inserted;
                   }
+                  *newEndpoints = tracking.indices;
                   return TALOS_RT_OK;
                 });
               });
@@ -6902,6 +6965,11 @@ talos_rt_v1_assoc_read_checked(talos_rt_object_v1 *array,
   return talos_rt_v1_assoc_read(array, key, outValue, outUnknown, outPresent);
 }
 
+static talos_rt_status compareAssocSlotWithKey(const ContainerHeader &header,
+                                               const AssocSlot &slot,
+                                               const NormalizedAssocKey &key,
+                                               int &comparison);
+
 extern "C" talos_rt_status
 talos_rt_v1_assoc_write(talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *array,
                         const talos_rt_assoc_key_v1 *key, const void *value,
@@ -7023,9 +7091,48 @@ talos_rt_v1_assoc_write(talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *array,
                    !reinterpret_cast<AssocSlot *>(write->candidate->data())
                         ->object))
                 return TALOS_RT_INVALID_LIFECYCLE;
+              AssocEndpoints *endpoints = assocEndpoints(*header, data, size);
+              if (!endpoints)
+                return TALOS_RT_INVALID_HANDLE;
+              bool trackEndpoints = endpoints->first != noAssocEndpoint ||
+                                    endpoints->last != noAssocEndpoint;
+              AssocEndpointTracking tracking{*endpoints};
+              auto compareEndpoint = [&](uint64_t index, int &result) {
+                if (index >= header->capacity)
+                  return TALOS_RT_INVALID_HANDLE;
+                const auto *slot =
+                    reinterpret_cast<const AssocSlot *>(data + index * stride);
+                return compareAssocSlotWithKey(*header, *slot, write->key,
+                                               result);
+              };
+              if (endpoints->first != noAssocEndpoint) {
+                int comparison;
+                talos_rt_status status =
+                    compareEndpoint(endpoints->first, comparison);
+                if (status != TALOS_RT_OK)
+                  return status;
+                if (comparison > 0) {
+                  tracking.indices.first = noAssocEndpoint;
+                  tracking.incomingFirst = true;
+                }
+              }
+              if (endpoints->last != noAssocEndpoint) {
+                int comparison;
+                talos_rt_status status =
+                    compareEndpoint(endpoints->last, comparison);
+                if (status != TALOS_RT_OK)
+                  return status;
+                if (comparison < 0) {
+                  tracking.indices.last = noAssocEndpoint;
+                  tracking.incomingLast = true;
+                }
+              }
               talos_rt_status inserted =
-                  insertAssocCandidate(*header, data, size, *write->candidate);
+                  insertAssocCandidate(*header, data, size, *write->candidate,
+                                       trackEndpoints ? &tracking : nullptr);
               if (inserted == TALOS_RT_OK) {
+                if (trackEndpoints)
+                  *endpoints = tracking.indices;
                 ++header->size;
                 write->inserted = true;
               }
@@ -7316,6 +7423,13 @@ talos_rt_v1_assoc_delete(talos_rt_object_v1 *array,
                   remove->key, data + valueOffset);
               if (references != TALOS_RT_OK)
                 return references;
+              AssocEndpoints *endpoints = assocEndpoints(*header, data, size);
+              if (!endpoints)
+                return TALOS_RT_INVALID_HANDLE;
+              if (endpoints->first == *found)
+                endpoints->first = noAssocEndpoint;
+              if (endpoints->last == *found)
+                endpoints->last = noAssocEndpoint;
               uint64_t current = *found;
               uint64_t next = (current + 1) & (header->capacity - 1);
               while (true) {
@@ -7328,6 +7442,10 @@ talos_rt_v1_assoc_delete(talos_rt_object_v1 *array,
                 auto *moved =
                     reinterpret_cast<AssocSlot *>(data + current * stride);
                 --moved->distance;
+                if (endpoints->first == next)
+                  endpoints->first = current;
+                if (endpoints->last == next)
+                  endpoints->last = current;
                 current = next;
                 next = (next + 1) & (header->capacity - 1);
               }
@@ -7794,6 +7912,144 @@ talos::runtime_detail::ensureAssocOrderedWithoutSafepoint(
                                 allocateOrderBufferWithoutSafepoint);
 }
 
+static talos_rt_status storeAssocTraversalKey(const ContainerHeader &header,
+                                              const AssocSlot &slot,
+                                              talos_rt_assoc_key_v1 &key,
+                                              uint32_t &success) {
+  key.kind = header.keyKind;
+  key.reserved = 0;
+  key.width = header.keyWidth;
+  if (header.keyKind == TALOS_RT_ASSOC_KEY_ELEMENT) {
+    std::vector<uint8_t> stored;
+    talos_rt_assoc_key_v1 storedKey;
+    talos_rt_status read = readAssocKeyBox(slot.object, stored, storedKey);
+    if (read != TALOS_RT_OK)
+      return read;
+    if (!key.value_data)
+      return TALOS_RT_INVALID_ARGUMENT;
+    size_t size =
+        static_cast<size_t>(header.associativeKey.element->value_size);
+    std::memcpy(key.value_data, storedKey.value_data, size);
+    if (key.unknown_data) {
+      if (storedKey.unknown_data)
+        std::memcpy(key.unknown_data, storedKey.unknown_data, size);
+      else
+        std::memset(key.unknown_data, 0, size);
+    }
+    key.string = 0;
+  } else if (header.keyKind == TALOS_RT_ASSOC_KEY_STRING) {
+    key.string = slot.string;
+  } else if (header.keyKind == TALOS_RT_ASSOC_KEY_CLASS ||
+             header.keyKind == TALOS_RT_ASSOC_KEY_WILDCARD) {
+    key.value = 0;
+    key.object = slot.object;
+    key.unknown = 0;
+    key.string = 0;
+  } else {
+    if (header.keyWidth > 64 && !key.value_data)
+      return TALOS_RT_INVALID_ARGUMENT;
+    if (header.keyWidth <= 64) {
+      key.value = slot.integral;
+      key.unknown = 0;
+    } else {
+      StringView stored;
+      talos_rt_status read = readIntegralSlot(header, slot, stored);
+      if (read != TALOS_RT_OK)
+        return read;
+      std::memcpy(key.value_data, stored.bytes,
+                  static_cast<size_t>(stored.size));
+      if (key.unknown_data)
+        std::memset(key.unknown_data, 0, static_cast<size_t>(stored.size));
+    }
+    key.string = 0;
+  }
+  success = 1;
+  return TALOS_RT_OK;
+}
+
+static talos_rt_status loadAssocEndpointKey(const ContainerHeader &header,
+                                            const AssocSlot &slot,
+                                            NormalizedAssocKey &key) {
+  if (header.keyKind == TALOS_RT_ASSOC_KEY_STRING) {
+    key.string = slot.string;
+    return TALOS_RT_OK;
+  }
+  if (header.keyKind == TALOS_RT_ASSOC_KEY_ELEMENT ||
+      header.keyKind == TALOS_RT_ASSOC_KEY_WILDCARD || header.keyWidth > 64) {
+    key.wideIntegral.clear();
+    TALOS_RT_TRY {
+      return serializeStoredAssocKey(header, slot, key.wideIntegral, 0);
+    }
+    TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+  }
+  key.integral = slot.integral;
+  return TALOS_RT_OK;
+}
+
+// IEEE 1800-2023 7.9.4–7.9.5 (LRM lines 10380–10381 and 10396–10397)
+// require only the smallest or largest index. Scan the table when an
+// endpoint is queried for the first time or after its slot was deleted.
+static talos_rt_status readAssocEndpoint(talos_rt_object_v1 *array,
+                                         talos_rt_assoc_key_v1 &key,
+                                         uint32_t &success, int direction) {
+  struct Query {
+    talos_rt_assoc_key_v1 *key;
+    uint32_t *success;
+    int direction;
+  } query{&key, &success, direction};
+  return talos_rt_managed_object_access(
+      array, TALOS_RT_MANAGED_CONTAINER,
+      [](void *opaque, uint8_t *object, uint64_t extent) -> talos_rt_status {
+        if (extent != sizeof(ContainerHeader))
+          return TALOS_RT_INVALID_HANDLE;
+        auto *query = static_cast<Query *>(opaque);
+        auto *header = reinterpret_cast<ContainerHeader *>(object);
+        if (header->size == 0)
+          return TALOS_RT_OK;
+        return accessBuffer(header->buffer, [&](uint8_t *data, uint64_t size) {
+          AssocEndpoints *endpoints = assocEndpoints(*header, data, size);
+          if (!endpoints)
+            return TALOS_RT_INVALID_HANDLE;
+          uint64_t stride = assocSlotStride(header->element);
+          auto slotAt = [&](uint64_t index) -> const AssocSlot & {
+            return *reinterpret_cast<const AssocSlot *>(data + index * stride);
+          };
+          bool first = query->direction > 0;
+          uint64_t &cached = first ? endpoints->first : endpoints->last;
+          if (cached == noAssocEndpoint) {
+            uint64_t best = noAssocEndpoint;
+            NormalizedAssocKey bestKey;
+            for (uint64_t index = 0; index < header->capacity; ++index) {
+              const AssocSlot &slot = slotAt(index);
+              if (slot.hash == emptyAssocHash)
+                continue;
+              if (best != noAssocEndpoint) {
+                int comparison;
+                talos_rt_status status =
+                    compareAssocSlotWithKey(*header, slot, bestKey, comparison);
+                if (status != TALOS_RT_OK)
+                  return status;
+                if (first ? comparison >= 0 : comparison <= 0)
+                  continue;
+              }
+              talos_rt_status status =
+                  loadAssocEndpointKey(*header, slot, bestKey);
+              if (status != TALOS_RT_OK)
+                return status;
+              best = index;
+            }
+            cached = best;
+          }
+          if (cached >= header->capacity ||
+              slotAt(cached).hash == emptyAssocHash)
+            return TALOS_RT_INVALID_HANDLE;
+          return storeAssocTraversalKey(*header, slotAt(cached), *query->key,
+                                        *query->success);
+        });
+      },
+      &query);
+}
+
 static talos_rt_status assocTraverse(talos_rt_gc_lane_v1 *lane,
                                      talos_rt_object_v1 *array,
                                      talos_rt_assoc_key_v1 *inoutKey,
@@ -7825,11 +8081,13 @@ static talos_rt_status assocTraverse(talos_rt_gc_lane_v1 *lane,
   ScopedManagedRoot ownerRoot(lane, &array);
   if (ownerRoot.getStatus() != TALOS_RT_OK)
     return ownerRoot.getStatus();
-  talos_rt_object_v1 *keyObject = endpoint ? nullptr : preflightKey.object;
+  if (endpoint)
+    return readAssocEndpoint(array, *inoutKey, *outSuccess, direction);
+  talos_rt_object_v1 *keyObject = preflightKey.object;
   ScopedManagedRoot keyObjectRoot(lane, &keyObject);
   if (keyObjectRoot.getStatus() != TALOS_RT_OK)
     return keyObjectRoot.getStatus();
-  talos_rt_string_v1 keyRootValue = endpoint ? 0 : preflightKey.string;
+  talos_rt_string_v1 keyRootValue = preflightKey.string;
   ScopedManagedWordRoot keyRoot(lane, &keyRootValue);
   if (keyRoot.getStatus() != TALOS_RT_OK)
     return keyRoot.getStatus();
@@ -7841,9 +8099,7 @@ static talos_rt_status assocTraverse(talos_rt_gc_lane_v1 *lane,
     const NormalizedAssocKey *current;
     uint32_t *success;
     int direction;
-    bool endpoint;
-  } traverse{inoutKey, endpoint ? nullptr : &preflightKey, outSuccess,
-             direction, endpoint};
+  } traverse{inoutKey, &preflightKey, outSuccess, direction};
   if (status == TALOS_RT_OK)
     status = talos_rt_managed_object_access(
         array, TALOS_RT_MANAGED_CONTAINER,
@@ -7862,42 +8118,33 @@ static talos_rt_status assocTraverse(talos_rt_gc_lane_v1 *lane,
             if (orderSize < header->size * sizeof(uint64_t))
               return TALOS_RT_INVALID_HANDLE;
             auto *indices = reinterpret_cast<uint64_t *>(orderData);
-            int64_t ordinal =
-                traverse->endpoint
-                    ? (traverse->direction > 0
-                           ? 0
-                           : static_cast<int64_t>(header->size - 1))
-                    : -1;
             return accessBuffer(header->buffer, [&](uint8_t *data,
                                                     uint64_t size) {
               if (size < header->capacity * stride)
                 return TALOS_RT_INVALID_HANDLE;
-              if (!traverse->endpoint) {
-                // IEEE 1800-2023 7.9.6–7.9.7 (LRM lines 10412–10415,
-                // 10445–10447) permit a starting index absent from the
-                // array. Search for the strict successor or predecessor in
-                // the same key order used to build the cache.
-                uint64_t low = 0;
-                uint64_t high = header->size;
-                while (low < high) {
-                  uint64_t middle = low + (high - low) / 2;
-                  auto *slot = reinterpret_cast<AssocSlot *>(
-                      data + indices[middle] * stride);
-                  int comparison = 0;
-                  talos_rt_status compared = compareAssocSlotWithKey(
-                      *header, *slot, *traverse->current, comparison);
-                  if (compared != TALOS_RT_OK)
-                    return compared;
-                  if (traverse->direction > 0 ? comparison <= 0
-                                              : comparison < 0)
-                    low = middle + 1;
-                  else
-                    high = middle;
-                }
-                ordinal = traverse->direction > 0
-                              ? static_cast<int64_t>(low)
-                              : static_cast<int64_t>(low) - 1;
+              // IEEE 1800-2023 7.9.6–7.9.7 (LRM lines 10412–10415,
+              // 10445–10447) permit a starting index absent from the
+              // array. Search for the strict successor or predecessor in
+              // the same key order used to build the cache.
+              uint64_t low = 0;
+              uint64_t high = header->size;
+              while (low < high) {
+                uint64_t middle = low + (high - low) / 2;
+                auto *slot = reinterpret_cast<AssocSlot *>(
+                    data + indices[middle] * stride);
+                int comparison = 0;
+                talos_rt_status compared = compareAssocSlotWithKey(
+                    *header, *slot, *traverse->current, comparison);
+                if (compared != TALOS_RT_OK)
+                  return compared;
+                if (traverse->direction > 0 ? comparison <= 0 : comparison < 0)
+                  low = middle + 1;
+                else
+                  high = middle;
               }
+              int64_t ordinal = traverse->direction > 0
+                                    ? static_cast<int64_t>(low)
+                                    : static_cast<int64_t>(low) - 1;
               if (ordinal < 0 || static_cast<uint64_t>(ordinal) >= header->size)
                 return TALOS_RT_OK;
               uint64_t slotIndex = indices[ordinal];
@@ -7907,60 +8154,8 @@ static talos_rt_status assocTraverse(talos_rt_gc_lane_v1 *lane,
                   reinterpret_cast<AssocSlot *>(data + slotIndex * stride);
               if (slot->hash == emptyAssocHash)
                 return TALOS_RT_INVALID_HANDLE;
-              traverse->key->kind = header->keyKind;
-              traverse->key->reserved = 0;
-              traverse->key->width = header->keyWidth;
-              if (header->keyKind == TALOS_RT_ASSOC_KEY_ELEMENT) {
-                std::vector<uint8_t> stored;
-                talos_rt_assoc_key_v1 storedKey;
-                talos_rt_status read =
-                    readAssocKeyBox(slot->object, stored, storedKey);
-                if (read != TALOS_RT_OK)
-                  return read;
-                if (!traverse->key->value_data)
-                  return TALOS_RT_INVALID_ARGUMENT;
-                size_t size = static_cast<size_t>(
-                    header->associativeKey.element->value_size);
-                std::memcpy(traverse->key->value_data, storedKey.value_data,
-                            size);
-                if (traverse->key->unknown_data) {
-                  if (storedKey.unknown_data)
-                    std::memcpy(traverse->key->unknown_data,
-                                storedKey.unknown_data, size);
-                  else
-                    std::memset(traverse->key->unknown_data, 0, size);
-                }
-                traverse->key->string = 0;
-              } else if (header->keyKind == TALOS_RT_ASSOC_KEY_STRING) {
-                traverse->key->string = slot->string;
-              } else if (header->keyKind == TALOS_RT_ASSOC_KEY_CLASS ||
-                         header->keyKind == TALOS_RT_ASSOC_KEY_WILDCARD) {
-                traverse->key->value = 0;
-                traverse->key->object = slot->object;
-                traverse->key->unknown = 0;
-                traverse->key->string = 0;
-              } else {
-                if (header->keyWidth > 64 && !traverse->key->value_data)
-                  return TALOS_RT_INVALID_ARGUMENT;
-                if (header->keyWidth <= 64) {
-                  traverse->key->value = slot->integral;
-                  traverse->key->unknown = 0;
-                } else {
-                  StringView stored;
-                  talos_rt_status read =
-                      readIntegralSlot(*header, *slot, stored);
-                  if (read != TALOS_RT_OK)
-                    return read;
-                  std::memcpy(traverse->key->value_data, stored.bytes,
-                              static_cast<size_t>(stored.size));
-                  if (traverse->key->unknown_data)
-                    std::memset(traverse->key->unknown_data, 0,
-                                static_cast<size_t>(stored.size));
-                }
-                traverse->key->string = 0;
-              }
-              *traverse->success = 1;
-              return TALOS_RT_OK;
+              return storeAssocTraversalKey(*header, *slot, *traverse->key,
+                                            *traverse->success);
             });
           });
         },
