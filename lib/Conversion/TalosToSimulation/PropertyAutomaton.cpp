@@ -1206,8 +1206,12 @@ static bool hasNestedTemporal(Operation *operation,
     return scanInstance(instance, active, [&](Operation *body) {
       return hasNestedTemporal(body, active);
     });
+  // A nested sequence strength is local to that branch. The automaton
+  // keeps its verdict separate until property composition (IEEE 1800-2023
+  // 16.12.4 and 16.12.15, LRM 28924–28928 and 29808–29816).
   if (isa<semantic::SVAbortAssertionExprOp,
-          semantic::SVConditionalAssertionExprOp>(operation))
+          semantic::SVConditionalAssertionExprOp,
+          semantic::SVStrongWeakAssertionExprOp>(operation))
     return true;
   if (auto unary = dyn_cast<semantic::SVUnaryAssertionExprOp>(operation);
       unary && unary.getOperatorKind() == SVAssertionUnaryOperator::Not)
