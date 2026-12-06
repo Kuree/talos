@@ -39,6 +39,11 @@ uint64_t read64(const uint8_t *p) {
   return value;
 }
 
+struct CoordinateState {
+  Z3_ast value = nullptr;
+  Z3_ast representation = nullptr;
+};
+
 struct Bits {
   Z3_ast value;
   unsigned width;
@@ -48,11 +53,15 @@ struct Bits {
   // A mixed active/frozen selection retains coordinates only on this guard.
   // Its other arm is IEEE state and must never decode a NaN/Inf placeholder.
   Z3_ast coordinateGuard = nullptr;
-  Z3_ast coordinateState = nullptr;
+  CoordinateState coordinateState{};
   // Exact IEEE widening preserves the numeric value used by integral casts.
   // Retain its original payload without assigning a promoted NaN payload.
   Z3_ast numericPayload = nullptr;
   unsigned numericWidth = 0;
+
+  Bits frozenCoordinateState() const {
+    return {coordinateState.value, width, true, coordinateState.representation};
+  }
 };
 
 class BitVectorFormula {
@@ -170,7 +179,7 @@ public:
                         : nullptr,
                     opcode == TALOS_RT_RANDOM_POS_V1 && input.width == width
                         ? input.coordinateState
-                        : nullptr};
+                        : CoordinateState{}};
         if (input.width == width && input.numericPayload) {
           result.numericPayload = input.numericPayload;
           result.numericWidth = input.numericWidth;
@@ -518,6 +527,12 @@ public:
                                           realSort(width))
                  : Z3_mk_fpa_to_fp_unsigned(context, rounding(), input.value,
                                             realSort(width));
+      CoordinateState coordinateState;
+      if (retainsCoordinate && input.coordinateState.value) {
+        coordinateState.value = resize(input.frozenCoordinateState(), width);
+        if (input.width == width)
+          coordinateState.representation = input.coordinateState.representation;
+      }
       Bits result{
           value,
           width,
@@ -525,9 +540,7 @@ public:
           input.real && input.width == width ? input.representation : nullptr,
           retainsCoordinate ? input.coordinate : nullptr,
           retainsCoordinate ? input.coordinateGuard : nullptr,
-          retainsCoordinate && input.coordinateState
-              ? resize({input.coordinateState, input.width, true}, width)
-              : nullptr};
+          coordinateState};
       if (retainsCoordinate) {
         result.numericPayload =
             input.representation ? input.representation : input.numericPayload;
@@ -1007,13 +1020,8 @@ public:
         // A frozen arm is IEEE state: compare it through the existing
         // coordinate-to-payload or IEEE paths on that guard only.
         auto active = [](Bits input) {
-          input.coordinateGuard = input.coordinateState = nullptr;
-          return input;
-        };
-        auto frozen = [](Bits input) {
-          input.value = input.coordinateState;
-          input.coordinate = input.coordinateGuard = input.coordinateState =
-              nullptr;
+          input.coordinateGuard = nullptr;
+          input.coordinateState = {};
           return input;
         };
         auto compare = [&](Bits a, Bits b) -> Z3_ast {
@@ -1021,13 +1029,13 @@ public:
           return result.value ? truth(result) : nullptr;
         };
         if (rhs.coordinateGuard) {
-          Z3_ast state = compare(active(lhs), frozen(rhs));
+          Z3_ast state = compare(active(lhs), rhs.frozenCoordinateState());
           if (!state)
             return {nullptr, width};
           predicate = Z3_mk_ite(context, rhs.coordinateGuard, predicate, state);
         }
         if (lhs.coordinateGuard) {
-          Z3_ast state = compare(frozen(lhs), rhs);
+          Z3_ast state = compare(lhs.frozenCoordinateState(), rhs);
           if (!state)
             return {nullptr, width};
           predicate = Z3_mk_ite(context, lhs.coordinateGuard, predicate, state);
@@ -1041,11 +1049,8 @@ public:
                 compareCoordinate(opcode, {lhs.coordinate, rankWidth},
                                   rhs.representation, lhs.width)) {
           if (lhs.coordinateGuard) {
-            Bits state = lhs;
-            state.value = lhs.coordinateState;
-            state.coordinate = state.coordinateGuard = state.coordinateState =
-                nullptr;
-            Bits frozen = realBinary(opcode, state, rhs, width);
+            Bits frozen =
+                realBinary(opcode, lhs.frozenCoordinateState(), rhs, width);
             if (!frozen.value)
               return {nullptr, width};
             predicate = Z3_mk_ite(context, lhs.coordinateGuard, predicate,
@@ -1075,11 +1080,8 @@ public:
                 compareCoordinate(reversed, {rhs.coordinate, rankWidth},
                                   lhs.representation, lhs.width)) {
           if (rhs.coordinateGuard) {
-            Bits state = rhs;
-            state.value = rhs.coordinateState;
-            state.coordinate = state.coordinateGuard = state.coordinateState =
-                nullptr;
-            Bits frozen = realBinary(opcode, lhs, state, width);
+            Bits frozen =
+                realBinary(opcode, lhs, rhs.frozenCoordinateState(), width);
             if (!frozen.value)
               return {nullptr, width};
             predicate = Z3_mk_ite(context, rhs.coordinateGuard, predicate,
@@ -1838,7 +1840,8 @@ compileRandomSamplerPlan(const uint8_t *program, size_t programSize,
               ? Z3_mk_ite(f.context, f.truth(condition), yes.coordinate,
                           no.coordinate)
               : nullptr;
-      Z3_ast coordinateGuard = nullptr, coordinateState = nullptr;
+      Z3_ast coordinateGuard = nullptr;
+      CoordinateState coordinateState;
       if (yes.real && yes.width == bits && no.width == bits &&
           (yes.coordinate || no.coordinate) &&
           (!yes.coordinate || !no.coordinate || sameCoordinates) &&
@@ -1856,16 +1859,31 @@ compileRandomSamplerPlan(const uint8_t *program, size_t programSize,
                  : input.coordinate    ? Z3_mk_true(f.context)
                                        : Z3_mk_false(f.context);
         };
-        auto state = [&](Bits input) {
-          return input.coordinateState ? input.coordinateState
-                 : input.coordinate
-                     ? Z3_mk_fpa_zero(f.context, f.realSort(bits), false)
-                     : input.value;
+        auto state = [](const Bits &input) -> CoordinateState {
+          if (input.coordinateState.value)
+            return input.coordinateState;
+          if (input.coordinate)
+            return {};
+          return {input.value, input.representation};
         };
         coordinateGuard =
             Z3_mk_ite(f.context, conditionValue, guard(yes), guard(no));
-        coordinateState =
-            Z3_mk_ite(f.context, conditionValue, state(yes), state(no));
+        // This value is read only when the coordinate guard is false. When
+        // only one arm can be frozen, retain its original payload so the
+        // comparison can recognize the capture and bind its cell endpoints.
+        CoordinateState yesState = state(yes), noState = state(no);
+        if (!yesState.value)
+          coordinateState = noState;
+        else if (!noState.value)
+          coordinateState = yesState;
+        else {
+          coordinateState.value =
+              Z3_mk_ite(f.context, conditionValue, yesState.value, noState.value);
+          if (yesState.representation && noState.representation)
+            coordinateState.representation =
+                Z3_mk_ite(f.context, conditionValue, yesState.representation,
+                           noState.representation);
+        }
       }
       Bits result{Z3_mk_ite(f.context, f.truth(condition), yesValue, noValue),
                   bits,
