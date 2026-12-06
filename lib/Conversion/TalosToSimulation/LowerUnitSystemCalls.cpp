@@ -33,9 +33,15 @@ bool needsExpressionHistoryDefault(Operation *expression) {
 uint64_t historyValidityID(uint64_t siteID) {
   return stableCodeUnitID((Twine(siteID) + ".$history_valid").str());
 }
+bool needsSampleClockObserver(semantic::SVSignalEventControlOp event) {
+  return event && llvm::any_of(getChildren(event), [](Operation *operand) {
+           return !isa<semantic::SVNamedValueExpressionOp>(operand);
+         });
+}
 } // namespace
 
-DictionaryAttr UnitLowering::getSignalCapture(Value value) {
+static DictionaryAttr getSampleCapture(sim::SimFuncOp function, Value value,
+                                       bool allowEvent) {
   auto argument = dyn_cast<BlockArgument>(value);
   if (!argument || argument.getOwner() != &function.getBody().front())
     return {};
@@ -49,9 +55,14 @@ DictionaryAttr UnitLowering::getSignalCapture(Value value) {
           : IntegerAttr{};
   if (!kind || !descriptor ||
       (kind.getValue() != sim::CaptureKind::Storage &&
-       kind.getValue() != sim::CaptureKind::Net))
+       kind.getValue() != sim::CaptureKind::Net &&
+       !(allowEvent && kind.getValue() == sim::CaptureKind::Event)))
     return {};
   return attrs;
+}
+
+DictionaryAttr UnitLowering::getSignalCapture(Value value) {
+  return getSampleCapture(function, value, /*allowEvent=*/false);
 }
 
 FailureOr<Value> UnitLowering::lowerAlternateClockSample(
@@ -70,6 +81,7 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
   Operation *clockCondition = nullptr;
   semantic::EdgeKind edge = semantic::EdgeKind::Change;
   StringAttr globalClockPath;
+  bool usesClockingEvent = false;
   if (event) {
     clockChildren = getChildren(event);
     size_t expectedClockChildren = event.getHasIff() ? 2 : 1;
@@ -84,50 +96,45 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
         clock->getAttrOfType<StringAttr>(clockingEventPathAttrName);
     auto frozenEdge =
         clock->getAttrOfType<semantic::EdgeKindAttr>(clockingEventEdgeAttrName);
+    usesClockingEvent = clock->hasAttr(clockingEventMonitorRequiredAttrName) ||
+                        clock->hasAttr(clockingEventListAttrName);
     if (!clock->hasAttr(clockingBlockEventAttrName) || !globalClockPath ||
-        !frozenEdge || clock->hasAttr(clockingEventHasIffAttrName) ||
-        clock->hasAttr(clockingEventListAttrName) ||
-        clock->hasAttr(clockingEventMonitorRequiredAttrName))
+        !frozenEdge ||
+        (!usesClockingEvent && clock->hasAttr(clockingEventHasIffAttrName)))
       return emitError(location)
                  << "global sampled values currently require one direct "
                     "global clock signal without iff",
              failure();
     edge = frozenEdge.getValue();
   }
-  auto clockNode =
-      clockExpression
-          ? dyn_cast<semantic::SVNamedValueExpressionOp>(clockExpression)
-          : semantic::SVNamedValueExpressionOp{};
+  const bool needsObserver = needsSampleClockObserver(event);
   auto gateNode =
       gateExpression
           ? dyn_cast<semantic::SVNamedValueExpressionOp>(gateExpression)
           : semantic::SVNamedValueExpressionOp{};
-  auto clockConditionNode =
-      clockCondition
-          ? dyn_cast<semantic::SVNamedValueExpressionOp>(clockCondition)
-          : semantic::SVNamedValueExpressionOp{};
-  if (!isAddressableExpression(expression) || (!globalClock && !clockNode) ||
-      (gateExpression && !gateNode) ||
-      (clockCondition && !clockConditionNode)) {
+  if (!isAddressableExpression(expression) || (gateExpression && !gateNode)) {
     emitError(location)
         << "clocked sampled values currently require direct named "
-           "packed source, gate, clock-iff condition, and clock signals";
+           "packed source and gate signals";
     return failure();
   }
 
   FailureOr<Value> source = lowerExpression(expression, true);
-  FailureOr<Value> watched =
-      globalClock
-          ? lowerReferencedValue(clock, globalClockPath.getValue(), true)
-          : lowerExpression(clockExpression, true);
+  FailureOr<Value> watched = failure();
+  if (!needsObserver)
+    watched =
+        globalClock
+            ? lowerReferencedValue(clock, globalClockPath.getValue(), true)
+            : lowerExpression(clockExpression, true);
   FailureOr<Value> gate = failure();
   FailureOr<Value> clockQualifier = failure();
   if (gateExpression)
     gate = lowerExpression(gateExpression, true);
-  if (clockCondition)
+  if (clockCondition && !needsObserver)
     clockQualifier = lowerExpression(clockCondition, true);
-  if (failed(source) || failed(watched) || (gateExpression && failed(gate)) ||
-      (clockCondition && failed(clockQualifier)))
+  if (failed(source) || (!needsObserver && failed(watched)) ||
+      (gateExpression && failed(gate)) ||
+      (clockCondition && !needsObserver && failed(clockQualifier)))
     return failure();
 
   auto elementType = [&](Value reference) -> Type {
@@ -138,31 +145,69 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
   Type sourceType = elementType(*source);
   Type gateType = gateExpression ? elementType(*gate) : Type{};
   Type clockConditionType =
-      clockCondition ? elementType(*clockQualifier) : Type{};
+      clockCondition && !needsObserver ? elementType(*clockQualifier) : Type{};
   auto isPackedCondition = [](Type type) {
     return type && isa<sim::LogicType, IntegerType>(type);
   };
   if (!sourceType || !sim::getPackedWidth(sourceType) ||
       (gateExpression && !isPackedCondition(gateType)) ||
-      (clockCondition && !isPackedCondition(clockConditionType))) {
+      (clockCondition && !needsObserver &&
+       !isPackedCondition(clockConditionType))) {
     emitError(location)
         << "clocked sampled values require packed source storage and "
            "packed gate and clock-iff conditions";
     return failure();
   }
 
+  if (usesClockingEvent && !isa<sim::EventType>((*watched).getType()))
+    return emitError(location) << "qualified global clock requires a resolved "
+                                 "clocking event descriptor",
+           failure();
   DictionaryAttr sourceAttrs = getSignalCapture(*source);
-  DictionaryAttr clockAttrs = getSignalCapture(*watched);
+  DictionaryAttr clockAttrs = needsObserver
+                                  ? DictionaryAttr{}
+                                  : getSampleCapture(function, *watched,
+                                                     usesClockingEvent);
   DictionaryAttr gateAttrs =
       gateExpression ? getSignalCapture(*gate) : DictionaryAttr{};
   DictionaryAttr clockConditionAttrs =
-      clockCondition ? getSignalCapture(*clockQualifier) : DictionaryAttr{};
-  if (!sourceAttrs || !clockAttrs || (gateExpression && !gateAttrs) ||
-      (clockCondition && !clockConditionAttrs)) {
+      clockCondition && !needsObserver ? getSignalCapture(*clockQualifier)
+                                       : DictionaryAttr{};
+  if (!sourceAttrs || (!needsObserver && !clockAttrs) ||
+      (gateExpression && !gateAttrs) ||
+      (clockCondition && !needsObserver && !clockConditionAttrs)) {
     emitError(location)
         << "clocked sampled values require statically descriptor-"
            "bound source, gate, clock-iff condition, and clock signals";
     return failure();
+  }
+
+  auto bindClock =
+      [&](Operation *operand) -> FailureOr<sim::SimObserverBindOp> {
+    FailureOr<Value> value = bindObserver(operand);
+    if (failed(value))
+      return failure();
+    auto binding = value->getDefiningOp<sim::SimObserverBindOp>();
+    if (!binding || llvm::any_of(binding.getValues(), [&](Value capture) {
+          return !getSignalCapture(capture);
+        }))
+      return emitError(getSemanticLocation(operand))
+                 << "sampled clock observer requires statically bound captures",
+             failure();
+    return binding;
+  };
+  sim::SimObserverBindOp primaryBinding, conditionBinding;
+  if (needsObserver) {
+    FailureOr<sim::SimObserverBindOp> primary = bindClock(clockExpression);
+    if (failed(primary))
+      return failure();
+    primaryBinding = *primary;
+    if (clockCondition) {
+      FailureOr<sim::SimObserverBindOp> condition = bindClock(clockCondition);
+      if (failed(condition))
+        return failure();
+      conditionBinding = *condition;
+    }
   }
 
   auto captureKey = [&](DictionaryAttr attrs) {
@@ -185,10 +230,17 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
       clockCondition ? clockConditionAttrs
                      : (gateExpression ? gateAttrs : DictionaryAttr{});
   DictionaryAttr updateGateAttrs =
-      clockCondition && gateExpression ? gateAttrs : DictionaryAttr{};
+      (clockCondition || needsObserver) && gateExpression ? gateAttrs
+                                                          : DictionaryAttr{};
+  std::string clockKey =
+      needsObserver
+          ? (Twine(primaryBinding.getEvaluator()) + "|" +
+             (conditionBinding ? Twine(conditionBinding.getEvaluator())
+                               : Twine("true"))).str()
+          : captureKey(clockAttrs);
   std::string key =
       (Twine(captureKey(sourceAttrs)) + "|" +
-       Twine(static_cast<uint32_t>(edge)) + "|" + captureKey(clockAttrs) +
+       Twine(static_cast<uint32_t>(edge)) + "|" + clockKey +
        "|condition:" +
        (suspendConditionAttrs ? Twine(captureKey(suspendConditionAttrs))
                               : Twine("true")) +
@@ -210,14 +262,29 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
 
     MLIRContext *context = function.getContext();
     Value processContext = function.getBody().front().getArgument(0);
-    SmallVector<Type> inputs{processContext.getType(), (*source).getType(),
-                             (*watched).getType()};
+    SmallVector<Type> inputs{processContext.getType(), (*source).getType()};
     SmallVector<DictionaryAttr> argumentAttrs{
-        captureMetadata(builder, sim::CaptureKind::Context), sourceAttrs,
-        clockAttrs};
+        captureMetadata(builder, sim::CaptureKind::Context), sourceAttrs};
+    auto addObserverInputs = [&](sim::SimObserverBindOp binding) {
+      unsigned start = inputs.size();
+      for (Value capture : binding.getValues()) {
+        inputs.push_back(capture.getType());
+        argumentAttrs.push_back(getSignalCapture(capture));
+      }
+      return start;
+    };
+    unsigned primaryStart = 0, conditionStart = 0;
+    if (needsObserver) {
+      primaryStart = addObserverInputs(primaryBinding);
+      if (conditionBinding)
+        conditionStart = addObserverInputs(conditionBinding);
+    } else {
+      inputs.push_back((*watched).getType());
+      argumentAttrs.push_back(clockAttrs);
+    }
     std::optional<unsigned> clockConditionArgument;
     std::optional<unsigned> gateArgument;
-    if (clockCondition) {
+    if (clockCondition && !needsObserver) {
       clockConditionArgument = inputs.size();
       inputs.push_back((*clockQualifier).getType());
       argumentAttrs.push_back(clockConditionAttrs);
@@ -271,7 +338,49 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
     // while the independent $past gate controls the history update below.
     std::optional<unsigned> suspendConditionArgument =
         clockConditionArgument ? clockConditionArgument : gateArgument;
-    if (suspendConditionArgument)
+    if (needsObserver) {
+      // IEEE 1800-2023 9.4.2 (LRM 14690–14699) allows the expression
+      // itself to be the edge primary. Re-evaluate that value on each
+      // re-arm and let the scheduler observe its ordinary dependencies.
+      auto rebind = [&](sim::SimObserverBindOp binding, unsigned start) {
+        auto values =
+            entry.getArguments().slice(start, binding.getNumOperands());
+        return sim::SimObserverBindOp::create(
+            waitBuilder, location, binding.getResult().getType(),
+            binding.getEvaluatorAttr(), values, binding.getCaptureCountAttr());
+      };
+      auto primary = rebind(primaryBinding, primaryStart);
+      SmallVector<Value> resultInputs{entry.getArgument(0)};
+      llvm::append_range(resultInputs, primary.getCaptures());
+      Type watchedType = cast<sim::ObserverType>(primary.getResult().getType())
+                             .getResultType();
+      Value initial = sim::SimCallOp::create(
+                          waitBuilder, location, TypeRange{watchedType},
+                          primary.getEvaluatorAttr(), resultInputs, ArrayAttr{},
+                          ArrayAttr{})
+                          .getResult(0);
+      SmallVector<Value> observers{primary.getResult(), initial};
+      if (conditionBinding)
+        observers.push_back(
+            rebind(conditionBinding, conditionStart).getResult());
+      suspend = sim::SimSuspendObserveOp::create(
+                    waitBuilder, location, observers,
+                    conditionBinding ? 1 : 0,
+                    ArrayRef<int32_t>{static_cast<int32_t>(edge)},
+                    ArrayRef<int32_t>{conditionBinding ? 0 : -1},
+                    schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{},
+                    sample)
+                    .getOperation();
+    } else if (usesClockingEvent) {
+      // IEEE 1800-2023 16.9.4 (LRM 27142–27145, 27162–27169) makes
+      // global history follow the resolved clock occurrences. The clocking
+      // actor has already evaluated the event expression and its iff.
+      suspend = sim::SimSuspendEventOp::create(
+                    waitBuilder, location, entry.getArgument(2), ValueRange{},
+                    schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{},
+                    sample)
+                    .getOperation();
+    } else if (suspendConditionArgument)
       suspend =
           sim::SimSuspendEdgeIffOp::create(
               waitBuilder, location, static_cast<sim::EdgeKind>(edge),
@@ -300,7 +409,7 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
     Value gateValue = arith::ConstantOp::create(
         sampleBuilder, location, sampleBuilder.getI1Type(),
         sampleBuilder.getBoolAttr(true));
-    if (clockCondition && gateExpression) {
+    if ((clockCondition || needsObserver) && gateExpression) {
       Value sampledGate = sim::SimSampledReadOp::create(
           sampleBuilder, location, gateType, entry.getArgument(0),
           entry.getArgument(*gateArgument));
@@ -382,8 +491,8 @@ bool UnitLowering::canLowerClockedHistory(Operation *expression,
       bound = lvalues.lookup(named.getReferencedPath());
     return bound && getSignalCapture(bound);
   };
-  // It waits for the global clock or for one named signal edge, optionally
-  // qualified by a named iff condition.
+  // The sampler waits for the resolved clock occurrence, including a
+  // computed explicit event or an iff-qualified global clock.
   auto globalCall = dyn_cast_or_null<semantic::SVCallExpressionOp>(clock);
   if (!globalCall || !isGlobalSampledFunction(globalCall.getCalleeName())) {
     auto event = dyn_cast_or_null<semantic::SVSignalEventControlOp>(clock);
@@ -391,7 +500,8 @@ bool UnitLowering::canLowerClockedHistory(Operation *expression,
       return false;
     SmallVector<Operation *> clockChildren = getChildren(event);
     if (clockChildren.size() != (event.getHasIff() ? 2u : 1u) ||
-        !llvm::all_of(clockChildren, isCapturedSignal))
+        (!needsSampleClockObserver(event) &&
+         !llvm::all_of(clockChildren, isCapturedSignal)))
       return false;
   }
   // It records whole packed variables, so every static variable must be
@@ -1587,11 +1697,17 @@ UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
     // variables evaluates only what its live attempts reach, so that holds for
     // it too. Automatic variables keep their current values (16.5.1).
     Operation *historyClock = nullptr;
-    if ((!sampleAssertionValues || conditionalAssertionEvaluation) &&
+    if ((!sampleAssertionValues || conditionalAssertionEvaluation ||
+         needsSampleClockObserver(explicitEvent)) &&
         !globalPastFunction) {
       Operation *clock =
           clockArgument ? explicitEvent.getOperation() : activeSampledClock;
-      if (canLowerClockedHistory(children.front(), gateExpression, clock,
+      auto inferredEvent =
+          dyn_cast_or_null<semantic::SVSignalEventControlOp>(clock);
+      // An inferred computed event may depend on the caller's activation.
+      // Its per-evaluation history cannot be made a static sampler capture.
+      if ((clockArgument || !needsSampleClockObserver(inferredEvent)) &&
+          canLowerClockedHistory(children.front(), gateExpression, clock,
                                  /*callsAllowed=*/historyName == "$past"))
         historyClock = clock;
     }
