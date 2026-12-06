@@ -3222,10 +3222,12 @@ bool collectStatementName(const talos_rt_context *context,
     if (talos_rt_cached_design_name(context, cursor, &data, &size) !=
         TALOS_RT_OK)
       return false;
-    if (size)
+    if (size) {
+      // The cached name length comes from std::string_view::size().
       components.push_back(
-          {cursor, {reinterpret_cast<const char *>(data), size}});
-    else {
+          {cursor, {reinterpret_cast<const char *>(data),
+                    static_cast<size_t>(size)}});
+    } else {
       bool scope = false;
       if (talos_rt_cached_vpi_statement_is_scope(context, cursor, &scope) !=
               TALOS_RT_OK ||
@@ -12583,8 +12585,9 @@ talos_rt_status compileUserSystemTasks(VPIState &state) {
                                              vpiName, &name) != TALOS_RT_OK ||
           !name.stringData || !name.stringSize)
         return TALOS_RT_INVALID_DESIGN;
+      // Fixed-property string lengths come from std::string_view::size().
       names[index] = {reinterpret_cast<const char *>(name.stringData),
-                      name.stringSize};
+                      static_cast<size_t>(name.stringSize)};
     }
     // The registrations of a name, at most two: a second one makes the name
     // ambiguous.
