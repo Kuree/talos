@@ -155,6 +155,8 @@ public:
     uint64_t openFootprintImports = 0;
     uint64_t overflowImports = 0;
     uint64_t copiedWords = 0;
+    /// The words the ranged imports copied, of copiedWords.
+    uint64_t rangedWords = 0;
   };
   const Statistics &statistics() const { return counts; }
 

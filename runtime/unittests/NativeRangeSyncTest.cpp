@@ -107,6 +107,7 @@ TEST(NativeRangeSync, FirstImportCopiesWholePlanes) {
   EXPECT_EQ(planes.import(sync), planes.words);
   EXPECT_TRUE(planes.stale().empty());
   EXPECT_EQ(sync.statistics().wholeImports, 1u);
+  EXPECT_EQ(sync.statistics().rangedWords, 0u);
 }
 
 TEST(NativeRangeSync, CopiesOnlyTheFootprintsThatRan) {
@@ -128,6 +129,8 @@ TEST(NativeRangeSync, CopiesOnlyTheFootprintsThatRan) {
   EXPECT_EQ(planes.import(sync), 2u);
   EXPECT_TRUE(planes.stale().empty());
   EXPECT_EQ(sync.statistics().rangedImports, 2u);
+  EXPECT_EQ(sync.statistics().rangedWords, 4u);
+  EXPECT_EQ(sync.statistics().copiedWords, planes.words + 4);
 }
 
 TEST(NativeRangeSync, AdjacentAndOverlappingRangesMerge) {

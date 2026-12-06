@@ -19,14 +19,17 @@
 // CHECK-NEXT: put in=5c
 // CHECK-NEXT: vpi t=56 clk=1 in=5c q=5c r=5c
 // CHECK-NEXT: vpi t=66 clk=1 in=5c q=5c r=5d
-// CHECK-NEXT: sv in=5c q=5c r=5d
-// SYNC: talos-range-sync ranged={{[1-9][0-9]*}} whole=
+// CHECK-NEXT: sv in=5c q=5c r=5d pad=1
+// The ranged imports copy some words, fewer than pad's 128.
+// SYNC: talos-range-sync ranged={{[1-9][0-9]*}} whole={{[0-9]+}} open={{[0-9]+}} overflow={{[0-9]+}} words={{[0-9]+}} ranged_words={{[1-9][0-9]?}}{{$}}
 
 module tb;
   timeunit 1ns;
   timeprecision 1ns;
   bit clk;
   bit [7:0] in, q, r;
+  // 128 words no ranged import copies: only the final display reads them.
+  bit [8191:0] pad = '1;
 
   always #5 clk = !clk;
   always @(posedge clk) begin
@@ -34,7 +37,7 @@ module tb;
     r <= q + 1;
   end
   initial begin
-    #75 $display("sv in=%h q=%h r=%h", in, q, r);
+    #75 $display("sv in=%h q=%h r=%h pad=%b", in, q, r, &pad);
     $finish;
   end
 endmodule

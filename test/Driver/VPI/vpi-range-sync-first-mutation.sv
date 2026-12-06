@@ -20,8 +20,9 @@
 // CHECK-NEXT: vpi t=46 count=05 bus=5a q=a5
 // CHECK-NEXT: vpi t=56 count=06 bus=a5 q=5a
 // CHECK-NEXT: vpi t=66 count=07 bus=5a q=a5
-// CHECK-NEXT: sv count=07 bus=5a q=a5
-// SYNC: talos-range-sync ranged={{[1-9][0-9]*}} whole=
+// CHECK-NEXT: sv count=07 bus=5a q=a5 pad=1
+// The ranged imports copy some words, fewer than pad's 128.
+// SYNC: talos-range-sync ranged={{[1-9][0-9]*}} whole={{[0-9]+}} open={{[0-9]+}} overflow={{[0-9]+}} words={{[0-9]+}} ranged_words={{[1-9][0-9]?}}{{$}}
 
 module tb;
   timeunit 1ns;
@@ -29,6 +30,8 @@ module tb;
   bit clk;
   logic [7:0] count = 0, in = 0, q = 0;
   logic sel = 0;
+  // 128 words no ranged import copies: only the final display reads them.
+  bit [8191:0] pad = '1;
   wor [7:0] bus;
   assign bus = sel ? in : 0;
   assign bus = sel ? 0 : ~in;
@@ -40,7 +43,7 @@ module tb;
     q <= bus;
   end
   initial begin
-    #75 $display("sv count=%h bus=%h q=%h", count, bus, q);
+    #75 $display("sv count=%h bus=%h q=%h pad=%b", count, bus, q, &pad);
     $finish;
   end
 endmodule

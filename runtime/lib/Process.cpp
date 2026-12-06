@@ -1759,9 +1759,10 @@ executeNativeEntry(talos_rt_process_instance_v1 *instance) {
 // Counted, the native entry is a writer to the range sync (NativeWriterScope):
 // an actor's descriptor entry stays in its footprint, whichever scheduler
 // runs it; any other process's is open. A caller that has read the
-// execution's flags may run it uncounted without TALOS_RT_EXECUTION_VPI_READ:
-// a VPI application needs that flag, and there is no range sync before one
-// can run (installNativeRangeSyncUnlocked).
+// execution's flags may run it uncounted without TALOS_RT_EXECUTION_VPI_READ,
+// and any caller without a range sync: a VPI application needs that flag,
+// and there is no range sync before one can run
+// (installNativeRangeSyncUnlocked).
 template <bool Counted>
 __attribute__((always_inline)) static inline talos_rt_status
 executeProcessInstance(talos_rt_process_instance_v1 *instance,
@@ -1997,7 +1998,10 @@ executeScheduledProcessInstance(talos_rt_process_instance_v1 *instance,
                                 talos_rt_execution_tier requestedTier,
                                 talos_rt_fragment_action_v1 *outAction,
                                 uint32_t executionFlags, uint32_t actorSlot) {
-  return __builtin_expect((executionFlags & TALOS_RT_EXECUTION_VPI_READ) != 0,
+  // Without a range sync a counted run counts nothing: test for one before
+  // the actor's slot.
+  return __builtin_expect((executionFlags & TALOS_RT_EXECUTION_VPI_READ) != 0 &&
+                              context->nativeRangeSync,
                           0)
              ? executeCountedProcessInstance(instance, context, requestedTier,
                                              outAction, actorSlot)

@@ -167,5 +167,6 @@ uint64_t NativeRangeSync::import(CanonicalPlane &value, CanonicalPlane &unknown,
     copyWords(value, unknown, nativeValue, nativeUnknown, range.begin,
               range.end);
   synchronized();
+  counts.rangedWords += counts.copiedWords - before;
   return counts.copiedWords - before;
 }
