@@ -1180,6 +1180,40 @@ static bool scanInstance(semantic::SVAssertionInstanceExpressionOp instance,
   return found;
 }
 
+// IEEE 1800-2023 16.12.8 (LRM 29220–29225) compares the completed
+// truth of both properties. Sequence operands carry temporal state when
+// lifted to properties, including through a named sequence invocation.
+static bool hasTemporalSequenceOperand(Operation *operation,
+                                       SmallVectorImpl<StringRef> &active) {
+  if (isa<semantic::SVSequenceConcatExprOp>(operation))
+    return true;
+  if (auto instance =
+          dyn_cast<semantic::SVAssertionInstanceExpressionOp>(operation))
+    return scanInstance(instance, active, [&](Operation *body) {
+      return hasTemporalSequenceOperand(body, active);
+    });
+  if (auto simple = dyn_cast<semantic::SVSimpleAssertionExprOp>(operation)) {
+    auto nested = getChildren(simple);
+    return simple.getHasRepetition() ||
+           (nested.size() == 1 &&
+            isa<semantic::SVAssertionInstanceExpressionOp>(nested.front()) &&
+            hasTemporalSequenceOperand(nested.front(), active));
+  }
+  if (isa<semantic::SVClockingAssertionExprOp,
+          semantic::SVStrongWeakAssertionExprOp>(operation))
+    return hasTemporalSequenceOperand(getChildren(operation).back(), active);
+  return false;
+}
+
+static bool isTemporalSequenceEquivalence(
+    semantic::SVBinaryAssertionExprOp op, SmallVectorImpl<StringRef> &active) {
+  if (op.getOperatorKind() != SVAssertionBinaryOperator::Iff)
+    return false;
+  return llvm::any_of(getChildren(op), [&](Operation *operand) {
+    return hasTemporalSequenceOperand(operand, active);
+  });
+}
+
 // An unbounded gap or nonconsecutive repetition can be followed by a
 // sequence (IEEE 1800-2023 16.9.2, LRM 25983–26032 and 26771–26792).
 // The automaton can concatenate the full suffix after the gap.
@@ -1217,7 +1251,8 @@ static bool hasNestedTemporal(Operation *operation,
       unary && unary.getOperatorKind() == SVAssertionUnaryOperator::Not)
     return true;
   if (auto binary = dyn_cast<semantic::SVBinaryAssertionExprOp>(operation);
-      binary && isImplication(binary))
+      binary && (isImplication(binary) ||
+                 isTemporalSequenceEquivalence(binary, active)))
     return true;
   if (auto concat = dyn_cast<semantic::SVSequenceConcatExprOp>(operation);
       concat && hasPersistentTerm(concat))
@@ -1269,6 +1304,8 @@ static bool needsAutomatonAtRoot(Operation *operation,
     // and/or, cannot nest these operators in the bounded monitor.
     if (isImplication(binary))
       return hasNestedTemporal(operands.back(), active);
+    if (isTemporalSequenceEquivalence(binary, active))
+      return true;
     if (binary.getOperatorKind() == SVAssertionBinaryOperator::And ||
         binary.getOperatorKind() == SVAssertionBinaryOperator::Or) {
       auto temporal = [&](Operation *operand) {
