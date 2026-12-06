@@ -206,7 +206,7 @@ def isystem : JoinedOrSeparate<["-"], "isystem">,
   HelpText<"Add a directory to the system include search path">;
 def D : JoinedOrSeparate<["-"], "D">, Group<Preprocessor_Group>,
   MetaVarName<"<macro[=value]>">,
-  HelpText<"Define a preprocessor macro">;
+  HelpText<"Define a preprocessor macro that overrides source definitions">;
 def define_PLUS : Joined<["+"], "define+">, Alias<D>,
   HelpText<"Define '+'-separated preprocessor macros">;
 def U : JoinedOrSeparate<["-"], "U">, Group<Preprocessor_Group>,
