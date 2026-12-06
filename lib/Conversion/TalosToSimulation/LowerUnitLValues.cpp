@@ -4368,10 +4368,12 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
         return failure();
       Value offset =
           arith::ExtUIOp::create(builder, targetLocation, indexType, ordinal);
-      Value index = arith::SelectOp::create(
-          builder, targetLocation, ascends,
-          arith::AddIOp::create(builder, targetLocation, left, offset),
-          arith::SubIOp::create(builder, targetLocation, left, offset));
+      Value ascendingIndex =
+          arith::AddIOp::create(builder, targetLocation, left, offset);
+      Value descendingIndex =
+          arith::SubIOp::create(builder, targetLocation, left, offset);
+      Value index = arith::SelectOp::create(builder, targetLocation, ascends,
+                                            ascendingIndex, descendingIndex);
       // Array insertion preserves the array at invalid indices (IEEE 1800-2023
       // 7.4.5, LRM lines 9652–9656). The valid portion is committed before the
       // range diagnostic below.
@@ -4386,10 +4388,12 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
         return failure();
       int64_t minIndex = std::min(fixedArray.getLeft(), fixedArray.getRight());
       int64_t maxIndex = std::max(fixedArray.getLeft(), fixedArray.getRight());
-      Value inBounds = arith::AndIOp::create(
-          builder, targetLocation,
-          compare(arith::CmpIPredicate::sge, lower, makeIndex(minIndex)),
-          compare(arith::CmpIPredicate::sle, upper, makeIndex(maxIndex)));
+      Value lowerInBounds =
+          compare(arith::CmpIPredicate::sge, lower, makeIndex(minIndex));
+      Value upperInBounds =
+          compare(arith::CmpIPredicate::sle, upper, makeIndex(maxIndex));
+      Value inBounds = arith::AndIOp::create(builder, targetLocation,
+                                             lowerInBounds, upperInBounds);
       if (failed(requireRuntime(
               inBounds, "streaming with fixed array range is out of bounds")))
         return failure();
