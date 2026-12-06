@@ -1,0 +1,11 @@
+// REQUIRES: native-elf
+// RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi-gate-delays-start.c -I%resource_dir/include -o %t.plugin.so
+// RUN: talos --std=1800-2023 --top=top --vpi=full -O1 --native-scheduler=aot %S/vpi-gate-delays-start.sv %t.plugin.so -o %t.sim
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.sim > %t.out 2> %t.diag
+// RUN: FileCheck %S/vpi-gate-delays-start.sv < %t.out
+// RUN: FileCheck %s < %t.diag
+
+// The AOT plan produces the transitions vpi-gate-delays-start.sv checks. No
+// plan code drives g, so the write at the start of simulation moves its
+// process to bytecode and the plan stays.
+// CHECK: talos-vpi-gate-delays sites=1 written=1 route=pin moved_functions=1 moved_processes=1 site_stores={{[1-9][0-9]*}} deoptimized=0
