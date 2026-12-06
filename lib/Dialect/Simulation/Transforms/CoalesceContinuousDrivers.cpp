@@ -105,6 +105,39 @@ bool isViewOp(Operation *op) {
              sim::SimDriverSubelementOp>(op);
 }
 
+/// Renames the driver IDs `op`'s attributes name, other than a declaration's
+/// own: `*driver_id` integers and the output drivers of a VPI-writable gate's
+/// delay sites ({driver, component} pairs on its anchor). `rename` returns the
+/// new ID; an attribute is rewritten only if one of its IDs changes.
+void renameNamedDrivers(Operation *op,
+                        function_ref<uint64_t(uint64_t)> rename) {
+  if (isa<sim::SimDriverDeclOp>(op))
+    return;
+  for (NamedAttribute attr : op->getAttrs())
+    if (attr.getName().getValue().ends_with("driver_id"))
+      if (auto id = dyn_cast<IntegerAttr>(attr.getValue())) {
+        uint64_t old = id.getValue().getZExtValue(), renamed = rename(old);
+        if (renamed != old)
+          op->setAttr(attr.getName(), IntegerAttr::get(id.getType(), renamed));
+      }
+  auto anchor = dyn_cast<sim::SimVPIObjectAnchorOp>(op);
+  if (!anchor)
+    return;
+  auto sites = sim::get<sim::metadata::VpiDelaySiteDrivers>(anchor);
+  if (!sites)
+    return;
+  SmallVector<int64_t> renamed(sites.asArrayRef());
+  bool changed = false;
+  for (size_t i = 0; i < renamed.size(); i += 2) {
+    auto id = static_cast<int64_t>(rename(static_cast<uint64_t>(renamed[i])));
+    changed |= id != renamed[i];
+    renamed[i] = id;
+  }
+  if (changed)
+    sim::set<sim::metadata::VpiDelaySiteDrivers>(
+        anchor, DenseI64ArrayAttr::get(op->getContext(), renamed));
+}
+
 bool isPureValueOp(Operation &op) {
   return op.getNumResults() == 1 && op.getNumRegions() == 0 &&
          op.getNumSuccessors() == 0 && isMemoryEffectFree(&op);
@@ -2000,7 +2033,7 @@ void TalosSimCoalesceContinuousDriversPass::merge(
 
 /// Driver IDs stay dense from zero: the highest remaining IDs move into the
 /// freed ones. A driver ID is named by its declaration, context handles, the
-/// descriptor of driver captures, and `*driver_id` attributes.
+/// descriptor of driver captures, and attributes (renameNamedDrivers).
 void TalosSimCoalesceContinuousDriversPass::compactDriverIds(
     sim::SimDesignOp design) {
   if (freedDrivers.empty())
@@ -2050,13 +2083,10 @@ void TalosSimCoalesceContinuousDriversPass::compactDriverIds(
                               id64(it->second));
       }
     }
-    for (NamedAttribute attr : op->getAttrs())
-      if (attr.getName().getValue().ends_with("driver_id"))
-        if (auto id = dyn_cast<IntegerAttr>(attr.getValue()))
-          if (auto it = remap.find(id.getValue().getZExtValue());
-              it != remap.end())
-            op->setAttr(attr.getName(),
-                        IntegerAttr::get(id.getType(), it->second));
+    renameNamedDrivers(op, [&](uint64_t id) {
+      auto it = remap.find(id);
+      return it == remap.end() ? id : it->second;
+    });
   });
 }
 
@@ -2092,11 +2122,10 @@ void TalosSimCoalesceContinuousDriversPass::runOnOperation() {
   design.walk([&](Operation *op) {
     // Any operation naming a driver by ID keeps that driver (its ID would
     // otherwise be retargeted by the compaction below).
-    if (!isa<sim::SimDriverDeclOp>(op))
-      for (NamedAttribute attr : op->getAttrs())
-        if (attr.getName().getValue().ends_with("driver_id"))
-          if (auto id = dyn_cast<IntegerAttr>(attr.getValue()))
-            namedDrivers.insert(id.getValue().getZExtValue());
+    renameNamedDrivers(op, [&](uint64_t id) {
+      namedDrivers.insert(id);
+      return id;
+    });
     if (auto handle = dyn_cast<sim::SimContextDriverOp>(op))
       ++contextDriverCount[handle.getId()];
     else if (isa<sim::SimDumpPortsOp, sim::SimDumpPortsControlOp>(op))

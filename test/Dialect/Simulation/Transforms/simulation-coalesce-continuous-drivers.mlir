@@ -412,3 +412,87 @@ simulation.design @bindings {
     simulation.suspend.any %d, %e edges [0, 0] to ^body : !simulation.net<i1>, !simulation.net<i1>
   }
 }
+
+// -----
+
+// Two assignments to the slices of `w` (10.3.2) become one driver, freeing
+// driver 1. Compaction moves the gate `not g(y, x)` from driver 2 into ID 1.
+// Under full VPI the gate has no delays, yet vpi_put_delays may give it some
+// (IEEE 1800-2023 38.32), so its anchor names the output driver its marked
+// drive schedules through. The anchor moves with the driver.
+// CHECK-LABEL: simulation.design @moved_gate_site
+// CHECK: simulation.driver.decl 0 in 0 drives 0 : i8 design <{driven_low = 0 : i64, driven_width = 8 : i64}>
+// CHECK-NEXT: simulation.driver.decl 1 in 0 drives 1 : !simulation.logic<1> design
+// CHECK-NOT: simulation.driver.decl
+// CHECK: simulation.vpi_object.anchor @gate
+// CHECK-SAME: simulation.vpi_delay_site_drivers = array<i64: 1, 0>
+// CHECK: %[[Y:.*]] = simulation.context.driver %{{.*}}[1] : !simulation.driver<!simulation.logic<1>>
+// CHECK: simulation.spawn @g(%{{.*}}, %{{.*}}, %[[Y]])
+// CHECK-LABEL: simulation.func private @g(
+// CHECK-SAME: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}
+// FULL-LABEL: simulation.design @moved_gate_site
+// FULL: simulation.vpi_object.anchor @gate
+// FULL-SAME: simulation.vpi_delay_site_drivers = array<i64: 1, 0>
+// FULL-LABEL: simulation.func private @g(
+// FULL-SAME: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}
+simulation.design @moved_gate_site {
+  simulation.scope.decl 0 hierarchy "top" vpi_kind 32
+  simulation.code_unit.decl 1 in 0 root_initializer hierarchy "top"
+  simulation.code_unit.decl 2 in 0 continuous hierarchy "top.lo"
+  simulation.code_unit.decl 3 in 0 continuous hierarchy "top.hi"
+  simulation.code_unit.decl 4 in 0 continuous hierarchy "top.g"
+      {simulation.vpi_primitive_delay_source = @gate}
+  simulation.net.decl 0 in 0 : i8 design
+  simulation.net.decl 1 in 0 : !simulation.logic<1> design
+  simulation.storage.decl 0 in 0 : i4 design
+  simulation.storage.decl 1 in 0 : !simulation.logic<1> design
+  simulation.driver.decl 0 in 0 drives 0 : i8 design <{driven_low = 0 : i64, driven_width = 4 : i64}>
+  simulation.driver.decl 1 in 0 drives 0 : i8 design <{driven_low = 4 : i64, driven_width = 4 : i64}>
+  simulation.driver.decl 2 in 0 drives 1 : !simulation.logic<1> design
+  simulation.vpi_object.anchor @module id 0 type 32 in 0 ordinal 0
+      hierarchy "top" debug "top" <{
+    backing = #simulation.vpi_backing<kind = scope, id = 0 : i64>
+  }>
+  simulation.vpi_object.anchor @gate id 1 type 21 in 0 parent @module
+      ordinal 0 hierarchy "top.g" debug "g" <{primitive_input_count = 1 : i64}>
+      {simulation.vpi_delay_site_drivers = array<i64: 2, 0>,
+      simulation.vpi_primitive_delay_code_unit = 4 : i64,
+      simulation.vpi_primitive_delay_write_policy = 4096 : i32,
+      simulation.vpi_primitive_delays = array<i64: 0>}
+  simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
+    %a = simulation.context.storage %ctx[0] : !simulation.ref<i4>
+    %lo = simulation.context.driver %ctx[0] : !simulation.driver<i8>
+    %p0 = simulation.spawn @lo(%ctx, %a, %lo) : !simulation.context, !simulation.ref<i4>, !simulation.driver<i8> -> !simulation.process
+    %b = simulation.context.storage %ctx[0] : !simulation.ref<i4>
+    %hi = simulation.context.driver %ctx[1] : !simulation.driver<i8>
+    %p1 = simulation.spawn @hi(%ctx, %b, %hi) : !simulation.context, !simulation.ref<i4>, !simulation.driver<i8> -> !simulation.process
+    %x = simulation.context.storage %ctx[1] : !simulation.ref<!simulation.logic<1>>
+    %y = simulation.context.driver %ctx[2] : !simulation.driver<!simulation.logic<1>>
+    %p2 = simulation.spawn @g(%ctx, %x, %y) : !simulation.context, !simulation.ref<!simulation.logic<1>>, !simulation.driver<!simulation.logic<1>> -> !simulation.process
+    simulation.return
+  }
+  simulation.func private @lo(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: !simulation.ref<i4> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %o: !simulation.driver<i8> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
+    cf.br ^body
+  ^body:
+    %v = simulation.ref.load %a : !simulation.ref<i4> -> i4
+    %t = simulation.driver.extract %o from 0 : !simulation.driver<i8> -> !simulation.driver<i4>
+    simulation.driver.drive %t = %v : !simulation.driver<i4>, i4
+    simulation.suspend.change %a to ^body : !simulation.ref<i4>
+  }
+  simulation.func private @hi(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %b: !simulation.ref<i4> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %o: !simulation.driver<i8> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
+    cf.br ^body
+  ^body:
+    %v = simulation.ref.load %b : !simulation.ref<i4> -> i4
+    %t = simulation.driver.extract %o from 4 : !simulation.driver<i8> -> !simulation.driver<i4>
+    simulation.driver.drive %t = %v : !simulation.driver<i4>, i4
+    simulation.suspend.change %b to ^body : !simulation.ref<i4>
+  }
+  simulation.func private @g(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %y: !simulation.driver<!simulation.logic<1>> {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 7 : i32, code_unit_id = 4 : i64}> attributes {simulation.vpi_primitive_delay_source = @gate} {
+    cf.br ^body
+  ^body:
+    %value = simulation.ref.load %x : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
+    %inverted = simulation.logic.unary bit_not %value : (!simulation.logic<1>) -> !simulation.logic<1>
+    simulation.driver.drive %y = %inverted {simulation.vpi_delay_site = #simulation.vpi_delay_site<>} : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
+    simulation.suspend.change %x to ^body : !simulation.ref<!simulation.logic<1>>
+  }
+}

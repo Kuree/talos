@@ -2,9 +2,10 @@
 // RUN: %t.native | FileCheck %s
 
 // IEEE 1800-2023 38.32: under --vpi=full every gate below may have its delays
-// written, so each reads them from delay cells: zero-delay gates in a chain,
-// a delayed gate, and a delayed gate driving a net with its own delay (28.16).
-// The design starts and simulates in both tiers as it does without VPI.
+// written: zero-delay gates in a chain, which drive plainly until VPI gives
+// them delays, a delayed gate, which reads its delays from delay cells, and a
+// delayed gate driving a net with its own delay (28.16). The design starts and
+// simulates in both tiers as it does without VPI.
 `timescale 1ns / 1ns
 module top;
   reg a = 0, b = 0;
