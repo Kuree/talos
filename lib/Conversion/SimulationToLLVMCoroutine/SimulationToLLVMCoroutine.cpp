@@ -1179,10 +1179,10 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
         continue;
       }
 
-      // A generated region kernel's entry path initializes its snapshot
-      // arguments and evaluates the complete local region before reaching
-      // suspend.any.  Clone that path as the direct Tier-2 activation; other
-      // processes start at their ordinary resume continuation.
+      // A generated region kernel's entry path evaluates the complete local
+      // region before reaching suspend.any.  Clone that path as the direct
+      // Tier-2 activation; other processes start at their ordinary resume
+      // continuation.
       Block *start = generatedRegionBody ? &actor.getBody().front()
                                          : suspension.continuation;
       auto isTerminalWait = [&](Block *block) {

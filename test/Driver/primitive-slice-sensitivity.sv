@@ -14,5 +14,5 @@ endmodule
 
 // The coalesced primitive kernel must suspend on all eight selected scalar
 // references, not on either complete four-bit capture.
-// CHECK: simulation.suspend.any {{.*}} : [[SCALAR:!simulation.ref<!simulation.logic<1>>]], [[SCALAR]], [[SCALAR]], [[SCALAR]], [[SCALAR]], [[SCALAR]], [[SCALAR]], [[SCALAR]], i1
+// CHECK: simulation.suspend.any {{.*}} : [[SCALAR:!simulation.ref<!simulation.logic<1>>]], [[SCALAR]], [[SCALAR]], [[SCALAR]], [[SCALAR]], [[SCALAR]], [[SCALAR]], [[SCALAR]]{{$}}
 // CHECK-NOT: simulation.suspend.any {{.*}}packed_array

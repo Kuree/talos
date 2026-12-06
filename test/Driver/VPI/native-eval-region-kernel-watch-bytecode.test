@@ -1,0 +1,8 @@
+// REQUIRES: native-elf
+// RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/native-eval-region-kernel-watch.c -I%resource_dir/include -o %t.plugin.so
+// RUN: talos --std=1800-2023 --top=top --vpi=read -O1 --execution-tier=bytecode %S/native-eval-region-kernel-watch.sv %t.plugin.so -o %t.sim
+// RUN: %t.sim > %t.out
+// RUN: FileCheck %S/native-eval-region-kernel-watch.sv < %t.out
+
+// The bytecode tier produces the output native-eval-region-kernel-watch.sv
+// checks.

@@ -1,0 +1,5 @@
+// RUN: talos --vpi=off -O1 --execution-tier=bytecode %S/continuous-unpacked-cohort.sv -o %t.exe
+// RUN: %t.exe > %t.out
+// RUN: FileCheck %S/continuous-unpacked-cohort.sv < %t.out
+
+// The bytecode tier produces the output continuous-unpacked-cohort.sv checks.

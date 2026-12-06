@@ -84,17 +84,14 @@ module attributes {
 // CHECK: simulation.spawn @__talos_region_kernel_
 // CHECK: simulation.func private @__talos_region_kernel_
 // CHECK-SAME: entry_kind = 7 : i32
-// CHECK: ^bb{{[0-9]+}}(%[[INITIAL:.*]]: i1, %[[PREV0:.*]]: !simulation.logic<1>, %[[PREV1:.*]]: !simulation.logic<1>):
-// CHECK: simulation.logic.compare case_eq
-// CHECK: arith.select %[[INITIAL]]
-// CHECK: arith.andi
-// CHECK: cf.cond_br
-// CHECK: simulation.suspend.any
-// CHECK-SAME: edges [0, 0]
+// CHECK: cf.br ^[[BODY:bb[0-9]+]]{{$}}
+// CHECK: ^[[BODY]]:
 // CHECK: simulation.driver.drive_changed
 // CHECK-SAME: schedule.defer_net_resolution
 // CHECK: simulation.driver.drive_changed
 // CHECK-NOT: schedule.defer_net_resolution
+// CHECK: simulation.suspend.any
+// CHECK-SAME: edges [0, 0] to ^[[BODY]]
 // CHECK-NOT: simulation.func private @first
 // CHECK-NOT: simulation.func private @second
 

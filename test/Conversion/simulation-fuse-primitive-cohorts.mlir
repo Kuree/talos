@@ -97,7 +97,7 @@ module {
 // CHUNK-NOT: .__member
 // LIMIT: error: 'simulation.design' op straight-line fusion member limit must be between 2 and 64
 // TWO-STATE-COUNT-2: simulation.spawn @__talos_region_kernel_
-// TWO-STATE: arith.cmpi eq, {{.*}} : i1
+// TWO-STATE: simulation.driver.drive_changed {{.*}} : !simulation.driver<i1>, i1
 // TWO-STATE-NOT: simulation.logic.compare
 
 // SCOPE-LABEL: simulation.design @different_scopes

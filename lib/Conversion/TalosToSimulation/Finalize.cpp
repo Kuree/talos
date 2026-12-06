@@ -1173,7 +1173,7 @@ static void buildTalosToSimulationPipelineImpl(
   graphOptions.pruneEffectFree = optLevel > 0;
   designManager.addPass(
       createTalosSimBuildComputeGraphPass(std::move(graphOptions)));
-  // Bound code growth in generated gate cohorts by forming fixed i64-mask
+  // Bound code growth in generated gate cohorts by forming bounded region
   // kernels even at O0.
   {
     TalosSimFuseComputeFragmentsPassOptions primitiveFusionOptions;

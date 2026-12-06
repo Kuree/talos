@@ -3047,12 +3047,14 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
          suspend->getSuccessor(0) != &body || !changeWait ||
          resume == resumeTargets.end()))
       return reject("region: inconsistent continuation state");
-    // The local dirty mask must observe every immediate publication made by
-    // the body. Plain and changed driver drives have an exact transition
-    // result, but ref stores and transitive calls currently do not. Keep those
-    // operations at an explicit kernel boundary until region lowering can
-    // return their changed ranges as SSA values. Otherwise an internal store
-    // or a drive in a callee can fail to select a fused downstream consumer.
+    // A kernel that carries loop state selects members through a local dirty
+    // mask, which must observe every immediate publication made by the body,
+    // and a member may join such a kernel. Plain and changed driver drives
+    // have an exact transition result, but ref stores and transitive calls
+    // currently do not. Keep those operations at an explicit kernel boundary
+    // until region lowering can return their changed ranges as SSA values.
+    // Otherwise an internal store or a drive in a callee can fail to select a
+    // fused downstream consumer.
     bool hasUntrackedPublication = false;
     function.walk([&](Operation *operation) {
       hasUntrackedPublication |=
@@ -3731,6 +3733,115 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
     }
     return kernel;
   }
+  // The kernel's own immediate publications precede its wait and do not wake
+  // it, so every internal sensitivity edge must reach a later member of the
+  // same activation. Stateless kernels use effective lanes; the stateful
+  // primitive path retains every graph sensitivity and reaches the member
+  // through its mask.
+  auto getDownstreamMasks =
+      [&](bool liveOnly) -> std::optional<SmallVector<uint64_t>> {
+    DenseMap<uint32_t, unsigned> members;
+    for (auto [index, candidate] : llvm::enumerate(candidates))
+      members.try_emplace(candidate.fragment, index);
+    SmallVector<uint64_t> masks(candidates.size(), 0);
+    for (auto [index, candidate] : llvm::enumerate(candidates)) {
+      for (auto edge : inputIndex.edgesFrom(candidate.resumeTarget)) {
+        if (edge.getKind() != schedule::ComputeEdgeKind::Sensitivity)
+          continue;
+        auto member = members.find(edge.getTarget());
+        if (member == members.end() ||
+            (liveOnly && !combinational.isLiveSensitivityEdge(edge)))
+          continue;
+        if (member->second <= index)
+          return std::nullopt;
+        masks[index] |= uint64_t{1} << member->second;
+      }
+    }
+    return masks;
+  };
+
+  // Stateless primitive/general kernels keep their members inline. The
+  // outlined evaluator exists solely to bound compile space for loop-carried
+  // stateful primitives; adding a noinline call to the acyclic hot path would
+  // trade away its straight-line native performance.
+  bool carriesState = llvm::any_of(candidates, [](const Candidate &candidate) {
+    return !candidate.initialState.empty();
+  });
+  if (!carriesState) {
+    // Initial entry and every union wake execute the identical body: each
+    // member in order, against the current state, with no loop state carried
+    // across the wait. The eval plan's direct activation copies this entry
+    // path and never writes the frame, while the node loop, a runtime handoff,
+    // a revoked owner's source route and bytecode resume the actor itself;
+    // all of them run the same activation. Evaluating a member whose inputs
+    // did not change is no event: only a changed value is (4.9.1,
+    // lrm-2023.txt:3898; 4.9.6, lrm-2023.txt:3990). A delayed member whose
+    // value equals its scheduled one keeps that propagation and schedules
+    // nothing new (10.3.3, lrm-2023.txt:15988, whose steps gate delays follow
+    // too; 28.16, lrm-2023.txt:56470).
+    SmallVector<Value> watched;
+    SmallVector<int32_t> edges;
+    for (auto [candidate, mapping] : llvm::zip_equal(candidates, mappings)) {
+      SmallVector<std::pair<Value, int32_t>> watches;
+      if (auto change = dyn_cast<sim::SimSuspendChangeOp>(candidate.suspend)) {
+        watches.push_back(
+            {change.getWatched(), static_cast<int32_t>(sim::EdgeKind::Change)});
+      } else {
+        auto any = cast<sim::SimSuspendAnyOp>(candidate.suspend);
+        for (auto [value, edge] :
+             llvm::zip_equal(any.getWatched(), any.getEdges()))
+          watches.push_back({value, edge});
+      }
+      for (auto [value, edge] : watches) {
+        Value handle = mapWatchHandle(value, *mapping, mapWatchHandle);
+        if (!handle)
+          return bail();
+        watched.push_back(handle);
+        edges.push_back(edge);
+      }
+    }
+    if (!getDownstreamMasks(/*liveOnly=*/true))
+      return bail();
+    cf::BranchOp::create(builder, kernel.getLoc(), body);
+
+    builder.setInsertionPointToStart(body);
+    for (auto [candidate, mapping] : llvm::zip_equal(candidates, mappings)) {
+      for (Operation &operation : candidate.body->without_terminator()) {
+        if (hoistedWatchOps.contains(&operation))
+          continue;
+        auto drive = dyn_cast<sim::SimDriverDriveOp>(operation);
+        if (!drive) {
+          builder.clone(operation, *mapping);
+          continue;
+        }
+        auto replacement = sim::SimDriverDriveChangedOp::create(
+            builder, drive.getLoc(), mapping->lookup(drive.getDriver()),
+            mapping->lookup(drive.getValue()));
+        if (auto defer = ::talos::schedule::get<
+                ::talos::schedule::Field::DeferNetResolution>(drive))
+          ::talos::schedule::set<::talos::schedule::Field::DeferNetResolution>(
+              replacement, defer);
+      }
+    }
+    cf::BranchOp::create(builder, kernel.getLoc(), wait);
+
+    builder.setInsertionPointToStart(wait);
+    sim::SimSuspendAnyOp::create(
+        builder, kernel.getLoc(), watched, builder.getDenseI32ArrayAttr(edges),
+        schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, body);
+
+    builder.setInsertionPoint(insertionSpawn);
+    sim::SimSpawnOp::create(builder, kernel.getLoc(), kernel.getSymNameAttr(),
+                            operands, ArrayAttr{}, ArrayAttr{});
+    for (Candidate &candidate : candidates)
+      candidate.spawn.erase();
+    for (Candidate &candidate : candidates) {
+      inputIndex.retargetCoverageKeepalives(candidate.function, kernel);
+      symbols.erase(candidate.function);
+    }
+    return kernel;
+  }
+
   BlockArgument initialize =
       body->addArgument(builder.getI1Type(), kernel.getLoc());
   struct Watch {
@@ -3792,187 +3903,6 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
           {handle, previous, static_cast<unsigned>(candidateIndex)});
       entryOperands.push_back(snapshot);
     }
-  }
-
-  // Snapshots at the wait boundary already include the kernel's own
-  // publications. Every internal sensitivity edge must therefore reach a
-  // later member through its mask. Stateless kernels use effective lanes;
-  // the stateful primitive path retains every graph sensitivity.
-  auto getDownstreamMasks = [&](bool liveOnly)
-      -> std::optional<SmallVector<uint64_t>> {
-    DenseMap<uint32_t, unsigned> members;
-    for (auto [index, candidate] : llvm::enumerate(candidates))
-      members.try_emplace(candidate.fragment, index);
-    SmallVector<uint64_t> masks(candidates.size(), 0);
-    for (auto [index, candidate] : llvm::enumerate(candidates)) {
-      for (auto edge : inputIndex.edgesFrom(candidate.resumeTarget)) {
-        if (edge.getKind() != schedule::ComputeEdgeKind::Sensitivity)
-          continue;
-        auto member = members.find(edge.getTarget());
-        if (member == members.end() ||
-            (liveOnly && !combinational.isLiveSensitivityEdge(edge)))
-          continue;
-        if (member->second <= index)
-          return std::nullopt;
-        masks[index] |= uint64_t{1} << member->second;
-      }
-    }
-    return masks;
-  };
-
-  // Preserve the established stateless primitive/general kernel shape. The
-  // outlined evaluator exists solely to bound compile space for loop-carried
-  // stateful primitives; adding a noinline call to the existing acyclic hot
-  // path would trade away its straight-line native performance.
-  bool carriesState = llvm::any_of(candidates, [](const Candidate &candidate) {
-    return !candidate.initialState.empty();
-  });
-  if (!carriesState) {
-    cf::BranchOp::create(builder, kernel.getLoc(), body, entryOperands);
-
-    builder.setInsertionPointToStart(body);
-    Type maskType = builder.getI64Type();
-    Value dirty = arith::ConstantOp::create(builder, kernel.getLoc(), maskType,
-                                            builder.getI64IntegerAttr(0));
-    for (const Watch &watch : watchSnapshots) {
-      Value current = loadWatched(builder, kernel.getLoc(), watch.handle);
-      if (!current)
-        return bail();
-      Value equal = createPackedCaseComparison(builder, kernel.getLoc(),
-                                               sim::CompareKind::CaseEq,
-                                               current, watch.previous);
-      Value changed = arith::XOrIOp::create(
-          builder, kernel.getLoc(), equal,
-          arith::ConstantOp::create(builder, kernel.getLoc(),
-                                    builder.getI1Type(),
-                                    builder.getBoolAttr(true)));
-      Value bit = arith::ConstantOp::create(
-          builder, kernel.getLoc(), maskType,
-          builder.getI64IntegerAttr(uint64_t{1} << watch.candidate));
-      Value selected = arith::SelectOp::create(builder, kernel.getLoc(),
-                                               changed, bit, dirty);
-      dirty = arith::OrIOp::create(builder, kernel.getLoc(), dirty, selected);
-    }
-    Value allDirty = arith::ConstantOp::create(
-        builder, kernel.getLoc(), maskType,
-        builder.getI64IntegerAttr(
-            candidates.size() == 64 ? UINT64_MAX
-                                    : (uint64_t{1} << candidates.size()) - 1));
-    dirty = arith::SelectOp::create(builder, kernel.getLoc(), initialize,
-                                    allDirty, dirty);
-
-    auto downstreamMasks = getDownstreamMasks(/*liveOnly=*/true);
-    if (!downstreamMasks)
-      return bail();
-
-    Value currentMask = dirty;
-    Block *test = body;
-    for (auto [candidateIndex, pair] :
-         llvm::enumerate(llvm::zip_equal(candidates, mappings))) {
-      auto &[candidate, mapping] = pair;
-      builder.setInsertionPointToEnd(test);
-      Value bit = arith::ConstantOp::create(
-          builder, kernel.getLoc(), maskType,
-          builder.getI64IntegerAttr(uint64_t{1} << candidateIndex));
-      Value selectedBits =
-          arith::AndIOp::create(builder, kernel.getLoc(), currentMask, bit);
-      Value selected = arith::CmpIOp::create(
-          builder, kernel.getLoc(), arith::CmpIPredicate::ne, selectedBits,
-          arith::ConstantOp::create(builder, kernel.getLoc(), maskType,
-                                    builder.getI64IntegerAttr(0)));
-      Block *execute = new Block;
-      Block *next = new Block;
-      BlockArgument nextMask = next->addArgument(maskType, kernel.getLoc());
-      kernel.getBody().push_back(execute);
-      kernel.getBody().push_back(next);
-      cf::CondBranchOp::create(builder, kernel.getLoc(), selected, execute,
-                               ValueRange{}, next, ValueRange{currentMask});
-
-      builder.setInsertionPointToStart(execute);
-      Value changed = arith::ConstantOp::create(builder, kernel.getLoc(),
-                                                builder.getI1Type(),
-                                                builder.getBoolAttr(false));
-      for (Operation &operation : candidate.body->without_terminator()) {
-        if (hoistedWatchOps.contains(&operation))
-          continue;
-        if (auto drive = dyn_cast<sim::SimDriverDriveOp>(operation)) {
-          auto replacement = sim::SimDriverDriveChangedOp::create(
-              builder, drive.getLoc(), mapping->lookup(drive.getDriver()),
-              mapping->lookup(drive.getValue()));
-          if (auto defer = ::talos::schedule::get<
-                  ::talos::schedule::Field::DeferNetResolution>(drive))
-            ::talos::schedule::set<
-                ::talos::schedule::Field::DeferNetResolution>(replacement,
-                                                              defer);
-          changed = arith::OrIOp::create(builder, drive.getLoc(), changed,
-                                         replacement.getChanged());
-        } else {
-          Operation *cloned = builder.clone(operation, *mapping);
-          if (auto drive = dyn_cast<sim::SimDriverDriveChangedOp>(cloned))
-            changed = arith::OrIOp::create(builder, drive.getLoc(), changed,
-                                           drive.getChanged());
-        }
-      }
-      Value nextValue = currentMask;
-      if ((*downstreamMasks)[candidateIndex] != 0) {
-        Value downstream = arith::ConstantOp::create(
-            builder, kernel.getLoc(), maskType,
-            builder.getI64IntegerAttr((*downstreamMasks)[candidateIndex]));
-        Value propagated = arith::OrIOp::create(builder, kernel.getLoc(),
-                                                currentMask, downstream);
-        nextValue = arith::SelectOp::create(builder, kernel.getLoc(), changed,
-                                            propagated, currentMask);
-      }
-      cf::BranchOp::create(builder, kernel.getLoc(), next,
-                           ValueRange{nextValue});
-      test = next;
-      currentMask = nextMask;
-    }
-    builder.setInsertionPointToEnd(test);
-    cf::BranchOp::create(builder, kernel.getLoc(), wait);
-
-    SmallVector<Value> watched;
-    SmallVector<int32_t> edges;
-    for (auto [candidate, mapping] : llvm::zip_equal(candidates, mappings)) {
-      if (auto change = dyn_cast<sim::SimSuspendChangeOp>(candidate.suspend)) {
-        watched.push_back(mapping->lookup(change.getWatched()));
-        edges.push_back(static_cast<int32_t>(sim::EdgeKind::Change));
-      } else {
-        auto any = cast<sim::SimSuspendAnyOp>(candidate.suspend);
-        for (auto [value, edge] :
-             llvm::zip_equal(any.getWatched(), any.getEdges())) {
-          watched.push_back(mapping->lookup(value));
-          edges.push_back(edge);
-        }
-      }
-    }
-    builder.setInsertionPointToStart(wait);
-    Value resumed =
-        arith::ConstantOp::create(builder, kernel.getLoc(), builder.getI1Type(),
-                                  builder.getBoolAttr(false));
-    SmallVector<Value> waitOperands(watched);
-    waitOperands.push_back(resumed);
-    for (const Watch &watch : watchSnapshots) {
-      Value snapshot = loadWatched(builder, kernel.getLoc(), watch.handle);
-      if (!snapshot)
-        return bail();
-      waitOperands.push_back(snapshot);
-    }
-    sim::SimSuspendAnyOp::create(builder, kernel.getLoc(), waitOperands,
-                                 builder.getDenseI32ArrayAttr(edges),
-                                 schedule::ContinuationSiteAttr{},
-                                 sim::EventRegionAttr{}, body);
-
-    builder.setInsertionPoint(insertionSpawn);
-    sim::SimSpawnOp::create(builder, kernel.getLoc(), kernel.getSymNameAttr(),
-                            operands, ArrayAttr{}, ArrayAttr{});
-    for (Candidate &candidate : candidates)
-      candidate.spawn.erase();
-    for (Candidate &candidate : candidates) {
-      inputIndex.retargetCoverageKeepalives(candidate.function, kernel);
-      symbols.erase(candidate.function);
-    }
-    return kernel;
   }
 
   // Outline one shared zero-time member evaluator. Array instances have the

@@ -1,0 +1,6 @@
+// RUN: talos --vpi=off -O1 --execution-tier=bytecode %S/primitive-cohort-wake-disable-fork.sv -o %t.exe
+// RUN: %t.exe > %t.out
+// RUN: FileCheck %S/primitive-cohort-wake-disable-fork.sv < %t.out
+
+// The bytecode tier produces the transitions
+// primitive-cohort-wake-disable-fork.sv checks.

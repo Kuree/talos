@@ -1,0 +1,6 @@
+// RUN: talos --native-scheduler=generic %S/primitive-cohort-wake-default.sv -o %t.exe
+// RUN: %t.exe > %t.out
+// RUN: FileCheck %S/primitive-cohort-wake-default.sv < %t.out
+
+// The generic scheduler produces the output primitive-cohort-wake-default.sv
+// checks.

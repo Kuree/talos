@@ -424,8 +424,9 @@ void TalosSimFuseComputeFragmentsPass::runOnOperation() {
       auto resume = resumeTargets.find(static_cast<int64_t>(index));
       // Primitive cohorts may share a conservative convergence group solely
       // because bit-sliced drivers touch one packed descriptor. The generated
-      // kernel propagates exact forward sensitivity edges through its dirty
-      // mask; materialization rejects every backward edge, and therefore any
+      // kernel runs its members in order (a stateful one through its dirty
+      // mask), so every forward sensitivity edge is met within one activation;
+      // materialization rejects every backward edge, and therefore any
       // internal cycle, while cross-chunk edges remain visible to the outer
       // convergence schedule. Keep the older acyclic-only profitability rule
       // for general actors.
