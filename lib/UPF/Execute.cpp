@@ -834,8 +834,8 @@ struct Session {
     int result = TCL_OK;
     SmallVector<Tcl_Obj *> installed;
     for (auto parameter : defaults) {
-      if (!Tcl_ObjSetVar2(interp, parameter.name, nullptr, parameter.defaultValue,
-                         TCL_LEAVE_ERR_MSG)) {
+      if (!Tcl_ObjSetVar2(interp, parameter.name, nullptr,
+                          parameter.defaultValue, TCL_LEAVE_ERR_MSG)) {
         result = TCL_ERROR;
         Tcl_InterpState errorState = Tcl_SaveInterpState(interp, result);
         if (Tcl_ObjGetVar2(interp, parameter.name, nullptr, 0))

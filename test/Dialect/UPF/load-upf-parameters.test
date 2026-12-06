@@ -25,10 +25,13 @@ endmodule
 set DATA visible
 set child [file join [file dirname [info script]] child.upf]
 set failing [file join [file dirname [info script]] failing.upf]
-load_upf $child -scope {a b} -parameters {{ELEMENT dut}}
-if {[info exists ELEMENT]} {error "formal escaped the load"}
-if {![catch {load_upf $failing -parameters {{DEFAULT foo}}} message] ||
-    $message ne {failed with foo} || [info exists DEFAULT]} {error "formal escaped a failed load"}
+set COUNT 0
+load_upf $child -scope {a b} -parameters {COUNT {ELEMENT dut}}
+if {$COUNT != 2 || [info exists ELEMENT]} {error "incorrect scoped binding"}
+set ERROR_OBSERVED before
+if {![catch {load_upf $failing -parameters {ERROR_OBSERVED {DEFAULT foo}}} message] ||
+    $message ne {failed with foo} || $ERROR_OBSERVED ne {before:child} ||
+    [info exists DEFAULT]} {error "incorrect binding after failed load"}
 set binding [file join [file dirname [info script]] binding.upf]
 set CALLED 0
 if {![catch {load_upf $binding -parameters {BARE}} message] ||
@@ -52,8 +55,10 @@ create_supply_net VSS
 create_supply_set S -function {power VDD} -function {ground VSS}
 create_power_domain PD -elements $ELEMENT -supply {primary S}
 set ELEMENT unused
+incr COUNT
 
 #--- failing.upf
+append ERROR_OBSERVED :child
 error "failed with $DEFAULT"
 
 #--- binding.upf
