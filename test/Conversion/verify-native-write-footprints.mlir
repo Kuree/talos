@@ -231,3 +231,76 @@ llvm.func @slot0.destroy(%value: i8) {
   llvm.store %value, %plane : i8, !llvm.ptr
   llvm.return
 }
+
+// -----
+
+// A raw reference to a plane's global is the plane's address, and an actor
+// with an open footprint still has its destroy callback checked. Root 1 is
+// bytes [0, 1) and root 2 bytes [8, 9); actor slot 0 declares root 1 only,
+// and slot 1 is unscoped (open).
+
+llvm.func @talos_rt_v1_native_state_register_static(!llvm.ptr, i32, i64, i64) -> i32 attributes {native.runtime_entry = #native.runtime_entry<native_state_register_static>}
+llvm.mlir.global internal @__talos_state_value(dense<0> : tensor<16xi8>) : !llvm.array<16 x i8>
+
+llvm.func @register(%context: !llvm.ptr) {
+  %one = llvm.mlir.constant(1 : i32) : i32
+  %two = llvm.mlir.constant(2 : i32) : i32
+  %zero = llvm.mlir.constant(0 : i64) : i64
+  %eight = llvm.mlir.constant(8 : i64) : i64
+  %sixtyFour = llvm.mlir.constant(64 : i64) : i64
+  %a = llvm.call @talos_rt_v1_native_state_register_static(%context, %one, %zero, %eight) : (!llvm.ptr, i32, i64, i64) -> i32
+  %b = llvm.call @talos_rt_v1_native_state_register_static(%context, %two, %sixtyFour, %eight) : (!llvm.ptr, i32, i64, i64) -> i32
+  llvm.return
+}
+
+llvm.mlir.global internal constant @__talos_aot_static_actor_roots_v1([[0 : i32, 0 : i32, 8 : i32, 0 : i32], [0 : i32, 1 : i32, 2 : i32, 0 : i32], [1 : i32, 0 : i32, 4 : i32, 0 : i32]]) : !llvm.array<3 x struct<(i32, i32, i32, i32)>>
+
+llvm.mlir.global internal constant @slot0.__talos_spawn_plan() : !llvm.struct<(ptr, i64, ptr, ptr, ptr, i64, i32, i32)> {
+  %0 = llvm.mlir.zero : !llvm.struct<(ptr, i64, ptr, ptr, ptr, i64, i32, i32)>
+  %1 = llvm.mlir.addressof @slot0.__talos_process_descriptor : !llvm.ptr
+  %2 = llvm.insertvalue %1, %0[0] : !llvm.struct<(ptr, i64, ptr, ptr, ptr, i64, i32, i32)>
+  %3 = llvm.mlir.constant(0 : i32) : i32
+  %4 = llvm.insertvalue %3, %2[7] : !llvm.struct<(ptr, i64, ptr, ptr, ptr, i64, i32, i32)>
+  llvm.return %4 : !llvm.struct<(ptr, i64, ptr, ptr, ptr, i64, i32, i32)>
+}
+llvm.mlir.global internal constant @slot0.__talos_process_descriptor() : !llvm.struct<(i32, i32, i32, i32, i32, i32, ptr, ptr, ptr)> {
+  %0 = llvm.mlir.zero : !llvm.struct<(i32, i32, i32, i32, i32, i32, ptr, ptr, ptr)>
+  %1 = llvm.mlir.addressof @slot0.execute : !llvm.ptr
+  %2 = llvm.insertvalue %1, %0[7] : !llvm.struct<(i32, i32, i32, i32, i32, i32, ptr, ptr, ptr)>
+  llvm.return %2 : !llvm.struct<(i32, i32, i32, i32, i32, i32, ptr, ptr, ptr)>
+}
+llvm.func @slot0.execute(%value: i8) {
+  %plane = llvm.mlir.addressof @__talos_state_value : !llvm.ptr
+  llvm.store %value, %plane : i8, !llvm.ptr
+  %next = llvm.getelementptr %plane[8] : (!llvm.ptr) -> !llvm.ptr, i8
+  // expected-error @+1 {{stores state plane bytes [8, 9) of static root 2 outside the write footprint of actor slot 0, in slot0.execute}}
+  llvm.store %value, %next : i8, !llvm.ptr
+  llvm.return
+}
+
+llvm.mlir.global internal constant @slot1.__talos_spawn_plan() : !llvm.struct<(ptr, i64, ptr, ptr, ptr, i64, i32, i32)> {
+  %0 = llvm.mlir.zero : !llvm.struct<(ptr, i64, ptr, ptr, ptr, i64, i32, i32)>
+  %1 = llvm.mlir.addressof @slot1.__talos_process_descriptor : !llvm.ptr
+  %2 = llvm.insertvalue %1, %0[0] : !llvm.struct<(ptr, i64, ptr, ptr, ptr, i64, i32, i32)>
+  %3 = llvm.mlir.constant(1 : i32) : i32
+  %4 = llvm.insertvalue %3, %2[7] : !llvm.struct<(ptr, i64, ptr, ptr, ptr, i64, i32, i32)>
+  llvm.return %4 : !llvm.struct<(ptr, i64, ptr, ptr, ptr, i64, i32, i32)>
+}
+llvm.mlir.global internal constant @slot1.__talos_process_descriptor() : !llvm.struct<(i32, i32, i32, i32, i32, i32, ptr, ptr, ptr)> {
+  %0 = llvm.mlir.zero : !llvm.struct<(i32, i32, i32, i32, i32, i32, ptr, ptr, ptr)>
+  %1 = llvm.mlir.addressof @slot1.execute : !llvm.ptr
+  %2 = llvm.insertvalue %1, %0[7] : !llvm.struct<(i32, i32, i32, i32, i32, i32, ptr, ptr, ptr)>
+  %3 = llvm.mlir.addressof @slot1.destroy : !llvm.ptr
+  %4 = llvm.insertvalue %3, %2[8] : !llvm.struct<(i32, i32, i32, i32, i32, i32, ptr, ptr, ptr)>
+  llvm.return %4 : !llvm.struct<(i32, i32, i32, i32, i32, i32, ptr, ptr, ptr)>
+}
+llvm.func @slot1.execute(%value: i8) {
+  schedule.state.store %value, @__talos_state_value[8] <{alignment = 1 : i64}> : i8
+  llvm.return
+}
+llvm.func @slot1.destroy(%value: i8) {
+  // expected-error @+2 {{stores state plane bytes [0, 1) of static root 1 outside the write footprint of the process destroy callbacks, in slot1.destroy}}
+  // expected-note @+1 {{actor slot 0 declares writing the root}}
+  schedule.state.store %value, @__talos_state_value[0] <{alignment = 1 : i64}> : i8
+  llvm.return
+}

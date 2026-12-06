@@ -301,9 +301,11 @@ void FootprintVerifier::addActorEntries() {
       continue;
     Value plan = initializerValue(global);
     std::optional<uint64_t> slot = constantField(aggregateField(plan, {7}));
-    Owner *owner = slot && *slot < UINT32_MAX ? actor(*slot) : nullptr;
-    if (!owner)
+    if (!slot || *slot >= UINT32_MAX)
       continue;
+    // An open footprint leaves the actor's entries unchecked, but not its
+    // destroy callback.
+    Owner *owner = actor(*slot);
     Value value = initializerValue(
         symbols.lookup<LLVM::GlobalOp>(symbolField(aggregateField(plan, {0}))));
     auto type = value ? dyn_cast<LLVM::LLVMStructType>(value.getType())
@@ -317,6 +319,8 @@ void FootprintVerifier::addActorEntries() {
     // The runtime calls a destroy callback (field 8) outside the actor's
     // writer bracket, on a tier switch or a cancellation: it stores nothing.
     for (int64_t field : {6, 7, 8}) {
+      if (field != 8 && !owner)
+        continue;
       SmallVector<int64_t, 2> path;
       if (table)
         path.push_back(0);
@@ -326,7 +330,7 @@ void FootprintVerifier::addActorEntries() {
           function && !function.isExternal())
         (field == 8 ? destroys : *owner).entries.push_back(function);
     }
-    if (table)
+    if (table && owner)
       if (auto tablePlan = symbols.lookup<LLVM::GlobalOp>(
               symbolField(aggregateField(value, {1}))))
         addReferencedFunctions(tablePlan, owner->entries);
@@ -481,9 +485,13 @@ FootprintVerifier::facts(LLVM::LLVMFuncOp function) {
       return escape(operation, address.getPlane(), address.getConstantOffset());
     if (auto address = dyn_cast<schedule::NativeStateAddressOp>(operation))
       return escape(operation, address.getPlane(), uint64_t{0});
-    // An indirect call reaches a function whose address reachable code took:
-    // the address is an edge already.
     if (auto address = dyn_cast<LLVM::AddressOfOp>(operation)) {
+      // A raw reference to a plane's global is its base address too.
+      if (std::optional<schedule::StatePlane> plane =
+              schedule::getStatePlaneOfGlobal(address.getGlobalName()))
+        return escape(operation, *plane, uint64_t{0});
+      // An indirect call reaches a function whose address reachable code
+      // took: the address is an edge already.
       if (auto callee =
               symbols.lookup<LLVM::LLVMFuncOp>(address.getGlobalName());
           callee && !callee.isExternal())
