@@ -10,11 +10,15 @@ configure_file("${PROJECT_SOURCE_DIR}/runtime/include/svdpi_src.h"
                "${TALOS_RESOURCE_DIR}/include/svdpi_src.h" COPYONLY)
 configure_file("${PROJECT_SOURCE_DIR}/runtime/include/veriuser.h"
                "${TALOS_RESOURCE_DIR}/include/veriuser.h" COPYONLY)
-foreach(vpi_header vpi_user.h sv_vpi_user.h vpi_compatibility.h)
+foreach(vpi_header vpi_user.h sv_vpi_user.h)
   configure_file(
     "${TALOS_SLANG_SOURCE_DIR}/external/ieee1800/${vpi_header}"
     "${TALOS_RESOURCE_DIR}/include/${vpi_header}" COPYONLY)
 endforeach()
+# Our copy of the Annex L compatibility header keeps its #error message on one
+# line; the IEEE text splits the string, which GCC reports even when skipped.
+configure_file("${PROJECT_SOURCE_DIR}/runtime/include/vpi_compatibility.h"
+               "${TALOS_RESOURCE_DIR}/include/vpi_compatibility.h" COPYONLY)
 if(APPLE)
   # Outside Linux and Windows the IEEE header takes its fixed-width types from
   # <sys/types.h>, which on Darwin lacks the unsigned ones VPI applications use.

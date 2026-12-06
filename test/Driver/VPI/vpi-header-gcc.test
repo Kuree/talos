@@ -1,0 +1,4 @@
+// REQUIRES: host-gcc
+// The shipped headers compile cleanly with GCC as C and as C++.
+// RUN: timeout 60 %host_gcc -Wall -Werror -I%resource_dir/include -include veriuser.h -include sv_vpi_user.h -include svdpi.h -x c -fsyntax-only /dev/null
+// RUN: timeout 60 %host_gcc -Wall -Werror -I%resource_dir/include -include veriuser.h -include sv_vpi_user.h -include svdpi.h -x c++ -fsyntax-only /dev/null

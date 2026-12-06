@@ -49,6 +49,11 @@ elif sys.platform == "darwin":
     config.available_features.add("native-macho")
 if sys.platform != "win32":
     config.available_features.add("llvm-pass-plugin")
+if sys.platform.startswith("linux"):
+    host_gcc = shutil.which("gcc", path=config.environment["PATH"])
+    if host_gcc:
+        config.available_features.add("host-gcc")
+        config.substitutions.append(("%host_gcc", '"{}"'.format(host_gcc)))
 config.substitutions.append(("%talos", config.talos_driver_executable))
 # The test driver lowers resource limits so tests can reach them with small
 # inputs (see test/Support/DriverTestMain.cpp).
