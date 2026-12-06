@@ -21,6 +21,7 @@
 #include "../lib/ProcessValidation.h"
 #include "../lib/RuntimeInternal.h"
 #include "../lib/StaticSpecializationGuard.h"
+#include "../lib/VPIGateDelays.h"
 
 #include "gtest/gtest.h"
 
@@ -6284,6 +6285,8 @@ struct OwnerRevocationFixture {
   uint32_t units[2] = {0, 1};
   uint64_t revoked[1] = {0};
   uint64_t mixed[1] = {0};
+  // The context keeps a pointer to it.
+  talos_rt_execution_descriptor_v1 execution{};
   talos_rt_native_owner_revocation table{
       sizeof(talos_rt_native_owner_revocation),
       2,
@@ -6313,7 +6316,6 @@ struct OwnerRevocationFixture {
     plan.state_value = reinterpret_cast<uint8_t *>(&value);
     plan.state_unknown = reinterpret_cast<uint8_t *>(&unknown);
     plan.state_bit_count = 64;
-    talos_rt_execution_descriptor_v1 execution{};
     execution.version = TALOS_RT_VERSION;
     execution.state_bit_count = 64;
     ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
@@ -6409,6 +6411,81 @@ TEST(Scheduler, OwnerRevocationTransfersOnlyAffectedOwners) {
   talos_rt_owner_revocation_release_unlocked(context);
   EXPECT_EQ(fixture.revoked[0], 0u);
   EXPECT_EQ(fixture.mixed[0], 0u);
+}
+
+// IEEE 1800-2023 38.32: one bytecode function drives two gates. Only
+// processes drive the first gate's site; generated plan code also drives the
+// second's. Writing the first moves the function's actor to bytecode and
+// leaves the plan's owners alone. Writing the second moves nothing new, but
+// the plan must stop running the moved actor's code, so the owners with rows
+// on the roots it writes go to their source routes.
+TEST(Scheduler, GateWriteTransfersOwnersOnceAMovedFunctionMeetsPlanCode) {
+  OwnerRevocationFixture fixture;
+  // Actor slot 0 writes root 2, which owner 1 reads and writes.
+  talos_rt_static_actor_root actorRoots[1] = {
+      {0, 2, TALOS_RT_STATIC_ROOT_WRITE, 0}};
+  fixture.plan.actor_roots = actorRoots;
+  fixture.plan.actor_root_count = 1;
+  ASSERT_NO_FATAL_FAILURE(fixture.install());
+  talos_rt_context *context = fixture.context;
+  ASSERT_EQ(
+      talos_rt_v1_scheduler_bind_owner_revocation(context, &fixture.table),
+      TALOS_RT_OK);
+  // Sites {driver offset, width, gate code unit, inertial component, flags}
+  // of gates 10 and 11, and {gate code unit, bytecode function} records:
+  // function 7 drives both.
+  const uint64_t sites[2 * TALOS_RT_VPI_GATE_SITE_WORDS] = {
+      16, 1, 10, 0, 0, 17, 1, 11, 0, TALOS_RT_VPI_GATE_SITE_PLAN_CODE};
+  const uint64_t functions[2 * TALOS_RT_VPI_GATE_FUNCTION_WORDS] = {10, 7, 11,
+                                                                    7};
+  ASSERT_EQ(talos_rt_v1_vpi_bind_gate_sites(context, sites, 2, functions, 2,
+                                            nullptr, 0),
+            TALOS_RT_OK);
+  // The AOT actor in slot 0 runs function 7.
+  const uint32_t continuations[2] = {0, 1};
+  talos_rt_frame_layout_v1 layout{};
+  layout.continuation_count = 2;
+  layout.continuations = continuations;
+  talos_rt_design_bytecode_entry_v1 entry{&fixture.execution, 7, 0};
+  talos_rt_process_descriptor_v1 descriptor{};
+  descriptor.available_tiers =
+      TALOS_RT_TIER_MASK_NATIVE | TALOS_RT_TIER_MASK_BYTECODE;
+  descriptor.frame_layout = &layout;
+  descriptor.design_bytecode = &entry;
+  talos_rt_process_instance_v1 actor{};
+  actor.descriptor = &descriptor;
+  NativeAOTMutexScope locked(context);
+  ScheduledProcess scheduled;
+  scheduled.instance = &actor;
+  scheduled.token = 1;
+  scheduled.aotActorSlot = 0;
+  context->scheduledProcesses.push_back(std::move(scheduled));
+  context->nativeScheduleActors[0] = &actor;
+
+  ASSERT_EQ(talos_rt_vpi_gate_set_delays_unlocked(context, 10, {2, 3, 4}),
+            TALOS_RT_OK);
+  const VPIGateDelayState &gates = *context->vpiGateDelays;
+  EXPECT_EQ(gates.bytecodeFunctions, std::vector<uint32_t>{7});
+  EXPECT_EQ(gates.movedProcesses.size(), 1u);
+  EXPECT_EQ(context->scheduledProcesses.front().bytecodeContinuations,
+            (std::vector<uint32_t>{0, 1}));
+  EXPECT_FALSE(gates.planCode);
+  EXPECT_TRUE(gates.writtenRoots.empty());
+  EXPECT_EQ(fixture.revoked[0], 0u);
+
+  ASSERT_EQ(talos_rt_vpi_gate_set_delays_unlocked(context, 11, {5, 6, 7}),
+            TALOS_RT_OK);
+  EXPECT_EQ(gates.bytecodeFunctions, std::vector<uint32_t>{7});
+  EXPECT_EQ(gates.movedProcesses.size(), 1u);
+  EXPECT_TRUE(gates.planCode);
+  EXPECT_EQ(gates.writtenRoots, std::unordered_set<uint32_t>{2});
+  EXPECT_EQ(fixture.revoked[0], 2u);
+  // The calendar plan keeps every other owner: no deoptimization.
+  EXPECT_FALSE(
+      context->nativeScheduleDeoptRequested.load(std::memory_order_relaxed));
+
+  context->nativeScheduleActors[0] = nullptr;
+  context->scheduledProcesses.clear();
 }
 
 TEST(Scheduler, SlowRootsFollowTheAddressingGuard) {
