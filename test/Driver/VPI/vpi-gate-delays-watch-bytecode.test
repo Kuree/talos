@@ -8,4 +8,4 @@
 // The bytecode tier produces the transitions vpi-gate-delays-watch.sv checks.
 
 // Every process already runs on bytecode, so none moves.
-// CHECK: talos-vpi-gate-delays sites=2 written=1 route=runtime moved_functions=1 moved_processes=0 site_stores=2 deoptimized=0
+// CHECK: talos-vpi-gate-delays sites=2 written=1 route=runtime moved_functions=1 moved_processes=0 site_stores=4 deoptimized=0

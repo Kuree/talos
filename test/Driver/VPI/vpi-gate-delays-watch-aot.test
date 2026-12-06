@@ -8,4 +8,4 @@
 // The AOT plan runs every actor through the runtime's tier selection, so the
 // watch moving the kernel's actor to bytecode is enough: the plan stays
 // installed and produces the transitions vpi-gate-delays-watch.sv checks.
-// CHECK: talos-vpi-gate-delays sites=2 written=1 route=pin moved_functions=1 moved_processes=1 site_stores=2 deoptimized=0
+// CHECK: talos-vpi-gate-delays sites=2 written=1 route=pin moved_functions=1 moved_processes=1 site_stores=4 deoptimized=0

@@ -19,8 +19,9 @@
 // CHECK-NOT: {{.}}
 
 // The watch moves the kernel, which publishes mid before second's site drive,
-// to bytecode before the put: no deoptimization.
-// DIAG: talos-vpi-gate-delays sites=2 written=1 route=runtime moved_functions=1 moved_processes=1 site_stores=2 deoptimized=0
+// to bytecode before the put: no deoptimization. Every wake of the kernel runs
+// second's site drive, and site_stores counts those visits.
+// DIAG: talos-vpi-gate-delays sites=2 written=1 route=runtime moved_functions=1 moved_processes=1 site_stores=4 deoptimized=0
 
 `timescale 1ns / 1ns
 module top;
