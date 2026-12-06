@@ -11,14 +11,14 @@
 // function it registers (38.37, lrm-2023.txt:74525; 36.9.1,
 // lrm-2023.txt:65102-65105) or a context import (35.5.3,
 // lrm-2023.txt:64303-64308). Until it registers one that can run during the
-// simulation run, or the design calls a context import, nothing can separate
-// the planes and the generated writers go uncounted: the runtime builds no
+// simulation run, the generated writers go uncounted: the runtime builds no
 // range sync. A cbEndOfSimulation callback runs after the run, a system task
 // the design never calls never runs, and a refused registration registers
 // nothing (+end +idle +rejected); a cbAfterDelay callback the
 // cbStartOfSimulation routine registers runs during it (+callback; a startup
 // routine may register only the reasons of 36.10.2, lrm-2023.txt:65196-65202).
-// vpi-range-sync-systf.sv counts a system task the design calls.
+// vpi-range-sync-systf.sv counts a system task the design calls, and
+// vpi-range-sync-context-import.sv a callback a context import registers.
 // DORMANT: end count=05
 // COUNTED: talos-range-sync ranged=
 

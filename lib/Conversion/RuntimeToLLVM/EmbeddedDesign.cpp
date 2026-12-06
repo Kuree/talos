@@ -1053,18 +1053,6 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
     executionFlags = executionFlags | runtime::ExecutionFlags::CoverageSchema;
   if (sim::has<sim::metadata::GCPolled>(module))
     executionFlags = executionFlags | runtime::ExecutionFlags::PolledCollection;
-  // IEEE 1800-2023 35.5.3 (lrm-2023.txt:64303-64308): a context import is the
-  // one import through which a VPI application may reach the model, and it
-  // runs inside the generated code that calls it.
-  if (runtime::bitEnumContainsAll(executionFlags,
-                                  runtime::ExecutionFlags::VPIRead) &&
-      module
-          .walk([](sim::SimDPICallOp call) {
-            return call.getIsContext() ? WalkResult::interrupt()
-                                       : WalkResult::advance();
-          })
-          .wasInterrupted())
-    executionFlags = executionFlags | runtime::ExecutionFlags::ContextImports;
   // IEEE 1800-2023 35.7: exporting a function preserves its SV semantics.
   // Native scheduling must see the same capabilities as the runtime descriptor
   // before choosing a state-publication strategy.

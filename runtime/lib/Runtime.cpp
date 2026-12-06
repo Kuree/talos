@@ -1361,8 +1361,7 @@ createContextForDesign(const talos_rt_execution_descriptor_v1 *execution,
           TALOS_RT_EXECUTION_DPI_EXPORTS | TALOS_RT_EXECUTION_CLASS_BITSTREAM |
           TALOS_RT_EXECUTION_COVERAGE_SCHEMA |
           TALOS_RT_EXECUTION_POLLED_COLLECTION | TALOS_RT_EXECUTION_TWO_STATE |
-          TALOS_RT_EXECUTION_VPI_PUBLISHING_WRITERS |
-          TALOS_RT_EXECUTION_VPI_CONTEXT_IMPORTS;
+          TALOS_RT_EXECUTION_VPI_PUBLISHING_WRITERS;
       if (execution->version != TALOS_RT_VERSION ||
           execution->dpi_reserved != 0 ||
           (execution->flags & ~validFlags) != 0 ||
@@ -1370,8 +1369,6 @@ createContextForDesign(const talos_rt_execution_descriptor_v1 *execution,
            (!(execution->flags & TALOS_RT_EXECUTION_HAS_BYTECODE) ||
             !(execution->flags & TALOS_RT_EXECUTION_VPI_READ))) ||
           ((execution->flags & TALOS_RT_EXECUTION_VPI_WRITE) != 0 &&
-           (execution->flags & TALOS_RT_EXECUTION_VPI_READ) == 0) ||
-          ((execution->flags & TALOS_RT_EXECUTION_VPI_CONTEXT_IMPORTS) != 0 &&
            (execution->flags & TALOS_RT_EXECUTION_VPI_READ) == 0) ||
           ((execution->flags & TALOS_RT_EXECUTION_REQUIRE_BYTECODE) != 0 &&
            (execution->flags & TALOS_RT_EXECUTION_HAS_BYTECODE) == 0) ||
@@ -1419,11 +1416,6 @@ createContextForDesign(const talos_rt_execution_descriptor_v1 *execution,
     }
     auto *context = new talos_rt_context();
     context->execution = execution;
-    // A context import may reach the model through VPI from inside a
-    // generated writer (talos_rt_vpi_applications_may_run_unlocked).
-    context->vpiApplicationsMayRun =
-        execution &&
-        (execution->flags & TALOS_RT_EXECUTION_VPI_CONTEXT_IMPORTS) != 0;
     for (uint64_t index = 0; execution && index != execution->observer_count;
          ++index)
       context->processControllingObservers |=

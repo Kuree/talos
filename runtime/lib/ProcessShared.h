@@ -250,6 +250,10 @@ bool storeNativeScheduleStateUnlocked(
 // (installation); otherwise the runtime copies whole planes.
 void installNativeRangeSyncUnlocked(talos_rt_context *context,
                                     const talos_rt_native_schedule_plan *plan);
+// Builds the range sync an application deferred to a step of the generated
+// schedule's run where no generated writer runs
+// (talos_rt_vpi_applications_may_run_unlocked).
+void installDeferredNativeRangeSyncUnlocked(talos_rt_context *context);
 
 //===----------------------------------------------------------------------===//
 // Scheduler queue maintenance (Process.cpp)

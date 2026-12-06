@@ -3603,12 +3603,18 @@ struct talos_rt_context {
   // The words of the generated planes the canonical planes may be stale in
   // while they are apart; present for plans whose actor roots carry
   // complete write footprints (scope records), once a VPI application can
-  // run while the simulation runs. It is the switch the generated writers'
-  // brackets read (NativeWriterScope.h): only an application's VPI call
-  // separates the planes, so until one can run no writer needs counting, and
-  // an import while the planes are apart copies everything.
+  // run while the simulation runs (talos_rt_vpi_applications_may_run_unlocked).
+  // It is the switch the generated writers' brackets read
+  // (NativeWriterScope.h): until it exists no writer is counted, and an import
+  // while the planes are apart copies everything.
   std::unique_ptr<NativeRangeSync> nativeRangeSync;
   bool vpiApplicationsMayRun = false;
+  // Set while the generated schedule runs (talos_rt_v1_scheduler_run_aot),
+  // when a generated writer may be running beneath any runtime call.
+  bool nativeScheduleRunActive = false;
+  // An application could first run while the generated schedule ran: the
+  // run's next step, where no generated writer runs, builds the range sync.
+  bool nativeRangeSyncDeferred = false;
   // The application routines running, with what they cause, that generated
   // code called from an activation the runtime does not hold
   // (UnheldApplicationCall).
@@ -4558,12 +4564,13 @@ talos_rt_aot_prepare_vpi_mutation_unlocked(talos_rt_context *context);
 void talos_rt_aot_observation_demand_changed_unlocked(talos_rt_context *context,
                                                       bool active);
 // A VPI application can run from now while the simulation runs: it has
-// registered a callback or a system task or function, or the design calls a
-// context import, the only import that may reach the model through VPI (IEEE
-// 1800-2023 35.5.3, lrm-2023.txt:64303-64308; H.9.5, lrm-2023.txt:
-// 82890-82895). The generated writers are counted from now
-// (nativeRangeSync). Call it before the registration takes effect; only
-// the first call has an effect.
+// registered a callback or a system task or function. The generated writers
+// are counted from now (nativeRangeSync), or, while the generated schedule
+// runs, from its next step: a context import, the only import that may reach
+// the model through VPI (IEEE 1800-2023 35.5.3, lrm-2023.txt:64303-64308;
+// H.9.5, lrm-2023.txt:82890-82895), registers from beneath the generated
+// writer that calls it, which no bracket counts. Call it before the
+// registered routine can run; only the first call has an effect.
 void talos_rt_vpi_applications_may_run_unlocked(talos_rt_context *context);
 // Physical overlap includes aliased storage. The lists belong to one watched
 // root and let removal release exactly the routes registration acquired.

@@ -3663,6 +3663,29 @@ talos_rt_v1_scheduler_snapshot_aot(talos_rt_context *context,
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_DESIGN; }
 }
 
+namespace {
+/// Marks the generated schedule's run: a generated writer may be running
+/// beneath any call into the runtime (nativeScheduleRunActive).
+class NativeScheduleRunScope {
+public:
+  explicit NativeScheduleRunScope(talos_rt_context *context)
+      : context(context) {
+    ContextMutexLock lock(context);
+    previous = std::exchange(context->nativeScheduleRunActive, true);
+  }
+  NativeScheduleRunScope(const NativeScheduleRunScope &) = delete;
+  NativeScheduleRunScope &operator=(const NativeScheduleRunScope &) = delete;
+  ~NativeScheduleRunScope() {
+    ContextMutexLock lock(context);
+    context->nativeScheduleRunActive = previous;
+  }
+
+private:
+  talos_rt_context *context;
+  bool previous;
+};
+} // namespace
+
 // This is the cold runtime boundary around a generated run-until invocation.
 // Keeping it out of its caller prevents checkpoint/deoptimization state from
 // extending live ranges through the generated hot loop after whole-program
@@ -3673,6 +3696,7 @@ talos_rt_v1_scheduler_run_aot(talos_rt_context *context) {
   if (!context)
     return TALOS_RT_INVALID_ARGUMENT;
   ContextTransaction transaction(context);
+  NativeScheduleRunScope run(context);
   const talos_rt_native_schedule_plan *plan = nullptr;
   bool guardedFanout = false;
   bool specializationFast = false;
@@ -3708,8 +3732,7 @@ talos_rt_v1_scheduler_run_aot(talos_rt_context *context) {
     context->nativeScheduleGuardedFanoutActive = guardedFanout;
     context->nativeScheduleRunning = true;
   }
-  auto needsTransientHandoff = [&] {
-    ContextMutexLock lock(context);
+  auto needsTransientHandoffUnlocked = [&] {
     return context->nativeScheduleExternalWritePending ||
            context->nativeScheduleEvalCutHandoff ||
            (context->nativeScopedWrite &&
@@ -3724,6 +3747,10 @@ talos_rt_v1_scheduler_run_aot(talos_rt_context *context) {
            context->vpiObservationDemand || context->forceBitCount ||
            context->assignBitCount || context->postponedHooksDisarmed ||
            context->postponedObserversPending;
+  };
+  auto needsTransientHandoff = [&] {
+    ContextMutexLock lock(context);
+    return needsTransientHandoffUnlocked();
   };
   auto runTransientHandoff = [&](bool &reachedBoundary) {
     {
@@ -3839,8 +3866,16 @@ talos_rt_v1_scheduler_run_aot(talos_rt_context *context) {
   };
 
 retryNativeSchedule:;
+  bool transientHandoff;
+  {
+    // The generated main calls this run, which no generated writer does, so
+    // none runs between its steps: every writer from here on is counted.
+    ContextMutexLock lock(context);
+    installDeferredNativeRangeSyncUnlocked(context);
+    transientHandoff = needsTransientHandoffUnlocked();
+  }
   talos_rt_status status = TALOS_RT_OK;
-  if (needsTransientHandoff()) {
+  if (transientHandoff) {
     bool reachedBoundary = false;
     status = runTransientHandoff(reachedBoundary);
     // Priority work and generated continuations both retain the current

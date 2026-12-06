@@ -743,7 +743,20 @@ void talos_rt_vpi_applications_may_run_unlocked(talos_rt_context *context) {
     return;
   context->vpiApplicationsMayRun = true;
   // The writers so far went uncounted: its first import copies everything
-  // (NativeRangeSync::configure).
+  // (NativeRangeSync::configure). One still running would stay uncounted
+  // after its bracket began, so while the generated schedule runs, the range
+  // sync waits for the run's next step; until then every import copies
+  // everything.
+  if (context->nativeScheduleRunActive)
+    context->nativeRangeSyncDeferred = true;
+  else if (context->nativeSchedulePlan)
+    installNativeRangeSyncUnlocked(context, context->nativeSchedulePlan);
+}
+
+void installDeferredNativeRangeSyncUnlocked(talos_rt_context *context) {
+  if (!context->nativeRangeSyncDeferred)
+    return;
+  context->nativeRangeSyncDeferred = false;
   if (context->nativeSchedulePlan)
     installNativeRangeSyncUnlocked(context, context->nativeSchedulePlan);
 }

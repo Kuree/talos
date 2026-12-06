@@ -24,10 +24,10 @@ inline void markNativeRangeBitsUnlocked(talos_rt_context *context,
 // planes: an actor's entries, the NBA commit, or any other generated entry
 // (open), the coordinator's included. The runtime may run while the call is
 // in progress, as in a callback, and import then. While the planes are one
-// image the writer is only counted, and while no VPI application can run
-// (nativeRangeSync is null) not even that: the planes stay one image
-// until an application's VPI call separates them. The context mutex is not
-// required, as for the call.
+// image the writer is only counted, and without a range sync (no VPI
+// application can run yet, or one first could while the generated schedule
+// ran, until its next step) not even that: an import then copies everything.
+// The context mutex is not required, as for the call.
 enum class NativeWriter { Actor, NBACommit, Open };
 class NativeWriterScope {
 public:
