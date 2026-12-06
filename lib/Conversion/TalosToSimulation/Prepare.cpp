@@ -823,11 +823,14 @@ static bool isSupportedRandomConstraintExpression(Operation *op) {
     }
     llvm_unreachable("unhandled SystemVerilog binary operator");
   }
+  // A string literal is a packed integral value or is converted to a string
+  // in a string context, including as an associative key
+  // (6.16 and 7.8.2, lrm-2023.txt:6690–6695,10189–10194).
   return isa<
       semantic::SVNamedValueExpressionOp,
       semantic::SVHierarchicalValueExpressionOp, semantic::SVIntegerLiteralOp,
-      semantic::SVRealLiteralOp, semantic::SVNullLiteralOp,
-      semantic::SVUnbasedUnsizedIntegerLiteralOp,
+      semantic::SVRealLiteralOp, semantic::SVStringLiteralOp,
+      semantic::SVNullLiteralOp, semantic::SVUnbasedUnsizedIntegerLiteralOp,
       semantic::SVUnboundedLiteralOp, semantic::SVConversionExpressionOp,
       semantic::SVConditionalExpressionOp, semantic::SVMinTypMaxExpressionOp,
       semantic::SVConcatenationExpressionOp,

@@ -1,0 +1,2 @@
+# RUN: talos --execution-tier=bytecode %S/random-frozen-associative-keys.sv -o %t
+# RUN: %t | FileCheck %S/random-frozen-associative-keys.sv
