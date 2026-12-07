@@ -1248,6 +1248,21 @@ inline uint32_t talos_rt_scheduler_rank(const Process &process) {
 // IEEE 18.14.1 startup streams, allocated only when a compiled lexical scope
 // is entered. The synthetic root process retains its separate legacy stream.
 struct InitializationRandomScopes {
+  struct SourceStreams {
+    struct State {
+      talos_rt_random_state_v1 stream;
+      talos_rt_random_state_v1 spawnParent;
+    };
+    struct Binding {
+      uint64_t token;
+      uint64_t logicalProcess;
+      talos_rt_random_state_v1 *previous;
+    };
+    std::map<uint64_t, State> states;
+    std::vector<Binding> bindings;
+    uint64_t nextToken = 1;
+  };
+  std::unique_ptr<SourceStreams> sourceStreams;
   struct Activation {
     uint64_t token;
     uint64_t previousScope;

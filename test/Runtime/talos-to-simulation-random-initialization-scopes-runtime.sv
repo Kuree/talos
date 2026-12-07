@@ -36,18 +36,23 @@
 // INIT: simulation.random.initialization_enter {{.*}} <{scope = 10 : i64}>
 // INIT-NEXT: simulation.call
 // INIT: %[[A:[a-zA-Z0-9_]+]] = simulation.random.initialization_enter {{.*}} <{scope = 7 : i64}>
+// INIT-NEXT: simulation.random.reserve_source
 // INIT-NEXT: {{.*}}simulation.spawn
 // INIT-NEXT: simulation.random.initialization_leave {{.*}}, %[[A]]
 // INIT: %[[AX:[a-zA-Z0-9_]+]] = simulation.random.initialization_enter {{.*}} <{scope = 7 : i64}>
+// INIT-NEXT: simulation.random.reserve_source
 // INIT-NEXT: {{.*}}simulation.spawn
 // INIT-NEXT: simulation.random.initialization_leave {{.*}}, %[[AX]]
 // INIT: %[[B:[a-zA-Z0-9_]+]] = simulation.random.initialization_enter {{.*}} <{scope = 8 : i64}>
+// INIT-NEXT: simulation.random.reserve_source
 // INIT-NEXT: {{.*}}simulation.spawn
 // INIT-NEXT: simulation.random.initialization_leave {{.*}}, %[[B]]
 // INIT: %[[I:[a-zA-Z0-9_]+]] = simulation.random.initialization_enter {{.*}} <{scope = 9 : i64}>
+// INIT-NEXT: simulation.random.reserve_source
 // INIT-NEXT: {{.*}}simulation.spawn
 // INIT-NEXT: simulation.random.initialization_leave {{.*}}, %[[I]]
 // INIT: %[[G:[a-zA-Z0-9_]+]] = simulation.random.initialization_enter {{.*}} <{scope = 10 : i64}>
+// INIT-NEXT: simulation.random.reserve_source
 // INIT-NEXT: {{.*}}simulation.spawn
 // INIT-NEXT: simulation.random.initialization_leave {{.*}}, %[[G]]
 

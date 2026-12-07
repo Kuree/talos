@@ -1218,6 +1218,47 @@ public:
   }
 };
 
+template <typename OpType, NativeRuntimeEntry Entry>
+class SourceRandomConversion final : public OpConversionPattern<OpType> {
+public:
+  using OpConversionPattern<OpType>::OpConversionPattern;
+  using Adaptor = typename OpConversionPattern<OpType>::OneToNOpAdaptor;
+  LogicalResult
+  matchAndRewrite(OpType op, Adaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (adaptor.getExecutionContext().size() != 1)
+      return failure();
+    Location loc = op.getLoc();
+    Value context = adaptor.getExecutionContext().front();
+    Type i64 = rewriter.getI64Type();
+    SmallVector<Value, 3> operands{context};
+    if constexpr (Entry == NativeRuntimeEntry::RandomSourceLeave) {
+      if (adaptor.getActivation().size() != 1)
+        return failure();
+      operands.push_back(adaptor.getActivation().front());
+    } else {
+      operands.push_back(llvmConstant(rewriter, loc, i64, op.getSource()));
+    }
+    Value output;
+    if constexpr (Entry == NativeRuntimeEntry::RandomSourceEnter) {
+      output = entryAlloca(rewriter, loc, i64, 1, 8);
+      operands.push_back(output);
+    }
+    auto callee = getNativeRuntimeCallee(rewriter.getContext(), Entry);
+    Value status = LLVM::CallOp::create(rewriter, loc,
+                                        TypeRange{rewriter.getI32Type()},
+                                        callee, operands)
+                       .getResult();
+    reportManagedStatus(rewriter, loc, context, status);
+    if constexpr (Entry == NativeRuntimeEntry::RandomSourceEnter)
+      rewriter.replaceOp(
+          op, LLVM::LoadOp::create(rewriter, loc, i64, output, 8));
+    else
+      rewriter.eraseOp(op);
+    return success();
+  }
+};
+
 class RandomNextConversion final
     : public OpConversionPattern<sim::SimRandomNextOp> {
 public:
@@ -2435,6 +2476,12 @@ void populateManagedContainerToLLVMConversionPatterns(
       BoxCastConversion<sim::SimBoxCastOp>, BoxIsTypeConversion,
       BoxBindTypeConversion,
       RandomInitializationEnterConversion, RandomInitializationLeaveConversion,
+      SourceRandomConversion<sim::SimRandomReserveSourceOp,
+                             NativeRuntimeEntry::RandomReserveSource>,
+      SourceRandomConversion<sim::SimRandomSourceEnterOp,
+                             NativeRuntimeEntry::RandomSourceEnter>,
+      SourceRandomConversion<sim::SimRandomSourceLeaveOp,
+                             NativeRuntimeEntry::RandomSourceLeave>,
       RandomNextConversion, LegacyRandomConversion, RandomStateConversion,
       RandomSetStateConversion, RandomSeedConversion, RandomBoundedConversion,
       RandomDistributionConversion, StochasticQueueConversion,

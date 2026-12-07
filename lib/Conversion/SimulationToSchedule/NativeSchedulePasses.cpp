@@ -1231,7 +1231,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                 sim::SimRandomBoundedOp, sim::SimRandomSeedOp,
                 sim::SimArgumentRefFrameRetainOp,
                 sim::SimArgumentRefFrameReleaseOp, sim::SimRandomStateOp,
-                sim::SimRandomSetStateOp, sim::SimProcessCurrentOp,
+                sim::SimRandomSetStateOp, sim::SimRandomSourceEnterOp,
+                sim::SimRandomSourceLeaveOp, sim::SimProcessCurrentOp,
                 sim::SimProcessRandomStateOp, sim::SimProcessSetRandomStateOp,
                 sim::SimEventTriggerOp, sim::SimVPIUserSystemTaskOp>(operation);
             if (!requiresRuntime && !hotFor(current).canExecute(operation))

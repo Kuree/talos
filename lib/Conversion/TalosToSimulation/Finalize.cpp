@@ -471,6 +471,33 @@ struct PruneUnusedInitializationBindingsPass
 
   void runOnOperation() override {
     bool observable = false;
+    bool usesSourceStreams = false;
+    DenseSet<FlatSymbolRefAttr> objectRandomFields;
+    for (auto declaration :
+         getOperation().getBody().front().getOps<sim::SimClassDeclOp>()) {
+      if (auto field = sim::get<sim::metadata::RandomStateField>(declaration))
+        objectRandomFields.insert(field);
+      if (auto field =
+              sim::get<sim::metadata::RandomIncrementField>(declaration))
+        objectRandomFields.insert(field);
+    }
+    auto isObjectRandomField = [&](Value reference) {
+      auto field = reference.getDefiningOp<sim::SimClassFieldRefOp>();
+      return field && objectRandomFields.contains(field.getFieldAttr());
+    };
+    auto onlySeedsObject = [&](Value value) {
+      auto isSeedStore = [&](Operation *user) {
+        auto store = dyn_cast<sim::SimManagedStoreOp>(user);
+        return store && isObjectRandomField(store.getReference());
+      };
+      // Class allocation initializes its hidden state even when the design
+      // never reads it. The increment is initialized with its low bit set.
+      return llvm::all_of(value.getUsers(), [&](Operation *user) {
+        if (auto increment = dyn_cast<arith::OrIOp>(user))
+          return llvm::all_of(increment.getResult().getUsers(), isSeedStore);
+        return isSeedStore(user);
+      });
+    };
     SmallVector<sim::SimRandomInitializationEnterOp> entries;
     SmallVector<sim::SimRandomInitializationLeaveOp> exits;
     getOperation().walk([&](Operation *operation) {
@@ -487,6 +514,17 @@ struct PruneUnusedInitializationBindingsPass
       if (isa<sim::SimCallOp, sim::SimTaskCallOp, sim::SimSpawnOp,
               sim::SimLegacyRandomOp>(operation))
         return;
+      if (auto draw = dyn_cast<sim::SimRandomNextOp>(operation))
+        usesSourceStreams |= !onlySeedsObject(draw.getResult());
+      if (auto load = dyn_cast<sim::SimManagedLoadOp>(operation))
+        usesSourceStreams |= isObjectRandomField(load.getReference());
+      usesSourceStreams |=
+          isa<sim::SimRandomBoundedOp,
+              sim::SimRandomSeedOp, sim::SimRandomStateOp,
+              sim::SimRandomSetStateOp, sim::SimRandomSolveOp,
+              sim::SimRandomSolveWideOp, sim::SimRandomCycleSampleOp,
+              sim::SimProcessRandomStateOp, sim::SimProcessSetRandomStateOp>(
+              operation);
       if (auto function = dyn_cast<sim::SimFuncOp>(operation))
         observable |= function.isExternal();
       observable |=
@@ -501,6 +539,31 @@ struct PruneUnusedInitializationBindingsPass
           observable |= effect.getResource() == sim::RNGResource::get();
       }
     });
+    if (usesSourceStreams) {
+      // Unit bodies have been lowered and dead symbols removed. Reserve
+      // seeds at the original creation points before scheduling and fusion
+      // change which root actors are spawned (IEEE 1800-2023 18.14.1,
+      // lrm-2023.txt:36820-36832, 88240-88245).
+      SymbolTable symbols(getOperation());
+      for (auto enter : entries) {
+        auto root = enter->getParentOfType<sim::SimFuncOp>();
+        if (!root || root.getEntryKind() != sim::EntryKind::RootInitializer)
+          continue;
+        Operation *next = enter->getNextNode();
+        while (next && isMemoryEffectFree(next))
+          next = next->getNextNode();
+        auto spawn = dyn_cast_or_null<sim::SimSpawnOp>(next);
+        if (!spawn)
+          continue;
+        auto actor = symbols.lookup<sim::SimFuncOp>(spawn.getCallee());
+        if (!actor || !actor.getCodeUnitIdAttr())
+          continue;
+        OpBuilder builder(spawn);
+        sim::SimRandomReserveSourceOp::create(
+            builder, spawn.getLoc(), enter.getExecutionContext(),
+            actor.getCodeUnitIdAttr());
+      }
+    }
     if (observable)
       return;
     for (auto leave : exits)

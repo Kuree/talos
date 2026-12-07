@@ -1316,6 +1316,10 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
   // variants (0..3); their low edge byte remains Change, so opposite-edge
   // exclusion is never applied to a control with independent inputs.
   DenseMap<Attribute, unsigned> multiEventGroups;
+  DenseSet<uint64_t> randomSources;
+  rootInitializer.walk([&](sim::SimRandomReserveSourceOp reserve) {
+    randomSources.insert(reserve.getSource());
+  });
   for (sim::SimFuncOp function :
        design.getBody().front().getOps<sim::SimFuncOp>()) {
     if (function.isExternal() ||
@@ -1382,7 +1386,10 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
       reject("member body shape");
       continue;
     }
-    if (!isComputeBodyFusionEligible(function, provenance)) {
+    auto source = function.getCodeUnitIdAttr();
+    if (!isComputeBodyFusionEligible(
+            function, provenance,
+            source && randomSources.contains(source.getUInt()))) {
       reject("member body eligibility");
       continue;
     }
@@ -3337,15 +3344,34 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
                            mappings[sequence.front()].lookup(first.body));
     }
 
+    auto cloneMemberOperation = [&](unsigned index, Operation &operation) {
+      sim::SimFuncOp member = members[index].function;
+      IRMapping &mapping = mappings[index];
+      auto codeUnit = member.getCodeUnitIdAttr();
+      if (!codeUnit || !randomSources.contains(codeUnit.getUInt()) ||
+          (!usesSourceRandom(&operation) && !isa<sim::SimCallOp>(operation))) {
+        builder.clone(operation, mapping);
+        return;
+      }
+      // A draw or synchronous call uses its source process's RNG. In
+      // particular, a call can create and seed objects in another function
+      // (IEEE 1800-2023 18.14.1, lrm-2023.txt:36826-36840).
+      Value context = mapping.lookup(member.getArgument(0));
+      Value binding = sim::SimRandomSourceEnterOp::create(
+          builder, operation.getLoc(), context, codeUnit);
+      builder.clone(operation, mapping);
+      sim::SimRandomSourceLeaveOp::create(builder, operation.getLoc(),
+                                          context, binding);
+    };
     builder.setInsertionPointToStart(&entry);
     for (unsigned index : sequence)
       for (Operation *operation : members[index].preamble)
-        builder.clone(*operation, mappings[index]);
+        cloneMemberOperation(index, *operation);
     cf::BranchOp::create(builder, location, wait);
     builder.setInsertionPointToStart(wait);
     for (unsigned index : sequence)
       for (Operation &operation : members[index].wait->without_terminator())
-        builder.clone(operation, mappings[index]);
+        cloneMemberOperation(index, operation);
     Operation *suspend = builder.clone(
         *members[waitMember].wait->getTerminator(), mappings[waitMember]);
     suspend->setSuccessor(activation, 0);
@@ -3364,7 +3390,7 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
           continue;
         builder.setInsertionPointToEnd(mappings[index].lookup(source));
         for (Operation &operation : *source)
-          builder.clone(operation, mappings[index]);
+          cloneMemberOperation(index, operation);
       }
     }
     // Reads of a member's own clock see the class source, which is current

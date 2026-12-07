@@ -2521,6 +2521,26 @@ def SimRandomInitializationLeaveOp : SimOp<"random.initialization_leave", [
   let hasCanonicalizeMethod = 1;
 }
 
+class SimSourceRandomOp<string mnemonic> : SimOp<mnemonic, [
+    MemoryEffects<[MemRead<SimRNGResource>, MemWrite<SimRNGResource>]>
+  ]>;
+
+def SimRandomReserveSourceOp : SimSourceRandomOp<"random.reserve_source"> {
+  let summary = "reserve a static process's seed from its lexical RNG";
+  let arguments = (ins SimContextType:$execution_context, I64Attr:$source);
+}
+
+def SimRandomSourceEnterOp : SimSourceRandomOp<"random.source_enter"> {
+  let summary = "bind the random stream of a source process";
+  let arguments = (ins SimContextType:$execution_context, I64Attr:$source);
+  let results = (outs I64:$activation);
+}
+
+def SimRandomSourceLeaveOp : SimSourceRandomOp<"random.source_leave"> {
+  let summary = "restore the stream preceding a source process binding";
+  let arguments = (ins SimContextType:$execution_context, I64:$activation);
+}
+
 def SimRandomNextOp : SimOp<"random.next", [
     MemoryEffects<[MemRead<SimRNGResource>, MemWrite<SimRNGResource>]>
   ]> {

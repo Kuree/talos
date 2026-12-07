@@ -1,0 +1,2 @@
+// RUN: talos -O2 --vpi=off --native-scheduler=generic %S/random-source-streams.sv -o %t
+// RUN: %t --seed=19 | FileCheck %S/random-source-streams.sv --match-full-lines

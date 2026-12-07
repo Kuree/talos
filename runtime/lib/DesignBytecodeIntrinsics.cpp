@@ -1510,6 +1510,25 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     return seed ? talos_rt_v1_random_seed(context, *seed)
                 : TALOS_RT_INVALID_BYTECODE;
   }
+  case TALOS_RT_INTRINSIC_V1_RANDOM_RESERVE_SOURCE: {
+    auto source = scalar(0);
+    return source ? talos_rt_v1_random_reserve_source(context, *source)
+                  : TALOS_RT_INVALID_BYTECODE;
+  }
+  case TALOS_RT_INTRINSIC_V1_RANDOM_SOURCE_ENTER: {
+    auto source = scalar(0);
+    if (!source)
+      return TALOS_RT_INVALID_BYTECODE;
+    uint64_t activation = 0;
+    auto status =
+        talos_rt_v1_random_source_enter(context, *source, &activation);
+    return status == TALOS_RT_OK ? sentinel(0, activation) : status;
+  }
+  case TALOS_RT_INTRINSIC_V1_RANDOM_SOURCE_LEAVE: {
+    auto activation = scalar(0);
+    return activation ? talos_rt_v1_random_source_leave(context, *activation)
+                      : TALOS_RT_INVALID_BYTECODE;
+  }
   case TALOS_RT_INTRINSIC_V1_RANDOM_INITIALIZATION_ENTER: {
     auto scope = scalar(0);
     if (!scope)

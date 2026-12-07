@@ -217,6 +217,84 @@ extern "C" talos_rt_status talos_rt_v1_random_initialization_enter(
   TALOS_RT_CATCH_ALL { return TALOS_RT_OUT_OF_MEMORY; }
 }
 
+// IEEE 1800-2023 18.14.1 (lrm-2023.txt:36826-36840): every original static
+// process draws a seed. If its spawn survives, let the scheduler replay the
+// same split from a copy of the parent without advancing the lexical RNG again.
+extern "C" talos_rt_status
+talos_rt_v1_random_reserve_source(talos_rt_context *context, uint64_t source) {
+  if (!context || source == 0)
+    return TALOS_RT_INVALID_ARGUMENT;
+  TALOS_RT_TRY {
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    auto *scopes = context->initializationRandomScopes.get();
+    if (!scopes || !scopes->activeScope || context->activeLogicalProcessToken)
+      return TALOS_RT_INVALID_LIFECYCLE;
+    auto &parent = scopes->streams.at(scopes->activeScope);
+    if (context->activeRandom != &parent)
+      return TALOS_RT_INVALID_LIFECYCLE;
+    if (!scopes->sourceStreams)
+      scopes->sourceStreams =
+          std::make_unique<InitializationRandomScopes::SourceStreams>();
+    auto [record, inserted] = scopes->sourceStreams->states.try_emplace(source);
+    if (!inserted)
+      return TALOS_RT_INVALID_LIFECYCLE;
+    auto &state = record->second;
+    state.spawnParent = parent;
+    talos_rt_random_split_initialization_unlocked(context, scopes->activeScope,
+                                                   state.stream);
+    context->activeRandom = &state.spawnParent;
+    return TALOS_RT_OK;
+  }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_OUT_OF_MEMORY; }
+}
+
+extern "C" talos_rt_status talos_rt_v1_random_source_enter(
+    talos_rt_context *context, uint64_t source, uint64_t *outActivation) {
+  if (!context || !outActivation)
+    return TALOS_RT_INVALID_ARGUMENT;
+  TALOS_RT_TRY {
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    auto *scopes = context->initializationRandomScopes.get();
+    if (!scopes || !scopes->sourceStreams)
+      return TALOS_RT_INVALID_LIFECYCLE;
+    auto &sources = *scopes->sourceStreams;
+    auto found = sources.states.find(source);
+    if (found == sources.states.end())
+      return TALOS_RT_INVALID_LIFECYCLE;
+    if (sources.nextToken == 0)
+      return TALOS_RT_OUT_OF_RESOURCES;
+    uint64_t token = sources.nextToken;
+    sources.bindings.push_back(
+        {token, context->activeLogicalProcessToken, context->activeRandom});
+    ++sources.nextToken;
+    context->activeRandom = &found->second.stream;
+    *outActivation = token;
+    return TALOS_RT_OK;
+  }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_OUT_OF_MEMORY; }
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_random_source_leave(talos_rt_context *context,
+                                uint64_t activation) {
+  if (!context || activation == 0)
+    return TALOS_RT_INVALID_ARGUMENT;
+  TALOS_RT_TRY {
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    auto *scopes = context->initializationRandomScopes.get();
+    if (!scopes || !scopes->sourceStreams)
+      return TALOS_RT_INVALID_LIFECYCLE;
+    auto &bindings = scopes->sourceStreams->bindings;
+    if (bindings.empty() || bindings.back().token != activation ||
+        bindings.back().logicalProcess != context->activeLogicalProcessToken)
+      return TALOS_RT_INVALID_LIFECYCLE;
+    context->activeRandom = bindings.back().previous;
+    bindings.pop_back();
+    return TALOS_RT_OK;
+  }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
+}
+
 extern "C" talos_rt_status
 talos_rt_v1_random_initialization_leave(talos_rt_context *context,
                                         uint64_t activation) {

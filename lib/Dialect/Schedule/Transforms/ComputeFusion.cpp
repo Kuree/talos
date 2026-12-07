@@ -346,14 +346,30 @@ bool rangesOverlap(schedule::ComputeEffectAttr lhs,
   return lhs.getLow() < rhsEnd && rhs.getLow() < lhsEnd;
 }
 
+// A clocked member can call a zero-time helper that allocates a private
+// object. A receiver formal is local because calls are checked recursively
+// with concrete, local receivers. Design object handles remain ineligible.
+bool localRandomReceiver(Value receiver, sim::SimFuncOp function) {
+  if (receiver.getDefiningOp<sim::SimClassAllocOp>())
+    return true;
+  auto argument = dyn_cast<BlockArgument>(receiver);
+  return argument && function.getEntryKind() == sim::EntryKind::Function &&
+         argument.getOwner() == &function.getBody().front();
+}
+
 bool isComputeBodyFusionEligibleImpl(
     sim::SimFuncOp function,
     const analysis::HandleDataflowAnalysis &provenanceAnalysis,
     llvm::DenseMap<Operation *, bool> &cache,
-    llvm::SmallPtrSetImpl<Operation *> &active, bool primitiveDriverOps) {
+    llvm::SmallPtrSetImpl<Operation *> &active, bool primitiveDriverOps,
+    bool bindsSourceRandom) {
   if (!function || function.isExternal() ||
-      !llvm::all_of(function.getFunctionType().getInputs(),
-                    isStaticDigitalType))
+      !llvm::all_of(function.getFunctionType().getInputs(), [&](Type type) {
+        return isStaticDigitalType(type) ||
+               (bindsSourceRandom &&
+                function.getEntryKind() == sim::EntryKind::Function &&
+                isa<sim::ClassHandleType>(type));
+      }))
     return false;
   if (auto cached = cache.find(function.getOperation()); cached != cache.end())
     return cached->second;
@@ -385,11 +401,19 @@ bool isComputeBodyFusionEligibleImpl(
       sim::SimFuncOp callee = design ? design.lookupSymbol<sim::SimFuncOp>(
                                            call.getCalleeAttr().getValue())
                                      : sim::SimFuncOp{};
+      bool localCall = llvm::all_of(call.getOperands(), [&](Value operand) {
+        return isStaticDigitalType(operand.getType()) ||
+               (bindsSourceRandom &&
+                isa<sim::ClassHandleType>(operand.getType()) &&
+                localRandomReceiver(operand, function));
+      });
       eligible = callee && callee.getEntryKind() == sim::EntryKind::Function &&
-                 hasOnlyStaticDigitalValues(operation) &&
+                 localCall &&
+                 llvm::all_of(call.getResultTypes(), isStaticDigitalType) &&
                  hasConcreteHandleValues(operation, provenance) &&
                  isComputeBodyFusionEligibleImpl(callee, provenanceAnalysis,
-                                                 cache, active, false);
+                                                 cache, active, false,
+                                                 bindsSourceRandom);
       return;
     }
 
@@ -447,6 +471,37 @@ bool isComputeBodyFusionEligibleImpl(
       eligible = hasOnlyStaticDigitalValues(operation) &&
                  hasConcreteHandleValues(operation, provenance);
       return;
+    }
+
+    if (bindsSourceRandom) {
+      if (isa<sim::SimRandomDistributionOp>(operation) ||
+          (usesSourceRandom(operation) &&
+           !isa<sim::SimClassAllocOp>(operation))) {
+        eligible = hasOnlyStaticDigitalValues(operation);
+        return;
+      }
+      if (isa<sim::SimClassAllocOp>(operation))
+        return;
+      if (auto check = dyn_cast<sim::SimClassIsInstanceOp>(operation)) {
+        eligible = localRandomReceiver(check.getObject(), function);
+        return;
+      }
+      if (auto field = dyn_cast<sim::SimClassFieldRefOp>(operation)) {
+        eligible = localRandomReceiver(field.getObject(), function) &&
+                   isStaticDigitalType(field.getType().getElementType());
+        return;
+      }
+      Value reference;
+      if (auto load = dyn_cast<sim::SimManagedLoadOp>(operation))
+        reference = load.getReference();
+      if (auto store = dyn_cast<sim::SimManagedStoreOp>(operation))
+        reference = store.getReference();
+      if (reference) {
+        auto field = reference.getDefiningOp<sim::SimClassFieldRefOp>();
+        eligible = field && localRandomReceiver(field.getObject(), function) &&
+                   isStaticDigitalType(field.getType().getElementType());
+        return;
+      }
     }
 
     // Pure arithmetic, aggregate manipulation, and descriptor views are safe
@@ -1553,13 +1608,22 @@ DenseSet<uint64_t> CombinationalFusionAnalysis::computeGlitchInsensitiveStorage(
   return result;
 }
 
+bool usesSourceRandom(Operation *op) {
+  return isa<sim::SimRandomNextOp, sim::SimRandomBoundedOp,
+             sim::SimRandomSeedOp, sim::SimRandomStateOp,
+             sim::SimRandomSetStateOp, sim::SimRandomSolveOp,
+             sim::SimRandomSolveWideOp, sim::SimRandomCycleSampleOp,
+             sim::SimClassAllocOp>(op);
+}
+
 bool isComputeBodyFusionEligible(
     sim::SimFuncOp function,
-    const analysis::HandleDataflowAnalysis &provenance) {
+    const analysis::HandleDataflowAnalysis &provenance,
+    bool bindsSourceRandom) {
   llvm::DenseMap<Operation *, bool> cache;
   llvm::SmallPtrSet<Operation *, 8> active;
   return isComputeBodyFusionEligibleImpl(function, provenance, cache, active,
-                                         false);
+                                         false, bindsSourceRandom);
 }
 
 bool isPrimitiveComputeBodyFusionEligible(
@@ -1568,7 +1632,7 @@ bool isPrimitiveComputeBodyFusionEligible(
   llvm::DenseMap<Operation *, bool> cache;
   llvm::SmallPtrSet<Operation *, 8> active;
   return isComputeBodyFusionEligibleImpl(function, provenance, cache, active,
-                                         true);
+                                         true, false);
 }
 
 SmallVector<uint32_t>

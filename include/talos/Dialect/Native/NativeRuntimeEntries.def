@@ -989,6 +989,12 @@ TALOS_NATIVE_RUNTIME(RandomInitializationEnter,
 TALOS_NATIVE_RUNTIME(RandomInitializationLeave,
                      talos_rt_v1_random_initialization_leave,
                      SIG(I32, Ptr, I64), None)
+TALOS_NATIVE_RUNTIME(RandomReserveSource, talos_rt_v1_random_reserve_source,
+                     SIG(I32, Ptr, I64), None)
+TALOS_NATIVE_RUNTIME(RandomSourceEnter, talos_rt_v1_random_source_enter,
+                     SIG(I32, Ptr, I64, Ptr), None)
+TALOS_NATIVE_RUNTIME(RandomSourceLeave, talos_rt_v1_random_source_leave,
+                     SIG(I32, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(RandomNext, talos_rt_v1_random_next, SIG(I32, Ptr, Ptr),
                      None)
 TALOS_NATIVE_RUNTIME(RandomReal32FromRank, talos_rt_v1_random_real32_from_rank,

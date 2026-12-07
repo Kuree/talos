@@ -1232,10 +1232,13 @@ bool validIntrinsic(const Image &image, const Function &function,
   case TALOS_RT_INTRINSIC_V1_RANDOM_NEXT:
     return signature.flags == 0 && site.inputCount == 0 &&
            site.outputCount == 1 && twoStateBits(output(0), 64);
+  case TALOS_RT_INTRINSIC_V1_RANDOM_SOURCE_ENTER:
   case TALOS_RT_INTRINSIC_V1_RANDOM_INITIALIZATION_ENTER:
     return signature.flags == 0 && site.inputCount == 1 &&
            site.outputCount == 1 && twoStateBits(input(0), 64) &&
            twoStateBits(output(0), 64);
+  case TALOS_RT_INTRINSIC_V1_RANDOM_RESERVE_SOURCE:
+  case TALOS_RT_INTRINSIC_V1_RANDOM_SOURCE_LEAVE:
   case TALOS_RT_INTRINSIC_V1_RANDOM_INITIALIZATION_LEAVE:
     return signature.flags == 0 && site.inputCount == 1 &&
            site.outputCount == 0 && twoStateBits(input(0), 64);

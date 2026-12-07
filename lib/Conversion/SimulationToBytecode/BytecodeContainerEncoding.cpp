@@ -296,6 +296,18 @@ Encoder::encodeContainerOperation(FunctionPlan &plan, Operation *operation) {
   if (auto op = dyn_cast<sim::SimRandomInitializationLeaveOp>(operation))
     return emitIntrinsic(plan, kIntrinsicRandomInitializationLeave,
                          {op.getActivation()}, {});
+  if (auto op = dyn_cast<sim::SimRandomReserveSourceOp>(operation))
+    return emitIntrinsicRegisters(
+        plan, TALOS_RT_INTRINSIC_V1_RANDOM_RESERVE_SOURCE,
+        {emitU64Constant(plan, op.getSource())}, {});
+  if (auto op = dyn_cast<sim::SimRandomSourceEnterOp>(operation))
+    return emitIntrinsicRegisters(
+        plan, TALOS_RT_INTRINSIC_V1_RANDOM_SOURCE_ENTER,
+        {emitU64Constant(plan, op.getSource())},
+        {reg(plan, op.getActivation())});
+  if (auto op = dyn_cast<sim::SimRandomSourceLeaveOp>(operation))
+    return emitIntrinsic(plan, TALOS_RT_INTRINSIC_V1_RANDOM_SOURCE_LEAVE,
+                         {op.getActivation()}, {});
   if (auto op = dyn_cast<sim::SimRandomNextOp>(operation))
     return emitIntrinsic(plan, kIntrinsicRandomNext, {}, {op.getResult()});
   if (auto op = dyn_cast<sim::SimLegacyRandomOp>(operation))

@@ -1,0 +1,2 @@
+// RUN: talos -O1 --vpi=off --execution-tier=bytecode %S/random-source-streams.sv -o %t
+// RUN: %t --seed=19 | FileCheck %S/random-source-streams.sv --match-full-lines

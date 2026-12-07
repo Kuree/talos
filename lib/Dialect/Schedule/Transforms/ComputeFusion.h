@@ -252,7 +252,11 @@ private:
 /// actor-local state or admitting behavior outside the static digital subset.
 bool isComputeBodyFusionEligible(
     sim::SimFuncOp function,
-    const analysis::HandleDataflowAnalysis &provenance);
+    const analysis::HandleDataflowAnalysis &provenance,
+    bool bindsSourceRandom = false);
+
+/// Operations whose effect depends on the currently bound process RNG.
+bool usesSourceRandom(mlir::Operation *op);
 
 /// Primitive-only union kernels additionally admit the UDP driver-state read
 /// and inertial publication operations that their materializer preserves.
