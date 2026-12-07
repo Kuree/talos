@@ -1,0 +1,2 @@
+// RUN: talos -O1 --execution-tier=bytecode %S/ferror-write-only.sv -o %t
+// RUN: %t +OUT=%t.data | FileCheck %S/ferror-write-only.sv --match-full-lines

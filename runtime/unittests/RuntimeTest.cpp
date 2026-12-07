@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -3084,6 +3085,12 @@ TEST_F(RuntimeTest, ReadsWithoutReadAccessReportEndOfFileInsteadOfIOError) {
   // would fail the whole simulation instead of the individual system call.
   uint8_t byte = 0;
   EXPECT_EQ(talos_rt_v1_file_getc(context, descriptor, &byte), TALOS_RT_EOF);
+  int32_t error = 0;
+  RuntimeBuffer message;
+  ASSERT_EQ(talos_rt_v1_file_error(context, descriptor, &error, message.out()),
+            TALOS_RT_OK);
+  EXPECT_EQ(error, EBADF);
+  EXPECT_EQ(message.str(), std::strerror(EBADF));
   char bytes[4] = {};
   uint64_t read = 1;
   ASSERT_EQ(
@@ -3168,10 +3175,6 @@ TEST_F(RuntimeTest, FormattedScanReadErrorsAreInputFailures) {
   ASSERT_EQ(talos_rt_v1_gc_lane_enter(lane), TALOS_RT_OK);
 
   auto expectErrorState = [&](uint32_t descriptor) {
-    int64_t position = -1;
-    EXPECT_EQ(talos_rt_v1_file_tell(context, descriptor, &position),
-              TALOS_RT_OK);
-    EXPECT_EQ(position, 0);
     uint32_t eof = 1;
     EXPECT_EQ(talos_rt_v1_file_eof(context, descriptor, &eof), TALOS_RT_OK);
     EXPECT_EQ(eof, 0u);
@@ -3181,6 +3184,14 @@ TEST_F(RuntimeTest, FormattedScanReadErrorsAreInputFailures) {
               TALOS_RT_OK);
     EXPECT_NE(code, 0);
     EXPECT_FALSE(message.str().empty());
+    int64_t position = -1;
+    EXPECT_EQ(talos_rt_v1_file_tell(context, descriptor, &position),
+              TALOS_RT_OK);
+    EXPECT_EQ(position, 0);
+    EXPECT_EQ(talos_rt_v1_file_error(context, descriptor, &code, message.out()),
+              TALOS_RT_OK);
+    EXPECT_EQ(code, 0);
+    EXPECT_TRUE(message.str().empty());
     EXPECT_EQ(talos_rt_v1_file_close(context, descriptor), TALOS_RT_OK);
   };
 

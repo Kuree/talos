@@ -75,18 +75,27 @@ bool getOutputsUnlocked(talos_rt_context *context, uint32_t descriptor,
   return !outputs.empty();
 }
 
+// IEEE 1800-2023 21.3.7 (lrm-2023.txt:44483-44489) describes the latest
+// I/O operation. Talos interprets that as the latest operation on the file
+// descriptor supplied to $ferror.
+void beginFileIO(FileEntry &entry) {
+  if (entry.lastError == 0)
+    return;
+  if (std::ferror(entry.stream))
+    std::clearerr(entry.stream);
+  entry.lastError = 0;
+}
+
 void recordIOError(talos_rt_context *context, FileEntry &entry,
-                   std::string_view operation) {
-  entry.lastError = errno ? errno : EIO;
+                   std::string_view operation, int error = errno) {
+  entry.lastError = error ? error : EIO;
   setLastErrorUnlocked(context, std::string(operation) + ": " +
                                     hostErrorMessage(entry.lastError));
 }
 
 // A descriptor opened without read access can only ever hand back a byte that
-// $ungetc pushed onto it. Reads never reach the host stream there: they would
-// fail with EBADF, and turning that into a runtime I/O error would abort the
-// simulation instead of letting $fgetc/$fgets/$fscanf report failure the way
-// IEEE 1800-2017 21.3 expects.
+// $ungetc pushed onto it. The synthetic read path never passes its
+// write-only stream to a host read function.
 int takePushback(FileEntry &entry) {
   int byte = entry.pushback;
   entry.pushback = -1;
@@ -492,6 +501,7 @@ talos_rt_status writeUnlocked(talos_rt_context *context, uint32_t descriptor,
         *outWritten = minimum;
       return TALOS_RT_IO_ERROR;
     }
+    beginFileIO(*entry);
     // IEEE 1800-2023 D.7: a log file holds a copy of the standard output text.
     if (context->logFile && !context->logPaused && entry->stream == stdout)
       std::fwrite(data, 1, static_cast<size_t>(size), context->logFile);
@@ -818,6 +828,7 @@ extern "C" talos_rt_status talos_rt_v1_file_flush(talos_rt_context *context,
   return guarded(context, [&] {
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     auto flush = [&](FileEntry &entry) {
+      beginFileIO(entry);
       errno = 0;
       if (std::fflush(entry.stream) == 0)
         return true;
@@ -877,6 +888,7 @@ extern "C" talos_rt_status talos_rt_v1_file_read(talos_rt_context *context,
         checkFileArguments(context, descriptor, entry, lock);
     if (status != TALOS_RT_OK)
       return status;
+    beginFileIO(*entry);
     if (size == 0)
       return TALOS_RT_OK;
     if (!entry->readable) {
@@ -920,6 +932,7 @@ extern "C" talos_rt_status talos_rt_v1_file_readmem_token(
         checkFileArguments(context, descriptor, entry, lock);
     if (status != TALOS_RT_OK)
       return status;
+    beginFileIO(*entry);
     if (!entry->readable) {
       setLastErrorUnlocked(context, "$readmem input is not readable");
       return TALOS_RT_IO_ERROR;
@@ -1156,10 +1169,15 @@ extern "C" talos_rt_status talos_rt_v1_file_getc(talos_rt_context *context,
         checkFileArguments(context, descriptor, entry, lock);
     if (status != TALOS_RT_OK)
       return status;
+    beginFileIO(*entry);
     if (!entry->readable) {
       int byte = takePushback(*entry);
-      if (byte < 0)
+      if (byte < 0) {
+        // Reading a write-only descriptor is a read error (21.3.1,
+        // 21.3.4.1, lrm-2023.txt:43853-43865, 44064-44079).
+        recordIOError(context, *entry, "fgetc failed", EBADF);
         return TALOS_RT_EOF;
+      }
       *outByte = static_cast<uint8_t>(byte);
       return TALOS_RT_OK;
     }
@@ -1189,6 +1207,7 @@ extern "C" talos_rt_status talos_rt_v1_file_ungetc(talos_rt_context *context,
         checkFileArguments(context, descriptor, entry, lock);
     if (status != TALOS_RT_OK)
       return status;
+    beginFileIO(*entry);
     if (!entry->readable) {
       if (entry->pushback >= 0)
         return TALOS_RT_EOF;
@@ -1218,6 +1237,7 @@ talos_rt_v1_file_getline(talos_rt_context *context, uint32_t descriptor,
         checkFileArguments(context, descriptor, entry, lock);
     if (status != TALOS_RT_OK)
       return status;
+    beginFileIO(*entry);
     if (!entry->readable) {
       if (entry->pushback < 0)
         return TALOS_RT_EOF;
@@ -1301,6 +1321,7 @@ extern "C" talos_rt_status talos_rt_v1_file_scan_field(
     }
     if (status != TALOS_RT_OK)
       return status;
+    beginFileIO(*entry);
     std::string field;
     errno = 0;
     // Dispatch once so ordinary readable streams retain direct stdio calls in
@@ -1382,6 +1403,7 @@ extern "C" TALOS_RT_FEATURE_TEXT talos_rt_status talos_rt_v1_file_scan_dynamic(
     }
     if (checked != TALOS_RT_OK)
       return checked;
+    beginFileIO(*entry);
 
     auto letter = [](uint32_t specifier) {
       return static_cast<char>(std::tolower(
@@ -1555,6 +1577,7 @@ extern "C" talos_rt_status talos_rt_v1_file_scan_raw(
     }
     if (status != TALOS_RT_OK)
       return status;
+    beginFileIO(*entry);
     std::string raw;
     raw.reserve(static_cast<size_t>(rawSize));
     errno = 0;
@@ -1595,6 +1618,8 @@ extern "C" talos_rt_status talos_rt_v1_file_eof(talos_rt_context *context,
         checkFileArguments(context, descriptor, entry, lock);
     if (status != TALOS_RT_OK)
       return status;
+    // $feof only queries the stream's EOF state (21.3.8,
+    // lrm-2023.txt:44490-44497), so it leaves the last I/O result alone.
     // A descriptor without read access is at end of file unless a $ungetc
     // byte is still pending: it can never deliver anything else.
     *outIsEOF =
@@ -1619,7 +1644,7 @@ talos_rt_v1_file_error(talos_rt_context *context, uint32_t descriptor,
         checkFileArguments(context, descriptor, entry, lock);
     if (status != TALOS_RT_OK)
       return status;
-    int error = std::ferror(entry->stream) ? entry->lastError : 0;
+    int error = entry->lastError;
     *outErrorCode = error;
     return makeBuffer(error ? hostErrorMessage(error) : "", outMessage);
   });
@@ -1667,6 +1692,7 @@ extern "C" talos_rt_status talos_rt_v1_file_seek(talos_rt_context *context,
         checkFileArguments(context, descriptor, entry, lock);
     if (status != TALOS_RT_OK)
       return status;
+    beginFileIO(*entry);
     errno = 0;
     if (std::fseek(entry->stream, static_cast<long>(offset), hostOrigin) != 0) {
       recordIOError(context, *entry, "fseek failed");
@@ -1689,6 +1715,7 @@ extern "C" talos_rt_status talos_rt_v1_file_tell(talos_rt_context *context,
         checkFileArguments(context, descriptor, entry, lock);
     if (status != TALOS_RT_OK)
       return status;
+    beginFileIO(*entry);
     errno = 0;
     long offset = std::ftell(entry->stream);
     if (offset < 0) {
