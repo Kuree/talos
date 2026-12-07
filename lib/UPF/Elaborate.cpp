@@ -1141,30 +1141,89 @@ struct Lowering {
         mask.setBit(indices.find(name.getValue())->second);
       return mask;
     };
-    auto matching = [&](const APInt &from, const APInt &to) -> Value {
-      return arith::AndIOp::create(builder, loc, intersects(previous, from),
-                                   intersects(entered, to));
+    auto matching = [&](Value before, Value after, const APInt &from,
+                        const APInt &to) -> Value {
+      Value source = intersects(before, from);
+      Value destination = intersects(after, to);
+      return arith::AndIOp::create(builder, loc, source, destination);
     };
-    for (auto row :
-         catalog.getTransitions().getAsRange<upf::StateTransitionAttr>()) {
-      if (!row.getIllegal())
-        continue;
-      // IEEE 1801-2018 4.7.10 and 9.4 (upf.txt:3048-3067,14400-14409):
-      // a direct edge needs a newly active destination and a source active
-      // in the immediately previous observation.
-      Value occurred =
-          matching(stateMask(row.getFrom()), stateMask(row.getTo()));
+    auto matchingRow = [&](upf::StateTransitionAttr row, Value before,
+                           Value after) -> Value {
+      Value occurred = matching(before, after, stateMask(row.getFrom()),
+                                stateMask(row.getTo()));
       for (auto pair : row.getPaired().getAsRange<ArrayAttr>()) {
         APInt from(width, 0), to(width, 0);
         from.setBit(indices.find(cast<StringAttr>(pair[0]).getValue())->second);
         to.setBit(indices.find(cast<StringAttr>(pair[1]).getValue())->second);
-        occurred =
-            arith::OrIOp::create(builder, loc, occurred, matching(from, to));
+        Value edge = matching(before, after, from, to);
+        occurred = arith::OrIOp::create(builder, loc, occurred, edge);
+      }
+      return occurred;
+    };
+    Value previousState, currentState, currentEdge, declared;
+    if (catalog.getComplete()) {
+      // IEEE 1801-2018 4.7.3/4.7.10 (upf.txt:2749-2759,3044-3046):
+      // the actual edge runs between current states. Flat catalogs with
+      // multiple active fundamental states have ERROR as their current state.
+      APInt errorMask(width, 0);
+      errorMask.setBit(indices.find("ERROR")->second);
+      Value errorState = constant(errorMask);
+      auto currentOnly = [&](Value active) -> Value {
+        Value conflict = intersects(active, errorMask);
+        return arith::SelectOp::create(builder, loc, conflict, errorState,
+                                       active);
+      };
+      previousState = currentOnly(previous);
+      currentState = currentOnly(current);
+      // IEEE 1801-2018 9.3.2 (upf.txt:14374) always supplies OFF when
+      // a supply set matches no other state. Zero represents the initial
+      // history cell before the first observation. Even a voltage that
+      // misses all user predicates produces the explicit OFF bit.
+      Value initialized = arith::CmpIOp::create(
+          builder, loc, arith::CmpIPredicate::ne, previousState, zero);
+      Value changed = arith::CmpIOp::create(
+          builder, loc, arith::CmpIPredicate::ne, previousState, currentState);
+      currentEdge = arith::AndIOp::create(builder, loc, initialized, changed);
+      declared = arith::ConstantIntOp::create(builder, loc, 0, 1);
+    }
+    for (auto row :
+         catalog.getTransitions().getAsRange<upf::StateTransitionAttr>()) {
+      Value currentMatch;
+      if (catalog.getComplete()) {
+        currentMatch = matchingRow(row, previousState, currentState);
+        declared = arith::OrIOp::create(builder, loc, declared, currentMatch);
+      }
+      if (!row.getIllegal())
+        continue;
+      // IEEE 1801-2018 4.7.10 and 9.4 (upf.txt:3048-3067,14400-14409):
+      // a direct named edge needs a newly active destination and a source
+      // active in the immediately previous observation.
+      Value occurred = matchingRow(row, previous, entered);
+      if (currentMatch) {
+        // Leaving ERROR can make a previously active state current. The
+        // actual edge still exists even when no destination bit was entered.
+        Value actual =
+            arith::AndIOp::create(builder, loc, currentEdge, currentMatch);
+        occurred = arith::OrIOp::create(builder, loc, occurred, actual);
       }
       report(occurred,
              (Twine("illegal power state transition ") + row.getName().getValue())
                  .str(),
              "6.7/9.4");
+    }
+    if (catalog.getComplete()) {
+      // IEEE 1801-2018 6.7 (upf.txt:5557) closes the transition catalog.
+      // Follow the interpretation in informative Annex H.3.2 (31796-31797)
+      // and report each undeclared current-state edge (3044-3046). Sec. 9.4
+      // allows intermediate states in named sequences (14405-14409). This
+      // check uses consecutive published edges. add_power_state -complete
+      // separately closes the set of fundamental states (2755-2759).
+      Value one = arith::ConstantIntOp::create(builder, loc, 1, 1);
+      Value missing = arith::XOrIOp::create(builder, loc, declared, one);
+      Value illegal = arith::AndIOp::create(builder, loc, currentEdge, missing);
+      report(illegal,
+             "illegal power state transition outside the complete catalog",
+             "4.7.10/6.7");
     }
   }
 
@@ -1195,9 +1254,10 @@ struct Lowering {
       auto catalog = bySet.lookup(set.getSymName());
       bool checksTransitions =
           catalog &&
-          llvm::any_of(
-              catalog.getTransitions().getAsRange<upf::StateTransitionAttr>(),
-              [](upf::StateTransitionAttr row) { return row.getIllegal(); });
+          (catalog.getComplete() ||
+           llvm::any_of(
+               catalog.getTransitions().getAsRange<upf::StateTransitionAttr>(),
+               [](upf::StateTransitionAttr row) { return row.getIllegal(); }));
       if ((!set.getStatesAttr() || set.getStatesAttr().empty()) &&
           !checksTransitions)
         continue;

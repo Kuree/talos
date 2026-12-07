@@ -1,0 +1,92 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/transitions
+# RUN: not %t/transitions 2>&1 | FileCheck %s
+
+# IEEE 1801-2018 4.7.10 and 6.7 (upf.txt:3044-3062,5552-5558): the complete
+# catalog allows OFF -> ON. It reports ON -> OFF even when the supply set has
+# only predefined states and the catalog contains no explicitly illegal rows.
+# CHECK-NOT: illegal power state transition
+# CHECK: initial=x
+# CHECK-NEXT: allowed=1
+# CHECK-NEXT: unchanged=1
+# CHECK-NEXT: UPF supply set /top/CORE: illegal power state transition outside the complete catalog
+# CHECK-NEXT: unlisted=x
+# CHECK-NEXT: allowed-again=1
+# CHECK-NEXT: backup-on=1
+# CHECK-NEXT: UPF supply set /top/BACKUP: illegal power state transition STOP
+# CHECK-NEXT: backup-off=x
+# CHECK-NEXT: base=1
+# CHECK-NEXT: UPF supply set /top/OVERLAP: overlapping power states
+# CHECK-NEXT: overlap=x
+# CHECK-NEXT: UPF supply set /top/OVERLAP: illegal power state transition LEAVE_ERROR
+# CHECK-NEXT: base-again=1
+# CHECK-NEXT: open-on=1
+# CHECK-NEXT: open-off=x
+# CHECK-NOT: illegal power state transition
+
+#--- design.sv
+module leaf(output wire q);
+  assign q = 1'b1;
+endmodule
+module top;
+  import UPF::*;
+  localparam int STDERR = 32'h8000_0002;
+  wire q, backup, competing, open;
+  leaf dut(q), secondary(backup), third(competing), fourth(open);
+  initial begin
+    #1 $fdisplay(STDERR, "initial=%b", q);
+    void'(supply_on("/top/VDD", 0.9));
+    void'(supply_on("/top/VSS", 0.0));
+    #1 $fdisplay(STDERR, "allowed=%b", q);
+    void'(supply_on("/top/VDD", 0.9));
+    #1 $fdisplay(STDERR, "unchanged=%b", q);
+    void'(supply_off("/top/VDD"));
+    #1 $fdisplay(STDERR, "unlisted=%b", q);
+    void'(supply_on("/top/VDD", 0.9));
+    #1 $fdisplay(STDERR, "allowed-again=%b", q);
+    void'(supply_on("/top/VBACK", 0.9));
+    #1 $fdisplay(STDERR, "backup-on=%b", backup);
+    void'(supply_off("/top/VBACK"));
+    #1 $fdisplay(STDERR, "backup-off=%b", backup);
+    void'(supply_on("/top/VTEST", 0.8));
+    #1 $fdisplay(STDERR, "base=%b", competing);
+    void'(supply_on("/top/VTEST", 1.0));
+    #1 $fdisplay(STDERR, "overlap=%b", competing);
+    void'(supply_on("/top/VTEST", 0.8));
+    #1 $fdisplay(STDERR, "base-again=%b", competing);
+    void'(supply_on("/top/VOPEN", 0.9));
+    #1 $fdisplay(STDERR, "open-on=%b", open);
+    void'(supply_off("/top/VOPEN"));
+    #1 $fdisplay(STDERR, "open-off=%b", open);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_net VBACK
+create_supply_net VTEST
+create_supply_net VOPEN
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary CORE}
+add_state_transition CORE -transition {START -paired {{OFF ON}} -legal} -complete
+create_supply_set BACKUP -function {power VBACK} -function {ground VSS}
+create_power_domain SHADOW -elements secondary -supply {primary BACKUP}
+add_state_transition BACKUP -complete \
+  -transition {START -paired {{OFF ON}} -legal} \
+  -transition {STOP -paired {{ON OFF}} -illegal}
+create_supply_set OVERLAP -function {power VTEST} -function {ground VSS}
+create_power_domain CHECK -elements third -supply {primary OVERLAP}
+add_power_state OVERLAP \
+  -state {ON -supply_expr {power == {FULL_ON 1.2}}} \
+  -state {BASE -supply_expr {power == FULL_ON && power.voltage >= 0.8} -simstate NORMAL} \
+  -state {EXTRA -supply_expr {power == {FULL_ON 1.0}} -simstate NORMAL}
+add_state_transition OVERLAP -complete \
+  -transition {START -paired {{OFF BASE}} -legal} \
+  -transition {FAULT -paired {{BASE ERROR}} -legal} \
+  -transition {LEAVE_ERROR -paired {{ERROR BASE}} -illegal}
+create_supply_set OPEN -function {power VOPEN} -function {ground VSS}
+create_power_domain ORDINARY -elements fourth -supply {primary OPEN}
+add_state_transition OPEN -transition {START -paired {{OFF ON}} -legal}

@@ -1,0 +1,76 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/transitions
+# RUN: not %t/transitions 2>&1 | FileCheck %s
+
+# IEEE 1801-2018 4.7.10 (upf.txt:3044-3056) and 9.4 (14400-14409): the
+# current complete-catalog check evaluates consecutive published states.
+# A catalog that lists both intermediate edges accepts them. Section 9.3.2
+# (14374) gives an unmatched supply-set voltage the predefined OFF state.
+# CHECK-NOT: illegal power state transition
+# CHECK: start=11
+# CHECK-NEXT: UPF supply set /top/LIMITED: illegal power state transition
+# CHECK-SAME: outside the complete catalog
+# CHECK-NEXT: intermediate=11
+# CHECK-NEXT: UPF supply set /top/LIMITED: illegal power state transition
+# CHECK-SAME: outside the complete catalog
+# CHECK-NEXT: destination=11
+# CHECK-NEXT: UPF supply set /top/LIMITED: illegal power state transition
+# CHECK-SAME: outside the complete catalog
+# CHECK-NEXT: gap=xx
+# CHECK-NEXT: UPF supply set /top/LIMITED: illegal power state transition
+# CHECK-SAME: outside the complete catalog
+# CHECK-NEXT: recovered=11
+# CHECK-NOT: illegal power state transition
+
+#--- design.sv
+module leaf(output wire q);
+  assign q = 1'b1;
+endmodule
+module top;
+  import UPF::*;
+  localparam int STDERR = 32'h8000_0002;
+  wire limited, listed;
+  leaf first(limited), second(listed);
+  task automatic voltage(real value);
+    void'(supply_on("/top/VFIRST", value));
+    void'(supply_on("/top/VSECOND", value));
+  endtask
+  initial begin
+    void'(supply_on("/top/VSS", 0.0));
+    voltage(0.8);
+    #1 $fdisplay(STDERR, "start=%b%b", limited, listed);
+    voltage(0.9);
+    #1 $fdisplay(STDERR, "intermediate=%b%b", limited, listed);
+    voltage(1.0);
+    #1 $fdisplay(STDERR, "destination=%b%b", limited, listed);
+    voltage(1.1);
+    #1 $fdisplay(STDERR, "gap=%b%b", limited, listed);
+    voltage(1.0);
+    #1 $fdisplay(STDERR, "recovered=%b%b", limited, listed);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VSS
+create_supply_net VFIRST
+create_supply_net VSECOND
+create_supply_set LIMITED -function {power VFIRST} -function {ground VSS}
+create_supply_set LISTED -function {power VSECOND} -function {ground VSS}
+create_power_domain FIRST -elements first -supply {primary LIMITED}
+create_power_domain SECOND -elements second -supply {primary LISTED}
+foreach ss {LIMITED LISTED} {
+  add_power_state $ss \
+    -state {ON -supply_expr {power == {FULL_ON 1.2}}} \
+    -state {A -simstate NORMAL -supply_expr {power == {FULL_ON 0.8}}} \
+    -state {MID -simstate NORMAL -supply_expr {power == {FULL_ON 0.9}}} \
+    -state {B -simstate NORMAL -supply_expr {power == {FULL_ON 1.0}}}
+}
+add_state_transition LIMITED -complete \
+  -transition {START -paired {{OFF A}} -legal} \
+  -transition {ENDPOINTS -paired {{A B}} -legal}
+add_state_transition LISTED -complete \
+  -transition {START -paired {{OFF A}} -legal} \
+  -transition {STEPS -paired {{A MID} {MID B}} -legal} \
+  -transition {GAP -paired {{B OFF} {OFF B}} -legal}

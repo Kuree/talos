@@ -80,7 +80,7 @@
       "command": "add_state_transition",
       "status": "partial",
       "accepted_options": ["-supply", "-update", "-transition", "-complete"],
-      "description": "Preserves named supply-set transitions and reports their explicitly illegal direct edges. State refinements and transitions on other object classes remain pending.",
+      "description": "Preserves named supply-set transitions and reports their explicitly illegal direct edges. Complete catalogs also reject undeclared edges between current states. State refinements and transitions on other object classes remain pending.",
       "workstream": "state_and_policy"
     },
     {
