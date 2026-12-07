@@ -75,11 +75,15 @@ enum class LaneState : uint32_t {
 
 struct Span;
 struct LargeAllocation;
+struct TraceHandleIndex;
 
 struct ObjectMetadata {
   class ManagedHeap *heap = nullptr;
   void *object = nullptr;
   const talos_rt_class_descriptor_v1 *descriptor = nullptr;
+  /// The handle slots of a registered class's layout, or null when the
+  /// layout must be walked.
+  const TraceHandleIndex *traceHandles = nullptr;
   uint64_t traceBucketMask = UINT64_MAX;
   uint64_t identity = 0;
   uint64_t extent = 0;
@@ -1094,6 +1098,53 @@ bool layoutOverlapsHandle(const talos_rt_trace_layout_v1 *layout,
   return false;
 }
 
+// Whether `word` may be stored in a handle slot of `slotKind`: null, a
+// candidate, an immediate string, or an object of this heap of the slot's
+// kind. Admitted referents are appended to `referents` when given.
+bool validateHandleWord(talos_rt_managed_slot_kind_v1 slotKind,
+                        talos_rt_managed_word_v1 word, ManagedHeap *heap,
+                        std::vector<talos_rt_object_v1 *> *referents) {
+  if (word == 0)
+    return true;
+  if (isCandidateSlotKind(slotKind)) {
+    if (ObjectMetadata *candidate =
+            candidateRootMetadata(heap, word, candidateSlotMask(slotKind));
+        candidate && referents)
+      referents->push_back(
+          static_cast<talos_rt_object_v1 *>(candidate->object));
+    return true;
+  }
+  if (slotKind == TALOS_RT_MANAGED_SLOT_STRING &&
+      validImmediateManagedWord(word))
+    return true;
+  talos_rt_object_v1 *referent = managedWordObject(word);
+  ObjectMetadata *referentMetadata = metadataFor(referent);
+  talos_rt_managed_kind_v1 expectedKind =
+      slotKind == TALOS_RT_MANAGED_SLOT_CLASS
+          ? TALOS_RT_MANAGED_CLASS
+          : (slotKind == TALOS_RT_MANAGED_SLOT_STRING
+                 ? TALOS_RT_MANAGED_STRING
+                 : (slotKind == TALOS_RT_MANAGED_SLOT_CONTAINER
+                        ? TALOS_RT_MANAGED_CONTAINER
+                        : TALOS_RT_MANAGED_REFERENCE_PATH));
+  bool builtinSlot = slotKind == TALOS_RT_MANAGED_SLOT_MAILBOX ||
+                     slotKind == TALOS_RT_MANAGED_SLOT_SEMAPHORE;
+  if (!referentMetadata || referentMetadata->heap != heap)
+    return false;
+  if (builtinSlot) {
+    BuiltinClassKind expected = slotKind == TALOS_RT_MANAGED_SLOT_MAILBOX
+                                    ? BuiltinClassKind::Mailbox
+                                    : BuiltinClassKind::Semaphore;
+    if (talos_rt_builtin_class_kind_unlocked(referent) != expected)
+      return false;
+  } else if (referentMetadata->kind != expectedKind) {
+    return false;
+  }
+  if (referents)
+    referents->push_back(referent);
+  return true;
+}
+
 bool validateLayoutHandleWrite(
     const talos_rt_trace_layout_v1 *layout, uint64_t baseOffset,
     uint64_t offset, uint64_t size, const uint8_t *data, ManagedHeap *heap,
@@ -1120,48 +1171,30 @@ bool validateLayoutHandleWrite(
         return false;
       talos_rt_managed_word_v1 word = 0;
       std::memcpy(&word, data + fieldOffset - offset, sizeof(word));
-      if (word == 0)
-        continue;
-      if (isCandidateSlotKind(entry.slot_kind)) {
-        if (ObjectMetadata *candidate = candidateRootMetadata(
-                heap, word, candidateSlotMask(entry.slot_kind));
-            candidate && referents)
-          referents->push_back(
-              static_cast<talos_rt_object_v1 *>(candidate->object));
-        continue;
-      }
-      if (entry.slot_kind == TALOS_RT_MANAGED_SLOT_STRING &&
-          validImmediateManagedWord(word))
-        continue;
-      talos_rt_object_v1 *referent = managedWordObject(word);
-      ObjectMetadata *referentMetadata = metadataFor(referent);
-      talos_rt_managed_kind_v1 expectedKind =
-          entry.slot_kind == TALOS_RT_MANAGED_SLOT_CLASS
-              ? TALOS_RT_MANAGED_CLASS
-              : (entry.slot_kind == TALOS_RT_MANAGED_SLOT_STRING
-                     ? TALOS_RT_MANAGED_STRING
-                     : (entry.slot_kind == TALOS_RT_MANAGED_SLOT_CONTAINER
-                            ? TALOS_RT_MANAGED_CONTAINER
-                            : TALOS_RT_MANAGED_REFERENCE_PATH));
-      bool builtinSlot = entry.slot_kind == TALOS_RT_MANAGED_SLOT_MAILBOX ||
-                         entry.slot_kind == TALOS_RT_MANAGED_SLOT_SEMAPHORE;
-      if (!referentMetadata || referentMetadata->heap != heap)
+      if (!validateHandleWord(entry.slot_kind, word, heap, referents))
         return false;
-      if (builtinSlot) {
-        BuiltinClassKind expected =
-            entry.slot_kind == TALOS_RT_MANAGED_SLOT_MAILBOX
-                ? BuiltinClassKind::Mailbox
-                : BuiltinClassKind::Semaphore;
-        if (talos_rt_builtin_class_kind_unlocked(referent) != expected)
-          return false;
-      } else if (referentMetadata->kind != expectedKind) {
-        return false;
-      }
-      if (referents)
-        referents->push_back(referent);
     }
   }
   return true;
+}
+
+// A class write is checked against the class's handle index when it stores one
+// managed word: either exactly into a handle slot, or clear of every slot.
+bool validateObjectHandleWrite(const ObjectMetadata &metadata, uint64_t offset,
+                               uint64_t size, const uint8_t *data) {
+  if (!metadata.mayWriteHandle(offset, size))
+    return true;
+  if (metadata.traceHandles && size == sizeof(talos_rt_managed_word_v1)) {
+    if (std::optional<TraceHandle> handle =
+            metadata.traceHandles->find(offset)) {
+      talos_rt_managed_word_v1 word = 0;
+      std::memcpy(&word, data, sizeof(word));
+      return validateHandleWord(handle->slotKind, word, metadata.heap, nullptr);
+    }
+    return !metadata.traceHandles->overlaps(offset, size);
+  }
+  return validateLayoutHandleWrite(metadata.descriptor->layout, 0, offset, size,
+                                   data, metadata.heap);
 }
 
 } // namespace
@@ -1201,6 +1234,7 @@ struct ThreadAllocationCache {
   std::array<Span *, kSizeClassCount> spans{};
   struct ValidatedClass {
     const talos_rt_class_descriptor_v1 *descriptor = nullptr;
+    const TraceHandleIndex *traceHandles = nullptr;
     uint64_t traceBucketMask = UINT64_MAX;
     uint8_t traceBucketShift = 0;
   };
@@ -1646,6 +1680,7 @@ public:
           });
       if (entry == entries.end()) {
         bool registered = false;
+        const TraceHandleIndex *traceHandles = nullptr;
         uint64_t traceBucketMask = UINT64_MAX;
         uint8_t traceBucketShift = 0;
         {
@@ -1659,6 +1694,9 @@ public:
                   descriptor->layout);
               if (!handles)
                 return TALOS_RT_INVALID_DESIGN;
+              // Registration committed this index; it lives as long as the
+              // context's validation cache.
+              traceHandles = handles;
               uint64_t lastByte = descriptor->instance_size - 1;
               while ((lastByte >> traceBucketShift) >= 64)
                 ++traceBucketShift;
@@ -1682,7 +1720,7 @@ public:
                                                      : status;
         }
         entry = entries.begin() + validationCache.nextValidatedDescriptor;
-        *entry = {descriptor, traceBucketMask, traceBucketShift};
+        *entry = {descriptor, traceHandles, traceBucketMask, traceBucketShift};
         validationCache.nextValidatedDescriptor =
             (validationCache.nextValidatedDescriptor + 1) %
             validationCache.validatedDescriptors.size();
@@ -1690,10 +1728,10 @@ public:
       if ((descriptor->flags &
            (TALOS_RT_CLASS_ABSTRACT | TALOS_RT_CLASS_INTERFACE)) != 0)
         return TALOS_RT_INVALID_LIFECYCLE;
-      return allocateImpl(lane, TALOS_RT_MANAGED_CLASS,
-                          descriptor->instance_size,
-                          descriptor->instance_alignment, descriptor, outObject,
-                          entry->traceBucketMask, entry->traceBucketShift);
+      return allocateImpl(
+          lane, TALOS_RT_MANAGED_CLASS, descriptor->instance_size,
+          descriptor->instance_alignment, descriptor, outObject,
+          entry->traceHandles, entry->traceBucketMask, entry->traceBucketShift);
     });
   }
 
@@ -1731,6 +1769,7 @@ private:
                                uint64_t alignment,
                                const void *runtimeDescriptor,
                                talos_rt_object_v1 **outObject,
+                               const TraceHandleIndex *traceHandles = nullptr,
                                uint64_t traceBucketMask = UINT64_MAX,
                                uint8_t traceBucketShift = 0) {
     if (!outObject)
@@ -1816,6 +1855,7 @@ private:
     prefix->metadata = metadata;
     prefix->magic = kObjectMagic;
     metadata->object = object;
+    metadata->traceHandles = traceHandles;
     metadata->traceBucketMask = traceBucketMask;
     metadata->traceBucketShift = traceBucketShift;
     metadata->descriptor =
@@ -4062,10 +4102,8 @@ extern "C" talos_rt_status talos_rt_v1_object_write(talos_rt_object_v1 *object,
   if (!metadata || metadata->kind != TALOS_RT_MANAGED_CLASS ||
       (!data && size != 0) || offset < sizeof(void *) ||
       !checkedRange(offset, size, metadata->descriptor->instance_size) ||
-      (metadata->mayWriteHandle(offset, size) &&
-       !validateLayoutHandleWrite(metadata->descriptor->layout, 0, offset, size,
-                                  static_cast<const uint8_t *>(data),
-                                  metadata->heap)))
+      !validateObjectHandleWrite(*metadata, offset, size,
+                                 static_cast<const uint8_t *>(data)))
     return TALOS_RT_INVALID_ARGUMENT;
   if (managedOverrideActive(metadata, offset, size))
     return TALOS_RT_OK;
@@ -4151,13 +4189,10 @@ talos_rt_v1_object_write_planes(talos_rt_object_v1 *object, uint64_t offset,
       planeSize > UINT64_MAX / 2 ||
       !checkedRange(offset, planeSize * 2,
                     metadata->descriptor->instance_size) ||
-      (metadata->mayWriteHandle(offset, planeSize * 2) &&
-       (!validateLayoutHandleWrite(
-            metadata->descriptor->layout, 0, offset, planeSize,
-            static_cast<const uint8_t *>(value), metadata->heap) ||
-        !validateLayoutHandleWrite(
-            metadata->descriptor->layout, 0, offset + planeSize, planeSize,
-            static_cast<const uint8_t *>(unknown), metadata->heap))))
+      !validateObjectHandleWrite(*metadata, offset, planeSize,
+                                 static_cast<const uint8_t *>(value)) ||
+      !validateObjectHandleWrite(*metadata, offset + planeSize, planeSize,
+                                 static_cast<const uint8_t *>(unknown)))
     return TALOS_RT_INVALID_ARGUMENT;
   if (managedOverrideActive(metadata, offset, planeSize * 2))
     return TALOS_RT_OK;
