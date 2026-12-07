@@ -1032,6 +1032,9 @@ talos_rt_status initializeContainer(talos_rt_gc_lane_v1 *lane,
   return status;
 }
 
+// An Interned element is the descriptor the lane's context registered for its
+// type, so it needs no validation or registration.
+template <bool Interned = false>
 talos_rt_status
 initializeAssoc(talos_rt_gc_lane_v1 *lane,
                 const talos_rt_element_type_v1 *element,
@@ -1040,7 +1043,7 @@ initializeAssoc(talos_rt_gc_lane_v1 *lane,
                 const talos_rt_element_type_v1 *keyElement = nullptr,
                 const uint64_t *keyPlan = nullptr) {
   if (!lane || !outContainer ||
-      talos_rt_v1_element_type_validate(element) != TALOS_RT_OK)
+      (!Interned && talos_rt_v1_element_type_validate(element) != TALOS_RT_OK))
     return TALOS_RT_INVALID_ARGUMENT;
   if (keyKind == TALOS_RT_ASSOC_KEY_ELEMENT) {
     // Element keys come only from talos_rt_v1_assoc_create_element_keyed,
@@ -1071,12 +1074,14 @@ initializeAssoc(talos_rt_gc_lane_v1 *lane,
   status = talos_rt_v1_gc_root_push(lane, &root, &container);
   if (status != TALOS_RT_OK)
     return status;
-  talos_rt_context *context = talos_rt_managed_object_context(container);
-  status = talos_rt_v1_element_type_register(context, element);
-  if (status == TALOS_RT_OK) {
-    element = talos_rt_managed_element_type_lookup(context, element->type_id);
-    if (!element)
-      status = TALOS_RT_INVALID_DESIGN;
+  if constexpr (!Interned) {
+    talos_rt_context *context = talos_rt_managed_object_context(container);
+    status = talos_rt_v1_element_type_register(context, element);
+    if (status == TALOS_RT_OK) {
+      element = talos_rt_managed_element_type_lookup(context, element->type_id);
+      if (!element)
+        status = TALOS_RT_INVALID_DESIGN;
+    }
   }
   struct Initialize {
     const talos_rt_element_type_v1 *element;
@@ -4233,7 +4238,9 @@ talos_rt_status cloneAssocContainer(talos_rt_gc_lane_v1 *lane,
   if (status != TALOS_RT_OK)
     return status;
   talos_rt_object_v1 *result = nullptr;
-  status = initializeAssoc(
+  // The source is in the lane's context (cloneContainerImpl), whose
+  // registered descriptor its header holds.
+  status = initializeAssoc<true>(
       lane, snapshot.element, snapshot.keyKind, snapshot.keyWidth, &result,
       snapshot.associativeKey.element, snapshot.associativeKey.plan);
   ScopedManagedRoot resultRoot(lane, &result);
@@ -4357,8 +4364,8 @@ talos_rt_status cloneContainerImpl(talos_rt_gc_lane_v1 *lane,
   }
   talos_rt_object_v1 *result = nullptr;
   if (status == TALOS_RT_OK)
-    status = initializeContainer(lane, snapshot.kind, snapshot.element,
-                                 snapshot.size, snapshot.bound, &result);
+    status = initializeContainer<true>(lane, snapshot.kind, snapshot.element,
+                                       snapshot.size, snapshot.bound, &result);
   if (status == TALOS_RT_OK && snapshot.size != 0) {
     ContainerHeader destination;
     status = snapshotHeader(result, destination);
@@ -5014,6 +5021,81 @@ static bool validateContainerPatternPlan(uint32_t elementKind,
   return span <= valueSize;
 }
 
+// The managed slot kind of an element that is itself a handle, or 0. A
+// container handle traced as one mailbox or semaphore slot is that builtin's
+// handle and keeps its trace slot instead.
+static uint32_t
+elementHandleSlotKind(uint32_t elementKind,
+                      const talos_rt_element_trace_slot_v1 *traceSlots,
+                      uint64_t traceSlotCount) {
+  bool builtinHandle = elementKind == TALOS_RT_ELEMENT_CONTAINER_HANDLE &&
+                       traceSlotCount == 1 && traceSlots[0].offset == 0 &&
+                       traceSlots[0].reserved == 0 &&
+                       (traceSlots[0].kind == TALOS_RT_MANAGED_SLOT_MAILBOX ||
+                        traceSlots[0].kind == TALOS_RT_MANAGED_SLOT_SEMAPHORE);
+  if (builtinHandle)
+    return 0;
+  if (elementKind == TALOS_RT_ELEMENT_CLASS_HANDLE)
+    return TALOS_RT_MANAGED_SLOT_CLASS;
+  if (elementKind == TALOS_RT_ELEMENT_STRING)
+    return TALOS_RT_MANAGED_SLOT_STRING;
+  if (elementKind == TALOS_RT_ELEMENT_CONTAINER_HANDLE)
+    return TALOS_RT_MANAGED_SLOT_CONTAINER;
+  return 0;
+}
+
+// Whether an interned descriptor is exactly the one this request would build:
+// the same scalar fields, the same flattened trace entries and, when the
+// request carries a pattern plan, the same one. Such a request is valid
+// because that descriptor was validated when it was interned.
+static bool internedElementMatches(
+    const OwnedElementTypeDescriptor &owned, uint32_t elementKind,
+    uint32_t elementFlags, uint64_t valueSize, uint64_t alignment,
+    uint64_t bitWidth, const talos_rt_element_trace_slot_v1 *traceSlots,
+    uint64_t traceSlotCount, const uint8_t *patternBytes,
+    uint64_t patternByteCount) {
+  const talos_rt_element_type_v1 &element = owned.descriptor;
+  if (element.kind != elementKind || element.flags != elementFlags ||
+      element.value_size != valueSize || element.alignment != alignment ||
+      element.bit_width != bitWidth)
+    return false;
+  uint32_t slotKind =
+      elementHandleSlotKind(elementKind, traceSlots, traceSlotCount);
+  uint64_t entryCount = traceSlotCount + (slotKind != 0);
+  if (entryCount == 0) {
+    if (element.trace)
+      return false;
+  } else {
+    if (element.trace != &owned.trace || owned.entries.size() != entryCount)
+      return false;
+    auto matches = [](const talos_rt_trace_entry_v1 &entry, uint64_t offset,
+                      uint32_t kind) {
+      return entry.offset == offset && entry.stride == 0 && entry.count == 1 &&
+             entry.kind == TALOS_RT_TRACE_STRONG && entry.slot_kind == kind &&
+             !entry.child_layout;
+    };
+    size_t next = 0;
+    if (slotKind && !matches(owned.entries[next++], 0, slotKind))
+      return false;
+    for (uint64_t index = 0; index != traceSlotCount; ++index) {
+      talos_rt_element_trace_slot_v1 slot{};
+      std::memcpy(&slot, traceSlots + index, sizeof(slot));
+      if (slot.reserved != 0 ||
+          !matches(owned.entries[next++], slot.offset, slot.kind))
+        return false;
+    }
+  }
+  if (patternByteCount == 0)
+    return true;
+  uint64_t patternWordCount = patternByteCount / sizeof(uint64_t);
+  if (!owned.pattern || owned.pattern->size() != patternWordCount)
+    return false;
+  for (uint64_t word = 0; word != patternWordCount; ++word)
+    if ((*owned.pattern)[word] != readContainerPatternWord(patternBytes, word))
+      return false;
+  return true;
+}
+
 static talos_rt_status internElementType(
     talos_rt_gc_lane_v1 *lane, uint64_t typeID, uint32_t elementKind,
     uint32_t elementFlags, uint64_t valueSize, uint64_t alignment,
@@ -5030,20 +5112,19 @@ static talos_rt_status internElementType(
   *outElement = nullptr;
 
   talos_rt_context *context = talos_rt_managed_lane_context(lane);
-  if (!traceSlotCount && !patternByteCount) {
+  {
     // A context-owned descriptor is immutable after registration, including
-    // its default image. Match every field of this untraced request before
-    // reusing it. A conflicting or externally owned ID takes normal validation.
+    // its default image. Reuse it for a request it matches exactly. A
+    // conflicting or externally owned ID takes normal validation.
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     auto found = context->managedOwnedElementTypes.find(typeID);
-    if (found != context->managedOwnedElementTypes.end()) {
-      const auto &element = found->second->descriptor;
-      if (!element.trace && element.kind == elementKind &&
-          element.flags == elementFlags && element.value_size == valueSize &&
-          element.alignment == alignment && element.bit_width == bitWidth) {
-        *outElement = &element;
-        return TALOS_RT_OK;
-      }
+    if (found != context->managedOwnedElementTypes.end() &&
+        internedElementMatches(*found->second, elementKind, elementFlags,
+                               valueSize, alignment, bitWidth, traceSlots,
+                               traceSlotCount, patternBytes,
+                               patternByteCount)) {
+      *outElement = &found->second->descriptor;
+      return TALOS_RT_OK;
     }
   }
   std::unique_ptr<OwnedElementTypeDescriptor> owned;
@@ -5059,20 +5140,10 @@ static talos_rt_status internElementType(
                        bitWidth,
                        nullptr,
                        nullptr};
-  uint32_t slotKind = 0;
-  if (elementKind == TALOS_RT_ELEMENT_CLASS_HANDLE)
-    slotKind = TALOS_RT_MANAGED_SLOT_CLASS;
-  else if (elementKind == TALOS_RT_ELEMENT_STRING)
-    slotKind = TALOS_RT_MANAGED_SLOT_STRING;
-  else if (elementKind == TALOS_RT_ELEMENT_CONTAINER_HANDLE)
-    slotKind = TALOS_RT_MANAGED_SLOT_CONTAINER;
-  bool builtinHandle = elementKind == TALOS_RT_ELEMENT_CONTAINER_HANDLE &&
-                       traceSlotCount == 1 && traceSlots[0].offset == 0 &&
-                       traceSlots[0].reserved == 0 &&
-                       (traceSlots[0].kind == TALOS_RT_MANAGED_SLOT_MAILBOX ||
-                        traceSlots[0].kind == TALOS_RT_MANAGED_SLOT_SEMAPHORE);
-  if (builtinHandle)
-    slotKind = 0;
+  uint32_t slotKind =
+      elementHandleSlotKind(elementKind, traceSlots, traceSlotCount);
+  bool builtinHandle =
+      elementKind == TALOS_RT_ELEMENT_CONTAINER_HANDLE && !slotKind;
   if (slotKind && traceSlotCount != 0)
     return TALOS_RT_INVALID_ARGUMENT;
   if (elementKind != TALOS_RT_ELEMENT_AGGREGATE && traceSlotCount != 0 &&
@@ -5704,18 +5775,13 @@ extern "C" talos_rt_status talos_rt_v1_assoc_create_typed(
   if (!outArray)
     return TALOS_RT_INVALID_ARGUMENT;
   *outArray = nullptr;
-  talos_rt_object_v1 *registration = nullptr;
-  talos_rt_status status = talos_rt_v1_container_create_typed(
-      lane, TALOS_RT_CONTAINER_DYNAMIC_ARRAY, typeID, elementKind, elementFlags,
-      valueSize, alignment, bitWidth, traceSlots, traceSlotCount, 0, 0,
-      &registration);
+  const talos_rt_element_type_v1 *element = nullptr;
+  talos_rt_status status = internElementType(
+      lane, typeID, elementKind, elementFlags, valueSize, alignment, bitWidth,
+      traceSlots, traceSlotCount, nullptr, 0, &element);
   if (status != TALOS_RT_OK)
     return status;
-  ContainerHeader registered;
-  status = snapshotHeader(registration, registered);
-  if (status != TALOS_RT_OK)
-    return status;
-  return initializeAssoc(lane, registered.element, keyKind, keyWidth, outArray);
+  return initializeAssoc<true>(lane, element, keyKind, keyWidth, outArray);
 }
 
 extern "C" talos_rt_status talos_rt_v1_array_unique_key(
@@ -5839,9 +5905,9 @@ extern "C" talos_rt_status talos_rt_v1_assoc_create_element_keyed(
                               keyPlan, keyPlanSize, &plan);
   if (status != TALOS_RT_OK)
     return status;
-  return initializeAssoc(lane, element, TALOS_RT_ASSOC_KEY_ELEMENT,
-                         keyElement->value_size * 8, outArray, keyElement,
-                         plan);
+  return initializeAssoc<true>(lane, element, TALOS_RT_ASSOC_KEY_ELEMENT,
+                               keyElement->value_size * 8, outArray, keyElement,
+                               plan);
 }
 
 extern "C" uint64_t talos_rt_v1_container_size(talos_rt_object_v1 *container) {

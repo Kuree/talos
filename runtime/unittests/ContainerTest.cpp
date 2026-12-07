@@ -541,6 +541,99 @@ TEST_F(ManagedValueTest, CreatesTypedContainersAndFormatsPatterns) {
             TALOS_RT_INVALID_ARGUMENT);
 }
 
+TEST_F(ManagedValueTest, ReusesInternedTracedElementTypes) {
+  // A traced element type is interned once per context. Later matching
+  // requests, associative ones and clones share that descriptor; a request
+  // that differs in its trace is still a conflict.
+  auto created = [&](uint64_t typeID, uint32_t kind, uint64_t size,
+                     const talos_rt_element_trace_slot_v1 *slots,
+                     uint64_t slotCount, talos_rt_object_v1 **out) {
+    // Handles have no bit width; an aggregate's is its size.
+    uint64_t bits = kind == TALOS_RT_ELEMENT_AGGREGATE ? size * 8 : 0;
+    return talos_rt_v1_container_create_typed(lane, TALOS_RT_CONTAINER_QUEUE,
+                                              typeID, kind, 0, size, 8, bits,
+                                              slots, slotCount, 0, 0, out);
+  };
+  talos_rt_object_v1 *handles = nullptr;
+  ASSERT_EQ(
+      created(790, TALOS_RT_ELEMENT_CLASS_HANDLE, 8, nullptr, 0, &handles),
+      TALOS_RT_OK);
+  const talos_rt_element_type_v1 *handleType =
+      talos_rt_managed_element_type_lookup(context, 790);
+  ASSERT_NE(handleType, nullptr);
+  ASSERT_NE(handleType->trace, nullptr);
+  size_t interned = context->managedOwnedElementTypes.size();
+  talos_rt_object_v1 *again = nullptr;
+  ASSERT_EQ(created(790, TALOS_RT_ELEMENT_CLASS_HANDLE, 8, nullptr, 0, &again),
+            TALOS_RT_OK);
+  talos_rt_object_v1 *keyed = nullptr;
+  ASSERT_EQ(talos_rt_v1_assoc_create_typed(
+                lane, 790, TALOS_RT_ELEMENT_CLASS_HANDLE, 0, 8, 8, 0, nullptr,
+                0, TALOS_RT_ASSOC_KEY_STRING, 0, &keyed),
+            TALOS_RT_OK);
+  talos_rt_gc_root_v1 keyedRoot{};
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &keyedRoot, &keyed), TALOS_RT_OK);
+  talos_rt_object_v1 *clone = nullptr;
+  ASSERT_EQ(talos_rt_v1_container_clone(lane, keyed, &clone), TALOS_RT_OK);
+  EXPECT_NE(clone, nullptr);
+  ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &keyedRoot), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_managed_element_type_lookup(context, 790), handleType);
+  EXPECT_EQ(context->managedOwnedElementTypes.size(), interned);
+
+  const talos_rt_element_trace_slot_v1 slots[] = {
+      {0, TALOS_RT_MANAGED_SLOT_CLASS, 0},
+      {8, TALOS_RT_MANAGED_SLOT_STRING, 0},
+  };
+  talos_rt_object_v1 *aggregates = nullptr;
+  ASSERT_EQ(created(791, TALOS_RT_ELEMENT_AGGREGATE, 16, slots, 2, &aggregates),
+            TALOS_RT_OK);
+  const talos_rt_element_type_v1 *aggregateType =
+      talos_rt_managed_element_type_lookup(context, 791);
+  ASSERT_NE(aggregateType, nullptr);
+  ASSERT_EQ(created(791, TALOS_RT_ELEMENT_AGGREGATE, 16, slots, 2, &aggregates),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_managed_element_type_lookup(context, 791), aggregateType);
+  EXPECT_EQ(context->managedOwnedElementTypes.size(), interned + 1);
+
+  const talos_rt_element_trace_slot_v1 swapped[] = {
+      {0, TALOS_RT_MANAGED_SLOT_STRING, 0},
+      {8, TALOS_RT_MANAGED_SLOT_CLASS, 0},
+  };
+  talos_rt_object_v1 *conflict = nullptr;
+  EXPECT_EQ(created(791, TALOS_RT_ELEMENT_AGGREGATE, 16, swapped, 2, &conflict),
+            TALOS_RT_INVALID_DESIGN);
+  EXPECT_EQ(created(791, TALOS_RT_ELEMENT_AGGREGATE, 16, slots, 1, &conflict),
+            TALOS_RT_INVALID_DESIGN);
+  EXPECT_EQ(created(790, TALOS_RT_ELEMENT_STRING, 8, nullptr, 0, &conflict),
+            TALOS_RT_INVALID_DESIGN);
+
+  // A mailbox handle keeps its builtin trace slot; a plain container handle
+  // of the same type is a different type, either way round.
+  const talos_rt_element_trace_slot_v1 mailbox{0, TALOS_RT_MANAGED_SLOT_MAILBOX,
+                                               0};
+  talos_rt_object_v1 *mailboxes = nullptr;
+  ASSERT_EQ(created(792, TALOS_RT_ELEMENT_CONTAINER_HANDLE, 8, &mailbox, 1,
+                    &mailboxes),
+            TALOS_RT_OK);
+  const talos_rt_element_type_v1 *mailboxType =
+      talos_rt_managed_element_type_lookup(context, 792);
+  ASSERT_NE(mailboxType, nullptr);
+  ASSERT_EQ(created(792, TALOS_RT_ELEMENT_CONTAINER_HANDLE, 8, &mailbox, 1,
+                    &mailboxes),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_managed_element_type_lookup(context, 792), mailboxType);
+  EXPECT_EQ(
+      created(792, TALOS_RT_ELEMENT_CONTAINER_HANDLE, 8, nullptr, 0, &conflict),
+      TALOS_RT_INVALID_DESIGN);
+  talos_rt_object_v1 *containers = nullptr;
+  ASSERT_EQ(created(793, TALOS_RT_ELEMENT_CONTAINER_HANDLE, 8, nullptr, 0,
+                    &containers),
+            TALOS_RT_OK);
+  EXPECT_EQ(created(793, TALOS_RT_ELEMENT_CONTAINER_HANDLE, 8, &mailbox, 1,
+                    &conflict),
+            TALOS_RT_INVALID_DESIGN);
+}
+
 TEST_F(ManagedValueTest, CreatesElementsFromDeclaredDefaults) {
   // IEEE 1800-2023 7.2.2: struct member defaults make an element's default
   // differ from Table 6-7. Value plane {7, 0xa}, then a known unknown plane.
