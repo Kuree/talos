@@ -3313,7 +3313,27 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
           return status;
         break;
       }
-      if (valueLayout.kind == TALOS_RT_DBREG_MANAGED && !isOverride) {
+      // The formal of an input port whose data type is a handle (a string,
+      // class handle, queue, ...) is a net whose only driver is the port
+      // connection. Native code keeps the handle word in the driver and net
+      // state as plain bits, rooted like a variable's word; so does the
+      // packed path below, for a drive of the word and a read of the net.
+      bool handleNetWord =
+          (valueLayout.kind == TALOS_RT_DBREG_MANAGED ||
+           valueLayout.kind == TALOS_RT_DBREG_STRING) &&
+          !isOverride && !local && valueLayout.width == 64 &&
+          descriptorKind ==
+              (isLoad ? TALOS_RT_DESCRIPTOR_NET : TALOS_RT_DESCRIPTOR_DRIVER);
+      if (handleNetWord && !isLoad) {
+        uint64_t word = value.value[0];
+        if (valueLayout.kind == TALOS_RT_DBREG_STRING
+                ? talos_rt_validate_string(context, word) != TALOS_RT_OK
+                : word != talos_rt_managed_word_from_object(
+                              talos_rt_object_from_managed_word(word)))
+          return TALOS_RT_INVALID_HANDLE;
+      }
+      if (valueLayout.kind == TALOS_RT_DBREG_MANAGED && !isOverride &&
+          !handleNetWord) {
         if (descriptorKind != TALOS_RT_DESCRIPTOR_STORAGE ||
             valueLayout.width != 64 || local)
           return TALOS_RT_INVALID_HANDLE;
@@ -3547,8 +3567,25 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
           else
             context->continuousUnknown.assign(limbs, 0);
         }
+        // As in native code, a drive of the characters a string driver
+        // already holds keeps the driver's word (IEEE 1800-2023 6.16, 9.4.2),
+        // so the net does not change. An undriven (Z) slot holds no string.
+        if (handleNetWord && !isLoad &&
+            valueLayout.kind == TALOS_RT_DBREG_STRING && start >= 0) {
+          uint64_t at = static_cast<uint64_t>(start) +
+                        (boundedStatic ? staticState->bitOffset : 0);
+          if (at % 64 != 0 || at / 64 >= context->stateValue.size() ||
+              at / 64 >= context->stateUnknown.size())
+            return TALOS_RT_INVALID_HANDLE;
+          talos_rt_string_v1 held = context->stateValue[at / 64];
+          if (context->stateUnknown[at / 64] == 0 &&
+              talos_rt_validate_string(context, held) == TALOS_RT_OK &&
+              talos_rt_v1_string_compare(held, value.value[0]) == 0)
+            value.value[0] = held;
+        }
         bool equalStringContents = false;
-        if (valueLayout.kind == TALOS_RT_DBREG_STRING && !isLoad) {
+        if (valueLayout.kind == TALOS_RT_DBREG_STRING && !isLoad &&
+            !handleNetWord) {
           if (local || descriptorKind != TALOS_RT_DESCRIPTOR_STORAGE ||
               valueLayout.width != 64 || start < 0 || start % 64 != 0 ||
               end - start < 64)

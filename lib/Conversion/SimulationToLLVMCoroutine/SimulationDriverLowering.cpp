@@ -410,6 +410,40 @@ public:
     const NativeStateLayout *storeLayout = directState ? &layout : nullptr;
     if constexpr (std::is_same_v<DriveOp, sim::SimDriverDriveDelayedNetOp>)
       storeLayout = nullptr;
+    // A string's value is its characters (IEEE 1800-2023 6.16,
+    // lrm-2023.txt:6680-6683), and an implicit event needs a change of value
+    // (9.4.2, 14782-14784). A drive of the characters the driver already
+    // holds keeps its word, so a new handle with equal contents leaves the net
+    // unchanged, as a store of one leaves a string variable. The slot is never
+    // a mirror's (ContributionMirrorAnalysis); while it is undriven (Z) it
+    // holds no string and the new word is driven.
+    if (isa<sim::StringType>(sourceType)) {
+      if (mirror)
+        return op.emitOpError("string drive has no driver slot to compare");
+      Value held = loadStatePlane(
+          rewriter, op.getLoc(), adaptor.getDriver().front(), driveType,
+          schedule::StatePlane::Value, false, layout.bitCount, storeLayout);
+      Value heldUnknown = loadStatePlane(
+          rewriter, op.getLoc(), adaptor.getDriver().front(), driveType,
+          schedule::StatePlane::Unknown, true, layout.bitCount, storeLayout);
+      Value driven = arith::CmpIOp::create(
+          rewriter, op.getLoc(), arith::CmpIPredicate::eq, heldUnknown,
+          integerConstant(APInt::getZero(driveType.getWidth())));
+      Value previous = arith::SelectOp::create(rewriter, op.getLoc(), driven,
+                                               held, driveValue);
+      Value compared =
+          LLVM::CallOp::create(
+              rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
+              getNativeRuntimeCallee(rewriter.getContext(),
+                                     NativeRuntimeEntry::StringCompare),
+              ValueRange{previous, driveValue})
+              .getResult();
+      Value equal = arith::CmpIOp::create(
+          rewriter, op.getLoc(), arith::CmpIPredicate::eq, compared,
+          llvmConstant(rewriter, op.getLoc(), rewriter.getI32Type(), 0));
+      driveValue = arith::SelectOp::create(rewriter, op.getLoc(), equal,
+                                           previous, driveValue);
+    }
     bool userRaw = sim::has<sim::metadata::UserNetRawDrive>(op);
     bool guardedKnownStore =
         schedule::has<schedule::Field::NativeKnownStore>(op);

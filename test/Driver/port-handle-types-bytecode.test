@@ -1,0 +1,6 @@
+# The bytecode tier passes handle values through input and output ports as the
+# native tier does in port-handle-types.sv: it drives the handle into the input
+# formal's net and reads it back.
+# RUN: rm -rf %t && mkdir %t && talos -O1 --vpi=off \
+# RUN:   --execution-tier=bytecode %S/port-handle-types.sv -o %t/sim
+# RUN: %t/sim | FileCheck %S/port-handle-types.sv

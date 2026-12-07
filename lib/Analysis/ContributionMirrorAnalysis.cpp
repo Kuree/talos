@@ -307,6 +307,9 @@ DenseSet<uint64_t> computeContributionMirrorDrivers(sim::SimDesignOp design) {
         sim::has<sim::metadata::StrengthBank>(driver) ||
         sim::has<sim::metadata::UserNetDriver>(driver))
       continue;
+    // A string drive compares the characters the slot holds (6.16, 9.4.2).
+    if (isa<sim::StringType>(driver.getType()))
+      continue;
     auto range = topology->driverRanges.find(driver.getId());
     if (range == topology->driverRanges.end())
       continue;
