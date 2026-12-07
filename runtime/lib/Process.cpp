@@ -4921,11 +4921,24 @@ void talos_rt_prune_finished_process_parents_unlocked(
 }
 
 std::unordered_set<uint64_t>
-talos_rt_collect_process_tree_unlocked(const talos_rt_context *context,
-                                       uint64_t root, bool &rootLive) {
+talos_rt_collect_process_tree_unlocked(talos_rt_context *context, uint64_t root,
+                                       bool &rootLive) {
   const auto &links = context->finishedProcessParents;
   const auto &parentMarks = context->logicalProcessParentsWithChildren;
   uint64_t active = context->activeLogicalProcessToken;
+  // A process is marked when it spawns its first child and keeps the mark, or
+  // a finished link, while any descendant lives. Without either, the tree of
+  // a native process is the process alone.
+  if ((root & kNativeLogicalProcessTag) && !parentMarks.count(root) &&
+      !links.count(root)) {
+    rootLive =
+        root == active ||
+        findLiveScheduledProcess(context, root & ~kNativeLogicalProcessTag) ||
+        std::any_of(context->dpiHostActivations.begin(),
+                    context->dpiHostActivations.end(),
+                    [&](const auto &host) { return host.logical == root; });
+    return {root};
+  }
   // Only a live process marked as having spawned a child, or a finished one
   // with a link, can be an ancestor. Remember the parents of the former.
   std::unordered_map<uint64_t, uint64_t> liveParents;

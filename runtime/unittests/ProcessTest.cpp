@@ -10548,7 +10548,10 @@ TEST(Scheduler, TerminatedJoinNoneParentsPreserveDescendantAncestry) {
   designGrandchild.id = 7;
   designGrandchild.parent = tag | 4;
   context->scheduledDesignTasks.push_back(std::move(designGrandchild));
-  context->logicalProcessParentsWithChildren.insert(tag | 4);
+  // Spawning marks each parent: 1 spawned 2 and 3, 2 spawned 4, and 4 spawned
+  // 5 and 7. Process 2 has finished, leaving its link.
+  context->logicalProcessParentsWithChildren = {tag | 1, tag | 4};
+  context->finishedProcessParents[tag | 2] = tag | 1;
 
   // IEEE 1800-2023 9.6.1: the survivors stay children of the finished
   // process, so they are not immediate children of its parent.
@@ -10625,6 +10628,18 @@ TEST(Scheduler, ProcessTreeCollectionFollowsChainsInAnyOrder) {
   EXPECT_FALSE(rootLive);
   EXPECT_EQ(talos_rt_collect_process_tree_unlocked(context, 11, rootLive),
             (std::unordered_set<uint64_t>{11, tag | 3, 12}));
+  EXPECT_TRUE(rootLive);
+  // A native process that never spawned a child is its own tree, live while
+  // scheduled or executing.
+  EXPECT_EQ(talos_rt_collect_process_tree_unlocked(context, tag | 4, rootLive),
+            (std::unordered_set<uint64_t>{tag | 4}));
+  EXPECT_TRUE(rootLive);
+  EXPECT_EQ(talos_rt_collect_process_tree_unlocked(context, tag | 8, rootLive),
+            (std::unordered_set<uint64_t>{tag | 8}));
+  EXPECT_FALSE(rootLive);
+  context->activeLogicalProcessToken = tag | 8;
+  EXPECT_EQ(talos_rt_collect_process_tree_unlocked(context, tag | 8, rootLive),
+            (std::unordered_set<uint64_t>{tag | 8}));
   EXPECT_TRUE(rootLive);
 
   context->activeLogicalProcessToken = 0;

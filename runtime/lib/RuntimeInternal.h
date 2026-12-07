@@ -4946,10 +4946,11 @@ inline void talos_rt_retire_process_parent_unlocked(talos_rt_context *context,
 /// processes whose descendants are still alive (IEEE 1800-2023 9.6.3, 9.7).
 /// Sets `rootLive` when `root` itself is scheduled or executing. The cost is
 /// linear in the scheduled processes and finished links, independent of the
-/// tree's size or depth.
+/// tree's size or depth. For a native process that never spawned a child it
+/// is a lookup of that process alone.
 std::unordered_set<uint64_t>
-talos_rt_collect_process_tree_unlocked(const talos_rt_context *context,
-                                       uint64_t root, bool &rootLive);
+talos_rt_collect_process_tree_unlocked(talos_rt_context *context, uint64_t root,
+                                       bool &rootLive);
 
 talos_rt_status talos_rt_initialize_design_bytecode_image(
     const talos_rt_execution_descriptor_v1 &execution,
