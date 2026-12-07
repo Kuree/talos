@@ -2952,7 +2952,11 @@ struct GlobalFuturePropertyPlan {
   FixedSequenceAlternatives antecedent;
   FixedSequenceAlternatives consequent;
   bool implication = false;
+  bool nonoverlapped = false;
 };
+
+static constexpr StringLiteral globalFutureVacuousCapture =
+    ".$global_future_vacuous";
 
 static bool isGlobalFutureOneCycleAlternative(const FixedSequence &sequence) {
   return sequence.ages.size() == 1 && !sequence.emptyMatch &&
@@ -2966,8 +2970,10 @@ compileGlobalFutureProperty(Operation *property, Operation *clock) {
   GlobalFuturePropertyPlan result;
   if (auto binary = dyn_cast<semantic::SVBinaryAssertionExprOp>(property);
       binary &&
-      binary.getOperatorKind() ==
-          semantic::SVAssertionBinaryOperator::OverlappedImplication) {
+      (binary.getOperatorKind() ==
+           semantic::SVAssertionBinaryOperator::OverlappedImplication ||
+       binary.getOperatorKind() ==
+           semantic::SVAssertionBinaryOperator::NonOverlappedImplication)) {
     SmallVector<Operation *> operands = getChildren(binary);
     if (operands.size() != 2)
       return failure();
@@ -2982,6 +2988,18 @@ compileGlobalFutureProperty(Operation *property, Operation *clock) {
     result.antecedent = std::move(*lhs);
     result.consequent = std::move(*rhs);
     result.implication = true;
+    result.nonoverlapped =
+        binary.getOperatorKind() ==
+        semantic::SVAssertionBinaryOperator::NonOverlappedImplication;
+    if (result.nonoverlapped) {
+      bool futureInAntecedent = false;
+      operands.front()->walk([&](semantic::SVCallExpressionOp call) {
+        futureInAntecedent |=
+            isGlobalFutureSampledFunction(call.getCalleeName());
+      });
+      if (futureInAntecedent)
+        return failure();
+    }
     return result;
   }
 
@@ -3003,6 +3021,52 @@ getLocalFormalArgument(semantic::SVAssertionInstanceExpressionOp instance,
     if (cast<StringAttr>(formal).getValue() == path)
       return ordinal;
   return std::nullopt;
+}
+
+static FailureOr<Value> evaluateGlobalFutureBoolean(
+    OpBuilder &builder, Location location, ArrayRef<FixedSequence> alternatives,
+    llvm::function_ref<FailureOr<Value>(Operation *)> evaluatePredicate,
+    llvm::function_ref<FailureOr<Value>(const FixedSequenceAge::CaseGuard &)>
+        evaluateCaseGuard) {
+  Value trueValue = arith::ConstantOp::create(
+      builder, location, builder.getI1Type(), builder.getBoolAttr(true));
+  Value falseValue = arith::ConstantOp::create(
+      builder, location, builder.getI1Type(), builder.getBoolAttr(false));
+  Value result = falseValue;
+  for (const FixedSequence &alternative : alternatives) {
+    const FixedSequenceAge &age = alternative.ages.front();
+    Value term = trueValue;
+    auto applyPredicate = [&](Operation *predicate,
+                              bool negated) -> LogicalResult {
+      FailureOr<Value> truth = evaluatePredicate(predicate);
+      if (failed(truth))
+        return failure();
+      Value selected = *truth;
+      if (negated)
+        selected =
+            arith::XOrIOp::create(builder, location, selected, trueValue);
+      term = arith::AndIOp::create(builder, location, term, selected);
+      return success();
+    };
+    for (Operation *predicate : age.predicates)
+      if (failed(applyPredicate(predicate, false)))
+        return failure();
+    for (Operation *predicate : age.negatedPredicates)
+      if (failed(applyPredicate(predicate, true)))
+        return failure();
+    for (const FixedSequenceAge::CaseGuard &guard : age.caseGuards) {
+      FailureOr<Value> matched = evaluateCaseGuard(guard);
+      if (failed(matched))
+        return failure();
+      Value selected = *matched;
+      if (guard.negated)
+        selected =
+            arith::XOrIOp::create(builder, location, selected, trueValue);
+      term = arith::AndIOp::create(builder, location, term, selected);
+    }
+    result = arith::OrIOp::create(builder, location, result, term);
+  }
+  return result;
 }
 
 LogicalResult UnitLowering::lowerGlobalFutureAssertionResolver(
@@ -3109,8 +3173,8 @@ LogicalResult UnitLowering::lowerGlobalFutureAssertionResolver(
   if (failed(plan))
     return emitError(getSemanticLocation(property))
                << "global-future sampled values currently require a "
-                  "one-cycle Boolean property/sequence or same-tick "
-                  "overlapped implication without match items",
+                  "one-cycle Boolean property/sequence or implication "
+                  "with a one-cycle consequent and no match items",
            failure();
 
   FailureOr<Value> watched = lowerReferencedValue(
@@ -3127,65 +3191,32 @@ LogicalResult UnitLowering::lowerGlobalFutureAssertionResolver(
   sim::mark<sim::metadata::GlobalFutureWait>(suspend);
   setCurrent(resolve);
 
+  auto evaluateAlternatives = [&](ArrayRef<FixedSequence> alternatives) {
+    return evaluateGlobalFutureBoolean(
+        builder, location, alternatives,
+        [&](Operation *predicate) -> FailureOr<Value> {
+          FailureOr<Value> value = lowerExpression(predicate);
+          if (failed(value))
+            return failure();
+          return truthValue(*value, getSemanticLocation(predicate));
+        },
+        [&](const FixedSequenceAge::CaseGuard &guard) -> FailureOr<Value> {
+          FailureOr<Value> selector = lowerExpression(guard.selector);
+          if (failed(selector))
+            return failure();
+          return lowerCaseLabel(*selector, selector->getType(), guard.selector,
+                                guard.label, semantic::SVCaseCondition::Normal);
+        });
+  };
   Value trueValue = arith::ConstantOp::create(
       builder, location, builder.getI1Type(), builder.getBoolAttr(true));
-  Value falseValue = arith::ConstantOp::create(
-      builder, location, builder.getI1Type(), builder.getBoolAttr(false));
-  auto evaluateAge = [&](const FixedSequenceAge &age) -> FailureOr<Value> {
-    Value result = trueValue;
-    auto applyPredicate = [&](Operation *predicate,
-                              bool negated) -> LogicalResult {
-      FailureOr<Value> value = lowerExpression(predicate);
-      if (failed(value))
-        return failure();
-      FailureOr<Value> truth =
-          truthValue(*value, getSemanticLocation(predicate));
-      if (failed(truth))
-        return failure();
-      Value selected = *truth;
-      if (negated)
-        selected =
-            arith::XOrIOp::create(builder, location, selected, trueValue);
-      result = arith::AndIOp::create(builder, location, result, selected);
-      return success();
-    };
-    for (Operation *predicate : age.predicates)
-      if (failed(applyPredicate(predicate, false)))
-        return failure();
-    for (Operation *predicate : age.negatedPredicates)
-      if (failed(applyPredicate(predicate, true)))
-        return failure();
-    for (const FixedSequenceAge::CaseGuard &guard : age.caseGuards) {
-      FailureOr<Value> selector = lowerExpression(guard.selector);
-      if (failed(selector))
-        return failure();
-      FailureOr<Value> matched =
-          lowerCaseLabel(*selector, selector->getType(), guard.selector,
-                         guard.label, semantic::SVCaseCondition::Normal);
-      if (failed(matched))
-        return failure();
-      Value selected = *matched;
-      if (guard.negated)
-        selected =
-            arith::XOrIOp::create(builder, location, selected, trueValue);
-      result = arith::AndIOp::create(builder, location, result, selected);
-    }
-    return result;
-  };
-  auto evaluateAlternatives =
-      [&](ArrayRef<FixedSequence> alternatives) -> FailureOr<Value> {
-    Value result = falseValue;
-    for (const FixedSequence &alternative : alternatives) {
-      FailureOr<Value> matched = evaluateAge(alternative.ages.front());
-      if (failed(matched))
-        return failure();
-      result = arith::OrIOp::create(builder, location, result, *matched);
-    }
-    return result;
-  };
 
   FailureOr<Value> passed = failure();
-  if (plan->implication) {
+  if (values.contains(globalFutureVacuousCapture)) {
+    passed = trueValue;
+  } else if (plan->nonoverlapped) {
+    passed = evaluateAlternatives(plan->consequent);
+  } else if (plan->implication) {
     FailureOr<Value> antecedent = evaluateAlternatives(plan->antecedent);
     FailureOr<Value> consequent = evaluateAlternatives(plan->consequent);
     if (failed(antecedent) || failed(consequent))
@@ -4159,6 +4190,143 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     if (isGlobalFutureSampledFunction(call.getCalleeName()))
       globalFutureCalls.push_back(call);
   });
+  auto makeDisableActor =
+      [&](sim::SimDesignOp design, Operation *disable,
+          sim::SimObserverBindOp disableObserverBinding, Value initialDisable,
+          StringRef role, sim::EventRegion home, ArrayRef<Value> extra,
+          llvm::function_ref<void(OpBuilder &, Block &)> onTransition)
+      -> Value {
+    auto nodeAttr = op->getAttrOfType<IntegerAttr>("node_id");
+    uint64_t node = nodeAttr ? nodeAttr.getValue().getZExtValue() : 0;
+    uint64_t scopeID = 0;
+    std::string parentHierarchy = function.getSymName().str();
+    uint64_t parentID = function.getCodeUnitId().value_or(0);
+    for (sim::SimCodeUnitDeclOp declaration :
+         design.getBody().front().getOps<sim::SimCodeUnitDeclOp>()) {
+      if (declaration.getId() != parentID)
+        continue;
+      scopeID = declaration.getScopeId();
+      parentHierarchy = declaration.getHierarchicalName().str();
+      break;
+    }
+    Value context = function.getBody().front().getArgument(0);
+    std::string symbol =
+        (function.getSymName() + ".$concurrent_" + role + "." + Twine(node))
+            .str();
+    std::string identity = (function.getSymName() + ".$concurrent_disable_" +
+                            role + "." + Twine(node))
+                               .str();
+    uint64_t codeUnitID = stableCodeUnitID(identity);
+    std::string hierarchy = (Twine(parentHierarchy) + ".$concurrent_disable_" +
+                             role + "." + Twine(node))
+                                .str();
+    SmallVector<Value> captures{context};
+    llvm::append_range(captures, disableObserverBinding.getValues());
+    unsigned initialDisableIndex = captures.size();
+    captures.push_back(initialDisable);
+    llvm::append_range(captures, extra);
+
+    SmallVector<Type> inputs;
+    SmallVector<DictionaryAttr> argumentAttrs;
+    for (auto [index, capture] : llvm::enumerate(captures)) {
+      inputs.push_back(capture.getType());
+      SmallVector<NamedAttribute> metadata;
+      if (auto argument = dyn_cast<BlockArgument>(capture);
+          argument && argument.getOwner() == &function.getBody().front()) {
+        if (DictionaryAttr source =
+                function.getArgAttrDict(argument.getArgNumber()))
+          llvm::append_range(metadata, source);
+      }
+      if (metadata.empty())
+        metadata.push_back(
+            sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
+                function.getContext(), index == 0 ? sim::CaptureKind::Context
+                                                  : sim::CaptureKind::Formal)));
+      if (isa<sim::RefType>(capture.getType()) &&
+          !isStaticallyAllocatedOverrideTarget(capture))
+        metadata.push_back(sim::named<sim::metadata::AutomaticReferenceCapture>(
+            builder.getUnitAttr()));
+      argumentAttrs.push_back(builder.getDictionaryAttr(metadata));
+    }
+
+    OpBuilder outlineBuilder(function);
+    outlineBuilder.setInsertionPoint(function);
+    sim::SimCodeUnitDeclOp::create(
+        outlineBuilder, getSemanticLocation(disable), codeUnitID, scopeID,
+        sim::EntryKind::Fork, outlineBuilder.getStringAttr(hierarchy),
+        outlineBuilder.getStringAttr("concurrent assertion disable observer"),
+        outlineBuilder.getUnitAttr());
+    SmallVector<NamedAttribute> attributes{
+        sim::named<sim::metadata::Bindings>(outlineBuilder.getArrayAttr({})),
+        outlineBuilder.getNamedAttr(
+            "code_unit_id", outlineBuilder.getI64IntegerAttr(codeUnitID)),
+        outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
+        outlineBuilder.getNamedAttr(
+            "home_region",
+            sim::EventRegionAttr::get(function.getContext(), home)),
+        outlineBuilder.getNamedAttr(
+            "domain", sim::ExecutionDomainAttr::get(
+                          function.getContext(), sim::ExecutionDomain::Design)),
+        sim::named<sim::metadata::HierarchicalName>(
+            outlineBuilder.getStringAttr(hierarchy)),
+    };
+    sim::SimFuncOp actor = sim::SimFuncOp::create(
+        outlineBuilder, getSemanticLocation(disable), symbol,
+        FunctionType::get(function.getContext(), inputs, TypeRange{}),
+        sim::EntryKind::Fork, attributes, argumentAttrs);
+    SymbolTable::setSymbolVisibility(actor, SymbolTable::Visibility::Private);
+    ::talos::schedule::set<::talos::schedule::Field::ConcurrentCancel>(
+        actor, builder.getUnitAttr());
+    ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
+        actor, builder.getUnitAttr());
+    ::talos::schedule::set<::talos::schedule::Field::PrioritySignalResume>(
+        actor, builder.getUnitAttr());
+
+    Block &entry = actor.getBody().front();
+    Block *waitDisable = new Block;
+    Block *transition = new Block;
+    waitDisable->addArgument(builder.getI1Type(), getSemanticLocation(disable));
+    actor.getBody().push_back(waitDisable);
+    actor.getBody().push_back(transition);
+    OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
+    cf::BranchOp::create(entryBuilder, getSemanticLocation(disable),
+                         waitDisable,
+                         ValueRange{entry.getArgument(initialDisableIndex)});
+
+    OpBuilder waitBuilder = OpBuilder::atBlockEnd(waitDisable);
+    SmallVector<Value> reboundValues;
+    for (unsigned index = 1; index != initialDisableIndex; ++index)
+      reboundValues.push_back(entry.getArgument(index));
+    auto reboundObserver = sim::SimObserverBindOp::create(
+        waitBuilder, getSemanticLocation(disable),
+        disableObserverBinding.getResult().getType(),
+        disableObserverBinding.getEvaluatorAttr(), reboundValues,
+        disableObserverBinding.getCaptureCountAttr());
+    SmallVector<Value> observed{reboundObserver.getResult(),
+                                waitDisable->getArgument(0)};
+    auto wait = sim::SimSuspendObserveOp::create(
+        waitBuilder, getSemanticLocation(disable), observed, 0,
+        ArrayRef<int32_t>{static_cast<int32_t>(sim::EdgeKind::Posedge)},
+        ArrayRef<int32_t>{-1}, schedule::ContinuationSiteAttr{},
+        sim::EventRegionAttr::get(function.getContext(), home), transition);
+    ::talos::schedule::set<::talos::schedule::Field::ConcurrentCancelLevelTrue>(
+        wait, builder.getUnitAttr());
+
+    OpBuilder transitionBuilder = OpBuilder::atBlockEnd(transition);
+    onTransition(transitionBuilder, entry);
+    Value currentTrue = arith::ConstantOp::create(
+        transitionBuilder, getSemanticLocation(disable), builder.getI1Type(),
+        builder.getBoolAttr(true));
+    cf::BranchOp::create(transitionBuilder, getSemanticLocation(disable),
+                         waitDisable, ValueRange{currentTrue});
+
+    SmallVector<Value> spawned(captures);
+    return sim::SimSpawnOp::create(builder, getSemanticLocation(disable),
+                                   actor.getSymNameAttr(), spawned, ArrayAttr{},
+                                   ArrayAttr{})
+        .getResult();
+  };
+
   if (!globalFutureCalls.empty()) {
     if (expect || cover)
       return emitError(getSemanticLocation(property))
@@ -4181,10 +4349,114 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     if (failed(futurePlan))
       return emitError(getSemanticLocation(property))
                  << "global-future sampled values currently require a "
-                    "one-cycle Boolean property/sequence or same-tick "
-                    "overlapped implication without match items",
+                    "one-cycle Boolean property/sequence or implication "
+                    "with a one-cycle consequent and no match items",
              failure();
 
+    auto spawnResolver =
+        [&](ArrayRef<std::pair<Operation *, Value>> expressionCaptures,
+            ArrayRef<std::pair<Operation *, Value>> futureCurrentCaptures,
+            ArrayRef<std::pair<StringRef, Value>> vacuityCapture = {})
+        -> LogicalResult {
+      auto nodeAttr = op->getAttrOfType<IntegerAttr>("node_id");
+      uint64_t node = nodeAttr ? nodeAttr.getValue().getZExtValue() : 0;
+      bool vacuous = !vacuityCapture.empty();
+      std::string identity =
+          (function.getSymName() + ".$global_future_resolver." + Twine(node) +
+           (vacuous ? ".vacuous" : ""))
+              .str();
+      auto previousCodeUnit = sim::get<sim::metadata::ForkCodeUnitId>(op);
+      auto previousCaptures = sim::get<sim::metadata::CalleeCaptures>(op);
+      SmallVector<Attribute> capturePaths;
+      if (previousCaptures)
+        llvm::append_range(capturePaths, previousCaptures);
+      // The resolved global clock is carried by frozen call metadata rather
+      // than a named-value child, so make its descriptor binding explicit in
+      // the outlined resolver inventory.
+      if (auto path = globalFutureCalls.front()->getAttrOfType<StringAttr>(
+              clockingEventPathAttrName))
+        capturePaths.push_back(path);
+      sim::set<sim::metadata::CalleeCaptures>(
+          op, builder.getArrayAttr(capturePaths));
+      sim::set<sim::metadata::ForkCodeUnitId>(
+          op, builder.getI64IntegerAttr(stableCodeUnitID(identity)));
+      sim::mark<sim::metadata::GlobalFutureResolver>(op);
+      FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> resolver =
+          outlineForkBranch(op, node, vacuous ? 33 : 32,
+                            /*captureReferences=*/true, expressionCaptures,
+                            futureCurrentCaptures, vacuityCapture);
+      sim::remove<sim::metadata::GlobalFutureResolver>(op);
+      if (previousCaptures)
+        sim::set<sim::metadata::CalleeCaptures>(op, previousCaptures);
+      else
+        sim::remove<sim::metadata::CalleeCaptures>(op);
+      if (previousCodeUnit)
+        sim::set<sim::metadata::ForkCodeUnitId>(op, previousCodeUnit);
+      else
+        sim::remove<sim::metadata::ForkCodeUnitId>(op);
+      if (failed(resolver))
+        return failure();
+      sim::mark<sim::metadata::GlobalFutureResolver>(resolver->first);
+      ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
+          resolver->first, builder.getUnitAttr());
+      ::talos::schedule::set<::talos::schedule::Field::PrimeOnSpawn>(
+          resolver->first, builder.getUnitAttr());
+      resolver->first->setAttr(
+          "home_region",
+          sim::EventRegionAttr::get(function.getContext(), monitorHomeRegion));
+      sim::SimSpawnOp::create(builder, location,
+                              resolver->first.getSymNameAttr(),
+                              resolver->second, ArrayAttr{}, ArrayAttr{});
+      return success();
+    };
+
+    Value pending, killEpoch;
+    if (futurePlan->nonoverlapped) {
+      Value no = arith::ConstantIntOp::create(builder, location, 0, 1);
+      pending = sim::SimRefAllocOp::create(
+          builder, location,
+          sim::RefType::get(builder.getContext(), no.getType()), no);
+      if (killControlled) {
+        Value context = function.getBody().front().getArgument(0);
+        Value epoch = sim::SimAssertionKillEpochOp::create(
+            builder, location, builder.getI64Type(), context,
+            assertionControlID);
+        killEpoch = sim::SimRefAllocOp::create(
+            builder, location,
+            sim::RefType::get(builder.getContext(), epoch.getType()), epoch);
+      }
+      if (disable) {
+        Location at = getSemanticLocation(disable);
+        FailureOr<Value> condition = lowerExpression(disable);
+        if (failed(condition))
+          return failure();
+        FailureOr<Value> initial = truthValue(*condition, at);
+        FailureOr<Value> observer = bindObserver(disable);
+        if (failed(initial) || failed(observer))
+          return failure();
+        auto binding = observer->getDefiningOp<sim::SimObserverBindOp>();
+        if (!binding)
+          return emitError(at) << "disable iff expression has no observer",
+                 failure();
+        for (Value capture : binding.getValues())
+          if (isa<sim::RefType>(capture.getType()) &&
+              !isStaticallyAllocatedOverrideTarget(capture))
+            return emitError(at)
+                       << "disable iff cannot observe an automatic variable",
+                   failure();
+        appendObserverRequest(function, concurrentCancelObserverRequestAttrName,
+                              binding.getEvaluatorAttr());
+        size_t payloadIndex = binding.getValues().size() + 2;
+        makeDisableActor(
+            function->getParentOfType<sim::SimDesignOp>(), disable, binding,
+            *initial, "future_cancel", sim::EventRegion::Active, {pending},
+            [&](OpBuilder &actor, Block &entry) {
+              Value cleared = arith::ConstantIntOp::create(actor, at, 0, 1);
+              sim::SimRefStoreOp::create(actor, at, cleared,
+                                         entry.getArgument(payloadIndex));
+            });
+      }
+    }
     Block *wait = addBlock();
     emitBranch(wait);
     Block *sample = addBlock();
@@ -4198,6 +4470,27 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     Value attemptEnabled = queryAttemptEnabledForCoverage();
     emitEvaluationCoverageHit(attemptEnabled);
 
+    Value handoff;
+    if (pending) {
+      handoff = sim::SimRefLoadOp::create(builder, location,
+                                          builder.getI1Type(), pending);
+      sim::SimRefStoreOp::create(
+          builder, location,
+          arith::ConstantIntOp::create(builder, location, 0, 1), pending);
+      if (killEpoch) {
+        Value context = function.getBody().front().getArgument(0);
+        auto epoch = sim::SimAssertionKillEpochOp::create(
+            builder, location, builder.getI64Type(), context,
+            assertionControlID);
+        sim::mark<sim::metadata::ConcurrentKillEpochCheck>(epoch);
+        Value previous = sim::SimRefLoadOp::create(
+            builder, location, builder.getI64Type(), killEpoch);
+        Value survived = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::eq, epoch, previous);
+        handoff = arith::AndIOp::create(builder, location, handoff, survived);
+        sim::SimRefStoreOp::create(builder, location, epoch, killEpoch);
+      }
+    }
     Block *spawn = sample;
     if (disable) {
       FailureOr<Value> disabledValue = lowerExpression(disable);
@@ -4212,13 +4505,25 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                                wait, ValueRange{}, spawn, ValueRange{});
       setCurrent(spawn);
     }
-    ensureAttemptEnabled(attemptEnabled);
-    if (attemptEnabled) {
-      Block *enabledSpawn = addBlock();
-      cf::CondBranchOp::create(builder, location, attemptEnabled, enabledSpawn,
-                               ValueRange{}, wait, ValueRange{});
-      spawn = enabledSpawn;
-      setCurrent(spawn);
+    Block *newAttempt = nullptr;
+    if (pending) {
+      // IEEE 1800-2023 16.9.3 (LRM 27223–27252) ends a matched
+      // attempt at the nonoverlapped consequent clock, even though its
+      // result is reported at the following global clock.
+      newAttempt = addBlock();
+      Block *startResolver = addBlock();
+      cf::CondBranchOp::create(builder, location, handoff, startResolver,
+                               ValueRange{}, newAttempt, ValueRange{});
+      setCurrent(startResolver);
+    } else {
+      ensureAttemptEnabled(attemptEnabled);
+      if (attemptEnabled) {
+        Block *enabledSpawn = addBlock();
+        cf::CondBranchOp::create(builder, location, attemptEnabled,
+                                 enabledSpawn, ValueRange{}, wait,
+                                 ValueRange{});
+        setCurrent(enabledSpawn);
+      }
     }
 
     SmallVector<std::pair<Operation *, Value>> expressionCaptures;
@@ -4250,7 +4555,8 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         }
       };
       if (futurePlan->implication) {
-        appendAlternativeRoots(futurePlan->antecedent);
+        if (!futurePlan->nonoverlapped)
+          appendAlternativeRoots(futurePlan->antecedent);
         appendAlternativeRoots(futurePlan->consequent);
       } else {
         appendAlternativeRoots(futurePlan->property);
@@ -4308,53 +4614,55 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       }
     }
 
-    auto nodeAttr = op->getAttrOfType<IntegerAttr>("node_id");
-    uint64_t node = nodeAttr ? nodeAttr.getValue().getZExtValue() : 0;
-    std::string identity =
-        (function.getSymName() + ".$global_future_resolver." + Twine(node))
-            .str();
-    auto previousCodeUnit = sim::get<sim::metadata::ForkCodeUnitId>(op);
-    auto previousCaptures = sim::get<sim::metadata::CalleeCaptures>(op);
-    SmallVector<Attribute> capturePaths;
-    if (previousCaptures)
-      llvm::append_range(capturePaths, previousCaptures);
-    // The resolved global clock is carried by frozen call metadata rather
-    // than a named-value child, so make its descriptor binding explicit in
-    // the outlined resolver inventory.
-    if (auto path = globalFutureCalls.front()->getAttrOfType<StringAttr>(
-            clockingEventPathAttrName))
-      capturePaths.push_back(path);
-    sim::set<sim::metadata::CalleeCaptures>(op,
-                                            builder.getArrayAttr(capturePaths));
-    sim::set<sim::metadata::ForkCodeUnitId>(
-        op, builder.getI64IntegerAttr(stableCodeUnitID(identity)));
-    sim::mark<sim::metadata::GlobalFutureResolver>(op);
-    FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> resolver =
-        outlineForkBranch(op, node, /*branchIndex=*/32,
-                          /*captureReferences=*/true, expressionCaptures,
-                          futureCurrentCaptures);
-    sim::remove<sim::metadata::GlobalFutureResolver>(op);
-    if (previousCaptures)
-      sim::set<sim::metadata::CalleeCaptures>(op, previousCaptures);
-    else
-      sim::remove<sim::metadata::CalleeCaptures>(op);
-    if (previousCodeUnit)
-      sim::set<sim::metadata::ForkCodeUnitId>(op, previousCodeUnit);
-    else
-      sim::remove<sim::metadata::ForkCodeUnitId>(op);
-    if (failed(resolver))
+    if (failed(spawnResolver(expressionCaptures, futureCurrentCaptures)))
       return failure();
-    sim::mark<sim::metadata::GlobalFutureResolver>(resolver->first);
-    ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
-        resolver->first, builder.getUnitAttr());
-    ::talos::schedule::set<::talos::schedule::Field::PrimeOnSpawn>(
-        resolver->first, builder.getUnitAttr());
-    resolver->first->setAttr(
-        "home_region",
-        sim::EventRegionAttr::get(function.getContext(), monitorHomeRegion));
-    sim::SimSpawnOp::create(builder, location, resolver->first.getSymNameAttr(),
-                            resolver->second, ArrayAttr{}, ArrayAttr{});
-    cf::BranchOp::create(builder, location, wait);
+    cf::BranchOp::create(builder, location, newAttempt ? newAttempt : wait);
+    if (pending) {
+      setCurrent(newAttempt);
+      ensureAttemptEnabled(attemptEnabled);
+      if (attemptEnabled) {
+        Block *enabled = addBlock();
+        cf::CondBranchOp::create(builder, location, attemptEnabled, enabled,
+                                 ValueRange{}, wait, ValueRange{});
+        setCurrent(enabled);
+      }
+      FailureOr<Value> antecedent;
+      {
+        llvm::SaveAndRestore<bool> sampled(sampleAssertionValues, true);
+        llvm::SaveAndRestore<Operation *> sampledClock(activeSampledClock,
+                                                       clock);
+        antecedent = evaluateGlobalFutureBoolean(
+            builder, location, futurePlan->antecedent,
+            [&](Operation *predicate) -> FailureOr<Value> {
+              FailureOr<Value> value = lowerExpression(predicate);
+              if (failed(value))
+                return failure();
+              return truthValue(*value, getSemanticLocation(predicate));
+            },
+            [&](const FixedSequenceAge::CaseGuard &guard) -> FailureOr<Value> {
+              FailureOr<Value> selector = lowerExpression(guard.selector);
+              if (failed(selector))
+                return failure();
+              return lowerCaseLabel(*selector, selector->getType(),
+                                    guard.selector, guard.label,
+                                    semantic::SVCaseCondition::Normal);
+            });
+      }
+      if (failed(antecedent))
+        return failure();
+      sim::SimRefStoreOp::create(builder, location, *antecedent, pending);
+      if (op.getHasPassAction() || cov::has<cov::AssertionPointIndex>(op)) {
+        Block *vacuous = addBlock();
+        cf::CondBranchOp::create(builder, location, *antecedent, wait,
+                                 ValueRange{}, vacuous, ValueRange{});
+        setCurrent(vacuous);
+        Value marker = arith::ConstantIntOp::create(builder, location, 1, 1);
+        if (failed(
+                spawnResolver({}, {}, {{globalFutureVacuousCapture, marker}})))
+          return failure();
+      }
+      cf::BranchOp::create(builder, location, wait);
+    }
     sim::mark<sim::metadata::GlobalFutureMonitor>(function);
     return success();
   }
@@ -5729,143 +6037,6 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         callback->first, builder.getUnitAttr());
     return OutlinedMatchCall{callback->first, std::move(callback->second),
                              getSemanticLocation(item)};
-  };
-
-  auto makeDisableActor =
-      [&](sim::SimDesignOp design, Operation *disable,
-          sim::SimObserverBindOp disableObserverBinding, Value initialDisable,
-          StringRef role, sim::EventRegion home, ArrayRef<Value> extra,
-          llvm::function_ref<void(OpBuilder &, Block &)> onTransition)
-      -> Value {
-    auto nodeAttr = op->getAttrOfType<IntegerAttr>("node_id");
-    uint64_t node = nodeAttr ? nodeAttr.getValue().getZExtValue() : 0;
-    uint64_t scopeID = 0;
-    std::string parentHierarchy = function.getSymName().str();
-    uint64_t parentID = function.getCodeUnitId().value_or(0);
-    for (sim::SimCodeUnitDeclOp declaration :
-         design.getBody().front().getOps<sim::SimCodeUnitDeclOp>()) {
-      if (declaration.getId() != parentID)
-        continue;
-      scopeID = declaration.getScopeId();
-      parentHierarchy = declaration.getHierarchicalName().str();
-      break;
-    }
-    Value context = function.getBody().front().getArgument(0);
-    std::string symbol =
-        (function.getSymName() + ".$concurrent_" + role + "." + Twine(node))
-            .str();
-    std::string identity = (function.getSymName() + ".$concurrent_disable_" +
-                            role + "." + Twine(node))
-                               .str();
-    uint64_t codeUnitID = stableCodeUnitID(identity);
-    std::string hierarchy = (Twine(parentHierarchy) + ".$concurrent_disable_" +
-                             role + "." + Twine(node))
-                                .str();
-    SmallVector<Value> captures{context};
-    llvm::append_range(captures, disableObserverBinding.getValues());
-    unsigned initialDisableIndex = captures.size();
-    captures.push_back(initialDisable);
-    llvm::append_range(captures, extra);
-
-    SmallVector<Type> inputs;
-    SmallVector<DictionaryAttr> argumentAttrs;
-    for (auto [index, capture] : llvm::enumerate(captures)) {
-      inputs.push_back(capture.getType());
-      SmallVector<NamedAttribute> metadata;
-      if (auto argument = dyn_cast<BlockArgument>(capture);
-          argument && argument.getOwner() == &function.getBody().front()) {
-        if (DictionaryAttr source =
-                function.getArgAttrDict(argument.getArgNumber()))
-          llvm::append_range(metadata, source);
-      }
-      if (metadata.empty())
-        metadata.push_back(
-            sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
-                function.getContext(), index == 0 ? sim::CaptureKind::Context
-                                                  : sim::CaptureKind::Formal)));
-      if (isa<sim::RefType>(capture.getType()) &&
-          !isStaticallyAllocatedOverrideTarget(capture))
-        metadata.push_back(sim::named<sim::metadata::AutomaticReferenceCapture>(
-            builder.getUnitAttr()));
-      argumentAttrs.push_back(builder.getDictionaryAttr(metadata));
-    }
-
-    OpBuilder outlineBuilder(function);
-    outlineBuilder.setInsertionPoint(function);
-    sim::SimCodeUnitDeclOp::create(
-        outlineBuilder, getSemanticLocation(disable), codeUnitID, scopeID,
-        sim::EntryKind::Fork, outlineBuilder.getStringAttr(hierarchy),
-        outlineBuilder.getStringAttr("concurrent assertion disable observer"),
-        outlineBuilder.getUnitAttr());
-    SmallVector<NamedAttribute> attributes{
-        sim::named<sim::metadata::Bindings>(outlineBuilder.getArrayAttr({})),
-        outlineBuilder.getNamedAttr(
-            "code_unit_id", outlineBuilder.getI64IntegerAttr(codeUnitID)),
-        outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
-        outlineBuilder.getNamedAttr(
-            "home_region",
-            sim::EventRegionAttr::get(function.getContext(), home)),
-        outlineBuilder.getNamedAttr(
-            "domain", sim::ExecutionDomainAttr::get(
-                          function.getContext(), sim::ExecutionDomain::Design)),
-        sim::named<sim::metadata::HierarchicalName>(
-            outlineBuilder.getStringAttr(hierarchy)),
-    };
-    sim::SimFuncOp actor = sim::SimFuncOp::create(
-        outlineBuilder, getSemanticLocation(disable), symbol,
-        FunctionType::get(function.getContext(), inputs, TypeRange{}),
-        sim::EntryKind::Fork, attributes, argumentAttrs);
-    SymbolTable::setSymbolVisibility(actor, SymbolTable::Visibility::Private);
-    ::talos::schedule::set<::talos::schedule::Field::ConcurrentCancel>(
-        actor, builder.getUnitAttr());
-    ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
-        actor, builder.getUnitAttr());
-    ::talos::schedule::set<::talos::schedule::Field::PrioritySignalResume>(
-        actor, builder.getUnitAttr());
-
-    Block &entry = actor.getBody().front();
-    Block *waitDisable = new Block;
-    Block *transition = new Block;
-    waitDisable->addArgument(builder.getI1Type(), getSemanticLocation(disable));
-    actor.getBody().push_back(waitDisable);
-    actor.getBody().push_back(transition);
-    OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
-    cf::BranchOp::create(entryBuilder, getSemanticLocation(disable),
-                         waitDisable,
-                         ValueRange{entry.getArgument(initialDisableIndex)});
-
-    OpBuilder waitBuilder = OpBuilder::atBlockEnd(waitDisable);
-    SmallVector<Value> reboundValues;
-    for (unsigned index = 1; index != initialDisableIndex; ++index)
-      reboundValues.push_back(entry.getArgument(index));
-    auto reboundObserver = sim::SimObserverBindOp::create(
-        waitBuilder, getSemanticLocation(disable),
-        disableObserverBinding.getResult().getType(),
-        disableObserverBinding.getEvaluatorAttr(), reboundValues,
-        disableObserverBinding.getCaptureCountAttr());
-    SmallVector<Value> observed{reboundObserver.getResult(),
-                                waitDisable->getArgument(0)};
-    auto wait = sim::SimSuspendObserveOp::create(
-        waitBuilder, getSemanticLocation(disable), observed, 0,
-        ArrayRef<int32_t>{static_cast<int32_t>(sim::EdgeKind::Posedge)},
-        ArrayRef<int32_t>{-1}, schedule::ContinuationSiteAttr{},
-        sim::EventRegionAttr::get(function.getContext(), home), transition);
-    ::talos::schedule::set<::talos::schedule::Field::ConcurrentCancelLevelTrue>(
-        wait, builder.getUnitAttr());
-
-    OpBuilder transitionBuilder = OpBuilder::atBlockEnd(transition);
-    onTransition(transitionBuilder, entry);
-    Value currentTrue = arith::ConstantOp::create(
-        transitionBuilder, getSemanticLocation(disable), builder.getI1Type(),
-        builder.getBoolAttr(true));
-    cf::BranchOp::create(transitionBuilder, getSemanticLocation(disable),
-                         waitDisable, ValueRange{currentTrue});
-
-    SmallVector<Value> spawned(captures);
-    return sim::SimSpawnOp::create(builder, getSemanticLocation(disable),
-                                   actor.getSymNameAttr(), spawned, ArrayAttr{},
-                                   ArrayAttr{})
-        .getResult();
   };
 
   if (expectMonitor) {

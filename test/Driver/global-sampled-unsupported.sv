@@ -11,5 +11,5 @@ module global_sampled_unsupported;
 `endif
 endmodule
 
-// MULTICYCLE: error: global-future sampled values currently require a one-cycle Boolean property/sequence or same-tick overlapped implication without match items
+// MULTICYCLE: error: global-future sampled values currently require a one-cycle Boolean property/sequence or implication with a one-cycle consequent and no match items
 // COVER: error: global-future sampled values are not lowered through expect or coverage monitors
