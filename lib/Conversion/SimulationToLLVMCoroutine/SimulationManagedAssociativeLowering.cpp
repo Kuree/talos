@@ -42,6 +42,10 @@ Value assocKeyFieldGEP(OpBuilder &builder, Location location, Value key,
 
 } // namespace
 
+std::string getArrayUniqueKeyPlanGlobalName(uint64_t typeID) {
+  return "__talos_array_unique_key_plan_" + std::to_string(typeID);
+}
+
 std::string getAssocKeyPlanGlobalName(uint64_t typeID) {
   return "__talos_assoc_key_plan_" + std::to_string(typeID);
 }
@@ -147,6 +151,55 @@ static Value makeNativeAssocTrace(OpBuilder &builder, Location location,
   std::string name = "__talos_element_trace_" + std::to_string(typeID);
   return LLVM::AddressOfOp::create(builder, location, pointer, name);
 }
+
+class ArrayUniqueKeyConversion final
+    : public OpConversionPattern<sim::SimArrayUniqueKeyOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(sim::SimArrayUniqueKeyOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    ValueRange input = adaptor.getInput();
+    auto descriptor = sim::getElementDescriptor(op.getInput().getType());
+    auto plan = sim::getArrayUniqueKeyPlan(op.getInput().getType());
+    if (input.empty() || input.size() > 2 || !descriptor || !plan)
+      return failure();
+    Location loc = op.getLoc();
+    Type i32 = rewriter.getI32Type();
+    Type i64 = rewriter.getI64Type();
+    Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
+    auto [context, lane] = managedContextAndLane(rewriter, loc);
+    auto storage = makeNativeValueStorage(rewriter, loc, input);
+    Value unknown = LLVM::ZeroOp::create(rewriter, loc, pointer);
+    if (input.size() == 2)
+      unknown = storage[1];
+    Value key = entryAlloca(rewriter, loc, i64, 1, 8);
+    Value matchable = entryAlloca(rewriter, loc, i32, 1, 4);
+    Value noKey = LLVM::ZeroOp::create(rewriter, loc, i64);
+    Value notMatchable = LLVM::ZeroOp::create(rewriter, loc, i32);
+    LLVM::StoreOp::create(rewriter, loc, noKey, key, 8);
+    LLVM::StoreOp::create(rewriter, loc, notMatchable, matchable, 4);
+    auto programName = getArrayUniqueKeyPlanGlobalName(descriptor->typeID);
+    Value program = LLVM::AddressOfOp::create(rewriter, loc, pointer, programName);
+    Value valueSize = llvmConstant(rewriter, loc, i64, descriptor->valueSize);
+    Value planSize =
+        llvmConstant(rewriter, loc, i64, plan->size() * sizeof(uint64_t));
+    auto callee = getNativeRuntimeCallee(rewriter.getContext(),
+                                        NativeRuntimeEntry::ArrayUniqueKey);
+    Value status = LLVM::CallOp::create(
+                       rewriter, loc, TypeRange{i32}, callee,
+                       ValueRange{lane, storage[0], unknown, valueSize, program,
+                                  planSize, key, matchable})
+                       .getResult();
+    reportManagedStatus(rewriter, loc, context, status);
+    Value loadedKey = LLVM::LoadOp::create(rewriter, loc, i64, key, 8);
+    Value loadedFlag = LLVM::LoadOp::create(rewriter, loc, i32, matchable, 4);
+    Value valid = LLVM::TruncOp::create(rewriter, loc, rewriter.getI1Type(),
+                                        loadedFlag);
+    rewriter.replaceOp(op, ValueRange{loadedKey, valid});
+    return success();
+  }
+};
 
 class AssocCreateConversion final
     : public OpConversionPattern<sim::SimAssocCreateOp> {
@@ -542,7 +595,8 @@ public:
 void populateManagedAssociativeToLLVMConversionPatterns(
     RewritePatternSet &patterns, TypeConverter &converter) {
   MLIRContext *context = patterns.getContext();
-  patterns.add<AssocCreateConversion, AssocReadConversion, AssocWriteConversion,
+  patterns.add<ArrayUniqueKeyConversion, AssocCreateConversion,
+               AssocReadConversion, AssocWriteConversion,
                AssocDefaultConversion, AssocExistsConversion,
                AssocDeleteConversion, AssocTraverseConversion>(converter,
                                                                context);

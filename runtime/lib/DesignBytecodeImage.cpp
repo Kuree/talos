@@ -1514,6 +1514,11 @@ bool validIntrinsic(const Image &image, const Function &function,
         !twoStateBits(output(1), 32) || !twoStateBits(output(2), 32))
       return false;
     return twoStateBits(input(0), 64) && twoStateBits(input(1), 64);
+  case TALOS_RT_INTRINSIC_V1_ARRAY_UNIQUE_KEY:
+    return signature.flags == 0 && site.inputCount == 2 &&
+           site.outputCount == 2 &&
+           (numeric(input(0)) || floating(input(0)) || managed(input(0))) &&
+           bytes(input(1)) && string(output(0)) && twoStateBits(output(1), 1);
   case TALOS_RT_INTRINSIC_V1_ASSOC_CREATE:
     // An element-keyed array also carries its key's element descriptor, trace
     // and equality plan.

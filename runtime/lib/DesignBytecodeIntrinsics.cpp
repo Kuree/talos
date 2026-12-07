@@ -1244,6 +1244,30 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     std::memcpy(frame.data + output.offset + 24, &end, sizeof(end));
     return TALOS_RT_OK;
   }
+  case TALOS_RT_INTRINSIC_V1_ARRAY_UNIQUE_KEY: {
+    Layout input = layoutAt(image, frame.function, inputRegister(0));
+    auto plan = bytes(1);
+    if (!plan)
+      return TALOS_RT_INVALID_BYTECODE;
+    talos_rt_gc_lane_v1 *lane = talos_rt_v1_gc_current_lane(context);
+    if (!lane)
+      return TALOS_RT_INVALID_LIFECYCLE;
+    const uint8_t *value = frame.data + input.offset;
+    bool fourState = input.kind == TALOS_RT_DBREG_LOGIC;
+    uint64_t planeSize = fourState ? input.size / 2 : input.size;
+    const uint8_t *unknown = fourState ? value + planeSize : nullptr;
+    talos_rt_string_v1 key = 0;
+    uint32_t matchable = 0;
+    talos_rt_status status = talos_rt_v1_array_unique_key(
+        lane, value, unknown, planeSize,
+        reinterpret_cast<const uint8_t *>(plan->data), plan->size, &key,
+        &matchable);
+    if (status != TALOS_RT_OK)
+      return status;
+    if (!writeString(outputRegister(0), key))
+      return TALOS_RT_INVALID_BYTECODE;
+    return sentinel(1, matchable);
+  }
   case TALOS_RT_INTRINSIC_V1_ASSOC_CREATE: {
     bool elementKey = site.inputCount == 17;
     if (!elementKey && site.inputCount != 9)

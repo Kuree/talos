@@ -214,6 +214,9 @@ std::optional<ElementDescriptor> getElementDescriptor(::mlir::Type type);
 /// wildcard and integral key kinds (IEEE 1800 7.8.5). Returns
 /// std::nullopt when part of the type has no such equality, such as a real.
 std::optional<::llvm::SmallVector<uint64_t>> getAssocKeyPlan(::mlir::Type type);
+/// Equality plan for real and unpacked aggregate locator keys.
+std::optional<::llvm::SmallVector<uint64_t>>
+getArrayUniqueKeyPlan(::mlir::Type type);
 
 /// How the runtime represents the index of an associative array type: its key
 /// kind and the width an `talos_rt_assoc_key_v1` of it carries.

@@ -477,6 +477,19 @@ Encoder::encodeContainerOperation(FunctionPlan &plan, Operation *operation) {
   if (auto op = dyn_cast<sim::SimContainerWriteOp>(operation))
     return emitIntrinsic(plan, kIntrinsicContainerWrite,
                          {op.getContainer(), op.getIndex(), op.getValue()}, {});
+  if (auto op = dyn_cast<sim::SimArrayUniqueKeyOp>(operation)) {
+    auto keyPlan = sim::getArrayUniqueKeyPlan(op.getInput().getType());
+    if (!keyPlan)
+      return op.emitOpError("input has no locator equality plan");
+    SmallVector<uint8_t> planBytes;
+    for (uint64_t word : *keyPlan)
+      append64(planBytes, word);
+    uint32_t input = reg(plan, op.getInput());
+    uint32_t program = emitBytesConstant(plan, planBytes);
+    return emitIntrinsicRegisters(
+        plan, TALOS_RT_INTRINSIC_V1_ARRAY_UNIQUE_KEY, {input, program},
+        {reg(plan, op.getKey()), reg(plan, op.getMatchable())});
+  }
   if (auto op = dyn_cast<sim::SimAssocCreateOp>(operation)) {
     auto encodeTrace = [](ArrayRef<int64_t> offsets, ArrayRef<int32_t> kinds) {
       SmallVector<uint8_t> traceSlots;

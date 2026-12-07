@@ -2794,6 +2794,21 @@ def SimContainerWriteOp : SimOp<"container.write", [
 // Managed associative arrays
 //===----------------------------------------------------------------------===//
 
+def SimArrayUniqueKeyOp : SimOp<"array.unique_key", [
+    SimAllocatesManagedStorage,
+    MemoryEffects<[MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>
+  ]> {
+  let summary = "canonical equality key for an array locator expression";
+  let description = [{
+    The key preserves case identity for integral leaves and numeric equality
+    for real leaves. Padding is excluded. An unordered real leaf makes the
+    expression incomparable, so `matchable` is false and no key is allocated.
+  }];
+  let arguments = (ins AnyType:$input);
+  let results = (outs SimStringType:$key, I1:$matchable);
+  let hasVerifier = 1;
+}
+
 def SimAssocCreateOp : SimOp<"assoc.create", [
     SimAllocatesManagedStorage,
     MemoryEffects<[MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>

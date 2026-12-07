@@ -1698,9 +1698,10 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
     // 5092–5099), so both membership paths compare their full bit patterns.
     Type scalarKey = sim::getPackedScalarType(*keyType);
     auto logicKey = dyn_cast_or_null<sim::LogicType>(scalarKey);
+    bool canonicalizeKey = sim::getArrayUniqueKeyPlan(*keyType).has_value();
     Type hashKeyType;
-    if (isa<sim::StringType>(*keyType))
-      hashKeyType = *keyType;
+    if (canonicalizeKey || isa<sim::StringType>(*keyType))
+      hashKeyType = sim::StringType::get(function.getContext());
     else if (isa_and_nonnull<IntegerType>(scalarKey))
       hashKeyType = scalarKey;
     else if (logicKey)
@@ -1815,7 +1816,21 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
                                scanLookup);
       setCurrent(hashLookup);
       Value key = *convertedKey;
-      if (scalarKey) {
+      if (canonicalizeKey) {
+        // IEEE 1800-2023 7.12.1 (lrm-2023.txt:10903-10909). Aggregate
+        // equality compares fields, so the key omits padding and preserves
+        // both logic planes. Numeric real equality merges signed zeros and
+        // never merges an expression containing an unordered real value.
+        auto canonical = sim::SimArrayUniqueKeyOp::create(
+            builder, location, cast<sim::StringType>(hashKeyType),
+            builder.getI1Type(), key);
+        Block *matchable = addBlock();
+        cf::CondBranchOp::create(
+            builder, location, canonical.getMatchable(), matchable,
+            ValueRange{}, append, ValueRange{candidate, inputIndex});
+        setCurrent(matchable);
+        key = canonical.getKey();
+      } else if (scalarKey) {
         FailureOr<Value> scalar = toPackedScalar(key, location);
         if (failed(scalar))
           return failure();

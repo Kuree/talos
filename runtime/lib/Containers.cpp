@@ -3072,7 +3072,8 @@ bool assocKeyRangeFits(uint64_t offset, uint64_t width, uint64_t limit) {
 // Check records [begin, end) against a frame of `bits` bits. A TAGGED body is
 // exactly its ALTERNATIVE records.
 bool validateAssocKeyPlan(const uint64_t *plan, uint64_t begin, uint64_t end,
-                          uint64_t bits, bool alternatives, unsigned depth) {
+                          uint64_t bits, bool alternatives, unsigned depth,
+                          bool arrayLocator = false) {
   if (depth > TALOS_RT_ASSOC_KEY_PLAN_MAX_DEPTH)
     return false;
   for (uint64_t index = begin; index != end;) {
@@ -3089,6 +3090,16 @@ bool validateAssocKeyPlan(const uint64_t *plan, uint64_t begin, uint64_t end,
               record.operand1 <= 1 &&
               assocKeyRangeFits(record.offset, record.operand0, bits);
       break;
+    case TALOS_RT_ASSOC_KEY_PLAN_CASE_BITS:
+      valid = arrayLocator && record.body == 0 && record.operand0 != 0 &&
+              record.operand1 == 0 &&
+              assocKeyRangeFits(record.offset, record.operand0, bits);
+      break;
+    case TALOS_RT_ASSOC_KEY_PLAN_REAL:
+      valid = arrayLocator && record.body == 0 && record.operand1 == 0 &&
+              (record.operand0 == 32 || record.operand0 == 64) &&
+              assocKeyRangeFits(record.offset, record.operand0, bits);
+      break;
     case TALOS_RT_ASSOC_KEY_PLAN_STRING:
     case TALOS_RT_ASSOC_KEY_PLAN_OBJECT:
       valid = record.body == 0 && record.operand0 == 0 &&
@@ -3102,7 +3113,8 @@ bool validateAssocKeyPlan(const uint64_t *plan, uint64_t begin, uint64_t end,
               record.offset % 64 == 0 &&
               assocKeyRangeFits(record.offset, 64, bits) &&
               validateAssocKeyPlan(plan, bodyBegin, bodyEnd,
-                                   record.operand0 * 8, false, depth + 1);
+                                   record.operand0 * 8, false, depth + 1,
+                                   arrayLocator);
       break;
     case TALOS_RT_ASSOC_KEY_PLAN_REPEAT:
       valid = record.body != 0 && record.operand0 != 0 &&
@@ -3111,7 +3123,7 @@ bool validateAssocKeyPlan(const uint64_t *plan, uint64_t begin, uint64_t end,
               assocKeyRangeFits(record.offset,
                                 record.operand0 * record.operand1, bits) &&
               validateAssocKeyPlan(plan, bodyBegin, bodyEnd, record.operand1,
-                                   false, depth + 1);
+                                   false, depth + 1, arrayLocator);
       break;
     case TALOS_RT_ASSOC_KEY_PLAN_TAGGED:
       valid = record.body != 0 && record.operand1 != 0 &&
@@ -3119,12 +3131,14 @@ bool validateAssocKeyPlan(const uint64_t *plan, uint64_t begin, uint64_t end,
               assocKeyRangeFits(record.operand0, record.operand1,
                                 bits - record.offset) &&
               validateAssocKeyPlan(plan, bodyBegin, bodyEnd,
-                                   bits - record.offset, true, depth + 1);
+                                   bits - record.offset, true, depth + 1,
+                                   arrayLocator);
       break;
     case TALOS_RT_ASSOC_KEY_PLAN_ALTERNATIVE:
       valid = record.operand1 == 0 && record.offset <= bits &&
               validateAssocKeyPlan(plan, bodyBegin, bodyEnd,
-                                   bits - record.offset, false, depth + 1);
+                                   bits - record.offset, false, depth + 1,
+                                   arrayLocator);
       break;
     default:
       break;
@@ -3168,8 +3182,8 @@ talos_rt_status normalizeWildcardAssocObject(talos_rt_context *context,
 class AssocKeySerializer {
 public:
   AssocKeySerializer(talos_rt_context *context, const uint64_t *plan,
-                     std::vector<uint8_t> &bytes)
-      : context(context), plan(plan), bytes(bytes) {}
+                     std::vector<uint8_t> &bytes, bool arrayLocator = false)
+      : context(context), plan(plan), bytes(bytes), arrayLocator(arrayLocator) {}
 
   // Append the canonical bytes of the value whose planes start at `base`
   // bits. An X or Z bit in a four-state part sets `invalid` and stops.
@@ -3191,6 +3205,7 @@ private:
   talos_rt_context *context;
   const uint64_t *plan;
   std::vector<uint8_t> &bytes;
+  bool arrayLocator;
 };
 
 // Read a stored element key's planes into `storage` and describe them as a
@@ -3297,6 +3312,30 @@ talos_rt_status serializeStoredAssocKey(const ContainerHeader &header,
   return TALOS_RT_OK;
 }
 
+// Only the zero sign is ignored by numeric equality. A NaN never compares
+// equal, even to the same bit pattern. Classify the IEEE encoding without
+// performing floating-point arithmetic on a possibly signaling NaN.
+static bool appendRealLocatorKey(std::vector<uint8_t> &bytes,
+                                 const uint8_t *plane, uint64_t offset,
+                                 unsigned width) {
+  uint8_t encoding[sizeof(uint64_t)]{};
+  extractAssocKeyBits(plane, offset, width, encoding);
+  unsigned byteCount = width / 8;
+  unsigned exponentWidth = width == 32 ? 8 : 11;
+  uint64_t bits = 0;
+  for (unsigned byte = 0; byte != byteCount; ++byte)
+    bits |= uint64_t{encoding[byte]} << (byte * 8);
+  unsigned fractionWidth = width - exponentWidth - 1;
+  uint64_t magnitude = bits & ((uint64_t{1} << (width - 1)) - 1);
+  uint64_t infinity = ((uint64_t{1} << exponentWidth) - 1) << fractionWidth;
+  if (magnitude > infinity)
+    return false;
+  if (magnitude == 0)
+    encoding[byteCount - 1] = 0;
+  bytes.insert(bytes.end(), encoding, encoding + byteCount);
+  return true;
+}
+
 talos_rt_status AssocKeySerializer::serialize(uint64_t begin, uint64_t end,
                                               const uint8_t *value,
                                               const uint8_t *unknown,
@@ -3332,6 +3371,19 @@ talos_rt_status AssocKeySerializer::serialize(uint64_t begin, uint64_t end,
                             bytes.data() + at);
         break;
       }
+      case TALOS_RT_ASSOC_KEY_PLAN_CASE_BITS: {
+        size_t at = bytes.size();
+        size_t width = static_cast<size_t>((record.operand0 + 7) / 8);
+        bytes.resize(at + width * 2);
+        extractAssocKeyBits(value, position, record.operand0, bytes.data() + at);
+        if (unknown)
+          extractAssocKeyBits(unknown, position, record.operand0,
+                              bytes.data() + at + width);
+        break;
+      }
+      case TALOS_RT_ASSOC_KEY_PLAN_REAL:
+        invalid = !appendRealLocatorKey(bytes, value, position, record.operand0);
+        break;
       case TALOS_RT_ASSOC_KEY_PLAN_STRING: {
         if (position % 8 != 0)
           return TALOS_RT_INVALID_DESIGN;
@@ -3386,11 +3438,15 @@ talos_rt_status AssocKeySerializer::serialize(uint64_t begin, uint64_t end,
         uint64_t tag = 0;
         for (unsigned byte = 0; byte != 8; ++byte)
           tag |= uint64_t{tagBytes[byte]} << (byte * 8);
-        appendAssocKeyWord(bytes, tag);
+        size_t tagStart = bytes.size();
+        appendAssocKeyWord(bytes, arrayLocator ? 0 : tag);
         for (uint64_t member = bodyBegin; member != bodyEnd;) {
           AssocKeyPlanRecord alternative = assocKeyPlanRecord(plan, member);
           uint64_t memberEnd = member + 1 + alternative.body;
           if (alternative.operand0 == tag) {
+            if (arrayLocator)
+              for (unsigned byte = 0; byte != sizeof(tag); ++byte)
+                bytes[tagStart + byte] = static_cast<uint8_t>(tag >> (byte * 8));
             talos_rt_status status =
                 serialize(member + 1, memberEnd, value, unknown,
                           position + alternative.offset, depth + 1);
@@ -3487,7 +3543,7 @@ talos_rt_status AssocKeySerializer::container(const AssocKeyPlanRecord &record,
     entry.insert(entry.end(), key.begin(), key.end());
     const uint8_t *stored = reinterpret_cast<const uint8_t *>(slot) +
                             assocValueOffset(header.element);
-    AssocKeySerializer values(context, plan, entry);
+    AssocKeySerializer values(context, plan, entry, arrayLocator);
     status = values.serialize(bodyBegin, bodyEnd, stored,
                               fourState ? stored + valueSize : nullptr, 0,
                               depth + 1);
@@ -5660,6 +5716,50 @@ extern "C" talos_rt_status talos_rt_v1_assoc_create_typed(
   if (status != TALOS_RT_OK)
     return status;
   return initializeAssoc(lane, registered.element, keyKind, keyWidth, outArray);
+}
+
+extern "C" talos_rt_status talos_rt_v1_array_unique_key(
+    talos_rt_gc_lane_v1 *lane, const uint8_t *value, const uint8_t *unknown,
+    uint64_t valueSize, const uint8_t *planBytes, uint64_t planSize,
+    talos_rt_string_v1 *outKey, uint32_t *outMatchable) {
+  constexpr uint64_t headerWords = TALOS_RT_ASSOC_KEY_PLAN_HEADER_WORDS;
+  constexpr uint64_t recordWords = TALOS_RT_ASSOC_KEY_PLAN_RECORD_WORDS;
+  uint64_t words = planSize / sizeof(uint64_t);
+  if (!lane || !value || !valueSize || valueSize > UINT64_MAX / 8 ||
+      !planBytes || planSize % sizeof(uint64_t) != 0 || words < headerWords ||
+      words > headerWords + TALOS_RT_ASSOC_KEY_PLAN_MAX_RECORDS * recordWords ||
+      !outKey || !outMatchable)
+    return TALOS_RT_INVALID_ARGUMENT;
+  *outKey = 0;
+  *outMatchable = 0;
+  TALOS_RT_TRY {
+    std::vector<uint64_t> plan(static_cast<size_t>(words));
+    for (uint64_t word = 0; word != words; ++word)
+      for (unsigned byte = 0; byte != sizeof(uint64_t); ++byte)
+        plan[word] |= uint64_t{planBytes[word * sizeof(uint64_t) + byte]}
+                      << (byte * 8);
+    uint64_t records = plan[1];
+    if (static_cast<uint32_t>(plan[0]) != TALOS_RT_ASSOC_KEY_PLAN_MAGIC ||
+        (plan[0] >> 32) != TALOS_RT_ASSOC_KEY_PLAN_VERSION || records == 0 ||
+        records > TALOS_RT_ASSOC_KEY_PLAN_MAX_RECORDS ||
+        words != headerWords + records * recordWords ||
+        !validateAssocKeyPlan(plan.data(), 0, records, valueSize * 8,
+                              false, 0, /*arrayLocator=*/true))
+      return TALOS_RT_INVALID_ARGUMENT;
+    std::vector<uint8_t> bytes;
+    AssocKeySerializer serializer(talos_rt_managed_lane_context(lane),
+                                  plan.data(), bytes, /*arrayLocator=*/true);
+    talos_rt_status status = serializer.serialize(value, unknown, 0);
+    if (status != TALOS_RT_OK || serializer.invalid)
+      return status;
+    status = createString(lane, reinterpret_cast<const char *>(bytes.data()),
+                          bytes.size(), outKey);
+    if (status == TALOS_RT_OK)
+      *outMatchable = 1;
+    return status;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+  TALOS_RT_CATCH(const std::length_error &) { return TALOS_RT_OUT_OF_RESOURCES; }
 }
 
 // Intern the equality plan of element key type `element`; every array keyed

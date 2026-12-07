@@ -1326,6 +1326,17 @@ LogicalResult lowerPackedSimulationOperations(
         return WalkResult::interrupt();
       return WalkResult::advance();
     }
+    if (auto key = dyn_cast<sim::SimArrayUniqueKeyOp>(operation)) {
+      Type type = key.getInput().getType();
+      auto descriptor = sim::getElementDescriptor(type);
+      auto plan = sim::getArrayUniqueKeyPlan(type);
+      if (!descriptor || !plan) {
+        key.emitOpError("input has no locator key storage layout");
+        return WalkResult::interrupt();
+      }
+      return reserve(getArrayUniqueKeyPlanGlobalName(descriptor->typeID),
+                     encodeUnsignedPlan(*plan));
+    }
     if (auto create = dyn_cast<sim::SimAssocCreateOp>(operation)) {
       if (failed(reserveTrace(create.getLoc(), "__talos_element_trace_",
                               create.getTypeId(), create.getTraceOffsets(),
@@ -1756,7 +1767,8 @@ LogicalResult lowerPackedSimulationOperations(
         sim::SimAggregateImportBitstreamOp, sim::SimContainerSwapOp,
         sim::SimContainerDeleteOp, sim::SimQueueDeleteOp, sim::SimQueueInsertOp,
         sim::SimContainerReadOp, sim::SimQueuePopOp, sim::SimQueuePushBackOp,
-        sim::SimContainerWriteOp, sim::SimAssocCreateOp, sim::SimAssocReadOp,
+        sim::SimContainerWriteOp, sim::SimArrayUniqueKeyOp,
+        sim::SimAssocCreateOp, sim::SimAssocReadOp,
         sim::SimAssocWriteOp, sim::SimAssocExistsOp, sim::SimAssocDeleteOp,
         sim::SimAssocSetDefaultOp, sim::SimAssocTraverseOp,
         sim::SimRandomInitializationEnterOp,

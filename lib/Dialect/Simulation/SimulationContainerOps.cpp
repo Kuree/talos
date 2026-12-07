@@ -1302,7 +1302,8 @@ std::optional<AssocKeyLayout> getAssocKeyLayout(AssocArrayType type) {
   return AssocKeyLayout{AssocKeyKind::Element, descriptor->valueSize * 8};
 }
 
-std::optional<SmallVector<uint64_t>> getAssocKeyPlan(Type type) {
+static std::optional<SmallVector<uint64_t>>
+buildKeyEqualityPlan(Type type, bool arrayLocator) {
   SmallVector<uint64_t> records;
   // Append one record; its body, when it has one, follows it.
   auto record = [&](uint32_t opcode, uint64_t offset, uint64_t operand0 = 0,
@@ -1323,8 +1324,16 @@ std::optional<SmallVector<uint64_t>> getAssocKeyPlan(Type type) {
       std::optional<unsigned> width = getPackedWidth(current);
       if (!width || *width == 0)
         return false;
-      record(TALOS_RT_ASSOC_KEY_PLAN_BITS, offset, *width,
-             isa<LogicType>(scalar) ? 1 : 0);
+      bool fourState = isa<LogicType>(scalar);
+      if (arrayLocator && fourState)
+        record(TALOS_RT_ASSOC_KEY_PLAN_CASE_BITS, offset, *width);
+      else
+        record(TALOS_RT_ASSOC_KEY_PLAN_BITS, offset, *width, fourState);
+      return true;
+    }
+    if (arrayLocator && (current.isF32() || current.isF64())) {
+      record(TALOS_RT_ASSOC_KEY_PLAN_REAL, offset,
+             cast<FloatType>(current).getWidth());
       return true;
     }
     if (isa<StringType>(current)) {
@@ -1421,6 +1430,24 @@ std::optional<SmallVector<uint64_t>> getAssocKeyPlan(Type type) {
       count};
   llvm::append_range(plan, records);
   return plan;
+}
+
+std::optional<SmallVector<uint64_t>> getAssocKeyPlan(Type type) {
+  return buildKeyEqualityPlan(type, /*arrayLocator=*/false);
+}
+
+std::optional<SmallVector<uint64_t>> getArrayUniqueKeyPlan(Type type) {
+  if (!isa<FloatType, UnpackedArrayType, UnpackedStructType, UnpackedUnionType,
+           DynamicArrayType, QueueType, AssocArrayType>(type))
+    return std::nullopt;
+  return buildKeyEqualityPlan(type, /*arrayLocator=*/true);
+}
+
+LogicalResult SimArrayUniqueKeyOp::verify() {
+  Type type = getInput().getType();
+  if (!getElementDescriptor(type) || !getArrayUniqueKeyPlan(type))
+    return emitOpError("input does not have a locator equality plan");
+  return success();
 }
 
 LogicalResult SimManagedNullOp::verify() {

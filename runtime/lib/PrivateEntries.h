@@ -34,6 +34,11 @@ talos_rt_status talos_rt_v1_random_source_enter(talos_rt_context *context,
 talos_rt_status talos_rt_v1_random_source_leave(talos_rt_context *context,
                                                  uint64_t activation);
 
+talos_rt_status talos_rt_v1_array_unique_key(
+    talos_rt_gc_lane_v1 *lane, const uint8_t *value, const uint8_t *unknown,
+    uint64_t value_size, const uint8_t *plan, uint64_t plan_size,
+    talos_rt_string_v1 *out_key, uint32_t *out_matchable);
+
 // Generated adapters for fixed-width integral signatures. The adapter
 // keeps the descriptor ABI when an embedding client replaces the C binding.
 typedef talos_rt_status (*talos_rt_word_import_adapter)(
