@@ -62,7 +62,7 @@
         "-instance",
         "-power_expr"
       ],
-      "limits": "Supply-set/handle and group fundamental states; NORMAL, CORRUPT, NOT_NORMAL for supply sets; bounded structural refinements. Logic expressions support HDL control signals and use the supply expression as a runtime requirement while the state is active. Groups can also read active states of supply sets and other groups. Temporal terms, power expressions, domain/model/instance catalogs, hierarchical states, activity simstates and general predicate satisfiability remain missing.",
+      "limits": "Supply-set/handle and group states support hierarchical names and definite same-object refinements. Supply sets support NORMAL, CORRUPT and NOT_NORMAL. Logic expressions support HDL control signals and use the supply expression as a runtime requirement while the state is active. Groups can also read active states of supply sets and other groups. Temporal terms, power expressions, domain/model/instance catalogs, activity simstates and general predicate satisfiability remain missing.",
       "implementation": [
         "lib/UPF/Execute.cpp"
       ]
@@ -79,8 +79,8 @@
       "clause": "6.7",
       "command": "add_state_transition",
       "status": "partial",
-      "accepted_options": ["-supply", "-update", "-transition", "-complete"],
-      "description": "Preserves named supply-set transitions and reports their explicitly illegal direct edges. Complete catalogs also reject undeclared edges between current states. State refinements and transitions on other object classes remain pending.",
+      "accepted_options": ["-supply", "-group", "-update", "-transition", "-complete"],
+      "description": "Reports illegal direct transitions on supply sets and groups. Complete transition catalogs reject undeclared actual edges while allowing abstractions of either endpoint along a declared path. Groups with incomplete state catalogs may also pass through UNDEFINED. Transitions on domains, models and instances remain pending.",
       "workstream": "state_and_policy"
     },
     {
@@ -1112,8 +1112,8 @@
         "9.6"
       ],
       "missing": [
-        "Domain/model/instance states and hierarchical state refinements",
-        "Power-state references and temporal terms in logic expressions, power expressions, refined power-state transitions and legacy PSTs",
+        "Domain/model/instance state and transition catalogs",
+        "General power-state or temporal terms in supply-set logic expressions, power expressions and legacy PSTs",
         "Activity/change-dependent corruption simstates and custom simstate behaviors",
         "Assertion and corruption controls, and replay for nonphysical controlling domains or activation-local captures",
         "General predicate consistency/satisfiability beyond existing bounded structural analysis",

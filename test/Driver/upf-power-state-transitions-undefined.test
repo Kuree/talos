@@ -1,0 +1,41 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/transitions
+# RUN: not %t/transitions 2>&1 | FileCheck %s
+
+# IEEE 1801-2018 9.3.2 and 9.4 (upf.txt:14376-14394,14405-14409): an
+# open power-state catalog allows UNDEFINED during A -> B. Both transition
+# catalogs are complete. Only the CLOSED power-state catalog reports a gap.
+# CHECK-NOT: UPF power state
+# CHECK: start=01
+# CHECK-NEXT: UPF power state group /top/CLOSED: no legal power state is active
+# CHECK-NEXT: UPF power state group /top/CLOSED: illegal power state transition outside the complete catalog
+# CHECK-NEXT: gap=00
+# CHECK-NEXT: UPF power state group /top/CLOSED: illegal power state transition outside the complete catalog
+# CHECK-NEXT: end=10
+# CHECK-NOT: UPF power state
+
+#--- design.sv
+module top;
+  localparam int STDERR = 32'h8000_0002;
+  logic [1:0] mode = 1;
+  initial begin
+    #1 $fdisplay(STDERR, "start=%b", mode);
+    mode = 0;
+    #1 $fdisplay(STDERR, "gap=%b", mode);
+    mode = 2;
+    #1 $fdisplay(STDERR, "end=%b", mode);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+foreach group {OPEN CLOSED} {
+  create_power_state_group $group
+  set options {}
+  if {$group eq "CLOSED"} { set options {-complete} }
+  add_power_state -group $group {*}$options \
+    -state {A -logic_expr {mode == 1}} \
+    -state {B -logic_expr {mode == 2}}
+  add_state_transition $group -complete -transition {CHANGE -from A -to B}
+}

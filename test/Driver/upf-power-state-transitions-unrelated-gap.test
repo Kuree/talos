@@ -1,0 +1,52 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/transitions
+# RUN: not %t/transitions 2>&1 | FileCheck %s --implicit-check-not="UPF power state group /top/OPEN"
+
+# IEEE 1801-2018 9.4 (upf.txt:14405-14409,14438-14441). A legal
+# transition between unrelated endpoints spans their two abstractions and
+# UNDEFINED only with open power-state definitions. Both catalogs list the
+# shorter final refinement edge, so CLOSED can accept it after the gap errors.
+# CHECK-NOT: UPF power state group
+# CHECK: begin=000
+# CHECK-NEXT: left-abstraction=001
+# CHECK-NEXT: UPF power state group /top/CLOSED: no legal power state is active
+# CHECK-NEXT: UPF power state group /top/CLOSED: illegal power state transition outside the complete catalog
+# CHECK-NEXT: gap=010
+# CHECK-NEXT: UPF power state group /top/CLOSED: illegal power state transition outside the complete catalog
+# CHECK-NEXT: right-abstraction=011
+# CHECK-NEXT: end=100
+# CHECK-NOT: UPF power state group
+
+#--- design.sv
+module top;
+  localparam int S = 32'h8000_0002;
+  logic [2:0] step = 0;
+  initial begin
+    #1 $fdisplay(S, "begin=%b", step);
+    step = 1;
+    #1 $fdisplay(S, "left-abstraction=%b", step);
+    step = 2;
+    #1 $fdisplay(S, "gap=%b", step);
+    step = 3;
+    #1 $fdisplay(S, "right-abstraction=%b", step);
+    step = 4;
+    #1 $fdisplay(S, "end=%b", step);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+foreach group {OPEN CLOSED} {
+  create_power_state_group $group
+  set options {}
+  if {$group eq "CLOSED"} { set options {-complete} }
+  add_power_state -group $group {*}$options \
+    -state {LEFT -logic_expr {step < 2}} \
+    -state {LEFT.A -logic_expr {step == 0}} \
+    -state {RIGHT -logic_expr {step > 2}} \
+    -state {RIGHT.B -logic_expr {step == 4}}
+  add_state_transition -group $group -complete \
+    -transition {CROSS -from LEFT.A -to RIGHT.B} \
+    -transition {ENTER -from RIGHT -to RIGHT.B}
+}

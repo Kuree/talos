@@ -47,14 +47,20 @@ mlir::LogicalResult UPFStateTransitionsOp::verify() {
 }
 mlir::LogicalResult
 UPFStateTransitionsOp::verifySymbolUses(mlir::SymbolTableCollection &symbols) {
-  auto set =
-      symbols.lookupNearestSymbolFrom<UPFSupplySetOp>(*this, getSupplySetAttr());
-  if (!set)
-    return emitOpError("state transitions reference an unknown supply set");
-  llvm::StringSet<> states{"ON", "OFF", "ERROR", "UNDEFINED"};
-  if (auto catalog = set.getStatesAttr())
-    for (auto state : catalog.getAsRange<PowerStateAttr>())
+  auto *target = symbols.lookupNearestSymbolFrom(*this, getObjectAttr());
+  llvm::StringSet<> states{"ERROR", "UNDEFINED"};
+  if (auto set = mlir::dyn_cast_or_null<UPFSupplySetOp>(target)) {
+    states.insert("ON");
+    states.insert("OFF");
+    if (auto catalog = set.getStatesAttr())
+      for (auto state : catalog.getAsRange<PowerStateAttr>())
+        states.insert(state.getName().getValue());
+  } else if (auto group = mlir::dyn_cast_or_null<UPFStateGroupOp>(target)) {
+    for (auto state : group.getStates().getAsRange<GroupStateAttr>())
       states.insert(state.getName().getValue());
+  } else {
+    return emitOpError("state transitions require a supply set or power state group");
+  }
   auto known = [&](mlir::ArrayAttr endpoints) {
     return llvm::all_of(endpoints.getAsRange<mlir::StringAttr>(),
                         [&](mlir::StringAttr state) {
@@ -538,20 +544,65 @@ mlir::LogicalResult SupplyExpressionAttr::verify(
     return error() << "supply expression must produce one Boolean value";
   return mlir::success();
 }
+namespace {
+bool validRefinementName(mlir::StringAttr name, mlir::StringAttr parent) {
+  if (!name || name.getValue().empty() || name.getValue() == "ERROR" ||
+      name.getValue() == "UNDEFINED")
+    return false;
+  auto [prefix, suffix] = name.getValue().rsplit('.');
+  if (name.getValue().contains('.') &&
+      (!parent || prefix.empty() || suffix.empty() || parent.getValue() != prefix))
+    return false;
+  return !parent || (!parent.getValue().empty() && parent != name &&
+                     parent.getValue() != "ERROR" &&
+                     parent.getValue() != "UNDEFINED");
+}
+
+template <typename Row>
+mlir::LogicalResult verifyRefinements(mlir::Operation *op,
+                                      mlir::ArrayAttr rows,
+                                      llvm::StringSet<> implicit = {}) {
+  llvm::StringMap<llvm::StringRef> parents;
+  for (auto row : rows.getAsRange<Row>())
+    parents.try_emplace(row.getName().getValue(),
+                        row.getAbstractState() ? row.getAbstractState().getValue()
+                                               : llvm::StringRef{});
+  for (const auto &entry : parents) {
+    auto parent = entry.getValue();
+    unsigned remaining = parents.size();
+    while (!parent.empty()) {
+      auto next = parents.find(parent);
+      if (next == parents.end()) {
+        if (implicit.contains(parent))
+          break;
+        return op->emitOpError("unknown abstract power state ") << parent;
+      }
+      if (remaining-- == 0)
+        return op->emitOpError("cyclic refinement of power state ")
+               << entry.getKey();
+      parent = next->getValue();
+    }
+  }
+  return mlir::success();
+}
+} // namespace
+
 mlir::LogicalResult
 PowerStateAttr::verify(llvm::function_ref<mlir::InFlightDiagnostic()> error,
                        mlir::StringAttr name, SupplyExpressionAttr condition,
                        Simstate simstate, bool illegal,
-                       ExpressionAttr logicCondition) {
-  if (!name || name.getValue().empty() || name.getValue().contains('.') ||
-      name.getValue() == "ERROR" || name.getValue() == "UNDEFINED")
+                       ExpressionAttr logicCondition, mlir::StringAttr abstractState) {
+  if (!validRefinementName(name, abstractState))
     return error() << "power state requires a supported simple state name";
   if (simstate > Simstate::NotNormal ||
-      ((condition || logicCondition) && simstate == Simstate::Unspecified))
+      ((condition || logicCondition) && !abstractState &&
+       simstate == Simstate::Unspecified))
     return error()
            << "active power-state predicates require a supported simstate";
-  if ((name.getValue() == "ON" && simstate != Simstate::Normal) ||
-      (name.getValue() == "OFF" && simstate != Simstate::Corrupt))
+  if ((name.getValue() == "ON" &&
+       (simstate != Simstate::Normal || abstractState)) ||
+      (name.getValue() == "OFF" &&
+       (simstate != Simstate::Corrupt || abstractState)))
     return error() << "predefined ON/OFF simstates are fixed NORMAL/CORRUPT";
   return mlir::success();
 }
@@ -599,10 +650,9 @@ StateReferenceAttr::verify(llvm::function_ref<mlir::InFlightDiagnostic()> error,
 mlir::LogicalResult
 GroupStateAttr::verify(llvm::function_ref<mlir::InFlightDiagnostic()> error,
                        mlir::StringAttr name, StateLogicAttr condition,
-                       bool illegal) {
-  if (!name || name.getValue().empty() || name.getValue().contains('.') ||
-      name.getValue() == "ERROR" || name.getValue() == "UNDEFINED")
-    return error() << "group power state requires a supported simple name";
+                       bool illegal, mlir::StringAttr abstractState) {
+  if (!validRefinementName(name, abstractState))
+    return error() << "group power state requires a supported state name";
   return mlir::success();
 }
 
@@ -617,7 +667,7 @@ mlir::LogicalResult UPFStateGroupOp::verify() {
   }
   if (names.size() > 256 || tokens > 65536)
     return emitOpError("group catalog exceeds 256 states or 65536 tokens");
-  return mlir::success();
+  return verifyRefinements<GroupStateAttr>(*this, getStates());
 }
 
 mlir::LogicalResult
@@ -860,6 +910,7 @@ mlir::LogicalResult UPFSupplySetOp::verify() {
     }
     if (tokens > 65536)
       return emitOpError("power-state catalog exceeds 65536 tokens");
+    return verifyRefinements<PowerStateAttr>(*this, states, {"ON", "OFF"});
   }
   return mlir::success();
 }

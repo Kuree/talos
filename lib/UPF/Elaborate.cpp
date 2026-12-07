@@ -7,6 +7,7 @@
 #include "PowerState.h"
 #include "PowerStateControls.h"
 #include "PowerStateGroup.h"
+#include "StateTransitions.h"
 #include "PublicationCallback.h"
 #include "ReferenceWindow.h"
 #include "Replay.h"
@@ -1100,137 +1101,6 @@ struct Lowering {
     }
     return result;
   }
-  void monitorTransitions(
-      upf::UPFStateTransitionsOp catalog, Value context,
-      const ActiveSupplyStates &states,
-      llvm::function_ref<void(Value, StringRef, StringRef)> report) {
-    Location loc = catalog.getLoc();
-    unsigned width = states.size();
-    auto type = builder.getIntegerType(width);
-    auto constant = [&](const APInt &bits) -> Value {
-      return arith::ConstantOp::create(builder, loc,
-                                       builder.getIntegerAttr(type, bits));
-    };
-    Descriptor history;
-    {
-      OpBuilder::InsertionGuard guard(builder);
-      history = storage(
-          loc, (Twine("__upf_states.") + catalog.getSupplySet() + ".previous").str(),
-          type);
-    }
-    Value previousRef = handle(builder, loc, context, history);
-    Value previous = load(builder, loc, previousRef);
-    Value zero = constant(APInt(width, 0));
-    Value current = zero;
-    llvm::StringMap<unsigned> indices;
-    for (auto [index, state] : llvm::enumerate(states)) {
-      indices.try_emplace(state.first, index);
-      Value bit = arith::ExtUIOp::create(builder, loc, type, state.second);
-      Value positioned = arith::ShLIOp::create(
-          builder, loc, bit, constant(APInt(width, index)));
-      current = arith::OrIOp::create(builder, loc, current, positioned);
-    }
-    store(builder, loc, previousRef, current);
-    Value missing = arith::XOrIOp::create(
-        builder, loc, previous, constant(APInt::getAllOnes(width)));
-    Value entered = arith::AndIOp::create(builder, loc, current, missing);
-    auto intersects = [&](Value bits, const APInt &mask) -> Value {
-      Value common = arith::AndIOp::create(builder, loc, bits, constant(mask));
-      return arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::ne,
-                                   common, zero);
-    };
-    auto stateMask = [&](ArrayAttr names) {
-      APInt mask(width, 0);
-      for (auto name : names.getAsRange<StringAttr>())
-        mask.setBit(indices.find(name.getValue())->second);
-      return mask;
-    };
-    auto matching = [&](Value before, Value after, const APInt &from,
-                        const APInt &to) -> Value {
-      Value source = intersects(before, from);
-      Value destination = intersects(after, to);
-      return arith::AndIOp::create(builder, loc, source, destination);
-    };
-    auto matchingRow = [&](upf::StateTransitionAttr row, Value before,
-                           Value after) -> Value {
-      Value occurred = matching(before, after, stateMask(row.getFrom()),
-                                stateMask(row.getTo()));
-      for (auto pair : row.getPaired().getAsRange<ArrayAttr>()) {
-        APInt from(width, 0), to(width, 0);
-        from.setBit(indices.find(cast<StringAttr>(pair[0]).getValue())->second);
-        to.setBit(indices.find(cast<StringAttr>(pair[1]).getValue())->second);
-        Value edge = matching(before, after, from, to);
-        occurred = arith::OrIOp::create(builder, loc, occurred, edge);
-      }
-      return occurred;
-    };
-    Value previousState, currentState, currentEdge, declared;
-    if (catalog.getComplete()) {
-      // IEEE 1801-2018 4.7.3/4.7.10 (upf.txt:2749-2759,3044-3046):
-      // the actual edge runs between current states. Flat catalogs with
-      // multiple active fundamental states have ERROR as their current state.
-      APInt errorMask(width, 0);
-      errorMask.setBit(indices.find("ERROR")->second);
-      Value errorState = constant(errorMask);
-      auto currentOnly = [&](Value active) -> Value {
-        Value conflict = intersects(active, errorMask);
-        return arith::SelectOp::create(builder, loc, conflict, errorState,
-                                       active);
-      };
-      previousState = currentOnly(previous);
-      currentState = currentOnly(current);
-      // IEEE 1801-2018 9.3.2 (upf.txt:14374) always supplies OFF when
-      // a supply set matches no other state. Zero represents the initial
-      // history cell before the first observation. Even a voltage that
-      // misses all user predicates produces the explicit OFF bit.
-      Value initialized = arith::CmpIOp::create(
-          builder, loc, arith::CmpIPredicate::ne, previousState, zero);
-      Value changed = arith::CmpIOp::create(
-          builder, loc, arith::CmpIPredicate::ne, previousState, currentState);
-      currentEdge = arith::AndIOp::create(builder, loc, initialized, changed);
-      declared = arith::ConstantIntOp::create(builder, loc, 0, 1);
-    }
-    for (auto row :
-         catalog.getTransitions().getAsRange<upf::StateTransitionAttr>()) {
-      Value currentMatch;
-      if (catalog.getComplete()) {
-        currentMatch = matchingRow(row, previousState, currentState);
-        declared = arith::OrIOp::create(builder, loc, declared, currentMatch);
-      }
-      if (!row.getIllegal())
-        continue;
-      // IEEE 1801-2018 4.7.10 and 9.4 (upf.txt:3048-3067,14400-14409):
-      // a direct named edge needs a newly active destination and a source
-      // active in the immediately previous observation.
-      Value occurred = matchingRow(row, previous, entered);
-      if (currentMatch) {
-        // Leaving ERROR can make a previously active state current. The
-        // actual edge still exists even when no destination bit was entered.
-        Value actual =
-            arith::AndIOp::create(builder, loc, currentEdge, currentMatch);
-        occurred = arith::OrIOp::create(builder, loc, occurred, actual);
-      }
-      report(occurred,
-             (Twine("illegal power state transition ") + row.getName().getValue())
-                 .str(),
-             "6.7/9.4");
-    }
-    if (catalog.getComplete()) {
-      // IEEE 1801-2018 6.7 (upf.txt:5557) closes the transition catalog.
-      // Follow the interpretation in informative Annex H.3.2 (31796-31797)
-      // and report each undeclared current-state edge (3044-3046). Sec. 9.4
-      // allows intermediate states in named sequences (14405-14409). This
-      // check uses consecutive published edges. add_power_state -complete
-      // separately closes the set of fundamental states (2755-2759).
-      Value one = arith::ConstantIntOp::create(builder, loc, 1, 1);
-      Value missing = arith::XOrIOp::create(builder, loc, declared, one);
-      Value illegal = arith::AndIOp::create(builder, loc, currentEdge, missing);
-      report(illegal,
-             "illegal power state transition outside the complete catalog",
-             "4.7.10/6.7");
-    }
-  }
-
   void spawnPowerStateMonitor(Location loc, sim::SimFuncOp monitor) {
     Operation *first = root.getBody().front().getTerminator();
     for (auto &op : root.getBody().front())
@@ -1251,8 +1121,8 @@ struct Lowering {
     for (auto catalog : transitions) {
       if (failed(catalog.verifySymbolUses(symbols)))
         return failure();
-      if (!bySet.try_emplace(catalog.getSupplySet(), catalog).second)
-        return catalog.emitError("requires one transition catalog per supply set");
+      if (!bySet.try_emplace(catalog.getObject(), catalog).second)
+        return catalog.emitError("requires one transition catalog per object");
     }
     for (auto set : sets) {
       auto catalog = bySet.lookup(set.getSymName());
@@ -1278,7 +1148,7 @@ struct Lowering {
       Value context = entry.getArgument(0);
       cf::BranchOp::create(builder, loc, loop);
       builder.setInsertionPointToEnd(loop);
-      ActiveSupplyStates activeStates;
+      PowerStateActivities activeStates;
       Value selected =
           readPowerStateSelection(builder, loc, context, stateControls, set);
       auto state = evaluateSupplySet(
@@ -1318,8 +1188,14 @@ struct Lowering {
       if (state.supplyMismatch)
         report(state.supplyMismatch,
                "active power state has a false supply expression", "9.3.2");
-      if (checksTransitions)
-        monitorTransitions(catalog, context, activeStates, report);
+      if (checksTransitions) {
+        auto allocate = [&](Location loc, StringRef name, Type type) {
+          return storage(loc, name, type);
+        };
+        // 9.3.2 (14374): the OFF fallback precludes UNDEFINED for supply sets.
+        monitorPowerStateTransitions(builder, catalog, context, activeStates,
+                                     false, allocate, report);
+      }
       cf::BranchOp::create(builder, loc, wait);
       builder.setInsertionPointToEnd(wait);
       std::set<std::tuple<uint64_t, bool, bool>> ids;
@@ -3110,10 +2986,14 @@ struct ElaborateUPFPass
       lowering.spawnPowerStateMonitor(loc, monitor);
       return monitor;
     };
-    if (failed(lowerPowerStateGroups(groups,
-                                     {lowering.builder, lowering.descriptors,
-                                      lowering.stateControls, readSupply,
-                                      supplyDependencies, createMonitor}))) {
+    auto allocateState = [&](Location loc, StringRef name, Type type) {
+      return lowering.storage(loc, name, type);
+    };
+    if (failed(lowerPowerStateGroups(
+            groups,
+            {lowering.builder, lowering.descriptors, lowering.stateControls,
+             readSupply, supplyDependencies, createMonitor, allocateState},
+            transitions))) {
       signalPassFailure();
       return;
     }

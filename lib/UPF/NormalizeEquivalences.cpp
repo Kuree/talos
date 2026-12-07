@@ -317,7 +317,7 @@ LogicalResult normalizeUPFSupplyEquivalences(ModuleOp module) {
           resolvedStates.push_back(upf::PowerStateAttr::get(
               module.getContext(), state.getName(), condition,
               state.getSimstate(), state.getIllegal(),
-              state.getLogicCondition()));
+              state.getLogicCondition(), state.getAbstractState()));
         }
         if (changed) {
           NamedAttrList attributes(previous);

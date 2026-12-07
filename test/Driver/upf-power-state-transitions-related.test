@@ -1,0 +1,60 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/transitions
+# RUN: not %t/transitions 2>&1 | FileCheck %s
+
+# IEEE 1801-2018 6.7 and 9.4 (upf.txt:5612-5632,14405-14409,14428-14436).
+# The middle refinement is an admissible intermediate in both directions.
+# OPEN may combine that refinement with UNDEFINED. CLOSED rejects UNDEFINED
+# because its power-state catalog is complete.
+# CHECK-NOT: UPF power state
+# CHECK: root=000
+# CHECK-NEXT: middle=001
+# CHECK-NEXT: deepest=010
+# CHECK-NEXT: middle=001
+# CHECK-NEXT: root=000
+# CHECK-NEXT: UPF power state group /top/CLOSED: no legal power state is active
+# CHECK-NEXT: UPF power state group /top/CLOSED: illegal power state transition outside the complete catalog
+# CHECK-NEXT: absent=100
+# CHECK-NEXT: UPF power state group /top/CLOSED: illegal power state transition outside the complete catalog
+# CHECK-NEXT: middle=001
+# CHECK-NEXT: deepest=010
+# CHECK-NOT: UPF power state
+
+#--- design.sv
+module top;
+  localparam int S = 32'h8000_0002;
+  logic [2:0] mode = 0;
+  initial begin
+    #1 $fdisplay(S, "root=%b", mode);
+    mode = 1;
+    #1 $fdisplay(S, "middle=%b", mode);
+    mode = 2;
+    #1 $fdisplay(S, "deepest=%b", mode);
+    mode = 1;
+    #1 $fdisplay(S, "middle=%b", mode);
+    mode = 0;
+    #1 $fdisplay(S, "root=%b", mode);
+    mode = 4;
+    #1 $fdisplay(S, "absent=%b", mode);
+    mode = 1;
+    #1 $fdisplay(S, "middle=%b", mode);
+    mode = 2;
+    #1 $fdisplay(S, "deepest=%b", mode);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+foreach group {OPEN CLOSED} {
+  create_power_state_group $group
+  set options {}
+  if {$group eq "CLOSED"} { set options {-complete} }
+  add_power_state -group $group {*}$options \
+    -state {ROOT -logic_expr {mode < 4}} \
+    -state {ROOT.MID -logic_expr {mode > 0}} \
+    -state {ROOT.MID.LAST -logic_expr {mode == 2}}
+  add_state_transition -group $group -complete \
+    -transition {DOWN -from ROOT -to ROOT.MID.LAST} \
+    -transition {UP -from ROOT.MID.LAST -to ROOT}
+}

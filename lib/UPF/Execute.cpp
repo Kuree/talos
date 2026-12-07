@@ -2,6 +2,7 @@
 // lookup.
 #include "BooleanExpression.h"
 #include "ControlReference.h"
+#include "ControlValue.h"
 #include "DesignAttributes.h"
 #include "DesignQuery.h"
 #include "HDLSupplyType.h"
@@ -111,6 +112,7 @@ struct SupplySet {
   struct State {
     std::optional<SupplyExpression> condition;
     upf::ExpressionAttr logicCondition;
+    StringAttr abstractState;
     std::optional<Location> location;
     upf::Simstate simstate = upf::Simstate::Unspecified;
     bool illegal = false;
@@ -1714,25 +1716,98 @@ struct Session {
         [&](const llvm::Twine &message) { error(message); });
   }
 
-  int addGroupState(StateGroup &group, Tcl_Obj *row) {
+  // A hierarchical name contributes an implicit equality with its parent
+  // (IEEE 1801-2018 6.5.1, upf.txt:5086-5098).
+  FailureOr<StringAttr> hierarchicalParent(StringRef name) {
+    if (!name.contains('.')) {
+      if (!identifier(name))
+        return failure();
+      return StringAttr{};
+    }
+    auto [parent, simple] = name.rsplit('.');
+    if (!identifier(simple))
+      return failure();
+    if (parent.empty()) {
+      error("hierarchical power state requires an abstract state name");
+      return failure();
+    }
+    return StringAttr::get(module.getContext(), parent);
+  }
+
+  // A single positive equality with another state of the same object in
+  // a definite conjunction establishes a refinement (upf.txt:2684-2702,
+  // 2716-2729). Store it as the typed parent and remove the duplicated term
+  // from the condition. Other group state references remain ordinary reads.
+  FailureOr<std::pair<upf::StateLogicAttr, StringAttr>>
+  extractRefinement(upf::StateLogicAttr expression, StringRef object,
+                    StringAttr hierarchy) {
+    using Opcode = upf::ExpressionOpcode;
+    upf_detail::Expression tree(expression);
+    unsigned selfReferences = 0;
+    for (auto attr : expression.getTokens())
+      if (auto ref = dyn_cast<upf::StateReferenceAttr>(attr))
+        selfReferences += ref.getObject().getValue() == object;
+
+    upf::StateReferenceAttr refinement;
+    bool definite = true;
+    SmallVector<unsigned> nodes{unsigned(tree.nodes.size() - 1)};
+    while (!nodes.empty()) {
+      const auto &node = tree.nodes[nodes.pop_back_val()];
+      if (node.state) {
+        if (node.state.getObject().getValue() == object)
+          refinement = node.state;
+        continue;
+      }
+      auto opcode = node.token.getOpcode();
+      if (opcode == Opcode::And || opcode == Opcode::BitAnd) {
+        nodes.push_back(node.left);
+        nodes.push_back(node.right);
+      } else if (opcode == Opcode::Or || opcode == Opcode::BitOr ||
+                 opcode == Opcode::BitXor) {
+        definite = false;
+      }
+    }
+    if (hierarchy && (!definite || selfReferences != 0)) {
+      error("hierarchical power state requires a definite defining expression");
+      return failure();
+    }
+    if (!definite || selfReferences != 1 || !refinement)
+      return std::pair{expression, hierarchy};
+
+    StringAttr parent = refinement.getState();
+    if (parent.getValue() == "ERROR" || parent.getValue() == "UNDEFINED")
+      return std::pair{expression, hierarchy};
+    auto *context = module.getContext();
+    auto type = IntegerType::get(context, 1);
+    auto one = upf::ExpressionTokenAttr::get(
+        context, Opcode::Constant, {}, IntegerAttr::get(type, 1),
+        IntegerAttr::get(type, 0), false, false, 1, 1, 0);
+    SmallVector<Attribute> tokens(expression.getTokens().begin(),
+                                  expression.getTokens().end());
+    std::replace(tokens.begin(), tokens.end(), Attribute(refinement),
+                 Attribute(one));
+    return std::pair{
+        upf::StateLogicAttr::get(context, ArrayAttr::get(context, tokens)),
+        parent};
+  }
+
+  int addGroupState(StringRef object, StateGroup &group, Tcl_Obj *row) {
     std::vector<std::string> fields;
     if (!list(row, fields))
       return TCL_ERROR;
     if (fields.empty())
       return error("group power state requires a name");
     StringRef name = fields.front();
-    if (name.contains('.'))
-      return error("hierarchical power-state refinements are not implemented");
-    if (!identifier(name))
+    auto hierarchy = hierarchicalParent(name);
+    if (failed(hierarchy))
       return TCL_ERROR;
     if (name == "ERROR" || name == "UNDEFINED")
       return error("cannot edit a predefined group power state: " + name);
     auto found = group.states.find(name.str());
-    if (group.complete && found == group.states.end())
-      return error("cannot add a fundamental power state after -complete");
     auto prior =
         found == group.states.end() ? upf::GroupStateAttr{} : found->second;
     auto condition = prior ? prior.getCondition() : upf::StateLogicAttr{};
+    StringAttr parent = prior ? prior.getAbstractState() : *hierarchy;
     bool illegal = prior && prior.getIllegal();
     llvm::StringSet<> options;
     for (size_t i = 1; i < fields.size(); ++i) {
@@ -1745,10 +1820,16 @@ struct Session {
         auto parsed = parseGroupCondition(fields[i], group.scope);
         if (failed(parsed))
           return TCL_ERROR;
-        if (condition && condition != *parsed)
+        auto definition = extractRefinement(*parsed, object, *hierarchy);
+        if (failed(definition))
+          return TCL_ERROR;
+        auto [nextCondition, nextParent] = *definition;
+        if ((condition && condition != nextCondition) ||
+            (prior && parent != nextParent))
           return error(
               "conflicting or unsupported logic-expression refinement");
-        condition = *parsed;
+        condition = nextCondition;
+        parent = nextParent;
       } else if (option == "-illegal" || option == "-legal") {
         if (options.contains("-legal") && options.contains("-illegal"))
           return error("group power state cannot be both -legal and -illegal");
@@ -1762,15 +1843,19 @@ struct Session {
         return error("unsupported power-state option: " + option);
       }
     }
+    if (parent && !group.states.count(parent.str()))
+      return error("unknown abstract power state " + parent.getValue());
+    if (group.complete && !prior && !parent)
+      return error("cannot add a fundamental power state after -complete");
     auto nameAttr = StringAttr::get(module.getContext(), name);
     group.states.insert_or_assign(
         name.str(), upf::GroupStateAttr::get(module.getContext(), nameAttr,
-                                             condition, illegal));
+                                             condition, illegal, parent));
     return TCL_OK;
   }
 
-  int addGroupStates(StateGroup &group, ArrayRef<Tcl_Obj *> rows, bool update,
-                     bool complete) {
+  int addGroupStates(StringRef object, StateGroup &group,
+                     ArrayRef<Tcl_Obj *> rows, bool update, bool complete) {
     if (!accessScope(group.scope, true))
       return TCL_ERROR;
     if (group.stateScope && *group.stateScope != scope)
@@ -1781,7 +1866,7 @@ struct Session {
                  : "subsequent add_power_state commands require -update");
     StateGroup pending = group;
     for (auto row : rows)
-      if (addGroupState(pending, row) != TCL_OK)
+      if (addGroupState(object, pending, row) != TCL_OK)
         return TCL_ERROR;
     size_t tokens = 0;
     for (auto &[name, row] : pending.states)
@@ -1800,30 +1885,43 @@ struct Session {
     StringRef object;
     SmallVector<Tcl_Obj *> rows;
     std::set<std::string> flags;
+    StringRef kind;
     for (Tcl_Size i = 1; i < objc; ++i) {
       StringRef word = Tcl_GetString(objv[i]);
       if (word == "-transition") {
         if (++i == objc)
           return error("missing value for -transition");
         rows.push_back(objv[i]);
-      } else if (word == "-update" || word == "-complete" || word == "-supply") {
+      } else if (word == "-supply" || word == "-group") {
+        if (!kind.empty())
+          return error("add_state_transition requires one object kind");
+        kind = word;
+      } else if (word == "-update" || word == "-complete") {
         if (!flags.insert(word.str()).second)
           return error("duplicate UPF option " + word);
       } else if (word.starts_with('-'))
         return error("unsupported add_state_transition option: " + word);
       else {
         if (!object.empty())
-          return error("add_state_transition requires one supply set");
+          return error("add_state_transition requires one object name");
         object = word;
       }
     }
     if (object.empty())
-      return error("add_state_transition requires a supply set or handle");
+      return error("add_state_transition requires an object name");
     std::string key = supplySetKey(object);
+    auto group = stateGroups.find(key);
     auto set = supplySets.find(key);
-    if (set == supplySets.end())
+    StringRef targetScope;
+    if (kind != "-supply" && group != stateGroups.end())
+      targetScope = group->second.scope;
+    else if (kind != "-group" && set != supplySets.end())
+      targetScope = set->second.scope;
+    else if (kind == "-group")
+      return error("unknown transition power state group: " + object);
+    else
       return error("unknown transition supply set or handle: " + object);
-    if (!accessScope(set->second.scope, true))
+    if (!accessScope(targetScope, true))
       return TCL_ERROR;
     auto existing = transitionCatalogs.find(key);
     bool update = flags.count("-update");
@@ -2545,7 +2643,7 @@ struct Session {
       if (kind != "-supply") {
         auto group = stateGroups.find(id);
         if (group != stateGroups.end())
-          return addGroupStates(group->second, rows, update, complete);
+          return addGroupStates(id, group->second, rows, update, complete);
         if (kind == "-group")
           return error("unknown power state group: " + objectName);
       }
@@ -2587,10 +2685,8 @@ struct Session {
         if (fields.empty())
           return error("power state requires a name");
         std::string name = fields.front();
-        if (StringRef(name).contains('.'))
-          return error(
-              "hierarchical power-state refinements are not implemented");
-        if (!identifier(name))
+        auto hierarchy = hierarchicalParent(name);
+        if (failed(hierarchy))
           return TCL_ERROR;
         if (name == "ERROR" || name == "UNDEFINED")
           return error("explicit edits of ERROR/UNDEFINED power states are not "
@@ -2599,9 +2695,9 @@ struct Session {
         if (!set.states.count(name) && set.states.size() == 256)
           return error(
               "power-state catalog exceeds 256 states or 65536 tokens");
-        if (set.complete && !predefined && !set.states.count(name))
-          return error("cannot add a fundamental power state after -complete");
+        bool declared = set.states.count(name);
         SupplySet::State state;
+        state.abstractState = *hierarchy;
         if (auto previous = set.states.find(name); previous != set.states.end())
           state = previous->second;
         else if (predefined)
@@ -2706,19 +2802,46 @@ struct Session {
                 return failure();
               return signal->token(module.getContext());
             };
-            auto expression = parseUPFBooleanExpression(
-                fields[i], module.getContext(), resolve,
+            auto object = [&](StringRef path) -> FailureOr<FlatSymbolRefAttr> {
+              if (supplySetKey(path) == id)
+                return FlatSymbolRefAttr::get(module.getContext(), id);
+              return FlatSymbolRefAttr{};
+            };
+            auto expression = parseUPFStateLogic(
+                fields[i], module.getContext(), resolve, object,
                 [&](const llvm::Twine &message) { error(message); });
             if (failed(expression))
               return TCL_ERROR;
-            if (state.logicCondition && state.logicCondition != *expression)
+            auto definition = extractRefinement(*expression, id, *hierarchy);
+            if (failed(definition))
+              return TCL_ERROR;
+            auto [logic, parent] = *definition;
+            if (llvm::any_of(logic.getTokens(), [](Attribute attr) {
+                  return isa<upf::StateReferenceAttr>(attr);
+                }))
+              return error("supply power-state references require one positive "
+                           "abstract state in the defining conjunction");
+            if ((declared && state.abstractState != parent) ||
+                (state.logicCondition &&
+                 state.logicCondition.getTokens() != logic.getTokens()))
               return error(
                   "conflicting or unsupported logic-expression refinement");
-            state.logicCondition = *expression;
+            state.abstractState = parent;
+            state.logicCondition =
+                upf::ExpressionAttr::get(module.getContext(), logic.getTokens());
             state.location = stateLocation;
           } else
             return error("unsupported power-state option: " + option);
         }
+        if (auto parent = state.abstractState) {
+          if (name == "ON" || name == "OFF")
+            return error("predefined ON and OFF cannot refine another state");
+          if (parent.getValue() != "ON" && parent.getValue() != "OFF" &&
+              !set.states.count(parent.str()))
+            return error("unknown abstract power state " + parent.getValue());
+        }
+        if (set.complete && !predefined && !declared && !state.abstractState)
+          return error("cannot add a fundamental power state after -complete");
         size_t newTokens = state.tokenCount();
         catalogTokens = catalogTokens - oldTokens + newTokens;
         if (catalogTokens > 65536)
@@ -4442,7 +4565,8 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
           module.getContext(), builder.getStringAttr(stateName),
           state.condition ? expressionAttr(*state.condition, name)
                           : upf::SupplyExpressionAttr{},
-          state.simstate, state.illegal, state.logicCondition));
+          state.simstate, state.illegal, state.logicCondition,
+          state.abstractState));
     for (auto &other : associated[name])
       links.push_back(FlatSymbolRefAttr::get(module.getContext(), other));
     auto declaration = upf::UPFSupplySetOp::create(
@@ -4586,13 +4710,38 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
                                    return supplySymbol(rootFor(supply));
                                  });
   for (const auto &[key, catalog] : session.transitionCatalogs) {
-    const auto &set = session.supplySets.at(key);
-    std::set<std::string> legal{"ON", "OFF"};
-    for (const auto &[name, state] : set.states)
-      if (state.illegal)
+    std::set<std::string> legal;
+    auto setLegality = [&](const std::string &name, bool illegal) {
+      if (illegal)
         legal.erase(name);
       else
         legal.insert(name);
+    };
+    if (auto set = session.supplySets.find(key); set != session.supplySets.end()) {
+      legal = {"ON", "OFF"};
+      for (const auto &[name, state] : set->second.states) {
+        bool illegal = state.illegal;
+        for (auto parent = state.abstractState; parent && !illegal;) {
+          auto found = set->second.states.find(parent.str());
+          if (found == set->second.states.end())
+            break;
+          illegal |= found->second.illegal;
+          parent = found->second.abstractState;
+        }
+        setLegality(name, illegal);
+      }
+    } else {
+      const auto &group = session.stateGroups.at(key);
+      for (const auto &[name, state] : group.states) {
+        bool illegal = state.getIllegal();
+        for (auto parent = state.getAbstractState(); parent && !illegal;) {
+          auto abstract = group.states.at(parent.str());
+          illegal |= abstract.getIllegal();
+          parent = abstract.getAbstractState();
+        }
+        setLegality(name, illegal);
+      }
+    }
     auto listOfStates = [&](const std::optional<std::vector<std::string>> &names) {
       SmallVector<Attribute> result;
       if (names && names->empty())

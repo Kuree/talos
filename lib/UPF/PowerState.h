@@ -32,14 +32,24 @@ getRetentionSupplyPolicies(mlir::Operation *from, mlir::FlatSymbolRefAttr root,
 // boundaries, so a same-step HI -> LO -> HI excursion contributes no edge.
 // IEEE 1801-2018 9.4 (upf.txt:14398-14416) defines transitions using active
 // states. Sampling only the stable publication is Talos's scheduling choice.
-using ActiveSupplyStates =
-    llvm::SmallVector<std::pair<llvm::StringRef, mlir::Value>>;
+struct PowerStateActivity {
+  llvm::StringRef name;
+  mlir::Value active;
+  llvm::StringRef abstractState;
+  mlir::Value current;
+};
+using PowerStateActivities = llvm::SmallVector<PowerStateActivity>;
+
+// Mask active abstractions while leaving their active membership available
+// to state references and transition detection.
+void findCurrentPowerStates(mlir::OpBuilder &builder, mlir::Location location,
+                            llvm::MutableArrayRef<PowerStateActivity> states);
 SupplyStateEvaluation
 evaluateSupplySet(upf::UPFSupplySetOp set, mlir::OpBuilder &builder,
                   mlir::Location location, mlir::Value context,
                   const llvm::StringMap<upf_detail::Descriptor> &descriptors,
                   llvm::function_ref<mlir::Value(mlir::FlatSymbolRefAttr)> read,
-                  ActiveSupplyStates *activeStates = nullptr,
+                  PowerStateActivities *activeStates = nullptr,
                   mlir::Value selection = {});
 } // namespace talos
 #endif

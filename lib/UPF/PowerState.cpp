@@ -191,12 +191,33 @@ unsigned getSupplyStateSelectionID(upf::UPFSupplySetOp set, StringRef name) {
         return firstNamed + index;
   return 0;
 }
+void findCurrentPowerStates(
+    OpBuilder &builder, Location location,
+    MutableArrayRef<PowerStateActivity> states) {
+  llvm::StringMap<unsigned> byName;
+  for (auto [index, state] : llvm::enumerate(states)) {
+    byName.try_emplace(state.name, index);
+    state.current = state.active;
+  }
+  // IEEE 1801-2018 9.3.2 (upf.txt:14385-14394): active refinements imply
+  // active abstractions. Only maximal active states can be current.
+  for (auto &state : states) {
+    if (state.abstractState.empty())
+      continue;
+    auto &parent = states[byName.find(state.abstractState)->second];
+    Value one = integer(builder, location, 1, 1);
+    Value inactive = arith::XOrIOp::create(builder, location, state.active, one);
+    parent.current =
+        arith::AndIOp::create(builder, location, parent.current, inactive);
+  }
+}
+
 SupplyStateEvaluation
 evaluateSupplySet(upf::UPFSupplySetOp set, OpBuilder &b, Location loc,
                   Value context,
                   const llvm::StringMap<upf_detail::Descriptor> &descriptors,
                   llvm::function_ref<Value(FlatSymbolRefAttr)> read,
-                  ActiveSupplyStates *activeStates, Value selection) {
+                  PowerStateActivities *activeStates, Value selection) {
   auto translation = upf::getPartialOnTranslation(set);
   auto bit = [&](bool value) { return integer(b, loc, value, 1); };
   auto negate = [&](Value value) -> Value {
@@ -209,11 +230,12 @@ evaluateSupplySet(upf::UPFSupplySetOp set, OpBuilder &b, Location loc,
                                  value);
   };
   Value supplyMismatch;
-  auto condition = [&](upf::PowerStateAttr state) -> Value {
+  auto condition = [&](upf::PowerStateAttr state,
+                       Value abstract = {}) -> Value {
     Value supply;
     if (state && state.getCondition())
       supply = predicate(state.getCondition(), b, loc, read, translation);
-    if (!state || !state.getLogicCondition()) {
+    if (!state || (!state.getLogicCondition() && !abstract)) {
       if (supply)
         return supply;
       // IEEE 1801-2018 9.3.2 (upf.txt:14368-14374): a deferred state
@@ -222,13 +244,19 @@ evaluateSupplySet(upf::UPFSupplySetOp set, OpBuilder &b, Location loc,
         return explicitlyActive(state.getName().getValue());
       return bit(false);
     }
-    Value active = upf_detail::Expression(state.getLogicCondition())
-                       .predicate(b, loc, context, descriptors);
+    Value active = abstract;
+    if (auto logic = state.getLogicCondition()) {
+      Value predicate =
+          upf_detail::Expression(logic).predicate(b, loc, context, descriptors);
+      active = abstract ? arith::AndIOp::create(b, loc, abstract, predicate)
+                        : predicate;
+    }
     // IEEE 1801-2018 9.3.2 (upf.txt:14368-14374): the defining logic
     // expression activates the state. Its supply expression is checked
     // separately while that state is active.
     if (supply) {
-      Value mismatch = arith::AndIOp::create(b, loc, active, negate(supply));
+      Value missing = negate(supply);
+      Value mismatch = arith::AndIOp::create(b, loc, active, missing);
       supplyMismatch =
           supplyMismatch
               ? arith::OrIOp::create(b, loc, supplyMismatch, mismatch)
@@ -266,47 +294,103 @@ evaluateSupplySet(upf::UPFSupplySetOp set, OpBuilder &b, Location loc,
       on = arith::OrIOp::create(b, loc, on, requested);
     }
   }
-  Value seen = bit(false), normal = bit(false), conflict = bit(false),
-        illegal = bit(false);
-  auto add = [&](Value active, bool isNormal, bool isIllegal) {
-    conflict = arith::OrIOp::create(
-        b, loc, conflict, arith::AndIOp::create(b, loc, seen, active));
-    seen = arith::OrIOp::create(b, loc, seen, active);
-    if (isNormal)
-      normal = arith::OrIOp::create(b, loc, normal, active);
-    if (isIllegal)
-      illegal = arith::OrIOp::create(b, loc, illegal, active);
+  PowerStateActivities states;
+  llvm::StringMap<upf::PowerStateAttr> definitions;
+  llvm::StringMap<Value> evaluated;
+  evaluated.try_emplace("ON", on);
+  if (auto rows = set.getStatesAttr())
+    for (auto row : rows.getAsRange<upf::PowerStateAttr>())
+      definitions.try_emplace(row.getName().getValue(), row);
+
+  auto evaluate = [&](auto &&self, StringRef name) -> Value {
+    if (auto found = evaluated.find(name); found != evaluated.end())
+      return found->second;
+    auto row = definitions.lookup(name);
+    Value abstract;
+    if (auto parent = row.getAbstractState())
+      abstract = self(self, parent.getValue());
+    Value active = condition(row, abstract);
+    evaluated.try_emplace(name, active);
+    return active;
   };
-  add(on, true, onState && onState.getIllegal());
-  if (activeStates)
-    activeStates->emplace_back("ON", on);
-  if (auto states = set.getStatesAttr())
-    for (auto attr : states) {
-      auto state = cast<upf::PowerStateAttr>(attr);
-      auto name = state.getName().getValue();
+  auto addState = [&](StringRef name, Value active) {
+    auto row = definitions.lookup(name);
+    auto parent = row ? row.getAbstractState() : StringAttr{};
+    states.push_back({name, active, parent ? parent.getValue() : StringRef{},
+                      {}});
+  };
+  addState("ON", on);
+  Value other = on;
+  if (auto rows = set.getStatesAttr())
+    for (auto row : rows.getAsRange<upf::PowerStateAttr>()) {
+      auto name = row.getName().getValue();
       if (name == "ON" || name == "OFF")
         continue;
-      Value active = condition(state);
-      add(active, state.getSimstate() == upf::Simstate::Normal,
-          state.getIllegal());
-      if (activeStates)
-        activeStates->emplace_back(name, active);
+      auto root = row;
+      while (auto parent = root.getAbstractState()) {
+        if (parent.getValue() == "OFF")
+          break;
+        root = definitions.lookup(parent.getValue());
+        if (!root)
+          break;
+      }
+      // OFF is the fallback for its entire family. Evaluate the other
+      // families first so OFF's own refinements do not affect that decision.
+      if (root && root.getAbstractState())
+        continue;
+      Value active = evaluate(evaluate, name);
+      other = arith::OrIOp::create(b, loc, other, active);
     }
-  // 9.3.2/6.5.6(m): explicit OFF does not remove the fallback. Gaps are
-  // still OFF, including under -complete. Illegal rows retain their simstate.
   Value describedOff = condition(offState);
   if (!offState && selection)
     describedOff = explicitlyActive("OFF");
-  Value fallback = negate(seen);
+  Value fallback = negate(other);
   Value off = arith::OrIOp::create(b, loc, describedOff, fallback);
-  add(off, false, offState && offState.getIllegal());
-  if (activeStates) {
-    activeStates->emplace_back("OFF", off);
-    activeStates->emplace_back("ERROR", conflict);
-    activeStates->emplace_back("UNDEFINED", negate(seen));
+  evaluated.try_emplace("OFF", off);
+  if (auto rows = set.getStatesAttr())
+    for (auto row : rows.getAsRange<upf::PowerStateAttr>()) {
+      auto name = row.getName().getValue();
+      if (name != "ON" && name != "OFF")
+        addState(name, evaluate(evaluate, name));
+    }
+  addState("OFF", off);
+  findCurrentPowerStates(b, loc, states);
+
+  Value seen = bit(false), normal = bit(false), conflict = bit(false),
+        illegal = bit(false);
+  llvm::StringMap<upf::Simstate> policies;
+  policies.try_emplace("ON", upf::Simstate::Normal);
+  policies.try_emplace("OFF", upf::Simstate::Corrupt);
+  for (auto state : states) {
+    auto row = definitions.lookup(state.name);
+    if (row)
+      policies.try_emplace(state.name, row.getSimstate());
+    if (row && row.getIllegal())
+      illegal = arith::OrIOp::create(b, loc, illegal, state.active);
+    Value overlap = arith::AndIOp::create(b, loc, seen, state.current);
+    conflict = arith::OrIOp::create(b, loc, conflict, overlap);
+    seen = arith::OrIOp::create(b, loc, seen, state.current);
   }
-  // 4.7.3: flat fundamental rows are exclusive; corruption precedence
-  // between independent sets must not hide an overlap within one set.
+  for (auto state : states) {
+    auto policy = policies.lookup(state.name);
+    auto parent = state.abstractState;
+    // A child can participate in detection without specifying a simstate.
+    // 6.5.6(l-m) (upf.txt:5397-5399) uses the active states that have one.
+    while (policy == upf::Simstate::Unspecified && !parent.empty()) {
+      policy = policies.lookup(parent);
+      auto row = definitions.lookup(parent);
+      auto parentAttr = row ? row.getAbstractState() : StringAttr{};
+      parent = parentAttr ? parentAttr.getValue() : StringRef{};
+    }
+    if (policy == upf::Simstate::Normal)
+      normal = arith::OrIOp::create(b, loc, normal, state.current);
+  }
+  if (activeStates) {
+    states.push_back({"ERROR", conflict, {}, conflict});
+    Value undefined = negate(seen);
+    states.push_back({"UNDEFINED", undefined, {}, undefined});
+    *activeStates = std::move(states);
+  }
   normal = arith::AndIOp::create(b, loc, normal, negate(conflict));
   return {normal, conflict, illegal, supplyMismatch};
 }

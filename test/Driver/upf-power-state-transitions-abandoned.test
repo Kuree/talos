@@ -1,0 +1,66 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/transitions
+# RUN: not %t/transitions 2>&1 | FileCheck %s
+
+# IEEE 1801-2018 9.4 (upf.txt:14405-14409,14438-14441). ABANDONED begins
+# A -> B through A's abstraction. An ending in C cannot complete it even
+# if the catalog includes a separate legal root -> C edge. Repeating
+# the same path and reaching B is allowed.
+# SIBLING's middle refinement is neither endpoint's abstraction.
+# CHECK-NOT: power state group
+# CHECK: start=00
+# CHECK-NEXT: UPF power state group /top/SIBLING: illegal power state transition outside the complete catalog
+# CHECK-NEXT: middle=01
+# CHECK-NEXT: UPF power state group /top/ABANDONED: illegal power state transition
+# CHECK-SAME: outside the complete catalog
+# CHECK-NEXT: UPF power state group /top/SIBLING: illegal power state transition
+# CHECK-SAME: outside the complete catalog
+# CHECK-NEXT: end=10
+# CHECK-NEXT: restart=00
+# CHECK-NEXT: valid-middle=01
+# CHECK-NEXT: listed=11
+# CHECK-NOT: power state group
+
+#--- design.sv
+module top;
+  localparam int S = 32'h8000_0002;
+  logic [1:0] mode = 0, sibling_mode = 0;
+  initial begin
+    #1 $fdisplay(S, "start=%b", mode);
+    mode = 1;
+    sibling_mode = 1;
+    #1 $fdisplay(S, "middle=%b", mode);
+    mode = 2;
+    sibling_mode = 2;
+    #1 $fdisplay(S, "end=%b", mode);
+    mode = 0;
+    #1 $fdisplay(S, "restart=%b", mode);
+    mode = 1;
+    #1 $fdisplay(S, "valid-middle=%b", mode);
+    mode = 3;
+    #1 $fdisplay(S, "listed=%b", mode);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_power_state_group ABANDONED
+add_power_state -group ABANDONED -complete \
+  -state {ROOT -logic_expr {mode < 2}} \
+  -state {ROOT.A -logic_expr {mode == 0}} \
+  -state {B -logic_expr {mode == 3}} \
+  -state {C -logic_expr {mode == 2}}
+add_state_transition -group ABANDONED -complete \
+  -transition {PATH -from ROOT.A -to B} \
+  -transition {ROOT_TO_C -from ROOT -to C} \
+  -transition {RESTART -from C -to ROOT.A}
+
+create_power_state_group SIBLING
+add_power_state -group SIBLING -complete \
+  -state {ROOT -logic_expr {sibling_mode < 3}} \
+  -state {ROOT.A -logic_expr {sibling_mode == 0}} \
+  -state {ROOT.X -logic_expr {sibling_mode == 1}} \
+  -state {ROOT.B -logic_expr {sibling_mode == 2}}
+add_state_transition -group SIBLING -complete \
+  -transition {PATH -from ROOT.A -to ROOT.B}

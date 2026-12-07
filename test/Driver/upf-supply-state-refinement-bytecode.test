@@ -1,0 +1,4 @@
+# REQUIRES: upf
+# RUN: %split-file %S/upf-supply-state-refinement.test %t
+# RUN: %talos --top=top --upf %t/design.upf -O0 --execution-tier=bytecode %t/design.sv -o %t/transitions
+# RUN: %t/transitions 2>&1 | FileCheck %S/upf-supply-state-refinement.test

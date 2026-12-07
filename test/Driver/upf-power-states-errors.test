@@ -85,7 +85,7 @@ foreach expression {
     expect_error [list add_power_state Foreign -state [list ON -supply_expr $expression]] {*}
 }
 expect_error {add_power_state Foreign -state {}} {*requires a name*}
-expect_error {add_power_state Foreign -state {ON.SUB -simstate NORMAL}} {*hierarchical*not implemented*}
+expect_error {add_power_state Foreign -state {MISSING.SUB -simstate NORMAL}} {*unknown abstract power state MISSING*}
 expect_error {add_power_state Foreign -state {ERROR -simstate CORRUPT}} {*explicit edits*not implemented*}
 expect_error {add_power_state Foreign -state {S -logic_expr {enable}}} {*design object not found: enable*}
 expect_error {add_power_state Foreign -state {S -logic_expr}} {*missing value for -logic_expr*}

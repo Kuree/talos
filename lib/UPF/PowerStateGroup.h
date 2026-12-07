@@ -16,10 +16,12 @@ struct PowerStateGroupLowering {
   llvm::function_ref<SmallVector<Descriptor>(FlatSymbolRefAttr)>
       supplyDependencies;
   llvm::function_ref<sim::SimFuncOp(Location, StringRef)> createMonitor;
+  llvm::function_ref<Descriptor(Location, StringRef, Type)> storage;
 };
 
 LogicalResult lowerPowerStateGroups(ArrayRef<upf::UPFStateGroupOp> groups,
-                                    const PowerStateGroupLowering &lowering);
+                                    const PowerStateGroupLowering &lowering,
+                                    ArrayRef<upf::UPFStateTransitionsOp> catalogs);
 
 } // namespace talos::upf_detail
 #endif

@@ -1,0 +1,30 @@
+// RUN: %split-file %s %t
+// RUN: talos-opt %t/valid.mlir | talos-opt | FileCheck %s
+// RUN: talos-opt %t/invalid.mlir --split-input-file --verify-diagnostics
+// IEEE 1801-2018 4.7.3 and 6.5.1 (upf.txt:2716-2729,5086-5098):
+// refinements name an existing abstract state without cyclic definitions.
+// CHECK: upf.state_group @policy
+// CHECK-SAME: #upf.group_state<name = "ROOT.DETAIL", abstractState = "ROOT">
+// CHECK-NEXT: upf.state_transitions @policy
+// CHECK-SAME: paired = {{\[\[}}"ROOT.DETAIL", "ROOT"{{\]\]}}
+
+//--- valid.mlir
+module {
+  upf.state_group @policy [#upf.group_state<name = "ROOT">,
+                          #upf.group_state<name = "ROOT.DETAIL", abstractState = "ROOT">]
+  upf.state_transitions @policy [#upf.state_transition<name = "RETURN", from = [], to = [], paired = [["ROOT.DETAIL", "ROOT"]], illegal = true>]
+}
+
+//--- invalid.mlir
+module {
+  // expected-error @+1 {{unknown abstract power state MISSING}}
+  upf.state_group @policy [#upf.group_state<name = "MISSING.CHILD", abstractState = "MISSING">]
+}
+
+// -----
+
+module {
+  // expected-error @+1 {{cyclic refinement of power state}}
+  upf.state_group @policy [#upf.group_state<name = "A", abstractState = "B">,
+                          #upf.group_state<name = "B", abstractState = "A">]
+}

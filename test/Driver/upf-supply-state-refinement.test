@@ -1,0 +1,47 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/transitions
+# RUN: %t/transitions 2>&1 | FileCheck %s
+
+# IEEE 1801-2018 4.7.3 and 9.3.2 (upf.txt:2728-2754,14385-14392).
+# A child is current while its parent stays active. The child's own simstate
+# corrupts the leaf output; releasing it restores the parent's NORMAL output.
+# CHECK-NOT: UPF supply set
+# CHECK: normal=1
+# CHECK-NEXT: corrupt=x
+# CHECK-NEXT: normal=0
+# CHECK-NOT: UPF supply set
+
+#--- design.sv
+module leaf(input logic value, output wire output_value);
+  assign output_value = value;
+endmodule
+module top;
+  import UPF::*;
+  localparam int STDERR = 32'h8000_0002;
+  logic bad = 0, data = 1;
+  wire result;
+  leaf dut(data, result);
+  initial begin
+    void'(supply_on("/top/P", 0.8));
+    void'(supply_on("/top/G", 0.0));
+    #1 $fdisplay(STDERR, "normal=%b", result);
+    bad = 1;
+    data = 0;
+    #1 $fdisplay(STDERR, "corrupt=%b", result);
+    bad = 0;
+    #1 $fdisplay(STDERR, "normal=%b", result);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net P
+create_supply_net G
+create_supply_set CORE -function {power P} -function {ground G}
+create_power_domain DUT -elements dut -supply {primary CORE}
+add_power_state -supply CORE \
+  -state {ON.FAIL -logic_expr {bad} -simstate CORRUPT}
+add_state_transition -supply CORE -complete \
+  -transition {START -paired {{OFF ON}}} \
+  -transition {FAULT -paired {{ON ON.FAIL} {ON.FAIL ON}}}

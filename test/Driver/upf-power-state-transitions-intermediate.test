@@ -3,9 +3,9 @@
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/transitions
 # RUN: not %t/transitions 2>&1 | FileCheck %s
 
-# IEEE 1801-2018 4.7.10 (upf.txt:3044-3056) and 9.4 (14400-14409): the
-# current complete-catalog check evaluates consecutive published states.
-# A catalog that lists both intermediate edges accepts them. Section 9.3.2
+# IEEE 1801-2018 4.7.10 (upf.txt:3044-3056) and 9.4 (14405-14409): the
+# unrelated MID is a distinct current state. A complete catalog that
+# lists both adjacent edges accepts them. Section 9.3.2
 # (14374) gives an unmatched supply-set voltage the predefined OFF state.
 # CHECK-NOT: illegal power state transition
 # CHECK: start=11

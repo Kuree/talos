@@ -1,5 +1,6 @@
 #include "PowerStateGroup.h"
 #include "PowerState.h"
+#include "StateTransitions.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/SymbolTable.h"
@@ -22,6 +23,7 @@ struct StateNode {
   StringAttr name;
   Expression condition;
   SmallVector<unsigned> dependencies;
+  std::optional<unsigned> abstractState;
   DenseMap<upf::StateReferenceAttr, unsigned> groupReferences;
   DenseMap<upf::StateReferenceAttr, upf::UPFSupplySetOp> supplyReferences;
 
@@ -64,6 +66,10 @@ struct StateGroupPlan {
         node.dependencies = groupRows[node.group];
         continue;
       }
+      if (auto parent = node.row.getAbstractState()) {
+        node.abstractState = stateIndices.lookup({node.group, parent});
+        node.dependencies.push_back(*node.abstractState);
+      }
       for (auto token : node.condition.references) {
         auto path = token.getControl().getValue();
         auto found = lowering.descriptors.find(path);
@@ -87,16 +93,7 @@ struct StateGroupPlan {
         node.groupReferences.try_emplace(reference, input->second);
       }
     }
-    if (failed(order()))
-      return failure();
-    for (auto &node : nodes)
-      if (node.row && llvm::any_of(node.dependencies, [&](unsigned dependency) {
-            return node.group == nodes[dependency].group;
-          }))
-        return node.group.emitOpError("same-group power-state references "
-                                      "require refinement support: ")
-               << node.name;
-    return success();
+    return order();
   }
 
   LogicalResult order() {
@@ -134,6 +131,15 @@ struct StateGroupPlan {
     return success();
   }
 
+  bool illegal(unsigned state) {
+    const auto &node = nodes[state];
+    // IEEE 1801-2018 4.7.3 (upf.txt:2738-2744): a refinement of an
+    // illegal state is illegal even when its own row has no -illegal flag.
+    if (node.row.getIllegal())
+      return true;
+    return node.abstractState && illegal(*node.abstractState);
+  }
+
   SmallVector<unsigned> dependencies(upf::UPFStateGroupOp group) {
     auto pending = groupRows[group];
     llvm::SetVector<unsigned> needed;
@@ -157,16 +163,19 @@ struct GroupMonitor {
   Location location;
   sim::SimFuncOp process;
   Value context;
+  upf::UPFStateTransitionsOp transitions;
   DenseMap<unsigned, Value> active;
   DenseMap<Operation *, llvm::StringMap<Value>> supplyStates;
   std::set<std::tuple<uint64_t, bool, bool>> watchedIDs;
   SmallVector<Value> watched;
 
-  GroupMonitor(StateGroupPlan &plan, upf::UPFStateGroupOp group)
+  GroupMonitor(StateGroupPlan &plan, upf::UPFStateGroupOp group,
+               upf::UPFStateTransitionsOp transitions)
       : plan(plan), group(group), builder(plan.lowering.builder),
         location(group.getLoc()),
         process(plan.lowering.createMonitor(location, group.getSymName())),
-        context(process.getBody().front().getArgument(0)) {}
+        context(process.getBody().front().getArgument(0)),
+        transitions(transitions) {}
 
   Value constant(bool state) {
     return arith::ConstantIntOp::create(builder, location, state, 1);
@@ -191,7 +200,7 @@ struct GroupMonitor {
           watch(cell);
       for (auto token : getSupplySetControlReferences(set))
         watch(plan.lowering.descriptors.lookup(token.getControl().getValue()));
-      ActiveSupplyStates states;
+      PowerStateActivities states;
       auto read = [&](FlatSymbolRefAttr reference) {
         return plan.lowering.readSupply(location, context, reference);
       };
@@ -201,29 +210,46 @@ struct GroupMonitor {
           builder, location, context, plan.lowering.stateControls, set);
       evaluateSupplySet(set, builder, location, context,
                         plan.lowering.descriptors, read, &states, selected);
-      for (auto [state, enabled] : states)
-        entry->second.try_emplace(state, enabled);
+      for (auto state : states)
+        entry->second.try_emplace(state.name, state.active);
     }
     return entry->second.lookup(name);
+  }
+
+  PowerStateActivities activities(upf::UPFStateGroupOp object) {
+    PowerStateActivities states;
+    for (unsigned state : plan.groupRows[object]) {
+      const auto &node = plan.nodes[state];
+      auto parent = node.row.getAbstractState();
+      states.push_back({node.name.getValue(), active.lookup(state),
+                        parent ? parent.getValue() : StringRef{}, {}});
+    }
+    findCurrentPowerStates(builder, location, states);
+    return states;
+  }
+
+  std::pair<Value, Value> checkCurrent(ArrayRef<PowerStateActivity> states) {
+    Value seen = constant(false), conflict = constant(false);
+    for (auto state : states) {
+      Value overlap =
+          arith::AndIOp::create(builder, location, seen, state.current);
+      conflict = either(conflict, overlap);
+      seen = either(seen, state.current);
+    }
+    return {conflict, invert(seen)};
   }
 
   Value evaluate(const StateNode &node) {
     if (!node.row) {
       // A group's predefined states have no effect on its members' simstates.
-      Value seen = constant(false);
-      Value conflict = constant(false);
-      for (unsigned dependency : node.dependencies) {
-        Value next = active.lookup(dependency);
-        if (node.name.getValue() == errorState) {
-          Value overlap = arith::AndIOp::create(builder, location, seen, next);
-          conflict = either(conflict, overlap);
-        }
-        seen = either(seen, next);
-      }
-      return node.name.getValue() == errorState ? conflict : invert(seen);
+      auto [conflict, undefined] = checkCurrent(activities(node.group));
+      return node.name.getValue() == errorState ? conflict : undefined;
     }
+    Value parent;
+    if (node.abstractState)
+      parent = active.lookup(*node.abstractState);
     if (!node.row.getCondition())
-      return constant(false);
+      return parent ? parent : constant(false);
     for (auto token : node.condition.references)
       watch(plan.lowering.descriptors.lookup(token.getControl().getValue()));
     auto read = [&](upf::StateReferenceAttr reference) -> Value {
@@ -231,11 +257,13 @@ struct GroupMonitor {
         return supplyState(source, reference.getState().getValue());
       return active.lookup(node.groupReferences.lookup(reference));
     };
-    return node.condition.predicate(builder, location, context,
-                                    plan.lowering.descriptors, read);
+    Value condition = node.condition.predicate(
+        builder, location, context, plan.lowering.descriptors, read);
+    return parent ? arith::AndIOp::create(builder, location, parent, condition)
+                  : condition;
   }
 
-  void report(Value error, const Twine &message) {
+  void report(Value error, const Twine &message, StringRef clause = "6.21") {
     auto *display = new Block, *next = new Block;
     process.getBody().push_back(display);
     process.getBody().push_back(next);
@@ -245,7 +273,7 @@ struct GroupMonitor {
     auto text = sim::SimBytesConstantOp::create(
         builder, location,
         (Twine("UPF power state group ") + group.getSymName() + ": " + message +
-         " (IEEE 1801-2018 6.21)")
+         " (IEEE 1801-2018 " + clause + ")")
             .str());
     constexpr uint32_t stderrDescriptor = 0x80000002u;
     Value output =
@@ -270,16 +298,12 @@ struct GroupMonitor {
     }
     // IEEE 1801-2018 6.21 (upf.txt:7288-7292) checks a complete group
     // for a legal active state, independently of its overlap diagnostic.
-    Value legal = constant(false), conflict = constant(false);
-    Value seen = constant(false);
-    for (unsigned state : plan.groupRows[group]) {
-      Value enabled = active.lookup(state);
-      Value overlap = arith::AndIOp::create(builder, location, seen, enabled);
-      conflict = either(conflict, overlap);
-      seen = either(seen, enabled);
-      if (!plan.nodes[state].row.getIllegal())
-        legal = either(legal, enabled);
-    }
+    auto states = activities(group);
+    auto [conflict, undefined] = checkCurrent(states);
+    Value legal = constant(false);
+    for (unsigned state : plan.groupRows[group])
+      if (!plan.illegal(state))
+        legal = either(legal, active.lookup(state));
     report(conflict, "overlapping power states");
     if (group.getComplete())
       report(invert(legal),
@@ -288,6 +312,16 @@ struct GroupMonitor {
       if (plan.nodes[state].row.getIllegal())
         report(active.lookup(state), Twine("illegal power state ") +
                                          plan.nodes[state].name.getValue());
+    if (transitions) {
+      states.push_back({errorState, conflict, {}, conflict});
+      states.push_back({undefinedState, undefined, {}, undefined});
+      auto diagnostic = [&](Value error, StringRef message, StringRef clause) {
+        report(error, message, clause);
+      };
+      monitorPowerStateTransitions(builder, transitions, context, states,
+                                   !group.getComplete(),
+                                   plan.lowering.storage, diagnostic);
+    }
     if (watched.empty())
       sim::SimReturnOp::create(builder, location, ValueRange{});
     else
@@ -300,15 +334,21 @@ struct GroupMonitor {
 } // namespace
 
 LogicalResult lowerPowerStateGroups(ArrayRef<upf::UPFStateGroupOp> groups,
-                                    const PowerStateGroupLowering &lowering) {
+                                    const PowerStateGroupLowering &lowering,
+                                    ArrayRef<upf::UPFStateTransitionsOp> catalogs) {
   if (groups.empty())
     return success();
   StateGroupPlan plan(lowering);
   if (failed(plan.collect(groups)))
     return failure();
-  for (auto group : groups)
-    if (group.getComplete() || !group.getStates().empty())
-      GroupMonitor(plan, group).build();
+  llvm::StringMap<upf::UPFStateTransitionsOp> transitions;
+  for (auto catalog : catalogs)
+    transitions.try_emplace(catalog.getObject(), catalog);
+  for (auto group : groups) {
+    auto catalog = transitions.lookup(group.getSymName());
+    if (catalog || group.getComplete() || !group.getStates().empty())
+      GroupMonitor(plan, group, catalog).build();
+  }
   return success();
 }
 } // namespace talos::upf_detail

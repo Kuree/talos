@@ -66,7 +66,8 @@ def UPFGroupStateAttr : UPFAttr<"GroupState", "group_state"> {
   let summary = "named power state of a group (1801 6.21)";
   let parameters = (ins "::mlir::StringAttr":$name,
       OptionalParameter<"::talos::upf::StateLogicAttr">:$condition,
-      DefaultValuedParameter<"bool", "false">:$illegal);
+      DefaultValuedParameter<"bool", "false">:$illegal,
+      OptionalParameter<"::mlir::StringAttr">:$abstractState);
   let assemblyFormat = "`<` struct(params) `>`";
   let genVerifyDecl = 1;
 }
@@ -186,7 +187,8 @@ def UPFPowerStateAttr : UPFAttr<"PowerState", "power_state"> {
       OptionalParameter<"::talos::upf::SupplyExpressionAttr">:$condition,
       EnumParameter<UPFSimstate>:$simstate,
       DefaultValuedParameter<"bool", "false">:$illegal,
-      OptionalParameter<"::talos::upf::ExpressionAttr">:$logicCondition);
+      OptionalParameter<"::talos::upf::ExpressionAttr">:$logicCondition,
+      OptionalParameter<"::mlir::StringAttr">:$abstractState);
   let assemblyFormat = "`<` struct(params) `>`";
   let genVerifyDecl = 1;
 }

@@ -1,0 +1,4 @@
+# REQUIRES: upf
+# RUN: %split-file %S/upf-power-state-transitions-undefined.test %t
+# RUN: %talos --top=top --upf %t/design.upf -O0 --execution-tier=bytecode %t/design.sv -o %t/transitions
+# RUN: not %t/transitions 2>&1 | FileCheck %S/upf-power-state-transitions-undefined.test

@@ -65,11 +65,11 @@ def UPFStateGroupOp : Op<UPFDialect, "state_group", [Symbol,
 }
 def UPFStateTransitionsOp : Op<UPFDialect, "state_transitions", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
-  let summary = "named transitions for a supply-set power-state catalog";
-  let arguments = (ins FlatSymbolRefAttr:$supply_set,
+  let summary = "named transitions for a power-state catalog";
+  let arguments = (ins FlatSymbolRefAttr:$object,
       UPFStateTransitionArrayAttr:$transitions,
       DefaultValuedAttr<BoolAttr, "false">:$complete);
-  let assemblyFormat = "$supply_set $transitions prop-dict attr-dict";
+  let assemblyFormat = "$object $transitions prop-dict attr-dict";
   let hasVerifier = 1;
 }
 def UPFSupplyEquivalenceOp : Op<UPFDialect, "equivalent", [

@@ -1,0 +1,58 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/transitions
+# RUN: not %t/transitions 2>&1 | FileCheck %s
+
+# IEEE 1801-2018 4.7.3, 6.5.1 and 9.4 (upf.txt:2716-2729, 5086-5108,
+# 14405-14409, 14428-14441). The named edge spans abstractions of both
+# endpoints. The later departure from B is a direct transition to its parent.
+# Groups that depend on the original state's active membership still see the
+# parent while its refinements are current.
+# CHECK-NOT: power state
+# CHECK: source=000
+# CHECK-NEXT: source-parent=001
+# CHECK-NEXT: source-root=010
+# CHECK-NEXT: destination-root=011
+# CHECK-NEXT: destination=100
+# CHECK-NEXT: UPF power state group /top/policy: illegal power state transition RETURN
+# CHECK-NEXT: returned=011
+# CHECK-NOT: power state
+
+#--- design.sv
+module top;
+  localparam int STDERR = 32'h8000_0002;
+  logic [2:0] mode = 0;
+  initial begin
+    #1 $fdisplay(STDERR, "source=%b", mode);
+    mode = 1;
+    #1 $fdisplay(STDERR, "source-parent=%b", mode);
+    mode = 2;
+    #1 $fdisplay(STDERR, "source-root=%b", mode);
+    mode = 3;
+    #1 $fdisplay(STDERR, "destination-root=%b", mode);
+    mode = 4;
+    #1 $fdisplay(STDERR, "destination=%b", mode);
+    mode = 3;
+    #1 $fdisplay(STDERR, "returned=%b", mode);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_power_state_group policy
+add_power_state -group policy -complete \
+  -state {SOURCE -logic_expr {mode < 3}} \
+  -state {SOURCE.PARENT -logic_expr {mode < 2}} \
+  -state {DESTINATION -logic_expr {mode >= 3}}
+# Refinements can be added after the set of fundamentals has been closed.
+add_power_state -group policy -update \
+  -state {A -logic_expr {policy == SOURCE.PARENT && mode == 0}} \
+  -state {DESTINATION.B -logic_expr {mode == 4}}
+add_state_transition -group policy -complete \
+  -transition {CROSS -paired {{A DESTINATION.B}}} \
+  -transition {RETURN -paired {{DESTINATION.B DESTINATION}} -illegal}
+
+create_power_state_group monitor
+add_power_state -group monitor -complete \
+  -state {SOURCE_SIDE -logic_expr {policy == SOURCE}} \
+  -state {DESTINATION_SIDE -logic_expr {policy == DESTINATION}}
