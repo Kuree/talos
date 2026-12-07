@@ -22,14 +22,27 @@
 // PRIVATE-NEXT: llvm.store %{{.*}}, %[[UNKNOWN]] {alignment = 1 : i64} : i17, !llvm.ptr
 // PRIVATE-NOT: llvm.call @talos_rt_v1_object_
 // PRIVATE: llvm.return
+// The published receiver keeps runtime stores, each made only when it changes
+// the field; its loads read the object in place.
 // STORES-LABEL: llvm.func @initialize(
 // STORES-NOT: llvm.call @talos_rt_v1_object_write_planes
 // STORES: llvm.call @talos_rt_v1_object_write(
-// STORES: llvm.call @talos_rt_v1_object_read(
+// STORES-NOT: llvm.call @talos_rt_v1_object_read
+// STORES: %[[PRIOR:.*]] = llvm.load {{.*}} : !llvm.ptr -> i8
 // STORES: llvm.call @talos_rt_v1_object_write(
+// STORES: llvm.icmp "eq" %{{.*}}, %[[PRIOR]] : i8
 // STORES: llvm.call @talos_rt_v1_object_write(
+// A two-plane store is skipped only when both planes are unchanged.
+// STORES: %[[VALUE:.*]] = llvm.load {{.*}} : !llvm.ptr -> i17
+// STORES-NEXT: %[[SAME_VALUE:.*]] = llvm.icmp "eq" %[[VALUE]], %{{.*}} : i17
+// STORES: %[[UNKNOWN:.*]] = llvm.load {{.*}} : !llvm.ptr -> i17
+// STORES-NEXT: %[[SAME_UNKNOWN:.*]] = llvm.icmp "eq" %[[UNKNOWN]], %{{.*}} : i17
+// STORES-NEXT: %[[SAME:.*]] = llvm.and %[[SAME_VALUE]], %[[SAME_UNKNOWN]] : i1
+// STORES-NEXT: llvm.cond_br %[[SAME]], ^[[RESUME:bb[0-9]+]], ^[[WRITE:bb[0-9]+]]
+// STORES-NEXT: ^[[WRITE]]:
 // STORES: llvm.call @talos_rt_v1_object_write_planes(
-// STORES-NOT: llvm.call @talos_rt_v1_object_write
+// STORES: ^[[RESUME]]:
+// STORES-NOT: llvm.call @talos_rt_v1_object_
 // STORES: llvm.return
 // ESCAPED: talos fresh constructor stores: elided=0
 

@@ -10,7 +10,9 @@
 // than one 64-function conversion chunk, and every chunk's direct, virtual and
 // interface calls use the shared index.
 // CHECK-LABEL: llvm.func @use39(
-// CHECK: llvm.call @talos_rt_v1_object_read
+// CHECK: %[[OFFSET:.*]] = llvm.mlir.constant(8 : i64) : i64
+// CHECK: %[[FIELD:.*]] = llvm.getelementptr %{{.*}}[%[[OFFSET]]] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+// CHECK-NEXT: llvm.load %[[FIELD]] {alignment = 8 : i64} : !llvm.ptr -> i64
 // CHECK: llvm.call @c39(
 // CHECK: llvm.getelementptr {{.*}}[0, 21]
 // CHECK: llvm.call %

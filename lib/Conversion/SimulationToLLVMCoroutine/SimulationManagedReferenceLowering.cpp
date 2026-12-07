@@ -748,10 +748,12 @@ private:
   uint64_t stateBitCount;
 };
 
-// The proven receiver is an allocation with the verified property layout
-// (1800-2023 8.7). Keep the same failure exit for null as a checked property
-// access (8.4). The heap keeps the payload stationary while its lane runs.
-Value privateFieldAddress(ConversionPatternRewriter &rewriter, Location loc,
+// A null handle reports the invalid-argument status the runtime's field
+// accessors return (IEEE 1800-2023 8.4). Otherwise the property lies inside
+// the object: the handle's static class fixes its offset, and a derived
+// class extends that layout. The heap keeps the object in place while its
+// lane runs.
+Value checkedFieldAddress(ConversionPatternRewriter &rewriter, Location loc,
                           Value object, Value byteOffset) {
   Value missing = LLVM::ICmpOp::create(
       rewriter, loc, LLVM::ICmpPredicate::eq, object,
@@ -792,52 +794,22 @@ public:
             analysis::getSimulationPhysicalStorageCount(*storage))
       return failure();
 
-    Type i64 = rewriter.getI64Type();
     Value object =
         managedObjectPointer(rewriter, op.getLoc(), adaptor.getReference()[0]);
     Value baseOffset = adaptor.getReference()[1];
+    // Processes run one at a time, so the read needs no lock: the runtime's
+    // object lock only orders public calls from foreign threads. Each plane
+    // follows the previous one, as the runtime stores them.
+    Value address =
+        checkedFieldAddress(rewriter, op.getLoc(), object, baseOffset);
     SmallVector<Value> results;
-    if (native::has<native::PrivateClassField>(op)) {
-      Value address = privateFieldAddress(rewriter, op.getLoc(), object,
-                                          baseOffset);
-      for (auto [plane, type] : llvm::enumerate(convertedTypes)) {
-        uint64_t offset = plane * storage->size;
-        auto align = llvm::commonAlignment(llvm::Align(storage->alignment),
-                                           offset);
-        results.push_back(
-            loadAt(rewriter, op.getLoc(), address, offset, type, align.value()));
-      }
-      SmallVector<ValueRange> replacements{ValueRange(results)};
-      rewriter.replaceOpWithMultiple(op, replacements);
-      return success();
+    for (auto [plane, type] : llvm::enumerate(convertedTypes)) {
+      uint64_t offset = plane * storage->size;
+      auto align =
+          llvm::commonAlignment(llvm::Align(storage->alignment), offset);
+      results.push_back(
+          loadAt(rewriter, op.getLoc(), address, offset, type, align.value()));
     }
-    Value context = managedContext(rewriter, op.getLoc());
-    SmallVector<Value> outputs;
-    for (Type type : convertedTypes) {
-      Value output =
-          entryAlloca(rewriter, op.getLoc(), type, 1, storage->alignment);
-      LLVM::StoreOp::create(rewriter, op.getLoc(),
-                            LLVM::ZeroOp::create(rewriter, op.getLoc(), type),
-                            output, storage->alignment);
-      outputs.push_back(output);
-    }
-    SmallVector<Value> arguments{
-        object, baseOffset, outputs.front(),
-        llvmConstant(rewriter, op.getLoc(), i64, storage->size)};
-    StringRef callee = getNativeRuntimeSymbol(NativeRuntimeEntry::ObjectRead);
-    if (outputs.size() == 2) {
-      callee = getNativeRuntimeSymbol(NativeRuntimeEntry::ObjectReadPlanes);
-      arguments.insert(arguments.end() - 1, outputs[1]);
-    }
-    Value status =
-        LLVM::CallOp::create(
-            rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
-            SymbolRefAttr::get(rewriter.getContext(), callee), arguments)
-            .getResult();
-    reportManagedStatus(rewriter, op.getLoc(), context, status);
-    for (auto [type, output] : llvm::zip_equal(convertedTypes, outputs))
-      results.push_back(LLVM::LoadOp::create(rewriter, op.getLoc(), type,
-                                             output, storage->alignment));
     SmallVector<ValueRange> replacements{ValueRange(results)};
     rewriter.replaceOpWithMultiple(op, replacements);
     return success();
@@ -962,21 +934,64 @@ public:
         adaptor.getValue().size() !=
             analysis::getSimulationPhysicalStorageCount(*storage))
       return failure();
+    Location location = op.getLoc();
     Type i64 = rewriter.getI64Type();
     Value object =
-        managedObjectPointer(rewriter, op.getLoc(), adaptor.getReference()[0]);
+        managedObjectPointer(rewriter, location, adaptor.getReference()[0]);
     Value baseOffset = adaptor.getReference()[1];
+    auto planeAlignment = [&](uint64_t offset) {
+      return llvm::commonAlignment(llvm::Align(storage->alignment), offset)
+          .value();
+    };
     if (native::has<native::PrivateClassField>(op)) {
-      Value address = privateFieldAddress(rewriter, op.getLoc(), object,
-                                          baseOffset);
+      Value address =
+          checkedFieldAddress(rewriter, location, object, baseOffset);
       for (auto [plane, value] : llvm::enumerate(adaptor.getValue())) {
         uint64_t offset = plane * storage->size;
-        auto align = llvm::commonAlignment(llvm::Align(storage->alignment),
-                                           offset);
-        storeAt(rewriter, op.getLoc(), address, offset, value, align.value());
+        storeAt(rewriter, location, address, offset, value,
+                planeAlignment(offset));
       }
       rewriter.eraseOp(op);
       return success();
+    }
+    // A store that leaves every plane's bits as they are changes no value, so
+    // it wakes no event control (IEEE 1800-2023 9.4.2) and skips the runtime.
+    // A changing store still goes through it: the runtime validates a stored
+    // handle, honors an active override and notifies the object's watchers.
+    // Planes wider than 128 bits are compared by the runtime, which keeps
+    // wider integers out of the generated code.
+    Block *resume = nullptr;
+    if (llvm::all_of(adaptor.getValue(), [](Value value) {
+          return isa<FloatType>(value.getType()) ||
+                 (isa<IntegerType>(value.getType()) &&
+                  value.getType().getIntOrFloatBitWidth() <= 128);
+        })) {
+      Value address =
+          checkedFieldAddress(rewriter, location, object, baseOffset);
+      Value unchanged;
+      for (auto [plane, value] : llvm::enumerate(adaptor.getValue())) {
+        uint64_t offset = plane * storage->size;
+        Value bits = value;
+        Value old = loadAt(rewriter, location, address, offset, value.getType(),
+                           planeAlignment(offset));
+        if (auto floating = dyn_cast<FloatType>(value.getType())) {
+          Type integer = rewriter.getIntegerType(floating.getWidth());
+          bits = LLVM::BitcastOp::create(rewriter, location, integer, bits);
+          old = LLVM::BitcastOp::create(rewriter, location, integer, old);
+        }
+        Value same = LLVM::ICmpOp::create(rewriter, location,
+                                          LLVM::ICmpPredicate::eq, old, bits);
+        unchanged =
+            unchanged ? LLVM::AndOp::create(rewriter, location, unchanged, same)
+                            .getResult()
+                      : same;
+      }
+      Block *head = rewriter.getInsertionBlock();
+      resume = rewriter.splitBlock(head, Block::iterator(op));
+      Block *write = rewriter.createBlock(resume);
+      rewriter.setInsertionPointToEnd(head);
+      cf::CondBranchOp::create(rewriter, location, unchanged, resume, write);
+      rewriter.setInsertionPointToStart(write);
     }
     Value context = managedContext(rewriter, op.getLoc());
     SmallVector<Value> inputs;
@@ -1001,6 +1016,10 @@ public:
             SymbolRefAttr::get(rewriter.getContext(), callee), arguments)
             .getResult();
     reportManagedStatus(rewriter, op.getLoc(), context, status);
+    if (resume) {
+      cf::BranchOp::create(rewriter, location, resume);
+      rewriter.setInsertionPointToStart(resume);
+    }
     rewriter.eraseOp(op);
     return success();
   }

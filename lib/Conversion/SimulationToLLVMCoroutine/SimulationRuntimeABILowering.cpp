@@ -248,10 +248,8 @@ void declareNativeRuntimeABI(ModuleOp module) {
     declareNativeRuntime(module, entry);
   declareNativeRuntimes(module, {Entry::ReferencePathAssocCreate,
                                  Entry::ObjectShallowCopy,
-                                 Entry::ObjectRead,
                                  Entry::ObjectWrite,
                                  Entry::ObjectBitsInsert,
-                                 Entry::ObjectReadPlanes,
                                  Entry::ObjectWritePlanes,
                                  Entry::ObjectFieldLoad,
                                  Entry::ObjectFieldStore,

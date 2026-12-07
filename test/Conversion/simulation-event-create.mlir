@@ -41,8 +41,18 @@ module attributes {
 // NATIVE-DAG: llvm.func @talos_rt_v1_scheduler_event_create
 // NATIVE-LABEL: llvm.func @process
 // NATIVE: llvm.call @talos_rt_v1_scheduler_event_create
+// NATIVE: %[[EVENT:.*]] = llvm.load %{{.*}} {alignment = 8 : i64} : !llvm.ptr -> i64
+// The store calls the runtime only when it changes the field.
+// NATIVE: %[[OLD:.*]] = llvm.load %{{.*}} {alignment = 8 : i64} : !llvm.ptr -> i64
+// NATIVE-NEXT: %[[SAME:.*]] = llvm.icmp "eq" %[[OLD]], %[[EVENT]] : i64
+// NATIVE-NEXT: llvm.cond_br %[[SAME]], ^[[RESUME:bb[0-9]+]], ^[[WRITE:bb[0-9]+]]
+// NATIVE: ^[[WRITE]]:
 // NATIVE: llvm.call @talos_rt_v1_object_write
-// NATIVE: llvm.call @talos_rt_v1_object_read
+// NATIVE: ^[[RESUME]]:
+// The load reads the field in place.
+// NATIVE-NOT: llvm.call @talos_rt_v1_object_read
+// NATIVE: %[[LOADED:.*]] = llvm.load %{{.*}} {alignment = 8 : i64} : !llvm.ptr -> i64
+// NATIVE-NEXT: llvm.icmp "eq" %[[EVENT]], %[[LOADED]] : i64
 
 // BYTECODE: runtime.bytecode_image = array<i8: 79, 66, 66, 67, 68, 83, 49, 0
 // BYTECODE: simulation.class.field @Holder_event of @Holder at 0 offset 8 : !simulation.event

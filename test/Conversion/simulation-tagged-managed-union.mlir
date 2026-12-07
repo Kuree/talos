@@ -76,22 +76,27 @@ module attributes {
 
 // The disjoint payload places the i32 arm at bit 64 and the two-bit tag at
 // bit 128. The native lowering therefore shifts that arm while the managed
-// class field transfers the 130-bit value's 17-byte store representation.
+// class field holds the 130-bit value's 17-byte store representation. A load
+// reads it in place. A value wider than 128 bits is compared with the field by
+// the runtime, so each store calls it.
 // NATIVE-LABEL: llvm.func @root(
 // NATIVE: llvm.call @talos_rt_v1_object_allocate
 // NATIVE: llvm.call @talos_rt_v1_object_allocate
 // NATIVE: llvm.call @talos_rt_v1_gc_safepoint
+// NATIVE-NOT: llvm.icmp "eq" {{.*}} : i130
 // NATIVE: %[[STORE_SIZE:.*]] = llvm.mlir.constant(17 : i64)
 // NATIVE-NEXT: %{{.*}} = llvm.call @talos_rt_v1_object_write({{.*}}, %[[STORE_SIZE]])
-// NATIVE: %[[LOAD_SIZE:.*]] = llvm.mlir.constant(17 : i64)
-// NATIVE-NEXT: %{{.*}} = llvm.call @talos_rt_v1_object_read({{.*}}, %[[LOAD_SIZE]])
-// NATIVE: llvm.lshr
+// NATIVE-NOT: llvm.call @talos_rt_v1_object_read
+// NATIVE: %[[LOADED:.*]] = llvm.load %{{.*}} {alignment = 8 : i64} : !llvm.ptr -> i130
+// NATIVE: llvm.lshr %[[LOADED]]
 // NATIVE: %[[ARM_OFFSET:.*]] = llvm.mlir.constant(64 : i130)
-// NATIVE-NEXT: %[[SHIFTED_BITS:.*]] = llvm.lshr %{{.*}}, %[[ARM_OFFSET]] : i130
+// NATIVE-NEXT: %[[SHIFTED_BITS:.*]] = llvm.lshr %[[LOADED]], %[[ARM_OFFSET]] : i130
 // NATIVE-NEXT: %{{.*}} = llvm.trunc %[[SHIFTED_BITS]] : i130 to i32
 // NATIVE: llvm.shl
+// NATIVE-NOT: llvm.icmp "eq" {{.*}} : i130
 // NATIVE: %[[SECOND_STORE_SIZE:.*]] = llvm.mlir.constant(17 : i64)
 // NATIVE-NEXT: %{{.*}} = llvm.call @talos_rt_v1_object_write({{.*}}, %[[SECOND_STORE_SIZE]])
+// NATIVE-NOT: llvm.call @talos_rt_v1_object_read
 // NATIVE-NOT: simulation.union
 
 // The bytecode encoder accepts the same managed class field and materializes
