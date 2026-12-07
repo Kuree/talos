@@ -1,0 +1,23 @@
+# REQUIRES: upf
+# XFAIL: *
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -emit-slang %t/design.sv -o %t/out.mlir
+
+# Input and self-located isolation are parked for 0.4.0.
+# IEEE 1801-2018 6.45 (upf.txt:10093-10097,10132-10136) permits this.
+# Current error: initial isolation support requires -applies_to outputs -location parent.
+
+#--- design.sv
+module leaf(input logic d, output wire q);
+  assign q = d;
+endmodule
+module top;
+  logic iso = 0;
+  wire q;
+  leaf dut(1'b1, q);
+endmodule
+
+#--- design.upf
+create_power_domain PD -elements dut
+set_isolation ISO -domain PD -applies_to inputs -location self \
+    -isolation_signal iso -clamp_value 0
