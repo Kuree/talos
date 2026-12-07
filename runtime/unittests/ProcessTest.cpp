@@ -1939,6 +1939,52 @@ TEST(Scheduler, ScheduledFramesStayRootedBeforeTheirFirstActivation) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, DestroyingFramesInAnyOrderKeepsTheOthersTraced) {
+  // Unregistering a frame moves the last registered frame into its place;
+  // every frame still registered stays traced, whichever goes first.
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  talos_rt_gc_lane_v1 *lane = nullptr;
+  ASSERT_EQ(talos_rt_v1_gc_lane_create(context, &lane), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_lane_enter(lane), TALOS_RT_OK);
+  SchedulerFixture fixture(20);
+  fixture.fields[0] = {
+      TALOS_RT_FRAME_CAPTURE, TALOS_RT_FRAME_MANAGED_ROOT, 0, 8, 8, 0};
+  fixture.layout.checksum = checksum(fixture.layout);
+
+  std::array<talos_rt_process_instance_v1 *, 3> frames{};
+  std::array<talos_rt_string_v1, 3> ids{};
+  for (size_t index = 0; index != frames.size(); ++index) {
+    talos_rt_string_v1 text = 0;
+    ASSERT_EQ(talos_rt_v1_string_create(lane, "frame argument", 14, &text),
+              TALOS_RT_OK);
+    ids[index] = text;
+    ASSERT_EQ(talos_rt_v1_process_instance_create_for_context(
+                  context, &fixture.descriptor, &frames[index]),
+              TALOS_RT_OK);
+    std::memcpy(frames[index]->frame, &text, sizeof(text));
+  }
+  auto traced = [&](size_t index) {
+    char inlineBytes[8]{};
+    const char *bytes = nullptr;
+    uint64_t size = 0;
+    return talos_rt_v1_string_view(ids[index], inlineBytes, &bytes, &size) ==
+           TALOS_RT_OK;
+  };
+  for (size_t index : {0u, 2u, 1u}) {
+    ASSERT_EQ(talos_rt_v1_process_instance_destroy(frames[index]), TALOS_RT_OK);
+    frames[index] = nullptr;
+    ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+    for (size_t other = 0; other != frames.size(); ++other)
+      EXPECT_EQ(traced(other), frames[other] != nullptr) << other;
+  }
+  EXPECT_TRUE(context->managedRootProcesses.empty());
+
+  EXPECT_EQ(talos_rt_v1_gc_lane_leave(lane), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_gc_lane_destroy(lane), TALOS_RT_OK);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, InstancesOutlivingTheirContextForgetIt) {
   // A host may keep an instance it created for a context past the context's
   // destruction; destroying the instance afterwards must not touch the freed

@@ -178,6 +178,8 @@ struct ProcessAllocationMetadata {
   // The context tracing this frame's managed fields, set only for a frame
   // that has them (frameRoots == 2).
   talos_rt_context *managedRootContext = nullptr;
+  // This instance's position in that context's managedRootProcesses.
+  size_t managedRootIndex = 0;
   // Whether the frame layout has managed fields: 0 not checked yet, 1 none,
   // 2 some. A property of the descriptor, cached on first registration.
   uint8_t frameRoots = 0;
@@ -247,10 +249,10 @@ registerManagedFrameRoots(talos_rt_process_instance_v1 *instance,
   if (metadata->frameRoots == 1)
     return TALOS_RT_OK;
   ContextMutexLock lock(context);
-  if (std::find(context->managedRootProcesses.begin(),
-                context->managedRootProcesses.end(),
-                instance) != context->managedRootProcesses.end())
-    return TALOS_RT_INVALID_LIFECYCLE;
+  // Only this function adds an instance, and it records the context, which
+  // unregistering and detaching clear with the entry: an instance without a
+  // context is not listed.
+  metadata->managedRootIndex = context->managedRootProcesses.size();
   context->managedRootProcesses.push_back(instance);
   metadata->managedRootContext = context;
   return TALOS_RT_OK;
@@ -403,10 +405,17 @@ void unregisterManagedFrameRoots(talos_rt_process_instance_v1 *instance) {
     return;
   talos_rt_context *context = metadata->managedRootContext;
   ContextMutexLock lock(context);
-  auto found = std::find(context->managedRootProcesses.begin(),
-                         context->managedRootProcesses.end(), instance);
-  if (found != context->managedRootProcesses.end())
-    context->managedRootProcesses.erase(found);
+  // The tracing order of frames is immaterial: move the last entry into
+  // this one's place.
+  auto &roots = context->managedRootProcesses;
+  size_t index = metadata->managedRootIndex;
+  if (index >= roots.size() || roots[index] != instance)
+    index = std::find(roots.begin(), roots.end(), instance) - roots.begin();
+  if (index != roots.size()) {
+    roots[index] = roots.back();
+    processMetadata(roots[index])->managedRootIndex = index;
+    roots.pop_back();
+  }
   metadata->managedRootContext = nullptr;
 }
 
