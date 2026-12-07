@@ -1,0 +1,2 @@
+# RUN: talos --execution-tier=bytecode %S/random-struct-dynamic-member.sv -o %t
+# RUN: %t | FileCheck %S/random-struct-dynamic-member.sv

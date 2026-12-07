@@ -616,6 +616,10 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   auto loadProperty = [&](const Property &property) -> FailureOr<Value> {
     return loadCapturedLValue(captureProperty(property), location);
   };
+  auto loadContainerProperty = [&](const Property &property) {
+    return property.storagePath ? loadProperty(property)
+                                : loadReference(property.reference, location);
+  };
   auto storeProperty = [&](const Property &property,
                            Value value) -> LogicalResult {
     auto destination = captureProperty(property);
@@ -695,7 +699,10 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         }
         selected = sim::getAggregateElementType(selected, ordinal);
       }
-      if (selected != type) {
+      Type selectedTarget = isContainerSize     ? containerSize.getType()
+                            : containerElements ? containerElements.getType()
+                                                : type;
+      if (selected != selectedTarget) {
         emitError(location)
             << "random structure member path type is inconsistent";
         return failure();
@@ -737,9 +744,9 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         emitError(location) << "randomized class field has no owning object";
         return failure();
       }
-      Type referencedType = isContainerSize     ? containerSize.getType()
+      Type referencedType = storagePath         ? storageType
+                            : isContainerSize   ? containerSize.getType()
                             : containerElements ? containerElements.getType()
-                            : storagePath       ? storageType
                                                 : type;
       Type referenceType = sim::ManagedRefType::get(
           function.getContext(), referencedType, ownerType.getClassName());
@@ -747,9 +754,9 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                                   referenceType, owner, field);
     } else {
       reference = lvalues.lookup(referencePath.getValue());
-      Type referencedType = isContainerSize     ? containerSize.getType()
+      Type referencedType = storagePath         ? storageType
+                            : isContainerSize   ? containerSize.getType()
                             : containerElements ? containerElements.getType()
-                            : storagePath       ? storageType
                                                 : type;
       if (!reference || getReferenceElementType(reference) != referencedType) {
         emitError(location)
@@ -1001,6 +1008,7 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     SmallVector<ObjectPathElement> nestedObjectPath;
     bool inertClassHandles;
     FlatSymbolRefAttr nestedObjectRootField;
+    std::optional<unsigned> memberSizeProperty = std::nullopt;
   };
   SmallVector<ContainerProperty> plannedContainers;
   for (auto property :
@@ -1069,6 +1077,41 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
          nested ? Type(nested.getConcrete()) : Type{}, field,
          nested ? nested.getOuterModeIndex() : 0, nestedModeField,
          std::move(nestedObjectPath), inertClassHandles, nestedObjectField});
+  }
+  // An unconstrained container member randomizes the elements of its
+  // existing value (18.4, lrm-2023.txt:34401–34405). Its size property is
+  // state when the plan carries no size constraint or element shadow.
+  for (auto [index, property] : llvm::enumerate(planned)) {
+    if (!property.storagePath || !property.isContainerSize ||
+        property.hasUnconditionalSizeConstraint ||
+        property.sizeConstraintMask ||
+        llvm::any_of(planned, [&](const Property &elements) {
+          return elements.isContainerElements &&
+                 elements.sizePropertyIndex == index;
+        }))
+      continue;
+    Type elementType =
+        TypeSwitch<Type, Type>(property.containerType)
+            .Case<sim::DynamicArrayType, sim::QueueType>(
+                [](auto container) { return container.getElementType(); });
+    auto width = sim::getPackedWidth(elementType);
+    if (!width)
+      return emitError(location) << "random dynamic structure member must have "
+                                    "packed integral elements";
+    plannedContainers.push_back({property.containerType,
+                                 elementType,
+                                 *width,
+                                 property.modeIndex,
+                                 property.reference,
+                                 {},
+                                 {},
+                                 {},
+                                 0,
+                                 {},
+                                 {},
+                                 false,
+                                 {},
+                                 static_cast<unsigned>(index)});
   }
   SmallVector<bool> containerNeedsIdentity(plannedContainers.size(), false);
   auto sameContainerOccurrence = [](const ContainerProperty &left,
@@ -2306,7 +2349,7 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       }
       if (!property.isContainerSize && !property.isContainerElements)
         return loadProperty(property);
-      FailureOr<Value> container = loadReference(property.reference, location);
+      FailureOr<Value> container = loadContainerProperty(property);
       if (failed(container))
         return failure();
       if (property.isContainerElements)
@@ -12886,8 +12929,7 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         return failure();
       }
     } else if (property.isContainerSize) {
-      FailureOr<Value> oldContainer =
-          loadReference(property.reference, location);
+      FailureOr<Value> oldContainer = loadContainerProperty(property);
       if (succeeded(oldContainer))
         oldContainer = ensureSequentialContainer(*oldContainer, location);
       FailureOr<Value> scalarSize = toPackedScalar(candidate, location);
@@ -12905,7 +12947,10 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       // tracking, which excludes variables written by this statement.
       if (scopeRandomize)
         recordImplicitWrite(property.reference);
-      if (isa<sim::ManagedRefType>(property.reference.getType()))
+      if (property.storagePath) {
+        if (failed(storeProperty(property, resized)))
+          return failure();
+      } else if (isa<sim::ManagedRefType>(property.reference.getType()))
         sim::SimManagedStoreOp::create(builder, location, resized,
                                        property.reference);
       else if (isa<sim::RefType>(property.reference.getType()))
@@ -12914,7 +12959,7 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       else if (failed(storeReference(property.reference, resized, location)))
         return failure();
     } else if (property.isContainerElements) {
-      FailureOr<Value> container = loadReference(property.reference, location);
+      FailureOr<Value> container = loadContainerProperty(property);
       if (failed(container))
         return failure();
       storeContainerElements(property, *container, candidate);
@@ -13141,8 +13186,16 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       cf::CondBranchOp::create(builder, location, enabled, entryBlock,
                                ValueRange{}, nextProperty, ValueRange{});
       setCurrent(entryBlock);
-      container = sim::SimManagedLoadOp::create(
-          builder, location, property.type, property.reference);
+      if (property.memberSizeProperty) {
+        auto member =
+            loadContainerProperty(planned[*property.memberSizeProperty]);
+        if (failed(member))
+          return failure();
+        container = *member;
+      } else {
+        container = sim::SimManagedLoadOp::create(
+            builder, location, property.type, property.reference);
+      }
     }
     auto randomElement = [&, &property =
                                  property](Value &state) -> FailureOr<Value> {

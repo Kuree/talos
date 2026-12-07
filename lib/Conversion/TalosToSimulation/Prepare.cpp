@@ -8023,8 +8023,18 @@ void TalosSimPreparePass::runOnOperation() {
                      structMembers.getAsRange<sim::RandomStructMemberAttr>())) {
               Type memberType = member.getType();
               Type semanticType = member.getSemanticType();
-              auto width = getRandomPropertyWidth(memberType);
+              Type containerType =
+                  isa<sim::DynamicArrayType, sim::QueueType>(memberType)
+                      ? memberType
+                      : Type{};
               bool randc = member.getIsRandC();
+              if (containerType && !randc) {
+                memberType = builder.getI32Type();
+                semanticType = semantic::IntegralType::get(
+                    context, 32, true, false, 31, 0,
+                    semantic::SVIntegralFlavor::Int);
+              }
+              auto width = getRandomPropertyWidth(memberType);
               auto cyclicWidth = sim::getPackedWidth(memberType);
               if (auto layout = getFixedRandomArrayLayout(memberType))
                 cyclicWidth = layout->elementWidth;
@@ -8040,9 +8050,15 @@ void TalosSimPreparePass::runOnOperation() {
                 continue;
               }
               SmallVector<RandomSubdomain> domains;
-              if (failed(
-                      collectRandomSubdomains(semanticType, 0, domains,
-                                              getSemanticLocation(property)))) {
+              if (containerType) {
+                RandomSubdomain nonnegative;
+                nonnegative.offset = 31;
+                nonnegative.width = 1;
+                nonnegative.patterns.push_back({APInt(1, 1), APInt(1, 0)});
+                domains.push_back(std::move(nonnegative));
+              } else if (failed(collectRandomSubdomains(
+                             semanticType, 0, domains,
+                             getSemanticLocation(property)))) {
                 invalid = true;
                 continue;
               }
@@ -8068,8 +8084,8 @@ void TalosSimPreparePass::runOnOperation() {
                    memberType,
                    *width,
                    memberMode,
-                   false,
-                   {},
+                   static_cast<bool>(containerType),
+                   containerType,
                    0,
                    false,
                    {},
@@ -9412,6 +9428,46 @@ void TalosSimPreparePass::runOnOperation() {
     auto evaluateConstant = [&](Operation *expression) {
       return evaluateRandomConstantOperand(expression, referencedConstant);
     };
+    std::function<Operation *(Operation *, SmallVectorImpl<int64_t> &,
+                              Operation *&)>
+        getStructureStoragePath = [&](Operation *expression,
+                                      SmallVectorImpl<int64_t> &path,
+                                      Operation *&container) -> Operation * {
+      if (isa<semantic::SVMemberAccessExpressionOp>(expression)) {
+        auto operands = getChildren(expression);
+        auto sourceType =
+            operands.size() == 1
+                ? operands.front()->getAttrOfType<TypeAttr>("semantic_type")
+                : TypeAttr{};
+        auto structure =
+            sourceType
+                ? dyn_cast<semantic::SourceAggregateType>(sourceType.getValue())
+                : semantic::SourceAggregateType{};
+        if (structure && !structure.getIsPacked() && !structure.getIsUnion()) {
+          auto ordinal =
+              expression->getAttrOfType<IntegerAttr>("field_ordinal");
+          if (!ordinal || ordinal.getValue().isNegative() ||
+              ordinal.getValue().getActiveBits() > 31)
+            return nullptr;
+          Operation *source =
+              getStructureStoragePath(operands.front(), path, container);
+          if (!source)
+            return nullptr;
+          path.push_back(ordinal.getInt());
+          return source;
+        }
+      }
+      auto reference =
+          expression->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+      auto symbol = reference
+                        ? semanticSymbols.find(reference.getLeafReference())
+                        : semanticSymbols.end();
+      if (symbol == semanticSymbols.end() ||
+          !isa<semantic::SVClassPropertySymbolOp>(symbol->second))
+        return nullptr;
+      container = expression;
+      return symbol->second;
+    };
     for (unsigned sizeIndex = 0, sizeCount = properties.size();
          sizeIndex != sizeCount; ++sizeIndex) {
       if (!properties[sizeIndex].isContainerSize ||
@@ -9428,16 +9484,26 @@ void TalosSimPreparePass::runOnOperation() {
                                             size.nestedObjectPath)
                      : !size.nestedObjectField;
       };
+      auto matchesContainerReference = [&](Operation *operand) {
+        if (size.storagePath) {
+          SmallVector<int64_t> path;
+          Operation *base = nullptr;
+          return getStructureStoragePath(operand, path, base) == size.source &&
+                 llvm::equal(path, size.storagePath.asArrayRef());
+        }
+        auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(operand);
+        auto reference =
+            named ? named->getAttrOfType<SymbolRefAttr>("referenced_symbol")
+                  : SymbolRefAttr{};
+        return reference && reference.getLeafReference() == symbol;
+      };
       auto isSizeCall = [&](Operation *expression) {
         auto call = dyn_cast_or_null<semantic::SVCallExpressionOp>(expression);
         if (!call || !call.getIsSystemCall() || call.getCalleeName() != "size")
           return false;
-        SmallVector<Operation *> operands = getChildren(call);
-        auto reference = operands.size() == 1
-                             ? operands.front()->getAttrOfType<SymbolRefAttr>(
-                                   "referenced_symbol")
-                             : SymbolRefAttr{};
-        return reference && reference.getLeafReference() == symbol;
+        auto operands = getChildren(call);
+        return operands.size() == 1 &&
+               matchesContainerReference(operands.front());
       };
       SmallVector<Operation *> elementReferences;
       SmallVector<Operation *> activeRoots;
@@ -9446,26 +9512,33 @@ void TalosSimPreparePass::runOnOperation() {
       for (Operation *root : constraintRoots) {
         if (!ownsRoot(root))
           continue;
-        root->walk([&](semantic::SVNamedValueExpressionOp reference) {
-          auto referenced =
-              reference->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-          if (!referenced || referenced.getLeafReference() != symbol)
+        root->walk([&](Operation *reference) {
+          if (!matchesContainerReference(reference))
             return;
           Operation *parent = reference->getParentOp();
           if (isSizeCall(parent)) {
             if (!sizeCall)
               sizeCall = parent;
+            if (size.storagePath) {
+              auto block = sim::get<sim::metadata::RandomConstraintBlock>(root);
+              if (block && block.getValue().getActiveBits() <= 6)
+                size.sizeConstraintMask |= uint64_t{1}
+                                           << block.getValue().getZExtValue();
+              else if (!block)
+                size.hasUnconditionalSizeConstraint = true;
+            }
             return;
           }
           auto reduction = dyn_cast<semantic::SVCallExpressionOp>(parent);
           bool isReduction =
               reduction && reduction.getIsSystemCall() &&
               isRandomArrayReductionMethod(reduction.getCalleeName()) &&
-              getChildren(parent).back() == reference.getOperation();
-          if (!isReduction && !isa<semantic::SVUniquenessConstraintOp>(parent) &&
+              getChildren(parent).back() == reference;
+          if (!isReduction &&
+              !isa<semantic::SVUniquenessConstraintOp>(parent) &&
               (!isa<semantic::SVElementSelectExpressionOp,
                     semantic::SVForeachConstraintOp>(parent) ||
-               getChildren(parent).front() != reference.getOperation())) {
+               getChildren(parent).front() != reference)) {
             emitError(getSemanticLocation(reference))
                 << "constraints read a random dynamic array or queue only "
                    "through size(), element selects, foreach, array reduction "
@@ -9488,9 +9561,12 @@ void TalosSimPreparePass::runOnOperation() {
         invalid = true;
         continue;
       }
-      if (elementReferences.empty())
+      // A member without size or element constraints keeps its existing
+      // extent. Lowering randomizes those elements through its member path.
+      if (elementReferences.empty() && (!size.storagePath || !sizeCall))
         continue;
-      Location location = getSemanticLocation(elementReferences.front());
+      Location location = getSemanticLocation(
+          elementReferences.empty() ? size.source : elementReferences.front());
       // size() is never negative, so it keeps its value through any
       // conversion at least as wide.
       auto isSizeOperand = [&](Operation *operand) {
@@ -9523,11 +9599,18 @@ void TalosSimPreparePass::runOnOperation() {
       // shadow; every read of it is invalid.
       uint64_t count =
           bound->isStrictlyPositive() ? bound->getZExtValue() : uint64_t{1};
-      auto containerType =
-          elementReferences.front()->getAttrOfType<TypeAttr>("semantic_type");
+      TypeAttr referenceType =
+          elementReferences.empty()
+              ? TypeAttr{}
+              : elementReferences.front()->getAttrOfType<TypeAttr>(
+                    "semantic_type");
+      Type semanticContainer = size.storagePath
+                                   ? size.structMember.getSemanticType()
+                               : referenceType ? referenceType.getValue()
+                                               : Type{};
       Type semanticElement =
-          containerType
-              ? TypeSwitch<Type, Type>(containerType.getValue())
+          semanticContainer
+              ? TypeSwitch<Type, Type>(semanticContainer)
                     .Case<semantic::DynArrayType, semantic::QueueType>(
                         [](auto container) {
                           return container.getElementType();
@@ -9545,10 +9628,16 @@ void TalosSimPreparePass::runOnOperation() {
       for (Operation *reference : elementReferences) {
         reference->setAttr("semantic_type", shadowType);
         containerShadows[reference] = {count, sizeCall};
+        if (auto referenced =
+                reference->getAttrOfType<SymbolRefAttr>("referenced_symbol"))
+          shadowedContainers.insert(referenced.getLeafReference());
       }
       shadowedContainers.insert(symbol);
       FailureOr<Type> type =
-          getNormalizedSemanticType(elementReferences.front());
+          elementReferences.empty()
+              ? normalizeSemanticType(shadowType.getValue(), location,
+                                      size.source)
+              : getNormalizedSemanticType(elementReferences.front());
       auto array = succeeded(type) ? dyn_cast<sim::UnpackedArrayType>(*type)
                                    : sim::UnpackedArrayType{};
       std::optional<unsigned> width =
@@ -9566,8 +9655,10 @@ void TalosSimPreparePass::runOnOperation() {
         invalid = true;
         continue;
       }
+      properties[sizeIndex].sizeConstraintMask = size.sizeConstraintMask;
+      properties[sizeIndex].hasUnconditionalSizeConstraint =
+          size.hasUnconditionalSizeConstraint;
       RandomProperty elements = std::move(size);
-      elements.referencePath = {};
       elements.type = array;
       elements.width = *width;
       elements.isContainerSize = false;
@@ -9631,7 +9722,8 @@ void TalosSimPreparePass::runOnOperation() {
             auto referenced =
                 reference->getAttrOfType<SymbolRefAttr>("referenced_symbol");
             auto type = reference->getAttrOfType<TypeAttr>("semantic_type");
-            return isa<semantic::SVNamedValueExpressionOp>(reference) &&
+            return isa<semantic::SVNamedValueExpressionOp,
+                       semantic::SVMemberAccessExpressionOp>(reference) &&
                    referenced && type &&
                    isa<semantic::RangedUnpackedArrayType>(type.getValue()) &&
                    shadowedContainers.contains(referenced.getLeafReference());
@@ -9775,52 +9867,12 @@ void TalosSimPreparePass::runOnOperation() {
     // An unpacked structure contributes the leaves explicitly declared rand
     // or randc, rather than one packed solver variable for the entire value.
     // Ordinary members, including nonintegral members, remain state values.
-    std::function<Operation *(Operation *, SmallVectorImpl<int64_t> &,
-                              Operation *&)>
-        getStructureStoragePath = [&](Operation *expression,
-                                      SmallVectorImpl<int64_t> &path,
-                                      Operation *&container) -> Operation * {
-      if (isa<semantic::SVMemberAccessExpressionOp>(expression)) {
-        auto operands = getChildren(expression);
-        auto sourceType =
-            operands.size() == 1
-                ? operands.front()->getAttrOfType<TypeAttr>("semantic_type")
-                : TypeAttr{};
-        auto structure =
-            sourceType
-                ? dyn_cast<semantic::SourceAggregateType>(sourceType.getValue())
-                : semantic::SourceAggregateType{};
-        if (structure && !structure.getIsPacked() && !structure.getIsUnion()) {
-          auto ordinal =
-              expression->getAttrOfType<IntegerAttr>("field_ordinal");
-          if (!ordinal || ordinal.getValue().isNegative() ||
-              ordinal.getValue().getActiveBits() > 31)
-            return nullptr;
-          Operation *source =
-              getStructureStoragePath(operands.front(), path, container);
-          if (!source)
-            return nullptr;
-          path.push_back(ordinal.getInt());
-          return source;
-        }
-      }
-      auto reference =
-          expression->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-      auto symbol = reference
-                        ? semanticSymbols.find(reference.getLeafReference())
-                        : semanticSymbols.end();
-      if (symbol == semanticSymbols.end() ||
-          !isa<semantic::SVClassPropertySymbolOp>(symbol->second))
-        return nullptr;
-      container = expression;
-      return symbol->second;
-    };
     llvm::DenseMap<std::tuple<Operation *, ArrayAttr, Attribute>, unsigned>
         structureValueIndices;
     llvm::DenseMap<std::pair<Operation *, Attribute>, unsigned>
         staticStructureValueIndices;
     for (auto [index, property] : llvm::enumerate(properties))
-      if (property.storagePath) {
+      if (property.storagePath && !property.containerElementsOf) {
         structureValueIndices[{property.source,
                                getObjectFieldPath(property.nestedObjectField,
                                                   property.nestedObjectPath),
@@ -9846,7 +9898,7 @@ void TalosSimPreparePass::runOnOperation() {
                           semantic::SVVariableLifetime::Static) {
         auto found = staticStructureValueIndices.find({source, storage});
         return found != staticStructureValueIndices.end()
-                   ? std::optional<unsigned>(found->second)
+                   ? resolveContainerElements(expression, found->second)
                    : std::nullopt;
       }
       ArrayAttr owner = randomValueOwner
@@ -9860,7 +9912,7 @@ void TalosSimPreparePass::runOnOperation() {
       }
       auto found = structureValueIndices.find({source, owner, storage});
       return found != structureValueIndices.end()
-                 ? std::optional<unsigned>(found->second)
+                 ? resolveContainerElements(expression, found->second)
                  : std::nullopt;
     };
     auto getRandomValuePath = [&](Operation *expression)
@@ -10050,6 +10102,8 @@ void TalosSimPreparePass::runOnOperation() {
       SmallVector<Operation *> operands = getChildren(call);
       if (operands.size() != 1)
         return false;
+      if (auto member = getStructureMemberIndex(operands.front()))
+        return properties[*member].isContainerSize;
       auto reference =
           operands.front()->getAttrOfType<SymbolRefAttr>("referenced_symbol");
       auto symbol = reference
@@ -10409,10 +10463,17 @@ void TalosSimPreparePass::runOnOperation() {
           copyConstantSymbolValue(nested, symbol->second);
       });
       constraint->walk([&](Operation *nested) {
-        if (!sim::has<sim::metadata::RandomFunctionState>(nested))
-          if (auto index = getStructureMemberIndex(nested))
+        if (!sim::has<sim::metadata::RandomFunctionState>(nested)) {
+          if (auto index = getStructureMemberIndex(nested)) {
+            Operation *target = properties[*index].isContainerSize
+                                    ? nested->getParentOp()
+                                    : nested;
             sim::set<sim::metadata::RandomVariable>(
-                nested, builder.getI32IntegerAttr(*index));
+                target, builder.getI32IntegerAttr(*index));
+            if (target != nested)
+              return;
+          }
+        }
         if (sim::has<sim::metadata::RandomVariable>(nested))
           return;
         if (!isa<semantic::SVMemberAccessExpressionOp,
