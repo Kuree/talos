@@ -737,17 +737,18 @@ public:
                   ConversionPatternRewriter &rewriter) const override {
     Location location = operation.getLoc();
     Value context = loadCurrentRuntimeContext(rewriter, location);
+    auto entry = operation.getAction() >= sim::AssertionControlAction::UPFResume
+                     ? NativeRuntimeEntry::UPFAssertionControl
+                     : NativeRuntimeEntry::AssertionControl;
+    Value action = llvmConstant(rewriter, location, rewriter.getI32Type(),
+                                static_cast<uint32_t>(operation.getAction()));
+    Value id = llvmConstant(rewriter, location, rewriter.getI64Type(),
+                            operation.getAssertionId());
     Value status =
         LLVM::CallOp::create(
             rewriter, location, TypeRange{rewriter.getI32Type()},
-            getNativeRuntimeCallee(rewriter.getContext(),
-                                   NativeRuntimeEntry::AssertionControl),
-            ValueRange{
-                context,
-                llvmConstant(rewriter, location, rewriter.getI32Type(),
-                             static_cast<uint32_t>(operation.getAction())),
-                llvmConstant(rewriter, location, rewriter.getI64Type(),
-                             operation.getAssertionId())})
+            getNativeRuntimeCallee(rewriter.getContext(), entry),
+            ValueRange{context, action, id})
             .getResult();
     reportRuntimeControlStatus(rewriter, location, context, status);
     rewriter.eraseOp(operation);

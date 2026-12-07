@@ -1455,6 +1455,153 @@ struct Session {
     }
     return true;
   }
+  int assertionControl(Tcl_Size objc, Tcl_Obj *const objv[]) {
+    if (top.empty())
+      return error("UPF requires a unique elaborated design top");
+    // IEEE 1801-2018 6.55 (upf.txt:12146–12175,12236–12237) allows
+    // an optional Boolean value for -transitive and one activation source.
+    Options opts;
+    bool transitive = true;
+    for (Tcl_Size index = 1; index < objc; ++index) {
+      StringRef option = Tcl_GetString(objv[index]);
+      if (option == "-transitive") {
+        if (!opts.emplace(option.str(), objv[index]).second)
+          return error("duplicate UPF option " + option);
+        if (index + 1 < objc &&
+            !StringRef(Tcl_GetString(objv[index + 1])).starts_with('-')) {
+          int flag;
+          if (Tcl_GetBooleanFromObj(interp, objv[++index], &flag) != TCL_OK)
+            return TCL_ERROR;
+          transitive = flag;
+        }
+        continue;
+      }
+      if (!llvm::is_contained(
+              ArrayRef<StringRef>{"-elements", "-exclude_elements", "-domain",
+                                  "-model", "-controlling_domain",
+                                  "-control_expr", "-type"},
+              option))
+        return error("unsupported sim_assertion_control option: " + option);
+      if (++index == objc)
+        return error("missing value for " + option);
+      if (!opts.emplace(option.str(), objv[index]).second)
+        return error("duplicate UPF option " + option);
+    }
+    if (opts.count("-controlling_domain") && opts.count("-control_expr"))
+      return error("specify either -controlling_domain or -control_expr");
+    StringRef kind = opts.count("-type") ? value(opts, "-type") : "reset";
+    if (kind != "reset" && kind != "suspend" && kind != "kill")
+      return error("assertion control type must be reset, suspend, or kill");
+
+    SmallVector<std::string> scopes;
+    if (opts.count("-model")) {
+      // IEEE 1801-2018 5.8 (upf.txt:4514–4523) applies model-relative
+      // rules across occurrences. Searches from outside the model stop at
+      // leaf cells, including instances without descendants (upf.txt:1024).
+      StringRef name = value(opts, "-model");
+      bool atModelTop = model(scope) == name;
+      llvm::StringSet<> parents;
+      if (!atModelTop)
+        for (const auto &[path, object] : objects)
+          if (isa<slangir::InstanceSymbolOp>(object))
+            if (auto owner =
+                    object->getParentOfType<slangir::InstanceSymbolOp>())
+              if (auto ownerPath = owner.getHierarchicalName())
+                parents.insert(*ownerPath);
+      bool knownModel = false;
+      for (const auto &[path, object] : objects) {
+        if (!isa<slangir::InstanceSymbolOp>(object) || model(path) != name)
+          continue;
+        knownModel = true;
+        if (atModelTop ? !attributes->boundary(path, top, false, true).empty()
+                       : (!upf::isWithinPath(path, top) ||
+                          !parents.contains(path) ||
+                          attributes->insideLeaf(path, top, true)))
+          continue;
+        scopes.push_back(path);
+      }
+      if (!knownModel)
+        return error("unknown assertion control model: " + name);
+    } else {
+      scopes.push_back(scope);
+    }
+
+    auto location = declarationLocation();
+    std::string previousScope = scope, previousTop = top;
+    auto restore = llvm::scope_exit([&] {
+      scope = previousScope;
+      top = previousTop;
+    });
+    OpBuilder builder(module.getBodyRegion());
+    builder.setInsertionPointToEnd(module.getBody());
+    for (const auto &targetScope : scopes) {
+      scope = targetScope;
+      if (opts.count("-model"))
+        top = scope;
+      auto selectors = [&](StringRef option) -> FailureOr<ArrayAttr> {
+        auto found = opts.find(option.str());
+        if (found == opts.end())
+          return ArrayAttr{};
+        std::vector<std::string> names;
+        if (!list(found->second, names))
+          return failure();
+        SmallVector<Attribute> paths;
+        for (const auto &name : names) {
+          std::string path = queries.resolve(name, scope, top);
+          if (path.empty())
+            path = resolve(name);
+          if (!accessScope(path))
+            return failure();
+          paths.push_back(builder.getStringAttr(path));
+        }
+        return builder.getArrayAttr(paths);
+      };
+      auto selected = selectors("-elements");
+      auto excluded = selectors("-exclude_elements");
+      if (failed(selected) || failed(excluded))
+        return TCL_ERROR;
+      auto domainRef =
+          [&](StringRef option) -> FailureOr<FlatSymbolRefAttr> {
+        if (!opts.count(option.str()))
+          return FlatSymbolRefAttr{};
+        auto found = domains.find(key(value(opts, option)));
+        if (found == domains.end() || found->second.composite ||
+            !accessScope(found->second.scope)) {
+          error("unknown assertion control power domain: " +
+                value(opts, option));
+          return failure();
+        }
+        return FlatSymbolRefAttr::get(module.getContext(), found->first);
+      };
+      auto domain = domainRef("-domain");
+      auto controlling = domainRef("-controlling_domain");
+      if (failed(domain) || failed(controlling))
+        return TCL_ERROR;
+
+      upf::ExpressionAttr condition;
+      if (opts.count("-control_expr")) {
+        auto parsed = parseUPFBooleanExpression(
+            value(opts, "-control_expr"), module.getContext(),
+            [&](StringRef path) -> FailureOr<upf::ExpressionTokenAttr> {
+              auto ref = reference(path);
+              if (failed(ref))
+                return failure();
+              return ref->token(module.getContext());
+            },
+            [&](const Twine &message) { error(message); });
+        if (failed(parsed))
+          return TCL_ERROR;
+        condition = *parsed;
+      }
+      upf::UPFAssertionControlOp::create(
+          builder, location, builder.getStringAttr(scope), *selected,
+          *excluded ? *excluded : builder.getArrayAttr({}), *domain,
+          *controlling, condition, builder.getStringAttr(kind),
+          builder.getBoolAttr(transitive), ArrayAttr{});
+    }
+    Tcl_ResetResult(interp);
+    return TCL_OK;
+  }
   int setRetentionElements(Tcl_Size objc, Tcl_Obj *const objv[]) {
     StringRef name = Tcl_GetString(objv[1]);
     if (!identifier(name) || !creationScope(scope))
@@ -2332,6 +2479,8 @@ struct Session {
   }
 
   int run(StringRef command, Tcl_Size objc, Tcl_Obj *const objv[]) {
+    if (command == "sim_assertion_control")
+      return assertionControl(objc, objv);
     Options opts;
     // IEEE 1801-2018 5.11: command failures are Tcl errors, so catch/proc
     // libraries observe the same error path as direct command invocations.
@@ -4050,6 +4199,7 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
                            "set_partial_on_translation",
                            "set_retention",
                            "set_retention_elements",
+                           "sim_assertion_control",
                            "set_design_attributes",
                            "set_port_attributes"})
     commands.push_back({&session, name});

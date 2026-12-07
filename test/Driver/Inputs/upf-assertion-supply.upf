@@ -1,0 +1,20 @@
+create_supply_net VDD
+create_supply_net VSS
+create_supply_set PRIMARY -function {power VDD} -function {ground VSS}
+create_power_domain PD -elements powered -supply {primary PRIMARY}
+sim_assertion_control -model checker_cell -elements check_value \
+  -control_expr {off} -type suspend
+sim_assertion_control -domain PD -elements check_supply \
+  -control_expr {1} -type kill
+sim_assertion_control -elements check_supply \
+  -controlling_domain PD -type suspend
+
+create_supply_net OUTER_VDD
+create_supply_net INNER_VDD
+create_supply_set OUTER_PRIMARY -function {power OUTER_VDD} \
+  -function {ground VSS}
+create_supply_set INNER_PRIMARY -function {power INNER_VDD} \
+  -function {ground VSS}
+create_power_domain OUTER -elements nested -supply {primary OUTER_PRIMARY}
+create_power_domain INNER -elements nested/inner -supply {primary INNER_PRIMARY}
+sim_assertion_control -elements nested/inner -type suspend

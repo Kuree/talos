@@ -49,6 +49,14 @@ def UPFExpressionAttr : UPFAttr<"Expression", "expression"> {
   let assemblyFormat = "`<` $tokens `>`";
   let genVerifyDecl = 1;
 }
+def UPFAssertionTargetAttr : UPFAttr<"AssertionTarget", "assertion_target"> {
+  let summary = "executable assertion identity and optional controlling domain";
+  let parameters = (ins "uint64_t":$id,
+      OptionalParameter<"::mlir::FlatSymbolRefAttr">:$domain);
+  let assemblyFormat = "`<` struct(params) `>`";
+}
+def UPFAssertionTargetArrayAttr
+    : TypedArrayAttrBase<UPFAssertionTargetAttr, "UPF assertion targets">;
 def UPFStateReferenceAttr : UPFAttr<"StateReference", "state_reference"> {
   let summary = "active power state of a resolved UPF object (1801 6.5.2)";
   let parameters = (ins "::mlir::FlatSymbolRefAttr":$object,

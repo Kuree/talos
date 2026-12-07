@@ -1229,11 +1229,15 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
     return emitIntrinsicRegisters(plan, kIntrinsicDeferredMature,
                                   {reg(plan, op.getTicket())},
                                   {reg(plan, op.getCurrent())});
-  if (auto op = dyn_cast<sim::SimAssertionControlOp>(operation))
+  if (auto op = dyn_cast<sim::SimAssertionControlOp>(operation)) {
+    bool upf = op.getAction() >= sim::AssertionControlAction::UPFResume;
+    uint32_t intrinsic = upf ? TALOS_RT_INTRINSIC_V1_UPF_ASSERTION_CONTROL
+                             : kIntrinsicAssertionControl;
     return emitIntrinsicRegisters(
-        plan, kIntrinsicAssertionControl,
+        plan, intrinsic,
         {emitU64Constant(plan, static_cast<uint64_t>(op.getAssertionId()))}, {},
         static_cast<uint32_t>(op.getAction()));
+  }
   if (auto op = dyn_cast<sim::SimAssertionControlDynamicOp>(operation))
     return emitIntrinsicRegisters(
         plan, kIntrinsicAssertionControl,

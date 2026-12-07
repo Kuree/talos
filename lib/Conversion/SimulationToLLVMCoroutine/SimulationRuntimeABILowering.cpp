@@ -29,17 +29,23 @@ void declareNativeRuntimeABI(ModuleOp module) {
        Entry::ObservedWriterGuardCached, Entry::StaticNbaSpecializationGuard});
   bool guardedVisibility = false;
   bool hasSDFLog = false;
+  bool hasUPFAssertionControl = false;
   bool hasNetDelayEvaluator = false;
   module.walk([&](Operation *op) {
     guardedVisibility |=
         schedule::has<schedule::Field::NbaGuardedPrivateInfluence>(op);
     hasSDFLog |= isa<sim::SimSDFAnnotationLogOp>(op);
+    if (auto control = dyn_cast<sim::SimAssertionControlOp>(op))
+      hasUPFAssertionControl |=
+          control.getAction() >= sim::AssertionControlAction::UPFResume;
     hasNetDelayEvaluator |= isa<sim::SimNetAttachDelayEvaluatorOp>(op);
   });
   if (guardedVisibility)
     declareNativeRuntime(module, Entry::StaticNbaSpecializationGuardWrite);
   if (hasSDFLog)
     declareNativeRuntime(module, Entry::SDFAnnotationLog);
+  if (hasUPFAssertionControl)
+    declareNativeRuntime(module, Entry::UPFAssertionControl);
   if (hasNetDelayEvaluator)
     declareNativeRuntime(module, Entry::NetAttachDelayEvaluator);
   declareNativeRuntimes(module, {Entry::SchedulerEvent,

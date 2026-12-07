@@ -26,6 +26,7 @@
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
+#include "talos/Dialect/UPF/UPFOps.h"
 
 #include "talos/Analysis/ClassDispatchAnalysis.h"
 #include "talos/Conversion/TalosToSimulation.h"
@@ -2498,6 +2499,108 @@ void TalosSimPreparePass::runOnOperation() {
         entry.id = target.getValue().getZExtValue();
     if (entry.id == 0)
       entry.id = nextAssertionID++;
+  }
+
+  if (!module.getOps<upf::UPFAssertionControlOp>().empty()) {
+    SymbolTableCollection symbols;
+    auto domains = module.getOps<upf::UPFDomainOp>();
+    auto owningDomain = [&](StringRef scope) {
+      upf::UPFDomainOp owner;
+      size_t mostSpecific = 0;
+      for (auto domain : domains) {
+        if (!domain.containsPath(scope))
+          continue;
+        auto extent = domain.getExtentAttr();
+        ArrayAttr roots = extent ? extent.getIncluded() : domain.getElements();
+        for (StringAttr root : roots.getAsRange<StringAttr>()) {
+          StringRef path = root.getValue();
+          if (path.size() > mostSpecific && upf::isWithinPath(scope, path)) {
+            mostSpecific = path.size();
+            owner = domain;
+          }
+        }
+      }
+      return owner;
+    };
+    // The assertion inventory uses IEEE 1800's mask for concurrent and
+    // immediate assertions, including observed and final deferred assertions.
+    constexpr uint32_t executableAssertionTypes = 15u;
+    for (auto control : module.getOps<upf::UPFAssertionControlOp>()) {
+      auto lookupDomain = [&](FlatSymbolRefAttr ref) {
+        return ref ? symbols.lookupNearestSymbolFrom<upf::UPFDomainOp>(
+                         control, ref)
+                   : upf::UPFDomainOp{};
+      };
+      auto domain = lookupDomain(control.getDomainAttr());
+      auto controlling = lookupDomain(control.getControllingDomainAttr());
+      if ((control.getDomainAttr() && !domain) ||
+          (control.getControllingDomainAttr() && !controlling)) {
+        control.emitOpError("references an unknown power domain");
+        invalid = true;
+        continue;
+      }
+      auto validate = [&](ArrayAttr selectors) {
+        if (!selectors)
+          return;
+        for (StringAttr selector : selectors.getAsRange<StringAttr>()) {
+          StringRef path = selector.getValue();
+          if (instanceScopeDepths.contains(path) ||
+              llvm::any_of(assertionInventory, [&](const auto &entry) {
+                return entry.id && entry.path == path;
+              }))
+            continue;
+          control.emitOpError("selector is not an instance or assertion: ")
+              << path;
+          invalid = true;
+        }
+      };
+      validate(control.getElementsAttr());
+      validate(control.getExcludedAttr());
+      // IEEE 1801-2018 6.55 (upf.txt:12184–12196,12211–12239)
+      // selects assertion identities, then assigns an activation condition.
+      SmallVector<Attribute> targets;
+      for (const auto &entry : assertionInventory) {
+        if (!entry.id || !(entry.assertionType & executableAssertionTypes))
+          continue;
+        auto matches = [&](StringRef path) {
+          return path == entry.path || path == entry.scope ||
+                 (control.getTransitive() &&
+                  upf::isWithinPath(entry.scope, path));
+        };
+        auto selected = [&](ArrayAttr paths) {
+          return llvm::any_of(paths.getAsRange<StringAttr>(),
+                              [&](StringAttr path) { return matches(path); });
+        };
+        auto elements = control.getElementsAttr();
+        if ((elements && !selected(elements)) ||
+            (!elements && !domain && !matches(control.getScope())) ||
+            selected(control.getExcludedAttr()) ||
+            (domain && !domain.containsPath(entry.scope)))
+          continue;
+
+        FlatSymbolRefAttr controllingDomain =
+            control.getControllingDomainAttr();
+        if (!control.getConditionAttr() && !controllingDomain) {
+          // IEEE 1801-2018 6.55 (upf.txt:12213–12215) uses the primary
+          // supply of the assertion's own domain. Assertions outside every
+          // domain have no primary supply to activate the default control.
+          auto owner = owningDomain(entry.scope);
+          if (!owner)
+            continue;
+          controllingDomain =
+              FlatSymbolRefAttr::get(context, owner.getSymName());
+        }
+        targets.push_back(upf::AssertionTargetAttr::get(
+            context, entry.id, controllingDomain));
+        sim::set<sim::metadata::AssertionControlTargetId>(
+            entry.operation, IntegerAttr::get(IntegerType::get(context, 64),
+                                              entry.id));
+        sim::mark<sim::metadata::AssertionControlled>(entry.operation);
+        if (control.getKind() != "suspend")
+          sim::mark<sim::metadata::AssertionKillControlled>(entry.operation);
+      }
+      control.setTargetsAttr(ArrayAttr::get(context, targets));
+    }
   }
 
   auto literalControlValue = [&](Operation *argument,

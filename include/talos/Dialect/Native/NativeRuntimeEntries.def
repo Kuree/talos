@@ -1444,4 +1444,7 @@ TALOS_NATIVE_RUNTIME(NetAttachDelayEvaluator,
                      talos_rt_v1_net_attach_delay_evaluator,
                      SIG(I32, Ptr, I64, I64), None)
 
+TALOS_NATIVE_RUNTIME(UPFAssertionControl, talos_rt_v1_upf_assertion_control,
+                     SIG(I32, Ptr, I32, I64), None)
+
 #undef TALOS_NATIVE_RUNTIME

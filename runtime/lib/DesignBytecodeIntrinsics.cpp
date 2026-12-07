@@ -4609,6 +4609,13 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       return TALOS_RT_INVALID_BYTECODE;
     return sentinel(0, talos_rt_v1_deferred_mature(context, *ticket));
   }
+  case TALOS_RT_INTRINSIC_V1_UPF_ASSERTION_CONTROL: {
+    auto assertionID = scalar(0);
+    if (!assertionID)
+      return TALOS_RT_INVALID_BYTECODE;
+    return talos_rt_v1_upf_assertion_control(context, signature.flags,
+                                             *assertionID);
+  }
   case TALOS_RT_INTRINSIC_V1_ASSERTION_CONTROL: {
     if (!context)
       return TALOS_RT_INVALID_ARGUMENT;

@@ -102,6 +102,18 @@ def UPFContextsOp : Op<UPFDialect, "contexts", []> {
   let assemblyFormat = "$roots attr-dict";
   let hasVerifier = 1;
 }
+def UPFAssertionControlOp : Op<UPFDialect, "assertion_control", []> {
+  let summary = "control an assertion as its UPF condition changes";
+  let arguments = (ins StrAttr:$scope,
+      OptionalAttr<StrArrayAttr>:$elements, StrArrayAttr:$excluded,
+      OptionalAttr<FlatSymbolRefAttr>:$domain,
+      OptionalAttr<FlatSymbolRefAttr>:$controlling_domain,
+      OptionalAttr<UPFExpressionAttr>:$condition,
+      StrAttr:$kind, BoolAttr:$transitive,
+      OptionalAttr<UPFAssertionTargetArrayAttr>:$targets);
+  let assemblyFormat = "$scope $kind prop-dict attr-dict";
+  let hasVerifier = 1;
+}
 def UPFHierarchyOp : Op<UPFDialect, "hierarchy", []> {
   let summary = "compiler-only HDL hierarchy for declarative UPF selection";
   let description = [{

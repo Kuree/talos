@@ -868,20 +868,40 @@ constexpr uint8_t kAssertionLocked = UINT8_C(1) << 1;
 constexpr uint8_t kAssertionNonvacuousPassDisabled = UINT8_C(1) << 2;
 constexpr uint8_t kAssertionVacuousPassDisabled = UINT8_C(1) << 3;
 constexpr uint8_t kAssertionFailDisabled = UINT8_C(1) << 4;
+constexpr uint64_t kAssertionUPFHold = UINT64_C(1) << 5;
+constexpr uint64_t kAssertionDisabledMask =
+    kAssertionDisabled | ~(kAssertionUPFHold - 1);
 } // namespace
 
-extern "C" talos_rt_status
-talos_rt_v1_assertion_control(talos_rt_context *context, uint32_t action,
-                              uint64_t assertionID) {
-  if (!context || assertionID == 0 || action < 1 || action > 11)
+static talos_rt_status applyAssertionControl(talos_rt_context *context,
+                                             uint32_t action,
+                                             uint64_t assertionID) {
+  if (!context || assertionID == 0)
     return TALOS_RT_INVALID_ARGUMENT;
   TALOS_RT_TRY {
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     auto found = context->assertionControlStates.find(assertionID);
-    uint8_t state =
+    uint64_t state =
         found == context->assertionControlStates.end() ? 0 : found->second;
     bool killApplied = false;
-    if (action == 2) {
+    // Talos reads IEEE 1801-2018 6.55 (upf.txt:12224–12232) as holding
+    // suspend/reset independently and applying kill once. The UPF control's
+    // release leaves a killed assertion disabled. A later HDL On can enable
+    // it under IEEE 1800-2023 20.11 (lrm-2023.txt:42065–42075,42096–42100).
+    // The HDL Lock rule in lrm-2023.txt:42058–42062 governs HDL controls.
+    if (action == TALOS_RT_UPF_ASSERTION_RESUME) {
+      if (state >= kAssertionUPFHold)
+        state -= kAssertionUPFHold;
+    } else if (action == TALOS_RT_UPF_ASSERTION_SUSPEND ||
+               action == TALOS_RT_UPF_ASSERTION_RESET) {
+      if (state > UINT64_MAX - kAssertionUPFHold)
+        return TALOS_RT_INVALID_DESIGN;
+      state += kAssertionUPFHold;
+      killApplied = action == TALOS_RT_UPF_ASSERTION_RESET;
+    } else if (action == TALOS_RT_UPF_ASSERTION_KILL) {
+      state |= kAssertionDisabled;
+      killApplied = true;
+    } else if (action == 2) {
       state &= ~kAssertionLocked;
     } else if ((state & kAssertionLocked) != 0) {
       return TALOS_RT_OK;
@@ -941,6 +961,23 @@ talos_rt_v1_assertion_control(talos_rt_context *context, uint32_t action,
   }
 }
 
+extern "C" talos_rt_status
+talos_rt_v1_assertion_control(talos_rt_context *context, uint32_t action,
+                             uint64_t assertionID) {
+  if (action < 1 || action > 11)
+    return TALOS_RT_INVALID_ARGUMENT;
+  return applyAssertionControl(context, action, assertionID);
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_upf_assertion_control(talos_rt_context *context, uint32_t action,
+                                 uint64_t assertionID) {
+  if (action < TALOS_RT_UPF_ASSERTION_RESUME ||
+      action > TALOS_RT_UPF_ASSERTION_KILL)
+    return TALOS_RT_INVALID_ARGUMENT;
+  return applyAssertionControl(context, action, assertionID);
+}
+
 extern "C" uint32_t talos_rt_v1_assertion_enabled(talos_rt_context *context,
                                                   uint64_t assertionID) {
   if (!context || assertionID == 0)
@@ -949,7 +986,7 @@ extern "C" uint32_t talos_rt_v1_assertion_enabled(talos_rt_context *context,
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     auto found = context->assertionControlStates.find(assertionID);
     return found == context->assertionControlStates.end() ||
-                   (found->second & kAssertionDisabled) == 0
+                   (found->second & kAssertionDisabledMask) == 0
                ? 1u
                : 0u;
   }
@@ -967,7 +1004,7 @@ talos_rt_v1_assertion_action_state(talos_rt_context *context,
   TALOS_RT_TRY {
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     auto found = context->assertionControlStates.find(assertionID);
-    uint8_t state =
+    uint64_t state =
         found == context->assertionControlStates.end() ? 0 : found->second;
     uint32_t enabled = 7;
     if ((state & kAssertionNonvacuousPassDisabled) != 0)

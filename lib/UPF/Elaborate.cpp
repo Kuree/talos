@@ -1126,6 +1126,138 @@ struct Lowering {
                             ArrayAttr{});
   }
 
+  LogicalResult monitorAssertions(ArrayRef<upf::UPFAssertionControlOp> rules) {
+    SymbolTableCollection symbols;
+    for (auto rule : rules) {
+      if (!rule.getTargetsAttr())
+        return rule.emitOpError("assertion selectors were not prepared");
+      if (!rule.getTargetsAttr().empty() && !root)
+        return rule.emitOpError("requires an executable design root");
+      Expression condition(rule.getConditionAttr());
+      for (auto token : condition.references) {
+        StringRef path = token.getControl().getValue();
+        auto found = descriptors.find(path);
+        if (found == descriptors.end() ||
+            sim::getPackedWidth(found->second.type) != token.getSourceWidth())
+          return rule.emitOpError("invalid assertion control reference: ")
+                 << path;
+      }
+      // Share a monitor among assertions using the same condition.
+      llvm::MapVector<FlatSymbolRefAttr, SmallVector<uint64_t>> groups;
+      for (auto target :
+           rule.getTargetsAttr().getAsRange<upf::AssertionTargetAttr>())
+        groups[target.getDomain()].push_back(target.getId());
+      for (auto &group : groups) {
+        FlatSymbolRefAttr domainRef = group.first;
+        ArrayRef<uint64_t> ids = group.second;
+        SmallVector<Descriptor> dependencies;
+        upf::UPFSupplySetOp primary;
+        if (domainRef) {
+          auto domain = symbols.lookupNearestSymbolFrom<upf::UPFDomainOp>(
+              rule, domainRef);
+          if (domain && domain.getPrimaryAttr())
+            primary = symbols.lookupNearestSymbolFrom<upf::UPFSupplySetOp>(
+                domain, domain.getPrimaryAttr());
+          if (!primary)
+            return rule.emitOpError("controlling domain has no primary supply");
+          for (auto ref : getSupplySetReferences(primary))
+            dependencies.push_back(supplies.lookup(ref.getValue()));
+          for (auto token : getSupplySetControlReferences(primary))
+            dependencies.push_back(
+                descriptors.lookup(token.getControl().getValue()));
+          if (auto selection = findPowerStateSelection(stateControls, primary))
+            dependencies.push_back(*selection);
+        } else {
+          for (StringRef path : condition.controls)
+            dependencies.push_back(descriptors.lookup(path));
+        }
+
+        Location loc = rule.getLoc();
+        auto monitor = function(
+            loc, (Twine("__upf_assertion_control.") + Twine(nextUnit)).str(),
+            {sim::ContextType::get(builder.getContext())},
+            sim::EntryKind::Always);
+        sim::mark<sim::metadata::PowerMonitor>(monitor);
+        auto &body = monitor.getBody();
+        Block &entry = body.front();
+        auto *loop = new Block, *changed = new Block, *activate = new Block;
+        auto *resume = new Block, *wait = new Block;
+        for (Block *block : {loop, changed, activate, resume, wait})
+          body.push_back(block);
+        Value previous = loop->addArgument(builder.getI1Type(), loc);
+        Value context = entry.getArgument(0);
+        builder.setInsertionPointToEnd(&entry);
+        Value inactive = arith::ConstantIntOp::create(builder, loc, 0, 1);
+        cf::BranchOp::create(builder, loc, loop, ValueRange{inactive});
+        builder.setInsertionPointToEnd(loop);
+        Value active;
+        if (primary) {
+          // IEEE 1801-2018 6.55 (upf.txt:12213–12222): use the published
+          // primary supply's simstate, even for another controlled domain.
+          Value selected = readPowerStateSelection(
+              builder, loc, context, stateControls, primary);
+          auto state = evaluateSupplySet(
+              primary, builder, loc, context, descriptors,
+              [&](FlatSymbolRefAttr ref) {
+                auto supply = supplies.lookup(ref.getValue());
+                Value reference = handle(builder, loc, context, supply);
+                return load(builder, loc, reference);
+              },
+              nullptr, selected);
+          Value one = arith::ConstantIntOp::create(builder, loc, 1, 1);
+          active = arith::XOrIOp::create(builder, loc, state.normal, one);
+        } else {
+          if (condition.nodes.empty())
+            return rule.emitOpError("missing assertion activation condition");
+          active = condition.predicate(builder, loc, context, descriptors);
+        }
+        Value edge = arith::XOrIOp::create(builder, loc, active, previous);
+        cf::CondBranchOp::create(builder, loc, edge, changed, wait);
+        builder.setInsertionPointToEnd(changed);
+        cf::CondBranchOp::create(builder, loc, active, activate, resume);
+
+        using Action = sim::AssertionControlAction;
+        auto apply = [&](Action action) {
+          for (uint64_t id : ids)
+            sim::SimAssertionControlOp::create(builder, loc, context, action,
+                                               id);
+        };
+        builder.setInsertionPointToEnd(activate);
+        if (rule.getKind() == "kill")
+          apply(Action::UPFKill);
+        else
+          apply(rule.getKind() == "suspend" ? Action::UPFSuspend
+                                             : Action::UPFReset);
+        cf::BranchOp::create(builder, loc, wait);
+        builder.setInsertionPointToEnd(resume);
+        if (rule.getKind() != "kill")
+          apply(Action::UPFResume);
+        cf::BranchOp::create(builder, loc, wait);
+
+        builder.setInsertionPointToEnd(wait);
+        std::set<std::tuple<uint64_t, bool, bool>> watched;
+        SmallVector<Value> arguments;
+        for (Descriptor dependency : dependencies)
+          if (watched.emplace(dependency.id, dependency.net, dependency.driver)
+                  .second)
+            arguments.push_back(handle(builder, loc, context, dependency));
+        if (arguments.empty()) {
+          sim::SimReturnOp::create(builder, loc, ValueRange{});
+        } else {
+          auto edges = builder.getDenseI32ArrayAttr(
+              SmallVector<int32_t>(arguments.size(), 0));
+          arguments.push_back(active);
+          sim::SimSuspendAnyOp::create(
+              builder, loc, arguments, edges, schedule::ContinuationSiteAttr{},
+              sim::EventRegionAttr{}, loop);
+        }
+        spawnPowerStateMonitor(loc, monitor);
+      }
+      rule.erase();
+    }
+    return success();
+  }
+
   LogicalResult monitorStates(ArrayRef<upf::UPFSupplySetOp> sets,
                               ArrayRef<upf::UPFStateTransitionsOp> transitions) {
     llvm::StringMap<upf::UPFStateTransitionsOp> bySet;
@@ -2905,6 +3037,8 @@ struct ElaborateUPFPass
         getOperation().getOps<upf::UPFPortAttributesOp>());
     SmallVector<upf::UPFContextsOp> contexts(
         getOperation().getOps<upf::UPFContextsOp>());
+    SmallVector<upf::UPFAssertionControlOp> assertionRules(
+        getOperation().getOps<upf::UPFAssertionControlOp>());
     bool accesses = false;
     getOperation().walk([&](Operation *op) {
       accesses |= isa<sim::SimSupplyControlOp, sim::SimSupplyStateSetOp,
@@ -2916,7 +3050,7 @@ struct ElaborateUPFPass
         replays.empty() && equivalences.empty() && hierarchies.empty() &&
         retentionElements.empty() && modelAttributes.empty() &&
         designAttributes.empty() && portAttributes.empty() &&
-        contexts.empty() && !accesses) {
+        contexts.empty() && assertionRules.empty() && !accesses) {
       getOperation()->removeAttr(upf::partialOnTranslationName);
       return;
     }
@@ -3041,6 +3175,10 @@ struct ElaborateUPFPass
       }
     for (auto replay : replays)
       replay.erase();
+    if (failed(lowering.monitorAssertions(assertionRules))) {
+      signalPassFailure();
+      return;
+    }
     for (auto domain : domains)
       if (failed(lowering.apply(domain))) {
         signalPassFailure();

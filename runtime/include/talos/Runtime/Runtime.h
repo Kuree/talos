@@ -1411,6 +1411,7 @@ enum {
   TALOS_RT_INTRINSIC_V1_CLOCKING_BLOCK_EVENT_PENDING = UINT32_C(0x00010259),
   TALOS_RT_INTRINSIC_V1_CONTROL_BIND_ASSERTION_EPOCH = UINT32_C(0x0001025a),
   TALOS_RT_INTRINSIC_V1_NET_ATTACH_DELAY_EVALUATOR = UINT32_C(0x0001025b),
+  TALOS_RT_INTRINSIC_V1_UPF_ASSERTION_CONTROL = UINT32_C(0x0001025c),
   TALOS_RT_INTRINSIC_V1_IMPORT = UINT32_C(0x00010300),
   TALOS_RT_INTRINSIC_V1_DPI_IMPORT = UINT32_C(0x00010301),
   TALOS_RT_INTRINSIC_V1_CLASS_ALLOC = UINT32_C(0x00010400),
@@ -4613,13 +4614,26 @@ uint64_t talos_rt_v1_deferred_enqueue(talos_rt_context *context,
 uint64_t talos_rt_v1_deferred_enqueue_for_assertion(talos_rt_context *context,
                                                     uint64_t site_id,
                                                     uint64_t assertion_id);
+// Compiler-generated IEEE 1801 assertion lifecycle actions.
+typedef enum talos_rt_upf_assertion_action_v1 {
+  TALOS_RT_UPF_ASSERTION_RESUME = 12,
+  TALOS_RT_UPF_ASSERTION_SUSPEND = 13,
+  TALOS_RT_UPF_ASSERTION_RESET = 14,
+  TALOS_RT_UPF_ASSERTION_KILL = 15,
+} talos_rt_upf_assertion_action_v1;
+
 // Apply one IEEE 1800 assertion-control action (1 through 11) to one
 // compiler-resolved assertion identity. Kill also cancels its queued deferred
-// reports; Off leaves already queued reports intact. A locked identity ignores
-// every control action except Unlock (2).
+// reports, and Off preserves already queued reports. A locked identity
+// ignores IEEE 1800 control actions except Unlock (2). Independent UPF
+// suspend/reset holds remain active across SystemVerilog controls.
 talos_rt_status talos_rt_v1_assertion_control(talos_rt_context *context,
                                               uint32_t action,
                                               uint64_t assertion_id);
+// Apply one compiler-selected IEEE 1801 lifecycle transition.
+talos_rt_status talos_rt_v1_upf_assertion_control(talos_rt_context *context,
+                                                  uint32_t action,
+                                                  uint64_t assertion_id);
 // Return one when a new attempt may start for the assertion identity.
 uint32_t talos_rt_v1_assertion_enabled(talos_rt_context *context,
                                        uint64_t assertion_id);

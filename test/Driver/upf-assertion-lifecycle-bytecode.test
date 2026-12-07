@@ -1,0 +1,5 @@
+# REQUIRES: upf
+# RUN: talos -O3 --vpi=off --top=top --execution-tier=bytecode \
+# RUN:   --upf %S/Inputs/upf-assertion-lifecycle.upf \
+# RUN:   %S/upf-assertion-lifecycle.sv -o %t
+# RUN: %t | FileCheck %S/upf-assertion-lifecycle.sv

@@ -793,6 +793,14 @@ def SimAssertionControlActionNonvacuousOn
     : I32EnumAttrCase<"NonvacuousOn", 10, "nonvacuous_on">;
 def SimAssertionControlActionVacuousOff
     : I32EnumAttrCase<"VacuousOff", 11, "vacuous_off">;
+def SimAssertionControlActionUPFResume
+    : I32EnumAttrCase<"UPFResume", 12, "upf_resume">;
+def SimAssertionControlActionUPFSuspend
+    : I32EnumAttrCase<"UPFSuspend", 13, "upf_suspend">;
+def SimAssertionControlActionUPFReset
+    : I32EnumAttrCase<"UPFReset", 14, "upf_reset">;
+def SimAssertionControlActionUPFKill
+    : I32EnumAttrCase<"UPFKill", 15, "upf_kill">;
 def SimAssertionControlAction
     : I32EnumAttr<
         "AssertionControlAction", "simulation assertion control action", [
@@ -801,7 +809,9 @@ def SimAssertionControlAction
   SimAssertionControlActionKill, SimAssertionControlActionPassOn,
   SimAssertionControlActionPassOff, SimAssertionControlActionFailOn,
   SimAssertionControlActionFailOff, SimAssertionControlActionNonvacuousOn,
-  SimAssertionControlActionVacuousOff
+  SimAssertionControlActionVacuousOff, SimAssertionControlActionUPFResume,
+  SimAssertionControlActionUPFSuspend, SimAssertionControlActionUPFReset,
+  SimAssertionControlActionUPFKill
 ]> {
   let cppNamespace = "::talos::sim";
   let genSpecializedAttr = 0;

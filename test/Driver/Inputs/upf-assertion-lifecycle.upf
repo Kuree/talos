@@ -1,0 +1,10 @@
+sim_assertion_control -elements suspended -control_expr {pause} -type suspend
+sim_assertion_control -elements suspended \
+  -control_expr {also_pause} -type suspend
+sim_assertion_control -elements resettable -control_expr {pause}
+sim_assertion_control -elements . \
+  -exclude_elements {suspended resettable excluded} \
+  -control_expr {pause} -type kill -transitive FALSE
+sim_assertion_control -elements . \
+  -exclude_elements {suspended resettable killed excluded} \
+  -control_expr {also_pause} -type suspend

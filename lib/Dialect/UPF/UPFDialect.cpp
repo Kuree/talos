@@ -271,6 +271,19 @@ HierarchyScopeAttr::verify(llvm::function_ref<mlir::InFlightDiagnostic()> error,
     return error() << "hierarchy parent must be a proper HDL path ancestor";
   return mlir::success();
 }
+mlir::LogicalResult UPFAssertionControlOp::verify() {
+  if (getKind() != "reset" && getKind() != "suspend" && getKind() != "kill")
+    return emitOpError("expected reset, suspend, or kill");
+  if (getConditionAttr() && getControllingDomainAttr())
+    return emitOpError("has both an expression and a controlling domain");
+  if (auto targets = getTargetsAttr())
+    for (auto target : targets.getAsRange<AssertionTargetAttr>())
+      if (!target.getId() ||
+          bool(target.getDomain()) == bool(getConditionAttr()))
+        return emitOpError("invalid prepared assertion target");
+  return mlir::success();
+}
+
 mlir::LogicalResult UPFHierarchyOp::verify() {
   if (getScopes().size() > 1048576)
     return emitOpError("hierarchy exceeds 1048576 scopes");
