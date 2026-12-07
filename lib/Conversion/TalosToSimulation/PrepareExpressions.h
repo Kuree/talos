@@ -164,6 +164,11 @@ void synthesizeProceduralCheckers(semantic::SVRootSymbolOp root,
                                   llvm::StringMap<mlir::Operation *> &symbols,
                                   mlir::Builder &builder);
 
+::mlir::LogicalResult synthesizeCheckerOutputs(
+    semantic::SVRootSymbolOp root,
+    ::llvm::StringMap<::mlir::Operation *> &symbols,
+    ::mlir::Builder &builder);
+
 /// IEEE 1800-2023 17.7.2: give each free variable of a static checker its
 /// initial random value, and for each assume set clock event add a process that
 /// solves the active variables before the Observed region.

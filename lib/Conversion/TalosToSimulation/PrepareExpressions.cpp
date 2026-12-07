@@ -4469,6 +4469,125 @@ void synthesizeProceduralCheckers(semantic::SVRootSymbolOp root,
   }
 }
 
+LogicalResult synthesizeCheckerOutputs(semantic::SVRootSymbolOp root,
+                                       llvm::StringMap<Operation *> &symbols,
+                                       Builder &builder) {
+  SmallVector<semantic::SVCheckerInstanceSymbolOp> instances;
+  int64_t nextNode = 0;
+  root->walk([&](Operation *op) {
+    if (auto id = op->getAttrOfType<IntegerAttr>("node_id"))
+      nextNode = std::max(nextNode, id.getInt() + 1);
+    if (auto instance = dyn_cast<semantic::SVCheckerInstanceSymbolOp>(op))
+      instances.push_back(instance);
+  });
+  for (auto instance : instances) {
+    SmallVector<Operation *> children = getChildren(instance);
+    if (children.empty())
+      return instance.emitError("checker instance has no body");
+    auto body =
+        dyn_cast<semantic::SVCheckerInstanceBodySymbolOp>(children.back());
+    if (!body)
+      return instance.emitError("checker instance has no body");
+    ArrayRef<Operation *> outputExpressions = ArrayRef(children).drop_back();
+    size_t next = 0;
+    for (size_t index = 0; index != instance.getConnectionCount(); ++index) {
+      auto reference =
+          cast<SymbolRefAttr>(instance.getConnectionFormalSymbols()[index]);
+      auto found = symbols.find(reference.getLeafReference());
+      if (found == symbols.end())
+        return instance.emitError(
+            "checker port connection has no formal symbol");
+      auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(found->second);
+      // Input bindings are already substituted in the body by semantic import.
+      if (!formal ||
+          formal.getDirection() != semantic::SVArgumentDirection::Out)
+        continue;
+      bool hasActual = instance.getConnectionHasActual()[index];
+      bool hasInitializer = instance.getConnectionHasOutputInitial()[index];
+      if (outputExpressions.size() - next < hasActual + hasInitializer)
+        return formal.emitError(
+            "checker output connection inventory is incomplete");
+      Operation *connection = hasActual ? outputExpressions[next++] : nullptr;
+      Operation *initializer =
+          hasInitializer ? outputExpressions[next++] : nullptr;
+      Location at = getSemanticLocation(formal);
+      auto type = formal->getAttrOfType<TypeAttr>("semantic_type");
+      auto path = formal.getHierarchicalNameAttr();
+      StringAttr name = SymbolTable::getSymbolName(formal);
+      if (!type || !path || !name)
+        return formal.emitError(
+            "checker output has no resolved type or identity");
+
+      // IEEE 1800-2023 17.3 and 17.7.3 (LRM 33137–33139, 33924–33929)
+      // connect distinct output storage through a Reactive continuous driver.
+      // Non-assertion contents of both static and procedural checkers exist
+      // in every time step (LRM 33180–33186).
+      // Preserve the elaborated formal's name and identity for references in
+      // the body and leave its incoming actual as an independent lvalue.
+      NamedAttrList storageAttrs(formal->getAttrs());
+      storageAttrs.erase("direction");
+      OperationState storageState(
+          formal.getLoc(), semantic::SVVariableSymbolOp::getOperationName());
+      storageState.addAttributes(storageAttrs.getAttrs());
+      Block *storageBody = new Block;
+      storageState.addRegion()->push_back(storageBody);
+      if (initializer) {
+        initializer->remove();
+        storageBody->push_back(initializer);
+      }
+      Operation *storage = Operation::create(storageState);
+      formal->getBlock()->getOperations().insert(formal->getIterator(),
+                                                 storage);
+      found->second = storage;
+      formal.erase();
+      if (!connection)
+        continue;
+      auto assignment =
+          dyn_cast<semantic::SVAssignmentExpressionOp>(connection);
+      auto sides =
+          assignment ? getChildren(assignment) : SmallVector<Operation *>{};
+      semantic::SVEmptyArgumentExpressionOp hole;
+      if (sides.size() == 2)
+        sides.back()->walk(
+            [&](semantic::SVEmptyArgumentExpressionOp empty) { hole = empty; });
+      if (!hole)
+        return instance.emitError(
+            "checker output connection is missing its value placeholder");
+
+      OperationState read(
+          at, semantic::SVNamedValueExpressionOp::getOperationName());
+      read.addAttribute("node_id", builder.getI64IntegerAttr(nextNode++));
+      read.addAttribute("semantic_type", type);
+      read.addAttribute("referenced_path", path);
+      read.addAttribute("referenced_symbol", reference);
+      read.addAttribute("is_signed", builder.getBoolAttr(isSignedSemanticType(
+                                         type.getValue())));
+      read.addRegion()->push_back(new Block);
+      hole->getBlock()->getOperations().insert(hole->getIterator(),
+                                               Operation::create(read));
+      hole.erase();
+
+      OperationState driver(
+          at, semantic::SVContinuousAssignSymbolOp::getOperationName());
+      driver.addAttribute(
+          SymbolTable::getSymbolAttrName(),
+          builder.getStringAttr(
+              (Twine("$checker_output_") + name.getValue()).str()));
+      driver.addAttribute("hierarchical_name", body.getHierarchicalNameAttr());
+      driver.addAttribute("node_id", builder.getI64IntegerAttr(nextNode++));
+      Block *driverBody = new Block;
+      driver.addRegion()->push_back(driverBody);
+      connection->remove();
+      driverBody->push_back(connection);
+      body->getRegion(0).front().push_back(Operation::create(driver));
+    }
+    if (next != outputExpressions.size())
+      return instance.emitError(
+          "checker output connection inventory has unused expressions");
+  }
+  return success();
+}
+
 LogicalResult synthesizeFreeCheckerVariables(semantic::SVRootSymbolOp root,
                                              Builder &builder) {
   SmallVector<semantic::SVCheckerInstanceBodySymbolOp> bodies;

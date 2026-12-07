@@ -1196,6 +1196,12 @@ void TalosSimPreparePass::runOnOperation() {
     signalPassFailure();
     return;
   }
+  if (rareFeatures.checkers && failed(synthesizeCheckerOutputs(
+                                   semanticRoot, semanticSymbols,
+                                   coveragePlanBuilder))) {
+    signalPassFailure();
+    return;
+  }
   if (rareFeatures.checkers && failed(synthesizeFreeCheckerVariables(
                                    semanticRoot, coveragePlanBuilder))) {
     signalPassFailure();

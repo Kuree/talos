@@ -794,12 +794,14 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
         return;
       }
     }
+    // The checker port grammar admits input and output (LRM 32879–32881).
     if (auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(op);
-        formal && formal.getDirection() != semantic::SVArgumentDirection::In &&
-        isa<semantic::SVCheckerInstanceBodySymbolOp>(formal->getParentOp())) {
+        formal &&
+        isa<semantic::SVCheckerInstanceBodySymbolOp>(formal->getParentOp()) &&
+        formal.getDirection() != semantic::SVArgumentDirection::In &&
+        formal.getDirection() != semantic::SVArgumentDirection::Out) {
       emitError(getSemanticLocation(op))
-          << "IEEE 1800-2023 17.3 checker output arguments are not "
-             "executable yet";
+          << "checker formal arguments require input or output direction";
       invalid = true;
       return;
     }
