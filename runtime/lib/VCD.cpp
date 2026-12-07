@@ -2707,7 +2707,21 @@ talos_rt_status buildEVCDPlan(talos_rt_context *context, EVCDSession &state) {
     append(state, "$scope module ");
     append(state, leafName(scopeName, parentName));
     append(state, " $end\n");
-    std::vector<uint64_t> ports;
+    // Each port of the scope is the net or variable that carries its
+    // direction and ordinal, or else a port record. A database built for VPI
+    // also keeps a port record for the former, an alias of the same state, so
+    // each ordinal is declared once, from the net or variable when there is
+    // one, and the declarations do not depend on --vpi.
+    struct PortRecord {
+      uint32_t ordinal;
+      bool portRecord;
+      uint64_t offset;
+      bool operator<(const PortRecord &other) const {
+        return std::tie(ordinal, portRecord, offset) <
+               std::tie(other.ordinal, other.portRecord, other.offset);
+      }
+    };
+    std::vector<PortRecord> ports;
     for (uint64_t child = firstChildOffset(scopeRecord); child != 0;) {
       const uint8_t *record;
       uint32_t childKind;
@@ -2718,20 +2732,19 @@ talos_rt_status buildEVCDPlan(talos_rt_context *context, EVCDSession &state) {
           (childKind == TALOS_RT_DESIGN_RECORD_PORT ||
            (caps & (TALOS_RT_DESIGN_CAP_PORT_INPUT |
                     TALOS_RT_DESIGN_CAP_PORT_OUTPUT)) != 0))
-        ports.push_back(child);
+        ports.push_back({(caps & TALOS_RT_DESIGN_CAP_PORT_ORDINAL_MASK) >>
+                             TALOS_RT_DESIGN_CAP_PORT_ORDINAL_SHIFT,
+                         childKind == TALOS_RT_DESIGN_RECORD_PORT, child});
       child = nextSiblingOffset(record, childKind);
     }
-    std::sort(ports.begin(), ports.end(), [&](uint64_t lhs, uint64_t rhs) {
-      uint32_t lhsCaps = read32(database.data + lhs + 4);
-      uint32_t rhsCaps = read32(database.data + rhs + 4);
-      uint32_t lhsOrdinal = (lhsCaps & TALOS_RT_DESIGN_CAP_PORT_ORDINAL_MASK) >>
-                            TALOS_RT_DESIGN_CAP_PORT_ORDINAL_SHIFT;
-      uint32_t rhsOrdinal = (rhsCaps & TALOS_RT_DESIGN_CAP_PORT_ORDINAL_MASK) >>
-                            TALOS_RT_DESIGN_CAP_PORT_ORDINAL_SHIFT;
-      return std::tie(lhsOrdinal, lhs) < std::tie(rhsOrdinal, rhs);
-    });
-    for (uint64_t offset : ports) {
-      const uint8_t *record = database.data + offset;
+    std::sort(ports.begin(), ports.end());
+    ports.erase(std::unique(ports.begin(), ports.end(),
+                            [](const PortRecord &lhs, const PortRecord &rhs) {
+                              return lhs.ordinal == rhs.ordinal;
+                            }),
+                ports.end());
+    for (const PortRecord &port : ports) {
+      const uint8_t *record = database.data + port.offset;
       uint64_t width = objectBitWidth(record);
       if (width == 0)
         continue;

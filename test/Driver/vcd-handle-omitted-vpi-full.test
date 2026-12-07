@@ -1,6 +1,9 @@
 # With VPI the handle variables of vcd-handle-omitted.sv are still left out of
-# the VCD: VPI read access does not make a handle dumpable.
+# the VCD: VPI read access does not make a handle dumpable. EVCD declares each
+# port of u once, although the VPI database also keeps a port record beside
+# the net or variable that carries the port.
 # RUN: rm -rf %t && mkdir %t && talos -O1 -fno-lto --vpi=full \
 # RUN:   %S/vcd-handle-omitted.sv -o %t/sim
 # RUN: cd %t && %t/sim
 # RUN: FileCheck %S/vcd-handle-omitted.sv < %t/waves.vcd
+# RUN: FileCheck %S/vcd-handle-omitted.sv --check-prefix=EVCD < %t/ports.evcd
