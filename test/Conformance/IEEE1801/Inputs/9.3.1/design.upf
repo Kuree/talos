@@ -1,6 +1,9 @@
 create_supply_net VDD
 create_supply_net VSS
-create_supply_set CORE -function {power VDD} -function {ground VSS}
-
+create_supply_net VBIAS
+create_supply_set CORE -function {power VDD} -function {ground VSS} \
+  -function {nwell VBIAS}
 create_power_domain PD -elements dut -supply {primary CORE}
-add_power_state CORE -state {RET -simstate CORRUPT}
+add_power_state CORE \
+  -state {ON -supply_expr {power == FULL_ON && ground == FULL_ON && nwell == FULL_ON}} \
+  -state {RET -simstate CORRUPT -supply_expr {power == FULL_ON && ground == FULL_ON && nwell == OFF}}
