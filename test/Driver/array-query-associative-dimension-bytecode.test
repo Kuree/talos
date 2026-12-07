@@ -1,0 +1,2 @@
+// RUN: talos -O1 --execution-tier=bytecode %S/array-query-associative-dimension.sv -o %t
+// RUN: %t | FileCheck %S/array-query-associative-dimension.sv --match-full-lines

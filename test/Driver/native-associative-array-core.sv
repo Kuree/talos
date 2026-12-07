@@ -84,7 +84,9 @@ module native_associative_array_core;
   // CHECK-SAME: b='{-4:
   // CHECK-SAME: element=6
   // CHECK-NEXT: order -4:c -1:3 3:X 8:6
-  // CHECK-NEXT: keys low=-4 high=8 left=0 right=-1 inc=-1 text='{"a":
+  // IEEE 1800-2023 20.7 (lrm-2023.txt:41520): the right bound is the
+  // highest value of the index type.
+  // CHECK-NEXT: keys low=-4 high=8 left=0 right=2147483647 inc=-1 text='{"a":
   // CHECK-NEXT: eq x 1 1 1
   // CHECK-NEXT: default-eq=1 reads=1/2
   // CHECK-NEXT: key-delete='{-4:

@@ -216,26 +216,34 @@ UnitLowering::lowerArrayQuerySystemCall(semantic::SVCallExpressionOp op) {
           return failure();
         }
         auto associative = cast<sim::AssocArrayType>((*container).getType());
-        if (children.size() != 1) {
-          emitError(location)
-              << "a dimension selector is not supported for associative "
-                 "array queries";
-          return failure();
-        }
+        // IEEE 1800-2023 20.7 (lrm-2023.txt:41455-41457, 41517-41526):
+        // the associative dimension participates in the same dimension
+        // selection as fixed and sequential dimensions.
         if (query == ArrayQueryKind::Size) {
-          Value size = sim::SimContainerSizeOp::create(
-              builder, location, builder.getI64Type(), *container);
-          return convertResult(size);
+          values.push_back(sim::SimContainerSizeOp::create(
+              builder, location, builder.getI64Type(), *container));
+          continue;
         }
-        if (query == ArrayQueryKind::Left)
-          return convertResult(arith::ConstantOp::create(
-              builder, location, i32, builder.getI32IntegerAttr(0)));
-        if (query == ArrayQueryKind::Right)
-          return convertResult(arith::ConstantOp::create(
-              builder, location, i32, builder.getI32IntegerAttr(-1)));
-        if (query == ArrayQueryKind::Increment)
-          return convertResult(arith::ConstantOp::create(
-              builder, location, i32, builder.getI32IntegerAttr(-1)));
+        if (query == ArrayQueryKind::Left || query == ArrayQueryKind::Right ||
+            query == ArrayQueryKind::Increment) {
+          APInt bound(32, 0);
+          if (query == ArrayQueryKind::Right) {
+            auto width = sim::getPackedWidth(associative.getKeyType());
+            if (!width) {
+              emitError(location) << name << " requires an integral key type";
+              return failure();
+            }
+            bound = (associative.getSignedKey()
+                         ? APInt::getSignedMaxValue(*width)
+                         : APInt::getMaxValue(*width))
+                        .zextOrTrunc(32);
+          } else if (query == ArrayQueryKind::Increment) {
+            bound = APInt::getAllOnes(32);
+          }
+          values.push_back(arith::ConstantOp::create(
+              builder, location, i32, builder.getIntegerAttr(i32, bound)));
+          continue;
+        }
 
         Value defaultKey =
             createDefaultValue(builder, location, associative.getKeyType());
@@ -263,9 +271,9 @@ UnitLowering::lowerArrayQuerySystemCall(semantic::SVCallExpressionOp op) {
         } else {
           empty = createDefaultValue(builder, location, *queryType);
         }
-        return arith::SelectOp::create(builder, location, traversed->second,
-                                       *key, empty)
-            .getResult();
+        values.push_back(arith::SelectOp::create(
+            builder, location, traversed->second, *key, empty));
+        continue;
       }
       if ((dimension.kind == SemanticDimensionKind::DynamicArray ||
            dimension.kind == SemanticDimensionKind::Queue ||
@@ -378,9 +386,10 @@ UnitLowering::lowerArrayQuerySystemCall(semantic::SVCallExpressionOp op) {
       Value matches = sim::SimLogicCompareOp::create(
           builder, location, builder.getI1Type(), sim::CompareKind::CaseEq,
           *logicIndex, expected);
-      Value queryResult =
-          sim::SimLogicFromBitsOp::create(builder, location, resultType, value);
-      result = arith::SelectOp::create(builder, location, matches, queryResult,
+      FailureOr<Value> queryResult = convert(value, resultType, true, location);
+      if (failed(queryResult))
+        return failure();
+      result = arith::SelectOp::create(builder, location, matches, *queryResult,
                                        result);
     }
     return convertResult(result);
