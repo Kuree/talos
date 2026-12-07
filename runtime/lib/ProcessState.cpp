@@ -95,6 +95,25 @@ talos_rt_status publishNativeAutomaticState(talos_rt_context *context,
       return TALOS_RT_OUT_OF_RESOURCES;
     }
     // Index before publishing: a failed publication leaves a stale entry only.
+    if (state.owner) {
+      // A long-lived process may publish and release states forever. Drop the
+      // ids it no longer owns once its list doubles the survivors of the last
+      // pass, so the list stays proportional to its live states at amortized
+      // constant cost.
+      auto &owned = context->nativeProcessAutomaticStates[state.owner];
+      if (owned.ids.size() >= owned.compactAt) {
+        auto stale = [&](uint32_t old) {
+          auto live = context->nativeAutomaticStates.find(old);
+          return live == context->nativeAutomaticStates.end() ||
+                 live->second.owner != state.owner;
+        };
+        owned.ids.erase(
+            std::remove_if(owned.ids.begin(), owned.ids.end(), stale),
+            owned.ids.end());
+        owned.compactAt = std::max<size_t>(64, 2 * owned.ids.size());
+      }
+      owned.ids.push_back(id);
+    }
     if (state.designOwner != 0)
       context->designTaskAutomaticStates[state.designOwner].push_back(id);
     if (!context->nativeAutomaticStates.emplace(id, std::move(state)).second)
@@ -511,14 +530,21 @@ talos_rt_v1_native_state_release(talos_rt_context *context, uint64_t handle,
           found->second.designOwner == context->activeDesignTaskID;
       if (!nativeOwner && !designOwner)
         return TALOS_RT_INVALID_LIFECYCLE;
-      if (designOwner) {
-        // Keep alloc/release loops from growing the owner's index.
-        auto owned =
-            context->designTaskAutomaticStates.find(found->second.designOwner);
-        if (owned != context->designTaskAutomaticStates.end() &&
-            !owned->second.empty() && owned->second.back() == id)
-          owned->second.pop_back();
-      }
+      // Keep alloc/release loops from growing the owner's index.
+      auto popOwned = [id](std::vector<uint32_t> &ids) {
+        if (!ids.empty() && ids.back() == id)
+          ids.pop_back();
+      };
+      if (designOwner)
+        if (auto owned = context->designTaskAutomaticStates.find(
+                found->second.designOwner);
+            owned != context->designTaskAutomaticStates.end())
+          popOwned(owned->second);
+      if (nativeOwner)
+        if (auto owned =
+                context->nativeProcessAutomaticStates.find(found->second.owner);
+            owned != context->nativeProcessAutomaticStates.end())
+          popOwned(owned->second.ids);
       found->second.owner = nullptr;
       found->second.designOwner = 0;
     }

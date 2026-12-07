@@ -21931,4 +21931,72 @@ TEST(RuntimeInternals, BuiltinClassWaitersSelectExactNativeAndDesignObjects) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(RuntimeInternals, NativeProcessesReleaseOnlyTheStatesTheyOwn) {
+  // A native process's automatic states are indexed by owner, so releasing
+  // the process visits only them. States it released out of order leave stale
+  // entries that publication compacts and release skips; a state retained
+  // elsewhere survives without an owner; other processes keep their states.
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  talos_rt_process_instance_v1 first{}, second{};
+  uint8_t initial = 0;
+  auto alloc = [&](talos_rt_process_instance_v1 &owner) {
+    context->activeNativeProcess = &owner;
+    uint64_t handle = UINT64_MAX;
+    EXPECT_EQ(
+        talos_rt_v1_native_state_alloc(context, 8, &initial, nullptr, &handle),
+        TALOS_RT_OK);
+    context->activeNativeProcess = nullptr;
+    return handle;
+  };
+  std::vector<uint64_t> handles;
+  for (unsigned i = 0; i != 300; ++i) {
+    handles.push_back(alloc(first));
+    // Release the previous state, not the newest: its id stays indexed.
+    if (i % 2 == 1) {
+      context->activeNativeProcess = &first;
+      ASSERT_EQ(talos_rt_v1_native_state_release(context, handles[i - 1], 1),
+                TALOS_RT_OK);
+      context->activeNativeProcess = nullptr;
+    }
+  }
+  // Releasing the newest state removes its id from the index outright.
+  uint64_t newest = alloc(first);
+  size_t indexed = context->nativeProcessAutomaticStates[&first].ids.size();
+  context->activeNativeProcess = &first;
+  ASSERT_EQ(talos_rt_v1_native_state_release(context, newest, 1), TALOS_RT_OK);
+  context->activeNativeProcess = nullptr;
+  EXPECT_EQ(context->nativeProcessAutomaticStates[&first].ids.size(),
+            indexed - 1);
+  uint64_t retained = handles.back();
+  ASSERT_EQ(talos_rt_v1_native_state_retain(context, retained), TALOS_RT_OK);
+  alloc(second);
+  alloc(second);
+  ASSERT_EQ(context->nativeAutomaticStates.size(), 152u);
+  // Without compaction all 300 ids would stay. Compaction bounds the index
+  // by twice the live states plus its minimum threshold.
+  ASSERT_EQ(context->nativeProcessAutomaticStates.count(&first), 1u);
+  EXPECT_LT(context->nativeProcessAutomaticStates[&first].ids.size(), 300u);
+  EXPECT_LE(context->nativeProcessAutomaticStates[&first].ids.size(),
+            2 * 150u + 64u);
+  releaseOwnedNativeStates(context, &first);
+  EXPECT_EQ(context->nativeAutomaticStates.size(), 3u);
+  EXPECT_EQ(context->nativeProcessAutomaticStates.count(&first), 0u);
+  unsigned unowned = 0;
+  for (const auto &[id, state] : context->nativeAutomaticStates)
+    if (!state.owner) {
+      ++unowned;
+      EXPECT_EQ(state.referenceCount, 1u);
+    } else {
+      EXPECT_EQ(state.owner, &second);
+    }
+  EXPECT_EQ(unowned, 1u);
+  releaseOwnedNativeStates(context, &second);
+  ASSERT_EQ(talos_rt_v1_native_state_release(context, retained, 0),
+            TALOS_RT_OK);
+  EXPECT_TRUE(context->nativeAutomaticStates.empty());
+  EXPECT_TRUE(context->nativeProcessAutomaticStates.empty());
+  talos_rt_v1_context_destroy(context);
+}
+
 } // namespace

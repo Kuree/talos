@@ -3797,6 +3797,19 @@ struct talos_rt_context {
   // the runtime scheduler at its next boundary (talos_rt_v1_scheduler_run_aot,
   // which reads it without the lock it is stored under).
   std::atomic<bool> nativeScheduleDeoptRequested{false};
+  // Ids of the automatic states each native process owns, as
+  // designTaskAutomaticStates does for design tasks, so releasing a process
+  // visits only its own states. Entries may be stale in the same ways; release
+  // skips states no longer owned by the process. Last, so adding it shifts no
+  // field the scheduler reads.
+  struct NativeProcessAutomaticStates {
+    std::vector<uint32_t> ids;
+    // Publication drops stale ids once the list reaches this size.
+    size_t compactAt = 64;
+  };
+  std::unordered_map<talos_rt_process_instance_v1 *,
+                     NativeProcessAutomaticStates>
+      nativeProcessAutomaticStates;
   talos_rt_context();
   ~talos_rt_context();
 };

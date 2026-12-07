@@ -145,19 +145,22 @@ void releaseOwnedNativeStates(talos_rt_context *context,
             context->frameReferences->nativeProcesses.extract(instance);
         !holds.empty())
       talos_rt_drop_frame_reference_holds_unlocked(context, holds.mapped());
-  for (auto state = context->nativeAutomaticStates.begin();
-       state != context->nativeAutomaticStates.end();) {
-    if (state->second.owner != instance) {
-      ++state;
-      continue;
-    }
-    state->second.owner = nullptr;
-    if (state->second.referenceCount <= 1) {
-      talos_rt_erase_automatic_bookkeeping_unlocked(context, state->first);
-      state = context->nativeAutomaticStates.erase(state);
-    } else {
-      --state->second.referenceCount;
-      ++state;
+  if (auto owned = context->nativeProcessAutomaticStates.find(instance);
+      owned != context->nativeProcessAutomaticStates.end()) {
+    std::vector<uint32_t> ids = std::move(owned->second.ids);
+    context->nativeProcessAutomaticStates.erase(owned);
+    for (uint32_t id : ids) {
+      auto state = context->nativeAutomaticStates.find(id);
+      if (state == context->nativeAutomaticStates.end() ||
+          state->second.owner != instance)
+        continue;
+      state->second.owner = nullptr;
+      if (state->second.referenceCount <= 1) {
+        talos_rt_erase_automatic_bookkeeping_unlocked(context, id);
+        context->nativeAutomaticStates.erase(state);
+      } else {
+        --state->second.referenceCount;
+      }
     }
   }
   instance->ownership_context = nullptr;
