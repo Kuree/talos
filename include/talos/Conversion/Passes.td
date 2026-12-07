@@ -584,6 +584,25 @@ def LowerNativeMaskWordsPass
   let dependentDialects = ["mlir::LLVM::LLVMDialect"];
 }
 
+def ReuseNativeGCLanePass
+    : Pass<"reuse-native-gc-lane", "mlir::LLVM::LLVMFuncOp"> {
+  let summary = "Fetch the collector lane once per native invocation";
+  let description = [{
+    Each runtime call leaves the managed scope depth as it found it, so every
+    talos_rt_v1_gc_current_lane call of one invocation returns the same lane,
+    unless the function suspends (a coroutine keeps values across its
+    suspensions), acquires or releases an eval lane, or stores
+    @__talos_current_context. In any other function whose fetches all take the
+    loaded context global, a fetch replaces the fetches it dominates. Fetches
+    no other fetch dominates become one new fetch in their nearest common
+    dominator when that block lies on no cycle and one of them post-dominates
+    it, so no path gains a call.
+    Runs at the end of the native finalization pipeline, before
+    finalize-native-functions.
+  }];
+  let dependentDialects = ["mlir::LLVM::LLVMDialect"];
+}
+
 def LowerNativeStateAccessPass
     : Pass<"lower-native-state-access", "mlir::LLVM::LLVMFuncOp"> {
   let summary = "Lower typed native state-plane accesses to LLVM memory accesses";

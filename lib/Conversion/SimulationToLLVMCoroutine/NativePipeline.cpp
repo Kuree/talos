@@ -96,6 +96,7 @@ void buildNativeLLVMFinalizationPipeline(mlir::OpPassManager &manager) {
   words.addPass(createLowerNativeReadyWordsPass());
   words.addPass(createLowerNativeMaskWordsPass());
   manager.addPass(createMaterializeNativeEvalTransactionsPass());
+  manager.nest<mlir::LLVM::LLVMFuncOp>().addPass(createReuseNativeGCLanePass());
   manager.addPass(createFinalizeNativeFunctionsPass());
 }
 void registerSimulationToLLVMCoroutinePipeline() {
