@@ -280,8 +280,10 @@ talos_rt_context::talos_rt_context() {
   mcd[0].stream = stdout;
   mcd[0].writable = true;
   mcd[0].name = "stdout";
+  // IEEE 1800-2023 21.3.1 (lrm-2023.txt:43880-43883) pre-opens
+  // stdin for reading and stdout and stderr for append.
   files.resize(3);
-  files[0] = {stdin, 0, false};
+  files[0] = {stdin, 0, /*writable=*/false, /*readable=*/true};
   files[1] = {stdout, 0, true};
   files[2] = {stderr, 0, true};
   files[0].name = "stdin";

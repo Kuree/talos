@@ -644,6 +644,11 @@ export class Wasi {
           return WASI_ESUCCESS;
         },
         fd_read(fd, iovsPtr, iovsLen, nreadPtr) {
+          // Browser simulations have no interactive input source.
+          if (fd === 0) {
+            self.#writeSize(Number(nreadPtr), 0);
+            return WASI_ESUCCESS;
+          }
           const file = self.descriptors.get(fd);
           if (!file) return WASI_EBADF;
           const view = self.view;

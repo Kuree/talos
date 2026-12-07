@@ -88,6 +88,16 @@ assert.equal(host.environ_sizes_get(16, 24), 0);
 assert.equal(view.getUint32(16, true), 0);
 assert.equal(view.getUint32(24, true), 0);
 
+// The browser supplies no input. A read reports EOF and leaves the iovec
+// untouched even when nread held a previous nonzero result.
+writeBytes(3072, 'keep');
+view.setUint32(256, 4, true);
+assert.equal(read(0, 4).byteLength, 0);
+assert.equal(decoder.decode(bytes.subarray(3072, 3076)), 'keep');
+assert.equal(host.fd_write(0, 128, 1, 256), 8);
+assert.equal(host.fd_read(1, 128, 1, 256), 8);
+assert.equal(host.fd_read(2, 128, 1, 256), 8);
+
 write(1, 'partial');
 assert.deepEqual(outputs, []);
 write(1, ' line\nrest');

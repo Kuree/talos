@@ -1,0 +1,2 @@
+// RUN: talos -O1 --execution-tier=bytecode %S/standard-input.sv -o %t
+// RUN: cat %S/Inputs/standard-input.txt | %t | FileCheck %S/standard-input.sv --match-full-lines
