@@ -1,0 +1,2 @@
+# RUN: talos --std=1800-2023 --vpi=off -O0 --execution-tier=bytecode --coverage=functional %S/functional-instance-query-cache.sv -o %t
+# RUN: %t | FileCheck %S/functional-instance-query-cache.sv --match-full-lines

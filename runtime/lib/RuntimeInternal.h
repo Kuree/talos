@@ -2367,6 +2367,13 @@ template <> struct IndexKey<::FunctionalCoverageTransitionState> {
 };
 } // namespace talos::coverage::detail
 
+struct FunctionalCoverageQueryResult {
+  double percentage = 0.0;
+  uint64_t covered = 0;
+  uint64_t total = 0;
+  bool contributes = false;
+};
+
 struct FunctionalCoverageInstanceState {
   using TransitionActiveState = FunctionalCoverageTransitionState;
   using TransitionStates =
@@ -2397,6 +2404,17 @@ struct FunctionalCoverageInstanceState {
   std::unordered_set<uint64_t> disabledItems;
   talos::coverage::detail::IndexMap<uint64_t, FunctionalCoverageValue> formals;
   std::vector<FunctionalCoverageBinState> bins;
+  /// Queries use the same bins and options until a sample or option write.
+  /// Type and merge-instance queries still aggregate across their inputs.
+  std::unordered_map<size_t, FunctionalCoverageQueryResult>
+      itemCoverageQueries;
+  std::optional<FunctionalCoverageQueryResult> groupCoverageQuery;
+
+  void invalidateCoverageQueries() {
+    itemCoverageQueries.clear();
+    groupCoverageQuery.reset();
+  }
+
   /// Live overlapping matches in frozen per-type alternative slots. A
   /// zero repeat count means the step has not matched yet. For a successor or
   /// terminal accepting gap of nonconsecutive repetition,

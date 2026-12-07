@@ -1504,12 +1504,7 @@ talos_rt_status mapCoverageStatus(talos::coverage::Status status) {
   }
 }
 
-struct CoverageResult {
-  double percentage = 0.0;
-  uint64_t covered = 0;
-  uint64_t total = 0;
-  bool contributes = false;
-};
+using CoverageResult = FunctionalCoverageQueryResult;
 
 struct FunctionalCoverageSetQueryIndex;
 talos_rt_status
@@ -13950,6 +13945,7 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_set_integer_option(
       }
       return TALOS_RT_OK;
     }
+    instance.invalidateCoverageQueries();
     if (option == TALOS_RT_COVERGROUP_OPTION_WEIGHT) {
       if (resolved)
         instance.itemWeights[itemIndex] = static_cast<uint32_t>(unsignedValue);
@@ -14946,6 +14942,10 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_sample(
     for (auto &batch : stagedTuples)
       batch.commit();
     stagedCrosses.commit();
+    // Sampling only revokes results that a query has saved.
+    if ((instance.groupCoverageQuery || !instance.itemCoverageQueries.empty()) &&
+        (!pendingTupleIncrements.empty() || !pendingBinIncrements.empty()))
+      instance.invalidateCoverageQueries();
     for (const auto &[counter, increment] : pendingTupleIncrements) {
       if (increment > UINT64_MAX - counter->count) {
         counter->count = UINT64_MAX;
@@ -15217,27 +15217,41 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_instance_query(
         {found->second.typeID, found->second.configuration});
     if (type == coverage->types.end())
       return TALOS_RT_INVALID_DESIGN;
+    auto &instance = found->second;
+    const auto &profile = type->second;
+    bool merged = profile.mergeInstances && !profile.getInstCoverage;
     if (itemID) {
-      FunctionalCoverageTypeState selected;
-      uint64_t effectiveTemplateItem = 0;
-      if (!selectFunctionalItem(*coverage, found->second.typeID, itemID,
-                                type->second, selected, &effectiveTemplateItem))
+      const auto *resolved = findResolvedFunctionalItem(
+          *coverage, instance.typeID, instance.configuration, itemID);
+      if (!resolved)
         return TALOS_RT_INVALID_DESIGN;
-      if (type->second.mergeInstances && !type->second.getInstCoverage) {
+      if (merged) {
         CoverageResult result;
         talos_rt_status status = queryAllItemConfigurations(
-            *coverage, found->second.typeID, effectiveTemplateItem, result);
+            *coverage, instance.typeID, resolved->templateItem, result);
         if (status != TALOS_RT_OK)
           return status;
         return writeResult(result, outPercentage, outCovered, outTotal);
       }
-      return writeResult(queryFunctionalItemInstance(found->second, selected),
-                         outPercentage, outCovered, outTotal);
+      const auto &positions = profile.queryMetadata->itemPositions;
+      auto position = positions.find(resolved->id);
+      if (position == positions.end())
+        return TALOS_RT_INVALID_DESIGN;
+      size_t index = position->second;
+      // IEEE 1800-2023 19.11 (LRM 40366–40376) computes this instance's
+      // coverage. Use the existing profile directly, avoiding a copy of all
+      // its bins, and recompute the result after the instance changes.
+      auto result = instance.itemCoverageQueries.find(index);
+      if (result == instance.itemCoverageQueries.end()) {
+        CoverageResult computed = queryInstanceItem(instance, profile, index);
+        result = instance.itemCoverageQueries.emplace(index, computed).first;
+      }
+      return writeResult(result->second, outPercentage, outCovered, outTotal);
     }
     // IEEE 1800-2017 Table 19-1: get_inst_coverage only changes behavior when
     // merge_instances is enabled. Without per-instance tracking, the instance
     // method returns the same cumulative union as get_coverage().
-    if (type->second.mergeInstances && !type->second.getInstCoverage) {
+    if (merged) {
       CoverageResult result;
       uint64_t instanceCount = 0;
       talos_rt_status status = queryAllTypeConfigurations(
@@ -15246,8 +15260,10 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_instance_query(
         return status;
       return writeResult(result, outPercentage, outCovered, outTotal);
     }
-    return writeResult(queryInstance(found->second, type->second),
-                       outPercentage, outCovered, outTotal);
+    if (!instance.groupCoverageQuery)
+      instance.groupCoverageQuery = queryInstance(instance, profile);
+    return writeResult(*instance.groupCoverageQuery, outPercentage, outCovered,
+                       outTotal);
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
   TALOS_RT_CATCH(const std::length_error &) {
