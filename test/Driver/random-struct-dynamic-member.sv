@@ -22,8 +22,22 @@ module top;
   class Unconstrained;
     rand free_payload value;
   endclass
+  typedef struct {
+    rand bit [7:0] slots[];
+    rand bit [7:0] queue_values[$];
+    int cookie;
+  } resized_payload;
+  class Resized;
+    rand resized_payload value;
+    constraint sizes {
+      value.slots.size() inside {[1:2]};
+      value.queue_values.size() == 3;
+      foreach (value.queue_values[i]) value.queue_values[i] == 10 + i;
+    }
+  endclass
   C fixture = new;
   Unconstrained free_fixture = new;
+  Resized resized = new;
   initial begin
     int nonzero;
     fixture.value.cookie = 17;
@@ -54,11 +68,25 @@ module top;
     free_fixture.srandom(17);
     free_fixture.value.data = new[3];
     free_fixture.value.cookie = 42;
-    if (!free_fixture.randomize()) $fatal(1, "unconstrained member solve failed");
+    if (!free_fixture.randomize())
+      $fatal(1, "unconstrained member solve failed");
     foreach (free_fixture.value.data[i])
       nonzero += free_fixture.value.data[i] != 0;
     $display("existing size=%0d nonzero=%0d cookie=%0d",
-             free_fixture.value.data.size(), nonzero, free_fixture.value.cookie);
+             free_fixture.value.data.size(), nonzero,
+             free_fixture.value.cookie);
+
+    resized.srandom(17);
+    resized.value.slots = '{255, 255, 255, 255};
+    resized.value.queue_values = '{8};
+    resized.value.cookie = 73;
+    if (!resized.randomize() || !(resized.value.slots.size() inside {[1:2]}))
+      $fatal(1, "size-only member solve failed");
+    $display("resized=%0d slots0=%0d queue=%0d:%0d,%0d,%0d cookie=%0d",
+             resized.value.slots.size(), resized.value.slots[0],
+             resized.value.queue_values.size(), resized.value.queue_values[0],
+             resized.value.queue_values[1], resized.value.queue_values[2],
+             resized.value.cookie);
     $finish;
   end
 endmodule
@@ -66,3 +94,4 @@ endmodule
 // CHECK: enabled=3 data=2:4,5 cookie=17
 // CHECK-NEXT: disabled=9 data=2:7,8 cookie=17
 // CHECK-NEXT: existing size=3 nonzero=3 cookie=42
+// CHECK-NEXT: resized=1 slots0=120 queue=3:10,11,12 cookie=73
