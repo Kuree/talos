@@ -12293,6 +12293,12 @@ importSystemVerilog(ArrayRef<std::string> inputFilenames, MLIRContext &context,
     return $talos_upf_supply_set_state(object_name, int'(supply_state));
   endfunction
 
+  // IEEE 1801-2018 11.2.3.3.9 (upf.txt:21375-21391).
+  function automatic upfBooleanT set_power_state(upfStringT object_name,
+                                                upfStringT power_state);
+    return $talos_upf_set_power_state(object_name, power_state);
+  endfunction
+
   function automatic upfBooleanT supply_on(upfStringT supply_name, upfRealT value = 1.0);
     return $talos_upf_supply_control(supply_name, value, FULL_ON);
   endfunction
@@ -12323,6 +12329,11 @@ endpackage
             "$talos_upf_supply_set_state", compilation->getBitType(), 2,
             std::vector<const slang::ast::Type *>{&compilation->getStringType(),
                                                   &compilation->getIntType()}));
+    compilation->addSystemSubroutine(
+        std::make_shared<slang::ast::NonConstantFunction>(
+            "$talos_upf_set_power_state", compilation->getBitType(), 2,
+            std::vector<const slang::ast::Type *>{
+                &compilation->getStringType(), &compilation->getStringType()}));
     compilation->addSystemSubroutine(
         std::make_shared<slang::ast::NonConstantFunction>(
             "$talos_upf_supply_read", compilation->getType(64, {}), 1,

@@ -2,6 +2,7 @@
 #define TALOS_UPF_POWERSTATEGROUP_H
 
 #include "ControlValue.h"
+#include "PowerStateControls.h"
 #include "mlir/IR/Builders.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 
@@ -10,6 +11,7 @@ namespace talos::upf_detail {
 struct PowerStateGroupLowering {
   OpBuilder &builder;
   const llvm::StringMap<Descriptor> &descriptors;
+  const PowerStateControls &stateControls;
   llvm::function_ref<Value(Location, Value, FlatSymbolRefAttr)> readSupply;
   llvm::function_ref<SmallVector<Descriptor>(FlatSymbolRefAttr)>
       supplyDependencies;

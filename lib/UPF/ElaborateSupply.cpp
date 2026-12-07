@@ -6,59 +6,236 @@
 
 using namespace mlir;
 namespace talos {
-static void writeSupplyState(OpBuilder &b, Location loc, Value context,
-                             Value ref, Value state, Value timeRef,
-                             Value stateRef, Block *conflict, Block *complete) {
-  auto integer = [&](int64_t value, unsigned width) -> Value {
-    return arith::ConstantIntOp::create(b, loc, value, width);
+namespace {
+
+Value integer(OpBuilder &b, Location loc, int64_t value, unsigned width) {
+  return arith::ConstantIntOp::create(b, loc, value, width);
+}
+Value storageRef(OpBuilder &b, Location loc, Value context, Type type,
+                 uint64_t id) {
+  auto reference = sim::RefType::get(b.getContext(), type);
+  return sim::SimContextStorageOp::create(b, loc, reference, context, id);
+}
+
+struct SupplyWrite {
+  Value supply, timeRef, stateRef, time, encodedState, value, conflict;
+
+  void publish(OpBuilder &b, Location loc) const {
+    sim::SimRefStoreOp::create(b, loc, value, supply);
+    sim::SimRefStoreOp::create(b, loc, time, timeRef);
+    sim::SimRefStoreOp::create(b, loc, encodedState, stateRef);
+  }
+};
+
+// Both HDL controls target the same physical root history, including aliases.
+// Construct the conflict check separately so a named power state can validate
+// every affected root before publishing any of its assignments.
+struct SupplyWrites {
+  struct History {
+    uint64_t time, state;
   };
-  Value now = sim::SimTimeNowOp::create(b, loc, b.getI64Type(), context);
+  llvm::DenseMap<uint64_t, History> histories;
+  llvm::function_ref<uint64_t(Location, StringRef, Type)> createStorage;
+
+  explicit SupplyWrites(
+      llvm::function_ref<uint64_t(Location, StringRef, Type)> createStorage)
+      : createStorage(createStorage) {}
+
+  SupplyWrite prepare(OpBuilder &b, Location loc, Value context, uint64_t id,
+                      Value state, Value now) {
+    auto found = histories.find(id);
+    if (found == histories.end()) {
+      std::string label = "__upf_supply_state_write." + std::to_string(id);
+      auto timeID = createStorage(loc, label + ".time", b.getI64Type());
+      auto stateID = createStorage(loc, label + ".state", b.getI32Type());
+      found = histories.try_emplace(id, History{timeID, stateID}).first;
+    }
+    Value supply = storageRef(b, loc, context, b.getI64Type(), id);
+    Value timeRef =
+        storageRef(b, loc, context, b.getI64Type(), found->second.time);
+    Value stateRef =
+        storageRef(b, loc, context, b.getI32Type(), found->second.state);
+    Value previousTime =
+        sim::SimRefLoadOp::create(b, loc, b.getI64Type(), timeRef);
+    Value previous =
+        sim::SimRefLoadOp::create(b, loc, b.getI32Type(), stateRef);
+    Value one = integer(b, loc, 1, 32);
+    // Keep zero as the marker for no preceding direct write.
+    Value encoded = arith::AddIOp::create(b, loc, state, one);
+    Value conflict =
+        conflictingStateWrite(b, loc, previousTime, previous, now, encoded);
+    // IEEE 1801-2018 9.3.1 (upf.txt:14226-14230) preserves voltage.
+    constexpr int64_t stateMask = 3;
+    Value voltageMask = integer(b, loc, ~stateMask, 64);
+    Value old = sim::SimRefLoadOp::create(b, loc, b.getI64Type(), supply);
+    Value kept = arith::AndIOp::create(b, loc, old, voltageMask);
+    Value bits = arith::ExtUIOp::create(b, loc, b.getI64Type(), state);
+    Value value = arith::OrIOp::create(b, loc, kept, bits);
+    return {supply, timeRef, stateRef, now, encoded, value, conflict};
+  }
+
+  // IEEE 1801-2018 uses one simulation cycle for set_supply_state and
+  // set_power_state (upf.txt:21259,21409,22803,22822,22842). IEEE 1800-2023
+  // calls the timestamp-zero slot a simulation cycle (lrm-2023.txt:74426),
+  // so compare writes across all regions at the same timestamp. Ordinary
+  // supply_on and supply_off follow their own rules and are untracked here.
+  static Value conflictingStateWrite(OpBuilder &b, Location loc,
+                                     Value previousTime, Value previous,
+                                     Value now, Value requested) {
+    Value zero = integer(b, loc, 0, 32);
+    Value written =
+        arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ne, previous, zero);
+    Value sameTime = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::eq,
+                                           previousTime, now);
+    Value different = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ne,
+                                            previous, requested);
+    Value sameSlot = arith::AndIOp::create(b, loc, written, sameTime);
+    return arith::AndIOp::create(b, loc, sameSlot, different);
+  }
+};
+
+Value named(OpBuilder &b, Location loc, Value actual, StringAttr name) {
+  Value literal = sim::SimStringLiteralOp::create(b, loc, name);
+  Value compare = sim::SimStringCompareOp::create(b, loc, b.getI32Type(),
+                                                  actual, literal, false);
+  Value zero = integer(b, loc, 0, 32);
+  return arith::CmpIOp::create(b, loc, arith::CmpIPredicate::eq, compare, zero);
+}
+
+void reportPowerStateError(OpBuilder &b, Location loc, Value context,
+                           Value object, Value state, StringRef error,
+                           Block *complete) {
+  sim::SimErrorOp::create(b, loc, context);
+  Value text = sim::SimBytesConstantOp::create(
+      b, loc,
+      (Twine("UPF set_power_state failed for %s.%s: ") + error +
+       " (IEEE 1801-2018 11.2.3.3.9)")
+          .str());
+  constexpr uint32_t stderrDescriptor = 0x80000002u;
+  Value output = integer(b, loc, stderrDescriptor, 32);
+  sim::SimDisplayOp::create(
+      b, loc, context, output, ValueRange{text, object, state}, true,
+      sim::Radix::Decimal, b.getDenseI32ArrayAttr({0, 8, 8}), StringAttr{},
+      StringAttr{}, IntegerAttr{}, IntegerAttr{});
+  Value result = integer(b, loc, 0, 1);
+  cf::BranchOp::create(b, loc, complete, ValueRange{result});
+}
+
+void applyPowerState(OpBuilder &b, Location loc, Value context, Value object,
+                     Value state, Block *complete,
+                     const upf_detail::PowerStateControl &control,
+                     const upf_detail::PowerStateCommandPlan &plan,
+                     SupplyWrites &writes) {
+  if (!plan.error.empty()) {
+    reportPowerStateError(b, loc, context, object, state, plan.error, complete);
+    return;
+  }
+  Value markerRef = upf_detail::handle(b, loc, context, control.selection);
+  Value timeRef = upf_detail::handle(b, loc, context, control.time);
+  Value previous = sim::SimRefLoadOp::create(b, loc, b.getI32Type(), markerRef);
   Value previousTime =
       sim::SimRefLoadOp::create(b, loc, b.getI64Type(), timeRef);
-  Value previous = sim::SimRefLoadOp::create(b, loc, b.getI32Type(), stateRef);
-  Value one = integer(1, 32);
-  // Keep the zero-initialized value as the marker for no preceding write.
-  Value encoded = arith::AddIOp::create(b, loc, state, one);
-  Value zero = integer(0, 32);
-  Value written =
-      arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ne, previous, zero);
-  Value sameTime = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::eq,
-                                         previousTime, now);
-  Value different = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ne,
-                                          previous, encoded);
-  Value sameSlot = arith::AndIOp::create(b, loc, written, sameTime);
-  Value collision = arith::AndIOp::create(b, loc, sameSlot, different);
-  auto *store = new Block;
-  b.getInsertionBlock()->getParent()->push_back(store);
-  cf::CondBranchOp::create(b, loc, collision, conflict, store);
-  b.setInsertionPointToEnd(store);
-  // IEEE 1801-2018 9.3.1 (upf.txt:14226-14230) preserves voltage.
-  constexpr int64_t stateMask = 3;
-  Value voltageMask = integer(~stateMask, 64);
-  Value old = sim::SimRefLoadOp::create(b, loc, b.getI64Type(), ref);
-  Value kept = arith::AndIOp::create(b, loc, old, voltageMask);
-  Value bits = arith::ExtUIOp::create(b, loc, b.getI64Type(), state);
-  Value value = arith::OrIOp::create(b, loc, kept, bits);
-  sim::SimRefStoreOp::create(b, loc, value, ref);
+  Value now = sim::SimTimeNowOp::create(b, loc, b.getI64Type(), context);
+  Value selected = integer(b, loc, plan.selection, 32);
+  // Supported named states are fundamental. A second different selection
+  // in this cycle cannot be a permitted refinement (upf.txt:21408-21409).
+  Value conflict = SupplyWrites::conflictingStateWrite(b, loc, previousTime,
+                                                       previous, now, selected);
+  SmallVector<SupplyWrite> prepared;
+  for (auto target : plan.supplies) {
+    Value value = integer(b, loc, target.state, 32);
+    auto write = writes.prepare(b, loc, context, target.storage, value, now);
+    conflict = arith::OrIOp::create(b, loc, conflict, write.conflict);
+    prepared.push_back(write);
+  }
+  auto *apply = new Block, *error = new Block;
+  Region &region = *b.getInsertionBlock()->getParent();
+  region.push_back(apply);
+  region.push_back(error);
+  cf::CondBranchOp::create(b, loc, conflict, error, apply);
+  b.setInsertionPointToEnd(error);
+  reportPowerStateError(
+      b, loc, context, object, state,
+      "conflicting state or supply writes in one simulation time slot",
+      complete);
+  // IEEE 1801-2018 9.3.1 (upf.txt:14269-14270) rejects conflicting
+  // assignments. Check the whole plan before publishing any updates.
+  b.setInsertionPointToEnd(apply);
+  for (const auto &write : prepared)
+    write.publish(b, loc);
   sim::SimRefStoreOp::create(b, loc, now, timeRef);
-  sim::SimRefStoreOp::create(b, loc, encoded, stateRef);
-  cf::BranchOp::create(b, loc, complete, ValueRange{integer(1, 1)});
+  sim::SimRefStoreOp::create(b, loc, selected, markerRef);
+  Value result = integer(b, loc, 1, 1);
+  cf::BranchOp::create(b, loc, complete, ValueRange{result});
 }
+
+void lowerSetPowerState(upf::UPFSetPowerStateOp op,
+                        const upf_detail::PowerStateControls &controls,
+                        SupplyWrites &writes) {
+  Location loc = op.getLoc();
+  OpBuilder b(op.getContext());
+  Value context = op.getExecutionContext(), object = op.getObject();
+  Value state = op.getState();
+  Region &region = *op->getParentRegion();
+  Block *entry = op->getBlock();
+  Block *complete = entry->splitBlock(Block::iterator(op.getOperation()));
+  Value result = complete->addArgument(b.getI1Type(), loc);
+  op.getSuccess().replaceAllUsesWith(result);
+  op.erase();
+
+  auto block = [&] {
+    auto *next = new Block;
+    region.push_back(next);
+    return next;
+  };
+  Block *error = block();
+  SmallVector<const upf_detail::PowerStateControl *> ordered;
+  for (auto &item : controls)
+    ordered.push_back(&item.second);
+  llvm::sort(ordered, [](auto lhs, auto rhs) {
+    return lhs->name.getValue() < rhs->name.getValue();
+  });
+  b.setInsertionPointToEnd(entry);
+  for (auto control : ordered) {
+    Block *selectState = block(), *nextObject = block();
+    Value match = named(b, loc, object, control->name);
+    cf::CondBranchOp::create(b, loc, match, selectState, nextObject);
+    b.setInsertionPointToEnd(selectState);
+    for (const auto &plan : control->states) {
+      Block *apply = block(), *nextState = block();
+      Value match = named(b, loc, state, plan.name);
+      cf::CondBranchOp::create(b, loc, match, apply, nextState);
+      b.setInsertionPointToEnd(apply);
+      applyPowerState(b, loc, context, object, state, complete, *control, plan,
+                      writes);
+      b.setInsertionPointToEnd(nextState);
+    }
+    cf::BranchOp::create(b, loc, error);
+    b.setInsertionPointToEnd(nextObject);
+  }
+  cf::BranchOp::create(b, loc, error);
+  b.setInsertionPointToEnd(error);
+  reportPowerStateError(b, loc, context, object, state,
+                        "unknown supply set or power state", complete);
+}
+} // namespace
 
 LogicalResult lowerSupplyAccesses(
     sim::SimDesignOp design, ArrayRef<SupplyTableEntry> entries,
+    const upf_detail::PowerStateControls &stateControls,
     llvm::function_ref<uint64_t(Location, StringRef, Type)> createStorage) {
-  struct WriteHistory {
-    uint64_t time, state;
-  };
-  llvm::DenseMap<uint64_t, WriteHistory> writeHistory;
+  SupplyWrites writes(createStorage);
   SmallVector<Operation *> accesses;
   design.walk([&](Operation *op) {
     if (isa<sim::SimSupplyControlOp, sim::SimSupplyStateSetOp,
-            sim::SimSupplyReadOp>(op))
+            sim::SimSupplyReadOp, upf::UPFSetPowerStateOp>(op))
       accesses.push_back(op);
   });
   for (auto *op : accesses) {
+    if (auto setPowerState = dyn_cast<upf::UPFSetPowerStateOp>(op)) {
+      lowerSetPowerState(setPowerState, stateControls, writes);
+      continue;
+    }
     auto control = dyn_cast<sim::SimSupplyControlOp>(op);
     auto setState = dyn_cast<sim::SimSupplyStateSetOp>(op);
     bool writing = control || setState;
@@ -121,10 +298,6 @@ LogicalResult lowerSupplyAccesses(
     } else {
       cf::BranchOp::create(b, loc, lookup);
     }
-    auto storageRef = [&](Type type, uint64_t id) -> Value {
-      auto reference = sim::RefType::get(b.getContext(), type);
-      return sim::SimContextStorageOp::create(b, loc, reference, context, id);
-    };
     std::map<uint64_t, Block *> matches;
     b.setInsertionPointToEnd(lookup);
     for (const auto &item : entries) {
@@ -149,8 +322,8 @@ LogicalResult lowerSupplyAccesses(
     cf::BranchOp::create(b, loc, error);
     for (auto [id, matched] : matches) {
       b.setInsertionPointToEnd(matched);
-      Value ref = storageRef(b.getI64Type(), id);
       if (!writing) {
+        Value ref = storageRef(b, loc, context, b.getI64Type(), id);
         // 11.2.3.2.1/.6 sample UPF_CURRENT_VALUE. Like an ordinary HDL read,
         // this does not synchronously run a pending switch propagation process
         // (9.2.3) or establish a deferred object mirror (11.2.3.4).
@@ -159,27 +332,16 @@ LogicalResult lowerSupplyAccesses(
         continue;
       }
       if (changingStateOnly) {
-        // IEEE 1801-2018 11.2.3.3.7 (upf.txt:21255-21259) uses one
-        // cycle. IEEE 1800-2023 calls the timestamp-zero slot a simulation
-        // cycle (lrm-2023.txt:74426), so check all regions at this timestamp.
-        // The rule applies to set_supply_state and set_power_state
-        // (upf.txt:21259,21409,22803,22822,22842). supply_on and supply_off
-        // use the ordinary voltage writer and do not enter this history.
-        // Use the resolved root so aliases share the same record.
-        auto found = writeHistory.find(id);
-        if (found == writeHistory.end()) {
-          std::string label = "__upf_supply_state_write." + std::to_string(id);
-          auto timeID = createStorage(loc, label + ".time", b.getI64Type());
-          auto stateID = createStorage(loc, label + ".state", b.getI32Type());
-          found =
-              writeHistory.try_emplace(id, WriteHistory{timeID, stateID}).first;
-        }
-        Value timeRef = storageRef(b.getI64Type(), found->second.time);
-        Value stateRef = storageRef(b.getI32Type(), found->second.state);
-        writeSupplyState(b, loc, context, ref, state, timeRef, stateRef,
-                         conflict, done);
+        Value now = sim::SimTimeNowOp::create(b, loc, b.getI64Type(), context);
+        auto update = writes.prepare(b, loc, context, id, state, now);
+        auto *store = block();
+        cf::CondBranchOp::create(b, loc, update.conflict, conflict, store);
+        b.setInsertionPointToEnd(store);
+        update.publish(b, loc);
+        cf::BranchOp::create(b, loc, done, ValueRange{integer(1, 1)});
         continue;
       }
+      Value ref = storageRef(b, loc, context, b.getI64Type(), id);
       Value safe = arith::SelectOp::create(b, loc, on, scaled, real(0.0));
       Value microvolts =
           sim::SimRealToIntegerOp::create(b, loc, b.getI32Type(), safe, true);

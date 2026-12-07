@@ -21,8 +21,8 @@
     "registered_tcl_commands": 26,
     "unregistered_tcl_commands": 42,
     "enumerated_hdl_functions": 25,
-    "available_hdl_functions": 10,
-    "unavailable_hdl_functions": 15
+    "available_hdl_functions": 11,
+    "unavailable_hdl_functions": 14
   },
   "tcl_commands": [
     {
@@ -975,8 +975,9 @@
     {
       "clause": "11.2.3.3.9",
       "function": "set_power_state",
-      "status": "unsupported",
-      "missing": "No general HDL information-model access/control/mirror implementation."
+      "status": "partial",
+      "limits": "Controls named supply-set and supply-set-handle states through typed supply expressions or deferred simstates. Physical writes and deferred selection are committed together after checking protected supplies and conflicts. Domain, group, model and instance targets, refinement-aware activation, indefinite states, general Boolean predicate control and handle APIs remain unavailable.",
+      "implementation": ["lib/UPF/PowerStateControls.cpp", "lib/UPF/ElaborateSupply.cpp"]
     },
     {
       "clause": "11.2.3.4.2",

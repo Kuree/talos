@@ -5,6 +5,7 @@
 #include "OrdinaryWrites.h"
 #include "PortSupply.h"
 #include "PowerState.h"
+#include "PowerStateControls.h"
 #include "PowerStateGroup.h"
 #include "PublicationCallback.h"
 #include "ReferenceWindow.h"
@@ -58,6 +59,7 @@ struct PowerCondition {
   llvm::SetVector<upf::ExpressionTokenAttr> references, onReferences;
   const llvm::StringMap<Descriptor> &descriptors;
   const llvm::StringMap<Descriptor> &supplies;
+  const PowerStateControls &stateControls;
   SmallVector<upf::UPFSupplySetOp> policies;
   SmallVector<Descriptor> policyInputs;
   Descriptor power;
@@ -68,13 +70,15 @@ struct PowerCondition {
   const PowerCondition *upstream = nullptr;
   PowerCondition(upf::UPFDomainOp domain,
                  const llvm::StringMap<Descriptor> &descriptors,
-                 const llvm::StringMap<Descriptor> &supplies)
+                 const llvm::StringMap<Descriptor> &supplies,
+                 const PowerStateControls &stateControls)
       : switchLocation(domain.getSwitchLocationAttr()
                            ? Location(domain.getSwitchLocationAttr())
                            : domain.getLoc()),
         off(domain.getOffAttr() ? domain.getOffAttr().getCondition()
                                 : upf::ExpressionAttr{}),
         descriptors(descriptors), supplies(supplies),
+        stateControls(stateControls),
         power(supplies.lookup(domain.getPowerAttr().getValue())),
         translation(upf::getPartialOnTranslation(domain)) {
     if (auto attr = domain.getInputAttr())
@@ -101,6 +105,8 @@ struct PowerCondition {
         addPolicyInput(supplies.lookup(ref.getValue()));
       for (auto token : getSupplySetControlReferences(policy))
         addPolicyInput(descriptors.lookup(token.getControl().getValue()));
+      if (auto cell = findPowerStateSelection(stateControls, policy))
+        addPolicyInput(*cell);
     }
     if (auto primary = domain.getPrimaryAttr()) {
       auto set = SymbolTable::lookupNearestSymbolFrom<upf::UPFSupplySetOp>(
@@ -194,6 +200,8 @@ struct PowerCondition {
     if (!policies.empty()) {
       Value result = arith::ConstantIntOp::create(b, loc, 1, 1);
       for (auto policy : policies) {
+        Value selected =
+            readPowerStateSelection(b, loc, context, stateControls, policy);
         auto value = evaluateSupplySet(
             policy, b, loc, context, descriptors,
             [&](FlatSymbolRefAttr ref) -> Value {
@@ -203,7 +211,8 @@ struct PowerCondition {
               if (inlineOutput && input && source.id == power.id)
                 return drivenSupply(b, loc, context);
               return load(b, loc, handle(b, loc, context, source));
-            });
+            },
+            nullptr, selected);
         result = arith::AndIOp::create(b, loc, result, value.normal);
       }
       return result;
@@ -447,7 +456,8 @@ LogicalResult synchronousHelper(sim::SimCallOp call) {
       if (isa<sim::SimSupplyReadOp, sim::SimEventSnapshotFlushOp,
               sim::SimNBAEnqueueOp>(op))
         return WalkResult::advance();
-      if (isa<sim::SimSupplyControlOp, sim::SimSupplyStateSetOp>(op)) {
+      if (isa<sim::SimSupplyControlOp, sim::SimSupplyStateSetOp,
+              upf::UPFSetPowerStateOp>(op)) {
         op->emitError("power-control calls from a switched actor require "
                       "caller-continuation analysis and are not implemented");
         return WalkResult::interrupt();
@@ -484,6 +494,7 @@ struct Lowering {
   uint64_t nextStorage = 0, nextUnit = 0;
   llvm::StringMap<Descriptor> descriptors;
   llvm::StringMap<Descriptor> supplies;
+  PowerStateControls stateControls;
   llvm::DenseMap<uint64_t, std::unique_ptr<PowerCondition>> computed;
   SmallVector<SupplyTableEntry> supplyTable;
   llvm::DenseMap<uint64_t, std::string> unitPaths;
@@ -1007,10 +1018,14 @@ struct Lowering {
         builder.getI32IntegerAttr(delaySite), builder.getBoolAttr(false),
         builder.getBoolAttr(false));
 
+    Value selected =
+        readPowerStateSelection(builder, loc, context, stateControls, power);
     auto state = evaluateSupplySet(
-        power, builder, loc, context, descriptors, [&](FlatSymbolRefAttr ref) {
+        power, builder, loc, context, descriptors,
+        [&](FlatSymbolRefAttr ref) {
           return readSupply(loc, context, supplies.lookup(ref.getValue()));
-        });
+        },
+        nullptr, selected);
     Value noError = arith::XOrIOp::create(
         builder, loc, error, arith::ConstantIntOp::create(builder, loc, 1, 1));
     Value valid = arith::AndIOp::create(builder, loc, state.normal, noError);
@@ -1040,6 +1055,8 @@ struct Lowering {
         watch(source);
     for (auto token : getSupplySetControlReferences(power))
       watch(descriptors.lookup(token.getControl().getValue()));
+    if (auto cell = findPowerStateSelection(stateControls, power))
+      watch(*cell);
     sim::SimSuspendAnyOp::create(
         builder, loc, watched,
         builder.getDenseI32ArrayAttr(SmallVector<int32_t>(watched.size(), 0)),
@@ -1198,6 +1215,8 @@ struct Lowering {
       cf::BranchOp::create(builder, loc, loop);
       builder.setInsertionPointToEnd(loop);
       ActiveSupplyStates activeStates;
+      Value selected =
+          readPowerStateSelection(builder, loc, context, stateControls, set);
       auto state = evaluateSupplySet(
           set, builder, loc, context, descriptors,
           [&](FlatSymbolRefAttr ref) {
@@ -1207,7 +1226,7 @@ struct Lowering {
               return condition->second->drivenSupply(builder, loc, context);
             return load(builder, loc, handle(builder, loc, context, supply));
           },
-          checksTransitions ? &activeStates : nullptr);
+          checksTransitions ? &activeStates : nullptr, selected);
       auto report = [&](Value error, StringRef reason, StringRef clause) {
         auto *message = new Block, *next = new Block;
         monitor.getBody().push_back(message);
@@ -1260,6 +1279,8 @@ struct Lowering {
       }
       for (auto token : getSupplySetControlReferences(set))
         watch(descriptors.lookup(token.getControl().getValue()));
+      if (auto cell = findPowerStateSelection(stateControls, set))
+        watch(*cell);
       if (watched.empty())
         sim::SimReturnOp::create(builder, loc, ValueRange{});
       else
@@ -1419,6 +1440,9 @@ struct Lowering {
           if (failed(watchSupply(
                   descriptors.lookup(token.getControl().getValue()))))
             return failure();
+        if (auto cell = findPowerStateSelection(stateControls, *set);
+            cell && failed(watchSupply(*cell)))
+          return failure();
       }
       if (auto rail = std::get_if<Descriptor>(&stage))
         if (failed(watchSupply(*rail)))
@@ -1463,14 +1487,18 @@ struct Lowering {
     // stage qualifies its own output and latch before feeding the next stage.
     for (auto [index, stage] : llvm::enumerate(stages)) {
       Value powered;
-      if (auto set = std::get_if<upf::UPFSupplySetOp>(&stage))
+      if (auto set = std::get_if<upf::UPFSupplySetOp>(&stage)) {
+        Value selected =
+            readPowerStateSelection(builder, loc, ctx, stateControls, *set);
         powered =
-            evaluateSupplySet(*set, builder, loc, ctx, descriptors,
-                              [&](FlatSymbolRefAttr ref) {
-                                return readSupply(
-                                    loc, ctx, supplies.lookup(ref.getValue()));
-                              })
+            evaluateSupplySet(
+                *set, builder, loc, ctx, descriptors,
+                [&](FlatSymbolRefAttr ref) {
+                  return readSupply(loc, ctx, supplies.lookup(ref.getValue()));
+                },
+                nullptr, selected)
                 .normal;
+      }
       if (auto rail = std::get_if<Descriptor>(&stage)) {
         constexpr int32_t fullOn = 1;
         Value state = interpretedSupplyState(
@@ -2012,9 +2040,9 @@ struct Lowering {
     if (domain.getInputAttr() && planned == computed.end())
       return domain.emitError("no planned source for power-switch output");
     PowerCondition &condition =
-        domain.getInputAttr()
-            ? *planned->second
-            : localCondition.emplace(domain, descriptors, supplies);
+        domain.getInputAttr() ? *planned->second
+                              : localCondition.emplace(domain, descriptors,
+                                                       supplies, stateControls);
     // Borrow the supplying switch's evaluation without making the anonymous
     // owner a second driver. Published observations remain published; inline
     // callers use the same source controls/voltage as the physical parent.
@@ -2385,6 +2413,7 @@ struct Lowering {
           root,
           descriptors,
           supplies,
+          stateControls,
           epoch,
           clocks.get(),
           retentionDependencies,
@@ -2620,10 +2649,9 @@ struct ElaborateUPFPass
         getOperation().getOps<upf::UPFContextsOp>());
     bool accesses = false;
     getOperation().walk([&](Operation *op) {
-      accesses |=
-          isa<sim::SimSupplyControlOp, sim::SimSupplyStateSetOp,
-              sim::SimSupplyReadOp, upf::UPFPortBindingOp, upf::UPFPortValueOp>(
-              op);
+      accesses |= isa<sim::SimSupplyControlOp, sim::SimSupplyStateSetOp,
+                      sim::SimSupplyReadOp, upf::UPFSetPowerStateOp,
+                      upf::UPFPortBindingOp, upf::UPFPortValueOp>(op);
     });
     if (domains.empty() && composites.empty() && supplies.empty() &&
         sets.empty() && groups.empty() && equivalences.empty() &&
@@ -2671,10 +2699,16 @@ struct ElaborateUPFPass
       signalPassFailure();
       return;
     }
+    lowering.stateControls =
+        planPowerStateControls(getOperation(), sets, lowering.supplies,
+                               [&](Location loc, StringRef name, Type type) {
+                                 return lowering.storage(loc, name, type);
+                               });
     for (auto domain : domains)
       if (domain.getInputAttr()) {
         auto condition = std::make_unique<PowerCondition>(
-            domain, lowering.descriptors, lowering.supplies);
+            domain, lowering.descriptors, lowering.supplies,
+            lowering.stateControls);
         lowering.computed.try_emplace(condition->power.id,
                                       std::move(condition));
       }
@@ -2757,7 +2791,7 @@ struct ElaborateUPFPass
       return lowering.storage(loc, name, type).id;
     };
     if (failed(lowerSupplyAccesses(*designs.begin(), lowering.supplyTable,
-                                   supplyStorage))) {
+                                   lowering.stateControls, supplyStorage))) {
       signalPassFailure();
       return;
     }
@@ -2783,9 +2817,10 @@ struct ElaborateUPFPass
       lowering.spawnPowerStateMonitor(loc, monitor);
       return monitor;
     };
-    if (failed(lowerPowerStateGroups(
-            groups, {lowering.builder, lowering.descriptors, readSupply,
-                     supplyDependencies, createMonitor}))) {
+    if (failed(lowerPowerStateGroups(groups,
+                                     {lowering.builder, lowering.descriptors,
+                                      lowering.stateControls, readSupply,
+                                      supplyDependencies, createMonitor}))) {
       signalPassFailure();
       return;
     }

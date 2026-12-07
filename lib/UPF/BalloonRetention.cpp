@@ -120,10 +120,12 @@ struct BalloonLowering {
   Value normal(Value ctx, ArrayRef<upf::UPFSupplySetOp> sets) {
     Value result = bit(true);
     for (auto set : sets) {
+      Value selected =
+          readPowerStateSelection(b, loc, ctx, o.stateControls, set);
       auto evaluation = evaluateSupplySet(
-          set, b, loc, ctx, o.descriptors, [&](FlatSymbolRefAttr ref) {
-            return o.readSupply(b, loc, ctx, ref);
-          });
+          set, b, loc, ctx, o.descriptors,
+          [&](FlatSymbolRefAttr ref) { return o.readSupply(b, loc, ctx, ref); },
+          nullptr, selected);
       result = and_(result, evaluation.normal);
     }
     return result;
@@ -468,6 +470,8 @@ struct BalloonLowering {
           add(d);
       for (auto token : getSupplySetControlReferences(set))
         add(o.descriptors.lookup(token.getControl().getValue()));
+      if (auto cell = findPowerStateSelection(o.stateControls, set))
+        add(*cell);
     }
     llvm::SetVector<StringRef> paths;
     for (auto expression :

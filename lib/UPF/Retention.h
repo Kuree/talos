@@ -1,6 +1,7 @@
 #ifndef TALOS_UPF_RETENTION_H
 #define TALOS_UPF_RETENTION_H
 #include "ControlValue.h"
+#include "PowerStateControls.h"
 #include "llvm/ADT/DenseSet.h"
 #include <functional>
 namespace talos {
@@ -35,6 +36,7 @@ struct RetentionLoweringOptions {
   upf::UPFDomainOp domain;
   sim::SimFuncOp root;
   const llvm::StringMap<upf_detail::Descriptor> &descriptors, &supplies;
+  const upf_detail::PowerStateControls &stateControls;
   upf_detail::Descriptor domainEpoch;
   upf_detail::ClockSnapshots *clocks;
   llvm::ArrayRef<upf_detail::Descriptor> domainDependencies;

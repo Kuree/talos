@@ -6,6 +6,9 @@
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include <utility>
 namespace talos {
+unsigned getSupplyStateSelectionID(upf::UPFSupplySetOp set,
+                                   llvm::StringRef name);
+
 struct SupplyStateEvaluation {
   mlir::Value normal, conflict, illegal, supplyMismatch;
 };
@@ -31,11 +34,12 @@ getRetentionSupplyPolicies(mlir::Operation *from, mlir::FlatSymbolRefAttr root,
 // states. Sampling only the stable publication is Talos's scheduling choice.
 using ActiveSupplyStates =
     llvm::SmallVector<std::pair<llvm::StringRef, mlir::Value>>;
-SupplyStateEvaluation evaluateSupplySet(
-    upf::UPFSupplySetOp set, mlir::OpBuilder &builder, mlir::Location location,
-    mlir::Value context,
-    const llvm::StringMap<upf_detail::Descriptor> &descriptors,
-    llvm::function_ref<mlir::Value(mlir::FlatSymbolRefAttr)> read,
-    ActiveSupplyStates *activeStates = nullptr);
+SupplyStateEvaluation
+evaluateSupplySet(upf::UPFSupplySetOp set, mlir::OpBuilder &builder,
+                  mlir::Location location, mlir::Value context,
+                  const llvm::StringMap<upf_detail::Descriptor> &descriptors,
+                  llvm::function_ref<mlir::Value(mlir::FlatSymbolRefAttr)> read,
+                  ActiveSupplyStates *activeStates = nullptr,
+                  mlir::Value selection = {});
 } // namespace talos
 #endif

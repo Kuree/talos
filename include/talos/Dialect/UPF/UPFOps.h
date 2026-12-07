@@ -6,6 +6,8 @@
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/InferTypeOpInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "talos/Dialect/Simulation/SimulationResources.h"
+#include "talos/Dialect/Simulation/SimulationTypes.h"
 #include "talos/Dialect/UPF/UPFAttrs.h"
 #include "talos/Dialect/UPF/UPFDialect.h"
 #include "llvm/ADT/ArrayRef.h"

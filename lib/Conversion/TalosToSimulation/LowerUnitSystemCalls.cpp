@@ -4,6 +4,7 @@
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/UPF/UPFAttrs.h"
+#include "talos/Dialect/UPF/UPFOps.h"
 
 #include "talos/Runtime/Runtime.h"
 
@@ -806,6 +807,18 @@ UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
       return failure();
     return convertResult(sim::SimSupplyStateSetOp::create(
         builder, location, builder.getI1Type(), context, *supply, *state));
+  }
+
+  if (name == "$talos_upf_set_power_state") {
+    if (children.size() != 2)
+      return emitError(location) << "malformed UPF power-state intrinsic",
+             failure();
+    auto object = lowerExpression(children[0]);
+    auto state = lowerExpression(children[1]);
+    if (failed(object) || failed(state))
+      return failure();
+    return convertResult(upf::UPFSetPowerStateOp::create(
+        builder, location, builder.getI1Type(), context, *object, *state));
   }
 
   if (name == "$talos_upf_supply_read") {

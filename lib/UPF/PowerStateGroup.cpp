@@ -195,8 +195,12 @@ struct GroupMonitor {
       auto read = [&](FlatSymbolRefAttr reference) {
         return plan.lowering.readSupply(location, context, reference);
       };
+      if (auto cell = findPowerStateSelection(plan.lowering.stateControls, set))
+        watch(*cell);
+      Value selected = readPowerStateSelection(
+          builder, location, context, plan.lowering.stateControls, set);
       evaluateSupplySet(set, builder, location, context,
-                        plan.lowering.descriptors, read, &states);
+                        plan.lowering.descriptors, read, &states, selected);
       for (auto [state, enabled] : states)
         entry->second.try_emplace(state, enabled);
     }

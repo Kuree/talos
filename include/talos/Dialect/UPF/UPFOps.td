@@ -2,6 +2,8 @@
 #define TALOS_DIALECT_UPF_OPS_TD
 include "talos/Dialect/UPF/UPFDialect.td"
 include "talos/Dialect/UPF/UPFAttrs.td"
+include "talos/Dialect/Simulation/SimulationTypes.td"
+include "talos/Dialect/Simulation/SimulationResources.td"
 include "mlir/IR/OpBase.td"
 include "mlir/IR/SymbolInterfaces.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
@@ -19,6 +21,22 @@ def UPFSupplyCorrelationOp : Op<UPFDialect, "supply_correlation", [
   let arguments = (ins FlatSymbolRefArrayAttr:$supplies);
   let assemblyFormat = "$supplies attr-dict";
   let hasVerifier = 1;
+}
+def UPFSetPowerStateOp : Op<UPFDialect, "set_power_state", [
+  MemoryEffects<[MemRead<SimStorageResource>, MemWrite<SimStorageResource>,
+                 MemRead<SimHeapResource>, MemWrite<SimIOResource>,
+                 MemWrite<SimSchedulerResource>]>
+]> {
+  let summary = "request a named power state in the elaborated UPF model";
+  let description = [{
+    IEEE 1801-2018 9.3.1 and 11.2.3.3.9: resolve both names and plan the
+    physical writes and deferred state selection before target-independent
+    reduction to simulation storage operations.
+  }];
+  let arguments = (ins SimContextType:$execution_context, SimStringType:$object,
+                       SimStringType:$state);
+  let results = (outs I1:$success);
+  let assemblyFormat = "$execution_context $object `state` $state attr-dict";
 }
 def UPFStateGroupOp : Op<UPFDialect, "state_group", [Symbol,
     DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {

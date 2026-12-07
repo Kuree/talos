@@ -178,24 +178,50 @@ getSupplySetControlReferences(upf::UPFSupplySetOp set) {
   return SmallVector<upf::ExpressionTokenAttr>(controls.begin(),
                                                controls.end());
 }
+unsigned getSupplyStateSelectionID(upf::UPFSupplySetOp set, StringRef name) {
+  constexpr unsigned selectedOn = 1, selectedOff = 2, firstNamed = 3;
+  if (name == "ON")
+    return selectedOn;
+  if (name == "OFF")
+    return selectedOff;
+  if (auto states = set.getStatesAttr())
+    for (auto [index, row] :
+         llvm::enumerate(states.getAsRange<upf::PowerStateAttr>()))
+      if (row.getName().getValue() == name)
+        return firstNamed + index;
+  return 0;
+}
 SupplyStateEvaluation
 evaluateSupplySet(upf::UPFSupplySetOp set, OpBuilder &b, Location loc,
                   Value context,
                   const llvm::StringMap<upf_detail::Descriptor> &descriptors,
                   llvm::function_ref<Value(FlatSymbolRefAttr)> read,
-                  ActiveSupplyStates *activeStates) {
+                  ActiveSupplyStates *activeStates, Value selection) {
   auto translation = upf::getPartialOnTranslation(set);
   auto bit = [&](bool value) { return integer(b, loc, value, 1); };
   auto negate = [&](Value value) -> Value {
     return arith::XOrIOp::create(b, loc, value, bit(true));
+  };
+  auto explicitlyActive = [&](StringRef name) -> Value {
+    auto id = getSupplyStateSelectionID(set, name);
+    Value value = integer(b, loc, id, 32);
+    return arith::CmpIOp::create(b, loc, arith::CmpIPredicate::eq, selection,
+                                 value);
   };
   Value supplyMismatch;
   auto condition = [&](upf::PowerStateAttr state) -> Value {
     Value supply;
     if (state && state.getCondition())
       supply = predicate(state.getCondition(), b, loc, read, translation);
-    if (!state || !state.getLogicCondition())
-      return supply ? supply : bit(false);
+    if (!state || !state.getLogicCondition()) {
+      if (supply)
+        return supply;
+      // IEEE 1801-2018 9.3.2 (upf.txt:14368-14374): a deferred state
+      // without a supply expression can be made active by set_power_state.
+      if (state && selection)
+        return explicitlyActive(state.getName().getValue());
+      return bit(false);
+    }
     Value active = upf_detail::Expression(state.getLogicCondition())
                        .predicate(b, loc, context, descriptors);
     // IEEE 1801-2018 9.3.2 (upf.txt:14368-14374): the defining logic
@@ -233,6 +259,12 @@ evaluateSupplySet(upf::UPFSupplySetOp set, OpBuilder &b, Location loc,
                                          state, integer(b, loc, 1, 32));
       on = arith::AndIOp::create(b, loc, on, full);
     }
+    // IEEE 1801-2018 4.7.4 (upf.txt:2801-2804): predefined ON can be
+    // active either from the all-functions policy or explicit selection.
+    if (selection) {
+      Value requested = explicitlyActive("ON");
+      on = arith::OrIOp::create(b, loc, on, requested);
+    }
   }
   Value seen = bit(false), normal = bit(false), conflict = bit(false),
         illegal = bit(false);
@@ -262,7 +294,11 @@ evaluateSupplySet(upf::UPFSupplySetOp set, OpBuilder &b, Location loc,
     }
   // 9.3.2/6.5.6(m): explicit OFF does not remove the fallback. Gaps are
   // still OFF, including under -complete. Illegal rows retain their simstate.
-  Value off = arith::OrIOp::create(b, loc, condition(offState), negate(seen));
+  Value describedOff = condition(offState);
+  if (!offState && selection)
+    describedOff = explicitlyActive("OFF");
+  Value fallback = negate(seen);
+  Value off = arith::OrIOp::create(b, loc, describedOff, fallback);
   add(off, false, offState && offState.getIllegal());
   if (activeStates) {
     activeStates->emplace_back("OFF", off);

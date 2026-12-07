@@ -607,10 +607,12 @@ struct Lowering {
   Value normal(Location loc, Value ctx, ArrayRef<upf::UPFSupplySetOp> sets) {
     Value value = bit(loc, true);
     for (auto set : sets) {
+      Value selected =
+          readPowerStateSelection(b, loc, ctx, o.stateControls, set);
       auto evaluation = evaluateSupplySet(
-          set, b, loc, ctx, o.descriptors, [&](FlatSymbolRefAttr ref) {
-            return o.readSupply(b, loc, ctx, ref);
-          });
+          set, b, loc, ctx, o.descriptors,
+          [&](FlatSymbolRefAttr ref) { return o.readSupply(b, loc, ctx, ref); },
+          nullptr, selected);
       value = arith::AndIOp::create(b, loc, value, evaluation.normal);
     }
     return value;
@@ -1070,6 +1072,8 @@ struct Lowering {
             add(dependency);
         for (auto token : getSupplySetControlReferences(set))
           add(o.descriptors.lookup(token.getControl().getValue()));
+        if (auto cell = findPowerStateSelection(o.stateControls, set))
+          add(*cell);
       }
       for (auto path : Expression(s.attribute.getCondition()).controls) {
         auto found = o.descriptors.find(path);
@@ -1210,9 +1214,10 @@ LogicalResult planRetentions(sim::SimDesignOp design, sim::SimFuncOp root,
   if (!strategies)
     return success();
   RetentionLoweringResult unused;
-  RetentionLoweringOptions options{design, {},      root, descriptors, supplies,
-                                   {},     nullptr, {},   {},          {},
-                                   {},     {},      {},   {}};
+  const PowerStateControls noControls;
+  RetentionLoweringOptions options{design, {}, root, descriptors, supplies,
+                                   noControls, {}, nullptr, {}, {}, {},
+                                   {}, {}, {}, {}};
   Lowering planning(options, unused);
   if (failed(planning.plan(selection)) || failed(selection.validate()))
     return failure();

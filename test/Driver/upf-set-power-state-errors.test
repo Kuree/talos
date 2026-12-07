@@ -1,0 +1,91 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/state
+# RUN: not %t/state 2>&1 | FileCheck %s
+
+# IEEE 1801-2018 9.3.1 (upf.txt:14256-14270) and 11.2.3.3.9
+# (21403-21409): validate every affected supply before publishing a state.
+# A conflicting state write to VDD leaves VSS's state unchanged.
+# CHECK: UPF set_power_state failed for /top/CORE.RET:
+# CHECK-SAME: conflicting state or supply writes in one simulation time slot
+# CHECK-NEXT: rejected=0 power=2 ground=0
+# CHECK-NEXT: UPF set_power_state failed for /top/CORE.UNKNOWN:
+# CHECK-SAME: unknown supply set or power state
+# CHECK-NEXT: unknown=0
+# CHECK-NEXT: UPF set_power_state failed for /top/CORE.EITHER:
+# CHECK-SAME: cannot activate an indefinite power state
+# CHECK-NEXT: indefinite=0
+# CHECK-NEXT: UPF set_power_state failed for /top/INVALID.DIFFERENT:
+# CHECK-SAME: cannot activate an indefinite power state
+# CHECK-NEXT: different=0
+# CHECK-NEXT: UPF set_power_state failed for /top/INVALID.ALTERNATE:
+# CHECK-SAME: cannot activate an indefinite power state
+# CHECK-NEXT: alternate=0
+# CHECK-NEXT: UPF set_power_state failed for /top/INVALID.NEGATED:
+# CHECK-SAME: cannot activate an indefinite power state
+# CHECK-NEXT: negated=0
+# CHECK-NEXT: UPF set_power_state failed for /top/INVALID.DRAFT:
+# CHECK-SAME: deferred power state has no supported simstate
+# CHECK-NEXT: no-simstate=0 power=0 ground=0
+# CHECK-NEXT: later=1 power=1 ground=1
+# CHECK-NEXT: UPF set_power_state failed for /top/CORE.ON:
+# CHECK-SAME: conflicting state or supply writes in one simulation time slot
+# CHECK-NEXT: same-object=0 power=1 ground=1
+
+#--- design.sv
+module top;
+  import UPF::*;
+  localparam int STDERR = 32'h8000_0002;
+  bit status;
+  logic left = 0, right = 0;
+  initial begin
+    void'(set_supply_state("/top/VDD", PARTIAL_ON));
+    status = set_power_state("/top/CORE", "RET");
+    $fdisplay(STDERR, "rejected=%b power=%0d ground=%0d", status,
+              get_supply_state(get_supply_value("/top/VDD")),
+              get_supply_state(get_supply_value("/top/VSS")));
+    status = set_power_state("/top/CORE", "UNKNOWN");
+    $fdisplay(STDERR, "unknown=%b", status);
+    status = set_power_state("/top/CORE", "EITHER");
+    $fdisplay(STDERR, "indefinite=%b", status);
+    status = set_power_state("/top/INVALID", "DIFFERENT");
+    $fdisplay(STDERR, "different=%b", status);
+    status = set_power_state("/top/INVALID", "ALTERNATE");
+    $fdisplay(STDERR, "alternate=%b", status);
+    status = set_power_state("/top/INVALID", "NEGATED");
+    $fdisplay(STDERR, "negated=%b", status);
+    status = set_power_state("/top/INVALID", "DRAFT");
+    $fdisplay(STDERR, "no-simstate=%b power=%0d ground=%0d", status,
+              get_supply_state(get_supply_value("/top/VP")),
+              get_supply_state(get_supply_value("/top/VG")));
+    #1 status = set_power_state("/top/CORE", "RET");
+    $fdisplay(STDERR, "later=%b power=%0d ground=%0d", status,
+              get_supply_state(get_supply_value("/top/VDD")),
+              get_supply_state(get_supply_value("/top/VSS")));
+    status = set_power_state("/top/CORE", "ON");
+    $fdisplay(STDERR, "same-object=%b power=%0d ground=%0d", status,
+              get_supply_state(get_supply_value("/top/VDD")),
+              get_supply_state(get_supply_value("/top/VSS")));
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+add_power_state CORE \
+  -state {ON -supply_expr {power == {FULL_ON 1.2} && ground == FULL_ON}} \
+  -state {RET -simstate NORMAL} \
+  -state {EITHER -logic_expr {left || right} -simstate NORMAL}
+create_supply_net VP
+create_supply_net VG
+create_supply_set INVALID -function {power VP} -function {ground VG}
+add_power_state INVALID \
+  -state {DIFFERENT -simstate NORMAL -supply_expr {
+    (power == FULL_ON || ground == FULL_ON) && power.voltage == 1.5}} \
+  -state {ALTERNATE -simstate NORMAL -supply_expr {
+    ((power == FULL_ON) | (power == PARTIAL_ON)) && power.voltage == 1.5}} \
+  -state {NEGATED -simstate NORMAL -supply_expr {
+    !(power == FULL_ON && ground == FULL_ON) && power.voltage == 1.5}} \
+  -state {DRAFT}

@@ -1,0 +1,89 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/state
+# RUN: %t/state | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 9.3.1 (upf.txt:14250-14270): activating a deferred supply
+# state establishes the requested simstate and drives its supply functions.
+# The predefined ON condition uses 1.2 V, disjoint from this fixture's 0.85 V.
+# The command leaves HDL controls unchanged (upf.txt:14289-14292).
+# CHECK: before=x state=1 uV=850000
+# CHECK-NEXT: retained=1 state=1 uV=850000
+# CHECK-NEXT: dormant=x state=0 uV=850000
+# CHECK-NEXT: restored=1 state=1 uV=850000
+# CHECK-NEXT: before-explicit=x state=0 uV=1000000
+# CHECK-NEXT: explicit=1 state=1 uV=1000000
+# CHECK-NEXT: not-full=x state=3 uV=1000000
+# CHECK-NEXT: logic-awaited=x state=1 uV=1100000
+# CHECK-NEXT: logic-enabled=1 state=1 uV=1100000
+# CHECK-NEXT: default-before=x
+# CHECK-NEXT: default-on=1 power=1 ground=1
+# CHECK-NEXT: default-off=x power=0 ground=0
+
+#--- design.sv
+module leaf(output wire q);
+  assign q = 1'b1;
+endmodule
+module top;
+  import UPF::*;
+  wire q, q_default;
+  logic enable = 0;
+  leaf dut(q), ordinary(q_default);
+  task automatic sample(string label);
+    upfSupplyTypeT supply = get_supply_value("/top/VDD");
+    $display("%s=%b state=%0d uV=%0d", label, q, supply.state, supply.voltage);
+  endtask
+  initial begin
+    void'(supply_on("/top/VDD", 0.85));
+    void'(supply_on("/top/VSS", 0.0));
+    #1 sample("before");
+    if (!set_power_state("/top/CORE", "RET")) $fatal(1, "RET");
+    #1 sample("retained");
+    if (!set_power_state("/top/CORE", "DORMANT")) $fatal(1, "DORMANT");
+    #1 sample("dormant");
+    if (!set_power_state("/top/CORE", "RET")) $fatal(1, "restore");
+    #1 sample("restored");
+    if (!set_power_state("/top/CORE", "DORMANT")) $fatal(1, "prepare");
+    #1 void'(supply_on("/top/VDD", 1.0));
+    void'(set_supply_state("/top/VDD", OFF));
+    #1 sample("before-explicit");
+    if (!set_power_state("/top/CORE", "ACTIVE")) $fatal(1, "ACTIVE");
+    #1 sample("explicit");
+    if (!set_power_state("/top/CORE", "BROWNOUT")) $fatal(1, "BROWNOUT");
+    #1 sample("not-full");
+    void'(supply_on("/top/VDD", 1.1));
+    if (!set_power_state("/top/CORE", "LOGIC")) $fatal(1, "LOGIC");
+    #1 sample("logic-awaited");
+    enable = 1;
+    #1 sample("logic-enabled");
+    $display("default-before=%b", q_default);
+    if (!set_power_state("/top/DEFAULT", "ON")) $fatal(1, "default ON");
+    #1 $display("default-on=%b power=%0d ground=%0d", q_default,
+                get_supply_state(get_supply_value("/top/VP")),
+                get_supply_state(get_supply_value("/top/VG")));
+    if (!set_power_state("/top/DEFAULT", "OFF")) $fatal(1, "default OFF");
+    #1 $display("default-off=%b power=%0d ground=%0d", q_default,
+                get_supply_state(get_supply_value("/top/VP")),
+                get_supply_state(get_supply_value("/top/VG")));
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary CORE}
+add_power_state CORE \
+  -state {ON -supply_expr {power == {FULL_ON 1.2} && ground == FULL_ON}} \
+  -state {RET -simstate NORMAL} \
+  -state {DORMANT -simstate CORRUPT} \
+  -state {ACTIVE -simstate NORMAL -supply_expr {
+    power == {FULL_ON 1.0} && ground == FULL_ON}} \
+  -state {BROWNOUT -simstate CORRUPT -supply_expr {
+    power != FULL_ON && power.voltage == 1.0 && ground == FULL_ON}} \
+  -state {LOGIC -logic_expr {enable} -simstate NORMAL}
+create_supply_net VP
+create_supply_net VG
+create_supply_set DEFAULT -function {power VP} -function {ground VG}
+create_power_domain SIMPLE -elements ordinary -supply {primary DEFAULT}

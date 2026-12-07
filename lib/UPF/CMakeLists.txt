@@ -12,6 +12,7 @@ add_mlir_library(TalosUPF
   SupplyExpression.cpp
   PowerState.cpp
   PowerStateGroup.cpp
+  PowerStateControls.cpp
   ControlReference.cpp
   SupplyNetwork.cpp
   SupplyRelations.cpp
