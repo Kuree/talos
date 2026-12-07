@@ -1873,13 +1873,67 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     setCurrent(exit);
     return success();
   };
+  auto forEachRuntimeElement =
+      [&](Value container, Value count,
+          function_ref<LogicalResult(Value)> visit) -> LogicalResult {
+    auto associative = dyn_cast<sim::AssocArrayType>(container.getType());
+    if (!associative)
+      return forEachRuntimeIndex(count, visit);
+    // Associative arrays keep the exact keys installed before the solve
+    // (18.4, lrm-2023.txt:34426). Neither traversal inserts missing entries.
+    Type keyType = associative.getKeyType();
+    Value noKey = createDefaultValue(builder, location, keyType);
+    if (!noKey)
+      return failure();
+    auto first = traverseAssoc(container, noKey, /*direction=*/1,
+                               /*endpoint=*/true, location);
+    if (failed(first))
+      return failure();
+    Block *header = addBlock();
+    Block *body = addBlock();
+    Block *exit = addBlock();
+    Value key = header->addArgument(keyType, location);
+    Value exists = header->addArgument(builder.getI1Type(), location);
+    cf::BranchOp::create(builder, location, header,
+                         ValueRange{first->first, first->second});
+    setCurrent(header);
+    cf::CondBranchOp::create(builder, location, exists, body, ValueRange{},
+                             exit, ValueRange{});
+    setCurrent(body);
+    if (failed(visit(key)))
+      return failure();
+    auto next = traverseAssoc(container, key, /*direction=*/1,
+                              /*endpoint=*/false, location);
+    if (failed(next))
+      return failure();
+    cf::BranchOp::create(builder, location, header,
+                         ValueRange{next->first, next->second});
+    setCurrent(exit);
+    return success();
+  };
+  auto readRuntimeElement = [&](Type type, Value container,
+                                Value key) -> Value {
+    if (isa<sim::AssocArrayType>(container.getType()))
+      return sim::SimAssocReadOp::create(builder, location, type, container,
+                                         key);
+    return sim::SimContainerReadOp::create(builder, location, type, container,
+                                           key);
+  };
+  auto writeRuntimeElement = [&](Value container, Value key, Value element) {
+    if (isa<sim::AssocArrayType>(container.getType()))
+      sim::SimAssocWriteOp::create(builder, location, container, key, element);
+    else
+      sim::SimContainerWriteOp::create(builder, location, container, key,
+                                       element);
+  };
 
   for (auto plan : elementPlans) {
     auto target = sim::get<sim::metadata::RandomElementPlanContainer>(plan);
     auto dimensions =
         sim::get<sim::metadata::RandomElementPlanDimensions>(plan);
     if (!target || !dimensions || !target.getField() || !stateReference ||
-        !isa<sim::DynamicArrayType, sim::QueueType>(target.getType()))
+        !isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
+            target.getType()))
       return emitError(location) << "invalid runtime-sized element plan";
     Type containerType = target.getType();
     Type elementType = target.getElementType();
@@ -1912,58 +1966,59 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
 
     RandomElementBindings bindings{destination, stateReference, increment,
                                    rowMode, relevantConstraintMode};
-    if (failed(forEachRuntimeIndex(count, [&](Value index) -> LogicalResult {
-          Value old = sim::SimContainerReadOp::create(
-              builder, location, elementType, original, index);
-          sim::SimRefStoreOp::create(builder, location, old, destination);
-          SmallVector<std::pair<StringRef, Value>> saved;
-          llvm::scope_exit restore([&] {
-            for (auto [path, binding] : llvm::reverse(saved)) {
-              if (binding)
-                values[path] = binding;
-              else
-                values.erase(path);
-            }
-          });
-          for (auto dimension : dimensions.getAsRange<DictionaryAttr>()) {
-            auto path =
-                dimension.getAs<StringAttr>(foreach_metadata::iteratorPath);
-            auto type =
-                dimension.getAs<TypeAttr>(foreach_metadata::iteratorType);
-            if (!path || !type)
-              return emitError(location)
-                     << "element plan has invalid iterator metadata";
-            FailureOr<Type> normalized =
-                normalizeSemanticType(type.getValue(), location, function);
-            if (failed(normalized))
-              return failure();
-            FailureOr<Value> key =
-                convert(index, *normalized, true, location, true);
-            if (failed(key))
-              return failure();
-            saved.push_back({path.getValue(), values.lookup(path.getValue())});
-            values[path.getValue()] = *key;
-          }
-          Value savedThis = thisObject;
-          auto restoreReceiver =
-              llvm::scope_exit([&] { thisObject = savedThis; });
-          thisObject = receiver;
-          FailureOr<Value> result = lowerRandomize(plan, {}, &bindings);
-          FailureOr<Value> valid = succeeded(result)
-                                       ? truthValue(*result, location)
-                                       : FailureOr<Value>(failure());
-          if (failed(valid))
-            return failure();
-          Block *stage = addBlock();
-          cf::CondBranchOp::create(builder, location, *valid, stage,
-                                   ValueRange{}, elementFailure, ValueRange{});
-          setCurrent(stage);
-          Value selected = sim::SimRefLoadOp::create(builder, location,
-                                                     elementType, destination);
-          sim::SimContainerWriteOp::create(builder, location, staged, index,
-                                           selected);
-          return success();
-        })))
+    if (failed(forEachRuntimeElement(
+            original, count, [&](Value index) -> LogicalResult {
+              Value old = readRuntimeElement(elementType, original, index);
+              sim::SimRefStoreOp::create(builder, location, old, destination);
+              SmallVector<std::pair<StringRef, Value>> saved;
+              llvm::scope_exit restore([&] {
+                for (auto [path, binding] : llvm::reverse(saved)) {
+                  if (binding)
+                    values[path] = binding;
+                  else
+                    values.erase(path);
+                }
+              });
+              for (auto dimension : dimensions.getAsRange<DictionaryAttr>()) {
+                auto path =
+                    dimension.getAs<StringAttr>(foreach_metadata::iteratorPath);
+                auto type =
+                    dimension.getAs<TypeAttr>(foreach_metadata::iteratorType);
+                if (!path || !type)
+                  return emitError(location)
+                         << "element plan has invalid iterator metadata";
+                FailureOr<Type> normalized =
+                    normalizeSemanticType(type.getValue(), location, function);
+                if (failed(normalized))
+                  return failure();
+                FailureOr<Value> key =
+                    convert(index, *normalized, true, location, true);
+                if (failed(key))
+                  return failure();
+                saved.push_back(
+                    {path.getValue(), values.lookup(path.getValue())});
+                values[path.getValue()] = *key;
+              }
+              Value savedThis = thisObject;
+              auto restoreReceiver =
+                  llvm::scope_exit([&] { thisObject = savedThis; });
+              thisObject = receiver;
+              FailureOr<Value> result = lowerRandomize(plan, {}, &bindings);
+              FailureOr<Value> valid = succeeded(result)
+                                           ? truthValue(*result, location)
+                                           : FailureOr<Value>(failure());
+              if (failed(valid))
+                return failure();
+              Block *stage = addBlock();
+              cf::CondBranchOp::create(builder, location, *valid, stage,
+                                       ValueRange{}, elementFailure,
+                                       ValueRange{});
+              setCurrent(stage);
+              Value selected = sim::SimRefLoadOp::create(
+                  builder, location, elementType, destination);
+              writeRuntimeElement(staged, index, selected);
+              return success();
+            })))
       return failure();
     elementWritebacks.push_back({original, staged, count, enabled});
   }
@@ -13550,15 +13605,15 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     setCurrent(publish);
     Type elementType =
         TypeSwitch<Type, Type>(writeback.original.getType())
-            .Case<sim::DynamicArrayType, sim::QueueType>(
+            .Case<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
                 [](auto array) { return array.getElementType(); });
-    if (failed(forEachRuntimeIndex(writeback.count, [&](Value index) {
-          Value selected = sim::SimContainerReadOp::create(
-              builder, location, elementType, writeback.staged, index);
-          sim::SimContainerWriteOp::create(builder, location,
-                                           writeback.original, index, selected);
-          return success();
-        })))
+    if (failed(forEachRuntimeElement(
+            writeback.original, writeback.count, [&](Value index) {
+              Value selected =
+                  readRuntimeElement(elementType, writeback.staged, index);
+              writeRuntimeElement(writeback.original, index, selected);
+              return success();
+            })))
       return failure();
     cf::BranchOp::create(builder, location, next);
     setCurrent(next);
