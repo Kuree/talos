@@ -163,4 +163,4 @@ endmodule
 // CHECK-NEXT: aggregate-u=1:1
 // CHECK-NEXT: file=2:1:1:40
 // CHECK-NEXT: aggregate-file=3:1:1:1:48
-// CHECK-NEXT: partial-file=-1:1:12
+// CHECK-NEXT: partial-file=0:1:12

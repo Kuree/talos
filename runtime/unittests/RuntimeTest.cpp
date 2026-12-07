@@ -3352,8 +3352,10 @@ TEST_F(RuntimeTest, FormattedScansConsumeSyntheticPushback) {
   expectPosition();
 
   // A suppressed raw field supplies its explicit byte count. A typed raw
-  // conversion needs a full native word; consuming the one available byte
-  // and then reaching EOF is a partial conversion, not a mismatch.
+  // conversion needs a full native word. Reading the one pushed-back byte
+  // starts the conversion, so later exhaustion does not return EOF from
+  // fscanf (IEEE 1800-2023 21.3.4.3, lrm-2023.txt:44292-44296,
+  // 44315-44318). The stream's feof inquiry still reports EOF.
   ASSERT_EQ(talos_rt_v1_file_ungetc(context, descriptor, 'Q'), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_file_scan_raw(context, descriptor, 1, nullptr, 0, 1, 0,
                                       0, 1, nullptr, 0, nullptr, 0, &ok,
@@ -3372,7 +3374,7 @@ TEST_F(RuntimeTest, FormattedScansConsumeSyntheticPushback) {
                                       sizeof(unknown), &ok, &scanEOF),
             TALOS_RT_OK);
   EXPECT_EQ(ok, 0u);
-  EXPECT_EQ(scanEOF, 1u);
+  EXPECT_EQ(scanEOF, 0u);
   EXPECT_EQ(value, 0u);
   EXPECT_EQ(unknown, 0u);
   expectEOF(1);

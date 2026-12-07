@@ -451,8 +451,14 @@ ScanResult scanFileRaw(FileEntry &entry, const char *prefix,
     return ScanResult::Mismatch;
   for (uint64_t index = 0; index != rawSize; ++index) {
     int character = reader.get();
-    if (character == EOF)
-      return reader.error() ? ScanResult::Error : ScanResult::EndOfFile;
+    if (character == EOF) {
+      if (reader.error())
+        return ScanResult::Error;
+      // A partial raw field cannot be assigned, but it already consumed
+      // matching input (IEEE 1800-2023 21.3.4.3, lrm-2023.txt:44292-44296,
+      // 44315-44318). Only exhaustion before the field is EOF here.
+      return raw.empty() ? ScanResult::EndOfFile : ScanResult::Mismatch;
+    }
     raw.push_back(static_cast<char>(character));
   }
   return ScanResult::Match;

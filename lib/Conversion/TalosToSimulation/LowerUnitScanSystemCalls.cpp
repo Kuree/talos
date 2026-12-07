@@ -263,6 +263,30 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
     fileDescriptor = *descriptor32;
   }
 
+  Value textLength;
+  if (text)
+    textLength = sim::SimStringLengthOp::create(builder, location,
+                                               builder.getI64Type(), text);
+  auto didStringScanEnd = [&](Value ok, Value nextCursor) -> Value {
+    Value wideCursor = arith::ExtUIOp::create(
+        builder, location, builder.getI64Type(), nextCursor);
+    Value exhausted = arith::CmpIOp::create(builder, location,
+                                             arith::CmpIPredicate::eq,
+                                             wideCursor, textLength);
+    Value failedMatch = arith::CmpIOp::create(builder, location,
+                                               arith::CmpIPredicate::eq, ok,
+                                               constant(0));
+    return arith::AndIOp::create(builder, location, failedMatch, exhausted);
+  };
+  auto stringEOFAheadOfFirstMatch = [&](Value ok, Value nextCursor,
+                                        Value nextPlanCursor) -> Value {
+    Value first = arith::CmpIOp::create(builder, location,
+                                         arith::CmpIPredicate::eq,
+                                         nextPlanCursor, constant(0));
+    Value exhausted = didStringScanEnd(ok, nextCursor);
+    return arith::AndIOp::create(builder, location, first, exhausted);
+  };
+
   Operation *spelling = children[1];
   while (isa<semantic::SVConversionExpressionOp>(spelling)) {
     SmallVector<Operation *> converted = getChildren(spelling);
@@ -271,16 +295,39 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
     spelling = converted.front();
   }
   auto literal = dyn_cast<semantic::SVStringLiteralOp>(spelling);
-  if (!literal) {
-    FailureOr<Value> loweredFormat = lowerExpression(children[1]);
-    if (failed(loweredFormat))
+  std::optional<SmallVector<ScanConversion>> conversions;
+  if (literal) {
+    std::string unsupported;
+    conversions = splitScanFormat(literal.getConstantValue(), unsupported);
+    if (!conversions) {
+      emitError(getSemanticLocation(children[1]))
+          << "unsupported " << name << " conversion '" << unsupported << "'";
       return failure();
-    if (name == "$sscanf")
-      exitOnUnknown({textUnknown, hasUnknownBits(*loweredFormat)});
-    FailureOr<Value> dynamicFormat = convert(
-        *loweredFormat, stringType, isSignedNode(children[1]), location);
-    if (failed(dynamicFormat))
-      return failure();
+    }
+  }
+  if (!literal || conversions->empty()) {
+    Value scanFormat;
+    if (literal) {
+      // No conversion visits the format. Run the literal matcher even when
+      // the format only contains literal characters (21.3.4.3,
+      // lrm-2023.txt:44292-44296, 44315-44318). Ignore excess arguments.
+      exitOnUnknown({textUnknown});
+      StringAttr formatText = builder.getStringAttr(literal.getConstantValue());
+      scanFormat = sim::SimStringLiteralOp::create(
+          builder, location, stringType, formatText);
+      children.resize(2);
+    } else {
+      FailureOr<Value> loweredFormat = lowerExpression(children[1]);
+      if (failed(loweredFormat))
+        return failure();
+      if (name == "$sscanf")
+        exitOnUnknown({textUnknown, hasUnknownBits(*loweredFormat)});
+      FailureOr<Value> converted = convert(
+          *loweredFormat, stringType, isSignedNode(children[1]), location);
+      if (failed(converted))
+        return failure();
+      scanFormat = *converted;
+    }
 
     auto maskFor = [](StringRef letters) {
       uint64_t mask = 0;
@@ -381,12 +428,21 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
     Value validationCursor = constant(0);
     for (const DynamicDestination &destination : destinations) {
       validationCursor = sim::SimScanDynamicValidateOp::create(
-          builder, location, i32, *dynamicFormat, validationCursor,
+          builder, location, i32, scanFormat, validationCursor,
           name == "$fscanf", false, destination.allowed);
     }
     validationCursor = sim::SimScanDynamicValidateOp::create(
-        builder, location, i32, *dynamicFormat, validationCursor,
+        builder, location, i32, scanFormat, validationCursor,
         name == "$fscanf", true, 0);
+
+    auto fileEOFAheadOfFirstMatch = [&](Value eof, Value nextPlanCursor) {
+      Value ended = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::ne, eof, constant(0));
+      Value first = arith::CmpIOp::create(builder, location,
+                                         arith::CmpIPredicate::eq,
+                                         nextPlanCursor, constant(0));
+      return arith::AndIOp::create(builder, location, ended, first).getResult();
+    };
 
     Value cursor = constant(0);
     Value planCursor = constant(0);
@@ -417,25 +473,30 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
       if (name == "$sscanf") {
         auto scan = sim::SimStringScanDynamicOp::create(
             builder, location, TypeRange{stringType, i32, i32, i32, i32}, text,
-            cursor, *dynamicFormat, planCursor, enabled, false, allowed,
+            cursor, scanFormat, planCursor, enabled, false, allowed,
             rawTwoStateBytes, rawFourStateBytes);
         field = scan.getField();
         nextCursor = scan.getNextCursor();
         nextPlanCursor = scan.getNextPlanCursor();
         conversionKind = scan.getConversionKind();
         scanOk = scan.getOk();
+        Value eof =
+            stringEOFAheadOfFirstMatch(scanOk, nextCursor, nextPlanCursor);
+        Value attemptedEOF =
+            arith::AndIOp::create(builder, location, live, eof);
+        eofSeen =
+            arith::OrIOp::create(builder, location, eofSeen, attemptedEOF);
       } else {
         auto scan = sim::SimFileScanDynamicOp::create(
             builder, location, TypeRange{stringType, i32, i32, i32, i32},
-            context, fileDescriptor, *dynamicFormat, planCursor, enabled, false,
+            context, fileDescriptor, scanFormat, planCursor, enabled, false,
             allowed, rawTwoStateBytes, rawFourStateBytes);
         field = scan.getField();
         nextPlanCursor = scan.getNextPlanCursor();
         conversionKind = scan.getConversionKind();
         scanOk = scan.getOk();
         Value eof =
-            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
-                                  scan.getEof(), constant(0));
+            fileEOFAheadOfFirstMatch(scan.getEof(), nextPlanCursor);
         eofSeen = arith::OrIOp::create(builder, location, eofSeen, eof);
       }
       Value matched = arith::CmpIOp::create(
@@ -602,35 +663,29 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
     if (name == "$sscanf") {
       auto finish = sim::SimStringScanDynamicOp::create(
           builder, location, TypeRange{stringType, i32, i32, i32, i32}, text,
-          cursor, *dynamicFormat, planCursor, enabled, true, 0, 0, 0);
-      cursor = arith::SelectOp::create(builder, location, live,
-                                       finish.getNextCursor(), cursor);
+          cursor, scanFormat, planCursor, enabled, true, 0, 0, 0);
+      Value eof = stringEOFAheadOfFirstMatch(finish.getOk(),
+                                             finish.getNextCursor(),
+                                             finish.getNextPlanCursor());
+      Value attemptedEOF = arith::AndIOp::create(builder, location, live, eof);
+      eofSeen = arith::OrIOp::create(builder, location, eofSeen, attemptedEOF);
     } else {
       auto finish = sim::SimFileScanDynamicOp::create(
           builder, location, TypeRange{stringType, i32, i32, i32, i32}, context,
-          fileDescriptor, *dynamicFormat, planCursor, enabled, true, 0, 0, 0);
-      Value eof =
-          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
-                                finish.getEof(), constant(0));
+          fileDescriptor, scanFormat, planCursor, enabled, true, 0, 0, 0);
+      Value eof = fileEOFAheadOfFirstMatch(finish.getEof(),
+                                          finish.getNextPlanCursor());
       eofSeen = arith::OrIOp::create(builder, location, eofSeen, eof);
-      Value noneAssigned = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::eq, assigned, constant(0));
-      Value inputFailure =
-          arith::AndIOp::create(builder, location, noneAssigned, eofSeen);
-      assigned = arith::SelectOp::create(builder, location, inputFailure,
-                                         constant(-1), assigned);
     }
+    Value noneAssigned = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::eq, assigned, constant(0));
+    Value inputFailure =
+        arith::AndIOp::create(builder, location, noneAssigned, eofSeen);
+    assigned = arith::SelectOp::create(builder, location, inputFailure,
+                                       constant(-1), assigned);
     return convertResult(assigned);
   }
   exitOnUnknown({textUnknown});
-  std::string unsupported;
-  std::optional<SmallVector<ScanConversion>> conversions =
-      splitScanFormat(literal.getConstantValue(), unsupported);
-  if (!conversions) {
-    emitError(getSemanticLocation(children[1]))
-        << "unsupported " << name << " conversion '" << unsupported << "'";
-    return failure();
-  }
   size_t destinationCount =
       llvm::count_if(*conversions, [](const ScanConversion &conversion) {
         return !conversion.suppressed;
@@ -659,6 +714,7 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
   IntegerAttr timeMultiplier = sim::get<sim::metadata::DelayScale>(function);
   IntegerAttr timePrecision = designTimePrecisionExponent();
   size_t destinationIndex = 0;
+  bool firstConversion = true;
   for (const ScanConversion &conversion : *conversions) {
     bool raw = conversion.specifier == 'u' || conversion.specifier == 'U' ||
                conversion.specifier == 'z' || conversion.specifier == 'Z';
@@ -713,6 +769,7 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
     Value aggregateData;
     Value scanOk;
     Value nextCursor;
+    Value stringAggregateEOF;
     auto scanRawAggregate = [&](bool file, Value &aggregateCursor,
                                 Value &aggregateLive,
                                 Value &aggregateEOF) -> FailureOr<Value> {
@@ -731,6 +788,7 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
               ((static_cast<uint64_t>(*width) + 31) / 32) * (fourState ? 8 : 4);
           uint64_t maxWidth = forceMismatch && firstLeaf ? bytes - 1 : 0;
           StringRef prefix = firstLeaf ? StringRef(conversion.prefix) : "";
+          bool firstRawLeaf = firstLeaf;
           firstLeaf = false;
           Value data;
           Value ok;
@@ -744,11 +802,10 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
                 context, fileDescriptor, enabled, prefix, fourState, maxWidth);
             data = scan.getData();
             ok = scan.getOk();
-            Value eof = arith::CmpIOp::create(builder, location,
-                                              arith::CmpIPredicate::ne,
-                                              scan.getEof(), constant(0));
-            aggregateEOF =
-                arith::OrIOp::create(builder, location, aggregateEOF, eof);
+            if (firstRawLeaf)
+              aggregateEOF = arith::CmpIOp::create(
+                  builder, location, arith::CmpIPredicate::ne, scan.getEof(),
+                  constant(0));
           } else {
             auto scan = sim::SimStringScanRawOp::create(
                 builder, location,
@@ -757,6 +814,8 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
                 text, aggregateCursor, prefix, fourState, maxWidth);
             data = scan.getData();
             ok = scan.getOk();
+            if (firstRawLeaf)
+              aggregateEOF = didStringScanEnd(ok, scan.getNextCursor());
             Value matched = arith::CmpIOp::create(
                 builder, location, arith::CmpIPredicate::ne, ok, constant(0));
             Value nextLive = arith::AndIOp::create(builder, location,
@@ -817,6 +876,7 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
         aggregateData = *scanned;
         scanOk = arith::ExtUIOp::create(builder, location, i32, aggregateLive);
         nextCursor = aggregateCursor;
+        stringAggregateEOF = aggregateEOF;
       } else if (raw) {
         auto scan = sim::SimStringScanRawOp::create(
             builder, location,
@@ -882,13 +942,17 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
         scanOk = scan.getOk();
         eofValue = scan.getEof();
       }
-      Value eof = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::ne, eofValue, constant(0));
-      eofSeen = arith::OrIOp::create(builder, location, eofSeen, eof);
+      if (firstConversion)
+        eofSeen = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::ne, eofValue, constant(0));
     }
 
     Value matched = arith::CmpIOp::create(
         builder, location, arith::CmpIPredicate::ne, scanOk, constant(0));
+    if (text && firstConversion)
+      eofSeen = stringAggregateEOF ? stringAggregateEOF
+                                   : didStringScanEnd(scanOk, nextCursor);
+    firstConversion = false;
     live = arith::AndIOp::create(builder, location, live, matched);
     // IEEE 1800-2017 21.3.4 updates only successfully matched conversion
     // destinations. Captured lvalues cover container elements, aggregate
@@ -964,14 +1028,14 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
       assigned = arith::AddIOp::create(builder, location, assigned, increment);
     }
   }
-  if (name == "$fscanf") {
-    Value noneAssigned = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::eq, assigned, constant(0));
-    Value inputFailure =
-        arith::AndIOp::create(builder, location, noneAssigned, eofSeen);
-    assigned = arith::SelectOp::create(builder, location, inputFailure,
-                                       constant(-1), assigned);
-  }
+  // The first conversion or matching failure precedes any later EOF
+  // (IEEE 1800-2023 21.3.4.3, lrm-2023.txt:44315-44318).
+  Value noneAssigned = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::eq, assigned, constant(0));
+  Value inputFailure =
+      arith::AndIOp::create(builder, location, noneAssigned, eofSeen);
+  assigned = arith::SelectOp::create(builder, location, inputFailure,
+                                     constant(-1), assigned);
   return convertResult(assigned);
 }
 

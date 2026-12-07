@@ -126,7 +126,7 @@ endmodule
 // CHECK-NEXT: short-width=0:1
 // CHECK-NEXT: prefix-mismatch=0:1:?
 // CHECK-NEXT: invalid=0:1
-// CHECK-NEXT: empty-string=0:1
+// CHECK-NEXT: empty-string=-1:1
 // CHECK-NEXT: file=2:x:Q:8
 // CHECK-NEXT: file-mismatch=0:1:4:s
 // CHECK-NEXT: empty-file=-1:0

@@ -2250,6 +2250,16 @@ uint64_t scanFieldExtent(const StringView &view, uint64_t &index,
              : index - start;
 }
 
+// Keep the first unconsumed byte on a failed match. At end of input the
+// cursor therefore reaches the length even if the directive assigned nothing
+// (IEEE 1800-2023 21.3.4.3, lrm-2023.txt:44292-44296 and 44311-44318).
+talos_rt_status recordStringScanCursor(uint64_t index, uint32_t *outCursor) {
+  if (index > UINT32_MAX)
+    return TALOS_RT_OUT_OF_RESOURCES;
+  *outCursor = static_cast<uint32_t>(index);
+  return TALOS_RT_OK;
+}
+
 } // namespace
 
 extern "C" talos_rt_status talos_rt_v1_string_scan_field(
@@ -2275,7 +2285,7 @@ extern "C" talos_rt_status talos_rt_v1_string_scan_field(
       continue;
     }
     if (index >= view.size || view.bytes[index] != prefix[position])
-      return TALOS_RT_OK;
+      return recordStringScanCursor(index, outCursor);
     ++index;
   }
   // IEEE 1800-2017 21.3.4.3: %m returns the current hierarchical path but
@@ -2290,7 +2300,7 @@ extern "C" talos_rt_status talos_rt_v1_string_scan_field(
   }
   uint64_t extent = scanFieldExtent(view, index, specifier, width);
   if (extent == 0)
-    return TALOS_RT_OK;
+    return recordStringScanCursor(index, outCursor);
   if (letter == 'v') {
     char logic = 0;
     if (!talos_rt_parse_strength_field(view.bytes + index - extent, extent,
@@ -2361,6 +2371,7 @@ talos_rt_v1_string_scan_dynamic(
         while (candidate < view.size && scanSpace(view.bytes[candidate]))
           ++candidate;
       } else if (candidate == view.size || view.bytes[candidate] != expected) {
+        position = candidate;
         return false;
       } else {
         ++candidate;
@@ -2430,7 +2441,7 @@ talos_rt_v1_string_scan_dynamic(
 
     uint64_t next = index;
     if (!matchPrefix(conversion.prefix, next))
-      return TALOS_RT_OK;
+      return recordStringScanCursor(next, outCursor);
     if (normalized == 'u' || normalized == 'z') {
       uint64_t rawSize =
           normalized == 'u' ? rawTwoStateBytes : rawFourStateBytes;
@@ -2443,10 +2454,11 @@ talos_rt_v1_string_scan_dynamic(
                      static_cast<char>(conversion.specifier));
         return TALOS_RT_INVALID_ARGUMENT;
       }
-      if ((!conversion.suppressed && conversion.width != 0 &&
-           rawSize > conversion.width) ||
-          rawSize > view.size - std::min<uint64_t>(next, view.size))
+      if (!conversion.suppressed && conversion.width != 0 &&
+          rawSize > conversion.width)
         return TALOS_RT_OK;
+      if (rawSize > view.size - std::min<uint64_t>(next, view.size))
+        return recordStringScanCursor(next, outCursor);
       if (!conversion.suppressed) {
         status = createString(lane, view.bytes + next, rawSize, outField);
         if (status != TALOS_RT_OK)
@@ -2458,7 +2470,7 @@ talos_rt_v1_string_scan_dynamic(
       uint64_t extent =
           scanFieldExtent(view, next, conversion.specifier, conversion.width);
       if (extent == 0)
-        return TALOS_RT_OK;
+        return recordStringScanCursor(next, outCursor);
       if (!conversion.suppressed) {
         if (normalized == 'v') {
           char logic = 0;
@@ -2494,7 +2506,7 @@ talos_rt_v1_string_scan_dynamic(
   }
   uint64_t next = index;
   if (!matchPrefix(plan->suffix, next))
-    return TALOS_RT_OK;
+    return recordStringScanCursor(next, outCursor);
   if (next > UINT32_MAX)
     return TALOS_RT_OUT_OF_RESOURCES;
   *outCursor = static_cast<uint32_t>(next);
@@ -2541,11 +2553,13 @@ extern "C" talos_rt_status talos_rt_v1_string_scan_raw(
       continue;
     }
     if (index >= view.size || view.bytes[index] != prefix[position])
-      return TALOS_RT_OK;
+      return recordStringScanCursor(index, outCursor);
     ++index;
   }
-  if ((maxWidth != 0 && rawSize > maxWidth) || rawSize > view.size - index)
+  if (maxWidth != 0 && rawSize > maxWidth)
     return TALOS_RT_OK;
+  if (rawSize > view.size - index)
+    return recordStringScanCursor(index, outCursor);
   if (bitWidth && !talos_rt_decode_scan_raw(view.bytes + index, rawSize,
                                             bitWidth, fourState != 0, value,
                                             valueSize, unknown, unknownSize))

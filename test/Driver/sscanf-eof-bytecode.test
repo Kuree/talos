@@ -1,0 +1,2 @@
+// RUN: talos -O1 --execution-tier=bytecode %S/sscanf-eof.sv -o %t
+// RUN: %t +OUT=%t.data | FileCheck %S/sscanf-eof.sv --match-full-lines
