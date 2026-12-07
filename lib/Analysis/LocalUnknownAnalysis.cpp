@@ -1515,7 +1515,9 @@ LocalUnknownAnalysis::LocalUnknownAnalysis(sim::SimFuncOp function,
     ownedTopology = getIsolatedWireDriverTopology(
         function->getParentOfType<sim::SimDesignOp>());
   inputs.topology = options.topology ? options.topology : ownedTopology.get();
-  DemandedBitAnalysis demands(function);
+  DemandedBitAnalysis demands =
+      options.symbols ? DemandedBitAnalysis(function, *options.symbols)
+                      : DemandedBitAnalysis(function);
   DenseMap<unsigned, uint64_t> descriptors;
   DenseSet<unsigned> netRoots;
   for (Operation *read : reads) {
@@ -2005,6 +2007,8 @@ LocalUnknownAnalysis::summarize(sim::SimDesignOp design,
   if (design.getBody().empty())
     return summaries;
   auto topology = getIsolatedWireDriverTopology(design);
+  // Summaries change no symbol, so every callee solve shares one table.
+  SymbolTableCollection symbols;
   // Only called functions need summaries. A large callee keeps the
   // conservative default rather than a whole-body solve per caller design.
   constexpr unsigned maximumSummarizedOperations = 4096;
@@ -2026,6 +2030,7 @@ LocalUnknownAnalysis::summarize(sim::SimDesignOp design,
     HandleDataflowResult references = handles.analyze(function);
     Options options{nullptr, &summaries, true};
     options.topology = topology.get();
+    options.symbols = &symbols;
     LocalUnknownAnalysis analysis(function, references, options);
     if (!analysis.getFailure().empty())
       return summary;

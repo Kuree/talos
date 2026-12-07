@@ -9,6 +9,7 @@
 #include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringSet.h"
+#include <memory>
 #include <optional>
 
 namespace talos::simlowering {
@@ -30,6 +31,15 @@ struct VPIExpressionEndpoint {
   sim::VPITypeSemanticsAttr semantic{};
 };
 
+/// Storage, net and net-identity declarations by key. A caller that resolves
+/// in many code units shares one index while those declarations stay fixed.
+struct VPIDeclarationIndex {
+  explicit VPIDeclarationIndex(sim::SimDesignOp design);
+  llvm::StringMap<sim::SimVPINetIdentityDeclOp> netIdentities;
+  llvm::DenseMap<uint64_t, sim::SimStorageDeclOp> storages;
+  llvm::DenseMap<uint64_t, sim::SimNetDeclOp> nets;
+};
+
 /// Resolve a whole declaration use without replacing a selected, converted,
 /// or computed expression with its underlying storage. The source symbol and
 /// retained declaration metadata are authoritative, including local variables
@@ -38,6 +48,9 @@ class VPIExpressionResolver {
 public:
   VPIExpressionResolver(sim::SimDesignOp design,
                         const llvm::StringMap<DescriptorInfo> &descriptors);
+  VPIExpressionResolver(sim::SimDesignOp design,
+                        const llvm::StringMap<DescriptorInfo> &descriptors,
+                        std::shared_ptr<const VPIDeclarationIndex> index);
   std::optional<VPIExpressionEndpoint> resolve(mlir::Operation *expression);
   std::optional<VPIExpressionEndpoint>
   resolveDeclaration(mlir::Operation *source);
@@ -51,9 +64,7 @@ private:
   mlir::ModuleOp module;
   const llvm::StringMap<DescriptorInfo> &descriptors;
   mlir::SymbolTableCollection symbols;
-  llvm::StringMap<sim::SimVPINetIdentityDeclOp> netIdentities;
-  llvm::DenseMap<uint64_t, sim::SimStorageDeclOp> storages;
-  llvm::DenseMap<uint64_t, sim::SimNetDeclOp> nets;
+  std::shared_ptr<const VPIDeclarationIndex> index;
   llvm::DenseMap<mlir::Operation *, VPIExpressionEndpoint> lexicalDeclarations;
   std::optional<llvm::DenseMap<std::pair<mlir::FlatSymbolRefAttr, uint64_t>,
                                sim::SimVPIObjectAnchorOp>>

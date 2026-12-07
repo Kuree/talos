@@ -86,6 +86,11 @@ public:
     return lockedSymbols.lookupNearestSymbolFrom<T>(from, symbol);
   }
 
+  /// The same frozen tables, for helpers that take a collection. Function
+  /// workers may share them: every design table was built before they ran.
+  /// Symbols a worker creates while lowering are not in them.
+  mlir::SymbolTableCollection &getSymbolTables() const { return lockedSymbols; }
+
 private:
   // Call signatures and coverage indexes are frozen once before workers run.
   // Other symbol tables belong to immutable semantic declarations; MLIR's

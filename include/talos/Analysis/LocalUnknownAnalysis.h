@@ -58,6 +58,10 @@
 #include <cstdint>
 #include <utility>
 
+namespace mlir {
+class SymbolTableCollection;
+}
+
 namespace talos::sim {
 class SimFuncOp;
 }
@@ -182,6 +186,11 @@ public:
     /// declarations must stay unchanged for the analysis lifetime. Without
     /// one the analysis obtains its own content-validated snapshot.
     const IsolatedWireDriverTopology *topology = nullptr;
+    /// Callee resolution shared by every analysis of one design. The design's
+    /// symbols must stay unchanged for the analysis lifetime; concurrent
+    /// workers must share a locked collection. Without one, the analysis
+    /// builds the design's whole symbol table for itself.
+    mlir::SymbolTableCollection *symbols = nullptr;
   };
 
   /// `handles` must describe the references of `function`.

@@ -76,10 +76,7 @@ getSpecifyPathOperands(ir::SVTimingPathSymbolOp path) {
   return result;
 }
 
-VPIExpressionResolver::VPIExpressionResolver(
-    sim::SimDesignOp design, const llvm::StringMap<DescriptorInfo> &descriptors)
-    : design(design), module(design->getParentOfType<ModuleOp>()),
-      descriptors(descriptors) {
+VPIDeclarationIndex::VPIDeclarationIndex(sim::SimDesignOp design) {
   for (auto declaration : design.getOps<sim::SimVPINetIdentityDeclOp>()) {
     auto [entry, inserted] = netIdentities.try_emplace(
         declaration.getHierarchicalName(), declaration);
@@ -93,6 +90,17 @@ VPIExpressionResolver::VPIExpressionResolver(
   for (auto declaration : design.getOps<sim::SimNetDeclOp>())
     nets[declaration.getId()] = declaration;
 }
+
+VPIExpressionResolver::VPIExpressionResolver(
+    sim::SimDesignOp design, const llvm::StringMap<DescriptorInfo> &descriptors)
+    : VPIExpressionResolver(design, descriptors,
+                            std::make_shared<VPIDeclarationIndex>(design)) {}
+
+VPIExpressionResolver::VPIExpressionResolver(
+    sim::SimDesignOp design, const llvm::StringMap<DescriptorInfo> &descriptors,
+    std::shared_ptr<const VPIDeclarationIndex> index)
+    : design(design), module(design->getParentOfType<ModuleOp>()),
+      descriptors(descriptors), index(std::move(index)) {}
 
 std::optional<VPIExpressionEndpoint>
 VPIExpressionResolver::resolveNamedEventElement(Operation *expression) {
@@ -276,8 +284,8 @@ VPIExpressionResolver::resolveDeclaration(Operation *source) {
     return std::nullopt;
   Builder builder(source->getContext());
   if (descriptor.kind == DescriptorInfo::Kind::Net) {
-    auto declared = netIdentities.find(path);
-    if (declared != netIdentities.end()) {
+    auto declared = index->netIdentities.find(path);
+    if (declared != index->netIdentities.end()) {
       auto identity = declared->second;
       if (!identity || identity.getBackingNetId() != descriptor.id)
         return std::nullopt;
@@ -287,7 +295,7 @@ VPIExpressionResolver::resolveDeclaration(Operation *source) {
                                      identity.getIdAttr()),
           sim::vpiKindForNet(identity.getVpiType())};
     }
-    auto net = nets.lookup(descriptor.id);
+    auto net = index->nets.lookup(descriptor.id);
     if (!net || !net.getVpiTypeAttr() || net.getHierarchicalName() != path)
       return std::nullopt;
     return VPIExpressionEndpoint{
@@ -297,7 +305,7 @@ VPIExpressionResolver::resolveDeclaration(Operation *source) {
         sim::vpiKindForNet(net.getVpiTypeAttr())};
   }
   if (descriptor.kind == DescriptorInfo::Kind::Storage) {
-    auto storage = storages.lookup(descriptor.id);
+    auto storage = index->storages.lookup(descriptor.id);
     if (!storage || !storage.getVpiTypeAttr() ||
         storage.getHierarchicalName() != path)
       return std::nullopt;

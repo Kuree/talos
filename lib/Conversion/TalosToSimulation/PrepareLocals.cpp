@@ -56,6 +56,7 @@ materializeProceduralLocals(sim::SimDesignOp design, const PreparedUnits &units,
         uint32_t(selector), sim::VPIRelationMode::Handle, 0, target);
   };
 
+  std::shared_ptr<const VPIDeclarationIndex> declarationIndex;
   for (const PreparedUnit &unit : units.units) {
     auto owner = units.declarations.lookup(unit.source);
     if (!owner || owner.getId() != unit.id || owner.getInternal())
@@ -384,8 +385,12 @@ materializeProceduralLocals(sim::SimDesignOp design, const PreparedUnits &units,
       if (!statement || statement.getCodeUnitId() != unit.id ||
           children.size() != 2 || loop.getLoopDimensions().empty())
         return WalkResult::advance();
+      // Units add anchors and local declarations, never storages or nets:
+      // the declaration index outlives a unit, its symbol cache does not.
+      if (!declarationIndex)
+        declarationIndex = std::make_shared<VPIDeclarationIndex>(design);
       if (!resolver)
-        resolver.emplace(design, descriptors);
+        resolver.emplace(design, descriptors, declarationIndex);
       auto collection = resolver->resolve(children[0]);
       if (!collection ||
           (collection->kind !=

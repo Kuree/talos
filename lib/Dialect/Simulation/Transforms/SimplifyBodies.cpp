@@ -83,9 +83,10 @@ class TerminationDataflow final
 public:
   TerminationDataflow(DataFlowSolver &solver,
                       const analysis::SimulationEffectAnalysis &effects,
-                      const analysis::HandleFacts &handles, bool clearEntry)
+                      const analysis::HandleFacts &handles, bool clearEntry,
+                      SymbolTableCollection &symbols)
       : OrderedDenseForwardDataFlowAnalysis(solver), effects(effects),
-        handles(handles), clearEntry(clearEntry) {}
+        handles(handles), clearEntry(clearEntry), symbols(symbols) {}
   LogicalResult visitOperation(Operation *op, const TerminationLattice &before,
                                TerminationLattice *after) override {
     if (!before.reachable)
@@ -163,11 +164,14 @@ private:
   const analysis::SimulationEffectAnalysis &effects;
   const analysis::HandleFacts &handles;
   bool clearEntry;
-  SymbolTableCollection symbols;
+  SymbolTableCollection &symbols;
 };
+/// `symbols` resolves callees for every function of the design; removing
+/// polls changes no symbol.
 void simplifyTerminationPolls(
     sim::SimFuncOp function, const analysis::SimulationEffectAnalysis &effects,
-    const analysis::HandleDataflowAnalysis &provenance, bool clearEntry) {
+    const analysis::HandleDataflowAnalysis &provenance, bool clearEntry,
+    SymbolTableCollection &symbols) {
   SmallVector<sim::SimTerminationRequestedOp> polls;
   function.walk(
       [&](sim::SimTerminationRequestedOp poll) { polls.push_back(poll); });
@@ -177,7 +181,7 @@ void simplifyTerminationPolls(
   DataFlowSolver solver(DataFlowConfig().setInterprocedural(false));
   solver.load<dataflow::DeadCodeAnalysis>();
   solver.load<dataflow::SparseConstantPropagation>();
-  solver.load<TerminationDataflow>(effects, handles, clearEntry);
+  solver.load<TerminationDataflow>(effects, handles, clearEntry, symbols);
   if (failed(solver.initializeAndRun(function)))
     return;
   SmallVector<sim::SimTerminationRequestedOp> redundant;
@@ -259,7 +263,7 @@ DenseSet<Operation *> getClearTerminationEntries(
     solver.load<dataflow::DeadCodeAnalysis>();
     solver.load<dataflow::SparseConstantPropagation>();
     solver.load<TerminationDataflow>(effects, handles,
-                                     clearEntries.contains(function));
+                                     clearEntries.contains(function), symbols);
     if (failed(solver.initializeAndRun(function)))
       continue;
     function.walk([&](sim::SimCallOp call) {
@@ -697,9 +701,11 @@ struct TalosSimSimplifyBodiesPass
     provenance.prepare(design);
     auto clearEntries =
         getClearTerminationEntries(design, effects, provenance, vpi == "off");
+    SymbolTableCollection terminationSymbols;
     for (auto function : design.getBody().front().getOps<sim::SimFuncOp>())
       simplifyTerminationPolls(function, effects, provenance,
-                               clearEntries.contains(function));
+                               clearEntries.contains(function),
+                               terminationSymbols);
     bool canonicalWrites =
         vpi == "off" ||
         (vpi == "read" &&

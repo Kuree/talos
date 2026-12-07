@@ -380,7 +380,7 @@ LogicalResult BoundaryEliminator::run() {
         failed(validateDictionaryArray(function, function.getResAttrsAttr(),
                                        type.getNumResults(),
                                        "function result metadata")) ||
-        failed(sim::verifyUnitBindings(function))) {
+        failed(sim::verifyUnitBindings(function, symbolTables))) {
       return failure();
     }
     if (!function.isExternal()) {

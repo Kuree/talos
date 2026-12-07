@@ -7443,7 +7443,8 @@ public:
     }
     simlowering::ScopedSemanticTypeIndex semanticTypeScope(
         inputs->get().semanticTypes);
-    if (failed(sim::verifyUnitBindings(function))) {
+    if (failed(sim::verifyUnitBindings(function,
+                                       inputs->get().getSymbolTables()))) {
       signalPassFailure();
       return;
     }

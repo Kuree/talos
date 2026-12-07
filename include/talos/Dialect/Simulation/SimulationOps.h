@@ -88,6 +88,11 @@ InlineLegality getInlineLegality(SimCallOp call, SimFuncOp callee,
 /// simulation function. This is shared by the operation verifier and passes
 /// that must remain defensive when verification between passes is disabled.
 ::mlir::LogicalResult verifyUnitBindings(SimFuncOp function);
+/// As above, resolving VPI local declarations through `symbols`. A pass that
+/// verifies many functions of one design shares one collection instead of
+/// rebuilding the design's symbol table for each function.
+::mlir::LogicalResult verifyUnitBindings(SimFuncOp function,
+                                         ::mlir::SymbolTableCollection &symbols);
 
 /// Return the source path carried by any supported unit-binding attribute.
 /// Returns an empty string for an unrelated attribute.

@@ -231,6 +231,14 @@ static LogicalResult verifyVPILocalBinding(Operation *operation,
 }
 
 LogicalResult verifyUnitBindings(SimFuncOp function) {
+  if (!sim::get<sim::metadata::Bindings>(function))
+    return success();
+  SymbolTableCollection symbols;
+  return verifyUnitBindings(function, symbols);
+}
+
+LogicalResult verifyUnitBindings(SimFuncOp function,
+                                 SymbolTableCollection &localSymbols) {
   // The simulation dialect verifies that the bindings are an array.
   ArrayAttr bindings = sim::get<sim::metadata::Bindings>(function);
   if (!bindings)
@@ -249,7 +257,6 @@ LogicalResult verifyUnitBindings(SimFuncOp function) {
   llvm::StringMap<PathState> paths;
   SmallVector<std::optional<unsigned>> argumentBindings(type.getNumInputs());
   std::optional<unsigned> returnBinding;
-  SymbolTableCollection localSymbols;
   llvm::DenseSet<Attribute> localDeclarations;
   auto verifyLocal = [&](FlatSymbolRefAttr reference,
                          Type valueType) -> LogicalResult {
