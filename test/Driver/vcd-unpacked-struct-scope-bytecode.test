@@ -1,0 +1,6 @@
+# The bytecode tier dumps unpacked structures as the native tier does in
+# vcd-unpacked-struct-scope.sv.
+# RUN: rm -rf %t && mkdir %t && talos -O1 --vpi=off \
+# RUN:   --execution-tier=bytecode %S/vcd-unpacked-struct-scope.sv -o %t/sim
+# RUN: cd %t && %t/sim
+# RUN: FileCheck %S/vcd-unpacked-struct-scope.sv < %t/waves.vcd

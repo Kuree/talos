@@ -721,11 +721,84 @@ bool typeIsUnpackedArray(const DesignDatabaseCache &database,
          (typeFlags(database, typeOffset) & TALOS_RT_DESIGN_TYPE_PACKED) == 0;
 }
 
+struct ArrayElements {
+  uint64_t type = 0;
+  uint64_t width = 0;
+  uint64_t extent = 0;
+};
+
+// The elements of an unpacked array type of `width` canonical bits. False for
+// any other type or an element geometry that does not fit, which then dumps
+// as one vector.
+bool unpackedArrayElements(const DesignDatabaseCache &database,
+                           uint64_t typeOffset, uint64_t width,
+                           ArrayElements &elements) {
+  if (!typeIsUnpackedArray(database, typeOffset))
+    return false;
+  elements.type = typeElement(database, typeOffset);
+  elements.width = isTypeOffset(database, elements.type)
+                       ? typeWidth(database, elements.type)
+                       : 0;
+  int64_t left = typeLeft(database, typeOffset);
+  int64_t right = typeRight(database, typeOffset);
+  elements.extent = left >= right ? static_cast<uint64_t>(left - right) + 1
+                                  : static_cast<uint64_t>(right - left) + 1;
+  return elements.width != 0 && elements.extent != 0 &&
+         width % elements.extent == 0 &&
+         elements.width <= width / elements.extent;
+}
+
+// IEEE 1800-2023 21.7.5 (lrm-2023.txt:46340-46341): an unpacked structure
+// appears as a named fork-join block whose members appear as variables of
+// their own types. A packed structure stays one vector. The clause names only
+// structures, so an unpacked union stays one vector as well.
+struct StructMember {
+  std::string_view name;
+  uint64_t type = 0;
+  uint64_t bitOffset = 0;
+  uint64_t width = 0;
+};
+
+// The members of an unpacked struct type of `width` canonical bits, each at
+// its canonical bit offset. False for any other type. A compiler-produced
+// image always fits; a member outside the struct only guards against an
+// inconsistent image, whose struct then dumps as one vector.
+bool unpackedStructMembers(const DesignDatabaseCache &database,
+                           uint64_t typeOffset, uint64_t width,
+                           std::vector<StructMember> &members) {
+  members.clear();
+  if (!isTypeOffset(database, typeOffset) ||
+      typeKind(database, typeOffset) != TALOS_RT_DESIGN_TYPE_STRUCT ||
+      (typeFlags(database, typeOffset) & TALOS_RT_DESIGN_TYPE_PACKED) != 0)
+    return false;
+  uint64_t firstChild = read64(database.data + typeOffset + 40);
+  uint64_t childCount = read64(database.data + typeOffset + 48);
+  for (uint64_t child = 0; child != childCount; ++child) {
+    uint64_t field = firstChild + child * kTypeRecordSize;
+    if (!isTypeOffset(database, field) ||
+        typeKind(database, field) != TALOS_RT_DESIGN_TYPE_FIELD)
+      return false;
+    StructMember member;
+    member.type = typeElement(database, field);
+    member.bitOffset = read64(database.data + field + 64);
+    if (!isTypeOffset(database, member.type) ||
+        !getString(database, read64(database.data + field + 72), member.name) ||
+        member.name.empty())
+      return false;
+    member.width = typeWidth(database, member.type);
+    if (member.width == 0 || member.bitOffset > width ||
+        member.width > width - member.bitOffset)
+      return false;
+    members.push_back(member);
+  }
+  return !members.empty();
+}
+
 // A managed SystemVerilog string occupies a 64-bit GC word in the canonical
 // state plane, but that word is not a waveform value. The physical type name
 // is an image-level classification (as it already is for real/shortreal).
-// Follow aggregate element/field links so arrays or records containing a
-// managed string are excluded as a whole instead of exposing handle bits.
+// Follow aggregate element/field links so a vector holding a managed string is
+// never declared and its handle bits are never exposed.
 bool typeContainsManagedString(const DesignDatabaseCache &database,
                                uint64_t typeOffset, uint64_t depth = 0) {
   if (!isTypeOffset(database, typeOffset) || depth > database.typeCount)
@@ -757,6 +830,27 @@ bool typeContainsManagedString(const DesignDatabaseCache &database,
   }
 }
 
+// Whether declareType declares at least one variable for a value of this
+// type. A member of an unpacked struct that holds a managed string is left out
+// of the struct's block, and an array element or a vector that holds one is
+// left out whole, so a struct or array with nothing else is left out too.
+bool typeDumpable(const DesignDatabaseCache &database, uint64_t typeOffset,
+                  uint64_t width, unsigned depth) {
+  if (depth != kMaxUnpackedDepth) {
+    std::vector<StructMember> members;
+    if (unpackedStructMembers(database, typeOffset, width, members)) {
+      for (const StructMember &member : members)
+        if (typeDumpable(database, member.type, member.width, depth + 1))
+          return true;
+      return false;
+    }
+    ArrayElements elements;
+    if (unpackedArrayElements(database, typeOffset, width, elements))
+      return typeDumpable(database, elements.type, elements.width, depth + 1);
+  }
+  return !typeContainsManagedString(database, typeOffset);
+}
+
 bool traceableObject(const DesignDatabaseCache &database, uint32_t kind,
                      const uint8_t *record) {
   if (kind != TALOS_RT_DESIGN_RECORD_STORAGE &&
@@ -764,7 +858,8 @@ bool traceableObject(const DesignDatabaseCache &database, uint32_t kind,
     return false;
   return (read32(record + 4) & TALOS_RT_DESIGN_CAP_READ) != 0 &&
          objectBitWidth(record) != 0 &&
-         !typeContainsManagedString(database, objectTypeOffset(record));
+         typeDumpable(database, objectTypeOffset(record),
+                      objectBitWidth(record), 0);
 }
 
 // Write the `$scope`/`$var`/`$upscope` structure and assign identifier codes.
@@ -808,30 +903,35 @@ struct PlanBuilder {
   // exponential number of leaves for nested arrays.
   bool expandedLeafCount(uint64_t typeOffset, uint64_t width, unsigned depth,
                          uint64_t limit, uint64_t &count) const {
-    if (depth == kMaxUnpackedDepth ||
-        !typeIsUnpackedArray(database, typeOffset)) {
-      count = 1;
+    count = 1;
+    if (depth == kMaxUnpackedDepth)
+      return true;
+    std::vector<StructMember> members;
+    if (unpackedStructMembers(database, typeOffset, width, members)) {
+      count = 0;
+      for (const StructMember &member : members) {
+        if (!typeDumpable(database, member.type, member.width, depth + 1))
+          continue;
+        // A member is a declaration of its own, not an array element, so it
+        // takes the whole budget left on its path.
+        uint64_t memberCount = 0;
+        if (!expandedLeafCount(member.type, member.width, depth + 1, limit,
+                               memberCount))
+          return false;
+        count += memberCount;
+      }
       return true;
     }
-    uint64_t element = typeElement(database, typeOffset);
-    uint64_t elementWidth =
-        isTypeOffset(database, element) ? typeWidth(database, element) : 0;
-    int64_t left = typeLeft(database, typeOffset);
-    int64_t right = typeRight(database, typeOffset);
-    uint64_t extent = left >= right ? static_cast<uint64_t>(left - right) + 1
-                                    : static_cast<uint64_t>(right - left) + 1;
-    if (elementWidth == 0 || extent == 0 || width % extent != 0 ||
-        elementWidth > width / extent) {
-      count = 1;
+    ArrayElements elements;
+    if (!unpackedArrayElements(database, typeOffset, width, elements))
       return true;
-    }
-    if (extent > limit)
+    if (elements.extent > limit)
       return false;
     uint64_t childCount = 0;
-    if (!expandedLeafCount(element, elementWidth, depth + 1, limit / extent,
-                           childCount))
+    if (!expandedLeafCount(elements.type, elements.width, depth + 1,
+                           limit / elements.extent, childCount))
       return false;
-    count = extent * childCount;
+    count = elements.extent * childCount;
     return true;
   }
 
@@ -928,31 +1028,38 @@ struct PlanBuilder {
 
   // Expand unpacked dimensions into one declaration per element, the form a
   // waveform viewer renders as an array. Element ordinal zero occupies the
-  // lowest canonical bits and carries the leftmost declared index.
+  // lowest canonical bits and carries the leftmost declared index. An
+  // unpacked struct becomes a fork scope that declares its members.
   void declareType(uint64_t typeOffset, uint64_t sourceBit, uint64_t width,
                    const std::string &name, bool net, unsigned depth) {
+    std::vector<StructMember> members;
+    if (depth != kMaxUnpackedDepth &&
+        unpackedStructMembers(database, typeOffset, width, members)) {
+      append(state, "$scope fork ");
+      append(state, name);
+      append(state, " $end\n");
+      for (const StructMember &member : members)
+        if (typeDumpable(database, member.type, member.width, depth + 1))
+          declareType(member.type, sourceBit + member.bitOffset, member.width,
+                      std::string(member.name), net, depth + 1);
+      append(state, "$upscope $end\n");
+      return;
+    }
+    ArrayElements elements;
     if (depth == kMaxUnpackedDepth ||
-        !typeIsUnpackedArray(database, typeOffset))
+        !unpackedArrayElements(database, typeOffset, width, elements))
       return declareLeaf(typeOffset, sourceBit, width, name, net);
-    uint64_t element = typeElement(database, typeOffset);
-    uint64_t elementWidth =
-        isTypeOffset(database, element) ? typeWidth(database, element) : 0;
     int64_t left = typeLeft(database, typeOffset);
-    int64_t right = typeRight(database, typeOffset);
-    uint64_t extent = left >= right ? static_cast<uint64_t>(left - right) + 1
-                                    : static_cast<uint64_t>(right - left) + 1;
-    if (elementWidth == 0 || extent == 0 || width % extent != 0 ||
-        elementWidth > width / extent)
-      return declareLeaf(typeOffset, sourceBit, width, name, net);
-    int64_t step = right >= left ? 1 : -1;
-    for (uint64_t ordinal = 0; ordinal != extent; ++ordinal) {
+    int64_t step = typeRight(database, typeOffset) >= left ? 1 : -1;
+    for (uint64_t ordinal = 0; ordinal != elements.extent; ++ordinal) {
       std::string elementName = name;
       elementName.push_back('[');
       elementName.append(
           std::to_string(left + step * static_cast<int64_t>(ordinal)));
       elementName.push_back(']');
-      declareType(element, sourceBit + ordinal * (width / extent), elementWidth,
-                  elementName, net, depth + 1);
+      declareType(elements.type,
+                  sourceBit + ordinal * (width / elements.extent),
+                  elements.width, elementName, net, depth + 1);
     }
   }
 
