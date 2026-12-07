@@ -748,6 +748,16 @@ private:
   uint64_t stateBitCount;
 };
 
+// Whether a property of `type` holds no managed word, as its class's trace
+// layout records it. An array holds one exactly when its element does, so a
+// long array of handles is not walked at every store.
+bool holdsNoManagedWord(Type type) {
+  while (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+    type = array.getElementType();
+  SmallVector<sim::ManagedHandleSlot> managed;
+  return sim::getManagedHandleSlots(type, managed) && managed.empty();
+}
+
 // A null handle reports the invalid-argument status the runtime's field
 // accessors return (IEEE 1800-2023 8.4). Otherwise the property lies inside
 // the object: the handle's static class fixes its offset, and a derived
@@ -954,33 +964,57 @@ public:
       rewriter.eraseOp(op);
       return success();
     }
-    // A store that leaves every plane's bits as they are changes no value, so
-    // it wakes no event control (IEEE 1800-2023 9.4.2) and skips the runtime.
-    // A changing store still goes through it: the runtime validates a stored
-    // handle, honors an active override and notifies the object's watchers.
-    // Planes wider than 128 bits are compared by the runtime, which keeps
-    // wider integers out of the generated code.
+    // The runtime validates a stored handle, honors an active override and
+    // notifies the object's watchers. Before a watch or an override first
+    // needs the object's writes, it sets the word at
+    // TALOS_RT_OBJECT_WRITE_HOOKS_OFFSET for good. Until then a property that
+    // holds no managed word needs none of that, and is stored in place.
     Block *resume = nullptr;
-    if (llvm::all_of(adaptor.getValue(), [](Value value) {
-          return isa<FloatType>(value.getType()) ||
-                 (isa<IntegerType>(value.getType()) &&
-                  value.getType().getIntOrFloatBitWidth() <= 128);
-        })) {
+    if (holdsNoManagedWord(op.getValue().getType())) {
+      Value address =
+          checkedFieldAddress(rewriter, location, object, baseOffset);
+      Type i8 = rewriter.getI8Type();
+      Type i32 = rewriter.getI32Type();
+      Value hooksAddress = LLVM::GEPOp::create(
+          rewriter, location, LLVM::LLVMPointerType::get(rewriter.getContext()),
+          i8, object,
+          ArrayRef<LLVM::GEPArg>{TALOS_RT_OBJECT_WRITE_HOOKS_OFFSET});
+      Value hooks = LLVM::LoadOp::create(rewriter, location, i32, hooksAddress,
+                                         /*alignment=*/4);
+      Value hooked =
+          LLVM::ICmpOp::create(rewriter, location, LLVM::ICmpPredicate::ne,
+                               hooks, llvmConstant(rewriter, location, i32, 0));
+      Block *head = rewriter.getInsertionBlock();
+      resume = rewriter.splitBlock(head, Block::iterator(op));
+      Block *direct = rewriter.createBlock(resume);
+      Block *write = rewriter.createBlock(resume);
+      rewriter.setInsertionPointToEnd(head);
+      cf::CondBranchOp::create(rewriter, location, hooked, write, direct);
+      rewriter.setInsertionPointToStart(direct);
+      for (auto [plane, value] : llvm::enumerate(adaptor.getValue())) {
+        uint64_t offset = plane * storage->size;
+        storeAt(rewriter, location, address, offset, value,
+                planeAlignment(offset));
+      }
+      cf::BranchOp::create(rewriter, location, resume);
+      rewriter.setInsertionPointToStart(write);
+    } else if (llvm::all_of(adaptor.getValue(), [](Value value) {
+                 auto integer = dyn_cast<IntegerType>(value.getType());
+                 return integer && integer.getWidth() <= 128;
+               })) {
+      // A store that leaves every plane's bits as they are changes no value,
+      // so it wakes no event control (IEEE 1800-2023 9.4.2) and skips the
+      // runtime. Planes wider than 128 bits are compared by the runtime,
+      // which keeps wider integers out of the generated code.
       Value address =
           checkedFieldAddress(rewriter, location, object, baseOffset);
       Value unchanged;
       for (auto [plane, value] : llvm::enumerate(adaptor.getValue())) {
         uint64_t offset = plane * storage->size;
-        Value bits = value;
         Value old = loadAt(rewriter, location, address, offset, value.getType(),
                            planeAlignment(offset));
-        if (auto floating = dyn_cast<FloatType>(value.getType())) {
-          Type integer = rewriter.getIntegerType(floating.getWidth());
-          bits = LLVM::BitcastOp::create(rewriter, location, integer, bits);
-          old = LLVM::BitcastOp::create(rewriter, location, integer, old);
-        }
         Value same = LLVM::ICmpOp::create(rewriter, location,
-                                          LLVM::ICmpPredicate::eq, old, bits);
+                                          LLVM::ICmpPredicate::eq, old, value);
         unchanged =
             unchanged ? LLVM::AndOp::create(rewriter, location, unchanged, same)
                             .getResult()

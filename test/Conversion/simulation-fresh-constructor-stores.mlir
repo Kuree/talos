@@ -22,23 +22,31 @@
 // PRIVATE-NEXT: llvm.store %{{.*}}, %[[UNKNOWN]] {alignment = 1 : i64} : i17, !llvm.ptr
 // PRIVATE-NOT: llvm.call @talos_rt_v1_object_
 // PRIVATE: llvm.return
-// The published receiver keeps runtime stores, each made only when it changes
-// the field; its loads read the object in place.
+// The published receiver stores each property in place while the object's
+// write-hooks word is zero, and through the runtime once a watch or an
+// override has set it; its loads read the object in place.
 // STORES-LABEL: llvm.func @initialize(
 // STORES-NOT: llvm.call @talos_rt_v1_object_write_planes
+// STORES: llvm.icmp "ne" %{{[0-9]+}}, %{{[0-9]+}} : i32
+// STORES-NEXT: llvm.cond_br %{{[0-9]+}}, ^{{bb[0-9]+}}, ^{{bb[0-9]+}}
+// STORES-NEXT: ^{{bb[0-9]+}}:
+// STORES-NEXT: llvm.store %{{[0-9]+}}, %{{[0-9]+}} {alignment = 1 : i64} : i8, !llvm.ptr
 // STORES: llvm.call @talos_rt_v1_object_write(
 // STORES-NOT: llvm.call @talos_rt_v1_object_read
-// STORES: %[[PRIOR:.*]] = llvm.load {{.*}} : !llvm.ptr -> i8
+// STORES: %[[PRIOR:[0-9]+]] = llvm.load {{.*}} : !llvm.ptr -> i8
 // STORES: llvm.call @talos_rt_v1_object_write(
-// STORES: llvm.icmp "eq" %{{.*}}, %[[PRIOR]] : i8
+// STORES: llvm.icmp "ne" %{{[0-9]+}}, %{{[0-9]+}} : i32
+// STORES-NEXT: llvm.cond_br %{{[0-9]+}}, ^{{bb[0-9]+}}, ^{{bb[0-9]+}}
+// STORES-NEXT: ^{{bb[0-9]+}}:
+// STORES-NEXT: llvm.store %[[PRIOR]], %{{[0-9]+}} {alignment = 1 : i64} : i8, !llvm.ptr
 // STORES: llvm.call @talos_rt_v1_object_write(
-// A two-plane store is skipped only when both planes are unchanged.
-// STORES: %[[VALUE:.*]] = llvm.load {{.*}} : !llvm.ptr -> i17
-// STORES-NEXT: %[[SAME_VALUE:.*]] = llvm.icmp "eq" %[[VALUE]], %{{.*}} : i17
-// STORES: %[[UNKNOWN:.*]] = llvm.load {{.*}} : !llvm.ptr -> i17
-// STORES-NEXT: %[[SAME_UNKNOWN:.*]] = llvm.icmp "eq" %[[UNKNOWN]], %{{.*}} : i17
-// STORES-NEXT: %[[SAME:.*]] = llvm.and %[[SAME_VALUE]], %[[SAME_UNKNOWN]] : i1
-// STORES-NEXT: llvm.cond_br %[[SAME]], ^[[RESUME:bb[0-9]+]], ^[[WRITE:bb[0-9]+]]
+// STORES: llvm.icmp "ne" %{{[0-9]+}}, %{{[0-9]+}} : i32
+// STORES-NEXT: llvm.cond_br %{{[0-9]+}}, ^[[WRITE:bb[0-9]+]], ^[[DIRECT:bb[0-9]+]]
+// STORES-NEXT: ^[[DIRECT]]:
+// STORES-NEXT: llvm.store %{{[0-9]+}}, %[[VALUE:[0-9]+]] {alignment = 4 : i64} : i17, !llvm.ptr
+// STORES-NEXT: %[[UNKNOWN:[0-9]+]] = llvm.getelementptr %[[VALUE]][3]
+// STORES-NEXT: llvm.store %{{[0-9]+}}, %[[UNKNOWN]] {alignment = 1 : i64} : i17, !llvm.ptr
+// STORES-NEXT: llvm.br ^[[RESUME:bb[0-9]+]]
 // STORES-NEXT: ^[[WRITE]]:
 // STORES: llvm.call @talos_rt_v1_object_write_planes(
 // STORES: ^[[RESUME]]:

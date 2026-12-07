@@ -5657,6 +5657,51 @@ TEST_F(ManagedHeapTest, PropertyOverrideKeepsHiddenManagedValueRooted) {
   EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &holderRoot), TALOS_RT_OK);
 }
 
+// Generated code stores a property in place only while the word at
+// TALOS_RT_OBJECT_WRITE_HOOKS_OFFSET is zero. A watch or an override must see
+// later writes, so each sets the word for good; a copy starts unwatched.
+TEST_F(ManagedHeapTest, WatchesAndOverridesSetTheObjectWriteHooksWord) {
+  auto hooks = [](talos_rt_object_v1 *object) {
+    uint32_t word = 0;
+    std::memcpy(&word,
+                reinterpret_cast<const uint8_t *>(object) +
+                    TALOS_RT_OBJECT_WRITE_HOOKS_OFFSET,
+                sizeof(word));
+    return word;
+  };
+  talos_rt_object_v1 *watched = nullptr;
+  talos_rt_object_v1 *overridden = nullptr;
+  ASSERT_EQ(talos_rt_v1_object_allocate(lane, &nodeDescriptor, &watched),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_object_allocate(lane, &nodeDescriptor, &overridden),
+            TALOS_RT_OK);
+  EXPECT_EQ(hooks(watched), 0u);
+  EXPECT_EQ(hooks(overridden), 0u);
+
+  ASSERT_NE(talos_rt_v1_managed_watch(watched, TALOS_RT_MANAGED_WATCH_FIELD,
+                                      kNodeLinkOffset),
+            0u);
+  EXPECT_NE(hooks(watched), 0u);
+  EXPECT_EQ(hooks(overridden), 0u);
+
+  talos_rt_object_v1 *copy = nullptr;
+  ASSERT_EQ(talos_rt_v1_object_shallow_copy(lane, &nodeDescriptor, watched,
+                                            &copy),
+            TALOS_RT_OK);
+  EXPECT_EQ(hooks(copy), 0u);
+
+  talos_rt_object_v1 *value = nullptr;
+  ASSERT_EQ(talos_rt_v1_object_override(overridden, kNodeLinkOffset,
+                                        sizeof(value), 0, 0, 0, 0, 0, &value,
+                                        nullptr),
+            TALOS_RT_OK);
+  EXPECT_NE(hooks(overridden), 0u);
+  ASSERT_EQ(talos_rt_v1_object_release_override(overridden, kNodeLinkOffset,
+                                                sizeof(value), 0, 0),
+            TALOS_RT_OK);
+  EXPECT_NE(hooks(overridden), 0u);
+}
+
 TEST(ManagedHeap, StaticOverrideKeepsHiddenManagedValueRooted) {
   talos_rt_execution_descriptor_v1 execution{};
   execution.version = TALOS_RT_VERSION;

@@ -42,7 +42,7 @@ struct talos_rt_random_graph_v1 {
 
 namespace {
 
-constexpr uint64_t kObjectMagic = UINT64_C(0x4f424a4543545631);
+constexpr uint32_t kObjectMagic = UINT32_C(0x4f424a31);
 constexpr uint64_t kRootCookie = UINT64_C(0x524f4f545f56315a);
 constexpr uint64_t kProviderCookie = UINT64_C(0x50524f565f56315a);
 constexpr uint64_t kChunkSize = 2 * 1024 * 1024;
@@ -116,11 +116,25 @@ static_assert(sizeof(ObjectMetadata) <= 96,
               "small-object metadata must remain cache friendly");
 
 struct SlotPrefix {
-  ObjectMetadata *metadata;
-  uint64_t magic;
+  // A full word on every target keeps the prefix 16 bytes on wasm32 too.
+  union {
+    ObjectMetadata *metadata;
+    uint64_t metadataWord;
+  };
+  uint32_t magic;
+  /// Nonzero once a watch or an override must see the object's property
+  /// writes; generated code reads it at TALOS_RT_OBJECT_WRITE_HOOKS_OFFSET.
+  uint32_t writeHooks;
 };
 
 static_assert(sizeof(SlotPrefix) == 16);
+static_assert(offsetof(SlotPrefix, writeHooks) ==
+              sizeof(SlotPrefix) + TALOS_RT_OBJECT_WRITE_HOOKS_OFFSET);
+
+SlotPrefix *slotPrefix(void *object) {
+  return reinterpret_cast<SlotPrefix *>(static_cast<uint8_t *>(object) -
+                                        sizeof(SlotPrefix));
+}
 
 struct Span {
   uint8_t *memory = nullptr;
@@ -4293,6 +4307,8 @@ talos_rt_v1_object_override(talos_rt_object_v1 *object, uint64_t offset,
   if (!context)
     return TALOS_RT_INVALID_HANDLE;
   context->managedValueOverridePossible.store(true, std::memory_order_relaxed);
+  // An overridden property keeps its forced value against generated stores.
+  slotPrefix(object)->writeHooks = 1;
   ContextTransaction transaction(context);
   TALOS_RT_TRY {
     std::vector<uint64_t> retiredOwners;
@@ -4873,8 +4889,10 @@ extern "C" uint64_t talos_rt_v1_managed_watch(talos_rt_object_v1 *object,
     return 0;
   token = context->nextManagedWatchToken++;
   // Range watches also register their base selector here. Publish the hint
-  // before returning the token. Writers test it after committing their bytes.
+  // before returning the token. Writers test it after committing their bytes;
+  // generated code stops storing properties in place.
   metadata->hasManagedWatch.store(true, std::memory_order_release);
+  slotPrefix(metadata->object)->writeHooks = 1;
   return token;
 }
 

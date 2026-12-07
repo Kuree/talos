@@ -251,18 +251,27 @@ module attributes {
 // CHECK: %[[FIELD_WIDTH:.*]] = llvm.mlir.constant(32768 : i64) : i64
 // CHECK: %[[REPLACEMENT_WIDTH:.*]] = llvm.mlir.constant(8 : i32) : i32
 // CHECK: llvm.call @talos_rt_v1_object_bits_insert(%[[OBJECT]], %[[BIT_OFFSET]], %[[FIELD_WIDTH]], %[[LOW]], %[[VALID]], %[[REPLACEMENT]], %[[REPLACEMENT_WIDTH]])
-// Field loads read the object in place. A store compares a plane of at most
-// 128 bits with the field and calls the runtime only for a change; a wider
-// field is compared by the runtime.
+// Field loads read the object in place. A property that holds no managed
+// word, at any width, is stored in place while the object's write-hooks word
+// is zero, and through the runtime once it is set.
 // CHECK-NOT: llvm.call @talos_rt_v1_object_bits_insert
 // CHECK-NOT: llvm.call @talos_rt_v1_object_read
 // CHECK: llvm.load {{.*}} -> vector<512xi64>
-// CHECK-NOT: llvm.icmp
+// CHECK: llvm.icmp "ne" %{{.*}}, %{{.*}} : i32
+// CHECK-NEXT: llvm.cond_br
+// CHECK-NEXT: ^{{bb[0-9]+}}:
+// CHECK-NEXT: llvm.store {{.*}} : vector<512xi64>, !llvm.ptr
 // CHECK: llvm.call @talos_rt_v1_object_write
 // CHECK: llvm.load {{.*}} -> i32768
-// CHECK: %[[OLD:.*]] = llvm.load {{.*}} -> i64
-// CHECK-NEXT: llvm.icmp "eq" %[[OLD]], %{{.*}} : i64
+// CHECK: llvm.icmp "ne" %{{.*}}, %{{.*}} : i32
+// CHECK-NEXT: llvm.cond_br
+// CHECK-NEXT: ^{{bb[0-9]+}}:
+// CHECK-NEXT: llvm.store {{.*}} : i64, !llvm.ptr
 // CHECK: llvm.call @talos_rt_v1_object_write
+// CHECK: llvm.icmp "ne" %{{.*}}, %{{.*}} : i32
+// CHECK-NEXT: llvm.cond_br
+// CHECK-NEXT: ^{{bb[0-9]+}}:
+// CHECK-NEXT: llvm.store {{.*}} : i32768, !llvm.ptr
 // CHECK: llvm.call @talos_rt_v1_object_write
 // CHECK-NOT: llvm.call @talos_rt_v1_object_read
 // CHECK: llvm.load {{.*}} -> i32768

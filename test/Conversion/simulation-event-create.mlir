@@ -42,11 +42,16 @@ module attributes {
 // NATIVE-LABEL: llvm.func @process
 // NATIVE: llvm.call @talos_rt_v1_scheduler_event_create
 // NATIVE: %[[EVENT:.*]] = llvm.load %{{.*}} {alignment = 8 : i64} : !llvm.ptr -> i64
-// The store calls the runtime only when it changes the field.
-// NATIVE: %[[OLD:.*]] = llvm.load %{{.*}} {alignment = 8 : i64} : !llvm.ptr -> i64
-// NATIVE-NEXT: %[[SAME:.*]] = llvm.icmp "eq" %[[OLD]], %[[EVENT]] : i64
-// NATIVE-NEXT: llvm.cond_br %[[SAME]], ^[[RESUME:bb[0-9]+]], ^[[WRITE:bb[0-9]+]]
-// NATIVE: ^[[WRITE]]:
+// An event holds no managed word: the store goes in place until a watch or
+// an override sets the object's write-hooks word.
+// NATIVE: %[[HOOKS:.*]] = llvm.load %{{.*}} {alignment = 4 : i64} : !llvm.ptr -> i32
+// NATIVE-NEXT: %[[ZERO:.*]] = llvm.mlir.constant(0 : i32) : i32
+// NATIVE-NEXT: %[[HOOKED:.*]] = llvm.icmp "ne" %[[HOOKS]], %[[ZERO]] : i32
+// NATIVE-NEXT: llvm.cond_br %[[HOOKED]], ^[[WRITE:bb[0-9]+]], ^[[DIRECT:bb[0-9]+]]
+// NATIVE-NEXT: ^[[DIRECT]]:
+// NATIVE-NEXT: llvm.store %[[EVENT]], %{{.*}} {alignment = 8 : i64} : i64, !llvm.ptr
+// NATIVE-NEXT: llvm.br ^[[RESUME:bb[0-9]+]]
+// NATIVE-NEXT: ^[[WRITE]]:
 // NATIVE: llvm.call @talos_rt_v1_object_write
 // NATIVE: ^[[RESUME]]:
 // The load reads the field in place.

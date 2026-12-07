@@ -2942,6 +2942,12 @@ talos_rt_status talos_rt_v1_object_read(talos_rt_object_v1 *object,
 talos_rt_status talos_rt_v1_object_write(talos_rt_object_v1 *object,
                                          uint64_t offset, const void *data,
                                          uint64_t size);
+// Generated code may store a property that holds no managed word in place,
+// without talos_rt_v1_object_write, while the 32-bit word this many bytes
+// before the object is zero. The runtime sets that word before a watch or an
+// override first needs to see the object's property writes, and keeps it set
+// for the object's lifetime.
+#define TALOS_RT_OBJECT_WRITE_HOOKS_OFFSET (-4)
 // Atomically replace up to 64 bits within a two-state packed field. `valid`
 // zero preserves the field, which lets generated code normalize arbitrarily
 // wide signed indices without materializing the complete packed value.
