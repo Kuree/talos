@@ -308,6 +308,34 @@ bool resampleStaleClauses(talos_rt_context *context, uint64_t token) {
   return true;
 }
 
+// The waiter an index entry names, or null once the entry is stale.
+ScheduledProcess *
+indexedObserverWaiter(talos_rt_context *context,
+                      const std::pair<uint64_t, uint64_t> &entry) {
+  ScheduledProcess *process = findLiveScheduledProcess(context, entry.first);
+  return process && process->observerIndexSerial == entry.second ? process
+                                                                 : nullptr;
+}
+
+void sweepNativeObserverWaiters(talos_rt_context *context) {
+  auto &index = context->nativeObserverWaiters;
+  size_t entries = 0;
+  for (auto *lists : {&index.events, &index.managed})
+    for (auto list = lists->begin(); list != lists->end();) {
+      auto &waiters = list->second;
+      waiters.erase(std::remove_if(waiters.begin(), waiters.end(),
+                                   [&](const auto &entry) {
+                                     return !indexedObserverWaiter(context,
+                                                                   entry);
+                                   }),
+                    waiters.end());
+      entries += waiters.size();
+      list = waiters.empty() ? lists->erase(list) : std::next(list);
+    }
+  index.entries = entries;
+  index.sweepAt = std::max<size_t>(1024, 2 * entries);
+}
+
 bool evaluateNativeComputedWaiters(talos_rt_context *context,
                                    uint32_t dependencyKind,
                                    uint64_t publishedHandle,
@@ -319,15 +347,53 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
   std::vector<uint64_t> tokens;
   // The postponed list is read in place: evaluation only marks waiters.
   const bool postponed = dependencyKind == kPostponedEvaluation;
+  auto waiting = [&](ScheduledProcess &process) {
+    return process.instance && process.started &&
+           process.suspendKind == TALOS_RT_SUSPEND_OBSERVER &&
+           (!process.signalTriggered ||
+            owesComputedEvaluation(context, process));
+  };
+  auto &index = context->nativeObserverWaiters;
+  auto *indexed =
+      dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_EVENT     ? &index.events
+      : dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_MANAGED ? &index.managed
+                                                               : nullptr;
   if (dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL)
     tokens.swap(context->pendingNativeComputedWaiters);
-  else if (!postponed) {
+  else if (indexed) {
+    // Only the waiters listed under the handle can depend on it; a waiter
+    // evaluating its own clause is visited regardless, as a scan of every
+    // process would. Visit them in token order, the order of
+    // scheduledProcesses, dropping stale entries.
+    for (const EvaluatingComputedWait &entry : context->evaluatingComputedWaits)
+      if (entry.logicalProcess & TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG)
+        if (ScheduledProcess *process = findLiveScheduledProcess(
+                context,
+                entry.logicalProcess & ~TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG);
+            process && waiting(*process))
+          tokens.push_back(process->token);
+    if (auto found = indexed->find(publishedHandle); found != indexed->end()) {
+      auto &waiters = found->second;
+      size_t kept = 0;
+      for (const auto &entry : waiters) {
+        ScheduledProcess *process = indexedObserverWaiter(context, entry);
+        if (!process)
+          continue;
+        waiters[kept++] = entry;
+        if (waiting(*process))
+          tokens.push_back(entry.first);
+      }
+      index.entries -= waiters.size() - kept;
+      waiters.resize(kept);
+      if (kept == 0)
+        indexed->erase(found);
+    }
+    std::sort(tokens.begin(), tokens.end());
+    tokens.erase(std::unique(tokens.begin(), tokens.end()), tokens.end());
+  } else if (!postponed) {
     tokens.reserve(context->scheduledProcesses.size());
     for (ScheduledProcess &process : context->scheduledProcesses)
-      if (process.instance && process.started &&
-          process.suspendKind == TALOS_RT_SUSPEND_OBSERVER &&
-          (!process.signalTriggered ||
-           owesComputedEvaluation(context, process)))
+      if (waiting(process))
         tokens.push_back(process.token);
   }
 
@@ -791,6 +857,46 @@ void updateScheduledProcessInstance(talos_rt_context *context,
     break;
   }
   process.instance = instance;
+}
+
+bool talos_rt_index_native_observer_wait_unlocked(
+    talos_rt_context *context, ScheduledProcess &process,
+    const talos_rt_computed_wait_record_v1 &wait) {
+  auto &index = context->nativeObserverWaiters;
+  process.observerIndexSerial = 0;
+  const auto *dependencies = computedWaitSpan<talos_rt_computed_dependency_v1>(
+      &wait, wait.dependencies_offset, wait.dependency_count);
+  if (!dependencies)
+    return true;
+  TALOS_RT_TRY {
+    for (uint32_t i = 0; i != wait.dependency_count; ++i) {
+      const talos_rt_computed_dependency_v1 &dependency = dependencies[i];
+      auto *lists = dependency.kind == TALOS_RT_OBSERVER_DEPENDENCY_EVENT
+                        ? &index.events
+                    : dependency.kind == TALOS_RT_OBSERVER_DEPENDENCY_MANAGED
+                        ? &index.managed
+                        : nullptr;
+      if (!lists)
+        continue;
+      if (process.observerIndexSerial == 0) {
+        if (index.nextSerial == 0) {
+          context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
+          return false;
+        }
+        process.observerIndexSerial = index.nextSerial++;
+      }
+      (*lists)[dependency.stable_id].emplace_back(process.token,
+                                                  process.observerIndexSerial);
+      ++index.entries;
+    }
+    if (index.entries >= index.sweepAt)
+      sweepNativeObserverWaiters(context);
+    return true;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) {
+    context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
+  }
+  return false;
 }
 
 bool talos_rt_notify_observer_event_unlocked(talos_rt_context *context,

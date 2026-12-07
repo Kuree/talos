@@ -38,6 +38,7 @@
 #include <map>
 #include <memory>
 #include <random>
+#include <set>
 #include <string_view>
 #include <thread>
 #include <unordered_set>
@@ -3554,6 +3555,119 @@ TEST(Scheduler, NamedEventWaitersIgnoreObserverConditionsAndDeduplicate) {
   EXPECT_TRUE(context->scheduledProcesses.front().signalTriggered);
   ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
   EXPECT_TRUE(context->scheduledProcesses.empty());
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(Scheduler, ObserverWaitersAreIndexedByTheirEvents) {
+  // IEEE 1800-2023 9.4.2: a named-event occurrence wakes the processes whose
+  // event control it satisfies. The waiters are found under the events their
+  // waits depend on; entries of waiters that finished are dropped.
+  talos_rt_observer_descriptor_v1 observer{eventOnlyComputedObserverID,
+                                           nullptr,
+                                           0,
+                                           1,
+                                           0,
+                                           TALOS_RT_OBSERVER_NO_BYTECODE,
+                                           eventOnlyComputedEvaluator,
+                                           0};
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.observers = &observer;
+  execution.observer_count = 1;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  EventOnlyComputedFixture fixture(15);
+  fixture.fields[0].size = sizeof(NamedEventConditionalWait);
+  fixture.layout.frame_size = sizeof(NamedEventConditionalWait);
+  fixture.layout.checksum = checksum(fixture.layout);
+  fixture.descriptor.execution = &execution;
+  fixture.descriptor.native_execute = namedEventConditionalExecute;
+  std::set<uint64_t> tokens;
+  for (int index = 0; index != 3; ++index) {
+    talos_rt_process_instance_v1 *instance = nullptr;
+    ASSERT_EQ(
+        talos_rt_v1_process_instance_create(&fixture.descriptor, &instance),
+        TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_scheduler_add(context, instance, 0), TALOS_RT_OK);
+    tokens.insert(talos_rt_v1_scheduler_process_token(context, instance) &
+                  ~TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG);
+  }
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  const auto &index = context->nativeObserverWaiters;
+  auto listed = [&](uint64_t event) {
+    std::set<uint64_t> waiters;
+    if (auto found = index.events.find(event); found != index.events.end())
+      for (auto [token, serial] : found->second)
+        waiters.insert(token);
+    return waiters;
+  };
+  // Each waits on 91; 92 is read only by the condition.
+  EXPECT_EQ(listed(91), tokens);
+  EXPECT_EQ(listed(92), tokens);
+  EXPECT_TRUE(index.managed.empty());
+  talos_rt_v1_scheduler_event(context, 92, 0);
+  for (const ScheduledProcess &process : context->scheduledProcesses)
+    EXPECT_FALSE(process.signalTriggered);
+  talos_rt_v1_scheduler_event(context, 91, 0);
+  for (const ScheduledProcess &process : context->scheduledProcesses)
+    EXPECT_TRUE(process.signalTriggered);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_TRUE(context->scheduledProcesses.empty());
+  talos_rt_v1_scheduler_event(context, 91, 0);
+  talos_rt_v1_scheduler_event(context, 92, 0);
+  EXPECT_TRUE(index.events.empty());
+  EXPECT_EQ(index.entries, 0u);
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(RuntimeInternals, ObserverWaiterIndexFollowsTheLatestRegistration) {
+  // A native observer wait is listed under its event and managed-watch
+  // dependencies. Registering another wait leaves the old entries stale, and
+  // a sweep drops them.
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  struct ComputedWait {
+    talos_rt_computed_wait_record_v1 wait{};
+    talos_rt_computed_dependency_v1 dependency{};
+  } computed;
+  computed.wait.dependency_count = 1;
+  computed.wait.dependencies_offset = sizeof(computed.wait);
+  computed.wait.total_size = sizeof(computed);
+  talos_rt_process_instance_v1 instance{};
+  context->scheduledProcesses.emplace_back();
+  context->scheduledProcesses.back().token = 1;
+  context->scheduledProcesses.back().instance = &instance;
+  context->scheduledProcessIndices[1] = 0;
+  auto &index = context->nativeObserverWaiters;
+  index.sweepAt = 2;
+  std::vector<std::unique_ptr<SignalSubscription>> subscriptions;
+  std::unique_ptr<SignalWaitLatch> latch;
+  using List = talos_rt_context::NativeObserverWaiters::List;
+
+  computed.dependency = {37, TALOS_RT_OBSERVER_DEPENDENCY_EVENT, 1};
+  ASSERT_TRUE(talos_rt_register_computed_signal_wait_unlocked(
+      context, &computed.wait, 1, false, subscriptions, latch));
+  uint64_t first = context->scheduledProcesses.front().observerIndexSerial;
+  EXPECT_NE(first, 0u);
+  EXPECT_EQ(index.events.at(37), (List{{1, first}}));
+  EXPECT_TRUE(index.managed.empty());
+
+  talos_rt_unregister_signal_wait_unlocked(context, subscriptions, 1, false);
+  computed.dependency = {41, TALOS_RT_OBSERVER_DEPENDENCY_MANAGED, 64};
+  ASSERT_TRUE(talos_rt_register_computed_signal_wait_unlocked(
+      context, &computed.wait, 1, false, subscriptions, latch));
+  uint64_t second = context->scheduledProcesses.front().observerIndexSerial;
+  EXPECT_NE(second, first);
+  EXPECT_EQ(index.managed.at(41), (List{{1, second}}));
+  // The second entry reached sweepAt: the sweep dropped the stale one.
+  EXPECT_EQ(index.events.count(37), 0u);
+  EXPECT_EQ(index.entries, 1u);
+  EXPECT_EQ(index.sweepAt, 1024u);
+
+  talos_rt_unregister_signal_wait_unlocked(context, subscriptions, 1, false);
+  context->scheduledProcessIndices.clear();
+  context->scheduledProcesses.clear();
   talos_rt_v1_context_destroy(context);
 }
 

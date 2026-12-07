@@ -1977,6 +1977,11 @@ bool talos_rt_register_computed_signal_wait_unlocked(
     context->schedulerStatus = TALOS_RT_INVALID_DESIGN;
     return false;
   }
+  if (!designWaiter)
+    if (ScheduledProcess *process = findScheduledProcess(context, waiterToken);
+        process &&
+        !talos_rt_index_native_observer_wait_unlocked(context, *process, *wait))
+      return false;
   // IEEE 1800-2023 21.2.3: the $monitor reports at the end of a time step in
   // which one of its arguments changed value, from the Postponed region
   // (4.4.2.9). Comparing the arguments there, once per slot, needs no

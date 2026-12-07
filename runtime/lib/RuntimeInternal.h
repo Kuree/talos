@@ -709,6 +709,9 @@ struct ScheduledProcess {
   // under this serial: it is out of nativePollCandidates until a termination
   // makes the wait ready (talos_rt_park_termination_wait_unlocked).
   uint64_t terminationParkSerial = 0;
+  // Nonzero while nativeObserverWaiters lists it under the events and managed
+  // watches its observer wait, registered under this serial, depends on.
+  uint64_t observerIndexSerial = 0;
   talos_rt_random_state_v1 random{};
   // Executable event-region ordinal. Normally the immutable home region,
   // temporarily an inactive region after #0 or an explicit resume override.
@@ -3825,6 +3828,21 @@ struct talos_rt_context {
   };
   std::unordered_map<uint64_t, TerminationWaiters> terminationWaiters;
   uint64_t nextTerminationParkSerial = 1;
+  // Native observer waiters by each event and managed watch their wait depends
+  // on, so a notification evaluates only those waiters.
+  // An entry {token, serial} is stale once the process registers another
+  // observer wait or is gone; sweeps keep the entries within twice the live
+  // ones. A process that waits on something else keeps its entries, which the
+  // notification skips as the scan of every process did.
+  struct NativeObserverWaiters {
+    using List = std::vector<std::pair<uint64_t, uint64_t>>;
+    std::unordered_map<uint64_t, List> events;
+    std::unordered_map<uint64_t, List> managed;
+    size_t entries = 0;
+    size_t sweepAt = 1024;
+    uint64_t nextSerial = 1;
+  };
+  NativeObserverWaiters nativeObserverWaiters;
   talos_rt_context();
   ~talos_rt_context();
 };
@@ -5180,6 +5198,12 @@ bool talos_rt_notify_observer_signal_unlocked(talos_rt_context *context,
                                               uint64_t width);
 bool talos_rt_notify_observer_managed_unlocked(talos_rt_context *context,
                                                uint64_t token);
+// Lists a native process under the events and managed watches its observer
+// wait depends on (NativeObserverWaiters). False, with the scheduler status
+// set, when that fails.
+bool talos_rt_index_native_observer_wait_unlocked(
+    talos_rt_context *context, ScheduledProcess &process,
+    const talos_rt_computed_wait_record_v1 &wait);
 bool talos_rt_evaluate_covergroup_managed_clock_events_unlocked(
     talos_rt_context *context, uint64_t token);
 void talos_rt_notify_managed_watch(talos_rt_object_v1 *object,
