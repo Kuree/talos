@@ -1138,6 +1138,10 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
     return emitIntrinsic(plan, kIntrinsicControlEnter, {}, {op.getControl()},
                          static_cast<uint32_t>(op.getTargetId()));
   }
+  if (auto op = dyn_cast<sim::SimControlBindAssertionEpochOp>(operation))
+    return emitIntrinsic(plan,
+                         TALOS_RT_INTRINSIC_V1_CONTROL_BIND_ASSERTION_EPOCH,
+                         {op.getControl(), op.getEpoch()}, {});
   if (auto op = dyn_cast<sim::SimControlLeaveOp>(operation))
     return emitIntrinsic(plan, kIntrinsicControlLeave, {op.getControl()}, {});
   if (auto op = dyn_cast<sim::SimControlDisableOp>(operation)) {

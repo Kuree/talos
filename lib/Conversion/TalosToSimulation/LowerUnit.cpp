@@ -5776,15 +5776,20 @@ LogicalResult UnitLowering::materializeProceduralAssertionFlushPoints() {
   });
   for (auto [suspension, procedural] : resumptions)
     flushEdge(suspension, 0, procedural);
-  // The queue would have to outlive every suspension of the activation for
-  // its resumption after another process disables it.
-  if (externallyDisabledOutermostScope && proceduralAssertionEpoch)
-    return emitError(getSemanticLocation(externallyDisabledOutermostScope))
-           << "procedural concurrent assertions are not executable yet in an "
-              "outermost named block that another process disables";
+  if (externallyDisabledOutermostEnter && proceduralAssertionEpoch) {
+    // IEEE 1800-2023 16.14.6.4 (LRM 31824–31835) flushes pending attempts
+    // when this dynamic outer scope is disabled. Bind the same epoch that
+    // pending attempts consult on maturation to the runtime activation.
+    auto enter = externallyDisabledOutermostEnter;
+    OpBuilder bindBuilder(enter);
+    bindBuilder.setInsertionPointAfter(enter);
+    sim::SimControlBindAssertionEpochOp::create(bindBuilder, enter.getLoc(),
+                                                enter.getControl(),
+                                                proceduralAssertionEpoch);
+  }
   // Such a disable flushes the deferred queue (16.4.4) in a process that only
   // the runtime can observe. Keep these reports on its process queue.
-  if (externallyDisabledOutermostScope)
+  if (externallyDisabledOutermostEnter)
     for (Operation *enqueue : deferredEpochEnqueues)
       sim::remove<sim::metadata::DeferredEpochStorage>(enqueue);
   for (Operation *disable : outermostScopeDisables) {

@@ -4496,6 +4496,16 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       return TALOS_RT_INVALID_BYTECODE;
     return talos_rt_v1_control_boundary(context, *activation, signature.flags);
   }
+  case TALOS_RT_INTRINSIC_V1_CONTROL_BIND_ASSERTION_EPOCH: {
+    auto activation = scalar(0);
+    Layout epoch = layoutAt(image, frame.function, inputRegister(1));
+    uint64_t stable = 0;
+    if (!context || !activation || epoch.kind != TALOS_RT_DBREG_HANDLE ||
+        !encodeCanonicalHandle(frame.data + epoch.offset, stable))
+      return TALOS_RT_INVALID_BYTECODE;
+    return talos_rt_v1_control_bind_assertion_epoch(context, *activation,
+                                                    stable);
+  }
   case TALOS_RT_INTRINSIC_V1_CONTROL_LEAVE: {
     if (!context)
       return TALOS_RT_INVALID_ARGUMENT;

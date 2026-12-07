@@ -1788,8 +1788,9 @@ LogicalResult UnitLowering::lowerBlock(semantic::SVBlockStatementOp op) {
         !statements.empty())
       blockEventTargetID = eventTarget.getValue().getZExtValue();
   }
-  Value activation = sim::SimControlEnterOp::create(
+  auto enter = sim::SimControlEnterOp::create(
       builder, location, builder.getI64IntegerAttr(targetID));
+  Value activation = enter.getControl();
   Block *exit = addBlock();
   Operation *parent = op->getParentOp();
   // Timing controls, stacked or not, open no scope (9.4).
@@ -1798,8 +1799,12 @@ LogicalResult UnitLowering::lowerBlock(semantic::SVBlockStatementOp op) {
   bool outermost = parent == function.getOperation();
   if (outermost)
     outermostScopeExit = exit;
-  if (outermost && sim::has<sim::metadata::ExternalControlTarget>(op))
-    externallyDisabledOutermostScope = op;
+  if (outermost && sim::has<sim::metadata::ExternalControlTarget>(op)) {
+    if (externallyDisabledOutermostEnter)
+      return emitError(location)
+             << "procedure has multiple externally disabled outermost scopes";
+    externallyDisabledOutermostEnter = enter;
+  }
   bool resumable = sim::has<sim::metadata::ResumableControlTarget>(op) &&
                    function.getEntryKind() != sim::EntryKind::Function &&
                    function.getEntryKind() != sim::EntryKind::Observer;

@@ -617,8 +617,43 @@ void talos_rt_release_control_unlocked(talos_rt_context *context,
     return;
   if (found->second.memberships != 0)
     --found->second.memberships;
-  if (found->second.memberships == 0)
+  if (found->second.memberships == 0) {
+    uint64_t epoch = found->second.proceduralAssertionEpoch;
     context->controlActivations.erase(found);
+    if (epoch) {
+      auto status = talos_rt_v1_native_state_release(context, epoch,
+                                                     /*owner_reference=*/0);
+      if (status != TALOS_RT_OK)
+        talos_rt_v1_scheduler_fail(context, status);
+    }
+  }
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_control_bind_assertion_epoch(talos_rt_context *context,
+                                         uint64_t activation, uint64_t handle) {
+  talos_rt_stable_handle_v1 decoded{};
+  if (!context || !activation ||
+      !talos_rt_stable_handle_decode(handle, &decoded) ||
+      decoded.kind != TALOS_RT_STABLE_HANDLE_AUTOMATIC || decoded.offset != 0)
+    return TALOS_RT_INVALID_ARGUMENT;
+  return guarded(context, [&] {
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    auto scope = context->controlActivations.find(activation);
+    auto epoch = context->nativeAutomaticStates.find(decoded.id);
+    if (scope == context->controlActivations.end() ||
+        scope->second.owner != context->activeLogicalProcessToken ||
+        scope->second.proceduralAssertionEpoch)
+      return TALOS_RT_INVALID_LIFECYCLE;
+    if (epoch == context->nativeAutomaticStates.end() ||
+        epoch->second.bitWidth != 64)
+      return TALOS_RT_INVALID_HANDLE;
+    talos_rt_status retained = talos_rt_v1_native_state_retain(context, handle);
+    if (retained != TALOS_RT_OK)
+      return retained;
+    scope->second.proceduralAssertionEpoch = handle;
+    return TALOS_RT_OK;
+  });
 }
 
 extern "C" talos_rt_status talos_rt_v1_control_enter(talos_rt_context *context,

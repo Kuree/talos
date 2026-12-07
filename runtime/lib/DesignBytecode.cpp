@@ -6585,6 +6585,27 @@ static talos_rt_status controlDisable(talos_rt_context *context,
           (outermostScope && trim != context->activeControls.size()))
         talos_rt_flush_deferred_immediate_reports_unlocked(context, current);
 
+      // Only outermost scopes with pending-assertion bookkeeping bind an
+      // epoch. Advancing it revokes outstanding pending instances, while a
+      // matured attempt no longer consults it (LRM 31824–31835).
+      if (outermostScope)
+        for (const auto &[activationID, scope] : targetControls) {
+          (void)activationID;
+          if (!scope.proceduralAssertionEpoch)
+            continue;
+          talos_rt_stable_handle_v1 decoded{};
+          if (!talos_rt_stable_handle_decode(scope.proceduralAssertionEpoch,
+                                             &decoded))
+            return TALOS_RT_INVALID_HANDLE;
+          auto state = context->nativeAutomaticStates.find(decoded.id);
+          if (state == context->nativeAutomaticStates.end() ||
+              state->second.value.size() < sizeof(uint64_t))
+            return TALOS_RT_INVALID_HANDLE;
+          uint64_t epoch = 0;
+          std::memcpy(&epoch, state->second.value.data(), sizeof(epoch));
+          ++epoch;
+          std::memcpy(state->second.value.data(), &epoch, sizeof(epoch));
+        }
       if (activeEscape) {
         context->controlEscapePending = true;
         if (activeEscape->kind == ActiveControlEscape::Kind::Native) {

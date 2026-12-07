@@ -1409,6 +1409,7 @@ enum {
   TALOS_RT_INTRINSIC_V1_EVENT_SNAPSHOT_MASK = UINT32_C(0x00010257),
   TALOS_RT_INTRINSIC_V1_EVENT_SNAPSHOT_FLUSH = UINT32_C(0x00010258),
   TALOS_RT_INTRINSIC_V1_CLOCKING_BLOCK_EVENT_PENDING = UINT32_C(0x00010259),
+  TALOS_RT_INTRINSIC_V1_CONTROL_BIND_ASSERTION_EPOCH = UINT32_C(0x0001025a),
   TALOS_RT_INTRINSIC_V1_IMPORT = UINT32_C(0x00010300),
   TALOS_RT_INTRINSIC_V1_DPI_IMPORT = UINT32_C(0x00010301),
   TALOS_RT_INTRINSIC_V1_CLASS_ALLOC = UINT32_C(0x00010400),
@@ -4555,6 +4556,9 @@ uint32_t talos_rt_v1_monitor_current(talos_rt_context *context);
 // reports. Disabling a task or an inner scope does not (IEEE 1800-2023 16.4.4).
 #define TALOS_RT_CONTROL_DISABLE_ALL UINT32_C(1)
 #define TALOS_RT_CONTROL_DISABLE_OUTERMOST_SCOPE UINT32_C(2)
+talos_rt_status
+talos_rt_v1_control_bind_assertion_epoch(talos_rt_context *context,
+                                         uint64_t activation, uint64_t handle);
 talos_rt_status talos_rt_v1_control_enter(talos_rt_context *context,
                                           uint64_t target_id,
                                           uint64_t *out_activation);

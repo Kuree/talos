@@ -473,6 +473,32 @@ public:
   }
 };
 
+class ControlBindAssertionEpochConversion final
+    : public OpConversionPattern<sim::SimControlBindAssertionEpochOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(sim::SimControlBindAssertionEpochOp operation,
+                  OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (adaptor.getControl().size() != 1 || adaptor.getEpoch().size() != 1)
+      return failure();
+    Location loc = operation.getLoc();
+    Value context = loadCurrentRuntimeContext(rewriter, loc);
+    Value status =
+        LLVM::CallOp::create(rewriter, loc, TypeRange{rewriter.getI32Type()},
+                             getNativeRuntimeCallee(
+                                 rewriter.getContext(),
+                                 NativeRuntimeEntry::ControlBindAssertionEpoch),
+                             ValueRange{context, adaptor.getControl().front(),
+                                        adaptor.getEpoch().front()})
+            .getResult();
+    reportRuntimeControlStatus(rewriter, loc, context, status);
+    rewriter.eraseOp(operation);
+    return success();
+  }
+};
+
 class ControlLeaveConversion final
     : public OpConversionPattern<sim::SimControlLeaveOp> {
 public:
@@ -916,18 +942,18 @@ void populateControlToLLVMConversionPatterns(RewritePatternSet &patterns,
                VPIFrameConversion<sim::SimVPICallFinishOp>,
                VPIFrameConversion<sim::SimVPIUserSystemTaskOp>,
                DisableChildrenConversion, ControlEnterConversion,
-               ControlLeaveConversion, ControlDisableConversion,
-               ControlDisableSelectedConversion, ControlMatchConversion,
-               ControlEscapePendingConversion, VirtualInterfaceNullConversion,
-               ChandleNullConversion, ChandleEqualConversion,
-               VirtualInterfaceBindConversion, VirtualInterfaceCastConversion,
-               VirtualInterfaceScopeConversion, VirtualInterfaceEqualConversion,
-               ProcessNullConversion, ProcessCurrentConversion,
-               ProcessEqualConversion, ProcessStatusConversion,
-               ProcessEventPendingConversion, ProcessRandomStateConversion,
-               ProcessSetRandomStateConversion, MonitorRegisterConversion,
-               MonitorControlConversion, MonitorCurrentConversion>(converter,
-                                                                   context);
+               ControlBindAssertionEpochConversion, ControlLeaveConversion,
+               ControlDisableConversion, ControlDisableSelectedConversion,
+               ControlMatchConversion, ControlEscapePendingConversion,
+               VirtualInterfaceNullConversion, ChandleNullConversion,
+               ChandleEqualConversion, VirtualInterfaceBindConversion,
+               VirtualInterfaceCastConversion, VirtualInterfaceScopeConversion,
+               VirtualInterfaceEqualConversion, ProcessNullConversion,
+               ProcessCurrentConversion, ProcessEqualConversion,
+               ProcessStatusConversion, ProcessEventPendingConversion,
+               ProcessRandomStateConversion, ProcessSetRandomStateConversion,
+               MonitorRegisterConversion, MonitorControlConversion,
+               MonitorCurrentConversion>(converter, context);
   patterns.add<OnceConversion<sim::SimStaticOnceOp>>(
       converter, context,
       getNativeRuntimeSymbol(NativeRuntimeEntry::StaticOnce));

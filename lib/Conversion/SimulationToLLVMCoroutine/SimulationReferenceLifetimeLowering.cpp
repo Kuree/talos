@@ -242,6 +242,24 @@ LogicalResult insertAutomaticOwnerReleases(sim::SimFuncOp function) {
     llvm::SetVector<Value> family =
         collectReferenceFamily(allocation.getResult());
 
+    bool processQueueEpoch = llvm::any_of(family, [](Value reference) {
+      return llvm::any_of(reference.getUsers(), [](Operation *user) {
+        return isa<sim::SimControlBindAssertionEpochOp>(user);
+      });
+    });
+    if (processQueueEpoch) {
+      // A scope can exit by external disable after a later suspension
+      // (IEEE 1800-2023 16.14.6.4, LRM 31824–31835). That continuation
+      // shares the procedure's queue epoch with the ordinary path. Keep
+      // the entry allocation owned until the runtime terminates the process
+      // so an earlier lexical release cannot precede the resumed exit.
+      if (allocation->getBlock() != &function.getBody().front())
+        return allocation.emitError(
+            "a procedural assertion queue epoch must be allocated at entry");
+      plannedAllocations.push_back(allocation);
+      continue;
+    }
+
     // Reference ownership is represented by the allocation rather than by an
     // SSA value. A block argument fed by more than one ownership family would
     // make the release path-dependent and may release the selected handle

@@ -1770,6 +1770,7 @@ struct ControlActivation {
   uint32_t continuation = 0;
   // Recorded before the corresponding procedural scope frame is entered.
   uint64_t vpiFrameDepth = 0;
+  uint64_t proceduralAssertionEpoch = 0;
 };
 
 struct DpiScopeHandle {

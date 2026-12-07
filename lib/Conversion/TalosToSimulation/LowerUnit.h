@@ -1134,7 +1134,7 @@ private:
   /// only when it is an external control target.
   ::mlir::Block *outermostScopeExit = nullptr;
   ::llvm::SmallVector<::mlir::Operation *, 2> outermostScopeDisables;
-  ::mlir::Operation *externallyDisabledOutermostScope = nullptr;
+  sim::SimControlEnterOp externallyDisabledOutermostEnter;
   ::mlir::Value getProceduralAssertionLabelEpoch(::llvm::StringRef path,
                                                  ::mlir::Location location);
   /// Current-endpoint values paired with cloned global-future calls. The

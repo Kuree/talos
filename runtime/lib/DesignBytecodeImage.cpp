@@ -801,6 +801,9 @@ bool validIntrinsic(const Image &image, const Function &function,
   case TALOS_RT_INTRINSIC_V1_CONTROL_BOUNDARY:
     return signature.flags != 0 && site.inputCount == 1 &&
            site.outputCount == 0 && bits(input(0), 64);
+  case TALOS_RT_INTRINSIC_V1_CONTROL_BIND_ASSERTION_EPOCH:
+    return signature.flags == 0 && site.inputCount == 2 &&
+           site.outputCount == 0 && bits(input(0), 64) && handle(input(1));
   case TALOS_RT_INTRINSIC_V1_CONTROL_LEAVE:
     return signature.flags == 0 && site.inputCount == 1 &&
            site.outputCount == 0 && bits(input(0), 64);

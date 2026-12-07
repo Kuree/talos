@@ -4889,6 +4889,15 @@ def SimControlEnterOp : SimOp<"control.enter", [
   let hasVerifier = 1;
 }
 
+def SimControlBindAssertionEpochOp : SimOp<"control.bind_assertion_epoch", [
+    MemoryEffects<[MemRead<SimStorageResource>, MemWrite<SimProcessResource>]>
+  ]> {
+  let summary = "bind a pending procedural assertion queue to its outer scope";
+  let arguments = (ins SimControlType:$control, SimRefType:$epoch);
+  let assemblyFormat = "$control `,` $epoch attr-dict `:` type($epoch)";
+  let hasVerifier = 1;
+}
+
 def SimControlBoundaryOp : SimOp<"control.boundary", [
     Terminator, DeclareOpInterfaceMethods<BranchOpInterface>,
     MemoryEffects<[MemWrite<SimProcessResource>]>

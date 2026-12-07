@@ -1114,6 +1114,7 @@ LogicalResult lowerPackedSimulationOperations(
   bool needsDynamicFileScan = false;
   bool needsDynamicStringScan = false;
   bool needsDynamicScanValidation = false;
+  bool needsControlEpochABI = false;
   bool needsContainerBitstreamABI = false;
   bool needsAggregateBitstreamABI = false;
   bool needsAggregateBitstreamImportABI = false;
@@ -1152,6 +1153,7 @@ LogicalResult lowerPackedSimulationOperations(
             sim::SimQueuePushBackOp, sim::SimQueuePopOp>(operation) &&
         native::has<native::PrivateQueue>(operation))
       privateQueueOperations.push_back(operation);
+    needsControlEpochABI |= isa<sim::SimControlBindAssertionEpochOp>(operation);
     needsDynamicFileScan |= isa<sim::SimFileScanDynamicOp>(operation);
     needsDynamicStringScan |= isa<sim::SimStringScanDynamicOp>(operation);
     needsDynamicScanValidation |= isa<sim::SimScanDynamicValidateOp>(operation);
@@ -1429,6 +1431,10 @@ LogicalResult lowerPackedSimulationOperations(
     existingSymbols.try_emplace(name, function.getOperation());
     return success();
   };
+  if (needsControlEpochABI &&
+      failed(declareRuntimeABI(module.getLoc(),
+                               NativeRuntimeEntry::ControlBindAssertionEpoch)))
+    return failure();
   if (needsContainerBitstreamABI &&
       failed(declareRuntimeABI(module.getLoc(),
                                NativeRuntimeEntry::ContainerExportBitstream)))
@@ -1706,10 +1712,11 @@ LogicalResult lowerPackedSimulationOperations(
         sim::SimClockingBlockEventPendingOp, sim::SimWaitOrderFailedOp,
         sim::SimClockOccurrenceConsumeOp, sim::SimNoChangeUpdateOp,
         sim::SimEventEqualOp, sim::SimDisableChildrenOp, sim::SimControlEnterOp,
-        sim::SimControlLeaveOp, sim::SimControlDisableOp,
-        sim::SimControlDisableSelectedOp, sim::SimControlMatchOp,
-        sim::SimControlEscapePendingOp, sim::SimControlNonlocalExitOp,
-        sim::SimStaticOnceOp, sim::SimDeferredOnceOp, sim::SimDeferredEnqueueOp,
+        sim::SimControlBindAssertionEpochOp, sim::SimControlLeaveOp,
+        sim::SimControlDisableOp, sim::SimControlDisableSelectedOp,
+        sim::SimControlMatchOp, sim::SimControlEscapePendingOp,
+        sim::SimControlNonlocalExitOp, sim::SimStaticOnceOp,
+        sim::SimDeferredOnceOp, sim::SimDeferredEnqueueOp,
         sim::SimDeferredMatureOp, sim::SimAssertionControlOp,
         sim::SimAssertionControlDynamicOp, sim::SimAssertionEnabledOp,
         sim::SimAssertionActionStateOp, sim::SimAssertionKillEpochOp,
