@@ -32,6 +32,14 @@ struct talos_rt_random_graph_v1 {
   std::vector<VariableBinding> variables;
 };
 
+#if defined(__GNUC__) || defined(__clang__)
+#define TALOS_MANAGED_HEAP_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define TALOS_MANAGED_HEAP_NOINLINE __declspec(noinline)
+#else
+#define TALOS_MANAGED_HEAP_NOINLINE
+#endif
+
 namespace {
 
 constexpr uint64_t kObjectMagic = UINT64_C(0x4f424a4543545631);
@@ -268,15 +276,32 @@ struct CachedMetadataRange {
   uint64_t epoch;
 };
 
-ObjectMetadata *metadataFor(const talos_rt_object_v1 *object,
-                            const ManagedHeap *expected = nullptr) {
+thread_local CachedMetadataRange metadataCache[32]{};
+
+// The directory lookup behind metadataFor's cache, kept out of line so the
+// cached path needs no stack frame.
+TALOS_MANAGED_HEAP_NOINLINE ObjectMetadata *
+lookupMetadata(const talos_rt_object_v1 *object, const ManagedHeap *expected,
+               CachedMetadataRange &entry, uint64_t epoch,
+               const ManagedHeap *heldHeap) {
+  uintptr_t address = reinterpret_cast<uintptr_t>(object);
+  uintptr_t base = address & ~uintptr_t(kSpanSize - 1);
+  std::shared_lock<std::shared_mutex> lock(metadataRegistryMutex);
+  MetadataRange range;
+  ObjectMetadata *metadata = registeredObject(object, expected, &range);
+  if (range.heap && range.heap == heldHeap)
+    entry = {range, range.shift ? base : address, epoch};
+  return metadata;
+}
+
+inline ObjectMetadata *metadataFor(const talos_rt_object_v1 *object,
+                                   const ManagedHeap *expected = nullptr) {
   if (!object)
     return nullptr;
   uintptr_t address = reinterpret_cast<uintptr_t>(object);
   uintptr_t base = address & ~uintptr_t(kSpanSize - 1);
-  static thread_local CachedMetadataRange cache[32]{};
   uintptr_t page = address / kSpanSize;
-  auto &entry = cache[(page ^ (page >> 6)) & 31];
+  auto &entry = metadataCache[(page ^ (page >> 6)) & 31];
   uint64_t epoch = metadataEpoch.load(std::memory_order_acquire);
   // The scheduler's held lane keeps its heap alive until the next safepoint.
   // Pausing for foreign code disarms the hold. Outside it, including public
@@ -289,13 +314,7 @@ ObjectMetadata *metadataFor(const talos_rt_object_v1 *object,
       return nullptr;
     return liveSlot(entry.range.slot(address), object);
   }
-
-  std::shared_lock<std::shared_mutex> lock(metadataRegistryMutex);
-  MetadataRange range;
-  ObjectMetadata *metadata = registeredObject(object, expected, &range);
-  if (range.heap && range.heap == heldHeap)
-    entry = {range, range.shift ? base : address, epoch};
-  return metadata;
+  return lookupMetadata(object, expected, entry, epoch, heldHeap);
 }
 
 talos_rt_object_v1 *managedWordObject(talos_rt_managed_word_v1 word) noexcept {
@@ -1155,13 +1174,6 @@ struct ManagedClassValidationCache {
   ClassMethodValidation methods;
 };
 
-#if defined(__GNUC__) || defined(__clang__)
-#define TALOS_MANAGED_HEAP_NOINLINE __attribute__((noinline))
-#elif defined(_MSC_VER)
-#define TALOS_MANAGED_HEAP_NOINLINE __declspec(noinline)
-#else
-#define TALOS_MANAGED_HEAP_NOINLINE
-#endif
 
 struct talos_rt_gc_lane_v1 {
   ManagedHeap *heap = nullptr;

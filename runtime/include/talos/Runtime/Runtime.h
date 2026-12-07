@@ -2550,6 +2550,10 @@ enum {
   TALOS_RT_PROCESS_CONTROL_KILL_CURRENT = 2
 };
 
+// A process descriptor with an execution descriptor belongs to a design: it
+// and everything it reaches (frame layout, plans, entry points) are immutable
+// while any context uses it, so the runtime may reuse what it validated.
+
 // Compiler certificate: this native entry and its callees do not access the
 // managed heap. Unmarked entries retain the ordinary managed execution scope.
 #define TALOS_RT_PROCESS_UNMANAGED_NATIVE UINT32_C(1)

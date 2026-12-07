@@ -22100,6 +22100,32 @@ TEST(RuntimeInternals, BuiltinClassWaitersSelectExactNativeAndDesignObjects) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(RuntimeInternals, DesignDescriptorRevalidatesWhenItChanges) {
+  // A design's descriptor is not revalidated at every spawn, but a changed
+  // layout or descriptor word is.
+  SchedulerFixture fixture(7);
+  talos_rt_execution_descriptor_v1 execution{};
+  fixture.descriptor.execution = &execution;
+  auto create = [&] {
+    talos_rt_process_instance_v1 *instance = nullptr;
+    talos_rt_status status =
+        talos_rt_v1_process_instance_create(&fixture.descriptor, &instance);
+    if (instance)
+      EXPECT_EQ(talos_rt_v1_process_instance_destroy(instance), TALOS_RT_OK);
+    return status;
+  };
+  EXPECT_EQ(create(), TALOS_RT_OK);
+  EXPECT_EQ(create(), TALOS_RT_OK);
+  fixture.layout.frame_size = 41;
+  fixture.layout.checksum = checksum(fixture.layout);
+  EXPECT_EQ(create(), TALOS_RT_LAYOUT_MISMATCH);
+  fixture.layout.frame_size = 96;
+  fixture.layout.checksum = checksum(fixture.layout);
+  EXPECT_EQ(create(), TALOS_RT_OK);
+  fixture.descriptor.available_tiers = 0;
+  EXPECT_EQ(create(), TALOS_RT_TIER_UNAVAILABLE);
+}
+
 TEST(RuntimeInternals, NativeProcessesReleaseOnlyTheStatesTheyOwn) {
   // A native process's automatic states are indexed by owner, so releasing
   // the process visits only them. States it released out of order leave stale

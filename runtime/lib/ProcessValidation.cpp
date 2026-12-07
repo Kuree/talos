@@ -7,6 +7,7 @@
 #include "talos/Runtime/StableHash.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <limits>
 #include <vector>
@@ -168,11 +169,88 @@ validateLayout(const talos_rt_process_descriptor_v1 &descriptor) {
   return TALOS_RT_OK;
 }
 
+namespace {
+// A design's process descriptors and everything they reach are immutable
+// (Runtime.h), and validating a native-only one depends on nothing else.
+// Remember the last ones validated on this thread so a spawn does not
+// recompute its layout checksum. Another descriptor at a reused address
+// misses on its words or its layout's checksum. A table process is not
+// remembered: its plan lies past the words compared.
+struct ValidatedProcessDescriptor {
+  const talos_rt_process_descriptor_v1 *address = nullptr;
+  talos_rt_process_descriptor_v1 descriptor{};
+  uint64_t layoutChecksum = 0;
+  uint64_t nativeSize = 0;
+  uint64_t nativeAlignment = 0;
+  uint64_t scratchOffset = 0;
+  uint64_t scratchSize = 0;
+};
+thread_local std::array<ValidatedProcessDescriptor, 16>
+    validatedProcessDescriptors;
+thread_local size_t nextValidatedProcessDescriptor = 0;
+
+bool cacheableDescriptor(const talos_rt_process_descriptor_v1 &descriptor) {
+  return descriptor.execution && descriptor.frame_layout &&
+         (descriptor.available_tiers & TALOS_RT_TIER_MASK_BYTECODE) == 0 &&
+         (descriptor.flags & TALOS_RT_PROCESS_TABLE_NATIVE) == 0;
+}
+
+ValidatedProcessDescriptor *
+findValidatedDescriptor(const talos_rt_process_descriptor_v1 &descriptor) {
+  for (ValidatedProcessDescriptor &entry : validatedProcessDescriptors)
+    if (entry.address == &descriptor &&
+        entry.layoutChecksum == descriptor.frame_layout->checksum &&
+        std::memcmp(&entry.descriptor, &descriptor, sizeof(descriptor)) == 0)
+      return &entry;
+  return nullptr;
+}
+} // namespace
+
+static talos_rt_status
+validateDescriptorUncached(const talos_rt_process_descriptor_v1 &descriptor,
+                           talos_rt_context *context, uint64_t &nativeSize,
+                           uint64_t &nativeAlignment, uint64_t &scratchOffset,
+                           uint64_t &scratchSize);
+
 talos_rt_status
 validateDescriptor(const talos_rt_process_descriptor_v1 &descriptor,
                    talos_rt_context *context, uint64_t &nativeSize,
                    uint64_t &nativeAlignment, uint64_t &scratchOffset,
                    uint64_t &scratchSize) {
+  bool cacheable = cacheableDescriptor(descriptor);
+  if (cacheable)
+    if (const ValidatedProcessDescriptor *entry =
+            findValidatedDescriptor(descriptor)) {
+      nativeSize = entry->nativeSize;
+      nativeAlignment = entry->nativeAlignment;
+      scratchOffset = entry->scratchOffset;
+      scratchSize = entry->scratchSize;
+      return TALOS_RT_OK;
+    }
+  talos_rt_status status =
+      validateDescriptorUncached(descriptor, context, nativeSize,
+                                 nativeAlignment, scratchOffset, scratchSize);
+  if (status == TALOS_RT_OK && cacheable) {
+    ValidatedProcessDescriptor &entry =
+        validatedProcessDescriptors[nextValidatedProcessDescriptor];
+    nextValidatedProcessDescriptor = (nextValidatedProcessDescriptor + 1) %
+                                     validatedProcessDescriptors.size();
+    entry.address = &descriptor;
+    std::memcpy(&entry.descriptor, &descriptor, sizeof(descriptor));
+    entry.layoutChecksum = descriptor.frame_layout->checksum;
+    entry.nativeSize = nativeSize;
+    entry.nativeAlignment = nativeAlignment;
+    entry.scratchOffset = scratchOffset;
+    entry.scratchSize = scratchSize;
+  }
+  return status;
+}
+
+static talos_rt_status
+validateDescriptorUncached(const talos_rt_process_descriptor_v1 &descriptor,
+                           talos_rt_context *context, uint64_t &nativeSize,
+                           uint64_t &nativeAlignment, uint64_t &scratchOffset,
+                           uint64_t &scratchSize) {
   talos_rt_status status = validateLayout(descriptor);
   if (status != TALOS_RT_OK)
     return status;
