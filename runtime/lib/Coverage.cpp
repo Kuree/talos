@@ -96,6 +96,46 @@ struct FunctionalCoverageConfigurationSchemas {
       configurations;
 };
 
+/// Coverpoint width identifies the length of an exact key. The usual
+/// one- and two-limb samples need no buffer allocation.
+struct FunctionalExactValueKey {
+  explicit FunctionalExactValueKey(uint32_t width)
+      : size(1 + 2 * ((uint64_t(width) + 63) / 64)) {
+    if (size > inlineWords.size())
+      wideWords.resize(size);
+    words()[0] = width;
+  }
+
+  void setLimb(size_t index, uint64_t aval, uint64_t bval) {
+    words()[1 + 2 * index] = aval;
+    words()[2 + 2 * index] = bval;
+  }
+
+  const uint64_t *begin() const {
+    return wideWords.empty() ? inlineWords.data() : wideWords.data();
+  }
+  const uint64_t *end() const { return begin() + size; }
+
+private:
+  uint64_t *words() {
+    return wideWords.empty() ? inlineWords.data() : wideWords.data();
+  }
+
+  size_t size;
+  std::array<uint64_t, 5> inlineWords{};
+  std::vector<uint64_t> wideWords;
+};
+
+namespace talos::coverage::detail {
+template <> struct IndexKey<::FunctionalExactValueKey> {
+  template <typename Bytes>
+  static void append(Bytes &bytes, const ::FunctionalExactValueKey &key) {
+    for (uint64_t word : key)
+      IndexKey<uint64_t>::append(bytes, word);
+  }
+};
+} // namespace talos::coverage::detail
+
 struct FunctionalCoverageQueryMetadata {
   struct SampleTransition {
     const talos::coverage::ResolvedTransitionAlternative *resolved = nullptr;
@@ -108,6 +148,10 @@ struct FunctionalCoverageQueryMetadata {
     size_t value = SIZE_MAX;
     size_t iff = SIZE_MAX;
     std::vector<SampleTransition> transitions;
+    talos::coverage::detail::IndexMap<FunctionalExactValueKey,
+                                      std::vector<size_t>> exactStateBins;
+    std::vector<size_t> otherStateBins;
+    std::vector<size_t> defaultTransitionBins;
   };
   size_t transitionSlotCount = 0;
   struct ConstructionOptions {
@@ -10382,6 +10426,38 @@ prepareFunctionalSampleMetadata(const talos::coverage::Database &schema,
     else
       sample.iff = index;
   }
+  // Separate immutable state value membership from the per-sample guards.
+  // A matching state bin still excludes default sampling even when its iff
+  // is false (IEEE 1800-2023 19.5, LRM 38311–38321, 38626–38627).
+  auto exactKeys = [&](const ResolvedFunctionalValueSet &set,
+                       std::vector<FunctionalExactValueKey> &keys) {
+    if (set.kind != FunctionalValueSetKind::Integral || !set.atomCount)
+      return false;
+    for (uint32_t offset = 0; offset != set.atomCount; ++offset) {
+      const auto &atom =
+          schema.resolvedFunctionalValueAtoms[set.firstAtom + offset];
+      bool range = atom.kind == FunctionalValueAtomKind::IntegralRange;
+      if ((atom.kind != FunctionalValueAtomKind::IntegralValue && !range) ||
+          atom.limbCount != functionalLimbCount(set.bitWidth))
+        return false;
+      if (range &&
+          (!(atom.flags & FunctionalValueAtomLowerInclusive) ||
+           !(atom.flags & FunctionalValueAtomUpperInclusive)))
+        return false;
+      FunctionalExactValueKey key(set.bitWidth);
+      for (uint32_t index = 0; index != atom.limbCount; ++index) {
+        const auto &limb =
+            schema.resolvedFunctionalValueLimbs[atom.firstLimb + index];
+        if (limb.wildcardMask ||
+            (range && (limb.lowAval != limb.highAval || limb.lowBval ||
+                       limb.highBval)))
+          return false;
+        key.setLimb(index, limb.lowAval, limb.lowBval);
+      }
+      keys.push_back(std::move(key));
+    }
+    return true;
+  };
   for (size_t index = 0; index != type.bins.size(); ++index) {
     const auto &bin = type.bins[index];
     if (auto iff = binIffs.find(bin.templateBin); iff != binIffs.end())
@@ -10391,6 +10467,36 @@ prepareFunctionalSampleMetadata(const talos::coverage::Database &schema,
       if (set == metadata.valueSets.end())
         return TALOS_RT_INVALID_DESIGN;
       metadata.binValueSets[index] = set->second;
+    }
+    auto position = metadata.itemPositions.find(bin.item);
+    if (position == metadata.itemPositions.end())
+      return TALOS_RT_INVALID_DESIGN;
+    if (metadata.items[position->second].kind !=
+            FunctionalItemKind::Coverpoint ||
+        (bin.flags & FunctionalBinEmpty))
+      continue;
+    auto &sampleItem = metadata.sampleItems[position->second];
+    if (bin.kind == FunctionalBinKind::Transition) {
+      if (bin.flags & FunctionalBinDefaultSequence)
+        sampleItem.defaultTransitionBins.push_back(index);
+      continue;
+    }
+    // A few direct comparisons cost less than constructing a lookup key.
+    // Keep the existing matcher for coverpoints with at most four bins.
+    constexpr size_t maxLinearBins = 4;
+    std::vector<FunctionalExactValueKey> keys;
+    const auto *values = metadata.binValueSets[index];
+    if (metadata.itemBins[position->second].size() > maxLinearBins &&
+        !(bin.flags & FunctionalBinDefault) && values &&
+        exactKeys(*values, keys)) {
+      for (auto &key : keys) {
+        auto &bins =
+            sampleItem.exactStateBins.try_emplace(std::move(key)).first->second;
+        if (bins.empty() || bins.back() != index)
+          bins.push_back(index);
+      }
+    } else {
+      sampleItem.otherStateBins.push_back(index);
     }
   }
   IndexMap<uint64_t, const TransitionProgram *> programs;
@@ -14336,11 +14442,37 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_sample(
       bool matchedNonDefault = false;
       std::vector<size_t> ordinary;
       std::vector<size_t> defaults;
-      for (size_t binIndex : metadata.itemBins[itemIndex]) {
+      const std::vector<size_t> *exactMatches = nullptr;
+      if (!sampleItem.exactStateBins.empty() &&
+          !isFunctionalRealValueKind(sample->kind)) {
+        uint32_t limbs = functionalLimbCount(sample->bit_width);
+        FunctionalExactValueKey key(sample->bit_width);
+        for (uint32_t index = 0; index != limbs; ++index) {
+          uint64_t value =
+              readPlaneLimb(sample->value, sample->value_size, index);
+          uint64_t unknown =
+              readPlaneLimb(sample->unknown, sample->value_size, index);
+          uint64_t aval = sample->kind == TALOS_RT_FUNCTIONAL_VALUE_FOUR_STATE
+                              ? value ^ unknown
+                              : value;
+          key.setLimb(index, aval, unknown);
+        }
+        if (auto found = sampleItem.exactStateBins.find(key);
+            found != sampleItem.exactStateBins.end())
+          exactMatches = &found->second;
+      }
+      size_t other = 0, exact = 0;
+      size_t exactCount = exactMatches ? exactMatches->size() : 0;
+      // Both lists are in bin order. Keep that order when both indexable and
+      // general value sets match the same sample.
+      while (other != sampleItem.otherStateBins.size() || exact != exactCount) {
+        bool exactMatch =
+            exact != exactCount && (other == sampleItem.otherStateBins.size() ||
+                                    (*exactMatches)[exact] <
+                                        sampleItem.otherStateBins[other]);
+        size_t binIndex = exactMatch ? (*exactMatches)[exact++]
+                                     : sampleItem.otherStateBins[other++];
         auto &bin = instance.bins[binIndex];
-        if (bin.kind == talos::coverage::FunctionalBinKind::Transition ||
-            (bin.flags & talos::coverage::FunctionalBinEmpty))
-          continue;
         bool binEnabled = binIsEnabled(binIndex);
         if (bin.flags & talos::coverage::FunctionalBinDefault) {
           if (binEnabled &&
@@ -14348,7 +14480,8 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_sample(
             defaults.push_back(binIndex);
           continue;
         }
-        if (!bin.valueSet || !matchesSet(metadata.binValueSets[binIndex]))
+        if (!exactMatch &&
+            (!bin.valueSet || !matchesSet(metadata.binValueSets[binIndex])))
           continue;
         // The iff is a sampling guard, not part of the bin's value set.  A
         // matching defined bin therefore prevents fallback to default even when
@@ -14613,15 +14746,9 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_sample(
       }
       if (hadPreviousTransitionSample && transitionHits.empty() &&
           !previousPendingRemains) {
-        for (size_t binIndex : metadata.itemBins[itemIndex]) {
-          const auto &bin = instance.bins[binIndex];
-          if (bin.kind != talos::coverage::FunctionalBinKind::Transition ||
-              !(bin.flags & talos::coverage::FunctionalBinDefaultSequence) ||
-              (bin.flags & talos::coverage::FunctionalBinEmpty))
-            continue;
+        for (size_t binIndex : sampleItem.defaultTransitionBins)
           if (binIsEnabled(binIndex))
             pendingBinIncrements.push_back(binIndex);
-        }
       }
       pendingTransitionSampledItems.insert(resolvedItem);
       for (size_t binIndex : transitionHits) {

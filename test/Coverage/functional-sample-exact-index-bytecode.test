@@ -1,0 +1,3 @@
+# RUN: talos --std=1800-2023 --vpi=off -O0 --execution-tier=bytecode --coverage=functional %S/functional-sample-exact-index.sv -o %t
+# RUN: not %t --coverage-output=%t.obcov 2>&1 | FileCheck %S/functional-sample-exact-index.sv --check-prefix=ERROR --implicit-check-not=ERROR:
+# RUN: talos-cov report --format=text %t.obcov | FileCheck %S/functional-sample-exact-index.sv --check-prefix=REPORT
