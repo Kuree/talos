@@ -34,6 +34,8 @@ using namespace mlir;
 namespace talos::simlowering {
 namespace {
 
+static Operation *unwrapAssertionInstance(Operation *operation);
+
 Value createPreponedSnapshotEvent(OpBuilder &builder, Location location,
                                   Value context) {
   return sim::SimContextEventOp::create(
@@ -187,6 +189,8 @@ struct MultiClockSequence {
   bool changesClock = false;
   bool hasLeadingDelay = false;
   bool implication = false;
+  // The two terminal properties consume their own first eligible clock.
+  std::optional<size_t> terminalConjunction;
 };
 
 /// A common persistent repetition shape compiled to an aggregate token DFA.
@@ -1408,6 +1412,33 @@ compileMultiClockSequence(Operation *operation, Operation *inheritedClock) {
         return failure();
       FailureOr<MultiClockSequence> consequent = compileMultiClockSequence(
           children.back(), antecedent->stages.back().clock);
+      if (failed(consequent) && !overlapped) {
+        auto conjunction = dyn_cast_or_null<semantic::SVBinaryAssertionExprOp>(
+            unwrapAssertionInstance(children.back()));
+        if (!conjunction || conjunction.getOperatorKind() !=
+                                semantic::SVAssertionBinaryOperator::And)
+          return failure();
+        auto operands = getChildren(conjunction);
+        // This coordinator joins exactly two terminal property operands.
+        if (operands.size() != 2)
+          return failure();
+        MultiClockSequence joined;
+        for (Operation *operand : operands) {
+          FailureOr<MultiClockSequence> branch = compileMultiClockSequence(
+              operand, antecedent->stages.back().clock);
+          if (failed(branch) || branch->implication ||
+              branch->stages.size() != 1 || branch->stages.front().delay != 0)
+            return failure();
+          joined.changesClock |= branch->changesClock;
+          joined.stages.push_back(std::move(branch->stages.front()));
+        }
+        joined.changesClock |= !areEquivalentDirectClocks(
+            joined.stages.front().clock, joined.stages.back().clock);
+        if (!joined.changesClock)
+          return failure();
+        joined.terminalConjunction = 0;
+        consequent = std::move(joined);
+      }
       if (failed(consequent) || consequent->implication ||
           consequent->stages.front().delay != 0)
         return failure();
@@ -1419,6 +1450,8 @@ compileMultiClockSequence(Operation *operation, Operation *inheritedClock) {
           consequent->changesClock ||
           !areEquivalentDirectClocks(antecedent->stages.back().clock,
                                      consequent->stages.front().clock);
+      if (consequent->terminalConjunction)
+        antecedent->terminalConjunction = antecedent->stages.size();
       llvm::append_range(antecedent->stages, consequent->stages);
       antecedent->implication = true;
       return antecedent;
@@ -4889,6 +4922,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       return emitError(getSemanticLocation(property))
                  << "multiclocked local flow does not support match-item "
                     "subroutine calls",
+             failure();
+    if (localMonitor && multiClockSequence.terminalConjunction)
+      return emitError(getSemanticLocation(property))
+                 << "a multiclocked conjunction does not yet support "
+                    "branch-local assertion variables",
              failure();
     for (const MultiClockSequenceStage &stage : multiClockSequence.stages) {
       if (!isDirectClock(stage.clock))
@@ -11296,12 +11334,23 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     // Persistent state is one count per ##1 destination, independent of the
     // number of source occurrences. ##0 chains are evaluated directly against
     // one finalized mask and therefore allocate no state of their own.
+    size_t linearStageCount = multiClockSequence.terminalConjunction.value_or(
+        multiClockSequence.stages.size());
+    auto pendingCount = [&]() -> Value {
+      return sim::SimRefAllocOp::create(
+          builder, location,
+          sim::RefType::get(function.getContext(), stateType), zero);
+    };
     SmallVector<Value, 8> tokenStorages(multiClockSequence.stages.size());
-    for (auto [index, stage] : llvm::enumerate(multiClockSequence.stages))
-      if (stage.delay != 0)
-        tokenStorages[index] = sim::SimRefAllocOp::create(
-            builder, location,
-            sim::RefType::get(function.getContext(), stateType), zero);
+    for (size_t index = 0; index < linearStageCount; ++index)
+      if (multiClockSequence.stages[index].delay != 0)
+        tokenStorages[index] = pendingCount();
+    constexpr unsigned conjunctionOperands = 2;
+    constexpr unsigned bothConjuncts = (1u << conjunctionOperands) - 1;
+    SmallVector<Value, bothConjuncts> conjunctionCounts;
+    if (multiClockSequence.terminalConjunction)
+      for (unsigned waiting = 1; waiting <= bothConjuncts; ++waiting)
+        conjunctionCounts.push_back(pendingCount());
 
     SmallVector<SmallVector<Value>> payloadQueues;
     SmallVector<Value> allQueues;
@@ -11348,6 +11397,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
            llvm::zip_equal(tokenStorages, multiClockSequence.stages))
         if (storage && !stage.antecedent)
           endCounts.push_back(storage);
+    llvm::append_range(endCounts, conjunctionCounts);
     StringRef completionTag =
         weakCompletion ? "multiclock_weak" : "multiclock_strong";
     if (failed(outlineCountedEndOfSimulation(
@@ -11387,7 +11437,9 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     // IEEE 1800-2023 20.11 (LRM 42096–42104) kills all live attempts.
     // Clear every clock destination's pending tokens before this cohort
     // consumes them, even if $asserton ran after the kill.
-    if (failed(cancelKilledSample(tokenStorages, allQueues)))
+    SmallVector<Value> liveStorages(tokenStorages.begin(), tokenStorages.end());
+    llvm::append_range(liveStorages, conjunctionCounts);
+    if (failed(cancelKilledSample(liveStorages, allQueues)))
       return failure();
     if (localMonitor) {
       sim::SimRefStoreOp::create(builder, location, zero, localSuccess);
@@ -11633,9 +11685,56 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                                                       : failureCount,
           amount);
     };
+    // IEEE 1800-2023 16.13.2 (LRM 30441–30469) starts both
+    // conjuncts at the first later tick of their respective clocks. An
+    // attempt retains only those branches that have yet to see their tick.
+    SmallVector<Value, bothConjuncts> nextConjunctionCounts(
+        conjunctionCounts.size(), zero);
+    if (!conjunctionCounts.empty()) {
+      Value trueValue = arith::ConstantIntOp::create(builder, location, 1, 1);
+      for (unsigned waiting = 1; waiting <= bothConjuncts; ++waiting) {
+        Value count = sim::SimRefLoadOp::create(builder, location, stateType,
+                                                conjunctionCounts[waiting - 1]);
+        Value valid = trueValue;
+        SmallVector<Value, conjunctionOperands> remains;
+        for (unsigned branch = 0; branch < conjunctionOperands; ++branch) {
+          unsigned bit = 1u << branch;
+          if (!(waiting & bit)) {
+            remains.push_back(
+                arith::ConstantIntOp::create(builder, location, 0, 1));
+            continue;
+          }
+          size_t index = linearStageCount + branch;
+          Value waitingForClock = arith::XOrIOp::create(
+              builder, location, present[index], trueValue);
+          remains.push_back(waitingForClock);
+          Value branchValid = arith::OrIOp::create(
+              builder, location, waitingForClock, stageMatches[index]);
+          valid = arith::AndIOp::create(builder, location, valid, branchValid);
+        }
+        Value live = selectAmount(valid, count);
+        add(failureCount,
+            arith::SubIOp::create(builder, location, count, live));
+        for (unsigned destination = 0; destination <= bothConjuncts;
+             ++destination) {
+          if ((destination & waiting) != destination)
+            continue;
+          Value moved = trueValue;
+          for (unsigned branch = 0; branch < conjunctionOperands; ++branch) {
+            Value selected = remains[branch];
+            if (!(destination & (1u << branch)))
+              selected =
+                  arith::XOrIOp::create(builder, location, selected, trueValue);
+            moved = arith::AndIOp::create(builder, location, moved, selected);
+          }
+          Value &total = destination ? nextConjunctionCounts[destination - 1]
+                                     : successCount;
+          add(total, selectAmount(moved, live));
+        }
+      }
+    }
     auto routeAfter = [&](size_t completed, Value amount) {
-      for (size_t index = completed + 1;
-           index < multiClockSequence.stages.size(); ++index) {
+      for (size_t index = completed + 1; index < linearStageCount; ++index) {
         uint8_t delay = multiClockSequence.stages[index].delay;
         if (delay == 1) {
           add(nextAmounts[index], amount);
@@ -11655,14 +11754,17 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                     arith::SubIOp::create(builder, location, amount, matched));
         amount = matched;
       }
-      add(successCount, amount);
+      if (nextConjunctionCounts.empty())
+        add(successCount, amount);
+      else
+        add(nextConjunctionCounts.back(), amount);
     };
 
     // Existing ##1 tokens see this cohort first. A token created by the source
     // occurrence below cannot consume the same cohort, which is the exact
     // nearest-strictly-later rule rather than an artifact of publication order.
-    for (auto [index, stage] : llvm::enumerate(multiClockSequence.stages)) {
-      if (stage.delay == 0)
+    for (size_t index = 0; index < linearStageCount; ++index) {
+      if (!tokenStorages[index])
         continue;
       Value amount = sim::SimRefLoadOp::create(builder, location, stateType,
                                                tokenStorages[index]);
@@ -11696,6 +11798,9 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       if (storage)
         sim::SimRefStoreOp::create(builder, location, nextAmounts[index],
                                    storage);
+    for (auto [storage, count] :
+         llvm::zip_equal(conjunctionCounts, nextConjunctionCounts))
+      sim::SimRefStoreOp::create(builder, location, count, storage);
     scheduleCount(successCount, true);
     scheduleCount(failureCount, false);
     cf::BranchOp::create(builder, location, drain);
