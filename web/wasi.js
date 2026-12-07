@@ -2,16 +2,26 @@
 // Provides stdio, clocks, randomness, and files for inputs, coverage, and
 // waveforms without exposing the host filesystem.
 
+// Emscripten libc uses WASI errno numbers for its POSIX calls too. The
+// Emscripten imports return negative errno, while WASI imports return it positive.
 const WASI_ESUCCESS = 0;
 const WASI_EBADF = 8;
+const WASI_EBUSY = 10;
+const WASI_EEXIST = 20;
+const WASI_EFAULT = 21;
 const WASI_EINVAL = 28;
+const WASI_EISDIR = 31;
+const WASI_ENOENT = 44;
 const WASI_ENOSYS = 52;
-const LINUX_ENOENT = 2;
-const LINUX_EEXIST = 17;
-const LINUX_ENOTDIR = 20;
-const LINUX_EINVAL = 22;
-const LINUX_ENOTTY = 25;
-const LINUX_ENOSYS = 38;
+const WASI_ENOTDIR = 54;
+const WASI_ENOTEMPTY = 55;
+const WASI_ENOTTY = 59;
+const WASI_ERANGE = 68;
+
+const LINUX_AT_FDCWD = -100;
+const LINUX_AT_SYMLINK_NOFOLLOW = 0x100;
+const LINUX_AT_NO_AUTOMOUNT = 0x800;
+const LINUX_AT_EMPTY_PATH = 0x1000;
 
 const LINUX_O_ACCMODE = 3;
 const LINUX_O_RDONLY = 0;
@@ -22,10 +32,26 @@ const LINUX_O_EXCL = 128;
 const LINUX_O_TRUNC = 512;
 const LINUX_O_APPEND = 1024;
 
+const ROOT_DIRECTORY = '/';
+const DIRECTORY_MODE = 0o040755;
+const REGULAR_FILE_MODE = 0o100644;
+const STANDARD_STREAM_MODE = 0o020666;
+const FILE_BLOCK_SIZE = 4096;
+const STAT_BLOCK_UNIT = 512;
+
+// Emscripten's wasm32 struct stat layout (src/struct_info_generated.json).
+const STAT = {
+  size: 96, device: 0, mode: 4, links: 8, fileSize: 24, blockSize: 32,
+  blocks: 36, inode: 88,
+};
+
 class MemoryFileNode {
-  constructor(name, initial = new Uint8Array(), dirty = true) {
+  constructor(name, inode, initial = new Uint8Array(), dirty = true) {
     this.name = name;
-    this.bytes = new Uint8Array(Math.max(4096, initial.byteLength));
+    this.inode = inode;
+    this.mode = REGULAR_FILE_MODE;
+    this.links = 1;
+    this.bytes = new Uint8Array(Math.max(FILE_BLOCK_SIZE, initial.byteLength));
     this.bytes.set(initial);
     this.length = initial.byteLength;
     this.dirty = dirty;
@@ -132,12 +158,21 @@ export class Wasi {
     // stdout/stderr are line-buffered so partial writes do not fragment the
     // rendered output.
     this.buffers = { 1: '', 2: '' };
-    this.fileNodes = new Map();
+    this.nextInode = 1;
+    this.standardStreams = [0, 1, 2].map(() => ({
+      inode: this.nextInode++, mode: STANDARD_STREAM_MODE, links: 1,
+    }));
+    this.nodes = new Map();
+    this.#addDirectory(ROOT_DIRECTORY);
     this.descriptors = new Map();
     this.nextFileDescriptor = 3;
     for (const file of files) {
       if (!file || typeof file.name !== 'string' || !file.name ||
-          this.fileNodes.has(file.name)) {
+          file.name.includes('\0') || file.name.endsWith('/')) {
+        throw new TypeError('preloaded files require unique nonempty names');
+      }
+      const path = this.#resolvePath(file.name);
+      if (typeof path !== 'string' || this.nodes.has(path)) {
         throw new TypeError('preloaded files require unique nonempty names');
       }
       let data;
@@ -150,9 +185,8 @@ export class Wasi {
       } else {
         throw new TypeError('preloaded file data must be a BufferSource');
       }
-      this.fileNodes.set(
-        file.name, new MemoryFileNode(file.name, data, false),
-      );
+      this.#addParentDirectories(path);
+      this.nodes.set(path, new MemoryFileNode(file.name, this.nextInode++, data, false));
     }
   }
 
@@ -180,7 +214,8 @@ export class Wasi {
 
   #readString(pointer) {
     const bytes = new Uint8Array(this.memory.buffer);
-    const start = Number(pointer);
+    const start = pointer >>> 0;
+    if (start >= bytes.length) throw new RangeError('path pointer out of bounds');
     let end = start;
     while (end < bytes.length && bytes[end] !== 0) ++end;
     if (end === bytes.length) throw new RangeError('unterminated path');
@@ -188,32 +223,105 @@ export class Wasi {
   }
 
   #readPath(pathPointer) {
-    let name;
     try {
-      name = this.#readString(pathPointer);
+      return this.#readString(pathPointer);
     } catch {
       return null;
     }
-    return name || null;
+  }
+
+  #resolvePath(name) {
+    let path = '';
+    for (const component of name.split('/')) {
+      if (this.nodes.get(path)?.mode === REGULAR_FILE_MODE) return -WASI_ENOTDIR;
+      if (component === '..') path = path.slice(0, path.lastIndexOf('/'));
+      else if (component && component !== '.') path += `/${component}`;
+    }
+    return path || ROOT_DIRECTORY;
+  }
+
+  #addDirectory(path) {
+    this.nodes.set(path, { inode: this.nextInode++, mode: DIRECTORY_MODE, links: 1 });
+  }
+
+  #addParentDirectories(path) {
+    // Preloads and creates can name files under implicit directories.
+    for (let end = path.indexOf('/', 1); end !== -1; end = path.indexOf('/', end + 1)) {
+      const parent = path.slice(0, end);
+      if (!this.nodes.has(parent)) this.#addDirectory(parent);
+    }
+  }
+
+  #getcwd(pointer, size) {
+    const cwd = this.encoder.encode(`${ROOT_DIRECTORY}\0`);
+    if (size === 0) return -WASI_EINVAL;
+    if ((size >>> 0) < cwd.length) return -WASI_ERANGE;
+    const start = pointer >>> 0;
+    if (start + cwd.length > this.memory.buffer.byteLength) return -WASI_EFAULT;
+    new Uint8Array(this.memory.buffer).set(cwd, start);
+    return cwd.length;
+  }
+
+  #descriptorNode(fd) {
+    return this.descriptors.get(fd)?.node ?? this.standardStreams[fd];
+  }
+
+  #lookupAt(directory, pointer, allowEmpty = false) {
+    const name = this.#readPath(pointer);
+    if (name === null) return -WASI_EFAULT;
+    if (name === '') {
+      if (!allowEmpty) return -WASI_ENOENT;
+      if (directory === LINUX_AT_FDCWD) return this.nodes.get(ROOT_DIRECTORY);
+      return this.#descriptorNode(directory) ?? -WASI_EBADF;
+    }
+    if (directory !== LINUX_AT_FDCWD && !name.startsWith(ROOT_DIRECTORY)) {
+      return this.#descriptorNode(directory) ? -WASI_ENOTDIR : -WASI_EBADF;
+    }
+    const path = this.#resolvePath(name);
+    if (typeof path === 'number') return path;
+    return this.nodes.get(path) ?? -WASI_ENOENT;
+  }
+
+  #writeStat(node, pointer) {
+    if (typeof node === 'number') return node;
+    const start = pointer >>> 0;
+    const memory = this.memory.buffer;
+    if (start + STAT.size > memory.byteLength) return -WASI_EFAULT;
+    new Uint8Array(memory, start, STAT.size).fill(0);
+    const stat = new DataView(memory, start, STAT.size);
+    const length = node.length ?? 0;
+    stat.setUint32(STAT.device, 1, true);
+    stat.setUint32(STAT.mode, node.mode, true);
+    stat.setUint32(STAT.links, node.links, true);
+    stat.setBigInt64(STAT.fileSize, BigInt(length), true);
+    stat.setInt32(STAT.blockSize, FILE_BLOCK_SIZE, true);
+    stat.setInt32(STAT.blocks, Math.ceil(length / STAT_BLOCK_UNIT), true);
+    stat.setBigUint64(STAT.inode, BigInt(node.inode), true);
+    return 0;
   }
 
   #openFile(pathPointer, flags) {
     const name = this.#readPath(pathPointer);
-    if (!name) return -LINUX_EINVAL;
+    if (!name) return -WASI_EINVAL;
+    const path = this.#resolvePath(name);
+    if (typeof path === 'number') return path;
     const access = flags & LINUX_O_ACCMODE;
     if (access !== LINUX_O_RDONLY && access !== LINUX_O_WRONLY &&
-        access !== LINUX_O_RDWR) return -LINUX_EINVAL;
+        access !== LINUX_O_RDWR) return -WASI_EINVAL;
     const readable = access === LINUX_O_RDONLY || access === LINUX_O_RDWR;
     const writable = access === LINUX_O_WRONLY || access === LINUX_O_RDWR;
-    let node = this.fileNodes.get(name);
+    if ((flags & LINUX_O_TRUNC) && !writable) return -WASI_EINVAL;
+    let node = this.nodes.get(path);
     if (node && (flags & LINUX_O_CREAT) && (flags & LINUX_O_EXCL))
-      return -LINUX_EEXIST;
-    if (!node && !(flags & LINUX_O_CREAT)) return -LINUX_ENOENT;
+      return -WASI_EEXIST;
+    if (!node && !(flags & LINUX_O_CREAT)) return -WASI_ENOENT;
+    if (node?.mode === DIRECTORY_MODE) return -WASI_EISDIR;
+    if (!node && name.endsWith('/')) return -WASI_ENOENT;
     if (!node) {
-      node = new MemoryFileNode(name);
-      this.fileNodes.set(name, node);
+      this.#addParentDirectories(path);
+      node = new MemoryFileNode(name, this.nextInode++);
+      this.nodes.set(path, node);
     }
-    if ((flags & LINUX_O_TRUNC) && !writable) return -LINUX_EINVAL;
     if (flags & LINUX_O_TRUNC) node.truncate();
     const descriptor = this.nextFileDescriptor++;
     this.descriptors.set(descriptor, new MemoryFileDescriptor(node, {
@@ -230,7 +338,7 @@ export class Wasi {
 
   closeAllFiles() {
     this.descriptors.clear();
-    for (const node of this.fileNodes.values()) {
+    for (const node of this.nodes.values()) {
       if (!node.dirty) continue;
       this.onFile(node.snapshot());
       node.dirty = false;
@@ -240,29 +348,55 @@ export class Wasi {
   #renameFile(oldPathPointer, newPathPointer) {
     const oldName = this.#readPath(oldPathPointer);
     const newName = this.#readPath(newPathPointer);
-    if (!oldName || !newName) return -LINUX_EINVAL;
-    const node = this.fileNodes.get(oldName);
-    if (!node) return -LINUX_ENOENT;
-    if (oldName === newName) return 0;
-    this.fileNodes.delete(oldName);
-    this.fileNodes.delete(newName);
+    if (!oldName || !newName) return -WASI_EINVAL;
+    const oldPath = this.#resolvePath(oldName);
+    if (typeof oldPath === 'number') return oldPath;
+    const newPath = this.#resolvePath(newName);
+    if (typeof newPath === 'number') return newPath;
+    const node = this.nodes.get(oldPath);
+    if (!node) return -WASI_ENOENT;
+    if (oldPath === newPath) return 0;
+    const destination = this.nodes.get(newPath);
+    if (node.mode === DIRECTORY_MODE || destination?.mode === DIRECTORY_MODE)
+      return -WASI_EISDIR;
+    if (newName.endsWith('/')) return -WASI_ENOENT;
+    this.#addParentDirectories(newPath);
+    this.nodes.delete(oldPath);
+    if (destination) destination.links = 0;
     node.name = newName;
     node.dirty = true;
-    this.fileNodes.set(newName, node);
+    this.nodes.set(newPath, node);
     return 0;
   }
 
   #unlinkFile(pathPointer, flags) {
-    if (flags !== 0) return -LINUX_EINVAL;
+    if (flags !== 0) return -WASI_EINVAL;
     const name = this.#readPath(pathPointer);
-    if (!name) return -LINUX_EINVAL;
-    return this.fileNodes.delete(name) ? 0 : -LINUX_ENOENT;
+    if (!name) return -WASI_EINVAL;
+    const path = this.#resolvePath(name);
+    if (typeof path === 'number') return path;
+    const node = this.nodes.get(path);
+    if (!node) return -WASI_ENOENT;
+    if (node.mode === DIRECTORY_MODE) return -WASI_EISDIR;
+    node.links = 0;
+    this.nodes.delete(path);
+    return 0;
   }
 
   #removeDirectory(pathPointer) {
     const name = this.#readPath(pathPointer);
-    if (!name) return -LINUX_EINVAL;
-    return this.fileNodes.has(name) ? -LINUX_ENOTDIR : -LINUX_ENOENT;
+    if (!name) return -WASI_EINVAL;
+    const path = this.#resolvePath(name);
+    if (typeof path === 'number') return path;
+    const node = this.nodes.get(path);
+    if (!node) return -WASI_ENOENT;
+    if (node.mode !== DIRECTORY_MODE) return -WASI_ENOTDIR;
+    if (path === ROOT_DIRECTORY) return -WASI_EBUSY;
+    for (const entry of this.nodes.keys()) {
+      if (entry.startsWith(`${path}/`)) return -WASI_ENOTEMPTY;
+    }
+    this.nodes.delete(path);
+    return 0;
   }
 
   #flush(fd, { force = false } = {}) {
@@ -306,8 +440,33 @@ export class Wasi {
         __syscall_rmdir(path) {
           return self.#removeDirectory(path);
         },
-        __syscall_fcntl64: () => -LINUX_ENOSYS,
-        __syscall_ioctl: () => -LINUX_ENOTTY,
+        __syscall_getcwd(pointer, size) {
+          return self.#getcwd(pointer, size);
+        },
+        __syscall_fstat64(fd, buffer) {
+          return self.#writeStat(self.#descriptorNode(fd) ?? -WASI_EBADF, buffer);
+        },
+        __syscall_stat64(path, buffer) {
+          return self.#writeStat(self.#lookupAt(LINUX_AT_FDCWD, path), buffer);
+        },
+        __syscall_lstat64(path, buffer) {
+          return self.#writeStat(self.#lookupAt(LINUX_AT_FDCWD, path), buffer);
+        },
+        __syscall_newfstatat(directory, path, buffer, flags) {
+          const supported = LINUX_AT_SYMLINK_NOFOLLOW | LINUX_AT_NO_AUTOMOUNT |
+            LINUX_AT_EMPTY_PATH;
+          if (flags & ~supported) return -WASI_EINVAL;
+          const node = self.#lookupAt(directory, path, Boolean(flags & LINUX_AT_EMPTY_PATH));
+          return self.#writeStat(node, buffer);
+        },
+        __syscall_readlinkat(directory, path, _buffer, size) {
+          if (size <= 0) return -WASI_EINVAL;
+          const node = self.#lookupAt(directory, path);
+          // Every existing node is a regular file or directory in this filesystem.
+          return typeof node === 'number' ? node : -WASI_EINVAL;
+        },
+        __syscall_fcntl64: () => -WASI_ENOSYS,
+        __syscall_ioctl: () => -WASI_ENOTTY,
         // Emscripten's libc references system() from paths a design never
         // reaches, but the import still has to resolve for the module to
         // instantiate at all. There is no shell in a browser, and system()

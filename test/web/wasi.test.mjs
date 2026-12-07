@@ -29,6 +29,11 @@ const bytes = new Uint8Array(memory.buffer);
 const view = new DataView(memory.buffer);
 const imports = wasi.imports;
 const host = imports.wasi_snapshot_preview1;
+// Emscripten libc uses negative WASI errno values for these POSIX calls.
+const noEntry = -44;
+const alreadyExists = -20;
+const notDirectory = -54;
+const invalidArgument = -28;
 
 function writeBytes(pointer, value) {
   const data = typeof value === 'string' ? encoder.encode(value) : value;
@@ -93,11 +98,31 @@ wasi.flushAll();
 assert.deepEqual(outputs.at(-1), { text: 'rest', stream: 'stdout' });
 
 writeCString(2048, 'waves.vcd');
-assert.equal(imports.env.__syscall_openat(-1, 2048, 0), -2);
+assert.equal(imports.env.__syscall_openat(-1, 2048, 0), noEntry);
 const descriptor = imports.env.__syscall_openat(-1, 2048, 705);
 assert.equal(descriptor, 3);
-assert.equal(imports.env.__syscall_openat(-1, 2048, 705), -17);
+assert.equal(imports.env.__syscall_openat(-1, 2048, 705), alreadyExists);
 write(descriptor, 'abcd');
+// The Emscripten wasm32 stat layout stores mode, size, and inode at these
+// offsets. Path aliases and an open descriptor must describe the same file.
+const stat = 3328;
+const cwd = 3440;
+const atFdcwd = -100;
+assert.equal(imports.env.__syscall_getcwd(cwd, 2), 2);
+assert.equal(decoder.decode(bytes.subarray(cwd, cwd + 2)), '/\0');
+assert.equal(imports.env.__syscall_fstat64(descriptor, stat), 0);
+assert.equal(view.getUint32(stat + 4, true) & 0o170000, 0o100000);
+assert.equal(view.getBigInt64(stat + 24, true), 4n);
+const inode = view.getBigUint64(stat + 88, true);
+writeCString(2368, '/./waves.vcd');
+assert.equal(imports.env.__syscall_stat64(2368, stat), 0);
+assert.equal(view.getBigUint64(stat + 88, true), inode);
+assert.equal(imports.env.__syscall_readlinkat(atFdcwd, 2368, cwd, 2), invalidArgument);
+writeCString(2432, '/missing');
+assert.equal(imports.env.__syscall_lstat64(2432, stat), noEntry);
+assert.equal(imports.env.__syscall_readlinkat(atFdcwd, 2432, cwd, 2), noEntry);
+assert.equal(imports.env.__syscall_newfstatat(atFdcwd, cwd, stat, 0), 0);
+assert.equal(view.getUint32(stat + 4, true) & 0o170000, 0o040000);
 assert.equal(host.fd_seek(descriptor, 1n, 0, 272), 0);
 assert.equal(view.getBigUint64(272, true), 1n);
 write(descriptor, 'XY');
@@ -107,7 +132,7 @@ assert.equal(files.length, 0);
 assert.equal(host.fd_close(descriptor), 8);
 assert.equal(host.fd_write(99, 128n, 1, 256n), 8);
 
-const reopened = imports.env.__syscall_openat(-1, 2048, 0);
+const reopened = imports.env.__syscall_openat(-1, 2368, 0);
 assert.equal(decoder.decode(read(reopened, 8)), 'aXYd');
 assert.equal(decoder.decode(read(reopened, 8)), '');
 assert.equal(host.fd_seek(reopened, 1n, 0, 272), 0);
@@ -143,16 +168,16 @@ write(temporary, 'snapshot');
 assert.equal(host.fd_close(temporary), 0);
 writeCString(2160, 'coverage.obcov');
 assert.equal(imports.env.__syscall_renameat(-1, 2112, -1, 2160), 0);
-assert.equal(imports.env.__syscall_renameat(-1, 2112, -1, 2160), -2);
+assert.equal(imports.env.__syscall_renameat(-1, 2112, -1, 2160), noEntry);
 
 writeCString(2208, 'remove.me');
 const removed = imports.env.__syscall_openat(-1, 2208, 577);
 write(removed, 'discarded');
 assert.equal(host.fd_close(removed), 0);
-assert.equal(imports.env.__syscall_rmdir(2208), -20);
+assert.equal(imports.env.__syscall_rmdir(2208), notDirectory);
 assert.equal(imports.env.__syscall_unlinkat(-1, 2208, 0), 0);
-assert.equal(imports.env.__syscall_unlinkat(-1, 2208, 0), -2);
-assert.equal(imports.env.__syscall_rmdir(2208), -2);
+assert.equal(imports.env.__syscall_unlinkat(-1, 2208, 0), noEntry);
+assert.equal(imports.env.__syscall_rmdir(2208), noEntry);
 
 wasi.closeAllFiles();
 assert.equal(files.length, 2);
