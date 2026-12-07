@@ -33,7 +33,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <random>
 #include <string_view>
@@ -9821,6 +9823,173 @@ TEST(Scheduler, AwaitUsesStableNonAddressProcessTokens) {
             TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
   EXPECT_EQ(schedulerResumeCount, 1u);
+  talos_rt_v1_context_destroy(context);
+}
+
+// Children that wait #id (forever for id 0), and the await and join waiters
+// joinWaits describes by id.
+struct JoinWait {
+  talos_rt_suspend_kind kind;
+  uint32_t flags;
+  std::vector<uint64_t> tokens;
+};
+std::map<uint64_t, JoinWait> joinWaits;
+std::vector<std::pair<uint64_t, uint64_t>> joinResumes;
+std::function<void(talos_rt_context *, uint64_t)> joinObserve;
+
+talos_rt_status joinExecute(talos_rt_process_instance_v1 *instance) {
+  if (!instance || !instance->action || !instance->frame || !instance->context)
+    return TALOS_RT_INVALID_ARGUMENT;
+  instance->native_handle = instance;
+  uint64_t id = instance->descriptor->handle.id;
+  if (instance->continuation != 0) {
+    joinResumes.emplace_back(id, instance->context->schedulerTime);
+    if (joinObserve)
+      joinObserve(instance->context, id);
+    *instance->action = {
+        TALOS_RT_FRAGMENT_TERMINATE, TALOS_RT_SUSPEND_NONE, 0, 0, 0, 0};
+    return TALOS_RT_OK;
+  }
+  auto *wait = reinterpret_cast<talos_rt_wait_record_v1 *>(instance->frame);
+  auto *entries = reinterpret_cast<talos_rt_wait_entry_v1 *>(wait + 1);
+  std::memset(wait, 0, 64);
+  talos_rt_suspend_kind kind;
+  if (auto found = joinWaits.find(id); found != joinWaits.end()) {
+    const auto &[waitKind, flags, tokens] = found->second;
+    kind = waitKind;
+    *wait = {TALOS_RT_VERSION,
+             kind,
+             flags,
+             static_cast<uint32_t>(tokens.size()),
+             0,
+             0};
+    for (size_t index = 0; index != tokens.size(); ++index)
+      entries[index] = {tokens[index], TALOS_RT_WAIT_EDGE_NONE, 0};
+  } else {
+    kind = id ? TALOS_RT_SUSPEND_DELAY : TALOS_RT_SUSPEND_FOREVER;
+    *wait = {TALOS_RT_VERSION, kind, 0, 0, id, 0};
+  }
+  *instance->action = {TALOS_RT_FRAGMENT_SUSPEND,         kind, 1,
+                       TALOS_RT_ACTION_FRAME_WAIT_RECORD, 0,    64};
+  return TALOS_RT_OK;
+}
+
+struct JoinFixture {
+  std::array<talos_rt_frame_field_v1, 1> fields{{
+      {TALOS_RT_FRAME_WAIT, TALOS_RT_FRAME_FIELD_FLAGS_NONE, 0, 64, 8, 0},
+  }};
+  std::array<uint32_t, 2> continuations{{0, 1}};
+  talos_rt_frame_layout_v1 layout{};
+  talos_rt_process_descriptor_v1 descriptor{};
+
+  explicit JoinFixture(uint64_t id) {
+    layout = {TALOS_RT_VERSION,
+              0,
+              64,
+              8,
+              fields.data(),
+              static_cast<uint32_t>(fields.size()),
+              static_cast<uint32_t>(continuations.size()),
+              continuations.data(),
+              0};
+    layout.checksum = checksum(layout);
+    descriptor = {{TALOS_RT_DESCRIPTOR_PROCESS, 0, id},
+                  TALOS_RT_VERSION,
+                  0,
+                  TALOS_RT_TIER_MASK_NATIVE,
+                  0,
+                  &layout,
+                  schedulerRequirements,
+                  joinExecute,
+                  schedulerDestroy,
+                  nullptr,
+                  nullptr,
+                  nullptr};
+  }
+};
+
+TEST(Scheduler, JoinWaitersParkUntilTheProcessesTheyNeedTerminate) {
+  // IEEE 1800-2023 9.3.2, Table 9-1: join waits for every spawned process,
+  // join_any for one; 9.7: await() returns once its process terminates. None
+  // of these waits is polled while its processes run.
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  JoinFixture first(5), second(10), forever(0), all(20), any(21),
+      foreverJoin(22), foreverAwait(23);
+  auto add = [&](JoinFixture &fixture, uint32_t rank) {
+    talos_rt_process_instance_v1 *instance = nullptr;
+    EXPECT_EQ(
+        talos_rt_v1_process_instance_create(&fixture.descriptor, &instance),
+        TALOS_RT_OK);
+    EXPECT_EQ(talos_rt_v1_scheduler_add_ranked(context, instance, 0, rank),
+              TALOS_RT_OK);
+    return talos_rt_v1_scheduler_process_token(context, instance);
+  };
+  uint64_t firstToken = add(first, 2);
+  uint64_t secondToken = add(second, 3);
+  uint64_t foreverToken = add(forever, 4);
+  joinWaits = {
+      {20, {TALOS_RT_SUSPEND_JOIN, 0, {firstToken, secondToken}}},
+      {21, {TALOS_RT_SUSPEND_JOIN, 1, {secondToken, foreverToken}}},
+      {22, {TALOS_RT_SUSPEND_JOIN, 0, {foreverToken}}},
+      {23, {TALOS_RT_SUSPEND_AWAIT, 0, {foreverToken}}},
+  };
+  uint64_t allToken = add(all, 0) & ~TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG;
+  uint64_t anyToken = add(any, 1) & ~TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG;
+  uint64_t foreverJoinToken = add(foreverJoin, 5);
+  uint64_t foreverAwaitToken = add(foreverAwait, 6);
+  joinResumes.clear();
+  bool checked = false;
+  joinObserve = [&](talos_rt_context *context, uint64_t id) {
+    if (id != 10)
+      return;
+    // The first child has terminated; the join still needs the second.
+    for (uint64_t token : {allToken, anyToken}) {
+      const ScheduledProcess *waiter = findScheduledProcess(context, token);
+      ASSERT_NE(waiter, nullptr);
+      EXPECT_NE(waiter->terminationParkSerial, 0u);
+      EXPECT_EQ(context->nativePollCandidates.count(token), 0u);
+    }
+    EXPECT_EQ(context->terminationWaiters.count(firstToken), 0u);
+    EXPECT_EQ(context->terminationWaiters.count(secondToken), 1u);
+    checked = true;
+  };
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  joinObserve = nullptr;
+  EXPECT_TRUE(checked);
+  std::vector<std::pair<uint64_t, uint64_t>> expected{
+      {5, 5}, {10, 10}, {20, 10}, {21, 10}};
+  EXPECT_EQ(joinResumes, expected);
+  for (uint64_t token : {foreverJoinToken, foreverAwaitToken}) {
+    const ScheduledProcess *waiter = findScheduledProcess(
+        context, token & ~TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG);
+    ASSERT_NE(waiter, nullptr);
+    EXPECT_NE(waiter->terminationParkSerial, 0u);
+  }
+
+  // 9.7: kill() forcibly terminates the process both wait for. The waiter
+  // suspended while waiting is desensitized; resume() then schedules it, its
+  // wait being satisfied.
+  talos_rt_process_control_disposition disposition{};
+  ASSERT_EQ(talos_rt_v1_process_control(context, foreverJoinToken,
+                                        TALOS_RT_PROCESS_CONTROL_SUSPEND,
+                                        &disposition),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_process_control(context, foreverToken,
+                                        TALOS_RT_PROCESS_CONTROL_KILL,
+                                        &disposition),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  expected.emplace_back(23, 10);
+  EXPECT_EQ(joinResumes, expected);
+  ASSERT_EQ(talos_rt_v1_process_control(context, foreverJoinToken,
+                                        TALOS_RT_PROCESS_CONTROL_RESUME,
+                                        &disposition),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  expected.emplace_back(22, 10);
+  EXPECT_EQ(joinResumes, expected);
+  EXPECT_TRUE(context->terminationWaiters.empty());
   talos_rt_v1_context_destroy(context);
 }
 

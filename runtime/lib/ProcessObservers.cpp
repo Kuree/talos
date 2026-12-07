@@ -740,6 +740,20 @@ ScheduledProcess *findScheduledProcess(talos_rt_context *context,
   return nullptr;
 }
 
+ScheduledProcess *findLiveScheduledProcess(talos_rt_context *context,
+                                           uint64_t token) {
+  // A terminated process may be compacted away, which the general lookup
+  // would establish only by a scan.
+  auto &processes = context->scheduledProcesses;
+  ScheduledProcess *process =
+      token - 1 < processes.size() && processes[token - 1].token == token
+          ? &processes[token - 1]
+      : context->terminatedNativeProcesses.count(token)
+          ? nullptr
+          : findScheduledProcess(context, token);
+  return process && process->instance ? process : nullptr;
+}
+
 ScheduledProcess *
 findScheduledProcessByInstance(talos_rt_context *context,
                                talos_rt_process_instance_v1 *instance) {

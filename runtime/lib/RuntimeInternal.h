@@ -705,6 +705,10 @@ struct ScheduledProcess {
   uint32_t scheduleRank = UINT32_MAX;
   uint64_t insertionSequence = 0;
   uint64_t waitSequence = 0;
+  // Nonzero while the process is parked at the await or join wait it adopted
+  // under this serial: it is out of nativePollCandidates until a termination
+  // makes the wait ready (talos_rt_park_termination_wait_unlocked).
+  uint64_t terminationParkSerial = 0;
   talos_rt_random_state_v1 random{};
   // Executable event-region ordinal. Normally the immutable home region,
   // temporarily an inactive region after #0 or an explicit resume override.
@@ -3810,6 +3814,17 @@ struct talos_rt_context {
   std::unordered_map<talos_rt_process_instance_v1 *,
                      NativeProcessAutomaticStates>
       nativeProcessAutomaticStates;
+  // Native processes parked at an await or join wait, by each logical process
+  // they wait on that was still running when they parked: the native token
+  // and park serial of each. An entry is stale once its waiter adopts another
+  // wait or is gone.
+  struct TerminationWaiters {
+    std::vector<std::pair<uint64_t, uint64_t>> waiters;
+    // Parking drops stale entries once the list reaches this size.
+    size_t compactAt = 8;
+  };
+  std::unordered_map<uint64_t, TerminationWaiters> terminationWaiters;
+  uint64_t nextTerminationParkSerial = 1;
   talos_rt_context();
   ~talos_rt_context();
 };
@@ -4001,6 +4016,24 @@ inline bool talos_rt_logical_process_terminated(const talos_rt_context *context,
                logicalToken & ~TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG) != 0;
   return context->terminatedDesignTasks.count(logicalToken) != 0;
 }
+
+// Records that a logical process finished or was killed, then readmits the
+// native processes parked on it whose await or join wait is now ready
+// (IEEE 1800-2023 9.3.2, 9.7). Returns whether it was newly recorded.
+bool talos_rt_record_termination_unlocked(
+    talos_rt_context *context, uint64_t logicalToken,
+    const talos_rt_random_state_v1 &randomState);
+
+// An await or join wait becomes ready only when a process it names
+// terminates. Parks a native process just suspended at such a wait while the
+// wait is not ready, so the scheduler stops polling it; any other wait unparks
+// it. A process that cannot park stays an ordinary poll candidate.
+void talos_rt_park_termination_wait_unlocked(talos_rt_context *context,
+                                             ScheduledProcess &process);
+// Returns every parked waiter to polling, as before parking. A rollback of
+// recorded terminations calls it: those terminations took their waiter lists.
+void talos_rt_unpark_termination_waiters_unlocked(
+    talos_rt_context *context) noexcept;
 
 // The earliest home region holding an actor that has never run, or UINT32_MAX
 // when every actor of this phase has started. A never-started actor takes its

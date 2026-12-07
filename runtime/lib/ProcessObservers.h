@@ -13,6 +13,10 @@ struct talos_rt_context;
 
 ScheduledProcess *findScheduledProcess(talos_rt_context *context,
                                        uint64_t token);
+// The process `token` names while it has an instance, else null. Unlike
+// findScheduledProcess, it finds a terminated token without a scan.
+ScheduledProcess *findLiveScheduledProcess(talos_rt_context *context,
+                                           uint64_t token);
 ScheduledProcess *
 findScheduledProcessByInstance(talos_rt_context *context,
                                talos_rt_process_instance_v1 *instance);

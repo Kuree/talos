@@ -941,6 +941,30 @@ talos_rt_semaphore_wait_acquire(const talos_rt_wait_record_v1 *wait,
   return status;
 }
 
+// IEEE 1800-2023 9.7: await() returns once its process terminates; 9.3.2,
+// Table 9-1: join waits for every spawned process, join_any for one.
+static bool terminationWaitReady(const talos_rt_context &context, uint32_t kind,
+                                 const talos_rt_wait_record_v1 &wait) {
+  const talos_rt_wait_entry_v1 *entries = waitEntries(&wait);
+  if (kind == TALOS_RT_SUSPEND_AWAIT)
+    return wait.count == 1 &&
+           talos_rt_logical_process_terminated(&context, entries[0].stable_id);
+  bool ready = wait.flags == 0;
+  for (uint32_t index = 0; index != wait.count; ++index) {
+    bool terminated =
+        talos_rt_logical_process_terminated(&context, entries[index].stable_id);
+    if (wait.flags == 0)
+      ready &= terminated;
+    else
+      ready |= terminated;
+  }
+  return ready;
+}
+
+static bool terminationWait(uint32_t kind) {
+  return kind == TALOS_RT_SUSPEND_AWAIT || kind == TALOS_RT_SUSPEND_JOIN;
+}
+
 template <bool RecordSchedulerEffects>
 __attribute__((always_inline)) static inline bool
 nativeWaitReadyImpl(talos_rt_context &context,
@@ -1003,20 +1027,8 @@ nativeWaitReadyImpl(talos_rt_context &context,
     return status == TALOS_RT_OK && ready;
   }
   case TALOS_RT_SUSPEND_AWAIT:
-    return wait->count == 1 &&
-           talos_rt_logical_process_terminated(&context, entries[0].stable_id);
-  case TALOS_RT_SUSPEND_JOIN: {
-    bool ready = wait->flags == 0;
-    for (uint32_t index = 0; index != wait->count; ++index) {
-      bool terminated = talos_rt_logical_process_terminated(
-          &context, entries[index].stable_id);
-      if (wait->flags == 0)
-        ready &= terminated;
-      else
-        ready |= terminated;
-    }
-    return ready;
-  }
+  case TALOS_RT_SUSPEND_JOIN:
+    return terminationWaitReady(context, process.suspendKind, *wait);
   case TALOS_RT_SUSPEND_FRONTIER:
     return process.observedEpoch != context.schedulerEpoch;
   case TALOS_RT_SUSPEND_CHILDREN: {
@@ -1191,10 +1203,114 @@ static bool indexedBlocked(const talos_rt_context &context,
   // Only Active-phase delays are kept in the calendar heap.
   if (process.suspendKind == TALOS_RT_SUSPEND_DELAY)
     return process.phase == 0 && process.wakeTime > context.schedulerTime;
+  if (terminationWait(process.suspendKind))
+    return process.terminationParkSerial != 0;
   bool signalSuspend = process.suspendKind == TALOS_RT_SUSPEND_CHANGE ||
                        process.suspendKind == TALOS_RT_SUSPEND_EDGE;
   return (signalSuspend || process.suspendKind == TALOS_RT_SUSPEND_OBSERVER) &&
          (!process.signalLatch || !process.signalLatch->triggered);
+}
+
+void talos_rt_park_termination_wait_unlocked(talos_rt_context *context,
+                                             ScheduledProcess &process) {
+  process.terminationParkSerial = 0;
+  if (!process.instance || !terminationWait(process.suspendKind))
+    return;
+  const talos_rt_wait_record_v1 *wait = currentWait(process);
+  if (!wait || terminationWaitReady(*context, process.suspendKind, *wait))
+    return;
+  uint64_t serial = context->nextTerminationParkSerial++;
+  if (serial == 0)
+    return;
+  const talos_rt_wait_entry_v1 *entries = waitEntries(wait);
+  bool registered = false;
+  TALOS_RT_TRY {
+    for (uint32_t index = 0; index != wait->count; ++index) {
+      uint64_t awaited = entries[index].stable_id;
+      if (awaited == 0 || talos_rt_logical_process_terminated(context, awaited))
+        continue;
+      auto &list = context->terminationWaiters[awaited];
+      if (list.waiters.size() >= list.compactAt) {
+        auto stale = [&](const std::pair<uint64_t, uint64_t> &entry) {
+          const ScheduledProcess *waiter =
+              findLiveScheduledProcess(context, entry.first);
+          return !waiter || waiter->terminationParkSerial != entry.second;
+        };
+        list.waiters.erase(
+            std::remove_if(list.waiters.begin(), list.waiters.end(), stale),
+            list.waiters.end());
+        list.compactAt = std::max<size_t>(8, 2 * list.waiters.size());
+      }
+      list.waiters.emplace_back(process.token, serial);
+      registered = true;
+    }
+  }
+  // Entries already added stay stale; the process remains a poll candidate.
+  TALOS_RT_CATCH(const std::bad_alloc &) { return; }
+  if (registered)
+    process.terminationParkSerial = serial;
+}
+
+bool talos_rt_record_termination_unlocked(
+    talos_rt_context *context, uint64_t logicalToken,
+    const talos_rt_random_state_v1 &randomState) {
+  bool inserted =
+      (logicalToken & kNativeLogicalProcessTag) != 0
+          ? context->terminatedNativeProcesses
+                .insert(logicalToken & ~kNativeLogicalProcessTag, randomState)
+                .second
+          : context->terminatedDesignTasks.insert(logicalToken, randomState)
+                .second;
+  if (!inserted || context->terminationWaiters.empty())
+    return inserted;
+  auto found = context->terminationWaiters.find(logicalToken);
+  if (found == context->terminationWaiters.end())
+    return inserted;
+  std::vector<std::pair<uint64_t, uint64_t>> waiters =
+      std::move(found->second.waiters);
+  context->terminationWaiters.erase(found);
+  bool woke = false;
+  for (auto [token, serial] : waiters) {
+    ScheduledProcess *waiter = findLiveScheduledProcess(context, token);
+    if (!waiter || waiter->terminationParkSerial != serial)
+      continue;
+    // A process that left its wait without adopting another (a disable, a
+    // task call) was made runnable there.
+    if (!terminationWait(waiter->suspendKind)) {
+      waiter->terminationParkSerial = 0;
+      continue;
+    }
+    // A join still waiting for another process stays parked on it.
+    const talos_rt_wait_record_v1 *wait = currentWait(*waiter);
+    if (wait && !terminationWaitReady(*context, waiter->suspendKind, *wait))
+      continue;
+    TALOS_RT_TRY { context->nativePollCandidates.insert(token); }
+    TALOS_RT_CATCH(const std::bad_alloc &) {
+      context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
+      break;
+    }
+    waiter->terminationParkSerial = 0;
+    woke = true;
+  }
+  // A cached ready cohort does not contain the readmitted waiters.
+  if (woke && ++context->schedulerSelectionGeneration == 0)
+    context->schedulerSelectionGeneration = 1;
+  return inserted;
+}
+
+void talos_rt_unpark_termination_waiters_unlocked(
+    talos_rt_context *context) noexcept {
+  context->terminationWaiters.clear();
+  for (ScheduledProcess &process : context->scheduledProcesses)
+    if (process.terminationParkSerial != 0) {
+      process.terminationParkSerial = 0;
+      TALOS_RT_TRY { context->nativePollCandidates.insert(process.token); }
+      TALOS_RT_CATCH(const std::bad_alloc &) {
+        context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
+      }
+    }
+  if (++context->schedulerSelectionGeneration == 0)
+    context->schedulerSelectionGeneration = 1;
 }
 
 // Slot-final timing coordinators sort after every ordinary executable region
@@ -3618,6 +3734,7 @@ addAOTProcess(talos_rt_context *context, talos_rt_process_instance_v1 *instance,
         // (indexedBlocked); add_planned queued it as an unstarted one.
         context->nativePollCandidates.erase(found->token);
         found->suspendKind = start->wait_record->kind;
+        found->terminationParkSerial = 0;
         noteNativeSlotFinalWait(context, start->wait_record);
         found->waitOffset = start->wait_offset;
         found->waitSize = start->wait_size;
@@ -4895,6 +5012,7 @@ adoptScheduledSuspendUnlocked(talos_rt_context *context,
   scheduled.suspendKind = action.suspend_kind;
   scheduled.waitOffset = action.payload;
   scheduled.waitSize = action.auxiliary;
+  scheduled.terminationParkSerial = 0;
   if (action.suspend_kind == TALOS_RT_SUSPEND_SEMAPHORE) {
     if (context->nextWaitSequence == 0)
       return TALOS_RT_OUT_OF_RESOURCES;
@@ -4974,6 +5092,7 @@ adoptScheduledSuspendUnlocked(talos_rt_context *context,
     unparkSignalWait(context, scheduled);
   if (directSignalSuspend && scheduled.signalLatch)
     scheduled.signalLatch->armed = true;
+  talos_rt_park_termination_wait_unlocked(context, scheduled);
   return TALOS_RT_OK;
 }
 
@@ -8824,7 +8943,8 @@ static talos_rt_status executeSelectedDescriptor(
         }
         talos_rt_retire_process_parent_unlocked(
             context, kNativeLogicalProcessTag | token, scheduled.parent);
-        context->terminatedNativeProcesses.insert(token, scheduled.random);
+        talos_rt_record_termination_unlocked(
+            context, kNativeLogicalProcessTag | token, scheduled.random);
         updateScheduledProcessInstance(context, scheduled, nullptr);
         ++context->schedulerDeadProcessCount;
         context->schedulerCompactionPending = true;

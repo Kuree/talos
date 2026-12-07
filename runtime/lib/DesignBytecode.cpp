@@ -5722,8 +5722,9 @@ talos_rt_status cancelLogicalProcessTree(talos_rt_context *context,
         uint64_t token = TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG | process.token;
         if (!process.instance || !contains(token) || isMarked(token))
           continue;
-        context->terminatedNativeProcesses.insert(process.token,
-                                                  process.random);
+        talos_rt_record_termination_unlocked(
+            context, TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG | process.token,
+            process.random);
         context->killedNativeProcesses.insert(process.token);
         talos_rt_program_complete_unlocked(context, token,
                                            process.programOwner);
@@ -5752,7 +5753,7 @@ talos_rt_status cancelLogicalProcessTree(talos_rt_context *context,
       for (ScheduledDesignTask &task : context->scheduledDesignTasks) {
         if (task.terminated || !contains(task.id) || isMarked(task.id))
           continue;
-        context->terminatedDesignTasks.insert(task.id, task.random);
+        talos_rt_record_termination_unlocked(context, task.id, task.random);
         context->killedDesignTasks.insert(task.id);
         talos_rt_program_complete_unlocked(context, task.id, task.programOwner);
         if (context->logicalProcessParentsWithChildren.erase(task.id))
@@ -6069,9 +6070,9 @@ talos_rt_v1_scheduler_disable_children(talos_rt_context *context) {
           uint64_t token = (UINT64_C(1) << 63) | process.token;
           if (!process.instance || !contains(token) || kept(token))
             continue;
-          if (context->terminatedNativeProcesses
-                  .insert(process.token, process.random)
-                  .second)
+          if (talos_rt_record_termination_unlocked(
+                  context, TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG | process.token,
+                  process.random))
             insertedNativeTerminations.push_back(process.token);
           if (context->killedNativeProcesses.insert(process.token).second)
             insertedNativeKills.push_back(process.token);
@@ -6079,8 +6080,8 @@ talos_rt_v1_scheduler_disable_children(talos_rt_context *context) {
         for (const ScheduledDesignTask &task : context->scheduledDesignTasks) {
           if (task.terminated || !contains(task.id) || kept(task.id))
             continue;
-          if (context->terminatedDesignTasks.insert(task.id, task.random)
-                  .second)
+          if (talos_rt_record_termination_unlocked(context, task.id,
+                                                   task.random))
             insertedDesignTerminations.push_back(task.id);
           if (context->killedDesignTasks.insert(task.id).second)
             insertedDesignKills.push_back(task.id);
@@ -6091,6 +6092,9 @@ talos_rt_v1_scheduler_disable_children(talos_rt_context *context) {
           context->terminatedNativeProcesses.erase(token);
         for (uint64_t token : insertedDesignTerminations)
           context->terminatedDesignTasks.erase(token);
+        if (!insertedNativeTerminations.empty() ||
+            !insertedDesignTerminations.empty())
+          talos_rt_unpark_termination_waiters_unlocked(context);
         for (uint64_t token : insertedNativeKills)
           context->killedNativeProcesses.erase(token);
         for (uint64_t token : insertedDesignKills)
@@ -6557,9 +6561,9 @@ static talos_rt_status controlDisable(talos_rt_context *context,
               !isTargetMember(process.controls) ||
               resumeBoundary(token, process.controls) || nativeUnwind(process))
             continue;
-          if (context->terminatedNativeProcesses
-                  .insert(process.token, process.random)
-                  .second)
+          if (talos_rt_record_termination_unlocked(
+                  context, TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG | process.token,
+                  process.random))
             insertedNativeTerminations.push_back(process.token);
           if (context->killedNativeProcesses.insert(process.token).second)
             insertedNativeKills.push_back(process.token);
@@ -6569,8 +6573,8 @@ static talos_rt_status controlDisable(talos_rt_context *context,
               !isTargetMember(task.controls) ||
               resumeBoundary(task.id, task.controls) || designUnwind(task))
             continue;
-          if (context->terminatedDesignTasks.insert(task.id, task.random)
-                  .second)
+          if (talos_rt_record_termination_unlocked(context, task.id,
+                                                   task.random))
             insertedDesignTerminations.push_back(task.id);
           if (context->killedDesignTasks.insert(task.id).second)
             insertedDesignKills.push_back(task.id);
@@ -6581,6 +6585,9 @@ static talos_rt_status controlDisable(talos_rt_context *context,
           context->terminatedNativeProcesses.erase(token);
         for (uint64_t token : insertedDesignTerminations)
           context->terminatedDesignTasks.erase(token);
+        if (!insertedNativeTerminations.empty() ||
+            !insertedDesignTerminations.empty())
+          talos_rt_unpark_termination_waiters_unlocked(context);
         for (uint64_t token : insertedNativeKills)
           context->killedNativeProcesses.erase(token);
         for (uint64_t token : insertedDesignKills)
@@ -8218,7 +8225,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
                                              task.programOwner);
           talos_rt_retire_process_parent_unlocked(context, task.id,
                                                   task.parent);
-          context->terminatedDesignTasks.insert(task.id, task.random);
+          talos_rt_record_termination_unlocked(context, task.id, task.random);
           releaseDesignTaskOwnedStatesUnlocked(context, task.id);
           talos_rt_release_controls_unlocked(context, task.controls);
           task.controls.clear();

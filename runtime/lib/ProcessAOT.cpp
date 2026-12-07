@@ -1690,6 +1690,7 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
           !scheduled.computedObserverWaitRegistered &&
           scheduled.waitGenerations.empty()) {
         scheduled.suspendKind = action.suspend_kind;
+        scheduled.terminationParkSerial = 0;
         noteNativeSlotFinalWait(context, wait);
         scheduled.waitOffset = action.payload;
         scheduled.waitSize = action.auxiliary;
@@ -1836,8 +1837,9 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
       talos_rt_retire_process_parent_unlocked(
           context, kNativeLogicalProcessTag | scheduled.token,
           scheduled.parent);
-      context->terminatedNativeProcesses.insert(scheduled.token,
-                                                scheduled.random);
+      talos_rt_record_termination_unlocked(
+          context, kNativeLogicalProcessTag | scheduled.token,
+          scheduled.random);
       talos_rt_unregister_signal_wait_unlocked(
           context, scheduled.signalSubscriptions, scheduled.token, false);
       updateScheduledProcessInstance(context, scheduled, nullptr);
@@ -1871,6 +1873,7 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
         talos_rt_unregister_signal_wait_unlocked(
             context, scheduled.signalSubscriptions, scheduled.token, false);
       scheduled.suspendKind = action.suspend_kind;
+      scheduled.terminationParkSerial = 0;
       scheduled.waitOffset = action.payload;
       scheduled.waitSize = action.auxiliary;
       updateNativeAOTContinuationRank(scheduled, action.continuation);
