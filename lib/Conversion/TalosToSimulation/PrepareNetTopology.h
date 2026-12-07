@@ -36,8 +36,7 @@ using ContinuousDriverMap =
 /// Materialize static net connections and immutable driver descriptors.
 mlir::FailureOr<ContinuousDriverMap> materializeNetTopology(
     mlir::SmallVectorImpl<mlir::Operation *> &sourceUnits,
-    mlir::ArrayRef<ir::SVPortConnectionOp> portConnections,
-    mlir::ArrayRef<ir::SVNetAliasSymbolOp> netAliases,
+    const PreparedPortAliases &ports,
     mlir::ArrayRef<ir::SVSystemTimingCheckSymbolOp> delayedSignalCopies,
     const llvm::StringMap<mlir::Operation *> &semanticSymbols,
     llvm::StringMap<DescriptorInfo> &descriptors,

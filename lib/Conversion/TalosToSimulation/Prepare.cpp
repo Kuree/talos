@@ -3845,8 +3845,8 @@ void TalosSimPreparePass::runOnOperation() {
     return abort();
 
   FailureOr<ContinuousDriverMap> preparedNetTopology = materializeNetTopology(
-      sourceUnits, portConnections, portAliases->partialNetAliases,
-      delayedSignalCopies, semanticSymbols, descriptors, *scopes, builder);
+      sourceUnits, *portAliases, delayedSignalCopies, semanticSymbols,
+      descriptors, *scopes, builder);
   if (failed(preparedNetTopology))
     return abort();
   ContinuousDriverMap &continuousDrivers = *preparedNetTopology;

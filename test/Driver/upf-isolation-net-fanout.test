@@ -1,0 +1,61 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/isolation
+# RUN: %t/isolation | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 6.45 and 9.8 (upf.txt:10025-10029,14929-14951):
+# the source's selected wire publication drives both independently powered
+# receivers. The receiver with its own active-low clamp holds 1 on power
+# loss, while the unisolated receiver exposes corruption.
+# CHECK: live shared=0 source=0 sinks=00
+# CHECK-NEXT: source-isolated shared=1 source=0 sinks=11
+# CHECK-NEXT: receivers-off shared=0 source=0 sinks=1x
+# CHECK-NEXT: unknown-control shared=x source=0 sinks=1x
+
+#--- design.sv
+module producer(output wire q);
+  assign q = 1'b0;
+endmodule
+module receiver(input wire q, output wire y);
+  assign y = q;
+endmodule
+module top;
+  import UPF::*;
+  logic source_iso_n = 1, sink_iso_n = 1;
+  wire shared, first, second;
+  producer prod(shared);
+  receiver sa(shared, first), sb(shared, second);
+  task automatic show(string phase);
+    $display("%s shared=%b source=%b sinks=%b%b",
+             phase, shared, prod.q, first, second);
+  endtask
+  initial begin
+    void'(supply_on("/top/SRC", 0.8));
+    void'(supply_on("/top/A", 0.9));
+    void'(supply_on("/top/B", 1.0));
+    void'(supply_on("/top/G", 0.0));
+    #1 show("live");
+    source_iso_n = 0;
+    #1 show("source-isolated");
+    source_iso_n = 1;
+    sink_iso_n = 0;
+    void'(supply_off("/top/A"));
+    void'(supply_off("/top/B"));
+    #1 show("receivers-off");
+    source_iso_n = 1'bx;
+    #1 show("unknown-control");
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+foreach rail {SRC A B G} {create_supply_net $rail}
+create_supply_set SOURCE -function {power SRC} -function {ground G}
+create_supply_set FIRST -function {power A} -function {ground G}
+create_supply_set SECOND -function {power B} -function {ground G}
+create_power_domain DRIVE -elements prod -supply {primary SOURCE}
+create_power_domain SINK_A -elements sa -supply {primary FIRST}
+create_power_domain SINK_B -elements sb -supply {primary SECOND}
+set iso {-isolation_sense low -clamp_value 1 -applies_to outputs -location parent}
+set_isolation SOURCE_ISO -domain DRIVE -isolation_signal source_iso_n {*}$iso
+set_isolation SINK_ISO -domain SINK_A -isolation_signal sink_iso_n {*}$iso

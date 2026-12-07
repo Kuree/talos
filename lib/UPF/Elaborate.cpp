@@ -2351,13 +2351,12 @@ struct Lowering {
         if (found != unitIDs.end() && computedInputs.contains(found->second))
           computedStorage.insert(port.getSourceId());
       }
-      if (domain.getIsolationControl() &&
+      if (domain.getIsolationControl() && !bindingIsolation &&
           boundaryScopes.contains(port.getScopeId()) &&
           port.getDirection() == sim::PortDirection::Output &&
-          (!bindingIsolation || isolatedPorts.contains(port.getId())) &&
           port.getSourceIsNet())
         return port.emitError(
-            "isolation on collapsed output nets is not implemented");
+            "isolation of a net output requires an explicit port binding");
     }
     for (uint64_t id : computedStorage)
       inputStorage.erase(id);

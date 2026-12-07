@@ -1,7 +1,8 @@
 // CLAUSE: Simulation of isolation
 // REQUIRES: upf
-// XFAIL: *
-// Isolation on collapsed output nets is not implemented.
+// SINCE: 0.3.0
+// Pins: a parent-side isolation cell clamps the output while the
+// source inside the powered-down domain stays corrupt (upf.txt:14929-14951).
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/9.8/design.upf -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %t.exe
 // CHECK-DAG: {{^PASS$}}

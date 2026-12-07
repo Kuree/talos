@@ -2,13 +2,17 @@
 # RUN: %split-file %s %t
 # RUN: not talos --upf-assume-powered-inputs --upf %t/switch.upf --upf %t/always-on-child.upf %t/design.sv -o %t/child 2>&1 | FileCheck %s --check-prefix=PATHS
 # RUN: not talos --upf-assume-powered-inputs --upf %t/multiple.upf --upf %t/switch.upf %t/design.sv -o %t/multiple 2>&1 | FileCheck %s --check-prefix=PATHS
-# RUN: not talos --upf-assume-powered-inputs --upf %t/switch.upf %t/collapsed.sv -o %t/collapsed 2>&1 | FileCheck %s --check-prefix=NET
+# RUN: talos --upf-assume-powered-inputs --upf %t/switch.upf %t/collapsed.sv -o %t/collapsed
+# RUN: %t/collapsed | FileCheck %s --check-prefix=NET
 # RUN: talos --upf-assume-powered-inputs --upf %t/always-on-parent.upf --upf %t/switch.upf -emit-sim --mlir-verify-each %t/design.sv -o - | FileCheck %s --check-prefix=PARENT
 # RUN: talos --upf-assume-powered-inputs --upf %t/multiple.upf --upf %t/no-isolation.upf --upf %t/switch.upf -emit-sim --mlir-verify-each %t/design.sv -o - | FileCheck %s --check-prefix=PARENT
 # IEEE 1801-2018 6.20: effective extent excludes explicitly assigned children.
 # IEEE 1801-2018 6.45: same-domain traffic and mixed fanout require per-path isolation.
 # PATHS: isolation across multiple boundary instances requires per-path handling and is not implemented
-# NET: isolation on collapsed output nets is not implemented
+# IEEE 1801-2018 9.8 (upf.txt:14929-14951): the wire's parent publication
+# isolates independently of its power-domain source.
+# NET: live=1 inside=1
+# NET-NEXT: isolated=0 inside=x
 # PARENT: __upf_top.PD.monitor
 
 #--- design.sv
@@ -30,9 +34,16 @@ module leaf(input logic d, output wire q);
   assign q = d;
 endmodule
 module top;
-  logic d, power_en, iso;
+  logic d = 1, power_en = 1, iso = 0;
   wire q;
   leaf dut(d, q);
+  initial begin
+    #1 $display("live=%b inside=%b", q, dut.q);
+    iso = 1;
+    power_en = 0;
+    #1 $display("isolated=%b inside=%b", q, dut.q);
+    $finish;
+  end
 endmodule
 
 #--- switch.upf

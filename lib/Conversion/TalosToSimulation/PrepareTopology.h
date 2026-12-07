@@ -15,6 +15,7 @@
 #include "mlir/IR/Operation.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 
@@ -61,6 +62,7 @@ struct PreparedPortAliases {
   llvm::StringSet<> eventCellPaths;
   llvm::StringSet<> valueInputPorts;
   mlir::SmallVector<ir::SVPortConnectionOp> connections;
+  llvm::DenseSet<mlir::Operation *> isolationConnections;
   /// Aliases whose members are not all whole nets of one type. They join
   /// bit by bit through static net connections.
   mlir::SmallVector<ir::SVNetAliasSymbolOp> partialNetAliases;

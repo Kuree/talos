@@ -1,0 +1,4 @@
+# REQUIRES: upf
+# RUN: %split-file %S/upf-isolation-net-boundary.test %t
+# RUN: %talos --top=top --upf %t/design.upf -O0 --execution-tier=bytecode %t/design.sv -o %t/isolation
+# RUN: %t/isolation | FileCheck %S/upf-isolation-net-boundary.test --match-full-lines

@@ -142,8 +142,7 @@ static Operation *peelClockingOutputSelects(Operation *destination) {
 
 FailureOr<ContinuousDriverMap>
 materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
-                       ArrayRef<semantic::SVPortConnectionOp> portConnections,
-                       ArrayRef<semantic::SVNetAliasSymbolOp> netAliases,
+                       const PreparedPortAliases &ports,
                        ArrayRef<semantic::SVSystemTimingCheckSymbolOp>
                            delayedSignalCopies,
                        const llvm::StringMap<Operation *> &semanticSymbols,
@@ -650,7 +649,7 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
     return width;
   };
 
-  for (semantic::SVPortConnectionOp connection : portConnections) {
+  for (auto connection : ports.connections) {
     if (connection.getDirection() == semantic::SVArgumentDirection::Ref)
       continue;
     StringRef internalPath = connection.getInternalPath().value_or(StringRef{});
@@ -733,7 +732,11 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
     // IEEE 1800-2023 32.4.4: an SDF-annotated interconnect delay separates the
     // load port's net from the net that drives it, so the connection is a
     // delayed driver and not a collapse (23.3.3.7).
-    if (internalNet && actualNet && !connection->hasAttr("sdf_interconnect")) {
+    // A selected isolation connection retains an executable output actor
+    // even if both endpoints are nets (IEEE 1801-2018 9.8, upf.txt:14929-14951).
+    bool isolated = ports.isolationConnections.contains(connection);
+    if (internalNet && actualNet && !isolated &&
+        !connection->hasAttr("sdf_interconnect")) {
       if (totalWidth(lhs) != totalWidth(rhs)) {
         splitUnpackedArrayRuns(lhs);
         splitUnpackedArrayRuns(rhs);
@@ -756,7 +759,7 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       invalid = true;
       continue;
     }
-    if (hasUWireSide)
+    if (hasUWireSide && !isolated)
       emitWarning(getSemanticLocation(connection))
           << "uwire port connection was not fully merged into a single "
              "simulated net";
@@ -766,7 +769,7 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
   // IEEE 1800-2023 10.11: the members of an alias share the physical nets of
   // their bits. Join every member to the first one bit by bit; the overlay
   // follows packed-union rules, so both sides count from their LSB.
-  for (semantic::SVNetAliasSymbolOp alias : netAliases) {
+  for (auto alias : ports.partialNetAliases) {
     SmallVector<Operation *> members = getChildren(alias);
     SmallVector<NetRun> first;
     if (members.size() < 2 || !flattenNetExpr(members.front(), first)) {

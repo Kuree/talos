@@ -11,6 +11,7 @@
 #include "PrepareStatements.h"
 #include "talos/Dialect/ForeachLoopMetadata.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
+#include "talos/Dialect/UPF/UPFOps.h"
 
 #include "Detail.h"
 #include "talos/Dialect/ClassPath.h"
@@ -863,8 +864,30 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
       result.valueInputPorts.insert(path);
     }
   }
+  // IEEE 1801-2018 6.45 and 9.8 (upf.txt:10021-10029,14929-14951):
+  // a selected output needs an HDL-side source and a separate parent
+  // publication for the isolation cell. Retain the existing directed port
+  // assignment instead of unifying the two wire descriptors.
+  llvm::StringSet<> isolatedInstances;
+  if (auto module = semanticRoot->getParentOfType<ModuleOp>())
+    for (auto domain : module.getOps<upf::UPFDomainOp>()) {
+      if (!domain.getIsolationControl())
+        continue;
+      auto extent = domain.getExtentAttr();
+      auto boundaries = extent ? extent.getIncluded() : domain.getElements();
+      for (auto boundary : boundaries.getAsRange<StringAttr>())
+        isolatedInstances.insert(boundary.getValue());
+    }
+  if (!isolatedInstances.empty())
+    for (auto connection : result.connections)
+      if (connection.getDirection() == semantic::SVArgumentDirection::Out &&
+          isolatedInstances.contains(
+              getHierarchyName(connection->getParentOp())))
+        result.isolationConnections.insert(connection);
   if (!hasAnnotatedTimingOrSwitches)
     for (semantic::SVPortConnectionOp connection : result.connections) {
+      if (result.isolationConnections.contains(connection))
+        continue;
       if (connection.getDirection() != semantic::SVArgumentDirection::In &&
           connection.getDirection() != semantic::SVArgumentDirection::Out)
         continue;

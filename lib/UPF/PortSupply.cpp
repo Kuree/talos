@@ -249,6 +249,7 @@ LogicalResult PortSupplyAnalysis::initialize() {
   llvm::DenseSet<Operation *> opaqueFunctions;
   llvm::DenseSet<OpOperand *> captureUses;
   SmallVector<std::pair<Value, uint64_t>> references;
+  llvm::DenseMap<Value, uint64_t> wholeNets;
   for (auto fn : design.getOps<sim::SimFuncOp>())
     functions[fn.getSymName()] = fn;
   if (auto uses = SymbolTable::getSymbolUses(&design.getBody())) {
@@ -287,16 +288,18 @@ LogicalResult PortSupplyAnalysis::initialize() {
         inventoryExceeded = true;
         break;
       }
-      if (!isa<sim::RefType>(argument.getType()))
+      bool net = isa<sim::NetType>(argument.getType());
+      if (!net && !isa<sim::RefType>(argument.getType()))
         continue;
       unsigned index = argument.getArgNumber();
       auto kind = fn.getArgAttrOfType<sim::CaptureKindAttr>(
           index, sim::metadata::CaptureKind::getNameStr());
       auto id = fn.getArgAttrOfType<IntegerAttr>(
           index, sim::metadata::DescriptorId::getNameStr());
-      if (!id || !kind || kind.getValue() != sim::CaptureKind::Storage)
+      auto expectedKind =
+          net ? sim::CaptureKind::Net : sim::CaptureKind::Storage;
+      if (!id || !kind || kind.getValue() != expectedKind)
         continue;
-      auto &fact = writers[id.getUInt()];
       bool whole = fn.isPrivate() && !opaqueFunctions.contains(fn) &&
                    !incoming[fn].empty();
       for (StringRef name :
@@ -316,15 +319,27 @@ LogicalResult PortSupplyAnalysis::initialize() {
           whole = false;
           continue;
         }
-        auto actual =
-            user->getOperand(index).getDefiningOp<sim::SimContextStorageOp>();
+        Value operand = user->getOperand(index);
+        std::optional<uint64_t> actualID;
+        if (net) {
+          if (auto actual = operand.getDefiningOp<sim::SimContextNetOp>())
+            actualID = actual.getId();
+        } else if (auto actual =
+                       operand.getDefiningOp<sim::SimContextStorageOp>()) {
+          actualID = actual.getId();
+        }
         auto caller = user->getParentOfType<sim::SimFuncOp>();
-        if (!actual || actual.getId() != id.getUInt() || !caller ||
+        if (actualID != id.getUInt() || !caller ||
             caller.getEntryKind() != sim::EntryKind::RootInitializer)
           whole = false;
       }
+      if (net) {
+        if (whole)
+          wholeNets.try_emplace(argument, id.getUInt());
+        continue;
+      }
       if (!whole) {
-        fact.unknown = true;
+        writers[id.getUInt()].unknown = true;
         continue;
       }
       for (Operation *user : incoming[fn])
@@ -334,6 +349,9 @@ LogicalResult PortSupplyAnalysis::initialize() {
   }
   design.walk([&](sim::SimContextStorageOp lookup) {
     references.push_back({lookup.getResult(), lookup.getId()});
+  });
+  design.walk([&](sim::SimContextNetOp lookup) {
+    wholeNets.try_emplace(lookup.getResult(), lookup.getId());
   });
   llvm::DenseMap<Value, uint64_t> wholeReferences;
   for (auto [reference, id] : references) {
@@ -387,7 +405,7 @@ LogicalResult PortSupplyAnalysis::initialize() {
   // before using reflected driver facts or inserting an isolation mux.
   design.walk([&](upf::UPFPortValueOp marker) {
     auto port = actors.lookup(marker.getActor());
-    if (!port || port.getSourceIsNet() || port.getSourceLow())
+    if (!port || port.getSourceLow())
       return;
     Value value = marker.getInput();
     while (true) {
@@ -410,10 +428,21 @@ LogicalResult PortSupplyAnalysis::initialize() {
         return;
       value = operand;
     }
-    auto load = value.getDefiningOp<sim::SimRefLoadOp>();
-    auto root = roots.find({false, port.getSourceId()});
-    if (load && wholeReferences.count(load.getReference()) &&
-        wholeReferences.lookup(load.getReference()) == port.getSourceId() &&
+    // The isolated wire boundary uses a separate resolved net. Prove its
+    // read from the immutable port binding just as for a variable port
+    // (IEEE 1801-2018 9.8, upf.txt:14929-14951).
+    bool net = port.getSourceIsNet();
+    Value reference;
+    if (net) {
+      if (auto load = value.getDefiningOp<sim::SimNetReadOp>())
+        reference = load.getNet();
+    } else if (auto load = value.getDefiningOp<sim::SimRefLoadOp>()) {
+      reference = load.getReference();
+    }
+    const auto &handles = net ? wholeNets : wholeReferences;
+    auto source = handles.find(reference);
+    auto root = roots.find({net, port.getSourceId()});
+    if (source != handles.end() && source->second == port.getSourceId() &&
         root != roots.end() &&
         sim::getPackedWidth(port.getType()) == root->second.width &&
         sim::getPackedWidth(marker.getType()) == root->second.width)

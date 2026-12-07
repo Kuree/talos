@@ -1,0 +1,52 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/isolation
+# RUN: %t/isolation | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 6.45 and 9.8 (upf.txt:10021-10029,14929-14951):
+# each selected output separates the source wire from the parent wire.
+# The clamp acts only on the selected publication. The other branch is
+# powered normally and the internal value remains visible to HDL.
+# CHECK: normal q=10 inside=10 other=10
+# CHECK-NEXT: isolate q=00 inside=01 other=01
+# CHECK-NEXT: off q=00 inside=xx other=01
+# CHECK-NEXT: exposed q=xx inside=xx other=01
+# CHECK-NEXT: restore q=01 inside=01 other=01
+
+#--- design.sv
+module leaf(input logic d, output wire [1:0] q);
+  assign q = {~d, d};
+endmodule
+module top;
+  import UPF::*;
+  logic d = 0, iso = 0;
+  wire [1:0] q, other;
+  leaf dut(d, q), untouched(d, other);
+
+  task automatic show(string phase);
+    $display("%s q=%b inside=%b other=%b", phase, q, dut.q, other);
+  endtask
+  initial begin
+    void'(supply_on("/top/VDD", 0.8));
+    void'(supply_on("/top/VSS", 0.0));
+    #1 show("normal");
+    d = 1;
+    iso = 1;
+    #1 show("isolate");
+    void'(supply_off("/top/VDD"));
+    #1 show("off");
+    iso = 0;
+    #1 show("exposed");
+    void'(supply_on("/top/VDD", 0.8));
+    #1 show("restore");
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary CORE}
+set_isolation ISO -domain PD -isolation_signal iso -clamp_value 0 \
+    -applies_to outputs -location parent
