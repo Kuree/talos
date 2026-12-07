@@ -6725,7 +6725,10 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   bool emittedHard = false;
   bool emittedSoft = false;
   llvm::DenseMap<Operation *, uint64_t> softPriorities;
-  llvm::DenseMap<Operation *, uint64_t> softDeclarationOrder;
+  // Visit constraints in their declared priority order (IEEE 1800-2023
+  // 18.5.13.1–2, lrm-2023.txt:35827–35830,35930–35933) so capture slots
+  // are independent of operation addresses.
+  SmallVector<std::pair<Operation *, uint64_t>> softDeclarationOrder;
   struct SoftDisable {
     Operation *source;
     uint64_t declarationOrder;
@@ -6750,7 +6753,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                   dyn_cast<semantic::SVExpressionConstraintOp>(nested)) {
             if (expression.getIsSoft()) {
               softPriorities[expression] = nextSoftPriority++;
-              softDeclarationOrder[expression] = nextDeclarationOrder++;
+              softDeclarationOrder.emplace_back(expression,
+                                                nextDeclarationOrder++);
             }
           } else if (isa<semantic::SVDisableSoftConstraintOp>(nested)) {
             uint32_t block = TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1;
