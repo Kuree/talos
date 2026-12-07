@@ -276,9 +276,9 @@ UnitLowering::lowerFileSystemCall(semantic::SVCallExpressionOp op) {
           extendAddress(std::min(source.getLeft(), source.getRight()));
       Value maxAddress =
           extendAddress(std::max(source.getLeft(), source.getRight()));
-      // A memory slice must resolve to readable elements of the source
-      // (LRM 44535–44545). Reject an invalid selection before opening the
-      // file or deriving any element references (LRM 9652–9657).
+      // The selected memory slice supplies the addresses for the file
+      // (IEEE 1800-2023 21.4, LRM 44535–44545). Validate its bounds before
+      // opening the file or deriving any element references.
       Value lowInSource = arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::sge, low, minAddress);
       Value highInSource = arith::CmpIOp::create(

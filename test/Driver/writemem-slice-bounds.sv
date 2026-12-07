@@ -2,9 +2,11 @@
 // RUN: %t +OUT=%t | FileCheck %s
 // RUN: not --status=19 %t +OUT=%t +FINISH 2>&1 | FileCheck %s --check-prefix=BAD
 // RUN: not --status=19 %t +OUT=%t +SLICE +LOW=6 2>&1 | FileCheck %s --check-prefix=BAD
+// RUN: not --status=19 %t +OUT=%t +SLICE +LOW=1 2>&1 | FileCheck %s --check-prefix=BAD
+// RUN: not --status=19 %t +OUT=%t +SLICE +DOWN +LOW=2 2>&1 | FileCheck %s --check-prefix=BAD
 
 // IEEE 1800-2023 21.4–21.5 (LRM 44535–44545, 44791–44794).
-// Validate selected memory addresses before writing the file. Input back
+// Validate selected memory addresses before writing the file. Read back
 // the entire file as text to check order, length and absence of @-words.
 module top;
   logic [7:0] ascending [2:6];
@@ -42,7 +44,10 @@ module top;
       else begin
         if (!$value$plusargs("LOW=%d", low))
           $fatal(1, "missing slice index");
-        $writememh(path, ascending[low +: 2]);
+        if ($test$plusargs("DOWN"))
+          $writememh(path, ascending[low -: 2]);
+        else
+          $writememh(path, ascending[low +: 2]);
       end
       expect_contents(path, "7e\n");
       $display("contents preserved");
@@ -56,11 +61,17 @@ module top;
     $writememh(path, descending[5:4]);
     expect_contents(path, "44\n", "55\n");
     $display("descending contents exact");
+
+    low = 3;
+    $writememh(path, ascending[low -: 2]);
+    expect_contents(path, "11\n", "22\n");
+    $display("indexed-down contents exact");
     $finish;
   end
 endmodule
 
 // CHECK: {{^ascending contents exact$}}
 // CHECK-NEXT: {{^descending contents exact$}}
+// CHECK-NEXT: {{^indexed-down contents exact$}}
 // BAD: ERROR: $writememh: address is outside the selected memory range
 // BAD: {{^contents preserved$}}

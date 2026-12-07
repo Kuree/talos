@@ -2,3 +2,5 @@
 # RUN: %t +OUT=%t | FileCheck %S/writemem-slice-bounds.sv
 # RUN: not --status=19 %t +OUT=%t +FINISH 2>&1 | FileCheck %S/writemem-slice-bounds.sv --check-prefix=BAD
 # RUN: not --status=19 %t +OUT=%t +SLICE +LOW=6 2>&1 | FileCheck %S/writemem-slice-bounds.sv --check-prefix=BAD
+# RUN: not --status=19 %t +OUT=%t +SLICE +LOW=1 2>&1 | FileCheck %S/writemem-slice-bounds.sv --check-prefix=BAD
+# RUN: not --status=19 %t +OUT=%t +SLICE +DOWN +LOW=2 2>&1 | FileCheck %S/writemem-slice-bounds.sv --check-prefix=BAD
