@@ -50,7 +50,8 @@ module top;
   end
 
   initial begin
-    wait (queued && matured && inner_ready && unrelated_ready && entries == 1);
+    wait (queued && matured && inner_ready && unrelated_ready &&
+          entries == 1);
     #0 begin
       disable unrelated_worker;
       disable enclosing_worker.inner;

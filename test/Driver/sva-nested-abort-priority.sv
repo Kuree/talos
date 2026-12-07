@@ -44,7 +44,8 @@ module top;
 
   bit sync_clk, sync_condition, no_abort, no_other_abort;
   int sync_outer_pass, sync_outer_fail, sync_inner_pass, sync_inner_fail;
-  int both_sync_pass, both_sync_fail;
+  int both_sync_pass, both_sync_fail, mixed_pass, mixed_fail;
+  bit async_pulse;
   sync_outer: assert property (@(posedge sync_clk)
     sync_accept_on (sync_condition) reject_on (no_abort)
       accept_on (no_other_abort)
@@ -57,19 +58,27 @@ module top;
     sync_accept_on (sync_condition) sync_reject_on (sync_condition)
       (request |=> response)) both_sync_pass++; else both_sync_fail++;
 
+  mixed: assert property (@(posedge sync_clk)
+    sync_accept_on (sync_condition) reject_on (async_pulse)
+      (request |=> response)) mixed_pass++; else mixed_fail++;
+
   initial begin
     #10 sync_clk = 1;
-    #1 sync_clk = 0; sync_condition = 1;
-    #1 sync_condition = 0;
+    #1 sync_clk = 0; sync_condition = 1; async_pulse = 1;
+    // The unconditional time step samples the inner asynchronous abort.
+    // The enclosing synchronous accept waits for its clock (29708–29715).
+    #1 sync_condition = 0; async_pulse = 0;
     #1 $display("sync pulse outer=%0d,%0d inner=%0d,%0d both=%0d,%0d",
                 sync_outer_pass, sync_outer_fail, sync_inner_pass,
                 sync_inner_fail, both_sync_pass, both_sync_fail);
+    $display("mixed pulse=%0d,%0d", mixed_pass, mixed_fail);
     sync_condition = 1;
-    $assertoff(0, sync_outer, sync_inner, both_sync);
+    $assertoff(0, sync_outer, sync_inner, both_sync, mixed);
     #1 sync_clk = 1;
     #1 $display("sync edge outer=%0d,%0d inner=%0d,%0d both=%0d,%0d",
                 sync_outer_pass, sync_outer_fail, sync_inner_pass,
                 sync_inner_fail, both_sync_pass, both_sync_fail);
+    $display("mixed edge=%0d,%0d", mixed_pass, mixed_fail);
   end
 
   bit sample_clk, late_accept, inactive_reject;
@@ -94,5 +103,7 @@ endmodule
 // CHECK-NEXT: after edge nested=1,0 reversed=0,1 simple=1
 // CHECK-NEXT: rearmed nested=2,0 reversed=0,2 simple=1
 // CHECK-NEXT: sync pulse outer=0,0 inner=0,0 both=0,0
+// CHECK-NEXT: mixed pulse=0,1
 // CHECK-NEXT: sync edge outer=1,0 inner=0,1 both=1,0
+// CHECK-NEXT: mixed edge=0,1
 // CHECK-NEXT: sampled pass=0 fail=1
