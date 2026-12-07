@@ -559,6 +559,9 @@ using NegativeTimingTransportActivation =
     TalosSimulationDialect::NegativeTimingTransportActivationAttrHelper;
 using PassSwitchIds = TalosSimulationDialect::PassSwitchIdsAttrHelper;
 using PropagationDelays = TalosSimulationDialect::PropagationDelaysAttrHelper;
+using RuntimePropagationUnitDelay =
+    TalosSimulationDialect::RuntimePropagationUnitDelayAttrHelper;
+using RuntimeChargeDecay = TalosSimulationDialect::RuntimeChargeDecayAttrHelper;
 using ResolutionFunctionPath =
     TalosSimulationDialect::ResolutionFunctionPathAttrHelper;
 using ResolutionFunctionSymbol =

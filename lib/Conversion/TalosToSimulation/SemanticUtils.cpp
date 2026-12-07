@@ -449,6 +449,30 @@ SmallVector<Operation *> getNetInitializerExpressions(Operation *op) {
   return expressions;
 }
 
+Operation *getRuntimePropagationDelay(Operation *op) {
+  if (!sim::has<sim::metadata::RuntimePropagationUnitDelay>(op))
+    return nullptr;
+  for (Operation *child : getChildren(op))
+    if (isa<semantic::SVDelayControlOp, semantic::SVDelay3ControlOp>(child))
+      return child;
+  return nullptr;
+}
+
+Operation *getRuntimeNetDelay(Operation *op) {
+  auto net = dyn_cast<semantic::SVNetSymbolOp>(op);
+  if (!net)
+    return nullptr;
+  Operation *delay = getRuntimePropagationDelay(net);
+  if (!delay || getNetInitializerExpressions(net).empty())
+    return delay;
+  // IEEE 1800-2023 28.16.2 (lrm-2023.txt:56614–56620,56645–56651):
+  // a trireg's third value is net charge decay even with an initializer.
+  return net.getNetKind() == semantic::SVNetKind::TriReg &&
+                 getChildren(delay).size() == 3
+             ? delay
+             : nullptr;
+}
+
 bool storageDecidesTruth(Operation *expression) {
   // IEEE 1800-2017 12.4 reads a condition as a comparison against zero, and
   // only a packed integral value answers that from its stored bits. A handle

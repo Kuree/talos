@@ -3578,23 +3578,27 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
     bool delayed =
         delays && llvm::any_of(delays.asArrayRef(),
                                [](int64_t value) { return value != 0; });
-    if (delayed) {
-      if (delays.empty() || delays.size() > 3)
-        return function.emitError(
-            "MOS/CMOS propagation delay must contain one to three values");
-      auto [rise, fall, turnoff] =
-          timing::expandGateDelays(delays.asArrayRef().data(), delays.size());
-      auto timeConstant = [&](int64_t ticks) {
-        return sim::SimTimeConstantOp::create(
-            builder, location, sim::TimeType::get(function.getContext()),
-            builder.getI64IntegerAttr(ticks));
-      };
-      Value riseValue = timeConstant(rise);
-      Value fallValue = timeConstant(fall);
-      Value turnoffValue = timeConstant(turnoff);
+    if (runtimePropagationControl || delayed) {
+      std::array<Value, 3> effective;
+      if (runtimePropagationControl) {
+        auto dynamic = lowerRuntimePropagationDelays();
+        if (failed(dynamic))
+          return failure();
+        effective = *dynamic;
+      } else {
+        if (delays.empty() || delays.size() > 3)
+          return function.emitError(
+              "MOS/CMOS propagation delay must contain one to three values");
+        auto ticks = timing::expandGateDelays(delays.asArrayRef().data(),
+                                               delays.size());
+        for (auto [value, tick] : llvm::zip(effective, ticks))
+          value = sim::SimTimeConstantOp::create(
+              builder, location, sim::TimeType::get(function.getContext()),
+              builder.getI64IntegerAttr(tick));
+      }
       for (int64_t id : ids.asArrayRef())
         sim::SimMosDriveDelayedOp::create(builder, location, activeHigh,
-                                          riseValue, fallValue, turnoffValue,
+                                          effective[0], effective[1], effective[2],
                                           id);
     } else {
       for (int64_t id : ids.asArrayRef())
@@ -3631,26 +3635,30 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
       activeHigh = sim::SimLogicUnaryOp::create(
           builder, location, controlType, sim::UnaryKind::BitNot, activeHigh);
     auto delays = sim::get<sim::metadata::PropagationDelays>(function);
-    if (delays && (delays.empty() || delays.size() > 2))
-      return function.emitError(
-          "controlled pass-switch delay must contain one or two values");
-    if (delays) {
-      ArrayRef<int64_t> values = delays.asArrayRef();
-      int64_t turnOn = values[0];
-      int64_t turnOff = values.size() == 1 ? turnOn : values[1];
-      int64_t unknown = std::min(turnOn, turnOff);
-      auto timeConstant = [&](int64_t ticks) {
-        return sim::SimTimeConstantOp::create(
-            builder, location, sim::TimeType::get(function.getContext()),
-            builder.getI64IntegerAttr(ticks));
-      };
-      Value turnOnValue = timeConstant(turnOn);
-      Value turnOffValue = timeConstant(turnOff);
-      Value unknownValue = timeConstant(unknown);
+    if (runtimePropagationControl || delays) {
+      std::array<Value, 3> effective;
+      if (runtimePropagationControl) {
+        auto dynamic = lowerRuntimePropagationDelays(/*limit=*/2);
+        if (failed(dynamic))
+          return failure();
+        effective = *dynamic;
+      } else {
+        if (delays.empty() || delays.size() > 2)
+          return function.emitError(
+              "controlled pass-switch delay must contain one or two values");
+        ArrayRef<int64_t> values = delays.asArrayRef();
+        int64_t turnOn = values[0];
+        int64_t turnOff = values.size() == 1 ? turnOn : values[1];
+        std::array<int64_t, 3> ticks{turnOn, turnOff, std::min(turnOn, turnOff)};
+        for (auto [value, tick] : llvm::zip(effective, ticks))
+          value = sim::SimTimeConstantOp::create(
+              builder, location, sim::TimeType::get(function.getContext()),
+              builder.getI64IntegerAttr(tick));
+      }
       for (int64_t id : ids.asArrayRef())
         sim::SimPassSwitchControlDelayedOp::create(
-            builder, location, activeHigh, turnOnValue, turnOffValue,
-            unknownValue, id);
+            builder, location, activeHigh, effective[0], effective[1],
+            effective[2], id);
     } else {
       for (int64_t id : ids.asArrayRef())
         sim::SimPassSwitchControlOp::create(builder, location, activeHigh, id);
@@ -4636,7 +4644,7 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
       }
       return success();
     }
-    if (delays || timingPathDelays) {
+    if (delays || timingPathDelays || runtimePropagationControl) {
       if (delays && (delays.empty() || delays.size() > 3))
         return function.emitError("invalid frozen propagation delays");
       auto timeConstant = [&](int64_t ticks) {
@@ -4656,6 +4664,12 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
         riseDelay = (*timingPathDelays)[0];
         fallDelay = (*timingPathDelays)[1];
         turnoffDelay = (*timingPathDelays)[2];
+      } else if (runtimePropagationControl) {
+        auto dynamic = lowerRuntimePropagationDelays();
+        if (failed(dynamic))
+          return failure();
+        std::tie(riseDelay, fallDelay, turnoffDelay) =
+            std::tuple((*dynamic)[0], (*dynamic)[1], (*dynamic)[2]);
       } else if (delayCells) {
         // IEEE 1800-2023 38.32: VPI may replace these delays, so load the
         // active rise, fall and turn-off delays from the gate's cells.
@@ -5893,6 +5907,40 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       function.emitError("observer entry requires one expression root");
       return failure();
     }
+    if (parseObserverResult(sim::get<sim::metadata::ObserverResult>(function)) ==
+        ObserverResult::NetDelay) {
+      runtimePropagationControl = roots.front();
+      auto effective = lowerRuntimePropagationDelays();
+      if (failed(effective))
+        return failure();
+      Location loc = function.getLoc();
+      Type resultType = function.getFunctionType().getResult(0);
+      auto decay = sim::get<sim::metadata::RuntimeChargeDecay>(function);
+      bool defaultDecay =
+          decay && getChildren(runtimePropagationControl).size() < 3;
+      Value tuple;
+      for (auto [index, delay] : llvm::enumerate(*effective)) {
+        Value ticks;
+        if (decay && index < 2 && decay.getValue())
+          ticks = arith::ConstantIntOp::create(builder, loc, 0, 64);
+        else if (index == 2 && defaultDecay)
+          ticks = arith::ConstantIntOp::create(builder, loc, -1, 64);
+        else
+          ticks = sim::SimTimeTicksOp::create(builder, loc, delay);
+        Value word = arith::ExtUIOp::create(builder, loc, resultType, ticks);
+        if (index) {
+          Value shift = arith::ConstantOp::create(
+              builder, function.getLoc(), resultType,
+              builder.getIntegerAttr(resultType, index * 64));
+          word = arith::ShLIOp::create(builder, function.getLoc(), word, shift);
+        }
+        tuple = tuple ? Value(arith::OrIOp::create(builder, function.getLoc(),
+                                                   tuple, word))
+                      : word;
+      }
+      sim::SimReturnOp::create(builder, function.getLoc(), ValueRange{tuple});
+      return success();
+    }
     // An asynchronous assertion abort is reevaluated from the design-wide
     // Preponed plane once per time slot. Lower its observer evaluator with the
     // same sampled reads as a clocked assertion predicate; its private event
@@ -7060,6 +7108,19 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
   }
   auto primitive =
       ::talos::schedule::get<::talos::schedule::Field::PrimitiveName>(function);
+  SmallVector<Operation *> driverRoots;
+  if ((primitive || entryKind == sim::EntryKind::Continuous) &&
+      sim::has<sim::metadata::RuntimePropagationUnitDelay>(function)) {
+    for (Operation *root : roots) {
+      if (isa<semantic::SVDelayControlOp, semantic::SVDelay3ControlOp>(root)) {
+        if (!runtimePropagationControl)
+          runtimePropagationControl = root;
+      } else {
+        driverRoots.push_back(root);
+      }
+    }
+    roots = driverRoots;
+  }
   llvm::MapVector<Value, ReferenceWindows> implicitProcessWrites;
   auto *savedWrites = observedWrites;
   llvm::SetVector<Value> implicitProcessDependencies;

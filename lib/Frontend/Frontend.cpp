@@ -4694,9 +4694,15 @@ private:
     attrs.set("delay_fs", builder.getDenseI64ArrayAttr(current));
   }
 
-  void importPrimitiveDelay(const slang::ast::TimingControl *delay) {
+  void importPrimitiveDelay(const slang::ast::TimingControl *delay,
+                            const slang::ast::Symbol &symbol) {
     if (!delay || (!delay->as_if<slang::ast::DelayControl>() &&
                    !delay->as_if<slang::ast::Delay3Control>()))
+      return;
+    // IEEE 1800-2023 37.3.4 (lrm-2023.txt:65984–65991) separates the
+    // source constant delay inventory from executable propagation delays.
+    NamedAttrList frozen;
+    if (!addStaticPropagationDelay(frozen, delay, symbol))
       return;
     Block *block = builder.getInsertionBlock();
     Operation *previous = block->empty() ? nullptr : &block->back();
@@ -4710,7 +4716,7 @@ private:
     const auto *parent = node.getHierarchicalParent();
     if (!parent ||
         parent->asSymbol().kind != slang::ast::SymbolKind::InstanceArray)
-      importPrimitiveDelay(node.getDelay());
+      importPrimitiveDelay(node.getDelay(), node);
   }
 
   void importPrimitiveDelay(const slang::ast::InstanceArraySymbol &node) {
@@ -4728,7 +4734,26 @@ private:
     }
     if (const auto *primitive =
             leaf->as_if<slang::ast::PrimitiveInstanceSymbol>())
-      importPrimitiveDelay(primitive->getDelay());
+      importPrimitiveDelay(primitive->getDelay(), *primitive);
+  }
+
+  bool addPropagationDelay(NamedAttrList &attrs,
+                           const slang::ast::TimingControl *control,
+                           const slang::ast::Symbol &symbol,
+                           bool reflectPrimitive = false) {
+    if (addStaticPropagationDelay(attrs, control, symbol, reflectPrimitive))
+      return true;
+    if (!control || (!control->as_if<slang::ast::DelayControl>() &&
+                     !control->as_if<slang::ast::Delay3Control>()))
+      return false;
+    // Preserve nonconstant expressions for evaluation at each transition
+    // (IEEE 1800-2023 10.3.3 and 28.16, lrm-2023.txt:15962–15993,
+    // 16007–16010,56472–56491). Path and zero modes omit distributed delay.
+    int mode = delayModeOf(symbol);
+    if (mode != 2 && mode != 5)
+      attrs.set(sim::metadata::RuntimePropagationUnitDelay::getNameStr(),
+                builder.getBoolAttr(mode == 4));
+    return true;
   }
 
   bool addStaticPropagationDelay(NamedAttrList &attrs,
@@ -6118,8 +6143,7 @@ private:
           primitive->objectKind == uint32_t(reflection::VPIObjectKind::Gate);
       const slang::ast::TimingControl *delay = node.getDelay();
       if ((delay || reflectDelay) &&
-          !addStaticPropagationDelay(attrs, delay, node, reflectDelay) &&
-          delay) {
+          !addPropagationDelay(attrs, delay, node, reflectDelay) && delay) {
         slang::SourceRange range = getSourceRange(*delay);
         if (range.start().valid() && range.end().valid() &&
             range.start().buffer() == range.end().buffer()) {
@@ -6990,7 +7014,7 @@ private:
                     slangir::DriveStrengthAttr::get(builder.getContext(),
                                                     convertEnum(*strength1)));
       if (const slang::ast::TimingControl *delay = node.getDelay();
-          delay && !addStaticPropagationDelay(attrs, delay, node)) {
+          delay && !addPropagationDelay(attrs, delay, node)) {
         slang::SourceRange range = getSourceRange(*delay);
         if (range.start().valid() && range.end().valid() &&
             range.start().buffer() == range.end().buffer()) {
@@ -7055,7 +7079,7 @@ private:
                                                       convertEnum(*strength1)));
       }
       if (const slang::ast::TimingControl *delay = node.getDelay();
-          delay && !addStaticPropagationDelay(attrs, delay, node)) {
+          delay && !addPropagationDelay(attrs, delay, node)) {
         slang::SourceRange range = getSourceRange(*delay);
         if (range.start().valid() && range.end().valid() &&
             range.start().buffer() == range.end().buffer()) {
@@ -10999,6 +11023,10 @@ private:
     } else if constexpr (std::same_as<T, slang::ast::PrimitiveInstanceSymbol> ||
                          std::same_as<T, slang::ast::InstanceArraySymbol>) {
       this->visitDefault(node);
+      if constexpr (std::same_as<T, slang::ast::PrimitiveInstanceSymbol>) {
+        if (sim::has<sim::metadata::RuntimePropagationUnitDelay>(operation))
+          node.getDelay()->visit(*this);
+      }
       if (collectVPIReflection)
         importPrimitiveDelay(node);
     } else if constexpr (std::same_as<T, slang::ast::TimingPathSymbol>) {

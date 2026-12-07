@@ -1410,6 +1410,7 @@ enum {
   TALOS_RT_INTRINSIC_V1_EVENT_SNAPSHOT_FLUSH = UINT32_C(0x00010258),
   TALOS_RT_INTRINSIC_V1_CLOCKING_BLOCK_EVENT_PENDING = UINT32_C(0x00010259),
   TALOS_RT_INTRINSIC_V1_CONTROL_BIND_ASSERTION_EPOCH = UINT32_C(0x0001025a),
+  TALOS_RT_INTRINSIC_V1_NET_ATTACH_DELAY_EVALUATOR = UINT32_C(0x0001025b),
   TALOS_RT_INTRINSIC_V1_IMPORT = UINT32_C(0x00010300),
   TALOS_RT_INTRINSIC_V1_DPI_IMPORT = UINT32_C(0x00010301),
   TALOS_RT_INTRINSIC_V1_CLASS_ALLOC = UINT32_C(0x00010400),
@@ -4884,6 +4885,8 @@ talos_rt_status talos_rt_v1_scheduler_inertial_path_strength_pair(
 talos_rt_status talos_rt_v1_scheduler_resolve_drivers(talos_rt_context *context,
                                                       uint64_t begin,
                                                       uint64_t end);
+talos_rt_status talos_rt_v1_net_attach_delay_evaluator(
+    talos_rt_context *context, uint64_t net_handle, uint64_t code_unit_id);
 // Resolve only nets reached by drivers whose bytecode descriptors carry
 // TALOS_RT_DB_DRIVER_INITIAL_X. This runs before user processes are spawned.
 talos_rt_status

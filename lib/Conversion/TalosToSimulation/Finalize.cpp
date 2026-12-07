@@ -948,6 +948,8 @@ void TalosSimFinalizePass::runOnOperation() {
         sim::remove<sim::metadata::Bindings>(function);
         sim::remove<sim::metadata::DelayScale>(function);
         sim::remove<sim::metadata::DelayQuantum>(function);
+        sim::remove<sim::metadata::RuntimePropagationUnitDelay>(function);
+        sim::remove<sim::metadata::RuntimeChargeDecay>(function);
         sim::remove<sim::metadata::Lowered>(function);
         sim::remove<sim::metadata::ThisArgument>(function);
         sim::remove<sim::metadata::Constructor>(function);

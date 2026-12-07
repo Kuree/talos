@@ -428,7 +428,8 @@ static bool requiresResolvedNets(Operation *op) {
   }
   if (auto net = dyn_cast<semantic::SVNetSymbolOp>(op))
     return net.getNetKind() != semantic::SVNetKind::Wire || net.getDelayFs() ||
-           net.getUnsupportedDelay() || net.getDriveStrength0() ||
+           net.getUnsupportedDelay() || getRuntimeNetDelay(net) ||
+           net.getDriveStrength0() ||
            net.getDriveStrength1();
   if (auto assign = dyn_cast<semantic::SVContinuousAssignSymbolOp>(op))
     return assign.getDriveStrength0() || assign.getDriveStrength1();
@@ -916,7 +917,8 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
         return (kind == semantic::SVNetKind::Wire ||
                 kind == semantic::SVNetKind::Tri ||
                 kind == semantic::SVNetKind::UWire) &&
-               !net.getDelayFs() && !net.getUnsupportedDelay();
+               !net.getDelayFs() && !net.getUnsupportedDelay() &&
+               !getRuntimeNetDelay(net);
       };
       semantic::SVNetSymbolOp lhs = formal->second, rhs = external->second;
       if (!eligible(lhs) || !eligible(rhs) ||
@@ -5855,13 +5857,22 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
       propagationDelays =
           builder.getDenseI64ArrayAttr({rise, fall, turnoffOrDecay});
     }
+    Operation *runtimeDelay = getRuntimeNetDelay(net);
+    if (runtimeDelay) {
+      // The delay evaluator supplies the times at each transition. Keep the
+      // net on the existing inertial resolver, including charge retention.
+      int64_t decay = resolution == sim::NetResolutionKind::TriReg ? -1 : 0;
+      propagationDelays = builder.getDenseI64ArrayAttr({0, 0, decay});
+    }
     // IEEE 1800-2023 E.2: `default_decay_time sets the decay time of the
     // trireg nets "that do not have any decay time specified in the
     // declaration", in the module's time units; `infinite keeps the charge.
     // A declaration assignment takes the rise and fall delays, but a third
     // delay is still the net's charge decay (28.16.2).
-    bool declaredDecay = net.getDelayFs() && net.getDelayFs()->size() == 3;
-    if (resolution == sim::NetResolutionKind::TriReg && declaredDecay &&
+    bool staticDecay = net.getDelayFs() && net.getDelayFs()->size() == 3;
+    bool declaredDecay =
+        staticDecay || (runtimeDelay && getChildren(runtimeDelay).size() == 3);
+    if (resolution == sim::NetResolutionKind::TriReg && staticDecay &&
         !getNetInitializerExpressions(op).empty()) {
       propagationDelays = builder.getDenseI64ArrayAttr(
           {0, 0,
@@ -5920,6 +5931,10 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
                   lowerChargeStrength(getEffectiveChargeStrength(net)))
             : sim::StrengthAttr{},
         UnitAttr{}, retainedVPIType, sourceNettype);
+    if (runtimeDelay)
+      sim::set<sim::metadata::RuntimePropagationUnitDelay>(
+          declaration,
+          sim::get<sim::metadata::RuntimePropagationUnitDelay>(net));
     if (resolution == sim::NetResolutionKind::TriReg)
       if (IntegerAttr strength = getDefaultTriregStrength(net))
         sim::set<sim::metadata::DefaultTriregStrength>(declaration, strength);

@@ -6572,6 +6572,35 @@ def SimTimeAddOp
   let hasFolder = 1;
 }
 
+def SimTimeMinOp
+    : SimOp<"time.min", [Pure, SameOperandsAndResultType, Commutative]> {
+  let summary = "select the shorter delay in design-precision ticks";
+  let arguments = (ins SimTimeType:$lhs, SimTimeType:$rhs);
+  let results = (outs SimTimeType:$result);
+  let assemblyFormat = "$lhs `,` $rhs attr-dict";
+  let hasFolder = 1;
+}
+
+def SimTimeTicksOp : SimOp<"time.ticks", [Pure]> {
+  let summary = "extract the design-precision tick count of a delay";
+  let arguments = (ins SimTimeType:$delay);
+  let results = (outs I64:$result);
+  let assemblyFormat = "$delay attr-dict";
+}
+
+def SimNetAttachDelayEvaluatorOp : SimOp<"net.attach_delay_evaluator", [
+    MemoryEffects<[MemWrite<SimSchedulerResource>]>
+  ]> {
+  let summary = "bind a static net to its transition-time delay evaluator";
+  let arguments = (ins SimContextType:$execution_context, SimNetType:$net,
+                       FlatSymbolRefAttr:$evaluator, I64Attr:$code_unit_id);
+  let assemblyFormat = [{
+    $execution_context `,` $net `using` $evaluator `id` $code_unit_id
+    attr-dict `:` qualified(type($net))
+  }];
+  let hasVerifier = 1;
+}
+
 //===----------------------------------------------------------------------===//
 // Scheduler effects and suspension terminators
 //===----------------------------------------------------------------------===//

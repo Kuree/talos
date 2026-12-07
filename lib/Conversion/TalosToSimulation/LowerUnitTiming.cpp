@@ -80,13 +80,23 @@ FailureOr<Value> UnitLowering::lowerDelayValue(Operation *control) {
     unsupported(control) << " (delay inventory)";
     return failure();
   }
+  return lowerDelayExpression(children.front(), location);
+}
+
+FailureOr<Value> UnitLowering::lowerDelayExpression(Operation *expression,
+                                                     Location location,
+                                                     bool propagation) {
+  // Talos interprets negative distributed delays as zero for frozen and
+  // variable expressions. IEEE 1800-2023 leaves this case unspecified.
+  // Its procedural delay clause 9.4.1 uses two's-complement unsigned
+  // conversion (lrm-2023.txt:14733–14735).
   auto scaleAttr = sim::get<sim::metadata::DelayScale>(function);
   if (!scaleAttr) {
     function.emitError("code unit has no frozen delay scale");
     return failure();
   }
 
-  Operation *realLiteral = children.front();
+  Operation *realLiteral = expression;
   bool negateRealLiteral = false;
   if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(realLiteral)) {
     SmallVector<Operation *> unaryChildren = getChildren(unary);
@@ -106,11 +116,11 @@ FailureOr<Value> UnitLowering::lowerDelayValue(Operation *control) {
         isa<semantic::SVRealLiteralOp, semantic::SVTimeLiteralOp>(realLiteral))
       return spelling ? std::optional<StringRef>(spelling.getValue())
                       : std::nullopt;
-    auto type = children.front()->getAttrOfType<TypeAttr>("semantic_type");
+    auto type = expression->getAttrOfType<TypeAttr>("semantic_type");
     if (!type || !isa<semantic::RealType, semantic::ShortRealType,
                       semantic::RealtimeType>(type.getValue()))
       return std::nullopt;
-    return getConstantSpelling(children.front());
+    return getConstantSpelling(expression);
   }();
   if (realConstantSpelling) {
     auto quantumAttr = sim::get<sim::metadata::DelayQuantum>(function);
@@ -125,6 +135,8 @@ FailureOr<Value> UnitLowering::lowerDelayValue(Operation *control) {
     }
     if (negateRealLiteral)
       amount = -amount;
+    if (propagation && amount < 0)
+      amount = 0;
     uint64_t scale = scaleAttr.getValue().getZExtValue();
     uint64_t quantum = quantumAttr.getValue().getZExtValue();
     if (scale == 0 || quantum == 0 || scale % quantum != 0) {
@@ -153,18 +165,20 @@ FailureOr<Value> UnitLowering::lowerDelayValue(Operation *control) {
         .getResult();
   }
 
-  if (getConstantSpelling(children.front())) {
+  if (getConstantSpelling(expression)) {
     FailureOr<ParsedConstant> parsed =
-        parseSVInteger(*getConstantSpelling(children.front()), 64, location);
+        parseSVInteger(*getConstantSpelling(expression), 64, location);
     if (failed(parsed))
       return failure();
     // IEEE 1800-2023 9.4.1: an X/Z delay is zero, and a negative one is the
     // unsigned value of its 64-bit two's complement. A delay past the time
     // range never matures, so it saturates. This happens before scaling so
     // native and bytecode tiers see the same time value.
-    APInt amount(128, parsed->unknown.isZero()
-                          ? parsed->value.sextOrTrunc(64).getZExtValue()
-                          : 0);
+    bool known = parsed->unknown.isZero();
+    if (propagation && isSignedNode(expression) && parsed->value.isNegative())
+      known = false;
+    APInt amount(128, known ? parsed->value.sextOrTrunc(64).getZExtValue()
+                            : 0);
     APInt scaled = amount * APInt(128, scaleAttr.getValue().getZExtValue());
     APInt maximum(128,
                   static_cast<uint64_t>(std::numeric_limits<int64_t>::max()));
@@ -176,7 +190,7 @@ FailureOr<Value> UnitLowering::lowerDelayValue(Operation *control) {
         .getResult();
   }
 
-  FailureOr<Value> amount = lowerExpression(children.front());
+  FailureOr<Value> amount = lowerExpression(expression);
   if (failed(amount))
     return failure();
   if (isa<FloatType>((*amount).getType())) {
@@ -197,8 +211,8 @@ FailureOr<Value> UnitLowering::lowerDelayValue(Operation *control) {
         builder.getF64FloatAttr(std::numeric_limits<double>::infinity()));
     Value negative = arith::CmpFOp::create(
         builder, location, arith::CmpFPredicate::OLT, *real, zero);
-    Value delay =
-        arith::SelectOp::create(builder, location, negative, infinity, *real);
+    Value delay = arith::SelectOp::create(
+        builder, location, negative, propagation ? zero : infinity, *real);
     return sim::SimTimeFromRealOp::create(
                builder, location, sim::TimeType::get(function.getContext()),
                delay, scaleAttr, quantumAttr)
@@ -220,6 +234,14 @@ FailureOr<Value> UnitLowering::lowerDelayValue(Operation *control) {
     emitError(location) << "dynamic delay is not an integral packed value";
     return failure();
   }
+  bool signedInput = isSignedNode(expression);
+  if (propagation && signedInput) {
+    Value zero = arith::ConstantIntOp::create(builder, location, integer, 0);
+    Value negative = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::slt, normalized, zero);
+    normalized = arith::SelectOp::create(builder, location, negative, zero,
+                                         normalized);
+  }
   uint64_t scale = scaleAttr.getValue().getZExtValue();
   uint64_t maximumInput =
       static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) / scale;
@@ -236,8 +258,7 @@ FailureOr<Value> UnitLowering::lowerDelayValue(Operation *control) {
   // IEEE 1800-2023 9.4.1: a negative delay is the unsigned value of its
   // 64-bit two's complement, so a signed delay sign-extends to a time.
   FailureOr<Value> normalized64 =
-      convert(normalized, builder.getI64Type(), isSignedNode(children.front()),
-              location);
+      convert(normalized, builder.getI64Type(), signedInput, location);
   if (failed(normalized64))
     return failure();
 
@@ -255,6 +276,52 @@ FailureOr<Value> UnitLowering::lowerDelayValue(Operation *control) {
                                      checked, scaleAttr,
                                      /*is_signed=*/builder.getBoolAttr(false))
       .getResult();
+}
+
+FailureOr<std::array<Value, 3>>
+UnitLowering::lowerRuntimePropagationDelays(unsigned limit) {
+  Location location = getSemanticLocation(runtimePropagationControl);
+  SmallVector<Operation *> expressions = getChildren(runtimePropagationControl);
+  if (expressions.empty() || expressions.size() > limit)
+    return emitError(location) << "invalid runtime propagation-delay tuple";
+  // IEEE 1800-2023 10.3.3 and 28.16 (lrm-2023.txt:15960–15982,
+  // 56470–56491): delay expressions are read when a drive is evaluated.
+  // A change to the delay itself does not activate the continuous driver.
+  using Dependencies = decltype(observedDependencies);
+  llvm::SaveAndRestore<Dependencies> dependencies(observedDependencies,
+                                                    nullptr);
+  auto unitMode =
+      sim::get<sim::metadata::RuntimePropagationUnitDelay>(function);
+  Value zero, precision;
+  if (unitMode && unitMode.getValue()) {
+    Type time = sim::TimeType::get(function.getContext());
+    zero = sim::SimTimeConstantOp::create(
+        builder, location, time, builder.getI64IntegerAttr(0));
+    auto quantum = sim::get<sim::metadata::DelayQuantum>(function);
+    precision =
+        sim::SimTimeConstantOp::create(builder, location, time, quantum);
+  }
+  SmallVector<Value, 3> values;
+  for (Operation *expression : expressions) {
+    FailureOr<Value> ticks =
+        lowerDelayExpression(expression, location, /*propagation=*/true);
+    if (failed(ticks))
+      return failure();
+    if (precision) {
+      Value zeroDelay = sim::SimTimeIsZeroOp::create(builder, location, *ticks);
+      *ticks = arith::SelectOp::create(builder, location, zeroDelay, zero,
+                                      precision);
+    }
+    values.push_back(*ticks);
+  }
+  if (values.size() == 1)
+    return std::array<Value, 3>{values[0], values[0], values[0]};
+  if (values.size() == 2) {
+    Value turnoff =
+        sim::SimTimeMinOp::create(builder, location, values[0], values[1]);
+    return std::array<Value, 3>{values[0], values[1], turnoff};
+  }
+  return std::array<Value, 3>{values[0], values[1], values[2]};
 }
 
 bool UnitLowering::hasWatchableSignalHandle(Operation *expression) {

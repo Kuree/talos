@@ -1903,6 +1903,30 @@ struct NetPassComponent {
   std::vector<std::vector<ReachableSource>> reachableSources;
 };
 
+struct DynamicNetDelays {
+  std::unordered_set<uint64_t> dominatedBits;
+  std::unordered_map<uint64_t, const talos_rt_observer_descriptor_v1 *>
+      evaluatorsByRoot;
+  struct NetBindings {
+    const talos_rt_observer_descriptor_v1 *firstEvaluator = nullptr;
+    uint64_t count = 0;
+    bool multipleEvaluators = false;
+  };
+  std::unordered_map<uint64_t, NetBindings> bindingsByNet;
+
+  bool hasMixedEvaluators(const NetAliasRange &net) const {
+    auto found = bindingsByNet.find(net.valueOffset);
+    return found != bindingsByNet.end() &&
+           (found->second.multipleEvaluators ||
+            found->second.count != net.width);
+  }
+
+  const talos_rt_observer_descriptor_v1 *forRoot(uint64_t root) const {
+    auto found = evaluatorsByRoot.find(root);
+    return found == evaluatorsByRoot.end() ? nullptr : found->second;
+  }
+};
+
 struct NetAliasCache {
   const talos_rt_execution_descriptor_v1 *execution = nullptr;
   // Dense net-bit indices over `nets` and each bit's component root.
@@ -1927,6 +1951,8 @@ struct NetAliasCache {
   // The `default_trireg_strength of each trireg bit that has one (IEEE 1800-2023
   // E.3).
   std::unordered_map<uint64_t, uint8_t> chargeCapacityByBit;
+  // Created by the root initializer only for variable net delays.
+  std::unique_ptr<DynamicNetDelays> dynamicDelays;
   std::vector<NetAliasRange> nets;
   std::vector<NetAliasRange> drivers;
   // Whether any driver range has TALOS_RT_DB_DRIVER_MIRRORS_NET.

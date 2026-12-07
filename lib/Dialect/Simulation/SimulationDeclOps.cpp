@@ -2869,6 +2869,18 @@ LogicalResult SimStorageDeclOp::verify() {
   return success();
 }
 
+LogicalResult SimNetAttachDelayEvaluatorOp::verify() {
+  auto evaluator = SymbolTable::lookupNearestSymbolFrom<SimFuncOp>(
+      getOperation(), getEvaluatorAttr());
+  if (!evaluator || evaluator.getEntryKind() != EntryKind::Observer ||
+      evaluator.getCodeUnitId() != getCodeUnitId() ||
+      evaluator.getNumArguments() != 1 ||
+      evaluator.getFunctionType().getNumResults() != 1 ||
+      !evaluator.getFunctionType().getResult(0).isInteger(3 * 64))
+    return emitOpError("requires a closed observer returning three delay ticks");
+  return success();
+}
+
 LogicalResult SimNetDeclOp::verify() {
   if (failed(verifyNonnegative(*this, getIdAttr(), "net ID")) ||
       failed(verifyNonnegative(*this, getScopeIdAttr(), "scope ID")))

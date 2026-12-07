@@ -440,6 +440,8 @@ def TalosSimulationDialect : Dialect {
     "::mlir::UnitAttr":$negative_timing_transport_activation,
     "::mlir::DenseI64ArrayAttr":$pass_switch_ids,
     "::mlir::DenseI64ArrayAttr":$propagation_delays,
+    "::mlir::BoolAttr":$runtime_propagation_unit_delay,
+    "::mlir::BoolAttr":$runtime_charge_decay,
     "::mlir::StringAttr":$resolution_function_path,
     "::mlir::SymbolRefAttr":$resolution_function_symbol,
     "::mlir::UnitAttr":$skew_deadline_helper,

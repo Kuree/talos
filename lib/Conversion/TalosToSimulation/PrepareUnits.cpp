@@ -1361,6 +1361,15 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
                                   std::move(hierarchy)});
   });
 
+  semanticRoot->walk([&](semantic::SVNetSymbolOp net) {
+    if (isCompileTimeOnlyInstanceMember(net))
+      return;
+    if (Operation *delay = getRuntimeNetDelay(net))
+      observerCandidates.push_back({delay, ObserverResult::NetDelay,
+                                    "net_delay", net.getNodeId(),
+                                    getHierarchyName(net).str()});
+  });
+
   llvm::DenseSet<Operation *> outlinedObservers;
   for (ObserverCandidate &candidate : observerCandidates) {
     if (!outlinedObservers.insert(candidate.expression).second)

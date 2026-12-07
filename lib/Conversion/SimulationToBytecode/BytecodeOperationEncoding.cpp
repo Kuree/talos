@@ -342,6 +342,12 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
     return emitIntrinsicRegisters(
         plan, TALOS_RT_INTRINSIC_V1_EVENT_SNAPSHOT_FLUSH, {}, {});
   }
+  if (auto op = dyn_cast<sim::SimNetAttachDelayEvaluatorOp>(operation)) {
+    uint32_t code = emitU64Constant(plan, op.getCodeUnitId());
+    return emitIntrinsicRegisters(
+        plan, TALOS_RT_INTRINSIC_V1_NET_ATTACH_DELAY_EVALUATOR,
+        {reg(plan, op.getNet()), code}, {});
+  }
   if (auto op = dyn_cast<sim::SimPowerNBAOp>(operation)) {
     auto binding = op.getGuard().getDefiningOp<sim::SimObserverBindOp>();
     auto found = indices.find(binding.getEvaluator());
@@ -785,6 +791,21 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
   }
   if (auto add = dyn_cast<sim::SimTimeAddOp>(operation))
     return binary(Add, add.getResult(), add.getLhs(), add.getRhs());
+  if (auto min = dyn_cast<sim::SimTimeMinOp>(operation)) {
+    uint32_t less = temporary(plan, IntegerType::get(min.getContext(), 1));
+    if (less == kInvalidRegister)
+      return failure();
+    uint32_t left = reg(plan, min.getLhs());
+    uint32_t right = reg(plan, min.getRhs());
+    emit({Compare, TALOS_RT_DB_CMP_ULT, less, left, right});
+    emit({Select, TALOS_RT_DB_SELECT_BINARY, reg(plan, min.getResult()), left,
+          right, less});
+    return success();
+  }
+  if (auto ticks = dyn_cast<sim::SimTimeTicksOp>(operation)) {
+    emit({Move, 0, reg(plan, ticks.getResult()), reg(plan, ticks.getDelay())});
+    return success();
+  }
   if (auto op = dyn_cast<sim::SimTimeIsZeroOp>(operation)) {
     uint32_t zero = temporary(plan, IntegerType::get(op.getContext(), 64));
     if (zero == kInvalidRegister)

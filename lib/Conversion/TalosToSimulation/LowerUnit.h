@@ -839,6 +839,11 @@ private:
   ::mlir::LogicalResult
   lowerClockingEventMonitor(::mlir::ArrayRef<::mlir::Operation *> roots);
   ::mlir::FailureOr<::mlir::Value> lowerDelayValue(::mlir::Operation *control);
+  ::mlir::FailureOr<::mlir::Value>
+  lowerDelayExpression(::mlir::Operation *expression,
+                       ::mlir::Location location, bool propagation = false);
+  ::mlir::FailureOr<std::array<::mlir::Value, 3>>
+  lowerRuntimePropagationDelays(unsigned limit = 3);
   ::mlir::LogicalResult lowerWait(semantic::SVWaitStatementOp op);
   ::mlir::LogicalResult
   lowerEventTrigger(semantic::SVEventTriggerStatementOp op);
@@ -1477,6 +1482,7 @@ private:
   uint64_t nextPostponedOrdinal = 0;
   uint64_t nextPlaOrdinal = 0;
   bool invalidBindings = false;
+  ::mlir::Operation *runtimePropagationControl = nullptr;
 };
 
 } // namespace talos::simlowering

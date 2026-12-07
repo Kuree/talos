@@ -638,6 +638,16 @@ OpFoldResult SimTimeAddOp::fold(FoldAdaptor adaptor) {
   return IntegerAttr::get(lhs.getType(), sum);
 }
 
+OpFoldResult SimTimeMinOp::fold(FoldAdaptor adaptor) {
+  if (getLhs() == getRhs())
+    return getLhs();
+  auto lhs = dyn_cast_or_null<IntegerAttr>(adaptor.getLhs());
+  auto rhs = dyn_cast_or_null<IntegerAttr>(adaptor.getRhs());
+  if (lhs && rhs)
+    return lhs.getValue().ult(rhs.getValue()) ? lhs : rhs;
+  return {};
+}
+
 LogicalResult verifyContinuation(Operation *op, ValueRange continuationOperands,
                                  Block *continuation) {
   if (!continuation)

@@ -2896,6 +2896,12 @@ void TalosSimPreparePass::runOnOperation() {
               << "user-defined primitive delay must contain one or two values";
           invalid = true;
         }
+        if (Operation *delay = getRuntimePropagationDelay(primitive))
+          if (getChildren(delay).size() > 2) {
+            emitError(getSemanticLocation(delay))
+                << "user-defined primitive delay must contain one or two values";
+            invalid = true;
+          }
       }
     }
     // Synthetic code units do not carry an elaborated time scale. They must
@@ -5245,6 +5251,8 @@ void TalosSimPreparePass::runOnOperation() {
     } else if (isa<semantic::SVPrimitiveInstanceSymbolOp>(unit)) {
       bool sawInput = false;
       for (Operation *root : getChildren(unit)) {
+        if (isa<semantic::SVDelayControlOp, semantic::SVDelay3ControlOp>(root))
+          continue;
         sawInput |= !isa<semantic::SVAssignmentExpressionOp>(root);
         if (sawInput)
           dependencyRoots.push_back(root);
@@ -5268,7 +5276,8 @@ void TalosSimPreparePass::runOnOperation() {
       // zero-delay combinational intermediates. Otherwise the intermediate
       // delay would be added before the path delay instead of being replaced
       // by the module-path timing relationship.
-      if (drivers.empty() || entry.first->hasAttr("delay_fs"))
+      if (drivers.empty() || entry.first->hasAttr("delay_fs") ||
+          getRuntimePropagationDelay(entry.first))
         continue;
       StringRef output = drivers.front().path;
       auto descriptor = descriptors.find(output);
@@ -5612,7 +5621,9 @@ void TalosSimPreparePass::runOnOperation() {
     });
     bool hasExplicitDriverDelay =
         llvm::any_of(spans, [](const TimingDriverSpan &span) {
-          return !span.procedural && span.unit->hasAttr("delay_fs");
+          return !span.procedural &&
+                 (span.unit->hasAttr("delay_fs") ||
+                  getRuntimePropagationDelay(span.unit));
         });
     bool defaultPulsePolicy =
         llvm::all_of(paths, [](const SimpleTimingPath &p) {
@@ -5623,7 +5634,8 @@ void TalosSimPreparePass::runOnOperation() {
     if (spans.size() == 1 && spans.front().low == 0 &&
         spans.front().width == path.output.rootWidth && allWholeTerminals &&
         !hasStateDependent && !hasEdgeSensitive && path.delays.size() <= 3 &&
-        defaultPulsePolicy && (paths.size() == 1 || identicalDelays) &&
+        !getRuntimePropagationDelay(spans.front().unit) && defaultPulsePolicy &&
+        (paths.size() == 1 || identicalDelays) &&
         hasExactInputs(spans.front().unit,
                        identicalDelays && !hasStateDependent)) {
       // IEEE 1800-2023 30.6: of a path's delay and the distributed delay on
@@ -6186,7 +6198,7 @@ void TalosSimPreparePass::runOnOperation() {
     auto net = dyn_cast<semantic::SVNetSymbolOp>(source);
     // A delayed declaration assignment has not driven the net when static
     // variable initialization runs, so its literal cannot seed that fold.
-    if (!net || net->hasAttr("delay_fs"))
+    if (!net || net->hasAttr("delay_fs") || getRuntimePropagationDelay(net))
       continue;
     SmallVector<Operation *> initializer = getNetInitializerExpressions(net);
     std::optional<StringRef> spelling =
@@ -13104,6 +13116,8 @@ void TalosSimPreparePass::runOnOperation() {
       if (unit.observerResult == ObserverResult::Truth ||
           unit.observerResult == ObserverResult::Event) {
         resultType = builder.getI1Type();
+      } else if (unit.observerResult == ObserverResult::NetDelay) {
+        resultType = builder.getIntegerType(3 * 64);
       } else if (auto coerced = sim::get<sim::metadata::ObserverCoercedType>(
                      unit.source)) {
         resultType = coerced.getValue();
@@ -13289,6 +13303,18 @@ void TalosSimPreparePass::runOnOperation() {
             builder.getI64IntegerAttr(timerStorageID)));
       }
     }
+    Operation *delayOwner = unit.observerResult == ObserverResult::NetDelay
+                                ? unit.source->getParentOp()
+                                : unit.source;
+    if (auto mode = sim::get<sim::metadata::RuntimePropagationUnitDelay>(
+            delayOwner))
+      functionAttrs.push_back(
+          sim::named<sim::metadata::RuntimePropagationUnitDelay>(mode));
+    if (auto net = dyn_cast<semantic::SVNetSymbolOp>(delayOwner);
+        unit.observerResult == ObserverResult::NetDelay &&
+        net && net.getNetKind() == semantic::SVNetKind::TriReg)
+      functionAttrs.push_back(sim::named<sim::metadata::RuntimeChargeDecay>(
+          builder.getBoolAttr(!getNetInitializerExpressions(net).empty())));
     if (auto delays =
             unit.source->getAttrOfType<DenseI64ArrayAttr>("delay_fs")) {
       if (delays.empty() || delays.size() > 3) {
@@ -13691,6 +13717,8 @@ void TalosSimPreparePass::runOnOperation() {
         Operation *cloned = bodyBuilder.clone(*initializer.front());
         sim::set<sim::metadata::InitializeNet>(
             cloned, builder.getStringAttr(getHierarchyName(unit.source)));
+        if (Operation *delay = getRuntimePropagationDelay(unit.source))
+          bodyBuilder.clone(*delay);
       }
     } else {
       auto subroutine = dyn_cast<semantic::SVSubroutineSymbolOp>(unit.source);
@@ -16069,8 +16097,9 @@ void TalosSimPreparePass::runOnOperation() {
     }
   }
   auto materializeRootOperands =
-      [&](PreparedUnit &unit) -> FailureOr<SmallVector<Value>> {
-    SmallVector<Value> operands{simContext};
+      [&](PreparedUnit &unit, OpBuilder &bindingBuilder,
+          Value bindingContext) -> FailureOr<SmallVector<Value>> {
+    SmallVector<Value> operands{bindingContext};
     for (unsigned index = 1; index < unit.function.getNumArguments(); ++index) {
       DictionaryAttr attrs = unit.function.getArgAttrDict(index);
       auto kind = dyn_cast_or_null<sim::CaptureKindAttr>(
@@ -16096,8 +16125,8 @@ void TalosSimPreparePass::runOnOperation() {
                 ? Type(sim::RefType::get(context, rootTypeAttr.getValue()))
                 : type;
         Value storage = sim::SimContextStorageOp::create(
-                            rootBuilder, loc, contextType, simContext,
-                            rootBuilder.getI64IntegerAttr(id))
+                            bindingBuilder, loc, contextType, bindingContext,
+                            bindingBuilder.getI64IntegerAttr(id))
                             .getResult();
         if (rootTypeAttr) {
           auto low = attrs.getAs<IntegerAttr>(
@@ -16119,7 +16148,7 @@ void TalosSimPreparePass::runOnOperation() {
             Type resultType =
                 sim::RefType::get(context, aggregateType.getValue());
             storage = sim::SimRefSubelementOp::create(
-                          rootBuilder, loc, resultType, storage, indices)
+                          bindingBuilder, loc, resultType, storage, indices)
                           .getResult();
           }
           if (storage.getType() != type) {
@@ -16130,7 +16159,7 @@ void TalosSimPreparePass::runOnOperation() {
                   << "packed view capture is missing its bit offset";
               return failure();
             }
-            storage = sim::SimRefExtractOp::create(rootBuilder, loc, type,
+            storage = sim::SimRefExtractOp::create(bindingBuilder, loc, type,
                                                    storage, packedLow)
                           .getResult();
           }
@@ -16140,20 +16169,20 @@ void TalosSimPreparePass::runOnOperation() {
       }
       case sim::CaptureKind::Net:
         operands.push_back(
-            sim::SimContextNetOp::create(rootBuilder, loc, type, simContext,
-                                         rootBuilder.getI64IntegerAttr(id))
+            sim::SimContextNetOp::create(bindingBuilder, loc, type, bindingContext,
+                                         bindingBuilder.getI64IntegerAttr(id))
                 .getResult());
         break;
       case sim::CaptureKind::Driver:
         operands.push_back(
-            sim::SimContextDriverOp::create(rootBuilder, loc, type, simContext,
-                                            rootBuilder.getI64IntegerAttr(id))
+            sim::SimContextDriverOp::create(bindingBuilder, loc, type, bindingContext,
+                                            bindingBuilder.getI64IntegerAttr(id))
                 .getResult());
         break;
       case sim::CaptureKind::Event:
         operands.push_back(
-            sim::SimContextEventOp::create(rootBuilder, loc, type, simContext,
-                                           rootBuilder.getI64IntegerAttr(id))
+            sim::SimContextEventOp::create(bindingBuilder, loc, type, bindingContext,
+                                           bindingBuilder.getI64IntegerAttr(id))
                 .getResult());
         break;
       case sim::CaptureKind::Context:
@@ -16168,6 +16197,77 @@ void TalosSimPreparePass::runOnOperation() {
     return operands;
   };
 
+  for (PreparedUnit &unit : units) {
+    if (unit.observerResult != ObserverResult::NetDelay)
+      continue;
+    if (preparedCaptures->mayRunForeignCode.contains(unit.source) ||
+        preparedCaptures->mayPublishSchedulerState.contains(unit.source)) {
+      emitError(getSemanticLocation(unit.source))
+          << "a net delay evaluator must be read-only during net resolution";
+      return abort();
+    }
+    Operation *netSource = unit.source->getParentOp();
+    auto found = descriptors.find(getHierarchyName(netSource));
+    if (found == descriptors.end() ||
+        found->second.kind != DescriptorInfo::Kind::Net) {
+      emitError(getSemanticLocation(netSource))
+          << "runtime delay evaluator has no corresponding net";
+      return abort();
+    }
+    const DescriptorInfo &net = found->second;
+    Location location = getSemanticLocation(netSource);
+    StringAttr symbol =
+        builder.getStringAttr((Twine(unit.symbol) + "_binding").str());
+    std::string hierarchy =
+        (Twine(getHierarchyName(netSource)) + ".$delay_evaluator").str();
+    uint64_t id = stableCodeUnitID(hierarchy);
+    if (llvm::any_of(design.getBody().front().getOps<sim::SimCodeUnitDeclOp>(),
+                     [&](auto declaration) { return declaration.getId() == id; })) {
+      emitError(location) << "net delay evaluator code-unit identity collision";
+      return abort();
+    }
+    OpBuilder evaluatorBuilder(unit.function);
+    sim::SimCodeUnitDeclOp::create(
+        evaluatorBuilder, location, id, net.scopeId, sim::EntryKind::Observer,
+        evaluatorBuilder.getStringAttr(hierarchy),
+        evaluatorBuilder.getStringAttr("net delay evaluator"),
+        evaluatorBuilder.getUnitAttr());
+    Type result = unit.function.getFunctionType().getResult(0);
+    Type contextType = sim::ContextType::get(context);
+    SmallVector<NamedAttribute> attrs{
+        evaluatorBuilder.getNamedAttr("code_unit_id", evaluatorBuilder.getI64IntegerAttr(id)),
+        evaluatorBuilder.getNamedAttr("internal", evaluatorBuilder.getUnitAttr()),
+        evaluatorBuilder.getNamedAttr("home_region", unit.function.getHomeRegionAttr()),
+        evaluatorBuilder.getNamedAttr("domain", unit.function.getDomainAttr()),
+        sim::named<sim::metadata::HierarchicalName>(evaluatorBuilder.getStringAttr(hierarchy)),
+        ::talos::schedule::named<::talos::schedule::Field::ObserverWidth>(
+            evaluatorBuilder.getI32IntegerAttr(3 * 64)),
+        ::talos::schedule::named<::talos::schedule::Field::ObserverFourState>(
+            evaluatorBuilder.getBoolAttr(false))};
+    auto evaluator = sim::SimFuncOp::create(
+        evaluatorBuilder, location, symbol, FunctionType::get(context, contextType, result),
+        sim::EntryKind::Observer, attrs,
+        ArrayRef{captureMetadata(evaluatorBuilder, sim::CaptureKind::Context)});
+    SymbolTable::setSymbolVisibility(evaluator, SymbolTable::Visibility::Private);
+    sim::mark<sim::metadata::Lowered>(evaluator);
+    Block &entry = evaluator.getBody().front();
+    evaluatorBuilder.setInsertionPointToEnd(&entry);
+    auto operands =
+        materializeRootOperands(unit, evaluatorBuilder, entry.getArgument(0));
+    if (failed(operands))
+      return abort();
+    auto call = sim::SimCallOp::create(
+        evaluatorBuilder, location, TypeRange{result},
+        FlatSymbolRefAttr::get(context, unit.symbol), *operands, ArrayAttr{}, ArrayAttr{});
+    sim::SimReturnOp::create(evaluatorBuilder, location, call.getResults());
+    Value target = sim::SimContextNetOp::create(
+        rootBuilder, location, sim::NetType::get(context, net.type), simContext,
+        rootBuilder.getI64IntegerAttr(net.id));
+    sim::SimNetAttachDelayEvaluatorOp::create(
+        rootBuilder, location, simContext, target, FlatSymbolRefAttr::get(symbol),
+        rootBuilder.getI64IntegerAttr(id));
+  }
+
   // Design variable and static class-property initializers are zero-time
   // private functions. Run all of them before creating any process so initial
   // blocks observe fully initialized static state.
@@ -16178,7 +16278,8 @@ void TalosSimPreparePass::runOnOperation() {
                                         semantic::SVVariableLifetime::Static);
     if (!initializer)
       continue;
-    FailureOr<SmallVector<Value>> operands = materializeRootOperands(unit);
+    FailureOr<SmallVector<Value>> operands =
+        materializeRootOperands(unit, rootBuilder, simContext);
     if (failed(operands))
       return abort();
     Value initializationActivation =
@@ -16229,7 +16330,8 @@ void TalosSimPreparePass::runOnOperation() {
   }
 
   auto spawnRootUnit = [&](PreparedUnit &unit) -> LogicalResult {
-    FailureOr<SmallVector<Value>> operands = materializeRootOperands(unit);
+    FailureOr<SmallVector<Value>> operands =
+        materializeRootOperands(unit, rootBuilder, simContext);
     if (failed(operands))
       return failure();
     Value initializationActivation =

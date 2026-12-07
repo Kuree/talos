@@ -129,6 +129,7 @@ enum class ObserverResult : uint32_t {
   Value,
   Truth,
   Event,
+  NetDelay,
 };
 
 inline bool isGlobalPastSampledFunction(::llvm::StringRef name) {
@@ -228,6 +229,8 @@ parseObserverResult(::mlir::IntegerAttr attribute) {
     return ObserverResult::Truth;
   case static_cast<uint32_t>(ObserverResult::Event):
     return ObserverResult::Event;
+  case static_cast<uint32_t>(ObserverResult::NetDelay):
+    return ObserverResult::NetDelay;
   default:
     return std::nullopt;
   }
@@ -292,6 +295,8 @@ decodeCoverageBinChildren(semantic::SVCoverageBinSymbolOp bin);
 /// initializer expressions.
 ::mlir::SmallVector<::mlir::Operation *>
 getNetInitializerExpressions(::mlir::Operation *op);
+::mlir::Operation *getRuntimePropagationDelay(::mlir::Operation *op);
+::mlir::Operation *getRuntimeNetDelay(::mlir::Operation *op);
 
 /// Literal spelling of an integer node, including constants frozen by the
 /// prepare pass after their defining symbol is no longer in scope.

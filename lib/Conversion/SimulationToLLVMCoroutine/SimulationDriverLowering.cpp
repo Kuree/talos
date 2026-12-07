@@ -1608,10 +1608,43 @@ void annotateStaticDriverNets(ModuleOp module,
     annotate(drive);
 }
 
+class NetAttachDelayEvaluatorConversion final
+    : public OpConversionPattern<sim::SimNetAttachDelayEvaluatorOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(sim::SimNetAttachDelayEvaluatorOp op,
+                  OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (adaptor.getExecutionContext().size() != 1 ||
+        adaptor.getNet().size() != 1)
+      return failure();
+    Location loc = op.getLoc();
+    Value context = adaptor.getExecutionContext().front();
+    Value codeUnit = llvmConstant(rewriter, loc, rewriter.getI64Type(),
+                                  op.getCodeUnitId());
+    auto bind = getNativeRuntimeCallee(
+        rewriter.getContext(), NativeRuntimeEntry::NetAttachDelayEvaluator);
+    Value status = LLVM::CallOp::create(
+                       rewriter, loc, TypeRange{rewriter.getI32Type()}, bind,
+                       ValueRange{context, adaptor.getNet().front(), codeUnit})
+                       .getResult();
+    auto fail = getNativeRuntimeCallee(rewriter.getContext(),
+                                       NativeRuntimeEntry::SchedulerFail);
+    LLVM::CallOp::create(rewriter, loc, TypeRange{}, fail,
+                         ValueRange{context, status});
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
 void populateDriverToLLVMConversionPatterns(
     RewritePatternSet &patterns, TypeConverter &converter,
     const NativeStateLayout &layout, const NativeStateLayout &originalLayout,
     bool directState) {
+  patterns.add<NetAttachDelayEvaluatorConversion>(converter,
+                                                    patterns.getContext());
   std::shared_ptr<const DriverLookupIndex> index;
   // The bulk and clean-boundary forms access net planes directly.
   bool hasBulkCandidate =

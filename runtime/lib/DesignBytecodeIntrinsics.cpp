@@ -5881,6 +5881,15 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     return talos_rt_v1_pass_switch_control(context, signature.flags, value,
                                            unknown);
   }
+  case TALOS_RT_INTRINSIC_V1_NET_ATTACH_DELAY_EVALUATOR: {
+    Layout net = layoutAt(image, frame.function, inputRegister(0));
+    auto codeUnit = scalar(1);
+    uint64_t stable = UINT64_MAX;
+    if (net.kind != TALOS_RT_DBREG_HANDLE || !codeUnit ||
+        !encodeCanonicalHandle(frame.data + net.offset, stable))
+      return TALOS_RT_INVALID_BYTECODE;
+    return talos_rt_v1_net_attach_delay_evaluator(context, stable, *codeUnit);
+  }
   case TALOS_RT_INTRINSIC_V1_PASS_SWITCH_CONTROL_DELAYED: {
     Layout input = layoutAt(image, frame.function, inputRegister(0));
     Logic control = readLogic(frame.data, input);

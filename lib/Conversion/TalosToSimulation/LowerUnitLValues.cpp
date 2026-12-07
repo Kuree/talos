@@ -1838,7 +1838,7 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         }
         return success();
       }
-      if (delays || timingPathDelays) {
+      if (delays || timingPathDelays || runtimePropagationControl) {
         if (delays && (delays.empty() || delays.size() > 3))
           return function.emitError("invalid frozen propagation delays");
         auto timeConstant = [&](int64_t ticks) {
@@ -1871,6 +1871,12 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
           riseDelay = (*timingPathDelays)[0];
           fallDelay = (*timingPathDelays)[1];
           turnoffDelay = (*timingPathDelays)[2];
+        } else if (runtimePropagationControl) {
+          auto dynamic = lowerRuntimePropagationDelays();
+          if (failed(dynamic))
+            return failure();
+          std::tie(riseDelay, fallDelay, turnoffDelay) =
+              std::tuple((*dynamic)[0], (*dynamic)[1], (*dynamic)[2]);
         } else if (delayCells) {
           // IEEE 1800-2023 38.32: VPI may replace these delays, so load the
           // active rise, fall and turn-off delays from the gate's cells.

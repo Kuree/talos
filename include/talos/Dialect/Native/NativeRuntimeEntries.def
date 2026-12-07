@@ -1440,4 +1440,8 @@ TALOS_NATIVE_RUNTIME(RecursiveBitstreamLinkAnchor,
 TALOS_NATIVE_RUNTIME(ControlBindAssertionEpoch,
                      talos_rt_v1_control_bind_assertion_epoch,
                      SIG(I32, Ptr, I64, I64), ObservesThread)
+TALOS_NATIVE_RUNTIME(NetAttachDelayEvaluator,
+                     talos_rt_v1_net_attach_delay_evaluator,
+                     SIG(I32, Ptr, I64, I64), None)
+
 #undef TALOS_NATIVE_RUNTIME

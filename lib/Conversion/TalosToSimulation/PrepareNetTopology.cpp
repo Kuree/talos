@@ -871,13 +871,23 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
   executableUnits.reserve(sourceUnits.size());
   for (Operation *unit : sourceUnits) {
     auto primitive = dyn_cast<semantic::SVPrimitiveInstanceSymbolOp>(unit);
+    auto isDelay = [](Operation *operation) {
+      return isa<semantic::SVDelayControlOp, semantic::SVDelay3ControlOp>(
+          operation);
+    };
+    auto getTerminals = [&]() {
+      SmallVector<Operation *> terminals = getChildren(unit);
+      llvm::erase_if(terminals, isDelay);
+      return terminals;
+    };
+    bool runtimeDelay = primitive && getRuntimePropagationDelay(unit);
     auto name = primitive
                     ? primitive->getAttrOfType<StringAttr>("primitive_name")
                     : StringAttr{};
     bool controlled = isControlledPassSwitch(unit);
     bool topologyMos = false;
     if (isMosSwitch(unit)) {
-      SmallVector<Operation *> roots = getChildren(unit);
+      SmallVector<Operation *> roots = getTerminals();
       bool complementary =
           name && (name.getValue() == "cmos" || name.getValue() == "rcmos");
       if (roots.size() == (complementary ? 4u : 3u)) {
@@ -924,7 +934,7 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
         continue;
       }
     }
-    SmallVector<Operation *> roots = getChildren(unit);
+    SmallVector<Operation *> roots = getTerminals();
     SmallVector<NetRun> terminals[2];
     bool invalidTerminal = false;
     bool complementaryMos = topologyMos && (name.getValue() == "cmos" ||
@@ -1056,8 +1066,9 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
         pass->setAttr("directed", builder.getBoolAttr(true));
       if (topologyMos)
         if (auto delays = primitive.getDelayFs();
-            delays &&
-            llvm::any_of(*delays, [](int64_t delay) { return delay != 0; }))
+            runtimeDelay || (delays && llvm::any_of(*delays, [](int64_t delay) {
+              return delay != 0;
+            })))
           pass->setAttr("delayed", builder.getBoolAttr(true));
       if (controlled) {
         pass->setAttr("controlled", builder.getBoolAttr(true));
@@ -1176,6 +1187,13 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       return std::nullopt;
     return DelayTriple{values[index], values[index + 1], values[index + 2]};
   };
+  auto delayEvaluator = [&](analysis::NetBit bit) -> std::optional<uint64_t> {
+    auto found = netDeclarations.find(bit.net);
+    if (found != netDeclarations.end() &&
+        sim::has<sim::metadata::RuntimePropagationUnitDelay>(found->second))
+      return bit.net;
+    return std::nullopt;
+  };
   DenseMap<uint64_t, SmallVector<std::optional<DelayTriple>>> effectiveDelays;
   for (auto entry : netDeclarations) {
     uint64_t netId = entry.first;
@@ -1206,8 +1224,9 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       }
       if (componentHasDelay &&
           llvm::any_of(dominatingBits, [&](analysis::NetBit member) {
-            return declaredDelay(member) !=
-                   declaredDelay(dominatingBits.front());
+            analysis::NetBit first = dominatingBits.front();
+            return declaredDelay(member) != declaredDelay(first) ||
+                   delayEvaluator(member) != delayEvaluator(first);
           })) {
         declaration.emitError(
             "delayed collapsed net has ambiguous dominating delays");
@@ -1221,6 +1240,7 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
   for (auto entry : netDeclarations) {
     uint64_t netId = entry.first;
     sim::SimNetDeclOp declaration = entry.second;
+    sim::remove<sim::metadata::RuntimePropagationUnitDelay>(declaration);
     auto foundDelays = effectiveDelays.find(netId);
     if (foundDelays == effectiveDelays.end())
       continue;

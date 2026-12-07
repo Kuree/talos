@@ -3,6 +3,7 @@
 #include "DesignBytecodeNets.h"
 #include "DesignBytecodeLogic.h"
 #include "ProcessPacking.h"
+#include "ProcessValidation.h"
 #include "ProcessShared.h"
 #include "RuntimeInternal.h"
 
@@ -161,6 +162,19 @@ static bool rebuildPassComponent(NetPassComponent &component) {
   return true;
 }
 
+static std::optional<std::pair<uint64_t, uint64_t>>
+portDominance(ConnectivityRecord connection, uint64_t bit) {
+  constexpr uint8_t reversed = 1, hasDominance = 2, rhsDominates = 4;
+  constexpr uint8_t passSwitch = 8;
+  if ((connection.flags & (hasDominance | passSwitch)) != hasDominance)
+    return std::nullopt;
+  uint64_t lhs = connection.lhsOffset + bit;
+  uint64_t rhs = (connection.flags & reversed) ? connection.rhsOffset - bit
+                                               : connection.rhsOffset + bit;
+  return (connection.flags & rhsDominates) ? std::pair{lhs, rhs}
+                                           : std::pair{rhs, lhs};
+}
+
 NetAliasCache *getNetAliasCache(const Image &image, talos_rt_context *context) {
   if (context->netAliases.execution == context->execution)
     return &context->netAliases;
@@ -278,10 +292,8 @@ NetAliasCache *getNetAliasCache(const Image &image, talos_rt_context *context) {
       uint64_t rhsRoot = findIndexRoot(rhsIndex);
       if (lhsRoot != rhsRoot)
         parents[std::max(lhsRoot, rhsRoot)] = std::min(lhsRoot, rhsRoot);
-      if ((connection.flags & 2) != 0)
-        dominanceEdges.push_back((connection.flags & 4) != 0
-                                     ? std::pair{lhs, rhs}
-                                     : std::pair{rhs, lhs});
+      if (auto dominance = portDominance(connection, bitIndex))
+        dominanceEdges.push_back(*dominance);
     }
   }
   // The union-find root of an index is its component root's index.
@@ -1218,6 +1230,30 @@ static void expandResolutionRoots(const NetAliasCache &cache,
                       affectedRoots.end());
 }
 
+static talos_rt_status readNetDelay(talos_rt_context *context,
+                                   const talos_rt_observer_descriptor_v1 &eval,
+                                   std::array<uint64_t, 3> &ticks,
+                                   bool useNativeState) {
+  // The evaluator observes the resolved net's current design state and
+  // cannot publish changes. Keep the net transaction intact across that read.
+  struct ObserverDepth {
+    talos_rt_context *context;
+    explicit ObserverDepth(talos_rt_context *context) : context(context) {
+      ++context->observerDepth;
+    }
+    ~ObserverDepth() { --context->observerDepth; }
+  } scope(context);
+  std::array<uint64_t, 3> unknown{};
+  if (useNativeState && eval.native_evaluator)
+    return eval.native_evaluator(context, nullptr, 0, ticks.data(),
+                                 unknown.data(), ticks.size());
+  if (eval.bytecode_function == TALOS_RT_OBSERVER_NO_BYTECODE)
+    return TALOS_RT_TIER_UNAVAILABLE;
+  return talos_rt_execute_design_observer(
+      *context->execution, context, eval.bytecode_function, nullptr, 0,
+      ticks.data(), unknown.data(), ticks.size());
+}
+
 static bool resolveNetRootsFromDrivers(const NetAliasCache &cache,
                                        talos_rt_context *context,
                                        std::vector<uint64_t> affectedRoots,
@@ -1233,9 +1269,31 @@ static bool resolveNetRootsFromDrivers(const NetAliasCache &cache,
     std::array<uint64_t, 3> delays{};
     uint8_t resolution = 0;
     bool initiallyHighZ = false;
+    const talos_rt_observer_descriptor_v1 *delayEvaluator = nullptr;
   };
   std::vector<DelayedNetPublication> delayedPublications;
   std::unordered_map<uint64_t, bool> initiallyHighZGroups;
+  std::optional<std::unordered_map<const talos_rt_observer_descriptor_v1 *,
+                                   std::array<uint64_t, 3>>>
+      sampledDelays;
+  auto sampleDelay = [&](const talos_rt_observer_descriptor_v1 &evaluator,
+                         const std::array<uint64_t, 3> &defaults)
+      -> const std::array<uint64_t, 3> * {
+    if (!sampledDelays)
+      sampledDelays.emplace();
+    auto [sample, first] = sampledDelays->try_emplace(&evaluator);
+    if (first) {
+      talos_rt_status status =
+          readNetDelay(context, evaluator, sample->second, useNativeState);
+      if (status != TALOS_RT_OK) {
+        context->schedulerStatus = status;
+        return nullptr;
+      }
+      if (sample->second[2] == UINT64_MAX)
+        sample->second[2] = defaults[2];
+    }
+    return &sample->second;
+  };
   for (uint64_t root : affectedRoots) {
     auto members = cache.members.find(root);
     if (members == cache.members.end())
@@ -1388,21 +1446,35 @@ static bool resolveNetRootsFromDrivers(const NetAliasCache &cache,
               ? noDelay
               : net->propagationDelays[destination - net->valueOffset];
       if (delays) {
-        bool decay = resolution == 9 && resolvedZ && !forced && !assigned &&
-                     !publishUnknown && (*delays)[2] != UINT64_MAX;
+        const auto *dynamic = cache.dynamicDelays.get();
+        const auto *evaluator = dynamic ? dynamic->forRoot(root) : nullptr;
         if (resolution == 9 && resolvedZ) {
           // Charge sharing takes effect on entry to the capacitive state;
           // decay is a later transition from that shared value to x.
           publications.push_back(publication);
-          if (decay) {
+          bool decay = !forced && !assigned && !publishUnknown;
+          const auto *times = &*delays;
+          if (decay && evaluator) {
+            auto pending = context->inertialNetPending.find(destination);
+            if (pending != context->inertialNetPending.end() &&
+                pending->second.chargeDecay)
+              continue;
+            times = sampleDelay(*evaluator, *times);
+            if (!times)
+              return false;
+          }
+          if (decay && (*times)[2] != UINT64_MAX) {
             if (!scheduleNetBit(context, root, root, destination, false, true,
-                                *delays, resolution, true))
+                                *times, resolution, true))
               return false;
           } else {
             cancelNetBit(context, destination);
           }
         } else {
-          uint64_t group = net->bitwiseDelay ? destination : net->valueOffset;
+          bool bitwise =
+              net->bitwiseDelay ||
+              (dynamic && dynamic->hasMixedEvaluators(*net));
+          uint64_t group = bitwise ? destination : net->valueOffset;
           auto [initial, inserted] =
               initiallyHighZGroups.try_emplace(group, true);
           if (inserted)
@@ -1413,7 +1485,8 @@ static bool resolveNetRootsFromDrivers(const NetAliasCache &cache,
                   talos::designbytecode::bit(context->stateUnknown,
                                              net->valueOffset + bit);
           delayedPublications.push_back(
-              {root, group, publication, *delays, resolution, initial->second});
+              {root, group, publication, *delays, resolution, initial->second,
+               evaluator});
         }
       } else {
         publications.push_back(publication);
@@ -1447,13 +1520,29 @@ static bool resolveNetRootsFromDrivers(const NetAliasCache &cache,
     }
     for (uint64_t group : groupsToCancel)
       cancelNetGroup(context, group);
-    for (const DelayedNetPublication &delayed : delayedPublications)
+    for (const DelayedNetPublication &delayed : delayedPublications) {
+      const NetPublication &publication = delayed.publication;
+      const auto *delays = &delayed.delays;
+      if (delayed.delayEvaluator &&
+          (publication.oldValue != publication.value ||
+           publication.oldUnknown != publication.unknown)) {
+        auto pending =
+            context->inertialNetPending.find(publication.destination);
+        if (pending == context->inertialNetPending.end() ||
+            pending->second.value != publication.value ||
+            pending->second.unknown != publication.unknown ||
+            pending->second.chargeDecay) {
+          delays = sampleDelay(*delayed.delayEvaluator, delayed.delays);
+          if (!delays)
+            return false;
+        }
+      }
       if (!scheduleNetBit(context, delayed.root, delayed.cancelGroup,
-                          delayed.publication.destination,
-                          delayed.publication.value,
-                          delayed.publication.unknown, delayed.delays,
-                          delayed.resolution, false))
+                          publication.destination, publication.value,
+                          publication.unknown, *delays, delayed.resolution,
+                          false))
         return false;
+    }
   }
   if (publications.empty())
     return true;
@@ -1627,6 +1716,22 @@ static bool resolveInitialDriverNets(const Image &image,
 
 using namespace talos::designbytecode;
 
+static std::optional<uint64_t>
+resolveNetHandleOffsetUnlocked(talos_rt_context *context, uint64_t netHandle) {
+  int64_t coordinate = 0;
+  uint32_t staticID = 0;
+  if (decodeNativeStatic(netHandle, staticID, coordinate)) {
+    const NativeStaticState *state = findNativeStaticState(context, staticID);
+    if (!state || coordinate < 0 ||
+        static_cast<uint64_t>(coordinate) >= state->bitWidth)
+      return std::nullopt;
+    return state->bitOffset + static_cast<uint64_t>(coordinate);
+  }
+  if (decodeNativeGlobal(netHandle, coordinate) && coordinate >= 0)
+    return static_cast<uint64_t>(coordinate);
+  return std::nullopt;
+}
+
 extern "C" uint16_t talos_rt_v1_strength_resolve(uint16_t lhs, uint16_t rhs) {
   return combineStrengthRanges(lhs, rhs);
 }
@@ -1646,22 +1751,10 @@ talos_rt_status talos_rt_design_net_strength(talos_rt_context *context,
     ContextTransaction transaction(context);
     std::lock_guard<TalosContextMutex> lock(context->mutex);
 
-    int64_t coordinate = 0;
-    uint64_t absolute = 0;
-    uint32_t staticID = 0;
-    if (decodeNativeStatic(netHandle, staticID, coordinate)) {
-      const NativeStaticState *state = findNativeStaticState(context, staticID);
-      if (!state || coordinate < 0 ||
-          static_cast<uint64_t>(coordinate) >= state->bitWidth)
-        return TALOS_RT_INVALID_HANDLE;
-      absolute = state->bitOffset + static_cast<uint64_t>(coordinate);
-    } else if (decodeNativeGlobal(netHandle, coordinate)) {
-      if (coordinate < 0)
-        return TALOS_RT_INVALID_HANDLE;
-      absolute = static_cast<uint64_t>(coordinate);
-    } else {
+    auto offset = resolveNetHandleOffsetUnlocked(context, netHandle);
+    if (!offset)
       return TALOS_RT_INVALID_HANDLE;
-    }
+    uint64_t absolute = *offset;
 
     NetAliasCache *cache = getNetAliasCache(image, context);
     auto root = cache->rootByBit.find(absolute);
@@ -1869,22 +1962,10 @@ talos_rt_status talos_rt_count_design_drivers(
     ContextTransaction transaction(context);
     std::lock_guard<TalosContextMutex> lock(context->mutex);
 
-    int64_t coordinate = 0;
-    uint64_t absolute = 0;
-    uint32_t staticID = 0;
-    if (decodeNativeStatic(netHandle, staticID, coordinate)) {
-      const NativeStaticState *state = findNativeStaticState(context, staticID);
-      if (!state || coordinate < 0 ||
-          static_cast<uint64_t>(coordinate) >= state->bitWidth)
-        return TALOS_RT_INVALID_HANDLE;
-      absolute = state->bitOffset + static_cast<uint64_t>(coordinate);
-    } else if (decodeNativeGlobal(netHandle, coordinate)) {
-      if (coordinate < 0)
-        return TALOS_RT_INVALID_HANDLE;
-      absolute = static_cast<uint64_t>(coordinate);
-    } else {
+    auto offset = resolveNetHandleOffsetUnlocked(context, netHandle);
+    if (!offset)
       return TALOS_RT_INVALID_HANDLE;
-    }
+    uint64_t absolute = *offset;
 
     NetAliasCache *cache = getNetAliasCache(image, context);
     auto rootFound = cache->rootByBit.find(absolute);
@@ -2408,6 +2489,82 @@ extern "C" talos_rt_status
 talos_rt_v1_scheduler_resolve_drivers(talos_rt_context *context, uint64_t begin,
                                       uint64_t end) {
   return talos_rt_resolve_design_drivers(context, begin, end);
+}
+
+extern "C" talos_rt_status talos_rt_v1_net_attach_delay_evaluator(
+    talos_rt_context *context, uint64_t netHandle, uint64_t codeUnitID) {
+  if (!context || !context->execution)
+    return TALOS_RT_INVALID_ARGUMENT;
+  TALOS_RT_TRY {
+    ContextTransaction transaction(context);
+    talos_rt_design_bytecode_entry_v1 entry{context->execution, 0, 0};
+    Image image;
+    if (!loadValidatedImage(entry, context, image, /*inventoryOnly=*/true))
+      return TALOS_RT_INVALID_BYTECODE;
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    auto offset = resolveNetHandleOffsetUnlocked(context, netHandle);
+    if (!offset)
+      return TALOS_RT_INVALID_HANDLE;
+    auto *cache = getNetAliasCache(image, context);
+    if (!cache)
+      return TALOS_RT_INVALID_DESIGN;
+    auto net = std::lower_bound(
+        cache->nets.begin(), cache->nets.end(), *offset,
+        [](const NetAliasRange &range, uint64_t coordinate) {
+          return range.valueOffset < coordinate;
+        });
+    if (net == cache->nets.end() || net->valueOffset != *offset)
+      return TALOS_RT_INVALID_HANDLE;
+    const auto *evaluator =
+        talos::process::findObserverDescriptor(context->execution, codeUnitID);
+    if (!evaluator || evaluator->capture_count ||
+        evaluator->result_width != 3 * 64 ||
+        (evaluator->flags & TALOS_RT_OBSERVER_FOUR_STATE))
+      return TALOS_RT_INVALID_DESIGN;
+
+    if (!cache->dynamicDelays) {
+      auto delays = std::make_unique<DynamicNetDelays>();
+      for (uint64_t index = 0; index != image.connectivityCount; ++index) {
+        auto connection = connectivityAt(image, index);
+        if (!portDominance(connection, 0))
+          continue;
+        for (uint64_t bit = 0; bit != connection.width; ++bit)
+          delays->dominatedBits.insert(portDominance(connection, bit)->first);
+      }
+      cache->dynamicDelays = std::move(delays);
+    }
+    auto &delays = *cache->dynamicDelays;
+    for (uint64_t bit = 0; bit != net->width; ++bit) {
+      uint64_t coordinate = net->valueOffset + bit;
+      if (delays.dominatedBits.count(coordinate))
+        continue;
+      if (net->propagationDelays.empty() || !net->propagationDelays[bit])
+        return TALOS_RT_INVALID_DESIGN;
+      // IEEE 1800-2023 23.3.3.7 (lrm-2023.txt:49295): each collapsed
+      // component takes the dominant declaration's delay. Bind by electrical
+      // root so every view gets that evaluator, including a vector with a
+      // different owner for each slice.
+      uint64_t root = cache->rootByBit.at(coordinate);
+      auto [existing, inserted] = delays.evaluatorsByRoot.emplace(
+          root, evaluator);
+      if (!inserted) {
+        if (existing->second != evaluator)
+          return TALOS_RT_INVALID_DESIGN;
+        continue;
+      }
+      for (uint64_t member : cache->members.at(root)) {
+        uint64_t view = cache->netContaining(member)->valueOffset;
+        auto &bindings = delays.bindingsByNet[view];
+        if (bindings.count++ == 0)
+          bindings.firstEvaluator = evaluator;
+        else
+          bindings.multipleEvaluators |= bindings.firstEvaluator != evaluator;
+      }
+    }
+    return TALOS_RT_OK;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_DESIGN; }
 }
 
 extern "C" talos_rt_status

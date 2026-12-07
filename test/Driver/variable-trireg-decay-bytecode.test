@@ -1,0 +1,2 @@
+# RUN: talos -O3 --vpi=off --execution-tier=bytecode %S/variable-trireg-decay.sv -o %t
+# RUN: %t | FileCheck %S/variable-trireg-decay.sv

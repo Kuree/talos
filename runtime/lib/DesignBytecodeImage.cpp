@@ -764,6 +764,9 @@ bool validIntrinsic(const Image &image, const Function &function,
     return true;
   case TALOS_RT_INTRINSIC_V1_PASS_SWITCH_CONTROL:
     return site.inputCount == 1 && site.outputCount == 0 && bits(input(0), 1);
+  case TALOS_RT_INTRINSIC_V1_NET_ATTACH_DELAY_EVALUATOR:
+    return site.inputCount == 2 && site.outputCount == 0 && handle(input(0)) &&
+           twoStateBits(input(1), 64);
   case TALOS_RT_INTRINSIC_V1_PASS_SWITCH_CONTROL_DELAYED:
     return site.inputCount == 4 && site.outputCount == 0 && bits(input(0), 1) &&
            bits(input(1), 64) && bits(input(2), 64) && bits(input(3), 64);

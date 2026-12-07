@@ -64,6 +64,29 @@ public:
   }
 };
 
+class TimeMinLowering final : public OpRewritePattern<sim::SimTimeMinOp> {
+public:
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(sim::SimTimeMinOp op,
+                                PatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<arith::MinUIOp>(op, rewriter.getI64Type(),
+                                                op.getLhs(), op.getRhs());
+    return success();
+  }
+};
+
+class TimeTicksLowering final : public OpRewritePattern<sim::SimTimeTicksOp> {
+public:
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(sim::SimTimeTicksOp op,
+                                PatternRewriter &rewriter) const override {
+    rewriter.replaceOp(op, op.getDelay());
+    return success();
+  }
+};
+
 class TimeIsZeroLowering final : public OpRewritePattern<sim::SimTimeIsZeroOp> {
 public:
   using OpRewritePattern::OpRewritePattern;
@@ -488,8 +511,8 @@ public:
 } // namespace
 
 void populateSimulationTimeLoweringPatterns(RewritePatternSet &patterns) {
-  patterns.add<TimeConstantLowering, TimeAddLowering, TimeToRealLowering,
-               TimeFromRealLowering, RealFromIntegerLowering,
+  patterns.add<TimeConstantLowering, TimeAddLowering, TimeMinLowering,
+               TimeTicksLowering, TimeToRealLowering, TimeFromRealLowering, RealFromIntegerLowering,
                RealToIntegerLowering, TimeScaleLowering, TimeIsZeroLowering>(
       patterns.getContext());
 }
@@ -499,7 +522,8 @@ LogicalResult lowerSimulationTimeOperations(Operation *root) {
   populateSimulationTimeLoweringPatterns(patterns);
   SmallVector<Operation *> operations;
   root->walk([&](Operation *operation) {
-    if (isa<sim::SimTimeConstantOp, sim::SimTimeAddOp, sim::SimTimeScaleOp,
+    if (isa<sim::SimTimeConstantOp, sim::SimTimeAddOp, sim::SimTimeMinOp,
+            sim::SimTimeTicksOp, sim::SimTimeScaleOp,
             sim::SimTimeIsZeroOp, sim::SimTimeToRealOp, sim::SimTimeFromRealOp,
             sim::SimRealFromIntegerOp, sim::SimRealToIntegerOp>(operation))
       operations.push_back(operation);
@@ -507,7 +531,8 @@ LogicalResult lowerSimulationTimeOperations(Operation *root) {
   if (failed(applyPatterns(std::move(patterns), operations)))
     return failure();
   WalkResult remaining = root->walk([](Operation *operation) {
-    return isa<sim::SimTimeConstantOp, sim::SimTimeAddOp, sim::SimTimeScaleOp,
+    return isa<sim::SimTimeConstantOp, sim::SimTimeAddOp, sim::SimTimeMinOp,
+               sim::SimTimeTicksOp, sim::SimTimeScaleOp,
                sim::SimTimeIsZeroOp, sim::SimTimeToRealOp,
                sim::SimTimeFromRealOp, sim::SimRealFromIntegerOp,
                sim::SimRealToIntegerOp>(operation)
