@@ -588,10 +588,11 @@ private:
   /// queue.
   static bool isByteArrayType(::mlir::Type type);
   /// The text of an unpacked array of byte, from its left bound to its right
-  /// bound (IEEE 1800-2023 21.2.1.7), omitting NUL characters. Fails without
-  /// a diagnostic when `value` is not one.
+  /// bound (IEEE 1800-2023 21.2.1.7). Scan input retains its NUL bytes.
+  /// Fails without a diagnostic when `value` is not a byte array.
   ::mlir::FailureOr<::mlir::Value>
-  lowerByteArrayString(::mlir::Value value, ::mlir::Location location);
+  lowerByteArrayString(::mlir::Value value, ::mlir::Location location,
+                       bool preserveNulls = false);
   /// lowerByteArrayString for a dynamic array or queue, which the runtime
   /// renders in one pass.
   ::mlir::FailureOr<::mlir::Value>

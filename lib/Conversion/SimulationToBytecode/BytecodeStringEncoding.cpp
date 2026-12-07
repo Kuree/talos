@@ -21,6 +21,9 @@ Encoder::encodeStringOperation(FunctionPlan &plan, Operation *operation) {
   if (auto op = dyn_cast<sim::SimStringFromPackedOp>(operation))
     return emitIntrinsic(plan, kIntrinsicStringFromPacked, {op.getInput()},
                          {op.getResult()});
+  if (auto op = dyn_cast<sim::SimStringScanSourceOp>(operation))
+    return emitIntrinsic(plan, kIntrinsicStringScanSource, {op.getInput()},
+                         {op.getResult()});
   if (auto op = dyn_cast<sim::SimStringToPackedOp>(operation))
     return emitIntrinsic(plan, kIntrinsicStringToPacked, {op.getInput()},
                          {op.getResult()});

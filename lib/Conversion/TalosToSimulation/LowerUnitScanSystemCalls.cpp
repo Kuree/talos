@@ -239,19 +239,36 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
   Value text;
   Value textUnknown;
   Value fileDescriptor;
-  if (name == "$sscanf") {
+  auto inputLiteral = dyn_cast<semantic::SVStringLiteralOp>(children[0]);
+  if (name == "$sscanf" && inputLiteral) {
+    // Read the literal's characters directly (IEEE 1800-2023 5.9,
+    // lrm-2023.txt:4539-4543). Its packed representation would supply a
+    // synthetic NUL byte even when the literal contains no characters.
+    StringAttr bytes = builder.getStringAttr(inputLiteral.getConstantValue());
+    text =
+        sim::SimStringLiteralOp::create(builder, location, stringType, bytes);
+  } else if (name == "$sscanf") {
     FailureOr<Value> source = lowerExpression(children[0]);
     if (failed(source))
       return failure();
     textUnknown = hasUnknownBits(*source);
-    // IEEE 1800-2023 21.3.4.3: str may also be an unpacked array of byte.
-    FailureOr<Value> converted =
-        isByteArrayType((*source).getType())
-            ? lowerByteArrayString(*source, location)
-            : convert(*source, stringType, isSignedNode(children[0]), location);
-    if (failed(converted))
-      return failure();
-    text = *converted;
+    // IEEE 1800-2023 21.3.4.3 (lrm-2023.txt:44131-44132, 44144-44146):
+    // integral and unpacked byte-array inputs retain NUL bytes for scanning.
+    if (isa<sim::StringType>(source->getType())) {
+      text = *source;
+    } else if (isByteArrayType(source->getType())) {
+      FailureOr<Value> converted =
+          lowerByteArrayString(*source, location, /*preserveNulls=*/true);
+      if (failed(converted))
+        return failure();
+      text = *converted;
+    } else {
+      FailureOr<Value> packed = toPackedScalar(*source, location);
+      if (failed(packed))
+        return failure();
+      text = sim::SimStringScanSourceOp::create(builder, location, stringType,
+                                               *packed);
+    }
   } else {
     FailureOr<Value> descriptor = lowerExpression(children[0]);
     if (failed(descriptor))

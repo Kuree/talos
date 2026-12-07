@@ -307,6 +307,8 @@ constexpr uint32_t kIntrinsicStringLiteral =
     TALOS_RT_INTRINSIC_V1_STRING_LITERAL;
 constexpr uint32_t kIntrinsicStringFromPacked =
     TALOS_RT_INTRINSIC_V1_STRING_FROM_PACKED;
+constexpr uint32_t kIntrinsicStringScanSource =
+    TALOS_RT_INTRINSIC_V1_STRING_SCAN_SOURCE;
 constexpr uint32_t kIntrinsicStringToPacked =
     TALOS_RT_INTRINSIC_V1_STRING_TO_PACKED;
 constexpr uint32_t kIntrinsicStringConcat = TALOS_RT_INTRINSIC_V1_STRING_CONCAT;

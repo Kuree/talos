@@ -2873,6 +2873,12 @@ def SimStringFromPackedOp
   let hasVerifier = 1;
 }
 
+def SimStringScanSourceOp
+    : SimStringAllocatingOp<"string.scan_source", (ins AnyType:$input)> {
+  let summary = "read packed or unpacked scan input without dropping NUL bytes";
+  let hasVerifier = 1;
+}
+
 def SimStringToPackedOp : SimOp<"string.to_packed", [Pure]> {
   let summary = "convert a managed byte string to a two-state packed value";
   let arguments = (ins SimStringType:$input);

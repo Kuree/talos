@@ -1587,6 +1587,10 @@ bool validIntrinsic(const Image &image, const Function &function,
   case TALOS_RT_INTRINSIC_V1_STRING_FROM_PACKED:
     return signature.flags == 0 && site.inputCount == 1 &&
            site.outputCount == 1 && numeric(input(0)) && string(output(0));
+  case TALOS_RT_INTRINSIC_V1_STRING_SCAN_SOURCE:
+    return signature.flags == 0 && site.inputCount == 1 &&
+           site.outputCount == 1 && (numeric(input(0)) || managed(input(0))) &&
+           string(output(0));
   case TALOS_RT_INTRINSIC_V1_STRING_TO_PACKED:
     return site.inputCount == 1 && string(input(0)) && numeric(output(0)) &&
            ((signature.flags == 0 && site.outputCount == 1) ||

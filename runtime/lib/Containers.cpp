@@ -1934,10 +1934,11 @@ talos_rt_v1_string_repeat(talos_rt_gc_lane_v1 *lane, talos_rt_string_v1 string,
   }
 }
 
-extern "C" talos_rt_status
-talos_rt_v1_string_from_packed(talos_rt_gc_lane_v1 *lane, const void *value,
-                               const void *unknown, uint64_t bitWidth,
-                               talos_rt_string_v1 *outString) {
+template <bool PreserveNulls>
+static talos_rt_status stringFromPacked(talos_rt_gc_lane_v1 *lane,
+                                       const void *value, const void *unknown,
+                                       uint64_t bitWidth,
+                                       talos_rt_string_v1 *outString) {
   if (!outString || bitWidth == 0 || !value)
     return TALOS_RT_INVALID_ARGUMENT;
   *outString = 0;
@@ -1951,8 +1952,9 @@ talos_rt_v1_string_from_packed(talos_rt_gc_lane_v1 *lane, const void *value,
   TALOS_RT_TRY {
     std::string bytes;
     bytes.reserve(static_cast<size_t>(byteCount));
-    // Packed planes are little-endian. SystemVerilog strings enumerate the
-    // most-significant packed byte first and omit zero-valued bytes.
+    // Packed planes are little-endian. Start at the most-significant byte.
+    // Ordinary string conversion drops NUL bytes. $sscanf treats them as
+    // whitespace (IEEE 1800-2023 21.3.4.3, lrm-2023.txt:44144-44146).
     for (uint64_t index = 0; index != byteCount; ++index) {
       uint64_t source = byteCount - index - 1;
       uint8_t byte = valueBytes[source];
@@ -1960,7 +1962,7 @@ talos_rt_v1_string_from_packed(talos_rt_gc_lane_v1 *lane, const void *value,
         byte &= static_cast<uint8_t>(~unknownBytes[source]);
       if (index == 0 && (bitWidth & 7) != 0)
         byte &= static_cast<uint8_t>((UINT32_C(1) << (bitWidth & 7)) - 1);
-      if (byte != 0)
+      if (PreserveNulls || byte != 0)
         bytes.push_back(static_cast<char>(byte));
     }
     return createString(lane, bytes.data(), bytes.size(), outString);
@@ -1969,6 +1971,18 @@ talos_rt_v1_string_from_packed(talos_rt_gc_lane_v1 *lane, const void *value,
   TALOS_RT_CATCH(const std::length_error &) {
     return TALOS_RT_OUT_OF_RESOURCES;
   }
+}
+
+extern "C" talos_rt_status talos_rt_v1_string_from_packed(
+    talos_rt_gc_lane_v1 *lane, const void *value, const void *unknown,
+    uint64_t bitWidth, talos_rt_string_v1 *outString) {
+  return stringFromPacked<false>(lane, value, unknown, bitWidth, outString);
+}
+
+extern "C" talos_rt_status talos_rt_v1_string_scan_source_packed(
+    talos_rt_gc_lane_v1 *lane, const void *value, const void *unknown,
+    uint64_t bitWidth, talos_rt_string_v1 *outString) {
+  return stringFromPacked<true>(lane, value, unknown, bitWidth, outString);
 }
 
 extern "C" talos_rt_status
@@ -4359,8 +4373,9 @@ talos_rt_clone_traced_containers(talos_rt_gc_lane_v1 *lane, uint8_t *image,
   return TALOS_RT_OK;
 }
 
-talos_rt_status talos_rt_container_byte_text(talos_rt_object_v1 *container,
-                                             std::string &output) {
+template <bool PreserveNulls>
+static talos_rt_status byteContainerText(talos_rt_object_v1 *container,
+                                         std::string &output) {
   if (!container)
     return TALOS_RT_OK;
   ContainerHeader snapshot;
@@ -4389,12 +4404,26 @@ talos_rt_status talos_rt_container_byte_text(talos_rt_object_v1 *container,
                                         &value, fourState ? &unknown : nullptr);
     if (status != TALOS_RT_OK)
       return status;
-    // As in a string assigned from the array (6.16), unknown bits read as 0
-    // and a NUL character is dropped.
-    if (uint8_t character = value & static_cast<uint8_t>(~unknown))
+    uint8_t character = value & static_cast<uint8_t>(~unknown);
+    if (PreserveNulls || character != 0)
       output.push_back(static_cast<char>(character));
   }
   return TALOS_RT_OK;
+}
+
+talos_rt_status talos_rt_container_byte_text(talos_rt_object_v1 *container,
+                                             std::string &output) {
+  return byteContainerText<false>(container, output);
+}
+
+extern "C" talos_rt_status talos_rt_v1_string_scan_source_container(
+    talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *container,
+    talos_rt_string_v1 *outString) {
+  std::string input;
+  talos_rt_status status = byteContainerText<true>(container, input);
+  if (status != TALOS_RT_OK)
+    return status;
+  return createString(lane, input.data(), input.size(), outString);
 }
 
 talos_rt_status talos_rt_container_pattern(talos_rt_object_v1 *container,

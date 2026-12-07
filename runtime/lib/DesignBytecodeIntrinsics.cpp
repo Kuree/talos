@@ -2349,18 +2349,28 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
                ? TALOS_RT_INVALID_BYTECODE
                : status;
   }
+  case TALOS_RT_INTRINSIC_V1_STRING_SCAN_SOURCE:
   case TALOS_RT_INTRINSIC_V1_STRING_FROM_PACKED: {
     Layout input = layoutAt(image, frame.function, inputRegister(0));
     talos_rt_gc_lane_v1 *lane = talos_rt_v1_gc_current_lane(context);
     if (!lane)
       return TALOS_RT_INVALID_LIFECYCLE;
-    uint64_t planeSize = ((uint64_t{input.width} + 63) / 64) * 8;
-    const void *unknown = input.kind == TALOS_RT_DBREG_LOGIC
-                              ? frame.data + input.offset + planeSize
-                              : nullptr;
     talos_rt_string_v1 result = 0;
-    talos_rt_status status = talos_rt_v1_string_from_packed(
-        lane, frame.data + input.offset, unknown, input.width, &result);
+    talos_rt_status status;
+    if (input.kind == TALOS_RT_DBREG_MANAGED) {
+      status = talos_rt_v1_string_scan_source_container(
+          lane, readManaged(inputRegister(0)), &result);
+    } else {
+      uint64_t planeSize = ((uint64_t{input.width} + 63) / 64) * 8;
+      const void *unknown = input.kind == TALOS_RT_DBREG_LOGIC
+                                ? frame.data + input.offset + planeSize
+                                : nullptr;
+      auto makeString = signature.id == TALOS_RT_INTRINSIC_V1_STRING_SCAN_SOURCE
+                            ? talos_rt_v1_string_scan_source_packed
+                            : talos_rt_v1_string_from_packed;
+      status = makeString(lane, frame.data + input.offset, unknown, input.width,
+                          &result);
+    }
     return status == TALOS_RT_OK && !writeString(outputRegister(0), result)
                ? TALOS_RT_INVALID_BYTECODE
                : status;

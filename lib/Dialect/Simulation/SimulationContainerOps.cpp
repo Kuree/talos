@@ -1906,6 +1906,21 @@ LogicalResult SimStringFromPackedOp::verify() {
   return success();
 }
 
+LogicalResult SimStringScanSourceOp::verify() {
+  Type input = getInput().getType();
+  if (auto array = dyn_cast<DynamicArrayType>(input))
+    input = array.getElementType();
+  else if (auto queue = dyn_cast<QueueType>(input))
+    input = queue.getElementType();
+  else if (getPackedScalarType(input) && getPackedWidth(input))
+    return success();
+  else
+    return emitOpError("input must be packed or an unpacked byte container");
+  if (input.isInteger(8))
+    return success();
+  return emitOpError("unpacked input must have byte elements");
+}
+
 LogicalResult SimStringToPackedExactOp::verify() {
   auto type = dyn_cast<IntegerType>(getResult().getType());
   if (!type || type.getWidth() == 0 || (type.getWidth() % 8) != 0)

@@ -1138,9 +1138,16 @@ bool UnitLowering::isByteArrayType(Type type) {
 }
 
 FailureOr<Value> UnitLowering::lowerByteArrayString(Value value,
-                                                    Location location) {
-  if (isByteContainerType(value.getType()))
+                                                    Location location,
+                                                    bool preserveNulls) {
+  Type stringType = sim::StringType::get(function.getContext());
+  if (isByteContainerType(value.getType())) {
+    if (preserveNulls)
+      return sim::SimStringScanSourceOp::create(builder, location, stringType,
+                                               value)
+          .getResult();
     return lowerByteContainerString(value, location);
+  }
   if (!isByteArrayType(value.getType()))
     return failure();
   auto array = cast<sim::UnpackedArrayType>(value.getType());
@@ -1161,10 +1168,13 @@ FailureOr<Value> UnitLowering::lowerByteArrayString(Value value,
       characters);
   // IEEE 1800-2023 21.2.1.7 and 21.3.3 define unpacked byte-array text in
   // left-bound-to-right-bound order. Aggregate operands use that logical
-  // order, and string.from_packed reads its most-significant byte first.
-  return sim::SimStringFromPackedOp::create(
-             builder, location, sim::StringType::get(function.getContext()),
-             packed)
+  // order, and the string builders read the most-significant byte first.
+  if (preserveNulls)
+    return sim::SimStringScanSourceOp::create(builder, location, stringType,
+                                             packed)
+        .getResult();
+  return sim::SimStringFromPackedOp::create(builder, location, stringType,
+                                            packed)
       .getResult();
 }
 

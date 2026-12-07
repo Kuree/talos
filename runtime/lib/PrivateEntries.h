@@ -19,6 +19,13 @@
 extern "C" {
 #endif
 
+talos_rt_status talos_rt_v1_string_scan_source_packed(
+    talos_rt_gc_lane_v1 *lane, const void *value, const void *unknown,
+    uint64_t bit_width, talos_rt_string_v1 *out_string);
+talos_rt_status talos_rt_v1_string_scan_source_container(
+    talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *container,
+    talos_rt_string_v1 *out_string);
+
 // Generated adapters for fixed-width integral signatures. The adapter
 // keeps the descriptor ABI when an embedding client replaces the C binding.
 typedef talos_rt_status (*talos_rt_word_import_adapter)(

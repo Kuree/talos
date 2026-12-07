@@ -119,7 +119,8 @@ bool isColdRuntimeCheckpoint(Operation *operation) {
 }
 
 bool isInlineStringOperation(Operation *operation) {
-  return isa<SimStringLiteralOp, SimStringFromPackedOp, SimStringConcatOp,
+  return isa<SimStringLiteralOp, SimStringFromPackedOp, SimStringScanSourceOp,
+             SimStringConcatOp,
              SimStringRepeatOp, SimStringPutcOp, SimStringSubstrOp,
              SimStringCaseConvertOp, SimStringFormatIntegerOp,
              SimStringFormatRealOp, SimStringToPackedOp,

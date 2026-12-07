@@ -1,0 +1,2 @@
+// RUN: talos -O1 --execution-tier=bytecode %S/sscanf-nul-whitespace.sv -o %t
+// RUN: %t | FileCheck %S/sscanf-nul-whitespace.sv --match-full-lines

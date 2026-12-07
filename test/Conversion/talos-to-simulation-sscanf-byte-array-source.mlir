@@ -1,9 +1,9 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2023 21.3.4.3: the str argument of $sscanf may be an unpacked
-// array of byte, read as its text from the left bound to the right bound.
-// A fixed array packs its elements; a dynamic array or queue is rendered by
-// the runtime as %s renders it.
+// IEEE 1800-2023 21.3.4.3 (lrm-2023.txt:44131-44146): read unpacked
+// byte-array input left to right and retain NUL bytes as scan whitespace.
+// A fixed array packs its elements. The runtime reads a dynamic array or
+// queue directly as scan input.
 //
 //   module top;
 //     int n, m, v; byte f[2]; byte d[];
@@ -15,10 +15,10 @@
 
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK: %[[PACKED:.*]] = simulation.logic.concat %{{.*}}, %{{.*}} : (!simulation.logic<8>, !simulation.logic<8>) -> !simulation.logic<16>
-// CHECK: %[[FIXED:.*]] = simulation.string.from_packed %[[PACKED]]
+// CHECK: %[[FIXED:.*]] = simulation.string.scan_source %[[PACKED]]
 // CHECK: simulation.string.scan_field %[[FIXED]],
 // CHECK: %[[DYNAMIC:.*]] = simulation.ref.load %arg5
-// CHECK: %[[TEXT:.*]] = simulation.string.output_format %arg0(%{{.*}}, %[[DYNAMIC]]) radix = <decimal> flags = [32, 16] :
+// CHECK: %[[TEXT:.*]] = simulation.string.scan_source %[[DYNAMIC]] :
 // CHECK: simulation.string.scan_field %[[TEXT]],
 
 module attributes {coverage.language_version = 2023 : i32} {

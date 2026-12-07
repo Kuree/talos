@@ -1304,6 +1304,12 @@ TALOS_NATIVE_RUNTIME(StringFormatReal, talos_rt_v1_string_format_real,
                      SIG(I32, Ptr, F64, Ptr), EvalInline)
 TALOS_NATIVE_RUNTIME(StringFromPacked, talos_rt_v1_string_from_packed,
                      SIG(I32, Ptr, Ptr, Ptr, I64, Ptr), EvalInline)
+TALOS_NATIVE_RUNTIME(StringScanSourcePacked,
+                     talos_rt_v1_string_scan_source_packed,
+                     SIG(I32, Ptr, Ptr, Ptr, I64, Ptr), EvalInline)
+TALOS_NATIVE_RUNTIME(StringScanSourceContainer,
+                     talos_rt_v1_string_scan_source_container,
+                     SIG(I32, Ptr, Ptr, Ptr), EvalInline)
 TALOS_NATIVE_RUNTIME(StringGetc, talos_rt_v1_string_getc, SIG(I32, I64, I64),
                      EvalInline)
 TALOS_NATIVE_RUNTIME(StringLength, talos_rt_v1_string_length, SIG(I64, I64),

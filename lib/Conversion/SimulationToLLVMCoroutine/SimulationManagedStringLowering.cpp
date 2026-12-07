@@ -67,15 +67,45 @@ public:
   }
 };
 
-class StringFromPackedConversion final
-    : public OpConversionPattern<sim::SimStringFromPackedOp> {
+template <typename OpType>
+class StringFromPackedConversion final : public OpConversionPattern<OpType> {
 public:
-  using OpConversionPattern::OpConversionPattern;
+  using OpConversionPattern<OpType>::OpConversionPattern;
+  using Adaptor = typename OpConversionPattern<OpType>::OneToNOpAdaptor;
   LogicalResult
-  matchAndRewrite(sim::SimStringFromPackedOp op, OneToNOpAdaptor adaptor,
+  matchAndRewrite(OpType op, Adaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    std::optional<unsigned> width =
-        sim::getPackedWidth(op.getInput().getType());
+    constexpr bool scanSource =
+        std::is_same_v<OpType, sim::SimStringScanSourceOp>;
+    Location loc = op.getLoc();
+    Type input = op.getInput().getType();
+    if constexpr (scanSource) {
+      if (isa<sim::DynamicArrayType, sim::QueueType>(input)) {
+        if (adaptor.getInput().size() != 1)
+          return failure();
+        auto [context, lane] = managedContextAndLane(rewriter, loc);
+        Value container =
+            managedObjectPointer(rewriter, loc, adaptor.getInput().front());
+        Value output = entryAlloca(rewriter, loc, rewriter.getI64Type(), 1, 8);
+        Value empty =
+            LLVM::ZeroOp::create(rewriter, loc, rewriter.getI64Type());
+        LLVM::StoreOp::create(rewriter, loc, empty, output, 8);
+        auto callee = getNativeRuntimeCallee(
+            rewriter.getContext(),
+            NativeRuntimeEntry::StringScanSourceContainer);
+        Value status = LLVM::CallOp::create(
+                           rewriter, loc, TypeRange{rewriter.getI32Type()},
+                           callee, ValueRange{lane, container, output})
+                           .getResult();
+        rewriter.replaceOp(
+            op, finishStringAllocation(rewriter, loc, context, status, output));
+        return success();
+      }
+    }
+    constexpr auto entry = scanSource
+                               ? NativeRuntimeEntry::StringScanSourcePacked
+                               : NativeRuntimeEntry::StringFromPacked;
+    std::optional<unsigned> width = sim::getPackedWidth(input);
     if (!width ||
         (adaptor.getInput().size() != 1 && adaptor.getInput().size() != 2))
       return failure();
@@ -100,8 +130,7 @@ public:
     Value status =
         LLVM::CallOp::create(
             rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
-            getNativeRuntimeCallee(rewriter.getContext(),
-                                   NativeRuntimeEntry::StringFromPacked),
+            getNativeRuntimeCallee(rewriter.getContext(), entry),
             ValueRange{lane, value, unknown,
                        llvmConstant(rewriter, op.getLoc(),
                                     rewriter.getI64Type(), *width),
@@ -1185,7 +1214,9 @@ public:
 void populateManagedStringToLLVMConversionPatterns(RewritePatternSet &patterns,
                                                    TypeConverter &converter) {
   MLIRContext *context = patterns.getContext();
-  patterns.add<StringLiteralConversion, StringFromPackedConversion,
+  patterns.add<StringLiteralConversion,
+               StringFromPackedConversion<sim::SimStringFromPackedOp>,
+               StringFromPackedConversion<sim::SimStringScanSourceOp>,
                StringToPackedConversion, StringToPackedExactConversion,
                StringConcatConversion, StringLengthConversion,
                StringGetcConversion, StringCompareConversion,

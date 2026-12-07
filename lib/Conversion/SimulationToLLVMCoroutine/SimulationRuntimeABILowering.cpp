@@ -252,6 +252,8 @@ void declareNativeRuntimeABI(ModuleOp module) {
                                  Entry::WeakClear,
                                  Entry::StringCreate,
                                  Entry::StringFromPacked,
+                                 Entry::StringScanSourcePacked,
+                                 Entry::StringScanSourceContainer,
                                  Entry::StringToPacked,
                                  Entry::StringConcatMany,
                                  Entry::StringRepeat,
