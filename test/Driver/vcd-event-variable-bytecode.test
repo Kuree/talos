@@ -1,0 +1,7 @@
+# The bytecode tier dumps event variables and event arrays as the native tier
+# does in vcd-event-variable.sv.
+# RUN: rm -rf %t && mkdir %t && talos -O1 --vpi=off \
+# RUN:   --execution-tier=bytecode %S/vcd-event-variable.sv -o %t/sim
+# RUN: cd %t && %t/sim
+# RUN: FileCheck %S/vcd-event-variable.sv < %t/waves.vcd
+# RUN: FileCheck %S/vcd-event-variable.sv --check-prefix=SHAPE < %t/waves.vcd

@@ -887,10 +887,12 @@ bool parseHeader(const talos_rt_execution_descriptor_v1 *execution,
                                 TALOS_RT_EXECUTION_WAVEFORM_METADATA)) != 0) ||
       ((database.profile & TALOS_RT_DESIGN_PROFILE_WRITE) != 0) !=
           ((execution->flags & TALOS_RT_EXECUTION_VPI_WRITE) != 0) ||
+      // Without VPI, a waveform database's directory carries only the event
+      // bindings of the named events it lists.
       ((execution->flags & TALOS_RT_EXECUTION_VPI_READ) == 0 &&
-       (semanticDirectory != 0 || database.statementCount != 0 ||
-        database.statementSiteCount != 0 || database.relationCount != 0 ||
-        database.semanticTypeCount != 0 ||
+       ((semanticDirectory != 0) != (database.eventBindingCount != 0) ||
+        database.statementCount != 0 || database.statementSiteCount != 0 ||
+        database.relationCount != 0 || database.semanticTypeCount != 0 ||
         database.semanticTypeEdgeCount != 0 ||
         database.semanticRootBindingCount != 0 ||
         database.classTypeBindingCount != 0 ||
@@ -900,7 +902,6 @@ bool parseHeader(const talos_rt_execution_descriptor_v1 *execution,
         database.mailboxElementBindingCount != 0 ||
         database.boxTypeBindingCount != 0 ||
         database.valueElementBindingCount != 0 ||
-        database.eventBindingCount != 0 ||
         database.eventArrayStorageBindingCount != 0 ||
         database.threadOriginBindingCount != 0 ||
         database.callSiteBindingCount != 0 ||

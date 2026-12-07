@@ -177,6 +177,8 @@ uint64_t objectStateBit(const uint8_t *record) { return read64(record + 80); }
 
 bool traceableObject(const DesignDatabaseCache &database, uint32_t kind,
                      const uint8_t *record);
+bool dumpedObject(const DesignDatabaseCache &database, uint64_t offset,
+                  uint32_t kind, const uint8_t *record);
 
 bool bitAt(const uint8_t *plane, uint64_t bit) {
   return plane && (plane[bit / 8] & static_cast<uint8_t>(1u << (bit % 8))) != 0;
@@ -268,6 +270,12 @@ struct TraceVariable {
   bool fourState = false;
   // Emitted as a VCD `r` record rather than a bit vector.
   bool isReal = false;
+  // An event: no dumped bits, and a `1` marker for each time step that
+  // triggers its runtime event. A named event's is `eventID`; an event
+  // variable's is the one its handle at `sourceBit` refers to at the time.
+  bool isEvent = false;
+  bool eventHandle = false;
+  uint64_t eventID = 0;
   // Zero for ordinary VCD. EVCD stores the port-direction capability bits.
   uint32_t portCaps = 0;
   // EVCD only: per bit, the drivers on both sides of the dumped instance
@@ -423,6 +431,14 @@ struct VCDTraceState {
   std::vector<TraceVariable> variables;
   // Identifier code per traced range, indexed by TraceVariable::code.
   std::vector<std::string> codeText;
+  // The runtime event each traced event referred to when last sampled, and
+  // that event's trigger generation then.
+  struct TraceEvent {
+    uint32_t variable;
+    uint64_t id;
+    uint64_t generation;
+  };
+  std::vector<TraceEvent> events;
   std::vector<TraceRange> ranges;
   std::vector<uint32_t> firstWord;
   std::vector<TraceWord> words;
@@ -616,7 +632,7 @@ bool resolveSelection(const DesignDatabaseCache &database,
           !getString(database, nameOffset(record), name) || name != wanted)
         continue;
       if (candidateKind != TALOS_RT_DESIGN_RECORD_SCOPE &&
-          !traceableObject(database, candidateKind, record))
+          !dumpedObject(database, candidate, candidateKind, record))
         continue;
       offset = candidate;
       kind = candidateKind;
@@ -655,7 +671,7 @@ void collectScope(const DesignDatabaseCache &database, uint64_t scopeOffset,
       if (childKind == TALOS_RT_DESIGN_RECORD_SCOPE) {
         if (levels == 0 || frame.depth < levels)
           pending.push_back({child, frame.depth + 1});
-      } else if (traceableObject(database, childKind, childRecord)) {
+      } else if (dumpedObject(database, child, childKind, childRecord)) {
         objects.insert(child);
       }
       child = nextSiblingOffset(childRecord, childKind);
@@ -702,6 +718,17 @@ bool typeIsReal(const DesignDatabaseCache &database, uint64_t typeOffset) {
   uint64_t width = typeWidth(database, typeOffset);
   return (name == "real" && width == 64) ||
          (name == "shortreal" && width == 32);
+}
+
+// An event variable's storage is a 64-bit scalar named "event" that holds the
+// handle of the runtime event it refers to.
+bool typeIsEvent(const DesignDatabaseCache &database, uint64_t typeOffset) {
+  if (!isTypeOffset(database, typeOffset) ||
+      typeWidth(database, typeOffset) != 64)
+    return false;
+  std::string_view name;
+  return getString(database, read64(database.data + typeOffset + 72), name) &&
+         name == "event";
 }
 
 bool typeFourState(const DesignDatabaseCache &database, uint64_t typeOffset) {
@@ -862,6 +889,55 @@ bool traceableObject(const DesignDatabaseCache &database, uint32_t kind,
                       objectBitWidth(record), 0);
 }
 
+// IEEE 1800-2023 21.7.2.1 (lrm-2023.txt:45337, 45465-45467): a named event is
+// dumped as a VCD event, a marker for each time step that triggers it. Its
+// object has no state; its event binding names the runtime event.
+bool namedEventID(const DesignDatabaseCache &database, uint64_t offset,
+                  uint32_t kind, const uint8_t *record, uint64_t &eventID) {
+  using namespace talos::reflection;
+  uint32_t packed = 0;
+  if (kind != TALOS_RT_DESIGN_RECORD_STATIC_OBJECT ||
+      unpackRecordKindPayload(read32(record)) !=
+          static_cast<uint32_t>(VPIObjectKind::NamedEvent) ||
+      !isObjectOffset(database, offset) ||
+      !tryPackTableIndex(TableKind::Object,
+                         static_cast<uint32_t>((offset - database.objects) /
+                                               kObjectRecordSize),
+                         packed))
+    return false;
+  const uint8_t *bindings = database.data + database.eventBindings;
+  uint64_t low = 0, high = database.eventBindingCount;
+  while (low < high) {
+    uint64_t middle = low + (high - low) / 2;
+    EventBindingView binding(bindings + middle * EventBindingLayout.size);
+    if (binding.getEventIndexAndTable() < packed)
+      low = middle + 1;
+    else
+      high = middle;
+  }
+  if (low == database.eventBindingCount)
+    return false;
+  EventBindingView binding(bindings + low * EventBindingLayout.size);
+  if (binding.getEventIndexAndTable() != packed)
+    return false;
+  eventID = binding.getEventID();
+  return true;
+}
+
+// How many times the runtime event `eventID` has been triggered (wrapping).
+uint64_t eventGeneration(const talos_rt_context *context, uint64_t eventID) {
+  auto found = context->events.find(eventID);
+  return found == context->events.end() ? 0 : found->second.generation;
+}
+
+// Whether $dumpvars dumps the object: a variable or net, or a named event.
+bool dumpedObject(const DesignDatabaseCache &database, uint64_t offset,
+                  uint32_t kind, const uint8_t *record) {
+  uint64_t eventID = 0;
+  return traceableObject(database, kind, record) ||
+         namedEventID(database, offset, kind, record, eventID);
+}
+
 // Write the `$scope`/`$var`/`$upscope` structure and assign identifier codes.
 //
 // IEEE 1364 lets several `$var` declarations share one identifier code when the
@@ -939,6 +1015,8 @@ struct PlanBuilder {
   // unpacked array. `name` is already the fully qualified leaf spelling.
   void declareLeaf(uint64_t typeOffset, uint64_t sourceBit, uint64_t width,
                    std::string_view name, bool net) {
+    if (typeIsEvent(database, typeOffset))
+      return declareEvent(name, 0, true, sourceBit);
     const uint64_t *aliases = context->vcdAliasRows;
     if (aliases) {
       uint64_t lo = 0, hi = context->vcdAliasCount;
@@ -1063,9 +1141,48 @@ struct PlanBuilder {
     }
   }
 
-  void emitVariable(const uint8_t *record, std::string_view name,
-                    std::string_view scopeName) {
+  // IEEE 1800-2023 21.7.2.1 (lrm-2023.txt:45337): an event is declared with
+  // var_type event and size 1, whether it is a named event or an event
+  // variable whose handle (at `handleBit`) can be assigned another event. Its
+  // markers come from its runtime event, never from the handle's bits.
+  void declareEvent(std::string_view name, uint64_t eventID, bool handle,
+                    uint64_t handleBit) {
+    uint32_t code = static_cast<uint32_t>(state.codeText.size());
+    bool inserted = true;
+    if (handle) {
+      // Two names for one handle are one event.
+      auto entry = codeByRange.try_emplace(
+          std::make_pair(handleBit, uint64_t{64}), code);
+      code = entry.first->second;
+      inserted = entry.second;
+    }
+    if (inserted) {
+      TraceVariable variable;
+      variable.sourceBit = handleBit;
+      variable.width = 1;
+      variable.code = code;
+      variable.isEvent = true;
+      variable.eventHandle = handle;
+      variable.eventID = eventID;
+      state.variables.push_back(variable);
+      state.codeText.push_back(identifierCode(code));
+    }
+    append(state, "$var event 1 ");
+    if (state.compact->journal)
+      state.compact->headerCodes.push_back(
+          {state.compact->header.size(), code, state.codeText[code].size()});
+    append(state, state.codeText[code]);
+    append(state, " ");
+    append(state, name);
+    append(state, " $end\n");
+  }
+
+  void emitVariable(uint64_t offset, uint32_t kind, const uint8_t *record,
+                    std::string_view name, std::string_view scopeName) {
     std::string leaf(leafName(name, scopeName));
+    uint64_t eventID = 0;
+    if (namedEventID(database, offset, kind, record, eventID))
+      return declareEvent(leaf, eventID, false, 0);
     uint64_t leafCount = 0;
     if (!expandedLeafCount(objectTypeOffset(record), objectBitWidth(record), 0,
                            state.maxExpandedElements, leafCount)) {
@@ -1127,7 +1244,7 @@ struct PlanBuilder {
       } else if (selected.count(child) != 0) {
         std::string_view childName;
         if (getString(database, nameOffset(childRecord), childName))
-          emitVariable(childRecord, childName, name);
+          emitVariable(child, childKind, childRecord, childName, name);
       }
       child = nextSiblingOffset(childRecord, childKind);
     }
@@ -1164,7 +1281,7 @@ struct PlanBuilder {
       } else if (selected.count(child) != 0) {
         std::string_view childName;
         if (getString(database, nameOffset(childRecord), childName))
-          emitVariable(childRecord, childName, rootName);
+          emitVariable(child, childKind, childRecord, childName, rootName);
       }
       child = nextSiblingOffset(childRecord, childKind);
     }
@@ -1176,8 +1293,11 @@ struct PlanBuilder {
 // contiguous index range.
 template <typename State>
 void buildRanges(State &state, uint64_t stateBitCount, bool twoState) {
+  // Named events have no canonical bits: they follow every ranged variable.
   std::sort(state.variables.begin(), state.variables.end(),
             [](const TraceVariable &left, const TraceVariable &right) {
+              if (left.isEvent != right.isEvent)
+                return right.isEvent;
               if (left.sourceBit != right.sourceBit)
                 return left.sourceBit < right.sourceBit;
               return left.width < right.width;
@@ -1189,6 +1309,8 @@ void buildRanges(State &state, uint64_t stateBitCount, bool twoState) {
   state.ranges.clear();
   for (uint32_t index = 0; index != state.variables.size(); ++index) {
     TraceVariable &variable = state.variables[index];
+    if (variable.isEvent)
+      break;
     // A two-state simulation can retain a four-state source declaration.
     // Its trace uses the value plane alone, including when no X/Z plane exists.
     variable.fourState &= !twoState;
@@ -1563,6 +1685,8 @@ bool renderFrame(const VCDTraceState &state, const CompactTrace::Layout &layout,
   }
   auto command = commandFor(kind);
   out.append(command.data(), command.size());
+  // A checkpoint lists values; an event marker in its sample follows it.
+  std::string markers;
   while (p != end) {
     uint64_t node;
     if (!readJournalNumber(p, end, node) || node >= layout.spans.size() ||
@@ -1628,9 +1752,14 @@ bool renderFrame(const VCDTraceState &state, const CompactTrace::Layout &layout,
       std::memcpy(out.tail(8), &code.text, 8);
       out.commit(code.length);
     }
+    if (v.isEvent && !command.empty()) {
+      markers.append(out.data() + start, out.size() - start);
+      out.truncate(start);
+    }
   }
   if (!command.empty())
     out.append("$end\n", 5);
+  out.append(markers.data(), markers.size());
   return true;
 }
 
@@ -2015,6 +2144,17 @@ void writeHeader(talos_rt_context *context, State &state) {
   append(state, "\n$end\n");
 }
 
+// The runtime event a traced event marks: a named event's own, or the one an
+// event variable's handle refers to now.
+uint64_t tracedEventID(const VCDTraceState &state, const TraceVariable &event,
+                       const uint8_t *valuePlane) {
+  if (!event.eventHandle)
+    return event.eventID;
+  return valuePlane ? loadWord(valuePlane, state.shadowValue.size(),
+                               event.sourceBit, 64)
+                    : UINT64_MAX;
+}
+
 // Materialize the traced set, its VCD declarations, and the shadow planes.
 talos_rt_status buildPlan(talos_rt_context *context, VCDTraceState &state) {
   if (state.planBuilt)
@@ -2048,6 +2188,20 @@ talos_rt_status buildPlan(talos_rt_context *context, VCDTraceState &state) {
 
   buildRanges(state, context->execution->state_bit_count, context->twoState());
   buildTraceWords(state);
+  // IEEE 1800-2023 21.7.1.3 (lrm-2023.txt:45141-45142): value change dumping
+  // starts at the end of the time unit of $dumpvars. The project reads that
+  // for events as: a trigger in that time unit is not marked, only later ones.
+  const uint8_t *valuePlane = nullptr;
+  const uint8_t *unknownPlane = nullptr;
+  if (talos_rt_status status = dumpPlanes(context, valuePlane, unknownPlane);
+      status != TALOS_RT_OK)
+    return status;
+  state.events.clear();
+  for (uint32_t index = 0; index != state.variables.size(); ++index)
+    if (state.variables[index].isEvent) {
+      uint64_t id = tracedEventID(state, state.variables[index], valuePlane);
+      state.events.push_back({index, id, eventGeneration(context, id)});
+    }
   // A split tree over N ranges has at most 2N-1 nodes.
   if (state.compact->journal && state.variables.size() > UINT32_MAX / 2)
     state.compact = std::make_unique<CompactVCDState>();
@@ -2109,13 +2263,49 @@ talos_rt_status emitSlot(talos_rt_context *context, VCDTraceState &state,
   };
   if (kind == FrameKind::Changes && state.pendingInitial)
     kind = FrameKind::Initial;
+  // Mark each event triggered since the last sample (lrm-2023.txt:
+  // 45465-45467). A trigger while dumping is off is dropped, as a value change
+  // is (45153-45154); $dumpoff clears `enabled` before its checkpoint. An event
+  // variable assigned another event is not triggered by the assignment; it is
+  // marked if the event it now refers to was triggered in this time step. The
+  // project reads a variable's event, like a value, at the end of the time
+  // step: a trigger before the assignment stays with the old event, which
+  // marks the variables that still refer to it but not the reassigned one (no
+  // marker at all if no dumped variable does). Merging affects only later
+  // triggers and waits (24705-24706), and the end-of-step state cannot tell
+  // that order from a trigger through another alias after the assignment,
+  // which must not mark the reassigned variable.
+  for (VCDTraceState::TraceEvent &event : state.events) {
+    uint64_t id =
+        tracedEventID(state, state.variables[event.variable], valuePlane);
+    uint64_t generation = eventGeneration(context, id);
+    bool triggered = generation != event.generation;
+    if (id != event.id) {
+      auto found = context->events.find(id);
+      triggered = found != context->events.end() &&
+                  found->second.generation != 0 &&
+                  found->second.lastTriggeredTime == context->schedulerTime;
+      event.id = id;
+    }
+    event.generation = generation;
+    if (triggered && state.enabled)
+      state.compact->change(event.variable, 1, 0,
+                            [](const auto &) { return true; });
+  }
+  // A checkpoint ($dumpvars, $dumpoff, $dumpon, $dumpall) lists no event. The
+  // LRM dumps every selected variable as x at $dumpoff and with its value at
+  // $dumpon and $dumpall (lrm-2023.txt:45152-45153, 45190), but an event's
+  // dumped line is a marker that it was triggered in the time step
+  // (45465-45467). The project reads the checkpoint rules as covering values
+  // only, since an x or value line for an event would report a trigger.
   if (kind == FrameKind::Off) {
     for (uint32_t i = 0; i < state.variables.size(); ++i)
-      if (!state.variables[i].isReal)
+      if (!state.variables[i].isReal && !state.variables[i].isEvent)
         state.compact->change(i, 0, 0, [](const auto &) { return true; });
   } else if (kind != FrameKind::Changes) {
     for (const TraceVariable &v : state.variables)
-      recordRange(v);
+      if (!v.isEvent)
+        recordRange(v);
     if (kind != FrameKind::All || !state.pendingInitial)
       updateShadow(state, valuePlane, unknownPlane);
   } else if (!state.enabled) {
@@ -2187,6 +2377,8 @@ talos_rt_status emitSlot(talos_rt_context *context, VCDTraceState &state,
       [&](uint32_t code) {
         const auto &v = state.variables[code];
         std::string key;
+        if (v.isEvent)
+          return key;
         for (uint64_t low = 0; low < v.width; low += 64) {
           uint64_t val = planeWord(v, low, false);
           uint64_t unk = planeWord(v, low, true);
@@ -2197,7 +2389,10 @@ talos_rt_status emitSlot(talos_rt_context *context, VCDTraceState &state,
       },
       [&](uint32_t code, auto &group) {
         const auto &v = state.variables[code];
-        if (v.width <= 64) {
+        if (v.isEvent) {
+          group.value = 1;
+          group.unknown = 0;
+        } else if (v.width <= 64) {
           group.value = planeWord(v, 0, false);
           group.unknown = planeWord(v, 0, true);
         }

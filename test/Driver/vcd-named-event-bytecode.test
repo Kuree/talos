@@ -1,0 +1,6 @@
+# The bytecode tier dumps named events as the native tier does in
+# vcd-named-event.sv.
+# RUN: rm -rf %t && mkdir %t && talos -O1 --vpi=off \
+# RUN:   --execution-tier=bytecode %S/vcd-named-event.sv -o %t/sim
+# RUN: cd %t && %t/sim
+# RUN: FileCheck %S/vcd-named-event.sv < %t/waves.vcd

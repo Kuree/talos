@@ -849,6 +849,23 @@ SmallVector<uint8_t> serializeDesignDatabase(
   // delays, not a variable of the design, so neither VPI (37.17) nor a
   // waveform dump (21.7.1.2) names, reads or writes them.
   llvm::DenseSet<uint64_t> delayCells = sim::collectVPIDelayCellStorages(design);
+  // IEEE 1800-2023 21.7.2.1 (lrm-2023.txt:45337, 45465-45467): a waveform
+  // dump declares each named event of a dumped scope as a VCD event and marks
+  // each time step that triggers it. Without VPI, a waveform database still
+  // lists every bound named event of a scope, with its event binding.
+  llvm::StringMap<sim::SimVPIObjectAnchorOp> waveformEvents;
+  if (!includeStatements) {
+    llvm::StringSet<> bound;
+    for (auto binding :
+         design.getBody().front().getOps<sim::SimVPIEventBindingOp>())
+      bound.insert(binding.getEventAttr().getValue());
+    for (auto anchor :
+         design.getBody().front().getOps<sim::SimVPIObjectAnchorOp>())
+      if (anchor.getVpiKind() ==
+              static_cast<uint32_t>(VPIObjectKind::NamedEvent) &&
+          !anchor.getBackingAttr() && bound.contains(anchor.getSymName()))
+        waveformEvents[anchor.getSymName()] = anchor;
+  }
   for (Operation &operation : design.getBody().front()) {
     if (auto scope = dyn_cast<sim::SimScopeDeclOp>(operation))
       scopes.push_back(scope);
@@ -920,7 +937,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
            stateOffsetOf(true, identity.getBackingNetId()),
            sourceFor(identity), true, identity});
     } else if (auto anchor = dyn_cast<sim::SimVPIObjectAnchorOp>(operation)) {
-      if (!includeStatements)
+      if (!includeStatements && !waveformEvents.contains(anchor.getSymName()))
         continue;
       sim::VPIObjectBackingAttr backing = anchor.getBackingAttr();
       if (backing && backing.getKind() != sim::VPIObjectBackingKind::Class)
@@ -1242,10 +1259,11 @@ SmallVector<uint8_t> serializeDesignDatabase(
         }
         if (includeStatements && hasFixedReflectionMetadata(storage))
           explicitlyHandledFixedMetadata.insert(storage);
-        if (!includeStatements)
-          continue;
-        eventArrayStorage[storage] = owner->second;
-        eventArraySemantics[owner->second] = storage.getVpiTypeAttr();
+        // Without VPI the array is still a variable a waveform dump selects.
+        if (includeStatements) {
+          eventArrayStorage[storage] = owner->second;
+          eventArraySemantics[owner->second] = storage.getVpiTypeAttr();
+        }
       }
       uint32_t caps = profile & kDatabaseProfileWrite ? 3u : 1u;
       if (sim::SimPortDeclOp port = directStoragePorts.lookup(storage.getId()))
@@ -2386,6 +2404,24 @@ SmallVector<uint8_t> serializeDesignDatabase(
                                  objects[index].vpiKind};
     }
   }
+
+  // A waveform database binds just the named events it lists.
+  if (!includeStatements)
+    for (auto binding :
+         design.getBody().front().getOps<sim::SimVPIEventBindingOp>()) {
+      sim::SimVPIObjectAnchorOp anchor =
+          waveformEvents.lookup(binding.getEventAttr().getValue());
+      auto index = anchor ? objectIndices.find(anchor.getOperation())
+                          : objectIndices.end();
+      if (index == objectIndices.end())
+        continue;
+      uint32_t packed = 0;
+      if (!tryPackTableIndex(TableKind::Object, index->second, packed)) {
+        binding.emitOpError("named-event binding index cannot be packed");
+        return {};
+      }
+      eventBindings.push_back({packed, binding.getEventId()});
+    }
 
   DenseMap<uint64_t, ImageObjectRef> storageRefs, netRefs, netIdentityRefs,
       portRefs;
@@ -5157,6 +5193,11 @@ SmallVector<uint8_t> serializeDesignDatabase(
     } else if (isa<sim::ClassHandleType>(type)) {
       record.kind = 1;
       record.name = "class";
+    } else if (isa<sim::EventType>(type)) {
+      // A waveform dump declares an event variable as a VCD event, whose
+      // handle names the runtime event it marks (21.7.2.1).
+      record.kind = 1;
+      record.name = "event";
     } else if (sim::isManagedHandleType(type) ||
                sim::isSimulationHandleType(type)) {
       record.kind = 1;
@@ -7547,8 +7588,10 @@ SmallVector<uint8_t> serializeDesignDatabase(
       statementOffset + statements.size() * StatementLayout.size;
   uint64_t relationOffset =
       statementSiteOffset + statementSites.size() * StatementSiteLayout.size;
+  // Without VPI, the directory exists only to carry waveform event bindings.
+  const bool hasSemanticDirectory = includeStatements || !eventBindings.empty();
   uint64_t semanticDirectoryOffset =
-      includeStatements
+      hasSemanticDirectory
           ? relationOffset + relations.size() * RelationLayout.size
           : 0;
   if (semanticDirectoryOffset > UINT32_MAX) {
@@ -7564,7 +7607,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
         coverageScopeBindings.emplace_back(index, *id);
   uint64_t coverageScopeDirectoryOffset =
       relationOffset + relations.size() * RelationLayout.size +
-      (includeStatements ? SemanticDirectoryLayout.size : 0) +
+      (hasSemanticDirectory ? SemanticDirectoryLayout.size : 0) +
       (expressionAttributeRecords.empty()
            ? 0
            : ExpressionAttributeDirectoryLayout.size);
@@ -8031,7 +8074,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
     writer.setSelector(relation.selector);
     writer.setSourceKindAndTable(relation.sourceKindAndTable);
   }
-  if (includeStatements) {
+  if (hasSemanticDirectory) {
     SemanticDirectoryWriter writer(output.data() + semanticDirectoryOffset);
     writer.setSemanticTypeOffset(semanticTypeOffset);
     writer.setSemanticTypeCount(semanticTypes.size());

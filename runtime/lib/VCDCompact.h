@@ -16,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -66,11 +67,12 @@ struct CompactTrace {
   template <typename Variables> void initialize(const Variables &vars) {
     fields.resize(vars.size());
     groups.reserve(vars.size());
-    std::map<std::pair<uint64_t, bool>, uint32_t> shapes;
+    // A named event never shares a history with a value.
+    std::map<std::tuple<uint64_t, bool, bool>, uint32_t> shapes;
     for (uint32_t i = 0; i < vars.size(); ++i) {
       const auto &v = vars[i];
-      auto [it, inserted] =
-          shapes.try_emplace({v.width, v.isReal}, groups.size());
+      auto [it, inserted] = shapes.try_emplace(
+          std::make_tuple(v.width, v.isReal, v.isEvent), groups.size());
       if (inserted) {
         groups.emplace_back();
         groups.back().node = nodes.size();
