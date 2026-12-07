@@ -21,6 +21,7 @@
 #include "PrepareUnits.h"
 #include "PrepareValidation.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
+#include "talos/Dialect/ForeachLoopMetadata.h"
 #include "talos/Dialect/SAIF/SAIFOps.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
@@ -9468,6 +9469,191 @@ void TalosSimPreparePass::runOnOperation() {
       container = expression;
       return symbol->second;
     };
+    auto extractRuntimeElementPlan =
+        [&](const RandomProperty &size,
+            ArrayRef<Operation *> references) -> bool {
+      // With no size constraint, the array keeps its existing indices.
+      // If every foreach body reads only the current candidate element, the
+      // legal assignments are the product of its per-element solution sets.
+      // 18.4 and 18.5.8 (lrm-2023.txt:34423–34426,35141–35157).
+      if (size.storagePath || size.nestedObjectField || !size.field)
+        return false;
+      auto container = llvm::find_if(containerProperties, [&](const auto &p) {
+        return p.source == size.source && !p.nestedObjectField;
+      });
+      if (container == containerProperties.end() ||
+          container->inertClassHandles)
+        return false;
+      auto sourceType = size.source->getAttrOfType<TypeAttr>("semantic_type");
+      Type element =
+          sourceType
+              ? TypeSwitch<Type, Type>(sourceType.getValue())
+                    .Case<semantic::DynArrayType, semantic::QueueType>(
+                        [](auto array) { return array.getElementType(); })
+                    .Default(Type{})
+              : Type{};
+      if (!element)
+        return false;
+      auto lookupSymbol = [&](Operation *node) -> Operation * {
+        auto symbol = node->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+        return symbol ? semanticSymbols.lookup(symbol.getLeafReference())
+                      : nullptr;
+      };
+      llvm::SetVector<Operation *> loops;
+      for (Operation *reference : references) {
+        auto loop =
+            reference->getParentOfType<semantic::SVForeachConstraintOp>();
+        if (!loop || !llvm::is_contained(constraintRoots, loop->getParentOp()))
+          return false;
+        loops.insert(loop);
+      }
+      struct ElementConstraint {
+        Operation *loop;
+        Operation *body;
+        DictionaryAttr dimension;
+        SmallVector<Operation *> elementReads;
+      };
+      SmallVector<ElementConstraint> constraints;
+      for (Operation *operation : loops) {
+        auto loop = cast<semantic::SVForeachConstraintOp>(operation);
+        auto dimensions = loop.getLoopDimensions();
+        auto parts = getChildren(loop);
+        if (parts.size() != 2 || lookupSymbol(parts.front()) != size.source ||
+            dimensions.size() != 1)
+          return false;
+        auto dimension = dyn_cast<DictionaryAttr>(dimensions[0]);
+        auto iterator = dimension ? dimension.getAs<SymbolRefAttr>(
+                                        foreach_metadata::iteratorSymbol)
+                                  : SymbolRefAttr{};
+        if (!iterator ||
+            !dimension.getAs<StringAttr>(foreach_metadata::iteratorPath) ||
+            !dimension.getAs<TypeAttr>(foreach_metadata::iteratorType))
+          return false;
+        ElementConstraint constraint{loop, parts.back(), dimension, {}};
+        auto proveIndependence = [&](Operation *node) -> WalkResult {
+          if (isa<semantic::SVForeachConstraintOp,
+                  semantic::SVDisableSoftConstraintOp,
+                  semantic::SVSolveBeforeConstraintOp>(node))
+            return WalkResult::interrupt();
+          if (auto call = dyn_cast<semantic::SVCallExpressionOp>(node);
+              call && !call.getIsSystemCall())
+            return WalkResult::interrupt();
+          Operation *source = lookupSymbol(node);
+          if (!source)
+            return WalkResult::advance();
+          if (source != size.source) {
+            auto property = dyn_cast<semantic::SVClassPropertySymbolOp>(source);
+            return randomIndices.contains(source) ||
+                           (property && property.getRandMode() !=
+                                            semantic::SVRandMode::None)
+                       ? WalkResult::interrupt()
+                       : WalkResult::advance();
+          }
+          Operation *select = node->getParentOp();
+          if (!isa<semantic::SVElementSelectExpressionOp>(select))
+            return WalkResult::interrupt();
+          auto operands = getChildren(select);
+          if (operands.size() != 2 || operands.front() != node ||
+              peelValuePreservingConversions(operands.back())
+                      ->getAttrOfType<SymbolRefAttr>("referenced_symbol") !=
+                  iterator)
+            return WalkResult::interrupt();
+          constraint.elementReads.push_back(select);
+          return WalkResult::advance();
+        };
+        if (constraint.body->walk(proveIndependence).wasInterrupted())
+          return false;
+        constraints.push_back(std::move(constraint));
+      }
+
+      SmallVector<RandomSubdomain> domains;
+      Location location = getSemanticLocation(size.source);
+      if (failed(collectRandomSubdomains(element, 0, domains, location)))
+        return false;
+      auto width = getRandomPropertyWidth(container->elementType);
+      if (!width)
+        return false;
+      Operation *plan = call->cloneWithoutRegions();
+      auto &body = plan->getRegion(0).emplaceBlock();
+      SmallVector<Attribute> dimensions;
+      for (const ElementConstraint &constraint : constraints) {
+        Operation *root = constraint.loop->getParentOp();
+        Operation *rowRoot = root->cloneWithoutRegions();
+        auto &row = rowRoot->getRegion(0).emplaceBlock();
+        rowRoot->setAttr("item_count", builder.getI64IntegerAttr(1));
+        for (Operation *select : constraint.elementReads) {
+          OperationState state(
+              select->getLoc(),
+              semantic::SVNamedValueExpressionOp::getOperationName());
+          state.addAttribute("node_id", select->getAttr("node_id"));
+          state.addAttribute("semantic_type", select->getAttr("semantic_type"));
+          state.addAttribute(
+              "referenced_symbol",
+              getChildren(select).front()->getAttr("referenced_symbol"));
+          state.addAttribute(
+              "referenced_path",
+              builder.getStringAttr(getHierarchyName(size.source)));
+          state.addAttribute(
+              "is_signed", builder.getBoolAttr(isSignedSemanticType(element)));
+          state.addRegion()->emplaceBlock();
+          Operation *candidate = OpBuilder(select).create(state);
+          sim::set<sim::metadata::RandomVariable>(candidate,
+                                                  builder.getI32IntegerAttr(0));
+          select->erase();
+        }
+        constraint.body->walk([&](Operation *node) {
+          Operation *source = lookupSymbol(node);
+          if (isa_and_nonnull<semantic::SVParameterSymbolOp,
+                              semantic::SVEnumValueSymbolOp,
+                              semantic::SVSpecparamSymbolOp>(source))
+            copyConstantSymbolValue(node, source);
+          auto property =
+              dyn_cast_or_null<semantic::SVClassPropertySymbolOp>(source);
+          if (property &&
+              property.getLifetime() != semantic::SVVariableLifetime::Static)
+            if (auto field = classFieldSymbols.lookup(source))
+              sim::set<sim::metadata::ClassField>(node, field);
+        });
+        constraint.body->moveBefore(&row, row.end());
+        body.push_back(rowRoot);
+        dimensions.push_back(constraint.dimension);
+        constraint.loop->erase();
+        root->setAttr("item_count",
+                      builder.getI64IntegerAttr(getChildren(root).size()));
+      }
+      plan->setAttr("argument_count", builder.getI64IntegerAttr(0));
+      plan->setAttr("defaulted_arguments", builder.getDenseI64ArrayAttr({}));
+      plan->setAttr("has_this_class", builder.getBoolAttr(false));
+      plan->setAttr("has_inline_constraints", builder.getBoolAttr(true));
+      sim::mark<sim::metadata::Randomize>(plan);
+      sim::mark<sim::metadata::RandomizeScope>(plan);
+      sim::set<sim::metadata::RandomElementPlanContainer>(
+          plan, sim::RandomContainerAttr::get(
+                    context, container->field, container->type,
+                    container->elementType, container->elementWidth,
+                    container->modeIndex, false, {}));
+      sim::set<sim::metadata::RandomElementPlanDimensions>(
+          plan, builder.getArrayAttr(dimensions));
+      auto target = sim::RandomPropertyAttr::get(
+          context, {}, builder.getStringAttr(getHierarchyName(size.source)), {},
+          container->elementType, *width, 0, isSignedSemanticType(element),
+          false, std::nullopt, {}, {}, {}, {}, std::nullopt, std::nullopt, {},
+          randomDomains(domains), {});
+      auto empty = builder.getArrayAttr({});
+      sim::set<sim::metadata::RandomProperties>(plan,
+                                                builder.getArrayAttr({target}));
+      sim::set<sim::metadata::RandomContainerProperties>(plan, empty);
+      sim::set<sim::metadata::RandomNestedConstraintModes>(plan, empty);
+      sim::set<sim::metadata::RandomNestedHooks>(plan, empty);
+      sim::set<sim::metadata::RandomRecursiveAliasGuards>(plan, empty);
+      sim::set<sim::metadata::RandomTotalWidth>(
+          plan, builder.getI64IntegerAttr(*width));
+      sim::set<sim::metadata::RandomConstraintCount>(
+          plan, builder.getI32IntegerAttr(constraintGroups.size()));
+      call->getRegion(0).front().push_back(plan);
+      containerProperties.erase(container);
+      return true;
+    };
     for (unsigned sizeIndex = 0, sizeCount = properties.size();
          sizeIndex != sizeCount; ++sizeIndex) {
       if (!properties[sizeIndex].isContainerSize ||
@@ -9565,6 +9751,11 @@ void TalosSimPreparePass::runOnOperation() {
       // extent. Lowering randomizes those elements through its member path.
       if (elementReferences.empty() && (!size.storagePath || !sizeCall))
         continue;
+      if (!sizeCall && extractRuntimeElementPlan(size, elementReferences)) {
+        properties[sizeIndex].sizeConstraintMask = 0;
+        properties[sizeIndex].hasUnconditionalSizeConstraint = false;
+        continue;
+      }
       Location location = getSemanticLocation(
           elementReferences.empty() ? size.source : elementReferences.front());
       // size() is never negative, so it keeps its value through any

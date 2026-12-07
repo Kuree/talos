@@ -37,8 +37,22 @@ using namespace mlir;
 namespace talos::simlowering {
 FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                               Value receiverOverride) {
+  return lowerRandomize(op, receiverOverride, nullptr);
+}
+
+FailureOr<Value>
+UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
+                             Value receiverOverride,
+                             const RandomElementBindings *elementBindings) {
   Location location = getSemanticLocation(op);
   SmallVector<Operation *> children = getChildren(op);
+  SmallVector<semantic::SVCallExpressionOp> elementPlans;
+  llvm::erase_if(children, [&](Operation *child) {
+    if (!sim::has<sim::metadata::RandomElementPlanContainer>(child))
+      return false;
+    elementPlans.push_back(cast<semantic::SVCallExpressionOp>(child));
+    return true;
+  });
   if (!receiverOverride &&
       sim::has<sim::metadata::RandomizeHelperReceiver>(op)) {
     Block &entry = function.getBody().front();
@@ -753,7 +767,8 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       reference = sim::SimClassFieldRefOp::create(builder, location,
                                                   referenceType, owner, field);
     } else {
-      reference = lvalues.lookup(referencePath.getValue());
+      reference = elementBindings ? elementBindings->destination
+                                  : lvalues.lookup(referencePath.getValue());
       Type referencedType = storagePath         ? storageType
                             : isContainerSize   ? containerSize.getType()
                             : containerElements ? containerElements.getType()
@@ -801,7 +816,7 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
               builder.getI64IntegerAttr(*elementModeStorage));
       }
     }
-    if (referencePath &&
+    if (referencePath && !elementBindings &&
         !sim::has<sim::metadata::RandomizeExplicitProperties>(op) &&
         !randomModeStorage) {
       emitError(location)
@@ -1172,7 +1187,14 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   Value increment;
   Value mode;
   Value constraintMode;
-  if (scopeRandomize) {
+  if (elementBindings) {
+    stateReference = elementBindings->stateReference;
+    state =
+        sim::SimManagedLoadOp::create(builder, location, i64, stateReference);
+    increment = elementBindings->increment;
+    mode = elementBindings->propertyMode;
+    constraintMode = elementBindings->constraintMode;
+  } else if (scopeRandomize) {
     // IEEE 1800-2017 18.12 and 18.14: scope randomization belongs to the
     // calling process's random stream, the same stream used by $urandom and
     // process random-state methods. Keep the opaque increment unchanged while
@@ -1235,14 +1257,14 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   }
 
   auto loadRandomState = [&]() -> Value {
-    if (scopeRandomize)
+    if (scopeRandomize && !elementBindings)
       return sim::SimRandomStateOp::create(builder, location, randomContext)
           .getState();
     return sim::SimManagedLoadOp::create(builder, location, i64,
                                          stateReference);
   };
   auto storeRandomState = [&](Value nextState) {
-    if (scopeRandomize) {
+    if (scopeRandomize && !elementBindings) {
       sim::SimRandomSetStateOp::create(builder, location, randomContext,
                                        nextState, increment);
       return;
@@ -1817,6 +1839,136 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   Value allConstraintsEnabled =
       arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
                             relevantConstraintMode, constant64(0));
+
+  struct RuntimeElementWriteback {
+    Value original;
+    Value staged;
+    Value count;
+    Value enabled;
+  };
+  SmallVector<RuntimeElementWriteback> elementWritebacks;
+  Block *elementFailure = elementPlans.empty() ? nullptr : addBlock();
+
+  // These loops run a single, statically compiled element plan over the live
+  // indices. A separate unpublished container holds every selected element
+  // until the ordinary class constraints have also succeeded.
+  auto forEachRuntimeIndex =
+      [&](Value count,
+          function_ref<LogicalResult(Value)> visit) -> LogicalResult {
+    Block *header = addBlock();
+    Block *body = addBlock();
+    Block *exit = addBlock();
+    Value index = header->addArgument(i64, location);
+    cf::BranchOp::create(builder, location, header, ValueRange{constant64(0)});
+    setCurrent(header);
+    Value more = arith::CmpIOp::create(builder, location,
+                                       arith::CmpIPredicate::ult, index, count);
+    cf::CondBranchOp::create(builder, location, more, body, ValueRange{}, exit,
+                             ValueRange{});
+    setCurrent(body);
+    if (failed(visit(index)))
+      return failure();
+    Value next = arith::AddIOp::create(builder, location, index, constant64(1));
+    cf::BranchOp::create(builder, location, header, ValueRange{next});
+    setCurrent(exit);
+    return success();
+  };
+
+  for (auto plan : elementPlans) {
+    auto target = sim::get<sim::metadata::RandomElementPlanContainer>(plan);
+    auto dimensions =
+        sim::get<sim::metadata::RandomElementPlanDimensions>(plan);
+    if (!target || !dimensions || !target.getField() || !stateReference ||
+        !isa<sim::DynamicArrayType, sim::QueueType>(target.getType()))
+      return emitError(location) << "invalid runtime-sized element plan";
+    Type containerType = target.getType();
+    Type elementType = target.getElementType();
+    Type fieldRef = sim::ManagedRefType::get(
+        function.getContext(), containerType, objectType.getClassName());
+    Value reference = sim::SimClassFieldRefOp::create(
+        builder, location, fieldRef, receiver, target.getField());
+    Value original = sim::SimManagedLoadOp::create(builder, location,
+                                                   containerType, reference);
+    Value count =
+        sim::SimContainerSizeOp::create(builder, location, i64, original);
+    Value staged = cloneSequentialValue(original, location);
+    Value disabled =
+        arith::AndIOp::create(builder, location, mode,
+                              constant64(uint64_t{1} << target.getModeIndex()));
+    if (checkerOnly)
+      disabled = constant64(1);
+    else if (sim::has<sim::metadata::RandomizeExplicitProperties>(op))
+      disabled = constant64(0);
+    Value enabled = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::eq, disabled, constant64(0));
+    Value rowMode = arith::SelectOp::create(builder, location, enabled,
+                                            constant64(0), constant64(1));
+    Type refType = sim::RefType::get(function.getContext(), elementType);
+    Value initial = createDefaultValue(builder, location, elementType);
+    if (!initial)
+      return failure();
+    Value destination =
+        sim::SimRefAllocOp::create(builder, location, refType, initial);
+
+    RandomElementBindings bindings{destination, stateReference, increment,
+                                   rowMode, relevantConstraintMode};
+    if (failed(forEachRuntimeIndex(count, [&](Value index) -> LogicalResult {
+          Value old = sim::SimContainerReadOp::create(
+              builder, location, elementType, original, index);
+          sim::SimRefStoreOp::create(builder, location, old, destination);
+          SmallVector<std::pair<StringRef, Value>> saved;
+          llvm::scope_exit restore([&] {
+            for (auto [path, binding] : llvm::reverse(saved)) {
+              if (binding)
+                values[path] = binding;
+              else
+                values.erase(path);
+            }
+          });
+          for (auto dimension : dimensions.getAsRange<DictionaryAttr>()) {
+            auto path =
+                dimension.getAs<StringAttr>(foreach_metadata::iteratorPath);
+            auto type =
+                dimension.getAs<TypeAttr>(foreach_metadata::iteratorType);
+            if (!path || !type)
+              return emitError(location)
+                     << "element plan has invalid iterator metadata";
+            FailureOr<Type> normalized =
+                normalizeSemanticType(type.getValue(), location, function);
+            if (failed(normalized))
+              return failure();
+            FailureOr<Value> key =
+                convert(index, *normalized, true, location, true);
+            if (failed(key))
+              return failure();
+            saved.push_back({path.getValue(), values.lookup(path.getValue())});
+            values[path.getValue()] = *key;
+          }
+          Value savedThis = thisObject;
+          auto restoreReceiver =
+              llvm::scope_exit([&] { thisObject = savedThis; });
+          thisObject = receiver;
+          FailureOr<Value> result = lowerRandomize(plan, {}, &bindings);
+          FailureOr<Value> valid = succeeded(result)
+                                       ? truthValue(*result, location)
+                                       : FailureOr<Value>(failure());
+          if (failed(valid))
+            return failure();
+          Block *stage = addBlock();
+          cf::CondBranchOp::create(builder, location, *valid, stage,
+                                   ValueRange{}, elementFailure, ValueRange{});
+          setCurrent(stage);
+          Value selected = sim::SimRefLoadOp::create(builder, location,
+                                                     elementType, destination);
+          sim::SimContainerWriteOp::create(builder, location, staged, index,
+                                           selected);
+          return success();
+        })))
+      return failure();
+    elementWritebacks.push_back({original, staged, count, enabled});
+  }
+  if (!elementPlans.empty())
+    state = loadRandomState();
 
   auto next32 = [&](Value &streamState) -> Value {
     Value old = streamState;
@@ -11420,7 +11572,7 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   Block *modeFallbackBlock = addBlock();
   Block *commit = addBlock();
   Block *postBlock = addBlock();
-  Block *failedBlock = addBlock();
+  Block *failedBlock = elementFailure ? elementFailure : addBlock();
   Block *done = addBlock();
   Block *foreachRankEntry =
       useForeachRankSampler && !checkerOnly ? addBlock() : nullptr;
@@ -13390,6 +13542,28 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   cf::BranchOp::create(builder, location, postBlock);
 
   setCurrent(postBlock);
+  for (const RuntimeElementWriteback &writeback : elementWritebacks) {
+    Block *publish = addBlock();
+    Block *next = addBlock();
+    cf::CondBranchOp::create(builder, location, writeback.enabled, publish,
+                             ValueRange{}, next, ValueRange{});
+    setCurrent(publish);
+    Type elementType =
+        TypeSwitch<Type, Type>(writeback.original.getType())
+            .Case<sim::DynamicArrayType, sim::QueueType>(
+                [](auto array) { return array.getElementType(); });
+    if (failed(forEachRuntimeIndex(writeback.count, [&](Value index) {
+          Value selected = sim::SimContainerReadOp::create(
+              builder, location, elementType, writeback.staged, index);
+          sim::SimContainerWriteOp::create(builder, location,
+                                           writeback.original, index, selected);
+          return success();
+        })))
+      return failure();
+    cf::BranchOp::create(builder, location, next);
+    setCurrent(next);
+  }
+
   if (failed(callHook(sim::get<sim::metadata::RandomPostHook>(op), receiver)))
     return failure();
   for (const NestedHookRuntime &runtime : nestedHookRuntimes) {

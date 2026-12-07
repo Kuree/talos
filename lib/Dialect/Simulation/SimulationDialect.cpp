@@ -648,6 +648,7 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::RandomArrayElementWidth, metadata::RandomArrayModeField,
       metadata::RandomConstraintBlock, metadata::RandomConstraintCount,
       metadata::RandomContainerProperties, metadata::RandomCycleKeyField,
+      metadata::RandomElementPlanContainer, metadata::RandomElementPlanDimensions,
       metadata::RandomCyclePositionField, metadata::RandomEvaluationError,
       metadata::RandomEvaluationInputs, metadata::RandomFixedConstraintModes,
       metadata::RandomFunctionCaseCondition,
@@ -1021,6 +1022,9 @@ static LogicalResult verifyDeclaredAttribute(Operation *operation,
   if (name == RandomContainerProperties::getNameStr() &&
       !allOf(llvm::IsaPred<RandomContainerAttr>))
     return error() << "must contain #simulation.random_container entries";
+  if (name == RandomElementPlanDimensions::getNameStr() &&
+      !allOf(llvm::IsaPred<DictionaryAttr>))
+    return error() << "must contain foreach dimension dictionaries";
   if (name == RandomStructMembers::getNameStr() &&
       !allOf(llvm::IsaPred<RandomStructMemberAttr>))
     return error() << "must contain #simulation.random_struct_member entries";

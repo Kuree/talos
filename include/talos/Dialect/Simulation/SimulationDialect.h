@@ -79,6 +79,10 @@ using RandomConstraintCount =
     TalosSimulationDialect::RandomConstraintCountAttrHelper;
 using RandomContainerProperties =
     TalosSimulationDialect::RandomContainerPropertiesAttrHelper;
+using RandomElementPlanContainer =
+    TalosSimulationDialect::RandomElementPlanContainerAttrHelper;
+using RandomElementPlanDimensions =
+    TalosSimulationDialect::RandomElementPlanDimensionsAttrHelper;
 using RandomCycleKeyField =
     TalosSimulationDialect::RandomCycleKeyFieldAttrHelper;
 using RandomCyclePositionField =

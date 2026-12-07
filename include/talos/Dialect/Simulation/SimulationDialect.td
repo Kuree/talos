@@ -737,7 +737,11 @@ def TalosSimulationDialect : Dialect {
     "::talos::sim::VPIObjectRefAttr":$vpi_definition_member,
     // Raw exact identifier of an unqualified source expression leaf. This is
     // not a hierarchical path or pre-escaped text; absence means unavailable.
-    "::mlir::StringAttr":$vpi_expression_identifier
+    "::mlir::StringAttr":$vpi_expression_identifier,
+    // A reusable element constraint plan for a container with a live size.
+    "::talos::sim::RandomContainerAttr":$random_element_plan_container,
+    // Foreach dimension dictionaries whose keys are bound to the current entry.
+    "::mlir::ArrayAttr":$random_element_plan_dimensions
   );
 }
 

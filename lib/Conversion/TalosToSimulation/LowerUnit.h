@@ -528,9 +528,22 @@ private:
   lowerAssociativeArrayMethod(semantic::SVCallExpressionOp op);
   ::mlir::FailureOr<::mlir::Value>
   lowerNewClass(semantic::SVNewClassExpressionOp op);
+  // The owning call runs the hooks and provides the element plan's stream
+  // and mode masks. Its candidate is written through a temporary reference.
+  struct RandomElementBindings {
+    ::mlir::Value destination;
+    ::mlir::Value stateReference;
+    ::mlir::Value increment;
+    ::mlir::Value propertyMode;
+    ::mlir::Value constraintMode;
+  };
   ::mlir::FailureOr<::mlir::Value>
   lowerRandomize(semantic::SVCallExpressionOp op,
                  ::mlir::Value receiverOverride = {});
+  ::mlir::FailureOr<::mlir::Value>
+  lowerRandomize(semantic::SVCallExpressionOp op,
+                 ::mlir::Value receiverOverride,
+                 const RandomElementBindings *elementBindings);
   ::mlir::FailureOr<::mlir::Value>
   lowerSystemCall(semantic::SVCallExpressionOp op);
   ::mlir::FailureOr<::mlir::Value>

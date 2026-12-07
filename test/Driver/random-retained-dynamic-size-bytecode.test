@@ -1,0 +1,2 @@
+# RUN: talos --execution-tier=bytecode %S/random-retained-dynamic-size.sv -o %t
+# RUN: %t --seed=29 | FileCheck %S/random-retained-dynamic-size.sv
