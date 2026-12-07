@@ -579,6 +579,10 @@ SmallVector<uint8_t> serializeDesignDatabase(
       directNetPorts, directNetIdentityPorts;
   llvm::DenseMap<uint64_t, uint64_t> declaredPortNets;
   llvm::DenseMap<uint64_t, uint64_t> netIdentityBacking;
+  // Net identity records take stable IDs above the physical nets. Unnamed
+  // nets count too, though a database without statements leaves them out of
+  // netSources.
+  uint64_t netCount = 0;
   llvm::DenseMap<uint64_t, PortConnection> wholePortConnections;
   llvm::DenseSet<uint64_t> wholeStoragePortSources, wholeNetPortSources;
   for (Operation &operation : design.getBody().front()) {
@@ -711,6 +715,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
         storageSources[storage.getId()] =
             PortSource{{}, storage.getScopeId(), storage.getType()};
     } else if (auto net = dyn_cast<sim::SimNetDeclOp>(operation)) {
+      ++netCount;
       if (auto name = net.getHierarchicalName())
         netSources[net.getId()] =
             PortSource{*name, net.getScopeId(), net.getType()};
@@ -893,13 +898,17 @@ SmallVector<uint8_t> serializeDesignDatabase(
             source.getId().getValue().getZExtValue());
     } else if (auto identity =
                    dyn_cast<sim::SimVPINetIdentityDeclOp>(operation)) {
-      if (!includeStatements)
-        continue;
-      if (identity.getId() > UINT64_MAX - netSources.size()) {
+      // A net identity names a net of its own scope that port collapsing
+      // backed with another scope's net, such as an output port connected
+      // straight to the parent. A waveform dump lists it too: $dumpvars dumps
+      // every variable of a scope (21.7.1.2, lrm-2023.txt:45099-45100) and
+      // $dumpports every port (21.7.3.1, lrm-2023.txt:45758-45759). Without
+      // VPI only designs with a waveform database pay for these records.
+      if (identity.getId() > UINT64_MAX - netCount) {
         identity.emitOpError("stable VPI net identity ID cannot be encoded");
         return {};
       }
-      uint64_t stableID = netSources.size() + identity.getId();
+      uint64_t stableID = netCount + identity.getId();
       uint32_t caps = profile & kDatabaseProfileWrite ? 3u : 1u;
       if (auto port = directNetIdentityPorts.lookup(identity.getId()))
         caps = addPortMetadata(port, caps);
