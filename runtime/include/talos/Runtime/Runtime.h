@@ -1903,7 +1903,13 @@ enum {
   TALOS_RT_DESIGN_TYPE_FOUR_STATE = UINT32_C(1) << 0,
   TALOS_RT_DESIGN_TYPE_SIGNED = UINT32_C(1) << 1,
   TALOS_RT_DESIGN_TYPE_PACKED = UINT32_C(1) << 2,
-  TALOS_RT_DESIGN_TYPE_TAGGED = UINT32_C(1) << 3
+  TALOS_RT_DESIGN_TYPE_TAGGED = UINT32_C(1) << 3,
+  // A scalar whose source type is int or integer, or an enum based on one.
+  // A VCD file declares it as integer (IEEE 1800-2023 Table 21-11).
+  TALOS_RT_DESIGN_TYPE_SOURCE_INTEGER = UINT32_C(1) << 4,
+  // A scalar whose source type is time, or an enum based on it. A VCD file
+  // declares it as time.
+  TALOS_RT_DESIGN_TYPE_SOURCE_TIME = UINT32_C(1) << 5
 };
 
 typedef struct talos_rt_design_type_info_v1 {

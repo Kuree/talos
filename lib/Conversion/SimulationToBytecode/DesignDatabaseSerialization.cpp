@@ -5035,11 +5035,90 @@ SmallVector<uint8_t> serializeDesignDatabase(
     std::string name;
   };
   SmallVector<TypeRecord> types;
-  DenseMap<Type, uint32_t> typeIndices;
+  // IEEE 1800-2023 Table 21-11 (lrm-2023.txt:46303, 46338) dumps int, integer
+  // and an enum based on one as a VCD integer and time as time, though they
+  // lower to the physical type of a same-width vector. A scalar record keeps
+  // that source class as a flag. A signature mirrors the physical recursion
+  // of addType: a flag for a scalar, an array of child signatures (UnitAttr
+  // for none) for an aggregate, and null when no leaf has a class, so a type
+  // without one keeps a single record.
+  MLIRContext *signatureContext = design.getContext();
+  auto isScalarType = [](Type type) {
+    return isa<IntegerType, sim::LogicType>(type);
+  };
+  auto physicalChildren = [](Type type) {
+    SmallVector<Type> children;
+    ArrayAttr fields;
+    if (auto array = dyn_cast<sim::PackedArrayType>(type))
+      children.push_back(array.getElementType());
+    else if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+      children.push_back(array.getElementType());
+    else if (auto value = dyn_cast<sim::PackedStructType>(type))
+      fields = value.getFields();
+    else if (auto value = dyn_cast<sim::UnpackedStructType>(type))
+      fields = value.getFields();
+    else if (auto value = dyn_cast<sim::PackedUnionType>(type))
+      fields = value.getFields();
+    else if (auto value = dyn_cast<sim::UnpackedUnionType>(type))
+      fields = value.getFields();
+    if (fields)
+      for (Attribute field : fields)
+        if (auto attribute = dyn_cast<sim::FieldAttr>(field))
+          children.push_back(attribute.getType());
+    return children;
+  };
+  std::function<Attribute(Type, sim::VPITypeSemanticsAttr)> sourceSignature =
+      [&](Type type, sim::VPITypeSemanticsAttr semantic) -> Attribute {
+    if (!semantic)
+      return {};
+    auto flag = [&](uint32_t value) -> Attribute {
+      if (!isScalarType(type))
+        return {};
+      return IntegerAttr::get(IntegerType::get(signatureContext, 32), value);
+    };
+    ArrayAttr children = semantic.getChildren();
+    switch (semantic.getKind()) {
+    case sim::VPITypeKind::Int:
+    case sim::VPITypeKind::Integer:
+      return flag(TALOS_RT_DESIGN_TYPE_SOURCE_INTEGER);
+    case sim::VPITypeKind::Time:
+      return flag(TALOS_RT_DESIGN_TYPE_SOURCE_TIME);
+    case sim::VPITypeKind::Enum:
+      // The enum dumps as its base type (lrm-2023.txt:46338).
+      if (!isScalarType(type) || children.size() != 1)
+        return {};
+      return sourceSignature(type,
+                             dyn_cast<sim::VPITypeSemanticsAttr>(children[0]));
+    default:
+      break;
+    }
+    SmallVector<Type> childTypes = physicalChildren(type);
+    if (childTypes.empty() || childTypes.size() != children.size())
+      return {};
+    SmallVector<Attribute> signatures;
+    bool any = false;
+    for (auto [childType, child] : llvm::zip_equal(childTypes, children)) {
+      Attribute signature = sourceSignature(
+          childType, dyn_cast<sim::VPITypeSemanticsAttr>(child));
+      any |= static_cast<bool>(signature);
+      signatures.push_back(signature ? signature
+                                     : UnitAttr::get(signatureContext));
+    }
+    return any ? ArrayAttr::get(signatureContext, signatures) : Attribute();
+  };
+  auto childSignature = [](Attribute signature, size_t ordinal) -> Attribute {
+    auto signatures = dyn_cast_or_null<ArrayAttr>(signature);
+    if (!signatures || ordinal >= signatures.size() ||
+        isa<UnitAttr>(signatures[ordinal]))
+      return {};
+    return signatures[ordinal];
+  };
+  DenseMap<std::pair<Type, Attribute>, uint32_t> typeIndices;
   bool typeError = false;
-  std::function<std::optional<uint32_t>(Type)> addType =
-      [&](Type type) -> std::optional<uint32_t> {
-    if (auto found = typeIndices.find(type); found != typeIndices.end())
+  std::function<std::optional<uint32_t>(Type, Attribute)> addType =
+      [&](Type type, Attribute signature) -> std::optional<uint32_t> {
+    auto key = std::make_pair(type, signature);
+    if (auto found = typeIndices.find(key); found != typeIndices.end())
       return found->second;
     std::optional<uint32_t> width = simulationWidth(type);
     if (!width) {
@@ -5047,7 +5126,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
       return std::nullopt;
     }
     uint32_t index = types.size();
-    typeIndices[type] = index;
+    typeIndices[key] = index;
     types.emplace_back();
     TypeRecord &record = types[index];
     record.width = *width;
@@ -5055,6 +5134,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
     record.right = 0;
     if (containsLogic(type))
       record.flags |= 1;
+    if (auto sourceClass = dyn_cast_or_null<IntegerAttr>(signature))
+      record.flags |= static_cast<uint32_t>(sourceClass.getInt());
     if (auto integer = dyn_cast<IntegerType>(type)) {
       record.kind = 1;
       record.flags |= integer.isSigned() ? 2 : 0;
@@ -5086,7 +5167,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
       record.left = packed.getLeft();
       record.right = packed.getRight();
       record.name = "packed_array";
-      auto element = addType(packed.getElementType());
+      auto element =
+          addType(packed.getElementType(), childSignature(signature, 0));
       if (!element)
         return std::nullopt;
       types[index].element = *element;
@@ -5095,7 +5177,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
       record.left = unpacked.getLeft();
       record.right = unpacked.getRight();
       record.name = "unpacked_array";
-      auto element = addType(unpacked.getElementType());
+      auto element =
+          addType(unpacked.getElementType(), childSignature(signature, 0));
       if (!element)
         return std::nullopt;
       types[index].element = *element;
@@ -5147,7 +5230,8 @@ SmallVector<uint8_t> serializeDesignDatabase(
           typeError = true;
           return std::nullopt;
         }
-        auto element = addType(field.getType());
+        auto element =
+            addType(field.getType(), childSignature(signature, ordinal));
         if (!element)
           return std::nullopt;
         TypeRecord &child = types[types[index].firstChild + ordinal];
@@ -5166,9 +5250,46 @@ SmallVector<uint8_t> serializeDesignDatabase(
     }
     return index;
   };
+  // Only a waveform dump reads the source class, and it declares nets as
+  // wire, so only module storage takes the class of its semantic type. A port
+  // whose whole source is that storage must share its physical type, and so
+  // takes the storage's class. Class static storage must share the type of
+  // its class member, which keeps a single record like every other type. The
+  // VPI value layout below pairs the same semantic with the storage, so both
+  // reach one physical record. A storage layout continues through a mailbox
+  // handle to the mailbox's element records, which the mailbox typespec's
+  // layout binds as well. The typespec's layout therefore takes classes too:
+  // both derive each record from the same physical and semantic type, so they
+  // reach the same records, and an image whose legacy mailbox element table
+  // binds only the typespec's still reaches every record.
+  DenseMap<uint64_t, sim::SimStorageDeclOp> storageByID;
   for (const Record &object : objects)
-    if (object.type && !addType(object.type))
+    if (auto storage = dyn_cast_or_null<sim::SimStorageDeclOp>(object.identity))
+      storageByID[storage.getId()] = storage;
+  auto classedStorage = [&](sim::SimStorageDeclOp storage) {
+    return storage && !classStaticStorage.contains(storage.getId());
+  };
+  auto sourceClassSemantic =
+      [&](Operation *identity) -> sim::VPITypeSemanticsAttr {
+    auto storage = dyn_cast_or_null<sim::SimStorageDeclOp>(identity);
+    if (auto port = dyn_cast_or_null<sim::SimPortDeclOp>(identity))
+      if (!port.getSourceIsNet() && wholePortConnections.count(port.getId()))
+        storage = storageByID.lookup(port.getSourceId());
+    if (!classedStorage(storage))
       return {};
+    return storage.getVpiTypeAttr();
+  };
+  SmallVector<uint32_t> objectTypeIndices(objects.size(), UINT32_MAX);
+  for (auto [index, object] : llvm::enumerate(objects)) {
+    if (!object.type)
+      continue;
+    Attribute signature =
+        sourceSignature(object.type, sourceClassSemantic(object.identity));
+    std::optional<uint32_t> typeIndex = addType(object.type, signature);
+    if (!typeIndex)
+      return {};
+    objectTypeIndices[index] = *typeIndex;
+  }
   if (typeError)
     return {};
 
@@ -5664,6 +5785,11 @@ SmallVector<uint8_t> serializeDesignDatabase(
     using WorkItem = std::pair<Type, sim::VPITypeSemanticsAttr>;
     SmallVector<WorkItem> pending{{rootType, rootSemantic}};
     DenseMap<Attribute, Type> visited;
+    // A storage layout reaches the source-classed records of its object, and a
+    // mailbox typespec's layout the same records for the mailbox's elements.
+    bool sourceClasses =
+        classedStorage(dyn_cast<sim::SimStorageDeclOp>(owner)) ||
+        isa<sim::SimVPITypespecDeclOp>(owner);
     while (!pending.empty()) {
       auto [physical, semantic] = pending.pop_back_val();
       auto [found, inserted] = visited.try_emplace(semantic, physical);
@@ -5675,7 +5801,9 @@ SmallVector<uint8_t> serializeDesignDatabase(
         }
         continue;
       }
-      auto physicalIndex = addType(physical);
+      auto physicalIndex =
+          addType(physical, sourceClasses ? sourceSignature(physical, semantic)
+                                          : Attribute());
       auto semanticIndex = addSemanticType(semantic);
       if (!physicalIndex || !semanticIndex) {
         owner->emitError("value storage layout was not serialized");
@@ -5776,7 +5904,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
     });
     for (auto [index, descriptor] : llvm::enumerate(descriptors)) {
       auto semantic = addSemanticType(descriptor.getVpiType());
-      auto physical = addType(descriptor.getValueType());
+      auto physical = addType(descriptor.getValueType(), Attribute());
       if (!semantic || !physical || index > UINT32_MAX ||
           (index && descriptors[index - 1].getId() == descriptor.getId())) {
         descriptor.emitOpError("box type descriptor could not be serialized");
@@ -7675,7 +7803,7 @@ SmallVector<uint8_t> serializeDesignDatabase(
     writer.setName(stringOffset + intern(object.name));
     uint64_t width = 0;
     if (object.type) {
-      uint32_t typeIndex = typeIndices.lookup(object.type);
+      uint32_t typeIndex = objectTypeIndices[index];
       width = *simulationWidth(object.type);
       writer.setType(typeOffset + uint64_t{typeIndex} * TypeLayout.size);
     } else {

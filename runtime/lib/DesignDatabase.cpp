@@ -7068,8 +7068,16 @@ bool validateDatabaseImpl(const Database &database) {
         typeKind > TALOS_RT_DESIGN_TYPE_FIELD ||
         (flags &
          ~(TALOS_RT_DESIGN_TYPE_FOUR_STATE | TALOS_RT_DESIGN_TYPE_SIGNED |
-           TALOS_RT_DESIGN_TYPE_PACKED | TALOS_RT_DESIGN_TYPE_TAGGED)) != 0 ||
+           TALOS_RT_DESIGN_TYPE_PACKED | TALOS_RT_DESIGN_TYPE_TAGGED |
+           TALOS_RT_DESIGN_TYPE_SOURCE_INTEGER |
+           TALOS_RT_DESIGN_TYPE_SOURCE_TIME)) != 0 ||
         width == 0)
+      return false;
+    // Only a scalar has a source class, and at most one.
+    const uint32_t sourceClass = flags & (TALOS_RT_DESIGN_TYPE_SOURCE_INTEGER |
+                                          TALOS_RT_DESIGN_TYPE_SOURCE_TIME);
+    if (sourceClass != 0 && (typeKind != TALOS_RT_DESIGN_TYPE_SCALAR ||
+                             (sourceClass & (sourceClass - 1)) != 0))
       return false;
     bool hasElement = element != 0;
     bool hasChildren = firstChild != 0 || childCount != 0;

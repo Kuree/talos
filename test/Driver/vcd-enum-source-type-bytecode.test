@@ -1,0 +1,6 @@
+# The bytecode tier declares the same VCD types as the native tier in
+# vcd-enum-source-type.sv.
+# RUN: rm -rf %t && mkdir %t && talos -O1 --vpi=off \
+# RUN:   --execution-tier=bytecode %S/vcd-enum-source-type.sv -o %t/sim
+# RUN: cd %t && %t/sim
+# RUN: FileCheck %S/vcd-enum-source-type.sv < %t/waves.vcd
