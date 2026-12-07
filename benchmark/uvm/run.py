@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-"""Compile and execute the real-UVM smoke benchmark with Talos -O3."""
+"""Compile and execute a real-UVM benchmark design with Talos -O3."""
 
 from __future__ import annotations
 
@@ -17,7 +17,41 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TALOS = REPO_ROOT / "build/tools/driver/talos"
 DEFAULT_UVM = REPO_ROOT / "build/_deps/talos_uvm-src/src"
-SMOKE = Path(__file__).with_name("smoke.sv")
+HERE = Path(__file__).resolve().parent
+
+
+class Design:
+    def __init__(
+        self,
+        source: str,
+        top: str,
+        markers: tuple[str, ...],
+        flags: tuple[str, ...] = (),
+    ):
+        self.source = HERE / source
+        self.top = top
+        self.markers = markers
+        self.flags = flags
+
+
+# Each design self-checks; its run passes only with every marker in stdout.
+DESIGNS = {
+    # A registered test whose run phase waits 1ns: compile cost dominated.
+    "smoke": Design(
+        "smoke.sv",
+        "talos_uvm_smoke_top",
+        ("[TALOS_SMOKE] run_phase completed at 1ns",),
+    ),
+    # 10,000 sequence items through four agents: class-heavy run time.
+    "scale": Design(
+        "scale.sv",
+        "talos_uvm_scale_top",
+        ("RESULT scale components=22 hierarchy=90 agents=4 "
+         "transactions=10000 checksum=1274784",),
+        # The design's `timescale must also cover the UVM package.
+        ("--timescale=1ns/1ps",),
+    ),
+}
 
 
 def available_cpu_count() -> int:
@@ -38,6 +72,7 @@ def available_cpu_count() -> int:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--talos", type=Path, default=DEFAULT_TALOS)
+    parser.add_argument("--design", choices=tuple(DESIGNS), default="smoke")
     parser.add_argument("--uvm-root", type=Path, default=DEFAULT_UVM)
     parser.add_argument(
         "--execution-tier", choices=("bytecode", "native"), default="bytecode"
@@ -79,31 +114,34 @@ def main() -> int:
     compiler = args.talos.resolve()
     uvm_root = args.uvm_root.resolve()
     uvm_package = uvm_root / "uvm_pkg.sv"
-    for required in (compiler, uvm_package, SMOKE):
+    design = DESIGNS[args.design]
+    for required in (compiler, uvm_package, design.source):
         if not required.is_file():
             print(f"error: required file does not exist: {required}", file=sys.stderr)
             return 2
 
     with tempfile.TemporaryDirectory(prefix="talos-uvm-bench-") as directory:
-        binary = Path(directory) / "uvm-smoke"
+        binary = Path(directory) / f"uvm-{args.design}"
         command = [
             str(compiler),
             str(uvm_package),
-            str(SMOKE),
+            str(design.source),
             "-I",
             str(uvm_root),
             "-D",
             "UVM_NO_DPI",
-            "--top=talos_uvm_smoke_top",
+            f"--top={design.top}",
             "--std=1800-2017",
             "-O3",
             f"--execution-tier={args.execution_tier}",
             f"--compile-threads={args.compile_threads}",
+            *design.flags,
         ]
         if args.lto:
             command.append("-flto")
         command.extend(("-o", str(binary)))
 
+        print(f"design={args.design}")
         print(f"compiler={compiler}")
         print(f"uvm_root={uvm_root}")
         print(f"execution_tier={args.execution_tier}")
@@ -145,7 +183,7 @@ def main() -> int:
         sys.stderr.write(simulated.stderr)
         passed = (
             simulated.returncode == 0
-            and "[TALOS_SMOKE] run_phase completed at 1ns" in simulated.stdout
+            and all(marker in simulated.stdout for marker in design.markers)
             and "UVM_ERROR :    0" in simulated.stdout
             and "UVM_FATAL :    0" in simulated.stdout
         )

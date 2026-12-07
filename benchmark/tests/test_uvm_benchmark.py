@@ -36,6 +36,20 @@ class UvmBenchmarkTest(unittest.TestCase):
 
         self.assertEqual(args.compile_threads, 3)
 
+    def test_design_defaults_to_smoke(self):
+        self.assertEqual(uvm_benchmark.parse_args([]).design, "smoke")
+
+    def test_every_design_names_an_existing_source(self):
+        for name, design in uvm_benchmark.DESIGNS.items():
+            with self.subTest(design=name):
+                self.assertTrue(design.source.is_file())
+                self.assertIn(f"module {design.top};",
+                              design.source.read_text())
+
+    def test_unknown_design_is_rejected(self):
+        with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            uvm_benchmark.parse_args(["--design", "absent"])
+
     def test_nonpositive_compile_thread_budget_is_rejected(self):
         args = uvm_benchmark.argparse.Namespace(compile_threads=0)
         with (
