@@ -1,0 +1,8 @@
+# The bytecode tier assigns the same %s text to unpacked byte arrays, with the
+# same bounded-queue warnings and dynamic-format errors, as the native tier in
+# scan-byte-array-destination.sv.
+# RUN: talos -O0 --vpi=off --execution-tier=bytecode %S/scan-byte-array-destination.sv -o %t
+# RUN: %t +OUT=%t.data 2> %t.err | FileCheck %S/scan-byte-array-destination.sv
+# RUN: FileCheck %S/scan-byte-array-destination.sv --check-prefix=WARN < %t.err
+# RUN: not --status=2 %t +OUT=%t.data +dynamic_c 2>&1 | FileCheck %S/scan-byte-array-destination.sv --check-prefix=DYNAMIC
+# RUN: not --status=2 %t +OUT=%t.data +dynamic_d 2>&1 | FileCheck %S/scan-byte-array-destination.sv --check-prefix=DYNAMIC-D

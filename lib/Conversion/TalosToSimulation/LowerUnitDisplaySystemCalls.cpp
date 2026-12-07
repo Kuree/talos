@@ -1217,7 +1217,8 @@ FailureOr<Value> UnitLowering::lowerFormattedResult(Value text,
     return convert(text, destinationType, false, location);
 
   // A dynamic array or queue takes the size of the text, except that a
-  // bounded queue keeps only its first bound + 1 characters (7.10.5).
+  // bounded queue keeps only its first bound + 1 characters and warns when it
+  // discards the rest (7.10.5, lrm-2023.txt:10789-10791).
   auto queue = dyn_cast<sim::QueueType>(destinationType);
   Type element =
       queue ? queue.getElementType()
@@ -1229,12 +1230,22 @@ FailureOr<Value> UnitLowering::lowerFormattedResult(Value text,
   Value zero = arith::ConstantOp::create(builder, location, i64,
                                          builder.getI64IntegerAttr(0));
   Value size = sim::SimStringLengthOp::create(builder, location, i64, text);
-  if (queue && queue.getBound())
-    size = arith::MinUIOp::create(
-        builder, location, size,
-        arith::ConstantOp::create(
-            builder, location, i64,
-            builder.getI64IntegerAttr(queue.getBound() + 1)));
+  if (queue && queue.getBound()) {
+    Value capacity = arith::ConstantOp::create(
+        builder, location, i64,
+        builder.getI64IntegerAttr(queue.getBound() + 1));
+    Value excess = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::ugt, size, capacity);
+    Block *warn = addBlock();
+    Block *kept = addBlock();
+    cf::CondBranchOp::create(builder, location, excess, warn, ValueRange{},
+                             kept, ValueRange{});
+    setCurrent(warn);
+    emitRuntimeWarning(location, "bounded queue assignment discarded elements");
+    cf::BranchOp::create(builder, location, kept);
+    setCurrent(kept);
+    size = arith::MinUIOp::create(builder, location, size, capacity);
+  }
   // A queue starts empty and grows by insertion.
   Value container = sim::SimContainerCreateOp::create(
       builder, location, destinationType, queue ? zero : size,

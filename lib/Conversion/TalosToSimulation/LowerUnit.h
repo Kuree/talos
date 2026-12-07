@@ -597,8 +597,9 @@ private:
   /// renders in one pass.
   ::mlir::FailureOr<::mlir::Value>
   lowerByteContainerString(::mlir::Value container, ::mlir::Location location);
-  /// Convert formatted text to an $sformat or $swrite destination of type
-  /// `destinationType` by string literal assignment rules (5.9).
+  /// Convert text to an $sformat or $swrite destination, or to a %s scan
+  /// destination, of type `destinationType` by string literal assignment
+  /// rules (5.9).
   ::mlir::FailureOr<::mlir::Value>
   lowerFormattedResult(::mlir::Value text, ::mlir::Type destinationType,
                        ::mlir::Location location);

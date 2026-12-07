@@ -226,6 +226,19 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
       return failure();
     return convert(value, *type, true, location);
   };
+  // IEEE 1800-2023 21.3.4.3 (lrm-2023.txt:44284-44285) lets %s read into an
+  // unpacked array of byte. Like an $swrite destination, it takes the text by
+  // the string literal assignment rules (5.9, lrm-2023.txt:4679). %c is an
+  // integer specifier, which an unpacked aggregate cannot take
+  // (lrm-2023.txt:44174-44178), so only %s and %m reach that rule.
+  auto convertScanned = [&](Value parsed, Type destinationType, bool text,
+                            bool numeric, Location where) -> FailureOr<Value> {
+    if (parsed.getType() == destinationType)
+      return parsed;
+    if (text && isByteArrayType(destinationType))
+      return lowerFormattedResult(parsed, destinationType, where);
+    return convert(parsed, destinationType, numeric, where);
+  };
 
   if (children.size() < 2) {
     emitError(location) << name << " requires a source and a format string";
@@ -366,6 +379,7 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
       CapturedLValue captured;
       bool packed;
       bool string;
+      bool byteArray;
       bool real;
       uint64_t allowed;
       std::optional<unsigned> packedWidth;
@@ -396,6 +410,7 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
       bool packed =
           static_cast<bool>(sim::getPackedScalarType(destinationType));
       bool string = isa<sim::StringType>(destinationType);
+      bool byteArray = isByteArrayType(destinationType);
       bool real = isa<FloatType>(destinationType);
       std::optional<uint64_t> rawTwoStateBytes =
           rawScanByteSize(destinationType, false);
@@ -406,6 +421,10 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
         allowed = maskFor("bodhxefgscmtvuz");
       else if (string)
         allowed = maskFor("scm");
+      else if (byteArray)
+        // The integer specifiers, %c included, exclude unpacked aggregates
+        // (21.3.4.3, lrm-2023.txt:44174-44178).
+        allowed = maskFor("sm");
       else if (real)
         allowed = maskFor("efgt");
       else if (rawTwoStateBytes && rawFourStateBytes)
@@ -414,15 +433,15 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
         emitError(getSemanticLocation(actual))
             << name
             << " dynamic-format destination must be packed, real, "
-               "string, or a recursively integral unpacked "
-               "struct/union";
+               "string, an unpacked array of byte, or a recursively "
+               "integral unpacked struct/union";
         return failure();
       }
       std::optional<unsigned> packedWidth =
           packed ? sim::getPackedWidth(destinationType) : std::nullopt;
       if (packed && (!packedWidth || *packedWidth == 0))
         return failure();
-      if ((packed || string) && !hierarchy) {
+      if ((packed || string || byteArray) && !hierarchy) {
         emitError(location)
             << name << " dynamic %m conversion has no elaborated scope";
         return failure();
@@ -432,9 +451,10 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
             << name << " dynamic %t conversion has no frozen time scale";
         return failure();
       }
-      destinations.push_back(
-          {std::move(*captured), packed, string, real, allowed, packedWidth,
-           rawTwoStateBytes.value_or(0), rawFourStateBytes.value_or(0)});
+      destinations.push_back({std::move(*captured), packed, string, byteArray,
+                              real, allowed, packedWidth,
+                              rawTwoStateBytes.value_or(0),
+                              rawFourStateBytes.value_or(0)});
     }
 
     // Validate the complete cached plan and destination shape before the
@@ -474,6 +494,7 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
       Type destinationType = captured.type;
       bool packed = destination.packed;
       bool string = destination.string;
+      bool byteArray = destination.byteArray;
       bool real = destination.real;
       uint64_t allowed = destination.allowed;
       std::optional<unsigned> packedWidth = destination.packedWidth;
@@ -563,10 +584,9 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
               static_cast<sim::Radix>(radix));
           numeric = true;
         }
-        FailureOr<Value> converted =
-            parsed.getType() == destinationType
-                ? FailureOr<Value>(parsed)
-                : convert(parsed, destinationType, numeric, location);
+        // The plan admits only %s and %m for a byte array (see allowed).
+        FailureOr<Value> converted = convertScanned(
+            parsed, destinationType, radix == kTextRadix, numeric, location);
         if (failed(converted))
           return failure();
         if (failed(writeCapturedLValue(captured, *converted, false, false,
@@ -575,7 +595,7 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
         cf::BranchOp::create(builder, location, resume);
         return success();
       };
-      if (string || packed) {
+      if (string || byteArray || packed) {
         if (failed(addConversion(TALOS_RT_SCAN_DYNAMIC_TEXT, kTextRadix, false,
                                  false)) ||
             failed(addConversion(TALOS_RT_SCAN_DYNAMIC_HIERARCHY, kTextRadix,
@@ -759,6 +779,21 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
         return failure();
       }
       destination = std::move(*captured);
+    }
+    // IEEE 1800-2023 21.3.4.3 (lrm-2023.txt:44174-44178): the integer
+    // specifiers shall not read into an unpacked aggregate. A real or string
+    // destination keeps the diagnostics below. %u and %z still read raw bits
+    // into an unpacked struct or union, a Talos extension that predates this
+    // check (scan-binary.sv).
+    if (destination &&
+        StringRef("bBoOdDhHxXcC").contains(conversion.specifier) &&
+        isa<sim::UnpackedArrayType, sim::DynamicArrayType, sim::QueueType,
+            sim::AssocArrayType, sim::UnpackedStructType,
+            sim::UnpackedUnionType>(destination->type)) {
+      emitError(location) << name << " %" << conversion.specifier
+                          << " destination is an unpacked aggregate; an "
+                             "integer specifier shall not read into one";
+      return failure();
     }
 
     unsigned rawWidth = 0;
@@ -1017,19 +1052,19 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
             sim::LogicType::get(function.getContext(), *width), field,
             static_cast<sim::Radix>(radix));
       }
-      FailureOr<Value> value =
-          parsed.getType() == destination->type
-              ? FailureOr<Value>(parsed)
-              : convert(parsed, destination->type, raw || radix != kTextRadix,
-                        location);
-      if (failed(value))
-        return failure();
-
       Block *store = addBlock();
       Block *resume = addBlock();
       cf::CondBranchOp::create(builder, location, live, store, ValueRange{},
                                resume, ValueRange{});
       setCurrent(store);
+      // Only a matched field is converted: a byte-array destination builds
+      // its value, and a bounded queue may warn (7.10.5).
+      bool text = StringRef("sSmM").contains(conversion.specifier);
+      FailureOr<Value> value =
+          convertScanned(parsed, destination->type, text,
+                         raw || radix != kTextRadix, location);
+      if (failed(value))
+        return failure();
       if (failed(writeCapturedLValue(*destination, *value, false, false,
                                      location)))
         return failure();
