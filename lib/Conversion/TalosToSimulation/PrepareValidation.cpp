@@ -794,17 +794,6 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
         return;
       }
     }
-    // The checker port grammar admits input and output (LRM 32879–32881).
-    if (auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(op);
-        formal &&
-        isa<semantic::SVCheckerInstanceBodySymbolOp>(formal->getParentOp()) &&
-        formal.getDirection() != semantic::SVArgumentDirection::In &&
-        formal.getDirection() != semantic::SVArgumentDirection::Out) {
-      emitError(getSemanticLocation(op))
-          << "checker formal arguments require input or output direction";
-      invalid = true;
-      return;
-    }
     if (isa<semantic::SVTimingPathSymbolOp>(op)) {
       if (!op->hasAttr("talos.simple_timing_path")) {
         emitError(getSemanticLocation(op))

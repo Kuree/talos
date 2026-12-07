@@ -32,7 +32,8 @@ module top;
   output_check net_monitor(clk, data + 2, net_flag, net_status);
   reactive_reader reader();
   initial if (enabled) begin
-    output_check procedural_monitor(clk, data + 1, procedural_flag, procedural_status);
+    output_check procedural_monitor(clk, data + 1, procedural_flag,
+                                    procedural_status);
   end
 
   always @(posedge clk) begin
