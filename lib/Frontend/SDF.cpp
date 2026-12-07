@@ -30,6 +30,8 @@
 #include "slang/text/CharInfo.h"
 #include "slang/text/SourceManager.h"
 
+#include "llvm/ADT/APInt.h"
+#include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -38,6 +40,7 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cctype>
 #include <cstdint>
 #include <functional>
@@ -338,7 +341,7 @@ static std::optional<unsigned> powerOfTenOrder(uint64_t value) {
   return value == 1 ? std::optional<unsigned>(order) : std::nullopt;
 }
 
-static int64_t addDecimalOrder(int64_t exponent, int adjustment) {
+static int64_t addDecimalOrder(int64_t exponent, int64_t adjustment) {
   if (adjustment > 0 &&
       exponent > std::numeric_limits<int64_t>::max() - adjustment)
     return std::numeric_limits<int64_t>::max();
@@ -346,6 +349,23 @@ static int64_t addDecimalOrder(int64_t exponent, int adjustment) {
       exponent < std::numeric_limits<int64_t>::min() - adjustment)
     return std::numeric_limits<int64_t>::min();
   return exponent + adjustment;
+}
+
+static ExactDecimal multiplyDecimal(const ExactDecimal &value,
+                                    const ExactDecimal &factor) {
+  if (value.significand == "0" || factor.significand == "0")
+    return {};
+  bool negative = value.negative != factor.negative;
+  int64_t exponent = addDecimalOrder(value.exponent10, factor.exponent10);
+  if (factor.significand == "1")
+    return {negative, value.significand, exponent};
+  // Four bits per decimal digit are sufficient for the product.
+  unsigned width = 4 * (value.significand.size() + factor.significand.size());
+  APInt product = APInt(width, value.significand, 10) *
+                  APInt(width, factor.significand, 10);
+  SmallString<32> digits;
+  product.toString(digits, 10, /*Signed=*/false);
+  return {negative, digits.str().str(), exponent};
 }
 
 static std::optional<uint64_t> parseBoundedDecimal(StringRef digits,
@@ -885,10 +905,16 @@ constantOptionalString(const slang::ast::CallExpression &call, size_t index) {
 
 enum class SDFMTMSelection { Minimum, Typical, Maximum, ToolControl };
 
+struct SDFScaleFactors {
+  std::array<std::optional<ExactDecimal>, 3> byCorner;
+  std::optional<SDFMTMSelection> source;
+};
+
 static std::optional<SDFMTMSelection>
 annotationMTMSelection(const slang::ast::CallExpression &call,
                        const slang::SourceManager &sourceManager,
-                       std::optional<std::string> &logFilename) {
+                       std::optional<std::string> &logFilename,
+                       SDFScaleFactors &scaling) {
   OptionalStringArgument config = constantOptionalString(call, 2);
   OptionalStringArgument log = constantOptionalString(call, 3);
   OptionalStringArgument mtm = constantOptionalString(call, 4);
@@ -906,12 +932,44 @@ annotationMTMSelection(const slang::ast::CallExpression &call,
                    "config_file argument");
     return std::nullopt;
   }
-  if ((factors.value && !factors.value->empty()) ||
-      (scale.value && !scale.value->empty())) {
-    callDiagnostic(sourceManager, call, "error",
-                   "static $sdf_annotate does not support scale_factors or "
-                   "scale_type arguments");
-    return std::nullopt;
+  // IEEE 1800-2023 32.9 and Table 32-6 (lrm-2023.txt:61531–61538,
+  // 61555–61565): each destination corner has its own scale factor and
+  // scale_type can supply the same source corner for all three.
+  if (factors.value && !factors.value->empty()) {
+    SmallVector<StringRef, 3> values;
+    StringRef(*factors.value).split(values, ':');
+    if (values.size() == scaling.byCorner.size())
+      for (auto [index, value] : llvm::enumerate(values))
+        scaling.byCorner[index] = parseDecimal(value);
+    if (llvm::any_of(scaling.byCorner,
+                     [](const auto &factor) { return !factor; })) {
+      callDiagnostic(sourceManager, call, "error",
+                     "invalid $sdf_annotate scale_factors; expected three "
+                     "decimals separated by colons");
+      return std::nullopt;
+    }
+    // Keep the sign of each SDF timing value when changing its magnitude.
+    if (llvm::any_of(scaling.byCorner, [](const auto &factor) {
+          return factor->negative && factor->significand != "0";
+        })) {
+      callDiagnostic(
+          sourceManager, call, "error",
+          "invalid $sdf_annotate scale_factors; factors must be nonnegative");
+      return std::nullopt;
+    }
+  }
+  if (scale.value && !scale.value->empty() && *scale.value != "FROM_MTM") {
+    scaling.source = StringSwitch<std::optional<SDFMTMSelection>>(*scale.value)
+                         .Case("FROM_MINIMUM", SDFMTMSelection::Minimum)
+                         .Case("FROM_TYPICAL", SDFMTMSelection::Typical)
+                         .Case("FROM_MAXIMUM", SDFMTMSelection::Maximum)
+                         .Default(std::nullopt);
+    if (!scaling.source) {
+      callDiagnostic(sourceManager, call, "error",
+                     "invalid $sdf_annotate scale_type; expected FROM_MTM, "
+                     "FROM_MINIMUM, FROM_TYPICAL, or FROM_MAXIMUM");
+      return std::nullopt;
+    }
   }
 
   if (log.value && !log.value->empty())
@@ -1152,12 +1210,19 @@ selectDecimal(const ParsedIOPath::DelayValue &value, SDFMTMSelection mtm) {
 static bool selectDelayValue(const ParsedIOPath::DelayValue &value,
                              SDFMTMSelection mtm, uint64_t sdfScaleFs,
                              uint64_t precisionFs,
+                             const SDFScaleFactors &scaling,
                              std::optional<int64_t> &out) {
-  const auto &selected = selectDecimal(value, mtm);
+  const auto &selected = selectDecimal(value, scaling.source.value_or(mtm));
   out.reset();
   if (!selected)
     return true;
-  out = roundDelay(*selected, sdfScaleFs, precisionFs);
+  auto corner = static_cast<unsigned>(mtm);
+  assert(corner < scaling.byCorner.size() &&
+         "SDF timing corner must be resolved");
+  const auto &factor = scaling.byCorner[corner];
+  out = factor ? roundDelay(multiplyDecimal(*selected, *factor), sdfScaleFs,
+                            precisionFs)
+               : roundDelay(*selected, sdfScaleFs, precisionFs);
   return out.has_value();
 }
 
@@ -1178,7 +1243,8 @@ static std::string freezePulsePercent(const ExactDecimal &value) {
 static void retainInactiveSDFFields(
     SDFAnnotationDatabase::DelayFields &update, size_t fieldCount,
     llvm::function_ref<const ParsedIOPath::DelayValue *(size_t)> sourceField,
-    SDFMTMSelection active, uint64_t scale, uint64_t precision) {
+    SDFMTMSelection active, uint64_t scale, uint64_t precision,
+    const SDFScaleFactors &scaling) {
   bool hasTriple = false;
   for (size_t slot = 0; slot != fieldCount; ++slot)
     if (const auto *value = sourceField(slot);
@@ -1186,7 +1252,9 @@ static void retainInactiveSDFFields(
       hasTriple = true;
       break;
     }
-  if (!hasTriple)
+  if (!hasTriple && llvm::none_of(scaling.byCorner, [](const auto &factor) {
+        return factor.has_value();
+      }))
     return;
   std::array<std::optional<SDFAnnotationDatabase::DelayVector>, 2> rounded;
   bool distinct = false;
@@ -1199,7 +1267,7 @@ static void retainInactiveSDFFields(
       const auto *value = sourceField(slot);
       std::optional<int64_t> field;
       if (value && !selectDelayValue(*value, SDFMTMSelection(corner), scale,
-                                     precision, field)) {
+                                     precision, scaling, field)) {
         bank.reset();
         break;
       }
@@ -1224,10 +1292,11 @@ static void retainInactiveSDFFields(
 static void retainInactiveSDFFields(SDFAnnotationDatabase::DelayFields &update,
                                     ArrayRef<ParsedIOPath::DelayValue> values,
                                     SDFMTMSelection active, uint64_t scale,
-                                    uint64_t precision) {
+                                    uint64_t precision,
+                                    const SDFScaleFactors &scaling) {
   retainInactiveSDFFields(
       update, values.size(), [&](size_t slot) { return &values[slot]; }, active,
-      scale, precision);
+      scale, precision, scaling);
 }
 
 /// IEEE 1800-2023 Table 32-2: the SystemVerilog check kind, the argument slot
@@ -2810,8 +2879,9 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
       continue;
     }
     std::optional<std::string> logFilename;
+    SDFScaleFactors scaling;
     std::optional<SDFMTMSelection> mtm =
-        annotationMTMSelection(*call, sourceManager, logFilename);
+        annotationMTMSelection(*call, sourceManager, logFilename, scaling);
     if (!mtm) {
       invalid = true;
       continue;
@@ -3067,13 +3137,13 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
               for (const auto &value : values) {
                 std::optional<int64_t> rounded;
                 if (!selectDelayValue(value, *mtm, sdf->timeScaleFs,
-                                      precisionFs, rounded))
+                                      precisionFs, scaling, rounded))
                   return false;
                 fields.delays.push_back(rounded);
               }
               if (followsTool && collectTimingCorners)
                 retainInactiveSDFFields(fields, values, *mtm, sdf->timeScaleFs,
-                                        precisionFs);
+                                        precisionFs, scaling);
               return true;
             };
             update.explicitPulseFields = annotation.pulseFields;
@@ -3120,7 +3190,8 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
         auto roundValue = [&](const ParsedIOPath::DelayValue &value,
                               unsigned line, unsigned column,
                               std::optional<int64_t> &out) {
-          if (selectDelayValue(value, *mtm, sdf->timeScaleFs, precisionFs, out))
+          if (selectDelayValue(value, *mtm, sdf->timeScaleFs, precisionFs,
+                               scaling, out))
             return true;
           errs() << *filename << ':' << line << ':' << column
                  << ": error: SDF delay is incompatible with target "
@@ -3212,7 +3283,7 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
             if (followsTool && collectTimingCorners)
               retainInactiveSDFFields(
                   update, fieldCount, [&](size_t slot) { return limits[slot]; },
-                  *mtm, sdf->timeScaleFs, precisionFs);
+                  *mtm, sdf->timeScaleFs, precisionFs, scaling);
             if (!update.inactive &&
                 llvm::none_of(update.delays,
                               [](auto value) { return value.has_value(); }))
@@ -3261,7 +3332,8 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
             update.delays.push_back(rounded);
             if (followsTool && collectTimingCorners)
               retainInactiveSDFFields(update, ArrayRef(&annotation.value, 1),
-                                      *mtm, sdf->timeScaleFs, precisionFs);
+                                      *mtm, sdf->timeScaleFs, precisionFs,
+                                      scaling);
             if (!rounded && !update.inactive)
               continue;
             if (matchedDelayUpdates == maxMatchedDelayUpdates) {
@@ -3412,7 +3484,7 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
               for (const auto &field : fields) {
                 std::optional<int64_t> rounded;
                 if (!selectDelayValue(field, *mtm, sdf->timeScaleFs,
-                                      precisionFs, rounded)) {
+                                      precisionFs, scaling, rounded)) {
                   valid = false;
                   break;
                 }
@@ -3420,7 +3492,7 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
               }
               if (followsTool && collectTimingCorners)
                 retainInactiveSDFFields(update, fields, *mtm, sdf->timeScaleFs,
-                                        precisionFs);
+                                        precisionFs, scaling);
             }
             if (!valid) {
               errs() << *filename << ':' << annotation.line << ':'
