@@ -4302,15 +4302,20 @@ def SimDumpPortsOp : SimOp<"dump.ports", [
     MemoryEffects<[MemRead<SimIOResource>, MemWrite<SimIOResource>,
                    MemRead<SimHeapResource>]>
 ]> {
-  let summary = "add one module's ports to a named EVCD session";
+  let summary = "one $dumpports call: open an EVCD session for its modules";
   let description = [{
-    `path` is the EVCD filename and `scope` is an elaborated module-instance
-    path. Calls naming the same file accumulate unique scopes. The runtime
-    starts every session at the end of the time slot containing its first
-    selection, independently of the ordinary VCD session.
+    `path` is the EVCD filename and each of `scopes` is an elaborated
+    module-instance path. One op is one $dumpports call. IEEE 1800-2023
+    21.7.3.1 requires every call to name its own file, the scopes of all
+    calls to be unique and all calls to execute at the same time; Talos
+    reads each rule as a run-time error. The runtime starts the session at
+    the end of the time slot that executed the call, independently of the
+    ordinary VCD session.
   }];
   let arguments = (ins SimContextType:$execution_context, SimStringType:$path,
-                       SimStringType:$scope, I32:$timescale_exponent);
+                       I32:$timescale_exponent,
+                       Variadic<SimStringType>:$scopes);
+  let hasVerifier = 1;
 }
 
 def SimDumpPortsControlOp : SimOp<"dump.ports_control", [

@@ -232,8 +232,8 @@ module attributes {
       %scale = arith.constant -9 : i32
       %zero = arith.constant 0 : i64
       %limit = arith.constant 4096 : i64
-      simulation.dump.ports %ctx, %path, %scope, %scale :
-          (!simulation.context, !simulation.string, !simulation.string, i32) -> ()
+      simulation.dump.ports %ctx, %path, %scale, %scope :
+          (!simulation.context, !simulation.string, i32, !simulation.string) -> ()
       simulation.dump.ports_control %ctx, %path, %zero <{action = 0 : i32}> :
           (!simulation.context, !simulation.string, i64) -> ()
       simulation.dump.ports_control %ctx, %empty, %zero <{action = 2 : i32}> :
@@ -246,7 +246,12 @@ module attributes {
 }
 
 // NATIVE-LABEL: llvm.func @dump
-// NATIVE: llvm.call @talos_rt_v1_dump_ports
+// NATIVE: %[[SCOPES:.*]] = llvm.alloca %{{.*}} x i64
+// The call's single scope is the first word of the array, with a count of one.
+// NATIVE: %[[SLOT:.*]] = llvm.getelementptr %[[SCOPES]][0]
+// NATIVE: llvm.store %{{.*}}, %[[SLOT]]
+// NATIVE: %[[COUNT:.*]] = llvm.mlir.constant(1 : i64) : i64
+// NATIVE: llvm.call @talos_rt_v1_dump_ports(%{{.*}}, %{{.*}}, %[[SCOPES]], %[[COUNT]], %{{.*}}) : (!llvm.ptr, i64, !llvm.ptr, i64, i32) -> i32
 // NATIVE: llvm.call @talos_rt_v1_dump_ports_control
 // NATIVE: llvm.call @talos_rt_v1_dump_ports_control
 // NATIVE: llvm.call @talos_rt_v1_dump_ports_control

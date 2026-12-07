@@ -1935,6 +1935,13 @@ LogicalResult SimStringConcatOp::verify() {
   return success();
 }
 
+LogicalResult SimDumpPortsOp::verify() {
+  // A $dumpports call without a scope list selects its calling module.
+  if (getScopes().empty())
+    return emitOpError("requires at least one scope");
+  return success();
+}
+
 static LogicalResult verifyStringRadix(Operation *operation, Radix radix) {
   if (!symbolizeRadix(static_cast<uint32_t>(radix)))
     return operation->emitOpError("radix must be 2, 8, 10, or 16");

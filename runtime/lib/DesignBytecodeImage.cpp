@@ -894,9 +894,14 @@ bool validIntrinsic(const Image &image, const Function &function,
     return signature.flags <= 1 && site.inputCount == 0 &&
            site.outputCount == 0;
   case TALOS_RT_INTRINSIC_V1_DUMP_PORTS:
-    return signature.flags == 0 && site.inputCount == 3 &&
-           site.outputCount == 0 && string(input(0)) && string(input(1)) &&
-           twoStateBits(input(2), 32);
+    // The path, the timescale exponent, then the call's scopes.
+    if (signature.flags != 0 || site.inputCount < 3 || site.outputCount != 0 ||
+        !string(input(0)) || !twoStateBits(input(1), 32))
+      return false;
+    for (uint32_t index = 2; index != site.inputCount; ++index)
+      if (!string(input(index)))
+        return false;
+    return true;
   case TALOS_RT_INTRINSIC_V1_DUMP_PORTS_CONTROL:
     return signature.flags <= 4 && site.inputCount == 2 &&
            site.outputCount == 0 && string(input(0)) &&

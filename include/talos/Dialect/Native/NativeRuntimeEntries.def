@@ -678,7 +678,7 @@ TALOS_NATIVE_RUNTIME(DumpOpen, talos_rt_v1_dump_open, SIG(I32, Ptr, Ptr, I64),
 TALOS_NATIVE_RUNTIME(DumpOpenString, talos_rt_v1_dump_open_string,
                      SIG(I32, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(DumpPorts, talos_rt_v1_dump_ports,
-                     SIG(I32, Ptr, I64, I64, I32), None)
+                     SIG(I32, Ptr, I64, Ptr, I64, I32), None)
 TALOS_NATIVE_RUNTIME(DumpPortsControl, talos_rt_v1_dump_ports_control,
                      SIG(I32, Ptr, I64, I32, I64), None)
 TALOS_NATIVE_RUNTIME(DumpTimescale, talos_rt_v1_dump_timescale,

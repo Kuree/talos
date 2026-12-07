@@ -5485,12 +5485,17 @@ talos_rt_status talos_rt_v1_dump_flush(talos_rt_context *context);
 talos_rt_status talos_rt_v1_dump_close(talos_rt_context *context);
 
 // Extended VCD sessions are independent of the ordinary VCD session and are
-// keyed by filename. Repeated selections for one file accumulate module
-// scopes. An empty control path targets all sessions; an unknown nonempty path
-// is ignored. Actions are 0=off, 1=on, 2=checkpoint, 3=flush, and 4=limit.
+// keyed by filename. One dump_ports call is one $dumpports call: it opens the
+// session for `path` with its `scope_count` module scopes. A file an earlier
+// call named, a scope that any call already selected, or a call at a later
+// time than the first is an error (Talos's reading of IEEE 1800-2023
+// 21.7.3.1).
+// An empty control path targets all sessions; an unknown nonempty path is
+// ignored. Actions are 0=off, 1=on, 2=checkpoint, 3=flush, and 4=limit.
 talos_rt_status talos_rt_v1_dump_ports(talos_rt_context *context,
                                        talos_rt_string_v1 path,
-                                       talos_rt_string_v1 scope,
+                                       const talos_rt_string_span_v1 *scopes,
+                                       uint64_t scope_count,
                                        int32_t timescale_exponent);
 talos_rt_status talos_rt_v1_dump_ports_control(talos_rt_context *context,
                                                talos_rt_string_v1 path,

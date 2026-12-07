@@ -479,16 +479,29 @@ public:
   LogicalResult
   matchAndRewrite(sim::SimDumpPortsOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
+    // The call's scopes reach the runtime as one array of string words.
+    Type i64 = rewriter.getI64Type();
+    Value scopes =
+        entryAlloca(rewriter, op.getLoc(), i64, adaptor.getScopes().size(), 8);
+    for (auto [index, scope] : llvm::enumerate(adaptor.getScopes())) {
+      if (scope.size() != 1)
+        return failure();
+      Value slot =
+          byteGEP(rewriter, op.getLoc(), scopes, index * sizeof(uint64_t));
+      LLVM::StoreOp::create(rewriter, op.getLoc(), scope.front(), slot, 8);
+    }
+    Value count =
+        llvmConstant(rewriter, op.getLoc(), i64, adaptor.getScopes().size());
     auto [context, lane] = managedContextAndLane(rewriter, op.getLoc());
     (void)lane;
-    Value status = LLVM::CallOp::create(
-                       rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
-                       getNativeRuntimeCallee(rewriter.getContext(),
-                                              NativeRuntimeEntry::DumpPorts),
-                       ValueRange{context, adaptor.getPath().front(),
-                                  adaptor.getScope().front(),
-                                  adaptor.getTimescaleExponent().front()})
-                       .getResult();
+    Value status =
+        LLVM::CallOp::create(
+            rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
+            getNativeRuntimeCallee(rewriter.getContext(),
+                                   NativeRuntimeEntry::DumpPorts),
+            ValueRange{context, adaptor.getPath().front(), scopes, count,
+                       adaptor.getTimescaleExponent().front()})
+            .getResult();
     reportManagedStatus(rewriter, op.getLoc(), context, status);
     rewriter.eraseOp(op);
     return success();

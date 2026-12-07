@@ -445,6 +445,8 @@ struct VCDTraceState {
 
 struct EVCDTraceState {
   std::vector<std::unique_ptr<EVCDSession>> sessions;
+  // The scope records that every $dumpports call so far selected.
+  std::unordered_set<uint64_t> selectedScopes;
 };
 
 namespace {
@@ -3084,77 +3086,94 @@ extern "C" talos_rt_status talos_rt_v1_dump_close(talos_rt_context *context) {
   TALOS_RT_CATCH_ALL { return TALOS_RT_IO_ERROR; }
 }
 
-extern "C" talos_rt_status talos_rt_v1_dump_ports(talos_rt_context *context,
-                                                  talos_rt_string_v1 pathValue,
-                                                  talos_rt_string_v1 scopeValue,
-                                                  int32_t timescaleExponent) {
-  if (!context || timescaleExponent > 2 || timescaleExponent < -15)
+extern "C" talos_rt_status
+talos_rt_v1_dump_ports(talos_rt_context *context, talos_rt_string_v1 pathValue,
+                       const talos_rt_string_span_v1 *scopeValues,
+                       uint64_t scopeCount, int32_t timescaleExponent) {
+  if (!context || !scopeValues || scopeCount == 0 || timescaleExponent > 2 ||
+      timescaleExponent < -15)
     return TALOS_RT_INVALID_ARGUMENT;
   char pathScratch[8] = {};
-  char scopeScratch[8] = {};
   const char *pathBytes = nullptr;
-  const char *scopeBytes = nullptr;
   uint64_t pathSize = 0;
-  uint64_t scopeSize = 0;
   talos_rt_status status =
       talos_rt_v1_string_view(pathValue, pathScratch, &pathBytes, &pathSize);
-  if (status != TALOS_RT_OK)
-    return status;
-  status = talos_rt_v1_string_view(scopeValue, scopeScratch, &scopeBytes,
-                                   &scopeSize);
-  if (status != TALOS_RT_OK || pathSize == 0 || scopeSize == 0)
+  if (status != TALOS_RT_OK || pathSize == 0)
     return status == TALOS_RT_OK ? TALOS_RT_INVALID_ARGUMENT : status;
   ContextTransaction transaction(context);
   TALOS_RT_TRY {
-    std::string path;
-    if (pathSize != 0)
-      path.assign(pathBytes, static_cast<size_t>(pathSize));
-    std::string scope(scopeBytes, static_cast<size_t>(scopeSize));
+    std::string path(pathBytes, static_cast<size_t>(pathSize));
+    std::vector<std::string> scopes;
+    scopes.reserve(static_cast<size_t>(scopeCount));
+    for (uint64_t index = 0; index != scopeCount; ++index) {
+      char scopeScratch[8] = {};
+      const char *scopeBytes = nullptr;
+      uint64_t scopeSize = 0;
+      status = talos_rt_v1_string_view(scopeValues[index].string, scopeScratch,
+                                       &scopeBytes, &scopeSize);
+      if (status != TALOS_RT_OK || scopeSize == 0)
+        return status == TALOS_RT_OK ? TALOS_RT_INVALID_ARGUMENT : status;
+      scopes.emplace_back(scopeBytes, static_cast<size_t>(scopeSize));
+    }
     ContextMutexLock lock(context);
     if (!context->designDatabase.validated)
       return TALOS_RT_INVALID_DESIGN;
-    uint64_t selectedScope = 0;
-    uint32_t selectedKind = TALOS_RT_DESIGN_RECORD_INVALID;
-    if (!resolveSelection(context->designDatabase, scope, selectedScope,
-                          selectedKind) ||
-        selectedKind != TALOS_RT_DESIGN_RECORD_SCOPE)
-      return TALOS_RT_INVALID_HANDLE;
     if (!context->evcdState) {
       context->evcdState = new (std::nothrow) EVCDTraceState();
       if (!context->evcdState)
         return TALOS_RT_OUT_OF_MEMORY;
     }
     EVCDTraceState &state = *context->evcdState;
-    EVCDSession *session = nullptr;
-    for (const std::unique_ptr<EVCDSession> &candidate : state.sessions)
+    // IEEE 1800-2023 21.7.3.1 (lrm-2023.txt:45765-45772): the scopes of all
+    // $dumpports calls shall be unique, all calls shall execute at the same
+    // simulation time, and specifying the same filename multiple times is
+    // not allowed. The LRM names no consequence; Talos reads each rule as an
+    // error that ends the simulation.
+    for (const std::unique_ptr<EVCDSession> &candidate : state.sessions) {
       if (candidate->path == path) {
-        session = candidate.get();
-        break;
+        setLastErrorUnlocked(context, "$dumpports file name \"" + path +
+                                          "\" was already specified; "
+                                          "each file name shall be unique");
+        return TALOS_RT_INVALID_ARGUMENT;
       }
-    if (!session) {
-      auto created = std::make_unique<EVCDSession>();
-      created->path = path;
-      created->timescaleSet = true;
-      created->timescaleExponent = timescaleExponent;
-      created->startTime = context->schedulerTime;
-      status = openFile(context, *created, path);
-      if (status != TALOS_RT_OK)
-        return status;
-      session = created.get();
-      state.sessions.push_back(std::move(created));
-    } else if (session->startTime != context->schedulerTime ||
-               session->timescaleExponent != timescaleExponent) {
-      return TALOS_RT_INVALID_LIFECYCLE;
+      if (candidate->startTime != context->schedulerTime) {
+        setLastErrorUnlocked(context,
+                             "$dumpports executes at a later simulation time "
+                             "than an earlier $dumpports call; all calls "
+                             "shall execute at the same time");
+        return TALOS_RT_INVALID_ARGUMENT;
+      }
     }
-    // Selections are unique per output file. The same module may be present
-    // in several independent EVCD sessions, and repeating it for one file is
-    // idempotent while the initial selection slot is still open.
-    if (std::find(session->selections.begin(), session->selections.end(),
-                  scope) != session->selections.end())
-      return TALOS_RT_OK;
-    if (session->planBuilt)
-      return TALOS_RT_INVALID_LIFECYCLE;
-    session->selections.push_back(std::move(scope));
+    std::vector<uint64_t> callScopes;
+    callScopes.reserve(scopes.size());
+    for (const std::string &scope : scopes) {
+      uint64_t selectedScope = 0;
+      uint32_t selectedKind = TALOS_RT_DESIGN_RECORD_INVALID;
+      if (!resolveSelection(context->designDatabase, scope, selectedScope,
+                            selectedKind) ||
+          selectedKind != TALOS_RT_DESIGN_RECORD_SCOPE)
+        return TALOS_RT_INVALID_HANDLE;
+      if (state.selectedScopes.count(selectedScope) != 0 ||
+          std::find(callScopes.begin(), callScopes.end(), selectedScope) !=
+              callScopes.end()) {
+        setLastErrorUnlocked(context, "$dumpports selects " + scope +
+                                          " more than once; the scopes of "
+                                          "all calls shall be unique");
+        return TALOS_RT_INVALID_ARGUMENT;
+      }
+      callScopes.push_back(selectedScope);
+    }
+    auto session = std::make_unique<EVCDSession>();
+    session->path = path;
+    session->timescaleSet = true;
+    session->timescaleExponent = timescaleExponent;
+    session->startTime = context->schedulerTime;
+    session->selections = std::move(scopes);
+    status = openFile(context, *session, path);
+    if (status != TALOS_RT_OK)
+      return status;
+    state.sessions.push_back(std::move(session));
+    state.selectedScopes.insert(callScopes.begin(), callScopes.end());
     armDumpSlotHook(context);
     return TALOS_RT_OK;
   }

@@ -10,6 +10,7 @@
 #include "LowerUnit.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "llvm/ADT/StringSet.h"
 
 using namespace mlir;
 
@@ -277,17 +278,33 @@ UnitLowering::lowerDumpSystemCall(semantic::SVCallExpressionOp op) {
       }
       scopePaths.push_back(current.getValue());
     } else {
-      for (Operation *scope : scopes)
-        scopePaths.push_back(
-            scope->getAttrOfType<StringAttr>("referenced_path").getValue());
+      // IEEE 1800-2023 21.7.3.1 (lrm-2023.txt:45765): each scope in the
+      // scope_list shall be unique; Talos reads the rule as an error. The
+      // elaborated path names the instance. The runtime checks the scopes
+      // against the earlier calls (lrm-2023.txt:45765-45766).
+      llvm::StringSet<> seen;
+      for (Operation *scope : scopes) {
+        StringRef scopePath =
+            scope->getAttrOfType<StringAttr>("referenced_path").getValue();
+        if (!seen.insert(scopePath).second) {
+          emitError(getSemanticLocation(scope))
+              << "$dumpports selects " << scopePath
+              << " more than once; each scope shall be unique";
+          return failure();
+        }
+        scopePaths.push_back(scopePath);
+      }
     }
+    // One op is the whole call: the runtime checks the file and its scopes
+    // against the earlier calls.
+    Type stringType = sim::StringType::get(function.getContext());
+    SmallVector<Value> scopeValues;
     for (StringRef scope : scopePaths)
-      sim::SimDumpPortsOp::create(
-          builder, location, context, *path,
-          sim::SimStringLiteralOp::create(
-              builder, location, sim::StringType::get(function.getContext()),
-              builder.getStringAttr(scope)),
-          timescaleExponent());
+      scopeValues.push_back(sim::SimStringLiteralOp::create(
+          builder, location, stringType, builder.getStringAttr(scope)));
+    Value exponent = timescaleExponent();
+    sim::SimDumpPortsOp::create(builder, location, context, *path, exponent,
+                                scopeValues);
     return dummyTaskResult();
   }
 

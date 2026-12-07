@@ -615,8 +615,8 @@ module {
       %path = simulation.string.literal "ports.evcd"
       %scope = simulation.string.literal ""
       %scale = arith.constant -9 : i32
-      simulation.dump.ports %ctx, %path, %scope, %scale :
-          (!simulation.context, !simulation.string, !simulation.string, i32) -> ()
+      simulation.dump.ports %ctx, %path, %scale, %scope :
+          (!simulation.context, !simulation.string, i32, !simulation.string) -> ()
       simulation.return
     }
   }

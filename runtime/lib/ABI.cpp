@@ -1461,7 +1461,8 @@ ABI_FUNCTION(talos_rt_v1_dump_open_string,
              talos_rt_status (*)(talos_rt_context *, talos_rt_string_v1));
 ABI_FUNCTION(talos_rt_v1_dump_ports,
              talos_rt_status (*)(talos_rt_context *, talos_rt_string_v1,
-                                 talos_rt_string_v1, int32_t));
+                                 const talos_rt_string_span_v1 *, uint64_t,
+                                 int32_t));
 ABI_FUNCTION(talos_rt_v1_dump_ports_control,
              talos_rt_status (*)(talos_rt_context *, talos_rt_string_v1,
                                  uint32_t, uint64_t));

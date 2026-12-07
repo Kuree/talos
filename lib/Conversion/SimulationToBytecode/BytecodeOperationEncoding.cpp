@@ -1249,10 +1249,12 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
     return emitIntrinsic(plan, kIntrinsicDumpLimit, {op.getBytes()}, {});
   if (isa<sim::SimDumpFlushOp>(operation))
     return emitIntrinsic(plan, kIntrinsicDumpFlush, {}, {});
-  if (auto op = dyn_cast<sim::SimDumpPortsOp>(operation))
-    return emitIntrinsic(
-        plan, kIntrinsicDumpPorts,
-        {op.getPath(), op.getScope(), op.getTimescaleExponent()}, {});
+  if (auto op = dyn_cast<sim::SimDumpPortsOp>(operation)) {
+    // The path and exponent come first, then every scope of the call.
+    SmallVector<Value> inputs{op.getPath(), op.getTimescaleExponent()};
+    llvm::append_range(inputs, op.getScopes());
+    return emitIntrinsic(plan, kIntrinsicDumpPorts, inputs, {});
+  }
   if (auto op = dyn_cast<sim::SimDumpPortsControlOp>(operation))
     return emitIntrinsic(plan, kIntrinsicDumpPortsControl,
                          {op.getPath(), op.getValue()}, {},

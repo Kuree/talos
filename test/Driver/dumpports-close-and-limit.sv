@@ -6,17 +6,19 @@
 
 // IEEE 1800-2023 21.7.3.6.1: $vcdclose records the final simulation time when
 // the extended VCD file closes. 21.7.3.4: reaching $dumpportslimit stops the
-// dumping and inserts a comment that the size limit was attained.
+// dumping and inserts a comment that the size limit was attained. Each file
+// selects its own instance: the scopes of all $dumpports calls shall be unique
+// (21.7.3.1).
 
 //--- design.sv
 module cell_t(output reg q = 0);
 endmodule
 module top;
-  wire q;
-  cell_t dut(q);
+  wire q, limited_q;
+  cell_t dut(q), limited(limited_q);
   initial begin
     $dumpports(dut, "close.evcd");
-    $dumpports(dut, "limit.evcd");
+    $dumpports(limited, "limit.evcd");
     $dumpportslimit(64, "limit.evcd");
     repeat (5) #1 dut.q = ~dut.q;
     #2 $finish;

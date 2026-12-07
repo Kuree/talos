@@ -4714,13 +4714,15 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     return talos_rt_v1_dump_control(context, signature.flags);
   case TALOS_RT_INTRINSIC_V1_DUMP_PORTS: {
     talos_rt_string_v1 path = 0;
-    talos_rt_string_v1 scope = 0;
-    auto exponent = scalar(2);
-    if (!readString(inputRegister(0), path) ||
-        !readString(inputRegister(1), scope) || !exponent)
+    auto exponent = scalar(1);
+    if (!readString(inputRegister(0), path) || !exponent)
       return TALOS_RT_INVALID_BYTECODE;
+    std::vector<talos_rt_string_span_v1> scopes(site.inputCount - 2);
+    for (uint32_t index = 2; index != site.inputCount; ++index)
+      if (!readString(inputRegister(index), scopes[index - 2].string))
+        return TALOS_RT_INVALID_BYTECODE;
     return talos_rt_v1_dump_ports(
-        context, path, scope,
+        context, path, scopes.data(), scopes.size(),
         static_cast<int32_t>(static_cast<uint32_t>(*exponent)));
   }
   case TALOS_RT_INTRINSIC_V1_DUMP_PORTS_CONTROL: {

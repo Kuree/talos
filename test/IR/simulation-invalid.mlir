@@ -65,6 +65,18 @@ module {
 // -----
 
 module {
+  func.func @bad_dumpports_scopes(
+      %ctx: !simulation.context, %path: !simulation.string, %scale: i32) {
+    // expected-error @+1 {{requires at least one scope}}
+    simulation.dump.ports %ctx, %path, %scale :
+        (!simulation.context, !simulation.string, i32) -> ()
+    return
+  }
+}
+
+// -----
+
+module {
   simulation.design @empty_descriptor_binding_path {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : i8 design

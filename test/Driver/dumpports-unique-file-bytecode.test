@@ -1,0 +1,8 @@
+# The bytecode tier applies the same $dumpports rules as the native tier in
+# dumpports-unique-file.sv.
+# RUN: rm -rf %t && mkdir %t && talos -O1 --vpi=off --execution-tier=bytecode %S/dumpports-unique-file.sv -o %t/sim
+# RUN: cd %t && %t/sim && FileCheck %S/dumpports-unique-file.sv < %t/first.evcd
+# RUN: FileCheck %S/dumpports-unique-file.sv --check-prefix=SECOND < %t/second.evcd
+# RUN: cd %t && not --status=2 %t/sim +repeat_file 2>&1 | FileCheck %S/dumpports-unique-file.sv --check-prefix=FILE
+# RUN: cd %t && not --status=2 %t/sim +repeat_scope 2>&1 | FileCheck %S/dumpports-unique-file.sv --check-prefix=SCOPE
+# RUN: cd %t && not --status=2 %t/sim +late 2>&1 | FileCheck %S/dumpports-unique-file.sv --check-prefix=LATE

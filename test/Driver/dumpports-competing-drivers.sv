@@ -27,11 +27,8 @@ module top;
   weak_one o(d);
   strong_out t(e);
   initial begin
-    $dumpports(w, "ports.evcd");
-    $dumpports(s, "ports.evcd");
-    $dumpports(p, "ports.evcd");
-    $dumpports(o, "ports.evcd");
-    $dumpports(t, "ports.evcd");
+    // One call: a file name may appear in only one $dumpports call (21.7.3.1).
+    $dumpports(w, s, p, o, t, "ports.evcd");
     #2 $finish;
   end
 endmodule

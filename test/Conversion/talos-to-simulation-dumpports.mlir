@@ -265,26 +265,25 @@ module {
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK: %[[DEFAULT0:.*]] = simulation.string.literal "dumpports.vcd"
 // CHECK: %[[TOP0:.*]] = simulation.string.literal "top"
-// CHECK: simulation.dump.ports {{.*}}, %[[DEFAULT0]], %[[TOP0]],
+// CHECK: simulation.dump.ports {{.*}}, %[[DEFAULT0]], %{{.*}}, %[[TOP0]] :
 // CHECK: %[[DEFAULT1:.*]] = simulation.string.literal "dumpports.vcd"
 // CHECK: %[[TOP1:.*]] = simulation.string.literal "top"
-// CHECK: simulation.dump.ports {{.*}}, %[[DEFAULT1]], %[[TOP1]],
+// CHECK: simulation.dump.ports {{.*}}, %[[DEFAULT1]], %{{.*}}, %[[TOP1]] :
 // CHECK: %[[NAMED0:.*]] = simulation.string.literal "default.evcd"
 // CHECK: %[[TOP2:.*]] = simulation.string.literal "top"
-// CHECK: simulation.dump.ports {{.*}}, %[[NAMED0]], %[[TOP2]],
+// CHECK: simulation.dump.ports {{.*}}, %[[NAMED0]], %{{.*}}, %[[TOP2]] :
 // CHECK: %[[NAMED1:.*]] = simulation.string.literal "omitted.evcd"
 // CHECK: %[[TOP3:.*]] = simulation.string.literal "top"
-// CHECK: simulation.dump.ports {{.*}}, %[[NAMED1]], %[[TOP3]],
+// CHECK: simulation.dump.ports {{.*}}, %[[NAMED1]], %{{.*}}, %[[TOP3]] :
+// One call is one op that carries all of its scopes.
 // CHECK: %[[DEFAULT2:.*]] = simulation.string.literal "dumpports.vcd"
 // CHECK: %[[A0:.*]] = simulation.string.literal "top.a"
-// CHECK: simulation.dump.ports {{.*}}, %[[DEFAULT2]], %[[A0]],
 // CHECK: %[[B0:.*]] = simulation.string.literal "top.b"
-// CHECK: simulation.dump.ports {{.*}}, %[[DEFAULT2]], %[[B0]],
+// CHECK: simulation.dump.ports {{.*}}, %[[DEFAULT2]], %{{.*}}, %[[A0]], %[[B0]] :
 // CHECK: %[[NAMED2:.*]] = simulation.string.literal "multi.evcd"
 // CHECK: %[[A1:.*]] = simulation.string.literal "top.a"
-// CHECK: simulation.dump.ports {{.*}}, %[[NAMED2]], %[[A1]],
 // CHECK: %[[B1:.*]] = simulation.string.literal "top.b"
-// CHECK: simulation.dump.ports {{.*}}, %[[NAMED2]], %[[B1]],
+// CHECK: simulation.dump.ports {{.*}}, %[[NAMED2]], %{{.*}}, %[[A1]], %[[B1]] :
 // CHECK: %[[ALL:.*]] = simulation.string.literal ""
 // CHECK: simulation.dump.ports_control {{.*}}, %[[ALL]], {{.*}} <{action = 0 : i32}>
 // CHECK: %[[CONTROL:.*]] = simulation.string.literal "named.evcd"
