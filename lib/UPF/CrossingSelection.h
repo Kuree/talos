@@ -12,6 +12,8 @@ std::optional<unsigned> crossingGranularity(
     llvm::StringRef port);
 
 bool hasIsolation(upf::UPFDomainOp domain);
+mlir::FailureOr<upf::RepeaterStrategyAttr> selectRepeater(
+    upf::UPFDomainOp domain, llvm::StringRef instance, llvm::StringRef port);
 
 llvm::SmallVector<upf::IsolationStrategyAttr>
 isolationStrategies(upf::UPFDomainOp domain);

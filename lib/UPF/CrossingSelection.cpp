@@ -107,6 +107,34 @@ FailureOr<upf::IsolationStrategyAttr> selectIsolation(
                                                : selected;
 }
 
+FailureOr<upf::RepeaterStrategyAttr> selectRepeater(
+    upf::UPFDomainOp domain, StringRef instance, StringRef port) {
+  auto rules = domain.getRepeaterStrategiesAttr();
+  upf::RepeaterStrategyAttr selected, tied;
+  if (!rules)
+    return selected;
+  unsigned highest = 0;
+  for (auto rule : rules.getAsRange<upf::RepeaterStrategyAttr>()) {
+    auto granularity = crossingGranularity(
+        rule.getElements(), rule.getExcluded(), instance, port);
+    if (!granularity || (selected && highest > *granularity))
+      continue;
+    if (selected && highest == *granularity) {
+      tied = rule;
+      continue;
+    }
+    highest = *granularity;
+    selected = rule;
+    tied = {};
+  }
+  // IEEE 1801-2018 6.49 (upf.txt:11402-11413) requires unique repeater intent.
+  if (tied)
+    return domain.emitError("repeater precedence is ambiguous for ")
+           << port << ": " << selected.getName().getValue() << " and "
+           << tied.getName().getValue();
+  return selected;
+}
+
 bool potentiallyIsolated(upf::UPFDomainOp domain, StringRef instance,
                          StringRef port) {
   auto rules = domain.getIsolationStrategiesAttr();
@@ -137,7 +165,15 @@ bool potentiallyIsolated(upf::UPFDomainOp domain, StringRef instance,
 
 } // namespace talos::upf_detail
 
-bool talos::mayIsolateUPFOutput(upf::UPFDomainOp domain,
-                               StringRef instance, StringRef port) {
-  return upf_detail::potentiallyIsolated(domain, instance, port);
+bool talos::mayRequireUPFOutputBoundary(upf::UPFDomainOp domain,
+                                       StringRef instance, StringRef port) {
+  if (upf_detail::potentiallyIsolated(domain, instance, port))
+    return true;
+  auto repeaters = domain.getRepeaterStrategiesAttr();
+  return repeaters && llvm::any_of(
+      repeaters.getAsRange<upf::RepeaterStrategyAttr>(), [&](auto rule) {
+        return upf_detail::crossingGranularity(rule.getElements(),
+                                               rule.getExcluded(), instance,
+                                               port).has_value();
+      });
 }

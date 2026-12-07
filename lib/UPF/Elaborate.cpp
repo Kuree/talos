@@ -1565,15 +1565,17 @@ struct Lowering {
     return SmallVector<IsolationSupply>{supplies.lookup(rail.getValue())};
   }
 
-  LogicalResult watchIsolation(sim::SimFuncOp fn, Descriptor control,
+  LogicalResult watchIsolation(sim::SimFuncOp fn,
+                               std::optional<Descriptor> control,
                                ArrayRef<IsolationSupply> stages) {
-    if (failed(watch(fn, control)))
+    if (control && failed(watch(fn, *control)))
       return failure();
     if (stages.size() == 1 &&
         std::holds_alternative<std::monostate>(stages.front()))
       return success();
-    std::set<std::tuple<uint64_t, bool, bool>> watched{
-        {control.id, control.net, control.driver}};
+    std::set<std::tuple<uint64_t, bool, bool>> watched;
+    if (control)
+      watched.emplace(control->id, control->net, control->driver);
     auto watchSupply = [&](Descriptor supply) -> LogicalResult {
       for (auto dependency : supplyInputs(supply))
         if (watched.emplace(dependency.id, dependency.net, dependency.driver)
@@ -1679,6 +1681,121 @@ struct Lowering {
       data = sim::SimPackedUnflattenOp::create(builder, loc, outputType, data);
     return data;
   }
+  FailureOr<upf::UPFPortValueOp> checkedOutput(sim::SimFuncOp fn,
+                                              unsigned portWidth,
+                                              StringRef strategy) {
+    if (!fn.getCodeUnitId() ||
+        !portSupplies.publicationIsProven(*fn.getCodeUnitId()))
+      return fn.emitError(llvm::Twine(strategy) +
+                          " requires a marked value from its exact logical "
+                          "port source view");
+    SmallVector<upf::UPFPortValueOp> values;
+    fn.walk([&](upf::UPFPortValueOp value) { values.push_back(value); });
+    if (values.size() != 1 || !fn.getCodeUnitId() ||
+        values.front().getActor() != *fn.getCodeUnitId() ||
+        sim::getPackedWidth(values.front().getType()) != portWidth)
+      return fn.emitError(
+          llvm::Twine(strategy) +
+          " requires one exact logical port publication value");
+    auto marker = values.front();
+    unsigned publications = 0;
+    bool invalid = false;
+    size_t work = 0;
+    auto dependsOnPort = [&](Value value) {
+      SmallVector<Value> pending{value};
+      llvm::DenseSet<Value> seen;
+      while (!pending.empty()) {
+        if (++work > 1048576)
+          return false;
+        Value next = pending.pop_back_val();
+        if (next == marker.getResult())
+          return true;
+        if (!seen.insert(next).second)
+          continue;
+        auto *definition = next.getDefiningOp();
+        if (definition && isMemoryEffectFree(definition))
+          llvm::append_range(pending, definition->getOperands());
+      }
+      return false;
+    };
+    fn.walk([&](Operation *op) {
+      if (op == fn.getOperation() || isa<upf::UPFPortValueOp>(op))
+        return;
+      Value value;
+      if (auto drive = dyn_cast<sim::SimDriverDriveOp>(op))
+        value = drive.getValue();
+      if (auto store = dyn_cast<sim::SimRefStoreOp>(op))
+        value = store.getValue();
+      if (auto write = dyn_cast<sim::SimNetWriteOp>(op))
+        value = write.getValue();
+      if (value) {
+        ++publications;
+        invalid |= !dependsOnPort(value) ||
+                   sim::getPackedWidth(value.getType()) != portWidth;
+        return;
+      }
+      // A new isolation sensitivity must not rerun side effects of an
+      // actual lvalue expression. Such actors need a publication view with
+      // a separately frozen target, rather than a body-wide write rewrite.
+      if (isa<sim::SimRefLoadOp, sim::SimNetReadOp, sim::SimSuspendChangeOp,
+              sim::SimSuspendAnyOp, sim::SimEventSnapshotFlushOp>(op) ||
+          isMemoryEffectFree(op))
+        return;
+      invalid = true;
+    });
+    if (invalid || publications != 1)
+      return fn.emitError(
+          llvm::Twine(strategy) +
+          " of side-effectful or split output connections requires "
+          "publication views and is not implemented");
+    auto outputType = marker.getInput().getType();
+    auto logic = dyn_cast_or_null<sim::LogicType>(
+        sim::getPackedScalarType(outputType));
+    if (!logic || !supportedState(outputType))
+      return marker.emitError(
+          llvm::Twine("UPF ") + strategy + " requires four-state packed outputs");
+    return marker;
+  }
+
+  LogicalResult repeatOutput(sim::SimFuncOp fn, upf::UPFDomainOp domain,
+                             upf::RepeaterStrategyAttr rule,
+                             unsigned portWidth) {
+    auto source = SymbolTable::lookupNearestSymbolFrom<upf::UPFSupplySetOp>(
+        domain, rule.getSupply());
+    if (!source)
+      return domain.emitError("repeater references an unknown supply set");
+    auto output = checkedOutput(fn, portWidth, "repeater");
+    if (failed(output))
+      return failure();
+    SmallVector<IsolationSupply> stages{source};
+    if (failed(watchIsolation(fn, std::nullopt, stages)))
+      return failure();
+
+    // IEEE 1801-2018 9.10 (upf.txt:15016-15028): publish the original
+    // value while the repeater supply is NORMAL and the corrupt value
+    // otherwise. Changes to that supply wake the same publication actor.
+    auto marker = *output;
+    builder.setInsertionPoint(marker);
+    Location loc = marker.getLoc();
+    Value context = fn.getArgument(0);
+    auto read = [&](FlatSymbolRefAttr reference) {
+      return readSupply(loc, context, supplies.lookup(reference.getValue()));
+    };
+    Value selected =
+        readPowerStateSelection(builder, loc, context, stateControls, source);
+    auto policy = evaluateSupplySet(source, builder, loc, context, descriptors,
+                                    read, nullptr, selected);
+    Value original = marker.getInput();
+    Value flat = flatten(builder, loc, original);
+    Value unknown = corrupt(builder, loc, flat.getType());
+    Value result = logicSelect(builder, loc, policy.normal, flat, unknown);
+    if (result.getType() != original.getType())
+      result = sim::SimPackedUnflattenOp::create(builder, loc, original.getType(),
+                                                   result);
+    marker.getInputMutable().assign(result);
+    return success();
+  }
+
   LogicalResult isolation(sim::SimFuncOp fn, upf::UPFDomainOp domain,
                           upf::IsolationStrategyAttr rule, Descriptor control,
                           std::optional<unsigned> portWidth = {}) {
@@ -1686,75 +1803,12 @@ struct Lowering {
     if (failed(stages))
       return failure();
     if (portWidth) {
-      if (!fn.getCodeUnitId() ||
-          !portSupplies.publicationIsProven(*fn.getCodeUnitId()))
-        return fn.emitError("isolation requires a marked value from its exact "
-                            "logical port source view");
-      SmallVector<upf::UPFPortValueOp> values;
-      fn.walk([&](upf::UPFPortValueOp value) { values.push_back(value); });
-      if (values.size() != 1 || !fn.getCodeUnitId() ||
-          values.front().getActor() != *fn.getCodeUnitId() ||
-          sim::getPackedWidth(values.front().getType()) != *portWidth)
-        return fn.emitError(
-            "isolation requires one exact logical port publication value");
-      auto marker = values.front();
-      unsigned publications = 0;
-      bool invalid = false;
-      size_t work = 0;
-      auto dependsOnPort = [&](Value value) {
-        SmallVector<Value> pending{value};
-        llvm::DenseSet<Value> seen;
-        while (!pending.empty()) {
-          if (++work > 1048576)
-            return false;
-          Value next = pending.pop_back_val();
-          if (next == marker.getResult())
-            return true;
-          if (!seen.insert(next).second)
-            continue;
-          auto *definition = next.getDefiningOp();
-          if (definition && isMemoryEffectFree(definition))
-            llvm::append_range(pending, definition->getOperands());
-        }
-        return false;
-      };
-      fn.walk([&](Operation *op) {
-        if (op == fn.getOperation() || isa<upf::UPFPortValueOp>(op))
-          return;
-        Value value;
-        if (auto drive = dyn_cast<sim::SimDriverDriveOp>(op))
-          value = drive.getValue();
-        if (auto store = dyn_cast<sim::SimRefStoreOp>(op))
-          value = store.getValue();
-        if (auto write = dyn_cast<sim::SimNetWriteOp>(op))
-          value = write.getValue();
-        if (value) {
-          ++publications;
-          invalid |= !dependsOnPort(value) ||
-                     sim::getPackedWidth(value.getType()) != *portWidth;
-          return;
-        }
-        // A new isolation sensitivity must not rerun side effects of an
-        // actual lvalue expression. Such actors need a publication view with
-        // a separately frozen target, rather than a body-wide write rewrite.
-        if (isa<sim::SimRefLoadOp, sim::SimNetReadOp, sim::SimSuspendChangeOp,
-                sim::SimSuspendAnyOp, sim::SimEventSnapshotFlushOp>(op) ||
-            isMemoryEffectFree(op))
-          return;
-        invalid = true;
-      });
-      if (invalid || publications != 1)
-        return fn.emitError(
-            "isolation of side-effectful or split output connections requires "
-            "publication views and is not implemented");
-      auto outputType = marker.getInput().getType();
-      auto logic = dyn_cast_or_null<sim::LogicType>(
-          sim::getPackedScalarType(outputType));
-      if (!logic || !supportedState(outputType))
-        return marker.emitError(
-            "UPF isolation requires four-state packed outputs");
+      auto output = checkedOutput(fn, *portWidth, "isolation");
+      if (failed(output))
+        return failure();
       if (failed(watchIsolation(fn, control, *stages)))
         return failure();
+      auto marker = *output;
       marker.getInputMutable().assign(
           isolateValue(fn, rule, control, *stages, marker, marker.getInput()));
       return success();
@@ -2255,12 +2309,17 @@ struct Lowering {
     // A whole-output mux cannot yet represent these multiple-boundary paths.
     auto isolationRules = isolationStrategies(domain);
     bool usesIsolation = upf_detail::hasIsolation(domain);
+    bool usesRepeaters = bool(domain.getRepeaterStrategiesAttr());
     if (usesIsolation &&
         (boundaries.size() != 1 ||
          !domain.getExtentAttr().getExcluded().empty()))
       return domain.emitError(
           "isolation across multiple boundary instances "
           "requires per-path handling and is not implemented");
+    if (usesRepeaters &&
+        (boundaries.size() != 1 || !domain.getExtentAttr().getExcluded().empty()))
+      return domain.emitError(
+          "repeaters across multiple boundary instances require per-path handling");
     llvm::DenseSet<uint64_t> boundaryScopes;
     for (auto scope : design.getOps<sim::SimScopeDeclOp>()) {
       auto path = scope.getHierarchicalName();
@@ -2272,11 +2331,14 @@ struct Lowering {
       return domain.emitError(
           "power-domain element has no simulation instance scope");
     bool bindingIsolation =
-        usesIsolation && portSupplies.usesBindings();
+        (usesIsolation || usesRepeaters) && portSupplies.usesBindings();
+    if (usesRepeaters && !bindingIsolation)
+      return domain.emitError("repeater strategies require reflected port bindings");
     if (bindingIsolation &&
         failed(portSupplies.checkIsolationOutputs(domain, boundaries)))
       return failure();
     llvm::DenseMap<uint64_t, upf::IsolationStrategyAttr> isolatedPorts;
+    llvm::DenseMap<uint64_t, upf::RepeaterStrategyAttr> repeatedPorts;
     // Reflected declarations survive net merging. Even when every
     // candidate excludes isolation, the port still needs a unique winner.
     if (bindingIsolation || domain.getIsolationStrategiesAttr())
@@ -2293,9 +2355,20 @@ struct Lowering {
             return failure();
           if (*selection)
             isolatedPorts.try_emplace(port.getId(), *selection);
+          auto repeater = selectRepeater(domain, instance,
+                                         port.getHierarchicalName());
+          if (failed(repeater))
+            return failure();
+          if (*repeater) {
+            if (*selection)
+              return port.emitError(
+                  "ordering isolation and a repeater on one path is not implemented");
+            repeatedPorts.try_emplace(port.getId(), *repeater);
+          }
         }
     bool hasIsolation = usesIsolation &&
                         (!bindingIsolation || !isolatedPorts.empty());
+    bool hasOutputPolicy = hasIsolation || !repeatedPorts.empty();
     SmallVector<sim::SimFuncOp> processes, outputs;
     for (auto fn : design.getOps<sim::SimFuncOp>()) {
       if (!fn.getCodeUnitId() ||
@@ -2315,13 +2388,14 @@ struct Lowering {
         // IEEE 1801-2018 6.20/6.45 and 8.3.3(g),(j): leave internal
         // same-domain module connections transparent.
         if (bindingIsolation) {
-          if (!hasIsolation)
+          if (!hasOutputPolicy)
             break;
           auto port = portSupplies.portForActor(*fn.getCodeUnitId());
           if (!port)
             return fn.emitError(
                 "isolation requires an immutable reflected port/actor binding");
-          if (isolatedPorts.contains(port.getId()))
+          if (isolatedPorts.contains(port.getId()) ||
+              repeatedPorts.contains(port.getId()))
             outputs.push_back(fn);
         } else if (llvm::is_contained(
                        boundaries,
@@ -2437,7 +2511,7 @@ struct Lowering {
     }
     // A domain's elements (IEEE 1801-2018 6.20) may hold nothing a power state
     // can corrupt, such as an empty leaf, so there is nothing to lower.
-    if (targets.empty() && processes.empty() && !hasIsolation) {
+    if (targets.empty() && processes.empty() && !hasOutputPolicy) {
       if (condition.input)
         switchOnly(domain, condition);
       domain.erase();
@@ -2448,11 +2522,12 @@ struct Lowering {
     if (targets.empty() && processes.empty())
       return domain.emitError(
           "switchable domain has no supported state or drivers");
-    if (hasIsolation) {
+    if (hasOutputPolicy) {
       if (outputs.empty())
         return domain.emitError(
             "isolation has no explicit output boundary to apply to");
-      if (bindingIsolation && outputs.size() != isolatedPorts.size())
+      if (bindingIsolation &&
+          outputs.size() != isolatedPorts.size() + repeatedPorts.size())
         return domain.emitError("isolation needs an executable connection "
                                 "actor for each selected logical port");
       if (!bindingIsolation && domain.getIsolationStrategiesAttr())
@@ -2462,6 +2537,16 @@ struct Lowering {
         auto port = bindingIsolation
                         ? portSupplies.portForActor(*output.getCodeUnitId())
                         : sim::SimPortDeclOp{};
+        auto width = port ? sim::getPackedWidth(port.getType())
+                          : std::optional<unsigned>{};
+        if (port)
+          if (auto repeater = repeatedPorts.lookup(port.getId())) {
+            if (!width)
+              return port.emitError("repeater requires a packed output port");
+            if (failed(repeatOutput(output, domain, repeater, *width)))
+              return failure();
+            continue;
+          }
         auto rule =
             port ? isolatedPorts.lookup(port.getId()) : isolationRules.front();
         auto isoName = rule.getControl().getValue();
@@ -2471,8 +2556,6 @@ struct Lowering {
              !portSupplies.inputControl(isoName, boundaries)))
           return domain.emitError(
               "parent isolation requires a control outside the switchable domain");
-        auto width = port ? sim::getPackedWidth(port.getType())
-                          : std::optional<unsigned>{};
         if (failed(isolation(output, domain, rule, found->second, width)))
           return failure();
       }

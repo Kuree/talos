@@ -260,7 +260,8 @@ LogicalResult resolveUPFDomainExtents(ModuleOp module) {
             ArrayAttr{}, StringAttr{}, true, 0, ArrayAttr{}, StringAttr{}, true,
             ArrayAttr{}, upf::DomainExtentAttr{}, false, StringAttr{},
             parentRef, true, UnitAttr{}, ArrayAttr{}, LocationAttr{},
-            DictionaryAttr{}, FlatSymbolRefAttr{}, ArrayAttr{}, ArrayAttr{});
+            DictionaryAttr{}, FlatSymbolRefAttr{}, ArrayAttr{}, ArrayAttr{},
+            ArrayAttr{});
         SymbolTable::setSymbolVisibility(domain,
                                          SymbolTable::Visibility::Private);
         plan.domain = domain;

@@ -1,0 +1,4 @@
+# REQUIRES: upf
+# RUN: %split-file %S/upf-repeater-supply.test %t
+# RUN: %talos --top=top --upf %t/design.upf -O0 --execution-tier=bytecode %t/design.sv -o %t/repeater
+# RUN: %t/repeater | FileCheck %S/upf-repeater-supply.test --match-full-lines

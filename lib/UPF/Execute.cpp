@@ -74,7 +74,13 @@ struct IsolationEdit {
   bool noIsolation = false, update = false, latchClamp = false;
   int64_t clamp = 0;
 };
-using StrategyEdit = std::variant<RetentionEdit, IsolationEdit>;
+struct RepeaterEdit {
+  std::string name, supply;
+  std::optional<SmallVector<Attribute>> elements;
+  SmallVector<Attribute> excluded;
+  bool update = false;
+};
+using StrategyEdit = std::variant<RetentionEdit, IsolationEdit, RepeaterEdit>;
 struct CompositeStrategyEdit {
   std::string domain;
   StrategyEdit edit;
@@ -87,6 +93,7 @@ struct Domain {
   std::optional<SupplyObject> outputSupply;
   std::string primary;
   std::map<std::string, IsolationEdit> isolations;
+  std::map<std::string, RepeaterEdit> repeaters;
   SmallVector<Attribute> on, partial, errors;
   upf::SwitchStateAttr off;
   std::vector<std::string> elements, excluded, subdomains;
@@ -1143,7 +1150,8 @@ struct Session {
       next.sourceOrdinal = delta.sourceOrdinal;
       std::string stem =
           StringRef(dom.primary).drop_back(8).str() + "." + delta.name;
-      if (supplySets.count(stem) || dom.isolations.count(delta.name))
+      if (supplySets.count(stem) || dom.isolations.count(delta.name) ||
+          dom.repeaters.count(delta.name))
         return error("retention strategy name conflicts with another object in "
                      "the domain");
       next.retentionSupply = stem + ".retention_supply";
@@ -1241,7 +1249,8 @@ struct Session {
     // journaling raw selectors here would invent effects in empty extents.
     std::string path =
         StringRef(dom.primary).drop_back(8).str() + "." + edit.name;
-    if (dom.retentions.count(edit.name) || supplySets.count(path))
+    if (dom.retentions.count(edit.name) || dom.repeaters.count(edit.name) ||
+        supplySets.count(path))
       return error("isolation strategy name conflicts with another object in "
                    "the domain");
     auto prior = dom.isolations.find(edit.name);
@@ -1255,6 +1264,31 @@ struct Session {
       return error("isolation strategy already exists: " + edit.name);
     // IEEE 1801-2018 6.45 (upf.txt:10033-10045): accumulate selections
     // independently of the base strategy's control and clamp.
+    if (edit.elements) {
+      if (!prior->second.elements)
+        prior->second.elements.emplace();
+      llvm::append_range(*prior->second.elements, *edit.elements);
+    }
+    llvm::append_range(prior->second.excluded, edit.excluded);
+    return TCL_OK;
+  }
+  int applyStrategy(Domain &dom, const RepeaterEdit &edit,
+                    bool pendingSuppliers = false) {
+    std::string path =
+        StringRef(dom.primary).drop_back(8).str() + "." + edit.name;
+    if (dom.retentions.count(edit.name) || dom.isolations.count(edit.name) ||
+        supplySets.count(path))
+      return error("repeater strategy name conflicts with another object in "
+                   "the domain");
+    auto prior = dom.repeaters.find(edit.name);
+    if (prior == dom.repeaters.end()) {
+      if (edit.update)
+        return error("repeater -update requires a base strategy: " + edit.name);
+      dom.repeaters.try_emplace(edit.name, edit);
+      return TCL_OK;
+    }
+    if (!edit.update)
+      return error("repeater strategy already exists: " + edit.name);
     if (edit.elements) {
       if (!prior->second.elements)
         prior->second.elements.emplace();
@@ -1332,6 +1366,10 @@ struct Session {
       cost += isolation->excluded.size();
       if (isolation->elements)
         cost += isolation->elements->size();
+    } else if (auto repeater = std::get_if<RepeaterEdit>(&edit)) {
+      cost += repeater->excluded.size();
+      if (repeater->elements)
+        cost += repeater->elements->size();
     }
     if (cost > 1048576 - compositeStrategyCost)
       return error("composite strategy provenance exceeds 1048576 work units");
@@ -1904,6 +1942,27 @@ struct Session {
     group = std::move(pending);
     Tcl_ResetResult(interp);
     return TCL_OK;
+  }
+
+  bool crossingSelectors(Tcl_Obj *entry, SmallVector<Attribute> &selectors) {
+    std::vector<std::string> names;
+    if (!list(entry, names))
+      return false;
+    auto *context = module.getContext();
+    for (StringRef name : names) {
+      std::string path = object(name);
+      bool port = !path.empty() && queries.isPort(path);
+      if (path.empty() ||
+          (!port && !isa<slangir::InstanceSymbolOp>(objects.at(path)))) {
+        error("crossing selector requires an HDL instance or port: " + name);
+        return false;
+      }
+      auto selector = upf::CrossingSelectorAttr::get(
+          context, StringAttr::get(context, path), port);
+      if (!llvm::is_contained(selectors, selector))
+        selectors.push_back(selector);
+    }
+    return true;
   }
 
   int addStateTransitions(Tcl_Size objc, Tcl_Obj *const objv[]) {
@@ -2492,6 +2551,7 @@ struct Session {
         });
         if (dom.hasElements || dom.hasExcluded || dom.atomic || auxiliary ||
             !dom.switchOutput.empty() || !dom.isolations.empty() ||
+            !dom.repeaters.empty() ||
             !dom.retentions.empty())
           return error(
               "composite subdomains conflict with an existing physical "
@@ -2597,7 +2657,8 @@ struct Session {
           return TCL_ERROR;
         if (composite && fields[0] != "primary")
           return error("composite domains only have the primary supply handle");
-        if (dom.retentions.count(fields[0]) || dom.isolations.count(fields[0]))
+        if (dom.retentions.count(fields[0]) || dom.isolations.count(fields[0]) ||
+            dom.repeaters.count(fields[0]))
           return error("domain supply handle conflicts with a strategy: " +
                        fields[0]);
         std::string id =
@@ -3705,6 +3766,59 @@ struct Session {
       supplyBindings = std::move(bindings);
       return TCL_OK;
     }
+    if (command == "set_repeater") {
+      bool update = false;
+      for (Tcl_Size index = 2; index < objc; ++index) {
+        StringRef option = Tcl_GetString(objv[index]);
+        if (option == "-update") {
+          if (update)
+            return error("duplicate UPF option -update");
+          update = true;
+          continue;
+        }
+        if (!llvm::is_contained(
+                ArrayRef<StringRef>{"-domain", "-applies_to", "-elements",
+                                    "-exclude_elements", "-repeater_supply"},
+                option))
+          return error("unsupported set_repeater option: " + option);
+        if (++index == objc)
+          return error("missing value for " + option);
+        if (!opts.try_emplace(option.str(), objv[index]).second)
+          return error("duplicate UPF option " + option);
+      }
+      auto *dom = domain(opts, true);
+      if (!dom || !identifier(Tcl_GetString(objv[1])))
+        return TCL_ERROR;
+      StringRef direction = value(opts, "-applies_to");
+      bool hasDirection = opts.count("-applies_to");
+      // IEEE 1801-2018 6.49 (upf.txt:11288-11290) makes the filter
+      // optional. Omission and other directions are parked for 0.4.0.
+      if ((!update || hasDirection) && direction != "outputs") {
+        StringRef form = direction;
+        if (form.empty())
+          form = hasDirection ? "empty" : "omitted";
+        return error("unsupported set_repeater -applies_to form: " + form +
+                     " (supported form: outputs)");
+      }
+      if (update && opts.count("-repeater_supply"))
+        return error("repeater -update supports adding only element selectors");
+      RepeaterEdit rule;
+      rule.name = Tcl_GetString(objv[1]);
+      rule.update = update;
+      if (auto supply = value(opts, "-repeater_supply"); !supply.empty()) {
+        rule.supply = supplySetKey(supply);
+        if (!supplySets.count(rule.supply))
+          return error("unknown repeater supply set or handle: " + supply);
+      }
+      if (auto elements = opts.find("-elements"); elements != opts.end())
+        if (!crossingSelectors(elements->second, rule.elements.emplace()))
+          return TCL_ERROR;
+      if (auto excluded = opts.find("-exclude_elements");
+          excluded != opts.end())
+        if (!crossingSelectors(excluded->second, rule.excluded))
+          return TCL_ERROR;
+      return distributeStrategy(dom->name, std::move(rule));
+    }
     if (command == "set_isolation") {
       bool diffSupplyOnly = true, useFunctionalEquivalence = true;
       bool noIsolation = false, update = false;
@@ -3817,33 +3931,12 @@ struct Session {
       edit.control = std::move(isolation);
       edit.noIsolation = noIsolation;
       edit.update = update;
-      auto selectors = [&](Tcl_Obj *entry, SmallVector<Attribute> &list) {
-        std::vector<std::string> names;
-        if (!this->list(entry, names))
-          return false;
-        auto *context = module.getContext();
-        for (StringRef name : names) {
-          std::string path = object(name);
-          bool port = !path.empty() && queries.isPort(path);
-          if (path.empty() ||
-              (!port && !isa<slangir::InstanceSymbolOp>(objects.at(path)))) {
-            error("isolation element requires an HDL instance or port: " +
-                  name);
-            return false;
-          }
-          auto selector = upf::CrossingSelectorAttr::get(
-              context, StringAttr::get(context, path), port);
-          if (!llvm::is_contained(list, selector))
-            list.push_back(selector);
-        }
-        return true;
-      };
       if (auto elements = opts.find("-elements"); elements != opts.end())
-        if (!selectors(elements->second, edit.elements.emplace()))
+        if (!crossingSelectors(elements->second, edit.elements.emplace()))
           return TCL_ERROR;
       if (auto excluded = opts.find("-exclude_elements");
           excluded != opts.end())
-        if (!selectors(excluded->second, edit.excluded))
+        if (!crossingSelectors(excluded->second, edit.excluded))
           return TCL_ERROR;
       edit.high = sense != "low";
       edit.clamp = clamp == "1";
@@ -3944,6 +4037,7 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
                            "set_domain_supply_net",
                            "create_power_switch",
                            "set_isolation",
+                           "set_repeater",
                            "create_supply_set",
                            "associate_supply_set",
                            "set_equivalent",
@@ -4013,6 +4107,14 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
           required.insert("power");
           required.insert("ground");
         }
+  for (const auto &[name, domain] : session.domains)
+    for (const auto &[strategyName, rule] : domain.repeaters) {
+      auto &supply =
+          session.supplySets.at(rule.supply.empty() ? domain.primary
+                                                    : rule.supply);
+      supply.required.insert("power");
+      supply.required.insert("ground");
+    }
   for (auto &[name, set] : session.supplySets) {
     for (StringRef function : upf::getSupplyFunctionNames())
       functions[name + "." + function.str()] = set.scope;
@@ -4826,6 +4928,15 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
             builder.getArrayAttr(rule.excluded), supplyRefs(rule),
             rule.noIsolation, rule.high, rule.diffSupplyOnly,
             rule.useFunctionalEquivalence, rule.latchClamp, rule.clamp));
+    SmallVector<Attribute> repeaters;
+    for (const auto &[strategyName, rule] : domain.repeaters) {
+      auto supply = FlatSymbolRefAttr::get(
+          module.getContext(), rule.supply.empty() ? domain.primary : rule.supply);
+      repeaters.push_back(upf::RepeaterStrategyAttr::get(
+          module.getContext(), builder.getStringAttr(strategyName),
+          rule.elements ? builder.getArrayAttr(*rule.elements) : ArrayAttr{},
+          builder.getArrayAttr(rule.excluded), supply));
+    }
     DictionaryAttr switchInputs;
     if (domain.switchInputs.size() > 1) {
       NamedAttrList inputs;
@@ -4869,7 +4980,8 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
             ? ArrayAttr{}
             : builder.getArrayAttr(domain.acknowledgments),
         isolationStrategies.empty() ? ArrayAttr{}
-                                    : builder.getArrayAttr(isolationStrategies));
+                                    : builder.getArrayAttr(isolationStrategies),
+        repeaters.empty() ? ArrayAttr{} : builder.getArrayAttr(repeaters));
   }
   session.emitSupplyEquivalences(builder, module.getLoc(),
                                  [&](const SupplyObject &supply) {

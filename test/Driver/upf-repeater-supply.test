@@ -1,0 +1,67 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/repeater
+# RUN: %t/repeater | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 6.49 and 9.10 (upf.txt:11402-11418,15016-15028):
+# The explicit supply powers both the base selection and the port added by
+# -update. The excluded port and the default-supply port follow their
+# drivers while the explicit supply is off. The final two cases check
+# recovery after the source domain loses power.
+# CHECK: idle a=x b=1 excluded=1 updated=x inside=11
+# CHECK-NEXT: powered a=1 b=1 excluded=1 updated=1 inside=11
+# CHECK-NEXT: follows a=0 b=0 excluded=0 updated=0 inside=00
+# CHECK-NEXT: off a=x b=0 excluded=0 updated=x inside=00
+# CHECK-NEXT: changed a=x b=1 excluded=1 updated=x inside=11
+# CHECK-NEXT: restored a=1 b=1 excluded=1 updated=1 inside=11
+# CHECK-NEXT: driver-off a=x b=x excluded=x updated=x inside=xx
+# CHECK-NEXT: driver-restored a=1 b=1 excluded=1 updated=1 inside=11
+
+#--- design.sv
+module leaf(input logic data, output wire a, b, c, d);
+  assign a = data;
+  assign b = data;
+  assign c = data;
+  assign d = data;
+endmodule
+module top;
+  import UPF::*;
+  logic data = 1;
+  wire a, b, c, d;
+  leaf dut(data, a, b, c, d);
+
+  task automatic show(string phase);
+    $display("%s a=%b b=%b excluded=%b updated=%b inside=%b%b",
+             phase, a, b, c, d, dut.a, dut.d);
+  endtask
+  initial begin
+    void'(supply_on("/top/VDD", 0.8));
+    void'(supply_on("/top/VSS", 0.0));
+    #1 show("idle");
+    void'(supply_on("/top/VRP", 0.9));
+    #1 show("powered");
+    data = 0;
+    #1 show("follows");
+    void'(supply_off("/top/VRP"));
+    #1 show("off");
+    data = 1;
+    #1 show("changed");
+    void'(supply_on("/top/VRP", 0.9));
+    #1 show("restored");
+    void'(supply_off("/top/VDD"));
+    #1 show("driver-off");
+    void'(supply_on("/top/VDD", 0.8));
+    #1 show("driver-restored");
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+foreach rail {VDD VSS VRP} { create_supply_net $rail }
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_supply_set REPEATER -function {power VRP} -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary CORE}
+set_repeater A -domain PD -elements {dut/a dut/c} -exclude_elements dut/c \
+    -applies_to outputs -repeater_supply REPEATER
+set_repeater A -domain PD -update -elements dut/d
+set_repeater B -domain PD -elements dut/b -applies_to outputs

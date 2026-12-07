@@ -872,7 +872,8 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
   llvm::StringMap<upf::UPFDomainOp> isolatedInstances;
   if (auto module = semanticRoot->getParentOfType<ModuleOp>())
     for (auto domain : module.getOps<upf::UPFDomainOp>()) {
-      if (!domain.getIsolationControl() && !domain.getIsolationStrategiesAttr())
+      if (!domain.getIsolationControl() && !domain.getIsolationStrategiesAttr() &&
+          !domain.getRepeaterStrategiesAttr())
         continue;
       auto extent = domain.getExtentAttr();
       auto boundaries = extent ? extent.getIncluded() : domain.getElements();
@@ -885,8 +886,8 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
         continue;
       auto instance = getHierarchyName(connection->getParentOp());
       auto domain = isolatedInstances.lookup(instance);
-      if (domain && mayIsolateUPFOutput(domain, instance,
-                                       connection.getFormalPath()))
+      if (domain && mayRequireUPFOutputBoundary(domain, instance,
+                                                connection.getFormalPath()))
         result.isolationConnections.insert(connection);
     }
   if (!hasAnnotatedTimingOrSwitches)

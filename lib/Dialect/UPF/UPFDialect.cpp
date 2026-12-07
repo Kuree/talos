@@ -576,6 +576,22 @@ mlir::LogicalResult IsolationStrategyAttr::verify(
   return mlir::success();
 }
 
+mlir::LogicalResult RepeaterStrategyAttr::verify(
+    llvm::function_ref<mlir::InFlightDiagnostic()> error, mlir::StringAttr name,
+    mlir::ArrayAttr elements, mlir::ArrayAttr excluded,
+    mlir::FlatSymbolRefAttr supply) {
+  if (!name || name.getValue().empty() || !supply)
+    return error() << "repeater strategy requires a name and supply set";
+  auto selectors = [](mlir::ArrayAttr values) {
+    return llvm::all_of(values, [](mlir::Attribute value) {
+      return mlir::isa<CrossingSelectorAttr>(value);
+    });
+  };
+  if (!excluded || !selectors(excluded) || (elements && !selectors(elements)))
+    return error() << "repeater requires typed element selectors";
+  return mlir::success();
+}
+
 namespace {
 bool validRefinementName(mlir::StringAttr name, mlir::StringAttr parent) {
   if (!name || name.getValue().empty() || name.getValue() == "ERROR" ||
@@ -1001,6 +1017,12 @@ UPFDomainOp::verifySymbolUses(mlir::SymbolTableCollection &symbols) {
           if (!symbols.lookupNearestSymbolFrom<UPFSupplySetOp>(*this, supply))
             return emitOpError("isolation references an unknown supply set: ")
                    << supply;
+  if (auto strategies = getRepeaterStrategiesAttr())
+    for (auto rule : strategies.getAsRange<RepeaterStrategyAttr>())
+      if (!symbols.lookupNearestSymbolFrom<UPFSupplySetOp>(*this,
+                                                          rule.getSupply()))
+        return emitOpError("repeater references an unknown supply set: ")
+               << rule.getSupply();
   if (auto supply = getSwitchSupplyAttr())
     if (!symbols.lookupNearestSymbolFrom<UPFSupplySetOp>(*this, supply))
       return emitOpError("switch references an unknown auxiliary supply set");
@@ -1225,6 +1247,16 @@ mlir::LogicalResult UPFDomainOp::verify() {
     for (auto rule : strategies.getAsRange<IsolationStrategyAttr>())
       if (!isolationNames.insert(rule.getName().getValue()).second)
         return emitOpError("duplicate isolation strategy ") << rule.getName();
+  }
+  if (auto strategies = getRepeaterStrategiesAttr()) {
+    if (auto name = getIsolationNameAttr())
+      isolationNames.insert(name.getValue());
+    if (strategies.empty() || getAnonymousParentAttr())
+      return emitOpError("repeater strategies require a physical domain");
+    for (auto rule : strategies.getAsRange<RepeaterStrategyAttr>())
+      if (!isolationNames.insert(rule.getName().getValue()).second)
+        return emitOpError("conflicting interface strategy name ")
+               << rule.getName();
   }
   if (auto isolation = getIsolationControl(); isolation && isolation->empty())
     return emitOpError("isolation control must not be empty");

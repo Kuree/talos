@@ -206,6 +206,17 @@ def UPFIsolationStrategyAttr : UPFAttr<"IsolationStrategy", "isolation_strategy"
 }
 def UPFIsolationStrategyArrayAttr
     : TypedArrayAttrBase<UPFIsolationStrategyAttr, "UPF isolation strategies">;
+def UPFRepeaterStrategyAttr : UPFAttr<"RepeaterStrategy", "repeater_strategy"> {
+  let summary = "a named repeater strategy with crossing selectors (1801 6.49)";
+  let parameters = (ins "::mlir::StringAttr":$name,
+      OptionalParameter<"::mlir::ArrayAttr">:$elements,
+      "::mlir::ArrayAttr":$excluded,
+      "::mlir::FlatSymbolRefAttr":$supply);
+  let assemblyFormat = "`<` struct(params) `>`";
+  let genVerifyDecl = 1;
+}
+def UPFRepeaterStrategyArrayAttr
+    : TypedArrayAttrBase<UPFRepeaterStrategyAttr, "UPF repeater strategies">;
 def UPFPowerStateAttr : UPFAttr<"PowerState", "power_state"> {
   let summary = "deferred supply-set power state (1801 6.5/9.3.2)";
   let parameters = (ins "::mlir::StringAttr":$name,

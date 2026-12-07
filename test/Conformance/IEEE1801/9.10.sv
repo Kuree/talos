@@ -1,7 +1,6 @@
 // CLAUSE: Simulation of repeaters
 // REQUIRES: upf
-// XFAIL: *
-// UPF execution failed: invalid command name "set_repeater"; the command is not implemented.
+// SINCE: 0.3.0
 // Pins: a repeater passes its input while powered and corrupts only its output when its supply is off; its source stays known (IEEE 1801-2018 9.10).
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/9.10/design.upf -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %t.exe

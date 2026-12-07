@@ -636,8 +636,9 @@
     {
       "clause": "6.49",
       "command": "set_repeater",
-      "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
+      "status": "partial",
+      "accepted_options": ["-domain", "-elements", "-exclude_elements", "-applies_to", "-repeater_supply", "-update"],
+      "limits": "Supports selected upper-boundary whole outputs with unique granularity precedence. Uses an explicit supply set or the driving domain's primary set. Propagates data while that supply is NORMAL and corrupts only the output publication otherwise. Input and lower boundaries, endpoint filters, mapped repeaters and ordering with simultaneous isolation remain unavailable.",
       "workstream": "interface_strategies_and_cells"
     },
     {
@@ -1139,7 +1140,7 @@
         "Input/inout and per-path strategies, sink/source filters and general endpoint supply inference; own-context terminal output receiver assumptions and proved whole-variable PG filtering are available",
         "Locations beyond parent, per-bit isolation selectors, and lists of independent controls and clamp values",
         "X/Z/any clamp semantics and effective RET-supply filtering",
-        "Level shifters, repeaters, combo interface cells and mapped implementations"
+        "Level shifters, input and lower-boundary repeaters, combined strategies on one path, combo interface cells and mapped implementations"
       ]
     },
     {

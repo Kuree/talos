@@ -316,7 +316,8 @@ def UPFDomainOp : Op<UPFDialect, "domain", [Symbol,
       OptionalAttr<DictionaryAttr>:$switch_inputs,
       OptionalAttr<FlatSymbolRefAttr>:$switch_supply,
       OptionalAttr<UPFSwitchAcknowledgmentArrayAttr>:$acknowledgments,
-      OptionalAttr<UPFIsolationStrategyArrayAttr>:$isolation_strategies);
+      OptionalAttr<UPFIsolationStrategyArrayAttr>:$isolation_strategies,
+      OptionalAttr<UPFRepeaterStrategyArrayAttr>:$repeater_strategies);
   let assemblyFormat = "$sym_name `elements` $elements `power` $power `on` $on prop-dict attr-dict";
   let hasVerifier = 1;
   let extraClassDeclaration = [{
