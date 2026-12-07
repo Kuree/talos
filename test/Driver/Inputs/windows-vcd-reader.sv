@@ -1,5 +1,5 @@
-// The live file uses fixed identifiers. A reader can see the last flushed
-// changes before teardown whether it releases the file or holds it open.
+// A reader opens the file immediately after $dumpfile. Without a flush, close
+// can compact if the reader releases it. A live flush preserves the fixed IDs.
 // FIXED: $var reg 8 [[A:!]] a [7:0] $end
 // FIXED-NEXT: $var reg 8 [[B:"]] b [7:0] $end
 // FIXED-NEXT: $var reg 8 [[C:#]] c [7:0] $end
@@ -25,26 +25,24 @@
 
 module top;
   logic [7:0] a=0, b=0, c=0, twin=0;
-  import "DPI-C" function int hold_fixed_waveform();
-  import "DPI-C" function int has_late_fixed_frame();
+  import "DPI-C" function int hold_empty_waveform();
+  import "DPI-C" function int has_fixed_frame(input int timestamp);
   import "DPI-C" function int release_waveform();
   initial begin
     $dumpfile("waves.vcd");
+    if (!hold_empty_waveform())
+      $fatal(0, "could not hold the empty waveform file");
     $dumpvars(0, top);
     for (int i = 1; i <= 259; i++) begin
       #1;
-      if (i == 1) begin
-        if (!hold_fixed_waveform())
-          $fatal(0, "could not hold the live fixed-ID trace");
-      end
-      if (i == 259) begin
+      if ((i == 130 || i == 259) && $test$plusargs("FLUSH")) begin
         $dumpflush;
-        if (!has_late_fixed_frame())
-          $fatal(0, "late sample missing from the flushed fixed-ID trace");
-        if ($test$plusargs("RELEASE")) begin
-          if (!release_waveform())
-            $fatal(0, "could not release the live reader");
-        end
+        if (!has_fixed_frame(i - 1))
+          $fatal(0, "sample %0d missing from the flushed fixed-ID trace", i - 1);
+      end
+      if (i == 259 && $test$plusargs("RELEASE")) begin
+        if (!release_waveform())
+          $fatal(0, "could not release the live reader");
       end
       a = ~a;
       twin = a;

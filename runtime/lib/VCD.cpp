@@ -2443,7 +2443,7 @@ talos_rt_status openFile(talos_rt_context *context, State &state,
     state.file = file.release();
     TALOS_RT_TRY {
       SnapshotTarget opened{};
-      if (!error &&
+      if (!error && !state.limitSet &&
           getSnapshotTarget(state.snapshotPath, state.file, opened)) {
         auto snapshot = std::make_unique<CompactVCDState>();
         TemporaryTraceFile journal;
@@ -3757,6 +3757,11 @@ extern "C" talos_rt_status talos_rt_v1_dump_limit(talos_rt_context *context,
     } else if (!fixIdentifiers(*state)) {
       return TALOS_RT_IO_ERROR;
     }
+#elif defined(TALOS_WINDOWS_COMPACT_VCD)
+    // Mirror the POSIX identifier rule: a limit before the first sample
+    // fixes physical IDs for this trace.
+    if (!(state->finalSnapshot && state->finalSnapshot->samples))
+      state->finalSnapshot.reset();
 #endif
     state->limitSet = true;
     state->limitBytes = bytes;
@@ -3793,6 +3798,11 @@ extern "C" talos_rt_status talos_rt_v1_dump_flush(talos_rt_context *context) {
     } else if (!fixIdentifiers(*state)) {
       return TALOS_RT_IO_ERROR;
     }
+#elif defined(TALOS_WINDOWS_COMPACT_VCD)
+    // Mirror fixIdentifiers so a reader can keep using the flushed file.
+    // With an active limit, POSIX keeps the journal to preserve its budget.
+    if (!(state->finalSnapshot && state->limitSet))
+      state->finalSnapshot.reset();
 #endif
     // Keep dumping after the current output is flushed (21.7.1.6,
     // lrm-2023.txt:45219-45221).

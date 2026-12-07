@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <clocale>
+#include <cstdio>
 #include <string_view>
 
 #pragma comment(lib, "kernel32.lib")
@@ -20,32 +21,29 @@ struct WaveformReader {
 WaveformReader reader;
 } // namespace
 
-extern "C" __declspec(dllexport) int hold_fixed_waveform() {
+extern "C" __declspec(dllexport) int hold_empty_waveform() {
   // A conventional Windows reader that omits delete sharing blocks a swap.
   reader.file = CreateFileW(L"waves.vcd", GENERIC_READ,
                             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (reader.file == INVALID_HANDLE_VALUE)
-    return 0;
-  char bytes[1024];
-  DWORD count = 0;
-  if (!ReadFile(reader.file, bytes, sizeof(bytes), &count, nullptr))
-    return 0;
-  std::string_view header(bytes, count);
-  return header.find("$var reg 8 ! a [7:0] $end") != std::string_view::npos &&
-         header.find("$var reg 8 $ twin [7:0] $end") != std::string_view::npos;
+  LARGE_INTEGER size{};
+  return reader.file != INVALID_HANDLE_VALUE &&
+         GetFileSizeEx(reader.file, &size) && size.QuadPart == 0;
 }
 
-extern "C" __declspec(dllexport) int has_late_fixed_frame() {
+extern "C" __declspec(dllexport) int has_fixed_frame(int timestamp) {
   LARGE_INTEGER start{};
   char bytes[16384];
   DWORD count = 0;
   if (!SetFilePointerEx(reader.file, start, nullptr, FILE_BEGIN) ||
       !ReadFile(reader.file, bytes, sizeof(bytes), &count, nullptr))
     return 0;
+  char marker[32];
+  std::snprintf(marker, sizeof(marker), "\n#%d\n", timestamp);
   std::string_view trace(bytes, count);
-  return trace.find("$var reg 8 $ twin [7:0] $end") != std::string_view::npos &&
-         trace.find("\n#258\n") != std::string_view::npos;
+  return trace.find("$var reg 8 ! a [7:0] $end") != std::string_view::npos &&
+         trace.find("$var reg 8 $ twin [7:0] $end") != std::string_view::npos &&
+         trace.find(marker) != std::string_view::npos;
 }
 
 extern "C" __declspec(dllexport) int release_waveform() {
