@@ -742,7 +742,9 @@ def TalosSimulationDialect : Dialect {
     "::talos::sim::RandomContainerAttr":$random_element_plan_container,
     // Foreach dimension dictionaries whose keys are bound to the current entry.
     "::mlir::ArrayAttr":$random_element_plan_dimensions,
-    "::talos::sim::RandomClassElementPlanAttr":$random_class_element_plan
+    "::talos::sim::RandomClassElementPlanAttr":$random_class_element_plan,
+    // Candidate size property whose value is settled before this element plan.
+    "::mlir::IntegerAttr":$random_element_plan_size
   );
 }
 

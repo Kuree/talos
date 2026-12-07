@@ -1847,6 +1847,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     Value count;
     Value enabled;
     sim::RandomClassElementPlanAttr classElement;
+    Value containerReference;
+    Value resized;
   };
   SmallVector<RuntimeElementWriteback> elementWritebacks;
   Block *elementFailure = elementPlans.empty() ? nullptr : addBlock();
@@ -1937,7 +1939,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     return sim::SimClassFieldRefOp::create(builder, location, reference, object,
                                            field);
   };
-  for (auto plan : elementPlans) {
+  auto stageElements = [&](semantic::SVCallExpressionOp plan,
+                           Value solvedSize) -> LogicalResult {
     auto target = sim::get<sim::metadata::RandomElementPlanContainer>(plan);
     auto classElement = sim::get<sim::metadata::RandomClassElementPlan>(plan);
     auto dimensions =
@@ -1978,10 +1981,23 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         builder, location, fieldRef, receiver, containerField);
     Value original = sim::SimManagedLoadOp::create(builder, location,
                                                    containerType, reference);
-    Value count =
+    Value previousSize =
         sim::SimContainerSizeOp::create(builder, location, i64, original);
-    Value staged;
-    if (classElement) {
+    Value count = solvedSize ? solvedSize : previousSize;
+    Value staged, resized;
+    if (solvedSize) {
+      if (classElement ||
+          !isa<sim::DynamicArrayType, sim::QueueType>(containerType))
+        return emitError(location)
+               << "size stage requires a sequential integral container";
+      auto source = ensureSequentialContainer(original, location);
+      if (failed(source))
+        return failure();
+      staged = sim::SimContainerCreateLikeOp::create(
+          builder, location, containerType, *source, *source, count);
+      resized = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::ne, count, previousSize);
+    } else if (classElement) {
       Type inventory = sim::AssocArrayType::get(function.getContext(), i64,
                                                 elementType, false, false);
       Value empty = createDefaultValue(builder, location, inventory);
@@ -2013,8 +2029,9 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     Value destination =
         sim::SimRefAllocOp::create(builder, location, refType, initial);
 
+    Value source = solvedSize ? staged : original;
     if (failed(forEachRuntimeElement(
-            original, count, [&](Value index) -> LogicalResult {
+            source, count, [&](Value index) -> LogicalResult {
               Value key = index;
               Value elementMode = rowMode;
               Value old;
@@ -2057,7 +2074,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                 elementMode = arith::SelectOp::create(
                     builder, location, childEnabled, rowMode, constant64(1));
               } else {
-                old = readRuntimeElement(elementType, original, index);
+                old = readRuntimeElement(elementType, source, index);
               }
               RandomElementBindings bindings{destination, stateReference,
                                              increment, elementMode,
@@ -2140,9 +2157,24 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
             })))
       return failure();
     elementWritebacks.push_back(
-        {original, staged, count, enabled, classElement});
+        {original, staged, count, enabled, classElement, reference, resized});
+    return success();
+  };
+  SmallVector<std::pair<semantic::SVCallExpressionOp, unsigned>> resizedPlans;
+  llvm::SmallDenseSet<unsigned> stagedSizeProperties;
+  for (auto plan : elementPlans) {
+    if (auto size = sim::get<sim::metadata::RandomElementPlanSize>(plan)) {
+      uint64_t index = size.getValue().getZExtValue();
+      if (index >= planned.size() || !planned[index].isContainerSize ||
+          !stagedSizeProperties.insert(index).second)
+        return emitError(location)
+               << "element plan has an invalid size candidate";
+      resizedPlans.push_back({plan, index});
+    } else if (failed(stageElements(plan, {}))) {
+      return failure();
+    }
   }
-  if (!elementPlans.empty())
+  if (!elementWritebacks.empty())
     state = loadRandomState();
 
   auto next32 = [&](Value &streamState) -> Value {
@@ -9111,6 +9143,34 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     }
     return success();
   };
+  struct SizeConstraintUse {
+    Operation *source;
+    Operation *root;
+    uint32_t block;
+    APInt inputs;
+    SmallVector<std::pair<Operation *, bool>> guards;
+  };
+  SmallVector<SizeConstraintUse> hardSizeUses, softSizeUses;
+  APInt allSizeBits = APInt::getZero(assignmentWidth);
+  for (auto [index, property] : llvm::enumerate(planned))
+    if (property.isContainerSize)
+      allSizeBits |= propertyMasks[index];
+  auto recordSizeUse = [&](SmallVectorImpl<SizeConstraintUse> &uses,
+                           Operation *source, Operation *root, uint32_t block) {
+    SizeConstraintUse use{source, root, block, priorityInputs(source), {}};
+    for (Operation *child = source; child != root;) {
+      Operation *parent = child->getParentOp();
+      if (isa<semantic::SVConditionalConstraintOp,
+              semantic::SVImplicationConstraintOp>(parent)) {
+        auto branches = getChildren(parent);
+        use.guards.push_back({branches.front(), child == branches[1]});
+        use.inputs |= priorityInputs(branches.front());
+      }
+      child = parent;
+    }
+    if (!(use.inputs & allSizeBits).isZero())
+      uses.push_back(std::move(use));
+  };
   if (constraintTemplate) {
     for (auto [index, root] : llvm::enumerate(children)) {
       if (!isReceiverChild(index) && isa<semantic::SVConstraintListOp>(root)) {
@@ -9207,6 +9267,17 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           }
         }
       });
+      if (!allSizeBits.isZero()) {
+        for (Operation *hard : hardConstraints) {
+          if (auto expression =
+                  dyn_cast<semantic::SVExpressionConstraintOp>(hard);
+              expression && expression.getIsSoft())
+            continue;
+          recordSizeUse(hardSizeUses, hard, item, constraintBlock);
+        }
+        for (semantic::SVExpressionConstraintOp soft : softConstraints)
+          recordSizeUse(softSizeUses, soft, item, constraintBlock);
+      }
       if (hasHard) {
         // Preserve each atomic source constraint inside a conditional set.
         // Its inherited guards remain in the emitted predicate and input mask.
@@ -9264,6 +9335,102 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         activeSoftDistSource = nullptr;
       }
     }
+  }
+  llvm::SmallDenseSet<unsigned> discardAwareSizes;
+  for (auto [index, property] : llvm::enumerate(planned)) {
+    if (!property.isContainerSize ||
+        llvm::none_of(softSizeUses, [&](const SizeConstraintUse &use) {
+          return !(use.inputs & propertyMasks[index]).isZero();
+        }))
+      continue;
+    discardAwareSizes.insert(index);
+    // A candidate can resize this container if a hard size constraint
+    // participates or if an applicable soft size constraint is true. If an
+    // applicable soft constraint was discarded for inconsistency, no legal
+    // candidate can make it true: the solver retains every feasible
+    // preference in priority order. The otherwise free size remains the
+    // live size (18.4 and 18.5.13, lrm-2023.txt:34421–34426,35919–35933).
+    uint32_t current = programCaptures.size();
+    Value currentSize =
+        arith::ExtUIOp::create(builder, location, i64, property.currentValue);
+    programCaptures.push_back(currentSize);
+    instruction(TALOS_RT_RANDOM_PUSH_VARIABLE_V1, property.width, false,
+                propertyOffsets[index]);
+    instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, property.width, false,
+                current);
+    instruction(TALOS_RT_RANDOM_EQ_V1, property.width);
+    APInt references = propertyMasks[index];
+    APInt arguments = APInt::getZero(assignmentWidth);
+    auto emitResizePredicate = [&](const SizeConstraintUse &use,
+                                   bool soft) -> LogicalResult {
+      if ((use.inputs & propertyMasks[index]).isZero())
+        return success();
+      bool sizeInGuard = llvm::any_of(use.guards, [&](auto guard) {
+        return !(priorityInputs(guard.first) & propertyMasks[index]).isZero();
+      });
+      auto operands = getChildren(use.source);
+      if (soft) {
+        if (operands.size() != 1 ||
+            isa<semantic::SVDistExpressionOp>(operands.front()))
+          return emitError(getSemanticLocation(use.source))
+                 << "soft container size requires a Boolean preference";
+        // A soft predicate depending on size through its guard can be
+        // satisfied by choosing that guard's false branch.
+        LogicalResult emitted =
+            sizeInGuard ? emitProgramConstraint(use.root, use.source)
+                        : emitProgramExpression(operands.front());
+        if (failed(emitted))
+          return failure();
+        for (const SoftDisabler &disabler : softDisablers.lookup(use.source)) {
+          references |= priorityInputs(disabler.declaration->source);
+          arguments |= priorityArguments(disabler.declaration->source);
+        }
+        emitLiteral(false);
+        if (failed(emitSoftDisablers(use.source)))
+          return failure();
+        instruction(TALOS_RT_RANDOM_LOGICAL_NOT_V1, 1);
+        instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+      } else {
+        emitLiteral(true);
+      }
+      if (use.block != TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1) {
+        instruction(TALOS_RT_RANDOM_PUSH_CONSTRAINT_ENABLED_V1, 1, false,
+                    use.block);
+        instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+      }
+      references |= priorityInputs(use.source);
+      arguments |= priorityArguments(use.source);
+      for (auto [guard, positive] : llvm::reverse(use.guards)) {
+        references |= priorityInputs(guard);
+        arguments |= priorityArguments(guard);
+        // The full soft predicate already incorporated its guards above.
+        if (soft && sizeInGuard)
+          continue;
+        // Evaluating a hard guard may itself constrain the size, including
+        // when a size satisfies the guard's false branch.
+        if (!(priorityInputs(guard) & propertyMasks[index]).isZero())
+          break;
+        if (failed(emitProgramExpression(guard)))
+          return failure();
+        if (!positive)
+          instruction(TALOS_RT_RANDOM_LOGICAL_NOT_V1, 1);
+        instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+      }
+      instruction(TALOS_RT_RANDOM_LOGICAL_OR_V1, 1);
+      return success();
+    };
+    for (const SizeConstraintUse &use : hardSizeUses)
+      if (failed(emitResizePredicate(use, false)))
+        return failure();
+    for (const SizeConstraintUse &use : softSizeUses)
+      if (failed(emitResizePredicate(use, true)))
+        return failure();
+    instruction(TALOS_RT_RANDOM_END_HARD_V1, 1, false,
+                TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1);
+    if (failed(
+            recordPriorityInputs(std::move(references), std::move(arguments))))
+      return failure();
+    emittedHard = true;
   }
   if (hasFunctionPriority)
     for (const SoftDisable &disable : softDisables) {
@@ -11215,7 +11382,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   bool weightedRequiresRuntime = rawDistWeights && !distPlans.empty();
   bool solveBeforeRequiresRuntime =
       modeDependentSolveCycle || hasRealProgram || weightedRequiresRuntime ||
-      hasFunctionPriority || (hasSolveBefore && !softProposalExact);
+      hasFunctionPriority || !discardAwareSizes.empty() ||
+      (hasSolveBefore && !softProposalExact);
   if (hasSolveBefore && !solveBeforeTableRoot &&
       analysis.satisfiability != solver::Satisfiability::Unsatisfiable) {
     APInt orderedPropertyMask = APInt::getZero(assignmentWidth);
@@ -13021,8 +13189,13 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       materializeConstraintCheck(currentAssignment);
   if (failed(disabledCheck))
     return failure();
-  cf::CondBranchOp::create(builder, location, disabledCheck->hard, postBlock,
-                           ValueRange{}, failedBlock, ValueRange{});
+  if (resizedPlans.empty())
+    cf::CondBranchOp::create(builder, location, disabledCheck->hard, postBlock,
+                             ValueRange{}, failedBlock, ValueRange{});
+  else
+    cf::CondBranchOp::create(builder, location, disabledCheck->hard, commit,
+                             ValueRange{currentAssignment}, failedBlock,
+                             ValueRange{});
 
   setCurrent(loop);
   FailureOr<Value> proposal =
@@ -13135,7 +13308,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                          ValueRange{modeState});
   else if (!hasRuntimeForeachConstraint &&
            (hasRealProgram || weightedRequiresRuntime || hasSolveBefore ||
-            hasFiniteDomains))
+            hasFiniteDomains || !discardAwareSizes.empty()))
     cf::BranchOp::create(builder, location, modeFallbackBlock,
                          ValueRange{modeStart});
   else
@@ -13237,10 +13410,29 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       materializeCandidates(commitCounter);
   if (failed(committed))
     return failure();
+  // 18.5.7.1 (lrm-2023.txt:35213–35220): the size solver settles the
+  // shape before creating the iterative constraints. Use a tentative resize
+  // so a failed element solve leaves the old container and scalar fields.
+  for (auto [plan, index] : resizedPlans) {
+    auto bits = toPackedScalar((*committed)[index], location);
+    if (failed(bits))
+      return failure();
+    auto size = convert(*bits, i64, false, location, false);
+    if (failed(size) || failed(stageElements(plan, *size)))
+      return failure();
+  }
   Block *commitDone = addBlock();
   for (auto [index, entry] :
        llvm::enumerate(llvm::zip_equal(planned, *committed, propertyEnabled))) {
     auto [property, candidate, enabled] = entry;
+    if (stagedSizeProperties.contains(index))
+      continue;
+    if (discardAwareSizes.contains(index)) {
+      Value changed =
+          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
+                                candidate, property.currentValue);
+      enabled = arith::AndIOp::create(builder, location, enabled, changed);
+    }
     Block *store = addBlock();
     Block *nextProperty = addBlock();
     cf::CondBranchOp::create(builder, location, enabled, store, ValueRange{},
@@ -13730,6 +13922,17 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     cf::CondBranchOp::create(builder, location, writeback.enabled, publish,
                              ValueRange{}, next, ValueRange{});
     setCurrent(publish);
+    if (writeback.resized) {
+      Block *replace = addBlock();
+      Block *writeElements = addBlock();
+      cf::CondBranchOp::create(builder, location, writeback.resized, replace,
+                               ValueRange{}, writeElements, ValueRange{});
+      setCurrent(replace);
+      sim::SimManagedStoreOp::create(builder, location, writeback.staged,
+                                     writeback.containerReference);
+      cf::BranchOp::create(builder, location, next);
+      setCurrent(writeElements);
+    }
     Type elementType =
         TypeSwitch<Type, Type>(writeback.original.getType())
             .Case<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(

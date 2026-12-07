@@ -1,0 +1,2 @@
+# RUN: talos -O3 --execution-tier=bytecode %S/random-discarded-container-size.sv -o %t
+# RUN: %t --seed=43 | FileCheck %S/random-discarded-container-size.sv

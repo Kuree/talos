@@ -9318,39 +9318,6 @@ void TalosSimPreparePass::runOnOperation() {
           else
             constraintMask |= uint64_t{1} << index->second;
         }
-        // Soft element reads only prefer valid indices; a soft size()
-        // constraint would decide whether the container is resized.
-        bool softReference =
-            llvm::any_of(constraintRoots, [&](Operation *root) {
-              bool found = false;
-              root->walk([&](semantic::SVExpressionConstraintOp expression) {
-                if (!expression.getIsSoft())
-                  return;
-                expression->walk([&](semantic::SVCallExpressionOp call) {
-                  SmallVector<Operation *> operands = getChildren(call);
-                  auto reference =
-                      call.getIsSystemCall() &&
-                              call.getCalleeName() == "size" &&
-                              operands.size() == 1
-                          ? operands.front()->getAttrOfType<SymbolRefAttr>(
-                                "referenced_symbol")
-                          : SymbolRefAttr{};
-                  if (reference &&
-                      reference.getLeafReference() ==
-                          property.source->getAttrOfType<StringAttr>(
-                              SymbolTable::getSymbolAttrName()))
-                    found = true;
-                });
-              });
-              return found;
-            });
-        if (softReference) {
-          emitError(getSemanticLocation(property.source))
-              << "soft constraints on dynamic container size require "
-                 "discard-aware resize planning";
-          invalid = true;
-          continue;
-        }
         RandomSubdomain nonnegative;
         nonnegative.offset = 31;
         nonnegative.width = 1;
@@ -9538,7 +9505,8 @@ void TalosSimPreparePass::runOnOperation() {
         ++classContainersByElementType[container.elementType];
     auto extractRuntimeElementPlan =
         [&](SmallVector<RandomContainerProperty>::iterator container,
-            ArrayRef<Operation *> references) -> bool {
+            ArrayRef<Operation *> references,
+            std::optional<unsigned> sizeProperty = std::nullopt) -> bool {
       // A dynamic array without a size constraint and an associative array
       // both keep their current indices. When each body reads only its own
       // candidate, the per-element solution sets are independent.
@@ -9775,6 +9743,9 @@ void TalosSimPreparePass::runOnOperation() {
                       container->modeIndex, false, {}));
       sim::set<sim::metadata::RandomElementPlanDimensions>(
           plan, builder.getArrayAttr(dimensions));
+      if (sizeProperty)
+        sim::set<sim::metadata::RandomElementPlanSize>(
+            plan, builder.getI32IntegerAttr(*sizeProperty));
       auto target = sim::RandomPropertyAttr::get(
           context, {}, builder.getStringAttr(getHierarchyName(source)), {},
           valueType, *width, 0, isSignedSemanticType(element), false,
@@ -9835,6 +9806,7 @@ void TalosSimPreparePass::runOnOperation() {
       SmallVector<Operation *> elementReferences;
       SmallVector<Operation *> activeRoots;
       Operation *sizeCall = nullptr;
+      bool softSize = false;
       bool unsupported = false;
       for (Operation *root : constraintRoots) {
         if (!ownsRoot(root))
@@ -9846,6 +9818,10 @@ void TalosSimPreparePass::runOnOperation() {
           if (isSizeCall(parent)) {
             if (!sizeCall)
               sizeCall = parent;
+            if (auto expression =
+                    parent
+                        ->getParentOfType<semantic::SVExpressionConstraintOp>())
+              softSize |= expression.getIsSoft();
             if (size.storagePath) {
               auto block = sim::get<sim::metadata::RandomConstraintBlock>(root);
               if (block && block.getValue().getActiveBits() <= 6)
@@ -9914,6 +9890,17 @@ void TalosSimPreparePass::runOnOperation() {
       };
       auto bound =
           getBoundedRandomSize(activeRoots, isSizeOperand, referencedConstant);
+      if (!bound && sizeCall && softSize && !size.storagePath &&
+          !size.nestedObjectField) {
+        auto container =
+            llvm::find_if(containerProperties, [&](const auto &entry) {
+              return entry.source == size.source && !entry.nestedObjectField &&
+                     !entry.classElement;
+            });
+        if (container != containerProperties.end() &&
+            extractRuntimeElementPlan(container, elementReferences, sizeIndex))
+          continue;
+      }
       if (!bound || !sizeCall) {
         emitError(location)
             << "constraints on the elements of a random dynamic array or "
