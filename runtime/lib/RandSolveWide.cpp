@@ -438,6 +438,7 @@ bool parseWideProgram(const uint8_t *bytes, size_t size, WideProgram &result,
                  TALOS_RT_RANDOM_PROGRAM_EXACT_WEIGHTED |
                  TALOS_RT_RANDOM_PROGRAM_HAS_GUARD_INPUT_MASKS |
                  TALOS_RT_RANDOM_PROGRAM_HAS_FUNCTION_EDGE_ORIGINS |
+                 TALOS_RT_RANDOM_PROGRAM_HAS_SEQUENCE_QUERIES |
                  TALOS_RT_RANDOM_PROGRAM_HAS_SAMPLER_PLAN |
                  TALOS_RT_RANDOM_PROGRAM_HAS_REAL |
                  TALOS_RT_RANDOM_PROGRAM_HAS_FUNCTION_PRIORITY)) != 0)
@@ -588,8 +589,12 @@ bool parseWideProgram(const uint8_t *bytes, size_t size, WideProgram &result,
              instruction.opcode, instruction.width, instruction.flags,
              instruction.operand, instruction.auxiliary, stackWidths.back())))
       return false;
+    unsigned flagMask = instruction.opcode == TALOS_RT_RANDOM_INSIDE_SEQUENCE_V2
+                            ? TALOS_RT_RANDOM_SEQUENCE_FOUR_STATE |
+                                  TALOS_RT_RANDOM_SEQUENCE_SIGN_EXTEND
+                            : TALOS_RT_RANDOM_INSTRUCTION_SIGNED;
     if (read16(cursor + 2) != 0 || instruction.width == 0 ||
-        (instruction.flags & ~TALOS_RT_RANDOM_INSTRUCTION_SIGNED) != 0)
+        (instruction.flags & ~flagMask) != 0)
       return false;
     switch (instruction.opcode) {
     case TALOS_RT_RANDOM_PUSH_VARIABLE_V1:
@@ -599,6 +604,17 @@ bool parseWideProgram(const uint8_t *bytes, size_t size, WideProgram &result,
         return false;
       ++depth;
       break;
+    case TALOS_RT_RANDOM_INSIDE_SEQUENCE_V2: {
+      auto query = talos::random::readSequenceQuery(
+          bytes + TALOS_RT_RANDOM_PROGRAM_HEADER_SIZE_V2, index,
+          instructionCount, result.aggregateWidth, encodedCaptureCount);
+      if (!(flags & TALOS_RT_RANDOM_PROGRAM_HAS_SEQUENCE_QUERIES) || !query ||
+          !(flags & TALOS_RT_RANDOM_PROGRAM_HAS_SAMPLER_PLAN) || depth == 0 ||
+          stackWidths.back() != query->width)
+        return false;
+      result.captureWidths[query->capture] = 64;
+      break;
+    }
     case TALOS_RT_RANDOM_PUSH_CAPTURE_V1:
       if (instruction.operand >= encodedCaptureCount ||
           instruction.auxiliary != 0)
@@ -1375,14 +1391,15 @@ static talos_rt_status randomSolveWideModesImpl(
           captureWidths, captureCount, outAssignmentWords, &randomState,
           orderedMasks.data(), solveLayers.size(), nullptr,
           program.samplerPlan.nodes ? &program.samplerPlan : nullptr,
-          functionStage);
+          functionStage, context);
       if (result == talos::runtime::SamplerResult::Exhausted)
         return TALOS_RT_OUT_OF_RESOURCES;
       if (result == talos::runtime::SamplerResult::OrderCycle) {
         talos::runtime::reportActiveSolveOrderCycle(context);
         return TALOS_RT_OK;
       }
-      if (functionStage &&
+      if ((functionStage ||
+           (flags & TALOS_RT_RANDOM_PROGRAM_HAS_SEQUENCE_QUERIES)) &&
           (result == talos::runtime::SamplerResult::Unavailable ||
            result == talos::runtime::SamplerResult::Invalid))
         return TALOS_RT_INVALID_ARGUMENT;

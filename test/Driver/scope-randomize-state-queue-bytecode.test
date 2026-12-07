@@ -1,0 +1,2 @@
+# RUN: talos --execution-tier=bytecode %S/scope-randomize-state-queue.sv -o %t
+# RUN: %t --seed=13 | FileCheck %S/scope-randomize-state-queue.sv

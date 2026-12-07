@@ -2659,7 +2659,7 @@ def SimRandomSolveOp : SimOp<"random.solve", [
 }
 
 def SimRandomSolveWideOp : SimOp<"random.solve_wide", [
-    MemoryEffects<[MemRead<SimRNGResource>]>,
+    DeclareOpInterfaceMethods<MemoryEffectsOpInterface>,
     AllTypesMatch<["start", "mutable_mask", "assignment"]>
   ]> {
   let summary = "execute an arbitrary-width residual random constraint plan";
@@ -2674,7 +2674,8 @@ def SimRandomSolveWideOp : SimOp<"random.solve_wide", [
                        AnySignlessInteger:$mutable_mask,
                        I64:$constraint_mask, I64:$max_attempts,
                        I64:$rng_state, I64:$rng_increment,
-                       Variadic<AnySignlessInteger>:$captures,
+                       Variadic<AnyTypeOf<[AnySignlessInteger, SimQueueType,
+                                           SimDynamicArrayType]>>:$captures,
                        StrAttr:$program);
   let results = (outs AnySignlessInteger:$assignment, I1:$success,
                        I64:$next_rng_state);

@@ -3680,6 +3680,7 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   llvm::DenseMap<Operation *, uint32_t> programExpressionCaptures;
   llvm::DenseMap<unsigned, std::pair<uint32_t, uint32_t>> realPropertyCaptures;
   bool hasRealProgram = hasRealProperties;
+  bool hasSequenceQueries = false;
   auto instruction = [&](uint8_t opcode, unsigned width, bool isSigned = false,
                          uint32_t operand = 0, uint64_t immediate = 0) {
     programInstructions.push_back(
@@ -6243,10 +6244,75 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           if (!unboundedLow && !unboundedHigh)
             instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
         } else {
-          if (failed(emitProgramExpression(nested.front())) ||
-              failed(emitProgramExpression(item)))
+          auto itemType = getNormalizedSemanticType(item);
+          if (failed(itemType))
             return failure();
-          instruction(TALOS_RT_RANDOM_EQ_V1, 1, isSignedNode(nested.front()));
+          Type element =
+              TypeSwitch<Type, Type>(*itemType)
+                  .Case<sim::DynamicArrayType, sim::QueueType>(
+                      [](auto sequence) { return sequence.getElementType(); })
+                  .Default(Type{});
+          if (element) {
+            // This sequence supplies state to a direct scalar membership
+            // test (11.4.13, lrm-2023.txt:18602–18625).
+            Operation *target = nested.front();
+            while (isa<semantic::SVConversionExpressionOp>(target)) {
+              auto operands = getChildren(target);
+              if (operands.size() != 1)
+                break;
+              target = operands.front();
+            }
+            auto variable = sim::get<sim::metadata::RandomVariable>(target);
+            std::optional<unsigned> elementWidth = sim::getPackedWidth(element);
+            auto comparisonType = getNormalizedSemanticType(nested.front());
+            std::optional<unsigned> comparisonWidth =
+                succeeded(comparisonType) ? sim::getPackedWidth(*comparisonType)
+                                          : std::nullopt;
+            if (dependsOnCandidate(item) || !variable || !elementWidth ||
+                variable.getValue().getActiveBits() > 32 ||
+                variable.getValue().getZExtValue() >= planned.size() ||
+                comparisonWidth !=
+                    planned[variable.getValue().getZExtValue()].width) {
+              emitError(getSemanticLocation(item))
+                  << "state sequence membership requires a direct integral "
+                     "random variable and integral sequence elements";
+              return failure();
+            }
+            auto sequence = lowerExpression(item);
+            if (failed(sequence))
+              return failure();
+            uint32_t capture = programCaptures.size();
+            programCaptures.push_back(*sequence);
+            auto index = variable.getValue().getZExtValue();
+            auto sourceType = item->getAttrOfType<TypeAttr>("semantic_type");
+            Type semanticElement =
+                sourceType
+                    ? TypeSwitch<Type, Type>(sourceType.getValue())
+                          .Case<semantic::DynArrayType, semantic::QueueType>(
+                              [](auto sequence) {
+                                return sequence.getElementType();
+                              })
+                          .Default(Type{})
+                    : Type{};
+            instruction(TALOS_RT_RANDOM_PUSH_VARIABLE_V1, planned[index].width,
+                        false, propertyOffsets[index]);
+            instruction(TALOS_RT_RANDOM_INSIDE_SEQUENCE_V2, 1, false, capture,
+                        *elementWidth);
+            if (isa<sim::LogicType>(sim::getPackedScalarType(element)))
+              programInstructions.back().flags |=
+                  TALOS_RT_RANDOM_SEQUENCE_FOUR_STATE;
+            if (isSignedNode(nested.front()) && semanticElement &&
+                isSignedSemanticType(semanticElement))
+              programInstructions.back().flags |=
+                  TALOS_RT_RANDOM_SEQUENCE_SIGN_EXTEND;
+            hasSequenceQueries = true;
+          } else {
+            if (failed(emitProgramExpression(nested.front())) ||
+                failed(emitProgramExpression(item)))
+              return failure();
+            instruction(TALOS_RT_RANDOM_EQ_V1, 1,
+                        isSignedNode(nested.front()));
+          }
         }
         if (!first)
           instruction(TALOS_RT_RANDOM_LOGICAL_OR_V1, 1);
@@ -7034,6 +7100,15 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     FailureOr<Type> resultType = getNormalizedSemanticType(expression);
     if (failed(resultType))
       return failure();
+    if (!candidate && isa<sim::DynamicArrayType, sim::QueueType>(*resultType)) {
+      auto value = lowerExpression(expression);
+      if (failed(value))
+        return failure();
+      Value valid = guardConstant(true);
+      Value empty = constantAssignment64(0);
+      return SafeConstraintValue{*value, valid, guardConstant(false),
+                                 empty,  empty, valid};
+    }
     if (nativeRemaining &&
         sim::has<sim::metadata::RandomNativeFunction>(expression) &&
         !evaluatingNativeCalls.contains(expression)) {
@@ -9258,7 +9333,21 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       hasFunctionEdgeOrigins = true;
     }
   hasFunctionEdgeOrigins |= !conditionalOrderGroups.empty();
+  if (hasSequenceQueries && (hasNativeFunctionStages || useCyclicPlan)) {
+    emitError(location) << "state sequence membership is not supported in "
+                           "staged function or randc plans";
+    return failure();
+  }
+#ifndef TALOS_ENABLE_Z3
+  if (hasSequenceQueries) {
+    emitError(location)
+        << "state sequence membership requires compiler sampling plans";
+    return failure();
+  }
+#endif
   uint32_t programFlags = emittedSoft ? TALOS_RT_RANDOM_PROGRAM_HAS_SOFT : 0;
+  if (hasSequenceQueries)
+    programFlags |= TALOS_RT_RANDOM_PROGRAM_HAS_SEQUENCE_QUERIES;
   if (hasFunctionEdgeOrigins)
     programFlags |= TALOS_RT_RANDOM_PROGRAM_HAS_FUNCTION_EDGE_ORIGINS;
   if (hasRealProgram)
@@ -9283,7 +9372,8 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   if (hasFiniteDomains)
     programFlags |= TALOS_RT_RANDOM_PROGRAM_HAS_DOMAINS;
   bool wideProgram =
-      hasNativeFunctionStages || useCyclicPlan || totalWidth > 64 ||
+      hasSequenceQueries || hasNativeFunctionStages || useCyclicPlan ||
+      totalWidth > 64 ||
       llvm::any_of(programInstructions,
                    [](const EncodedInstruction &op) { return op.width > 64; });
   append32(TALOS_RT_RANDOM_PROGRAM_MAGIC);
@@ -9321,6 +9411,8 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           emitError(location) << "random soft priority exceeds 32 bits";
           return failure();
         }
+        auxiliary = static_cast<uint32_t>(encoded.immediate);
+      } else if (encoded.opcode == TALOS_RT_RANDOM_INSIDE_SEQUENCE_V2) {
         auxiliary = static_cast<uint32_t>(encoded.immediate);
       } else if (encoded.immediate != 0) {
         emitError(location)

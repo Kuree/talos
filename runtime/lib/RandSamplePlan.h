@@ -13,6 +13,8 @@ namespace talos::random {
 struct SamplerPlanView;
 }
 
+struct talos_rt_context;
+
 namespace talos::runtime {
 /// Exhausted: an exact sample needs more work than the runtime's budget.
 enum class SamplerResult {
@@ -61,5 +63,6 @@ SamplerResult sampleRandomPlan(
     const uint64_t *orderedMasks = nullptr, size_t orderedLayerCount = 0,
     CyclicSampleRequest *cyclic = nullptr,
     const random::SamplerPlanView *validatedPlan = nullptr,
-    FunctionStageSampleRequest *functionStage = nullptr);
+    FunctionStageSampleRequest *functionStage = nullptr,
+    talos_rt_context *context = nullptr);
 } // namespace talos::runtime

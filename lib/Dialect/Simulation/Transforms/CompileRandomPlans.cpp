@@ -36,8 +36,11 @@ template <typename Op> LogicalResult compile(Op op, PlanCache &cache) {
                  TALOS_RT_RANDOM_PROGRAM_EXACT_WEIGHTED)))
     return success();
   std::vector<uint32_t> captures;
-  for (Value capture : op.getCaptures())
-    captures.push_back(cast<IntegerType>(capture.getType()).getWidth());
+  for (Value capture : op.getCaptures()) {
+    auto integer = dyn_cast<IntegerType>(capture.getType());
+    captures.push_back(integer ? integer.getWidth()
+                               : sim::managedHandleBitWidth);
+  }
   SmallVector<int32_t> widths(captures.begin(), captures.end());
   auto key = std::make_pair(op.getProgramAttr(),
                             DenseI32ArrayAttr::get(op->getContext(), widths));

@@ -1280,8 +1280,11 @@ bool validIntrinsic(const Image &image, const Function &function,
         return false;
     return true;
   case TALOS_RT_INTRINSIC_V1_RANDOM_SOLVE_WIDE_STATE:
+  case TALOS_RT_INTRINSIC_V1_RANDOM_SOLVE_SEQUENCE_STATE:
   case TALOS_RT_INTRINSIC_V1_RANDOM_FUNCTION_STAGE: {
     bool stage = signature.id == TALOS_RT_INTRINSIC_V1_RANDOM_FUNCTION_STAGE;
+    bool sequence =
+        signature.id == TALOS_RT_INTRINSIC_V1_RANDOM_SOLVE_SEQUENCE_STATE;
     if (signature.flags != 0 || site.inputCount < 7 ||
         site.outputCount != (stage ? 5u : 3u) || !bytes(input(0)) ||
         !twoStateBits(input(1)) || !twoStateBits(input(2), input(1)->width) ||
@@ -1295,7 +1298,8 @@ bool validIntrinsic(const Image &image, const Function &function,
       if (!twoStateBits(input(index), 64))
         return false;
     for (uint32_t index = 7; index != site.inputCount; ++index)
-      if (!twoStateBits(input(index)))
+      if (!twoStateBits(input(index)) &&
+          !(sequence && managed(input(index)) && input(index)->flags == 0))
         return false;
     return true;
   }

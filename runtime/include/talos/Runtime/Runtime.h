@@ -1500,6 +1500,7 @@ enum {
   TALOS_RT_INTRINSIC_V1_COVERGROUP_TYPE_QUERY = UINT32_C(0x00010455),
   TALOS_RT_INTRINSIC_V1_COVERGROUP_SAMPLE = UINT32_C(0x00010456),
   TALOS_RT_INTRINSIC_V1_RANDOM_SOLVE_WIDE_STATE = UINT32_C(0x00010457),
+  TALOS_RT_INTRINSIC_V1_RANDOM_SOLVE_SEQUENCE_STATE = UINT32_C(0x00010490),
   TALOS_RT_INTRINSIC_V1_SEMAPHORE_CREATE = UINT32_C(0x00010458),
   TALOS_RT_INTRINSIC_V1_SEMAPHORE_PUT = UINT32_C(0x00010459),
   TALOS_RT_INTRINSIC_V1_SEMAPHORE_TRY_GET = UINT32_C(0x0001045a),
@@ -5772,6 +5773,8 @@ struct talos_rt_random_state_v1 {
 // the edge; another atom cannot borrow its argument path grouping.
 // Requires HAS_FUNCTION_PRIORITY. Zero leaves an edge without an origin.
 #define TALOS_RT_RANDOM_PROGRAM_HAS_FUNCTION_EDGE_ORIGINS UINT32_C(2048)
+// The exact plan includes membership tests over captured state containers.
+#define TALOS_RT_RANDOM_PROGRAM_HAS_SEQUENCE_QUERIES UINT32_C(4096)
 #define TALOS_RT_RANDOM_SOLVE_EDGE_HEADER_SIZE UINT16_C(4)
 #define TALOS_RT_RANDOM_SOLVE_EDGE_SIZE UINT16_C(24)
 // V2 edges contain ceil(aggregate_width/64) little-endian words for each
@@ -5817,6 +5820,8 @@ struct talos_rt_random_state_v1 {
 // A zero record flag retains the inline u16 width and u64 mask/value format.
 #define TALOS_RT_RANDOM_DOMAIN_LITERAL_WORDS UINT32_C(1)
 #define TALOS_RT_RANDOM_INSTRUCTION_SIGNED UINT8_C(1)
+#define TALOS_RT_RANDOM_SEQUENCE_FOUR_STATE UINT8_C(2)
+#define TALOS_RT_RANDOM_SEQUENCE_SIGN_EXTEND UINT8_C(4)
 #define TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1 UINT32_MAX
 
 typedef enum talos_rt_random_opcode_v1 {
@@ -5910,7 +5915,11 @@ typedef enum talos_rt_random_opcode_v1 {
   // Export a bit of a clipped, biased interval bound whose value is
   // determined by sampled companion variables. Operand is the bound's
   // capture slot and auxiliary is the ascending bit index. Width is 64.
-  TALOS_RT_RANDOM_END_DIST_BOUND_BIT_V1 = 59
+  TALOS_RT_RANDOM_END_DIST_BOUND_BIT_V1 = 59,
+  // Test the value from the preceding PUSH_VARIABLE against a captured
+  // state queue or dynamic array. Operand names its capture slot; auxiliary
+  // is the sequence element width before comparison sizing.
+  TALOS_RT_RANDOM_INSIDE_SEQUENCE_V2 = 60
 } talos_rt_random_opcode_v1;
 
 // Context and error handling. Operations on one live context may be called

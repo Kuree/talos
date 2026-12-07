@@ -1617,8 +1617,11 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     return TALOS_RT_OK;
   }
   case TALOS_RT_INTRINSIC_V1_RANDOM_SOLVE_WIDE_STATE:
+  case TALOS_RT_INTRINSIC_V1_RANDOM_SOLVE_SEQUENCE_STATE:
   case TALOS_RT_INTRINSIC_V1_RANDOM_FUNCTION_STAGE: {
     bool stage = signature.id == TALOS_RT_INTRINSIC_V1_RANDOM_FUNCTION_STAGE;
+    bool sequence =
+        signature.id == TALOS_RT_INTRINSIC_V1_RANDOM_SOLVE_SEQUENCE_STATE;
     std::optional<ByteSpan> program = bytes(0);
     auto constraintMask = scalar(3), maxAttempts = scalar(4),
          rngState = scalar(5), rngIncrement = scalar(6);
@@ -1649,6 +1652,13 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     TALOS_RT_TRY {
       for (uint32_t index = 7; index != site.inputCount; ++index) {
         Layout layout = layoutAt(image, frame.function, inputRegister(index));
+        if (sequence && layout.kind == TALOS_RT_DBREG_MANAGED &&
+            layout.flags == 0) {
+          captures.push_back(talos_rt_managed_word_from_object(
+              readManaged(inputRegister(index))));
+          captureWidths.push_back(64);
+          continue;
+        }
         if (layout.kind != TALOS_RT_DBREG_BITS)
           return TALOS_RT_INVALID_BYTECODE;
         captureWidths.push_back(layout.width);

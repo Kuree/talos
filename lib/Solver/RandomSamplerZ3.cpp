@@ -1746,6 +1746,14 @@ compileRandomSamplerPlan(const uint8_t *program, size_t programSize,
       stack.push_back(
           {Z3_mk_extract(f.context, operand + bits - 1, operand, variable),
            bits});
+    } else if (opcode == TALOS_RT_RANDOM_INSIDE_SEQUENCE_V2) {
+      if (!wide || stack.empty() ||
+          !random::readSequenceQuery(program + header, index, instructions,
+                                     width, captureWidths.size()))
+        return std::nullopt;
+      stack.pop_back();
+      stack.push_back(
+          f.boolean(builder.input(PlanOpcode::InsideSequence, index), 1));
     } else if (opcode == TALOS_RT_RANDOM_PUSH_CAPTURE_V1) {
       if (operand >= captures.size())
         return std::nullopt;
@@ -1930,7 +1938,10 @@ compileRandomSamplerPlan(const uint8_t *program, size_t programSize,
   }
   if (!stack.empty())
     return std::nullopt;
-  builder.prepare(roots, boundaries, descending);
+  // Sequence membership gains its candidate dependencies during runtime
+  // specialization. Preserve the field inputs for that substitution.
+  if (!(read32(program + 20) & TALOS_RT_RANDOM_PROGRAM_HAS_SEQUENCE_QUERIES))
+    builder.prepare(roots, boundaries, descending);
   // Retain all random inputs, including unconstrained fields. Everything else
   // is reachable from an atom root; unused captures and replaced arithmetic
   // gates consume no target bytes or specialization work.

@@ -75,6 +75,8 @@ enum class PlanOpcode : uint32_t {
   // Binary64 state rounded to binary32, for promoted shortreal comparisons.
   Real32From64FirstBit = 9,
   Real32From64LastBit = 10,
+  // a names an INSIDE_SEQUENCE instruction in the core program.
+  InsideSequence = 11,
 };
 
 inline unsigned realCellPrecision(PlanOpcode opcode) {
@@ -488,6 +490,43 @@ inline uint64_t planRead64(const uint8_t *bytes) {
   return value;
 }
 
+struct SequenceQuery {
+  unsigned capture;
+  unsigned firstBit;
+  unsigned width;
+  unsigned elementWidth;
+  bool fourState;
+  bool signExtend;
+};
+
+inline std::optional<SequenceQuery>
+readSequenceQuery(const uint8_t *instructions, unsigned index, unsigned count,
+                  unsigned assignmentWidth, unsigned captureCount) {
+  if (index == 0 || index >= count)
+    return std::nullopt;
+  const uint8_t *query =
+      instructions + size_t(index) * TALOS_RT_RANDOM_INSTRUCTION_SIZE_V2;
+  const uint8_t *target = query - TALOS_RT_RANDOM_INSTRUCTION_SIZE_V2;
+  if (query[0] != TALOS_RT_RANDOM_INSIDE_SEQUENCE_V2 ||
+      (query[1] & ~(TALOS_RT_RANDOM_SEQUENCE_FOUR_STATE |
+                    TALOS_RT_RANDOM_SEQUENCE_SIGN_EXTEND)) ||
+      planRead32(query + 4) != 1 || planRead32(query + 12) == 0 ||
+      target[0] != TALOS_RT_RANDOM_PUSH_VARIABLE_V1)
+    return std::nullopt;
+  unsigned capture = planRead32(query + 8);
+  unsigned firstBit = planRead32(target + 8);
+  unsigned width = planRead32(target + 4);
+  if (capture >= captureCount || width == 0 || firstBit >= assignmentWidth ||
+      width > assignmentWidth - firstBit)
+    return std::nullopt;
+  return SequenceQuery{capture,
+                       firstBit,
+                       width,
+                       planRead32(query + 12),
+                       (query[1] & TALOS_RT_RANDOM_SEQUENCE_FOUR_STATE) != 0,
+                       (query[1] & TALOS_RT_RANDOM_SEQUENCE_SIGN_EXTEND) != 0};
+}
+
 /// An optional section after the roots lists free fields: a node D and the
 /// physical bits [offset, offset + width) of one random field F such that
 /// every assignment of D's other inputs, state and mode parameters
@@ -633,7 +672,7 @@ inline bool readSamplerPlan(const uint8_t *program, size_t size,
   for (uint32_t index = 0; index != nodes; ++index) {
     const uint8_t *p = nodeBytes + size_t(index) * samplerPlanNodeSize;
     uint32_t rawOpcode = planRead32(p);
-    if (rawOpcode > static_cast<uint32_t>(PlanOpcode::Real32From64LastBit))
+    if (rawOpcode > static_cast<uint32_t>(PlanOpcode::InsideSequence))
       return false;
     auto opcode = static_cast<PlanOpcode>(rawOpcode);
     uint32_t a = planRead32(p + 4), b = planRead32(p + 8);
@@ -672,6 +711,14 @@ inline bool readSamplerPlan(const uint8_t *program, size_t size,
         return false;
       break;
     }
+    case PlanOpcode::InsideSequence:
+      if (!index || b || !wide ||
+          !(planRead32(program + 20) &
+            TALOS_RT_RANDOM_PROGRAM_HAS_SEQUENCE_QUERIES) ||
+          !readSequenceQuery(program + instructionHeader, a, instructions,
+                             width, captures))
+        return false;
+      break;
     case PlanOpcode::ConstraintEnabled:
       if (!index || a >= 64 || b)
         return false;

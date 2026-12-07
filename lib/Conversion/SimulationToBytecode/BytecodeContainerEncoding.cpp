@@ -408,7 +408,13 @@ Encoder::encodeContainerOperation(FunctionPlan &plan, Operation *operation) {
         reg(plan, op.getRngIncrement())};
     for (Value capture : op.getCaptures())
       inputs.push_back(reg(plan, capture));
-    return emitIntrinsicRegisters(plan, kIntrinsicRandomSolveWideState, inputs,
+    bool hasSequence = llvm::any_of(op.getCaptures(), [](Value capture) {
+      return isa<sim::DynamicArrayType, sim::QueueType>(capture.getType());
+    });
+    unsigned intrinsic = hasSequence
+                             ? TALOS_RT_INTRINSIC_V1_RANDOM_SOLVE_SEQUENCE_STATE
+                             : kIntrinsicRandomSolveWideState;
+    return emitIntrinsicRegisters(plan, intrinsic, inputs,
                                   {reg(plan, op.getAssignment()),
                                    reg(plan, op.getSuccess()),
                                    reg(plan, op.getNextRngState())});

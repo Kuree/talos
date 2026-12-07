@@ -6,6 +6,7 @@
 #include "RandSolveOrder.h"
 #include "RandSolveWeighted.h"
 #include "RealRandom.h"
+#include "RuntimeInternal.h"
 #include "talos/Runtime/RandomDomain.h"
 #include "talos/Runtime/RandomSamplerPlan.h"
 
@@ -1879,6 +1880,51 @@ public:
   UniformSelection *prepared = nullptr;
 };
 
+// An inside comparison uses wildcard equality on integral members
+// (11.4.13, lrm-2023.txt:18616–18625). The captured sequence is state for
+// this solve, so its patterns specialize the exact candidate relation.
+std::optional<ID> bindSequenceQuery(BooleanCircuit &circuit,
+                                    const random::SequenceQuery &query,
+                                    talos_rt_context *context,
+                                    const Bits &variable, uint64_t handle) {
+  if (!handle)
+    return ID{0};
+  auto *object = talos_rt_object_from_managed_word(handle);
+  if (!talos_rt_managed_object_belongs_to(context, object))
+    return std::nullopt;
+  uint64_t count = talos_rt_v1_container_size(object);
+  if (count > INT64_MAX)
+    return std::nullopt;
+  size_t words = (uint64_t(query.elementWidth) + 63) / 64;
+  std::vector<uint64_t> data(words), unknown(query.fourState ? words : 0);
+  unsigned width = std::max(query.width, query.elementWidth);
+  ID result = 0;
+  for (uint64_t index = 0; index < count; ++index) {
+    if (talos_rt_v1_container_read_checked(
+            object, static_cast<int64_t>(index), data.data(),
+            words * sizeof(uint64_t),
+            query.fourState ? unknown.data() : nullptr,
+            unknown.size() * sizeof(uint64_t)) != TALOS_RT_OK)
+      return std::nullopt;
+    ID pattern = 1;
+    for (unsigned bit = 0; bit < width; ++bit) {
+      unsigned fieldBit = std::min(bit, query.width - 1);
+      ID candidate = bit < query.width || query.signExtend
+                         ? variable[query.firstBit + fieldBit]
+                         : 0;
+      unsigned elementBit = std::min(bit, query.elementWidth - 1);
+      bool readBit = bit < query.elementWidth || query.signExtend;
+      uint64_t mask = uint64_t{1} << (elementBit % 64);
+      if (readBit && query.fourState && (unknown[elementBit / 64] & mask))
+        continue;
+      bool expected = readBit && (data[elementBit / 64] & mask);
+      pattern = circuit.conjunction(pattern, candidate ^ (expected ? 0 : 1));
+    }
+    result = circuit.disjunction(result, pattern);
+  }
+  return result;
+}
+
 } // namespace
 
 SamplerResult sampleRandomPlan(
@@ -1889,7 +1935,7 @@ SamplerResult sampleRandomPlan(
     talos_rt_random_state_v1 *randomState, const uint64_t *orderedMasks,
     size_t orderedLayerCount, CyclicSampleRequest *cyclic,
     const random::SamplerPlanView *validatedPlan,
-    FunctionStageSampleRequest *functionStage) {
+    FunctionStageSampleRequest *functionStage, talos_rt_context *context) {
   if (programSize < TALOS_RT_RANDOM_PROGRAM_HEADER_SIZE ||
       read32(program + 16) != captureCount ||
       !(read32(program + 20) & TALOS_RT_RANDOM_PROGRAM_HAS_SAMPLER_PLAN))
@@ -1928,7 +1974,9 @@ SamplerResult sampleRandomPlan(
   thread_local UniformSelectionCache uniformCache;
   std::optional<UniformSelection> prepared;
   if (uniform && !weighted && !functionPriority && !cyclic &&
-      !orderedLayerCount && !(flags & TALOS_RT_RANDOM_PROGRAM_HAS_DIST)) {
+      !orderedLayerCount &&
+      !(flags & (TALOS_RT_RANDOM_PROGRAM_HAS_DIST |
+                 TALOS_RT_RANDOM_PROGRAM_HAS_SEQUENCE_QUERIES))) {
     auto bindings =
         uniformBindings(fullProgramSize, start, mutableMask, assignmentWords,
                         constraintMask, captures, captureWidths, captureCount);
@@ -1989,6 +2037,18 @@ SamplerResult sampleRandomPlan(
       specialized[index] =
           (captures[captureOffsets[a] + b / 64] >> (b % 64)) & 1;
       break;
+    case PlanOpcode::InsideSequence: {
+      auto query = random::readSequenceQuery(program + header, a, instructions,
+                                             width, captureCount);
+      if (!query || !context)
+        return SamplerResult::Invalid;
+      auto result = bindSequenceQuery(circuit, *query, context, variable,
+                                      captures[captureOffsets[query->capture]]);
+      if (!result)
+        return SamplerResult::Invalid;
+      specialized[index] = *result;
+      break;
+    }
     case PlanOpcode::ConstraintEnabled:
       specialized[index] = ((constraintMask >> a) & 1) == 0;
       break;

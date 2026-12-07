@@ -9,6 +9,7 @@
 #include "SimulationVerifiers.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Runtime/RandomSamplerPlan.h"
 #include "talos/Runtime/Runtime.h"
 #include "talos/Runtime/StableHash.h"
 
@@ -1471,10 +1472,64 @@ LogicalResult SimRandomSolveWideOp::verify() {
   if (getMutableMask().getType() != assignmentType ||
       getAssignment().getType() != assignmentType)
     return emitOpError("start, mutable mask, and assignment types must match");
-  for (Value capture : getCaptures())
-    if (!isa<IntegerType>(capture.getType()))
-      return emitOpError("captures must be signless integers");
+  StringRef program = getProgram();
+  bool hasSequenceQueries =
+      program.size() >= TALOS_RT_RANDOM_PROGRAM_HEADER_SIZE_V2 &&
+      llvm::support::endian::read16le(program.data() + 4) ==
+          TALOS_RT_RANDOM_PROGRAM_VERSION_V2 &&
+      (llvm::support::endian::read32le(program.data() + 20) &
+       TALOS_RT_RANDOM_PROGRAM_HAS_SEQUENCE_QUERIES);
+  if (!hasSequenceQueries && llvm::all_of(getCaptures(), [](Value capture) {
+        return isa<IntegerType>(capture.getType());
+      }))
+    return success();
+  if (!hasSequenceQueries ||
+      llvm::support::endian::read32le(program.data()) !=
+          TALOS_RT_RANDOM_PROGRAM_MAGIC ||
+      llvm::support::endian::read16le(program.data() + 4) !=
+          TALOS_RT_RANDOM_PROGRAM_VERSION_V2)
+    return emitOpError("container captures require a sequence membership plan");
+  unsigned width = llvm::support::endian::read32le(program.data() + 8);
+  unsigned count = llvm::support::endian::read32le(program.data() + 12);
+  unsigned captures = llvm::support::endian::read32le(program.data() + 16);
+  if (captures != getCaptures().size() ||
+      count > (program.size() - TALOS_RT_RANDOM_PROGRAM_HEADER_SIZE_V2) /
+                  TALOS_RT_RANDOM_INSTRUCTION_SIZE_V2)
+    return emitOpError("sequence membership plan has an invalid inventory");
+  const auto *instructions = reinterpret_cast<const uint8_t *>(program.data()) +
+                             TALOS_RT_RANDOM_PROGRAM_HEADER_SIZE_V2;
+  llvm::SmallDenseSet<unsigned> sequences;
+  for (unsigned index = 0; index < count; ++index) {
+    const auto *instruction =
+        instructions + size_t(index) * TALOS_RT_RANDOM_INSTRUCTION_SIZE_V2;
+    if (instruction[0] == TALOS_RT_RANDOM_INSIDE_SEQUENCE_V2) {
+      auto query = random::readSequenceQuery(instructions, index, count, width,
+                                             captures);
+      if (!query || !isa<DynamicArrayType, QueueType>(
+                        getCaptures()[query->capture].getType()))
+        return emitOpError("sequence membership requires a container operand");
+      sequences.insert(query->capture);
+    } else if (instruction[0] == TALOS_RT_RANDOM_PUSH_CAPTURE_V1) {
+      unsigned capture = llvm::support::endian::read32le(instruction + 8);
+      if (capture >= captures ||
+          !isa<IntegerType>(getCaptures()[capture].getType()))
+        return emitOpError("scalar capture requires an integer operand");
+    }
+  }
+  for (auto [index, capture] : llvm::enumerate(getCaptures()))
+    if (!isa<IntegerType>(capture.getType()) && !sequences.contains(index))
+      return emitOpError(
+          "unused container capture in sequence membership plan");
   return success();
+}
+
+void SimRandomSolveWideOp::getEffects(
+    SmallVectorImpl<MemoryEffects::EffectInstance> &effects) {
+  effects.emplace_back(MemoryEffects::Read::get(), RNGResource::get());
+  if (llvm::any_of(getCaptures(), [](Value capture) {
+        return isa<DynamicArrayType, QueueType>(capture.getType());
+      }))
+    effects.emplace_back(MemoryEffects::Read::get(), HeapResource::get());
 }
 
 LogicalResult SimRandomFunctionStageOp::verify() {
