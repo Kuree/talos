@@ -295,9 +295,10 @@ FailureOr<Value> UnitLowering::mergeArraySortOrder(Value keys, Value size,
   if (segments) {
     // The left run precedes the right run in original index order. Its
     // segment can only sort after the right key within the same segment.
+    Value leftSegment = readIndex(segments, leftIndex);
+    Value rightSegment = readIndex(segments, rightIndex);
     Value sameSegment = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::eq,
-        readIndex(segments, leftIndex), readIndex(segments, rightIndex));
+        builder, location, arith::CmpIPredicate::eq, leftSegment, rightSegment);
     rightFirst = Value(
         arith::AndIOp::create(builder, location, *rightFirst, sameSegment));
   }

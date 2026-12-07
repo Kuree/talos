@@ -313,9 +313,9 @@ struct PowerCondition {
                                      output);
     Value notOff = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ne,
                                          state, integer(0));
-    Value unknown = arith::XOrIOp::create(
-        b, loc, knownOn(b, loc, context, onReferences.getArrayRef()),
-        arith::ConstantIntOp::create(b, loc, 1, 1));
+    Value knownControl = knownOn(b, loc, context, onReferences.getArrayRef());
+    Value one = arith::ConstantIntOp::create(b, loc, 1, 1);
+    Value unknown = arith::XOrIOp::create(b, loc, knownControl, one);
     unknown = arith::AndIOp::create(b, loc, unknown, notOff);
     // IEEE 1801-2018 6.22: unknown ON/PARTIAL controls contribute UNDETERMINED
     // only when the input is not OFF. ERROR and explicit OFF conflicts take
@@ -355,11 +355,14 @@ struct PowerCondition {
                                    integer(state));
     };
     Value state = arith::AndIOp::create(b, loc, value, integer(stateMask));
-    Value degraded = arith::SelectOp::create(
-        b, loc, equals(state, fullState), integer(partialState), state);
-    Value contribution = arith::SelectOp::create(
-        b, loc, any(b, loc, context, route.partial), degraded,
-        integer(offState));
+    Value inputFull = equals(state, fullState);
+    Value partialValue = integer(partialState);
+    Value degraded =
+        arith::SelectOp::create(b, loc, inputFull, partialValue, state);
+    Value partialEnabled = any(b, loc, context, route.partial);
+    Value offValue = integer(offState);
+    Value contribution =
+        arith::SelectOp::create(b, loc, partialEnabled, degraded, offValue);
     contribution = arith::SelectOp::create(
         b, loc, any(b, loc, context, route.on), state, contribution);
     Value one = arith::ConstantIntOp::create(b, loc, 1, 1);
@@ -403,8 +406,10 @@ struct PowerCondition {
       sawFull = arith::OrIOp::create(b, loc, sawFull, source.full);
       sawPartial = arith::OrIOp::create(b, loc, sawPartial, source.partial);
     }
-    Value partialOrOff = arith::SelectOp::create(
-        b, loc, sawPartial, integer(partialState), integer(offState));
+    Value partialValue = integer(partialState);
+    Value offValue = integer(offState);
+    Value partialOrOff =
+        arith::SelectOp::create(b, loc, sawPartial, partialValue, offValue);
     Value state = arith::SelectOp::create(
         b, loc, sawFull, integer(fullState), partialOrOff);
     Value result = arith::OrIOp::create(b, loc, state, volts);
@@ -492,6 +497,10 @@ LogicalResult synchronousHelper(sim::SimCallOp call) {
   }
   return success();
 }
+struct AcknowledgmentIDs {
+  uint64_t net = 0, driver = 0;
+};
+
 struct Lowering {
   sim::SimDesignOp design;
   OpBuilder builder;
@@ -512,9 +521,6 @@ struct Lowering {
   sim::SimFuncOp root;
   std::unique_ptr<ReferenceWindows> nbaWindows;
   std::unique_ptr<ClockSnapshots> clocks;
-  struct AcknowledgmentIDs {
-    uint64_t net = 0, driver = 0;
-  };
   std::optional<AcknowledgmentIDs> acknowledgmentIDs;
   SmallVector<sim::SimFuncOp> originalFunctions;
   llvm::DenseSet<uint64_t> originalStorage;
@@ -921,9 +927,10 @@ struct Lowering {
         builder, loc, rising, desired,
         logicSelect(builder, loc, falling, logicBit(invert(bit)), oldValue));
     desired = logicSelect(builder, loc, error, oldValue, changed);
-    Value mode = arith::SelectOp::create(
-        builder, loc, partial, modeConstant(acknowledgmentPartial),
-        modeConstant(acknowledgmentOff));
+    Value partialMode = modeConstant(acknowledgmentPartial);
+    Value offMode = modeConstant(acknowledgmentOff);
+    Value mode =
+        arith::SelectOp::create(builder, loc, partial, partialMode, offMode);
     mode = arith::SelectOp::create(builder, loc, on,
                                   modeConstant(acknowledgmentOn), mode);
     mode = arith::SelectOp::create(builder, loc, error,
@@ -947,8 +954,10 @@ struct Lowering {
       Value opposite = arith::XOrIOp::create(
           builder, loc, bit, arith::ConstantIntOp::create(builder, loc, 1, 1));
       initial = sim::SimLogicFromBitsOp::create(builder, loc, logic, opposite);
-      store(builder, loc, handle(builder, loc, context, history->mode),
-            arith::ConstantIntOp::create(builder, loc, acknowledgmentOff, 2));
+      Value modeRef = handle(builder, loc, context, history->mode);
+      Value offMode =
+          arith::ConstantIntOp::create(builder, loc, acknowledgmentOff, 2);
+      store(builder, loc, modeRef, offMode);
       store(builder, loc, handle(builder, loc, context, history->value), initial);
     }
     store(builder, loc, handle(builder, loc, context, driver), initial);
@@ -1035,8 +1044,9 @@ struct Lowering {
         builder, loc, error, arith::ConstantIntOp::create(builder, loc, 1, 1));
     Value valid = arith::AndIOp::create(builder, loc, state.normal, noError);
     Value delayedRef = handle(builder, loc, context, delayedNet);
-    Value value = logicSelect(builder, loc, valid, load(builder, loc, delayedRef),
-                              corrupt(builder, loc, logic));
+    Value delayedValue = load(builder, loc, delayedRef);
+    Value corruptValue = corrupt(builder, loc, logic);
+    Value value = logicSelect(builder, loc, valid, delayedValue, corruptValue);
     Type scalar = sim::getPackedScalarType(destination->type);
     if (isa<IntegerType>(scalar))
       value = sim::SimLogicToBitsOp::create(builder, loc, scalar, value);

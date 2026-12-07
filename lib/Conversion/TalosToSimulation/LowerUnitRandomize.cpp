@@ -1955,8 +1955,10 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       disabled = constant64(0);
     Value enabled = arith::CmpIOp::create(
         builder, location, arith::CmpIPredicate::eq, disabled, constant64(0));
+    Value enabledMode = constant64(0);
+    Value disabledMode = constant64(1);
     Value rowMode = arith::SelectOp::create(builder, location, enabled,
-                                            constant64(0), constant64(1));
+                                            enabledMode, disabledMode);
     Type refType = sim::RefType::get(function.getContext(), elementType);
     Value initial = createDefaultValue(builder, location, elementType);
     if (!initial)
@@ -8886,10 +8888,13 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     Value matches = overlaps(*targetMask, *referenceMask);
     for (const AliasEquality &alias : aliasEqualities) {
       unsigned left = alias.leftProperty, right = alias.rightProperty;
-      Value shared = guardOr(overlaps(localMask(*targetMask, left),
-                                      localMask(*referenceMask, right)),
-                             overlaps(localMask(*targetMask, right),
-                                      localMask(*referenceMask, left)));
+      Value targetLeftMask = localMask(*targetMask, left);
+      Value referenceRightMask = localMask(*referenceMask, right);
+      Value leftToRight = overlaps(targetLeftMask, referenceRightMask);
+      Value targetRightMask = localMask(*targetMask, right);
+      Value referenceLeftMask = localMask(*referenceMask, left);
+      Value rightToLeft = overlaps(targetRightMask, referenceLeftMask);
+      Value shared = guardOr(leftToRight, rightToLeft);
       matches = guardOr(
           matches,
           guardAnd(nonNullSoftAlias(std::minmax(left, right), alias.sameObject),
