@@ -11,6 +11,7 @@
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/Matchers.h"
 
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/Support/SaveAndRestore.h"
@@ -19,6 +20,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <utility>
 
@@ -4076,6 +4078,26 @@ UnitLowering::suspendAssignmentValues(Operation *control, ValueRange values,
   return SmallVector<Value>(continuation->getArguments());
 }
 
+// A class member's symbol identifies the declaration, and its receiver
+// identifies the value. A direct variable needs only the elaborated symbol.
+static bool sameStreamingTarget(Operation *left, Operation *right) {
+  auto symbol = left->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+  if (!symbol ||
+      symbol != right->getAttrOfType<SymbolRefAttr>("referenced_symbol"))
+    return false;
+  if (isa<semantic::SVMemberAccessExpressionOp>(left) &&
+      isa<semantic::SVMemberAccessExpressionOp>(right)) {
+    auto leftChildren = getChildren(left);
+    auto rightChildren = getChildren(right);
+    return leftChildren.size() == 1 && rightChildren.size() == 1 &&
+           sameStreamingTarget(leftChildren.front(), rightChildren.front());
+  }
+  return isa<semantic::SVNamedValueExpressionOp,
+             semantic::SVHierarchicalValueExpressionOp>(left) &&
+         isa<semantic::SVNamedValueExpressionOp,
+             semantic::SVHierarchicalValueExpressionOp>(right);
+}
+
 FailureOr<Value> UnitLowering::lowerStreamingAssignment(
     semantic::SVStreamingConcatenationExpressionOp destination, Value source,
     semantic::SVAssignmentExpressionOp assignment, Operation *control,
@@ -4309,8 +4331,16 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
     return arith::ConstantOp::create(builder, location, builder.getI64Type(),
                                      builder.getI64IntegerAttr(value));
   };
+  Block *tryNextPrefix = nullptr;
   auto requireRuntime = [&](Value condition,
                             StringRef detail) -> LogicalResult {
+    if (tryNextPrefix) {
+      Block *valid = addBlock();
+      cf::CondBranchOp::create(builder, location, condition, valid,
+                               ValueRange{}, tryNextPrefix, ValueRange{});
+      setCurrent(valid);
+      return success();
+    }
     Block *accepted = addBlock();
     Block *rejected = addBlock();
     cf::CondBranchOp::create(builder, location, condition, accepted,
@@ -4335,6 +4365,76 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
                             "streaming assignment source has too few bits")))
     return failure();
 
+  SmallVector<SmallVector<std::pair<Operation *, size_t>>> trialReads;
+  bool dependentRange = false;
+  if (!nonblocking && destination.getSliceSize() != 0 && !prefixWidth &&
+      hasRange) {
+    trialReads.resize(infos.size());
+    for (size_t index = 0; index < infos.size(); ++index) {
+      const TargetInfo &info = infos[index];
+      auto collectReads = [&](Operation *root) {
+        root->walk([&](Operation *value) {
+          for (size_t prior = index; prior > 0; --prior)
+            if (sameStreamingTarget(infos[prior - 1].node, value)) {
+              trialReads[index].emplace_back(value, prior - 1);
+              break;
+            }
+        });
+      };
+      if (!info.withRange)
+        continue;
+      auto operands = getChildren(info.withRange);
+      if (operands.empty())
+        return emitError(getSemanticLocation(info.withRange))
+                   << "malformed streaming with range",
+               failure();
+      for (Operation *operand : ArrayRef(operands).drop_front())
+        collectReads(operand);
+      dependentRange |= !info.fixedWidth && !trialReads[index].empty();
+      collectReads(info.node);
+    }
+  }
+
+  Block *trial = nullptr;
+  Value originalSourceSize = sourceSize;
+  uint64_t prefixStep = 0;
+  size_t variableTargets = 0;
+  SmallVector<Value> trialValues;
+  SmallVector<std::function<LogicalResult()>> publishTrial;
+  if (dependentRange) {
+    // IEEE 1800-2023 11.4.14.2–11.4.14.4 (lrm-2023.txt:18797–18810,
+    // 18823–18828, 18886–18891): reverse the consumed left prefix and
+    // evaluate each with range at its array using the earlier decoded values.
+    // The LRM leaves the prefix choice open when those values depend on the
+    // reversal. The user chose the smallest self-consistent consumed width.
+    // Each candidate evaluates a with range once, so side effects can repeat.
+    // Visit each possible width at most once, and publish only its match.
+    for (const TargetInfo &info : infos)
+      if (!info.fixedWidth) {
+        prefixStep = std::gcd(prefixStep, info.elementWidth);
+        ++variableTargets;
+      }
+    trialValues.resize(infos.size());
+    trial = addBlock();
+    trial->addArgument(builder.getI64Type(), location);
+    tryNextPrefix = addBlock();
+    Value smallest = i64Constant(fixedWidth);
+    cf::BranchOp::create(builder, location, trial, ValueRange{smallest});
+    setCurrent(trial);
+    sourceSize = trial->getArgument(0);
+  }
+
+  auto publish = [&](size_t index, Value value, Location targetLocation) {
+    Operation *node = infos[index].node;
+    if (!trial)
+      return writeTarget(node, value, targetLocation);
+    trialValues[index] = value;
+    publishTrial.emplace_back([&, node, value, targetLocation] {
+      return writeTarget(node, value, targetLocation);
+    });
+    return success();
+  };
+
   Value reordered;
   auto reorderPrefix = [&](Value limit) -> LogicalResult {
     FailureOr<Value> stream =
@@ -4349,13 +4449,14 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
   // targets have fixed widths. Evaluating it at the first unpack preserves
   // the sequencing required by 11.4.14.4 (LRM lines 18885–18891).
   bool useLeadingRange =
-      destination.getSliceSize() != 0 && !prefixWidth &&
+      !trial && destination.getSliceSize() != 0 && !prefixWidth &&
       infos.front().withRange &&
       llvm::all_of(ArrayRef(infos).drop_front(), [](const TargetInfo &info) {
         return info.fixedWidth.has_value();
       });
-  if (!useLeadingRange &&
-      failed(reorderPrefix(prefixWidth ? i64Constant(*prefixWidth) : Value{})))
+  Value reorderWidth = trial ? sourceSize
+                       : prefixWidth ? i64Constant(*prefixWidth) : Value{};
+  if (!useLeadingRange && failed(reorderPrefix(reorderWidth)))
     return failure();
 
   Value fixedPacked;
@@ -4374,6 +4475,23 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
   for (size_t targetIndex = 0; targetIndex < infos.size(); ++targetIndex) {
     TargetInfo &info = infos[targetIndex];
     subsequentFixed -= info.fixedWidth.value_or(0);
+    SmallVector<std::pair<Operation *, Value>> previousCaptures;
+    llvm::scope_exit restoreCaptures([&] {
+      for (auto [expression, value] : llvm::reverse(previousCaptures)) {
+        if (value)
+          expressionCaptures[expression] = value;
+        else
+          expressionCaptures.erase(expression);
+      }
+    });
+    if (trial) {
+      variableTargets -= !info.fixedWidth;
+      for (auto [expression, prior] : trialReads[targetIndex]) {
+        previousCaptures.emplace_back(expression,
+                                      expressionCaptures.lookup(expression));
+        expressionCaptures[expression] = trialValues[prior];
+      }
+    }
     if (!info.elementType) {
       FailureOr<Value> value =
           fixedPacked
@@ -4381,8 +4499,8 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
                                         getSemanticLocation(info.node))
               : readBitStreamTarget(reordered, cursor, info.type,
                                     getSemanticLocation(info.node));
-      if (failed(value) || failed(writeTarget(info.node, *value,
-                                              getSemanticLocation(info.node))))
+      if (failed(value) || failed(publish(targetIndex, *value,
+                                           getSemanticLocation(info.node))))
         return failure();
       continue;
     }
@@ -4483,7 +4601,9 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
         return failure();
       Value original;
       if (!nonblocking) {
-        FailureOr<Value> loaded = loadCapturedLValue(*target, targetLocation);
+        FailureOr<Value> loaded =
+            trial ? lowerExpression(info.node)
+                  : loadCapturedLValue(*target, targetLocation);
         if (failed(loaded))
           return failure();
         original = *loaded;
@@ -4576,6 +4696,14 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
         if (failed(emitStreamingRangeNBA(*target, rangeValues, left, ascends,
                                          nbaDelay, targetLocation)))
           return failure();
+      } else if (trial) {
+        Value updated = header->getArgument(1);
+        trialValues[targetIndex] = updated;
+        publishTrial.emplace_back(
+            [&, target = std::move(*target), updated, targetLocation]() mutable {
+              return writeCapturedLValue(target, updated, false, false,
+                                         targetLocation);
+            });
       } else if (failed(writeCapturedLValue(*target, header->getArgument(1),
                                             false, false, targetLocation))) {
         return failure();
@@ -4701,6 +4829,16 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
               available,
               "streaming with range consumes more bits than the source")))
         return failure();
+      if (trial && variableTargets == 0) {
+        Value claimed = arith::MulIOp::create(builder, location, count,
+                                              elementWidth);
+        Value exact = arith::CmpIOp::create(builder, location,
+                                            arith::CmpIPredicate::eq, claimed,
+                                            remaining);
+        if (failed(requireRuntime(
+                exact, "streaming assignment source has too few bits")))
+          return failure();
+      }
       if (!reordered) {
         Value selectedBits =
             arith::MulIOp::create(builder, location, count, elementWidth);
@@ -4864,13 +5002,38 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
     Value next = arith::AddIOp::create(builder, location, elementIndex, one);
     cf::BranchOp::create(builder, location, header, ValueRange{next});
     setCurrent(exit);
-    if (failed(
-            writeTarget(info.node, container, getSemanticLocation(info.node))))
+    if (failed(publish(targetIndex, container, getSemanticLocation(info.node))))
       return failure();
     cursor =
         arith::AddIOp::create(builder, location, cursor,
                               arith::MulIOp::create(builder, location, count,
                                                     i64Constant(info.elementWidth)));
+  }
+  if (trial) {
+    Block *selected = addBlock();
+    Block *exhausted = addBlock();
+    Value exact = arith::CmpIOp::create(builder, location,
+                                        arith::CmpIPredicate::eq, cursor,
+                                        sourceSize);
+    cf::CondBranchOp::create(builder, location, exact, selected, ValueRange{},
+                             tryNextPrefix, ValueRange{});
+    setCurrent(tryNextPrefix);
+    Value step = i64Constant(prefixStep);
+    Value unused = arith::SubIOp::create(builder, location, originalSourceSize,
+                                         sourceSize);
+    Value more = arith::CmpIOp::create(builder, location,
+                                       arith::CmpIPredicate::uge, unused, step);
+    Value nextWidth = arith::AddIOp::create(builder, location, sourceSize, step);
+    cf::CondBranchOp::create(builder, location, more, trial,
+                             ValueRange{nextWidth}, exhausted, ValueRange{});
+    setCurrent(exhausted);
+    if (failed(emitRuntimeFatal(
+            location, "streaming assignment source has too few bits")))
+      return failure();
+    setCurrent(selected);
+    for (auto &write : publishTrial)
+      if (failed(write()))
+        return failure();
   }
   return finishUnpack();
 }
