@@ -1,0 +1,94 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/control
+# RUN: not %t/control 2>&1 | FileCheck %s
+
+# IEEE 1801-2018 9.3.1 (upf.txt:14269-14294). The time-slot conflict is
+# on P2 alone. P1 and the group selection must remain available, so a
+# deferred selection in the same slot and a later legal write both succeed.
+# The composite also pursues the same leaf through two subdomains, checking
+# agreement and conflict across named sets sharing a physical root.
+# CHECK: UPF set_power_state failed for /top/ATOMIC.ON: conflicting state or supply writes in one simulation time slot
+# CHECK-NEXT: rejected first=0 800000 second=0 900000
+# CHECK-NEXT: deduplicated first=1 800000 second=0 900000
+# CHECK-NEXT: parent-active first=0 800000 second=0 900000
+# CHECK-NEXT: UPF set_power_state failed for /top/JOINT.DIFFERENT: power state assigns different values to the same supply root
+# CHECK-NEXT: conflict first=0 800000 second=0 900000
+# CHECK-NEXT: recovered first=1 800000 second=1 900000
+# CHECK-NOT: UPF power state
+
+#--- design.sv
+module leaf;
+endmodule
+module top;
+  import UPF::*;
+  localparam int STDERR = 32'h8000_0002;
+  leaf left(), right();
+  logic check_marker = 0, refine = 1;
+  logic [1:0] check_mode = 0;
+  logic enable = 0;
+
+  task automatic show(string label);
+    supply_net_type first, second;
+    first = get_supply_value("/top/P1");
+    second = get_supply_value("/top/P2");
+    $fdisplay(STDERR, "%s first=%0d %0d second=%0d %0d",
+              label, first.state, first.voltage, second.state, second.voltage);
+  endtask
+  initial begin
+    void'(supply_on("/top/P1", 0.8));
+    void'(supply_on("/top/P2", 0.9));
+    void'(supply_on("/top/G", 0.0));
+    void'(set_supply_state("/top/P1", OFF));
+    void'(set_supply_state("/top/P2", OFF));
+    #1;
+    void'(set_supply_state("/top/P2", OFF));
+    if (set_power_state("/top/ATOMIC", "ON")) $fatal(1, "conflict");
+    if (!set_power_state("/top/ATOMIC", "DEFERRED")) $fatal(1, "marker");
+    check_marker = 1;
+    #1 show("rejected");
+    if (!set_power_state("/top/JOINT", "SAME")) $fatal(1, "deduplicate");
+    check_mode = 1;
+    #1 show("deduplicated");
+    refine = 0;
+    check_mode = 2;
+    if (!set_power_state("/top/X", "OFF")) $fatal(1, "prepare");
+    #1 show("parent-active");
+    if (set_power_state("/top/JOINT", "DIFFERENT")) $fatal(1, "mismatch");
+    #1 show("conflict");
+    if (!set_power_state("/top/ATOMIC", "ON")) $fatal(1, "recover");
+    check_marker = 0;
+    #1 show("recovered");
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+foreach rail {P1 P2 G} { create_supply_net $rail }
+create_supply_set X -function {power P1} -function {ground G}
+create_supply_set Y -function {power P1} -function {ground G}
+create_supply_set SECOND -function {power P2} -function {ground G}
+create_power_domain LEFT -elements left -supply {primary X}
+create_power_domain RIGHT -elements right -supply {primary Y}
+add_power_state -domain LEFT -state {COMMON -logic_expr {X == ON}}
+add_power_state -domain RIGHT -state {COMMON -logic_expr {X == ON}} \
+  -state {OPPOSED -logic_expr {Y == OFF}}
+create_power_state_group MODE
+add_power_state -group MODE -state {BASE} \
+  -state {BASE.REFINED -logic_expr {refine}}
+create_composite_domain JOINT -subdomains {LEFT RIGHT}
+add_power_state -domain JOINT \
+  -state {SAME -logic_expr {LEFT == COMMON && RIGHT == COMMON && MODE == BASE.REFINED}} \
+  -state {DIFFERENT -logic_expr {LEFT == COMMON && RIGHT == OPPOSED}}
+create_power_state_group ATOMIC
+add_power_state -group ATOMIC -state {DEFERRED} \
+  -state {ON -logic_expr {X == ON && SECOND == ON && enable}}
+create_power_state_group OBSERVER
+add_power_state -group OBSERVER -complete \
+  -state {BEFORE -logic_expr {!check_marker && ATOMIC == UNDEFINED}} \
+  -state {AFTER -logic_expr {check_marker && ATOMIC == DEFERRED}}
+create_power_state_group OBSERVE_MODE
+add_power_state -group OBSERVE_MODE -complete \
+  -state {PRE -logic_expr {check_mode == 0 && MODE == UNDEFINED}} \
+  -state {CHILD -logic_expr {check_mode == 1 && MODE == BASE && MODE == BASE.REFINED}} \
+  -state {PARENT -logic_expr {check_mode == 2 && MODE == BASE && MODE != BASE.REFINED}}

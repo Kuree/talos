@@ -1,0 +1,26 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: not %talos --top=top --upf %t/design.upf -emit-sim %t/design.sv -o %t/design.mlir 2>&1 | FileCheck %s
+
+# IEEE 1801-2018 6.5.6(q) (upf.txt:5410-5411) forbids cycles in state
+# definitions. An HDL activation of either state cannot traverse the cycle.
+# CHECK: cyclic power-state definition of
+
+#--- design.sv
+module leaf;
+endmodule
+module top;
+  import UPF::*;
+  leaf dut();
+  initial begin
+    void'(set_power_state("/top/G", "READY"));
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_power_state_group G
+create_supply_set S
+create_power_domain D -elements dut -supply {primary S}
+add_power_state -domain D -state {LINK -logic_expr {G == READY}}
+add_power_state -group G -state {READY -logic_expr {D == LINK}}

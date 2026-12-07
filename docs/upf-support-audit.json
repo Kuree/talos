@@ -47,6 +47,7 @@
       "accepted_options": [
         "-supply",
         "-group",
+        "-domain",
         "-state",
         "-supply_expr",
         "-logic_expr",
@@ -57,12 +58,11 @@
         "-complete"
       ],
       "unsupported_options": [
-        "-domain",
         "-model",
         "-instance",
         "-power_expr"
       ],
-      "limits": "Supply-set/handle and group states support hierarchical names and definite same-object refinements. Supply sets support NORMAL, CORRUPT and NOT_NORMAL. Logic expressions support HDL control signals and use the supply expression as a runtime requirement while the state is active. Groups can also read active states of supply sets and other groups. Temporal terms, power expressions, domain/model/instance catalogs, activity simstates and general predicate satisfiability remain missing.",
+      "limits": "Supply-set, handle, physical and composite domain, and group states support hierarchical names and definite same-object refinements. Supply sets support NORMAL, CORRUPT and NOT_NORMAL. Logic expressions support HDL control signals and use the supply expression as a runtime requirement while the state is active. Groups and domain catalogs can also read active states of supply sets, domains and other groups. Temporal terms, power expressions, model and instance catalogs, activity simstates and general predicate satisfiability remain missing.",
       "implementation": [
         "lib/UPF/Execute.cpp"
       ]
@@ -982,7 +982,7 @@
       "clause": "11.2.3.3.9",
       "function": "set_power_state",
       "status": "partial",
-      "limits": "Controls named supply-set and supply-set-handle states through typed supply expressions or deferred simstates. Physical writes and deferred selection are committed together after checking protected supplies and conflicts. Domain, group, model and instance targets, refinement-aware activation, indefinite states, general Boolean predicate control and handle APIs remain unavailable.",
+      "limits": "Controls named supply-set and handle states through typed supply expressions or deferred simstates. Domain, composite-domain and group states recurse through positive state terms and activate deferred states directly. Physical writes and deferred selection commit atomically after checking protected supplies and conflicts. Model and instance states and the handle API remain unavailable.",
       "implementation": ["lib/UPF/PowerStateControls.cpp", "lib/UPF/ElaborateSupply.cpp"]
     },
     {
@@ -1114,7 +1114,7 @@
         "9.6"
       ],
       "missing": [
-        "Domain/model/instance state and transition catalogs",
+        "Model and instance state catalogs, and transitions on domains, models and instances",
         "General power-state or temporal terms in supply-set logic expressions, power expressions and legacy PSTs",
         "Activity/change-dependent corruption simstates and custom simstate behaviors",
         "Assertion and corruption controls, and replay for nonphysical controlling domains or activation-local captures",

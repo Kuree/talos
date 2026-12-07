@@ -1,0 +1,71 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/control
+# RUN: %t/control | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 9.3.1 (upf.txt:14272-14292): activating a composite state
+# traverses a domain and group to drive two supplies. It leaves the HDL
+# predicate alone. A separately requested deferred domain state becomes
+# active before the observing group's complete-state check.
+# CHECK: before first=0 800000 second=0 900000 q=xx allow=0
+# CHECK-NEXT: activated first=1 800000 second=2 900000 q=1x allow=0
+# CHECK-NEXT: deferred first=1 800000 second=2 900000 q=1x allow=0
+
+#--- design.sv
+module leaf(output wire q);
+  assign q = 1'b1;
+endmodule
+module top;
+  import UPF::*;
+  logic allow = 0, expect_deferred = 0;
+  wire q1, q2;
+  leaf left(q1), right(q2);
+
+  task automatic show(string label);
+    supply_net_type first, second;
+    first = get_supply_value("/top/P1");
+    second = get_supply_value("/top/P2");
+    $display("%s first=%0d %0d second=%0d %0d q=%b%b allow=%b",
+             label, first.state, first.voltage, second.state, second.voltage,
+             q1, q2, allow);
+  endtask
+  initial begin
+    void'(supply_on("/top/P1", 0.8));
+    void'(supply_on("/top/P2", 0.9));
+    void'(supply_on("/top/G", 0.0));
+    void'(set_supply_state("/top/P1", OFF));
+    void'(set_supply_state("/top/P2", OFF));
+    #1 show("before");
+    if (!set_power_state("/top/JOINT", "REQUEST")) $fatal(1, "request");
+    #1 show("activated");
+    if (!set_power_state("/top/LEFT", "LATCHED")) $fatal(1, "deferred");
+    if (!set_power_state("/top/MODE", "BASE.REFINED")) $fatal(1, "refine");
+    if (!set_power_state("/top/MODE", "BASE")) $fatal(1, "abstraction");
+    expect_deferred = 1;
+    #1 show("deferred");
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+foreach rail {P1 P2 G} { create_supply_net $rail }
+create_supply_set FIRST -function {power P1} -function {ground G}
+create_supply_set SECOND -function {power P2} -function {ground G}
+add_power_state -supply SECOND \
+  -state {STANDBY -supply_expr {power == PARTIAL_ON} -simstate CORRUPT}
+create_power_state_group PAIR
+add_power_state -group PAIR \
+  -state {READY -logic_expr {FIRST == ON && SECOND == STANDBY}}
+create_power_domain LEFT -elements left -supply {primary FIRST}
+create_power_domain RIGHT -elements right -supply {primary SECOND}
+add_power_state -domain LEFT \
+  -state {RUN -logic_expr {PAIR == READY && allow}} -state {LATCHED}
+create_composite_domain JOINT -subdomains LEFT
+add_power_state -domain JOINT -state {REQUEST -logic_expr {LEFT == RUN}}
+create_power_state_group MODE
+add_power_state -group MODE -state {BASE} \
+  -state {BASE.REFINED -logic_expr {!allow}}
+create_power_state_group OBSERVER
+add_power_state -group OBSERVER -complete \
+  -state {UNSELECTED -logic_expr {LEFT == UNDEFINED && MODE == UNDEFINED && !expect_deferred}} \
+  -state {SELECTED -logic_expr {LEFT == LATCHED && MODE == BASE.REFINED && expect_deferred}}

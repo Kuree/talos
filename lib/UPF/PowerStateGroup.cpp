@@ -24,6 +24,7 @@ struct StateNode {
   Expression condition;
   SmallVector<unsigned> dependencies;
   std::optional<unsigned> abstractState;
+  unsigned selection = 0;
   DenseMap<upf::StateReferenceAttr, unsigned> groupReferences;
   DenseMap<upf::StateReferenceAttr, upf::UPFSupplySetOp> supplyReferences;
 
@@ -49,13 +50,15 @@ struct StateGroupPlan {
     if (row)
       groupRows[group].push_back(nodes.size());
     nodes.emplace_back(group, name, row);
+    if (row)
+      nodes.back().selection = groupRows[group].size();
   }
 
   LogicalResult collect(ArrayRef<upf::UPFStateGroupOp> groups) {
     SymbolTableCollection symbols;
+    // The module verifier has checked domain owners; physical domains
+    // have already been lowered and erased by this point.
     for (auto group : groups) {
-      if (failed(group.verifySymbolUses(symbols)))
-        return failure();
       for (auto row : group.getStates().getAsRange<upf::GroupStateAttr>())
         add(group, row.getName(), row);
       for (StringRef name : {StringRef(undefinedState), StringRef(errorState)})
@@ -87,8 +90,9 @@ struct StateGroupPlan {
           continue;
         }
         auto input = stateIndices.find({target, reference.getState()});
-        assert(input != stateIndices.end() &&
-               "verified state group symbol use");
+        if (input == stateIndices.end())
+          return node.group.emitOpError("references an unknown power state ")
+                 << reference.getState() << " of " << reference.getObject();
         node.dependencies.push_back(input->second);
         node.groupReferences.try_emplace(reference, input->second);
       }
@@ -166,6 +170,7 @@ struct GroupMonitor {
   upf::UPFStateTransitionsOp transitions;
   DenseMap<unsigned, Value> active;
   DenseMap<Operation *, llvm::StringMap<Value>> supplyStates;
+  DenseMap<Operation *, Value> selections;
   std::set<std::tuple<uint64_t, bool, bool>> watchedIDs;
   SmallVector<Value> watched;
 
@@ -239,6 +244,40 @@ struct GroupMonitor {
     return {conflict, invert(seen)};
   }
 
+  Value selectedState(const StateNode &node) {
+    auto [entry, inserted] = selections.try_emplace(node.group);
+    if (inserted) {
+      auto &controls = plan.lowering.stateControls;
+      if (auto cell = findPowerStateSelection(controls, node.group))
+        watch(*cell);
+      entry->second = readPowerStateSelection(builder, location, context,
+                                              controls, node.group);
+    }
+    if (!entry->second)
+      return constant(false);
+    Value observed = entry->second;
+    auto selected = [&](unsigned stateID) -> Value {
+      Value id = arith::ConstantIntOp::create(builder, location, stateID, 32);
+      return arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                   observed, id);
+    };
+    Value enabled = selected(node.selection);
+    // A request for a refinement also activates its deferred abstraction
+    // (upf.txt:2728-2729,14282-14285). The selector retains the most refined
+    // related request while each deferred ancestor still sees membership.
+    for (unsigned state : plan.groupRows[node.group]) {
+      const auto &candidate = plan.nodes[state];
+      for (auto parent = candidate.abstractState; parent;
+           parent = plan.nodes[*parent].abstractState)
+        if (plan.nodes[*parent].selection == node.selection) {
+          Value refined = selected(candidate.selection);
+          enabled = either(enabled, refined);
+          break;
+        }
+    }
+    return enabled;
+  }
+
   Value evaluate(const StateNode &node) {
     if (!node.row) {
       // A group's predefined states have no effect on its members' simstates.
@@ -249,7 +288,7 @@ struct GroupMonitor {
     if (node.abstractState)
       parent = active.lookup(*node.abstractState);
     if (!node.row.getCondition())
-      return parent ? parent : constant(false);
+      return parent ? parent : selectedState(node);
     for (auto token : node.condition.references)
       watch(plan.lowering.descriptors.lookup(token.getControl().getValue()));
     auto read = [&](upf::StateReferenceAttr reference) -> Value {
@@ -270,10 +309,11 @@ struct GroupMonitor {
     cf::CondBranchOp::create(builder, location, error, display, next);
     builder.setInsertionPointToEnd(display);
     sim::SimErrorOp::create(builder, location, context);
+    StringRef kind = group.getDomainAttr() ? "domain" : "group";
     auto text = sim::SimBytesConstantOp::create(
         builder, location,
-        (Twine("UPF power state group ") + group.getSymName() + ": " + message +
-         " (IEEE 1801-2018 " + clause + ")")
+        (Twine("UPF power state ") + kind + " " + group.getSymName() + ": " +
+         message + " (IEEE 1801-2018 " + clause + ")")
             .str());
     constexpr uint32_t stderrDescriptor = 0x80000002u;
     Value output =
@@ -305,9 +345,14 @@ struct GroupMonitor {
       if (!plan.illegal(state))
         legal = either(legal, active.lookup(state));
     report(conflict, "overlapping power states");
-    if (group.getComplete())
-      report(invert(legal),
-             "no legal power state is active in the complete group");
+    if (group.getComplete()) {
+      if (group.getDomainAttr())
+        report(undefined, "no power state is active in the complete domain",
+               "9.3.2");
+      else
+        report(invert(legal),
+               "no legal power state is active in the complete group");
+    }
     for (unsigned state : plan.groupRows[group])
       if (plan.nodes[state].row.getIllegal())
         report(active.lookup(state), Twine("illegal power state ") +

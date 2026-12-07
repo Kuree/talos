@@ -1,9 +1,9 @@
 // CLAUSE: Objects with power states
 // REQUIRES: upf
-// XFAIL: *
-// UPF execution failed: unsupported add_power_state option: -domain.
-// The domain state catalog required by upf.txt:5024-5028 is unavailable.
-// Pins: supply sets and domains both carry power states: a domain state named from the set's state selects the domain behaviour (IEEE 1801-2018 4.7.5, 6.5).
+// SINCE: 0.3.0
+// Pins: a domain state traverses the primary handle's separate state
+// catalog to control simulation (IEEE 1801-2018 4.7.5/6.5.1/9.3.1,
+// upf.txt:5117-5122,5186-5188,14272-14287).
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/4.7.5/design.upf -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %t.exe
 // CHECK: default q=1

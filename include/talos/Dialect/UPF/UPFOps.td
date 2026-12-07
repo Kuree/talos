@@ -57,9 +57,10 @@ def UPFReplayOp : Op<UPFDialect, "replay", [
 }
 def UPFStateGroupOp : Op<UPFDialect, "state_group", [Symbol,
     DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
-  let summary = "scoped catalog of joint power states (IEEE 1801 6.21)";
+  let summary = "scoped catalog of states on a group or domain (IEEE 1801 6.5)";
   let arguments = (ins SymbolNameAttr:$sym_name, UPFGroupStateArrayAttr:$states,
-      DefaultValuedAttr<BoolAttr, "false">:$complete);
+      DefaultValuedAttr<BoolAttr, "false">:$complete,
+      OptionalAttr<FlatSymbolRefAttr>:$domain);
   let assemblyFormat = "$sym_name $states prop-dict attr-dict";
   let hasVerifier = 1;
 }

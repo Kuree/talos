@@ -2851,7 +2851,7 @@ struct ElaborateUPFPass
       return;
     }
     lowering.stateControls =
-        planPowerStateControls(getOperation(), sets, lowering.supplies,
+        planPowerStateControls(getOperation(), sets, groups, lowering.supplies,
                                [&](Location loc, StringRef name, Type type) {
                                  return lowering.storage(loc, name, type);
                                });

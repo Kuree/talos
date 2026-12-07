@@ -1,5 +1,7 @@
 #include "PowerStateControls.h"
 #include "PowerState.h"
+#include "SupplyNetwork.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 
 namespace talos::upf_detail {
@@ -101,7 +103,7 @@ PowerStateCommandPlan planState(upf::UPFSupplySetOp set,
                                 const llvm::StringMap<Descriptor> &supplies,
                                 SymbolTableCollection &symbols) {
   PowerStateCommandPlan plan{
-      name, getSupplyStateSelectionID(set, name.getValue()), {}, {}};
+      name, getSupplyStateSelectionID(set, name.getValue()), {}, {}, {}};
   // IEEE 1801-2018 4.7.3 and 9.3.1 (upf.txt:2684-2702,14286-14287):
   // a disjunction of control terms is indefinite and cannot be requested.
   if (row && row.getLogicCondition() &&
@@ -153,10 +155,170 @@ PowerStateCommandPlan planState(upf::UPFSupplySetOp set,
   }
   return plan;
 }
+using State = std::pair<Operation *, StringAttr>;
+
+struct StateCatalog {
+  SmallVector<StringAttr> names;
+  DenseMap<StringAttr, unsigned> byName;
+  DenseMap<StringAttr, StringAttr> parents;
+  DenseMap<StringAttr, upf::GroupStateAttr> rows;
+  DenseMap<StringAttr, PowerStateCommandPlan> leaves;
+
+  void add(StringAttr name) {
+    byName.try_emplace(name, names.size());
+    names.push_back(name);
+  }
+
+  bool refines(StringAttr state, StringAttr abstract) const {
+    unsigned remaining = parents.size();
+    for (auto parent = parents.lookup(state); parent && remaining--;
+         parent = parents.lookup(parent))
+      if (parent == abstract)
+        return true;
+    return false;
+  }
+};
+
+FailureOr<SmallVector<upf::StateReferenceAttr>>
+requestedStates(upf::StateLogicAttr condition) {
+  Expression expression(condition);
+  SmallVector<upf::StateReferenceAttr> result;
+  using Opcode = upf::ExpressionOpcode;
+  // A definite defining expression contains positive state terms at the
+  // top level of a conjunction. HDL terms can be evaluated separately
+  // and are never driven by set_power_state (upf.txt:2684-2702,14282-14292).
+  SmallVector<unsigned> terms{unsigned(expression.nodes.size() - 1)};
+  llvm::SmallDenseSet<unsigned, 8> topLevelReferences;
+  while (!terms.empty()) {
+    auto index = terms.pop_back_val();
+    const auto &node = expression.nodes[index];
+    if (node.state) {
+      topLevelReferences.insert(index);
+      result.push_back(node.state);
+      continue;
+    }
+    auto opcode = node.token.getOpcode();
+    if (opcode == Opcode::And || opcode == Opcode::BitAnd) {
+      terms.push_back(node.right);
+      terms.push_back(node.left);
+    }
+  }
+  for (auto [index, node] : llvm::enumerate(expression.nodes)) {
+    if (node.state) {
+      if (!topLevelReferences.contains(index))
+        return failure();
+      continue;
+    }
+    auto opcode = node.token.getOpcode();
+    if (opcode == Opcode::Or || opcode == Opcode::BitOr ||
+        opcode == Opcode::BitXor)
+      return failure();
+  }
+  return result;
+}
+
+struct ActivationPlanner {
+  const PowerStateControls &controls;
+  const DenseMap<Operation *, StateCatalog> &catalogs;
+  SymbolTableCollection &symbols;
+
+  PowerStateCommandPlan build(Operation *object, StringAttr name) {
+    PowerStateCommandPlan plan{name, 0, {}, {}, {}};
+    SmallVector<State> pending{{object, name}};
+    llvm::MapVector<Operation *, StringAttr> selected;
+    llvm::MapVector<uint64_t, PowerStateSupplyWrite> supplies;
+    llvm::DenseSet<State> visited;
+    // 9.3.1 (upf.txt:14272-14294) explicitly describes recursion for
+    // domains, composite domains and groups. The function's error list
+    // (21403-21409) confirms the broader object kinds. The narrower prose
+    // list (21389-21391) does not describe these simulation semantics.
+    while (!pending.empty()) {
+      auto state = pending.pop_back_val();
+      if (!visited.insert(state).second)
+        continue;
+      auto [target, stateName] = state;
+      auto catalog = catalogs.find(target);
+      if (catalog == catalogs.end() ||
+          !catalog->second.byName.count(stateName)) {
+        plan.error =
+            "power-state definition refers to an unknown object or state";
+        return plan;
+      }
+      const auto &definitions = catalog->second;
+      auto [prior, inserted] = selected.try_emplace(target, stateName);
+      if (!inserted && prior->second != stateName) {
+        if (definitions.refines(stateName, prior->second))
+          prior->second = stateName;
+        else if (!definitions.refines(prior->second, stateName)) {
+          plan.error =
+              "activation requests unrelated states of one power object";
+          return plan;
+        }
+      }
+      if (auto leaf = definitions.leaves.find(stateName);
+          leaf != definitions.leaves.end()) {
+        if (!leaf->second.error.empty()) {
+          plan.error = leaf->second.error;
+          return plan;
+        }
+        for (const auto &write : leaf->second.supplies) {
+          auto [previous, added] = supplies.try_emplace(write.storage.id, write);
+          if (!added && previous->second.state != write.state) {
+            plan.error =
+                "power state assigns different values to the same supply root";
+            return plan;
+          }
+        }
+        continue;
+      }
+      if (auto parent = definitions.parents.lookup(stateName))
+        pending.emplace_back(target, parent);
+      auto condition = definitions.rows.lookup(stateName).getCondition();
+      if (!condition)
+        continue;
+      auto referenced = requestedStates(condition);
+      if (failed(referenced)) {
+        plan.error = "cannot activate an indefinite power state";
+        return plan;
+      }
+      for (auto ref : llvm::reverse(*referenced)) {
+        auto *owner = symbols.lookupNearestSymbolFrom(target, ref.getObject());
+        pending.emplace_back(owner, ref.getState());
+      }
+    }
+
+    for (const auto &entry : supplies)
+      plan.supplies.push_back(entry.second);
+    for (auto [target, stateName] : selected) {
+      const auto &definitions = catalogs.find(target)->second;
+      auto symbol = SymbolTable::getSymbolName(target);
+      const auto &control = controls.find(symbol.getValue())->second;
+      auto id = [&](StringAttr state) {
+        if (auto leaf = definitions.leaves.find(state);
+            leaf != definitions.leaves.end())
+          return leaf->second.selection;
+        return definitions.byName.find(state)->second + 1;
+      };
+      PowerStateSelectionWrite marker{control.selection, control.time,
+                                       id(stateName), {}, {}};
+      for (StringAttr other : definitions.names) {
+        if (definitions.refines(other, stateName)) {
+          marker.related.push_back(id(other));
+          marker.refinements.push_back(id(other));
+        } else if (definitions.refines(stateName, other)) {
+          marker.related.push_back(id(other));
+        }
+      }
+      plan.markers.push_back(std::move(marker));
+    }
+    return plan;
+  }
+};
 } // namespace
 
 PowerStateControls planPowerStateControls(
     ModuleOp module, ArrayRef<upf::UPFSupplySetOp> sets,
+    ArrayRef<upf::UPFStateGroupOp> groups,
     const llvm::StringMap<Descriptor> &supplies,
     llvm::function_ref<Descriptor(Location, StringRef, Type)> createStorage) {
   PowerStateControls controls;
@@ -165,39 +327,80 @@ PowerStateControls planPowerStateControls(
   if (!used)
     return controls;
   SymbolTableCollection symbols;
+  DenseMap<Operation *, StateCatalog> catalogs;
+  auto allocate = [&](Operation *object, StringAttr name) -> StateCatalog & {
+    Location loc = object->getLoc();
+    std::string prefix = (Twine("__upf_selection.") + name.getValue()).str();
+    auto selection = createStorage(loc, prefix,
+                                   IntegerType::get(module.getContext(), 32));
+    auto time = createStorage(loc, prefix + ".time",
+                              IntegerType::get(module.getContext(), 64));
+    controls.try_emplace(name.getValue(),
+                         PowerStateControl{name, selection, time, {}, {}});
+    return catalogs[object];
+  };
+
   for (auto set : sets) {
-    StringRef name = set.getSymName();
-    auto idType = IntegerType::get(module.getContext(), 32);
-    auto timeType = IntegerType::get(module.getContext(), 64);
-    std::string prefix = (Twine("__upf_selection.") + name).str();
-    auto selection = createStorage(set.getLoc(), prefix, idType);
-    auto time = createStorage(set.getLoc(), prefix + ".time", timeType);
-    auto &control =
-        controls
-            .try_emplace(
-                name,
-                PowerStateControl{set.getSymNameAttr(), selection, time, {}})
-            .first->second;
+    auto &catalog = allocate(set, set.getSymNameAttr());
     upf::PowerStateAttr on, off;
-    if (auto states = set.getStatesAttr()) {
+    if (auto states = set.getStatesAttr())
       for (auto row : states.getAsRange<upf::PowerStateAttr>()) {
-        StringRef state = row.getName().getValue();
-        if (state == "ON")
+        StringAttr name = row.getName();
+        if (name.getValue() == "ON")
           on = row;
-        else if (state == "OFF")
+        else if (name.getValue() == "OFF")
           off = row;
-        else
-          control.states.push_back(
-              planState(set, row, row.getName(), supplies, symbols));
+        else {
+          catalog.add(name);
+          if (auto parent = row.getAbstractState())
+            catalog.parents.try_emplace(name, parent);
+          auto plan = planState(set, row, name, supplies, symbols);
+          catalog.leaves.try_emplace(name, std::move(plan));
+        }
       }
+    for (auto [spelling, row] :
+         {std::pair<StringRef, upf::PowerStateAttr>{"ON", on}, {"OFF", off}}) {
+      auto name = StringAttr::get(module.getContext(), spelling);
+      catalog.add(name);
+      auto plan = planState(set, row, name, supplies, symbols);
+      catalog.leaves.try_emplace(name, std::move(plan));
     }
-    control.states.push_back(
-        planState(set, on, StringAttr::get(module.getContext(), "ON"), supplies,
-                  symbols));
-    control.states.push_back(
-        planState(set, off, StringAttr::get(module.getContext(), "OFF"),
-                  supplies, symbols));
   }
+  for (auto group : groups) {
+    auto &catalog = allocate(group, group.getSymNameAttr());
+    for (auto row : group.getStates().getAsRange<upf::GroupStateAttr>()) {
+      auto name = row.getName();
+      catalog.add(name);
+      if (auto parent = row.getAbstractState())
+        catalog.parents.try_emplace(name, parent);
+      catalog.rows.try_emplace(name, row);
+    }
+  }
+  ActivationPlanner planner{controls, catalogs, symbols};
+  for (const auto &[object, catalog] : catalogs) {
+    auto symbol = SymbolTable::getSymbolName(object);
+    auto &control = controls.find(symbol.getValue())->second;
+    for (StringAttr name : catalog.names)
+      control.states.push_back(planner.build(object, name));
+  }
+
+  // Models and instances are recognized through the existing simulation
+  // scope inventory (upf.txt:21403-21409). An already installed UPF
+  // catalog retains precedence if it has the same string name.
+  auto unsupported = [&](StringAttr name, StringRef explanation) {
+    controls.try_emplace(name.getValue(),
+                         PowerStateControl{name, {}, {}, {}, explanation});
+  };
+  module.walk([&](sim::SimScopeDeclOp scope) {
+    auto definition = scope.getDefinitionNameAttr();
+    auto path = scope.getHierarchicalNameAttr();
+    if (!definition || !path)
+      return;
+    unsupported(definition, "power states on HDL models are not supported");
+    auto instance = StringAttr::get(module.getContext(),
+                                     absoluteSupplyHandle(path.getValue()));
+    unsupported(instance, "power states on HDL instances are not supported");
+  });
   return controls;
 }
 } // namespace talos::upf_detail

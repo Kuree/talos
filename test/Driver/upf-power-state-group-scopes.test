@@ -8,9 +8,9 @@
 
 # IEEE 1801-2018 6.21 (upf.txt:7253-7268) allows a group's own scope and
 # its descendants. Section 6.5.1 (upf.txt:5052-5053) requires the original
-# execution scope for an update. Domain state catalogs remain unsupported.
+# execution scope for an update. A domain state requires its own catalog.
 # OUTSIDE: power-state group reference is outside its scope: /ROOT
-# DOMAIN: domain power-state references are not implemented: PD
+# DOMAIN: power domain has no declared power-state catalog: PD
 # UPDATE: power-state updates must use the original execution scope
 # NESTED-NOT: illegal power state
 # NESTED: before=0

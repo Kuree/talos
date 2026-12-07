@@ -3,6 +3,9 @@ create_supply_net VSS
 create_supply_set CORE -function {power VDD} -function {ground VSS}
 
 create_power_domain PD -elements dut -supply {primary CORE}
-add_power_state CORE -state {RET -simstate CORRUPT}
-
-add_power_state PD -domain -state {RUN -logic_expr {primary == ON}} -state {DOWN -logic_expr {primary == RET}}
+# IEEE 1801-2018 6.5.1 (upf.txt:5117-5122): define RET on the handle
+# that appears in the domain expression. Associated sets retain separate
+# named power states.
+add_power_state PD.primary -state {RET -simstate CORRUPT}
+add_power_state PD -domain -state {RUN -logic_expr {primary == ON}} \
+  -state {DOWN -logic_expr {primary == RET}}

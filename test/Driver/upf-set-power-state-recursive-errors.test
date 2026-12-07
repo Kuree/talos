@@ -1,0 +1,51 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/control
+# RUN: not %t/control 2>&1 | FileCheck %s
+
+# IEEE 1801-2018 9.3.1 (upf.txt:14269-14294) refuses conflicting writes,
+# indefinite states and unrelated requests for one object. No failed
+# recursive request can change the other supply or overwrite its voltage.
+# CHECK: UPF set_power_state failed for /top/PAIR.INDEFINITE: cannot activate an indefinite power state
+# CHECK-NEXT: UPF set_power_state failed for /top/PAIR.CONFLICT: activation requests unrelated states of one power object
+# CHECK-NEXT: UPF set_power_state failed for /top/PAIR.ON: conflicting state or supply writes in one simulation time slot
+# CHECK-NEXT: UPF set_power_state failed for leaf.DRAFT: power states on HDL models are not supported
+# CHECK-NEXT: UPF set_power_state failed for /top/dut.DRAFT: power states on HDL instances are not supported
+# CHECK-NEXT: final first=0 800000 second=0 900000
+
+#--- design.sv
+module leaf; endmodule
+module top;
+  import UPF::*;
+  localparam int STDERR = 32'h8000_0002;
+  leaf dut();
+  logic enabled = 0;
+  initial begin
+    supply_net_type first, second;
+    void'(supply_on("/top/P1", 0.8));
+    void'(supply_on("/top/P2", 0.9));
+    void'(supply_on("/top/G", 0.0));
+    void'(set_supply_state("/top/P1", OFF));
+    void'(set_supply_state("/top/P2", OFF));
+    if (set_power_state("/top/PAIR", "INDEFINITE")) $fatal(1, "indefinite");
+    if (set_power_state("/top/PAIR", "CONFLICT")) $fatal(1, "unrelated");
+    if (set_power_state("/top/PAIR", "ON")) $fatal(1, "conflict");
+    if (set_power_state("leaf", "DRAFT")) $fatal(1, "model");
+    if (set_power_state("/top/dut", "DRAFT")) $fatal(1, "instance");
+    first = get_supply_value("/top/P1");
+    second = get_supply_value("/top/P2");
+    $fdisplay(STDERR, "final first=%0d %0d second=%0d %0d",
+              first.state, first.voltage, second.state, second.voltage);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+foreach rail {P1 P2 G} { create_supply_net $rail }
+create_supply_set FIRST -function {power P1} -function {ground G}
+create_supply_set SECOND -function {power P2} -function {ground G}
+create_power_state_group PAIR
+add_power_state -group PAIR \
+  -state {INDEFINITE -logic_expr {(FIRST == ON || SECOND == ON) && enabled}} \
+  -state {CONFLICT -logic_expr {FIRST == ON && FIRST == OFF && enabled}} \
+  -state {ON -logic_expr {FIRST == ON && SECOND == ON && enabled}}

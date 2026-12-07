@@ -32,7 +32,8 @@ expect_error {add_power_state {} Atomic} {*one object name*}
 expect_error {add_power_state {}} {*requires a supply set*}
 expect_error {add_power_state missing} {*unknown supply set*}
 expect_error {add_power_state Atomic -state} {*missing value*}
-expect_error {add_power_state Atomic -domain} {*unsupported add_power_state option*}
+# IEEE 1801-2018 6.5.1 (upf.txt:5073-5081) requires a domain for -domain.
+expect_error {add_power_state Atomic -domain} {*unknown power-state domain: Atomic*}
 expect_error {add_power_state Atomic -update -update} {*duplicate UPF option*}
 expect_error {add_power_state Atomic -complete -complete} {*duplicate UPF option*}
 expect_error {add_power_state Atomic -supply -supply} {*duplicate UPF option*}

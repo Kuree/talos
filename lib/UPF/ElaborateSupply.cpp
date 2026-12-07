@@ -124,26 +124,66 @@ void reportPowerStateError(OpBuilder &b, Location loc, Value context,
   cf::BranchOp::create(b, loc, complete, ValueRange{result});
 }
 
+struct PreparedSelection {
+  Value marker, time, selected, conflict;
+};
+
+PreparedSelection prepareSelection(
+    OpBuilder &b, Location loc, Value context, Value now,
+    const upf_detail::PowerStateSelectionWrite &request) {
+  Value marker = upf_detail::handle(b, loc, context, request.selection);
+  Value time = upf_detail::handle(b, loc, context, request.time);
+  Value previous = sim::SimRefLoadOp::create(b, loc, b.getI32Type(), marker);
+  Value previousTime = sim::SimRefLoadOp::create(b, loc, b.getI64Type(), time);
+  Value selected = integer(b, loc, request.id, 32);
+  Value conflict = SupplyWrites::conflictingStateWrite(
+      b, loc, previousTime, previous, now, selected);
+
+  auto matches = [&](ArrayRef<unsigned> states) -> Value {
+    Value any = integer(b, loc, 0, 1);
+    for (unsigned state : states) {
+      Value id = integer(b, loc, state, 32);
+      Value equal = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::eq,
+                                          previous, id);
+      any = arith::OrIOp::create(b, loc, any, equal);
+    }
+    return any;
+  };
+  // IEEE 1801-2018 9.3.1/11.2.3.3.9 (upf.txt:14292-14294,21408-21409)
+  // allows related same-cycle selections. Preserve the finer state if
+  // the later request only restates its abstraction.
+  if (!request.related.empty()) {
+    Value related = matches(request.related);
+    Value one = integer(b, loc, 1, 1);
+    Value unrelated = arith::XOrIOp::create(b, loc, related, one);
+    conflict = arith::AndIOp::create(b, loc, conflict, unrelated);
+  }
+  if (!request.refinements.empty()) {
+    Value alreadyRefined = matches(request.refinements);
+    Value sameTime = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::eq,
+                                             previousTime, now);
+    Value keep = arith::AndIOp::create(b, loc, sameTime, alreadyRefined);
+    selected = arith::SelectOp::create(b, loc, keep, previous, selected);
+  }
+  return {marker, time, selected, conflict};
+}
+
 void applyPowerState(OpBuilder &b, Location loc, Value context, Value object,
                      Value state, Block *complete,
-                     const upf_detail::PowerStateControl &control,
                      const upf_detail::PowerStateCommandPlan &plan,
                      SupplyWrites &writes) {
   if (!plan.error.empty()) {
     reportPowerStateError(b, loc, context, object, state, plan.error, complete);
     return;
   }
-  Value markerRef = upf_detail::handle(b, loc, context, control.selection);
-  Value timeRef = upf_detail::handle(b, loc, context, control.time);
-  Value previous = sim::SimRefLoadOp::create(b, loc, b.getI32Type(), markerRef);
-  Value previousTime =
-      sim::SimRefLoadOp::create(b, loc, b.getI64Type(), timeRef);
   Value now = sim::SimTimeNowOp::create(b, loc, b.getI64Type(), context);
-  Value selected = integer(b, loc, plan.selection, 32);
-  // Supported named states are fundamental. A second different selection
-  // in this cycle cannot be a permitted refinement (upf.txt:21408-21409).
-  Value conflict = SupplyWrites::conflictingStateWrite(b, loc, previousTime,
-                                                       previous, now, selected);
+  Value conflict = integer(b, loc, 0, 1);
+  SmallVector<PreparedSelection> markers;
+  for (const auto &request : plan.markers) {
+    auto marker = prepareSelection(b, loc, context, now, request);
+    conflict = arith::OrIOp::create(b, loc, conflict, marker.conflict);
+    markers.push_back(marker);
+  }
   SmallVector<SupplyWrite> prepared;
   for (auto target : plan.supplies) {
     Value value = integer(b, loc, target.state, 32);
@@ -161,13 +201,15 @@ void applyPowerState(OpBuilder &b, Location loc, Value context, Value object,
       b, loc, context, object, state,
       "conflicting state or supply writes in one simulation time slot",
       complete);
-  // IEEE 1801-2018 9.3.1 (upf.txt:14269-14270) rejects conflicting
-  // assignments. Check the whole plan before publishing any updates.
+  // IEEE 1801-2018 9.3.1 (upf.txt:14269-14270): validate the whole
+  // recursive operation before publishing any of its supply or state writes.
   b.setInsertionPointToEnd(apply);
   for (const auto &write : prepared)
     write.publish(b, loc);
-  sim::SimRefStoreOp::create(b, loc, now, timeRef);
-  sim::SimRefStoreOp::create(b, loc, selected, markerRef);
+  for (auto marker : markers) {
+    sim::SimRefStoreOp::create(b, loc, now, marker.time);
+    sim::SimRefStoreOp::create(b, loc, marker.selected, marker.marker);
+  }
   Value result = integer(b, loc, 1, 1);
   cf::BranchOp::create(b, loc, complete, ValueRange{result});
 }
@@ -204,13 +246,18 @@ void lowerSetPowerState(upf::UPFSetPowerStateOp op,
     Value match = named(b, loc, object, control->name);
     cf::CondBranchOp::create(b, loc, match, selectState, nextObject);
     b.setInsertionPointToEnd(selectState);
+    if (!control->unsupported.empty()) {
+      reportPowerStateError(b, loc, context, object, state,
+                            control->unsupported, complete);
+      b.setInsertionPointToEnd(nextObject);
+      continue;
+    }
     for (const auto &plan : control->states) {
       Block *apply = block(), *nextState = block();
       Value match = named(b, loc, state, plan.name);
       cf::CondBranchOp::create(b, loc, match, apply, nextState);
       b.setInsertionPointToEnd(apply);
-      applyPowerState(b, loc, context, object, state, complete, *control, plan,
-                      writes);
+      applyPowerState(b, loc, context, object, state, complete, plan, writes);
       b.setInsertionPointToEnd(nextState);
     }
     cf::BranchOp::create(b, loc, error);

@@ -177,6 +177,7 @@ struct StateGroup {
   std::optional<std::string> stateScope;
   std::map<std::string, upf::GroupStateAttr> states;
   bool complete = false;
+  std::string domain;
 };
 struct TransitionCatalog {
   std::string scope;
@@ -1681,7 +1682,8 @@ struct Session {
   // IEEE 1801-2018 6.5.6(e-g) (upf.txt:5365-5371): group predicates may
   // read other objects' active states and HDL signals. Groups have no simstate.
   FailureOr<upf::StateLogicAttr> parseGroupCondition(StringRef expression,
-                                                     StringRef groupScope) {
+                                                     const StateGroup &group,
+                                                     StringRef object) {
     auto control = [&](StringRef name) -> FailureOr<upf::ExpressionTokenAttr> {
       auto signal = reference(name);
       if (failed(signal))
@@ -1690,25 +1692,38 @@ struct Session {
     };
     auto powerObject = [&](StringRef name) -> FailureOr<FlatSymbolRefAttr> {
       std::string id = supplySetKey(name);
+      // IEEE 1801-2018 6.5.2 (upf.txt:5186-5188) permits supply-set handle
+      // names relative to the domain whose state is being defined.
+      if (!group.domain.empty() && !name.contains('/') && !name.contains('.')) {
+        StringRef prefix = domains.at(group.domain).primary;
+        if (prefix.consume_back("primary")) {
+          auto handle = (prefix + name).str();
+          if (supplySets.count(handle))
+            id = std::move(handle);
+        }
+      }
       if (id.empty())
         return failure();
       StringRef referencedScope;
-      if (auto group = stateGroups.find(id); group != stateGroups.end()) {
-        referencedScope = group->second.scope;
+      if (id == object) {
+        referencedScope = group.scope;
+      } else if (auto other = stateGroups.find(id);
+                 other != stateGroups.end()) {
+        referencedScope = other->second.scope;
         if (!accessScope(referencedScope))
           return failure();
       } else if (auto set = supplySets.find(id); set != supplySets.end()) {
         referencedScope = set->second.scope;
       } else {
         if (domains.count(key(name))) {
-          error("domain power-state references are not implemented: " + name);
+          error("power domain has no declared power-state catalog: " + name);
           return failure();
         }
         return FlatSymbolRefAttr{};
       }
       // IEEE 1801-2018 6.21 (upf.txt:7265-7268): referenced states belong
       // to objects in this group's scope or its descendant subtree.
-      if (!upf::isWithinPath(referencedScope, groupScope)) {
+      if (!upf::isWithinPath(referencedScope, group.scope)) {
         error("power-state group reference is outside its scope: " + name);
         return failure();
       }
@@ -1820,7 +1835,7 @@ struct Session {
       if (option == "-logic_expr") {
         if (++i == fields.size())
           return error("missing value for -logic_expr");
-        auto parsed = parseGroupCondition(fields[i], group.scope);
+        auto parsed = parseGroupCondition(fields[i], group, object);
         if (failed(parsed))
           return TCL_ERROR;
         auto definition = extractRefinement(*parsed, object, *hierarchy);
@@ -1840,7 +1855,8 @@ struct Session {
           return error("illegal power state cannot be made legal");
         illegal = option == "-illegal";
       } else if (option == "-supply_expr" || option == "-simstate") {
-        return error("group power states do not support " + option +
+        return error(llvm::Twine(group.domain.empty() ? "group" : "domain") +
+                     " power states do not support " + option +
                      " (IEEE 1801-2018 6.5.6)");
       } else {
         return error("unsupported power-state option: " + option);
@@ -2620,7 +2636,7 @@ struct Session {
             "power state group name conflicts with an existing object");
       stateGroups.try_emplace(
           supplySetKey(name),
-          StateGroup{scope, declarationLocation(), {}, {}, false});
+          StateGroup{scope, declarationLocation(), {}, {}, false, {}});
       Tcl_SetObjResult(interp, objv[1]);
       return TCL_OK;
     }
@@ -2648,7 +2664,7 @@ struct Session {
           if (complete)
             return error("duplicate UPF option -complete");
           complete = true;
-        } else if (word == "-supply" || word == "-group") {
+        } else if (word == "-supply" || word == "-group" || word == "-domain") {
           if (kind == word)
             return error("duplicate UPF option " + word);
           if (!kind.empty())
@@ -2670,10 +2686,24 @@ struct Session {
       std::string id = supplySetKey(objectName);
       if (kind != "-supply") {
         auto group = stateGroups.find(id);
-        if (group != stateGroups.end())
+        if (group != stateGroups.end() &&
+            (kind.empty() ||
+             (kind == "-domain") == !group->second.domain.empty()))
           return addGroupStates(id, group->second, rows, update, complete);
         if (kind == "-group")
           return error("unknown power state group: " + objectName);
+        auto domain = domains.find(key(objectName));
+        if (domain != domains.end()) {
+          StateGroup catalog{
+              domain->second.scope, declarationLocation(), {}, {}, false,
+              domain->first};
+          int result = addGroupStates(id, catalog, rows, update, complete);
+          if (result == TCL_OK)
+            stateGroups.try_emplace(id, std::move(catalog));
+          return result;
+        }
+        if (kind == "-domain")
+          return error("unknown power-state domain: " + objectName);
       }
       auto found = supplySets.find(id);
       if (found == supplySets.end())
@@ -4578,8 +4608,13 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
     SmallVector<Attribute> states;
     for (auto &[stateName, state] : group.states)
       states.push_back(state);
+    auto owner = group.domain.empty()
+                     ? FlatSymbolRefAttr{}
+                     : FlatSymbolRefAttr::get(module.getContext(),
+                                              group.domain);
     upf::UPFStateGroupOp::create(builder, group.location, name,
-                                 builder.getArrayAttr(states), group.complete);
+                                 builder.getArrayAttr(states), group.complete,
+                                 owner);
   }
   for (auto &[name, set] : session.supplySets) {
     NamedAttrList bindings;

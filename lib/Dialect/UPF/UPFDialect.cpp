@@ -672,6 +672,9 @@ mlir::LogicalResult UPFStateGroupOp::verify() {
 
 mlir::LogicalResult
 UPFStateGroupOp::verifySymbolUses(mlir::SymbolTableCollection &symbols) {
+  if (auto domain = getDomainAttr();
+      domain && !lookupDomain(symbols, *this, domain))
+    return emitOpError("power-state catalog references an unknown domain");
   for (auto row : getStates().getAsRange<GroupStateAttr>()) {
     if (!row.getCondition())
       continue;
