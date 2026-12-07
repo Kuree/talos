@@ -1,0 +1,6 @@
+# REQUIRES: upf
+# RUN: %split-file %S/upf-save-intent-nested.test %t
+# RUN: cd %t && %talos --top=top --upf export.upf -emit-slang design.sv -o model.mlir
+# RUN: mv %t/shared %t/shared.used
+# RUN: %talos --top=top --upf %t/reload.upf -O0 --execution-tier=bytecode %t/design.sv -o %t/reloaded
+# RUN: %t/reloaded | FileCheck %S/upf-save-intent-nested.test --match-full-lines

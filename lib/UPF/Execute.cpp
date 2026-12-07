@@ -33,6 +33,7 @@
 #include <variant>
 #include <vector>
 #ifdef TALOS_ENABLE_UPF
+#include "SaveIntent.h"
 #include <tcl.h>
 #endif
 using namespace mlir;
@@ -188,6 +189,8 @@ struct Session {
   Tcl_Interp *interp;
   bool allowHDLExpressions;
   DesignQuery queries;
+  upf_detail::SavedIntent savedIntent;
+  std::vector<std::string> scopedLoads;
   std::unique_ptr<DesignAttributes> attributes;
   bool attributesValid = false;
   struct ReferenceFrame {
@@ -2389,6 +2392,8 @@ struct Session {
         scope = top = next;
         contexts.insert(top);
         designModule = model(next);
+        scopedLoads.push_back(next);
+        auto closeLoad = llvm::scope_exit([&] { scopedLoads.pop_back(); });
         int result = evaluateLoadedFile(parameters);
         if (result != TCL_OK)
           return result;
@@ -2399,6 +2404,29 @@ struct Session {
     if (top.empty())
       return error(
           "UPF requires a unique elaborated design top; select one with --top");
+    if (command == "save_upf") {
+      if (objc < 2)
+        return error("usage: save_upf file_name [-scope instance]");
+      if (!options(objc, objv, 2, {"-scope"}, opts))
+        return TCL_ERROR;
+      Tcl_Size length;
+      const char *path = Tcl_GetStringFromObj(objv[1], &length);
+      StringRef fileName(path, length);
+      if (fileName.empty() || fileName.contains('\0'))
+        return error("save_upf requires a nonempty file name");
+      std::string savedScope = scope;
+      if (auto target = opts.find("-scope"); target != opts.end()) {
+        StringRef instance = Tcl_GetString(target->second);
+        savedScope = object(instance);
+        if (savedScope.empty() ||
+            !isa<slangir::InstanceSymbolOp>(objects.at(savedScope)))
+          return error("save_upf scope not found: " + instance);
+      }
+      savedIntent.request(fileName.str(), std::move(savedScope),
+                          declarationLocation());
+      Tcl_ResetResult(interp);
+      return TCL_OK;
+    }
     if (command == "sim_replay_control")
       return replayControl(objc, objv);
     if (command == "connect_supply_set")
@@ -3744,7 +3772,7 @@ int dispatch(void *data, Tcl_Interp *, Tcl_Size objc, Tcl_Obj *const objv[]) {
     return session.error(frame.failure);
   bool persistent = !llvm::is_contained(
       ArrayRef<StringRef>{"set_scope", "set_design_top", "load_upf",
-                          "find_objects", "upf_version"},
+                          "find_objects", "upf_version", "save_upf"},
       StringRef(command.name));
   if (status == TCL_OK && persistent && !frame.references.empty()) {
     for (auto &reference : frame.references)
@@ -3752,6 +3780,9 @@ int dispatch(void *data, Tcl_Interp *, Tcl_Size objc, Tcl_Obj *const objv[]) {
         return session.error(
             "design attribute journal exceeds 1048576 work units");
   }
+  if (status == TCL_OK && persistent)
+    session.savedIntent.record(frame.scope, session.scopedLoads, command.name,
+                               objc, objv);
   return status;
 }
 } // namespace
@@ -3790,6 +3821,7 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
                            "set_scope",
                            "find_objects",
                            "load_upf",
+                           "save_upf",
                            "create_power_domain",
                            "create_composite_domain",
                            "create_supply_net",
@@ -4787,7 +4819,9 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
   if (failed(normalizeUPFPortDesignAttributes(module)) ||
       failed(validateUPFDesignAttributeBehavior(module)))
     return failure();
-  return verify(module);
+  if (failed(verify(module)))
+    return failure();
+  return session.savedIntent.write(session.queries);
 #endif
 }
 } // namespace talos

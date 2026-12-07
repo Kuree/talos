@@ -1,0 +1,23 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: cd %t && not %talos --top=top --upf design.upf -emit-slang design.sv -o %t/unused.mlir 2>&1 | FileCheck %s
+# RUN: not test -e %t/failed.upf
+
+# IEEE 1801-2018 6.39 (upf.txt:9448-9453) checks the requested scope and
+# only writes output after the complete power intent has been validated.
+# CHECK: invalid scope rejected
+# CHECK: power domain requires -elements in its base or an update
+# CHECK-SAME: MISSING_EXTENT
+
+#--- design.sv
+module top;
+endmodule
+
+#--- design.upf
+if {![catch {save_upf absent.upf -scope unknown} message] ||
+    $message ne {save_upf scope not found: unknown}} {
+  error "unexpected scope result: $message"
+}
+puts "invalid scope rejected"
+save_upf failed.upf
+create_power_domain MISSING_EXTENT

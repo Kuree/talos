@@ -1,0 +1,63 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: cd %t && %talos --top=top --upf export.upf -emit-slang design.sv -o model.mlir
+# RUN: mv %t/part.upf %t/part.used
+# RUN: %talos --top=top --upf %t/reload.upf -O1 %t/design.sv -o %t/reloaded
+# RUN: %t/reloaded | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 6.39 (upf.txt:9433-9453,9465-9476): serialize the completed
+# model, including declarations added after the save request. The separate
+# scope file reloads independently and the ancestor file includes its intent.
+# CHECK: whole=1x child=x
+# CHECK-NEXT: whole=11 child=1
+# CHECK-NEXT: whole=x1 child=1
+
+#--- design.sv
+module leaf(output wire q);
+  assign q = 1'b1;
+endmodule
+module part(output wire q);
+  leaf controlled(q);
+endmodule
+module top;
+  import UPF::*;
+  wire first, second, scoped;
+  part left(first), right(second), copied(scoped);
+  task automatic power(string scope, bit on);
+    if (on)
+      void'(supply_on({scope, "/POWER"}, 0.8));
+    else
+      void'(supply_off({scope, "/POWER"}));
+  endtask
+  task automatic show;
+    $display("whole=%b%b child=%b", first, second, scoped);
+  endtask
+  initial begin
+    void'(supply_on("/top/left/GROUND", 0.0));
+    void'(supply_on("/top/right/GROUND", 0.0));
+    void'(supply_on("/top/copied/GROUND", 0.0));
+    power("/top/left", 1);
+    #1 show();
+    power("/top/right", 1);
+    power("/top/copied", 1);
+    #1 show();
+    power("/top/left", 0);
+    #1 show();
+    $finish;
+  end
+endmodule
+
+#--- part.upf
+foreach rail {POWER GROUND} { create_supply_net $rail }
+create_supply_set CORE -function {power POWER} -function {ground GROUND}
+create_power_domain REGION -elements controlled -supply {primary CORE}
+
+#--- export.upf
+save_upf all.upf
+save_upf {subtree file.upf} -scope left
+load_upf part.upf -scope {left right}
+
+#--- reload.upf
+set folder [file dirname [info script]]
+load_upf [file join $folder all.upf]
+load_upf [file join $folder {subtree file.upf}] -scope copied

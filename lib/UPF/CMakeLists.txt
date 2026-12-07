@@ -1,5 +1,6 @@
 add_mlir_library(TalosUPF
   Execute.cpp
+  SaveIntent.cpp
   DesignQuery.cpp
   DesignAttributes.cpp
   PortAttributes.cpp

@@ -3,4 +3,8 @@ create_supply_net VSS
 create_supply_set CORE -function {power VDD} -function {ground VSS}
 
 create_power_domain PD -elements dut -supply {primary CORE}
-save_upf saved.upf
+set path saved.upf
+if {[info exists ::env(TALOS_SAVE_UPF_PROBE)]} {
+    set path $::env(TALOS_SAVE_UPF_PROBE)
+}
+save_upf $path

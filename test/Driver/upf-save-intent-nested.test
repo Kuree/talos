@@ -1,0 +1,93 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: cd %t && %talos --top=top --upf export.upf -emit-slang design.sv -o model.mlir
+# RUN: diff -u %t/left/saved.upf %t/scope-current.upf
+# RUN: FileCheck %s --check-prefix=SUBTREE --implicit-check-not=RIGHT_POWER --input-file=%t/left/saved.upf
+# RUN: FileCheck %s --check-prefix=WHOLE --input-file=%t/whole.upf
+# RUN: mv %t/shared %t/shared.used
+# RUN: %talos --top=top --upf %t/reload.upf -O1 %t/design.sv -o %t/reloaded
+# RUN: %t/reloaded | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 6.39 (upf.txt:9448-9453,9465-9476). A default-scope
+# save at a descendant equals an explicit scope save. Whole-design export
+# includes both descendants, with the original three scoped load boundaries.
+# SUBTREE: LEFT_POWER
+# WHOLE-DAG: LEFT_POWER
+# WHOLE-DAG: RIGHT_POWER
+# CHECK: original=1x copies=1xx
+# CHECK-NEXT: original=x1 copies=x11
+
+#--- design.sv
+module leaf(output wire q);
+  assign q = 1;
+endmodule
+module bottom(output wire q);
+  leaf dut(q);
+endmodule
+module bridge(output wire q);
+  bottom inside_box(q);
+endmodule
+module shell(output wire q);
+  bridge middle(q);
+endmodule
+module top;
+  import UPF::*;
+  wire l, r, a, b, c;
+  shell left(l), right(r), copya(a), copyb(b), copyc(c);
+  task automatic on(string root, string power);
+    void'(supply_on({root, "/middle/inside_box/G"}, 0.0));
+    if (!supply_on({root, "/middle/inside_box/", power}, 0.8))
+      $fatal(1, "missing supply for %s", root);
+  endtask
+  task automatic off(string root);
+    void'(supply_off({root, "/middle/inside_box/LEFT_POWER"}));
+  endtask
+  initial begin
+    on("/top/left", "LEFT_POWER");
+    on("/top/copya", "LEFT_POWER");
+    #1 $display("original=%b%b copies=%b%b%b", l, r, a, b, c);
+    off("/top/left");
+    off("/top/copya");
+    on("/top/right", "RIGHT_POWER");
+    on("/top/copyb", "LEFT_POWER");
+    on("/top/copyc", "RIGHT_POWER");
+    #1 $display("original=%b%b copies=%b%b%b", l, r, a, b, c);
+    $finish;
+  end
+endmodule
+
+#--- export.upf
+load_upf left/part.upf -scope left
+load_upf right/part.upf -scope right
+set_scope left
+save_upf scope-current.upf
+set_scope /
+save_upf left/saved.upf -scope left
+save_upf right/saved.upf -scope right
+save_upf whole.upf
+
+#--- left/part.upf
+set power LEFT_POWER
+load_upf ./shared/middle.upf -scope middle -parameters {power}
+
+#--- right/part.upf
+set power RIGHT_POWER
+load_upf [file normalize shared/middle.upf] -scope middle -parameters {power}
+
+#--- shared/middle.upf
+load_upf ./shared/bottom.upf -scope inside_box -parameters {power}
+
+#--- shared/bottom.upf
+create_supply_net $power
+create_supply_net G
+create_supply_set CORE -function [list power $power] -function {ground G}
+create_power_domain DOMAIN -elements dut -supply {primary CORE}
+
+#--- reload.upf
+set previous [pwd]
+cd [file dirname [info script]]
+load_upf ./whole.upf
+load_upf ./left/saved.upf -scope copya
+load_upf [file normalize left/saved.upf] -scope copyb
+load_upf [file normalize right/saved.upf] -scope copyc
+cd $previous

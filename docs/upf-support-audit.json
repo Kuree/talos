@@ -432,8 +432,10 @@
     {
       "clause": "6.39",
       "command": "save_upf",
-      "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
+      "status": "partial",
+      "accepted_options": ["-scope"],
+      "description": "Writes the admitted power intent after validation. Evaluated commands and scoped load contexts can be reloaded without the original source files or Tcl variables.",
+      "limits": "A subtree export includes the intent defined in that subtree. An independently reloaded subtree needs its separately defined ancestor objects and design-top-relative references.",
       "workstream": "persistence"
     },
     {
@@ -1177,7 +1179,7 @@
       "missing": [
         "Parameterized model definitions/applications, legacy model scopes and protected loading",
         "Checker binding, remaining clamp/literal/PG/related/feedthrough/analog/isolated port behaviors, model instance exclusions, per-object disabled simstate semantics and hard-macro related-supply pin corruption",
-        "Cell definitions and mapping, generated naming and save_upf serialization"
+        "Cell definitions and mapping, generated naming and standalone subtree exports with external power-intent dependencies"
       ]
     },
     {

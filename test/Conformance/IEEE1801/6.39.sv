@@ -1,11 +1,11 @@
 // CLAUSE: save_upf
 // REQUIRES: upf
-// XFAIL: *
-// UPF execution failed: invalid command name "save_upf"; the command is not implemented.
-// Pins: a saved file reproduces the intent: reloading it into a fresh compile simulates like the original (IEEE 1801-2018 6.39).
-// RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/6.39/design.upf -O3 --execution-tier=%tier %s -o %t.exe
+// SINCE: 0.3.0
+// Pins: a fresh compile reloads the saved power intent and reproduces
+// live and corrupt values (IEEE 1801-2018 6.39, upf.txt:9448-9453).
+// RUN: env TALOS_SAVE_UPF_PROBE=%t.saved.upf %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/6.39/design.upf -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %t.exe
-// RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf saved.upf -O3 --execution-tier=%tier %s -o %t.saved.exe
+// RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %t.saved.upf -O3 --execution-tier=%tier %s -o %t.saved.exe
 // RUN: %t.saved.exe
 // CHECK: on dut=1 other=1
 // CHECK: off dut=x other=1
