@@ -2191,7 +2191,10 @@ compileFixedSequenceAlternatives(Operation *operation,
       return !age.matchItems.empty();
     });
   };
-  if (llvm::any_of(*lhs, hasMatchItems) || llvm::any_of(*rhs, hasMatchItems))
+  // Each alternative of sequence or keeps its own assignments. The
+  // implication monitor preserves that branch-local flow (LRM 28466–28472).
+  if (binary.getOperatorKind() != semantic::SVAssertionBinaryOperator::Or &&
+      (llvm::any_of(*lhs, hasMatchItems) || llvm::any_of(*rhs, hasMatchItems)))
     return failure();
   auto hasVacuousAlternative = [](const FixedSequence &sequence) {
     return sequence.vacuousSuccess;
@@ -5515,16 +5518,26 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                   "multicycle branching, or a vacuous branching-antecedent "
                   "consequent",
            failure();
-  if (implication && localMonitor && branchingAntecedent)
-    return emitError(getSemanticLocation(implication))
-               << "branching implication/followed-by antecedents do not yet "
-                  "compose with assertion locals",
-           failure();
   auto hasMatchItems = [](const FixedSequence &value) {
     return llvm::any_of(value.ages, [](const FixedSequenceAge &age) {
       return !age.matchItems.empty();
     });
   };
+  if (localMonitor && branchingAntecedent) {
+    auto hasMatchCall = [](const FixedSequence &candidate) {
+      return llvm::any_of(candidate.ages, [](const FixedSequenceAge &age) {
+        return llvm::any_of(age.matchItems, [](Operation *item) {
+          return isa<semantic::SVCallExpressionOp>(item);
+        });
+      });
+    };
+    if (hasMatchCall(sequence) ||
+        llvm::any_of(antecedentAlternatives, hasMatchCall))
+      return emitError(getSemanticLocation(implication))
+                 << "branch-local implication does not support match-item "
+                    "subroutine calls",
+             failure();
+  }
   bool persistentConsequentImplicationEligible =
       implication && !branchingAntecedent && !branchingConsequent &&
       antecedentSequence.ages.size() == 1 &&
@@ -5569,11 +5582,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                   "bounded consequent prefix before the final ##[M:$] "
                   "Boolean terminal",
            failure();
-  if (branchingAntecedent && (localMonitor || expectMonitor || endStrength))
+  if (branchingAntecedent && (expectMonitor || endStrength))
     return emitError(getSemanticLocation(implication))
                << "branching implication/followed-by antecedents currently "
-                  "require a concurrent directive without locals, expect, "
-                  "or outer strong/weak qualification",
+                  "require a concurrent directive without expect or outer "
+                  "strong/weak qualification",
            failure();
   if (branchingAntecedent && llvm::any_of(antecedentAlternatives,
                                           [](const FixedSequence &alternative) {
@@ -11232,6 +11245,242 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     return success();
   }
 
+  struct LocalState {
+    std::string path;
+    Type type;
+    Operation *initializer = nullptr;
+  };
+  SmallVector<LocalState> locals;
+  llvm::StringMap<unsigned> localIndices;
+  SmallVector<std::pair<std::string, unsigned>> localAliases;
+  auto prepareAssertionLocals = [&]() -> LogicalResult {
+    if (localInstance) {
+      ArrayAttr typeAttrs =
+          sim::get<sim::metadata::AssertionLocalTypes>(localInstance);
+      if (!typeAttrs ||
+          typeAttrs.size() != localInstance.getLocalVariableCount() ||
+          localInstance.getLocalVariablePaths().size() != typeAttrs.size() ||
+          localInstance.getLocalVariableHasInitializer().size() !=
+              typeAttrs.size())
+        return emitError(getSemanticLocation(localInstance))
+                   << "assertion local-variable type inventory is malformed",
+               failure();
+      SmallVector<Operation *> instanceChildren = getChildren(localInstance);
+      size_t initializerIndex = 1 + localInstance.getArgumentCount();
+      for (auto [index, pathAttr, typeAttr, hasInitializer] :
+           llvm::enumerate(localInstance.getLocalVariablePaths(), typeAttrs,
+                           localInstance.getLocalVariableHasInitializer())) {
+        auto path = dyn_cast<StringAttr>(pathAttr);
+        auto type = dyn_cast<TypeAttr>(typeAttr);
+        if (!path || !type || !sim::getPackedWidth(type.getValue()))
+          return emitError(getSemanticLocation(localInstance))
+                     << "bounded assertion locals require fixed packed types",
+                 failure();
+        Operation *initializer = nullptr;
+        if (hasInitializer != 0) {
+          if (initializerIndex >= instanceChildren.size())
+            return localInstance.emitError(
+                       "missing assertion local initializer"),
+                   failure();
+          initializer = instanceChildren[initializerIndex++];
+        } else if (std::optional<uint64_t> actual =
+                       getLocalFormalArgument(localInstance, path.getValue())) {
+          // IEEE 1800-2023 16.8.2, 16.12.19: an input local formal starts each
+          // attempt with the value of its actual argument.
+          initializer = instanceChildren[1 + *actual];
+        }
+        localIndices[path.getValue()] = locals.size();
+        locals.push_back({path.getValue().str(), type.getValue(), initializer});
+      }
+      if (initializerIndex != instanceChildren.size())
+        return localInstance.emitError(
+                   "unexpected assertion instance operands after locals"),
+               failure();
+      // IEEE 1800-2023 16.8.2: an output or inout local formal of a nested
+      // instance is copied to its actual, a local of the enclosing instance,
+      // when the nested sequence matches. Nothing else can read or write that
+      // actual while the single thread of this monitor is inside the nested
+      // body, so the two can share one cell.
+      for (semantic::SVAssertionInstanceExpressionOp nested :
+           nestedLocalInstances) {
+        SmallVector<Operation *> nestedChildren = getChildren(nested);
+        for (Attribute pathAttr : nested.getLocalVariablePaths()) {
+          StringRef path = cast<StringAttr>(pathAttr).getValue();
+          std::optional<uint64_t> actual = getLocalFormalArgument(nested, path);
+          auto reference =
+              actual ? nestedChildren[1 + *actual]->getAttrOfType<StringAttr>(
+                           "referenced_path")
+                     : StringAttr{};
+          auto target = reference ? localIndices.find(reference.getValue())
+                                  : localIndices.end();
+          if (target == localIndices.end())
+            return emitError(getSemanticLocation(nested))
+                       << "bounded concurrent monitors require a nested "
+                          "assertion "
+                          "instance's locals to be formals whose actuals are "
+                          "locals "
+                          "of the enclosing instance",
+                   failure();
+          unsigned targetIndex = target->second;
+          auto [existing, inserted] =
+              localIndices.try_emplace(path, targetIndex);
+          if (!inserted && existing->second != targetIndex)
+            return emitError(getSemanticLocation(nested))
+                       << "bounded concurrent monitors require one actual "
+                          "local "
+                          "for each local formal of a repeated assertion "
+                          "instance",
+                   failure();
+          if (inserted)
+            localAliases.emplace_back(path.str(), targetIndex);
+        }
+      }
+    }
+    return success();
+  };
+
+  llvm::StringMap<Value> enclosingValues, enclosingLValues;
+  if (localMonitor) {
+    enclosingValues = values;
+    enclosingLValues = lvalues;
+  }
+  llvm::scope_exit restoreBindings([&] {
+    if (localMonitor) {
+      values = std::move(enclosingValues);
+      lvalues = std::move(enclosingLValues);
+    }
+  });
+  auto bindLocals = [&](ArrayRef<Value> localValues) {
+    for (auto [local, value] : llvm::zip_equal(locals, localValues)) {
+      values[local.path] = value;
+      lvalues.erase(local.path);
+    }
+    for (const auto &[path, index] : localAliases) {
+      values[path] = localValues[index];
+      lvalues.erase(path);
+    }
+  };
+  auto initializeLocals = [&]() -> FailureOr<SmallVector<Value>> {
+    SmallVector<Value> result;
+    result.reserve(locals.size());
+    for (LocalState &local : locals) {
+      Value value = createDefaultValue(builder, location, local.type);
+      if (!value)
+        return failure();
+      result.push_back(value);
+    }
+    for (auto [index, local] : llvm::enumerate(locals)) {
+      if (!local.initializer)
+        continue;
+      bindLocals(result);
+      FailureOr<Value> initialized = lowerExpression(local.initializer);
+      if (failed(initialized))
+        return failure();
+      FailureOr<Value> converted =
+          convert(*initialized, local.type, isSignedNode(local.initializer),
+                  getSemanticLocation(local.initializer));
+      if (failed(converted))
+        return failure();
+      result[index] = *converted;
+    }
+    return result;
+  };
+  auto applyMatchItems =
+      [&](ArrayRef<Operation *> items,
+          SmallVector<Value> localValues) -> FailureOr<SmallVector<Value>> {
+    SmallVector<OutlinedMatchCall> calls;
+    for (Operation *item : items) {
+      auto assignment = dyn_cast<semantic::SVAssignmentExpressionOp>(item);
+      SmallVector<Operation *> operands = getChildren(item);
+      if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(item)) {
+        using Operator = semantic::SVUnaryOperator;
+        Operator kind = unary.getOperatorKind();
+        bool increment =
+            kind == Operator::Preincrement || kind == Operator::Postincrement;
+        bool decrement =
+            kind == Operator::Predecrement || kind == Operator::Postdecrement;
+        auto destination =
+            operands.size() == 1
+                ? dyn_cast<semantic::SVNamedValueExpressionOp>(operands.front())
+                : semantic::SVNamedValueExpressionOp{};
+        auto found = destination
+                         ? localIndices.find(destination.getReferencedPath())
+                         : localIndices.end();
+        Location at = getSemanticLocation(item);
+        if ((!increment && !decrement) || found == localIndices.end())
+          return emitError(at)
+                     << "assertion increment or decrement requires a local "
+                        "variable",
+                 failure();
+        // IEEE 1800-2023 16.10 and 16.11 (LRM 28189–28200, 28532–28539)
+        // permit increment/decrement match items. The operand's new value
+        // belongs to this attempt, including for the postfix form.
+        unsigned index = found->second;
+        FailureOr<Value> updated =
+            incrementOrDecrement(localValues[index], locals[index].type,
+                                 increment, isSignedNode(destination), at);
+        if (failed(updated))
+          return failure();
+        localValues[index] = *updated;
+        continue;
+      }
+      if (!assignment) {
+        auto call = dyn_cast<semantic::SVCallExpressionOp>(item);
+        if (!call)
+          return emitError(getSemanticLocation(item))
+                     << "bounded assertion local flow supports assignment "
+                        "and subroutine-call match items",
+                 failure();
+        bindLocals(localValues);
+        FailureOr<OutlinedMatchCall> callback =
+            outlineSampledMatchCall(call, node, [&](StringRef path) {
+              return localIndices.contains(path);
+            });
+        if (failed(callback))
+          return failure();
+        guardReactiveCallback(
+            callback->function, callback->captures, callback->location,
+            sim::metadata::ConcurrentMatchCallKillEpoch::getNameStr());
+        callback->captures = materializeReactiveCallbackCaptures(
+            callback->captures, callback->location);
+        calls.push_back(std::move(*callback));
+        continue;
+      }
+      if (assignment.getHasTimingControl() || assignment.getOperatorKind() ||
+          assignment.getAssignmentKind() !=
+              semantic::SVAssignmentKind::Blocking ||
+          operands.size() != 2)
+        return emitError(getSemanticLocation(item))
+                   << "bounded assertion local flow currently requires "
+                      "simple blocking match assignments",
+               failure();
+      auto destination =
+          dyn_cast<semantic::SVNamedValueExpressionOp>(operands.front());
+      auto found = destination
+                       ? localIndices.find(destination.getReferencedPath())
+                       : localIndices.end();
+      if (found == localIndices.end())
+        return emitError(getSemanticLocation(item))
+                   << "assertion match assignment does not target a local "
+                      "variable",
+               failure();
+      bindLocals(localValues);
+      FailureOr<Value> rhs = lowerExpression(operands.back());
+      if (failed(rhs))
+        return failure();
+      unsigned index = found->second;
+      FailureOr<Value> converted =
+          convert(*rhs, locals[index].type, isSignedNode(operands.back()),
+                  getSemanticLocation(item), isSignedNode(operands.front()));
+      if (failed(converted))
+        return failure();
+      localValues[index] = *converted;
+    }
+    if (failed(scheduleMatchCalls(calls, node)))
+      return failure();
+    return localValues;
+  };
+
   if (branchingAntecedent) {
     sim::mark<sim::metadata::BranchingAntecedentMonitor>(function);
     sim::mark<sim::metadata::BranchingAntecedentResultCoalescer>(function);
@@ -11273,6 +11522,12 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                                       consequentAlternativeAdmissionCount));
       }
     }
+
+    if (localMonitor && failed(prepareAssertionLocals()))
+      return failure();
+    llvm::SaveAndRestore<bool> conditional(conditionalAssertionEvaluation,
+                                           conditionalAssertionEvaluation ||
+                                               localMonitor);
 
     size_t consequentAlternativeCount =
         combinedBoundedBranching && !combinedBooleanBranching
@@ -11342,6 +11597,45 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                 builder, location,
                 sim::RefType::get(function.getContext(), stateType), zero);
       }
+
+    // IEEE 1800-2023 16.10 (LRM 28466–28472) lets the matched branch's
+    // local values flow out of an or. Keep one payload per branch and age
+    // so simultaneous antecedent matches test independent consequents.
+    using BranchLocalCells = SmallVector<SmallVector<Value>>;
+    auto allocateLocalCells = [&](size_t ageCount) {
+      BranchLocalCells cells(ageCount);
+      for (const LocalState &local : locals) {
+        Value initial = createDefaultValue(builder, location, local.type);
+        assert(initial && "checked packed assertion-local type");
+        for (SmallVector<Value> &age : cells)
+          age.push_back(sim::SimRefAllocOp::create(
+              builder, location,
+              sim::RefType::get(function.getContext(), local.type), initial));
+      }
+      return cells;
+    };
+    SmallVector<BranchLocalCells> antecedentLocals, consequentLocals;
+    if (localMonitor) {
+      for (const FixedSequence &alternative : antecedentAlternatives)
+        antecedentLocals.push_back(allocateLocalCells(alternative.ages.size()));
+      for (size_t channel = 0; channel != antecedentAlternatives.size();
+           ++channel)
+        for (size_t consequent = 0; consequent != consequentAlternativeCount;
+             ++consequent)
+          consequentLocals.push_back(allocateLocalCells(
+              getConsequentAlternative(consequent).ages.size()));
+    }
+    auto loadLocalCells = [&](ArrayRef<Value> cells) {
+      SmallVector<Value> payload;
+      for (auto [cell, local] : llvm::zip_equal(cells, locals))
+        payload.push_back(
+            sim::SimRefLoadOp::create(builder, location, local.type, cell));
+      return payload;
+    };
+    auto storeLocalCells = [&](ArrayRef<Value> cells, ArrayRef<Value> payload) {
+      for (auto [cell, value] : llvm::zip_equal(cells, payload))
+        sim::SimRefStoreOp::create(builder, location, value, cell);
+    };
 
     SmallVector<Value> branchingStateStorages;
     for (Value storage : alternativeStates)
@@ -11780,11 +12074,13 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     llvm::DenseMap<Operation *, Value> predicateCache;
     llvm::DenseMap<std::pair<Operation *, Operation *>, Value> caseGuardCache;
     llvm::DenseMap<Operation *, Value> caseSelectorCache;
-    auto evaluateAge = [&](const FixedSequenceAge &age) -> FailureOr<Value> {
+    auto evaluateAge = [&](const FixedSequenceAge &age,
+                           ArrayRef<Value> payload = {}) -> FailureOr<Value> {
+      bindLocals(payload);
       Value result = trueValue;
       auto evaluatePredicate = [&](Operation *predicate) -> FailureOr<Value> {
         if (auto found = predicateCache.find(predicate);
-            found != predicateCache.end())
+            !localMonitor && found != predicateCache.end())
           return found->second;
         FailureOr<Value> value = lowerExpression(predicate);
         if (failed(value))
@@ -11793,7 +12089,8 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
             truthValue(*value, getSemanticLocation(predicate));
         if (failed(truth))
           return failure();
-        predicateCache[predicate] = *truth;
+        if (!localMonitor)
+          predicateCache[predicate] = *truth;
         return *truth;
       };
       for (Operation *predicate : age.predicates) {
@@ -11814,19 +12111,20 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         std::pair<Operation *, Operation *> key{guard.selector, guard.label};
         Value matched;
         if (auto found = caseGuardCache.find(key);
-            found != caseGuardCache.end()) {
+            !localMonitor && found != caseGuardCache.end()) {
           matched = found->second;
         } else {
           Value selector;
           if (auto found = caseSelectorCache.find(guard.selector);
-              found != caseSelectorCache.end()) {
+              !localMonitor && found != caseSelectorCache.end()) {
             selector = found->second;
           } else {
             FailureOr<Value> lowered = lowerExpression(guard.selector);
             if (failed(lowered))
               return failure();
             selector = *lowered;
-            caseSelectorCache[guard.selector] = selector;
+            if (!localMonitor)
+              caseSelectorCache[guard.selector] = selector;
           }
           FailureOr<Value> comparison =
               lowerCaseLabel(selector, selector.getType(), guard.selector,
@@ -11834,7 +12132,8 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
           if (failed(comparison) || !comparison->getType().isInteger(1))
             return failure();
           matched = *comparison;
-          caseGuardCache[key] = matched;
+          if (!localMonitor)
+            caseGuardCache[key] = matched;
         }
         if (guard.negated)
           matched =
@@ -11843,17 +12142,39 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       }
       return result;
     };
+    auto matchedPayload =
+        [&](Value matched, const FixedSequenceAge &age,
+            SmallVector<Value> input) -> FailureOr<SmallVector<Value>> {
+      if (age.matchItems.empty())
+        return input;
+      Block *update = addBlock();
+      Block *next = addBlock();
+      for (const LocalState &local : locals)
+        next->addArgument(local.type, location);
+      cf::CondBranchOp::create(builder, location, matched, update, ValueRange{},
+                               next, input);
+      setCurrent(update);
+      FailureOr<SmallVector<Value>> output =
+          applyMatchItems(age.matchItems, input);
+      if (failed(output))
+        return failure();
+      cf::BranchOp::create(builder, location, next, *output);
+      setCurrent(next);
+      return SmallVector<Value>(next->getArguments());
+    };
     std::optional<Value> combinedConsequentTruth;
-    auto evaluateConsequentAge = [&](size_t consequentIndex,
-                                     uint64_t age) -> FailureOr<Value> {
+    auto evaluateConsequentAge =
+        [&](size_t consequentIndex, uint64_t age,
+            ArrayRef<Value> payload) -> FailureOr<Value> {
       if (combinedBooleanBranching) {
         assert(consequentIndex == 0 && age == 0 &&
                "combined Boolean consequent has one shared age");
-        if (combinedConsequentTruth)
+        if (combinedConsequentTruth && !localMonitor)
           return *combinedConsequentTruth;
         Value result = falseValue;
         for (const FixedSequence &alternative : consequentAlternatives) {
-          FailureOr<Value> matched = evaluateAge(alternative.ages.front());
+          FailureOr<Value> matched =
+              evaluateAge(alternative.ages.front(), payload);
           if (failed(matched))
             return failure();
           result = arith::OrIOp::create(builder, location, result, *matched);
@@ -11864,7 +12185,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       const FixedSequence &consequent =
           getConsequentAlternative(consequentIndex);
       assert(age < consequent.ages.size() && "consequent age out of range");
-      return evaluateAge(consequent.ages[age]);
+      return evaluateAge(consequent.ages[age], payload);
     };
     auto reportWhen = [&](Value condition, bool passed, bool vacuous = false) {
       if (!observable)
@@ -11889,37 +12210,75 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                                        falseValue);
     SmallVector<Value> nextAlternativeStates(antecedentAlternatives.size(),
                                              zero);
+    SmallVector<SmallVector<Value>> endpoints(antecedentAlternatives.size());
+    SmallVector<Value> initialPayload;
+    if (localMonitor) {
+      FailureOr<SmallVector<Value>> initialized = initializeLocals();
+      if (failed(initialized))
+        return failure();
+      initialPayload = std::move(*initialized);
+    }
     for (auto [alternativeIndex, alternative] :
          llvm::enumerate(antecedentAlternatives)) {
       survives[alternativeIndex].resize(alternative.ages.size(), falseValue);
-      FailureOr<Value> start = evaluateAge(alternative.ages.front());
+      FailureOr<Value> start =
+          evaluateAge(alternative.ages.front(), initialPayload);
       if (failed(start))
         return failure();
-      starts[alternativeIndex] = gateNewAttempt(*start, attemptEnabled);
-      if (alternative.ages.size() == 1)
-        terminalMatches[alternativeIndex] = starts[alternativeIndex];
-
-      if (alternative.ages.size() == 1)
-        continue;
-      Value state = sim::SimRefLoadOp::create(
-          builder, location, stateType, alternativeStates[alternativeIndex]);
-      for (uint64_t age = 1; age < alternative.ages.size(); ++age) {
-        Value mask = arith::ConstantOp::create(
-            builder, location, stateType,
-            builder.getI64IntegerAttr(uint64_t{1} << age));
-        Value present = arith::AndIOp::create(builder, location, state, mask);
-        Value active = arith::CmpIOp::create(
-            builder, location, arith::CmpIPredicate::ne, present, zero);
-        activeAny[age] =
-            arith::OrIOp::create(builder, location, activeAny[age], active);
-        FailureOr<Value> matches = evaluateAge(alternative.ages[age]);
-        if (failed(matches))
-          return failure();
-        Value advances =
-            arith::AndIOp::create(builder, location, active, *matches);
-        survives[alternativeIndex][age] = advances;
+      Value started = gateNewAttempt(*start, attemptEnabled);
+      starts[alternativeIndex] = started;
+      if (Value storage = alternativeStates[alternativeIndex]) {
+        Value state =
+            sim::SimRefLoadOp::create(builder, location, stateType, storage);
+        for (size_t cursor = 1; cursor < alternative.ages.size(); ++cursor) {
+          // When carrying locals, read the older source before replacing its
+          // value with a payload advanced by the same clock.
+          size_t age = localMonitor ? alternative.ages.size() - cursor : cursor;
+          Value mask = arith::ConstantOp::create(
+              builder, location, stateType,
+              builder.getI64IntegerAttr(uint64_t{1} << age));
+          Value present = arith::AndIOp::create(builder, location, state, mask);
+          Value active = arith::CmpIOp::create(
+              builder, location, arith::CmpIPredicate::ne, present, zero);
+          activeAny[age] =
+              arith::OrIOp::create(builder, location, activeAny[age], active);
+          SmallVector<Value> payload =
+              localMonitor
+                  ? loadLocalCells(antecedentLocals[alternativeIndex][age])
+                  : SmallVector<Value>{};
+          FailureOr<Value> matches =
+              evaluateAge(alternative.ages[age], payload);
+          if (failed(matches))
+            return failure();
+          Value advances =
+              arith::AndIOp::create(builder, location, active, *matches);
+          survives[alternativeIndex][age] = advances;
+          if (localMonitor) {
+            FailureOr<SmallVector<Value>> updated = matchedPayload(
+                advances, alternative.ages[age], std::move(payload));
+            if (failed(updated))
+              return failure();
+            if (age + 1 == alternative.ages.size())
+              endpoints[alternativeIndex] = std::move(*updated);
+            else
+              storeLocalCells(antecedentLocals[alternativeIndex][age + 1],
+                              *updated);
+          }
+        }
       }
-      terminalMatches[alternativeIndex] = survives[alternativeIndex].back();
+      if (localMonitor) {
+        FailureOr<SmallVector<Value>> updated =
+            matchedPayload(started, alternative.ages.front(), initialPayload);
+        if (failed(updated))
+          return failure();
+        if (alternative.ages.size() == 1)
+          endpoints[alternativeIndex] = std::move(*updated);
+        else
+          storeLocalCells(antecedentLocals[alternativeIndex][1], *updated);
+      }
+      terminalMatches[alternativeIndex] =
+          alternative.ages.size() == 1 ? started
+                                       : survives[alternativeIndex].back();
     }
 
     struct FirstMatchGroupState {
@@ -12023,7 +12382,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         Value state = sim::SimRefLoadOp::create(builder, location, stateType,
                                                 consequentStates[stateIndex]);
         uint64_t firstAge = channelNonoverlapped ? 0 : 1;
-        for (uint64_t age = firstAge; age < consequent.ages.size(); ++age) {
+        for (uint64_t cursor = firstAge; cursor < consequent.ages.size();
+             ++cursor) {
+          uint64_t age = localMonitor
+                             ? consequent.ages.size() - 1 - (cursor - firstAge)
+                             : cursor;
           uint64_t sourceAge =
               antecedentEndAge + (channelNonoverlapped ? 1 : 0) + age;
           assert(sourceAge < sourceAttemptHorizon);
@@ -12035,12 +12398,23 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
               builder, location, arith::CmpIPredicate::ne, present, zero);
           channelActive[sourceAge] = arith::OrIOp::create(
               builder, location, channelActive[sourceAge], active);
+          SmallVector<Value> payload =
+              localMonitor ? loadLocalCells(consequentLocals[stateIndex][age])
+                           : SmallVector<Value>{};
           FailureOr<Value> matches =
-              evaluateConsequentAge(consequentIndex, age);
+              evaluateConsequentAge(consequentIndex, age, payload);
           if (failed(matches))
             return failure();
           Value advances =
               arith::AndIOp::create(builder, location, active, *matches);
+          if (localMonitor) {
+            FailureOr<SmallVector<Value>> updated = matchedPayload(
+                advances, consequent.ages[age], std::move(payload));
+            if (failed(updated))
+              return failure();
+            if (age + 1 < consequent.ages.size())
+              storeLocalCells(consequentLocals[stateIndex][age + 1], *updated);
+          }
           if (age + 1 == consequent.ages.size()) {
             channelSucceeded[sourceAge] = arith::OrIOp::create(
                 builder, location, channelSucceeded[sourceAge], advances);
@@ -12105,6 +12479,9 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         for (size_t consequentIndex = 0;
              consequentIndex < consequentAlternativeCount; ++consequentIndex) {
           size_t stateIndex = consequentStateIndex(channel, consequentIndex);
+          if (localMonitor)
+            storeLocalCells(consequentLocals[stateIndex][0],
+                            endpoints[channel]);
           auto launched = arith::SelectOp::create(builder, location, triggered,
                                                   firstMask, zero);
           markConsequentTrigger(launched, channel, consequentIndex);
@@ -12120,13 +12497,23 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         const FixedSequence &consequent =
             getConsequentAlternative(consequentIndex);
         FailureOr<Value> consequentStart =
-            evaluateConsequentAge(consequentIndex, 0);
+            evaluateConsequentAge(consequentIndex, 0, endpoints[channel]);
         if (failed(consequentStart))
           return failure();
         Value matches = arith::AndIOp::create(builder, location, triggered,
                                               *consequentStart);
         markConsequentTrigger(matches.getDefiningOp(), channel,
                               consequentIndex);
+        if (localMonitor) {
+          FailureOr<SmallVector<Value>> updated = matchedPayload(
+              matches, consequent.ages.front(), endpoints[channel]);
+          if (failed(updated))
+            return failure();
+          if (consequent.ages.size() > 1)
+            storeLocalCells(consequentLocals[consequentStateIndex(
+                                channel, consequentIndex)][1],
+                            *updated);
+        }
         if (consequent.ages.size() == 1) {
           startSucceeded =
               arith::OrIOp::create(builder, location, startSucceeded, matches);
@@ -12798,97 +13185,10 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
   }
 
   if (localMonitor) {
+    if (failed(prepareAssertionLocals()))
+      return failure();
     llvm::SaveAndRestore<bool> conditional(conditionalAssertionEvaluation,
                                            true);
-    struct LocalState {
-      std::string path;
-      Type type;
-      Operation *initializer = nullptr;
-      SmallVector<Value> ages;
-    };
-    SmallVector<LocalState> locals;
-    llvm::StringMap<unsigned> localIndices;
-    SmallVector<std::pair<std::string, unsigned>> localAliases;
-    if (localInstance) {
-      ArrayAttr typeAttrs =
-          sim::get<sim::metadata::AssertionLocalTypes>(localInstance);
-      if (!typeAttrs ||
-          typeAttrs.size() != localInstance.getLocalVariableCount() ||
-          localInstance.getLocalVariablePaths().size() != typeAttrs.size() ||
-          localInstance.getLocalVariableHasInitializer().size() !=
-              typeAttrs.size())
-        return emitError(getSemanticLocation(localInstance))
-                   << "assertion local-variable type inventory is malformed",
-               failure();
-      SmallVector<Operation *> instanceChildren = getChildren(localInstance);
-      size_t initializerIndex = 1 + localInstance.getArgumentCount();
-      for (auto [index, pathAttr, typeAttr, hasInitializer] :
-           llvm::enumerate(localInstance.getLocalVariablePaths(), typeAttrs,
-                           localInstance.getLocalVariableHasInitializer())) {
-        auto path = dyn_cast<StringAttr>(pathAttr);
-        auto type = dyn_cast<TypeAttr>(typeAttr);
-        if (!path || !type || !sim::getPackedWidth(type.getValue()))
-          return emitError(getSemanticLocation(localInstance))
-                     << "bounded assertion locals require fixed packed types",
-                 failure();
-        Operation *initializer = nullptr;
-        if (hasInitializer != 0) {
-          if (initializerIndex >= instanceChildren.size())
-            return localInstance.emitError(
-                       "missing assertion local initializer"),
-                   failure();
-          initializer = instanceChildren[initializerIndex++];
-        } else if (std::optional<uint64_t> actual =
-                       getLocalFormalArgument(localInstance, path.getValue())) {
-          // IEEE 1800-2023 16.8.2, 16.12.19: an input local formal starts each
-          // attempt with the value of its actual argument.
-          initializer = instanceChildren[1 + *actual];
-        }
-        localIndices[path.getValue()] = locals.size();
-        locals.push_back(
-            {path.getValue().str(), type.getValue(), initializer, {}});
-      }
-      if (initializerIndex != instanceChildren.size())
-        return localInstance.emitError(
-                   "unexpected assertion instance operands after locals"),
-               failure();
-      // IEEE 1800-2023 16.8.2: an output or inout local formal of a nested
-      // instance is copied to its actual, a local of the enclosing instance,
-      // when the nested sequence matches. Nothing else can read or write that
-      // actual while the single thread of this monitor is inside the nested
-      // body, so the two can share one cell.
-      for (semantic::SVAssertionInstanceExpressionOp nested :
-           nestedLocalInstances) {
-        SmallVector<Operation *> nestedChildren = getChildren(nested);
-        for (Attribute pathAttr : nested.getLocalVariablePaths()) {
-          StringRef path = cast<StringAttr>(pathAttr).getValue();
-          std::optional<uint64_t> actual = getLocalFormalArgument(nested, path);
-          auto reference =
-              actual ? nestedChildren[1 + *actual]
-                           ->getAttrOfType<StringAttr>("referenced_path")
-                     : StringAttr{};
-          auto target = reference ? localIndices.find(reference.getValue())
-                                  : localIndices.end();
-          if (target == localIndices.end())
-            return emitError(getSemanticLocation(nested))
-                   << "bounded concurrent monitors require a nested assertion "
-                      "instance's locals to be formals whose actuals are locals "
-                      "of the enclosing instance",
-                   failure();
-          unsigned targetIndex = target->second;
-          auto [existing, inserted] =
-              localIndices.try_emplace(path, targetIndex);
-          if (!inserted && existing->second != targetIndex)
-            return emitError(getSemanticLocation(nested))
-                   << "bounded concurrent monitors require one actual local "
-                      "for each local formal of a repeated assertion instance",
-                   failure();
-          if (inserted)
-            localAliases.emplace_back(path.str(), targetIndex);
-        }
-      }
-    }
-
     // A deterministic fixed sequence has at most one live attempt at each
     // age. Keep one typed cell per (local, consequent age) and per live
     // antecedent age after age zero. Processing ages from oldest to youngest
@@ -12902,69 +13202,29 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       assert(implication && age > 0 && age < antecedentSequence.ages.size());
       return consequentLocalAgeCount + age - 1;
     };
-    for (LocalState &local : locals) {
+    SmallVector<SmallVector<Value>> ageLocals(locals.size());
+    for (auto [local, cells] : llvm::zip_equal(locals, ageLocals)) {
       Value initial = createDefaultValue(builder, location, local.type);
       if (!initial)
         return emitError(location)
                    << "cannot materialize assertion local type " << local.type,
                failure();
       for (size_t age = 0; age < localAgeCount; ++age)
-        local.ages.push_back(sim::SimRefAllocOp::create(
+        cells.push_back(sim::SimRefAllocOp::create(
             builder, location,
             sim::RefType::get(function.getContext(), local.type), initial));
     }
 
-    llvm::StringMap<Value> enclosingValues = values;
-    llvm::StringMap<Value> enclosingLValues = lvalues;
-    llvm::scope_exit restoreBindings([&] {
-      values = std::move(enclosingValues);
-      lvalues = std::move(enclosingLValues);
-    });
-    auto bindLocals = [&](ArrayRef<Value> localValues) {
-      for (auto [local, value] : llvm::zip_equal(locals, localValues)) {
-        values[local.path] = value;
-        lvalues.erase(local.path);
-      }
-      for (const auto &[path, index] : localAliases) {
-        values[path] = localValues[index];
-        lvalues.erase(path);
-      }
-    };
-    auto initializeLocals = [&]() -> FailureOr<SmallVector<Value>> {
-      SmallVector<Value> result;
-      result.reserve(locals.size());
-      for (LocalState &local : locals) {
-        Value value = createDefaultValue(builder, location, local.type);
-        if (!value)
-          return failure();
-        result.push_back(value);
-      }
-      for (auto [index, local] : llvm::enumerate(locals)) {
-        if (!local.initializer)
-          continue;
-        bindLocals(result);
-        FailureOr<Value> initialized = lowerExpression(local.initializer);
-        if (failed(initialized))
-          return failure();
-        FailureOr<Value> converted =
-            convert(*initialized, local.type, isSignedNode(local.initializer),
-                    getSemanticLocation(local.initializer));
-        if (failed(converted))
-          return failure();
-        result[index] = *converted;
-      }
-      return result;
-    };
     auto loadLocals = [&](uint64_t age) {
       SmallVector<Value> result;
-      for (LocalState &local : locals)
-        result.push_back(sim::SimRefLoadOp::create(
-            builder, location, local.type, local.ages[age]));
+      for (auto [local, cells] : llvm::zip_equal(locals, ageLocals))
+        result.push_back(sim::SimRefLoadOp::create(builder, location,
+                                                   local.type, cells[age]));
       return result;
     };
     auto storeLocals = [&](uint64_t age, ArrayRef<Value> localValues) {
-      for (auto [local, value] : llvm::zip_equal(locals, localValues))
-        sim::SimRefStoreOp::create(builder, location, value, local.ages[age]);
+      for (auto [cells, value] : llvm::zip_equal(ageLocals, localValues))
+        sim::SimRefStoreOp::create(builder, location, value, cells[age]);
     };
     auto evaluatePredicates =
         [&](const FixedSequenceAge &age,
@@ -12995,100 +13255,6 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         result = arith::AndIOp::create(builder, location, result, negated);
       }
       return result;
-    };
-    auto applyMatchItems =
-        [&](ArrayRef<Operation *> items,
-            SmallVector<Value> localValues) -> FailureOr<SmallVector<Value>> {
-      SmallVector<OutlinedMatchCall> calls;
-      for (Operation *item : items) {
-        auto assignment = dyn_cast<semantic::SVAssignmentExpressionOp>(item);
-        SmallVector<Operation *> operands = getChildren(item);
-        if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(item)) {
-          using Operator = semantic::SVUnaryOperator;
-          Operator kind = unary.getOperatorKind();
-          bool increment = kind == Operator::Preincrement ||
-                           kind == Operator::Postincrement;
-          bool decrement = kind == Operator::Predecrement ||
-                           kind == Operator::Postdecrement;
-          auto destination = operands.size() == 1
-                                 ? dyn_cast<semantic::SVNamedValueExpressionOp>(
-                                       operands.front())
-                                 : semantic::SVNamedValueExpressionOp{};
-          auto found = destination
-                           ? localIndices.find(destination.getReferencedPath())
-                           : localIndices.end();
-          Location at = getSemanticLocation(item);
-          if ((!increment && !decrement) || found == localIndices.end())
-            return emitError(at)
-                       << "assertion increment or decrement requires a local "
-                          "variable",
-                   failure();
-          // IEEE 1800-2023 16.10 and 16.11 (LRM 28189–28200, 28532–28539)
-          // permit increment/decrement match items. The operand's new value
-          // belongs to this attempt, including for the postfix form.
-          unsigned index = found->second;
-          FailureOr<Value> updated = incrementOrDecrement(
-              localValues[index], locals[index].type, increment,
-              isSignedNode(destination), at);
-          if (failed(updated))
-            return failure();
-          localValues[index] = *updated;
-          continue;
-        }
-        if (!assignment) {
-          auto call = dyn_cast<semantic::SVCallExpressionOp>(item);
-          if (!call)
-            return emitError(getSemanticLocation(item))
-                       << "bounded assertion local flow supports assignment "
-                          "and subroutine-call match items",
-                   failure();
-          bindLocals(localValues);
-          FailureOr<OutlinedMatchCall> callback = outlineSampledMatchCall(
-              call, node,
-              [&](StringRef path) { return localIndices.contains(path); });
-          if (failed(callback))
-            return failure();
-          guardReactiveCallback(
-              callback->function, callback->captures, callback->location,
-              sim::metadata::ConcurrentMatchCallKillEpoch::getNameStr());
-          callback->captures = materializeReactiveCallbackCaptures(
-              callback->captures, callback->location);
-          calls.push_back(std::move(*callback));
-          continue;
-        }
-        if (assignment.getHasTimingControl() || assignment.getOperatorKind() ||
-            assignment.getAssignmentKind() !=
-                semantic::SVAssignmentKind::Blocking ||
-            operands.size() != 2)
-          return emitError(getSemanticLocation(item))
-                     << "bounded assertion local flow currently requires "
-                        "simple blocking match assignments",
-                 failure();
-        auto destination =
-            dyn_cast<semantic::SVNamedValueExpressionOp>(operands.front());
-        auto found = destination
-                         ? localIndices.find(destination.getReferencedPath())
-                         : localIndices.end();
-        if (found == localIndices.end())
-          return emitError(getSemanticLocation(item))
-                     << "assertion match assignment does not target a local "
-                        "variable",
-                 failure();
-        bindLocals(localValues);
-        FailureOr<Value> rhs = lowerExpression(operands.back());
-        if (failed(rhs))
-          return failure();
-        unsigned index = found->second;
-        FailureOr<Value> converted =
-            convert(*rhs, locals[index].type, isSignedNode(operands.back()),
-                    getSemanticLocation(item), isSignedNode(operands.front()));
-        if (failed(converted))
-          return failure();
-        localValues[index] = *converted;
-      }
-      if (failed(scheduleMatchCalls(calls, node)))
-        return failure();
-      return localValues;
     };
     // The action state ($assertvacuousoff, $assertpassoff, $assertfailoff of
     // IEEE 1800-2023 20.11) read at the sampling tick; it gates each report by

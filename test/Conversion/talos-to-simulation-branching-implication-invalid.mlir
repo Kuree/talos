@@ -1,6 +1,6 @@
 // RUN: not talos-opt %s '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s
 
-// CHECK: error: branching implication/followed-by antecedents currently require a concurrent directive without locals, expect, or outer strong/weak qualification
+// CHECK: error: branching implication/followed-by antecedents currently require a concurrent directive without expect or outer strong/weak qualification
 
 module {
   talos.sv.symbol.definition @s0.top <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64}> {

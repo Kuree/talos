@@ -79,4 +79,4 @@ module {
 
 // One expect attempt does not yet walk a branching antecedent such as
 // enable[*1:2].
-// BRANCHING: branching implication/followed-by antecedents currently require a concurrent directive without locals, expect
+// BRANCHING: branching implication/followed-by antecedents currently require a concurrent directive without expect or outer strong/weak qualification

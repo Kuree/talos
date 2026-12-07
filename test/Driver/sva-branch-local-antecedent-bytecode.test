@@ -1,0 +1,2 @@
+# RUN: talos --std=1800-2023 --vpi=off -O0 --execution-tier=bytecode  %S/sva-branch-local-antecedent.sv -o %t
+# RUN: %t | FileCheck %S/sva-branch-local-antecedent.sv --match-full-lines
