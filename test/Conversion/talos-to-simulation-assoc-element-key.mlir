@@ -16,6 +16,7 @@
 //     initial begin
 //       D x;
 //       a['{0}] = 0;
+//       d[x] = 1;
 //       void'(d.first(x));
 //     end
 //   endmodule
@@ -23,6 +24,7 @@
 // CHECK: simulation.assoc.create {{.*}}key_kind = #simulation.assoc_key_kind<element>, key_width = 32 : i64{{.*}} -> !simulation.assoc_array<!simulation.unpacked_struct<[#simulation.field<name = "v", type = i32
 // CHECK: simulation.assoc.write
 // CHECK: simulation.assoc.create {{.*}}key_kind = #simulation.assoc_key_kind<element>, key_width = 64 : i64{{.*}} -> !simulation.assoc_array<!simulation.dynamic_array<i32>, i32, false, false>
+// CHECK: simulation.assoc.write
 // CHECK: %[[KEY:.*]], %{{.*}} = simulation.assoc.traverse
 // CHECK-NEXT: simulation.container.clone %[[KEY]]
 
@@ -62,6 +64,18 @@ module attributes {coverage.language_version = 2023 : i32} {
                     }
                   }
                   talos.sv.expression.integer_literal <{constant_value = "0", is_declared_unsized = true, node_id = 21 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> attributes {is_signed = true} {
+                  }
+                }
+              }
+              talos.sv.statement.expression_statement <{node_id = 26 : i64}> {
+                talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 27 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> attributes {is_signed = true} {
+                  talos.sv.expression.element_select <{node_id = 28 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> attributes {is_signed = true} {
+                    talos.sv.expression.named_value <{node_id = 29 : i64, referenced_path = "top.d", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s8.d, semantic_type = !talos.assoc<!talos.dynarray<!talos.integral<32, true, false, 31 : 0, int>>, !talos.integral<32, true, false, 31 : 0, int>, false>}> attributes {is_signed = false, vpi_typedef_layers = [{aliases = [@s1.$root::@s4.top::@s6.D], path = array<i64: 0>}]} {
+                    }
+                    talos.sv.expression.named_value <{node_id = 30 : i64, referenced_path = "top.x", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s9::@s10.x, semantic_type = !talos.dynarray<!talos.integral<32, true, false, 31 : 0, int>>}> attributes {is_signed = false, vpi_typedef_layers = [{aliases = [@s1.$root::@s4.top::@s6.D], path = array<i64>}]} {
+                    }
+                  }
+                  talos.sv.expression.integer_literal <{constant_value = "1", is_declared_unsized = true, node_id = 31 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> attributes {is_signed = true} {
                   }
                 }
               }

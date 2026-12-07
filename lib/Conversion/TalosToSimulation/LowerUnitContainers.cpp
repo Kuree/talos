@@ -1943,12 +1943,25 @@ UnitLowering::lowerAssociativeArrayMethod(semantic::SVCallExpressionOp op) {
       return failure();
     return ensureAssocArray(*value, location);
   };
+  // An array never written is stored as null, which size and traversal treat
+  // as empty. Exists and next/prev do too when their key cannot carry X or Z:
+  // such a key is invalid (IEEE 1800-2023 7.8.4) and the runtime warns about
+  // it even for an empty array (7.8.6). These queries then allocate nothing.
+  std::optional<sim::AssocKeyLayout> keyLayout =
+      sim::getAssocKeyLayout(arrayType);
+  bool keyAlwaysValid =
+      keyLayout && (keyLayout->kind == sim::AssocKeyKind::String ||
+                    keyLayout->kind == sim::AssocKeyKind::Class ||
+                    keyLayout->kind == sim::AssocKeyKind::Process ||
+                    ((keyLayout->kind == sim::AssocKeyKind::Signed ||
+                      keyLayout->kind == sim::AssocKeyKind::Unsigned) &&
+                     !sim::containsFourStateLeaf(arrayType.getKeyType())));
 
   if (method == ArrayMethod::Size || method == ArrayMethod::Num) {
     if (children.size() != 1)
       return emitError(location) << methodName << " takes no arguments",
              failure();
-    FailureOr<Value> receiver = receiverValue();
+    FailureOr<Value> receiver = lowerExpression(children.front());
     if (failed(receiver))
       return failure();
     recordContainerSizeRead(*receiver, location);
@@ -1959,14 +1972,30 @@ UnitLowering::lowerAssociativeArrayMethod(semantic::SVCallExpressionOp op) {
   if (method == ArrayMethod::Exists) {
     if (children.size() != 2)
       return emitError(location) << "exists takes one key argument", failure();
-    FailureOr<Value> receiver = receiverValue();
+    FailureOr<Value> receiver =
+        keyAlwaysValid ? lowerExpression(children.front()) : receiverValue();
     FailureOr<Value> key = lowerKey(children[1]);
     if (failed(receiver) || failed(key))
       return failure();
     recordContainerSizeRead(*receiver, location);
+    if (!keyAlwaysValid)
+      return result(sim::SimAssocExistsOp::create(
+          builder, location, builder.getI1Type(), *receiver, *key));
+    Value isNull = sim::SimManagedIsNullOp::create(
+        builder, location, builder.getI1Type(), *receiver);
+    Block *present = addBlock();
+    Block *resume = addBlock();
+    resume->addArgument(builder.getI1Type(), location);
+    Value absent = arith::ConstantOp::create(
+        builder, location, builder.getI1Type(), builder.getBoolAttr(false));
+    cf::CondBranchOp::create(builder, location, isNull, resume,
+                             ValueRange{absent}, present, ValueRange{});
+    setCurrent(present);
     Value exists = sim::SimAssocExistsOp::create(
         builder, location, builder.getI1Type(), *receiver, *key);
-    return result(exists);
+    cf::BranchOp::create(builder, location, resume, ValueRange{exists});
+    setCurrent(resume);
+    return result(resume->getArgument(0));
   }
   if (method == ArrayMethod::Delete) {
     if (children.size() > 2)
@@ -2029,12 +2058,16 @@ UnitLowering::lowerAssociativeArrayMethod(semantic::SVCallExpressionOp op) {
       return emitError(location)
                  << methodName << " takes one key output argument",
              failure();
-    FailureOr<Value> receiver = receiverValue();
+    // traverseAssoc finds nothing in a null array. first() and last() pass no
+    // key of their own.
+    bool endpoint = method == ArrayMethod::First || method == ArrayMethod::Last;
+    FailureOr<Value> receiver = endpoint || keyAlwaysValid
+                                    ? lowerExpression(children.front())
+                                    : receiverValue();
     FailureOr<Value> destination = lowerExpression(children[1], true);
     if (failed(receiver) || failed(destination))
       return failure();
     Value inputKey;
-    bool endpoint = method == ArrayMethod::First || method == ArrayMethod::Last;
     if (endpoint)
       inputKey = createDefaultValue(builder, location, arrayType.getKeyType());
     else {
