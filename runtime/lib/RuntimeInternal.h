@@ -5682,9 +5682,10 @@ talos_rt_status talos_rt_read_design_slice(talos_rt_context *context,
 // 1800-2023 38.32), a 2-state 64-bit word only vpi_put_delays writes, in the
 // runtime's and the generated state planes alike. No process waits on a
 // cell, so the store publishes no transition.
-talos_rt_status talos_rt_store_vpi_delay_cell(talos_rt_context *context,
-                                              uint64_t stateBit,
-                                              uint64_t ticks);
+talos_rt_status talos_rt_read_delay_cell(talos_rt_context *context,
+                                         uint64_t stateBit, uint64_t &ticks);
+talos_rt_status talos_rt_write_delay_cell(talos_rt_context *context,
+                                          uint64_t stateBit, uint64_t ticks);
 
 // Resolve one reflected storage/net bit to its canonical global-state
 // coordinate. Query-only consumers use this instead of confusing a source

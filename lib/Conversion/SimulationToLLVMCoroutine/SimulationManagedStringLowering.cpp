@@ -426,6 +426,38 @@ public:
   }
 };
 
+class SDFAnnotateConversion final
+    : public OpConversionPattern<sim::SimSDFAnnotateOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(sim::SimSDFAnnotateOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto table = native::get<native::SdfTableGlobal>(op);
+    auto size = native::get<native::SdfTableBytes>(op);
+    if (!table || !size || adaptor.getPath().size() != 1 ||
+        adaptor.getLogPath().size() != 1)
+      return failure();
+    Location loc = op.getLoc();
+    auto [context, lane] = managedContextAndLane(rewriter, loc);
+    Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
+    Value data =
+        LLVM::AddressOfOp::create(rewriter, loc, pointer, table.getValue());
+    Value bytes =
+        llvmConstant(rewriter, loc, rewriter.getI64Type(), size.getInt());
+    auto callee = getNativeRuntimeCallee(rewriter.getContext(),
+                                         NativeRuntimeEntry::SDFAnnotate);
+    Value status = LLVM::CallOp::create(
+                       rewriter, loc, TypeRange{rewriter.getI32Type()}, callee,
+                       ValueRange{context, lane, adaptor.getPath().front(),
+                                  adaptor.getLogPath().front(), data, bytes})
+                       .getResult();
+    reportManagedStatus(rewriter, loc, context, status);
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
 class SDFAnnotationLogConversion final
     : public OpConversionPattern<sim::SimSDFAnnotationLogOp> {
 public:
@@ -1227,26 +1259,26 @@ public:
 void populateManagedStringToLLVMConversionPatterns(RewritePatternSet &patterns,
                                                    TypeConverter &converter) {
   MLIRContext *context = patterns.getContext();
-  patterns.add<StringLiteralConversion,
-               StringFromPackedConversion<sim::SimStringFromPackedOp>,
-               StringFromPackedConversion<sim::SimStringScanSourceOp>,
-               StringToPackedConversion, StringToPackedExactConversion,
-               StringConcatConversion, StringLengthConversion,
-               StringGetcConversion, StringCompareConversion,
-               StringScanFieldConversion, DynamicScanValidateConversion,
-               DynamicScanConversion<sim::SimStringScanDynamicOp, false>,
-               RawScanConversion<sim::SimStringScanRawOp, false, false>,
-               RawScanConversion<sim::SimStringSkipRawOp, false, true>,
-               FileScanFieldConversion,
-               DynamicScanConversion<sim::SimFileScanDynamicOp, true>,
-               RawScanConversion<sim::SimFileScanRawOp, true, false>,
-               RawScanConversion<sim::SimFileSkipRawOp, true, true>,
-               StringParseLogicConversion, PlusargParseLogicConversion,
-               PlusargTestConversion, PlusargValueConversion,
-               PlusargScanConversion, SystemConversion,
-               StringDumpOpenConversion, SDFAnnotationLogConversion,
-               StringDumpPortsConversion, StringDumpPortsControlConversion>(
-      converter, context);
+  patterns
+      .add<StringLiteralConversion,
+           StringFromPackedConversion<sim::SimStringFromPackedOp>,
+           StringFromPackedConversion<sim::SimStringScanSourceOp>,
+           StringToPackedConversion, StringToPackedExactConversion,
+           StringConcatConversion, StringLengthConversion, StringGetcConversion,
+           StringCompareConversion, StringScanFieldConversion,
+           DynamicScanValidateConversion,
+           DynamicScanConversion<sim::SimStringScanDynamicOp, false>,
+           RawScanConversion<sim::SimStringScanRawOp, false, false>,
+           RawScanConversion<sim::SimStringSkipRawOp, false, true>,
+           FileScanFieldConversion,
+           DynamicScanConversion<sim::SimFileScanDynamicOp, true>,
+           RawScanConversion<sim::SimFileScanRawOp, true, false>,
+           RawScanConversion<sim::SimFileSkipRawOp, true, true>,
+           StringParseLogicConversion, PlusargParseLogicConversion,
+           PlusargTestConversion, PlusargValueConversion, PlusargScanConversion,
+           SystemConversion, StringDumpOpenConversion, SDFAnnotateConversion,
+           SDFAnnotationLogConversion, StringDumpPortsConversion,
+           StringDumpPortsControlConversion>(converter, context);
   patterns.add<StringFileOpenConversion<sim::SimFileOpenStringMCDOp>,
                StringFileOpenConversion<sim::SimFileOpenStringOp>>(converter,
                                                                    context);

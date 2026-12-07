@@ -3497,15 +3497,15 @@ LogicalResult UnitLowering::lowerSequence(ArrayRef<Operation *> operations) {
 }
 
 FailureOr<SmallVector<Value, 3>>
-UnitLowering::loadVPIDelayCells(DenseI64ArrayAttr cells, Location location) {
-  auto arguments = sim::getVPIDelayCellArguments(function);
+UnitLowering::loadDelayCells(DenseI64ArrayAttr cells, Location location) {
+  auto arguments = sim::getDelayCellArguments(function, cells);
   Type i64 = builder.getI64Type();
   if (failed(arguments) || arguments->size() != cells.asArrayRef().size() ||
       llvm::any_of(*arguments, [&](BlockArgument argument) {
         auto type = dyn_cast<sim::RefType>(argument.getType());
         return !type || type.getElementType() != i64;
       }))
-    return function.emitError("VPI delay cells are not captured i64 storage");
+    return function.emitError("delay cells are not captured i64 storage");
   SmallVector<Value, 3> loaded;
   for (BlockArgument argument : *arguments)
     loaded.push_back(
@@ -3514,11 +3514,12 @@ UnitLowering::loadVPIDelayCells(DenseI64ArrayAttr cells, Location location) {
 }
 
 FailureOr<std::array<Value, 3>>
-UnitLowering::loadVPIGateDelays(DenseI64ArrayAttr cells, Location location) {
+UnitLowering::loadPropagationDelayCells(DenseI64ArrayAttr cells,
+                                        Location location) {
   if (cells.size() != 3)
     return function.emitError(
-        "a VPI-writable gate has rise, fall and turn-off delay cells");
-  FailureOr<SmallVector<Value, 3>> ticks = loadVPIDelayCells(cells, location);
+        "a propagation delay bank needs rise, fall and turn-off cells");
+  FailureOr<SmallVector<Value, 3>> ticks = loadDelayCells(cells, location);
   if (failed(ticks))
     return failure();
   // The cells hold design-precision ticks, the unit of a time.
@@ -4660,6 +4661,8 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
       Value fallDelay;
       Value turnoffDelay;
       auto delayCells = sim::get<sim::metadata::VpiDelayCells>(function);
+      if (!delayCells)
+        delayCells = sim::get<sim::metadata::SdfDelayCells>(function);
       if (timingPathDelays) {
         riseDelay = (*timingPathDelays)[0];
         fallDelay = (*timingPathDelays)[1];
@@ -4671,9 +4674,8 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
         std::tie(riseDelay, fallDelay, turnoffDelay) =
             std::tuple((*dynamic)[0], (*dynamic)[1], (*dynamic)[2]);
       } else if (delayCells) {
-        // IEEE 1800-2023 38.32: VPI may replace these delays, so load the
-        // active rise, fall and turn-off delays from the gate's cells.
-        auto loaded = loadVPIGateDelays(delayCells, location);
+        // Load the delays that runtime SDF or VPI can replace.
+        auto loaded = loadPropagationDelayCells(delayCells, location);
         if (failed(loaded))
           return failure();
         std::tie(riseDelay, fallDelay, turnoffDelay) =

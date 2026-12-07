@@ -665,8 +665,13 @@ llvm::DenseSet<uint64_t> collectVPIDelayCellStorages(SimDesignOp design) {
 
 mlir::FailureOr<llvm::SmallVector<mlir::BlockArgument, 3>>
 getVPIDelayCellArguments(SimFuncOp function) {
+  return getDelayCellArguments(function,
+                               get<metadata::VpiDelayCells>(function));
+}
+
+mlir::FailureOr<llvm::SmallVector<mlir::BlockArgument, 3>>
+getDelayCellArguments(SimFuncOp function, mlir::DenseI64ArrayAttr cells) {
   llvm::SmallVector<mlir::BlockArgument, 3> arguments;
-  auto cells = get<metadata::VpiDelayCells>(function);
   if (!cells)
     return arguments;
   if (function.getBody().empty())

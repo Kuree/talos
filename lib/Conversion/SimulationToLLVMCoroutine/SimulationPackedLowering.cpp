@@ -13,6 +13,7 @@
 #include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
+#include "talos/Dialect/Simulation/SimulationSDF.h"
 
 #include "talos/Analysis/ClassBitstreamPlan.h"
 #include "talos/Analysis/IntegerRangeIPO.h"
@@ -1084,6 +1085,7 @@ LogicalResult lowerPackedSimulationOperations(
   // old patterns searched suffixes from zero for every operation, turning a
   // large library's literal inventory into quadratic symbol-table traffic.
   uint64_t stringOrdinal = 0;
+  uint64_t sdfTableOrdinal = 0;
   uint64_t scanPrefixOrdinal = 0;
   uint64_t fileScanPrefixOrdinal = 0;
   llvm::StringSet<> reservedSymbols;
@@ -1189,6 +1191,18 @@ LogicalResult lowerPackedSimulationOperations(
       covergroupSchemaTypes.try_emplace(operation,
                                         declaration.getSchemaTypeAttr());
       return WalkResult::advance();
+    }
+    if (auto sdf = dyn_cast<sim::SimSDFAnnotateOp>(operation)) {
+      auto data =
+          sim::encodeSDFAnnotationTable(sdf, stateLayout.storageOffsets);
+      if (failed(data))
+        return WalkResult::interrupt();
+      StringAttr name =
+          allocateGlobalName("__talos_sdf_paths.", sdfTableOrdinal);
+      native::set<native::SdfTableGlobal>(operation, name);
+      auto size = IntegerAttr::get(IntegerType::get(context, 64), data->size());
+      native::set<native::SdfTableBytes>(operation, size);
+      return reserve(name.getValue(), *data);
     }
     if (auto literal = dyn_cast<sim::SimStringLiteralOp>(operation)) {
       if (literal.getValue().empty())
@@ -1784,25 +1798,25 @@ LogicalResult lowerPackedSimulationOperations(
         sim::SimRandomCycleSampleOp, sim::SimRandomRealToRankOp,
         sim::SimRandomRealFromRankOp, sim::SimStringLiteralOp,
         sim::SimStringFromPackedOp, sim::SimStringScanSourceOp,
-        sim::SimStringToPackedOp,
-        sim::SimStringToPackedExactOp, sim::SimStringConcatOp,
-        sim::SimStringRepeatOp, sim::SimStringLengthOp, sim::SimStringGetcOp,
-        sim::SimStringPutcOp, sim::SimStringSubstrOp, sim::SimStringCompareOp,
-        sim::SimStringCaseConvertOp, sim::SimStringParseIntegerOp,
-        sim::SimStringParseLogicOp, sim::SimStringParseRealOp,
-        sim::SimStringParseRealConstantOp, sim::SimPlusargParseLogicOp,
-        sim::SimPlusargParseRealOp, sim::SimStringScanFieldOp,
-        sim::SimScanDynamicValidateOp, sim::SimStringScanDynamicOp,
-        sim::SimStringScanRawOp, sim::SimStringSkipRawOp,
-        sim::SimStringFormatIntegerOp, sim::SimStringFormatRealOp,
-        sim::SimFileScanDynamicOp, sim::SimFileScanRawOp, sim::SimFileSkipRawOp,
+        sim::SimStringToPackedOp, sim::SimStringToPackedExactOp,
+        sim::SimStringConcatOp, sim::SimStringRepeatOp, sim::SimStringLengthOp,
+        sim::SimStringGetcOp, sim::SimStringPutcOp, sim::SimStringSubstrOp,
+        sim::SimStringCompareOp, sim::SimStringCaseConvertOp,
+        sim::SimStringParseIntegerOp, sim::SimStringParseLogicOp,
+        sim::SimStringParseRealOp, sim::SimStringParseRealConstantOp,
+        sim::SimPlusargParseLogicOp, sim::SimPlusargParseRealOp,
+        sim::SimStringScanFieldOp, sim::SimScanDynamicValidateOp,
+        sim::SimStringScanDynamicOp, sim::SimStringScanRawOp,
+        sim::SimStringSkipRawOp, sim::SimStringFormatIntegerOp,
+        sim::SimStringFormatRealOp, sim::SimFileScanDynamicOp,
+        sim::SimFileScanRawOp, sim::SimFileSkipRawOp,
         sim::SimFileOpenStringMCDOp, sim::SimFileOpenStringOp,
-        sim::SimSDFAnnotationLogOp, sim::SimFileGetlineStringOp,
-        sim::SimFileErrorStringOp, sim::SimTimeFormatOp,
-        sim::SimTimeScanScaleOp, sim::SimPlusargTestOp, sim::SimPlusargValueOp,
-        sim::SimPlusargScanOp, sim::SimSystemOp, sim::SimClassAllocOp,
-        sim::SimClassCopyOp, sim::SimClassIsInstanceOp, sim::SimClassIdOp,
-        sim::SimClassCastOp, sim::SimClassBuiltinUpcastOp,
+        sim::SimSDFAnnotateOp, sim::SimSDFAnnotationLogOp,
+        sim::SimFileGetlineStringOp, sim::SimFileErrorStringOp,
+        sim::SimTimeFormatOp, sim::SimTimeScanScaleOp, sim::SimPlusargTestOp,
+        sim::SimPlusargValueOp, sim::SimPlusargScanOp, sim::SimSystemOp,
+        sim::SimClassAllocOp, sim::SimClassCopyOp, sim::SimClassIsInstanceOp,
+        sim::SimClassIdOp, sim::SimClassCastOp, sim::SimClassBuiltinUpcastOp,
         sim::SimClassFieldRefOp, sim::SimManagedWatchOp,
         sim::SimClassRootBindOp, sim::SimManagedLoadOp, sim::SimBoxPackOp,
         sim::SimBoxCastOp, sim::SimBoxIsTypeOp, sim::SimBoxBindTypeOp,

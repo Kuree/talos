@@ -28,6 +28,7 @@ class SourceManager;
 namespace ast {
 class CallExpression;
 class Compilation;
+class InstanceSymbol;
 class SpecparamSymbol;
 class Symbol;
 class SystemTimingCheckSymbol;
@@ -109,6 +110,15 @@ public:
     std::string entries;
   };
   const AnnotationLog *getLog(const slang::ast::CallExpression &call) const;
+  struct RuntimeCall {
+    const slang::ast::InstanceSymbol *scope;
+    unsigned corner;
+    unsigned sourceCorner;
+    std::string factor;
+    std::optional<std::string> logPath;
+  };
+  const RuntimeCall *
+  getRuntimeCall(const slang::ast::CallExpression &call) const;
 
 private:
   friend std::unique_ptr<SDFAnnotationDatabase>
@@ -127,6 +137,7 @@ private:
   llvm::DenseMap<const slang::ast::Symbol *, DelayAnnotations>
       interconnectAnnotations;
   llvm::DenseSet<const slang::ast::CallExpression *> appliedCalls;
+  llvm::DenseMap<const slang::ast::CallExpression *, RuntimeCall> runtimeCalls;
   llvm::DenseMap<const slang::ast::CallExpression *, AnnotationLog> logs;
 };
 

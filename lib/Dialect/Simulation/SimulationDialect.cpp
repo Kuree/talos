@@ -882,7 +882,8 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::VpiStatementId, metadata::VpiStatementOwner,
       metadata::VpiCallSite,
       metadata::VpiInventoryPruned, metadata::VpiResolutionNet,
-      metadata::VpiDelayCells, metadata::VpiDelaySite,
+      metadata::VpiDelayCells, metadata::SdfDelayCells, metadata::SdfDelayCell,
+      metadata::VpiDelaySite,
       metadata::VpiDelaySiteDrivers, metadata::VpiPrimitiveDelays,
       metadata::VpiPrimitiveDelayCodeUnit, metadata::VpiPrimitiveDelaySource,
       metadata::VpiPrimitiveDelayCorners, metadata::VpiPrimitiveDelayWritePolicy,
@@ -952,6 +953,23 @@ static LogicalResult verifyDeclaredAttribute(Operation *operation,
   auto allOf = [&](auto pred) {
     return llvm::all_of(cast<ArrayAttr>(value), pred);
   };
+  if (name == SdfDelayCell::getNameStr()) {
+    auto storage = dyn_cast<SimStorageDeclOp>(operation);
+    if (!storage || !storage.getType().isSignlessInteger(64) ||
+        storage.getLifetime() != Lifetime::Design)
+      return error() << "requires design-lifetime i64 delay storage";
+  }
+  if (name == SdfDelayCells::getNameStr()) {
+    auto cells = cast<DenseI64ArrayAttr>(value).asArrayRef();
+    bool distinct = true;
+    for (auto [index, id] : llvm::enumerate(cells))
+      distinct &= id >= 0 && !llvm::is_contained(cells.take_front(index), id);
+    if (!isa<SimFuncOp>(operation) || cells.size() != 3 || !distinct)
+      return error() << "requires three distinct storage IDs on a function";
+    auto vpiCells = get<metadata::VpiDelayCells>(operation);
+    if (vpiCells && vpiCells != value)
+      return error() << "must share the active delay bank with VPI";
+  }
   if (name == VpiDelayCells::getNameStr()) {
     // IEEE 1800-2023 28.16, 31.2: a gate's rise, fall and turn-off delays, or
     // a timing check's one or two limits, one distinct storage each.

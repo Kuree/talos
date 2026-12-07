@@ -1,0 +1,3 @@
+# RUN: %target_clang %target_pic -c %S/Inputs/vpi-put-module-path-delays.c -I%resource_dir/include -o %t.o
+# RUN: talos --vpi=full -O1 --execution-tier=bytecode %S/vpi-put-module-path-delays.sv %t.o -o %t
+# RUN: %t | FileCheck %S/vpi-put-module-path-delays.sv --match-full-lines

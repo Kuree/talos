@@ -393,13 +393,13 @@ FailureOr<LLVM::LLVMFuncOp> makeDirectFragmentWrapper(
           sim::SimTerminationRequestedOp, sim::SimProgramOwnedOp,
           sim::SimStatusCheckOp, sim::SimDisplayOp, sim::SimFileOpenMCDOp,
           sim::SimFileOpenOp, sim::SimFileCloseOp, sim::SimFileFlushOp,
-          sim::SimSDFAnnotationLogOp, sim::SimFileGetcOp, sim::SimFileUngetcOp,
-          sim::SimFileGetlineOp, sim::SimFileReadPackedOp, sim::SimFileEofOp,
-          sim::SimFileSeekOp, sim::SimFileTellOp, sim::SimFileRewindOp,
-          sim::SimDumpOpenOp, sim::SimDumpOpenStringOp, sim::SimDumpTimescaleOp,
-          sim::SimDumpVarsOp, sim::SimDumpAllOp, sim::SimDumpControlOp,
-          sim::SimDumpLimitOp, sim::SimDumpFlushOp, sim::SimDumpPortsOp,
-          sim::SimDumpPortsControlOp>(operation);
+          sim::SimSDFAnnotateOp, sim::SimSDFAnnotationLogOp, sim::SimFileGetcOp,
+          sim::SimFileUngetcOp, sim::SimFileGetlineOp, sim::SimFileReadPackedOp,
+          sim::SimFileEofOp, sim::SimFileSeekOp, sim::SimFileTellOp,
+          sim::SimFileRewindOp, sim::SimDumpOpenOp, sim::SimDumpOpenStringOp,
+          sim::SimDumpTimescaleOp, sim::SimDumpVarsOp, sim::SimDumpAllOp,
+          sim::SimDumpControlOp, sim::SimDumpLimitOp, sim::SimDumpFlushOp,
+          sim::SimDumpPortsOp, sim::SimDumpPortsControlOp>(operation);
       // A pending deferred assertion report (IEEE 1800-2023 16.4.1) is a
       // cold runtime exit too, or an inline call of a generated activation
       // (analysis::isDirectOutput); its enqueue may already be an ABI call.

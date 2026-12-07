@@ -1,0 +1,5 @@
+# RUN: %split-file %S/sdf-runtime-file-errors.sv %t
+# RUN: talos -O1 --execution-tier=bytecode %t/design.sv -o %t.exe
+# RUN: %t.exe +missing=%t/missing.sdf +bad=%t/malformed.sdf +syntax=%t/syntax.sdf +valid=%t/valid.sdf > %t.stdout 2> %t.stderr
+# RUN: FileCheck %S/sdf-runtime-file-errors.sv --check-prefix=OUT --match-full-lines < %t.stdout
+# RUN: FileCheck %S/sdf-runtime-file-errors.sv --check-prefix=WARN --match-full-lines < %t.stderr

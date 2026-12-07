@@ -6,6 +6,7 @@
 #include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
+#include "talos/Dialect/Simulation/SimulationSDF.h"
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 
@@ -233,6 +234,18 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
   if (auto op = dyn_cast<sim::SimFileErrorStringOp>(operation))
     return emitIntrinsic(plan, kIntrinsicFileErrorString, {op.getDescriptor()},
                          {op.getMessage(), op.getCode()});
+  if (auto op = dyn_cast<sim::SimSDFAnnotateOp>(operation)) {
+    auto table = sim::encodeSDFAnnotationTable(op, state.storageOffsets);
+    if (failed(table))
+      return failure();
+    ArrayRef<uint8_t> data(reinterpret_cast<const uint8_t *>(table->data()),
+                           table->size());
+    uint32_t encodedTable = emitBytesConstant(plan, data);
+    return emitIntrinsicRegisters(
+        plan, TALOS_RT_INTRINSIC_V1_SDF_ANNOTATE,
+        {reg(plan, op.getPath()), reg(plan, op.getLogPath()), encodedTable},
+        {});
+  }
   if (auto op = dyn_cast<sim::SimSDFAnnotationLogOp>(operation))
     return emitIntrinsic(plan, TALOS_RT_INTRINSIC_V1_SDF_ANNOTATION_LOG,
                          {op.getPath(), op.getEntries()}, {});

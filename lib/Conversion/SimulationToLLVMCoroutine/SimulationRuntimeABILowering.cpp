@@ -31,6 +31,7 @@ void declareNativeRuntimeABI(ModuleOp module) {
   bool hasSDFLog = false;
   bool hasUPFAssertionControl = false;
   bool hasNetDelayEvaluator = false;
+  bool hasSDFAnnotate = false;
   module.walk([&](Operation *op) {
     guardedVisibility |=
         schedule::has<schedule::Field::NbaGuardedPrivateInfluence>(op);
@@ -39,9 +40,12 @@ void declareNativeRuntimeABI(ModuleOp module) {
       hasUPFAssertionControl |=
           control.getAction() >= sim::AssertionControlAction::UPFResume;
     hasNetDelayEvaluator |= isa<sim::SimNetAttachDelayEvaluatorOp>(op);
+    hasSDFAnnotate |= isa<sim::SimSDFAnnotateOp>(op);
   });
   if (guardedVisibility)
     declareNativeRuntime(module, Entry::StaticNbaSpecializationGuardWrite);
+  if (hasSDFAnnotate)
+    declareNativeRuntime(module, Entry::SDFAnnotate);
   if (hasSDFLog)
     declareNativeRuntime(module, Entry::SDFAnnotationLog);
   if (hasUPFAssertionControl)

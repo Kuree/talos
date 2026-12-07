@@ -18402,9 +18402,21 @@ static talos_rt_status accessState(
                           unknown, write, /*overrideForce=*/false, propagation);
 }
 
-talos_rt_status talos_rt_store_vpi_delay_cell(talos_rt_context *context,
-                                              uint64_t stateBit,
-                                              uint64_t ticks) {
+talos_rt_status talos_rt_read_delay_cell(talos_rt_context *context,
+                                         uint64_t stateBit, uint64_t &ticks) {
+  if (!context || !context->execution)
+    return TALOS_RT_INVALID_ARGUMENT;
+  ContextTransaction transaction(context);
+  std::lock_guard<TalosContextMutex> lock(context->mutex);
+  uint64_t stateBits = context->execution->state_bit_count;
+  if (stateBit > stateBits || stateBits - stateBit < 64)
+    return TALOS_RT_INVALID_HANDLE;
+  ticks = loadPackedState(context->stateValue, stateBit, 64);
+  return TALOS_RT_OK;
+}
+
+talos_rt_status talos_rt_write_delay_cell(talos_rt_context *context,
+                                          uint64_t stateBit, uint64_t ticks) {
   if (!context || !context->execution)
     return TALOS_RT_INVALID_ARGUMENT;
   ContextTransaction transaction(context);

@@ -1,0 +1,3 @@
+# RUN: %split-file %S/sdf-runtime-annotation.sv %t
+# RUN: talos -O3 --execution-tier=bytecode %t/design.sv -o %t.exe
+# RUN: %t.exe +first=%t/absolute.sdf +second=%t/increment.sdf | FileCheck %S/sdf-runtime-annotation.sv

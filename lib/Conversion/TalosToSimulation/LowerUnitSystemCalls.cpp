@@ -845,6 +845,24 @@ UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
                                           upf::PartialOnTranslation::FullOn));
   }
 
+  if (auto table = op.getSdfRuntimeAttr()) {
+    auto log = table.getAs<StringAttr>("log");
+    if (children.empty() || !log || !table.getAs<ArrayAttr>("paths"))
+      return emitError(location) << "invalid runtime SDF annotation metadata",
+             failure();
+    auto stringType = sim::StringType::get(builder.getContext());
+    FailureOr<Value> file = lowerExpression(children.front());
+    if (succeeded(file))
+      file = convert(*file, stringType, false, location);
+    if (failed(file))
+      return failure();
+    Value logPath = sim::SimStringLiteralOp::create(builder, location,
+                                                    stringType, log.getValue());
+    sim::SimSDFAnnotateOp::create(builder, location, context, *file, logPath,
+                                  table);
+    return dummyTaskResult();
+  }
+
   if (name == "$sdf_annotate" &&
       op->hasAttr("talos.sdf_compile_time_applied")) {
     // IEEE 1800-2017 32.9 makes this task load timing data. The frontend has

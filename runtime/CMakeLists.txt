@@ -71,6 +71,7 @@ set(_talos_runtime_cold_tail_sources
   lib/OwnerRevocation.cpp
   lib/LegacyPLI.cpp
   lib/VPIGateDelays.cpp
+  lib/SDFRuntime.cpp
 )
 add_library(talos_rt STATIC
   ${_talos_runtime_common_sources}

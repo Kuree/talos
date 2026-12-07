@@ -207,10 +207,10 @@ void TalosSimSpecializeStaticStateNBAPass::runOnOperation() {
   for (sim::SimStorageDeclOp storage : storages) {
     bool stateSpecialized = stateEligible.contains(storage.getId());
     auto width = storageRootWidths.find(storage.getId());
-    bool guarded =
-        stateSpecialized && !delayCells.contains(storage.getId()) &&
-        (vpi.requiresPublicationGuards() || guardAllRoots ||
-         overrideRoots.contains(storage.getId()));
+    bool guarded = stateSpecialized && !delayCells.contains(storage.getId()) &&
+                   !sim::has<sim::metadata::SdfDelayCell>(storage) &&
+                   (vpi.requiresPublicationGuards() || guardAllRoots ||
+                    overrideRoots.contains(storage.getId()));
     roots.push_back(schedule::StaticStateRootAttr::get(
         design.getContext(), storage.getId(),
         width == storageRootWidths.end() ? 0 : width->second,

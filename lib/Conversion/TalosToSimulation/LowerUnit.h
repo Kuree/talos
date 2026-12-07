@@ -1212,17 +1212,13 @@ private:
   std::function<::mlir::LogicalResult()> initializeProceduralTimingPaths;
   ::mlir::LogicalResult
   lowerSystemTimingCheck(::mlir::ArrayRef<::mlir::Operation *> roots);
-  /// Loads the unit's VPI delay cells (`vpi_delay_cells`, IEEE 1800-2023
-  /// 38.32) from their captures at the current point, as i64 ticks, or fails
-  /// when a cell is not a captured i64 storage.
+  /// Loads the unit's mutable delay cells from captured i64 tick storage.
   ::mlir::FailureOr<::llvm::SmallVector<::mlir::Value, 3>>
-  loadVPIDelayCells(::mlir::DenseI64ArrayAttr cells,
-                    ::mlir::Location location);
-  /// The rise, fall and turn-off delays a VPI-writable gate loads from its
-  /// three cells, as times.
+  loadDelayCells(::mlir::DenseI64ArrayAttr cells, ::mlir::Location location);
+  /// Loads the current rise, fall and turn-off scheduler delays.
   ::mlir::FailureOr<std::array<::mlir::Value, 3>>
-  loadVPIGateDelays(::mlir::DenseI64ArrayAttr cells,
-                    ::mlir::Location location);
+  loadPropagationDelayCells(::mlir::DenseI64ArrayAttr cells,
+                            ::mlir::Location location);
   std::optional<::mlir::Value> proceduralTimingWriteMask;
   /// Per-activation rise, fall, and turnoff delays selected from statically
   /// frozen overlapping specify paths.

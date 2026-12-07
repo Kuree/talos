@@ -1005,7 +1005,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
     if (delayCells.size() != (combined ? 2u : 1u))
       return function.emitError(
           "a VPI-writable timing check has one delay cell per limit");
-    auto limits = loadVPIDelayCells(delayCells, location);
+    auto limits = loadDelayCells(delayCells, location);
     if (failed(limits))
       return failure();
     firstLimitValue = (*limits)[0];

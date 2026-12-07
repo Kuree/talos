@@ -134,6 +134,8 @@ def NativeDialect : Dialect {
 
     // Globals generated for runtime tables.
     "::mlir::StringAttr":$string_global,
+    "::mlir::StringAttr":$sdf_table_global,
+    "::mlir::IntegerAttr":$sdf_table_bytes,
     "::mlir::StringAttr":$scan_prefix_global,
     "::mlir::StringAttr":$file_scan_prefix_global,
     "::mlir::StringAttr":$aggregate_bitstream_plan_global,

@@ -1405,6 +1405,8 @@ TALOS_NATIVE_RUNTIME(V2RecursiveExportBitstream,
                          I64, I32, I32, Ptr, Ptr),
                      None)
 
+TALOS_NATIVE_RUNTIME(SDFAnnotate, talos_rt_v1_sdf_annotate,
+                     SIG(I32, Ptr, Ptr, I64, I64, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(SDFAnnotationLog, talos_rt_v1_sdf_annotation_log,
                      SIG(I32, Ptr, I64, I64), None)
 

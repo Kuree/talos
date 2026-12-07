@@ -1,0 +1,3 @@
+# RUN: %split-file %S/sdf-runtime-order.sv %t
+# RUN: talos -O3 --execution-tier=bytecode --vpi=full %t/design.sv -o %t.exe
+# RUN: %t.exe +abs=%t/absolute.sdf +inc=%t/increment.sdf | FileCheck %S/sdf-runtime-order.sv --match-full-lines

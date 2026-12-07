@@ -1,6 +1,7 @@
 //===- RuntimeTest.cpp - Tests for the Talos native runtime -------------===//
 
 #include "talos/Runtime/Runtime.h"
+#include "talos/Runtime/SDFDecimal.h"
 #include "svdpi.h"
 #include "talos/Runtime/DescriptorMap.h"
 #include "talos/Runtime/LiteralFormat.h"
@@ -505,6 +506,34 @@ protected:
 // runtime/lib/ABI.cpp do.
 static constexpr size_t abiPtr(size_t wide, size_t narrow) {
   return sizeof(void *) == 8 ? wide : narrow;
+}
+
+TEST(SDFDecimalTest, ExactProductsAcrossLimbsAndRoundingOverflow) {
+  using talos::sdf::multiplyDecimal;
+  using talos::sdf::parseDecimal;
+  using talos::sdf::roundDelay;
+  auto shortLeft = parseDecimal("1234567891");
+  auto shortRight = parseDecimal("2345678901");
+  auto longLeft = parseDecimal("1234567890123456789");
+  auto longRight = parseDecimal("9876543210987654321");
+  auto power = parseDecimal("1e21");
+  auto zero = parseDecimal("0");
+  ASSERT_TRUE(shortLeft && shortRight && longLeft && longRight && power &&
+              zero);
+
+  auto shortProduct = multiplyDecimal(*shortLeft, *shortRight);
+  EXPECT_EQ(shortProduct.significand, "2895899853770767791");
+  EXPECT_EQ(roundDelay(shortProduct, 1, 1), INT64_C(2895899853770767791));
+
+  auto longProduct = multiplyDecimal(*longLeft, *longRight);
+  EXPECT_EQ(longProduct.significand, "12193263113702179522374638011112635269");
+  EXPECT_EQ(longProduct.exponent10, 0);
+  EXPECT_FALSE(roundDelay(longProduct, 1, 1));
+
+  auto scaled = multiplyDecimal(*longLeft, *power);
+  EXPECT_EQ(scaled.significand, longLeft->significand);
+  EXPECT_EQ(scaled.exponent10, 21);
+  EXPECT_EQ(multiplyDecimal(*longRight, *zero).significand, "0");
 }
 
 TEST(RuntimeABI, StableScalarLayout) {

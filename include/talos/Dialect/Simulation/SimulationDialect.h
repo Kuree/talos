@@ -721,6 +721,8 @@ using VpiStatementOwner = TalosSimulationDialect::VpiStatementOwnerAttrHelper;
 using VpiCallSite = TalosSimulationDialect::VpiCallSiteAttrHelper;
 using VpiResolutionNet = TalosSimulationDialect::VpiResolutionNetAttrHelper;
 using VpiDelayCells = TalosSimulationDialect::VpiDelayCellsAttrHelper;
+using SdfDelayCells = TalosSimulationDialect::SdfDelayCellsAttrHelper;
+using SdfDelayCell = TalosSimulationDialect::SdfDelayCellAttrHelper;
 using VpiDelaySite = TalosSimulationDialect::VpiDelaySiteAttrHelper;
 using VpiDelaySiteDrivers =
     TalosSimulationDialect::VpiDelaySiteDriversAttrHelper;

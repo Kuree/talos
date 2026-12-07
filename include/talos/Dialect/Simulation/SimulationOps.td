@@ -4391,6 +4391,15 @@ def SimSDFAnnotationLogOp : SimFileOp<"file.sdf_annotation_log",
   let summary = "write elaborated SDF log entries when the annotation task executes";
 }
 
+def SimSDFAnnotateOp : SimFileOp<"file.sdf_annotate",
+    (ins SimContextType:$execution_context, SimStringType:$path,
+         SimStringType:$log_path, DictionaryAttr:$table), (outs),
+    [MemRead<SimIOResource>, MemWrite<SimIOResource>, MemRead<SimHeapResource>,
+     MemRead<SimStorageResource>, MemWrite<SimStorageResource>,
+     MemWrite<SimHeapResource>], [SimAllocatesManagedStorage]> {
+  let summary = "load SDF into the referenced specify path delay cells";
+}
+
 def SimFileCloseOp : SimFileOp<"file.close",
     (ins SimContextType:$execution_context, I32:$descriptor), (outs)> {
   let summary = "close the streams selected by a file descriptor";

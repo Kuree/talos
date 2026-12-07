@@ -3685,7 +3685,10 @@ void TalosSimPreparePass::runOnOperation() {
   // their result only for variables reached by sampled-value expressions;
   // unrelated static state acquires no extra storage or initialization work.
   llvm::DenseMap<Operation *, uint64_t> sampleDefaultSnapshots;
+  SmallVector<semantic::SVCallExpressionOp> runtimeSDFCalls;
   semanticRoot.walk([&](semantic::SVCallExpressionOp call) {
+    if (call.getSdfRuntimeAttr())
+      runtimeSDFCalls.push_back(call);
     StringRef name = call.getCalleeName();
     if (name != "$past" && name != "$rose" && name != "$fell" &&
         name != "$stable" && name != "$changed" &&
@@ -5414,6 +5417,103 @@ void TalosSimPreparePass::runOnOperation() {
   };
   llvm::DenseMap<Operation *, SmallVector<Attribute>> frozenTimingRules;
   llvm::DenseSet<Operation *> mergedPathDrivers;
+  llvm::DenseMap<Operation *, DenseI64ArrayAttr> sdfDelayCells;
+  llvm::DenseMap<Operation *,
+                 SmallVector<std::pair<std::string, DescriptorInfo>, 3>>
+      sdfDelayCaptures;
+  llvm::DenseMap<Operation *, SmallVector<Attribute>> sdfCallTargets;
+  llvm::StringMap<StringRef> sdfTerminalNames;
+  if (!runtimeSDFCalls.empty())
+    for (const auto &entry : semanticSymbols) {
+      Operation *symbol = entry.second;
+      if (isa<semantic::SVNetSymbolOp, semantic::SVVariableSymbolOp>(symbol))
+        sdfTerminalNames.try_emplace(getHierarchyName(symbol),
+                                     getDebugName(symbol));
+    }
+  auto addSDFDelayCells = [&](const SimpleTimingPath &path, Operation *driver,
+                              ArrayRef<int64_t> delays) -> LogicalResult {
+    if (runtimeSDFCalls.empty() || path.inputs.size() != 1)
+      return success();
+    auto declaration = path.declaration;
+    auto body =
+        declaration->getParentOfType<semantic::SVInstanceBodySymbolOp>();
+    if (!body)
+      return success();
+    StringRef instance = getHierarchyName(body);
+    auto cellType = sim::get<sim::metadata::VpiDefinitionName>(body);
+    auto precision = body->getAttrOfType<IntegerAttr>("time_precision_fs");
+    StringRef input = sdfTerminalNames.lookup(path.inputs.front().path);
+    StringRef output = sdfTerminalNames.lookup(path.output.path);
+    if (instance.empty() || !cellType || !precision || input.empty() ||
+        output.empty())
+      return success();
+    SmallVector<std::pair<Operation *, StringRef>, 2> callers;
+    for (auto call : runtimeSDFCalls) {
+      auto scope = call.getSdfRuntimeAttr().getAs<StringAttr>("scope");
+      if (!scope)
+        return call.emitOpError("missing runtime SDF annotation root");
+      StringRef relative = instance;
+      if (relative.consume_front(scope.getValue()) &&
+          (relative.empty() || relative.consume_front(".")))
+        callers.emplace_back(call, relative);
+    }
+    if (callers.empty())
+      return success();
+    // When the driver updates several output nets its single delay bank
+    // cannot represent different delays for those outputs.
+    auto outputs = continuousDrivers.find(driver);
+    if (outputs == continuousDrivers.end() ||
+        !llvm::all_of(outputs->second, [&](const DriverInfo &output) {
+          return output.path == path.output.path;
+        }))
+      return success();
+    const auto expanded =
+        timing::expandGateDelays(delays.data(), delays.size());
+    SmallVector<int64_t, 3> cells;
+    OpBuilder::InsertionGuard guard(builder);
+    builder.setInsertionPointToEnd(&design.getBody().front());
+    for (auto [slot, fs] : llvm::enumerate(expanded)) {
+      if (nextStorageId > INT64_MAX || fs < 0 ||
+          uint64_t(fs) % designPrecisionFs)
+        return declaration.emitOpError("invalid runtime SDF path delay");
+      std::string name =
+          (path.output.path + ".$sdf_delay_" + Twine(slot)).str();
+      if (descriptors.contains(name))
+        return declaration.emitOpError(
+            "SDF delay cell has no unique storage");
+      uint64_t id = nextStorageId++;
+      Type type = builder.getI64Type();
+      uint64_t scope = getScopeId(driver);
+      DescriptorInfo cell{DescriptorInfo::Kind::Storage, id, scope, type,
+                          sim::NetResolutionKind::Wire};
+      cell.rootType = type;
+      descriptors[name] = cell;
+      auto storage = sim::SimStorageDeclOp::create(
+          builder, getSemanticLocation(declaration), id, scope, type,
+          sim::Lifetime::Design, builder.getStringAttr(name),
+          builder.getStringAttr("__talos_sdf_delay_cell"),
+          schedule::ComputeObservabilityKindAttr{},
+          sim::VPITypeSemanticsAttr{});
+      sim::set<sim::metadata::InitialValue>(
+          storage, builder.getI64IntegerAttr(uint64_t(fs) / designPrecisionFs));
+      sim::mark<sim::metadata::SdfDelayCell>(storage);
+      sim::mark<sim::metadata::InternalState>(storage);
+      sdfDelayCaptures[driver].push_back({name, cell});
+      cells.push_back(id);
+    }
+    auto ids = builder.getDenseI64ArrayAttr(cells);
+    sdfDelayCells[driver] = ids;
+    for (auto [call, relative] : callers)
+      sdfCallTargets[call].push_back(builder.getDictionaryAttr({
+          builder.getNamedAttr("instance", builder.getStringAttr(relative)),
+          builder.getNamedAttr("cell_type", cellType),
+          builder.getNamedAttr("input", builder.getStringAttr(input)),
+          builder.getNamedAttr("output", builder.getStringAttr(output)),
+          builder.getNamedAttr("precision", precision),
+          builder.getNamedAttr("cells", ids),
+      }));
+    return success();
+  };
   llvm::DenseMap<Operation *, llvm::StringMap<int32_t>> frozenTimingGroups;
   for (auto &entry : simpleTimingPaths) {
     StringRef output = entry.getKey();
@@ -5761,6 +5861,9 @@ void TalosSimPreparePass::runOnOperation() {
       spans.front().unit->setAttr("delay_fs",
                                   builder.getDenseI64ArrayAttr(effective));
       mergedPathDrivers.insert(spans.front().unit);
+      if (paths.size() == 1 && !hasExplicitDriverDelay &&
+          failed(addSDFDelayCells(path, spans.front().unit, effective)))
+        invalid = true;
       continue;
     }
     if (hasExplicitDriverDelay) {
@@ -12105,7 +12208,15 @@ void TalosSimPreparePass::runOnOperation() {
       timingCheckDelayCells[anchor.getSymNameAttr()] = *cells;
     }
   }
+  for (auto call : runtimeSDFCalls) {
+    NamedAttrList table(call.getSdfRuntimeAttr());
+    table.set("precision", builder.getI64IntegerAttr(designPrecisionFs));
+    table.set("paths", builder.getArrayAttr(sdfCallTargets.lookup(call)));
+    call.setSdfRuntimeAttr(table.getDictionary(context));
+  }
   auto &unitCaptures = preparedCaptures->descriptors;
+  for (auto &[reader, cells] : sdfDelayCaptures)
+    llvm::append_range(unitCaptures[reader], cells);
   // Only the image initializes a cell and only VPI writes it, so a cell read
   // orders no unit after another.
   for (auto &[reader, cells] : delayCellCaptures)
@@ -13295,6 +13406,8 @@ void TalosSimPreparePass::runOnOperation() {
         bindingAttr, delayScaleAttr, delayQuantumAttr,
         builder.getNamedAttr("code_unit_id",
                              builder.getI64IntegerAttr(unit.id))};
+    if (auto cells = sdfDelayCells.lookup(unit.source))
+      functionAttrs.push_back(sim::named<sim::metadata::SdfDelayCells>(cells));
     if (auto cells = primitiveDelayCells.lookup(unit.id))
       functionAttrs.push_back(sim::named<sim::metadata::VpiDelayCells>(cells));
     if (auto gate = undelayedWritableGates.lookup(unit.id))

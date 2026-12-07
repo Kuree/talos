@@ -5,6 +5,8 @@
 #include "talos/Dialect/SDF/SDFOps.h"
 #include "talos/Frontend/SDF.h"
 #include "talos/Runtime/SDFAnnotationLog.h"
+#include "talos/Runtime/SDFDecimal.h"
+#include "talos/Runtime/SDFSyntax.h"
 
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Verifier.h"
@@ -30,8 +32,7 @@
 #include "slang/text/CharInfo.h"
 #include "slang/text/SourceManager.h"
 
-#include "llvm/ADT/APInt.h"
-#include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/EquivalenceClasses.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -55,170 +56,8 @@ using namespace llvm;
 namespace talos::frontend {
 namespace {
 
-struct SDFNode {
-  enum class Kind { Atom, String, List } kind = Kind::Atom;
-  std::string text;
-  std::vector<SDFNode> children;
-  unsigned line = 1;
-  unsigned column = 1;
-};
-
-/// Spell a byte limit the way its diagnostics name it, e.g. "64 MiB".
-std::string formatByteLimit(uint64_t bytes) {
-  constexpr uint64_t mebibyte = 1024 * 1024;
-  if (bytes && bytes % mebibyte == 0)
-    return (Twine(bytes / mebibyte) + " MiB").str();
-  return (Twine(bytes) + "-byte").str();
-}
-
-class SDFParser {
-public:
-  SDFParser(StringRef filename, StringRef input, uint64_t maxInputBytes)
-      : filename(filename), input(input), maxInputBytes(maxInputBytes) {}
-
-  std::optional<SDFNode> parse() {
-    if (input.size() > maxInputBytes) {
-      error(1, 1,
-            Twine("SDF input exceeds the supported ") +
-                formatByteLimit(maxInputBytes) + " limit");
-      return std::nullopt;
-    }
-    skipTrivia();
-    std::optional<SDFNode> result = parseNode();
-    skipTrivia();
-    if (result && cursor != input.size())
-      error(line, column, "unexpected text after DELAYFILE");
-    return failed ? std::nullopt : result;
-  }
-
-private:
-  void error(unsigned errorLine, unsigned errorColumn, const Twine &message) {
-    errs() << filename << ':' << errorLine << ':' << errorColumn
-           << ": error: " << message << '\n';
-    failed = true;
-  }
-
-  char peek(size_t offset = 0) const {
-    return cursor + offset < input.size() ? input[cursor + offset] : '\0';
-  }
-
-  char consume() {
-    char value = peek();
-    if (!value)
-      return value;
-    ++cursor;
-    if (value == '\n') {
-      ++line;
-      column = 1;
-    } else {
-      ++column;
-    }
-    return value;
-  }
-
-  void skipTrivia() {
-    while (true) {
-      while (std::isspace(static_cast<unsigned char>(peek())))
-        consume();
-      if (peek() == '/' && peek(1) == '/') {
-        while (peek() && consume() != '\n')
-          ;
-        continue;
-      }
-      if (peek() == '/' && peek(1) == '*') {
-        unsigned startLine = line;
-        unsigned startColumn = column;
-        consume();
-        consume();
-        while (peek() && !(peek() == '*' && peek(1) == '/'))
-          consume();
-        if (!peek()) {
-          error(startLine, startColumn, "unterminated block comment");
-          return;
-        }
-        consume();
-        consume();
-        continue;
-      }
-      break;
-    }
-  }
-
-  std::optional<SDFNode> parseNode(unsigned depth = 0) {
-    constexpr size_t maxNodes = 1'000'000;
-    if (++nodes > maxNodes) {
-      error(line, column, "SDF input exceeds the supported node limit");
-      return std::nullopt;
-    }
-    skipTrivia();
-    unsigned startLine = line;
-    unsigned startColumn = column;
-    if (!peek()) {
-      error(startLine, startColumn, "expected SDF form");
-      return std::nullopt;
-    }
-    if (peek() == '(') {
-      constexpr unsigned maxNestingDepth = 64;
-      if (depth == maxNestingDepth) {
-        error(startLine, startColumn,
-              "SDF nesting exceeds the supported limit of 64 lists");
-        return std::nullopt;
-      }
-      consume();
-      SDFNode result{SDFNode::Kind::List, {}, {}, startLine, startColumn};
-      skipTrivia();
-      while (peek() && peek() != ')') {
-        std::optional<SDFNode> child = parseNode(depth + 1);
-        if (!child)
-          return std::nullopt;
-        result.children.push_back(std::move(*child));
-        skipTrivia();
-      }
-      if (peek() != ')') {
-        error(startLine, startColumn, "unterminated SDF list");
-        return std::nullopt;
-      }
-      consume();
-      return result;
-    }
-    if (peek() == '"') {
-      consume();
-      std::string value;
-      while (peek() && peek() != '"') {
-        char current = consume();
-        if (current == '\\' && peek())
-          current = consume();
-        value.push_back(current);
-      }
-      if (peek() != '"') {
-        error(startLine, startColumn, "unterminated SDF string");
-        return std::nullopt;
-      }
-      consume();
-      return SDFNode{
-          SDFNode::Kind::String, std::move(value), {}, startLine, startColumn};
-    }
-    std::string value;
-    while (peek() && !std::isspace(static_cast<unsigned char>(peek())) &&
-           peek() != '(' && peek() != ')')
-      value.push_back(consume());
-    if (value.empty()) {
-      error(startLine, startColumn, "expected SDF token");
-      return std::nullopt;
-    }
-    return SDFNode{
-        SDFNode::Kind::Atom, std::move(value), {}, startLine, startColumn};
-  }
-
-  StringRef filename;
-  StringRef input;
-  uint64_t maxInputBytes;
-  size_t cursor = 0;
-  unsigned line = 1;
-  unsigned column = 1;
-  bool failed = false;
-  size_t nodes = 0;
-};
+using sdf::syntax::formatByteLimit;
+using sdf::syntax::SDFNode;
 
 static bool keyword(const SDFNode &node, StringRef expected) {
   return node.kind == SDFNode::Kind::Atom &&
@@ -232,208 +71,13 @@ static const SDFNode *formHead(const SDFNode &node, StringRef expected) {
   return &node;
 }
 
-struct ExactDecimal {
-  bool negative = false;
-  // The shared typed importer retains the source spelling; canonicalize only
-  // in this production consumer, immediately before target-precision folding.
-  std::string significand = "0";
-  int64_t exponent10 = 0;
-};
-
-static std::optional<ExactDecimal> parseDecimal(StringRef spelling) {
-  spelling = spelling.trim();
-  if (spelling.empty())
-    return std::nullopt;
-  bool negative = spelling.front() == '-';
-  if (negative || spelling.front() == '+')
-    spelling = spelling.drop_front();
-  StringRef mantissa = spelling;
-  int64_t exponent = 0;
-  size_t exponentAt = spelling.find_first_of("eE");
-  if (exponentAt != StringRef::npos) {
-    if (spelling.drop_front(exponentAt + 1).contains_insensitive("e"))
-      return std::nullopt;
-    mantissa = spelling.take_front(exponentAt);
-    StringRef exponentText = spelling.drop_front(exponentAt + 1);
-    if (exponentText.empty())
-      return std::nullopt;
-    bool exponentNegative = exponentText.front() == '-';
-    if (exponentNegative || exponentText.front() == '+')
-      exponentText = exponentText.drop_front();
-    if (exponentText.empty())
-      return std::nullopt;
-    uint64_t magnitude = 0;
-    bool exponentOverflow = false;
-    for (char value : exponentText) {
-      if (!std::isdigit(static_cast<unsigned char>(value)))
-        return std::nullopt;
-      unsigned digit = static_cast<unsigned>(value - '0');
-      if (magnitude >
-          (static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) - digit) /
-              10) {
-        exponentOverflow = true;
-      } else if (!exponentOverflow) {
-        magnitude = magnitude * 10 + digit;
-      }
-    }
-    if (exponentOverflow)
-      exponent = exponentNegative ? std::numeric_limits<int64_t>::min()
-                                  : std::numeric_limits<int64_t>::max();
-    else
-      exponent = exponentNegative ? -static_cast<int64_t>(magnitude)
-                                  : static_cast<int64_t>(magnitude);
-  }
-  size_t dot = mantissa.find('.');
-  if (dot != StringRef::npos && mantissa.drop_front(dot + 1).contains('.'))
-    return std::nullopt;
-  StringRef whole =
-      dot == StringRef::npos ? mantissa : mantissa.take_front(dot);
-  StringRef fraction =
-      dot == StringRef::npos ? StringRef{} : mantissa.drop_front(dot + 1);
-  if (whole.empty() && fraction.empty())
-    return std::nullopt;
-  std::string digits = (whole + fraction).str();
-  for (char value : digits) {
-    if (!std::isdigit(static_cast<unsigned char>(value)))
-      return std::nullopt;
-  }
-  size_t firstNonzero = digits.find_first_not_of('0');
-  if (firstNonzero == std::string::npos)
-    return ExactDecimal{negative, "0", 0};
-  digits.erase(0, firstNonzero);
-  size_t trailingZeros = 0;
-  while (digits.size() > 1 && digits.back() == '0') {
-    digits.pop_back();
-    ++trailingZeros;
-  }
-  // Clause 32 decimals remain exact, but work is deterministically bounded.
-  constexpr size_t maxSignificantDecimalDigits = 16 * 1024;
-  if (digits.size() > maxSignificantDecimalDigits)
-    return std::nullopt;
-  int64_t scale = exponent;
-  auto addScale = [&](size_t amount) {
-    if (amount > static_cast<size_t>(std::numeric_limits<int64_t>::max()) ||
-        scale >
-            std::numeric_limits<int64_t>::max() - static_cast<int64_t>(amount))
-      scale = std::numeric_limits<int64_t>::max();
-    else
-      scale += static_cast<int64_t>(amount);
-  };
-  auto subtractScale = [&](size_t amount) {
-    if (amount > static_cast<size_t>(std::numeric_limits<int64_t>::max()) ||
-        scale <
-            std::numeric_limits<int64_t>::min() + static_cast<int64_t>(amount))
-      scale = std::numeric_limits<int64_t>::min();
-    else
-      scale -= static_cast<int64_t>(amount);
-  };
-  subtractScale(fraction.size());
-  addScale(trailingZeros);
-  return ExactDecimal{negative, std::move(digits), scale};
-}
-
-static std::optional<unsigned> powerOfTenOrder(uint64_t value) {
-  unsigned order = 0;
-  while (value > 1 && value % 10 == 0) {
-    value /= 10;
-    ++order;
-  }
-  return value == 1 ? std::optional<unsigned>(order) : std::nullopt;
-}
-
-static int64_t addDecimalOrder(int64_t exponent, int64_t adjustment) {
-  if (adjustment > 0 &&
-      exponent > std::numeric_limits<int64_t>::max() - adjustment)
-    return std::numeric_limits<int64_t>::max();
-  if (adjustment < 0 &&
-      exponent < std::numeric_limits<int64_t>::min() - adjustment)
-    return std::numeric_limits<int64_t>::min();
-  return exponent + adjustment;
-}
-
-static ExactDecimal multiplyDecimal(const ExactDecimal &value,
-                                    const ExactDecimal &factor) {
-  if (value.significand == "0" || factor.significand == "0")
-    return {};
-  bool negative = value.negative != factor.negative;
-  int64_t exponent = addDecimalOrder(value.exponent10, factor.exponent10);
-  if (factor.significand == "1")
-    return {negative, value.significand, exponent};
-  // Four bits per decimal digit are sufficient for the product.
-  unsigned width = 4 * (value.significand.size() + factor.significand.size());
-  APInt product = APInt(width, value.significand, 10) *
-                  APInt(width, factor.significand, 10);
-  SmallString<32> digits;
-  product.toString(digits, 10, /*Signed=*/false);
-  return {negative, digits.str().str(), exponent};
-}
-
-static std::optional<uint64_t> parseBoundedDecimal(StringRef digits,
-                                                   uint64_t limit) {
-  uint64_t result = 0;
-  for (char value : digits) {
-    unsigned digit = static_cast<unsigned>(value - '0');
-    if (digit > limit || result > (limit - digit) / 10)
-      return std::nullopt;
-    result = result * 10 + digit;
-  }
-  return result;
-}
-
-/// Round canonical `significand * 10^order` half upward to a bounded integer.
-/// Decimal-order classification makes the residual arithmetic at most 19
-/// digits even for adversarially long exponent spellings.
-static std::optional<uint64_t>
-roundDecimalToLimit(const ExactDecimal &value, int64_t order, uint64_t limit) {
-  StringRef digits = value.significand;
-  if (digits == "0")
-    return 0;
-  size_t limitDigits = std::to_string(limit).size();
-  if (order >= 0) {
-    uint64_t zeroCount = static_cast<uint64_t>(order);
-    if (zeroCount > limitDigits || digits.size() > limitDigits - zeroCount)
-      return std::nullopt;
-    std::optional<uint64_t> result = parseBoundedDecimal(digits, limit);
-    if (!result)
-      return std::nullopt;
-    for (uint64_t index = 0; index < zeroCount; ++index) {
-      if (*result > limit / 10)
-        return std::nullopt;
-      *result *= 10;
-    }
-    return result;
-  }
-  uint64_t discarded = order == std::numeric_limits<int64_t>::min()
-                           ? uint64_t(std::numeric_limits<int64_t>::max()) + 1
-                           : static_cast<uint64_t>(-order);
-  if (discarded > digits.size())
-    return 0;
-  size_t kept = digits.size() - static_cast<size_t>(discarded);
-  if (kept > limitDigits)
-    return std::nullopt;
-  std::optional<uint64_t> result =
-      parseBoundedDecimal(digits.take_front(kept), limit);
-  if (!result)
-    return std::nullopt;
-  if (kept < digits.size() && digits[kept] >= '5') {
-    if (*result == limit)
-      return std::nullopt;
-    ++*result;
-  }
-  return result;
-}
-
-static std::optional<uint64_t>
-scaleDecimalExactlyToLimit(const ExactDecimal &value, int64_t order,
-                           uint64_t limit) {
-  if (value.significand == "0")
-    return 0;
-  // parseDecimal transfers every significand trailing zero to exponent10, so
-  // a remaining negative order is necessarily a non-integral femtosecond.
-  if (order < 0)
-    return std::nullopt;
-  return roundDecimalToLimit(value, order, limit);
-}
+using sdf::addDecimalOrder;
+using sdf::ExactDecimal;
+using sdf::multiplyDecimal;
+using sdf::parseDecimal;
+using sdf::powerOfTenOrder;
+using sdf::roundDelay;
+using sdf::scaleDecimalExactlyToLimit;
 
 static uint64_t timeScaleValueFemtoseconds(slang::TimeScaleValue value) {
   uint64_t unit = 1;
@@ -457,40 +101,6 @@ static uint64_t timeScaleValueFemtoseconds(slang::TimeScaleValue value) {
     break;
   }
   return unit * static_cast<uint64_t>(value.magnitude);
-}
-
-static std::optional<int64_t> roundDelay(const ExactDecimal &delay,
-                                         uint64_t sdfUnitFs,
-                                         uint64_t targetPrecisionFs) {
-  if (targetPrecisionFs == 0)
-    return std::nullopt;
-  if (delay.significand == "0")
-    return 0;
-  std::optional<unsigned> unitOrder = powerOfTenOrder(sdfUnitFs);
-  std::optional<unsigned> precisionOrder = powerOfTenOrder(targetPrecisionFs);
-  if (!unitOrder || !precisionOrder)
-    return std::nullopt;
-  int adjustment =
-      static_cast<int>(*unitOrder) - static_cast<int>(*precisionOrder);
-  int64_t order = addDecimalOrder(delay.exponent10, adjustment);
-  uint64_t magnitudeLimit =
-      delay.negative
-          ? static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) + 1
-          : static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
-  uint64_t stepLimit = magnitudeLimit / targetPrecisionFs;
-  std::optional<uint64_t> steps = roundDecimalToLimit(delay, order, stepLimit);
-  if (!steps)
-    return std::nullopt;
-  // IEEE 1800-2017 3.14.1 rounds a time value to the destination scope's
-  // precision before simulation. Keep this calculation rational so decimal
-  // SDF text cannot pick up binary floating-point error at a half quantum.
-  uint64_t femtoseconds = *steps * targetPrecisionFs;
-  if (!delay.negative)
-    return static_cast<int64_t>(femtoseconds);
-  if (femtoseconds ==
-      static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) + 1)
-    return std::numeric_limits<int64_t>::min();
-  return -static_cast<int64_t>(femtoseconds);
 }
 
 struct ParsedIOPath {
@@ -2382,8 +1992,13 @@ mlir::FailureOr<mlir::OwningOpRef<mlir::ModuleOp>>
 importSDF(StringRef sourceName, StringRef contents, mlir::MLIRContext &context,
           bool verifyIR, uint64_t maxInputBytes) {
   context.getOrLoadDialect<sdf::TalosSDFDialect>();
-  std::optional<SDFNode> root =
-      SDFParser(sourceName, contents, maxInputBytes).parse();
+  sdf::syntax::SDFParser parser(
+      std::string_view(contents.data(), contents.size()), maxInputBytes,
+      [&](unsigned line, unsigned column, std::string_view message) {
+        errs() << sourceName << ':' << line << ':' << column
+               << ": error: " << StringRef(message) << '\n';
+      });
+  std::optional<SDFNode> root = parser.parse();
   if (!root)
     return mlir::failure();
   auto module = SDFMLIRImporter(sourceName, context).import(*root);
@@ -2742,6 +2357,12 @@ SDFAnnotationDatabase::getLog(const slang::ast::CallExpression &call) const {
   return found == logs.end() ? nullptr : &found->second;
 }
 
+const SDFAnnotationDatabase::RuntimeCall *SDFAnnotationDatabase::getRuntimeCall(
+    const slang::ast::CallExpression &call) const {
+  auto found = runtimeCalls.find(&call);
+  return found == runtimeCalls.end() ? nullptr : &found->second;
+}
+
 bool SDFAnnotationDatabase::isAppliedCall(
     const slang::ast::CallExpression &call) const {
   return appliedCalls.contains(&call);
@@ -2768,19 +2389,26 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
   if (inventory.calls.empty())
     return result;
 
-  struct OrderedCandidate {
+  struct AnnotationSite {
     const slang::ast::CallExpression *call;
     const slang::ast::InstanceSymbol *scope;
-    const slang::ast::ProceduralBlockSymbol *block;
+    const slang::ast::ProceduralBlockSymbol *startupBlock;
+    std::optional<std::string> filename;
+    std::string scopePath;
   };
-  SmallVector<OrderedCandidate, 2> orderedCandidates;
+  SmallVector<AnnotationSite, 2> sites;
+  DenseMap<const slang::ast::CallExpression *, unsigned> siteIndex;
+  llvm::EquivalenceClasses<unsigned> scopeGroups;
   for (const DesignInventory::AnnotationCall &candidate : inventory.calls) {
-    auto startup = inventory.startupBlock.find(candidate.call);
-    if (startup == inventory.startupBlock.end())
-      continue;
     if (const slang::ast::InstanceSymbol *scope =
-            annotationScope(*candidate.call, inventory, candidate.owner))
-      orderedCandidates.push_back({candidate.call, scope, startup->second});
+            annotationScope(*candidate.call, inventory, candidate.owner)) {
+      siteIndex[candidate.call] = sites.size();
+      scopeGroups.insert(sites.size());
+      sites.push_back({candidate.call, scope,
+                       inventory.startupBlock.lookup(candidate.call),
+                       constantFilename(*candidate.call, inventory),
+                       scope->getHierarchicalPath()});
+    }
   }
   const uint64_t maxAnnotationApplicationWork = limits.maxApplicationWork;
   size_t annotationApplicationWork = 0;
@@ -2789,9 +2417,10 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
     return inner == outer || (inner.starts_with(outer) &&
                               inner.drop_front(outer.size()).starts_with("."));
   };
-  for (auto [leftIndex, left] : llvm::enumerate(orderedCandidates)) {
-    for (const OrderedCandidate &right :
-         ArrayRef(orderedCandidates).drop_front(leftIndex + 1)) {
+  for (auto [leftIndex, left] : llvm::enumerate(sites)) {
+    for (auto [offset, right] :
+         llvm::enumerate(ArrayRef(sites).drop_front(leftIndex + 1))) {
+      const unsigned rightIndex = leftIndex + 1 + offset;
       if (annotationApplicationWork == maxAnnotationApplicationWork) {
         callDiagnostic(sourceManager, *right.call, "error",
                        "static SDF annotation application-work resource "
@@ -2799,19 +2428,25 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
         return nullptr;
       }
       ++annotationApplicationWork;
-      if (left.block == right.block)
+      if (!contains(left.scopePath, right.scopePath) &&
+          !contains(right.scopePath, left.scopePath))
         continue;
-      std::string leftPath = left.scope->getHierarchicalPath();
-      std::string rightPath = right.scope->getHierarchicalPath();
-      if (!contains(leftPath, rightPath) && !contains(rightPath, leftPath))
-        continue;
-      // IEEE 1800-2017 32.5/.6 make successive annotations observable. Calls
-      // in different initial processes have no language order; reject only
-      // overlapping annotation roots, while proving disjoint roots commute.
-      unorderedCalls.insert(left.call);
-      unorderedCalls.insert(right.call);
+      scopeGroups.unionSets(leftIndex, rightIndex);
+      if (left.startupBlock && right.startupBlock &&
+          left.startupBlock != right.startupBlock) {
+        unorderedCalls.insert(left.call);
+        unorderedCalls.insert(right.call);
+      }
     }
   }
+  // IEEE 1800-2023 32.5–32.6 (lrm-2023.txt:61316–61319, 61372–61377):
+  // annotations that might update the same delay must keep execution order.
+  // An overlapping group that includes runtime work therefore executes all
+  // its calls at their procedural sites, including constant filenames.
+  DenseSet<unsigned> runtimeGroups;
+  for (auto [index, site] : llvm::enumerate(sites))
+    if (!site.startupBlock || !site.filename)
+      runtimeGroups.insert(scopeGroups.getLeaderValue(index));
   DenseMap<const slang::ast::InstanceSymbol *,
            SmallVector<const slang::ast::TimingPathSymbol *, 4>>
       pathCache;
@@ -2848,33 +2483,31 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
   // calls in disjoint roots commute, so this is the total observable order.
   for (auto [fileOrder, annotationCall] : llvm::enumerate(annotationCalls)) {
     const slang::ast::CallExpression *call = annotationCall.call;
-    // IEEE 1800-2017 32.9 defines `$sdf_annotate` as an executing system
-    // task. Baking it into the elaborated timing metadata is equivalent only
-    // when execution is provably once, at startup, and in source order.
-    if (!inventory.startupCalls.contains(call) ||
-        unorderedCalls.contains(call)) {
-      callDiagnostic(sourceManager, *call, "error",
-                     unorderedCalls.contains(call)
-                         ? "static $sdf_annotate cannot order calls across "
-                           "multiple initial blocks with overlapping scopes"
-                         : "static $sdf_annotate must be an unconditional, "
-                           "undelayed statement in one initial block");
-      invalid = true;
-      continue;
-    }
+    // IEEE 1800-2023 32.9 (lrm-2023.txt:61498–61506) permits an
+    // executing filename expression. Freeze the timing only if the file
+    // and the call's startup execution both resolve during elaboration.
     if (call->arguments().size() > 7) {
       callDiagnostic(sourceManager, *call, "error",
                      "$sdf_annotate accepts at most seven arguments");
       invalid = true;
       continue;
     }
-    std::optional<std::string> filename = constantFilename(*call, inventory);
-    const slang::ast::InstanceSymbol *scope =
-        annotationScope(*call, inventory, annotationCall.owner);
-    if (!filename || !scope) {
+    auto site = siteIndex.find(call);
+    if (site == siteIndex.end()) {
       callDiagnostic(sourceManager, *call, "error",
-                     "$sdf_annotate requires a constant string filename and "
-                     "an elaborated module scope");
+                     "$sdf_annotate requires an elaborated module scope");
+      invalid = true;
+      continue;
+    }
+    const AnnotationSite &info = sites[site->second];
+    const auto *scope = info.scope;
+    const auto &filename = info.filename;
+    const bool runtime = runtimeGroups.contains(
+        scopeGroups.getLeaderValue(site->second));
+    if (!runtime && unorderedCalls.contains(call)) {
+      callDiagnostic(sourceManager, *call, "error",
+                     "static $sdf_annotate cannot order calls across "
+                     "multiple initial blocks with overlapping scopes");
       invalid = true;
       continue;
     }
@@ -2903,6 +2536,20 @@ buildSDFAnnotationDatabase(slang::ast::Compilation &compilation,
         *mtm = SDFMTMSelection::Maximum;
         break;
       }
+    }
+    if (runtime) {
+      unsigned corner = static_cast<unsigned>(*mtm);
+      unsigned sourceCorner =
+          static_cast<unsigned>(scaling.source.value_or(*mtm));
+      std::string factor;
+      if (const auto &selectedFactor = scaling.byCorner[corner])
+        factor = selectedFactor->significand + 'e' +
+                 std::to_string(selectedFactor->exponent10);
+      result->runtimeCalls.try_emplace(
+          call, SDFAnnotationDatabase::RuntimeCall{
+                    scope, corner, sourceCorner, std::move(factor),
+                    std::move(logFilename)});
+      continue;
     }
     std::shared_ptr<const ParsedSDF> sdf;
     std::shared_ptr<const std::string> annotationFilename;

@@ -20688,9 +20688,9 @@ extern "C" TALOS_VPI_EXPORT void vpi_put_delays(vpiHandle opaque,
   }
   const int type = vpiTypeForHandle(check);
   const bool primitive = type == vpiGate;
+  // Module-path delay changes use the cells owned by run-time SDF annotation.
   if ((!primitive && type != vpiTchk) || check->form != VPIObjectForm::Design) {
-    setError(state, "VPI delay writes are unavailable for this object",
-             vpiNotice);
+    setError(state, "VPI delay writes are unavailable for this object");
     return;
   }
   if (!source || !source->da ||
@@ -20864,7 +20864,7 @@ extern "C" TALOS_VPI_EXPORT void vpi_put_delays(vpiHandle opaque,
       // the new limits. The context transaction serializes these stores with
       // every evaluation, so no code reads a partly published bank.
       for (uint64_t slot = 0; cells && slot != cells->second; ++slot) {
-        [[maybe_unused]] auto status = talos_rt_store_vpi_delay_cell(
+        [[maybe_unused]] auto status = talos_rt_write_delay_cell(
             context, context->vpiDelayCellBits[cells->first + slot],
             static_cast<uint64_t>(next.ticks[next.active][slot]));
         assert(status == TALOS_RT_OK && "delay cell range validated at bind");

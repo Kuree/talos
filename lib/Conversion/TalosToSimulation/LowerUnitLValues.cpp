@@ -1867,6 +1867,8 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         Value fallDelay;
         Value turnoffDelay;
         auto delayCells = sim::get<sim::metadata::VpiDelayCells>(function);
+        if (!delayCells)
+          delayCells = sim::get<sim::metadata::SdfDelayCells>(function);
         if (timingPathDelays) {
           riseDelay = (*timingPathDelays)[0];
           fallDelay = (*timingPathDelays)[1];
@@ -1878,9 +1880,8 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
           std::tie(riseDelay, fallDelay, turnoffDelay) =
               std::tuple((*dynamic)[0], (*dynamic)[1], (*dynamic)[2]);
         } else if (delayCells) {
-          // IEEE 1800-2023 38.32: VPI may replace these delays, so load the
-          // active rise, fall and turn-off delays from the gate's cells.
-          auto loaded = loadVPIGateDelays(delayCells, location);
+          // Load the delays that runtime SDF or VPI can replace.
+          auto loaded = loadPropagationDelayCells(delayCells, location);
           if (failed(loaded))
             return failure();
           std::tie(riseDelay, fallDelay, turnoffDelay) =

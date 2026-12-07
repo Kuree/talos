@@ -260,7 +260,7 @@ struct DelayCellFixture {
   talos_rt_status start(talos_rt_context *target) {
     for (auto [bit, ticks] : llvm::zip(cellBits, initial))
       if (talos_rt_status status =
-              talos_rt_store_vpi_delay_cell(target, bit, ticks);
+              talos_rt_write_delay_cell(target, bit, ticks);
           status != TALOS_RT_OK)
         return status;
     if (!gateSites.empty())

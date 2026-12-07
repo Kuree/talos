@@ -636,6 +636,9 @@ def TalosSimulationDialect : Dialect {
     // vpi_put_delays stores; on a code unit, the words that unit loads instead
     // of constant delays.
     "::mlir::DenseI64ArrayAttr":$vpi_delay_cells,
+    // Current specify path delay storage, updated by runtime $sdf_annotate.
+    "::mlir::DenseI64ArrayAttr":$sdf_delay_cells,
+    "::mlir::UnitAttr":$sdf_delay_cell,
     // An output drive of a VPI-writable gate without delays: the site its
     // bytecode schedules through once VPI gives the gate delays.
     "::talos::sim::VPIDelaySiteAttr":$vpi_delay_site,

@@ -111,6 +111,8 @@ llvm::DenseSet<uint64_t> collectVPIDelayCellStorages(SimDesignOp design);
 /// cells, and failure when a cell is not a captured storage.
 mlir::FailureOr<llvm::SmallVector<mlir::BlockArgument, 3>>
 getVPIDelayCellArguments(SimFuncOp function);
+mlir::FailureOr<llvm::SmallVector<mlir::BlockArgument, 3>>
+getDelayCellArguments(SimFuncOp function, mlir::DenseI64ArrayAttr cells);
 
 /// The VPI-writable gates without a delay specification, which have no
 /// delay cells (`vpi_delay_site_drivers`): one site per output driver, in

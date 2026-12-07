@@ -713,6 +713,7 @@ class SlangCallExpressionASTNodeOp<string mnemonic>
         OptionalAttr<StrArrayAttr>:$readmem_enum_key_values,
         OptionalAttr<StrArrayAttr>:$readmem_enum_element_values,
         OptionalAttr<DictionaryAttr>:$sdf_log,
+        OptionalAttr<DictionaryAttr>:$sdf_runtime,
         // IEEE 1800 13.4.1: casting a call to the void type uses the
         // function as a statement and discards its return value. The call
         // keeps its function semantics there, which 6.24.2 makes observable

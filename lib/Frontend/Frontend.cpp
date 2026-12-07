@@ -6609,6 +6609,24 @@ private:
               compilation.getSystemMethod(slang::ast::SymbolKind::ClassType,
                                           "randomize"))
         attrs.set("talos.implicit_this_randomize", builder.getUnitAttr());
+      if (const auto *runtimeSDF = sdfAnnotations.getRuntimeCall(node))
+        SET_OP_ATTR(
+            SdfRuntime,
+            builder.getDictionaryAttr({
+                builder.getNamedAttr(
+                    "scope",
+                    builder.getStringAttr(getSymbolPath(*runtimeSDF->scope))),
+                builder.getNamedAttr(
+                    "corner", builder.getI64IntegerAttr(runtimeSDF->corner)),
+                builder.getNamedAttr(
+                    "source_corner",
+                    builder.getI64IntegerAttr(runtimeSDF->sourceCorner)),
+                builder.getNamedAttr(
+                    "factor", builder.getStringAttr(runtimeSDF->factor)),
+                builder.getNamedAttr(
+                    "log", builder.getStringAttr(
+                               runtimeSDF->logPath.value_or(std::string()))),
+            }));
       if (sdfAnnotations.isAppliedCall(node))
         attrs.set("talos.sdf_compile_time_applied", builder.getUnitAttr());
       if (const auto *log = sdfAnnotations.getLog(node))

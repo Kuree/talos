@@ -1,0 +1,3 @@
+# RUN: %split-file %S/sdf-runtime-scaling.sv %t
+# RUN: cd %t && talos -O1 --execution-tier=bytecode design.sv -o %t.exe
+# RUN: %t.exe +file=%t/scaled.sdf | FileCheck %S/sdf-runtime-scaling.sv --match-full-lines
