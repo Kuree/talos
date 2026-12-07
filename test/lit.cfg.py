@@ -178,7 +178,7 @@ config.substitutions.append(("%feature_section_prefix",
 config.substitutions.append(
     ("%runtime_archive", config.talos_runtime_archive)
 )
-config.substitutions.append(("%cmake", config.cmake_executable))
+config.substitutions.append(("%cmake", '"{}"'.format(config.cmake_executable)))
 node = shutil.which("node") if sys.platform != "win32" else None
 if node:
     config.available_features.add("node")
