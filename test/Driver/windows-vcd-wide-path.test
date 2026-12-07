@@ -1,0 +1,37 @@
+# REQUIRES: windows
+# RUN: rm -rf %t && %split-file %s %t && mkdir %t/trace
+# RUN: %target_plugin_cxx -std=c++17 -fuse-ld=lld -shared %S/Inputs/windows-vcd.cpp -o %t/viewer.dll
+# RUN: talos -O1 -fno-lto --vpi=off %t/top.sv %t/viewer.dll -o %t/simulator.exe
+# RUN: cd %t/trace && ../simulator.exe
+# RUN: FileCheck %s --match-full-lines < "%t/trace/Łukasz/waves.vcd"
+# RUN: %cmake "-DTRACE_DIR=%t/trace/Łukasz" -P %S/Inputs/require-only-waveform.cmake
+
+# The relative dump name starts in a directory outside Windows-1252. The
+# next sample runs after both the working directory and C locale change.
+# CHECK: $var reg 8 [[A:[^ ]+]] a [7:0] $end
+# CHECK-NEXT: $var reg 8 [[B:[^ ]+]] b [7:0] $end
+# CHECK-NEXT: $var reg 8 [[A]] twin [7:0] $end
+# CHECK: #0
+# CHECK: #1
+# CHECK-DAG: b101 [[A]]
+# CHECK-DAG: b111 [[B]]
+
+#--- top.sv
+module top;
+  logic [7:0] a=0, b=0, twin=0;
+  import "DPI-C" function int enter_unicode_waveform_directory();
+  import "DPI-C" function int leave_unicode_waveform_directory();
+  initial begin
+    if (!enter_unicode_waveform_directory())
+      $fatal(0, "could not enter the Unicode directory");
+    $dumpfile("waves.vcd");
+    $dumpvars(0, top);
+    #1;
+    if (!leave_unicode_waveform_directory())
+      $fatal(0, "could not change directory and locale");
+    a = 5;
+    b = 7;
+    twin = a;
+    #1 $finish;
+  end
+endmodule

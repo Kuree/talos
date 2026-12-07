@@ -1,0 +1,7 @@
+# REQUIRES: windows
+# RUN: rm -rf %t && mkdir -p %t/trace
+# RUN: %target_plugin_cxx -std=c++17 -fuse-ld=lld -shared %S/Inputs/windows-vcd.cpp -o %t/viewer.dll
+# RUN: talos -O1 -fno-lto --vpi=off %S/Inputs/windows-vcd-reader.sv %t/viewer.dll -o %t/simulator.exe
+# RUN: cd %t/trace && ../simulator.exe
+# RUN: FileCheck %S/Inputs/windows-vcd-reader.sv --check-prefix=FIXED --check-prefix=CHECK --match-full-lines < %t/trace/waves.vcd
+# RUN: %cmake "-DTRACE_DIR=%t/trace" -P %S/Inputs/require-only-waveform.cmake

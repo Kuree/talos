@@ -15,7 +15,27 @@
 #include "VCDFormat.h"
 #include "talos/Reflection/DesignReflection.h"
 
-#if (defined(__unix__) || defined(__APPLE__)) && !defined(__EMSCRIPTEN__)
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <fcntl.h>
+#include <filesystem>
+#include <io.h>
+#include <random>
+#include <windows.h>
+#if NTDDI_VERSION >= NTDDI_WIN10_RS5 && \
+    defined(FILE_DISPOSITION_FLAG_POSIX_SEMANTICS)
+#include <winternl.h>
+#define TALOS_WINDOWS_COMPACT_VCD 1
+#define TALOS_COMPACT_VCD 1
+#pragma comment(lib, "Advapi32.lib")
+#endif
+#elif (defined(__unix__) || defined(__APPLE__)) && !defined(__EMSCRIPTEN__)
+#define TALOS_COMPACT_VCD 1
 #define TALOS_POSIX_COMPACT_VCD 1
 #if defined(__linux__) || defined(__APPLE__)
 #include <sys/xattr.h>
@@ -416,6 +436,12 @@ struct VCDTraceState {
   std::unique_ptr<CompactVCDState> compact;
   std::FILE *file = nullptr;
   std::string path;
+#ifdef TALOS_WINDOWS_COMPACT_VCD
+  std::filesystem::path snapshotPath;
+  // The live writer uses fixed IDs. This optional journal is only used to
+  // prepare a replacement for a complete trace at normal close.
+  std::unique_ptr<CompactVCDState> finalSnapshot;
+#endif
   OutputBuffer buffer;
   bool timescaleSet = false;
   int32_t timescaleExponent = 0;
@@ -502,14 +528,41 @@ template <typename State> void closeFile(State &state) {
       state.outputStatus = TALOS_RT_IO_ERROR;
 }
 
+#ifdef TALOS_WINDOWS_COMPACT_VCD
+template <typename Operation>
+void withFinalSnapshot(VCDTraceState &state, Operation operation) {
+  if (!state.finalSnapshot)
+    return;
+  TALOS_RT_TRY {
+    if (!operation(*state.finalSnapshot))
+      state.finalSnapshot.reset();
+  }
+  TALOS_RT_CATCH_ALL { state.finalSnapshot.reset(); }
+}
+#endif
+
+template <typename Record>
+void recordSnapshotHeader(VCDTraceState &state, Record record) {
+#ifdef TALOS_WINDOWS_COMPACT_VCD
+  withFinalSnapshot(state, [&](CompactVCDState &snapshot) {
+    if (snapshot.collectingHeader)
+      record(snapshot);
+    return true;
+  });
+#else
+  if (state.compact && state.compact->journal && state.compact->collectingHeader)
+    record(*state.compact);
+#endif
+}
+
 template <typename State>
 void appendRaw(State &state, const char *data, size_t size) {
   if (!state.file)
     return;
   if constexpr (std::is_same_v<State, VCDTraceState>)
-    if (state.compact && state.compact->journal &&
-        state.compact->collectingHeader)
-      state.compact->header.append(data, size);
+    recordSnapshotHeader(state, [&](CompactVCDState &snapshot) {
+      snapshot.header.append(data, size);
+    });
   state.buffer.append(data, size);
   if (size != 0)
     state.atLineStart = data[size - 1] == '\n';
@@ -572,6 +625,9 @@ void finishLimit(VCDTraceState &state) {
   appendRaw(state, comment.data(), comment.size());
   closeFile(state);
   state.compact.reset();
+#ifdef TALOS_WINDOWS_COMPACT_VCD
+  state.finalSnapshot.reset();
+#endif
 }
 
 template <typename State>
@@ -1086,9 +1142,10 @@ struct PlanBuilder {
     append(state, " ");
     appendUnsigned(state, width);
     append(state, " ");
-    if (state.compact->journal)
-      state.compact->headerCodes.push_back(
-          {state.compact->header.size(), code, state.codeText[code].size()});
+    recordSnapshotHeader(state, [&](CompactVCDState &snapshot) {
+      snapshot.headerCodes.push_back(
+          {snapshot.header.size(), code, state.codeText[code].size()});
+    });
     append(state, state.codeText[code]);
     append(state, " ");
     append(state, name);
@@ -1182,9 +1239,10 @@ struct PlanBuilder {
       state.codeText.push_back(identifierCode(code));
     }
     append(state, "$var event 1 ");
-    if (state.compact->journal)
-      state.compact->headerCodes.push_back(
-          {state.compact->header.size(), code, state.codeText[code].size()});
+    recordSnapshotHeader(state, [&](CompactVCDState &snapshot) {
+      snapshot.headerCodes.push_back(
+          {snapshot.header.size(), code, state.codeText[code].size()});
+    });
     append(state, state.codeText[code]);
     append(state, " ");
     append(state, name);
@@ -1310,11 +1368,12 @@ void buildRanges(State &state, uint64_t stateBitCount, bool twoState) {
   // Named events have no canonical bits: they follow every ranged variable.
   std::sort(state.variables.begin(), state.variables.end(),
             [](const TraceVariable &left, const TraceVariable &right) {
-              if (left.isEvent != right.isEvent)
-                return right.isEvent;
-              if (left.sourceBit != right.sourceBit)
-                return left.sourceBit < right.sourceBit;
-              return left.width < right.width;
+              // Distinct EVCD ports and named events can share the same
+              // range. Use their declaration codes to order those samples.
+              return std::tie(left.isEvent, left.sourceBit, left.width,
+                              left.code) <
+                     std::tie(right.isEvent, right.sourceBit, right.width,
+                              right.code);
             });
   uint64_t stateBytes = (stateBitCount + 7) / 8;
   state.shadowValue.reset(static_cast<size_t>(stateBytes));
@@ -1620,9 +1679,9 @@ std::string_view commandFor(FrameKind kind) {
 
 // A journal frame contains one packed value per distinct changed history,
 // including X/Z. Scalar changes need just a node index and a value byte.
-bool captureFrame(VCDTraceState &state, const uint8_t *value,
-                  const uint8_t *unknown, uint64_t time, FrameKind kind) {
-  auto &trace = *state.compact;
+bool captureFrame(const VCDTraceState &state, CompactVCDState &trace,
+                  const uint8_t *value, const uint8_t *unknown, uint64_t time,
+                  FrameKind kind) {
   auto &out = trace.frame;
   out.clear();
   // Reserve a prefix for the frame size, filled once the last change is known.
@@ -1678,9 +1737,10 @@ bool captureFrame(VCDTraceState &state, const uint8_t *value,
 }
 
 // Convert one packed sample or explicit checkpoint to complete VCD records.
-bool renderFrame(const VCDTraceState &state, const CompactTrace::Layout &layout,
-                 const char *frame, size_t length, OutputBuffer &out,
-                 uint64_t &time, bool firstFrame) {
+bool renderFrame(const VCDTraceState &state, const CompactVCDState &trace,
+                 const CompactTrace::Layout &layout, const char *frame,
+                 size_t length, OutputBuffer &out, uint64_t &time,
+                 bool firstFrame) {
   const char *p = frame, *end = frame + length;
   uint64_t delta;
   if (!readJournalNumber(p, end, delta) || p == end)
@@ -1706,7 +1766,7 @@ bool renderFrame(const VCDTraceState &state, const CompactTrace::Layout &layout,
     if (!readJournalNumber(p, end, node) || node >= layout.spans.size() ||
         (p == end && kind != FrameKind::Off))
       return false;
-    const auto &v = state.variables[state.compact->nodes[node].variable];
+    const auto &v = state.variables[trace.nodes[node].variable];
     size_t start = out.size();
     if (kind == FrameKind::Off) {
       if (v.width == 1)
@@ -1778,6 +1838,8 @@ bool renderFrame(const VCDTraceState &state, const CompactTrace::Layout &layout,
 }
 
 #ifdef TALOS_POSIX_COMPACT_VCD
+using SnapshotTarget = struct stat;
+
 bool stillNamesSnapshotTarget(const std::string &path,
                               const struct stat &opened) {
   struct stat named{};
@@ -1790,6 +1852,12 @@ bool stillNamesSnapshotTarget(const std::string &path,
 bool stillNamesOpenFile(const std::string &path, int fd) {
   struct stat opened{};
   return ::fstat(fd, &opened) == 0 && stillNamesSnapshotTarget(path, opened);
+}
+
+bool getSnapshotTarget(const std::string &path, FILE *file,
+                       SnapshotTarget &opened) {
+  return ::fstat(fileno(file), &opened) == 0 &&
+         stillNamesSnapshotTarget(path, opened);
 }
 
 struct TemporaryTraceFile {
@@ -1822,6 +1890,122 @@ struct TemporaryTraceFile {
         ::unlink(path.c_str());
       std::fclose(file);
     }
+  }
+};
+#elif defined(TALOS_WINDOWS_COMPACT_VCD)
+constexpr DWORD kFileSharing =
+    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+constexpr DWORD kSnapshotAccess = GENERIC_WRITE | FILE_READ_ATTRIBUTES;
+
+HANDLE fileHandle(FILE *file) {
+  return reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(file)));
+}
+
+struct CloseWindowsHandle {
+  void operator()(HANDLE handle) const { CloseHandle(handle); }
+};
+using WindowsHandle = std::unique_ptr<void, CloseWindowsHandle>;
+
+WindowsHandle ownWindowsHandle(HANDLE handle) {
+  return WindowsHandle(handle == INVALID_HANDLE_VALUE ? nullptr : handle);
+}
+
+FILE *openWindowsStream(HANDLE handle, bool update) {
+  if (handle == INVALID_HANDLE_VALUE)
+    return nullptr;
+  int fd = _open_osfhandle(reinterpret_cast<intptr_t>(handle),
+                          _O_BINARY | _O_NOINHERIT |
+                              (update ? _O_RDWR : _O_WRONLY));
+  if (fd == -1) {
+    CloseHandle(handle);
+    return nullptr;
+  }
+  FILE *file = _fdopen(fd, update ? "w+b" : "wb");
+  if (!file)
+    _close(fd);
+  return file;
+}
+
+struct SnapshotTarget {
+  FILE_ID_INFO identity{};
+};
+
+bool sameSnapshotTarget(const SnapshotTarget &a, const SnapshotTarget &b) {
+  return a.identity.VolumeSerialNumber == b.identity.VolumeSerialNumber &&
+         std::memcmp(&a.identity.FileId, &b.identity.FileId,
+                     sizeof(a.identity.FileId)) == 0;
+}
+
+bool plainSnapshotFile(HANDLE handle, SnapshotTarget &target) {
+  BY_HANDLE_FILE_INFORMATION info{};
+  constexpr DWORD plain = FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NORMAL;
+  return GetFileType(handle) == FILE_TYPE_DISK &&
+         GetFileInformationByHandle(handle, &info) && info.nNumberOfLinks == 1 &&
+         (info.dwFileAttributes & ~plain) == 0 &&
+         GetFileInformationByHandleEx(handle, FileIdInfo, &target.identity,
+                                      sizeof(target.identity));
+}
+
+bool stillNamesSnapshotTarget(const std::filesystem::path &path,
+                              const SnapshotTarget &opened) {
+  HANDLE named =
+      CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, kFileSharing, nullptr,
+                  OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (named == INVALID_HANDLE_VALUE)
+    return false;
+  SnapshotTarget target;
+  bool matches =
+      plainSnapshotFile(named, target) && sameSnapshotTarget(target, opened);
+  CloseHandle(named);
+  return matches;
+}
+
+bool getSnapshotTarget(const std::filesystem::path &path, FILE *file,
+                       SnapshotTarget &opened) {
+  return plainSnapshotFile(fileHandle(file), opened) &&
+         stillNamesSnapshotTarget(path, opened);
+}
+
+struct TemporaryTraceFile {
+  FILE *file = nullptr;
+
+  bool open(const std::filesystem::path &destination, bool journal) {
+    auto path = destination;
+    std::random_device random;
+    path += L"." + std::to_wstring(random()) + L"." +
+            std::to_wstring(random());
+    // The OS removes both the journal and the staging name on process exit.
+    DWORD dataAccess = kSnapshotAccess | (journal ? GENERIC_READ : 0);
+    auto owner = ownWindowsHandle(CreateFileW(
+        path.c_str(), dataAccess | DELETE, journal ? kFileSharing : 0, nullptr,
+        CREATE_NEW,
+        FILE_FLAG_DELETE_ON_CLOSE |
+            (journal ? FILE_ATTRIBUTE_TEMPORARY : FILE_ATTRIBUTE_NORMAL),
+        nullptr));
+    if (!owner)
+      return false;
+    if (journal) {
+      auto data =
+          ownWindowsHandle(ReOpenFile(owner.get(), dataAccess, kFileSharing, 0));
+      FILE_DISPOSITION_INFO_EX disposition{FILE_DISPOSITION_FLAG_DELETE |
+                                            FILE_DISPOSITION_FLAG_POSIX_SEMANTICS};
+      if (data && SetFileInformationByHandle(owner.get(), FileDispositionInfoEx,
+                                             &disposition, sizeof(disposition))) {
+        // Closing the handle that requested POSIX deletion hides the name.
+        owner.reset();
+        file = openWindowsStream(data.release(), true);
+      } else {
+        file = openWindowsStream(owner.release(), true);
+      }
+      return file != nullptr;
+    }
+    file = openWindowsStream(owner.release(), false);
+    return file != nullptr;
+  }
+
+  ~TemporaryTraceFile() {
+    if (file)
+      std::fclose(file);
   }
 };
 #endif
@@ -1872,24 +2056,103 @@ bool prepareSnapshotMetadata(int source, const struct stat &original,
 #endif
   return ::fchmod(target, original.st_mode & 0777) == 0;
 }
+
+bool replaceSnapshot(const VCDTraceState &state, TemporaryTraceFile &temporary,
+                     const SnapshotTarget &opened) {
+  return prepareSnapshotMetadata(fileno(state.file), opened,
+                                 fileno(temporary.file)) &&
+         stillNamesOpenFile(temporary.path, fileno(temporary.file)) &&
+         stillNamesSnapshotTarget(state.path, opened) &&
+         std::rename(temporary.path.c_str(), state.path.c_str()) == 0;
+}
+#elif defined(TALOS_WINDOWS_COMPACT_VCD)
+std::vector<uint8_t> snapshotSecurity(HANDLE file) {
+  constexpr SECURITY_INFORMATION info =
+      OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION |
+      DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
+  DWORD size = 0;
+  if (GetKernelObjectSecurity(file, info, nullptr, 0, &size) ||
+      GetLastError() != ERROR_INSUFFICIENT_BUFFER || !size)
+    return {};
+  std::vector<uint8_t> security(size);
+  if (!GetKernelObjectSecurity(file, info, security.data(), size, &size))
+    return {};
+  return security;
+}
+
+bool replaceSnapshot(const VCDTraceState &state, TemporaryTraceFile &temporary,
+                     const SnapshotTarget &opened) {
+  HANDLE original = fileHandle(state.file);
+  HANDLE snapshot = fileHandle(temporary.file);
+  // The default data stream fits here. Preserve files carrying alternate
+  // streams or security information that the staged file does not match.
+  struct {
+    FILE_STREAM_INFO stream;
+    wchar_t name[8];
+  } streams{};
+  auto security = snapshotSecurity(original);
+  if (security.empty() || security != snapshotSecurity(snapshot) ||
+      !GetFileInformationByHandleEx(original, FileStreamInfo, &streams,
+                                    sizeof(streams)) ||
+      streams.stream.NextEntryOffset)
+    return false;
+
+  // Acquiring DELETE access fails if a viewer omitted FILE_SHARE_DELETE.
+  // Verify the file at the destination is still the one we wrote.
+  auto destination = ownWindowsHandle(CreateFileW(
+      state.snapshotPath.c_str(), FILE_READ_ATTRIBUTES | DELETE, kFileSharing,
+      nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+  SnapshotTarget named{};
+  if (!destination || !plainSnapshotFile(destination.get(), named) ||
+      !sameSnapshotTarget(named, opened))
+    return false;
+
+  // FileLinkInformationEx atomically replaces the destination link while
+  // leaving the delete-on-close flag attached to the staging link. Renaming
+  // that link would move its deletion to the destination.
+  enum class NativeFileInformation : ULONG { LinkInformationEx = 72 };
+  using SetFileInformation = NTSTATUS(NTAPI *)(HANDLE, PIO_STATUS_BLOCK, PVOID,
+                                              ULONG, NativeFileInformation);
+  auto setInformation = reinterpret_cast<SetFileInformation>(
+      GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSetInformationFile"));
+  if (!setInformation)
+    return false;
+  constexpr ULONG replaceExistingLink = 0x00000001;
+  constexpr ULONG posixLinkReplacement = 0x00000002;
+  struct LinkInformation {
+    ULONG flags;
+    HANDLE directory;
+    ULONG nameBytes;
+    wchar_t name[1];
+  };
+  auto leaf = state.snapshotPath.filename().native();
+  size_t bytes = leaf.size() * sizeof(wchar_t);
+  size_t size = std::max(sizeof(LinkInformation),
+                         offsetof(LinkInformation, name) + bytes);
+  if (size > std::numeric_limits<ULONG>::max())
+    return false;
+  std::vector<uint8_t> storage(size);
+  auto *info = new (storage.data()) LinkInformation{
+      replaceExistingLink | posixLinkReplacement, nullptr,
+      static_cast<ULONG>(bytes), {}};
+  std::memcpy(storage.data() + offsetof(LinkInformation, name), leaf.data(),
+              bytes);
+  IO_STATUS_BLOCK status{};
+  return setInformation(snapshot, &status, info, static_cast<ULONG>(size),
+                        NativeFileInformation::LinkInformationEx) >= 0;
+}
 #endif
 
-bool publishSnapshot(VCDTraceState &state, bool separate) {
-#ifdef TALOS_POSIX_COMPACT_VCD
-  auto &trace = *state.compact;
-  auto started = std::chrono::steady_clock::now();
-  flushBuffer(state);
-  struct stat opened{};
-  if (state.outputStatus != TALOS_RT_OK ||
-      ::fstat(fileno(state.file), &opened) ||
-      !stillNamesSnapshotTarget(state.path, opened))
-    return false;
-  TemporaryTraceFile temporary;
-  if (!temporary.open(state.path, false))
-    return false;
-  std::setvbuf(temporary.file, nullptr, _IONBF, 0);
-  auto layout = trace.layout(
-      separate, [](uint32_t id) { return packIdentifier(identifierCode(id)); });
+#ifdef TALOS_COMPACT_VCD
+struct SnapshotWrite {
+  uint64_t written = 0, samples = 0;
+  bool fits = true, limitReached = false;
+};
+
+bool writeSnapshot(const VCDTraceState &state, CompactVCDState &trace,
+                   const CompactTrace::Layout &layout, FILE *file,
+                   SnapshotWrite &result) {
+  std::setvbuf(file, nullptr, _IONBF, 0);
   OutputBuffer out;
   size_t consumed = 0;
   for (const auto &decl : trace.headerCodes) {
@@ -1899,81 +2162,109 @@ bool publishSnapshot(VCDTraceState &state, bool separate) {
     consumed = decl.offset + decl.length;
   }
   out.append(trace.header.data() + consumed, trace.header.size() - consumed);
-  uint64_t written = 0;
+  auto &written = result.written;
   auto flush = [&]() {
     bool ok =
-        std::fwrite(out.data(), 1, out.size(), temporary.file) == out.size();
+        std::fwrite(out.data(), 1, out.size(), file) == out.size();
     written += out.size();
     out.clear();
     return ok;
   };
-  if (std::fflush(trace.journal.get()) ||
-      ::fseeko(trace.journal.get(), 0, SEEK_SET))
+#ifdef TALOS_WINDOWS_COMPACT_VCD
+  auto seek = _fseeki64;
+#else
+  auto seek = ::fseeko;
+#endif
+  if (std::fflush(trace.journal.get()) || seek(trace.journal.get(), 0, SEEK_SET))
     return false;
-  uint64_t remaining = trace.bytes, time = 0, replayed = 0;
+  uint64_t remaining = trace.bytes, time = 0;
+  auto &replayed = result.samples;
   auto fitsLimit = [&]() {
     return !state.limitSet || (written <= state.limitBytes &&
                                out.size() <= state.limitBytes - written);
   };
-  while (remaining && fitsLimit()) {
-    char prefix[10];
-    size_t length = 0;
-    do {
-      int byte = std::fgetc(trace.journal.get());
-      if (byte == EOF || length == sizeof(prefix) || !remaining)
+  auto replay = [&] {
+    while (remaining && fitsLimit()) {
+      char prefix[10];
+      size_t length = 0;
+      do {
+        int byte = std::fgetc(trace.journal.get());
+        if (byte == EOF || length == sizeof(prefix) || !remaining)
+          return false;
+        --remaining;
+        prefix[length++] = static_cast<char>(byte);
+      } while (static_cast<uint8_t>(prefix[length - 1]) & 128);
+      const char *begin = prefix;
+      uint64_t size;
+      if (!readJournalNumber(begin, prefix + length, size) || size > remaining ||
+          size > SIZE_MAX)
         return false;
-      --remaining;
-      prefix[length++] = static_cast<char>(byte);
-    } while (static_cast<uint8_t>(prefix[length - 1]) & 128);
-    const char *begin = prefix;
-    uint64_t size;
-    if (!readJournalNumber(begin, prefix + length, size) || size > remaining ||
-        size > SIZE_MAX)
-      return false;
-    trace.replay.resize(size);
-    if (std::fread(trace.replay.data(), 1, size, trace.journal.get()) != size ||
-        !renderFrame(state, layout, trace.replay.data(), size, out, time,
-                     replayed == 0))
-      return false;
-    remaining -= size;
-    if (!fitsLimit() && replayed >= trace.publishedSamples) {
-      // All previously visible frames fit. Keep each complete new record
-      // that also fits, even when the last frame contains a much wider value.
-      truncateAtRecordBoundary(out,
-                               static_cast<size_t>(state.limitBytes - written));
-      state.limitReached = true;
-      break;
+      trace.replay.resize(size);
+      if (std::fread(trace.replay.data(), 1, size, trace.journal.get()) != size ||
+          !renderFrame(state, trace, layout, trace.replay.data(), size, out, time,
+                       replayed == 0))
+        return false;
+      remaining -= size;
+      if (!fitsLimit() && replayed >= trace.publishedSamples) {
+        // All previously visible frames fit. Keep each complete new record
+        // that also fits, even when the last frame contains a much wider value.
+        truncateAtRecordBoundary(out,
+                                static_cast<size_t>(state.limitBytes - written));
+        result.limitReached = true;
+        break;
+      }
+      ++replayed;
+      if (out.size() >= kFlushThreshold && fitsLimit() && !flush())
+        return false;
     }
-    ++replayed;
-    if (out.size() >= kFlushThreshold && fitsLimit() && !flush())
-      return false;
-  }
-  if (::fseeko(trace.journal.get(), 0, SEEK_END))
+    return true;
+  };
+  bool replayedAll = replay();
+  if (seek(trace.journal.get(), 0, SEEK_END))
     return false;
-  if (!fitsLimit()) {
+  if (!replayedAll)
+    return false;
+  result.fits = fitsLimit();
+  return !result.fits || (flush() && std::fflush(file) == 0);
+}
+#endif
+
+#ifdef TALOS_POSIX_COMPACT_VCD
+bool publishSnapshot(VCDTraceState &state, bool separate) {
+  auto &trace = *state.compact;
+  auto started = std::chrono::steady_clock::now();
+  flushBuffer(state);
+  SnapshotTarget opened{};
+  if (state.outputStatus != TALOS_RT_OK ||
+      !getSnapshotTarget(state.path, state.file, opened))
+    return false;
+  TemporaryTraceFile temporary;
+  if (!temporary.open(state.path, false))
+    return false;
+  auto layout = trace.layout(
+      separate, [](uint32_t id) { return packIdentifier(identifierCode(id)); });
+  SnapshotWrite result;
+  if (!writeSnapshot(state, trace, layout, temporary.file, result))
+    return false;
+  if (!result.fits) {
     // The previously published prefix is valid. Extending it with the
     // requested independent identifiers would exceed the active limit.
     state.limitReached = true;
     return true;
   }
-  if (!flush() || std::fflush(temporary.file) ||
-      !prepareSnapshotMetadata(fileno(state.file), opened,
-                               fileno(temporary.file)) ||
-      !stillNamesOpenFile(temporary.path, fileno(temporary.file)) ||
-      !stillNamesSnapshotTarget(state.path, opened) ||
-      std::rename(temporary.path.c_str(), state.path.c_str()))
+  if (!replaceSnapshot(state, temporary, opened))
     return false;
   temporary.path.clear();
   std::swap(state.file, temporary.file);
-  state.writtenBytes = written;
+  state.limitReached |= result.limitReached;
+  state.writtenBytes = result.written;
   auto finished = std::chrono::steady_clock::now();
-  // Large traces can take seconds to replay. Leave at least four replay
-  // durations between scheduled rewrites while a partition keeps splitting.
+  // Space out scheduled rewrites while a partition keeps splitting.
   trace.nextCheckpoint =
       finished + std::max<std::chrono::steady_clock::duration>(
                      std::chrono::seconds(1), 4 * (finished - started));
   trace.checkpointBytes = trace.bytes;
-  trace.publishedSamples = replayed;
+  trace.publishedSamples = result.samples;
   trace.published = std::move(layout);
   if (trace.groups.size() == trace.fields.size()) {
     // Distinct histories never merge. All subsequent frames can use this
@@ -1984,10 +2275,24 @@ bool publishSnapshot(VCDTraceState &state, bool separate) {
     std::vector<char>{}.swap(trace.replay);
   }
   return true;
-#else
-  return false;
-#endif
 }
+#elif defined(TALOS_WINDOWS_COMPACT_VCD)
+bool publishFinalSnapshot(const VCDTraceState &state, CompactVCDState &trace) {
+  SnapshotTarget opened{};
+  if (!getSnapshotTarget(state.snapshotPath, state.file, opened))
+    return false;
+  TemporaryTraceFile temporary;
+  if (!temporary.open(state.snapshotPath, /*journal=*/false))
+    return false;
+  auto layout = trace.layout(
+      false, [](uint32_t id) { return packIdentifier(identifierCode(id)); });
+  SnapshotWrite result;
+  return writeSnapshot(state, trace, layout, temporary.file, result) &&
+         result.fits && !result.limitReached && result.samples == trace.samples &&
+         FlushFileBuffers(fileHandle(temporary.file)) &&
+         replaceSnapshot(state, temporary, opened);
+}
+#endif
 
 // Pipes and other append-only destinations cannot replace a published header.
 // Give each physical range a permanent node and identifier. Capture and render
@@ -2011,6 +2316,7 @@ void initializeFixedLayout(VCDTraceState &state) {
   }
 }
 
+#ifdef TALOS_POSIX_COMPACT_VCD
 bool fixIdentifiers(VCDTraceState &state) {
   if (!state.file || !state.compact->journal)
     return true;
@@ -2027,18 +2333,31 @@ bool fixIdentifiers(VCDTraceState &state) {
   return true;
 }
 
+#endif
+
 bool finishCompacting(VCDTraceState &state) {
-  bool ok = state.outputStatus == TALOS_RT_OK;
-  if (state.file && state.compact && state.compact->journal && ok &&
-      state.compact->samples &&
+#ifdef TALOS_POSIX_COMPACT_VCD
+  if (state.file && state.compact && state.compact->journal &&
+      state.outputStatus == TALOS_RT_OK && state.compact->samples &&
       state.compact->published.spans.size() != state.compact->nodes.size() &&
-      !publishSnapshot(state, false)) {
-    ok = false;
+      !publishSnapshot(state, false))
     state.outputStatus = TALOS_RT_IO_ERROR;
+#elif defined(TALOS_WINDOWS_COMPACT_VCD)
+  if (state.file && state.finalSnapshot && state.finalSnapshot->samples &&
+      state.finalSnapshot->groups.size() < state.finalSnapshot->fields.size()) {
+    // The live file remains the authoritative, complete trace until the
+    // atomic final publication succeeds.
+    flushBuffer(state);
+    if (state.outputStatus == TALOS_RT_OK)
+      withFinalSnapshot(state, [&](CompactVCDState &trace) {
+        return publishFinalSnapshot(state, trace);
+      });
   }
+  state.finalSnapshot.reset();
+#endif
   finishLimit(state);
   state.compact.reset();
-  return ok && state.outputStatus == TALOS_RT_OK;
+  return state.outputStatus == TALOS_RT_OK;
 }
 
 } // namespace
@@ -2089,40 +2408,82 @@ talos_rt_status openFile(talos_rt_context *context, State &state,
   const char *output = path.c_str();
   if constexpr (std::is_same_v<State, VCDTraceState>) {
     state.compact.reset();
+#ifdef TALOS_WINDOWS_COMPACT_VCD
+    state.finalSnapshot.reset();
+#endif
     if (closingPrevious && state.outputStatus != TALOS_RT_OK)
       return state.outputStatus;
     const char *overridePath = std::getenv("TALOS_RT_VCD_COMPACT_FILE");
     if (overridePath && *overridePath)
       output = overridePath;
   }
-  state.file = std::fopen(output, "wb");
-  // The writer buffers whole records itself (kFlushThreshold); a second stdio
-  // buffer would only copy them again.
-  if (state.file)
-    std::setvbuf(state.file, nullptr, _IONBF, 0);
-  talos_rt_close_on_exec(state.file);
-  if (!state.file)
-    return TALOS_RT_IO_ERROR;
-  state.path = output;
+#ifdef TALOS_WINDOWS_COMPACT_VCD
   if constexpr (std::is_same_v<State, VCDTraceState>) {
+    // Decode the caller's name once, before opening. An absolute wide path
+    // keeps later checkpoints independent of chdir and locale changes.
+    std::string displayPath(output);
+    std::filesystem::path name(output);
+    std::error_code error;
+    auto absolute = std::filesystem::absolute(name, error);
+    auto compact = std::make_unique<CompactVCDState>();
+    std::unique_ptr<FILE, decltype(&std::fclose)> file(
+        openWindowsStream(
+            CreateFileW((error ? name : absolute).c_str(), kSnapshotAccess,
+                        kFileSharing, nullptr, CREATE_ALWAYS,
+                        FILE_ATTRIBUTE_NORMAL, nullptr),
+            false),
+        &std::fclose);
+    if (!file)
+      return TALOS_RT_IO_ERROR;
+    std::setvbuf(file.get(), nullptr, _IONBF, 0);
+    state.path = std::move(displayPath);
+    state.snapshotPath = std::move(absolute);
+    state.compact = std::move(compact);
     state.outputStatus = TALOS_RT_OK;
-    state.compact = std::make_unique<CompactVCDState>();
-#ifdef TALOS_POSIX_COMPACT_VCD
-    struct stat named{}, opened{};
-    if (!state.limitSet && !::lstat(output, &named) && S_ISREG(named.st_mode) &&
-        named.st_nlink == 1 && !::fstat(fileno(state.file), &opened) &&
-        named.st_dev == opened.st_dev && named.st_ino == opened.st_ino) {
-      // A DPI client may chdir after $dumpfile. Keep replay anchored to the
-      // file opened here, including when the HDL supplied a relative name.
-      std::unique_ptr<char, decltype(&std::free)> absolute(
-          ::realpath(output, nullptr), &std::free);
-      TemporaryTraceFile journal;
-      if (absolute && journal.open(absolute.get(), true)) {
-        state.path = absolute.get();
-        state.compact->journal.reset(std::exchange(journal.file, nullptr));
+    state.file = file.release();
+    TALOS_RT_TRY {
+      SnapshotTarget opened{};
+      if (!error &&
+          getSnapshotTarget(state.snapshotPath, state.file, opened)) {
+        auto snapshot = std::make_unique<CompactVCDState>();
+        TemporaryTraceFile journal;
+        if (journal.open(state.snapshotPath, /*journal=*/true)) {
+          snapshot->journal.reset(std::exchange(journal.file, nullptr));
+          state.finalSnapshot = std::move(snapshot);
+        }
       }
     }
+    TALOS_RT_CATCH_ALL {
+      // Optional snapshot setup leaves the live writer usable.
+    }
+  } else
 #endif
+  {
+    state.file = std::fopen(output, "wb");
+    if (!state.file)
+      return TALOS_RT_IO_ERROR;
+    // The writer buffers whole records itself (kFlushThreshold).
+    std::setvbuf(state.file, nullptr, _IONBF, 0);
+    talos_rt_close_on_exec(state.file);
+    state.path = output;
+    if constexpr (std::is_same_v<State, VCDTraceState>) {
+      state.outputStatus = TALOS_RT_OK;
+      state.compact = std::make_unique<CompactVCDState>();
+#ifdef TALOS_POSIX_COMPACT_VCD
+      SnapshotTarget opened{};
+      if (!state.limitSet && getSnapshotTarget(state.path, state.file, opened)) {
+        // Keep replay anchored to the file opened before any DPI chdir.
+        std::unique_ptr<char, decltype(&std::free)> absolute(
+            ::realpath(output, nullptr), &std::free);
+        if (absolute)
+          state.path = absolute.get();
+        TemporaryTraceFile journal;
+        if (absolute && stillNamesSnapshotTarget(state.path, opened) &&
+            journal.open(state.path, true))
+          state.compact->journal.reset(std::exchange(journal.file, nullptr));
+      }
+#endif
+    }
   }
   state.writtenBytes = 0;
   state.limitReached = false;
@@ -2226,6 +2587,16 @@ talos_rt_status buildPlan(talos_rt_context *context, VCDTraceState &state) {
     state.compact->initialize(state.variables);
   else
     initializeFixedLayout(state);
+#ifdef TALOS_WINDOWS_COMPACT_VCD
+  withFinalSnapshot(state, [&](CompactVCDState &trace) {
+    if (state.variables.size() > UINT32_MAX / 2)
+      return false;
+    trace.collectingHeader = false;
+    trace.initialize(state.variables);
+    // Ranges of all-distinct shapes can never share a history.
+    return trace.groups.size() < trace.fields.size();
+  });
+#endif
   state.planBuilt = true;
   state.pendingInitial = true;
   finishLimit(state);
@@ -2256,6 +2627,14 @@ talos_rt_status emitSlot(talos_rt_context *context, VCDTraceState &state,
                             std::min<uint64_t>(64, v.width - low))
                  : 0;
   };
+  auto sameRange = [&](const TraceVariable &v, uint32_t peerIndex) {
+    const auto &peer = state.variables[peerIndex];
+    for (uint64_t low = 0; low < v.width; low += 64)
+      if (planeWord(v, low, false) != planeWord(peer, low, false) ||
+          planeWord(v, low, true) != planeWord(peer, low, true))
+        return false;
+    return true;
+  };
   auto recordWord = [&](const TraceVariable &v, uint64_t val, uint64_t unk) {
     state.compact->change(
         static_cast<uint32_t>(&v - state.variables.data()), val, unk,
@@ -2267,14 +2646,7 @@ talos_rt_status emitSlot(talos_rt_context *context, VCDTraceState &state,
     } else {
       state.compact->change(
           static_cast<uint32_t>(&v - state.variables.data()), 0, 0,
-          [&](const auto &g) {
-            const auto &peer = state.variables[g.first];
-            for (uint64_t i = 0; i < v.width; i += 64)
-              if (planeWord(v, i, false) != planeWord(peer, i, false) ||
-                  planeWord(v, i, true) != planeWord(peer, i, true))
-                return false;
-            return true;
-          });
+          [&](const auto &g) { return sameRange(v, g.first); });
     }
   };
   if (kind == FrameKind::Changes && state.pendingInitial)
@@ -2388,44 +2760,50 @@ talos_rt_status emitSlot(talos_rt_context *context, VCDTraceState &state,
   if (trace.touched.empty() && trace.changed.empty() &&
       kind == FrameKind::Changes)
     return TALOS_RT_OK;
+#ifdef TALOS_POSIX_COMPACT_VCD
   size_t oldNodes = trace.nodes.size();
-  trace.refine(
-      [&](uint32_t code) {
-        const auto &v = state.variables[code];
-        std::string key;
-        if (v.isEvent)
+#endif
+  auto refine = [&](CompactVCDState &selectedTrace) {
+    selectedTrace.refine(
+        [&](uint32_t code) {
+          const auto &v = state.variables[code];
+          std::string key;
+          if (v.isEvent)
+            return key;
+          for (uint64_t low = 0; low < v.width; low += 64) {
+            uint64_t val = planeWord(v, low, false);
+            uint64_t unk = planeWord(v, low, true);
+            key.append(reinterpret_cast<const char *>(&val), sizeof(val));
+            key.append(reinterpret_cast<const char *>(&unk), sizeof(unk));
+          }
           return key;
-        for (uint64_t low = 0; low < v.width; low += 64) {
-          uint64_t val = planeWord(v, low, false);
-          uint64_t unk = planeWord(v, low, true);
-          key.append(reinterpret_cast<const char *>(&val), sizeof(val));
-          key.append(reinterpret_cast<const char *>(&unk), sizeof(unk));
-        }
-        return key;
-      },
-      [&](uint32_t code, auto &group) {
-        const auto &v = state.variables[code];
-        if (v.isEvent) {
-          group.value = 1;
-          group.unknown = 0;
-        } else if (v.width <= 64) {
-          group.value = planeWord(v, 0, false);
-          group.unknown = planeWord(v, 0, true);
-        }
-      });
+        },
+        [&](uint32_t code, auto &group) {
+          const auto &v = state.variables[code];
+          if (v.isEvent) {
+            group.value = 1;
+            group.unknown = 0;
+          } else if (v.width <= 64) {
+            group.value = planeWord(v, 0, false);
+            group.unknown = planeWord(v, 0, true);
+          }
+        });
+  };
+  refine(trace);
   if (state.outputStatus != TALOS_RT_OK)
     return state.outputStatus;
-  bool ok = captureFrame(state, valuePlane, unknownPlane, time, kind);
-  trace.changed.clear();
+  bool ok = captureFrame(state, trace, valuePlane, unknownPlane, time, kind);
+#ifdef TALOS_POSIX_COMPACT_VCD
   const bool split = oldNodes != trace.nodes.size();
   const bool stableBeforeSplit = trace.samples - trace.lastSplit >= 128;
   if (split)
     trace.lastSplit = trace.samples;
+#endif
   if (ok && trace.published.spans.size() == trace.nodes.size() &&
       (!trace.journal || trace.samples > 1)) {
     size_t prior = state.buffer.size();
     uint64_t previousTime = state.emittedTime;
-    ok = renderFrame(state, trace.published, trace.frame.data() + 10,
+    ok = renderFrame(state, trace, trace.published, trace.frame.data() + 10,
                      trace.frame.size() - 10, state.buffer, previousTime,
                      !state.haveEmittedTime);
     if (state.limitSet &&
@@ -2440,6 +2818,7 @@ talos_rt_status emitSlot(talos_rt_context *context, VCDTraceState &state,
     if (!state.haveEmittedTime || state.buffer.size() >= kFlushThreshold ||
         trace.samples % 128 == 0)
       flushBuffer(state);
+#ifdef TALOS_POSIX_COMPACT_VCD
   } else if (ok &&
              (trace.samples == 1 || state.limitSet ||
               (split && stableBeforeSplit && trace.bytes < 1024 * 1024) ||
@@ -2456,7 +2835,33 @@ talos_rt_status emitSlot(talos_rt_context *context, VCDTraceState &state,
       initializeFixedLayout(state);
       return emitSlot(context, state, kind);
     }
+#endif
   }
+#ifdef TALOS_WINDOWS_COMPACT_VCD
+  if (ok && state.outputStatus == TALOS_RT_OK && !state.limitReached)
+    withFinalSnapshot(state, [&](CompactVCDState &snapshot) {
+      // Only journal changes once the fixed-ID writer has accepted the frame.
+      for (uint32_t code : trace.changed) {
+        const auto &v = state.variables[code];
+        const auto &record = trace.groups[trace.fields[code].group];
+        snapshot.change(code, record.value, record.unknown, [&](const auto &g) {
+          if (kind == FrameKind::Off || v.width <= 64)
+            return record.value == g.value && record.unknown == g.unknown;
+          return sameRange(v, g.first);
+        });
+      }
+      refine(snapshot);
+      // Distinct histories never merge, so no ID can be shared at close:
+      // drop the snapshot and its journal now.
+      if (snapshot.groups.size() == snapshot.fields.size())
+        return false;
+      bool captured =
+          captureFrame(state, snapshot, valuePlane, unknownPlane, time, kind);
+      snapshot.changed.clear();
+      return captured;
+    });
+#endif
+  trace.changed.clear();
   state.haveEmittedTime = true;
   state.emittedTime = time;
   if (kind == FrameKind::Initial)
@@ -3336,6 +3741,7 @@ extern "C" talos_rt_status talos_rt_v1_dump_limit(talos_rt_context *context,
     talos_rt_status status = ensureState(context, state);
     if (status != TALOS_RT_OK)
       return status;
+#ifdef TALOS_POSIX_COMPACT_VCD
     // Drain the existing samples in their compact representation before
     // applying the new maximum. A late limit must not expand the file simply
     // by assigning distinct identifiers to an already published history.
@@ -3351,6 +3757,7 @@ extern "C" talos_rt_status talos_rt_v1_dump_limit(talos_rt_context *context,
     } else if (!fixIdentifiers(*state)) {
       return TALOS_RT_IO_ERROR;
     }
+#endif
     state->limitSet = true;
     state->limitBytes = bytes;
     if (state->file && state->writtenBytes >= bytes)
@@ -3370,6 +3777,7 @@ extern "C" talos_rt_status talos_rt_v1_dump_flush(talos_rt_context *context) {
     VCDTraceState *state = traceState(context);
     if (!state)
       return TALOS_RT_OK;
+#ifdef TALOS_POSIX_COMPACT_VCD
     if (state->compact && state->compact->journal && state->limitSet) {
       // Assigning optional independent IDs could itself consume the
       // remaining byte budget. Flush the current representation instead.
@@ -3385,6 +3793,9 @@ extern "C" talos_rt_status talos_rt_v1_dump_flush(talos_rt_context *context) {
     } else if (!fixIdentifiers(*state)) {
       return TALOS_RT_IO_ERROR;
     }
+#endif
+    // Keep dumping after the current output is flushed (21.7.1.6,
+    // lrm-2023.txt:45219-45221).
     flushBuffer(*state);
     return state->outputStatus;
   }
