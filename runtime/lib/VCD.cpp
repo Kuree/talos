@@ -2980,9 +2980,11 @@ extern "C" talos_rt_status talos_rt_v1_dump_control(talos_rt_context *context,
     if (status != TALOS_RT_OK)
       return status;
     bool wanted = enabled != 0;
-    if (wanted == state->enabled)
-      return TALOS_RT_OK;
-    // Settle the slot under the previous mode before switching.
+    // IEEE 1800-2023 21.7.1.3 (lrm-2023.txt:45153-45155): every executed
+    // $dumpoff writes an x checkpoint and every $dumpon the current values.
+    // Unlike $dumpportsoff/$dumpportson (21.7.3.2, lrm-2023.txt:45812-45814),
+    // a repeated request is not ignored. Settle the slot under the previous
+    // mode before switching.
     status = emitSlot(context, *state);
     if (status != TALOS_RT_OK)
       return status;

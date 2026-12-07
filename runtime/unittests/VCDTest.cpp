@@ -1320,6 +1320,36 @@ TEST(VCD, DumpOffCheckpointsXAndDumpOnRepublishes) {
   EXPECT_NE(text.find("0" + clk, on), std::string::npos);
 }
 
+// IEEE 1800-2023 21.7.1.3 (lrm-2023.txt:45153-45155): each execution of
+// $dumpoff checkpoints x and each $dumpon the current value, even when the
+// dump is already in the requested state.
+TEST(VCD, RepeatedDumpOffAndDumpOnEachWriteACheckpoint) {
+  Fixture fixture;
+  ASSERT_EQ(fixture.create(), TALOS_RT_OK);
+  ASSERT_EQ(fixture.openDump(), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_dump_vars(fixture.context, 0, nullptr, 0), TALOS_RT_OK);
+  fixture.setBits(kClkBit, 1, 1, 0);
+  fixture.advanceTo(10);
+  ASSERT_EQ(talos_rt_v1_dump_control(fixture.context, 0), TALOS_RT_OK);
+  fixture.advanceTo(20);
+  ASSERT_EQ(talos_rt_v1_dump_control(fixture.context, 0), TALOS_RT_OK);
+  fixture.advanceTo(30);
+  fixture.setBits(kClkBit, 1, 0, 0);
+  ASSERT_EQ(talos_rt_v1_dump_control(fixture.context, 1), TALOS_RT_OK);
+  fixture.advanceTo(40);
+  ASSERT_EQ(talos_rt_v1_dump_control(fixture.context, 1), TALOS_RT_OK);
+  fixture.advanceTo(50);
+  std::string text = fixture.read();
+
+  std::string clk = identifierFor(text, "clk");
+  EXPECT_EQ(countOccurrences(text, "$dumpoff\n"), 2u);
+  EXPECT_EQ(countOccurrences(text, "$dumpon\n"), 2u);
+  EXPECT_NE(text.find("#20\n$dumpoff\n"), std::string::npos);
+  EXPECT_NE(text.find("#40\n$dumpon\n"), std::string::npos);
+  EXPECT_EQ(valueRecords(text, clk),
+            (std::vector<std::string>{"1", "x", "x", "0", "0"}));
+}
+
 TEST(VCD, DumpAllEmitsEverySelectedVariable) {
   Fixture fixture;
   ASSERT_EQ(fixture.create(), TALOS_RT_OK);
