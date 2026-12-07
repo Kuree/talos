@@ -1,0 +1,4 @@
+# RUN: talos --std=1800-2023 --vpi=off -O0 --execution-tier=bytecode %S/writemem-slice-bounds.sv -o %t
+# RUN: %t +OUT=%t | FileCheck %S/writemem-slice-bounds.sv
+# RUN: not --status=19 %t +OUT=%t +FINISH 2>&1 | FileCheck %S/writemem-slice-bounds.sv --check-prefix=BAD
+# RUN: not --status=19 %t +OUT=%t +SLICE +LOW=6 2>&1 | FileCheck %S/writemem-slice-bounds.sv --check-prefix=BAD

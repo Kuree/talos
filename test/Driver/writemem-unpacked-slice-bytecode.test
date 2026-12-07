@@ -1,0 +1,3 @@
+# RUN: talos --std=1800-2023 --vpi=off -O0 --execution-tier=bytecode %S/writemem-unpacked-slice.sv -o %t
+# RUN: %t +OUT=%t | FileCheck %S/writemem-unpacked-slice.sv --implicit-check-not=WARNING
+# RUN: not --status=19 %t +OUT=%t +BAD 2>&1 | FileCheck %S/writemem-unpacked-slice.sv --check-prefix=BAD

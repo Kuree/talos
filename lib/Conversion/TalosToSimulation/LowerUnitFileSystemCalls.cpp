@@ -193,16 +193,100 @@ UnitLowering::lowerFileSystemCall(semantic::SVCallExpressionOp op) {
           timeMultiplier, designTimePrecisionExponent());
     };
 
-    FailureOr<Value> memory = lowerExpression(actual, static_cast<bool>(array));
+    Operation *memorySource = actual;
+    Type storageType = *memoryType;
+    auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(actual);
+    SmallVector<Operation *> selection;
+    if (range && array) {
+      selection = getChildren(range);
+      if (selection.size() != 3)
+        return range.emitError("malformed memory slice"), failure();
+      memorySource = selection.front();
+      FailureOr<Type> sourceType = getNormalizedSemanticType(memorySource);
+      if (failed(sourceType))
+        return failure();
+      auto sourceArray = dyn_cast<sim::UnpackedArrayType>(*sourceType);
+      if (!sourceArray ||
+          sourceArray.getElementType() != array.getElementType())
+        return range.emitError("memory slice requires a fixed unpacked array"),
+               failure();
+      storageType = sourceArray;
+    }
+
+    FailureOr<Value> memory =
+        lowerExpression(memorySource, static_cast<bool>(array));
     if (failed(memory))
       return failure();
     if (array) {
       auto reference = dyn_cast<sim::RefType>((*memory).getType());
-      if (!reference || reference.getElementType() != *memoryType) {
+      if (!reference || reference.getElementType() != storageType) {
         emitError(getSemanticLocation(actual))
             << name << " fixed memory must be a readable unpacked array";
         return failure();
       }
+    }
+
+    Value sliceLow, sliceHigh, sliceInMemory;
+    if (!selection.empty()) {
+      // IEEE 1800-2023 21.4–21.5 (LRM 44535–44545, 44755–44763):
+      // explicit addresses refer to the selected slice's source indices.
+      // Evaluate the slice once and index its backing memory in the same
+      // loop that writes an unsliced array.
+      // Allow a sign bit for an unsigned 64-bit base and a carry or borrow
+      // when computing the other endpoint before narrowing the addresses.
+      auto boundType = builder.getIntegerType(i64.getWidth() + 2);
+      FailureOr<Value> first = lowerInteger(selection[1], boundType);
+      if (failed(first))
+        return failure();
+      Value low, high;
+      switch (range.getSelectionKind()) {
+      case semantic::SVRangeSelectionKind::Simple: {
+        FailureOr<Value> last = lowerInteger(selection[2], boundType);
+        if (failed(last))
+          return failure();
+        Value ascending = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::sle, *first, *last);
+        low = arith::SelectOp::create(builder, location, ascending, *first,
+                                      *last);
+        high = arith::SelectOp::create(builder, location, ascending, *last,
+                                       *first);
+        break;
+      }
+      case semantic::SVRangeSelectionKind::IndexedUp: {
+        low = *first;
+        Value span =
+            constant(boundType, sim::getAggregateNumElements(array) - 1);
+        high = arith::AddIOp::create(builder, location, low, span);
+        break;
+      }
+      case semantic::SVRangeSelectionKind::IndexedDown: {
+        high = *first;
+        Value span =
+            constant(boundType, sim::getAggregateNumElements(array) - 1);
+        low = arith::SubIOp::create(builder, location, high, span);
+        break;
+      }
+      }
+      auto source = cast<sim::UnpackedArrayType>(storageType);
+      auto extendAddress = [&](int64_t index) -> Value {
+        Value address = constant(i64, index);
+        return arith::ExtSIOp::create(builder, location, boundType, address);
+      };
+      Value minAddress =
+          extendAddress(std::min(source.getLeft(), source.getRight()));
+      Value maxAddress =
+          extendAddress(std::max(source.getLeft(), source.getRight()));
+      // A memory slice must resolve to readable elements of the source
+      // (LRM 44535–44545). Reject an invalid selection before opening the
+      // file or deriving any element references (LRM 9652–9657).
+      Value lowInSource = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::sge, low, minAddress);
+      Value highInSource = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::sle, high, maxAddress);
+      sliceInMemory =
+          arith::AndIOp::create(builder, location, lowInSource, highInSource);
+      sliceLow = arith::TruncIOp::create(builder, location, i64, low);
+      sliceHigh = arith::TruncIOp::create(builder, location, i64, high);
     }
 
     if (associative) {
@@ -388,12 +472,16 @@ UnitLowering::lowerFileSystemCall(semantic::SVCallExpressionOp op) {
       return arith::ConstantOp::create(builder, location, i64,
                                        builder.getI64IntegerAttr(value));
     };
-    Value low = indexConstant(array ? std::min(dimensions.front().getLeft(),
-                                               dimensions.front().getRight())
-                                    : 0);
+    Value low = sliceLow;
+    if (!low)
+      low = indexConstant(array ? std::min(dimensions.front().getLeft(),
+                                           dimensions.front().getRight())
+                                : 0);
     Value high;
     Value emptyDefault = constant(builder.getI1Type(), 0);
-    if (array)
+    if (sliceHigh)
+      high = sliceHigh;
+    else if (array)
       high = indexConstant(std::max(dimensions.front().getLeft(),
                                     dimensions.front().getRight()));
     else {
@@ -450,8 +538,13 @@ UnitLowering::lowerFileSystemCall(semantic::SVCallExpressionOp op) {
           builder, location, arith::CmpIPredicate::sle, value, high);
       return arith::AndIOp::create(builder, location, withinLow, withinHigh);
     };
-    Value validBounds = arith::AndIOp::create(
-        builder, location, withinMemory(*start), withinMemory(*finish));
+    Value startInMemory = withinMemory(*start);
+    Value finishInMemory = withinMemory(*finish);
+    Value validBounds =
+        arith::AndIOp::create(builder, location, startInMemory, finishInMemory);
+    if (sliceInMemory)
+      validBounds =
+          arith::AndIOp::create(builder, location, validBounds, sliceInMemory);
     validBounds =
         arith::OrIOp::create(builder, location, validBounds, emptyDefault);
 
