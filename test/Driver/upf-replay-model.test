@@ -1,0 +1,47 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/replay
+# RUN: %t/replay | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 5.8 and 6.57 (upf.txt:4514-4523,12510-12512): a name
+# relative to a model resolves independently in each of its instances.
+# CHECK: startup=111
+# CHECK-NEXT: lost=xxx
+# CHECK-NEXT: recovered=11x
+
+#--- design.sv
+module child;
+endmodule
+module replay_model(output logic value);
+  child nested();
+  initial begin : restart
+    value = value === 1'b1 ? 1'b0 : 1'b1;
+  end
+endmodule
+module ordinary(output logic value);
+  initial value = 1;
+endmodule
+module top;
+  import UPF::*;
+  wire a, b, c;
+  replay_model first(a), second(b);
+  ordinary third(c);
+  initial begin
+    void'(supply_on("/top/VDD", 0.9));
+    void'(supply_on("/top/VSS", 0.0));
+    #1 $display("startup=%b%b%b", a, b, c);
+    void'(supply_off("/top/VDD"));
+    #1 $display("lost=%b%b%b", a, b, c);
+    void'(supply_on("/top/VDD", 0.9));
+    #1 $display("recovered=%b%b%b", a, b, c);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_power_domain PD -elements {first second third} -supply {primary CORE}
+sim_replay_control -model replay_model -elements restart
+sim_replay_control -elements first/restart

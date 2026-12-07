@@ -72,6 +72,15 @@ def UPFGroupStateAttr : UPFAttr<"GroupState", "group_state"> {
 }
 def UPFGroupStateArrayAttr : TypedArrayAttrBase<UPFGroupStateAttr,
     "UPF power-state group rows">;
+def UPFReplaySelectorAttr : UPFAttr<"ReplaySelector", "replay_selector"> {
+  let summary = "an HDL instance or named initial block selected for replay";
+  let parameters = (ins OptionalParameter<"::mlir::StringAttr">:$instance,
+      OptionalParameter<"::mlir::StringAttr">:$process);
+  let assemblyFormat = "`<` struct(params) `>`";
+  let genVerifyDecl = 1;
+}
+def UPFReplaySelectorArrayAttr : TypedArrayAttrBase<UPFReplaySelectorAttr,
+    "UPF replay selection list">;
 def UPFRetentionElementAttr : UPFAttr<"RetentionElement", "retention_element"> {
   let summary = "resolved retention selector with precedence provenance (1801 5.7.3)";
   let parameters = (ins "::mlir::StringAttr":$path,

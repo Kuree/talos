@@ -1,7 +1,7 @@
 // CLAUSE: sim_replay_control
 // REQUIRES: upf
-// XFAIL: *
-// UPF execution failed: invalid command name "sim_replay_control"; the command is not implemented.
+// SINCE: 0.3.0
+// IEEE 1801-2018 6.57 (upf.txt:12471-12478,12487-12494) replays only selected initial blocks.
 // Pins: a marked initial block replays at power-up and restores its value; without the mark the variable stays corrupt (IEEE 1801-2018 6.57).
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/6.57/design.upf -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %t.exe

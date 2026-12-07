@@ -1,0 +1,56 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/replay
+# RUN: %t/replay | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 6.57 (upf.txt:12484-12494,12506-12518): only the specified
+# controller powers down. An excluded block, a descendant under
+# -transitive false, and an instance outside -domain keep their values.
+# CHECK: startup=1111
+# CHECK-NEXT: controller-off=1111
+# CHECK-NEXT: controller-on=2111
+
+#--- design.sv
+module helper(output logic [3:0] nested);
+  initial nested = nested === 4'd1 ? 4'd2 : 4'd1;
+endmodule
+module block_model(output logic [3:0] marked, plain, nested);
+  helper child(nested);
+  initial begin : restart
+    marked = marked === 4'd1 ? 4'd2 : 4'd1;
+  end
+  initial begin : once
+    plain = plain === 4'd1 ? 4'd2 : 4'd1;
+  end
+endmodule
+module controller;
+endmodule
+module top;
+  import UPF::*;
+  wire [3:0] marked, plain, nested, outside;
+  block_model dut(marked, plain, nested);
+  controller ctrl();
+  helper external(outside);
+  initial begin
+    void'(supply_on("/top/VDD", 0.9));
+    void'(supply_on("/top/VCTRL", 0.9));
+    void'(supply_on("/top/VSS", 0.0));
+    #1 $display("startup=%0d%0d%0d%0d", marked, plain, nested, outside);
+    void'(supply_off("/top/VCTRL"));
+    #1 $display("controller-off=%0d%0d%0d%0d", marked, plain, nested, outside);
+    void'(supply_on("/top/VCTRL", 0.9));
+    #1 $display("controller-on=%0d%0d%0d%0d", marked, plain, nested, outside);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VCTRL
+create_supply_net VSS
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_supply_set CONTROL -function {power VCTRL} -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary CORE}
+create_power_domain CP -elements ctrl -supply {primary CONTROL}
+sim_replay_control -elements {dut external} -domain PD -controlling_domain CP \
+    -exclude_elements dut/once -transitive false

@@ -1,0 +1,36 @@
+// RUN: %split-file %s %t
+// RUN: talos-opt %t/valid.mlir | talos-opt | FileCheck %s
+// RUN: talos-opt --split-input-file --verify-diagnostics %t/invalid.mlir
+// IEEE 1801-2018 6.57 (upf.txt:12484-12494,12514-12518): a labelled initial
+// block and controller remain distinct typed selections.
+// CHECK: upf.replay
+// CHECK-SAME: controller = @PD
+// CHECK-SAME: elements = [#upf.replay_selector<process = "top.dut.start">]
+// CHECK-SAME: excluded = [#upf.replay_selector<instance = "top.dut.skip">]
+// CHECK-SAME: transitive = false
+
+//--- valid.mlir
+module {
+  upf.supply @p names ["/top/VDD"] writable = true
+  upf.domain @PD elements ["top.dut"] power @p on []
+  upf.replay <{elements = [#upf.replay_selector<process = "top.dut.start">],
+               excluded = [#upf.replay_selector<instance = "top.dut.skip">],
+               controller = @PD, transitive = false}>
+}
+
+//--- invalid.mlir
+// expected-error @+1 {{replay selector requires one HDL instance or process path}}
+#bad = #upf.replay_selector<>
+// -----
+// expected-error @+1 {{replay selector requires one HDL instance or process path}}
+#bad = #upf.replay_selector<instance = "top.dut", process = "top.dut.start">
+// -----
+module {
+  // expected-error @+1 {{requires replay elements or a selection domain}}
+  upf.replay <{excluded = []}>
+}
+// -----
+module {
+  // expected-error @+1 {{references an unknown physical controlling domain}}
+  upf.replay <{elements = [], excluded = [], controller = @unknown}>
+}

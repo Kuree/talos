@@ -545,6 +545,37 @@ PowerStateAttr::verify(llvm::function_ref<mlir::InFlightDiagnostic()> error,
   return mlir::success();
 }
 mlir::LogicalResult
+ReplaySelectorAttr::verify(llvm::function_ref<mlir::InFlightDiagnostic()> error,
+                           mlir::StringAttr instance,
+                           mlir::StringAttr process) {
+  if (bool(instance) == bool(process) ||
+      (instance && instance.getValue().empty()) ||
+      (process && process.getValue().empty()))
+    return error()
+           << "replay selector requires one HDL instance or process path";
+  return mlir::success();
+}
+
+mlir::LogicalResult UPFReplayOp::verify() {
+  if (!mlir::isa<mlir::ModuleOp>((*this)->getParentOp()))
+    return emitOpError("requires a module-level replay declaration");
+  if (!getElementsAttr() && !getDomainAttr())
+    return emitOpError("requires replay elements or a selection domain");
+  return mlir::success();
+}
+
+mlir::LogicalResult
+UPFReplayOp::verifySymbolUses(mlir::SymbolTableCollection &symbols) {
+  if (auto domain = getDomainAttr();
+      domain && !symbols.lookupNearestSymbolFrom<UPFDomainOp>(*this, domain))
+    return emitOpError("references an unknown physical selection domain");
+  if (auto domain = getControllerAttr();
+      domain && !symbols.lookupNearestSymbolFrom<UPFDomainOp>(*this, domain))
+    return emitOpError("references an unknown physical controlling domain");
+  return mlir::success();
+}
+
+mlir::LogicalResult
 StateReferenceAttr::verify(llvm::function_ref<mlir::InFlightDiagnostic()> error,
                            mlir::FlatSymbolRefAttr object,
                            mlir::StringAttr state) {

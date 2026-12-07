@@ -18,8 +18,8 @@
     "cell_tcl_commands": 6,
     "query_tcl_commands": 5,
     "total_tcl_commands": 68,
-    "registered_tcl_commands": 26,
-    "unregistered_tcl_commands": 42,
+    "registered_tcl_commands": 27,
+    "unregistered_tcl_commands": 41,
     "enumerated_hdl_functions": 25,
     "available_hdl_functions": 11,
     "unavailable_hdl_functions": 14
@@ -738,8 +738,10 @@
     {
       "clause": "6.57",
       "command": "sim_replay_control",
-      "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
+      "status": "partial",
+      "accepted_options": ["-elements", "-exclude_elements", "-model", "-domain", "-controlling_domain", "-transitive"],
+      "limits": "Replays selected initial blocks on the controlling physical domain's published recovery after time zero. A replay is cancelled when the target's owning domain corrupts, while original initialization remains independent. Supports scoped instances, labelled initial blocks, model-relative selections and exclusions. Initial blocks with captured activation-local values are diagnosed. Composite controlling domains and bind_checker objects are not supported.",
+      "implementation": ["lib/UPF/Execute.cpp", "lib/UPF/Replay.cpp", "lib/UPF/Elaborate.cpp"],
       "workstream": "state_and_policy"
     },
     {
@@ -1111,7 +1113,7 @@
         "Domain/model/instance states and hierarchical state refinements",
         "Power-state references and temporal terms in logic expressions, power expressions, refined power-state transitions and legacy PSTs",
         "Activity/change-dependent corruption simstates and custom simstate behaviors",
-        "Assertion/corruption/replay controls",
+        "Assertion and corruption controls, and replay for nonphysical controlling domains or activation-local captures",
         "General predicate consistency/satisfiability beyond existing bounded structural analysis",
         "Exact published loss and pending clock qualification cover ordinary packed roots without owned drivers. External directed-edge writes and synchronous helper contexts now preserve independent source/target issue and due epochs. Resolved-driver exact loss, external level restoration, blocking timed writes and opaque/indirect producers remain incomplete. Master RTC/retention policy remains exact for admitted retained registers.",
         "Force/procedural-assign/release of snapshot-owned ordinary roots remains diagnosed pending mask-aware loss updates. External level/timed/opaque writers, mixed physical reference roots, mutable driver-owning source lifetimes and caller interruption/noninterference for power-control helpers remain incomplete."

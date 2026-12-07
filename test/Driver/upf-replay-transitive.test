@@ -1,0 +1,41 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/replay
+# RUN: %t/replay | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 6.57 (upf.txt:12461-12464,12487-12494): instance
+# selection reaches descendant initial blocks with -transitive TRUE.
+# CHECK: startup=11
+# CHECK-NEXT: lost=xx
+# CHECK-NEXT: recovered=11
+
+#--- design.sv
+module inner(output logic q);
+  initial q = 1;
+endmodule
+module outer(output logic q, output wire nested);
+  inner child(nested);
+  initial q = 1;
+endmodule
+module top;
+  import UPF::*;
+  wire q, nested;
+  outer dut(q, nested);
+  initial begin
+    void'(supply_on("/top/VDD", 0.9));
+    void'(supply_on("/top/VSS", 0.0));
+    #1 $display("startup=%b%b", q, nested);
+    void'(supply_off("/top/VDD"));
+    #1 $display("lost=%b%b", q, nested);
+    void'(supply_on("/top/VDD", 0.9));
+    #1 $display("recovered=%b%b", q, nested);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary CORE}
+sim_replay_control -elements dut -transitive TRUE

@@ -18,6 +18,7 @@
 #include "llvm/ADT/IntEqClasses.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
@@ -151,6 +152,13 @@ struct StateTransition {
   std::vector<std::pair<std::string, std::string>> paired;
   bool illegal = false;
 };
+struct ReplayDeclaration {
+  Location location;
+  ArrayAttr elements, excluded;
+  FlatSymbolRefAttr domain, controller;
+  bool transitive;
+  StringAttr model;
+};
 struct StateGroup {
   std::string scope;
   Location location;
@@ -196,6 +204,7 @@ struct Session {
   std::vector<SupplyCorrelationDeclaration> supplyCorrelations;
   std::map<std::string, TransitionCatalog> transitionCatalogs;
   std::map<std::string, StateGroup> stateGroups;
+  SmallVector<ReplayDeclaration> replayDeclarations;
   size_t supplyEquivalenceCost = 0;
   std::vector<CompositeStrategyEdit> compositeStrategies;
   size_t compositeStrategyCost = 0;
@@ -1781,6 +1790,170 @@ struct Session {
     Tcl_ResetResult(interp);
     return TCL_OK;
   }
+  FailureOr<ArrayAttr> replaySelectors(Tcl_Obj *value) {
+    if (!value)
+      return ArrayAttr{};
+    std::vector<std::string> names;
+    if (!list(value, names))
+      return failure();
+    llvm::SetVector<Attribute> selectors;
+    auto *context = module.getContext();
+    for (StringRef name : names) {
+      auto path = queries.resolve(name, scope, top);
+      if (auto op = dyn_cast_or_null<slangir::ProceduralBlockSymbolOp>(
+              queries.process(path))) {
+        if (op.getProcedureKind() != slangir::ProceduralBlockKind::Initial) {
+          error("replay selector is not an initial block: " + name);
+          return failure();
+        }
+        auto owner = op->getAttrOfType<StringAttr>("hierarchical_name");
+        if (!accessScope(owner.getValue()))
+          return failure();
+        selectors.insert(upf::ReplaySelectorAttr::get(
+            context, {}, StringAttr::get(context, path)));
+        continue;
+      }
+      path = object(name);
+      if (path.empty() || !isa<slangir::InstanceSymbolOp>(objects.at(path))) {
+        error("replay selector is not an instance or named initial block: " +
+              name);
+        return failure();
+      }
+      selectors.insert(upf::ReplaySelectorAttr::get(
+          context, StringAttr::get(context, path), {}));
+    }
+    return ArrayAttr::get(context, selectors.getArrayRef());
+  }
+
+  FailureOr<FlatSymbolRefAttr> replayDomain(Tcl_Obj *value) {
+    if (!value)
+      return FlatSymbolRefAttr{};
+    StringRef name = Tcl_GetString(value);
+    std::string path = key(name);
+    auto found = domains.find(path);
+    if (found == domains.end() || found->second.composite) {
+      error("replay requires a known physical power domain: " + name);
+      return failure();
+    }
+    if (!accessScope(found->second.scope))
+      return failure();
+    return FlatSymbolRefAttr::get(module.getContext(), path);
+  }
+
+  FailureOr<SmallVector<std::string>> replayModelInstances(StringRef name) {
+    llvm::StringSet<> definitions;
+    module.walk([&](slangir::DefinitionSymbolOp record) {
+      StringAttr identity =
+          record->getAttrOfType<StringAttr>("hierarchical_name");
+      StringAttr declared = record->getAttrOfType<StringAttr>("name");
+      if (identity && ((declared && declared.getValue() == name) ||
+                       identity.getValue() == name))
+        definitions.insert(identity.getValue());
+    });
+    if (definitions.size() != 1) {
+      error("unknown or ambiguous replay model: " + name);
+      return failure();
+    }
+    StringRef identity = definitions.begin()->getKey();
+    // IEEE 1801-2018 5.8 (upf.txt:4514-4523): a command within the model
+    // applies to its instances. Outside the model, restrict it to the
+    // design context above leaf boundaries.
+    bool inside = model(scope) == identity;
+    SmallVector<std::string> instances;
+    for (auto &[path, op] : objects) {
+      if (!isa<slangir::InstanceSymbolOp>(op) || model(path) != identity)
+        continue;
+      if (!inside && (!upf::isWithinPath(path, top) || attributes->leaf(path) ||
+                      !attributes->boundary(path, top, true).empty()))
+        continue;
+      instances.push_back(path);
+    }
+    return instances;
+  }
+
+  int replayControl(Tcl_Size objc, Tcl_Obj *const objv[]) {
+    Options opts;
+    bool transitive = true;
+    for (Tcl_Size index = 1; index < objc; ++index) {
+      StringRef name = Tcl_GetString(objv[index]);
+      if (name == "-transitive") {
+        if (!opts.try_emplace(name.str(), nullptr).second)
+          return error("duplicate UPF option " + name);
+        if (index + 1 < objc &&
+            !StringRef(Tcl_GetString(objv[index + 1])).starts_with('-')) {
+          int flag;
+          if (Tcl_GetBooleanFromObj(interp, objv[++index], &flag) != TCL_OK)
+            return TCL_ERROR;
+          transitive = flag;
+        }
+        continue;
+      }
+      if (name != "-elements" && name != "-exclude_elements" &&
+          name != "-model" && name != "-domain" &&
+          name != "-controlling_domain")
+        return error("unsupported sim_replay_control option: " + name);
+      if (++index == objc)
+        return error("missing value for " + name);
+      if (!opts.try_emplace(name.str(), objv[index]).second)
+        return error("duplicate UPF option " + name);
+    }
+    if (!opts.count("-elements") && !opts.count("-domain") &&
+        !opts.count("-model"))
+      return error("sim_replay_control requires -elements, -domain or -model");
+    auto find = [&](const char *name) -> Tcl_Obj * {
+      auto entry = opts.find(name);
+      return entry == opts.end() ? nullptr : entry->second;
+    };
+    auto location = declarationLocation();
+    auto *context = module.getContext();
+    StringAttr modelName;
+    SmallVector<std::string> instances{scope};
+    if (auto model = find("-model")) {
+      StringRef name = Tcl_GetString(model);
+      modelName = StringAttr::get(context, name);
+      auto matched = replayModelInstances(name);
+      if (failed(matched))
+        return TCL_ERROR;
+      instances = std::move(*matched);
+    }
+    std::string previousScope = scope, previousTop = top;
+    auto restore = llvm::scope_exit([&] {
+      scope = previousScope;
+      top = previousTop;
+    });
+    SmallVector<ReplayDeclaration> pending;
+    for (auto &instance : instances) {
+      // IEEE 1801-2018 6.57 (upf.txt:12506-12512): model-specific
+      // arguments resolve from the model instance's topmost scope.
+      if (modelName)
+        scope = top = instance;
+      auto elements = replaySelectors(find("-elements"));
+      if (failed(elements))
+        return TCL_ERROR;
+      auto excluded = replaySelectors(find("-exclude_elements"));
+      if (failed(excluded))
+        return TCL_ERROR;
+      auto domain = replayDomain(find("-domain"));
+      if (failed(domain))
+        return TCL_ERROR;
+      auto controller = replayDomain(find("-controlling_domain"));
+      if (failed(controller))
+        return TCL_ERROR;
+      if (modelName && !*elements) {
+        auto target = upf::ReplaySelectorAttr::get(
+            context, StringAttr::get(context, instance), {});
+        *elements = ArrayAttr::get(context, {target});
+      }
+      if (!*excluded)
+        *excluded = ArrayAttr::get(context, {});
+      pending.push_back({location, *elements, *excluded, *domain, *controller,
+                         transitive, modelName});
+    }
+    replayDeclarations.append(pending);
+    Tcl_ResetResult(interp);
+    return TCL_OK;
+  }
+
   int run(StringRef command, Tcl_Size objc, Tcl_Obj *const objv[]) {
     Options opts;
     // IEEE 1801-2018 5.11: command failures are Tcl errors, so catch/proc
@@ -1933,6 +2106,8 @@ struct Session {
     if (top.empty())
       return error(
           "UPF requires a unique elaborated design top; select one with --top");
+    if (command == "sim_replay_control")
+      return replayControl(objc, objv);
     if (command == "find_objects")
       return queries.find(interp, objc, objv, scope, top, supplyPortInfo,
                           *attributes);
@@ -3290,6 +3465,7 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
                            "set_variation",
                            "set_correlated",
                            "create_power_state_group",
+                           "sim_replay_control",
                            "add_power_state",
                            "add_state_transition",
                            "set_partial_on_translation",
@@ -3986,6 +4162,11 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
                              builder.getArrayAttr(names), root.writable,
                              initial, anonymousRoots.count(id));
   }
+  for (auto &declaration : session.replayDeclarations)
+    upf::UPFReplayOp::create(builder, declaration.location,
+                             declaration.elements, declaration.excluded,
+                             declaration.domain, declaration.controller,
+                             declaration.transitive, declaration.model);
   for (auto &[name, group] : session.stateGroups) {
     SmallVector<Attribute> states;
     for (auto &[stateName, state] : group.states)

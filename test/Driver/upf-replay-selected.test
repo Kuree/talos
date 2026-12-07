@@ -1,0 +1,63 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/replay
+# RUN: %t/replay | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 6.57 (upf.txt:12471-12478,12484-12494): only the selected
+# initial procedure re-executes on each recovery after time zero.
+# CHECK: enter t=0 count=1 local=1 before=xx
+# CHECK-NEXT: startup=011
+# CHECK-NEXT: lost=xxx
+# CHECK-NEXT: enter t=2 count=2 local=1 before=xx
+# CHECK-NEXT: recovered=01x
+# CHECK-NEXT: unchanged count=2 values=01x
+# CHECK-NEXT: lost-again=xxx
+# CHECK-NEXT: enter t=5 count=3 local=1 before=xx
+# CHECK-NEXT: recovered-again=01x
+# CHECK-NOT: enter
+
+#--- design.sv
+`timescale 1ns/1ns
+module leaf(output logic [1:0] marked, output logic plain);
+  initial begin : restart
+    automatic int local_count = 0;
+    local_count++;
+    top.replay_count++;
+    $display("enter t=%0d count=%0d local=%0d before=%b", $time,
+             top.replay_count, local_count, marked);
+    marked = marked === 2'd1 ? 2'd2 : 2'd1;
+  end
+  initial begin : once
+    plain = 1;
+  end
+endmodule
+module top;
+  import UPF::*;
+  int replay_count = 0;
+  wire [1:0] marked;
+  wire plain;
+  leaf dut(marked, plain);
+  initial begin
+    void'(supply_on("/top/VDD", 0.9));
+    void'(supply_on("/top/VSS", 0.0));
+    #1 $display("startup=%b%b", marked, plain);
+    void'(supply_off("/top/VDD"));
+    #1 $display("lost=%b%b", marked, plain);
+    void'(supply_on("/top/VDD", 0.9));
+    #1 $display("recovered=%b%b", marked, plain);
+    void'(supply_on("/top/VDD", 0.95));
+    #1 $display("unchanged count=%0d values=%b%b", replay_count, marked, plain);
+    void'(supply_off("/top/VDD"));
+    #1 $display("lost-again=%b%b", marked, plain);
+    void'(supply_on("/top/VDD", 0.9));
+    #1 $display("recovered-again=%b%b", marked, plain);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary CORE}
+sim_replay_control -elements {dut/restart}

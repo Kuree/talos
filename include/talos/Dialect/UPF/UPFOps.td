@@ -38,6 +38,23 @@ def UPFSetPowerStateOp : Op<UPFDialect, "set_power_state", [
   let results = (outs I1:$success);
   let assemblyFormat = "$execution_context $object `state` $state attr-dict";
 }
+def UPFReplayOp : Op<UPFDialect, "replay", [
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
+  let summary = "selection and controlling domain for initial-block replay";
+  let description = [{
+    Scoped source selectors are evaluated against the resolved HDL instances
+    and physical power-domain extents. A controller is optional and defaults
+    to the owning domain of each selected executable initial block.
+  }];
+  let arguments = (ins OptionalAttr<UPFReplaySelectorArrayAttr>:$elements,
+      UPFReplaySelectorArrayAttr:$excluded,
+      OptionalAttr<FlatSymbolRefAttr>:$domain,
+      OptionalAttr<FlatSymbolRefAttr>:$controller,
+      DefaultValuedAttr<BoolAttr, "true">:$transitive,
+      OptionalAttr<StrAttr>:$model);
+  let assemblyFormat = "prop-dict attr-dict";
+  let hasVerifier = 1;
+}
 def UPFStateGroupOp : Op<UPFDialect, "state_group", [Symbol,
     DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
   let summary = "scoped catalog of joint power states (IEEE 1801 6.21)";

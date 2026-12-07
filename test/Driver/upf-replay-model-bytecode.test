@@ -1,0 +1,4 @@
+# REQUIRES: upf
+# RUN: %split-file %S/upf-replay-model.test %t
+# RUN: %talos --top=top --upf %t/design.upf -O0 --execution-tier=bytecode %t/design.sv -o %t/replay
+# RUN: %t/replay | FileCheck %S/upf-replay-model.test --match-full-lines

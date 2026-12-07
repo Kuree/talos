@@ -1,0 +1,39 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: not %talos --top=top --upf %t/invalid.upf -emit-talos %t/design.sv -o %t/invalid.mlir 2>&1 | FileCheck %s --check-prefix=INVALID
+# RUN: not %talos --top=top --upf %t/unowned.upf -emit-sim %t/design.sv -o %t/unowned.mlir 2>&1 | FileCheck %s --check-prefix=UNOWNED
+# RUN: not %talos --top=top --upf %t/overlap.upf -emit-sim %t/design.sv -o %t/overlap.mlir 2>&1 | FileCheck %s --check-prefix=OVERLAP
+
+# IEEE 1801-2018 6.57 (upf.txt:12487-12494,12514-12525): explicit block
+# selectors are initial blocks, whose default controller is their own domain.
+# INVALID: replay selector is not an initial block: dut/repeat_forever
+# UNOWNED: selected initial block has no controlling domain: top.dut
+# OVERLAP: replay model and explicit instance selections overlap in top.dut
+
+#--- design.sv
+module child;
+endmodule
+module leaf;
+  child nested();
+  initial begin : once
+    $display("startup");
+  end
+  always begin : repeat_forever
+    #1;
+  end
+endmodule
+module top;
+  leaf dut();
+endmodule
+
+#--- invalid.upf
+sim_replay_control -elements dut/repeat_forever
+
+#--- unowned.upf
+sim_replay_control -elements dut/once
+
+#--- overlap.upf
+create_supply_set CORE
+create_power_domain PD -elements dut -supply {primary CORE}
+sim_replay_control -model leaf -elements once
+sim_replay_control -elements dut

@@ -9,6 +9,7 @@
 #include "PowerStateGroup.h"
 #include "PublicationCallback.h"
 #include "ReferenceWindow.h"
+#include "Replay.h"
 #include "Retention.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -1353,6 +1354,131 @@ struct Lowering {
     }
     return success();
   }
+  LogicalResult monitorReplay(upf::UPFDomainOp controller,
+                              upf::UPFDomainOp owner, unsigned ordinal,
+                              ArrayRef<sim::SimSpawnOp> initialBlocks) {
+    Location loc = controller.getLoc();
+    auto publishedPolicy = [&](upf::UPFDomainOp domain,
+                               std::optional<PowerCondition> &local) {
+      auto &condition =
+          local.emplace(domain, descriptors, supplies, stateControls);
+      if (domain.getAnonymousParentAttr())
+        if (auto source = computed.find(condition.power.id);
+            source != computed.end())
+          return source->second.get();
+      return &condition;
+    };
+    std::optional<PowerCondition> controllerCondition, ownerCondition;
+    const PowerCondition *controllerPolicy =
+        publishedPolicy(controller, controllerCondition);
+    const PowerCondition *ownerPolicy = nullptr;
+    if (owner)
+      ownerPolicy = owner == controller
+                        ? controllerPolicy
+                        : publishedPolicy(owner, ownerCondition);
+    std::string name = (Twine("__upf_replay.") + controller.getSymName() + "." +
+                        Twine(ordinal))
+                           .str();
+    auto previous = storage(loc, name + ".normal", builder.getI1Type());
+    std::optional<Descriptor> previousOwner;
+    if (ownerPolicy && ownerPolicy != controllerPolicy)
+      previousOwner = storage(loc, name + ".owner_normal", builder.getI1Type());
+    auto contextType = sim::ContextType::get(builder.getContext());
+    auto monitor = function(loc, name, {contextType}, sim::EntryKind::Always);
+    sim::mark<sim::metadata::PowerMonitor>(monitor);
+    auto &entry = monitor.getBody().front();
+    auto *evaluate = new Block, *replay = new Block, *wait = new Block;
+    monitor.getBody().push_back(evaluate);
+    monitor.getBody().push_back(replay);
+    monitor.getBody().push_back(wait);
+    builder.setInsertionPointToEnd(&entry);
+    Value context = entry.getArgument(0);
+    Value history = handle(builder, loc, context, previous);
+    Value ownerHistory;
+    if (previousOwner)
+      ownerHistory = handle(builder, loc, context, *previousOwner);
+    cf::BranchOp::create(builder, loc, evaluate);
+    builder.setInsertionPointToEnd(evaluate);
+    Value normal = controllerPolicy->normal(builder, loc, context, false);
+    Value wasNormal = load(builder, loc, history);
+    store(builder, loc, history, normal);
+    Value ownerNormal = normal, ownerWasNormal = wasNormal;
+    if (ownerHistory) {
+      ownerNormal = ownerPolicy->normal(builder, loc, context, false);
+      ownerWasNormal = load(builder, loc, ownerHistory);
+      store(builder, loc, ownerHistory, ownerNormal);
+    }
+    Value one = arith::ConstantIntOp::create(builder, loc, 1, 1);
+    Value wasCorrupt = arith::XOrIOp::create(builder, loc, wasNormal, one);
+    Value recovery = arith::AndIOp::create(builder, loc, normal, wasCorrupt);
+    if (ownerPolicy) {
+      Value ownerCorrupt =
+          arith::XOrIOp::create(builder, loc, ownerNormal, one);
+      Value falling =
+          arith::AndIOp::create(builder, loc, ownerWasNormal, ownerCorrupt);
+      auto *cancel = new Block, *continueEvaluation = new Block;
+      monitor.getBody().push_back(cancel);
+      monitor.getBody().push_back(continueEvaluation);
+      cf::CondBranchOp::create(builder, loc, falling, cancel,
+                               continueEvaluation);
+      builder.setInsertionPointToEnd(cancel);
+      // IEEE 1801-2018 6.57 does not define the lifetime of a replay still
+      // active at the next power loss. Talos applies the scheduled-event
+      // cancellation rule in 9.5.3 (upf.txt:14505-14509) to replay children.
+      // Original HDL initialization is exempt under 9.2.1 (14131-14136)
+      // and runs under the design root, outside this process tree.
+      sim::SimDisableChildrenOp::create(builder, loc);
+      cf::BranchOp::create(builder, loc, wait);
+      builder.setInsertionPointToEnd(continueEvaluation);
+      // A separate controller may recover while the target is corrupt.
+      // Its replay event has no effect on a domain disabled by 9.5.3.
+      if (ownerHistory)
+        recovery = arith::AndIOp::create(builder, loc, recovery, ownerNormal);
+    }
+    // IEEE 1801-2018 6.57 and 9.6.7 (upf.txt:12471-12478,12514-12518,
+    // 14647-14650): after the NORMAL publication releases corruption, the
+    // monitor queues the fresh activation in Active. Ordinary storage still
+    // contains its corrupt value until a process writes it. Isolation
+    // remains in effect until its own control releases the port.
+    Value now =
+        sim::SimTimeNowOp::create(builder, loc, builder.getI64Type(), context);
+    Value zero = arith::ConstantIntOp::create(builder, loc, 0, 64);
+    Value afterStartup = arith::CmpIOp::create(
+        builder, loc, arith::CmpIPredicate::ne, now, zero);
+    Value shouldReplay =
+        arith::AndIOp::create(builder, loc, recovery, afterStartup);
+    cf::CondBranchOp::create(builder, loc, shouldReplay, replay, wait);
+    builder.setInsertionPointToEnd(replay);
+    for (auto initial : initialBlocks)
+      if (failed(replayInitial(builder, loc, context, root, initial)))
+        return failure();
+    cf::BranchOp::create(builder, loc, wait);
+    builder.setInsertionPointToEnd(wait);
+    SmallVector<Value> watched;
+    std::set<std::tuple<uint64_t, bool, bool>> seen;
+    auto watch = [&](Descriptor cell) {
+      if (seen.emplace(cell.id, cell.net, cell.driver).second)
+        watched.push_back(handle(builder, loc, context, cell));
+    };
+    auto watchPolicy = [&](const PowerCondition &policy) {
+      watch(policy.power);
+      if (policy.ground)
+        watch(*policy.ground);
+      for (auto input : policy.required)
+        watch(input);
+      for (auto input : policy.policyInputs)
+        watch(input);
+    };
+    watchPolicy(*controllerPolicy);
+    if (ownerHistory)
+      watchPolicy(*ownerPolicy);
+    sim::SimSuspendAnyOp::create(
+        builder, loc, watched,
+        builder.getDenseI32ArrayAttr(SmallVector<int32_t>(watched.size(), 0)),
+        schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, evaluate);
+    spawnPowerStateMonitor(loc, monitor);
+    return success();
+  }
   LogicalResult validateSupplySetControls(ArrayRef<upf::UPFSupplySetOp> sets) {
     for (auto set : sets)
       for (auto token : getSupplySetControlReferences(set)) {
@@ -2693,6 +2819,8 @@ struct ElaborateUPFPass
         getOperation().getOps<upf::UPFSupplySetOp>());
     SmallVector<upf::UPFStateGroupOp> groups(
         getOperation().getOps<upf::UPFStateGroupOp>());
+    SmallVector<upf::UPFReplayOp> replays(
+        getOperation().getOps<upf::UPFReplayOp>());
     SmallVector<upf::UPFCompositeDomainOp> composites(
         getOperation().getOps<upf::UPFCompositeDomainOp>());
     SmallVector<upf::UPFHierarchyOp> hierarchies(
@@ -2714,10 +2842,11 @@ struct ElaborateUPFPass
                       upf::UPFPortBindingOp, upf::UPFPortValueOp>(op);
     });
     if (domains.empty() && composites.empty() && supplies.empty() &&
-        sets.empty() && groups.empty() && equivalences.empty() &&
-        hierarchies.empty() && retentionElements.empty() &&
-        modelAttributes.empty() && designAttributes.empty() &&
-        portAttributes.empty() && contexts.empty() && !accesses) {
+        sets.empty() && groups.empty() && replays.empty() &&
+        equivalences.empty() && hierarchies.empty() &&
+        retentionElements.empty() && modelAttributes.empty() &&
+        designAttributes.empty() && portAttributes.empty() &&
+        contexts.empty() && !accesses) {
       getOperation()->removeAttr(upf::partialOnTranslationName);
       return;
     }
@@ -2823,6 +2952,24 @@ struct ElaborateUPFPass
       signalPassFailure();
       return;
     }
+    // Replay resolves controlling policies and startup actors while the
+    // physical domain operations still exist. apply() consumes those ops.
+    auto replayPlans =
+        planReplays(lowering.design, lowering.root, replays, domains);
+    if (failed(replayPlans)) {
+      signalPassFailure();
+      return;
+    }
+    for (auto [ordinal, entry] : llvm::enumerate(*replayPlans))
+      if (failed(lowering.monitorReplay(
+              cast<upf::UPFDomainOp>(entry.first.first),
+              dyn_cast_or_null<upf::UPFDomainOp>(entry.first.second), ordinal,
+              entry.second))) {
+        signalPassFailure();
+        return;
+      }
+    for (auto replay : replays)
+      replay.erase();
     for (auto domain : domains)
       if (failed(lowering.apply(domain))) {
         signalPassFailure();

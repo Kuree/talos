@@ -1,0 +1,52 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/replay
+# RUN: %t/replay | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 6.57 and 9.5.3 (upf.txt:12471-12478,14500-14508):
+# loss cancels a pending replay. The HDL startup block remains unaffected
+# by the loss under 9.2.1 (14131-14136).
+# CHECK: begin t=0 n=1
+# CHECK-NEXT: begin t=2 n=2
+# CHECK-NEXT: end t=5 n=1
+# CHECK-NEXT: begin t=6 n=3
+# CHECK-NEXT: end t=11 n=3
+# CHECK-NEXT: count=3 outside=1
+# CHECK-NOT: end t=7 n=2
+
+#--- design.sv
+`timescale 1ns/1ns
+module cell_model;
+  initial begin : timed
+    automatic int invocation = ++top.invocations;
+    $display("begin t=%0d n=%0d", $time, invocation);
+    #5;
+    $display("end t=%0d n=%0d", $time, invocation);
+  end
+endmodule
+module outside_model;
+  initial top.outside_invocations++;
+endmodule
+module top;
+  import UPF::*;
+  int invocations = 0, outside_invocations = 0;
+  cell_model dut();
+  outside_model unrelated();
+  initial begin
+    void'(supply_on("/top/VDD", 0.9));
+    void'(supply_on("/top/VSS", 0.0));
+    #1 void'(supply_off("/top/VDD"));
+    #1 void'(supply_on("/top/VDD", 0.9));
+    #2 void'(supply_off("/top/VDD"));
+    #2 void'(supply_on("/top/VDD", 0.9));
+    #6 $display("count=%0d outside=%0d", invocations, outside_invocations);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary CORE}
+sim_replay_control -domain PD

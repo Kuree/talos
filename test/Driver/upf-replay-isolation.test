@@ -1,0 +1,50 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/replay
+# RUN: %t/replay | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 6.57, 9.6.7 and 9.8 (upf.txt:12471-12478,14647-14650,
+# 14936-14947): the new activation sees the corrupted ordinary value and
+# restores it after power recovery, while isolation still clamps the port.
+# CHECK: entry=x
+# CHECK-NEXT: startup=1
+# CHECK-NEXT: isolated=0
+# CHECK-NEXT: entry=x
+# CHECK-NEXT: replayed-while-clamped=0
+# CHECK-NEXT: released=1
+
+#--- design.sv
+module leaf(output logic value);
+  initial begin : restart
+    $display("entry=%b", value);
+    value = 1;
+  end
+endmodule
+module top;
+  import UPF::*;
+  logic isolate = 0;
+  wire published;
+  leaf dut(published);
+  initial begin
+    void'(supply_on("/top/VDD", 0.9));
+    void'(supply_on("/top/VSS", 0.0));
+    #1 $display("startup=%b", published);
+    isolate = 1;
+    void'(supply_off("/top/VDD"));
+    #1 $display("isolated=%b", published);
+    void'(supply_on("/top/VDD", 0.9));
+    #1 $display("replayed-while-clamped=%b", published);
+    isolate = 0;
+    #1 $display("released=%b", published);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary CORE}
+set_isolation ISO -domain PD -applies_to outputs -location parent \
+    -clamp_value 0 -isolation_signal isolate -diff_supply_only false
+sim_replay_control -elements dut/restart
