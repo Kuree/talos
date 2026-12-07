@@ -614,7 +614,69 @@ TimeOverride snapshotTimeFormat(talos_rt_context *context) {
   return result;
 }
 
-// Render a time in the units $timeformat selected. `ticks` counts design
+void appendOverriddenTime(std::string &output, std::string rendered,
+                          const TimeOverride &timeFormat, uint32_t width) {
+  rendered += timeFormat.suffix;
+  // IEEE 1800-2023 20.4.3 (LRM 41101–41104): width includes the suffix.
+  applyPadding(output, rendered, width, false, ' ');
+}
+
+// IEEE 1800-2023 20.4.3 and 21.2.1.1 (LRM 41101–41104, 43301–43303):
+// report an integral time in the requested decimal unit and precision.
+// Keep the scaled ticks exact until rounding at the last displayed digit.
+talos_rt_status formatIntegralTime(std::string &output, const LogicView &view,
+                                  uint64_t multiplier,
+                                  int32_t precisionExponent,
+                                  const TimeOverride &timeFormat,
+                                  uint32_t width) {
+  std::string digits = knownDecimal(view, multiplier);
+  bool negative = digits.front() == '-';
+  if (negative)
+    digits.erase(0, 1);
+  size_t fraction = timeFormat.fractionDigits;
+  int64_t shift = int64_t{precisionExponent} - timeFormat.units +
+                  static_cast<int64_t>(fraction);
+  if (shift >= 0) {
+    // Guard the public formatter against unbounded ABI-supplied exponents.
+    constexpr int64_t maxScaleDigits = 512;
+    if (shift > maxScaleDigits)
+      return TALOS_RT_ARGUMENT_MISMATCH;
+    if (digits != "0")
+      digits.append(static_cast<size_t>(shift), '0');
+  } else if (static_cast<uint64_t>(-shift) > digits.size()) {
+    digits = "0";
+  } else {
+    size_t kept = digits.size() - static_cast<size_t>(-shift);
+    bool odd = kept != 0 && (digits[kept - 1] - '0') % 2 != 0;
+    // Match the real formatter's round-to-nearest, ties-to-even behavior.
+    bool roundUp =
+        digits[kept] > '5' ||
+        (digits[kept] == '5' &&
+         (odd || digits.find_first_not_of('0', kept + 1) != std::string::npos));
+    digits.resize(kept);
+    if (roundUp) {
+      size_t carry = digits.find_last_not_of('9');
+      if (carry == std::string::npos) {
+        digits.assign(kept + 1, '0');
+        digits.front() = '1';
+      } else {
+        ++digits[carry];
+        std::fill(digits.begin() + carry + 1, digits.end(), '0');
+      }
+    }
+  }
+  if (digits.size() <= fraction)
+    digits.insert(0, fraction + 1 - digits.size(), '0');
+  if (fraction != 0)
+    digits.insert(digits.size() - fraction, 1, '.');
+  // Match real formatting when rounding a negative value to zero.
+  if (negative)
+    digits.insert(digits.begin(), '-');
+  appendOverriddenTime(output, std::move(digits), timeFormat, width);
+  return TALOS_RT_OK;
+}
+
+// Render a real time in the units $timeformat selected. `ticks` counts design
 // precision units, whose own magnitude comes from the format environment, so
 // the two exponents give the factor between them.
 talos_rt_status formatOverriddenTime(std::string &output, long double ticks,
@@ -630,12 +692,8 @@ talos_rt_status formatOverriddenTime(std::string &output, long double ticks,
                     static_cast<int>(timeFormat.fractionDigits), scaled);
   if (length < 0 || static_cast<size_t>(length) >= sizeof(buffer))
     return TALOS_RT_ARGUMENT_MISMATCH;
-  std::string rendered(buffer, static_cast<size_t>(length));
-  rendered += timeFormat.suffix;
-  // IEEE gives the minimum width for the whole field, suffix included.
-  if (rendered.size() < width)
-    output.append(width - rendered.size(), ' ');
-  output += rendered;
+  appendOverriddenTime(output, std::string(buffer, static_cast<size_t>(length)),
+                       timeFormat, width);
   return TALOS_RT_OK;
 }
 
@@ -842,20 +900,18 @@ talos_rt_status formatArgument(talos_rt_context *context, std::string &output,
     // was compiled with. Values carrying unknown bits have no numeric
     // rendering, so those keep the default path's x-fill.
     if (timeFormat.active) {
-      std::optional<long double> ticks;
+      int32_t precisionExponent = environment ? environment->time_precision : 0;
+      uint32_t width = options.width.value_or(timeFormat.width);
       if (argument.kind == TALOS_RT_ARG_REAL && argument.data) {
         double value = *static_cast<const double *>(argument.data);
         if (std::isfinite(value))
-          ticks = static_cast<long double>(value) *
-                  static_cast<long double>(multiplier);
+          return formatOverriddenTime(
+              output, static_cast<long double>(value) * multiplier,
+              precisionExponent, timeFormat, width);
       } else if (getLogicView(argument, view) && !decimalUnknown(view)) {
-        ticks = static_cast<long double>(logicToDouble(view)) *
-                static_cast<long double>(multiplier);
+        return formatIntegralTime(output, view, multiplier, precisionExponent,
+                                  timeFormat, width);
       }
-      if (ticks)
-        return formatOverriddenTime(
-            output, *ticks, environment ? environment->time_precision : 0,
-            timeFormat, options.width.value_or(timeFormat.width));
     }
     talos_rt_status status;
     if (argument.kind == TALOS_RT_ARG_REAL && argument.data) {

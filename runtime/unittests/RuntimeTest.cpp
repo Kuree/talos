@@ -1879,6 +1879,17 @@ TEST_F(RuntimeTest, FormatsStringsRealsTimeAndEnvironment) {
   EXPECT_EQ(realTimeOutput, "325ns");
 }
 
+TEST_F(RuntimeTest, FormatTimeRejectsAnExcessiveABIExponent) {
+  ASSERT_EQ(talos_rt_v1_time_format(context, -9, 0, nullptr, 0, 0),
+            TALOS_RT_OK);
+  const uint64_t time = 1;
+  talos_rt_format_env_v1 environment{};
+  environment.time_multiplier = 1;
+  environment.time_precision = std::numeric_limits<int32_t>::max();
+  EXPECT_EQ(format("%0t", {timeArg(time)}, &environment).first,
+            TALOS_RT_ARGUMENT_MISMATCH);
+}
+
 TEST_F(RuntimeTest, FormatsRemainingScalarFormsAndEmptyStrings) {
   LogicValue letter("01000001");
   double real = 12.5;
