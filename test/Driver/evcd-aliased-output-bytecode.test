@@ -1,6 +1,8 @@
 # The bytecode tier dumps the aliased output like the native tier in
 # evcd-aliased-output.sv.
-# RUN: rm -rf %t && mkdir %t && talos -O1 --vpi=off --execution-tier=bytecode %S/evcd-aliased-output.sv -o %t/sim
+# RUN: rm -rf %t && mkdir %t && talos -O1 --vpi=off \
+# RUN:   --execution-tier=bytecode %S/evcd-aliased-output.sv -o %t/sim
 # RUN: cd %t && %t/sim
 # RUN: FileCheck %S/evcd-aliased-output.sv < %t/wave.evcd
+# RUN: FileCheck %S/evcd-aliased-output.sv --check-prefix=SHAPE < %t/wave.evcd
 # RUN: FileCheck %S/evcd-aliased-output.sv --check-prefix=VCD < %t/wave.vcd
