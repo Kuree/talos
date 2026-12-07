@@ -3119,7 +3119,9 @@ bool publishNativeSignalTransitionUnlocked(
           (loadPackedBits(context->stateUnknown, absolute, width) & ~mask) |
               (unknown & mask));
     }
-  } else
+  } else if (publishedStatic || publishedGlobal)
+    // Only static and global storage has canonical bits; an automatic
+    // variable's publication has none to merge.
     for (uint64_t bit = 0; bit != bitWidth; ++bit) {
       uint64_t absolute = 0;
       if (!byteBit(changed, bit) || !canonicalBit(bit, absolute))
