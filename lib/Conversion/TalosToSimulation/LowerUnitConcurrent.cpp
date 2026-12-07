@@ -41,6 +41,51 @@ Value createPreponedSnapshotEvent(OpBuilder &builder, Location location,
       builder.getI64IntegerAttr(TALOS_RT_STABLE_HANDLE_PREPONED_EVENT));
 }
 
+struct FiniteSequenceWindows {
+  struct Term {
+    Operation *predicate;
+    unsigned minDelay;
+    unsigned maxDelay;
+  };
+  SmallVector<Term> terms;
+  unsigned horizon = 1;
+};
+
+static std::optional<FiniteSequenceWindows>
+compileFiniteSequenceWindows(Operation *property) {
+  auto concat = dyn_cast<semantic::SVSequenceConcatExprOp>(property);
+  if (!concat)
+    return std::nullopt;
+  auto children = getChildren(concat);
+  auto delays = concat.getDelays();
+  if (children.size() < 2 || children.size() != delays.size())
+    return std::nullopt;
+  FiniteSequenceWindows result;
+  for (auto [index, operands] :
+       llvm::enumerate(llvm::zip_equal(children, delays))) {
+    auto [child, attr] = operands;
+    auto simple = dyn_cast<semantic::SVSimpleAssertionExprOp>(child);
+    if (!simple || simple.getHasRepetition())
+      return std::nullopt;
+    auto predicate = getChildren(simple);
+    if (predicate.size() != 1 ||
+        isa<semantic::SVAssertionInstanceExpressionOp>(predicate.front()))
+      return std::nullopt;
+    auto delay = cast<DictionaryAttr>(attr);
+    if (delay.getAs<BoolAttr>("is_unbounded").getValue())
+      return std::nullopt;
+    int64_t min = delay.getAs<IntegerAttr>("min").getInt();
+    int64_t max = delay.getAs<IntegerAttr>("max").getInt();
+    if (min < 0 || max < min || (!index && max != 0) ||
+        max > kMaxBoundedMonitorCycles - result.horizon)
+      return std::nullopt;
+    result.horizon += max;
+    result.terms.push_back({predicate.front(), static_cast<unsigned>(min),
+                            static_cast<unsigned>(max)});
+  }
+  return result;
+}
+
 /// One deterministic bounded sequence. Each clock age contains the boolean
 /// expressions that must all hold at that age. Empty ages represent ## gaps.
 struct FixedSequenceAge {
@@ -4461,6 +4506,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
   }
 
   semantic::SVBinaryAssertionExprOp implication;
+  std::optional<FiniteSequenceWindows> windowSequence;
   FixedSequence sequence;
   FixedSequence antecedentSequence;
   FixedSequenceAlternatives antecedentAlternatives;
@@ -4901,45 +4947,53 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       FailureOr<FixedSequenceAlternatives> compiled =
           compileFixedSequenceAlternatives(property, clock);
       if (failed(compiled) || compiled->empty()) {
-        if (diagnoseUnsupportedConcurrentFeature(property))
-          return failure();
-        return emitError(getSemanticLocation(property))
-                   << "bounded AOT sequence compilation failed: the property "
-                      "either exceeds the 63-cycle or 256-alternative limit, "
-                      "or combines bounded operators in a form whose endpoint "
-                      "ordering is not executable yet",
-               failure();
+        if (!localMonitor && !expectMonitor && !proceduralAttempt &&
+            !actionControlled && !coverSequence && !firstMatch && !abort)
+          windowSequence = compileFiniteSequenceWindows(property);
+        if (windowSequence) {
+          sequence.ages.resize(1);
+        } else {
+          if (diagnoseUnsupportedConcurrentFeature(property))
+            return failure();
+          return emitError(getSemanticLocation(property))
+                     << "bounded AOT sequence compilation failed: the property "
+                        "either exceeds the 63-cycle or 256-alternative limit, "
+                        "or combines bounded operators in a form whose "
+                        "endpoint ordering is not executable yet",
+                 failure();
+        }
+      } else {
+        if (llvm::any_of(*compiled, [](const FixedSequence &alternative) {
+              return alternative.emptyMatch;
+            }))
+          return emitError(getSemanticLocation(property))
+                     << (coverSequence
+                             ? "standalone empty-match cover-sequence "
+                               "accounting is not executable yet"
+                             : "a sequence used as a property cannot admit an "
+                               "empty match")
+                     << "; use positive-delay concatenation to eliminate the "
+                        "empty match",
+                 failure();
+        // IEEE 16.12.2 makes strong/weak sequence truth insensitive to an outer
+        // first_match. Expect uses strong(sequence) by default and also admits
+        // explicit strong/weak, so erase exactly that outer boundary before
+        // minimization. Retain any nested boundary for rejection below.
+        if (expectMonitor && firstMatch &&
+            llvm::all_of(*compiled, hasOnlyOuterFirstMatchBoundary))
+          for (FixedSequence &alternative : *compiled)
+            alternative.firstMatchBoundaries.clear();
+        if (!coverSequence) {
+          if (std::optional<BooleanMinimizationStats> stats =
+                  minimizeBooleanAlternatives(*compiled))
+            recordBooleanMinimization(*stats,
+                                      sim::BooleanMinimizationScope::Property);
+        }
+        if (compiled->size() == 1)
+          sequence = std::move(compiled->front());
+        else
+          sequenceAlternatives = std::move(*compiled);
       }
-      if (llvm::any_of(*compiled, [](const FixedSequence &alternative) {
-            return alternative.emptyMatch;
-          }))
-        return emitError(getSemanticLocation(property))
-                   << (coverSequence
-                           ? "standalone empty-match cover-sequence accounting "
-                             "is not executable yet"
-                           : "a sequence used as a property cannot admit an "
-                             "empty match")
-                   << "; use positive-delay concatenation to eliminate the "
-                      "empty match",
-               failure();
-      // IEEE 16.12.2 makes strong/weak sequence truth insensitive to an outer
-      // first_match. Expect uses strong(sequence) by default and also admits
-      // explicit strong/weak, so erase exactly that outer boundary before
-      // minimization. Retain any nested boundary for rejection below.
-      if (expectMonitor && firstMatch &&
-          llvm::all_of(*compiled, hasOnlyOuterFirstMatchBoundary))
-        for (FixedSequence &alternative : *compiled)
-          alternative.firstMatchBoundaries.clear();
-      if (!coverSequence) {
-        if (std::optional<BooleanMinimizationStats> stats =
-                minimizeBooleanAlternatives(*compiled))
-          recordBooleanMinimization(*stats,
-                                    sim::BooleanMinimizationScope::Property);
-      }
-      if (compiled->size() == 1)
-        sequence = std::move(compiled->front());
-      else
-        sequenceAlternatives = std::move(*compiled);
     }
   }
   if (consequentEndStrength) {
@@ -6310,6 +6364,22 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
   if (stateStorage)
     fixedStateStorages.push_back(stateStorage);
   llvm::append_range(fixedStateStorages, attemptActionStateStorages);
+  Value windowLive;
+  SmallVector<SmallVector<Value>> windowHistories;
+  if (windowSequence) {
+    auto allocate = [&]() -> Value {
+      auto type = sim::RefType::get(function.getContext(), stateType);
+      auto ref = sim::SimRefAllocOp::create(builder, location, type, zero);
+      fixedStateStorages.push_back(ref);
+      return ref;
+    };
+    windowLive = allocate();
+    for (const auto &term : windowSequence->terms) {
+      auto &history = windowHistories.emplace_back();
+      for (unsigned delay = 0; delay != term.maxDelay; ++delay)
+        history.push_back(allocate());
+    }
+  }
   // The automaton counts the live attempts per state and the attempts that
   // pass or fail if the run ends. Disable and kill clear these counts.
   auto automatonRef = [&]() -> Value {
@@ -8131,6 +8201,120 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     }
     return success();
   };
+
+  if (windowSequence) {
+    if (!endStrengthSource)
+      endStrengthSource = property;
+    if (failed(outlineEndOfSimulationReports({windowLive},
+                                             windowSequence->horizon, 0,
+                                             !usesWeakSequenceCompletion())))
+      return failure();
+
+    Block *wait = addBlock();
+    Block *sample = addBlock();
+    emitBranch(wait);
+    setCurrent(wait);
+    if (failed(emitEventSuspend(clock, sample)))
+      return failure();
+    wait->getTerminator()->setAttr(
+        "resume_region",
+        sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion));
+    setCurrent(sample);
+    Value enabled = queryAttemptEnabledForCoverage();
+    emitEvaluationCoverageHit(enabled);
+    if (failed(cancelDisabledSample(wait, fixedStateStorages)) ||
+        failed(cancelKilledSample(fixedStateStorages)))
+      return failure();
+    ensureAttemptEnabled(enabled);
+    llvm::SaveAndRestore<bool> sampled(sampleAssertionValues, true);
+    llvm::SaveAndRestore<Operation *> sampledClock(activeSampledClock, clock);
+
+    Value one = arith::ConstantOp::create(builder, location, stateType,
+                                          builder.getI64IntegerAttr(1));
+    Value all = arith::ConstantOp::create(builder, location, stateType,
+                                          builder.getI64IntegerAttr(-1));
+    auto load = [&](Value ref) -> Value {
+      return sim::SimRefLoadOp::create(builder, location, stateType, ref);
+    };
+    auto store = [&](Value value, Value ref) {
+      sim::SimRefStoreOp::create(builder, location, value, ref);
+    };
+    auto shifted = [&](Value value) -> Value {
+      return arith::ShLIOp::create(builder, location, value, one);
+    };
+    auto either = [&](Value lhs, Value rhs) -> Value {
+      return arith::OrIOp::create(builder, location, lhs, rhs);
+    };
+    auto both = [&](Value lhs, Value rhs) -> Value {
+      return arith::AndIOp::create(builder, location, lhs, rhs);
+    };
+    auto complement = [&](Value value) -> Value {
+      return arith::XOrIOp::create(builder, location, value, all);
+    };
+
+    Value now = countNewAttempt(enabled);
+    Value live = either(shifted(load(windowLive)), now);
+    Value possibleLater = zero;
+    Value prefix = now;
+    // IEEE 1800-2023 16.9.2 (LRM 26022–26027) allows any endpoint in a
+    // delay window. Each cell tracks which source ages reached a prefix.
+    // A bit is retained while any path could still reach another term.
+    for (auto [index, term] : llvm::enumerate(windowSequence->terms)) {
+      Value candidates = term.minDelay == 0 ? prefix : zero;
+      ArrayRef<Value> history = windowHistories[index];
+      for (unsigned delay = term.maxDelay; delay != 0; --delay) {
+        Value earlier = shifted(load(history[delay - 1]));
+        if (delay >= term.minDelay)
+          candidates = either(candidates, earlier);
+        if (delay < term.maxDelay) {
+          possibleLater = either(possibleLater, earlier);
+          store(earlier, history[delay]);
+        }
+      }
+      if (!history.empty()) {
+        possibleLater = either(possibleLater, prefix);
+        store(prefix, history.front());
+      }
+      FailureOr<Value> value = lowerExpression(term.predicate);
+      if (failed(value))
+        return failure();
+      FailureOr<Value> matches =
+          truthValue(*value, getSemanticLocation(term.predicate));
+      if (failed(matches))
+        return failure();
+      prefix = arith::SelectOp::create(builder, location, *matches, candidates,
+                                       zero);
+    }
+    Value successes = both(live, prefix);
+    Value incomplete = both(live, complement(successes));
+    Value failures = both(incomplete, complement(possibleLater));
+    store(both(incomplete, possibleLater), windowLive);
+    // Cover property records one success for each attempt (LRM 31246–31252),
+    // even when many choices of delays reach the last term.
+    auto report = [&](Value ages, bool passed) {
+      if (!shouldScheduleResult(passed))
+        return;
+      for (unsigned age = windowSequence->horizon; age-- != 0;) {
+        Value bit = arith::ConstantOp::create(
+            builder, location, stateType,
+            builder.getI64IntegerAttr(uint64_t{1} << age));
+        Value hasResult = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::ne, both(ages, bit), zero);
+        Block *matched = addBlock();
+        Block *next = addBlock();
+        cf::CondBranchOp::create(builder, location, hasResult, matched,
+                                 ValueRange{}, next, ValueRange{});
+        setCurrent(matched);
+        scheduleResult(passed);
+        emitBranch(next);
+        setCurrent(next);
+      }
+    };
+    report(successes, true);
+    report(failures, false);
+    emitBranch(wait);
+    return success();
+  }
 
   if (automaton) {
     endStrengthSource = property;
