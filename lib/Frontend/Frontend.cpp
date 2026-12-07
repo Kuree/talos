@@ -3149,7 +3149,13 @@ private:
     return currentScopes.empty() ? nullptr : currentScopes.back();
   }
 
-  const slang::ast::Expression *getCurrentDefaultDisable() const {
+  const slang::ast::Expression *getAssertionDefaultDisable(
+      const slang::ast::ConcurrentAssertionStatement &assertion) const {
+    // Default disable iff applies to concurrent assertions (IEEE 1800-2023
+    // 16.15, LRM 32213–32215). Expect is a procedural blocking statement
+    // (16.17, LRM 32685–32687) and takes disable iff from its property_spec.
+    if (assertion.assertionKind == slang::ast::AssertionKind::Expect)
+      return nullptr;
     if (const slang::ast::Scope *scope = getCurrentScope())
       return compilation.getDefaultDisable(*scope);
     return nullptr;
@@ -8118,8 +8124,9 @@ private:
         addDefaultClocking<Op>(attrs, getCurrentScope());
       if (proceduralAssertionsStartingOnCurrentClock.contains(&node))
         SET_OP_ATTR(StartsOnCurrentClock, builder.getBoolAttr(true));
-      SET_OP_ATTR(HasDefaultDisable,
-                  builder.getBoolAttr(getCurrentDefaultDisable() != nullptr));
+      SET_OP_ATTR(
+          HasDefaultDisable,
+          builder.getBoolAttr(getAssertionDefaultDisable(node) != nullptr));
     } else if constexpr (std::same_as<T,
                                       slang::ast::ProceduralCheckerStatement>) {
       SmallVector<Attribute> instanceSymbols;
@@ -11207,7 +11214,8 @@ private:
       ImportedAssertionClock imported{analysis.event};
       auto *savedClock = activeAssertionClock;
       activeAssertionClock = imported.event ? &imported : nullptr;
-      if (const slang::ast::Expression *disable = getCurrentDefaultDisable())
+      if (const slang::ast::Expression *disable =
+              getAssertionDefaultDisable(node))
         disable->visit(*this);
       auto contextualClock = contextualAssertionClocks.find(&node);
       if (contextualClock != contextualAssertionClocks.end()) {

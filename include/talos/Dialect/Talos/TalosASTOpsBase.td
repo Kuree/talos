@@ -910,7 +910,9 @@ class TalosConcurrentAssertionStatementASTNodeOp<string mnemonic>
         OptionalAttr<SymbolRefAttr>:$default_clocking_symbol,
         OptionalAttr<StrAttr>:$default_clocking_path,
         BoolAttr:$has_default_disable
-      )>;
+      )> {
+  let hasVerifier = 1;
+}
 
 class TalosProceduralCheckerStatementASTNodeOp<string mnemonic>
     : TalosASTNodeOp<mnemonic,

@@ -412,6 +412,14 @@ static LogicalResult addInventory(Operation *operation, uint64_t amount,
   return success();
 }
 
+LogicalResult SVConcurrentAssertionStatementOp::verify() {
+  // IEEE 1800-2023 16.15 and 16.17 (LRM 32213–32215, 32685–32687)
+  // limit inherited default disable conditions to concurrent assertions.
+  if (getAssertionKind() == SVAssertionKind::Expect && getHasDefaultDisable())
+    return emitOpError("expect cannot inherit a default disable iff");
+  return success();
+}
+
 LogicalResult SVConditionalStatementOp::verify() {
   uint64_t patterns = 0;
   if (failed(verifyFlags(*this, getConditionPatternFlags(), getConditionCount(),
