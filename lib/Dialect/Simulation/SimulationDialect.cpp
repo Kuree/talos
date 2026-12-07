@@ -649,6 +649,7 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::RandomConstraintBlock, metadata::RandomConstraintCount,
       metadata::RandomContainerProperties, metadata::RandomCycleKeyField,
       metadata::RandomElementPlanContainer, metadata::RandomElementPlanDimensions,
+      metadata::RandomClassElementPlan,
       metadata::RandomCyclePositionField, metadata::RandomEvaluationError,
       metadata::RandomEvaluationInputs, metadata::RandomFixedConstraintModes,
       metadata::RandomFunctionCaseCondition,

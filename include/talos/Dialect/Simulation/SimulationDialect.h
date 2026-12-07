@@ -83,6 +83,8 @@ using RandomElementPlanContainer =
     TalosSimulationDialect::RandomElementPlanContainerAttrHelper;
 using RandomElementPlanDimensions =
     TalosSimulationDialect::RandomElementPlanDimensionsAttrHelper;
+using RandomClassElementPlan =
+    TalosSimulationDialect::RandomClassElementPlanAttrHelper;
 using RandomCycleKeyField =
     TalosSimulationDialect::RandomCycleKeyFieldAttrHelper;
 using RandomCyclePositionField =

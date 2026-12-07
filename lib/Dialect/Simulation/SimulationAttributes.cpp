@@ -762,6 +762,23 @@ RandomContainerAttr::verify(function_ref<InFlightDiagnostic()> emitError,
   return success();
 }
 
+LogicalResult RandomClassElementPlanAttr::verify(
+    function_ref<InFlightDiagnostic()> emitError, FlatSymbolRefAttr container,
+    Type containerType, uint32_t containerModeIndex, FlatSymbolRefAttr field,
+    Type fieldType, uint32_t fieldModeIndex, bool) {
+  Type element = TypeSwitch<Type, Type>(containerType)
+                     .Case<DynamicArrayType, QueueType, AssocArrayType>(
+                         [](auto array) { return array.getElementType(); })
+                     .Default(Type{});
+  if (!container || !field || !isa_and_nonnull<ClassHandleType>(element) ||
+      !getPackedWidth(fieldType) || containerModeIndex >= kRandomModeBits ||
+      fieldModeIndex >= kRandomModeBits)
+    return emitError()
+           << "class element plan requires a typed handle container "
+              "and a packed field with valid rand_mode indices";
+  return success();
+}
+
 LogicalResult
 RandomStructMemberAttr::verify(function_ref<InFlightDiagnostic()> emitError,
                                DenseI64ArrayAttr path, Type, Type, bool isRandC,

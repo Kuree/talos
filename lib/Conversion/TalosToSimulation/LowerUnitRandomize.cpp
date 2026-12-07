@@ -48,7 +48,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   SmallVector<Operation *> children = getChildren(op);
   SmallVector<semantic::SVCallExpressionOp> elementPlans;
   llvm::erase_if(children, [&](Operation *child) {
-    if (!sim::has<sim::metadata::RandomElementPlanContainer>(child))
+    if (!sim::has<sim::metadata::RandomElementPlanContainer>(child) &&
+        !sim::has<sim::metadata::RandomClassElementPlan>(child))
       return false;
     elementPlans.push_back(cast<semantic::SVCallExpressionOp>(child));
     return true;
@@ -1845,6 +1846,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     Value staged;
     Value count;
     Value enabled;
+    sim::RandomClassElementPlanAttr classElement;
   };
   SmallVector<RuntimeElementWriteback> elementWritebacks;
   Block *elementFailure = elementPlans.empty() ? nullptr : addBlock();
@@ -1927,28 +1929,73 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                        element);
   };
 
+  auto elementFieldReference = [&](Value object, Type elementType,
+                                   FlatSymbolRefAttr field) -> Value {
+    auto type = cast<sim::ClassHandleType>(object.getType());
+    Type reference = sim::ManagedRefType::get(function.getContext(),
+                                              elementType, type.getClassName());
+    return sim::SimClassFieldRefOp::create(builder, location, reference, object,
+                                           field);
+  };
   for (auto plan : elementPlans) {
     auto target = sim::get<sim::metadata::RandomElementPlanContainer>(plan);
+    auto classElement = sim::get<sim::metadata::RandomClassElementPlan>(plan);
     auto dimensions =
         sim::get<sim::metadata::RandomElementPlanDimensions>(plan);
-    if (!target || !dimensions || !target.getField() || !stateReference ||
-        !isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
-            target.getType()))
+    if ((!target && !classElement) || !dimensions || !stateReference)
       return emitError(location) << "invalid runtime-sized element plan";
-    Type containerType = target.getType();
-    Type elementType = target.getElementType();
+    Type containerType =
+        classElement ? classElement.getContainerType() : target.getType();
+    Type handleType =
+        TypeSwitch<Type, Type>(containerType)
+            .Case<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
+                [](auto array) { return array.getElementType(); });
+    Type elementType = classElement ? classElement.getElementFieldType()
+                                    : target.getElementType();
+    auto containerField =
+        classElement ? classElement.getContainerField() : target.getField();
+    unsigned modeIndex = classElement ? classElement.getContainerModeIndex()
+                                      : target.getModeIndex();
+    FlatSymbolRefAttr elementModeField;
+    if (classElement) {
+      auto handle = cast<sim::ClassHandleType>(handleType);
+      auto declaration = lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+          function, handle.getClassName());
+      while (declaration &&
+             !sim::has<sim::metadata::RandomModeField>(declaration) &&
+             declaration.getBaseAttr())
+        declaration = lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+            function, declaration.getBaseAttr());
+      if (declaration)
+        elementModeField =
+            sim::get<sim::metadata::RandomModeField>(declaration);
+      if (!elementModeField)
+        return emitError(location) << "class element has no rand_mode field";
+    }
     Type fieldRef = sim::ManagedRefType::get(
         function.getContext(), containerType, objectType.getClassName());
     Value reference = sim::SimClassFieldRefOp::create(
-        builder, location, fieldRef, receiver, target.getField());
+        builder, location, fieldRef, receiver, containerField);
     Value original = sim::SimManagedLoadOp::create(builder, location,
                                                    containerType, reference);
     Value count =
         sim::SimContainerSizeOp::create(builder, location, i64, original);
-    Value staged = cloneSequentialValue(original, location);
-    Value disabled =
-        arith::AndIOp::create(builder, location, mode,
-                              constant64(uint64_t{1} << target.getModeIndex()));
+    Value staged;
+    if (classElement) {
+      Type inventory = sim::AssocArrayType::get(function.getContext(), i64,
+                                                elementType, false, false);
+      Value empty = createDefaultValue(builder, location, inventory);
+      if (!empty)
+        return failure();
+      auto allocated = ensureAssocArray(empty, location);
+      if (failed(allocated))
+        return failure();
+      staged = *allocated;
+    } else {
+      staged = cloneSequentialValue(original, location);
+    }
+    Value disabled = arith::AndIOp::create(
+        builder, location, mode, constant64(uint64_t{1} << modeIndex));
     if (checkerOnly)
       disabled = constant64(1);
     else if (sim::has<sim::metadata::RandomizeExplicitProperties>(op))
@@ -1966,11 +2013,55 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     Value destination =
         sim::SimRefAllocOp::create(builder, location, refType, initial);
 
-    RandomElementBindings bindings{destination, stateReference, increment,
-                                   rowMode, relevantConstraintMode};
     if (failed(forEachRuntimeElement(
             original, count, [&](Value index) -> LogicalResult {
-              Value old = readRuntimeElement(elementType, original, index);
+              Value key = index;
+              Value elementMode = rowMode;
+              Value old;
+              Value existed;
+              Block *next = classElement ? addBlock() : nullptr;
+              if (classElement) {
+                Value object = readRuntimeElement(handleType, original, index);
+                Value null = sim::SimManagedIsNullOp::create(
+                    builder, location, builder.getI1Type(), object);
+                Block *present = addBlock();
+                cf::CondBranchOp::create(
+                    builder, location, null,
+                    classElement.getHasDefinition() ? elementFailure : next,
+                    ValueRange{}, present, ValueRange{});
+                setCurrent(present);
+                key = sim::SimClassIdOp::create(builder, location, object);
+                existed = sim::SimAssocExistsOp::create(
+                    builder, location, builder.getI1Type(), staged, key);
+                if (!classElement.getHasDefinition()) {
+                  Block *first = addBlock();
+                  cf::CondBranchOp::create(builder, location, existed, next,
+                                           ValueRange{}, first, ValueRange{});
+                  setCurrent(first);
+                }
+                Value slot = elementFieldReference(
+                    object, elementType, classElement.getElementField());
+                old = sim::SimManagedLoadOp::create(builder, location,
+                                                    elementType, slot);
+                Value childModeRef =
+                    elementFieldReference(object, i64, elementModeField);
+                Value childMode = sim::SimManagedLoadOp::create(
+                    builder, location, i64, childModeRef);
+                Value childDisabled = arith::AndIOp::create(
+                    builder, location, childMode,
+                    constant64(uint64_t{1}
+                               << classElement.getElementModeIndex()));
+                Value childEnabled = arith::CmpIOp::create(
+                    builder, location, arith::CmpIPredicate::eq, childDisabled,
+                    constant64(0));
+                elementMode = arith::SelectOp::create(
+                    builder, location, childEnabled, rowMode, constant64(1));
+              } else {
+                old = readRuntimeElement(elementType, original, index);
+              }
+              RandomElementBindings bindings{destination, stateReference,
+                                             increment, elementMode,
+                                             relevantConstraintMode};
               sim::SimRefStoreOp::create(builder, location, old, destination);
               SmallVector<std::pair<StringRef, Value>> saved;
               llvm::scope_exit restore([&] {
@@ -2018,11 +2109,38 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
               setCurrent(stage);
               Value selected = sim::SimRefLoadOp::create(
                   builder, location, elementType, destination);
-              writeRuntimeElement(staged, index, selected);
+              if (classElement) {
+                // Every constrained row has at most one legal value. All
+                // occurrences of one object identity must agree on it.
+                Block *store = addBlock();
+                if (classElement.getHasDefinition()) {
+                  Block *compare = addBlock();
+                  cf::CondBranchOp::create(builder, location, existed, compare,
+                                           ValueRange{}, store, ValueRange{});
+                  setCurrent(compare);
+                  Value previous = readRuntimeElement(elementType, staged, key);
+                  auto matches = conditionalEqual(previous, selected,
+                                                  elementType, location, true);
+                  if (failed(matches))
+                    return failure();
+                  cf::CondBranchOp::create(builder, location, *matches, next,
+                                           ValueRange{}, elementFailure,
+                                           ValueRange{});
+                } else {
+                  cf::BranchOp::create(builder, location, store);
+                }
+                setCurrent(store);
+                writeRuntimeElement(staged, key, selected);
+                cf::BranchOp::create(builder, location, next);
+                setCurrent(next);
+              } else {
+                writeRuntimeElement(staged, key, selected);
+              }
               return success();
             })))
       return failure();
-    elementWritebacks.push_back({original, staged, count, enabled});
+    elementWritebacks.push_back(
+        {original, staged, count, enabled, classElement});
   }
   if (!elementPlans.empty())
     state = loadRandomState();
@@ -13618,9 +13736,42 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                 [](auto array) { return array.getElementType(); });
     if (failed(forEachRuntimeElement(
             writeback.original, writeback.count, [&](Value index) {
+              if (!writeback.classElement) {
+                Value selected =
+                    readRuntimeElement(elementType, writeback.staged, index);
+                writeRuntimeElement(writeback.original, index, selected);
+                return success();
+              }
+              Value object =
+                  readRuntimeElement(elementType, writeback.original, index);
+              Value null = sim::SimManagedIsNullOp::create(
+                  builder, location, builder.getI1Type(), object);
+              Block *present = addBlock();
+              Block *continueLoop = addBlock();
+              cf::CondBranchOp::create(builder, location, null, continueLoop,
+                                       ValueRange{}, present, ValueRange{});
+              setCurrent(present);
+              Value identity =
+                  sim::SimClassIdOp::create(builder, location, object);
+              Value exists = sim::SimAssocExistsOp::create(
+                  builder, location, builder.getI1Type(), writeback.staged,
+                  identity);
+              Block *store = addBlock();
+              cf::CondBranchOp::create(builder, location, exists, store,
+                                       ValueRange{}, continueLoop,
+                                       ValueRange{});
+              setCurrent(store);
+              Type fieldType = writeback.classElement.getElementFieldType();
               Value selected =
-                  readRuntimeElement(elementType, writeback.staged, index);
-              writeRuntimeElement(writeback.original, index, selected);
+                  readRuntimeElement(fieldType, writeback.staged, identity);
+              Value reference = elementFieldReference(
+                  object, fieldType, writeback.classElement.getElementField());
+              sim::SimManagedStoreOp::create(builder, location, selected,
+                                             reference);
+              sim::SimAssocDeleteOp::create(builder, location, writeback.staged,
+                                            identity);
+              cf::BranchOp::create(builder, location, continueLoop);
+              setCurrent(continueLoop);
               return success();
             })))
       return failure();

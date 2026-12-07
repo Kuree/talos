@@ -609,6 +609,20 @@ def SimRandomContainerAttr : SimAttr<"RandomContainer", "random_container"> {
   let genVerifyDecl = 1;
 }
 
+def SimRandomClassElementPlanAttr
+    : SimAttr<"RandomClassElementPlan", "random_class_element_plan"> {
+  let summary = "existing class objects and field solved by a live container plan";
+  let parameters = (ins "::mlir::FlatSymbolRefAttr":$containerField,
+                        "::mlir::Type":$containerType,
+                        "uint32_t":$containerModeIndex,
+                        "::mlir::FlatSymbolRefAttr":$elementField,
+                        "::mlir::Type":$elementFieldType,
+                        "uint32_t":$elementModeIndex,
+                        "bool":$hasDefinition);
+  let assemblyFormat = "`<` struct(params) `>`";
+  let genVerifyDecl = 1;
+}
+
 def SimRandomStructMemberAttr
     : SimAttr<"RandomStructMember", "random_struct_member"> {
   let summary = "a rand or randc member of an unpacked structure property";

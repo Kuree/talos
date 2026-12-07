@@ -7826,6 +7826,11 @@ void TalosSimPreparePass::runOnOperation() {
       /// The size property whose container's leading elements this is.
       std::optional<unsigned> containerElementsOf{};
     };
+    struct ClassElementSource {
+      semantic::SVClassPropertySymbolOp source;
+      Type type;
+      unsigned modeIndex;
+    };
     struct RandomContainerProperty {
       Operation *source;
       FlatSymbolRefAttr field;
@@ -7839,6 +7844,7 @@ void TalosSimPreparePass::runOnOperation() {
       unsigned nestedModeIndex{};
       SmallVector<RandomObjectPathElement> nestedObjectPath{};
       bool inertClassHandles{};
+      std::optional<ClassElementSource> classElement;
     };
     struct NestedObjectPlan {
       Operation *source;
@@ -7931,6 +7937,53 @@ void TalosSimPreparePass::runOnOperation() {
       if (failed(hasCandidate))
         return failure();
       return !*hasCandidate;
+    };
+    auto getClassElementSource =
+        [&](Type type) -> std::optional<ClassElementSource> {
+      auto handle = dyn_cast<sim::ClassHandleType>(type);
+      if (!handle)
+        return std::nullopt;
+      semantic::SVClassTypeOp declared;
+      for (auto candidate : classes->sources)
+        if (classes->symbols.lookup(candidate) ==
+            handle.getClassName().getLeafReference()) {
+          declared = candidate;
+          break;
+        }
+      if (!declared)
+        return std::nullopt;
+      auto concrete =
+          getCompatibleConcreteClasses(declared, "class element planning");
+      if (failed(concrete) || concrete->size() != 1 ||
+          concrete->front().classType != declared)
+        return std::nullopt;
+      SmallVector<semantic::SVClassTypeOp> lineage;
+      if (failed(collectClassHierarchy(declared, lineage,
+                                       "class element planning")))
+        return std::nullopt;
+      std::optional<ClassElementSource> result;
+      for (auto owner : lineage)
+        for (Operation *member : getChildren(owner)) {
+          if (isa<semantic::SVConstraintBlockSymbolOp>(member))
+            return std::nullopt;
+          if (auto method = getClassMethod(member);
+              method && method.getIsPrePostRandomize().value_or(false) &&
+              !method.getIsBuiltin().value_or(false))
+            return std::nullopt;
+          auto leaf = dyn_cast<semantic::SVClassPropertySymbolOp>(member);
+          if (!leaf || leaf.getRandMode() == semantic::SVRandMode::None)
+            continue;
+          if (result ||
+              leaf.getLifetime() == semantic::SVVariableLifetime::Static ||
+              leaf.getRandMode() != semantic::SVRandMode::Rand)
+            return std::nullopt;
+          auto normalized = getNormalizedSemanticType(leaf);
+          if (failed(normalized) || !sim::getPackedWidth(*normalized) ||
+              !classFieldSymbols.contains(leaf))
+            return std::nullopt;
+          result = ClassElementSource{leaf, *normalized, 0};
+        }
+      return result;
     };
     if (hasInlineConstraints)
       for (auto [index, child] : llvm::enumerate(callChildren))
@@ -8156,6 +8209,18 @@ void TalosSimPreparePass::runOnOperation() {
                                                true});
                 continue;
               }
+            }
+            if (auto object = getClassElementSource(elementType)) {
+              RandomContainerProperty container{
+                  property,
+                  field,
+                  *type,
+                  elementType,
+                  *sim::getPackedWidth(object->type),
+                  modeIndex};
+              container.classElement = object;
+              containerProperties.push_back(std::move(container));
+              continue;
             }
             std::optional<unsigned> elementWidth =
                 sim::getPackedWidth(elementType);
@@ -9213,6 +9278,8 @@ void TalosSimPreparePass::runOnOperation() {
       }
     }
     for (RandomContainerProperty &property : containerProperties) {
+      if (property.classElement)
+        continue;
       bool referenced = llvm::any_of(constraintRoots, [&](Operation *root) {
         bool found = false;
         root->walk([&](Operation *nested) {
@@ -9465,6 +9532,10 @@ void TalosSimPreparePass::runOnOperation() {
       container = expression;
       return symbol->second;
     };
+    llvm::DenseMap<Type, unsigned> classContainersByElementType;
+    for (const auto &container : containerProperties)
+      if (container.classElement)
+        ++classContainersByElementType[container.elementType];
     auto extractRuntimeElementPlan =
         [&](SmallVector<RandomContainerProperty>::iterator container,
             ArrayRef<Operation *> references) -> bool {
@@ -9485,6 +9556,15 @@ void TalosSimPreparePass::runOnOperation() {
                            })
                            .Default(Type{})
                      : Type{};
+      auto classElement = container->classElement;
+      if (classElement) {
+        // These entries form independent object solves. Another rand object
+        // path could alias one of the entries and requires a joint plan.
+        if (!nestedObjectPlans.empty() ||
+            classContainersByElementType.lookup(container->elementType) > 1)
+          return false;
+        element = classElement->source.getSemanticType().value_or(Type{});
+      }
       if (!element)
         return false;
       auto lookupSymbol = [&](Operation *node) -> Operation * {
@@ -9507,6 +9587,7 @@ void TalosSimPreparePass::runOnOperation() {
         SmallVector<Operation *> elementReads;
       };
       SmallVector<ElementConstraint> constraints;
+      bool hasDefinition = false;
       for (Operation *operation : loops) {
         auto loop = cast<semantic::SVForeachConstraintOp>(operation);
         auto dimensions = loop.getLoopDimensions();
@@ -9535,6 +9616,9 @@ void TalosSimPreparePass::runOnOperation() {
           if (!referenced)
             return WalkResult::advance();
           if (referenced != source) {
+            if (classElement && referenced == classElement->source &&
+                llvm::is_contained(constraint.elementReads, node))
+              return WalkResult::advance();
             auto property =
                 dyn_cast<semantic::SVClassPropertySymbolOp>(referenced);
             return randomIndices.contains(referenced) ||
@@ -9552,19 +9636,73 @@ void TalosSimPreparePass::runOnOperation() {
                       ->getAttrOfType<SymbolRefAttr>("referenced_symbol") !=
                   iterator)
             return WalkResult::interrupt();
-          constraint.elementReads.push_back(select);
+          if (classElement) {
+            Operation *member = select->getParentOp();
+            auto access =
+                dyn_cast<semantic::SVMemberAccessExpressionOp>(member);
+            if (!access || lookupSymbol(access) != classElement->source ||
+                getChildren(access).front() != select)
+              return WalkResult::interrupt();
+            constraint.elementReads.push_back(member);
+          } else {
+            constraint.elementReads.push_back(select);
+          }
           return WalkResult::advance();
         };
         if (constraint.body->walk(proveIndependence).wasInterrupted())
           return false;
+        if (classElement) {
+          auto block = sim::get<sim::metadata::RandomConstraintBlock>(
+              loop->getParentOp());
+          bool active =
+              !block || isConstraintModeFixed(constraintGroups[block.getInt()]);
+          SmallVector<Operation *> items =
+              isa<semantic::SVConstraintListOp>(constraint.body)
+                  ? getChildren(constraint.body)
+                  : SmallVector<Operation *>{constraint.body};
+          for (Operation *item : items) {
+            auto expression =
+                dyn_cast<semantic::SVExpressionConstraintOp>(item);
+            auto children = getChildren(item);
+            auto equal =
+                expression && !expression.getIsSoft() && children.size() == 1
+                    ? dyn_cast<semantic::SVBinaryExpressionOp>(children.front())
+                    : semantic::SVBinaryExpressionOp{};
+            if (!active || !equal ||
+                equal.getOperatorKind() != semantic::SVBinaryOperator::Equality)
+              continue;
+            auto operands = getChildren(equal);
+            if (operands.size() != 2)
+              continue;
+            for (unsigned side : {0u, 1u}) {
+              Operation *field = peelValuePreservingConversions(operands[side]);
+              Operation *state = operands[1 - side];
+              if (llvm::is_contained(constraint.elementReads, field) &&
+                  llvm::none_of(constraint.elementReads, [&](Operation *read) {
+                    return state->isAncestor(read);
+                  }))
+                hasDefinition = true;
+            }
+          }
+        }
         constraints.push_back(std::move(constraint));
       }
+      // Repeated handles are one random object (18.4 and 18.5.8,
+      // lrm-2023.txt:34411–34429,35257–35261). If the parent's foreach
+      // mentions such a field, its value must have one unconditional
+      // definition per index. Conflicting definitions can then be rejected
+      // before any alias is published, without selecting a candidate that
+      // might have another value in their intersection.
+      if (classElement && !constraints.empty() && !hasDefinition)
+        return false;
 
       SmallVector<RandomSubdomain> domains;
       Location location = getSemanticLocation(source);
       if (failed(collectRandomSubdomains(element, 0, domains, location)))
         return false;
-      auto width = getRandomPropertyWidth(container->elementType);
+      Type valueType =
+          classElement ? classElement->type : container->elementType;
+      auto width = getRandomPropertyWidth(valueType);
       if (!width)
         return false;
       Operation *plan = call->cloneWithoutRegions();
@@ -9581,9 +9719,10 @@ void TalosSimPreparePass::runOnOperation() {
               semantic::SVNamedValueExpressionOp::getOperationName());
           state.addAttribute("node_id", select->getAttr("node_id"));
           state.addAttribute("semantic_type", select->getAttr("semantic_type"));
-          state.addAttribute(
-              "referenced_symbol",
-              getChildren(select).front()->getAttr("referenced_symbol"));
+          Operation *reference =
+              classElement ? select : getChildren(select).front();
+          state.addAttribute("referenced_symbol",
+                             reference->getAttr("referenced_symbol"));
           state.addAttribute("referenced_path",
                              builder.getStringAttr(getHierarchyName(source)));
           state.addAttribute(
@@ -9617,20 +9756,29 @@ void TalosSimPreparePass::runOnOperation() {
       plan->setAttr("argument_count", builder.getI64IntegerAttr(0));
       plan->setAttr("defaulted_arguments", builder.getDenseI64ArrayAttr({}));
       plan->setAttr("has_this_class", builder.getBoolAttr(false));
-      plan->setAttr("has_inline_constraints", builder.getBoolAttr(true));
+      plan->setAttr("has_inline_constraints",
+                    builder.getBoolAttr(!constraints.empty()));
       sim::mark<sim::metadata::Randomize>(plan);
       sim::mark<sim::metadata::RandomizeScope>(plan);
-      sim::set<sim::metadata::RandomElementPlanContainer>(
-          plan, sim::RandomContainerAttr::get(
-                    context, container->field, container->type,
-                    container->elementType, container->elementWidth,
-                    container->modeIndex, false, {}));
+      if (classElement)
+        sim::set<sim::metadata::RandomClassElementPlan>(
+            plan, sim::RandomClassElementPlanAttr::get(
+                      context, container->field, container->type,
+                      container->modeIndex,
+                      classFieldSymbols.lookup(classElement->source), valueType,
+                      classElement->modeIndex, hasDefinition));
+      else
+        sim::set<sim::metadata::RandomElementPlanContainer>(
+            plan, sim::RandomContainerAttr::get(
+                      context, container->field, container->type,
+                      container->elementType, container->elementWidth,
+                      container->modeIndex, false, {}));
       sim::set<sim::metadata::RandomElementPlanDimensions>(
           plan, builder.getArrayAttr(dimensions));
       auto target = sim::RandomPropertyAttr::get(
           context, {}, builder.getStringAttr(getHierarchyName(source)), {},
-          container->elementType, *width, 0, isSignedSemanticType(element),
-          false, std::nullopt, {}, {}, {}, {}, std::nullopt, std::nullopt, {},
+          valueType, *width, 0, isSignedSemanticType(element), false,
+          std::nullopt, {}, {}, {}, {}, std::nullopt, std::nullopt, {},
           randomDomains(domains), {});
       auto empty = builder.getArrayAttr({});
       sim::set<sim::metadata::RandomProperties>(plan,
@@ -9871,7 +10019,8 @@ void TalosSimPreparePass::runOnOperation() {
     }
     for (size_t index = 0; index < containerProperties.size();) {
       auto container = containerProperties.begin() + index;
-      if (isa<sim::AssocArrayType>(container->type)) {
+      if (isa<sim::AssocArrayType>(container->type) ||
+          container->classElement) {
         StringAttr symbol = SymbolTable::getSymbolName(container->source);
         SmallVector<Operation *> references;
         for (Operation *root : constraintRoots)
@@ -9881,12 +10030,17 @@ void TalosSimPreparePass::runOnOperation() {
             if (reference && reference.getLeafReference() == symbol)
               references.push_back(node);
           });
-        if (!references.empty()) {
+        if (!references.empty() || container->classElement) {
           if (extractRuntimeElementPlan(container, references))
             continue;
-          emitError(getSemanticLocation(container->source))
-              << "constraints over a random associative array are not "
-                 "executable yet outside independent foreach bodies";
+          if (container->classElement)
+            emitError(getSemanticLocation(container->source))
+                << "class container constraints require independent primitive "
+                   "fields with unconditional foreach definitions";
+          else
+            emitError(getSemanticLocation(container->source))
+                << "constraints over a random associative array are not "
+                   "executable yet outside independent foreach bodies";
           invalid = true;
         }
       }

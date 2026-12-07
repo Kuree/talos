@@ -741,7 +741,8 @@ def TalosSimulationDialect : Dialect {
     // A reusable element constraint plan for a container with a live size.
     "::talos::sim::RandomContainerAttr":$random_element_plan_container,
     // Foreach dimension dictionaries whose keys are bound to the current entry.
-    "::mlir::ArrayAttr":$random_element_plan_dimensions
+    "::mlir::ArrayAttr":$random_element_plan_dimensions,
+    "::talos::sim::RandomClassElementPlanAttr":$random_class_element_plan
   );
 }
 
