@@ -179,6 +179,7 @@ struct MultiClockSequenceStage {
   uint8_t delay = 0;
   /// A mismatch in an implication antecedent stage is a vacuous success.
   bool antecedent = false;
+  SmallVector<Operation *, 2> matchItems;
 };
 
 struct MultiClockSequence {
@@ -1369,8 +1370,22 @@ compileMultiClockSequence(Operation *operation, Operation *inheritedClock) {
     if (isa<semantic::SVAssertionInstanceExpressionOp>(children.front()))
       return compileMultiClockSequence(children.front(), inheritedClock);
     MultiClockSequence result;
-    result.stages.push_back({inheritedClock, {children.front()}, 0});
+    result.stages.push_back({inheritedClock, {children.front()}, 0, false, {}});
     return result;
+  }
+
+  if (auto matched = dyn_cast<semantic::SVSequenceWithMatchExprOp>(operation)) {
+    SmallVector<Operation *> children = getChildren(matched);
+    if (matched.getHasRepetition() || children.empty() ||
+        children.size() != 1 + matched.getMatchItemCount())
+      return failure();
+    FailureOr<MultiClockSequence> nested =
+        compileMultiClockSequence(children.front(), inheritedClock);
+    if (failed(nested) || nested->implication)
+      return failure();
+    llvm::append_range(nested->stages.back().matchItems,
+                       ArrayRef<Operation *>(children).drop_front());
+    return nested;
   }
 
   if (auto binary = dyn_cast<semantic::SVBinaryAssertionExprOp>(operation)) {
@@ -1423,7 +1438,8 @@ compileMultiClockSequence(Operation *operation, Operation *inheritedClock) {
         lhs->stages.size() != rhs->stages.size())
       return failure();
     for (auto &&[left, right] : llvm::zip_equal(lhs->stages, rhs->stages)) {
-      if (left.delay != right.delay ||
+      if (left.delay != right.delay || !left.matchItems.empty() ||
+          !right.matchItems.empty() ||
           !areEquivalentDirectClocks(left.clock, right.clock))
         return failure();
       llvm::append_range(left.predicates, right.predicates);
@@ -1466,16 +1482,20 @@ compileMultiClockSequence(Operation *operation, Operation *inheritedClock) {
           result.stages.empty() ? inheritedClock : result.stages.back().clock;
       result.changesClock |=
           !areEquivalentDirectClocks(previousClock, stage.clock);
-      if (!result.stages.empty() && stage.delay == 0 &&
-          areEquivalentDirectClocks(result.stages.back().clock, stage.clock)) {
+      bool sameClock =
+          !result.stages.empty() &&
+          areEquivalentDirectClocks(result.stages.back().clock, stage.clock);
+      if (sameClock && stage.delay == 0 &&
+          result.stages.back().matchItems.empty()) {
         llvm::append_range(result.stages.back().predicates, stage.predicates);
+        result.stages.back().matchItems = std::move(stage.matchItems);
         continue;
       }
       // IEEE 1800-2023 16.13.1: ##0 into a different clock moves to the
       // nearest possibly overlapping tick of that clock, so it does not move
       // when the clocks tick together and otherwise behaves as ##1. That is
       // the same handoff an overlapped implication makes.
-      if (!result.stages.empty() && stage.delay == 0)
+      if (!result.stages.empty() && !sameClock && stage.delay == 0)
         stage.delay = MultiClockSequenceStage::kAtOrAfterTick;
       result.stages.push_back(std::move(stage));
     }
@@ -4850,14 +4870,25 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
            failure();
   if (succeeded(compiledMultiClock) && compiledMultiClock->changesClock) {
     multiClockSequence = std::move(*compiledMultiClock);
-    if (localMonitor || disable || expectMonitor || firstMatch ||
-        actionControlled ||
+    if (disable || expectMonitor || firstMatch || actionControlled ||
         op.getAssertionKind() == semantic::SVAssertionKind::CoverSequence)
       return emitError(getSemanticLocation(property))
                  << "multi-clock sequence handoff currently requires a plain "
-                    "property directive without locals, disable iff, "
+                    "property directive without disable iff, "
                     "action control, expect, or cover-sequence per-match "
                     "accounting",
+             failure();
+    if (localMonitor &&
+        llvm::any_of(multiClockSequence.stages,
+                     [](const MultiClockSequenceStage &stage) {
+                       return llvm::any_of(
+                           stage.matchItems, [](Operation *item) {
+                             return isa<semantic::SVCallExpressionOp>(item);
+                           });
+                     }))
+      return emitError(getSemanticLocation(property))
+                 << "multiclocked local flow does not support match-item "
+                    "subroutine calls",
              failure();
     for (const MultiClockSequenceStage &stage : multiClockSequence.stages) {
       if (!isDirectClock(stage.clock))
@@ -7182,8 +7213,8 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     return success();
   };
 
-  auto cancelKilledSample =
-      [&](ArrayRef<Value> stateStorages) -> LogicalResult {
+  auto cancelKilledSample = [&](ArrayRef<Value> stateStorages,
+                                ArrayRef<Value> queues = {}) -> LogicalResult {
     if (!killEpochStorage)
       return success();
     Value context = function.getBody().front().getArgument(0);
@@ -7202,6 +7233,8 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     for (Value storage : stateStorages)
       if (storage)
         sim::SimRefStoreOp::create(builder, location, zero, storage);
+    for (Value queue : queues)
+      sim::SimContainerDeleteOp::create(builder, location, queue);
     sim::SimRefStoreOp::create(builder, location, currentEpoch,
                                killEpochStorage);
     cf::BranchOp::create(builder, location, continueSample);
@@ -10863,388 +10896,6 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     return success();
   }
 
-  if (multiClockAttempt) {
-    function->setAttr("home_region",
-                      sim::EventRegionAttr::get(function.getContext(),
-                                                sim::EventRegion::Observed));
-    function->setAttr(
-        "domain", sim::ExecutionDomainAttr::get(function.getContext(),
-                                                sim::ExecutionDomain::Design));
-    sim::mark<sim::metadata::MulticlockSequenceCoordinator>(function);
-
-    // Freeze one structurally distinct inventory of direct clocks. Dynamic
-    // virtual-interface receivers remain distinct descriptors here even when
-    // two receivers happen to alias at runtime; if they resolve to the same
-    // signal, one publication correctly contributes both frozen clock bits.
-    SmallVector<Operation *, 8> clocks;
-    auto clockIndex = [&](Operation *candidate) {
-      for (auto [index, existing] : llvm::enumerate(clocks))
-        if (areEquivalentDirectClocks(existing, candidate))
-          return static_cast<unsigned>(index);
-      clocks.push_back(candidate);
-      return static_cast<unsigned>(clocks.size() - 1);
-    };
-    unsigned sourceClockIndex = clockIndex(clock);
-    SmallVector<unsigned, 8> stageClockIndices;
-    for (const MultiClockSequenceStage &stage : multiClockSequence.stages)
-      stageClockIndices.push_back(clockIndex(stage.clock));
-    if (clocks.size() > 64)
-      return emitError(getSemanticLocation(property))
-                 << "multi-clock occurrence coordinators support at most 64 "
-                    "distinct frozen clocks",
-             failure();
-
-    SmallVector<Value, 8> clockHandles;
-    SmallVector<Value, 8> conditionHandles;
-    SmallVector<int32_t, 8> edges;
-    SmallVector<int32_t, 8> conditionIndices;
-    SmallVector<Operation *, 8> postConditions;
-    for (Operation *clockOperation : clocks) {
-      auto event = dyn_cast<semantic::SVSignalEventControlOp>(clockOperation);
-      SmallVector<Operation *> children = getChildren(event);
-      size_t expectedChildren = event.getHasIff() ? 2 : 1;
-      if (children.size() != expectedChildren)
-        return emitError(getSemanticLocation(clockOperation))
-                   << "malformed frozen multi-clock event inventory",
-               failure();
-      Operation *primaryExpression = children.front();
-      bool virtualClockingBlockEvent =
-          primaryExpression->hasAttr("virtual_interface_clocking_block_event");
-      bool declaredClockingIff =
-          primaryExpression->hasAttr(clockingEventHasIffAttrName) ||
-          primaryExpression->hasAttr("virtual_interface_clock_event_has_iff");
-      bool monitoredClockingEvent =
-          primaryExpression->hasAttr(clockingEventMonitorRequiredAttrName) ||
-          primaryExpression->hasAttr(clockingEventListAttrName) ||
-          primaryExpression->hasAttr("virtual_interface_clock_event_monitor") ||
-          primaryExpression->hasAttr("virtual_interface_clock_event_list");
-      if (monitoredClockingEvent)
-        return emitError(getSemanticLocation(clockOperation))
-                   << "multi-clock occurrence coordination requires direct "
-                      "clock handles; event-list descriptors remain "
-                      "unsupported",
-               failure();
-
-      FailureOr<Value> handle = failure();
-      Operation *handleExpression = primaryExpression;
-      Operation *postCondition = nullptr;
-      if (virtualClockingBlockEvent) {
-        auto access =
-            dyn_cast<semantic::SVMemberAccessExpressionOp>(primaryExpression);
-        SmallVector<Operation *> accessChildren =
-            access ? getChildren(access) : SmallVector<Operation *>{};
-        size_t expectedAccessChildren = declaredClockingIff ? 3 : 1;
-        if (!access || accessChildren.size() != expectedAccessChildren)
-          return emitError(getSemanticLocation(primaryExpression))
-                     << "virtual multi-clock event has no frozen receiver, "
-                        "clock, and iff inventory",
-                 failure();
-        FailureOr<Value> receiver = lowerExpression(accessChildren.front());
-        if (failed(receiver))
-          return failure();
-        handle = lowerVirtualInterfaceClock(access, *receiver);
-        if (declaredClockingIff)
-          postCondition = accessChildren[2];
-      } else if (declaredClockingIff) {
-        SmallVector<Operation *> clockingChildren =
-            getChildren(primaryExpression);
-        if (clockingChildren.size() != 2)
-          return emitError(getSemanticLocation(primaryExpression))
-                     << "clocking-block event with iff has no frozen clock "
-                        "and condition expressions",
-                 failure();
-        handleExpression = clockingChildren.front();
-        postCondition = clockingChildren.back();
-        handle = lowerExpression(handleExpression, true);
-      } else {
-        handle = lowerExpression(primaryExpression, true);
-      }
-      if (failed(handle))
-        return failure();
-      if (isa<sim::DriverType>((*handle).getType()))
-        if (auto path =
-                handleExpression->getAttrOfType<StringAttr>("referenced_path"))
-          if (Value net = values.lookup(path.getValue());
-              net && isa<sim::NetType>(net.getType()))
-            handle = net;
-      if (!isa<sim::RefType, sim::NetType, sim::DriverType>(
-              (*handle).getType()))
-        return emitError(getSemanticLocation(primaryExpression))
-                   << "multi-clock occurrence primary is not a direct signal "
-                      "handle",
-               failure();
-      clockHandles.push_back(*handle);
-
-      sim::EdgeKind edge = static_cast<sim::EdgeKind>(event.getEdgeKind());
-      if (auto clockingEdge =
-              primaryExpression->getAttrOfType<semantic::EdgeKindAttr>(
-                  "virtual_interface_clock_event_edge"))
-        edge = static_cast<sim::EdgeKind>(clockingEdge.getValue());
-      else if (auto clockingEdge =
-                   primaryExpression->getAttrOfType<semantic::EdgeKindAttr>(
-                       clockingEventEdgeAttrName))
-        edge = static_cast<sim::EdgeKind>(clockingEdge.getValue());
-      edges.push_back(static_cast<int32_t>(edge));
-
-      if (!event.getHasIff() || postCondition) {
-        conditionIndices.push_back(-1);
-        postConditions.push_back(postCondition);
-        continue;
-      }
-      if (!isAddressableExpression(children.back()) ||
-          !hasWatchableSignalHandle(children.back())) {
-        conditionIndices.push_back(-1);
-        postConditions.push_back(children.back());
-        continue;
-      }
-      FailureOr<Value> condition = lowerExpression(children.back(), true);
-      if (failed(condition))
-        return failure();
-      if (isa<sim::RefType, sim::NetType, sim::DriverType>(
-              (*condition).getType())) {
-        conditionIndices.push_back(conditionHandles.size());
-        conditionHandles.push_back(*condition);
-        postConditions.push_back(nullptr);
-      } else {
-        conditionIndices.push_back(-1);
-        postConditions.push_back(children.back());
-      }
-    }
-
-    auto nodeAttr = op->getAttrOfType<IntegerAttr>("node_id");
-    uint64_t node = nodeAttr ? nodeAttr.getValue().getZExtValue() : 0;
-    uint64_t stableSite = stableCodeUnitID(
-        (function.getSymName() + ".$clock_occurrence." + Twine(node)).str());
-    uint32_t occurrenceSite = static_cast<uint32_t>(stableSite);
-    if (occurrenceSite == 0)
-      occurrenceSite = 1;
-
-    // Persistent state is one count per ##1 destination, independent of the
-    // number of source occurrences. ##0 chains are evaluated directly against
-    // one finalized mask and therefore allocate no state of their own.
-    SmallVector<Value, 8> tokenStorages(multiClockSequence.stages.size());
-    for (auto [index, stage] : llvm::enumerate(multiClockSequence.stages))
-      if (stage.delay != 0)
-        tokenStorages[index] = sim::SimRefAllocOp::create(
-            builder, location,
-            sim::RefType::get(function.getContext(), stateType), zero);
-
-    // Every ##1 storage is an exact count of still-pending attempts. Complete
-    // those attempts in the Final phase with the same directive defaults as
-    // the existing aggregate monitors: sequence properties are weak for
-    // assert/assume and strong for cover-property/restrict unless explicitly
-    // qualified. A weak cover-sequence has separate per-match accounting and
-    // intentionally remains outside this executable slice.
-    bool weakCompletion = usesWeakSequenceCompletion();
-    // A pending antecedent completes vacuously.
-    SmallVector<Value> endCounts;
-    if (!weakCompletion || !coverSequence)
-      for (auto [storage, stage] :
-           llvm::zip_equal(tokenStorages, multiClockSequence.stages))
-        if (storage && !stage.antecedent)
-          endCounts.push_back(storage);
-    StringRef completionTag =
-        weakCompletion ? "multiclock_weak" : "multiclock_strong";
-    if (failed(outlineCountedEndOfSimulation(
-            endCounts, {}, weakCompletion, completionTag,
-            sequenceCompletionSource ? sequenceCompletionSource : property)))
-      return failure();
-
-    Block *wait = addBlock();
-    Block *drain = addBlock();
-    Block *process = addBlock();
-    emitBranch(wait);
-    setCurrent(wait);
-    SmallVector<Value> waitValues(clockHandles.begin(), clockHandles.end());
-    llvm::append_range(waitValues, conditionHandles);
-    sim::SimSuspendClockSetOp::create(
-        builder, location, waitValues,
-        builder.getI32IntegerAttr(conditionHandles.size()),
-        builder.getDenseI32ArrayAttr(edges),
-        builder.getDenseI32ArrayAttr(conditionIndices), DenseI32ArrayAttr{},
-        builder.getI64IntegerAttr(occurrenceSite), UnitAttr{},
-        schedule::ContinuationSiteAttr{},
-        sim::EventRegionAttr::get(function.getContext(),
-                                  sim::EventRegion::Observed),
-        drain);
-
-    setCurrent(drain);
-    Value context = function.getBody().front().getArgument(0);
-    Value cohort = sim::SimClockOccurrenceConsumeOp::create(
-        builder, location, builder.getI64Type(), context,
-        builder.getI64IntegerAttr(occurrenceSite));
-    Value hasCohort = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::ne, cohort, zero);
-    cf::CondBranchOp::create(builder, location, hasCohort, process,
-                             ValueRange{}, wait, ValueRange{});
-
-    setCurrent(process);
-    // IEEE 1800-2023 20.11 (LRM 42096–42104) kills all live attempts.
-    // Clear every clock destination's pending tokens before this cohort
-    // consumes them, even if $asserton ran after the kill.
-    if (failed(cancelKilledSample(tokenStorages)))
-      return failure();
-    // Direct iff handles stay on the scheduler hot path. Arbitrary explicit
-    // and declared clocking-block iff expressions are sampled once for the
-    // finalized occurrence cohort and mask only their corresponding clock.
-    // This keeps compiler work O(clocks) and avoids a runtime expression
-    // interpreter or per-stage observers.
-    Value cohortMask = arith::ConstantOp::create(builder, location, stateType,
-                                                 builder.getI64IntegerAttr(-1));
-    for (auto [index, condition] : llvm::enumerate(postConditions)) {
-      if (!condition)
-        continue;
-      bool savedSampleAssertionValues = sampleAssertionValues;
-      Operation *savedSampledClock = activeSampledClock;
-      sampleAssertionValues = true;
-      activeSampledClock = clocks[index];
-      FailureOr<Value> value = lowerExpression(condition);
-      if (failed(value)) {
-        sampleAssertionValues = savedSampleAssertionValues;
-        activeSampledClock = savedSampledClock;
-        return failure();
-      }
-      FailureOr<Value> truth =
-          truthValue(*value, getSemanticLocation(condition));
-      sampleAssertionValues = savedSampleAssertionValues;
-      activeSampledClock = savedSampledClock;
-      if (failed(truth))
-        return failure();
-      Value bit = arith::ConstantOp::create(
-          builder, location, stateType,
-          builder.getI64IntegerAttr(uint64_t{1} << index));
-      Value cleared = arith::XOrIOp::create(builder, location, bit, cohortMask);
-      Value qualified = arith::SelectOp::create(builder, location, *truth,
-                                                cohortMask, cleared);
-      cohort = arith::AndIOp::create(builder, location, cohort, qualified);
-    }
-    SmallVector<Value, 8> stageMatches;
-    for (const MultiClockSequenceStage &stage : multiClockSequence.stages) {
-      bool savedSampleAssertionValues = sampleAssertionValues;
-      Operation *savedSampledClock = activeSampledClock;
-      sampleAssertionValues = true;
-      activeSampledClock = stage.clock;
-      Value matches = arith::ConstantOp::create(
-          builder, location, builder.getI1Type(), builder.getBoolAttr(true));
-      for (Operation *predicate : stage.predicates) {
-        FailureOr<Value> value = lowerExpression(predicate);
-        if (failed(value)) {
-          sampleAssertionValues = savedSampleAssertionValues;
-          activeSampledClock = savedSampledClock;
-          return failure();
-        }
-        FailureOr<Value> truth =
-            truthValue(*value, getSemanticLocation(predicate));
-        if (failed(truth)) {
-          sampleAssertionValues = savedSampleAssertionValues;
-          activeSampledClock = savedSampledClock;
-          return failure();
-        }
-        matches = arith::AndIOp::create(builder, location, matches, *truth);
-      }
-      sampleAssertionValues = savedSampleAssertionValues;
-      activeSampledClock = savedSampledClock;
-      stageMatches.push_back(matches);
-    }
-
-    auto bitPresent = [&](unsigned index) -> Value {
-      Value bit = arith::ConstantOp::create(
-          builder, location, stateType,
-          builder.getI64IntegerAttr(uint64_t{1} << index));
-      Value selected = arith::AndIOp::create(builder, location, cohort, bit);
-      return arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
-                                   selected, zero);
-    };
-    SmallVector<Value, 8> present;
-    for (unsigned index : stageClockIndices)
-      present.push_back(bitPresent(index));
-
-    Value successCount = zero;
-    Value failureCount = zero;
-    SmallVector<Value, 8> nextAmounts(multiClockSequence.stages.size(), zero);
-    auto add = [&](Value &destination, Value amount) {
-      destination =
-          arith::AddIOp::create(builder, location, destination, amount);
-    };
-    auto selectAmount = [&](Value condition, Value amount) -> Value {
-      return arith::SelectOp::create(builder, location, condition, amount,
-                                     zero);
-    };
-    // Attempts that fail at `stage`; an antecedent mismatch is vacuous.
-    auto addMismatch = [&](size_t stage, Value amount) {
-      add(multiClockSequence.stages[stage].antecedent ? successCount
-                                                      : failureCount,
-          amount);
-    };
-    auto routeAfter = [&](size_t completed, Value amount) {
-      for (size_t index = completed + 1;
-           index < multiClockSequence.stages.size(); ++index) {
-        uint8_t delay = multiClockSequence.stages[index].delay;
-        if (delay == 1) {
-          add(nextAmounts[index], amount);
-          return;
-        }
-        // At or after: wait for the clock unless it ticks in this cohort.
-        if (delay == MultiClockSequenceStage::kAtOrAfterTick) {
-          Value now = selectAmount(present[index], amount);
-          add(nextAmounts[index],
-              arith::SubIOp::create(builder, location, amount, now));
-          amount = now;
-        }
-        Value eligible = arith::AndIOp::create(
-            builder, location, present[index], stageMatches[index]);
-        Value matched = selectAmount(eligible, amount);
-        addMismatch(index,
-                    arith::SubIOp::create(builder, location, amount, matched));
-        amount = matched;
-      }
-      add(successCount, amount);
-    };
-
-    // Existing ##1 tokens see this cohort first. A token created by the source
-    // occurrence below cannot consume the same cohort, which is the exact
-    // nearest-strictly-later rule rather than an artifact of publication order.
-    for (auto [index, stage] : llvm::enumerate(multiClockSequence.stages)) {
-      if (stage.delay == 0)
-        continue;
-      Value amount = sim::SimRefLoadOp::create(builder, location, stateType,
-                                               tokenStorages[index]);
-      Value consumed = selectAmount(present[index], amount);
-      Value retained =
-          arith::SubIOp::create(builder, location, amount, consumed);
-      add(nextAmounts[index], retained);
-      Value matched = selectAmount(stageMatches[index], consumed);
-      addMismatch(index,
-                  arith::SubIOp::create(builder, location, consumed, matched));
-      routeAfter(index, matched);
-    }
-
-    Value oneAmount = arith::ConstantOp::create(builder, location, stateType,
-                                                builder.getI64IntegerAttr(1));
-    Value sourceAmount = selectAmount(bitPresent(sourceClockIndex), oneAmount);
-    if (Value enabled = queryAttemptEnabled())
-      sourceAmount = selectAmount(enabled, sourceAmount);
-    if (multiClockSequence.stages.front().delay == 1) {
-      add(nextAmounts.front(), sourceAmount);
-    } else {
-      Value eligible = arith::AndIOp::create(builder, location, present.front(),
-                                             stageMatches.front());
-      Value matched = selectAmount(eligible, sourceAmount);
-      addMismatch(
-          0, arith::SubIOp::create(builder, location, sourceAmount, matched));
-      routeAfter(0, matched);
-    }
-
-    for (auto [index, storage] : llvm::enumerate(tokenStorages))
-      if (storage)
-        sim::SimRefStoreOp::create(builder, location, nextAmounts[index],
-                                   storage);
-    scheduleCount(successCount, true);
-    scheduleCount(failureCount, false);
-    cf::BranchOp::create(builder, location, drain);
-    return success();
-  }
-
   struct LocalState {
     std::string path;
     Type type;
@@ -11480,6 +11131,576 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       return failure();
     return localValues;
   };
+
+  if (multiClockAttempt) {
+    if (localMonitor && failed(prepareAssertionLocals()))
+      return failure();
+    llvm::SaveAndRestore<bool> conditional(conditionalAssertionEvaluation,
+                                           conditionalAssertionEvaluation ||
+                                               localMonitor);
+    function->setAttr("home_region",
+                      sim::EventRegionAttr::get(function.getContext(),
+                                                sim::EventRegion::Observed));
+    function->setAttr(
+        "domain", sim::ExecutionDomainAttr::get(function.getContext(),
+                                                sim::ExecutionDomain::Design));
+    sim::mark<sim::metadata::MulticlockSequenceCoordinator>(function);
+
+    // Freeze one structurally distinct inventory of direct clocks. Dynamic
+    // virtual-interface receivers remain distinct descriptors here even when
+    // two receivers happen to alias at runtime; if they resolve to the same
+    // signal, one publication correctly contributes both frozen clock bits.
+    SmallVector<Operation *, 8> clocks;
+    auto clockIndex = [&](Operation *candidate) {
+      for (auto [index, existing] : llvm::enumerate(clocks))
+        if (areEquivalentDirectClocks(existing, candidate))
+          return static_cast<unsigned>(index);
+      clocks.push_back(candidate);
+      return static_cast<unsigned>(clocks.size() - 1);
+    };
+    unsigned sourceClockIndex = clockIndex(clock);
+    SmallVector<unsigned, 8> stageClockIndices;
+    for (const MultiClockSequenceStage &stage : multiClockSequence.stages)
+      stageClockIndices.push_back(clockIndex(stage.clock));
+    if (clocks.size() > 64)
+      return emitError(getSemanticLocation(property))
+                 << "multi-clock occurrence coordinators support at most 64 "
+                    "distinct frozen clocks",
+             failure();
+
+    SmallVector<Value, 8> clockHandles;
+    SmallVector<Value, 8> conditionHandles;
+    SmallVector<int32_t, 8> edges;
+    SmallVector<int32_t, 8> conditionIndices;
+    SmallVector<Operation *, 8> postConditions;
+    for (Operation *clockOperation : clocks) {
+      auto event = dyn_cast<semantic::SVSignalEventControlOp>(clockOperation);
+      SmallVector<Operation *> children = getChildren(event);
+      size_t expectedChildren = event.getHasIff() ? 2 : 1;
+      if (children.size() != expectedChildren)
+        return emitError(getSemanticLocation(clockOperation))
+                   << "malformed frozen multi-clock event inventory",
+               failure();
+      Operation *primaryExpression = children.front();
+      bool virtualClockingBlockEvent =
+          primaryExpression->hasAttr("virtual_interface_clocking_block_event");
+      bool declaredClockingIff =
+          primaryExpression->hasAttr(clockingEventHasIffAttrName) ||
+          primaryExpression->hasAttr("virtual_interface_clock_event_has_iff");
+      bool monitoredClockingEvent =
+          primaryExpression->hasAttr(clockingEventMonitorRequiredAttrName) ||
+          primaryExpression->hasAttr(clockingEventListAttrName) ||
+          primaryExpression->hasAttr("virtual_interface_clock_event_monitor") ||
+          primaryExpression->hasAttr("virtual_interface_clock_event_list");
+      if (monitoredClockingEvent)
+        return emitError(getSemanticLocation(clockOperation))
+                   << "multi-clock occurrence coordination requires direct "
+                      "clock handles; event-list descriptors remain "
+                      "unsupported",
+               failure();
+
+      FailureOr<Value> handle = failure();
+      Operation *handleExpression = primaryExpression;
+      Operation *postCondition = nullptr;
+      if (virtualClockingBlockEvent) {
+        auto access =
+            dyn_cast<semantic::SVMemberAccessExpressionOp>(primaryExpression);
+        SmallVector<Operation *> accessChildren =
+            access ? getChildren(access) : SmallVector<Operation *>{};
+        size_t expectedAccessChildren = declaredClockingIff ? 3 : 1;
+        if (!access || accessChildren.size() != expectedAccessChildren)
+          return emitError(getSemanticLocation(primaryExpression))
+                     << "virtual multi-clock event has no frozen receiver, "
+                        "clock, and iff inventory",
+                 failure();
+        FailureOr<Value> receiver = lowerExpression(accessChildren.front());
+        if (failed(receiver))
+          return failure();
+        handle = lowerVirtualInterfaceClock(access, *receiver);
+        if (declaredClockingIff)
+          postCondition = accessChildren[2];
+      } else if (declaredClockingIff) {
+        SmallVector<Operation *> clockingChildren =
+            getChildren(primaryExpression);
+        if (clockingChildren.size() != 2)
+          return emitError(getSemanticLocation(primaryExpression))
+                     << "clocking-block event with iff has no frozen clock "
+                        "and condition expressions",
+                 failure();
+        handleExpression = clockingChildren.front();
+        postCondition = clockingChildren.back();
+        handle = lowerExpression(handleExpression, true);
+      } else {
+        handle = lowerExpression(primaryExpression, true);
+      }
+      if (failed(handle))
+        return failure();
+      if (isa<sim::DriverType>((*handle).getType()))
+        if (auto path =
+                handleExpression->getAttrOfType<StringAttr>("referenced_path"))
+          if (Value net = values.lookup(path.getValue());
+              net && isa<sim::NetType>(net.getType()))
+            handle = net;
+      if (!isa<sim::RefType, sim::NetType, sim::DriverType>(
+              (*handle).getType()))
+        return emitError(getSemanticLocation(primaryExpression))
+                   << "multi-clock occurrence primary is not a direct signal "
+                      "handle",
+               failure();
+      clockHandles.push_back(*handle);
+
+      sim::EdgeKind edge = static_cast<sim::EdgeKind>(event.getEdgeKind());
+      if (auto clockingEdge =
+              primaryExpression->getAttrOfType<semantic::EdgeKindAttr>(
+                  "virtual_interface_clock_event_edge"))
+        edge = static_cast<sim::EdgeKind>(clockingEdge.getValue());
+      else if (auto clockingEdge =
+                   primaryExpression->getAttrOfType<semantic::EdgeKindAttr>(
+                       clockingEventEdgeAttrName))
+        edge = static_cast<sim::EdgeKind>(clockingEdge.getValue());
+      edges.push_back(static_cast<int32_t>(edge));
+
+      if (!event.getHasIff() || postCondition) {
+        conditionIndices.push_back(-1);
+        postConditions.push_back(postCondition);
+        continue;
+      }
+      if (!isAddressableExpression(children.back()) ||
+          !hasWatchableSignalHandle(children.back())) {
+        conditionIndices.push_back(-1);
+        postConditions.push_back(children.back());
+        continue;
+      }
+      FailureOr<Value> condition = lowerExpression(children.back(), true);
+      if (failed(condition))
+        return failure();
+      if (isa<sim::RefType, sim::NetType, sim::DriverType>(
+              (*condition).getType())) {
+        conditionIndices.push_back(conditionHandles.size());
+        conditionHandles.push_back(*condition);
+        postConditions.push_back(nullptr);
+      } else {
+        conditionIndices.push_back(-1);
+        postConditions.push_back(children.back());
+      }
+    }
+
+    auto nodeAttr = op->getAttrOfType<IntegerAttr>("node_id");
+    uint64_t node = nodeAttr ? nodeAttr.getValue().getZExtValue() : 0;
+    uint64_t stableSite = stableCodeUnitID(
+        (function.getSymName() + ".$clock_occurrence." + Twine(node)).str());
+    uint32_t occurrenceSite = static_cast<uint32_t>(stableSite);
+    if (occurrenceSite == 0)
+      occurrenceSite = 1;
+
+    // Persistent state is one count per ##1 destination, independent of the
+    // number of source occurrences. ##0 chains are evaluated directly against
+    // one finalized mask and therefore allocate no state of their own.
+    SmallVector<Value, 8> tokenStorages(multiClockSequence.stages.size());
+    for (auto [index, stage] : llvm::enumerate(multiClockSequence.stages))
+      if (stage.delay != 0)
+        tokenStorages[index] = sim::SimRefAllocOp::create(
+            builder, location,
+            sim::RefType::get(function.getContext(), stateType), zero);
+
+    SmallVector<SmallVector<Value>> payloadQueues;
+    SmallVector<Value> allQueues;
+    Value localSuccess, localFailure;
+    if (localMonitor) {
+      payloadQueues.resize(tokenStorages.size());
+      for (auto [index, storage] : llvm::enumerate(tokenStorages)) {
+        if (!storage)
+          continue;
+        for (const LocalState &local : locals) {
+          FailureOr<ContainerElementDescriptor> descriptor =
+              describeContainerElement(local.type, location);
+          if (failed(descriptor))
+            return failure();
+          Value queue = sim::SimContainerCreateOp::create(
+              builder, location,
+              sim::QueueType::get(builder.getContext(), local.type, 0), zero,
+              descriptor->typeID, descriptor->kind, descriptor->flags,
+              descriptor->valueSize, descriptor->alignment,
+              descriptor->bitWidth,
+              builder.getDenseI64ArrayAttr(descriptor->traceOffsets),
+              builder.getDenseI32ArrayAttr(descriptor->traceKinds),
+              sim::ContainerKind::Queue, UINT64_MAX);
+          payloadQueues[index].push_back(queue);
+          allQueues.push_back(queue);
+        }
+      }
+      auto type = sim::RefType::get(builder.getContext(), stateType);
+      localSuccess = sim::SimRefAllocOp::create(builder, location, type, zero);
+      localFailure = sim::SimRefAllocOp::create(builder, location, type, zero);
+    }
+
+    // Every ##1 storage is an exact count of still-pending attempts. Complete
+    // those attempts in the Final phase with the same directive defaults as
+    // the existing aggregate monitors: sequence properties are weak for
+    // assert/assume and strong for cover-property/restrict unless explicitly
+    // qualified. A weak cover-sequence has separate per-match accounting and
+    // intentionally remains outside this executable slice.
+    bool weakCompletion = usesWeakSequenceCompletion();
+    // A pending antecedent completes vacuously.
+    SmallVector<Value> endCounts;
+    if (!weakCompletion || !coverSequence)
+      for (auto [storage, stage] :
+           llvm::zip_equal(tokenStorages, multiClockSequence.stages))
+        if (storage && !stage.antecedent)
+          endCounts.push_back(storage);
+    StringRef completionTag =
+        weakCompletion ? "multiclock_weak" : "multiclock_strong";
+    if (failed(outlineCountedEndOfSimulation(
+            endCounts, {}, weakCompletion, completionTag,
+            sequenceCompletionSource ? sequenceCompletionSource : property)))
+      return failure();
+
+    Block *wait = addBlock();
+    Block *drain = addBlock();
+    Block *process = addBlock();
+    emitBranch(wait);
+    setCurrent(wait);
+    SmallVector<Value> waitValues(clockHandles.begin(), clockHandles.end());
+    llvm::append_range(waitValues, conditionHandles);
+    sim::SimSuspendClockSetOp::create(
+        builder, location, waitValues,
+        builder.getI32IntegerAttr(conditionHandles.size()),
+        builder.getDenseI32ArrayAttr(edges),
+        builder.getDenseI32ArrayAttr(conditionIndices), DenseI32ArrayAttr{},
+        builder.getI64IntegerAttr(occurrenceSite), UnitAttr{},
+        schedule::ContinuationSiteAttr{},
+        sim::EventRegionAttr::get(function.getContext(),
+                                  sim::EventRegion::Observed),
+        drain);
+
+    setCurrent(drain);
+    Value context = function.getBody().front().getArgument(0);
+    Value cohort = sim::SimClockOccurrenceConsumeOp::create(
+        builder, location, builder.getI64Type(), context,
+        builder.getI64IntegerAttr(occurrenceSite));
+    Value hasCohort = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::ne, cohort, zero);
+    cf::CondBranchOp::create(builder, location, hasCohort, process,
+                             ValueRange{}, wait, ValueRange{});
+
+    setCurrent(process);
+    // IEEE 1800-2023 20.11 (LRM 42096–42104) kills all live attempts.
+    // Clear every clock destination's pending tokens before this cohort
+    // consumes them, even if $asserton ran after the kill.
+    if (failed(cancelKilledSample(tokenStorages, allQueues)))
+      return failure();
+    if (localMonitor) {
+      sim::SimRefStoreOp::create(builder, location, zero, localSuccess);
+      sim::SimRefStoreOp::create(builder, location, zero, localFailure);
+    }
+    // Direct iff handles stay on the scheduler hot path. Arbitrary explicit
+    // and declared clocking-block iff expressions are sampled once for the
+    // finalized occurrence cohort and mask only their corresponding clock.
+    // This keeps compiler work O(clocks) and avoids a runtime expression
+    // interpreter or per-stage observers.
+    Value cohortMask = arith::ConstantOp::create(builder, location, stateType,
+                                                 builder.getI64IntegerAttr(-1));
+    for (auto [index, condition] : llvm::enumerate(postConditions)) {
+      if (!condition)
+        continue;
+      bool savedSampleAssertionValues = sampleAssertionValues;
+      Operation *savedSampledClock = activeSampledClock;
+      sampleAssertionValues = true;
+      activeSampledClock = clocks[index];
+      FailureOr<Value> value = lowerExpression(condition);
+      if (failed(value)) {
+        sampleAssertionValues = savedSampleAssertionValues;
+        activeSampledClock = savedSampledClock;
+        return failure();
+      }
+      FailureOr<Value> truth =
+          truthValue(*value, getSemanticLocation(condition));
+      sampleAssertionValues = savedSampleAssertionValues;
+      activeSampledClock = savedSampledClock;
+      if (failed(truth))
+        return failure();
+      Value bit = arith::ConstantOp::create(
+          builder, location, stateType,
+          builder.getI64IntegerAttr(uint64_t{1} << index));
+      Value cleared = arith::XOrIOp::create(builder, location, bit, cohortMask);
+      Value qualified = arith::SelectOp::create(builder, location, *truth,
+                                                cohortMask, cleared);
+      cohort = arith::AndIOp::create(builder, location, cohort, qualified);
+    }
+    auto bitPresent = [&](unsigned index) -> Value {
+      Value bit = arith::ConstantOp::create(
+          builder, location, stateType,
+          builder.getI64IntegerAttr(uint64_t{1} << index));
+      Value selected = arith::AndIOp::create(builder, location, cohort, bit);
+      return arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
+                                   selected, zero);
+    };
+    SmallVector<Value, 8> present;
+    for (unsigned index : stageClockIndices)
+      present.push_back(bitPresent(index));
+
+    if (localMonitor) {
+      // IEEE 1800-2023 16.10 and 16.13 (LRM 28251–28255,
+      // 30330–30351) carry locals across a successful sequence handoff.
+      // Process old destination queues in reverse route order, so payloads
+      // added by this cohort cannot consume its strictly-later clock.
+      Value one = arith::ConstantIntOp::create(builder, location, 1, 64);
+      auto increment = [&](Value &count, Value amount) {
+        count = arith::AddIOp::create(builder, location, count, amount);
+      };
+      auto queuePayload = [&](size_t index, ArrayRef<Value> payload) {
+        for (auto [queue, value] :
+             llvm::zip_equal(payloadQueues[index], payload))
+          sim::SimQueuePushBackOp::create(builder, location, queue, value);
+        Value storage = tokenStorages[index];
+        Value count =
+            sim::SimRefLoadOp::create(builder, location, stateType, storage);
+        increment(count, one);
+        sim::SimRefStoreOp::create(builder, location, count, storage);
+      };
+      auto runFrom = [&](size_t first,
+                         SmallVector<Value> payload) -> LogicalResult {
+        Block *end = addBlock();
+        for (size_t index = first; index != multiClockSequence.stages.size();
+             ++index) {
+          const MultiClockSequenceStage &stage =
+              multiClockSequence.stages[index];
+          if (index != first && stage.delay != 0) {
+            if (stage.delay == MultiClockSequenceStage::kAtOrAfterTick) {
+              Block *defer = addBlock();
+              Block *current = addBlock();
+              cf::CondBranchOp::create(builder, location, present[index],
+                                       current, ValueRange{}, defer,
+                                       ValueRange{});
+              setCurrent(defer);
+              queuePayload(index, payload);
+              emitBranch(end);
+              setCurrent(current);
+            } else {
+              queuePayload(index, payload);
+              emitBranch(end);
+              setCurrent(end);
+              return success();
+            }
+          }
+          llvm::SaveAndRestore<bool> sampled(sampleAssertionValues, true);
+          llvm::SaveAndRestore<Operation *> sampledClock(activeSampledClock,
+                                                         stage.clock);
+          bindLocals(payload);
+          Value matches = present[index];
+          for (Operation *predicate : stage.predicates) {
+            FailureOr<Value> value = lowerExpression(predicate);
+            if (failed(value))
+              return failure();
+            FailureOr<Value> truth =
+                truthValue(*value, getSemanticLocation(predicate));
+            if (failed(truth))
+              return failure();
+            matches = arith::AndIOp::create(builder, location, matches, *truth);
+          }
+          Block *matched = addBlock();
+          Block *missed = addBlock();
+          cf::CondBranchOp::create(builder, location, matches, matched,
+                                   ValueRange{}, missed, ValueRange{});
+          setCurrent(missed);
+          Value result = stage.antecedent ? localSuccess : localFailure;
+          Value count =
+              sim::SimRefLoadOp::create(builder, location, stateType, result);
+          increment(count, one);
+          sim::SimRefStoreOp::create(builder, location, count, result);
+          emitBranch(end);
+          setCurrent(matched);
+          FailureOr<SmallVector<Value>> updated =
+              applyMatchItems(stage.matchItems, std::move(payload));
+          if (failed(updated))
+            return failure();
+          payload = std::move(*updated);
+        }
+        Value count = sim::SimRefLoadOp::create(builder, location, stateType,
+                                                localSuccess);
+        sim::SimRefStoreOp::create(
+            builder, location,
+            arith::AddIOp::create(builder, location, count, one), localSuccess);
+        emitBranch(end);
+        setCurrent(end);
+        return success();
+      };
+      for (size_t index = multiClockSequence.stages.size(); index-- > 0;) {
+        if (!tokenStorages[index])
+          continue;
+        Block *drainPayloads = addBlock();
+        Block *evaluate = addBlock();
+        Block *after = addBlock();
+        drainPayloads->addArgument(stateType, location);
+        Value count = sim::SimRefLoadOp::create(builder, location, stateType,
+                                                tokenStorages[index]);
+        Value amount = arith::SelectOp::create(builder, location,
+                                               present[index], count, zero);
+        cf::BranchOp::create(builder, location, drainPayloads,
+                             ValueRange{amount});
+        setCurrent(drainPayloads);
+        Value left = drainPayloads->getArgument(0);
+        Value pending = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::ne, left, zero);
+        cf::CondBranchOp::create(builder, location, pending, evaluate,
+                                 ValueRange{}, after, ValueRange{});
+        setCurrent(evaluate);
+        Value next = arith::SubIOp::create(builder, location, left, one);
+        sim::SimRefStoreOp::create(builder, location, next,
+                                   tokenStorages[index]);
+        SmallVector<Value> payload;
+        for (auto [queue, local] :
+             llvm::zip_equal(payloadQueues[index], locals))
+          payload.push_back(sim::SimQueuePopOp::create(
+              builder, location, local.type, queue, next));
+        if (failed(runFrom(index, std::move(payload))))
+          return failure();
+        cf::BranchOp::create(builder, location, drainPayloads,
+                             ValueRange{next});
+        setCurrent(after);
+      }
+      Value enabled = bitPresent(sourceClockIndex);
+      if (Value control = queryAttemptEnabled())
+        enabled = arith::AndIOp::create(builder, location, enabled, control);
+      Block *launch = addBlock();
+      Block *report = addBlock();
+      cf::CondBranchOp::create(builder, location, enabled, launch, ValueRange{},
+                               report, ValueRange{});
+      setCurrent(launch);
+      FailureOr<SmallVector<Value>> payload = initializeLocals();
+      if (failed(payload))
+        return failure();
+      if (multiClockSequence.stages.front().delay == 1)
+        queuePayload(0, *payload);
+      else if (failed(runFrom(0, std::move(*payload))))
+        return failure();
+      emitBranch(report);
+
+      setCurrent(report);
+      scheduleCount(
+          sim::SimRefLoadOp::create(builder, location, stateType, localSuccess),
+          true);
+      scheduleCount(
+          sim::SimRefLoadOp::create(builder, location, stateType, localFailure),
+          false);
+      cf::BranchOp::create(builder, location, drain);
+      return success();
+    }
+
+    SmallVector<Value, 8> stageMatches;
+    for (const MultiClockSequenceStage &stage : multiClockSequence.stages) {
+      bool savedSampleAssertionValues = sampleAssertionValues;
+      Operation *savedSampledClock = activeSampledClock;
+      sampleAssertionValues = true;
+      activeSampledClock = stage.clock;
+      Value matches = arith::ConstantOp::create(
+          builder, location, builder.getI1Type(), builder.getBoolAttr(true));
+      for (Operation *predicate : stage.predicates) {
+        FailureOr<Value> value = lowerExpression(predicate);
+        if (failed(value)) {
+          sampleAssertionValues = savedSampleAssertionValues;
+          activeSampledClock = savedSampledClock;
+          return failure();
+        }
+        FailureOr<Value> truth =
+            truthValue(*value, getSemanticLocation(predicate));
+        if (failed(truth)) {
+          sampleAssertionValues = savedSampleAssertionValues;
+          activeSampledClock = savedSampledClock;
+          return failure();
+        }
+        matches = arith::AndIOp::create(builder, location, matches, *truth);
+      }
+      sampleAssertionValues = savedSampleAssertionValues;
+      activeSampledClock = savedSampledClock;
+      stageMatches.push_back(matches);
+    }
+
+    Value successCount = zero;
+    Value failureCount = zero;
+    SmallVector<Value, 8> nextAmounts(multiClockSequence.stages.size(), zero);
+    auto add = [&](Value &destination, Value amount) {
+      destination =
+          arith::AddIOp::create(builder, location, destination, amount);
+    };
+    auto selectAmount = [&](Value condition, Value amount) -> Value {
+      return arith::SelectOp::create(builder, location, condition, amount,
+                                     zero);
+    };
+    // Attempts that fail at `stage`; an antecedent mismatch is vacuous.
+    auto addMismatch = [&](size_t stage, Value amount) {
+      add(multiClockSequence.stages[stage].antecedent ? successCount
+                                                      : failureCount,
+          amount);
+    };
+    auto routeAfter = [&](size_t completed, Value amount) {
+      for (size_t index = completed + 1;
+           index < multiClockSequence.stages.size(); ++index) {
+        uint8_t delay = multiClockSequence.stages[index].delay;
+        if (delay == 1) {
+          add(nextAmounts[index], amount);
+          return;
+        }
+        // At or after: wait for the clock unless it ticks in this cohort.
+        if (delay == MultiClockSequenceStage::kAtOrAfterTick) {
+          Value now = selectAmount(present[index], amount);
+          add(nextAmounts[index],
+              arith::SubIOp::create(builder, location, amount, now));
+          amount = now;
+        }
+        Value eligible = arith::AndIOp::create(
+            builder, location, present[index], stageMatches[index]);
+        Value matched = selectAmount(eligible, amount);
+        addMismatch(index,
+                    arith::SubIOp::create(builder, location, amount, matched));
+        amount = matched;
+      }
+      add(successCount, amount);
+    };
+
+    // Existing ##1 tokens see this cohort first. A token created by the source
+    // occurrence below cannot consume the same cohort, which is the exact
+    // nearest-strictly-later rule rather than an artifact of publication order.
+    for (auto [index, stage] : llvm::enumerate(multiClockSequence.stages)) {
+      if (stage.delay == 0)
+        continue;
+      Value amount = sim::SimRefLoadOp::create(builder, location, stateType,
+                                               tokenStorages[index]);
+      Value consumed = selectAmount(present[index], amount);
+      Value retained =
+          arith::SubIOp::create(builder, location, amount, consumed);
+      add(nextAmounts[index], retained);
+      Value matched = selectAmount(stageMatches[index], consumed);
+      addMismatch(index,
+                  arith::SubIOp::create(builder, location, consumed, matched));
+      routeAfter(index, matched);
+    }
+
+    Value oneAmount = arith::ConstantOp::create(builder, location, stateType,
+                                                builder.getI64IntegerAttr(1));
+    Value sourceAmount = selectAmount(bitPresent(sourceClockIndex), oneAmount);
+    if (Value enabled = queryAttemptEnabled())
+      sourceAmount = selectAmount(enabled, sourceAmount);
+    if (multiClockSequence.stages.front().delay == 1) {
+      add(nextAmounts.front(), sourceAmount);
+    } else {
+      Value eligible = arith::AndIOp::create(builder, location, present.front(),
+                                             stageMatches.front());
+      Value matched = selectAmount(eligible, sourceAmount);
+      addMismatch(
+          0, arith::SubIOp::create(builder, location, sourceAmount, matched));
+      routeAfter(0, matched);
+    }
+
+    for (auto [index, storage] : llvm::enumerate(tokenStorages))
+      if (storage)
+        sim::SimRefStoreOp::create(builder, location, nextAmounts[index],
+                                   storage);
+    scheduleCount(successCount, true);
+    scheduleCount(failureCount, false);
+    cf::BranchOp::create(builder, location, drain);
+    return success();
+  }
 
   if (branchingAntecedent) {
     sim::mark<sim::metadata::BranchingAntecedentMonitor>(function);
