@@ -171,17 +171,19 @@ struct SignalWaitLatch {
 struct SignalSubscription;
 
 struct FileEntry {
+  enum class Direction { None, Input, Output };
+
   FILE *stream = nullptr;
   int lastError = 0;
   bool writable = false;
   bool readable = false;
-  // One pushed-back byte for a descriptor opened without read access. The host
-  // stream cannot hold it: glibc accepts ungetc() on a write-only stream and
-  // then corrupts it on the next write.
-  int pushback = -1;
+  // The back is the next input byte. Failed formatted conversions can return
+  // several bytes of lookahead at once.
+  std::string pendingInput{};
   // Original SystemVerilog/VPI pathname. This is populated only when a file
   // is opened, so dormant VPI support adds no scheduler-side work.
   std::string name{};
+  Direction direction = Direction::None;
 };
 
 bool talos_rt_file_name_unlocked(talos_rt_context *context, uint32_t descriptor,

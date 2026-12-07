@@ -16,6 +16,10 @@
 #include <string_view>
 #include <type_traits>
 #include <vector>
+#include <sys/stat.h>
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -93,13 +97,122 @@ void recordIOError(talos_rt_context *context, FileEntry &entry,
                                     hostErrorMessage(entry.lastError));
 }
 
-// A descriptor opened without read access can only ever hand back a byte that
-// $ungetc pushed onto it. The synthetic read path never passes its
-// write-only stream to a host read function.
+// IEEE 1800-2023 21.3.6 (lrm-2023.txt:44454-44468) flushes buffered
+// output. C17 7.21.5.2 only permits fflush on an output stream or an update
+// stream whose most recent operation was not input.
+bool flushOutput(talos_rt_context *context, FileEntry &entry) {
+  if (!entry.writable ||
+      (entry.readable && entry.direction != FileEntry::Direction::Output))
+    return true;
+  errno = 0;
+  if (std::fflush(entry.stream) != 0) {
+    recordIOError(context, entry, "fflush failed");
+    return false;
+  }
+  entry.direction = FileEntry::Direction::None;
+  return true;
+}
+
+// C17 7.21.5.3 requires a flush or seek between output and input on an
+// update stream, and a seek between input and output unless input hit EOF.
+bool prepareFileInput(talos_rt_context *context, FileEntry &entry) {
+  if (!entry.readable)
+    return true;
+  if (entry.direction == FileEntry::Direction::Output &&
+      !flushOutput(context, entry))
+    return false;
+  entry.direction = FileEntry::Direction::Input;
+  return true;
+}
+
+int64_t hostFilePosition(FILE *stream) {
+#if defined(_WIN32)
+  return _ftelli64(stream);
+#else
+  return ::ftello(stream);
+#endif
+}
+
+int64_t logicalFilePosition(const FileEntry &entry) {
+  int64_t position = hostFilePosition(entry.stream);
+  if (position > 0 && entry.readable)
+    position -= std::min<uint64_t>(position, entry.pendingInput.size());
+  return position;
+}
+
+bool checkNegativeEndSeek(FileEntry &entry, int64_t offset) {
+#if defined(_WIN32)
+  struct _stat64 info{};
+  if (_fstat64(_fileno(entry.stream), &info) != 0)
+    return false;
+  bool regular = (info.st_mode & _S_IFMT) == _S_IFREG;
+#else
+  struct stat info{};
+  if (::fstat(::fileno(entry.stream), &info) != 0)
+    return false;
+  bool regular = S_ISREG(info.st_mode);
+#endif
+  if (!regular)
+    return true;
+  int64_t end = info.st_size;
+  if (entry.direction == FileEntry::Direction::Output) {
+    // fstat does not count buffered bytes that will extend the file.
+    int64_t position = hostFilePosition(entry.stream);
+    if (position < 0)
+      return false;
+    end = std::max(end, position);
+  }
+  if (offset >= -end)
+    return true;
+  errno = EINVAL;
+  return false;
+}
+
+bool seekFile(FileEntry &entry, int64_t offset, int origin) {
+  errno = 0;
+  // IEEE 1800-2023 21.3.5 (lrm-2023.txt:44406-44428, 44451-44452)
+  // changes position and cancels pushed bytes on repositioning. Reject
+  // impossible seeks before stdio can discard buffered input on failure.
+  if (origin == SEEK_CUR &&
+      (offset < 0 || (entry.readable && !entry.pendingInput.empty()))) {
+    int64_t current = logicalFilePosition(entry);
+    if (current < 0)
+      return false;
+    if (offset < -current ||
+        offset > std::numeric_limits<int64_t>::max() - current) {
+      errno = EINVAL;
+      return false;
+    }
+    offset += current;
+    origin = SEEK_SET;
+  }
+  if (origin == SEEK_SET && offset < 0) {
+    errno = EINVAL;
+    return false;
+  }
+  if (origin == SEEK_END && offset < 0 && !checkNegativeEndSeek(entry, offset))
+    return false;
+#if defined(_WIN32)
+  if (_fseeki64(entry.stream, offset, origin) != 0)
+    return false;
+#else
+  if (offset < std::numeric_limits<off_t>::min() ||
+      offset > std::numeric_limits<off_t>::max()) {
+    errno = EOVERFLOW;
+    return false;
+  }
+  if (::fseeko(entry.stream, static_cast<off_t>(offset), origin) != 0)
+    return false;
+#endif
+  entry.direction = FileEntry::Direction::None;
+  entry.pendingInput.clear();
+  return true;
+}
+
 int takePushback(FileEntry &entry) {
-  int byte = entry.pushback;
-  entry.pushback = -1;
-  return byte;
+  int character = static_cast<unsigned char>(entry.pendingInput.back());
+  entry.pendingInput.pop_back();
+  return character;
 }
 
 bool scanSpace(int character) {
@@ -128,7 +241,7 @@ enum class ScanResult { Match, Mismatch, EndOfFile, Error };
 // rather than once per character; pushback and error handling use that stream.
 class ReadMemStream {
 public:
-  explicit ReadMemStream(FILE *stream) : stream(stream) {
+  explicit ReadMemStream(FileEntry &entry) : entry(entry), stream(entry.stream) {
 #if defined(__linux__) || defined(__APPLE__)
     ::flockfile(stream);
 #endif
@@ -139,6 +252,9 @@ public:
 #endif
   }
   int get() {
+    fromStream = entry.pendingInput.empty();
+    if (!fromStream)
+      return takePushback(entry);
 #if defined(__linux__) || defined(__APPLE__)
     // Unqualified: Darwin's stdio defines getc_unlocked as a buffer macro.
     return getc_unlocked(stream);
@@ -153,6 +269,8 @@ public:
   // hexadecimal digits. Other libcs and buffer boundaries use scalar get().
   bool hexOctet(uint32_t &value) {
 #if defined(__GLIBC__) && defined(__linux__)
+    if (!fromStream)
+      return false;
     char *position = stream->_IO_read_ptr;
     if (position <= stream->_IO_read_base ||
         stream->_IO_read_end - position < 7)
@@ -189,7 +307,9 @@ public:
   }
 
 private:
+  FileEntry &entry;
   FILE *stream;
+  bool fromStream = false;
 };
 
 struct ReadMemHexPrefix {
@@ -235,31 +355,30 @@ struct ReadMemHexPrefix {
   return {low, high, character, haveDigit};
 }
 
-// Keep ordinary formatted file input on a direct libc path while allowing the
-// one byte held by $ungetc for a non-readable descriptor to use the same scan
-// state machine. The template removes the synthetic checks from every hot
-// readable-stream get/putback operation.
+// Formatted input and $ungetc share the descriptor's pending input. The
+// synthetic reader has no host input after consuming the pending byte.
 template <bool Synthetic> class ScanReader {
 public:
   explicit ScanReader(FileEntry &entry) : entry(entry) {}
 
   int get() {
-    if constexpr (Synthetic)
+    if (!entry.pendingInput.empty())
       return takePushback(entry);
+    if constexpr (Synthetic)
+      return EOF;
     return std::fgetc(entry.stream);
   }
 
-  ScanResult putBack(int character) {
-    if (character == EOF)
-      return ScanResult::Match;
-    if constexpr (Synthetic) {
-      if (entry.pushback >= 0)
-        return ScanResult::Error;
-      entry.pushback = static_cast<unsigned char>(character);
-      return ScanResult::Match;
-    }
-    return std::ungetc(character, entry.stream) != EOF ? ScanResult::Match
-                                                       : ScanResult::Error;
+  void putBack(int character) {
+    if (character != EOF)
+      entry.pendingInput.push_back(static_cast<char>(character));
+  }
+
+  void putBack(std::string_view field) {
+    entry.pendingInput.append(field.rbegin(), field.rend());
+    if constexpr (!Synthetic)
+      if (!field.empty() && std::feof(entry.stream) && !std::ferror(entry.stream))
+        std::clearerr(entry.stream);
   }
 
   bool error() const {
@@ -284,16 +403,14 @@ ScanResult scanFileField(FileEntry &entry, const char *prefix,
       do {
         character = reader.get();
       } while (character != EOF && scanSpace(character));
-      if (reader.putBack(character) == ScanResult::Error)
-        return ScanResult::Error;
+      reader.putBack(character);
       continue;
     }
     int character = reader.get();
     if (character == EOF)
       return reader.error() ? ScanResult::Error : ScanResult::EndOfFile;
     if (character != expected) {
-      if (reader.putBack(character) == ScanResult::Error)
-        return ScanResult::Error;
+      reader.putBack(character);
       return ScanResult::Mismatch;
     }
   }
@@ -344,8 +461,8 @@ ScanResult scanFileField(FileEntry &entry, const char *prefix,
       field.push_back(static_cast<char>(character));
       character = readFieldCharacter();
     } while (character != EOF && !scanSpace(character));
-    return reader.putBack(character) == ScanResult::Error ? ScanResult::Error
-                                                          : ScanResult::Match;
+    reader.putBack(character);
+    return ScanResult::Match;
   }
 
   if (letter == 'v') {
@@ -361,10 +478,7 @@ ScanResult scanFileField(FileEntry &entry, const char *prefix,
       field.assign(1, logic);
       return ScanResult::Match;
     }
-    for (auto iterator = field.rbegin(); iterator != field.rend(); ++iterator)
-      if (reader.putBack(static_cast<unsigned char>(*iterator)) ==
-          ScanResult::Error)
-        return ScanResult::Error;
+    reader.putBack(field);
     field.clear();
     return ScanResult::Mismatch;
   }
@@ -418,13 +532,9 @@ ScanResult scanFileField(FileEntry &entry, const char *prefix,
       character = readFieldCharacter();
     }
   }
-  if (reader.putBack(character) == ScanResult::Error)
-    return ScanResult::Error;
+  reader.putBack(character);
   if (!haveDigit) {
-    for (auto iterator = field.rbegin(); iterator != field.rend(); ++iterator)
-      if (reader.putBack(static_cast<unsigned char>(*iterator)) ==
-          ScanResult::Error)
-        return ScanResult::Error;
+    reader.putBack(field);
     field.clear();
     return ScanResult::Mismatch;
   }
@@ -443,16 +553,14 @@ ScanResult scanFileRaw(FileEntry &entry, const char *prefix,
       do {
         character = reader.get();
       } while (character != EOF && scanSpace(character));
-      if (reader.putBack(character) == ScanResult::Error)
-        return ScanResult::Error;
+      reader.putBack(character);
       continue;
     }
     int character = reader.get();
     if (character == EOF)
       return reader.error() ? ScanResult::Error : ScanResult::EndOfFile;
     if (character != expected) {
-      if (reader.putBack(character) == ScanResult::Error)
-        return ScanResult::Error;
+      reader.putBack(character);
       return ScanResult::Mismatch;
     }
   }
@@ -492,6 +600,29 @@ talos_rt_status writeUnlocked(talos_rt_context *context, uint32_t descriptor,
   }
   uint64_t minimum = size;
   for (FileEntry *entry : outputs) {
+    beginFileIO(*entry);
+    int error = 0;
+    if (!entry->writable)
+      error = EBADF;
+    else if (entry->readable &&
+             (!entry->pendingInput.empty() ||
+              (entry->direction == FileEntry::Direction::Input &&
+               !std::feof(entry->stream)))) {
+      // Reconcile a seekable update stream's input position before writing.
+      // Repositioning cancels pushback (21.3.5, lrm-2023.txt:44410, 44428).
+      // Without repositioning, a write leaves pending input available, as on
+      // a write-only descriptor (21.3.4.1, lrm-2023.txt:44099-44104).
+      if (!seekFile(*entry, 0, SEEK_CUR) && errno != ESPIPE)
+        error = errno ? errno : EIO;
+    }
+    if (error) {
+      recordIOError(context, *entry, "file write failed", error);
+      if (outWritten)
+        *outWritten = 0;
+      return TALOS_RT_IO_ERROR;
+    }
+    entry->direction = FileEntry::Direction::Output;
+    errno = 0;
     size_t written =
         std::fwrite(data, 1, static_cast<size_t>(size), entry->stream);
     minimum = std::min<uint64_t>(minimum, written);
@@ -501,7 +632,6 @@ talos_rt_status writeUnlocked(talos_rt_context *context, uint32_t descriptor,
         *outWritten = minimum;
       return TALOS_RT_IO_ERROR;
     }
-    beginFileIO(*entry);
     // IEEE 1800-2023 D.7: a log file holds a copy of the standard output text.
     if (context->logFile && !context->logPaused && entry->stream == stdout)
       std::fwrite(data, 1, static_cast<size_t>(size), context->logFile);
@@ -581,7 +711,7 @@ extern "C" talos_rt_status talos_rt_v1_file_open_mcd(talos_rt_context *context,
     }
     uint32_t bit = context->freeMCDs.back();
     context->freeMCDs.pop_back();
-    context->mcd[bit] = {stream, 0, true, false, -1, std::move(*pathString)};
+    context->mcd[bit] = {stream, 0, true, false, {}, std::move(*pathString)};
     *outDescriptor = uint32_t{1} << bit;
     return TALOS_RT_OK;
   });
@@ -641,13 +771,24 @@ talos_rt_v1_file_open(talos_rt_context *context, const char *path,
     bool updating = normalized.find('+') != std::string::npos;
     bool writable = normalized.front() != 'r' || updating;
     bool readable = normalized.front() == 'r' || updating;
+#if !defined(_WIN32)
+    // On a POSIX pipe or other stream without a file position, stdio cannot
+    // put unread read-ahead bytes back when an update stream switches to
+    // output. Leave those bytes in the underlying stream.
+    if (updating && ::lseek(::fileno(stream.get()), 0, SEEK_CUR) < 0 &&
+        errno == ESPIPE &&
+        std::setvbuf(stream.get(), nullptr, _IONBF, 0) != 0) {
+      setLastError(context, "could not disable buffering for update stream");
+      return TALOS_RT_IO_ERROR;
+    }
+#endif
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     uint32_t index;
     if (!context->freeFiles.empty()) {
       index = context->freeFiles.back();
       context->freeFiles.pop_back();
-      context->files[index] = {stream.get(), 0,  writable,
-                               readable,     -1, std::move(*pathString)};
+      context->files[index] = {stream.get(), 0, writable, readable, {},
+                               std::move(*pathString)};
     } else {
       if (context->files.size() > kFDIndexMask) {
         setLastErrorUnlocked(context, "file descriptor table is full");
@@ -655,7 +796,7 @@ talos_rt_v1_file_open(talos_rt_context *context, const char *path,
       }
       index = static_cast<uint32_t>(context->files.size());
       context->files.push_back(
-          {stream.get(), 0, writable, readable, -1, std::move(*pathString)});
+          {stream.get(), 0, writable, readable, {}, std::move(*pathString)});
     }
     stream.release();
     *outDescriptor = kFDTag | index;
@@ -790,6 +931,7 @@ extern "C" talos_rt_status talos_rt_v1_file_close(talos_rt_context *context,
       errno = 0;
       int result = std::fclose(entry->stream);
       entry->stream = nullptr;
+      std::string{}.swap(entry->pendingInput);
       entry->name.clear();
       if (result != 0) {
         recordIOError(context, *entry, "fclose failed");
@@ -829,11 +971,7 @@ extern "C" talos_rt_status talos_rt_v1_file_flush(talos_rt_context *context,
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     auto flush = [&](FileEntry &entry) {
       beginFileIO(entry);
-      errno = 0;
-      if (std::fflush(entry.stream) == 0)
-        return true;
-      recordIOError(context, entry, "fflush failed");
-      return false;
+      return flushOutput(context, entry);
     };
     if (descriptor == 0) {
       for (FileEntry &entry : context->mcd)
@@ -891,19 +1029,18 @@ extern "C" talos_rt_status talos_rt_v1_file_read(talos_rt_context *context,
     beginFileIO(*entry);
     if (size == 0)
       return TALOS_RT_OK;
-    if (!entry->readable) {
-      int byte = takePushback(*entry);
-      if (byte >= 0) {
-        *static_cast<unsigned char *>(data) = static_cast<unsigned char>(byte);
-        *outRead = 1;
-      }
+    auto *bytes = static_cast<unsigned char *>(data);
+    *outRead = std::min<uint64_t>(size, entry->pendingInput.size());
+    for (uint64_t index = 0; index != *outRead; ++index)
+      bytes[index] = static_cast<unsigned char>(takePushback(*entry));
+    if (*outRead == size || !entry->readable)
       return TALOS_RT_OK;
-    }
+    if (!prepareFileInput(context, *entry))
+      return TALOS_RT_IO_ERROR;
     errno = 0;
-    size_t count =
-        std::fread(data, 1, static_cast<size_t>(size), entry->stream);
-    *outRead = count;
-    if (count != size && std::ferror(entry->stream)) {
+    *outRead += std::fread(bytes + *outRead, 1,
+                           static_cast<size_t>(size - *outRead), entry->stream);
+    if (*outRead != size && std::ferror(entry->stream)) {
       recordIOError(context, *entry, "file read failed");
       return TALOS_RT_IO_ERROR;
     }
@@ -937,7 +1074,9 @@ extern "C" talos_rt_status talos_rt_v1_file_readmem_token(
       setLastErrorUnlocked(context, "$readmem input is not readable");
       return TALOS_RT_IO_ERROR;
     }
-    ReadMemStream input(entry->stream);
+    if (!prepareFileInput(context, *entry))
+      return TALOS_RT_IO_ERROR;
+    ReadMemStream input(*entry);
     auto next = [&]() { return input.get(); };
     auto malformed = [&](std::string message) {
       setLastErrorUnlocked(context, std::move(message));
@@ -981,10 +1120,8 @@ extern "C" talos_rt_status talos_rt_v1_file_readmem_token(
         }
         continue;
       }
-      if (second != EOF && std::ungetc(second, entry->stream) == EOF) {
-        recordIOError(context, *entry, "$readmem pushback failed");
-        return TALOS_RT_IO_ERROR;
-      }
+      if (second != EOF)
+        entry->pendingInput.push_back(static_cast<char>(second));
       return malformed("invalid '/' in $readmem input");
     }
     if (character == '@') {
@@ -1006,10 +1143,8 @@ extern "C" talos_rt_status talos_rt_v1_file_readmem_token(
       }
       if (!haveDigit)
         return malformed("$readmem address marker has no hexadecimal digits");
-      if (character != EOF && std::ungetc(character, entry->stream) == EOF) {
-        recordIOError(context, *entry, "$readmem pushback failed");
-        return TALOS_RT_IO_ERROR;
-      }
+      if (character != EOF)
+        entry->pendingInput.push_back(static_cast<char>(character));
       if (character == EOF && std::ferror(entry->stream))
         return finishIO();
       *outKind = TALOS_RT_READMEM_ADDRESS;
@@ -1083,10 +1218,8 @@ extern "C" talos_rt_status talos_rt_v1_file_readmem_token(
     }
     if (!haveCharacter)
       return malformed("invalid character in $readmem input");
-    if (character != EOF && std::ungetc(character, entry->stream) == EOF) {
-      recordIOError(context, *entry, "$readmem pushback failed");
-      return TALOS_RT_IO_ERROR;
-    }
+    if (character != EOF)
+      entry->pendingInput.push_back(static_cast<char>(character));
     if (character == EOF && std::ferror(entry->stream))
       return finishIO();
     auto *valueBytes = static_cast<uint8_t *>(value);
@@ -1170,17 +1303,18 @@ extern "C" talos_rt_status talos_rt_v1_file_getc(talos_rt_context *context,
     if (status != TALOS_RT_OK)
       return status;
     beginFileIO(*entry);
-    if (!entry->readable) {
-      int byte = takePushback(*entry);
-      if (byte < 0) {
-        // Reading a write-only descriptor is a read error (21.3.1,
-        // 21.3.4.1, lrm-2023.txt:43853-43865, 44064-44079).
-        recordIOError(context, *entry, "fgetc failed", EBADF);
-        return TALOS_RT_EOF;
-      }
-      *outByte = static_cast<uint8_t>(byte);
+    if (!entry->pendingInput.empty()) {
+      *outByte = static_cast<uint8_t>(takePushback(*entry));
       return TALOS_RT_OK;
     }
+    if (!entry->readable) {
+      // Reading a write-only descriptor is a read error (21.3.1,
+      // 21.3.4.1, lrm-2023.txt:43853-43865, 44064-44079).
+      recordIOError(context, *entry, "fgetc failed", EBADF);
+      return TALOS_RT_EOF;
+    }
+    if (!prepareFileInput(context, *entry))
+      return TALOS_RT_IO_ERROR;
     errno = 0;
     int character = std::fgetc(entry->stream);
     if (character != EOF) {
@@ -1208,17 +1342,15 @@ extern "C" talos_rt_status talos_rt_v1_file_ungetc(talos_rt_context *context,
     if (status != TALOS_RT_OK)
       return status;
     beginFileIO(*entry);
-    if (!entry->readable) {
-      if (entry->pushback >= 0)
-        return TALOS_RT_EOF;
-      entry->pushback = byte;
-      return TALOS_RT_OK;
+    // 21.3.4.1 (lrm-2023.txt:44099-44104) pushes a byte into the
+    // descriptor. Host ungetc can reject an update stream before its first
+    // read or after repositioning.
+    if (!entry->readable && !entry->pendingInput.empty()) {
+      recordIOError(context, *entry, "ungetc buffer is full", ENOSPC);
+      return TALOS_RT_EOF;
     }
-    errno = 0;
-    if (std::ungetc(byte, entry->stream) == EOF) {
-      recordIOError(context, *entry, "ungetc failed");
-      return TALOS_RT_IO_ERROR;
-    }
+    entry->pendingInput.push_back(static_cast<char>(byte));
+    std::clearerr(entry->stream);
     return TALOS_RT_OK;
   });
 }
@@ -1238,25 +1370,28 @@ talos_rt_v1_file_getline(talos_rt_context *context, uint32_t descriptor,
     if (status != TALOS_RT_OK)
       return status;
     beginFileIO(*entry);
-    if (!entry->readable) {
-      if (entry->pushback < 0)
-        return TALOS_RT_EOF;
-      if (maxBytes == 0)
-        return makeBuffer(std::string(), outLine);
-      return makeBuffer(std::string(1, static_cast<char>(takePushback(*entry))),
-                        outLine);
-    }
     std::string line;
-    errno = 0;
-    while (line.size() < maxBytes) {
-      int character = std::fgetc(entry->stream);
-      if (character == EOF)
-        break;
-      line.push_back(static_cast<char>(character));
+    while (line.size() < maxBytes && !entry->pendingInput.empty()) {
+      char character = static_cast<char>(takePushback(*entry));
+      line.push_back(character);
       if (character == '\n')
-        break;
+        return makeBuffer(line, outLine);
     }
-    if (line.empty() && std::feof(entry->stream))
+    if (entry->readable && line.size() < maxBytes) {
+      if (!prepareFileInput(context, *entry))
+        return TALOS_RT_IO_ERROR;
+      errno = 0;
+      while (line.size() < maxBytes) {
+        int character = std::fgetc(entry->stream);
+        if (character == EOF)
+          break;
+        line.push_back(static_cast<char>(character));
+        if (character == '\n')
+          break;
+      }
+    }
+    if (line.empty() && entry->pendingInput.empty() &&
+        (!entry->readable || std::feof(entry->stream)))
       return TALOS_RT_EOF;
     if (std::ferror(entry->stream)) {
       recordIOError(context, *entry, "line read failed");
@@ -1322,6 +1457,10 @@ extern "C" talos_rt_status talos_rt_v1_file_scan_field(
     if (status != TALOS_RT_OK)
       return status;
     beginFileIO(*entry);
+    if (!prepareFileInput(context, *entry)) {
+      *outEOF = 1;
+      return TALOS_RT_OK;
+    }
     std::string field;
     errno = 0;
     // Dispatch once so ordinary readable streams retain direct stdio calls in
@@ -1404,6 +1543,10 @@ extern "C" TALOS_RT_FEATURE_TEXT talos_rt_status talos_rt_v1_file_scan_dynamic(
     if (checked != TALOS_RT_OK)
       return checked;
     beginFileIO(*entry);
+    if (!prepareFileInput(context, *entry)) {
+      *outEOF = 1;
+      return TALOS_RT_OK;
+    }
 
     auto letter = [](uint32_t specifier) {
       return static_cast<char>(std::tolower(
@@ -1578,6 +1721,10 @@ extern "C" talos_rt_status talos_rt_v1_file_scan_raw(
     if (status != TALOS_RT_OK)
       return status;
     beginFileIO(*entry);
+    if (!prepareFileInput(context, *entry)) {
+      *outEOF = 1;
+      return TALOS_RT_OK;
+    }
     std::string raw;
     raw.reserve(static_cast<size_t>(rawSize));
     errno = 0;
@@ -1620,12 +1767,8 @@ extern "C" talos_rt_status talos_rt_v1_file_eof(talos_rt_context *context,
       return status;
     // $feof only queries the stream's EOF state (21.3.8,
     // lrm-2023.txt:44490-44497), so it leaves the last I/O result alone.
-    // A descriptor without read access is at end of file unless a $ungetc
-    // byte is still pending: it can never deliver anything else.
-    *outIsEOF =
-        (entry->readable ? std::feof(entry->stream) != 0 : entry->pushback < 0)
-            ? 1u
-            : 0u;
+    *outIsEOF = entry->pendingInput.empty() &&
+                (!entry->readable || std::feof(entry->stream));
     return TALOS_RT_OK;
   });
 }
@@ -1682,9 +1825,6 @@ extern "C" talos_rt_status talos_rt_v1_file_seek(talos_rt_context *context,
                    : origin == TALOS_RT_SEEK_CUR ? SEEK_CUR
                    : origin == TALOS_RT_SEEK_END ? SEEK_END
                                                  : -1;
-  if (hostOrigin == -1 || offset < std::numeric_limits<long>::min() ||
-      offset > std::numeric_limits<long>::max())
-    return TALOS_RT_INVALID_ARGUMENT;
   return guarded(context, [&] {
     FileEntry *entry;
     std::unique_lock<TalosContextMutex> lock;
@@ -1693,12 +1833,14 @@ extern "C" talos_rt_status talos_rt_v1_file_seek(talos_rt_context *context,
     if (status != TALOS_RT_OK)
       return status;
     beginFileIO(*entry);
-    errno = 0;
-    if (std::fseek(entry->stream, static_cast<long>(offset), hostOrigin) != 0) {
+    if (hostOrigin == -1) {
+      recordIOError(context, *entry, "fseek failed", EINVAL);
+      return TALOS_RT_INVALID_ARGUMENT;
+    }
+    if (!seekFile(*entry, offset, hostOrigin)) {
       recordIOError(context, *entry, "fseek failed");
       return TALOS_RT_IO_ERROR;
     }
-    entry->pushback = -1;
     return TALOS_RT_OK;
   });
 }
@@ -1717,7 +1859,7 @@ extern "C" talos_rt_status talos_rt_v1_file_tell(talos_rt_context *context,
       return status;
     beginFileIO(*entry);
     errno = 0;
-    long offset = std::ftell(entry->stream);
+    int64_t offset = logicalFilePosition(*entry);
     if (offset < 0) {
       recordIOError(context, *entry, "ftell failed");
       return TALOS_RT_IO_ERROR;

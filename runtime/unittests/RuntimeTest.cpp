@@ -37,6 +37,12 @@
 #include <utility>
 #include <vector>
 
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 extern "C" int talos_runtime_c_api_smoke(void);
 
 namespace {
@@ -3310,6 +3316,127 @@ TEST_F(RuntimeTest, HoldsOnePushedBackByteWithoutReadAccess) {
 
   EXPECT_EQ(readHostFile(path), "after");
 }
+
+TEST_F(RuntimeTest, ReportsAndSeeksFromPushedBackPosition) {
+  TempDirectory temporary;
+  auto path = temporary.file("position.bin");
+  std::ofstream(path) << "123";
+  uint32_t fd = open(path, "r");
+  uint8_t byte = 0;
+  ASSERT_EQ(talos_rt_v1_file_getc(context, fd, &byte), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_file_getc(context, fd, &byte), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_file_ungetc(context, fd, 'Q'), TALOS_RT_OK);
+  int64_t position = -1;
+  ASSERT_EQ(talos_rt_v1_file_tell(context, fd, &position), TALOS_RT_OK);
+  EXPECT_EQ(position, 1);
+  ASSERT_EQ(talos_rt_v1_file_seek(context, fd, 0, TALOS_RT_SEEK_CUR),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_file_getc(context, fd, &byte), TALOS_RT_OK);
+  EXPECT_EQ(byte, '2');
+}
+
+TEST_F(RuntimeTest, LineAndBinaryReadsConsumeMultiplePushedBackBytes) {
+  TempDirectory temporary;
+  auto path = temporary.file("pushback.bin");
+  std::ofstream(path, std::ios::binary) << "12\n34";
+  uint32_t fd = open(path, "r");
+  ASSERT_EQ(talos_rt_v1_file_ungetc(context, fd, 'B'), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_file_ungetc(context, fd, 'A'), TALOS_RT_OK);
+  RuntimeBuffer line;
+  ASSERT_EQ(talos_rt_v1_file_getline(context, fd, 1, line.out()), TALOS_RT_OK);
+  EXPECT_EQ(line.str(), "A");
+  std::array<char, 3> bytes{};
+  uint64_t count = 0;
+  ASSERT_EQ(talos_rt_v1_file_read(context, fd, bytes.data(), bytes.size(),
+                                  &count),
+            TALOS_RT_OK);
+  EXPECT_EQ(count, bytes.size());
+  EXPECT_EQ(std::string_view(bytes.data(), bytes.size()), "B12");
+}
+
+TEST_F(RuntimeTest, SwitchesUpdateStreamBetweenReadAndWrite) {
+  TempDirectory temporary;
+  auto path = temporary.file("update.bin");
+  std::ofstream(path) << "1234";
+  uint32_t fd = open(path, "r+");
+  uint64_t count = 0;
+  ASSERT_EQ(talos_rt_v1_file_write(context, fd, "A", 1, &count), TALOS_RT_OK);
+  uint8_t byte = 0;
+  ASSERT_EQ(talos_rt_v1_file_getc(context, fd, &byte), TALOS_RT_OK);
+  EXPECT_EQ(byte, '2');
+  ASSERT_EQ(talos_rt_v1_file_write(context, fd, "B", 1, &count), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_file_getc(context, fd, &byte), TALOS_RT_OK);
+  EXPECT_EQ(byte, '4');
+  ASSERT_EQ(talos_rt_v1_file_close(context, fd), TALOS_RT_OK);
+  EXPECT_EQ(readHostFile(path), "A2B4");
+}
+
+TEST_F(RuntimeTest, FlushOnUpdateInputPreservesPendingAndUnreadBytes) {
+  TempDirectory temporary;
+  auto path = temporary.file("flush-input.bin");
+  std::ofstream(path) << "123";
+  uint32_t fd = open(path, "r+");
+  uint8_t byte = 0;
+  ASSERT_EQ(talos_rt_v1_file_getc(context, fd, &byte), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_file_ungetc(context, fd, 'Q'), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_file_flush(context, fd), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_file_getc(context, fd, &byte), TALOS_RT_OK);
+  EXPECT_EQ(byte, 'Q');
+  ASSERT_EQ(talos_rt_v1_file_getc(context, fd, &byte), TALOS_RT_OK);
+  EXPECT_EQ(byte, '2');
+}
+
+TEST_F(RuntimeTest, FailedRelativeAndEndSeeksPreserveUnreadInput) {
+  TempDirectory temporary;
+  auto path = temporary.file("seek-before-start.bin");
+  std::ofstream(path) << "0123456789abcdef";
+  for (auto [origin, offset] :
+       {std::pair{TALOS_RT_SEEK_CUR, -5}, std::pair{TALOS_RT_SEEK_END, -17}}) {
+    uint32_t fd = open(path, "r");
+    uint8_t byte = 0;
+    ASSERT_EQ(talos_rt_v1_file_getc(context, fd, &byte), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_file_getc(context, fd, &byte), TALOS_RT_OK);
+    EXPECT_EQ(talos_rt_v1_file_seek(context, fd, offset, origin),
+              TALOS_RT_IO_ERROR);
+    int64_t position = -1;
+    ASSERT_EQ(talos_rt_v1_file_tell(context, fd, &position), TALOS_RT_OK);
+    EXPECT_EQ(position, 2);
+    ASSERT_EQ(talos_rt_v1_file_getc(context, fd, &byte), TALOS_RT_OK);
+    EXPECT_EQ(byte, '2');
+    ASSERT_EQ(talos_rt_v1_file_close(context, fd), TALOS_RT_OK);
+  }
+}
+
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+TEST_F(RuntimeTest, WritesAfterReadingANonseekableUpdateStream) {
+  TempDirectory temporary;
+  auto path = temporary.file("update.fifo");
+  ASSERT_EQ(::mkfifo(path.c_str(), 0600), 0);
+  uint32_t fd = open(path, "r+");
+  ASSERT_NE(fd, 0u);
+  // A missing byte must fail even though the r+ descriptor holds the pipe's
+  // write side open and would otherwise keep a blocking read from seeing EOF.
+  int reader = ::fileno(context->files.back().stream);
+  int flags = ::fcntl(reader, F_GETFL);
+  ASSERT_NE(flags, -1);
+  ASSERT_EQ(::fcntl(reader, F_SETFL, flags | O_NONBLOCK), 0);
+  int writer = ::open(path.c_str(), O_WRONLY | O_NONBLOCK);
+  ASSERT_GE(writer, 0);
+  auto seeded = ::write(writer, "12", 2);
+  ASSERT_EQ(::close(writer), 0);
+  ASSERT_EQ(seeded, 2);
+  uint8_t byte = 0;
+  ASSERT_EQ(talos_rt_v1_file_getc(context, fd, &byte), TALOS_RT_OK);
+  EXPECT_EQ(byte, '1');
+  uint64_t count = 0;
+  ASSERT_EQ(talos_rt_v1_file_write(context, fd, "3", 1, &count), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_file_flush(context, fd), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_file_getc(context, fd, &byte), TALOS_RT_OK);
+  EXPECT_EQ(byte, '2');
+  ASSERT_EQ(talos_rt_v1_file_getc(context, fd, &byte), TALOS_RT_OK);
+  EXPECT_EQ(byte, '3');
+}
+#endif
 
 TEST_F(RuntimeTest, FormattedScansConsumeSyntheticPushback) {
   TempDirectory temporary;
