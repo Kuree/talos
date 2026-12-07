@@ -175,6 +175,7 @@ uint64_t objectTypeOffset(const uint8_t *record) { return read64(record + 48); }
 uint64_t objectBitWidth(const uint8_t *record) { return read64(record + 56); }
 uint64_t objectStateBit(const uint8_t *record) { return read64(record + 80); }
 
+bool variableObject(uint32_t kind, const uint8_t *record);
 bool traceableObject(const DesignDatabaseCache &database, uint32_t kind,
                      const uint8_t *record);
 bool dumpedObject(const DesignDatabaseCache &database, uint64_t offset,
@@ -631,7 +632,10 @@ bool resolveSelection(const DesignDatabaseCache &database,
       if (!getRecord(database, candidate, record, candidateKind) ||
           !getString(database, nameOffset(record), name) || name != wanted)
         continue;
+      // A variable that VCD leaves out still resolves, so naming one selects
+      // nothing rather than failing the whole dump.
       if (candidateKind != TALOS_RT_DESIGN_RECORD_SCOPE &&
+          !variableObject(candidateKind, record) &&
           !dumpedObject(database, candidate, candidateKind, record))
         continue;
       offset = candidate;
@@ -821,13 +825,18 @@ bool unpackedStructMembers(const DesignDatabaseCache &database,
   return !members.empty();
 }
 
-// A managed SystemVerilog string occupies a 64-bit GC word in the canonical
-// state plane, but that word is not a waveform value. The physical type name
-// is an image-level classification (as it already is for real/shortreal).
-// Follow aggregate element/field links so a vector holding a managed string is
-// never declared and its handle bits are never exposed.
-bool typeContainsManagedString(const DesignDatabaseCache &database,
-                               uint64_t typeOffset, uint64_t depth = 0) {
+// A string, class handle, queue, dynamic or associative array, chandle,
+// mailbox, semaphore, process or virtual interface occupies a 64-bit handle
+// word in the canonical state plane, but that word is not a waveform value.
+// Table 21-11 (lrm-2023.txt:46290-46332) maps only basic types, and 21.7
+// defines no VCD form for these; unpacked arrays are not dumped (46345). The
+// project reads that unspecified case as: such a variable, member or element
+// is left out, its handle bits never exposed. The physical type name is an
+// image-level classification (as it already is for real/shortreal). Follow
+// aggregate element/field links so a vector holding a handle is never
+// declared.
+bool typeContainsHandle(const DesignDatabaseCache &database,
+                        uint64_t typeOffset, uint64_t depth = 0) {
   if (!isTypeOffset(database, typeOffset) || depth > database.typeCount)
     return true;
   const uint32_t kind = typeKind(database, typeOffset);
@@ -835,20 +844,20 @@ bool typeContainsManagedString(const DesignDatabaseCache &database,
     std::string_view name;
     if (!getString(database, read64(database.data + typeOffset + 72), name))
       return true;
-    return name == "string";
+    return name == "string" || name == "class" || name == "handle";
   }
   switch (kind) {
   case TALOS_RT_DESIGN_TYPE_ARRAY:
   case TALOS_RT_DESIGN_TYPE_FIELD:
-    return typeContainsManagedString(
-        database, typeElement(database, typeOffset), depth + 1);
+    return typeContainsHandle(database, typeElement(database, typeOffset),
+                              depth + 1);
   case TALOS_RT_DESIGN_TYPE_STRUCT:
   case TALOS_RT_DESIGN_TYPE_UNION: {
     uint64_t firstChild = read64(database.data + typeOffset + 40);
     uint64_t childCount = read64(database.data + typeOffset + 48);
     for (uint64_t child = 0; child != childCount; ++child)
-      if (typeContainsManagedString(
-              database, firstChild + child * kTypeRecordSize, depth + 1))
+      if (typeContainsHandle(database, firstChild + child * kTypeRecordSize,
+                             depth + 1))
         return true;
     return false;
   }
@@ -858,9 +867,10 @@ bool typeContainsManagedString(const DesignDatabaseCache &database,
 }
 
 // Whether declareType declares at least one variable for a value of this
-// type. A member of an unpacked struct that holds a managed string is left out
-// of the struct's block, and an array element or a vector that holds one is
-// left out whole, so a struct or array with nothing else is left out too.
+// type. A member of an unpacked struct that holds a string or another handle
+// is left out of the struct's block, and an array element or a vector that
+// holds one is left out whole, so a struct or array with nothing else is left
+// out too.
 bool typeDumpable(const DesignDatabaseCache &database, uint64_t typeOffset,
                   uint64_t width, unsigned depth) {
   if (depth != kMaxUnpackedDepth) {
@@ -875,16 +885,20 @@ bool typeDumpable(const DesignDatabaseCache &database, uint64_t typeOffset,
     if (unpackedArrayElements(database, typeOffset, width, elements))
       return typeDumpable(database, elements.type, elements.width, depth + 1);
   }
-  return !typeContainsManagedString(database, typeOffset);
+  return !typeContainsHandle(database, typeOffset);
+}
+
+// A readable variable or net with state, whether or not VCD can dump it.
+bool variableObject(uint32_t kind, const uint8_t *record) {
+  return (kind == TALOS_RT_DESIGN_RECORD_STORAGE ||
+          kind == TALOS_RT_DESIGN_RECORD_NET) &&
+         (read32(record + 4) & TALOS_RT_DESIGN_CAP_READ) != 0 &&
+         objectBitWidth(record) != 0;
 }
 
 bool traceableObject(const DesignDatabaseCache &database, uint32_t kind,
                      const uint8_t *record) {
-  if (kind != TALOS_RT_DESIGN_RECORD_STORAGE &&
-      kind != TALOS_RT_DESIGN_RECORD_NET)
-    return false;
-  return (read32(record + 4) & TALOS_RT_DESIGN_CAP_READ) != 0 &&
-         objectBitWidth(record) != 0 &&
+  return variableObject(kind, record) &&
          typeDumpable(database, objectTypeOffset(record),
                       objectBitWidth(record), 0);
 }
@@ -2174,9 +2188,11 @@ talos_rt_status buildPlan(talos_rt_context *context, VCDTraceState &state) {
                    selection.scope.c_str());
       return TALOS_RT_INVALID_HANDLE;
     }
+    const uint8_t *record = nullptr;
     if (kind == TALOS_RT_DESIGN_RECORD_SCOPE)
       collectScope(database, offset, selection.levels, selected);
-    else
+    else if (getRecord(database, offset, record, kind) &&
+             dumpedObject(database, offset, kind, record))
       selected.insert(offset);
   }
 

@@ -1,0 +1,7 @@
+# The bytecode tier leaves handle variables out of VCD and EVCD as the native
+# tier does in vcd-handle-omitted.sv.
+# RUN: rm -rf %t && mkdir %t && talos -O1 --vpi=off \
+# RUN:   --execution-tier=bytecode %S/vcd-handle-omitted.sv -o %t/sim
+# RUN: cd %t && %t/sim
+# RUN: FileCheck %S/vcd-handle-omitted.sv < %t/waves.vcd
+# RUN: FileCheck %S/vcd-handle-omitted.sv --check-prefix=EVCD < %t/ports.evcd

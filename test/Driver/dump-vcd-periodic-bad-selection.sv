@@ -2,12 +2,16 @@
 // RUN: talos -O3 %s -o %t/bad.sim
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t/bad.sim > %t/out.txt 2>&1
 // RUN: FileCheck %s < %t/out.txt
+// RUN: FileCheck %s --check-prefix=VCD < %t/bad.vcd
 
-// IEEE 1800-2023 21.7.1.2: $dumpvars names modules and variables. A selection
-// that names neither writes no waveform; it is reported once and the run goes
-// on, also when the generated periodic loop ends its slots in the dump hook:
-// the failed plan closes the file, and the loop leaves once (a second
-// preparation) to run on without hooks.
+// IEEE 1800-2023 21.7.1.2: $dumpvars names modules and variables. A string has
+// no VCD type (Table 21-11, lrm-2023.txt:46290-46332), so naming one selects
+// nothing: the waveform declares no variable, nothing is reported, and the
+// generated periodic loop keeps ending its slots in the dump hook (one
+// preparation). A name that is neither a module nor a variable is a compile
+// error; the runtime's rejection of an unknown selection is covered by
+// VCDTest.SelectingAMissingScopeIsRejected, and the loop leaving its hooks
+// once the file closes by dump-vcd-periodic-limit.sv.
 module top;
   logic clk = 0;
   logic [7:0] cnt = 0;
@@ -22,7 +26,10 @@ module top;
   end
 endmodule
 
-// CHECK: talos: $dumpvars selection 'top.s' does not name a design scope or variable; no waveform will be written
+// CHECK-NOT: talos:
 // CHECK-NOT: error
 // CHECK: cnt=10
-// CHECK: talos-signal-diagnostics {{.*}}periodic_preparations=2 
+// CHECK: talos-signal-diagnostics {{.*}}periodic_preparations=1{{ }}
+
+// VCD-NOT: $var
+// VCD: $enddefinitions $end 

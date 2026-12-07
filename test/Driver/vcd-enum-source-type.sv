@@ -14,8 +14,8 @@
 // class of the type a typedef names as its base. An input int port is a net
 // (23.2.2.3, lrm-2023.txt:48375-48380) and dumps as wire; an output int port
 // is a variable and dumps as integer however its actual is connected. An int
-// member beside a mailbox member is an integer too; the mailbox handle has no
-// Table 21-11 type, and only its declaration is matched here.
+// member beside a mailbox member is an integer too; the mailbox handle is
+// left out (see vcd-handle-omitted.sv).
 
 module child(input int a, output int q, input var int va,
              output logic [31:0] lq, output time t);
@@ -137,7 +137,6 @@ endmodule
 // CHECK-NEXT: $var reg 32 [[BIT:[^ ]+]] bit_base [31:0] $end
 // CHECK-NEXT: $scope fork boxed $end
 // CHECK-NEXT: $var integer 32 [[BOXED:[^ ]+]] count [31:0] $end
-// CHECK-NEXT: $var {{.*}} box {{.*}}$end
 // CHECK-NEXT: $upscope $end
 // CHECK-NEXT: $var reg 8 [[BYTEBASE:[^ ]+]] byte_base [7:0] $end
 // CHECK-NEXT: $var reg 8 [[BYTE:[^ ]+]] byte_value [7:0] $end
