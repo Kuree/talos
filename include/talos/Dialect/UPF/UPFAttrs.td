@@ -181,6 +181,31 @@ def UPFSupplyExpressionAttr : UPFAttr<"SupplyExpression", "supply_expression"> {
   let assemblyFormat = "`<` $tokens `>`";
   let genVerifyDecl = 1;
 }
+def UPFCrossingSelectorAttr : UPFAttr<"CrossingSelector", "crossing_selector"> {
+  let summary = "a selected HDL instance or whole port (IEEE 1801 6.45)";
+  let parameters = (ins "::mlir::StringAttr":$path, "bool":$port);
+  let assemblyFormat = "`<` struct(params) `>`";
+  let genVerifyDecl = 1;
+}
+def UPFIsolationStrategyAttr : UPFAttr<"IsolationStrategy", "isolation_strategy"> {
+  let summary = "a named isolation strategy with crossing selectors";
+  let parameters = (ins "::mlir::StringAttr":$name,
+      OptionalParameter<"::mlir::StringAttr">:$top,
+      OptionalParameter<"::mlir::StringAttr">:$control,
+      OptionalParameter<"::mlir::ArrayAttr">:$elements,
+      "::mlir::ArrayAttr":$excluded,
+      OptionalParameter<"::mlir::ArrayAttr">:$supplies,
+      DefaultValuedParameter<"bool", "false">:$noIsolation,
+      DefaultValuedParameter<"bool", "true">:$high,
+      DefaultValuedParameter<"bool", "true">:$diffSupplyOnly,
+      DefaultValuedParameter<"bool", "true">:$useFunctionalEquivalence,
+      DefaultValuedParameter<"bool", "false">:$latchClamp,
+      DefaultValuedParameter<"int64_t", "0">:$clamp);
+  let assemblyFormat = "`<` struct(params) `>`";
+  let genVerifyDecl = 1;
+}
+def UPFIsolationStrategyArrayAttr
+    : TypedArrayAttrBase<UPFIsolationStrategyAttr, "UPF isolation strategies">;
 def UPFPowerStateAttr : UPFAttr<"PowerState", "power_state"> {
   let summary = "deferred supply-set power state (1801 6.5/9.3.2)";
   let parameters = (ins "::mlir::StringAttr":$name,

@@ -68,8 +68,10 @@ struct IsolationEdit {
   std::string name, scope, top, control;
   std::optional<Location> location;
   std::optional<std::vector<std::string>> supplies;
+  std::optional<SmallVector<Attribute>> elements;
+  SmallVector<Attribute> excluded;
   bool high = true, diffSupplyOnly = true, useFunctionalEquivalence = true;
-  bool latchClamp = false;
+  bool noIsolation = false, update = false, latchClamp = false;
   int64_t clamp = 0;
 };
 using StrategyEdit = std::variant<RetentionEdit, IsolationEdit>;
@@ -79,23 +81,17 @@ struct CompositeStrategyEdit {
   std::set<std::string> applied;
 };
 struct Domain {
-  std::string name, scope, switchOutput, isolation;
+  std::string name, scope, switchOutput;
   std::string outputPort;
   std::vector<std::pair<std::string, SupplyObject>> switchInputs;
   std::optional<SupplyObject> outputSupply;
   std::string primary;
-  std::string isolationName, isolationTop;
-  std::optional<std::vector<std::string>> isolationSupplies;
+  std::map<std::string, IsolationEdit> isolations;
   SmallVector<Attribute> on, partial, errors;
   upf::SwitchStateAttr off;
   std::vector<std::string> elements, excluded, subdomains;
   bool hasElements = false, hasExcluded = false, atomic = false,
        composite = false;
-  bool isolationHigh = true;
-  bool isolationDiffSupplyOnly = true;
-  bool isolationUseFunctionalEquivalence = true;
-  bool isolationLatchClamp = false;
-  int64_t clamp = 0;
   bool primaryAssociated = false;
   std::optional<Location> location;
   std::optional<Location> switchLocation;
@@ -1147,7 +1143,7 @@ struct Session {
       next.sourceOrdinal = delta.sourceOrdinal;
       std::string stem =
           StringRef(dom.primary).drop_back(8).str() + "." + delta.name;
-      if (supplySets.count(stem) || dom.isolationName == delta.name)
+      if (supplySets.count(stem) || dom.isolations.count(delta.name))
         return error("retention strategy name conflicts with another object in "
                      "the domain");
       next.retentionSupply = stem + ".retention_supply";
@@ -1248,17 +1244,23 @@ struct Session {
     if (dom.retentions.count(edit.name) || supplySets.count(path))
       return error("isolation strategy name conflicts with another object in "
                    "the domain");
-    if (!dom.isolation.empty())
-      return error("one isolation strategy per domain is supported");
-    dom.isolation = edit.control;
-    dom.isolationName = edit.name;
-    dom.isolationTop = edit.top;
-    dom.isolationSupplies = edit.supplies;
-    dom.isolationHigh = edit.high;
-    dom.clamp = edit.clamp;
-    dom.isolationLatchClamp = edit.latchClamp;
-    dom.isolationDiffSupplyOnly = edit.diffSupplyOnly;
-    dom.isolationUseFunctionalEquivalence = edit.useFunctionalEquivalence;
+    auto prior = dom.isolations.find(edit.name);
+    if (prior == dom.isolations.end()) {
+      if (edit.update)
+        return error("isolation -update requires a base strategy: " + edit.name);
+      dom.isolations.try_emplace(edit.name, edit);
+      return TCL_OK;
+    }
+    if (!edit.update)
+      return error("isolation strategy already exists: " + edit.name);
+    // IEEE 1801-2018 6.45 (upf.txt:10033-10045): accumulate selections
+    // independently of the base strategy's control and clamp.
+    if (edit.elements) {
+      if (!prior->second.elements)
+        prior->second.elements.emplace();
+      llvm::append_range(*prior->second.elements, *edit.elements);
+    }
+    llvm::append_range(prior->second.excluded, edit.excluded);
     return TCL_OK;
   }
   int applyStrategy(Domain &dom, const StrategyEdit &edit,
@@ -1326,6 +1328,10 @@ struct Session {
             retention->intent.restoreCondition})
         if (expression)
           cost += expression.getTokens().size();
+    } else if (auto isolation = std::get_if<IsolationEdit>(&edit)) {
+      cost += isolation->excluded.size();
+      if (isolation->elements)
+        cost += isolation->elements->size();
     }
     if (cost > 1048576 - compositeStrategyCost)
       return error("composite strategy provenance exceeds 1048576 work units");
@@ -2485,7 +2491,7 @@ struct Session {
           return entry.second.owner == dom.name && entry.first != dom.primary;
         });
         if (dom.hasElements || dom.hasExcluded || dom.atomic || auxiliary ||
-            !dom.switchOutput.empty() || !dom.isolation.empty() ||
+            !dom.switchOutput.empty() || !dom.isolations.empty() ||
             !dom.retentions.empty())
           return error(
               "composite subdomains conflict with an existing physical "
@@ -2591,7 +2597,7 @@ struct Session {
           return TCL_ERROR;
         if (composite && fields[0] != "primary")
           return error("composite domains only have the primary supply handle");
-        if (dom.retentions.count(fields[0]) || dom.isolationName == fields[0])
+        if (dom.retentions.count(fields[0]) || dom.isolations.count(fields[0]))
           return error("domain supply handle conflicts with a strategy: " +
                        fields[0]);
         std::string id =
@@ -3700,12 +3706,28 @@ struct Session {
       return TCL_OK;
     }
     if (command == "set_isolation") {
-      // IEEE 1801-2018 6.45: this first slice handles parent-located output
-      // isolation; other strategy forms must fail rather than be ignored.
       bool diffSupplyOnly = true, useFunctionalEquivalence = true;
+      bool noIsolation = false, update = false;
       std::set<std::string> booleans;
+      constexpr StringRef unsupportedValues[] = {
+          "-instance", "-name_prefix", "-name_suffix", "-isolation_power_net",
+          "-isolation_ground_net"};
+      StringRef unsupported;
       for (Tcl_Size i = 2; i < objc; ++i) {
         StringRef option = Tcl_GetString(objv[i]);
+        if (option == "-no_isolation" || option == "-update") {
+          if (!booleans.insert(option.str()).second)
+            return error("duplicate UPF option " + option);
+          (option == "-no_isolation" ? noIsolation : update) = true;
+          continue;
+        }
+        if (option == "-force_isolation") {
+          if (!booleans.insert(option.str()).second)
+            return error("duplicate UPF option " + option);
+          if (unsupported.empty())
+            unsupported = option;
+          continue;
+        }
         if (option == "-diff_supply_only" ||
             option == "-use_functional_equivalence") {
           // 6.45 makes both omission and a bare option TRUE. Preserve the
@@ -3722,11 +3744,15 @@ struct Session {
           }
           continue;
         }
-        if (!llvm::is_contained(
+        bool unsupportedValue = llvm::is_contained(unsupportedValues, option);
+        if (unsupportedValue && unsupported.empty())
+          unsupported = option;
+        if (!unsupportedValue && !llvm::is_contained(
                 ArrayRef<StringRef>{"-domain", "-isolation_signal",
                                     "-isolation_supply",
                                     "-isolation_sense", "-clamp_value",
-                                    "-applies_to", "-location"},
+                                    "-applies_to", "-location", "-elements",
+                                    "-exclude_elements"},
                 option))
           return error("unsupported UPF option '" + option +
                        "' in set_isolation");
@@ -3735,18 +3761,44 @@ struct Session {
         if (!opts.emplace(option.str(), objv[i]).second)
           return error("duplicate UPF option " + option);
       }
+      // IEEE 1801-2018 6.45 (upf.txt:10303-10305) requires this
+      // diagnostic for combinations even if the other option is unavailable.
+      if (noIsolation) {
+        if (booleans.count("-force_isolation"))
+          return error("-no_isolation cannot be combined with -force_isolation");
+        for (StringRef option : {"-isolation_signal", "-isolation_sense",
+                                 "-location", "-isolation_supply"})
+          if (opts.count(option.str()))
+            return error("-no_isolation cannot be combined with " + option);
+        for (StringRef option : unsupportedValues)
+          if (opts.count(option.str()))
+            return error("-no_isolation cannot be combined with " + option);
+      }
+      if (!unsupported.empty())
+        return error("unsupported UPF option '" + unsupported +
+                     "' in set_isolation");
       Domain *dom = domain(opts, true);
       if (!dom)
         return TCL_ERROR;
       if (!identifier(Tcl_GetString(objv[1])))
         return TCL_ERROR;
       StringRef isolationName = Tcl_GetString(objv[1]);
-      if (value(opts, "-applies_to") != "outputs" ||
-          value(opts, "-location") != "parent")
+      StringRef direction = value(opts, "-applies_to");
+      StringRef placement = value(opts, "-location");
+      if ((!noIsolation && !update &&
+           (direction != "outputs" || placement != "parent")) ||
+          (!direction.empty() && direction != "outputs") ||
+          (!placement.empty() && placement != "parent"))
         return error("initial isolation support requires -applies_to outputs "
                      "-location parent");
+      if (update &&
+          (noIsolation || booleans.size() != 1 || opts.count("-isolation_signal") ||
+           opts.count("-clamp_value") || opts.count("-isolation_supply") ||
+           opts.count("-isolation_sense")))
+        return error("isolation -update supports adding only element selectors");
       std::string isolation;
-      if (!control(value(opts, "-isolation_signal"), isolation))
+      if (!noIsolation && !update &&
+          !control(value(opts, "-isolation_signal"), isolation))
         return TCL_ERROR;
       StringRef sense = value(opts, "-isolation_sense");
       if (!sense.empty() && sense != "high" && sense != "low")
@@ -3754,7 +3806,8 @@ struct Session {
       StringRef clamp = value(opts, "-clamp_value");
       // IEEE 1801-2018 6.45 (upf.txt:10190-10201) allows a latch clamp
       // independently of the supported constant-valued clamps.
-      if (clamp != "0" && clamp != "1" && clamp != "latch")
+      if (!noIsolation && !update && clamp != "0" && clamp != "1" &&
+          clamp != "latch")
         return error("isolation clamp must be 0, 1, or latch");
       IsolationEdit edit;
       edit.name = isolationName.str();
@@ -3762,6 +3815,36 @@ struct Session {
       edit.top = top;
       edit.location = declarationLocation();
       edit.control = std::move(isolation);
+      edit.noIsolation = noIsolation;
+      edit.update = update;
+      auto selectors = [&](Tcl_Obj *entry, SmallVector<Attribute> &list) {
+        std::vector<std::string> names;
+        if (!this->list(entry, names))
+          return false;
+        auto *context = module.getContext();
+        for (StringRef name : names) {
+          std::string path = object(name);
+          bool port = !path.empty() && queries.isPort(path);
+          if (path.empty() ||
+              (!port && !isa<slangir::InstanceSymbolOp>(objects.at(path)))) {
+            error("isolation element requires an HDL instance or port: " +
+                  name);
+            return false;
+          }
+          auto selector = upf::CrossingSelectorAttr::get(
+              context, StringAttr::get(context, path), port);
+          if (!llvm::is_contained(list, selector))
+            list.push_back(selector);
+        }
+        return true;
+      };
+      if (auto elements = opts.find("-elements"); elements != opts.end())
+        if (!selectors(elements->second, edit.elements.emplace()))
+          return TCL_ERROR;
+      if (auto excluded = opts.find("-exclude_elements");
+          excluded != opts.end())
+        if (!selectors(excluded->second, edit.excluded))
+          return TCL_ERROR;
       edit.high = sense != "low";
       edit.clamp = clamp == "1";
       edit.latchClamp = clamp == "latch";
@@ -3923,12 +4006,13 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
       required.insert("ground");
     }
   for (const auto &[name, domain] : session.domains)
-    if (domain.isolationSupplies)
-      for (const auto &supply : *domain.isolationSupplies) {
-        auto &required = session.supplySets.at(supply).required;
-        required.insert("power");
-        required.insert("ground");
-      }
+    for (auto &[strategyName, strategy] : domain.isolations)
+      if (strategy.supplies)
+        for (const auto &supply : *strategy.supplies) {
+          auto &required = session.supplySets.at(supply).required;
+          required.insert("power");
+          required.insert("ground");
+        }
   for (auto &[name, set] : session.supplySets) {
     for (StringRef function : upf::getSupplyFunctionNames())
       functions[name + "." + function.str()] = set.scope;
@@ -4717,13 +4801,31 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
           retention.saveRestoreCorrupt.value_or(true),
           builder.getStringAttr(retention.top)));
     }
-    ArrayAttr isolationSupplies;
-    if (domain.isolationSupplies) {
-      SmallVector<Attribute> supplies;
-      for (const auto &supply : *domain.isolationSupplies)
-        supplies.push_back(FlatSymbolRefAttr::get(module.getContext(), supply));
-      isolationSupplies = builder.getArrayAttr(supplies);
+    auto supplyRefs = [&](const IsolationEdit &strategy) -> ArrayAttr {
+      if (!strategy.supplies)
+        return {};
+      SmallVector<Attribute> references;
+      for (const auto &supply : *strategy.supplies)
+        references.push_back(FlatSymbolRefAttr::get(module.getContext(), supply));
+      return builder.getArrayAttr(references);
+    };
+    const IsolationEdit *legacy = nullptr;
+    if (domain.isolations.size() == 1) {
+      const auto &rule = domain.isolations.begin()->second;
+      if (!rule.elements && rule.excluded.empty() && !rule.noIsolation)
+        legacy = &rule;
     }
+    SmallVector<Attribute> isolationStrategies;
+    if (!legacy)
+      for (const auto &[strategyName, rule] : domain.isolations)
+        isolationStrategies.push_back(upf::IsolationStrategyAttr::get(
+            module.getContext(), builder.getStringAttr(strategyName),
+            builder.getStringAttr(rule.top),
+            rule.noIsolation ? StringAttr{} : builder.getStringAttr(rule.control),
+            rule.elements ? builder.getArrayAttr(*rule.elements) : ArrayAttr{},
+            builder.getArrayAttr(rule.excluded), supplyRefs(rule),
+            rule.noIsolation, rule.high, rule.diffSupplyOnly,
+            rule.useFunctionalEquivalence, rule.latchClamp, rule.clamp));
     DictionaryAttr switchInputs;
     if (domain.switchInputs.size() > 1) {
       NamedAttrList inputs;
@@ -4746,22 +4848,17 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
         domain.off,
         domain.errors.empty() ? ArrayAttr{}
                               : builder.getArrayAttr(domain.errors),
-        domain.isolation.empty() ? StringAttr{}
-                                 : builder.getStringAttr(domain.isolation),
-        domain.isolationHigh, domain.clamp,
+        legacy ? builder.getStringAttr(legacy->control) : StringAttr{},
+        !legacy || legacy->high, legacy ? legacy->clamp : 0,
         retentions.empty() ? ArrayAttr{} : builder.getArrayAttr(retentions),
-        domain.isolationName.empty()
-            ? StringAttr{}
-            : builder.getStringAttr(domain.isolationName),
-        domain.isolationDiffSupplyOnly,
+        legacy ? builder.getStringAttr(legacy->name) : StringAttr{},
+        !legacy || legacy->diffSupplyOnly,
         excluded.empty() ? ArrayAttr{} : builder.getArrayAttr(excluded),
         upf::DomainExtentAttr{}, domain.atomic,
-        domain.isolationTop.empty()
-            ? StringAttr{}
-            : builder.getStringAttr(domain.isolationTop),
-        FlatSymbolRefAttr{}, domain.isolationUseFunctionalEquivalence,
-        domain.isolationLatchClamp ? builder.getUnitAttr() : UnitAttr{},
-        isolationSupplies,
+        legacy ? builder.getStringAttr(legacy->top) : StringAttr{},
+        FlatSymbolRefAttr{}, !legacy || legacy->useFunctionalEquivalence,
+        legacy && legacy->latchClamp ? builder.getUnitAttr() : UnitAttr{},
+        legacy ? supplyRefs(*legacy) : ArrayAttr{},
         domain.switchLocation ? LocationAttr(*domain.switchLocation)
                               : LocationAttr{},
         switchInputs,
@@ -4770,7 +4867,9 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
             : FlatSymbolRefAttr::get(module.getContext(), domain.switchSupply),
         domain.acknowledgments.empty()
             ? ArrayAttr{}
-            : builder.getArrayAttr(domain.acknowledgments));
+            : builder.getArrayAttr(domain.acknowledgments),
+        isolationStrategies.empty() ? ArrayAttr{}
+                                    : builder.getArrayAttr(isolationStrategies));
   }
   session.emitSupplyEquivalences(builder, module.getLoc(),
                                  [&](const SupplyObject &supply) {

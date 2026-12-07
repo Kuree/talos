@@ -1,4 +1,5 @@
 #include "PortSupply.h"
+#include "CrossingSelection.h"
 #include "SupplyStorage.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
@@ -470,8 +471,9 @@ LogicalResult PortSupplyAnalysis::initialize() {
       contexts.insert(root);
     }
   for (auto domain : module.getOps<upf::UPFDomainOp>())
-    if (auto top = domain.getIsolationTop())
-      contexts.insert(*top);
+    for (auto rule : upf_detail::isolationStrategies(domain))
+      if (auto top = rule.getTop())
+        contexts.insert(top.getValue());
   for (auto annotation : ports) {
     if (!charge(annotation.getUpfProperties().size() + 1))
       return annotation.emitError(
@@ -698,22 +700,23 @@ bool PortSupplyAnalysis::inputControl(StringRef path,
          root->second.width == 1;
 }
 FailureOr<bool> PortSupplyAnalysis::isolate(upf::UPFDomainOp current,
-                                            sim::SimPortDeclOp port) {
+                                            sim::SimPortDeclOp port,
+                                            upf::IsolationStrategyAttr rule) {
   auto fail = [&](const llvm::Twine &message) -> FailureOr<bool> {
     current.emitError(message);
     return failure();
   };
-  if (!current.getIsolationDiffSupplyOnly())
+  if (!rule.getDiffSupplyOnly())
     return true;
   auto source = driver(port);
   if (failed(source))
     return failure();
   if (!*source)
     return true; // Unknown passes the filter.
-  auto context = current.getIsolationTop();
-  if (!context || *context != owner(port))
+  auto context = rule.getTop();
+  if (!context || context.getValue() != owner(port))
     return true; // General endpoint inference is separate.
-  auto topDomain = domain(*context);
+  auto topDomain = domain(context.getValue());
   if (failed(topDomain))
     return failure();
   FlatSymbolRefAttr fallback =
@@ -730,7 +733,7 @@ FailureOr<bool> PortSupplyAnalysis::isolate(upf::UPFDomainOp current,
   bool yes = false, no = false;
   uint64_t end = 0;
   auto decide = [&](FlatSymbolRefAttr receiver) {
-    auto kind = current.getIsolationUseFunctionalEquivalence()
+    auto kind = rule.getUseFunctionalEquivalence()
                     ? upf::SupplyEquivalenceKind::Functional
                     : upf::SupplyEquivalenceKind::Electrical;
     bool applies = !receiver || !equal(*source, receiver, true, kind);

@@ -1,7 +1,6 @@
 // CLAUSE: Option-based precedence resolution
 // REQUIRES: upf
-// XFAIL: *
-// UPF execution failed: unsupported UPF option '-no_isolation' in set_isolation; the option is not implemented.
+// SINCE: 0.3.0
 // Pins: -no_isolation on a port wins over a strategy that would clamp it: the corrupt value reaches the parent (IEEE 1801-2018 5.7.4.3).
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/5.7.4.3/design.upf -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %t.exe

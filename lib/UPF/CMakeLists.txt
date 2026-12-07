@@ -5,6 +5,7 @@ add_mlir_library(TalosUPF
   DesignAttributes.cpp
   PortAttributes.cpp
   PortSupply.cpp
+  CrossingSelection.cpp
   PortDesignAttributes.cpp
   DesignAttributeBehavior.cpp
   DomainExtent.cpp

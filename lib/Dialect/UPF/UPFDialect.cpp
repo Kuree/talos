@@ -544,6 +544,38 @@ mlir::LogicalResult SupplyExpressionAttr::verify(
     return error() << "supply expression must produce one Boolean value";
   return mlir::success();
 }
+mlir::LogicalResult CrossingSelectorAttr::verify(
+    llvm::function_ref<mlir::InFlightDiagnostic()> error, mlir::StringAttr path,
+    bool) {
+  if (!path || path.getValue().empty())
+    return error() << "crossing selector requires a resolved HDL path";
+  return mlir::success();
+}
+mlir::LogicalResult IsolationStrategyAttr::verify(
+    llvm::function_ref<mlir::InFlightDiagnostic()> error, mlir::StringAttr name,
+    mlir::StringAttr top, mlir::StringAttr control, mlir::ArrayAttr elements,
+    mlir::ArrayAttr excluded, mlir::ArrayAttr supplies, bool noIsolation,
+    bool, bool, bool, bool latch, int64_t clamp) {
+  if (!name || name.getValue().empty() || (top && top.getValue().empty()))
+    return error() << "isolation strategy requires a name and valid scope";
+  if (bool(control) == noIsolation || (control && control.getValue().empty()))
+    return error() << "an isolating strategy requires a control signal";
+  auto selectors = [](mlir::ArrayAttr values) {
+    return llvm::all_of(values, [](mlir::Attribute value) {
+      return mlir::isa<CrossingSelectorAttr>(value);
+    });
+  };
+  if (!excluded || !selectors(excluded) || (elements && !selectors(elements)))
+    return error() << "isolation requires typed element selectors";
+  if (supplies && !llvm::all_of(supplies, [](mlir::Attribute item) {
+        return mlir::isa<mlir::FlatSymbolRefAttr>(item);
+      }))
+    return error() << "isolation supply requires supply-set references";
+  if (clamp < 0 || clamp > 1 || (latch && clamp != 0))
+    return error() << "isolation requires a 0, 1 or latch clamp";
+  return mlir::success();
+}
+
 namespace {
 bool validRefinementName(mlir::StringAttr name, mlir::StringAttr parent) {
   if (!name || name.getValue().empty() || name.getValue() == "ERROR" ||
@@ -962,6 +994,13 @@ UPFDomainOp::verifySymbolUses(mlir::SymbolTableCollection &symbols) {
       if (!symbols.lookupNearestSymbolFrom<UPFSupplySetOp>(*this, ref))
         return emitOpError("isolation references an unknown supply set: ")
                << ref;
+  if (auto strategies = getIsolationStrategiesAttr())
+    for (auto rule : strategies.getAsRange<IsolationStrategyAttr>())
+      if (auto supplies = rule.getSupplies())
+        for (auto supply : supplies.getAsRange<mlir::FlatSymbolRefAttr>())
+          if (!symbols.lookupNearestSymbolFrom<UPFSupplySetOp>(*this, supply))
+            return emitOpError("isolation references an unknown supply set: ")
+                   << supply;
   if (auto supply = getSwitchSupplyAttr())
     if (!symbols.lookupNearestSymbolFrom<UPFSupplySetOp>(*this, supply))
       return emitOpError("switch references an unknown auxiliary supply set");
@@ -1178,6 +1217,15 @@ mlir::LogicalResult UPFDomainOp::verify() {
       for (auto element : selectors)
         if (mlir::cast<mlir::StringAttr>(element).getValue().empty())
           return emitOpError("domain element must not be empty");
+  llvm::StringSet<> isolationNames;
+  if (auto strategies = getIsolationStrategiesAttr()) {
+    if (getIsolationControl() || strategies.empty() || getAnonymousParentAttr())
+      return emitOpError("typed isolation strategies require a physical domain "
+                         "without a scalar isolation strategy");
+    for (auto rule : strategies.getAsRange<IsolationStrategyAttr>())
+      if (!isolationNames.insert(rule.getName().getValue()).second)
+        return emitOpError("duplicate isolation strategy ") << rule.getName();
+  }
   if (auto isolation = getIsolationControl(); isolation && isolation->empty())
     return emitOpError("isolation control must not be empty");
   if (auto top = getIsolationTop();
@@ -1277,7 +1325,8 @@ mlir::LogicalResult UPFDomainOp::verify() {
     for (auto attribute : retentions) {
       auto retention = mlir::cast<RetentionAttr>(attribute);
       if (retention.getName().getValue() == "primary" ||
-          getIsolationNameAttr() == retention.getName())
+          getIsolationNameAttr() == retention.getName() ||
+          isolationNames.contains(retention.getName().getValue()))
         return emitOpError("retention strategy name conflicts with another "
                            "object in the domain");
       if (!strategies.insert(retention.getName().getValue()).second)

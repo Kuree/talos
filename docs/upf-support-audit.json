@@ -539,11 +539,13 @@
         "-applies_to",
         "-location",
         "-diff_supply_only",
-        "-use_functional_equivalence"
-      ],
-      "unsupported_options": [
+        "-use_functional_equivalence",
         "-elements",
         "-exclude_elements",
+        "-no_isolation",
+        "-update"
+      ],
+      "unsupported_options": [
         "-isolation_power_net",
         "-isolation_ground_net",
         "-source",
@@ -552,15 +554,13 @@
         "-applies_to_clamp",
         "-applies_to_source_off_clamp",
         "-applies_to_sink_off_clamp",
-        "-no_isolation",
         "-force_isolation",
         "-instance",
-        "-update",
         "-use_equivalence",
         "-name_prefix",
         "-name_suffix"
       ],
-      "limits": "One parent-located output strategy per domain; scalar control and clamp 0, 1 or latch. An ordered list of isolation supplies powers the successive stages. Non-NORMAL supply or unknown control corrupts a stage's publication and saved latch value. An explicitly empty list requires a numeric clamp and a parent domain whose primary set identifies the required rail. Control and data changes follow HDL event ordering within the same time slot; unordered Active events can race. Own-context terminal/design-top output receiver assumptions support power/ground-only different-supply filtering with proved whole internal variable drivers. -use_functional_equivalence defaults to TRUE (including omitted/bare forms): PG filtering accepts functional equivalence, including non-interchangeable declarations; FALSE requires electrical PG equivalence. Unknown source/sink endpoints pass TRUE. Whole variable and separated wire outputs carry marked publication identities before filtering and isolation. No general input/inout/per-path selection, endpoint inference, per-bit filtering, other locations, per-stage control or clamp lists, X/Z/any clamps, mapped cells or effective RET-supply filtering. diff_supply_only FALSE permits unconditional RET-powered output isolation. Opaque or split/side-effectful output publications are explicitly staged. Physical and composite targets support caller-scope control resolution independently of leaf creation scope; late members receive the common strategy transactionally. Isolation predefined supply handles remain unimplemented.",
+      "limits": "Parent-located strategies select whole output ports and instances, with per-port precedence, exclusions and -no_isolation. Controls are scalar and clamps are 0, 1 or latch. An ordered list of isolation supplies powers the successive stages. Non-NORMAL supply or unknown control corrupts a stage's publication and saved latch value. An explicitly empty list requires a numeric clamp and a parent domain whose primary set identifies the required rail. Control and data changes follow HDL event ordering within the same time slot; unordered Active events can race. Own-context terminal/design-top output receiver assumptions support power/ground-only different-supply filtering with proved whole internal variable drivers. -use_functional_equivalence defaults to TRUE (including omitted/bare forms): PG filtering accepts functional equivalence, including non-interchangeable declarations; FALSE requires electrical PG equivalence. Unknown source/sink endpoints pass TRUE. Whole variable and separated wire outputs carry marked publication identities before filtering and isolation. Input and inout crossings, general fanout selection, endpoint filters and inference, per-bit selectors and filtering, other locations, per-stage control or clamp lists, X/Z/any clamps, mapped cells and effective RET-supply filtering remain unavailable. diff_supply_only FALSE permits unconditional RET-powered output isolation. Opaque or split/side-effectful output publications are explicitly staged. Physical and composite targets support caller-scope control resolution independently of leaf creation scope; late members receive the common strategy transactionally. Isolation predefined supply handles remain unimplemented.",
       "implementation": [
         "lib/UPF/Execute.cpp",
         "lib/UPF/PortSupply.cpp",
@@ -1137,7 +1137,7 @@
       ],
       "missing": [
         "Input/inout and per-path strategies, sink/source filters and general endpoint supply inference; own-context terminal output receiver assumptions and proved whole-variable PG filtering are available",
-        "Locations beyond parent, lists of independent controls and clamp values, updates and multiple strategies",
+        "Locations beyond parent, per-bit isolation selectors, and lists of independent controls and clamp values",
         "X/Z/any clamp semantics and effective RET-supply filtering",
         "Level shifters, repeaters, combo interface cells and mapped implementations"
       ]

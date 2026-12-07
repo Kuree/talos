@@ -1,4 +1,5 @@
 #include "Retention.h"
+#include "CrossingSelection.h"
 #include "BalloonRetention.h"
 #include "ClockSnapshot.h"
 #include "PowerState.h"
@@ -493,8 +494,9 @@ struct Lowering {
         return decl.emitError(
             "retention requires one sequential writer per register");
       if (reg.strategy.getUseRetentionAsPrimary() &&
-          reg.domain.getIsolationControl() &&
-          reg.domain.getIsolationDiffSupplyOnly())
+          llvm::any_of(isolationStrategies(reg.domain), [](auto rule) {
+            return !rule.getNoIsolation() && rule.getDiffSupplyOnly();
+          }))
         // IEEE 1801-2018 6.50 Note 2 changes the driver supply used by
         // 6.45's default diff_supply_only filter. The current whole-boundary
         // mux cannot prove that selection for mixed RET/primary outputs.

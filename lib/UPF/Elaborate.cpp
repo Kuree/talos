@@ -7,6 +7,7 @@
 #include "PowerState.h"
 #include "PowerStateControls.h"
 #include "PowerStateGroup.h"
+#include "CrossingSelection.h"
 #include "StateTransitions.h"
 #include "PublicationCallback.h"
 #include "ReferenceWindow.h"
@@ -754,11 +755,12 @@ struct Lowering {
         for (auto attr : op.getAttrs())
           attributes.push_back(attr.getValue());
         if (auto domain = dyn_cast<upf::UPFDomainOp>(op))
-          if (auto path = domain.getIsolationControl())
-            if (auto found = descriptors.find(*path);
-                found != descriptors.end())
-              if (!found->second.net && !found->second.driver)
-                referencedStorage.insert(found->second.id);
+          for (auto rule : isolationStrategies(domain))
+            if (auto path = rule.getControl())
+              if (auto found = descriptors.find(path.getValue());
+                  found != descriptors.end())
+                if (!found->second.net && !found->second.driver)
+                  referencedStorage.insert(found->second.id);
       }
     llvm::DenseSet<Attribute> seen;
     while (!attributes.empty()) {
@@ -1521,8 +1523,9 @@ struct Lowering {
       std::variant<std::monostate, upf::UPFSupplySetOp, Descriptor>;
 
   FailureOr<SmallVector<IsolationSupply>>
-  isolationSourceSupplies(sim::SimFuncOp fn, upf::UPFDomainOp domain) {
-    auto refs = domain.getIsolationSuppliesAttr();
+  isolationSourceSupplies(sim::SimFuncOp fn, upf::UPFDomainOp domain,
+                          upf::IsolationStrategyAttr rule) {
+    auto refs = rule.getSupplies();
     if (!refs)
       return SmallVector<IsolationSupply>{std::monostate{}};
     SmallVector<IsolationSupply> result;
@@ -1539,7 +1542,7 @@ struct Lowering {
     // IEEE 1801-2018 6.45 and 9.8 (upf.txt:10236-10240,14972-14974):
     // an explicitly empty list uses the location's primary rail. For parent
     // isolation with a binary clamp, ground supplies 0 and power supplies 1.
-    if (domain.getIsolationLatchClamp())
+    if (rule.getLatchClamp())
       return fn.emitError("cannot infer one primary supply rail for a latch clamp");
     auto port = fn.getCodeUnitId()
                     ? portSupplies.portForActor(*fn.getCodeUnitId())
@@ -1556,7 +1559,7 @@ struct Lowering {
     if (!primary)
       return fn.emitError("the isolation location has no primary supply set");
     auto rail = primary.getFunctions().getAs<FlatSymbolRefAttr>(
-        domain.getClamp() == 1 ? "power" : "ground");
+        rule.getClamp() == 1 ? "power" : "ground");
     if (!rail)
       return fn.emitError("the isolation location has no primary clamp rail");
     return SmallVector<IsolationSupply>{supplies.lookup(rail.getValue())};
@@ -1599,14 +1602,14 @@ struct Lowering {
     return success();
   }
 
-  Value isolateValue(sim::SimFuncOp fn, upf::UPFDomainOp domain,
+  Value isolateValue(sim::SimFuncOp fn, upf::IsolationStrategyAttr rule,
                      Descriptor control, ArrayRef<IsolationSupply> stages,
                      Operation *before, Value value, unsigned publication = 0) {
     Location loc = before->getLoc();
     Type outputType = value.getType();
     auto logic = cast<sim::LogicType>(sim::getPackedScalarType(outputType));
     SmallVector<Descriptor> latches;
-    if (domain.getIsolationLatchClamp()) {
+    if (rule.getLatchClamp()) {
       std::string prefix =
           (Twine("__upf_") + fn.getSymName() + ".isolation_latch." +
            Twine(publication)).str();
@@ -1628,9 +1631,9 @@ struct Lowering {
     // comes from the last transparent evaluation before assertion (6.45,
     // upf.txt:10199). Unordered Active events can race as in an HDL latch
     // (IEEE 1800-2023 4.7, lrm-2023.txt:3851-3859).
-    Value active = equalsLevel(builder, loc, input, domain.getIsolationHigh());
+    Value active = equalsLevel(builder, loc, input, rule.getHigh());
     Value inactive =
-        equalsLevel(builder, loc, input, !domain.getIsolationHigh());
+        equalsLevel(builder, loc, input, !rule.getHigh());
     // IEEE 1801-2018 9.8 (upf.txt:14930-14947,14967-14986): each supplied
     // stage qualifies its own output and latch before feeding the next stage.
     for (auto [index, stage] : llvm::enumerate(stages)) {
@@ -1667,7 +1670,7 @@ struct Lowering {
         latchRef = handle(builder, loc, ctx, latches[index]);
       Value clamp = latchRef
                         ? load(builder, loc, latchRef)
-                        : logicConstant(builder, loc, logic, domain.getClamp());
+                        : logicConstant(builder, loc, logic, rule.getClamp());
       data = logicSelect(builder, loc, stageActive, clamp, transparent);
       if (latchRef)
         store(builder, loc, latchRef, data);
@@ -1677,9 +1680,9 @@ struct Lowering {
     return data;
   }
   LogicalResult isolation(sim::SimFuncOp fn, upf::UPFDomainOp domain,
-                          Descriptor control,
+                          upf::IsolationStrategyAttr rule, Descriptor control,
                           std::optional<unsigned> portWidth = {}) {
-    auto stages = isolationSourceSupplies(fn, domain);
+    auto stages = isolationSourceSupplies(fn, domain, rule);
     if (failed(stages))
       return failure();
     if (portWidth) {
@@ -1753,7 +1756,7 @@ struct Lowering {
       if (failed(watchIsolation(fn, control, *stages)))
         return failure();
       marker.getInputMutable().assign(
-          isolateValue(fn, domain, control, *stages, marker, marker.getInput()));
+          isolateValue(fn, rule, control, *stages, marker, marker.getInput()));
       return success();
     }
     if (failed(watchIsolation(fn, control, *stages)))
@@ -1785,7 +1788,7 @@ struct Lowering {
         return op->emitError(
             "initial UPF isolation requires four-state packed outputs");
       Value result =
-          isolateValue(fn, domain, control, *stages, op, value, publication);
+          isolateValue(fn, rule, control, *stages, op, value, publication);
       if (auto drive = dyn_cast<sim::SimDriverDriveOp>(op))
         drive.getValueMutable().assign(result);
       if (auto write = dyn_cast<sim::SimRefStoreOp>(op))
@@ -2250,7 +2253,9 @@ struct Lowering {
     // Multiple boundary instances can exchange internal same-domain traffic;
     // even diff_supply_only FALSE needs that interface/path classification.
     // A whole-output mux cannot yet represent these multiple-boundary paths.
-    if (domain.getIsolationControl() &&
+    auto isolationRules = isolationStrategies(domain);
+    bool usesIsolation = upf_detail::hasIsolation(domain);
+    if (usesIsolation &&
         (boundaries.size() != 1 ||
          !domain.getExtentAttr().getExcluded().empty()))
       return domain.emitError(
@@ -2267,22 +2272,29 @@ struct Lowering {
       return domain.emitError(
           "power-domain element has no simulation instance scope");
     bool bindingIsolation =
-        domain.getIsolationControl() && portSupplies.usesBindings();
+        usesIsolation && portSupplies.usesBindings();
     if (bindingIsolation &&
         failed(portSupplies.checkIsolationOutputs(domain, boundaries)))
       return failure();
-    llvm::DenseSet<uint64_t> isolatedPorts;
-    if (bindingIsolation)
+    llvm::DenseMap<uint64_t, upf::IsolationStrategyAttr> isolatedPorts;
+    // Reflected declarations survive net merging. Even when every
+    // candidate excludes isolation, the port still needs a unique winner.
+    if (bindingIsolation || domain.getIsolationStrategiesAttr())
       for (auto port : design.getOps<sim::SimPortDeclOp>())
         if (boundaryScopes.contains(port.getScopeId()) &&
             port.getDirection() == sim::PortDirection::Output) {
-          auto applies = portSupplies.isolate(domain, port);
-          if (failed(applies))
+          auto applies = [&](upf::IsolationStrategyAttr policy) {
+            return portSupplies.isolate(domain, port, policy);
+          };
+          std::string instance = scopePaths.lookup(port.getScopeId());
+          auto selection = selectIsolation(domain, isolationRules, instance,
+                                          port.getHierarchicalName(), applies);
+          if (failed(selection))
             return failure();
-          if (*applies)
-            isolatedPorts.insert(port.getId());
+          if (*selection)
+            isolatedPorts.try_emplace(port.getId(), *selection);
         }
-    bool hasIsolation = domain.getIsolationControl() &&
+    bool hasIsolation = usesIsolation &&
                         (!bindingIsolation || !isolatedPorts.empty());
     SmallVector<sim::SimFuncOp> processes, outputs;
     for (auto fn : design.getOps<sim::SimFuncOp>()) {
@@ -2361,7 +2373,7 @@ struct Lowering {
         if (found != unitIDs.end() && computedInputs.contains(found->second))
           computedStorage.insert(port.getSourceId());
       }
-      if (domain.getIsolationControl() && !bindingIsolation &&
+      if (usesIsolation && !bindingIsolation &&
           boundaryScopes.contains(port.getScopeId()) &&
           port.getDirection() == sim::PortDirection::Output &&
           port.getSourceIsNet())
@@ -2437,28 +2449,33 @@ struct Lowering {
       return domain.emitError(
           "switchable domain has no supported state or drivers");
     if (hasIsolation) {
-      auto isoName = *domain.getIsolationControl();
-      auto found = descriptors.find(isoName);
-      if (found == descriptors.end() ||
-          (contains(domain, isoName) &&
-           !portSupplies.inputControl(isoName, boundaries)))
-        return domain.emitError("parent isolation requires a control outside "
-                                "the switchable domain");
       if (outputs.empty())
         return domain.emitError(
             "isolation has no explicit output boundary to apply to");
       if (bindingIsolation && outputs.size() != isolatedPorts.size())
         return domain.emitError("isolation needs an executable connection "
                                 "actor for each selected logical port");
-      for (auto output : outputs)
-        if (failed(isolation(
-                output, domain, found->second,
-                bindingIsolation
-                    ? sim::getPackedWidth(
-                          portSupplies.portForActor(*output.getCodeUnitId())
-                              .getType())
-                    : std::optional<unsigned>{})))
+      if (!bindingIsolation && domain.getIsolationStrategiesAttr())
+        return domain.emitError(
+            "selected isolation strategies require reflected port bindings");
+      for (auto output : outputs) {
+        auto port = bindingIsolation
+                        ? portSupplies.portForActor(*output.getCodeUnitId())
+                        : sim::SimPortDeclOp{};
+        auto rule =
+            port ? isolatedPorts.lookup(port.getId()) : isolationRules.front();
+        auto isoName = rule.getControl().getValue();
+        auto found = descriptors.find(isoName);
+        if (found == descriptors.end() ||
+            (contains(domain, isoName) &&
+             !portSupplies.inputControl(isoName, boundaries)))
+          return domain.emitError(
+              "parent isolation requires a control outside the switchable domain");
+        auto width = port ? sim::getPackedWidth(port.getType())
+                          : std::optional<unsigned>{};
+        if (failed(isolation(output, domain, rule, found->second, width)))
           return failure();
+      }
     }
     Location loc = domain.getLoc();
     std::string prefix = "__upf_" + domain.getSymName().str();

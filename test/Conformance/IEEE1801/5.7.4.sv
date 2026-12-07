@@ -1,7 +1,6 @@
 // CLAUSE: Precedence resolution for isolation, level_shifter, and repeater strategies
 // REQUIRES: upf
-// XFAIL: *
-// UPF execution failed: unsupported UPF option '-elements' in set_isolation; the option is not implemented.
+// SINCE: 0.3.0
 // Pins: two isolation strategies on one port: the port-specific one supplies the clamp, and the wide one still covers the rest (IEEE 1801-2018 5.7.4).
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/5.7.4/design.upf -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %t.exe

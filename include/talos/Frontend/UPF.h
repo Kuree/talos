@@ -10,6 +10,12 @@ class ModuleOp;
 class Pass;
 } // namespace mlir
 namespace talos {
+namespace upf {
+class UPFDomainOp;
+}
+/// Preserve a directed output before net topology merges its wire endpoints.
+bool mayIsolateUPFOutput(upf::UPFDomainOp domain, llvm::StringRef instance,
+                         llvm::StringRef port);
 /// Execute UPF against an elaborated Slang IR design. Tcl is compiler-only.
 /// Import with FrontendOptions::enableUPF to retain declared selection types.
 /// Direct HDL switch expressions are an opt-in extension to 1801-2018 6.22.

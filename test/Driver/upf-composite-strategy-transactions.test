@@ -2,7 +2,7 @@
 // RUN: %split-file %s %t
 // RUN: cp %S/Inputs/upf/assertions.tcl %t/assertions.tcl
 // RUN: talos --upf %t/power.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.mlir | FileCheck %s
-// RUN: talos-opt %t.mlir --resolve-upf-domains --canonicalize --cse --verify-each | FileCheck %s --check-prefix=IR --implicit-check-not='isolation_name = "FAILED"'
+// RUN: talos-opt %t.mlir --resolve-upf-domains --canonicalize --cse --verify-each | FileCheck %s --check-prefix=IR --implicit-check-not="clamp = 1"
 // IEEE 1801-2018 5.10/6.16: ordered deltas, leaf identity and atomic
 // rollback apply to membership changes as well as direct broadcasts.
 // CHECK: composite strategy transactions passed
@@ -72,16 +72,19 @@ create_composite_domain BaseFirst -subdomains P
 set_retention DUP -domain BaseFirst -no_retention
 set_retention DUP -domain Z -no_retention
 expect_error {create_composite_domain BaseFirst -update -subdomains Z} {*already exists*}
-# Isolation has separate scalar fields and must roll them back together.
+# Isolation broadcasts roll back when a leaf already has the named strategy.
 set isolation_args {-isolation_signal hold -clamp_value 0 -applies_to outputs -location parent}
-set_isolation EXISTING -domain Z {*}$isolation_args
+set_isolation DUPLICATE -domain Z {*}$isolation_args
 create_composite_domain IsoGroup -subdomains {A Z}
-expect_error {set_isolation FAILED -domain IsoGroup {*}$isolation_args} {*one isolation strategy per domain*}
-assert_equal [set_isolation SUCCESS -domain A {*}$isolation_args] {}
+set failed_args {-isolation_signal hold -clamp_value 1 -applies_to outputs -location parent}
+expect_error {set_isolation DUPLICATE -domain IsoGroup {*}$failed_args} {*strategy already exists*}
+assert_equal [set_isolation DUPLICATE -domain A {*}$isolation_args] {}
 # A failed broadcast must leave no common contribution for future members.
 create_composite_domain IsoGroup -update -subdomains Fresh
+assert_equal [set_isolation DUPLICATE -domain Fresh {*}$isolation_args] {}
 create_composite_domain IsoLate -subdomains B
 set_isolation LATE -domain IsoLate {*}$isolation_args
-expect_error {create_composite_domain IsoLate -update -subdomains Z} {*one isolation strategy per domain*}
+set_isolation LATE -domain Z {*}$isolation_args
+expect_error {create_composite_domain IsoLate -update -subdomains Z} {*strategy already exists*}
 assert_equal [create_composite_domain IsoLate -update -subdomains Fresh] {}
 puts {composite strategy transactions passed}

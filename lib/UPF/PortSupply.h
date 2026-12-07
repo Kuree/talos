@@ -27,7 +27,8 @@ public:
   bool inputControl(llvm::StringRef path,
                     llvm::ArrayRef<llvm::StringRef> boundaries) const;
   mlir::FailureOr<bool> isolate(upf::UPFDomainOp domain,
-                                sim::SimPortDeclOp port);
+                                sim::SimPortDeclOp port,
+                                upf::IsolationStrategyAttr rule);
   mlir::LogicalResult
   checkIsolationOutputs(upf::UPFDomainOp domain,
                         llvm::ArrayRef<llvm::StringRef> boundaries);

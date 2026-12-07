@@ -1,0 +1,65 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/options.upf -emit-slang %t/design.sv -o %t/options.mlir | FileCheck %s --check-prefix=OPTIONS
+# RUN: not %talos --top=top --upf %t/tie.upf -emit-sim %t/design.sv -o %t/tie.mlir 2>&1 | FileCheck %s --check-prefix=TIE
+
+# IEEE 1801-2018 6.45 prohibits control, location and supply options with
+# -no_isolation (upf.txt:10303-10305). Selector updates refine a declared
+# strategy (10033-10045). Equal exclusions still require a unique winner
+# (10112-10120).
+# OPTIONS: forbidden options and invalid updates rejected
+# TIE: isolation precedence is ambiguous for top.dut.q: FIRST and SECOND
+
+#--- design.sv
+module leaf(output wire q);
+  assign q = 1'b1;
+endmodule
+module top;
+  logic iso = 1;
+  wire q;
+  leaf dut(q);
+endmodule
+
+#--- base.upf
+create_supply_set CORE
+create_power_domain PD -elements dut -supply {primary CORE}
+
+#--- options.upf
+source [file join [file dirname [info script]] base.upf]
+proc require_error {script expected} {
+  if {![catch {uplevel 1 $script} result] || $result ne $expected} {
+    error "expected <$expected>, got <$result>"
+  }
+}
+foreach {option argument} {
+  -isolation_signal iso -isolation_sense low -location parent
+  -isolation_supply CORE
+} {
+  require_error [list set_isolation NEG -domain PD -no_isolation \
+                      -elements dut/q $option $argument] \
+                "-no_isolation cannot be combined with $option"
+}
+foreach {option argument} {
+  -instance {{dut q}} -name_prefix prefix -name_suffix suffix
+  -isolation_power_net VDD -isolation_ground_net VSS
+} {
+  require_error [list set_isolation NEG -domain PD $option $argument \
+                      -no_isolation -elements dut/q] \
+                "-no_isolation cannot be combined with $option"
+}
+require_error {set_isolation NEG -domain PD -force_isolation -no_isolation} \
+              {-no_isolation cannot be combined with -force_isolation}
+require_error {set_isolation LEGACY -domain PD -name_prefix prefix} \
+              {unsupported UPF option '-name_prefix' in set_isolation}
+require_error {set_isolation NEW -domain PD -update -elements dut/q} \
+              {isolation -update requires a base strategy: NEW}
+set_isolation BASE -domain PD -isolation_signal iso -clamp_value 0 \
+    -applies_to outputs -location parent
+require_error {set_isolation BASE -domain PD -update -clamp_value 1} \
+              {isolation -update supports adding only element selectors}
+puts {forbidden options and invalid updates rejected}
+
+#--- tie.upf
+source [file join [file dirname [info script]] base.upf]
+set_isolation FIRST -domain PD -elements dut/q -no_isolation
+set_isolation SECOND -domain PD -elements dut/q -no_isolation

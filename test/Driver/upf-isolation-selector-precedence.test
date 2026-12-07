@@ -1,0 +1,57 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/selected
+# RUN: %t/selected | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 5.7.4 and 6.45 (upf.txt:4379-4400,10033-10045,10107-10120).
+# Explicit ports outrank instances and the domain. Excluding c from the
+# instance leaves its broader rule in effect. The same-granularity exclusion
+# on d beats the otherwise applicable port clamp. The update adds e to
+# the rule for a and preserves the existing selection of a.
+# CHECK: run abc=111 d=1 e=1
+# CHECK-NEXT: clamped abc=101 d=1 e=1
+# CHECK-NEXT: powered-down abc=101 d=x e=1 inner=xxxxx
+# CHECK-NEXT: released abc=xxx d=x e=x
+
+#--- design.sv
+module leaf(output wire a, b, c, d, e);
+  assign a = 1'b1;
+  assign b = 1'b1;
+  assign c = 1'b1;
+  assign d = 1'b1;
+  assign e = 1'b1;
+endmodule
+module top;
+  import UPF::*;
+  logic iso = 0;
+  wire a, b, c, d, e;
+  leaf dut(a, b, c, d, e);
+  initial begin
+    void'(supply_on("/top/VDD", 0.8));
+    void'(supply_on("/top/VSS", 0.0));
+    #1 $display("run abc=%b%b%b d=%b e=%b", a, b, c, d, e);
+    iso = 1;
+    #1 $display("clamped abc=%b%b%b d=%b e=%b", a, b, c, d, e);
+    void'(supply_off("/top/VDD"));
+    #1 $display("powered-down abc=%b%b%b d=%b e=%b inner=%b%b%b%b%b",
+                a, b, c, d, e, dut.a, dut.b, dut.c, dut.d, dut.e);
+    iso = 0;
+    #1 $display("released abc=%b%b%b d=%b e=%b", a, b, c, d, e);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary CORE}
+set options {-isolation_signal iso -applies_to outputs -location parent}
+# Deliberately define the broad, alphabetically first rule last.
+set_isolation Z_PORT_A -domain PD -elements dut/a -clamp_value 1 {*}$options
+set_isolation Z_PORT_A -domain PD -update -elements dut/e
+set_isolation Y_PORT_D -domain PD -elements dut/d -clamp_value 0 {*}$options
+set_isolation X_EXCLUDE_D -domain PD -elements dut/d -no_isolation
+set_isolation M_INSTANCE -domain PD -elements dut -clamp_value 0 {*}$options
+set_isolation M_INSTANCE -domain PD -update -exclude_elements dut/c
+set_isolation A_DOMAIN -domain PD -clamp_value 1 {*}$options

@@ -74,5 +74,7 @@ expect_error {set_isolation ISO -domain PD -location self} {*requires -applies_t
 expect_error {set_isolation ISO {*}$isolation_options -clamp_value 0 -isolation_sense invalid} {*sense must be*}
 expect_error {set_isolation ISO {*}$isolation_options -clamp_value X} {*clamp must be*}
 set_isolation ISO {*}$isolation_options -clamp_value 0
-expect_error {set_isolation Extra {*}$isolation_options -clamp_value 0} {*one isolation strategy*}
+# IEEE 1801-2018 6.45 (upf.txt:10112-10115): different named strategies
+# can coexist. A second base for the same name is still a Tcl error.
+expect_error {set_isolation ISO {*}$isolation_options -clamp_value 0} {*isolation strategy already exists: ISO*}
 puts "UPF error cases passed"

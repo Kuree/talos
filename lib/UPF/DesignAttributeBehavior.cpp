@@ -1,3 +1,4 @@
+#include "CrossingSelection.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/UPF/UPFOps.h"
@@ -14,8 +15,7 @@ LogicalResult validateUPFDesignAttributeBehavior(ModuleOp module) {
   for (auto annotation : module.getOps<upf::UPFDesignAttributesOp>())
     if (annotation.getHardMacro() || annotation.getSoftMacro())
       macros[annotation.getElement().getPath().getValue()] = annotation;
-  bool isolation = llvm::any_of(
-      domains, [](auto domain) { return bool(domain.getIsolationControl()); });
+  bool isolation = llvm::any_of(domains, upf_detail::hasIsolation);
   if (!macros.empty() && isolation) {
     // Parent placement needs semantic component links: splitting printed HDL
     // paths on dots would mistake characters in escaped identifiers for scopes.
@@ -68,41 +68,43 @@ LogicalResult validateUPFDesignAttributeBehavior(ModuleOp module) {
                                 scope.getInterfaceType() || !scope.getParent());
       }
     }
-    for (auto domain : domains) {
-      if (!domain.getIsolationControl())
-        continue;
-      auto top = domain.getIsolationTop();
-      if (top && (!instances.count(*top) || !instances.at(*top)))
-        return domain.emitError(
-            "isolation context requires a known design-top instance");
-      auto extent = domain.getExtentAttr();
-      auto boundaries = extent ? extent.getIncluded() : domain.getElements();
-      for (auto entry : boundaries) {
-        StringRef boundary = cast<StringAttr>(entry).getValue();
-        auto found = parents.find(boundary);
-        if (found == parents.end())
-          return domain.emitError("isolation placement requires semantic "
-                                  "hierarchy for the boundary instance");
-        // The supported -location parent starts at the boundary's parent.
-        // A strategy on an entire macro therefore remains an interface edit.
-        StringRef placement = found->second;
-        while (!placement.empty()) {
-          if (++work > 1048576)
-            return domain.emitError(
-                "isolation context checks exceed 1048576 work units");
-          if (macros.count(placement) &&
-              (!top || !upf::isWithinPath(*top, placement)))
-            return domain.emitError(
-                       "isolation placement crosses macro terminal boundary: ")
-                   << placement;
-          auto parent = parents.find(placement);
-          if (parent == parents.end())
+    for (auto domain : domains)
+      for (auto rule : upf_detail::isolationStrategies(domain)) {
+        if (rule.getNoIsolation())
+          continue;
+        auto topAttr = rule.getTop();
+        StringRef top = topAttr ? topAttr.getValue() : StringRef{};
+        if (!top.empty() && (!instances.count(top) || !instances.at(top)))
+          return domain.emitError(
+              "isolation context requires a known design-top instance");
+        auto extent = domain.getExtentAttr();
+        auto boundaries = extent ? extent.getIncluded() : domain.getElements();
+        for (auto entry : boundaries) {
+          StringRef boundary = cast<StringAttr>(entry).getValue();
+          auto found = parents.find(boundary);
+          if (found == parents.end())
             return domain.emitError("isolation placement requires semantic "
-                                    "hierarchy for every ancestor");
-          placement = parent->second;
+                                    "hierarchy for the boundary instance");
+          // The supported -location parent starts at the boundary's parent.
+          // A strategy on an entire macro therefore remains an interface edit.
+          StringRef placement = found->second;
+          while (!placement.empty()) {
+            if (++work > 1048576)
+              return domain.emitError(
+                  "isolation context checks exceed 1048576 work units");
+            if (macros.count(placement) &&
+                (top.empty() || !upf::isWithinPath(top, placement)))
+              return domain.emitError(
+                         "isolation placement crosses macro terminal boundary: ")
+                     << placement;
+            auto parent = parents.find(placement);
+            if (parent == parents.end())
+              return domain.emitError("isolation placement requires semantic "
+                                      "hierarchy for every ancestor");
+            placement = parent->second;
+          }
         }
       }
-    }
   }
   for (auto annotation : module.getOps<upf::UPFDesignAttributesOp>()) {
     auto values = annotation.getUpfPropertiesAttr();

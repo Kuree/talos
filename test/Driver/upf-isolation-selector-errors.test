@@ -1,0 +1,24 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: not %talos --top=top --upf %t/design.upf -emit-sim %t/design.sv -o %t/unused.mlir 2>&1 | FileCheck %s
+
+# IEEE 1801-2018 6.45 (upf.txt:10112-10115) rejects a tie rather than
+# selecting whichever strategy appeared first.
+# CHECK: isolation precedence is ambiguous for top.dut.q: FIRST and SECOND
+
+#--- design.sv
+module leaf(output wire q);
+  assign q = 1'b1;
+endmodule
+module top;
+  logic iso = 1;
+  wire q;
+  leaf dut(q);
+endmodule
+
+#--- design.upf
+create_supply_set CORE
+create_power_domain PD -elements dut -supply {primary CORE}
+set opts {-domain PD -elements dut/q -isolation_signal iso -applies_to outputs -location parent}
+set_isolation SECOND -clamp_value 0 {*}$opts
+set_isolation FIRST -clamp_value 1 {*}$opts

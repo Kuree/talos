@@ -12,6 +12,7 @@
 #include "talos/Dialect/ForeachLoopMetadata.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/UPF/UPFOps.h"
+#include "talos/Frontend/UPF.h"
 
 #include "Detail.h"
 #include "talos/Dialect/ClassPath.h"
@@ -868,22 +869,26 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
   // a selected output needs an HDL-side source and a separate parent
   // publication for the isolation cell. Retain the existing directed port
   // assignment instead of unifying the two wire descriptors.
-  llvm::StringSet<> isolatedInstances;
+  llvm::StringMap<upf::UPFDomainOp> isolatedInstances;
   if (auto module = semanticRoot->getParentOfType<ModuleOp>())
     for (auto domain : module.getOps<upf::UPFDomainOp>()) {
-      if (!domain.getIsolationControl())
+      if (!domain.getIsolationControl() && !domain.getIsolationStrategiesAttr())
         continue;
       auto extent = domain.getExtentAttr();
       auto boundaries = extent ? extent.getIncluded() : domain.getElements();
       for (auto boundary : boundaries.getAsRange<StringAttr>())
-        isolatedInstances.insert(boundary.getValue());
+        isolatedInstances.try_emplace(boundary.getValue(), domain);
     }
   if (!isolatedInstances.empty())
-    for (auto connection : result.connections)
-      if (connection.getDirection() == semantic::SVArgumentDirection::Out &&
-          isolatedInstances.contains(
-              getHierarchyName(connection->getParentOp())))
+    for (auto connection : result.connections) {
+      if (connection.getDirection() != semantic::SVArgumentDirection::Out)
+        continue;
+      auto instance = getHierarchyName(connection->getParentOp());
+      auto domain = isolatedInstances.lookup(instance);
+      if (domain && mayIsolateUPFOutput(domain, instance,
+                                       connection.getFormalPath()))
         result.isolationConnections.insert(connection);
+    }
   if (!hasAnnotatedTimingOrSwitches)
     for (semantic::SVPortConnectionOp connection : result.connections) {
       if (result.isolationConnections.contains(connection))
