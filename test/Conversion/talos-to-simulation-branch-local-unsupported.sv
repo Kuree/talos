@@ -1,7 +1,7 @@
 // RUN: not talos --std=1800-2023 -emit-sim -DTEST_AND %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=AND
 // RUN: not talos --std=1800-2023 -emit-sim %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=CALL
 
-// IEEE 1800-2023 16.10 and 16.11 (lrm-2023.txt:28473–28489,
+// IEEE 1800-2023 16.10 and 16.11 (lrm-2023.txt:28499–28506,
 // 28532–28539) describe distinct local flow and match-item rules.
 module top;
   bit clk, left, right;

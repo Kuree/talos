@@ -11440,8 +11440,8 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       present.push_back(bitPresent(index));
 
     if (localMonitor) {
-      // IEEE 1800-2023 16.10 and 16.13 (LRM 28251–28255,
-      // 30330–30351) carry locals across a successful sequence handoff.
+      // IEEE 1800-2023 16.13.7 (LRM 30969–30982) initializes locals
+      // at the leading clock. Keep each attempt's values through its handoff.
       // Process old destination queues in reverse route order, so payloads
       // added by this cohort cannot consume its strictly-later clock.
       Value one = arith::ConstantIntOp::create(builder, location, 1, 64);

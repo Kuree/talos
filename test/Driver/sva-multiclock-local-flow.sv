@@ -1,8 +1,8 @@
 // RUN: talos --std=1800-2023 --vpi=off -O1 -fno-lto %s -o %t
 // RUN: %t | FileCheck %s --match-full-lines
 
-// IEEE 1800-2023 16.10 and 16.13 (lrm-2023.txt:28251–28255,
-// 30330–30351) carry each source occurrence's own local values across clocks.
+// IEEE 1800-2023 16.13.7 (lrm-2023.txt:30969–30982) initializes
+// local variables at the leading clock. Each handoff retains its own values.
 module top;
   bit clk1, clk2, request = 1;
   int data = 7, local_hits, plain_hits;
