@@ -747,8 +747,11 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                                   referenceType, owner, field);
     } else {
       reference = lvalues.lookup(referencePath.getValue());
-      if (!reference || getReferenceElementType(reference) !=
-                            (storagePath ? storageType : type)) {
+      Type referencedType = isContainerSize     ? containerSize.getType()
+                            : containerElements ? containerElements.getType()
+                            : storagePath       ? storageType
+                                                : type;
+      if (!reference || getReferenceElementType(reference) != referencedType) {
         emitError(location)
             << "static random property has no typed unit-local reference: "
             << referencePath.getValue();
@@ -12897,8 +12900,19 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       Value resized = sim::SimContainerCreateLikeOp::create(
           builder, location, property.containerType, *oldContainer,
           *oldContainer, *size);
-      sim::SimManagedStoreOp::create(builder, location, resized,
-                                     property.reference);
+      // The resize creates a fresh container, so these stores can take it
+      // directly. Scope variables are visible to implicit sensitivity
+      // tracking, which excludes variables written by this statement.
+      if (scopeRandomize)
+        recordImplicitWrite(property.reference);
+      if (isa<sim::ManagedRefType>(property.reference.getType()))
+        sim::SimManagedStoreOp::create(builder, location, resized,
+                                       property.reference);
+      else if (isa<sim::RefType>(property.reference.getType()))
+        sim::SimRefStoreOp::create(builder, location, resized,
+                                   property.reference);
+      else if (failed(storeReference(property.reference, resized, location)))
+        return failure();
     } else if (property.isContainerElements) {
       FailureOr<Value> container = loadReference(property.reference, location);
       if (failed(container))

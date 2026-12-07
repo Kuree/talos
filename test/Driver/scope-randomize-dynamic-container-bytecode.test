@@ -1,0 +1,2 @@
+# RUN: talos -O3 --execution-tier=bytecode %S/scope-randomize-dynamic-container.sv -o %t
+# RUN: %t --seed=5 | FileCheck %S/scope-randomize-dynamic-container.sv

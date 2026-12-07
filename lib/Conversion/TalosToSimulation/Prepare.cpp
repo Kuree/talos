@@ -6891,6 +6891,75 @@ void TalosSimPreparePass::runOnOperation() {
     return hasBehavior;
   };
 
+  auto getBoundedRandomSize =
+      [&](ArrayRef<Operation *> activeRoots,
+          llvm::function_ref<bool(Operation *)> isSizeOperand,
+          llvm::function_ref<std::optional<StringRef>(Operation *)>
+              referencedConstant) -> std::optional<APSInt> {
+    auto evaluateConstant = [&](Operation *expression) {
+      return evaluateRandomConstantOperand(expression, referencedConstant);
+    };
+    // Refine named integral leaves with always-active constant bounds, then
+    // propagate their intervals through typed header arithmetic. Every
+    // intermediate must preserve its mathematical interval; possible wrap
+    // uses the whole result type instead of an unsound small shadow.
+    auto variableBounds =
+        [&](Operation *reference) -> std::optional<RandomIntegralBounds> {
+      auto variable =
+          reference->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+      auto type = reference->getAttrOfType<TypeAttr>("semantic_type");
+      std::optional<uint64_t> width =
+          type ? getSemanticPackedWidth(type.getValue()) : std::nullopt;
+      if (!variable || !width || *width == 0 || *width > 64)
+        return std::nullopt;
+      bool isSigned = isSignedSemanticType(type.getValue());
+      RandomIntegralBounds bounds{
+          APSInt(isSigned ? APInt::getSignedMinValue(*width).sext(
+                                randomConstantWidth)
+                          : APInt(randomConstantWidth, 0),
+                 false),
+          APSInt(
+              isSigned
+                  ? APInt::getSignedMaxValue(*width).sext(randomConstantWidth)
+                  : APInt::getMaxValue(*width).zext(randomConstantWidth),
+              false)};
+      auto isVariable = [&](Operation *candidate) {
+        candidate = peelValuePreservingConversions(candidate);
+        auto referenced =
+            isa<semantic::SVNamedValueExpressionOp>(candidate)
+                ? candidate->getAttrOfType<SymbolRefAttr>("referenced_symbol")
+                : SymbolRefAttr{};
+        return referenced &&
+               referenced.getLeafReference() == variable.getLeafReference();
+      };
+      for (Operation *root : activeRoots) {
+        if (auto upper =
+                getRandomUpperBound(root, isVariable, evaluateConstant);
+            upper && *upper < bounds.upper)
+          bounds.upper = *upper;
+        if (auto lower =
+                getRandomLowerBound(root, isVariable, evaluateConstant);
+            lower && *lower > bounds.lower)
+          bounds.lower = *lower;
+      }
+      return bounds.lower <= bounds.upper
+                 ? std::optional<RandomIntegralBounds>(bounds)
+                 : std::nullopt;
+    };
+    auto upperBound = [&](Operation *operand) -> std::optional<APSInt> {
+      auto bounds = evaluateRandomOperandBounds(operand, variableBounds,
+                                                referencedConstant);
+      return bounds ? std::optional<APSInt>(bounds->upper) : std::nullopt;
+    };
+    std::optional<APSInt> bound;
+    for (Operation *root : activeRoots)
+      if (std::optional<APSInt> rootBound =
+              getRandomUpperBound(root, isSizeOperand, upperBound);
+          rootBound && (!bound || *rootBound < *bound))
+        bound = rootBound;
+    return bound;
+  };
+
   auto freezeScopeRandomizeContract =
       [&](semantic::SVCallExpressionOp call,
           SmallVector<Operation *> callChildren) -> bool {
@@ -6923,8 +6992,31 @@ void TalosSimPreparePass::runOnOperation() {
       uint64_t width;
       bool isSigned;
       SmallVector<RandomSubdomain> domains;
+      sim::RandomContainerSizeAttr containerSize;
+      sim::RandomContainerElementsAttr containerElements;
     };
     SmallVector<ScopeProperty> properties;
+    llvm::DenseMap<Operation *, RandomContainerShadow> containerShadows;
+    llvm::DenseMap<unsigned, unsigned> containerElementIndices;
+    llvm::DenseSet<SymbolRefAttr> shadowedContainers;
+    auto referencedConstant =
+        [&](Operation *value) -> std::optional<StringRef> {
+      auto reference = value->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+      auto symbol = reference
+                        ? semanticSymbols.find(reference.getLeafReference())
+                        : semanticSymbols.end();
+      if (symbol == semanticSymbols.end() ||
+          !isa<semantic::SVParameterSymbolOp, semantic::SVEnumValueSymbolOp,
+               semantic::SVSpecparamSymbolOp>(symbol->second))
+        return std::nullopt;
+      auto constant =
+          symbol->second->getAttrOfType<StringAttr>("constant_value");
+      return constant ? std::optional<StringRef>(constant.getValue())
+                      : std::nullopt;
+    };
+    auto evaluateConstant = [&](Operation *expression) {
+      return evaluateRandomConstantOperand(expression, referencedConstant);
+    };
     llvm::DenseMap<Operation *, unsigned> randomIndices;
     uint64_t totalWidth = 0;
     for (Operation *argument : argumentNodes) {
@@ -6963,7 +7055,151 @@ void TalosSimPreparePass::runOnOperation() {
         invalid = true;
         return true;
       }
+      // A class instance property is a variable in the method's scope
+      // (8.11 and 18.12, lrm-2023.txt:11705–11709,36569–36582).
+      FlatSymbolRefAttr field;
+      if (auto property =
+              dyn_cast<semantic::SVClassPropertySymbolOp>(symbol->second);
+          property &&
+          property.getLifetime() != semantic::SVVariableLifetime::Static) {
+        field = classFieldSymbols.lookup(property);
+        if (!field) {
+          emitError(getSemanticLocation(variable))
+              << "std::randomize instance property has no class field";
+          invalid = true;
+          return true;
+        }
+      }
       FailureOr<Type> type = getNormalizedSemanticType(variable);
+      if (succeeded(type) &&
+          isa<sim::DynamicArrayType, sim::QueueType>(*type)) {
+        // Scope variables follow the class rules for sizing and writing their
+        // elements (18.4 and 18.12, lrm-2023.txt:34401–34405,36575–36582).
+        auto isSizeCall = [&](Operation *expression) {
+          auto method =
+              dyn_cast_or_null<semantic::SVCallExpressionOp>(expression);
+          if (!method || !method.getIsSystemCall() ||
+              method.getCalleeName() != "size")
+            return false;
+          auto inputs = getChildren(method);
+          return inputs.size() == 1 &&
+                 inputs.front()->getAttrOfType<SymbolRefAttr>(
+                     "referenced_symbol") == reference;
+        };
+        SmallVector<Operation *> elementReferences;
+        Operation *sizeCall = nullptr;
+        for (Operation *root : constraintRoots)
+          root->walk([&](semantic::SVNamedValueExpressionOp name) {
+            if (name->getAttrOfType<SymbolRefAttr>("referenced_symbol") !=
+                reference)
+              return;
+            Operation *parent = name->getParentOp();
+            if (isSizeCall(parent)) {
+              if (!sizeCall)
+                sizeCall = parent;
+              return;
+            }
+            auto method = dyn_cast<semantic::SVCallExpressionOp>(parent);
+            bool reduction =
+                method && method.getIsSystemCall() &&
+                isRandomArrayReductionMethod(method.getCalleeName()) &&
+                getChildren(parent).back() == name.getOperation();
+            if (!reduction &&
+                !isa<semantic::SVUniquenessConstraintOp>(parent) &&
+                (!isa<semantic::SVElementSelectExpressionOp,
+                      semantic::SVForeachConstraintOp>(parent) ||
+                 getChildren(parent).front() != name.getOperation())) {
+              emitError(getSemanticLocation(name))
+                  << "std::randomize dynamic containers require size(), "
+                     "element "
+                     "selects, foreach, reductions, or unique in constraints";
+              invalid = true;
+              return;
+            }
+            elementReferences.push_back(name);
+          });
+        if (invalid)
+          return true;
+        auto isSizeOperand = [&](Operation *operand) {
+          return isSizeCall(
+              peelValuePreservingConversions(operand, /*nonnegative=*/true));
+        };
+        auto bound = getBoundedRandomSize(constraintRoots, isSizeOperand,
+                                          referencedConstant);
+        if (!bound || !sizeCall || *bound > maxRandomContainerShadowElements) {
+          emitError(getSemanticLocation(variable))
+              << "std::randomize dynamic containers require a hard size() "
+                 "bound "
+                 "within the executable shadow limit";
+          invalid = true;
+          return true;
+        }
+        uint64_t count =
+            bound->isStrictlyPositive() ? bound->getZExtValue() : 1;
+        Type element =
+            TypeSwitch<Type, Type>(semanticTypeAttr.getValue())
+                .Case<semantic::DynArrayType, semantic::QueueType>(
+                    [](auto array) { return array.getElementType(); })
+                .Default(Type{});
+        if (!element) {
+          emitError(getSemanticLocation(variable))
+              << "std::randomize dynamic container has no semantic element "
+                 "type";
+          invalid = true;
+          return true;
+        }
+        auto shadow = semantic::RangedUnpackedArrayType::get(
+            context, element, 0, static_cast<int64_t>(count) - 1);
+        auto shadowType = normalizeSemanticType(shadow, location, call);
+        auto shadowWidth = succeeded(shadowType)
+                               ? getRandomPropertyWidth(*shadowType)
+                               : std::nullopt;
+        SmallVector<RandomSubdomain> domains;
+        unsigned sizeWidth = builder.getI32Type().getWidth();
+        if (!shadowWidth ||
+            sizeWidth + uint64_t(*shadowWidth) > UINT32_MAX - totalWidth ||
+            failed(collectRandomSubdomains(shadow, 0, domains, location))) {
+          emitError(getSemanticLocation(variable))
+              << "std::randomize dynamic container has no executable element "
+                 "domain";
+          invalid = true;
+          return true;
+        }
+        unsigned sizeIndex = properties.size();
+        randomIndices[symbol->second] = sizeIndex;
+        containerElementIndices[sizeIndex] = sizeIndex + 1;
+        RandomSubdomain nonnegative;
+        nonnegative.offset = sizeWidth - 1;
+        nonnegative.width = 1;
+        nonnegative.patterns.push_back({APInt(1, 1), APInt(1, 0)});
+        properties.push_back(
+            {field,
+             path,
+             reference,
+             builder.getI32Type(),
+             sizeWidth,
+             /*isSigned=*/true,
+             {std::move(nonnegative)},
+             sim::RandomContainerSizeAttr::get(context, *type, 0, true),
+             {}});
+        properties.push_back(
+            {field,
+             path,
+             reference,
+             *shadowType,
+             *shadowWidth,
+             isSignedSemanticType(shadow),
+             std::move(domains),
+             {},
+             sim::RandomContainerElementsAttr::get(context, *type, sizeIndex)});
+        totalWidth += sizeWidth + uint64_t(*shadowWidth);
+        for (Operation *referenceNode : elementReferences) {
+          referenceNode->setAttr("semantic_type", TypeAttr::get(shadow));
+          containerShadows[referenceNode] = {count, sizeCall};
+        }
+        shadowedContainers.insert(reference);
+        continue;
+      }
       std::optional<unsigned> width =
           succeeded(type) ? getRandomPropertyWidth(*type) : std::nullopt;
       if (failed(type) || !width || *width == 0) {
@@ -6989,27 +7225,18 @@ void TalosSimPreparePass::runOnOperation() {
         invalid = true;
         return true;
       }
-      // A class instance property is a variable in the method's scope
-      // (8.11 and 18.12, lrm-2023.txt:11705–11709,36569–36582).
-      FlatSymbolRefAttr field;
-      if (auto property =
-              dyn_cast<semantic::SVClassPropertySymbolOp>(symbol->second);
-          property &&
-          property.getLifetime() != semantic::SVVariableLifetime::Static) {
-        field = classFieldSymbols.lookup(property);
-        if (!field) {
-          emitError(getSemanticLocation(variable))
-              << "std::randomize instance property has no class field";
-          invalid = true;
-          return true;
-        }
-      }
       unsigned index = properties.size();
       randomIndices[symbol->second] = index;
       properties.push_back(
-          ScopeProperty{field, path, reference, *type, *width,
+          ScopeProperty{field,
+                        path,
+                        reference,
+                        *type,
+                        *width,
                         isSignedSemanticType(semanticTypeAttr.getValue()),
-                        std::move(domains)});
+                        std::move(domains),
+                        {},
+                        {}});
       totalWidth += *width;
     }
     if (properties.size() > 64) {
@@ -7017,6 +7244,39 @@ void TalosSimPreparePass::runOnOperation() {
           << "the executable std::randomize property boundary is 64";
       invalid = true;
       return true;
+    }
+
+    if (!containerShadows.empty()) {
+      if (failed(expandShadowedRandomArrayReductions(
+              constraintRoots, containerShadows, builder))) {
+        invalid = true;
+        return true;
+      }
+      for (Operation *&root : constraintRoots)
+        if (failed(guardRandomContainerElements(root, containerShadows,
+                                                builder))) {
+          invalid = true;
+          return true;
+        }
+      if (failed(
+              expandStaticRandomForeachConstraints(constraintRoots, builder)) ||
+          failed(expandStaticRandomArrayReductions(constraintRoots, builder)) ||
+          failed(expandStaticRandomUniquenessConstraints(constraintRoots,
+                                                         builder))) {
+        invalid = true;
+        return true;
+      }
+      replaceInvalidRandomContainerReads(
+          constraintRoots,
+          [&](Operation *value) {
+            auto reference =
+                value->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+            auto type = value->getAttrOfType<TypeAttr>("semantic_type");
+            return reference && type &&
+                   isa<semantic::RangedUnpackedArrayType>(type.getValue()) &&
+                   shadowedContainers.contains(reference);
+          },
+          evaluateConstant, builder);
     }
 
     SmallVector<uint64_t> propertyWidths, propertyOffsets;
@@ -7036,9 +7296,16 @@ void TalosSimPreparePass::runOnOperation() {
       if (symbol == semanticSymbols.end())
         return std::nullopt;
       auto found = randomIndices.find(symbol->second);
-      return found == randomIndices.end()
-                 ? std::nullopt
-                 : std::optional<unsigned>(found->second);
+      if (found == randomIndices.end())
+        return std::nullopt;
+      auto elements = containerElementIndices.find(found->second);
+      auto parent = dyn_cast_or_null<semantic::SVCallExpressionOp>(
+          expression->getParentOp());
+      if (elements != containerElementIndices.end() &&
+          !(parent && parent.getIsSystemCall() &&
+            parent.getCalleeName() == "size"))
+        return elements->second;
+      return found->second;
     };
     auto getPath = [&](Operation *expression) {
       return getRandomConstraintPath(expression, propertyWidths,
@@ -7092,12 +7359,26 @@ void TalosSimPreparePass::runOnOperation() {
       }
       return RandomConstraintCallTarget{target, {}};
     };
+    auto isScopeArrayFunction = [&](semantic::SVCallExpressionOp expression) {
+      if (!expression.getIsSystemCall())
+        return false;
+      StringRef name = expression.getCalleeName();
+      if (name == "size") {
+        auto operands = getChildren(expression);
+        auto property = operands.size() == 1
+                            ? propertyForExpression(operands.front())
+                            : std::nullopt;
+        return property && properties[*property].containerSize;
+      }
+      return isRandomArrayReductionMethod(name) || name == "index";
+    };
     if (failed(expandRandomConstraintFunctions(
             constraintRoots, semanticSymbols, builder, randomIndices,
             [&](semantic::SVCallExpressionOp expression) {
-              return expression.getIsSystemCall() &&
-                     isRandomConstraintSystemFunction(
-                         expression.getCalleeName());
+              return isScopeArrayFunction(expression) ||
+                     (expression.getIsSystemCall() &&
+                      isRandomConstraintSystemFunction(
+                          expression.getCalleeName()));
             },
             resolveScopeFunction))) {
       invalid = true;
@@ -7112,8 +7393,11 @@ void TalosSimPreparePass::runOnOperation() {
         return true;
       }
       root->walk([&](Operation *nested) {
-        if (auto function = dyn_cast<semantic::SVCallExpressionOp>(nested);
-            function && !sim::has<sim::metadata::RandomNativeFunction>(function) &&
+        auto function = dyn_cast<semantic::SVCallExpressionOp>(nested);
+        if (function && isScopeArrayFunction(function))
+          return;
+        if (function &&
+            !sim::has<sim::metadata::RandomNativeFunction>(function) &&
             !(function.getIsSystemCall() &&
               isRandomConstraintSystemFunction(function.getCalleeName()))) {
           emitError(getSemanticLocation(nested))
@@ -7181,11 +7465,15 @@ void TalosSimPreparePass::runOnOperation() {
         auto symbol = semanticSymbols.find(reference.getLeafReference());
         if (symbol == semanticSymbols.end())
           return;
-        auto random = randomIndices.find(symbol->second);
-        if (random != randomIndices.end() &&
-            !sim::has<sim::metadata::RandomFunctionState>(nested)) {
+        auto random = propertyForExpression(nested);
+        if (random && !sim::has<sim::metadata::RandomFunctionState>(nested)) {
+          // Bind the scalar size() result. The receiver keeps its container
+          // type.
+          Operation *target = properties[*random].containerSize
+                                  ? nested->getParentOp()
+                                  : nested;
           sim::set<sim::metadata::RandomVariable>(
-              nested, builder.getI32IntegerAttr(random->second));
+              target, builder.getI32IntegerAttr(*random));
           return;
         }
         if (isa<semantic::SVParameterSymbolOp, semantic::SVEnumValueSymbolOp,
@@ -7218,11 +7506,11 @@ void TalosSimPreparePass::runOnOperation() {
           property.field ? StringAttr{} : property.path,
           property.field ? SymbolRefAttr{} : property.symbol, property.type,
           property.width, index, property.isSigned, /*isRandC=*/false,
-          /*modeStorage=*/std::nullopt, /*containerSize=*/{}, /*nested=*/{},
+          /*modeStorage=*/std::nullopt, property.containerSize, /*nested=*/{},
           /*member=*/{}, /*elementModeField=*/{},
           /*elementModeStorage=*/std::nullopt, /*elementWidth=*/std::nullopt,
           /*cycle=*/{}, randomDomains(property.domains),
-          /*containerElements=*/{}));
+          property.containerElements));
 
     sim::mark<sim::metadata::Randomize>(call);
     sim::mark<sim::metadata::RandomizeScope>(call);
@@ -9203,70 +9491,14 @@ void TalosSimPreparePass::runOnOperation() {
       if (elementReferences.empty())
         continue;
       Location location = getSemanticLocation(elementReferences.front());
-      // Refine named integral leaves with always-active constant bounds, then
-      // propagate their intervals through typed header arithmetic. Every
-      // intermediate must preserve its mathematical interval; possible wrap
-      // uses the whole result type instead of an unsound small shadow.
-      auto variableBounds =
-          [&](Operation *reference) -> std::optional<RandomIntegralBounds> {
-        auto variable =
-            reference->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-        auto type = reference->getAttrOfType<TypeAttr>("semantic_type");
-        std::optional<uint64_t> width =
-            type ? getSemanticPackedWidth(type.getValue()) : std::nullopt;
-        if (!variable || !width || *width == 0 || *width > 64)
-          return std::nullopt;
-        bool isSigned = isSignedSemanticType(type.getValue());
-        RandomIntegralBounds bounds{
-            APSInt(isSigned ? APInt::getSignedMinValue(*width).sext(
-                                  randomConstantWidth)
-                            : APInt(randomConstantWidth, 0),
-                   false),
-            APSInt(
-                isSigned
-                    ? APInt::getSignedMaxValue(*width).sext(randomConstantWidth)
-                    : APInt::getMaxValue(*width).zext(randomConstantWidth),
-                false)};
-        auto isVariable = [&](Operation *candidate) {
-          candidate = peelValuePreservingConversions(candidate);
-          auto referenced =
-              isa<semantic::SVNamedValueExpressionOp>(candidate)
-                  ? candidate->getAttrOfType<SymbolRefAttr>("referenced_symbol")
-                  : SymbolRefAttr{};
-          return referenced &&
-                 referenced.getLeafReference() == variable.getLeafReference();
-        };
-        for (Operation *root : activeRoots) {
-          if (auto upper =
-                  getRandomUpperBound(root, isVariable, evaluateConstant);
-              upper && *upper < bounds.upper)
-            bounds.upper = *upper;
-          if (auto lower =
-                  getRandomLowerBound(root, isVariable, evaluateConstant);
-              lower && *lower > bounds.lower)
-            bounds.lower = *lower;
-        }
-        return bounds.lower <= bounds.upper
-                   ? std::optional<RandomIntegralBounds>(bounds)
-                   : std::nullopt;
-      };
-      auto upperBound = [&](Operation *operand) -> std::optional<APSInt> {
-        auto bounds = evaluateRandomOperandBounds(operand, variableBounds,
-                                                  referencedConstant);
-        return bounds ? std::optional<APSInt>(bounds->upper) : std::nullopt;
-      };
       // size() is never negative, so it keeps its value through any
       // conversion at least as wide.
       auto isSizeOperand = [&](Operation *operand) {
         return isSizeCall(
             peelValuePreservingConversions(operand, /*nonnegative=*/true));
       };
-      std::optional<APSInt> bound;
-      for (Operation *root : activeRoots)
-        if (std::optional<APSInt> rootBound =
-                getRandomUpperBound(root, isSizeOperand, upperBound);
-            rootBound && (!bound || *rootBound < *bound))
-          bound = rootBound;
+      auto bound =
+          getBoundedRandomSize(activeRoots, isSizeOperand, referencedConstant);
       if (!bound || !sizeCall) {
         emitError(location)
             << "constraints on the elements of a random dynamic array or "
