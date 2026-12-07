@@ -409,9 +409,13 @@ public:
 
   // The callers reserve once before transactional batches. One new range per
   // token is the worst case and also leaves enough room for rollback splits.
-  void reserveRanges(size_t rangeCount) { ranges.reserve(rangeCount); }
+  // Capacity grows geometrically: the sets mostly grow over a simulation,
+  // and an exact reserve per batch would copy the whole set every time.
+  void reserveRanges(size_t rangeCount) {
+    reserveGeometric(ranges, rangeCount);
+  }
   void reserveRandomStates(size_t stateCount) {
-    randomStates.reserve(stateCount);
+    reserveGeometric(randomStates, stateCount);
   }
   size_t rangeCount() const { return ranges.size(); }
   size_t randomStateCount() const { return randomStates.size(); }
@@ -425,6 +429,13 @@ public:
   bool empty() const { return ranges.empty(); }
 
 private:
+  template <typename T>
+  static void reserveGeometric(std::vector<T> &entries, size_t count) {
+    if (count > entries.capacity())
+      entries.reserve(std::max(
+          count, std::min(entries.max_size(), entries.capacity() * 2)));
+  }
+
   std::vector<std::pair<uint64_t, uint64_t>> ranges;
   std::vector<std::pair<uint64_t, talos_rt_random_state_v1>> randomStates;
 };
