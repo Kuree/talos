@@ -41,6 +41,7 @@ public:
   bool leaf(llvm::StringRef path) const;
   bool hasMacros() const;
   bool hasPortAttributes() const;
+  mlir::StringAttr pgType(llvm::StringRef path) const;
   bool insideLeaf(llvm::StringRef path, llvm::StringRef context,
                   bool includeSelf = false, bool hardOnly = false);
   bool exhausted() const { return exceeded; }

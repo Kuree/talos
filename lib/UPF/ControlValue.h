@@ -16,6 +16,7 @@ struct Descriptor {
   uint64_t id;
   Type type;
   bool net = false, driver = false;
+  bool hdlSupply = false;
 };
 inline bool within(StringRef path, StringRef prefix) {
   return upf::isWithinPath(path, prefix);

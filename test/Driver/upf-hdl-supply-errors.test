@@ -1,0 +1,27 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: not %talos --top=top --upf %t/type.upf -emit-talos %t/design.sv -o %t/type.mlir 2>&1 | FileCheck %s --check-prefix=TYPE
+# RUN: not %talos --top=top --upf %t/direction.upf -emit-talos %t/design.sv -o %t/direction.mlir 2>&1 | FileCheck %s --check-prefix=DIR
+
+# IEEE 1801-2018 8.3.4 (upf.txt:13961-13970): reuse requires the
+# corresponding HDL declaration and its exact supply_net_type typedef.
+# TYPE: supply object name conflicts with an HDL object of a different kind or type
+# DIR: UPF supply-port direction disagrees with the HDL declaration
+
+#--- design.sv
+module cell_model(input var UPF::supply_net_type pin);
+endmodule
+module top;
+  import UPF::*;
+  supply_net_type rail;
+  upfSupplyTypeT snapshot;
+  cell_model dut(rail);
+  initial $finish;
+endmodule
+
+#--- type.upf
+create_supply_net snapshot
+
+#--- direction.upf
+set_scope dut
+create_supply_port pin -direction out

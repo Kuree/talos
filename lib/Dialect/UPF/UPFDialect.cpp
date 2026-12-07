@@ -179,12 +179,23 @@ bool isValidDesignAttributeValue(llvm::StringRef name, mlir::Attribute value) {
         text);
   return true;
 }
+bool isSupplyPGType(llvm::StringRef name) {
+  // IEEE 1801-2018 5.6 and 6.48 (upf.txt:4243-4259,11101-11113):
+  // standard primary, backup and bias types identify supply ports.
+  return llvm::is_contained(
+      llvm::ArrayRef<llvm::StringRef>{"primary_power", "primary_ground",
+                                      "backup_power", "backup_ground", "nwell",
+                                      "pwell", "deepnwell", "deeppwell"},
+      name);
+}
 bool isValidPortAttributeValue(llvm::StringRef name, mlir::Attribute value) {
   auto string = mlir::dyn_cast<mlir::StringAttr>(value);
   if (!string || name.empty() || isDesignAttributeModelOnly(name))
     return false;
   if (name == "UPF_driver_supply" || name == "UPF_receiver_supply")
     return !string.getValue().empty();
+  if (name == "UPF_pg_type")
+    return isSupplyPGType(string.getValue());
   return isValidDesignAttributeValue(name, value);
 }
 mlir::LogicalResult UPFPortAttributesOp::verify() {
@@ -648,6 +659,8 @@ UPFStateGroupOp::verifySymbolUses(mlir::SymbolTableCollection &symbols) {
 }
 
 mlir::LogicalResult UPFSupplyOp::verify() {
+  if (auto object = getHdlObjectAttr(); object && object.getValue().empty())
+    return emitOpError("requires a nonempty implemented HDL supply path");
   // 6.50/9.7.1: anonymous verification retention supplies are sources with
   // fixed FULL_ON values, distinct from a switch's computed output root.
   if (getAlwaysOn() && (getWritable() || (getInitialValue() & 3) != 1))
@@ -666,6 +679,17 @@ mlir::LogicalResult UPFSupplyOp::verify() {
   if ((uint64_t(getInitialValue()) >> 34) != 0)
     return emitOpError(
         "initial supply value exceeds the packed state/voltage layout");
+  return mlir::success();
+}
+mlir::LogicalResult UPFHDLSupplyInputOp::verify() {
+  if (!mlir::isa<mlir::ModuleOp>((*this)->getParentOp()) || getPort().empty())
+    return emitOpError("requires a module-level HDL supply input path");
+  return mlir::success();
+}
+mlir::LogicalResult
+UPFHDLSupplyInputOp::verifySymbolUses(mlir::SymbolTableCollection &symbols) {
+  if (!symbols.lookupNearestSymbolFrom<UPFSupplyOp>(*this, getSupplyAttr()))
+    return emitOpError("references an unknown supply root");
   return mlir::success();
 }
 mlir::LogicalResult

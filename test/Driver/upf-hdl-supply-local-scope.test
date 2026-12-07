@@ -1,0 +1,38 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/supply
+# RUN: %t/supply | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 6.24.4 (upf.txt:8147-8153) places implemented supply
+# declarations in the instance scope. Local variables of the same type
+# can carry independent values without creating UPF supply objects.
+# CHECK: module=1 800000 task=2 -125000
+# CHECK-NEXT: initial=1 -250000 module=1 800000
+
+#--- design.sv
+module top;
+  import UPF::*;
+  supply_net_type rail;
+
+  task automatic show;
+    supply_net_type sample;
+    sample.state = PARTIAL_ON;
+    sample.voltage = -125000;
+    $display("module=%0d %0d task=%0d %0d",
+             rail.state, rail.voltage, sample.state, sample.voltage);
+  endtask
+
+  initial begin
+    supply_net_type sample;
+    sample.state = FULL_ON;
+    sample.voltage = -250000;
+    void'(supply_on("/top/rail", 0.8));
+    #1 show();
+    $display("initial=%0d %0d module=%0d %0d",
+             sample.state, sample.voltage, rail.state, rail.voltage);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net rail

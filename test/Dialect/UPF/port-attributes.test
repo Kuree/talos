@@ -41,7 +41,7 @@ module {
 // -----
 module {
   // expected-error @+1 {{invalid or unsupported port attribute property}}
-  upf.port_attributes "top.p" at 0 width 1 of 1 properties {UPF_pg_type = "primary_power"} scope "top" top "top"
+  upf.port_attributes "top.p" at 0 width 1 of 1 properties {UPF_pg_type = "vendor_role"} scope "top" top "top"
 }
 // -----
 module {

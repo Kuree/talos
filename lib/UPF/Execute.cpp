@@ -4,6 +4,7 @@
 #include "ControlReference.h"
 #include "DesignAttributes.h"
 #include "DesignQuery.h"
+#include "HDLSupplyType.h"
 #include "SupplyExpression.h"
 #include "SupplyNetwork.h"
 #include "SupplyRelations.h"
@@ -152,6 +153,14 @@ struct StateTransition {
   std::vector<std::pair<std::string, std::string>> paired;
   bool illegal = false;
 };
+struct SupplySetConnection {
+  Location location;
+  std::string set, scope, top;
+  std::optional<std::vector<std::string>> elements;
+  std::vector<std::string> excluded;
+  std::map<std::string, llvm::StringSet<>> roles;
+  bool transitive = true;
+};
 struct ReplayDeclaration {
   Location location;
   ArrayAttr elements, excluded;
@@ -192,6 +201,7 @@ struct Session {
   std::map<std::string, Domain> domains;
   std::map<std::string, RetentionElements> retentionElements;
   std::set<std::string> nets, supplyPorts, switches;
+  std::set<std::string> hdlNets, hdlPorts, confirmedHDLNets, confirmedHDLPorts;
   // IEEE 1801-2018 6.24.1: ownership and -reuse availability belong to a
   // declared net, not the resolved electrical root shared with other objects.
   std::map<std::string, DomainNet> domainNets;
@@ -205,6 +215,8 @@ struct Session {
   std::map<std::string, TransitionCatalog> transitionCatalogs;
   std::map<std::string, StateGroup> stateGroups;
   SmallVector<ReplayDeclaration> replayDeclarations;
+  SmallVector<SupplySetConnection> supplySetConnections;
+  llvm::StringSet<> connectedHDLPorts;
   size_t supplyEquivalenceCost = 0;
   std::vector<CompositeStrategyEdit> compositeStrategies;
   size_t compositeStrategyCost = 0;
@@ -214,15 +226,40 @@ struct Session {
       : module(module), interp(interp),
         allowHDLExpressions(allowHDLExpressions), queries(module) {
     std::set<std::string> tops;
+    SymbolTableCollection symbols;
+    auto hdlSupplyType = findUPFSupplyTypedef(module);
     module.walk([&](Operation *op) {
       for (Operation *owner = op; owner; owner = owner->getParentOp())
         if (auto inactive = owner->getAttrOfType<BoolAttr>("is_uninstantiated");
             inactive && inactive.getValue())
           return;
       auto path = op->getAttrOfType<StringAttr>("hierarchical_name");
+      // IEEE 1801-2018 6.24.4 (upf.txt:8149-8153) places implemented
+      // supply declarations in the HDL instance scope. Slang can give a
+      // procedural local an instance-like path. Use declaration ownership
+      // so name uniqueness applies within each scope (5.3.3.2, 3657-3658).
+      if (isa<slangir::VariableSymbolOp>(op) &&
+          isProceduralHDLDeclaration(op))
+        return;
       if (path)
         declaredHDLNames.insert(path.str());
       StringRef kind = op->getName().getStringRef();
+      if (path && isa<slangir::VariableSymbolOp, slangir::PortSymbolOp>(op) &&
+          op->getParentOfType<slangir::InstanceSymbolOp>() &&
+          isHDLSupplyObject(module, op, hdlSupplyType, symbols)) {
+        if (kind == "slang.symbol.port") {
+          if (auto direction = op->getAttrOfType<IntegerAttr>("direction");
+              direction && direction.getInt() >= 0 && direction.getInt() <= 2) {
+            hdlPorts.insert(path.str());
+            supplyPortInfo.try_emplace(
+                path.str(), SupplyPort{static_cast<SupplyPort::Direction>(
+                                           direction.getInt()),
+                                       false});
+          }
+        } else if (kind == "slang.symbol.variable") {
+          hdlNets.insert(path.str());
+        }
+      }
       if (!path ||
           (kind != "slang.symbol.instance" &&
            kind != "slang.symbol.generate_block" &&
@@ -236,6 +273,26 @@ struct Session {
           queries.isTop(path)) {
         tops.insert(path.str());
       }
+    });
+    // IEEE 1801-2018 6.24.4 (upf.txt:8149-8153): each HDL declaration
+    // contributes one supply. The port and its internal HDL signal are
+    // two views of the same declared object.
+    for (auto it = hdlPorts.begin(); it != hdlPorts.end();) {
+      if (hdlNets.erase(*it)) {
+        ++it;
+      } else {
+        supplyPortInfo.erase(*it);
+        it = hdlPorts.erase(it);
+      }
+    }
+    nets.insert(hdlNets.begin(), hdlNets.end());
+    supplyPorts.insert(hdlPorts.begin(), hdlPorts.end());
+    module.walk([&](slangir::PortConnectionOp connector) {
+      auto kind = connector.getProvenance();
+      if (hdlPorts.count(connector.getFormalPath().str()) &&
+          kind != slangir::PortConnectionKind::Omitted &&
+          kind != slangir::PortConnectionKind::ExplicitOpen)
+        connectedHDLPorts.insert(connector.getFormalPath());
     });
     if (tops.size() == 1)
       top = *tops.begin();
@@ -1790,6 +1847,144 @@ struct Session {
     Tcl_ResetResult(interp);
     return TCL_OK;
   }
+  int connectSupplySet(Tcl_Size objc, Tcl_Obj *const objv[]) {
+    StringRef name = Tcl_GetString(objv[1]);
+    auto key = supplySetKey(name);
+    auto supply = supplySets.find(key);
+    if (supply == supplySets.end())
+      return error("unknown supply set: " + name);
+    if (supply->second.handle)
+      return error("connect_supply_set requires a named supply set; handle "
+                   "extent selection is not implemented");
+    if (!accessScope(supply->second.scope))
+      return TCL_ERROR;
+    SupplySetConnection connection{
+        declarationLocation(), key, scope, top, {}, {}, {}, true};
+    llvm::StringSet<> seen;
+    auto select = [&](Tcl_Obj *value, std::vector<std::string> &out) {
+      std::vector<std::string> names;
+      if (!list(value, names))
+        return TCL_ERROR;
+      for (StringRef value : names) {
+        std::string path = object(value);
+        if (path.empty() || path == scope || !upf::isWithinPath(path, scope) ||
+            !isa<slangir::InstanceSymbolOp>(objects.at(path)))
+          return error(
+              "connect_supply_set element must be a descendant instance: " +
+              value);
+        out.push_back(std::move(path));
+      }
+      return TCL_OK;
+    };
+    for (Tcl_Size index = 2; index < objc; ++index) {
+      StringRef name = Tcl_GetString(objv[index]);
+      if (name != "-connect" && !seen.insert(name).second)
+        return error("duplicate UPF option " + name);
+      if (name == "-transitive") {
+        if (index + 1 < objc &&
+            !StringRef(Tcl_GetString(objv[index + 1])).starts_with('-')) {
+          int flag;
+          if (Tcl_GetBooleanFromObj(interp, objv[++index], &flag) != TCL_OK)
+            return TCL_ERROR;
+          connection.transitive = flag;
+        }
+        continue;
+      }
+      if (name != "-elements" && name != "-exclude_elements" &&
+          name != "-connect")
+        return error("unsupported connect_supply_set option: " + name);
+      if (++index == objc)
+        return error("missing value for " + name);
+      if (name == "-elements" || name == "-exclude_elements") {
+        auto &dest = name == "-elements" ? connection.elements.emplace()
+                                         : connection.excluded;
+        if (select(objv[index], dest) != TCL_OK)
+          return TCL_ERROR;
+        continue;
+      }
+      Tcl_Size count;
+      Tcl_Obj **entry;
+      if (Tcl_ListObjGetElements(interp, objv[index], &count, &entry) != TCL_OK)
+        return TCL_ERROR;
+      if (count != 2)
+        return error("-connect requires {supply_function pg_type_list}");
+      StringRef role = Tcl_GetString(entry[0]);
+      if (!llvm::is_contained(upf::getSupplyFunctionNames(), role))
+        return error("unknown supply function: " + role);
+      std::vector<std::string> types;
+      if (!list(entry[1], types))
+        return TCL_ERROR;
+      auto &selected = connection.roles[role.str()];
+      for (auto &type : types) {
+        if (!upf::isSupplyPGType(type))
+          return error("invalid PG port type: " + type);
+        selected.insert(type);
+      }
+    }
+    supplySetConnections.push_back(std::move(connection));
+    Tcl_ResetResult(interp);
+    return TCL_OK;
+  }
+
+  LogicalResult bindPGPorts() {
+    if (supplySetConnections.empty())
+      return success();
+    auto bindings = supplyBindings;
+    for (const auto &connection : supplySetConnections) {
+      auto report = [&](const llvm::Twine &message) {
+        emitError(connection.location) << message;
+      };
+      auto matches = [&](StringRef instance, ArrayRef<std::string> selected) {
+        return llvm::any_of(selected, [&](StringRef item) {
+          return connection.transitive ? upf::isWithinPath(instance, item)
+                                       : instance == item;
+        });
+      };
+      for (auto &path : hdlPorts) {
+        auto instance = queries.parent(path);
+        if (instance == connection.scope ||
+            !upf::isWithinPath(instance, connection.scope) ||
+            (connection.elements && !matches(instance, *connection.elements)) ||
+            (!connection.elements && !connection.transitive &&
+             queries.parent(instance) != connection.scope) ||
+            matches(instance, connection.excluded) ||
+            !attributes->boundary(path, connection.top).empty())
+          continue;
+        auto type = attributes->pgType(path);
+        if (!type)
+          continue;
+        for (StringRef role : upf::getSupplyFunctionNames()) {
+          // IEEE 1801-2018 4.5.4.6.2 and 6.15 (upf.txt:1989-1994,
+          // 6428-6432,6447-6448): explicit role lists add connections; other
+          // functions retain their default PG type.
+          StringRef defaultType = role == "power"    ? "primary_power"
+                                  : role == "ground" ? "primary_ground"
+                                                     : role;
+          auto selected = connection.roles.find(role.str());
+          bool applies = selected == connection.roles.end()
+                             ? type.getValue() == defaultType
+                             : selected->second.contains(type.getValue());
+          if (!applies)
+            continue;
+          if (supplyPortInfo.at(path).direction != SupplyPort::In) {
+            report(
+                "connect_supply_set requires a variable input supply port: " +
+                path);
+            return failure();
+          }
+          if (failed(bindSupply(
+                  function(connection.set, role), path, bindings, report,
+                  [&](const SupplyObject &first, const SupplyObject &second) {
+                    return sameSupply(first, second, {}, nullptr, &bindings);
+                  })))
+            return failure();
+        }
+      }
+    }
+    supplyBindings = std::move(bindings);
+    return success();
+  }
+
   FailureOr<ArrayAttr> replaySelectors(Tcl_Obj *value) {
     if (!value)
       return ArrayAttr{};
@@ -2108,6 +2303,8 @@ struct Session {
           "UPF requires a unique elaborated design top; select one with --top");
     if (command == "sim_replay_control")
       return replayControl(objc, objv);
+    if (command == "connect_supply_set")
+      return connectSupplySet(objc, objv);
     if (command == "find_objects")
       return queries.find(interp, objc, objv, scope, top, supplyPortInfo,
                           *attributes);
@@ -2880,29 +3077,48 @@ struct Session {
       }
       if (opts.count("-resolve") && value(opts, "-resolve") != "unresolved")
         return error("the first UPF slice supports unresolved supply nets");
-      auto &inventory = command == "create_supply_net" ? nets : supplyPorts;
+      bool declaresNet = command == "create_supply_net";
+      auto &inventory = declaresNet ? nets : supplyPorts;
+      auto &implemented = declaresNet ? hdlNets : hdlPorts;
+      auto &confirmed = declaresNet ? confirmedHDLNets : confirmedHDLPorts;
       if (hasNamedSet(Tcl_GetString(objv[1])))
         return error("supply object name conflicts with a supply set");
-      if (inventory.count(key(Tcl_GetString(objv[1]))))
+      // IEEE 1801-2018 8.3.4 (upf.txt:13961-13970): confirm the same
+      // object when a compatible HDL supply already implements this name.
+      if (implemented.count(name)) {
+        if (!declaresNet) {
+          SupplyPort::Direction actual = supplyPortInfo.at(name).direction;
+          StringRef expected = actual == SupplyPort::In    ? "in"
+                               : actual == SupplyPort::Out ? "out"
+                                                           : "inout";
+          if (direction != expected)
+            return error(
+                "UPF supply-port direction disagrees with the HDL declaration");
+        }
+        if (!confirmed.insert(name).second)
+          return error("duplicate supply object");
+        if (declaresNet && owner)
+          domainNets.emplace(
+              name, DomainNet{scope, owner->name, "unresolved", {owner->name}});
+        Tcl_ResetResult(interp);
+        return TCL_OK;
+      }
+      if (inventory.count(name))
         return error("duplicate supply object");
-      if (declaredHDLNames.count(key(Tcl_GetString(objv[1]))))
-        // 8.3.4 permits reuse only of an appropriate HDL supply_net_type
-        // object. This frontend has no implemented-object linkage yet;
-        // silently creating a separate UPF root would lose HDL connectivity.
-        return error("supply object name conflicts with an HDL object; "
-                     "HDL supply-object reuse is not implemented");
+      if (declaredHDLNames.count(name))
+        return error("supply object name conflicts with an HDL object of a "
+                     "different kind or type");
       if (hasNamedObject(Tcl_GetString(objv[1]), true))
         return error("supply object name conflicts with an existing object");
-      inventory.insert(key(Tcl_GetString(objv[1])));
-      if (command == "create_supply_net" && owner)
+      inventory.insert(name);
+      if (declaresNet && owner)
         domainNets.emplace(
             name, DomainNet{scope, owner->name, "unresolved", {owner->name}});
-      if (command == "create_supply_port")
-        supplyPortInfo[key(Tcl_GetString(objv[1]))] = {
-            direction == "out"     ? SupplyPort::Out
-            : direction == "inout" ? SupplyPort::InOut
-                                   : SupplyPort::In,
-            false};
+      if (!declaresNet)
+        supplyPortInfo[name] = {direction == "out"     ? SupplyPort::Out
+                                : direction == "inout" ? SupplyPort::InOut
+                                                       : SupplyPort::In,
+                                false};
       return TCL_OK;
     }
     if (command == "connect_supply_net") {
@@ -3456,6 +3672,7 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
                            "create_supply_net",
                            "create_supply_port",
                            "connect_supply_net",
+                           "connect_supply_set",
                            "set_domain_supply_net",
                            "create_power_switch",
                            "set_isolation",
@@ -3510,6 +3727,8 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
         return emitError(retention.location.value_or(module.getLoc()))
                << "retention requires a save/restore signal or retention "
                   "condition (IEEE 1801-2018 6.50)";
+  if (failed(session.bindPGPorts()))
+    return failure();
   SupplyFunctions functions;
   SupplyEquivalences equivalences;
   for (const auto &[name, domain] : session.domains)
@@ -3672,7 +3891,7 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
             facts, module.getLoc(), symbol(id).getValue(),
             facts.getStrArrayAttr(
                 {"/__composition_supply_" + std::to_string(id)}),
-            writable, value, alwaysOn);
+            writable, value, alwaysOn, StringAttr{});
       }
       std::map<std::string, std::set<std::string>> associated;
       for (const auto &[a, b] : session.setAssociations) {
@@ -4145,6 +4364,35 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
         privateSupplyNames.insert(handle);
         privateSupplyNames.insert(handle + "@upfSupplyNetT");
       }
+  SmallVector<StringAttr> implemented(supplies.roots.size());
+  SmallVector<std::pair<unsigned, std::string>> hdlInputs;
+  for (const auto &[names, roots] :
+       {std::pair{&session.hdlNets, &supplies.nets},
+        std::pair{&session.hdlPorts, &supplies.ports}})
+    for (const auto &name : *names) {
+      auto found = roots->find(name);
+      if (found == roots->end())
+        return emitError(module.getLoc())
+               << "HDL supply has no resolved root: " << name;
+      // IEEE 1801-2018 4.5.4.3/6.15 (upf.txt:6428-6432) supplies
+      // a descendant input from its HighConn root. It is a load even
+      // when another compatible HDL variable implements the root.
+      if (names == &session.hdlPorts &&
+          session.supplyPortInfo.at(name).direction == SupplyPort::In &&
+          session.supplyBindings.count({name, true})) {
+        if (session.connectedHDLPorts.contains(name))
+          return emitError(module.getLoc())
+                 << "UPF supply input already has an HDL connection: " << name;
+        hdlInputs.emplace_back(found->second, name);
+        continue;
+      }
+      auto &object = implemented[found->second];
+      if (object && object.getValue() != name)
+        return emitError(module.getLoc())
+               << "multiple implemented HDL supplies share a root: "
+               << object.getValue() << " and " << name;
+      object = builder.getStringAttr(name);
+    }
   for (unsigned id = 0; id < supplies.roots.size(); ++id) {
     SmallVector<Attribute> names;
     for (auto &[name, root] : supplies.handles)
@@ -4157,11 +4405,15 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
         anonymousRoots.count(id) || (assumePoweredInputs && root.writable)
             ? ((uint64_t(root.ground ? 0 : 1000000) << 2) | 1)
             : 0;
-    upf::UPFSupplyOp::create(builder, module.getLoc(),
-                             supplySymbol(id).getValue(),
-                             builder.getArrayAttr(names), root.writable,
-                             initial, anonymousRoots.count(id));
+    upf::UPFSupplyOp::create(
+        builder, module.getLoc(), supplySymbol(id).getValue(),
+        builder.getArrayAttr(names), root.writable, initial,
+        anonymousRoots.count(id), implemented[id]);
   }
+  for (auto &[root, port] : hdlInputs)
+    upf::UPFHDLSupplyInputOp::create(builder, module.getLoc(),
+                                     supplySymbol(root),
+                                     builder.getStringAttr(port));
   for (auto &declaration : session.replayDeclarations)
     upf::UPFReplayOp::create(builder, declaration.location,
                              declaration.elements, declaration.excluded,

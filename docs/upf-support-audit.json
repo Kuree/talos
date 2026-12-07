@@ -18,8 +18,8 @@
     "cell_tcl_commands": 6,
     "query_tcl_commands": 5,
     "total_tcl_commands": 68,
-    "registered_tcl_commands": 27,
-    "unregistered_tcl_commands": 41,
+    "registered_tcl_commands": 28,
+    "unregistered_tcl_commands": 40,
     "enumerated_hdl_functions": 25,
     "available_hdl_functions": 11,
     "unavailable_hdl_functions": 14
@@ -146,7 +146,7 @@
         "-pg_type",
         "-vct"
       ],
-      "limits": "Explicit UPF-created directional ports only, one connection per side. No inout resolution, automatic PG connectivity, HDL supply implementation, terminal PG extent enforcement or VCTs.",
+      "limits": "Directional ports with one connection per side. A root may include one implemented HDL supply variable or variable port. No inout resolution, automatic PG connectivity, terminal PG extent enforcement or VCTs.",
       "implementation": [
         "lib/UPF/Execute.cpp"
       ]
@@ -154,8 +154,10 @@
     {
       "clause": "6.15",
       "command": "connect_supply_set",
-      "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
+      "status": "partial",
+      "accepted_options": ["-connect", "-elements", "-exclude_elements", "-transitive"],
+      "limits": "Named supply sets connect their functions to compatible HDL variable input supply ports by effective UPF_pg_type, including default roles. Supports additive role lists and scoped descendants. Rejects conflicting routes and inputs already connected in HDL. Domain or strategy handle extents, output and inout supply ports, and Liberty sources are not implemented.",
+      "implementation": ["lib/UPF/Execute.cpp", "lib/UPF/PortAttributes.cpp", "lib/UPF/Elaborate.cpp"],
       "workstream": "supply_and_logic_connectivity"
     },
     {
@@ -282,7 +284,7 @@
         "-reuse"
       ],
       "unsupported_options": [],
-      "limits": "Only unresolved nets; domain-local reuse in the same creation scope. No parallel/one_hot resolution, reuse of implemented HDL supply objects or general supply-network resolution.",
+      "limits": "Unresolved supplies and domain-local reuse in the same creation scope. Existing HDL variables declared with UPF::supply_net_type provide implicit supplies and are reused by matching UPF declarations. Distinct implemented HDL objects cannot be merged. Resolved nets remain unavailable.",
       "implementation": [
         "lib/UPF/Execute.cpp"
       ]
@@ -296,7 +298,7 @@
         "-direction"
       ],
       "unsupported_options": [],
-      "limits": "UPF-created ports; in/out connections are supported. inout declarations are accepted but connected inout networks and HDL implemented-object reuse are rejected.",
+      "limits": "Directional ports, including matching HDL variable ports. Existing HDL directional connectivity is preserved. Connected inout networks and implemented HDL net ports remain unsupported.",
       "implementation": [
         "lib/UPF/Execute.cpp"
       ]
@@ -595,14 +597,14 @@
         "-applies_to",
         "-attribute",
         "-driver_supply",
-        "-receiver_supply"
+        "-receiver_supply",
+        "-pg_type"
       ],
       "unsupported_options": [
         "-clamp_value",
         "-sink_off_clamp",
         "-source_off_clamp",
         "-literal_supply",
-        "-pg_type",
         "-related_power_port",
         "-related_ground_port",
         "-related_bias_ports",
@@ -611,7 +613,7 @@
         "-is_analog",
         "-is_isolated"
       ],
-      "limits": "Eight 5.7.7 association tiers resolve each property and logical packed bit independently, including genuine HDL port/internal-symbol attributes, parameter variants and unused default models. Exclusions subtract windows without raising rank; full-range part syntax retains its part tier. Equal values are idempotent, current top-rank conflicts fail atomically, explicit empty lists remain empty, and zero-argument invocation errors. -elements dot names the design top; model dot identifies the local model. Model-based instance exclusions are explicitly staged. Driver/receiver syntax enforces Table 5 instance/local-simple-port restrictions and typed supply-set references. Attributes on ordinary nonterminal ports are ignored; inside and outside top/terminal views remain distinct. Internal output-driver and input-receiver assertions require interchangeable equivalence, including electrical and declared functional/interchangeable facts; non-interchangeable functional declarations do not satisfy this consistency check. Natural full equivalence requires equal required-function masks and corresponding required-role equivalence; unused optional bindings do not define natural full equivalence. Explicit whole-set declarations additionally constrain genuinely populated optional functions. Output-driver proof admits direct whole-variable functional writers and verified whole-storage captures from actual RootInitializer spawns; declaration/Initial seeding alone cannot establish a driver. Helpers, partial/escaping references, resolved nets, absent functional drivers and retention-powered effective outputs remain unknown or explicitly staged for active consistency consumers. Own-context output receiver assumptions feed different-PG isolation using only power/ground equivalence, independent of bias, required sets, supply identities, state catalogs and simstates. Unknown endpoints pass TRUE; outside-view assumptions do not replace visible parent receivers. General endpoint inference, per-bit isolation views, active external input-driver corruption, inout, clamp/literal/PG/related-port/feedthrough/unconnected/analog/isolated consumers, Liberty attributes and implemented HDL supply linkage remain pending. Unsupported predefined properties are rejected rather than stored as inert custom values. Uniform whole-port retention and simstate properties merge into one shared design policy in both source and raw MLIR; partial effective predefined policies are staged. Custom properties remain compiler metadata. Opaque output isolation, split/side-effectful connection bodies and marked values without an exact reflected whole-port source view diagnose. Logical/formal/actor identity is independent of aliased storage; escaped formal spellings bridge through the declared name and scope, with collision checks. Metadata inventories are consumed before encoding, with no new runtime state/functions. Selector/history/projection and consumer analysis use bounded 1048576-unit work budgets; selector lists are capped at 4096 and names/values at 64 KiB.",
+      "limits": "UPF_pg_type is supported on whole HDL supply_net_type ports and uses existing model/instance precedence. Eight 5.7.7 association tiers resolve each property and logical packed bit independently, including genuine HDL port/internal-symbol attributes, parameter variants and unused default models. Exclusions subtract windows without raising rank; full-range part syntax retains its part tier. Equal values are idempotent, current top-rank conflicts fail atomically, explicit empty lists remain empty, and zero-argument invocation errors. -elements dot names the design top; model dot identifies the local model. Model-based instance exclusions are explicitly staged. Driver/receiver syntax enforces Table 5 instance/local-simple-port restrictions and typed supply-set references. Attributes on ordinary nonterminal ports are ignored; inside and outside top/terminal views remain distinct. Internal output-driver and input-receiver assertions require interchangeable equivalence, including electrical and declared functional/interchangeable facts; non-interchangeable functional declarations do not satisfy this consistency check. Natural full equivalence requires equal required-function masks and corresponding required-role equivalence; unused optional bindings do not define natural full equivalence. Explicit whole-set declarations additionally constrain genuinely populated optional functions. Output-driver proof admits direct whole-variable functional writers and verified whole-storage captures from actual RootInitializer spawns; declaration/Initial seeding alone cannot establish a driver. Helpers, partial/escaping references, resolved nets, absent functional drivers and retention-powered effective outputs remain unknown or explicitly staged for active consistency consumers. Own-context output receiver assumptions feed different-PG isolation using only power/ground equivalence, independent of bias, required sets, supply identities, state catalogs and simstates. Unknown endpoints pass TRUE; outside-view assumptions do not replace visible parent receivers. General endpoint inference, per-bit isolation views, active external input-driver corruption, inout, clamp/literal/PG/related-port/feedthrough/unconnected/analog/isolated consumers, Liberty attributes and implemented HDL supply linkage remain pending. Unsupported predefined properties are rejected rather than stored as inert custom values. Uniform whole-port retention and simstate properties merge into one shared design policy in both source and raw MLIR; partial effective predefined policies are staged. Custom properties remain compiler metadata. Opaque output isolation, split/side-effectful connection bodies and marked values without an exact reflected whole-port source view diagnose. Logical/formal/actor identity is independent of aliased storage; escaped formal spellings bridge through the declared name and scope, with collision checks. Metadata inventories are consumed before encoding, with no new runtime state/functions. Selector/history/projection and consumer analysis use bounded 1048576-unit work budgets; selector lists are capped at 4096 and names/values at 64 KiB.",
       "implementation": [
         "lib/UPF/PortAttributes.cpp",
         "lib/UPF/PortDesignAttributes.cpp",
@@ -887,7 +889,7 @@
       "clause": "11.2.3.2.6",
       "function": "get_supply_value",
       "status": "partial",
-      "limits": "Absolute UPF-created supply net/port/function aliases only; no relative HDL object lookup, HDL implemented supply structs/objects or resolved networks. Writes reject protected switch outputs and invalid voltages.",
+      "limits": "Absolute supply net, port and function aliases, including implemented HDL variable supplies. Relative HDL lookup and resolved networks remain unavailable. Writes reject protected switch outputs and invalid voltages.",
       "implementation": [
         "lib/Frontend/Frontend.cpp",
         "lib/UPF/ElaborateSupply.cpp"
@@ -934,7 +936,7 @@
       "clause": "11.2.3.3.4",
       "function": "supply_on",
       "status": "partial",
-      "limits": "Absolute UPF-created supply net/port/function aliases only; no relative HDL object lookup, HDL implemented supply structs/objects or resolved networks. Writes reject protected switch outputs and invalid voltages.",
+      "limits": "Absolute supply net, port and function aliases, including implemented HDL variable supplies. Relative HDL lookup and resolved networks remain unavailable. Writes reject protected switch outputs and invalid voltages.",
       "implementation": [
         "lib/Frontend/Frontend.cpp",
         "lib/UPF/ElaborateSupply.cpp"
@@ -944,7 +946,7 @@
       "clause": "11.2.3.3.5",
       "function": "supply_off",
       "status": "partial",
-      "limits": "Absolute UPF-created supply net/port/function aliases only; no relative HDL object lookup, HDL implemented supply structs/objects or resolved networks. Writes reject protected switch outputs and invalid voltages.",
+      "limits": "Absolute supply net, port and function aliases, including implemented HDL variable supplies. Relative HDL lookup and resolved networks remain unavailable. Writes reject protected switch outputs and invalid voltages.",
       "implementation": [
         "lib/Frontend/Frontend.cpp",
         "lib/UPF/ElaborateSupply.cpp"
@@ -954,7 +956,7 @@
       "clause": "11.2.3.3.6",
       "function": "supply_partial_on",
       "status": "partial",
-      "limits": "Absolute UPF-created supply net/port/function aliases only; no relative HDL object lookup, HDL implemented supply structs/objects or resolved networks. Rejects protected switch outputs and invalid voltages. Writes raw PARTIAL_ON and signed microvolts; translation applies only to policy and on-state queries.",
+      "limits": "Absolute supply net, port and function aliases, including implemented HDL variable supplies. Relative HDL lookup and resolved networks remain unavailable. Rejects protected switch outputs and invalid voltages. Writes raw PARTIAL_ON and signed microvolts; translation applies only to policy and on-state queries.",
       "implementation": [
         "lib/Frontend/Frontend.cpp",
         "lib/Conversion/TalosToSimulation/LowerUnitSystemCalls.cpp",
@@ -1049,7 +1051,7 @@
       ],
       "missing": [
         "Liberty/primitive leaf classification and broader implemented HDL supply linkage; scoped model and terminal-aware queries are available",
-        "Queries for implemented HDL supply objects and ports require HDL/UPF linkage",
+        "General information-model queries for implemented HDL supply objects and ports",
         "General object handles, properties, class/property enums, iterators and query_upf",
         "General UPF supply-object addressing in escaped HDL creation scopes still needs the semantic path representation"
       ]
@@ -1087,7 +1089,7 @@
       "missing": [
         "Resolved and multi-source networks, inout connections and cyclic switch dependencies",
         "Multiple switches per domain and mapped implementations",
-        "Automatic PG connectivity, terminal PG availability/extent and implemented HDL supply objects",
+        "Automatic PG connectivity, terminal PG availability/extent and implemented HDL net supplies",
         "Logic nets/ports, voltage conversion tables and dynamic supply-state control",
         "Equivalence on resolved/inout/implemented HDL supplies, ambiguous upstream provenance, independent computed-switch functional proofs and dynamic user-constraint validation for independently stimulated functional rails"
       ]
@@ -1267,7 +1269,7 @@
       ],
       "remaining": [
         "Macro/leaf filtering and traversal after design attribute support",
-        "Implemented HDL supply-port queries after implemented-object linkage"
+        "General information-model queries for implemented HDL supply ports"
       ]
     },
     {

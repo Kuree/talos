@@ -1,7 +1,7 @@
 // CLAUSE: Phase 3 / recognize implemented power intent and process simulation control
 // REQUIRES: upf
-// XFAIL: *
-// UPF execution failed: supply object name conflicts with an HDL object; HDL supply-object reuse is not implemented.
+// SINCE: 0.3.0
+// IEEE 1801-2018 8.3.4 retains a matching HDL object (upf.txt:13961-13970).
 // Pins: phase 3 recognizes an HDL supply object as the implementation of the UPF declaration of that name: they are one object, on both sides (IEEE 1801-2018 8.3.4).
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/8.3.4/design.upf -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %t.exe

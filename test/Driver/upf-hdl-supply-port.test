@@ -1,0 +1,40 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/supply
+# RUN: %t/supply | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 4.5.3.1 and 8.3.4 (upf.txt:1846-1855,13961-13970): UPF
+# queries reuse the HDL ports while their HDL directional connections remain.
+# CHECK: input=1 800000 output=1 800000 parent=1 800000
+# CHECK-NEXT: input=2 650000 output=2 650000 parent=2 650000
+
+#--- design.sv
+module cell_model(input var UPF::supply_net_type pin,
+                  output var UPF::supply_net_type pout);
+  always_comb pout = pin;
+endmodule
+module top;
+  import UPF::*;
+  supply_net_type source, observed;
+  cell_model dut(source, observed);
+  task automatic show;
+    upfSupplyTypeT input_sample = get_supply_value("/top/dut/pin");
+    upfSupplyTypeT output_sample = get_supply_value("/top/dut/pout");
+    $display("input=%0d %0d output=%0d %0d parent=%0d %0d",
+             input_sample.state, input_sample.voltage,
+             output_sample.state, output_sample.voltage,
+             observed.state, observed.voltage);
+  endtask
+  initial begin
+    source = '{FULL_ON, 800000};
+    #1 show();
+    source = '{PARTIAL_ON, 650000};
+    #1 show();
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+set_scope dut
+create_supply_port pin -direction in
+create_supply_port pout -direction out

@@ -1,0 +1,4 @@
+# REQUIRES: upf
+# RUN: %split-file %S/upf-hdl-supply-port.test %t
+# RUN: %talos --top=top --upf %t/design.upf -O0 --execution-tier=bytecode %t/design.sv -o %t/supply
+# RUN: %t/supply | FileCheck %S/upf-hdl-supply-port.test --match-full-lines

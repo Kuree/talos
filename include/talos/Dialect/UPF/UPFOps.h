@@ -54,6 +54,7 @@ bool isStaticallyEmptyRetention(RetentionAttr strategy, mlir::Operation *from,
 bool isDesignAttributeModelOnly(llvm::StringRef name);
 bool isPortAttributeName(llvm::StringRef name);
 bool isValidDesignAttributeValue(llvm::StringRef name, mlir::Attribute value);
+bool isSupplyPGType(llvm::StringRef name);
 bool isValidPortAttributeValue(llvm::StringRef name, mlir::Attribute value);
 } // namespace talos::upf
 #define GET_OP_CLASSES

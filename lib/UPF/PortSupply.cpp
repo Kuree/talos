@@ -1,4 +1,5 @@
 #include "PortSupply.h"
+#include "SupplyStorage.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Frontend/UPF.h"
@@ -453,6 +454,17 @@ LogicalResult PortSupplyAnalysis::initialize() {
       return annotation.emitError("port attributes require a declared source "
                                   "scope and design-top instance");
     auto found = paths.find(annotation.getPort());
+    if (annotation.getUpfProperties().size() == 1 &&
+        annotation.getUpfProperties().get("UPF_pg_type")) {
+      // IEEE 1801-2018 6.48 (upf.txt:11101-11105) assigns one PG role
+      // to the supply port. It has no bit-window geometry. The source
+      // connection planner consumes the resolved role before lowering.
+      if (found == paths.end() ||
+          !upf_detail::isHDLSupplyType(found->second.getType()))
+        return annotation.emitError(
+            "UPF_pg_type requires a reflected HDL supply port");
+      continue;
+    }
     bool supply = bool(annotation.getDriverSupplyAttr() ||
                        annotation.getReceiverSupplyAttr());
     if (found == paths.end()) {

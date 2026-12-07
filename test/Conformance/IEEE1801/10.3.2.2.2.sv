@@ -1,7 +1,7 @@
 // CLAUSE: Implemented UPF objects
 // REQUIRES: upf
 // XFAIL: *
-// UPF execution fails: HDL supply-object reuse is not implemented (8.3.4), and the UPF package has no information-model API.
+// Undeclared identifier upfHandleT. The HDL information-model API remains unavailable.
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/10.3.2.2.2/design.upf -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %t.exe
 // CHECK: search=UPF_SUPPLY_NET{{$}}

@@ -1,0 +1,46 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/supply
+# RUN: %t/supply | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 4.7.4 (upf.txt:2796-2808) gives the implicit ON state
+# NORMAL only when the required functions are FULL_ON. Talos treats the
+# implemented rail as a supply-network object (9.2.2, 14198-14214) and
+# corrupts the domain's ordinary logic under 9.5.3 (14500-14503).
+# CHECK: on=1 850000 q=1
+# CHECK-NEXT: partial=2 850000 q=x
+# CHECK-NEXT: named-off=0 850000 q=x
+# CHECK-NEXT: named-on=1 850000 q=1
+
+#--- design.sv
+module block_model(output logic q);
+  import UPF::*;
+  supply_net_type power, ground;
+  always_comb q = 1;
+endmodule
+module top;
+  import UPF::*;
+  wire q;
+  block_model dut(q);
+  task automatic show(string label);
+    $display("%s=%0d %0d q=%b", label, dut.power.state, dut.power.voltage, q);
+  endtask
+  initial begin
+    void'(supply_on("/top/dut/power", 0.85));
+    void'(supply_on("/top/dut/ground", 0.0));
+    #1 show("on");
+    if (!set_supply_state("/top/dut/power", PARTIAL_ON)) $fatal(1, "partial");
+    #1 show("partial");
+    if (!set_power_state("/top/dut/CORE", "OFF")) $fatal(1, "OFF");
+    #1 show("named-off");
+    if (!set_power_state("/top/dut/CORE", "ON")) $fatal(1, "ON");
+    #1 show("named-on");
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+set_scope dut
+create_supply_set CORE -function {power power} -function {ground ground}
+set_scope ..
+create_power_domain PD -elements dut -supply {primary dut/CORE}

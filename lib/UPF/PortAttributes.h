@@ -34,6 +34,7 @@ public:
                  const std::map<std::string, mlir::Operation *> &objects);
   mlir::LogicalResult initialize();
   bool empty() const { return properties.empty(); }
+  mlir::StringAttr pgType(llvm::StringRef path) const;
   int set(Tcl_Interp *interp, Tcl_Size objc, Tcl_Obj *const objv[],
           llvm::StringRef scope, llvm::StringRef top, mlir::Location location,
           DesignAttributes &attributes,
@@ -54,6 +55,7 @@ private:
     mlir::Operation *declaration;
     uint64_t width;
     int64_t direction;
+    bool supply;
   };
   struct Segment {
     uint64_t low, width;

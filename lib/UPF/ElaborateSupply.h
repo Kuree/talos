@@ -7,7 +7,7 @@
 namespace talos {
 struct SupplyTableEntry {
   mlir::StringAttr name;
-  uint64_t storage;
+  upf_detail::Descriptor storage;
   bool writable;
 };
 mlir::LogicalResult lowerSupplyAccesses(

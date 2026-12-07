@@ -1,0 +1,26 @@
+// RUN: %split-file %s %t
+// RUN: talos-opt %t/valid.mlir | talos-opt | FileCheck %s
+// RUN: talos-opt %t/invalid.mlir --split-input-file --verify-diagnostics
+// IEEE 1801-2018 6.15 (upf.txt:6428-6432,6463-6469) connects each selected
+// input to a resolved supply root.
+// CHECK: upf.hdl_supply_input @rail to "top.cell.vp"
+
+//--- valid.mlir
+module {
+  upf.supply @rail names ["/top/rail"] writable = true
+  upf.hdl_supply_input @rail to "top.cell.vp"
+}
+
+//--- invalid.mlir
+module {
+  upf.supply @rail names ["/top/rail"] writable = true
+  // expected-error @+1 {{requires a module-level HDL supply input path}}
+  upf.hdl_supply_input @rail to ""
+}
+
+// -----
+
+module {
+  // expected-error @+1 {{references an unknown supply root}}
+  upf.hdl_supply_input @unknown to "top.cell.vp"
+}

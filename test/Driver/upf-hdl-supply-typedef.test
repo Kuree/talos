@@ -1,0 +1,32 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -emit-slang %t/design.sv -o %t/design.mlir | FileCheck %s --check-prefix=TCL
+# RUN: FileCheck %s --check-prefix=IR --input-file=%t/design.mlir
+
+# IEEE 1801-2018 8.3.4 (upf.txt:13961-13970) requires the typedef from UPF.
+# The foreign typedef aliases the same underlying UPF struct as the actual
+# supply typedef. The instance's implemented supply is the positive control.
+# TCL: unrelated supply_net_type rejected
+# IR-NOT: upf.supply {{.*}}names ["/top/foreign"
+# IR: upf.supply {{.*}}names ["/top/implemented"
+# IR-SAME: hdl_object = "top.implemented"
+# IR-NOT: upf.supply {{.*}}names ["/top/foreign"
+
+#--- design.sv
+package other;
+  typedef UPF::upfSupplyTypeT supply_net_type;
+endpackage
+module top;
+  other::supply_net_type foreign;
+  UPF::supply_net_type implemented;
+  initial $finish;
+endmodule
+
+#--- design.upf
+create_supply_net implemented
+set conflict {*name conflicts with an HDL object of a different kind or type*}
+if {![catch {create_supply_net foreign} message] ||
+    ![string match $conflict $message]} {
+  error "foreign typedef was not rejected: $message"
+}
+puts "unrelated supply_net_type rejected"

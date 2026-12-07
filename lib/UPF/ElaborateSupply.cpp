@@ -1,4 +1,5 @@
 #include "ElaborateSupply.h"
+#include "SupplyStorage.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "llvm/ADT/DenseMap.h"
@@ -18,10 +19,11 @@ Value storageRef(OpBuilder &b, Location loc, Value context, Type type,
 }
 
 struct SupplyWrite {
+  upf_detail::Descriptor cell;
   Value supply, timeRef, stateRef, time, encodedState, value, conflict;
 
   void publish(OpBuilder &b, Location loc) const {
-    sim::SimRefStoreOp::create(b, loc, value, supply);
+    upf_detail::storeSupplyStorage(b, loc, supply, cell, value);
     sim::SimRefStoreOp::create(b, loc, time, timeRef);
     sim::SimRefStoreOp::create(b, loc, encodedState, stateRef);
   }
@@ -41,8 +43,9 @@ struct SupplyWrites {
       llvm::function_ref<uint64_t(Location, StringRef, Type)> createStorage)
       : createStorage(createStorage) {}
 
-  SupplyWrite prepare(OpBuilder &b, Location loc, Value context, uint64_t id,
-                      Value state, Value now) {
+  SupplyWrite prepare(OpBuilder &b, Location loc, Value context,
+                      upf_detail::Descriptor cell, Value state, Value now) {
+    auto id = cell.id;
     auto found = histories.find(id);
     if (found == histories.end()) {
       std::string label = "__upf_supply_state_write." + std::to_string(id);
@@ -50,7 +53,7 @@ struct SupplyWrites {
       auto stateID = createStorage(loc, label + ".state", b.getI32Type());
       found = histories.try_emplace(id, History{timeID, stateID}).first;
     }
-    Value supply = storageRef(b, loc, context, b.getI64Type(), id);
+    Value supply = upf_detail::handle(b, loc, context, cell);
     Value timeRef =
         storageRef(b, loc, context, b.getI64Type(), found->second.time);
     Value stateRef =
@@ -67,11 +70,11 @@ struct SupplyWrites {
     // IEEE 1801-2018 9.3.1 (upf.txt:14226-14230) preserves voltage.
     constexpr int64_t stateMask = 3;
     Value voltageMask = integer(b, loc, ~stateMask, 64);
-    Value old = sim::SimRefLoadOp::create(b, loc, b.getI64Type(), supply);
+    Value old = upf_detail::loadSupplyStorage(b, loc, supply, cell);
     Value kept = arith::AndIOp::create(b, loc, old, voltageMask);
     Value bits = arith::ExtUIOp::create(b, loc, b.getI64Type(), state);
     Value value = arith::OrIOp::create(b, loc, kept, bits);
-    return {supply, timeRef, stateRef, now, encoded, value, conflict};
+    return {cell, supply, timeRef, stateRef, now, encoded, value, conflict};
   }
 
   // IEEE 1801-2018 uses one simulation cycle for set_supply_state and
@@ -298,7 +301,11 @@ LogicalResult lowerSupplyAccesses(
     } else {
       cf::BranchOp::create(b, loc, lookup);
     }
-    std::map<uint64_t, Block *> matches;
+    struct Match {
+      upf_detail::Descriptor cell;
+      Block *body;
+    };
+    std::map<uint64_t, Match> matches;
     b.setInsertionPointToEnd(lookup);
     for (const auto &item : entries) {
       Block *next = block();
@@ -306,10 +313,11 @@ LogicalResult lowerSupplyAccesses(
       // Queries sample every root, including a protected computed output
       // (11.2.3.2.6). Write permissions must not hide such read-only aliases.
       if (!writing || item.writable) {
-        auto [found, inserted] = matches.try_emplace(item.storage, nullptr);
+        auto [found, inserted] =
+            matches.try_emplace(item.storage.id, Match{item.storage, nullptr});
         if (inserted)
-          found->second = block();
-        matched = found->second;
+          found->second.body = block();
+        matched = found->second.body;
       }
       Value literal = sim::SimStringLiteralOp::create(b, loc, item.name);
       Value compare = sim::SimStringCompareOp::create(b, loc, b.getI32Type(),
@@ -320,20 +328,21 @@ LogicalResult lowerSupplyAccesses(
       b.setInsertionPointToEnd(next);
     }
     cf::BranchOp::create(b, loc, error);
-    for (auto [id, matched] : matches) {
-      b.setInsertionPointToEnd(matched);
+    for (auto &[id, match] : matches) {
+      auto cell = match.cell;
+      b.setInsertionPointToEnd(match.body);
       if (!writing) {
-        Value ref = storageRef(b, loc, context, b.getI64Type(), id);
+        Value ref = upf_detail::handle(b, loc, context, cell);
         // 11.2.3.2.1/.6 sample UPF_CURRENT_VALUE. Like an ordinary HDL read,
         // this does not synchronously run a pending switch propagation process
         // (9.2.3) or establish a deferred object mirror (11.2.3.4).
-        Value value = sim::SimRefLoadOp::create(b, loc, b.getI64Type(), ref);
+        Value value = upf_detail::loadSupplyStorage(b, loc, ref, cell);
         cf::BranchOp::create(b, loc, done, ValueRange{value});
         continue;
       }
       if (changingStateOnly) {
         Value now = sim::SimTimeNowOp::create(b, loc, b.getI64Type(), context);
-        auto update = writes.prepare(b, loc, context, id, state, now);
+        auto update = writes.prepare(b, loc, context, cell, state, now);
         auto *store = block();
         cf::CondBranchOp::create(b, loc, update.conflict, conflict, store);
         b.setInsertionPointToEnd(store);
@@ -341,7 +350,7 @@ LogicalResult lowerSupplyAccesses(
         cf::BranchOp::create(b, loc, done, ValueRange{integer(1, 1)});
         continue;
       }
-      Value ref = storageRef(b, loc, context, b.getI64Type(), id);
+      Value ref = upf_detail::handle(b, loc, context, cell);
       Value safe = arith::SelectOp::create(b, loc, on, scaled, real(0.0));
       Value microvolts =
           sim::SimRealToIntegerOp::create(b, loc, b.getI32Type(), safe, true);
@@ -356,7 +365,7 @@ LogicalResult lowerSupplyAccesses(
       // complete pair once; propagation follows ordinary logic scheduling
       // (9.2.2/9.2.3), rather than synchronously running other HDL processes.
       Value value = arith::SelectOp::create(b, loc, on, bits, integer(0, 64));
-      sim::SimRefStoreOp::create(b, loc, value, ref);
+      upf_detail::storeSupplyStorage(b, loc, ref, cell, value);
       cf::BranchOp::create(b, loc, done, ValueRange{integer(1, 1)});
     }
     auto report = [&](Block *target, StringRef reason) {

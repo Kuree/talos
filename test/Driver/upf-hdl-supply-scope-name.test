@@ -1,0 +1,56 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/supply
+# RUN: %t/supply | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 5.3.3.2 and 6.24.4 (upf.txt:3657-3658,8147-8153)
+# distinguish the instance namespace and the UPF package typedef.
+# Local variables of the same type
+# can carry independent values without creating UPF supply objects.
+# CHECK: module=1 800000 task=2 -125000
+# CHECK-NEXT: initial=1 -250000 module=1 800000
+# CHECK-NEXT: independent=1 950000
+
+#--- design.sv
+package other;
+  typedef struct packed {
+    int unsigned kind;
+    logic [31:0] volts;
+  } supply_net_type;
+endpackage
+module top;
+  import UPF::*;
+  supply_net_type rail;
+  other::supply_net_type foreign;
+
+  task automatic show;
+    supply_net_type sample;
+    sample.state = PARTIAL_ON;
+    sample.voltage = -125000;
+    $display("module=%0d %0d task=%0d %0d",
+             rail.state, rail.voltage, sample.state, sample.voltage);
+  endtask
+
+  initial begin
+    supply_net_type sample;
+    sample.state = FULL_ON;
+    sample.voltage = -250000;
+    void'(supply_on("/top/rail", 0.8));
+    void'(supply_on("/top/sample", 0.95));
+    #1 show();
+    $display("initial=%0d %0d module=%0d %0d",
+             sample.state, sample.voltage, rail.state, rail.voltage);
+    sample = get_supply_value("/top/sample");
+    $display("independent=%0d %0d", sample.state, sample.voltage);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net rail
+create_supply_net sample
+set conflict {*name conflicts with an HDL object of a different kind or type*}
+if {![catch {create_supply_net foreign} message] ||
+    ![string match $conflict $message]} {
+  error "unrelated supply_net_type was not rejected: $message"
+}

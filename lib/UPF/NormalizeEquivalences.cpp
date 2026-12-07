@@ -184,6 +184,7 @@ LogicalResult normalizeUPFSupplyEquivalences(ModuleOp module) {
     upf::UPFSupplyOp target;
     ArrayAttr names;
     bool writable, alwaysOn;
+    StringAttr hdlObject;
   };
   SmallVector<Merge> merges;
   llvm::DenseMap<Operation *, FlatSymbolRefAttr> replacements;
@@ -196,12 +197,19 @@ LogicalResult normalizeUPFSupplyEquivalences(ModuleOp module) {
           "source provenance and is not implemented");
     auto target = members.front();
     bool writable = true, alwaysOn = false;
+    StringAttr hdlObject;
     std::set<StringRef> names;
     for (auto supply : members) {
       if (upf::conflictingInitialSupplyValues(supply.getInitialValue(),
                                               target.getInitialValue()))
         return supply.emitError("declared electrical equivalence contradicts "
                                 "initial supply values");
+      if (auto object = supply.getHdlObjectAttr()) {
+        if (hdlObject && hdlObject != object)
+          return supply.emitError("electrical equivalence would merge distinct "
+                                  "implemented HDL supplies");
+        hdlObject = object;
+      }
       writable &= supply.getWritable();
       alwaysOn |= supply.getAlwaysOn();
       for (auto value : supply.getNames())
@@ -214,7 +222,7 @@ LogicalResult normalizeUPFSupplyEquivalences(ModuleOp module) {
     for (StringRef name : names)
       attributes.push_back(StringAttr::get(module.getContext(), name));
     merges.push_back({target, ArrayAttr::get(module.getContext(), attributes),
-                      writable, alwaysOn});
+                      writable, alwaysOn, hdlObject});
   }
   if (merges.empty())
     return normalizeVoltageAnnotations(module);
@@ -331,6 +339,8 @@ LogicalResult normalizeUPFSupplyEquivalences(ModuleOp module) {
     merge.target.setNamesAttr(merge.names);
     merge.target.setWritable(merge.writable && !merge.alwaysOn);
     merge.target.setAlwaysOn(merge.alwaysOn);
+    if (merge.hdlObject)
+      merge.target.setHdlObjectAttr(merge.hdlObject);
   }
   for (auto &entry : replacements)
     entry.first->erase();

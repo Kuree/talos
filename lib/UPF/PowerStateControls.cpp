@@ -149,7 +149,7 @@ PowerStateCommandPlan planState(upf::UPFSupplySetOp set,
       plan.error = "power state requires a missing supply";
       return plan;
     }
-    plan.supplies.push_back({cell->second.id, state});
+    plan.supplies.push_back({cell->second, state});
   }
   return plan;
 }

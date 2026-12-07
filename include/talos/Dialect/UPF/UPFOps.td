@@ -219,8 +219,16 @@ def UPFSupplyOp : Op<UPFDialect, "supply", [Symbol]> {
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, StrArrayAttr:$names,
       BoolAttr:$writable, DefaultValuedAttr<I64Attr, "0">:$initial_value,
-      DefaultValuedAttr<BoolAttr, "false">:$always_on);
+      DefaultValuedAttr<BoolAttr, "false">:$always_on,
+      OptionalAttr<StrAttr>:$hdl_object);
   let assemblyFormat = "$sym_name `names` $names `writable` `=` $writable prop-dict attr-dict";
+  let hasVerifier = 1;
+}
+def UPFHDLSupplyInputOp : Op<UPFDialect, "hdl_supply_input", [
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
+  let summary = "directional HDL input supplied by one resolved UPF root";
+  let arguments = (ins FlatSymbolRefAttr:$supply, StrAttr:$port);
+  let assemblyFormat = "$supply `to` $port attr-dict";
   let hasVerifier = 1;
 }
 def UPFSupplySetOp : Op<UPFDialect, "supply_set", [Symbol,

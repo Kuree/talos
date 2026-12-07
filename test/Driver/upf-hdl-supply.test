@@ -1,0 +1,51 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/supply
+# RUN: %t/supply | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 6.24.4 and 8.3.4 (upf.txt:8149-8153,13961-13970): an
+# existing HDL supply and the UPF name denote one object. Writes from either
+# side update the same state and signed microvolt value.
+# CHECK: from-upf hdl=1 900000 upf=1 900000 q=1
+# CHECK-NEXT: from-hdl hdl=2 -125000 upf=2 -125000 q=x
+# CHECK-NEXT: state-only hdl=1 -125000 upf=1 -125000 q=1
+# CHECK-NEXT: implicit=1 750000
+
+#--- design.sv
+module leaf(output wire q);
+  assign q = 1'b1;
+endmodule
+module top;
+  import UPF::*;
+  typedef supply_net_type rail_t;
+  rail_t rail;
+  supply_net_type automatic_supply;
+  wire q;
+  leaf dut(q);
+  task automatic show(string label);
+    upfSupplyTypeT sampled = get_supply_value("/top/rail");
+    $display("%s hdl=%0d %0d upf=%0d %0d q=%b", label,
+             rail.state, rail.voltage, sampled.state, sampled.voltage, q);
+  endtask
+  initial begin
+    void'(supply_on("/top/VSS", 0.0));
+    if (!supply_on("/top/alias", 0.9)) $fatal(1, "implemented rail");
+    #1 show("from-upf");
+    rail = '{PARTIAL_ON, -125000};
+    #1 show("from-hdl");
+    if (!set_supply_state("/top/rail", FULL_ON)) $fatal(1, "state only");
+    #1 show("state-only");
+    if (!supply_on("/top/automatic_supply", 0.75)) $fatal(1, "implicit");
+    $display("implicit=%0d %0d", automatic_supply.state,
+             automatic_supply.voltage);
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net rail
+create_supply_net alias
+set_equivalent -nets {alias rail}
+create_supply_net VSS
+create_supply_set CORE -function {power rail} -function {ground VSS}
+create_power_domain PD -elements dut -supply {primary CORE}

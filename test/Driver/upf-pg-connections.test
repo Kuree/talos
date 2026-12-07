@@ -1,0 +1,63 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/pg
+# RUN: %t/pg | FileCheck %s --match-full-lines
+
+# IEEE 1801-2018 5.6 and 6.15 (upf.txt:4243-4259,6400-6418,6428-6448):
+# HDL roles and a Tcl role override select both inputs from one physical
+# power root. Ground uses the default role. The excluded instance
+# receives no connection. The default transitive selection reaches a nested
+# primary pin, whereas an excluded ancestor and FALSE transitivity do not.
+# A repeated -connect adds the backup role to the explicit primary list.
+# CHECK: on first=1 900000 second=1 900000 ground=1 0 excluded=0
+# CHECK-NEXT: nested=10 0 0 added=11
+# CHECK-NEXT: partial first=2 900000 second=2 900000 ground=1 0 excluded=0
+# CHECK-NEXT: off first=0 0 second=0 0 ground=1 0 excluded=0
+
+#--- design.sv
+module cell_model(
+  (* UPF_pg_type = "primary_power" *) input var UPF::supply_net_type vp0,
+  (* UPF_pg_type = "backup_power" *) input var UPF::supply_net_type vp1,
+  (* UPF_pg_type = "primary_ground" *) input var UPF::supply_net_type vg
+);
+endmodule
+module branch;
+  cell_model child();
+endmodule
+module top;
+  import UPF::*;
+  cell_model dut();
+  cell_model excluded();
+  cell_model added();
+  branch descendant(), shallow(), excluded_tree();
+  task automatic show(string tag);
+    $display("%s first=%0d %0d second=%0d %0d ground=%0d %0d excluded=%0d",
+             tag, dut.vp0.state, dut.vp0.voltage, dut.vp1.state,
+             dut.vp1.voltage, dut.vg.state, dut.vg.voltage, excluded.vp0.state);
+  endtask
+  initial begin
+    void'(supply_on("/top/VDD", 0.9));
+    void'(supply_on("/top/VSS", 0.0));
+    #1 show("on");
+    $display("nested=%0d%0d %0d %0d added=%0d%0d",
+             descendant.child.vp0.state, descendant.child.vp1.state,
+             shallow.child.vp0.state, excluded_tree.child.vp0.state,
+             added.vp0.state, added.vp1.state);
+    if (!set_supply_state("/top/dut/vp1", PARTIAL_ON)) $fatal(1, "alias");
+    #1 show("partial");
+    void'(supply_off("/top/VDD"));
+    #1 show("off");
+    $finish;
+  end
+endmodule
+
+#--- design.upf
+create_supply_net VDD
+create_supply_net VSS
+create_supply_set CORE -function {power VDD} -function {ground VSS}
+set_port_attributes -ports dut/vp1 -pg_type primary_power
+connect_supply_set CORE -elements {dut excluded descendant excluded_tree} \
+    -exclude_elements {excluded excluded_tree} -connect {power primary_power}
+connect_supply_set CORE -elements shallow -transitive FALSE
+connect_supply_set CORE -elements added -connect {power primary_power}
+connect_supply_set CORE -elements added -connect {power backup_power}

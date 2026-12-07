@@ -11,6 +11,7 @@
 #include "ReferenceWindow.h"
 #include "Replay.h"
 #include "Retention.h"
+#include "SupplyStorage.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -28,6 +29,7 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringMap.h"
@@ -211,7 +213,7 @@ struct PowerCondition {
               // source voltage or controls changed in this same activation.
               if (inlineOutput && input && source.id == power.id)
                 return drivenSupply(b, loc, context);
-              return load(b, loc, handle(b, loc, context, source));
+              return readSupplyStorage(b, loc, context, source);
             },
             nullptr, selected);
         result = arith::AndIOp::create(b, loc, result, value.normal);
@@ -224,7 +226,7 @@ struct PowerCondition {
                                    arith::ConstantIntOp::create(b, loc, 1, 32));
     };
     auto full = [&](Descriptor supply) -> Value {
-      return fullValue(load(b, loc, handle(b, loc, context, supply)));
+      return fullValue(readSupplyStorage(b, loc, context, supply));
     };
     // Legacy textual IR without supply sets still interprets the computed
     // output state, including current-limited contributions (6.22/6.47).
@@ -263,7 +265,7 @@ struct PowerCondition {
   Value drivenSupply(OpBuilder &b, Location loc, Value context) const {
     if (switchInputs.empty() && !upstream)
       return switchOutput(b, loc, context,
-                          load(b, loc, handle(b, loc, context, *input)));
+                          readSupplyStorage(b, loc, context, *input));
     // IEEE 1801-2018 9.2.2/9.2.3 (upf.txt:14149-14154,14204-14214):
     // evaluate each dependency before its consumer so inline reads agree
     // with propagation through the network before monitor dispatch.
@@ -281,7 +283,7 @@ struct PowerCondition {
       auto read = [&](unsigned index) {
         if (auto producer = stage->producerAt(index))
           return outputs.find(producer)->second;
-        return load(b, loc, handle(b, loc, context, stage->inputAt(index)));
+        return readSupplyStorage(b, loc, context, stage->inputAt(index));
       };
       Value output = stage->switchInputs.empty()
                          ? stage->switchOutput(b, loc, context, read(0))
@@ -501,7 +503,8 @@ struct Lowering {
   llvm::DenseMap<uint64_t, std::string> unitPaths;
   llvm::DenseMap<uint64_t, std::string> scopePaths;
   llvm::DenseMap<uint64_t, sim::SimCodeUnitDeclOp> units;
-  llvm::DenseSet<uint64_t> referencedStorage, immutableSupplies;
+  llvm::DenseSet<uint64_t> referencedStorage, immutableSupplies,
+      implementedSupplies;
   PortSupplyAnalysis &portSupplies;
   bool preserveStorage;
   llvm::StringMap<uint64_t> unitIDs;
@@ -828,7 +831,7 @@ struct Lowering {
   Value readSupply(Location loc, Value context, Descriptor supply) {
     if (auto found = computed.find(supply.id); found != computed.end())
       return found->second->drivenSupply(builder, loc, context);
-    return load(builder, loc, handle(builder, loc, context, supply));
+    return readSupplyStorage(builder, loc, context, supply);
   }
   FailureOr<int64_t> acknowledgmentDelay(upf::SwitchAcknowledgmentAttr ack,
                                          Location loc) {
@@ -1285,7 +1288,7 @@ struct Lowering {
             if (auto condition = computed.find(supply.id);
                 condition != computed.end())
               return condition->second->drivenSupply(builder, loc, context);
-            return load(builder, loc, handle(builder, loc, context, supply));
+            return readSupplyStorage(builder, loc, context, supply);
           },
           checksTransitions ? &activeStates : nullptr, selected);
       auto report = [&](Value error, StringRef reason, StringRef clause) {
@@ -1503,23 +1506,96 @@ struct Lowering {
         if (!names.insert(cast<StringAttr>(name).getValue()).second)
           return supply.emitError("ambiguous supply handle name: ") << name;
     for (auto supply : roots) {
-      auto d =
-          storage(supply.getLoc(), supply.getSymName(), builder.getI64Type());
+      Descriptor d;
+      if (auto object = supply.getHdlObjectAttr()) {
+        auto found = descriptors.find(object.getValue());
+        if (found == descriptors.end() || found->second.net ||
+            found->second.driver || !isHDLSupplyType(found->second.type))
+          return supply.emitError("implemented supply must bind to a "
+                                  "compatible HDL variable: ")
+                 << object;
+        d = found->second;
+        d.hdlSupply = true;
+        if (!implementedSupplies.insert(d.id).second)
+          return supply.emitError(
+                     "HDL supply storage is assigned to distinct roots: ")
+                 << object;
+      } else {
+        d = storage(supply.getLoc(), supply.getSymName(), builder.getI64Type());
+      }
       supplies[supply.getSymName()] = d;
       if (supply.getAlwaysOn())
         immutableSupplies.insert(d.id);
       for (auto name : supply.getNames())
         supplyTable.push_back(
-            {cast<StringAttr>(name), d.id, supply.getWritable()});
+            {cast<StringAttr>(name), d, supply.getWritable()});
       // IEEE 1801-2018 9.2.1 initializes supplies before HDL model
       // initialization. Declaration initializers can already read or write a
       // supply (11.2.3.2.6/11.2.3.3.4); initializing only before the first
       // process spawn would sample the wrong value or overwrite such a write.
       builder.setInsertionPointToStart(&root.getBody().front());
       Value ref = handle(builder, supply.getLoc(), root.getArgument(0), d);
-      store(builder, supply.getLoc(), ref,
-            arith::ConstantIntOp::create(builder, supply.getLoc(),
-                                         supply.getInitialValue(), 64));
+      Value initial = arith::ConstantIntOp::create(
+          builder, supply.getLoc(), supply.getInitialValue(), 64);
+      storeSupplyStorage(builder, supply.getLoc(), ref, d, initial);
+    }
+    return success();
+  }
+  LogicalResult
+  driveHDLSupplyInputs(ArrayRef<upf::UPFHDLSupplyInputOp> inputs) {
+    if (inputs.empty())
+      return success();
+    SymbolTableCollection symbols;
+    llvm::MapVector<FlatSymbolRefAttr, SmallVector<Descriptor>> destinations;
+    llvm::StringSet<> ports;
+    for (auto input : inputs) {
+      if (failed(input.verifySymbolUses(symbols)))
+        return failure();
+      if (!ports.insert(input.getPort()).second)
+        return input.emitOpError(
+            "HDL supply input has multiple resolved sources");
+      auto target = descriptors.find(input.getPort());
+      if (target == descriptors.end() || target->second.net ||
+          target->second.driver || !isHDLSupplyType(target->second.type))
+        return input.emitOpError("requires a compatible HDL variable input: ")
+               << input.getPort();
+      Descriptor cell = target->second;
+      cell.hdlSupply = true;
+      if (!implementedSupplies.insert(cell.id).second)
+        return input.emitOpError(
+            "HDL supply input is also implemented by another root");
+      destinations[input.getSupplyAttr()].push_back(cell);
+    }
+    for (auto &[symbol, targets] : destinations) {
+      auto supply = symbols.lookupNearestSymbolFrom<upf::UPFSupplyOp>(
+          inputs.front(), symbol);
+      Location loc = supply.getLoc();
+      auto source = supplies.lookup(symbol.getValue());
+      auto contextType = sim::ContextType::get(builder.getContext());
+      auto monitor =
+          function(loc, (Twine("__upf_pg_input.") + symbol.getValue()).str(),
+                   {contextType}, sim::EntryKind::Always);
+      sim::mark<sim::metadata::PowerMonitor>(monitor);
+      // IEEE 1801-2018 6.15/9.2.2 (upf.txt:6428-6432,14204-14214): the
+      // resolved root is observed once per publication and supplies all
+      // compatible HDL input loads in the same simulation step.
+      auto &entry = monitor.getBody().front();
+      auto *loop = new Block;
+      monitor.getBody().push_back(loop);
+      builder.setInsertionPointToEnd(&entry);
+      Value context = entry.getArgument(0);
+      Value root = handle(builder, loc, context, source);
+      cf::BranchOp::create(builder, loc, loop);
+      builder.setInsertionPointToEnd(loop);
+      Value value = loadSupplyStorage(builder, loc, root, source);
+      for (auto target : targets) {
+        Value endpoint = handle(builder, loc, context, target);
+        storeSupplyStorage(builder, loc, endpoint, target, value);
+      }
+      sim::SimSuspendAnyOp::create(
+          builder, loc, ValueRange{root}, builder.getDenseI32ArrayAttr({0}),
+          schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, loop);
+      spawnPowerStateMonitor(loc, monitor);
     }
     return success();
   }
@@ -2196,8 +2272,9 @@ struct Lowering {
     builder.setInsertionPointToEnd(loop);
     // 6.20 permits an empty extent. The abstract switch remains a real supply
     // driver (6.22/9.2.2), independent of whether any RTL needs corruption.
-    store(builder, loc, handle(builder, loc, context, condition.power),
-          condition.drivenSupply(builder, loc, context));
+    Value output = handle(builder, loc, context, condition.power);
+    Value supply = condition.drivenSupply(builder, loc, context);
+    storeSupplyStorage(builder, loc, output, condition.power, supply);
     reportSwitchConflict(domain, condition, context);
     cf::BranchOp::create(builder, loc, wait);
     builder.setInsertionPointToEnd(wait);
@@ -2436,6 +2513,10 @@ struct Lowering {
       });
     }
     for (auto decl : design.getOps<sim::SimStorageDeclOp>()) {
+      // A reused HDL supply is an electrical root. Corruption rules for
+      // ordinary functional state must leave the supply itself observable.
+      if (implementedSupplies.contains(decl.getId()))
+        continue;
       if (!decl.getHierarchicalName() ||
           decl.getLifetime() == sim::Lifetime::Automatic ||
           !contains(domain, *decl.getHierarchicalName()) ||
@@ -2614,8 +2695,8 @@ struct Lowering {
             return condition.normal(b, loc, ctx, false);
           },
           [&](OpBuilder &b, Location loc, Value ctx, FlatSymbolRefAttr ref) {
-            return load(b, loc,
-                        handle(b, loc, ctx, supplies.lookup(ref.getValue())));
+            return readSupplyStorage(b, loc, ctx,
+                                     supplies.lookup(ref.getValue()));
           },
           [&](FlatSymbolRefAttr ref) {
             return SmallVector<Descriptor>{supplies.lookup(ref.getValue())};
@@ -2711,9 +2792,11 @@ struct Lowering {
         watch(supply);
     cf::BranchOp::create(builder, loc, loop);
     builder.setInsertionPointToEnd(loop);
-    if (condition.input)
-      store(builder, loc, handle(builder, loc, context, condition.power),
-            condition.drivenSupply(builder, loc, context));
+    if (condition.input) {
+      Value output = handle(builder, loc, context, condition.power);
+      Value value = condition.drivenSupply(builder, loc, context);
+      storeSupplyStorage(builder, loc, output, condition.power, value);
+    }
     Value on = condition.normal(builder, loc, context, !exact);
     // Exact retention policy snapshots publish restored values before this
     // aggregate NORMAL readiness can reactivate level-sensitive consumers.
@@ -2817,6 +2900,8 @@ struct ElaborateUPFPass
         getOperation().getOps<upf::UPFSupplyOp>());
     SmallVector<upf::UPFSupplySetOp> sets(
         getOperation().getOps<upf::UPFSupplySetOp>());
+    SmallVector<upf::UPFHDLSupplyInputOp> hdlSupplyInputs(
+        getOperation().getOps<upf::UPFHDLSupplyInputOp>());
     SmallVector<upf::UPFStateGroupOp> groups(
         getOperation().getOps<upf::UPFStateGroupOp>());
     SmallVector<upf::UPFReplayOp> replays(
@@ -2842,8 +2927,8 @@ struct ElaborateUPFPass
                       upf::UPFPortBindingOp, upf::UPFPortValueOp>(op);
     });
     if (domains.empty() && composites.empty() && supplies.empty() &&
-        sets.empty() && groups.empty() && replays.empty() &&
-        equivalences.empty() && hierarchies.empty() &&
+        sets.empty() && hdlSupplyInputs.empty() && groups.empty() &&
+        replays.empty() && equivalences.empty() && hierarchies.empty() &&
         retentionElements.empty() && modelAttributes.empty() &&
         designAttributes.empty() && portAttributes.empty() &&
         contexts.empty() && !accesses) {
@@ -2884,7 +2969,8 @@ struct ElaborateUPFPass
     Lowering lowering(*designs.begin(), preserve, portSupplies);
     if (failed(lowering.validateSupplySetControls(sets)) ||
         failed(lowering.driveUndrivenPorts(domains)) ||
-        failed(lowering.prepareSupplies(supplies))) {
+        failed(lowering.prepareSupplies(supplies)) ||
+        failed(lowering.driveHDLSupplyInputs(hdlSupplyInputs))) {
       signalPassFailure();
       return;
     }
@@ -3060,6 +3146,8 @@ struct ElaborateUPFPass
     }
     for (auto catalog : transitions)
       catalog.erase();
+    for (auto input : hdlSupplyInputs)
+      input.erase();
     for (auto set : sets)
       set.erase();
     for (auto equivalence : equivalences)

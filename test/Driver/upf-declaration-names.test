@@ -4,7 +4,7 @@
 // RUN: talos-opt %t.mlir | talos-opt | FileCheck %s --check-prefix=IR
 // IEEE 1801-2018 5.3.3.2/5.5: constructors share their creation scope's
 // namespace with HDL objects. 8.3.4 requires appropriate types and linkage
-// when reusing implemented HDL supplies; that reuse is not implemented here.
+// when reusing implemented HDL supplies (upf.txt:19661-19668).
 // Preserve the supply port/net exception (10.3.2.2.3) and distinct domain
 // strategy namespace (10.6.1.1). Rejected declarations reserve no names,
 // create no switch/implicit handles, and restore the command's execution scope.
@@ -12,6 +12,7 @@
 // IR-DAG: upf.supply {{.*}}names ["/top/Pair", "/top/Pair@upfSupplyPortT"]
 // IR-DAG: upf.supply {{.*}}names ["/top/Pair@upfSupplyNetT"]
 // IR-DAG: upf.supply {{.*}}"/top/SwitchFirst/vout"
+// IR-DAG: upf.supply {{.*}}hdl_object = "top.hdl_supply"
 // IR-DAG: upf.domain @top.SwitchOwner
 // IR-DAG: upf.domain @top.child.ScopedDomain
 
@@ -40,13 +41,17 @@ create_power_domain OtherOwner -elements {}
 create_power_domain ScopeOwner -elements {}
 foreach net {N G OUT OTHER_OUT} {create_supply_net $net}
 set switch_options {-domain SwitchOwner -input_supply_port {vin N} -output_supply_port {vout OUT} -control_port {en clk} -on_state {ON vin en}}
-# Include non-signal HDL declarations, input ports and implemented supply types.
-foreach name {clk pin dut K T f hdl_supply} {
+# Reject unrelated HDL declarations, including non-signals and input ports.
+foreach name {clk pin dut K T f} {
     expect_error [list create_supply_net $name] {*name conflicts*}
     expect_error [list create_supply_port $name] {*name conflicts*}
     expect_error [list create_power_domain $name -elements dut] {*name conflicts*}
     expect_error [list create_power_switch $name {*}$switch_options] {*name conflicts*}
 }
+# An implemented HDL supply variable may be reused by its matching supply net.
+create_supply_net hdl_supply
+expect_error {create_power_domain hdl_supply -elements dut} {*name conflicts*}
+expect_error [list create_power_switch hdl_supply {*}$switch_options] {*name conflicts*}
 create_supply_net NetFirst
 create_supply_port PortFirst
 create_power_domain DomainFirst -elements {}

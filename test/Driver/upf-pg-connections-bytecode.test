@@ -1,0 +1,4 @@
+# REQUIRES: upf
+# RUN: %split-file %S/upf-pg-connections.test %t
+# RUN: %talos --top=top --upf %t/design.upf -O0 --execution-tier=bytecode %t/design.sv -o %t/pg
+# RUN: %t/pg | FileCheck %S/upf-pg-connections.test --match-full-lines

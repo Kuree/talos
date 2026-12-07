@@ -1,7 +1,7 @@
 // CLAUSE: connect_supply_set
 // REQUIRES: upf
-// XFAIL: *
-// UPF execution failed: invalid command name "connect_supply_set"; the command is not implemented.
+// SINCE: 0.3.0
+// IEEE 1801-2018 6.15 (upf.txt:6400-6412,6428-6432) binds the specified port roles.
 // Pins: -connect ties each function of a set to the supply pins of that pg_type in the listed instance (IEEE 1801-2018 6.15).
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --upf %S/Inputs/6.15/design.upf -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %t.exe

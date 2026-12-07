@@ -101,6 +101,9 @@ bool DesignAttributes::hasMacros() const {
                       [&](const auto &entry) { return leaf(entry.first); });
 }
 bool DesignAttributes::hasPortAttributes() const { return !ports->empty(); }
+StringAttr DesignAttributes::pgType(StringRef path) const {
+  return ports->pgType(path);
+}
 bool DesignAttributes::insideLeaf(StringRef path, StringRef context,
                                   bool includeSelf, bool hardOnly) {
   auto key = std::tuple{path.str(), context.str(), includeSelf, hardOnly};

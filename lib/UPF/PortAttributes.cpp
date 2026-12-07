@@ -1,4 +1,5 @@
 #include "PortAttributes.h"
+#include "HDLSupplyType.h"
 #ifdef TALOS_ENABLE_UPF
 #include "DesignAttributes.h"
 #include "talos/Dialect/Slang/SlangOps.h"
@@ -131,6 +132,16 @@ PortAttributes::add(Delta &delta, const Key &key, StringRef name, Source source,
     report("port attribute window or work limit exceeded");
     return failure();
   }
+  if (name == "UPF_pg_type") {
+    const Port &port = ports.at(key);
+    // IEEE 1801-2018 6.48 (upf.txt:11101-11105) defines PG type for a
+    // whole supply port. Unlike logic attributes it has no bitwise role.
+    if (!port.supply || source.low != 0 ||
+        source.width != (port.width ? port.width : 1)) {
+      report("UPF_pg_type requires a whole supply_net_type port");
+      return failure();
+    }
+  }
   auto [found, inserted] = delta[key].try_emplace(name.str());
   auto &sources = found->second;
   if (inserted)
@@ -166,6 +177,8 @@ LogicalResult PortAttributes::initialize() {
     if (auto path = definition.getHierarchicalName())
       models.emplace(path->str(), definition.getName()->str());
   });
+  SymbolTableCollection symbols;
+  auto hdlSupplyType = findUPFSupplyTypedef(module);
   module.walk([&](slangir::PortSymbolOp declaration) {
     auto instance = declaration->getParentOfType<slangir::InstanceSymbolOp>();
     auto model = instance
@@ -190,10 +203,12 @@ LogicalResult PortAttributes::initialize() {
     if (!direction || direction.getInt() < 0 || direction.getInt() > 2)
       width = 0;
     auto owner = active ? queries.parent(path) : model.str();
+    bool supply =
+        isHDLSupplyObject(module, declaration, hdlSupplyType, symbols);
     if (ports
             .emplace(key, Port{key, owner, encodedDeclarationName(name),
                                model.str(), declaration, width,
-                               direction ? direction.getInt() : -1})
+                               direction ? direction.getInt() : -1, supply})
             .second)
       modelPorts[model.str()].push_back(key);
   });
@@ -271,7 +286,7 @@ int PortAttributes::set(
         value.size() > 65536 || !charge(1 + name.size() + value.size()))
       return fail("port attribute name/value or 1048576 work limit exceeded");
     if (upf::isPortAttributeName(name) && name != "UPF_driver_supply" &&
-        name != "UPF_receiver_supply")
+        name != "UPF_receiver_supply" && name != "UPF_pg_type")
       return fail("port attribute consumer is not implemented: " + name);
     Attribute proposed = StringAttr::get(module->getContext(), value);
     if (!upf::isValidPortAttributeValue(name, proposed))
@@ -305,17 +320,19 @@ int PortAttributes::set(
         return TCL_ERROR;
       continue;
     }
-    if (!llvm::is_contained(
-            ArrayRef<StringRef>{"-model", "-elements", "-exclude_elements",
-                                "-ports", "-exclude_ports", "-applies_to",
-                                "-driver_supply", "-receiver_supply"},
-            option))
+    if (!llvm::is_contained(ArrayRef<StringRef>{"-model", "-elements",
+                                                "-exclude_elements", "-ports",
+                                                "-exclude_ports", "-applies_to",
+                                                "-driver_supply",
+                                                "-receiver_supply", "-pg_type"},
+                            option))
       return fail("unsupported set_port_attributes option: " + option);
     if (++i == objc)
       return fail("missing value for " + option);
     if (!options.emplace(option.str(), objv[i]).second)
       return fail("duplicate UPF option " + option);
-    if (option == "-driver_supply" || option == "-receiver_supply")
+    if (option == "-driver_supply" || option == "-receiver_supply" ||
+        option == "-pg_type")
       if (assign(("UPF_" + option.drop_front()).str(), text(objv[i])) != TCL_OK)
         return TCL_ERROR;
   }
@@ -587,6 +604,22 @@ int PortAttributes::set(
   commit(std::move(delta));
   Tcl_ResetResult(interp);
   return TCL_OK;
+}
+StringAttr PortAttributes::pgType(StringRef path) const {
+  auto port = properties.find(Key{{}, path.str()});
+  if (port == properties.end())
+    return {};
+  auto found = port->second.find("UPF_pg_type");
+  if (found == port->second.end())
+    return {};
+  // Whole-port validation and the overlap check in add() already ensure
+  // all highest-precedence sources agree on this scalar property.
+  auto best = llvm::max_element(found->second,
+                                [](const Source &left, const Source &right) {
+                                  return left.precedence < right.precedence;
+                                });
+  return best == found->second.end() ? StringAttr{}
+                                     : cast<StringAttr>(best->value);
 }
 LogicalResult PortAttributes::emit(OpBuilder &builder) {
   if (exceeded)

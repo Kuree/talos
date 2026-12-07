@@ -1,0 +1,72 @@
+# REQUIRES: upf
+# RUN: %split-file %s %t
+# RUN: not %talos --top=top --upf %t/conflict.upf -emit-talos %t/design.sv -o %t/conflict.mlir 2>&1 | FileCheck %s --check-prefix=CONFLICT
+# RUN: not %talos --top=top --upf %t/logic.upf -emit-talos %t/design.sv -o %t/logic.mlir 2>&1 | FileCheck %s --check-prefix=LOGIC
+# RUN: not %talos --top=top --upf %t/invalid.upf -emit-talos %t/design.sv -o %t/invalid.mlir 2>&1 | FileCheck %s --check-prefix=INVALID
+# RUN: not %talos --top=top --upf %t/attached.upf -emit-talos %t/design.sv -o %t/attached.mlir 2>&1 | FileCheck %s --check-prefix=ATTACHED
+# RUN: not %talos --top=top --upf %t/output.upf -emit-talos %t/design.sv -o %t/output.mlir 2>&1 | FileCheck %s --check-prefix=OUTPUT
+# RUN: not %talos --top=top --upf %t/descendant.upf -emit-talos %t/design.sv -o %t/descendant.mlir 2>&1 | FileCheck %s --check-prefix=SCOPE
+# RUN: not %talos --top=top --upf %t/handle.upf -emit-talos %t/design.sv -o %t/handle.mlir 2>&1 | FileCheck %s --check-prefix=HANDLE
+
+# IEEE 1801-2018 6.15 and 6.48 (upf.txt:6463-6469,11101-11105): a PG
+# type applies to a supply port, and one input may share only one root.
+# CONFLICT: supply port side is already connected: top.dut.vp
+# LOGIC: UPF_pg_type requires a whole supply_net_type port
+# INVALID: invalid PG port type: vendor_role
+# ATTACHED: UPF supply input already has an HDL connection: top.attached.vp
+# OUTPUT: connect_supply_set requires a variable input supply port: top.output_pin.vp
+# SCOPE: connect_supply_set element must be a descendant instance: /top/attached
+# HANDLE: connect_supply_set requires a named supply set; handle extent selection is not implemented
+
+#--- design.sv
+module cell_model(
+  (* UPF_pg_type = "primary_power" *) input var UPF::supply_net_type vp,
+  input logic logic_port
+);
+endmodule
+module output_model(
+  (* UPF_pg_type = "primary_power" *) output var UPF::supply_net_type vp
+);
+endmodule
+module top;
+  UPF::supply_net_type source;
+  output_model output_pin();
+  cell_model dut();
+  cell_model attached(.vp(source));
+  initial $finish;
+endmodule
+
+#--- conflict.upf
+create_supply_net FIRST
+create_supply_net SECOND
+create_supply_set FIRST_SET -function {power FIRST}
+create_supply_set SECOND_SET -function {power SECOND}
+connect_supply_set FIRST_SET -elements dut -connect {power primary_power}
+connect_supply_set SECOND_SET -elements dut -connect {power primary_power}
+
+#--- logic.upf
+set_port_attributes -ports dut/logic_port -pg_type primary_power
+
+#--- invalid.upf
+create_supply_net VDD
+create_supply_set CORE -function {power VDD}
+connect_supply_set CORE -elements dut -connect {power vendor_role}
+
+#--- attached.upf
+create_supply_net VDD
+create_supply_set CORE -function {power VDD}
+connect_supply_set CORE -elements attached -connect {power primary_power}
+
+#--- output.upf
+create_supply_net VDD
+create_supply_set CORE -function {power VDD}
+connect_supply_set CORE -elements output_pin
+
+#--- descendant.upf
+set_scope dut
+create_supply_set LOCAL
+connect_supply_set LOCAL -elements /top/attached
+
+#--- handle.upf
+create_power_domain CORE -elements dut
+connect_supply_set CORE.primary -elements dut

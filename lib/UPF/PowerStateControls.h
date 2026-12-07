@@ -7,7 +7,7 @@
 namespace talos::upf_detail {
 
 struct PowerStateSupplyWrite {
-  uint64_t storage;
+  Descriptor storage;
   int32_t state;
 };
 
