@@ -379,32 +379,52 @@ struct NativeModuleSplitPlan {
 // IR copied per helper per object, independently of LLVM's inlining policy.
 constexpr unsigned kSmallNativeHelperInstructions = 256;
 
-bool isSelfContainedNativeHelper(const llvm::Function &function) {
+// Whether a copy of `function` in another object would behave as the original:
+// a body that names only intrinsics and globals `visible` from every object.
+// Its stack, the memory it reaches through its arguments and the functions it
+// calls are the same wherever the copy runs.
+bool isImportableNativeHelper(
+    const llvm::Function &function,
+    llvm::function_ref<bool(const llvm::GlobalValue &)> visible) {
   if (function.hasFnAttribute(llvm::Attribute::NoInline) ||
-      function.hasComdat() || function.hasSection() ||
-      function.hasPersonalityFn() || function.hasPrefixData() ||
-      function.hasPrologueData())
+      function.isPresplitCoroutine() || function.hasComdat() ||
+      function.hasSection() || function.hasPersonalityFn() ||
+      function.hasPrefixData() || function.hasPrologueData())
     return false;
+  SmallVector<const llvm::Constant *, 8> work;
+  llvm::SmallPtrSet<const llvm::Constant *, 16> seen;
   for (const llvm::BasicBlock &block : function) {
     if (block.hasAddressTaken())
       return false;
     for (const llvm::Instruction &instruction : block) {
-      if (instruction.mayReadOrWriteMemory())
-        return false;
-      const auto *call = dyn_cast<llvm::CallBase>(&instruction);
-      const llvm::Function *intrinsic =
-          call ? call->getCalledFunction() : nullptr;
-      if (call && (!intrinsic || !intrinsic->isIntrinsic() ||
-                   !intrinsic->isSpeculatable()))
-        return false;
-      for (const llvm::Use &operand : instruction.operands()) {
-        if (intrinsic && call->isCallee(&operand))
-          continue;
-        if (const auto *constant = dyn_cast<llvm::Constant>(operand.get()))
-          if (constant->needsRelocation())
-            return false;
+      if (const auto *call = dyn_cast<llvm::CallBase>(&instruction)) {
+        // The coroutine passes rewrite a function around these intrinsics.
+        const llvm::Function *callee = call->getCalledFunction();
+        if (call->isInlineAsm() ||
+            (callee && callee->getName().starts_with("llvm.coro.")))
+          return false;
       }
+      for (const llvm::Value *operand : instruction.operands())
+        if (const auto *constant = dyn_cast<llvm::Constant>(operand))
+          if (seen.insert(constant).second)
+            work.push_back(constant);
     }
+  }
+  while (!work.empty()) {
+    const llvm::Constant *constant = work.pop_back_val();
+    if (const auto *global = dyn_cast<llvm::GlobalValue>(constant)) {
+      const auto *callee = dyn_cast<llvm::Function>(global);
+      if (!(callee && callee->isIntrinsic()) && !visible(*global))
+        return false;
+      continue;
+    }
+    if (isa<llvm::BlockAddress, llvm::DSOLocalEquivalent, llvm::NoCFIValue>(
+            constant))
+      return false;
+    for (const llvm::Value *operand : constant->operands())
+      if (const auto *nested = dyn_cast<llvm::Constant>(operand))
+        if (seen.insert(nested).second)
+          work.push_back(nested);
   }
   return true;
 }
@@ -616,36 +636,6 @@ planNativeModuleSplit(llvm::Module &module, const NativePartitionPlan &plan,
     }
   }
 
-  llvm::DenseMap<unsigned, SmallVector<const llvm::Function *>> helperImports;
-  if (optimizePartitions && module.getModuleInlineAsm().empty()) {
-    // Record uses before promotion or extraction. Eligible definitions have
-    // no external identity and every reference to them is a direct call.
-    for (const llvm::Function &helper : module) {
-      if (helper.isDeclaration() || !helper.hasLocalLinkage() ||
-          !ownerByValue.contains(&helper) || helper.isUsedByMetadata() ||
-          functionSizes.lookup(&helper) > kSmallNativeHelperInstructions)
-        continue;
-      unsigned owner = assignments.lookup(&helper);
-      llvm::SmallDenseSet<unsigned, 4> callerGroups;
-      bool directCallsOnly = true;
-      for (const llvm::Use &use : helper.uses()) {
-        const auto *call = dyn_cast<llvm::CallBase>(use.getUser());
-        if (!call || !call->isCallee(&use)) {
-          directCallsOnly = false;
-          break;
-        }
-        auto caller = assignments.find(call->getFunction());
-        if (caller != assignments.end() && caller->second != owner &&
-            (!thinLTO || nativeObjectGroups.contains(caller->second)))
-          callerGroups.insert(caller->second);
-      }
-      if (directCallsOnly && !callerGroups.empty() &&
-          isSelfContainedNativeHelper(helper))
-        for (unsigned group : callerGroups)
-          helperImports[group].push_back(&helper);
-    }
-  }
-
   // Physical balancing can cut any semantic owner boundary. Promote a local
   // definition when another object must name it. A closed reader often has
   // thousands of frame descriptors and helpers used only in their own shard.
@@ -687,6 +677,40 @@ planNativeModuleSplit(llvm::Module &module, const NativePartitionPlan &plan,
              [](const llvm::GlobalValue *lhs, const llvm::GlobalValue *rhs) {
                return lhs->getName() < rhs->getName();
              });
+  // Import a small helper into each other object that calls it, so its callers
+  // can inline it wherever balancing put it. An eligible helper had no external
+  // identity and its copy names only globals already promoted. The copy only
+  // gives the optimizer a body: the helper keeps its one address, which any
+  // other reference still names.
+  llvm::DenseMap<unsigned, SmallVector<const llvm::Function *>> helperImports;
+  if (optimizePartitions && module.getModuleInlineAsm().empty()) {
+    llvm::DenseSet<const llvm::GlobalValue *> promoted(
+        localDefinitions.begin(), localDefinitions.end());
+    auto visible = [&](const llvm::GlobalValue &global) {
+      return !global.hasLocalLinkage() || promoted.contains(&global);
+    };
+    for (const llvm::Function &helper : module) {
+      if (helper.isDeclaration() || !helper.hasLocalLinkage() ||
+          !promoted.contains(&helper) || !ownerByValue.contains(&helper) ||
+          helper.isUsedByMetadata() ||
+          functionSizes.lookup(&helper) > kSmallNativeHelperInstructions)
+        continue;
+      unsigned owner = assignments.lookup(&helper);
+      llvm::SmallDenseSet<unsigned, 4> callerGroups;
+      for (const llvm::Use &use : helper.uses()) {
+        const auto *call = dyn_cast<llvm::CallBase>(use.getUser());
+        if (!call || !call->isCallee(&use))
+          continue;
+        auto caller = assignments.find(call->getFunction());
+        if (caller != assignments.end() && caller->second != owner &&
+            (!thinLTO || nativeObjectGroups.contains(caller->second)))
+          callerGroups.insert(caller->second);
+      }
+      if (!callerGroups.empty() && isImportableNativeHelper(helper, visible))
+        for (unsigned group : callerGroups)
+          helperImports[group].push_back(&helper);
+    }
+  }
   for (llvm::GlobalValue *value : localDefinitions) {
     std::string originalName = value->getName().str();
     if (!value->hasLocalLinkage())
@@ -734,14 +758,14 @@ public:
     auto *global = dyn_cast<llvm::GlobalValue>(value);
     if (!global || global->getParent() == &partition)
       return global;
-    // An imported body can reference an intrinsic declaration in an already
-    // extracted partition instead of the original module's declaration.
-    if (auto *function = dyn_cast<llvm::Function>(global);
-        function && function->isIntrinsic())
-      if (llvm::Function *local = partition.getFunction(global->getName())) {
-        mapping[global] = local;
-        return local;
-      }
+    // An imported body in an already extracted partition names that
+    // partition's declarations instead of the original module's globals.
+    // Every global keeps one name across partitions, so the name finds this
+    // partition's declaration or definition of the same global.
+    if (llvm::GlobalValue *local = partition.getNamedValue(global->getName())) {
+      mapping[global] = local;
+      return local;
+    }
     llvm::GlobalValue *declaration;
     if (global->getValueType()->isFunctionTy()) {
       llvm::Function *function = llvm::Function::Create(
