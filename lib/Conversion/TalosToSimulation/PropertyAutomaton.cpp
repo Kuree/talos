@@ -482,36 +482,59 @@ private:
     return fail;
   }
 
-  /// `formula` once the asynchronous abort condition `atom` is true between
-  /// ticks. It reaches the aborts that have started; a Trigger's consequent and
-  /// the operand of Next or Call have not.
-  int fire(int formula, int atom) {
+  /// Apply every active asynchronous condition to one Preponed sample
+  /// (IEEE 1800-2023 16.12.14, LRM 29696–29710 and 29746–29764).
+  /// Check the enclosing abort before deciding its operand. A trigger's
+  /// consequent and a nexttime operand have not started yet.
+  int fire(int formula, const Valuation &letter) {
     Formula f = formulas[formula];
     switch (f.kind) {
     case FK::And: {
       SmallVector<int> parts;
       for (int operand : f.operands)
-        parts.push_back(fire(operand, atom));
+        parts.push_back(fire(operand, letter));
       return fAnd(parts);
     }
     case FK::Or: {
       SmallVector<int> parts;
       for (int operand : f.operands)
-        parts.push_back(fire(operand, atom));
+        parts.push_back(fire(operand, letter));
       return fOr(parts);
     }
     case FK::Not:
-      return fNot(fire(f.a, atom));
+      return fNot(fire(f.a, letter));
     case FK::Abort: {
-      if (f.a == atom && (f.c & 2) != 0)
+      if ((f.c & 2) != 0 && letter[f.a])
         return (f.c & 1) != 0 ? vacuous : fail;
-      int inner = fire(f.b, atom);
+      int inner = fire(f.b, letter);
       if (inner == pass || inner == vacuous || inner == fail)
         return inner;
       return intern({FK::Abort, f.a, inner, f.c});
     }
     default:
       return formula;
+    }
+  }
+
+  void collectActiveAbortAtoms(int formula, llvm::DenseSet<int> &seen,
+                               SmallVectorImpl<int> &active) {
+    const Formula &state = formulas[formula];
+    switch (state.kind) {
+    case FK::And:
+    case FK::Or:
+      for (int operand : state.operands)
+        collectActiveAbortAtoms(operand, seen, active);
+      break;
+    case FK::Not:
+      collectActiveAbortAtoms(state.a, seen, active);
+      break;
+    case FK::Abort:
+      if ((state.c & 2) != 0 && seen.insert(state.a).second)
+        active.push_back(state.a);
+      collectActiveAbortAtoms(state.b, seen, active);
+      break;
+    default:
+      break;
     }
   }
 
@@ -1109,8 +1132,7 @@ FailureOr<PropertyAutomaton> Compiler::compile(Operation *property) {
   if (stateIds.empty())
     return reject(property, "property has a constant result");
 
-  for (int atom : asyncAtoms)
-    result.asyncAborts.push_back({atoms[atom], {}});
+  result.asyncAtoms = asyncAtoms;
 
   size_t processed = 0;
   while (processed != pending.size()) {
@@ -1123,26 +1145,38 @@ FailureOr<PropertyAutomaton> Compiler::compile(Operation *property) {
     llvm::sort(stateAtoms);
     if (stateAtoms.size() > kMaxAtomsPerState)
       return reject(property, "property automaton exceeds its Boolean limit");
-    Valuation letter(atoms.size(), false);
-    auto expand = [&](auto &&self, size_t depth) -> int {
-      if (depth == stateAtoms.size())
-        return internNode(-1, targetOf(step(formula, letter)), 0);
-      letter[stateAtoms[depth]] = false;
-      int whenFalse = self(self, depth + 1);
-      letter[stateAtoms[depth]] = true;
-      int whenTrue = self(self, depth + 1);
-      return whenFalse == whenTrue
-                 ? whenFalse
-                 : internNode(stateAtoms[depth], whenFalse, whenTrue);
-    };
-    int root = expand(expand, 0);
+    auto buildDecisions =
+        [&](ArrayRef<int> inputs,
+            llvm::function_ref<int(const Valuation &)> transition) {
+          Valuation letter(atoms.size(), false);
+          auto expand = [&](auto &&self, size_t depth) -> int {
+            if (depth == inputs.size())
+              return internNode(-1, targetOf(transition(letter)), 0);
+            int atom = inputs[depth];
+            letter[atom] = false;
+            int whenFalse = self(self, depth + 1);
+            letter[atom] = true;
+            int whenTrue = self(self, depth + 1);
+            return whenFalse == whenTrue
+                       ? whenFalse
+                       : internNode(atom, whenFalse, whenTrue);
+          };
+          return expand(expand, 0);
+        };
+    int root = buildDecisions(stateAtoms, [&](const Valuation &letter) {
+      return step(formula, letter);
+    });
+    SmallVector<int> activeAborts;
+    seen.clear();
+    collectActiveAbortAtoms(formula, seen, activeAborts);
+    llvm::sort(activeAborts);
+    int abortRoot = -1;
+    if (!activeAborts.empty())
+      abortRoot = buildDecisions(activeAborts, [&](const Valuation &letter) {
+        return fire(formula, letter);
+      });
     llvm::DenseSet<int> calls;
-    result.states.push_back({root, passesAtEnd(formula, calls)});
-    for (auto [atom, abort] : llvm::zip_equal(asyncAtoms, result.asyncAborts)) {
-      int fired = fire(formula, atom);
-      abort.targets.push_back(fired == formula ? PropertyAutomaton::kNoAbort
-                                               : targetOf(fired));
-    }
+    result.states.push_back({root, abortRoot, passesAtEnd(formula, calls)});
     if (invalid)
       return failure();
   }
@@ -1291,6 +1325,8 @@ static bool needsAutomatonAtRoot(Operation *operation,
   // IEEE 1800-2023 16.9.2 (LRM 25983–26032) measures concatenation in
   // clock ticks. Try the bounded builder first; its horizon accounts for
   // the operand lengths as well as the delays between operands.
+  if (auto abort = dyn_cast<semantic::SVAbortAssertionExprOp>(operation))
+    return hasNestedTemporal(getChildren(abort).back(), active);
   Operation *sequence = operation;
   if (isa<semantic::SVStrongWeakAssertionExprOp>(operation))
     sequence = getChildren(operation).front();

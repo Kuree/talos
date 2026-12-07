@@ -8733,35 +8733,45 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                                              "automaton_fail", {},
                                              automatonFailsAtEnd)))
       return failure();
-    // IEEE 1800-2023 16.12.14: an asynchronous abort condition acts "at the
-    // granularity of the simulation time step" with its sampled value. Like a
-    // disable, each gets an actor that wakes when the condition becomes true and
-    // moves the attempts that depend on it. The clocked step below covers an
-    // attempt that begins with the condition already true.
-    for (auto [abortIndex, abortPlan] : llvm::enumerate(automaton->asyncAborts)) {
-      Operation *condition = abortPlan.condition;
-      Location at = getSemanticLocation(condition);
+    Value abortActivation;
+    auto hasLiveAttempts = [](OpBuilder &atBuilder, Location at, Value passes,
+                              Value fails) -> Value {
+      Value combined = arith::OrIOp::create(atBuilder, at, passes, fails);
+      Value empty = arith::ConstantIntOp::create(atBuilder, at, 0, 64);
+      return arith::CmpIOp::create(atBuilder, at, arith::CmpIPredicate::ne,
+                                   combined, empty);
+    };
+    // Evaluate all asynchronous conditions against the same Preponed sample
+    // before changing any live attempt (LRM 29708–29710, 29746–29764).
+    if (!automaton->asyncAtoms.empty()) {
+      Location at =
+          getSemanticLocation(automaton->atoms[automaton->asyncAtoms.front()]);
       Value context = function.getBody().front().getArgument(0);
       Value preponedEvent = createPreponedSnapshotEvent(builder, at, context);
-      FailureOr<Value> observer = bindObserver(
-          condition, preponedEvent, /*includeStaticDependencies=*/false);
-      auto binding =
-          succeeded(observer)
-              ? (*observer).getDefiningOp<sim::SimObserverBindOp>()
-              : sim::SimObserverBindOp{};
-      if (!binding)
-        return emitError(at)
-                   << "asynchronous property abort expression has no observer; "
-                      "its operands are not executable",
-               failure();
-      for (Value capture : binding.getValues())
-        if (isa<sim::RefType>(capture.getType()) &&
-            !isStaticallyAllocatedOverrideTarget(capture))
-          return emitError(at) << "asynchronous property abort cannot observe an "
-                                  "automatic variable",
+      SmallVector<sim::SimObserverBindOp> bindings;
+      for (int atom : automaton->asyncAtoms) {
+        Operation *condition = automaton->atoms[atom];
+        FailureOr<Value> observer = bindObserver(
+            condition, preponedEvent, /*includeStaticDependencies=*/false);
+        auto binding = succeeded(observer)
+                           ? observer->getDefiningOp<sim::SimObserverBindOp>()
+                           : sim::SimObserverBindOp{};
+        if (!binding)
+          return emitError(getSemanticLocation(condition))
+                     << "asynchronous property abort expression has no "
+                        "observer",
                  failure();
-      appendObserverRequest(function, concurrentAbortObserverRequestAttrName,
-                            binding.getEvaluatorAttr());
+        for (Value capture : binding.getValues())
+          if (isa<sim::RefType>(capture.getType()) &&
+              !isStaticallyAllocatedOverrideTarget(capture))
+            return emitError(getSemanticLocation(condition))
+                       << "asynchronous property abort cannot observe an "
+                          "automatic variable",
+                   failure();
+        appendObserverRequest(function, concurrentAbortObserverRequestAttrName,
+                              binding.getEvaluatorAttr());
+        bindings.push_back(binding);
+      }
 
       SmallVector<Value> captures{context};
       DenseMap<Value, unsigned> captureIndices;
@@ -8773,11 +8783,23 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
           captures.push_back(value);
         return entry->second;
       };
-      SmallVector<unsigned> observerIndices, countIndices;
-      for (Value value : binding.getValues())
-        observerIndices.push_back(capture(value));
+      SmallVector<SmallVector<unsigned>> observerIndices;
+      for (auto binding : bindings) {
+        auto &indices = observerIndices.emplace_back();
+        for (Value value : binding.getValues())
+          indices.push_back(capture(value));
+      }
+      std::optional<unsigned> activationIndex;
+      if (bindings.size() > 1) {
+        abortActivation = sim::SimEventCreateOp::create(
+            builder, at, sim::EventType::get(function.getContext()));
+        activationIndex = capture(abortActivation);
+      }
+      SmallVector<unsigned> countIndices, nextCountIndices;
       for (Value count : automatonCounts)
         countIndices.push_back(capture(count));
+      for (Value count : automatonNextCounts)
+        nextCountIndices.push_back(capture(count));
       unsigned passAtEndIndex = capture(automatonPassesAtEnd);
       unsigned failAtEndIndex = capture(automatonFailsAtEnd);
       for (const std::optional<ReportCallback> *report :
@@ -8819,8 +8841,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
           parentHierarchy = declaration.getHierarchicalName().str();
           break;
         }
-      std::string suffix =
-          (".$property_abort." + Twine(node) + "." + Twine(abortIndex)).str();
+      std::string suffix = (".$property_abort." + Twine(node)).str();
       std::string hierarchy = parentHierarchy + suffix;
       uint64_t actorID =
           stableCodeUnitID((function.getSymName() + suffix + ".identity").str());
@@ -8866,33 +8887,66 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       actor.getBody().push_back(current);
       OpBuilder actorBuilder = OpBuilder::atBlockEnd(&entry);
       cf::BranchOp::create(actorBuilder, at, waitAbort);
-      actorBuilder.setInsertionPointToEnd(waitAbort);
-      SmallVector<Value> reboundValues;
-      for (unsigned index : observerIndices)
-        reboundValues.push_back(entry.getArgument(index));
-      auto reboundObserver = sim::SimObserverBindOp::create(
-          actorBuilder, at, binding.getResult().getType(),
-          binding.getEvaluatorAttr(), reboundValues,
-          binding.getCaptureCountAttr());
-      Value initialFalse = arith::ConstantOp::create(
-          actorBuilder, at, actorBuilder.getI1Type(),
-          actorBuilder.getBoolAttr(false));
-      SmallVector<Value> observed{reboundObserver.getResult(), initialFalse};
-      auto abortWait = sim::SimSuspendObserveOp::create(
-          actorBuilder, at, observed, 0,
-          ArrayRef<int32_t>{static_cast<int32_t>(sim::EdgeKind::Posedge)},
-          ArrayRef<int32_t>{-1}, schedule::ContinuationSiteAttr{},
-          sim::EventRegionAttr::get(function.getContext(),
-                                    sim::EventRegion::Reactive),
-          current);
-      ::talos::schedule::set<::talos::schedule::Field::ConcurrentAbortLevelTrue>(
-          abortWait, builder.getUnitAttr());
-
       auto newBlock = [&]() {
         Block *block = new Block;
         actor.getBody().push_back(block);
         return block;
       };
+      auto actorHasLiveAttempts = [&]() -> Value {
+        Value pendingPasses = sim::SimRefLoadOp::create(
+            actorBuilder, at, stateType, entry.getArgument(passAtEndIndex));
+        Value pendingFails = sim::SimRefLoadOp::create(
+            actorBuilder, at, stateType, entry.getArgument(failAtEndIndex));
+        return hasLiveAttempts(actorBuilder, at, pendingPasses, pendingFails);
+      };
+      actorBuilder.setInsertionPointToEnd(waitAbort);
+      auto resumeRegion = sim::EventRegionAttr::get(function.getContext(),
+                                                    sim::EventRegion::Reactive);
+      if (activationIndex) {
+        // Idle monitors wait for a clock to start an attempt. Only a live
+        // monitor subscribes to the shared Preponed snapshot (LRM 29708–29710).
+        Block *waitStart = newBlock();
+        Block *waitSnapshot = newBlock();
+        Value live = actorHasLiveAttempts();
+        cf::CondBranchOp::create(actorBuilder, at, live, waitSnapshot,
+                                 waitStart);
+        actorBuilder.setInsertionPointToEnd(waitStart);
+        sim::SimSuspendEventOp::create(
+            actorBuilder, at, entry.getArgument(*activationIndex), ValueRange{},
+            schedule::ContinuationSiteAttr{}, resumeRegion, current);
+        actorBuilder.setInsertionPointToEnd(waitSnapshot);
+      }
+
+      auto binding = bindings.front();
+      SmallVector<Value> reboundValues;
+      for (unsigned index : observerIndices.front())
+        reboundValues.push_back(entry.getArgument(index));
+      auto rebound = sim::SimObserverBindOp::create(
+          actorBuilder, at, binding.getResult().getType(),
+          binding.getEvaluatorAttr(), reboundValues,
+          binding.getCaptureCountAttr());
+      if (bindings.size() > 1) {
+        // Register the snapshot dependency even when this is the only
+        // assertion in the design. Resume on every live publication so the
+        // decision tree uses all predicates from that same sample.
+        ::talos::schedule::set<observerEventPrimaryAttrName>(
+            rebound, actorBuilder.getUnitAttr());
+      }
+      Value initialFalse = arith::ConstantIntOp::create(actorBuilder, at, 0, 1);
+      SmallVector<Value> observed{rebound.getResult(), initialFalse};
+      auto abortWait = sim::SimSuspendObserveOp::create(
+          actorBuilder, at, observed, 0,
+          ArrayRef<int32_t>{static_cast<int32_t>(sim::EdgeKind::Posedge)},
+          ArrayRef<int32_t>{-1}, schedule::ContinuationSiteAttr{}, resumeRegion,
+          current);
+      if (bindings.size() == 1) {
+        // One condition can retain the level-true observer and skip false
+        // samples without waking the monitor.
+        ::talos::schedule::set<
+            ::talos::schedule::Field::ConcurrentAbortLevelTrue>(
+            abortWait, actorBuilder.getUnitAttr());
+      }
+
       auto integerIn = [&](int64_t value) -> Value {
         return arith::ConstantOp::create(actorBuilder, at, stateType,
                                          actorBuilder.getI64IntegerAttr(value));
@@ -8900,92 +8954,157 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       auto loadIn = [&](Value reference) -> Value {
         return sim::SimRefLoadOp::create(actorBuilder, at, stateType, reference);
       };
-      Value permittedActions;
-      if (actionControlled) {
+      auto storeIn = [&](Value value, Value reference) {
+        sim::SimRefStoreOp::create(actorBuilder, at, value, reference);
+      };
+      auto addIn = [&](Value count, Value target) {
+        storeIn(arith::AddIOp::create(actorBuilder, at, loadIn(target), count),
+                target);
+      };
+
+      actorBuilder.setInsertionPointToEnd(current);
+      if (activationIndex) {
+        // A previously live attempt can finish in Observed before this wake.
+        Block *evaluate = newBlock();
+        Value live = actorHasLiveAttempts();
+        cf::CondBranchOp::create(actorBuilder, at, live, evaluate, waitAbort);
+        current = evaluate;
         actorBuilder.setInsertionPointToEnd(current);
-        permittedActions = sim::SimAssertionActionStateOp::create(
+      }
+      DenseMap<int, Value> sampledConditions;
+      for (auto [atom, binding, indices] :
+           llvm::zip_equal(automaton->asyncAtoms, bindings, observerIndices)) {
+        if (bindings.size() == 1) {
+          sampledConditions[atom] = arith::ConstantOp::create(
+              actorBuilder, at, actorBuilder.getI1Type(),
+              actorBuilder.getBoolAttr(true));
+          continue;
+        }
+        SmallVector<Value> args{entry.getArgument(0)};
+        for (unsigned index :
+             ArrayRef<unsigned>(indices).take_front(binding.getCaptureCount()))
+          args.push_back(entry.getArgument(index));
+        sampledConditions[atom] =
+            sim::SimCallOp::create(
+                actorBuilder, at, TypeRange{actorBuilder.getI1Type()},
+                binding.getEvaluatorAttr(), args, ArrayAttr{}, ArrayAttr{})
+                .getResult(0);
+      }
+      for (unsigned index : nextCountIndices)
+        storeIn(integerIn(0), entry.getArgument(index));
+      auto resultSlot = [&]() -> Value {
+        OpBuilder::InsertionGuard guard(actorBuilder);
+        actorBuilder.setInsertionPoint(entry.getTerminator());
+        return sim::SimRefAllocOp::create(
+            actorBuilder, at,
+            sim::RefType::get(function.getContext(), stateType), integerIn(0));
+      };
+      Value passes = resultSlot(), vacuousPasses = resultSlot(),
+            fails = resultSlot();
+      for (Value slot : {passes, vacuousPasses, fails})
+        storeIn(integerIn(0), slot);
+      for (auto [index, state] : llvm::enumerate(automaton->states)) {
+        Value count = loadIn(entry.getArgument(countIndices[index]));
+        if (state.abortRoot < 0) {
+          addIn(count, entry.getArgument(nextCountIndices[index]));
+          continue;
+        }
+        Block *next = newBlock();
+        DenseMap<int, Block *> decisions;
+        auto blockOf = [&](auto &&self, int nodeIndex) -> Block * {
+          auto [found, inserted] = decisions.try_emplace(nodeIndex, nullptr);
+          if (!inserted)
+            return found->second;
+          Block *block = found->second = newBlock();
+          const auto &node = automaton->nodes[nodeIndex];
+          if (node.atom >= 0) {
+            Block *no = self(self, node.whenFalse);
+            Block *yes = self(self, node.whenTrue);
+            actorBuilder.setInsertionPointToEnd(block);
+            cf::CondBranchOp::create(actorBuilder, at,
+                                     sampledConditions.lookup(node.atom), yes,
+                                     ValueRange{}, no, ValueRange{});
+          } else {
+            actorBuilder.setInsertionPointToEnd(block);
+            int target = node.whenFalse;
+            Value result =
+                target >= 0 ? entry.getArgument(nextCountIndices[target])
+                : target == PropertyAutomaton::kPass        ? passes
+                : target == PropertyAutomaton::kVacuousPass ? vacuousPasses
+                                                            : fails;
+            addIn(count, result);
+            cf::BranchOp::create(actorBuilder, at, next);
+          }
+          return block;
+        };
+        Block *branch = blockOf(blockOf, state.abortRoot);
+        actorBuilder.setInsertionPointToEnd(current);
+        Value live = arith::CmpIOp::create(
+            actorBuilder, at, arith::CmpIPredicate::ne, count, integerIn(0));
+        cf::CondBranchOp::create(actorBuilder, at, live, branch, ValueRange{},
+                                 next, ValueRange{});
+        current = next;
+        actorBuilder.setInsertionPointToEnd(current);
+      }
+      for (auto [old, next] : llvm::zip_equal(countIndices, nextCountIndices))
+        storeIn(loadIn(entry.getArgument(next)), entry.getArgument(old));
+      Value actionState;
+      if (actionControlled)
+        actionState = sim::SimAssertionActionStateOp::create(
             actorBuilder, at, actorBuilder.getI32Type(), entry.getArgument(0),
             assertionControlID);
-        sim::mark<sim::metadata::ConcurrentAttemptActionState>(
-            permittedActions.getDefiningOp());
-      }
-      for (auto [state, target] : llvm::enumerate(abortPlan.targets)) {
-        if (target == PropertyAutomaton::kNoAbort)
-          continue;
-        Block *move = newBlock();
+      auto reportAll = [&](Value slot, bool passed, bool vacuous) {
+        std::optional<ReportCallback> &report =
+            passed ? passReport : failReport;
+        if (!report)
+          return;
+        Block *loop = newBlock();
+        Block *body = newBlock();
         Block *next = newBlock();
-        actorBuilder.setInsertionPointToEnd(current);
-        Value slot = entry.getArgument(countIndices[state]);
+        Value remaining = loop->addArgument(stateType, at);
         Value count = loadIn(slot);
-        cf::CondBranchOp::create(
-            actorBuilder, at,
-            arith::CmpIOp::create(actorBuilder, at, arith::CmpIPredicate::ne,
-                                  count, integerIn(0)),
-            move, ValueRange{}, next, ValueRange{});
-        actorBuilder.setInsertionPointToEnd(move);
-        sim::SimRefStoreOp::create(actorBuilder, at, integerIn(0), slot);
-        if (target >= 0) {
-          Value destination = entry.getArgument(countIndices[target]);
-          sim::SimRefStoreOp::create(
-              actorBuilder, at,
-              arith::AddIOp::create(actorBuilder, at, loadIn(destination), count),
-              destination);
-          cf::BranchOp::create(actorBuilder, at, next);
-        } else {
-          bool passed = target != PropertyAutomaton::kFail;
-          bool vacuous = target == PropertyAutomaton::kVacuousPass;
-          std::optional<ReportCallback> &report =
-              passed ? passReport : failReport;
-          if (!report) {
-            cf::BranchOp::create(actorBuilder, at, next);
-          } else {
-            Value permitted = arith::ConstantOp::create(
-                actorBuilder, at, actorBuilder.getI1Type(),
-                actorBuilder.getBoolAttr(true));
-            if (permittedActions) {
-              int32_t mask = passed ? (vacuous ? 2 : 1) : 4;
-              Value selected = arith::AndIOp::create(
-                  actorBuilder, at, permittedActions,
-                  arith::ConstantOp::create(actorBuilder, at,
-                                            actorBuilder.getI32Type(),
-                                            actorBuilder.getI32IntegerAttr(mask)));
-              permitted = arith::CmpIOp::create(
-                  actorBuilder, at, arith::CmpIPredicate::ne, selected,
-                  arith::ConstantOp::create(actorBuilder, at,
-                                            actorBuilder.getI32Type(),
-                                            actorBuilder.getI32IntegerAttr(0)));
-            }
-            Block *loop = newBlock();
-            Block *body = newBlock();
-            loop->addArgument(stateType, at);
-            cf::CondBranchOp::create(actorBuilder, at, permitted, loop,
-                                     ValueRange{count}, next, ValueRange{});
-            actorBuilder.setInsertionPointToEnd(loop);
-            Value remaining = loop->getArgument(0);
-            cf::CondBranchOp::create(
-                actorBuilder, at,
-                arith::CmpIOp::create(actorBuilder, at, arith::CmpIPredicate::ne,
-                                      remaining, integerIn(0)),
-                body, ValueRange{}, next, ValueRange{});
-            actorBuilder.setInsertionPointToEnd(body);
-            SmallVector<Value> reportOperands;
-            for (Value value : report->captures) {
-              Value argument = entry.getArgument(captureIndices.lookup(value));
-              reportOperands.push_back(argument);
-              if (value == disableEpoch || value == killEpochStorage)
-                reportOperands.push_back(loadIn(argument));
-            }
-            sim::SimSpawnOp::create(actorBuilder, report->location,
-                                    report->function.getSymNameAttr(),
-                                    reportOperands, ArrayAttr{}, ArrayAttr{});
-            cf::BranchOp::create(
-                actorBuilder, at, loop,
-                ValueRange{arith::SubIOp::create(actorBuilder, at, remaining,
-                                                 integerIn(1))});
-          }
+        if (actionState) {
+          int32_t mask = passed ? (vacuous ? 2 : 1) : 4;
+          auto constant = [&](int32_t value) -> Value {
+            return arith::ConstantOp::create(
+                actorBuilder, at, actorBuilder.getI32Type(),
+                actorBuilder.getI32IntegerAttr(value));
+          };
+          Value selected = arith::AndIOp::create(actorBuilder, at, actionState,
+                                                 constant(mask));
+          Value permitted =
+              arith::CmpIOp::create(actorBuilder, at, arith::CmpIPredicate::ne,
+                                    selected, constant(0));
+          count = arith::SelectOp::create(actorBuilder, at, permitted, count,
+                                          integerIn(0));
         }
+        cf::BranchOp::create(actorBuilder, at, loop, ValueRange{count});
+        actorBuilder.setInsertionPointToEnd(loop);
+        Value more =
+            arith::CmpIOp::create(actorBuilder, at, arith::CmpIPredicate::ne,
+                                  remaining, integerIn(0));
+        cf::CondBranchOp::create(actorBuilder, at, more, body, ValueRange{},
+                                 next, ValueRange{});
+        actorBuilder.setInsertionPointToEnd(body);
+        SmallVector<Value> reportOperands;
+        for (Value value : report->captures) {
+          Value argument = entry.getArgument(captureIndices.lookup(value));
+          reportOperands.push_back(argument);
+          if (value == disableEpoch || value == killEpochStorage)
+            reportOperands.push_back(loadIn(argument));
+        }
+        sim::SimSpawnOp::create(actorBuilder, report->location,
+                                report->function.getSymNameAttr(),
+                                reportOperands, ArrayAttr{}, ArrayAttr{});
+        cf::BranchOp::create(actorBuilder, at, loop,
+                             ValueRange{arith::SubIOp::create(
+                                 actorBuilder, at, remaining, integerIn(1))});
         current = next;
-      }
+        actorBuilder.setInsertionPointToEnd(current);
+      };
+      reportAll(passes, true, false);
+      reportAll(vacuousPasses, true, true);
+      reportAll(fails, false, false);
       // The end-of-run counts follow the attempts that moved.
       actorBuilder.setInsertionPointToEnd(current);
       Value atEndPass = integerIn(0), atEndFail = integerIn(0);
@@ -9120,8 +9239,32 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       total = arith::AddIOp::create(builder, location, total,
                                     load(automatonCounts[index]));
     }
+    Value wakeAbort;
+    if (abortActivation) {
+      Value previousPass = load(automatonPassesAtEnd);
+      Value previousFail = load(automatonFailsAtEnd);
+      Value wasLive =
+          hasLiveAttempts(builder, location, previousPass, previousFail);
+      Value live = hasLiveAttempts(builder, location, atEndPass, atEndFail);
+      Value trueValue = arith::ConstantIntOp::create(builder, location, 1, 1);
+      Value wasIdle =
+          arith::XOrIOp::create(builder, location, wasLive, trueValue);
+      wakeAbort = arith::AndIOp::create(builder, location, wasIdle, live);
+    }
     store(atEndPass, automatonPassesAtEnd);
     store(atEndFail, automatonFailsAtEnd);
+    if (wakeAbort) {
+      Block *notify = addBlock();
+      Block *continueClock = addBlock();
+      cf::CondBranchOp::create(builder, location, wakeAbort, notify,
+                               continueClock);
+      setCurrent(notify);
+      sim::SimEventTriggerOp::create(builder, location, abortActivation,
+                                     Value{}, builder.getBoolAttr(false),
+                                     schedule::EventSiteAttr{}, UnitAttr{});
+      emitBranch(continueClock);
+      setCurrent(continueClock);
+    }
 
     // Each attempt that finished on this letter reports once (16.14.1), and a
     // vacuous success is a success for a cover too (16.14.3).

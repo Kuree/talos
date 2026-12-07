@@ -39,21 +39,15 @@ struct PropertyAutomaton {
   };
   struct State {
     int root;
+    /// Asynchronous transition over the sample for one simulation time step.
+    /// A negative root means there is no active asynchronous condition.
+    int abortRoot;
     /// The result of an attempt still in this state when the run ends.
     bool passesAtEnd;
   };
 
-  /// IEEE 1800-2023 16.12.14: an asynchronous abort condition acts in any time
-  /// step, not just at a tick. `targets` gives, per state, where its attempts go
-  /// when the condition becomes true, or kNoAbort when they do not depend on it.
-  static constexpr int kNoAbort = -4;
-  struct AsyncAbort {
-    mlir::Operation *condition;
-    llvm::SmallVector<int> targets;
-  };
-
   llvm::SmallVector<mlir::Operation *> atoms;
-  llvm::SmallVector<AsyncAbort> asyncAborts;
+  llvm::SmallVector<int> asyncAtoms;
   llvm::SmallVector<Node> nodes;
   /// State 0 is the property about to be evaluated, where an attempt starts.
   llvm::SmallVector<State> states;
