@@ -4026,8 +4026,8 @@ bool talos_rt_record_termination_unlocked(
 
 // An await or join wait becomes ready only when a process it names
 // terminates. Parks a native process just suspended at such a wait while the
-// wait is not ready, so the scheduler stops polling it; any other wait unparks
-// it. A process that cannot park stays an ordinary poll candidate.
+// wait is not ready, so the scheduler stops polling it. A process that cannot
+// park stays an ordinary poll candidate.
 void talos_rt_park_termination_wait_unlocked(talos_rt_context *context,
                                              ScheduledProcess &process);
 // Returns every parked waiter to polling, as before parking. A rollback of

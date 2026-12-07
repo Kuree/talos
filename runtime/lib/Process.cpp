@@ -1203,12 +1203,12 @@ static bool indexedBlocked(const talos_rt_context &context,
   // Only Active-phase delays are kept in the calendar heap.
   if (process.suspendKind == TALOS_RT_SUSPEND_DELAY)
     return process.phase == 0 && process.wakeTime > context.schedulerTime;
-  if (terminationWait(process.suspendKind))
-    return process.terminationParkSerial != 0;
   bool signalSuspend = process.suspendKind == TALOS_RT_SUSPEND_CHANGE ||
                        process.suspendKind == TALOS_RT_SUSPEND_EDGE;
-  return (signalSuspend || process.suspendKind == TALOS_RT_SUSPEND_OBSERVER) &&
-         (!process.signalLatch || !process.signalLatch->triggered);
+  if (signalSuspend || process.suspendKind == TALOS_RT_SUSPEND_OBSERVER)
+    return !process.signalLatch || !process.signalLatch->triggered;
+  return terminationWait(process.suspendKind) &&
+         process.terminationParkSerial != 0;
 }
 
 void talos_rt_park_termination_wait_unlocked(talos_rt_context *context,
@@ -5092,7 +5092,8 @@ adoptScheduledSuspendUnlocked(talos_rt_context *context,
     unparkSignalWait(context, scheduled);
   if (directSignalSuspend && scheduled.signalLatch)
     scheduled.signalLatch->armed = true;
-  talos_rt_park_termination_wait_unlocked(context, scheduled);
+  if (terminationWait(scheduled.suspendKind))
+    talos_rt_park_termination_wait_unlocked(context, scheduled);
   return TALOS_RT_OK;
 }
 
