@@ -703,6 +703,9 @@ private:
                                          ::mlir::Location location);
   ::mlir::Value createRandSequenceStack(::mlir::Type element,
                                         ::mlir::Location location);
+  ::mlir::Value readRandSequenceAlias(::mlir::Value stack,
+                                      ::mlir::Location location);
+  void popRandSequenceAlias(::mlir::Value stack, ::mlir::Location location);
   /// After a randsequence with recursive bodies or rand join steps is
   /// emitted, rematerialize or move to slots the values that a dispatch
   /// leaves undominated or a reentering call would clobber, and save each
@@ -1364,6 +1367,7 @@ private:
     ::mlir::Block *entry = nullptr;
     ::mlir::Block *exit = nullptr;
     ::mlir::SmallVector<::mlir::Value> formalSlots;
+    ::mlir::SmallVector<::mlir::Value> aliasStacks;
     ::mlir::Value resultSlot;
     ::mlir::SmallVector<::mlir::Block *> resumes;
     unsigned frame = 0;
@@ -1412,8 +1416,11 @@ private:
     /// Dominates every block of the statement and holds its slots.
     ::mlir::Block *slotBlock = nullptr;
     ::mlir::Value returnStack;
+    ::mlir::SmallVector<::mlir::Value> aliasStacks;
   };
   ::mlir::SmallVector<RandSequenceContext, 1> randSequenceContexts;
+  ::llvm::DenseMap<::mlir::SymbolRefAttr, ::mlir::Value>
+      randSequenceAliasBindings;
   struct RandSequenceProductionReturn {
     ::mlir::Block *target;
     size_t controlDepth;

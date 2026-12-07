@@ -917,6 +917,14 @@ std::optional<SmallVector<uint64_t>> getRecursiveBitStreamPlan(Type type) {
 
 bool getManagedHandleSlots(Type type,
                            llvm::SmallVectorImpl<ManagedHandleSlot> &slots) {
+  if (isa<ArgumentRefType>(type)) {
+    slots.push_back(
+        {0,
+         static_cast<uint32_t>(ManagedHandleKind::Class) |
+             static_cast<uint32_t>(ManagedHandleKind::ReferencePath),
+         true});
+    return true;
+  }
   auto leafKind = [](Type leaf) -> std::optional<uint32_t> {
     if (isa<ClassHandleType>(leaf))
       return static_cast<uint32_t>(ManagedHandleKind::Class);
@@ -1236,6 +1244,18 @@ std::optional<ElementDescriptor> getElementDescriptor(Type type) {
     result.flags = fourState ? ElementFlags::FourState : ElementFlags::None;
     result.valueSize = (*width + 7) / 8;
     result.bitWidth = *width;
+    return result;
+  }
+  if (isa<ArgumentRefType>(type)) {
+    if (failed(collectExpectedManagedTrace(type, result.traceOffsets,
+                                           result.traceKinds)))
+      return std::nullopt;
+    // The canonical argument reference holds an owner, a payload, and a tag.
+    constexpr uint64_t argumentReferenceWords = 3;
+    result.kind = ElementKind::Aggregate;
+    result.valueSize = argumentReferenceWords * sizeof(uint64_t);
+    result.alignment = alignof(uint64_t);
+    result.bitWidth = result.valueSize * 8;
     return result;
   }
   if (!isAggregateType(type))

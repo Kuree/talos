@@ -3528,6 +3528,22 @@ def SimArgumentRefFromPathOp
   let hasVerifier = 1;
 }
 
+def SimArgumentRefFrameRetainOp : SimOp<"argument_ref.frame_retain", [
+    MemoryEffects<[MemWrite<SimStorageResource>]>
+  ]> {
+  let summary = "keep the storage addressed by an activation's ref formal live";
+  let arguments = (ins SimArgumentRefType:$reference);
+  let assemblyFormat = "$reference attr-dict `:` qualified(type($reference))";
+}
+
+def SimArgumentRefFrameReleaseOp : SimOp<"argument_ref.frame_release", [
+    MemoryEffects<[MemWrite<SimStorageResource>]>
+  ]> {
+  let summary = "drop an activation's hold on a ref formal's storage";
+  let arguments = (ins SimArgumentRefType:$reference);
+  let assemblyFormat = "$reference attr-dict `:` qualified(type($reference))";
+}
+
 def SimArgumentRefLoadOp : SimOp<"argument_ref.load", [
     MemoryEffects<[
       MemRead<SimStorageResource>, MemRead<SimHeapResource>

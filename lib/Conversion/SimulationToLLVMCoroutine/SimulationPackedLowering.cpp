@@ -1799,6 +1799,7 @@ LogicalResult lowerPackedSimulationOperations(
         sim::SimReferencePathAggregateElementOp,
         sim::SimReferencePathAggregateSliceOp, sim::SimArgumentRefFromPathOp,
         sim::SimArgumentRefLoadOp, sim::SimArgumentRefStoreOp,
+        sim::SimArgumentRefFrameRetainOp, sim::SimArgumentRefFrameReleaseOp,
         sim::SimClassDirectCallOp, sim::SimClassVirtualCallOp,
         sim::SimWeakCreateOp, sim::SimWeakGetOp, sim::SimWeakClearOp,
         sim::SimGCSafepointOp>();

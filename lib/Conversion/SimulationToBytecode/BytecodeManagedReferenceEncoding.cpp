@@ -117,6 +117,12 @@ Encoder::encodeManagedReferenceOperation(FunctionPlan &plan,
     emit({Move, 0, reg(plan, op.getResult()), reg(plan, op.getInput())});
     return success();
   }
+  // Bytecode keeps process and design slots live through their owning
+  // activations. The frame operations manage reference counts for native
+  // automatic allocations.
+  if (isa<sim::SimArgumentRefFrameRetainOp, sim::SimArgumentRefFrameReleaseOp>(
+          operation))
+    return success();
   if (auto op = dyn_cast<sim::SimArgumentRefFromRefOp>(operation))
     return emitIntrinsic(plan, kIntrinsicArgumentRefFromRef, {op.getInput()},
                          {op.getResult()});

@@ -3291,6 +3291,14 @@ struct talos_rt_context {
   // entry may be stale (state released early, or a failed publication whose id
   // a later state reuses); release skips states not owned by the task.
   std::unordered_map<uint64_t, std::vector<uint32_t>> designTaskAutomaticStates;
+  // Holds on a state can belong to a different activation than its owner.
+  using FrameReferenceHolds = std::unordered_map<uint32_t, uint64_t>;
+  struct FrameReferences {
+    std::unordered_map<talos_rt_process_instance_v1 *, FrameReferenceHolds>
+        nativeProcesses;
+    std::unordered_map<uint64_t, FrameReferenceHolds> designTasks;
+  };
+  std::unique_ptr<FrameReferences> frameReferences;
   std::map<uint64_t, EventState> events;
   talos::runtime::FlatU64Map<ImportBinding> imports;
   std::vector<std::unique_ptr<DpiScopeHandle>> dpiScopes;
@@ -5091,6 +5099,9 @@ bool talos_rt_evaluate_design_bound_observer_unlocked(
     uint64_t *value, uint64_t *unknown, uint32_t limbCapacity);
 void talos_rt_erase_automatic_bookkeeping_unlocked(talos_rt_context *context,
                                                    uint32_t automaticID);
+void talos_rt_drop_frame_reference_holds_unlocked(
+    talos_rt_context *context,
+    const talos_rt_context::FrameReferenceHolds &holds);
 // Drops a finished design task's ownership of its automatic states (releasing
 // those only it held); the caller holds the context mutex.
 void talos_rt_release_design_task_states_unlocked(talos_rt_context *context,

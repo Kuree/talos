@@ -1394,6 +1394,13 @@ TALOS_NATIVE_RUNTIME(V2RecursiveExportBitstream,
 TALOS_NATIVE_RUNTIME(SDFAnnotationLog, talos_rt_v1_sdf_annotation_log,
                      SIG(I32, Ptr, I64, I64), None)
 
+TALOS_NATIVE_RUNTIME(NativeStateFrameRetain,
+                     talos_rt_v1_native_state_frame_retain,
+                     SIG(I32, Ptr, I64), None)
+TALOS_NATIVE_RUNTIME(NativeStateFrameRelease,
+                     talos_rt_v1_native_state_frame_release,
+                     SIG(I32, Ptr, I64), None)
+
 // Link anchors: the generated main calls one to pull an optional runtime unit
 // into the link. The unit defines it; no public header declares it.
 #ifndef TALOS_NATIVE_RUNTIME_PROTOTYPED_ONLY

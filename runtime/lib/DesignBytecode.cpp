@@ -255,6 +255,10 @@ PendingDesignActivation::~PendingDesignActivation() noexcept {
 
 void releaseDesignTaskOwnedStatesUnlocked(talos_rt_context *context,
                                           uint64_t taskID) {
+  if (context->frameReferences)
+    if (auto holds = context->frameReferences->designTasks.extract(taskID);
+        !holds.empty())
+      talos_rt_drop_frame_reference_holds_unlocked(context, holds.mapped());
   auto owned = context->designTaskAutomaticStates.find(taskID);
   if (owned == context->designTaskAutomaticStates.end())
     return;

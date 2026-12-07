@@ -302,6 +302,16 @@ void declareNativeRuntimeABI(ModuleOp module) {
                                  Entry::DpiAggregateRootsPop,
                                  Entry::DpiAggregateExportPack,
                                  Entry::DpiCurrentContext});
+  if (module
+          .walk([](Operation *op) {
+            return isa<sim::SimArgumentRefFrameRetainOp,
+                       sim::SimArgumentRefFrameReleaseOp>(op)
+                       ? WalkResult::interrupt()
+                       : WalkResult::advance();
+          })
+          .wasInterrupted())
+    declareNativeRuntimes(module, {Entry::NativeStateFrameRetain,
+                                   Entry::NativeStateFrameRelease});
 }
 
 } // namespace talos::detail

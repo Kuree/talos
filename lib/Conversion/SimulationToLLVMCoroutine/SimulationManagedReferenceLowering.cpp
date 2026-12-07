@@ -104,6 +104,47 @@ public:
   }
 };
 
+template <typename Op>
+class ArgumentRefFrameLifetimeConversion final
+    : public OpConversionPattern<Op> {
+public:
+  using OpConversionPattern<Op>::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(Op op,
+                  typename OpConversionPattern<Op>::OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (adaptor.getReference().size() != 1)
+      return failure();
+    Location location = op.getLoc();
+    UnpackedArgumentReference reference = unpackArgumentReference(
+        rewriter, location, adaptor.getReference().front());
+    Value ordinary = arith::CmpIOp::create(
+        rewriter, location, arith::CmpIPredicate::eq, reference.managed,
+        llvmConstant(rewriter, location, rewriter.getI32Type(), 0));
+    Block *entry = op->getBlock();
+    Block *resume = rewriter.splitBlock(entry, op->getIterator());
+    Block *lifetime = rewriter.createBlock(resume);
+    rewriter.setInsertionPointToEnd(entry);
+    cf::CondBranchOp::create(rewriter, location, ordinary, lifetime, resume);
+    rewriter.setInsertionPointToStart(lifetime);
+    auto [context, lane] = managedContextAndLane(rewriter, location);
+    constexpr NativeRuntimeEntry runtimeEntry =
+        std::is_same_v<Op, sim::SimArgumentRefFrameRetainOp>
+            ? NativeRuntimeEntry::NativeStateFrameRetain
+            : NativeRuntimeEntry::NativeStateFrameRelease;
+    Value status =
+        LLVM::CallOp::create(
+            rewriter, location, TypeRange{rewriter.getI32Type()},
+            getNativeRuntimeCallee(rewriter.getContext(), runtimeEntry),
+            ValueRange{context, reference.payload})
+            .getResult();
+    reportManagedStatus(rewriter, location, context, status);
+    cf::BranchOp::create(rewriter, location, resume);
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
 class ArgumentRefFromRefConversion final
     : public OpConversionPattern<sim::SimArgumentRefFromRefOp> {
 public:
@@ -1147,6 +1188,10 @@ void populateManagedReferenceToLLVMConversionPatterns(
                ReferencePathAggregateElementConversion<
                    sim::SimReferencePathAggregateSliceOp>>(
       converter, context, dataLayout, stateBitCount);
+  patterns.add<
+      ArgumentRefFrameLifetimeConversion<sim::SimArgumentRefFrameRetainOp>,
+      ArgumentRefFrameLifetimeConversion<sim::SimArgumentRefFrameReleaseOp>>(
+      converter, context);
   patterns.add<ArgumentRefLoadConversion, ArgumentRefStoreConversion>(
       converter, context, dataLayout, stateBitCount);
   patterns.add<ManagedBitsDynStoreConversion>(converter, context);

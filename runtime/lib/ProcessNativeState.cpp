@@ -140,6 +140,11 @@ void releaseOwnedNativeStates(talos_rt_context *context,
   if (!context || !instance)
     return;
   ContextMutexLock lock(context);
+  if (context->frameReferences)
+    if (auto holds =
+            context->frameReferences->nativeProcesses.extract(instance);
+        !holds.empty())
+      talos_rt_drop_frame_reference_holds_unlocked(context, holds.mapped());
   for (auto state = context->nativeAutomaticStates.begin();
        state != context->nativeAutomaticStates.end();) {
     if (state->second.owner != instance) {

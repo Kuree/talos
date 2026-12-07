@@ -1088,7 +1088,8 @@ bool validIntrinsic(const Image &image, const Function &function,
   case TALOS_RT_INTRINSIC_V1_CONTAINER_READ:
     return signature.flags == 0 && site.inputCount == 2 &&
            site.outputCount == 1 && managed(input(0)) &&
-           twoStateBits(input(1), 64) && managedValue(output(0));
+           twoStateBits(input(1), 64) &&
+           (managedValue(output(0)) || argumentRef(output(0)));
   case TALOS_RT_INTRINSIC_V1_CONTAINER_WRITE:
     return signature.flags == 0 && site.inputCount == 3 &&
            site.outputCount == 0 && managed(input(0)) &&
@@ -1161,7 +1162,8 @@ bool validIntrinsic(const Image &image, const Function &function,
   case TALOS_RT_INTRINSIC_V1_QUEUE_INSERT:
     return signature.flags == 0 && site.inputCount == 3 &&
            site.outputCount == 0 && managed(input(0)) &&
-           twoStateBits(input(1), 64) && managedValue(input(2));
+           twoStateBits(input(1), 64) &&
+           (managedValue(input(2)) || argumentRef(input(2)));
   case TALOS_RT_INTRINSIC_V1_MAILBOX_CREATE:
     if (signature.flags != 0 || site.inputCount != 8 || site.outputCount != 1 ||
         !managed(output(0)))

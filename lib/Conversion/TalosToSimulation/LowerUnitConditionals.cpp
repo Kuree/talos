@@ -2040,6 +2040,9 @@ UnitLowering::lowerRandSequence(semantic::SVRandSequenceStatementOp op) {
       context.blockFrames[body.exit] = body.frame;
       // The exit pops its caller's resume index and returns there.
       setCurrent(body.exit);
+      for (Value stack : llvm::reverse(body.aliasStacks))
+        if (stack)
+          popRandSequenceAlias(stack, location);
       Value size = sim::SimContainerSizeOp::create(builder, location, i64,
                                                    context.returnStack);
       Value one = arith::ConstantOp::create(builder, location, i64,
@@ -2062,6 +2065,26 @@ UnitLowering::lowerRandSequence(semantic::SVRandSequenceStatementOp op) {
   if (firstBlock && failed(repairRandSequenceFrames(firstBlock, location)))
     return failure();
   setCurrent(exit);
+  // A production's break can exit the statement without returning through
+  // each recursive body. Drop the remaining holds before leaving the scope.
+  for (Value stack : randSequenceContexts.back().aliasStacks) {
+    Block *check = addBlock();
+    Block *pop = addBlock();
+    Block *next = addBlock();
+    emitBranch(check);
+    setCurrent(check);
+    Type i64 = builder.getI64Type();
+    Value size = sim::SimContainerSizeOp::create(builder, location, i64, stack);
+    Value zero = arith::ConstantOp::create(builder, location, i64,
+                                           builder.getI64IntegerAttr(0));
+    Value empty = arith::CmpIOp::create(builder, location,
+                                        arith::CmpIPredicate::eq, size, zero);
+    cf::CondBranchOp::create(builder, location, empty, next, pop);
+    setCurrent(pop);
+    popRandSequenceAlias(stack, location);
+    emitBranch(check);
+    setCurrent(next);
+  }
   return success();
 }
 
@@ -2122,7 +2145,14 @@ LogicalResult UnitLowering::lowerRandSequenceProduction(
     bool hadLValue;
   };
   SmallVector<SavedBinding> savedBindings;
+  SmallVector<std::pair<SymbolRefAttr, Value>> savedAliases;
   llvm::scope_exit restoreBindings([&] {
+    for (auto [symbol, previous] : llvm::reverse(savedAliases)) {
+      if (previous)
+        randSequenceAliasBindings[symbol] = previous;
+      else
+        randSequenceAliasBindings.erase(symbol);
+    }
     for (const SavedBinding &saved : llvm::reverse(savedBindings)) {
       if (saved.hadValue)
         values[saved.path] = saved.value;
@@ -2143,12 +2173,21 @@ LogicalResult UnitLowering::lowerRandSequenceProduction(
   };
   SmallVector<Actual> explicitValues;
   SmallVector<RandSequenceProductionReturn::CopyOut> copyOuts;
-  // A recursive body binds its formals to its slots; each call stores the
-  // actuals there and copies results back on return.
+  // Each recursive call stores value parameters in slots and stacks the
+  // aliases of ref parameters (18.17, lrm-2023.txt:37162–37169,37441–37447).
   if (body)
     for (auto [index, attribute] : llvm::enumerate(formals)) {
-      auto path =
-          cast<DictionaryAttr>(attribute).getAs<StringAttr>("referenced_path");
+      auto formal = cast<DictionaryAttr>(attribute);
+      if (Value stack = body->aliasStacks[index]) {
+        auto symbol = formal.getAs<SymbolRefAttr>("referenced_symbol");
+        if (!symbol)
+          return emitError(location) << "randsequence ref formal has no symbol";
+        savedAliases.emplace_back(symbol,
+                                  randSequenceAliasBindings.lookup(symbol));
+        randSequenceAliasBindings[symbol] = stack;
+        continue;
+      }
+      auto path = formal.getAs<StringAttr>("referenced_path");
       std::string bindingPath = path.getValue().str();
       savedBindings.push_back(
           {bindingPath, values.lookup(bindingPath), lvalues.lookup(bindingPath),
@@ -3037,6 +3076,30 @@ Value UnitLowering::createRandSequenceStack(Type element, Location location) {
       sim::ContainerKind::Queue, UINT64_MAX);
 }
 
+Value UnitLowering::readRandSequenceAlias(Value stack, Location location) {
+  Type i64 = builder.getI64Type();
+  Value size = sim::SimContainerSizeOp::create(builder, location, i64, stack);
+  Value one = arith::ConstantOp::create(builder, location, i64,
+                                        builder.getI64IntegerAttr(1));
+  Value index = arith::SubIOp::create(builder, location, size, one);
+  return sim::SimContainerReadOp::create(
+      builder, location, cast<sim::QueueType>(stack.getType()).getElementType(),
+      stack, index);
+}
+
+void UnitLowering::popRandSequenceAlias(Value stack, Location location) {
+  Type i64 = builder.getI64Type();
+  Value size = sim::SimContainerSizeOp::create(builder, location, i64, stack);
+  Value one = arith::ConstantOp::create(builder, location, i64,
+                                        builder.getI64IntegerAttr(1));
+  Value index = arith::SubIOp::create(builder, location, size, one);
+  Value alias = sim::SimContainerReadOp::create(
+      builder, location, cast<sim::QueueType>(stack.getType()).getElementType(),
+      stack, index);
+  sim::SimQueueDeleteOp::create(builder, location, stack, index);
+  sim::SimArgumentRefFrameReleaseOp::create(builder, location, alias);
+}
+
 FailureOr<UnitLowering::RecursiveProductionBody *>
 UnitLowering::getRecursiveProductionBody(
     semantic::SVFrozenRandSeqProductionOp production, Location location) {
@@ -3061,17 +3124,21 @@ UnitLowering::getRecursiveProductionBody(
       return emitError(location)
                  << "randsequence requires typed formal arguments",
              failure();
-    // A ref formal aliases a different actual in each activation, which a
-    // slot of the single body cannot name.
-    if (direction.getInt() ==
-        static_cast<int64_t>(semantic::SVArgumentDirection::Ref))
-      return emitError(location) << "a recursive randsequence production "
-                                    "cannot have a ref argument",
-             failure();
     FailureOr<Type> type =
         normalizeSemanticType(semanticType.getValue(), location, function);
     if (failed(type))
       return failure();
+    if (direction.getInt() ==
+        static_cast<int64_t>(semantic::SVArgumentDirection::Ref)) {
+      auto alias = sim::ArgumentRefType::get(builder.getContext(), *type);
+      Value stack = createRandSequenceStack(alias, location);
+      if (!stack)
+        return failure();
+      context.aliasStacks.push_back(stack);
+      body.formalSlots.push_back({});
+      body.aliasStacks.push_back(stack);
+      continue;
+    }
     Value slot = allocateRandSequenceSlot(*type, location);
     if (!slot)
       return emitError(location)
@@ -3079,6 +3146,7 @@ UnitLowering::getRecursiveProductionBody(
                  << *type,
              failure();
     body.formalSlots.push_back(slot);
+    body.aliasStacks.push_back({});
   }
   auto productionType = production->getAttrOfType<TypeAttr>("semantic_type");
   if (productionType && !isa<semantic::VoidType>(productionType.getValue())) {
@@ -3093,7 +3161,9 @@ UnitLowering::getRecursiveProductionBody(
              failure();
   }
   SmallVector<Value> &slots = context.frames[body.frame].slots;
-  llvm::append_range(slots, body.formalSlots);
+  for (Value slot : body.formalSlots)
+    if (slot)
+      slots.push_back(slot);
   if (body.resultSlot)
     slots.push_back(body.resultSlot);
   context.pendingBodies.push_back(identity.str());
@@ -3141,7 +3211,13 @@ LogicalResult UnitLowering::lowerRecursiveProductionCall(
     auto formal = cast<DictionaryAttr>(attribute);
     auto direction = formal.getAs<IntegerAttr>("direction");
     auto semanticType = formal.getAs<TypeAttr>("semantic_type");
-    Type type = getReferenceElementType(body->formalSlots[index]);
+    Value aliasStack = body->aliasStacks[index];
+    Type type =
+        aliasStack
+            ? cast<sim::ArgumentRefType>(
+                  cast<sim::QueueType>(aliasStack.getType()).getElementType())
+                  .getElementType()
+            : getReferenceElementType(body->formalSlots[index]);
     Operation *actual = index < actuals.size() ? actuals[index] : nullptr;
     if (!actual || isa<semantic::SVEmptyArgumentExpressionOp>(actual))
       actual = defaultExpressions[index];
@@ -3157,6 +3233,19 @@ LogicalResult UnitLowering::lowerRecursiveProductionCall(
       if (assignment.size() == 2 &&
           isa<semantic::SVEmptyArgumentExpressionOp>(assignment.back()))
         actual = assignment.front();
+    }
+    if (aliasStack) {
+      auto reference = lowerExpression(actual, /*lvalue=*/true);
+      if (failed(reference))
+        return failure();
+      if (getReferenceElementType(*reference) != type)
+        return emitError(location) << "randsequence ref actual must be an "
+                                      "equivalent variable reference";
+      auto alias = toArgumentReference(*reference, type, location);
+      if (failed(alias))
+        return failure();
+      initial.push_back(*alias);
+      continue;
     }
     if (!input)
       outputs.push_back({actual, static_cast<unsigned>(index),
@@ -3187,9 +3276,18 @@ LogicalResult UnitLowering::lowerRecursiveProductionCall(
   Block *call = addBlock();
   cf::BranchOp::create(builder, location, call);
   setCurrent(call);
-  for (auto [slot, value] : llvm::zip_equal(body->formalSlots, initial))
-    sim::SimRefStoreOp::create(builder, location, value, slot);
   Type i64 = builder.getI64Type();
+  for (auto [slot, stack, value] :
+       llvm::zip_equal(body->formalSlots, body->aliasStacks, initial)) {
+    if (stack) {
+      sim::SimArgumentRefFrameRetainOp::create(builder, location, value);
+      Value index =
+          sim::SimContainerSizeOp::create(builder, location, i64, stack);
+      sim::SimQueueInsertOp::create(builder, location, stack, index, value);
+    } else {
+      sim::SimRefStoreOp::create(builder, location, value, slot);
+    }
+  }
   Value resumeIndex = arith::ConstantOp::create(
       builder, location, i64, builder.getI64IntegerAttr(body->resumes.size()));
   Value depth = sim::SimContainerSizeOp::create(builder, location, i64,

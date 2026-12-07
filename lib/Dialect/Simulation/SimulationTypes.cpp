@@ -109,7 +109,8 @@ DynamicArrayType::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
 LogicalResult
 QueueType::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
                   Type elementType, uint32_t) {
-  if (!isNormalizedValueType(elementType))
+  // Recursive production frames use a queue to hold each ref formal's alias.
+  if (!isa<ArgumentRefType>(elementType) && !isNormalizedValueType(elementType))
     return emitError() << "element must be a normalized simulation value";
   return success();
 }

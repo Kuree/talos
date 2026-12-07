@@ -1229,10 +1229,11 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                 sim::SimDumpLimitOp, sim::SimDumpFlushOp, sim::SimDumpPortsOp,
                 sim::SimDumpPortsControlOp, sim::SimRandomNextOp,
                 sim::SimRandomBoundedOp, sim::SimRandomSeedOp,
-                sim::SimRandomStateOp, sim::SimRandomSetStateOp,
-                sim::SimProcessCurrentOp, sim::SimProcessRandomStateOp,
-                sim::SimProcessSetRandomStateOp, sim::SimEventTriggerOp,
-                sim::SimVPIUserSystemTaskOp>(operation);
+                sim::SimArgumentRefFrameRetainOp,
+                sim::SimArgumentRefFrameReleaseOp, sim::SimRandomStateOp,
+                sim::SimRandomSetStateOp, sim::SimProcessCurrentOp,
+                sim::SimProcessRandomStateOp, sim::SimProcessSetRandomStateOp,
+                sim::SimEventTriggerOp, sim::SimVPIUserSystemTaskOp>(operation);
             if (!requiresRuntime && !hotFor(current).canExecute(operation))
               return;
             // Dynamic stores without a direct-lowering certificate use

@@ -1,7 +1,7 @@
 // RUN: not talos-opt %s --split-input-file --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit)))' 2>&1 | FileCheck %s
 
-// A recursive production is emitted once, so a ref argument, which aliases a
-// different actual in each activation, has no slot to live in.
+// A recursive production's ref formal needs an actual or a default
+// (18.17.7 and 13.5.3, lrm-2023.txt:37441–37443,22648–22651).
 
 module {
   simulation.design @recursive_ref {
@@ -44,7 +44,7 @@ module {
   }
 }
 
-// CHECK: a recursive randsequence production cannot have a ref argument
+// CHECK: randsequence production argument 0 has no actual or default value
 
 // -----
 

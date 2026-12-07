@@ -2087,6 +2087,10 @@ ABI_FUNCTION(talos_rt_v1_native_state_register_managed_roots,
                                  uint64_t));
 ABI_FUNCTION(talos_rt_v1_native_state_release,
              talos_rt_status (*)(talos_rt_context *, uint64_t, uint32_t));
+ABI_FUNCTION(talos_rt_v1_native_state_frame_retain,
+             talos_rt_status (*)(talos_rt_context *, uint64_t));
+ABI_FUNCTION(talos_rt_v1_native_state_frame_release,
+             talos_rt_status (*)(talos_rt_context *, uint64_t));
 ABI_FUNCTION(talos_rt_v1_native_state_load_plane,
              talos_rt_status (*)(talos_rt_context *, const uint8_t *, uint64_t,
                                  uint64_t, uint64_t, uint32_t, uint32_t,

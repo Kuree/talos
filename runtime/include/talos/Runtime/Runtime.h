@@ -5315,6 +5315,13 @@ talos_rt_status talos_rt_v1_native_state_register_managed_roots(
 talos_rt_status talos_rt_v1_native_state_release(talos_rt_context *context,
                                                  uint64_t handle,
                                                  uint32_t owner_reference);
+// Own a temporary reference from the current process or design activation.
+// Outstanding holds are released if that activation terminates early.
+talos_rt_status talos_rt_v1_native_state_frame_retain(talos_rt_context *context,
+                                                      uint64_t handle);
+talos_rt_status
+talos_rt_v1_native_state_frame_release(talos_rt_context *context,
+                                       uint64_t handle);
 talos_rt_status talos_rt_v1_native_state_load_plane(
     talos_rt_context *context, const uint8_t *global_plane,
     uint64_t global_bit_count, uint64_t handle, uint64_t bit_width,

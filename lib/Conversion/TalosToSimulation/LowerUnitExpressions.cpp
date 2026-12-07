@@ -623,6 +623,9 @@ FailureOr<Value>
 UnitLowering::lowerReferencedValue(Operation *op, StringRef path, bool lvalue) {
   Location location = getSemanticLocation(op);
   Value value;
+  if (auto symbol = op->getAttrOfType<SymbolRefAttr>("referenced_symbol"))
+    if (Value stack = randSequenceAliasBindings.lookup(symbol))
+      value = readRandSequenceAlias(stack, location);
   auto input = coverageInputs.lookup(path);
   if (input.formal) {
     StringRef canonicalPath = getHierarchyName(input.formal);

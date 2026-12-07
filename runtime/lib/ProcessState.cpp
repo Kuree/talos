@@ -534,6 +534,98 @@ talos_rt_v1_native_state_release(talos_rt_context *context, uint64_t handle,
   }
 }
 
+void talos_rt_drop_frame_reference_holds_unlocked(
+    talos_rt_context *context,
+    const talos_rt_context::FrameReferenceHolds &holds) {
+  for (auto [id, count] : holds) {
+    auto state = context->nativeAutomaticStates.find(id);
+    if (state == context->nativeAutomaticStates.end() ||
+        state->second.referenceCount < count) {
+      context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+      continue;
+    }
+    state->second.referenceCount -= count;
+    if (state->second.referenceCount == 0) {
+      talos_rt_erase_automatic_bookkeeping_unlocked(context, id);
+      context->nativeAutomaticStates.erase(state);
+    }
+  }
+}
+
+static talos_rt_status updateFrameReferenceHold(talos_rt_context *context,
+                                                uint64_t handle, bool retain) {
+  if (!context)
+    return TALOS_RT_INVALID_ARGUMENT;
+  if (handle == UINT64_MAX)
+    return TALOS_RT_OK;
+  uint32_t id = 0;
+  int64_t offset = 0;
+  if (!decodeAutomatic(handle, id, offset))
+    return validNonAutomaticHandle(handle) ? TALOS_RT_OK
+                                           : TALOS_RT_INVALID_HANDLE;
+  TALOS_RT_TRY {
+    ContextMutexLock lock(context);
+    auto state = context->nativeAutomaticStates.find(id);
+    if (state == context->nativeAutomaticStates.end())
+      return TALOS_RT_INVALID_HANDLE;
+    if (!context->activeNativeProcess && !context->activeDesignTaskID)
+      return TALOS_RT_INVALID_LIFECYCLE;
+    if (retain && state->second.referenceCount == UINT64_MAX)
+      return TALOS_RT_OUT_OF_RESOURCES;
+    if (!context->frameReferences) {
+      if (!retain)
+        return TALOS_RT_INVALID_LIFECYCLE;
+      context->frameReferences =
+          std::make_unique<talos_rt_context::FrameReferences>();
+    }
+    auto getHolds = [&](auto &map,
+                        auto key) -> talos_rt_context::FrameReferenceHolds * {
+      if (retain)
+        return &map.try_emplace(key).first->second;
+      auto entry = map.find(key);
+      return entry == map.end() ? nullptr : &entry->second;
+    };
+    auto *holds = context->activeNativeProcess
+                      ? getHolds(context->frameReferences->nativeProcesses,
+                                 context->activeNativeProcess)
+                      : getHolds(context->frameReferences->designTasks,
+                                 context->activeDesignTaskID);
+    if (!holds)
+      return TALOS_RT_INVALID_LIFECYCLE;
+    if (retain) {
+      uint64_t &count = (*holds)[id];
+      ++count;
+      ++state->second.referenceCount;
+      return TALOS_RT_OK;
+    }
+    auto hold = holds->find(id);
+    if (hold == holds->end() || hold->second == 0 ||
+        state->second.referenceCount == 0)
+      return TALOS_RT_INVALID_LIFECYCLE;
+    if (--hold->second == 0)
+      holds->erase(hold);
+    if (--state->second.referenceCount == 0) {
+      talos_rt_erase_automatic_bookkeeping_unlocked(context, id);
+      context->nativeAutomaticStates.erase(state);
+    }
+    return TALOS_RT_OK;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_native_state_frame_retain(talos_rt_context *context,
+                                      uint64_t handle) {
+  return updateFrameReferenceHold(context, handle, true);
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_native_state_frame_release(talos_rt_context *context,
+                                       uint64_t handle) {
+  return updateFrameReferenceHold(context, handle, false);
+}
+
 extern "C" talos_rt_status talos_rt_v1_argument_ref_load(
     talos_rt_context *context, const uint8_t *stateValue,
     const uint8_t *stateUnknown, uint64_t stateBitCount,
