@@ -3255,6 +3255,9 @@ talos_rt_v1_dump_ports(talos_rt_context *context, talos_rt_string_v1 pathValue,
                             selectedKind) ||
           selectedKind != TALOS_RT_DESIGN_RECORD_SCOPE)
         return TALOS_RT_INVALID_HANDLE;
+      // The lowering already rejects a scope named twice in one call; the
+      // in-call check is a safety net that holds the rule for any other
+      // caller of this entry point.
       if (state.selectedScopes.count(selectedScope) != 0 ||
           std::find(callScopes.begin(), callScopes.end(), selectedScope) !=
               callScopes.end()) {
