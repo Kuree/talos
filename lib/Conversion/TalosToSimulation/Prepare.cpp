@@ -59,6 +59,7 @@
 #include <map>
 #include <memory>
 #include <numeric>
+#include <optional>
 
 using namespace mlir;
 
@@ -1041,6 +1042,9 @@ public:
         preserveVPIBoxBindings(options.preserveVPIBoxBindings),
         enableVPITimingWrites(options.enableVPITimingWrites),
         preserveVPIFrames(options.preserveVPIFrames) {}
+  // Some members refer to other members.
+  DesignPreparation(const DesignPreparation &) = delete;
+  DesignPreparation &operator=(const DesignPreparation &) = delete;
 
   void run();
 
@@ -1048,8 +1052,22 @@ public:
   bool hasFailed() const { return passFailed; }
 
 private:
+  /// Which rarely used features the design has.
+  struct RareFeatures {
+    bool checkers = false;
+    bool proceduralCheckers = false;
+    bool classes = false;
+    bool timingChecks = false;
+    bool triggered = false;
+    bool matched = false;
+    bool getpattern = false;
+    bool stacktrace = false;
+  };
+
   /// Records that the pass fails. The pass reports it after run() returns.
   void signalPassFailure() { passFailed = true; }
+  /// The field of an unpacked structure type with the given index, or null.
+  Operation *getRandomStructureField(Type type, unsigned ordinal);
 
   ModuleOp module;
   const bool optimizeInputNets;
@@ -1059,12 +1077,52 @@ private:
   const bool enableVPITimingWrites;
   const bool preserveVPIFrames;
   bool passFailed = false;
+
+  /// Assertion declaration bodies, kept out of the module.
+  Block assertionMetadata;
+  std::optional<simlowering::SemanticTypeIndex> semanticTypes;
+  /// Makes semanticTypes the current type index while this object lives.
+  std::optional<simlowering::ScopedSemanticTypeIndex> semanticTypeScope;
+  MLIRContext *context = module.getContext();
+  ValidatedSemanticDesign validated;
+  semantic::SVRootSymbolOp semanticRoot;
+  llvm::StringMap<Operation *> &semanticSymbols = validated.symbols;
+  llvm::DenseMap<std::pair<Type, unsigned>, Operation *> randomStructureFields;
+  bool indexedRandomStructureFields = false;
+  RareFeatures rareFeatures;
+  SmallVector<std::pair<Operation *, Operation *>> primitiveAuthoredDelays;
+  unsigned matchedTrackers = 0;
+  llvm::StringSet<> explicitDelayedSources;
+  bool invalid = false;
+  SmallVector<Operation *> sourceUnits;
+  llvm::DenseMap<Type, semantic::SVEnumTypeOp> enumDeclarations;
+  uint64_t designPrecisionFs = std::numeric_limits<uint64_t>::max();
 };
+
+Operation *DesignPreparation::getRandomStructureField(Type type,
+                                                      unsigned ordinal) {
+  if (!indexedRandomStructureFields) {
+    // Index declarations once, lazily: scalar and array-only designs do not
+    // need field references for reconstructed qualified structure actuals.
+    semanticRoot->walk([&](semantic::SVFieldSymbolOp field) {
+      auto owner =
+          dyn_cast<semantic::SVUnpackedStructTypeOp>(field->getParentOp());
+      auto index = field->getAttrOfType<IntegerAttr>("field_index");
+      if (owner && index && !index.getValue().isNegative() &&
+          index.getValue().getActiveBits() <= 32)
+        randomStructureFields.try_emplace(
+            std::make_pair(owner.getSemanticType(),
+                           static_cast<unsigned>(index.getInt())),
+            field);
+    });
+    indexedRandomStructureFields = true;
+  }
+  return randomStructureFields.lookup({type, ordinal});
+}
 
 void DesignPreparation::run() {
   // Assertion declaration bodies supply reflection of the written syntax.
   // Keep them outside process, event monitor, and capture inventories.
-  Block assertionMetadata;
   for (auto body :
        llvm::make_early_inc_range(module.getOps<semantic::SVAssertionBodyOp>()))
     body->moveBefore(&assertionMetadata, assertionMetadata.end());
@@ -1088,13 +1146,12 @@ void DesignPreparation::run() {
     signalPassFailure();
     return;
   }
-  simlowering::SemanticTypeIndex semanticTypes(module);
-  simlowering::ScopedSemanticTypeIndex semanticTypeScope(semanticTypes);
+  semanticTypes.emplace(module);
+  semanticTypeScope.emplace(*semanticTypes);
   if (failed(expandModportExpressions(module))) {
     signalPassFailure();
     return;
   }
-  MLIRContext *context = module.getContext();
 
   bool usesFunctionalCoverageDatabase = false;
   module.walk([&](semantic::SVCallExpressionOp call) {
@@ -1128,57 +1185,25 @@ void DesignPreparation::run() {
       return metric && metric.getValue() == "functional";
     });
 
-  FailureOr<ValidatedSemanticDesign> validated =
+  FailureOr<ValidatedSemanticDesign> validation =
       validateSemanticDesign(module, pruneCoverage);
-  if (failed(validated)) {
+  if (failed(validation)) {
     signalPassFailure();
     return;
   }
-  semantic::SVRootSymbolOp semanticRoot = validated->root;
-  llvm::StringMap<Operation *> &semanticSymbols = validated->symbols;
-  llvm::DenseMap<std::pair<Type, unsigned>, Operation *> randomStructureFields;
-  bool indexedRandomStructureFields = false;
-  auto getRandomStructureField = [&](Type type, unsigned ordinal) -> Operation * {
-    if (!indexedRandomStructureFields) {
-      // Index declarations once, lazily: scalar and array-only designs do not
-      // need field references for reconstructed qualified structure actuals.
-      semanticRoot->walk([&](semantic::SVFieldSymbolOp field) {
-        auto owner = dyn_cast<semantic::SVUnpackedStructTypeOp>(
-            field->getParentOp());
-        auto index = field->getAttrOfType<IntegerAttr>("field_index");
-        if (owner && index && !index.getValue().isNegative() &&
-            index.getValue().getActiveBits() <= 32)
-          randomStructureFields.try_emplace(
-              std::make_pair(owner.getSemanticType(),
-                             static_cast<unsigned>(index.getInt())),
-              field);
-      });
-      indexedRandomStructureFields = true;
-    }
-    return randomStructureFields.lookup({type, ordinal});
-  };
+  validated = std::move(*validation);
+  semanticRoot = validated.root;
   OpBuilder coveragePlanBuilder(context);
   if (failed(materializeInheritedCovergroupPlans(semanticRoot,
                                                  coveragePlanBuilder)) ||
       failed(materializeCovergroupTypeOptionInitializers(
           semanticRoot, coveragePlanBuilder,
-          validated->unusedEmbeddedCovergroupTypes))) {
+          validated.unusedEmbeddedCovergroupTypes))) {
     signalPassFailure();
     return;
   }
   // One walk decides which rarely used features are present, so that a design
   // without them does not pay a walk for each.
-  struct {
-    bool checkers = false;
-    bool proceduralCheckers = false;
-    bool classes = false;
-    bool timingChecks = false;
-    bool triggered = false;
-    bool matched = false;
-    bool getpattern = false;
-    bool stacktrace = false;
-  } rareFeatures;
-  SmallVector<std::pair<Operation *, Operation *>> primitiveAuthoredDelays;
   semanticRoot->walk([&](Operation *op) {
     if (op->hasAttr("vpi_primitive_authored_delay"))
       primitiveAuthoredDelays.emplace_back(op->getParentOp(), op);
@@ -1242,14 +1267,12 @@ void DesignPreparation::run() {
   if (rareFeatures.proceduralCheckers)
     synthesizeProceduralCheckers(semanticRoot, semanticSymbols,
                                  coveragePlanBuilder);
-  unsigned matchedTrackers = 0;
   if (rareFeatures.matched &&
       failed(synthesizeMatchedTrackers(semanticRoot, coveragePlanBuilder,
                                        matchedTrackers))) {
     signalPassFailure();
     return;
   }
-  llvm::StringSet<> explicitDelayedSources;
   if (rareFeatures.timingChecks &&
       !sim::has<sim::metadata::NoNegativeTimingChecks>(module) &&
       failed(synthesizeExplicitDelayedDrivers(semanticRoot, coveragePlanBuilder,
@@ -1257,7 +1280,6 @@ void DesignPreparation::run() {
     signalPassFailure();
     return;
   }
-  bool invalid = false;
 
   // IEEE 1800-2023 8.19: an instance constant takes its value once, in the
   // class constructor.
@@ -1701,7 +1723,7 @@ void DesignPreparation::run() {
           port.getDirection().value_or(semantic::SVArgumentDirection::In) !=
               semantic::SVArgumentDirection::In)
         continue;
-      instance->walk([&invalid, path = path](
+      instance->walk([this, path = path](
                          semantic::SVAssignmentExpressionOp assignment) {
         SmallVector<Operation *> operands = getChildren(assignment);
         auto target = operands.empty()
@@ -1750,7 +1772,6 @@ void DesignPreparation::run() {
     }
   });
 
-  SmallVector<Operation *> sourceUnits;
   semanticRoot->walk<WalkOrder::PreOrder>([&](Operation *op) {
     if (isCompileTimeOnlyInstanceMember(op))
       return;
@@ -1789,7 +1810,6 @@ void DesignPreparation::run() {
   // preserve the LRM membership and name lookups without consulting semantic
   // symbols. The frontend inventory is required because anonymous and local
   // typedef enums do not necessarily have a standalone semantic declaration.
-  llvm::DenseMap<Type, semantic::SVEnumTypeOp> enumDeclarations;
   struct EnumMethodInventory {
     ArrayAttr values;
     ArrayAttr names;
@@ -2962,7 +2982,6 @@ void DesignPreparation::run() {
     }
   });
 
-  uint64_t designPrecisionFs = std::numeric_limits<uint64_t>::max();
   auto accumulateTimeScale = [&](Operation *source, StringRef kind) {
     auto timeUnit = source->getAttrOfType<IntegerAttr>("time_unit_fs");
     auto timePrecision =
@@ -3126,14 +3145,14 @@ void DesignPreparation::run() {
   };
 
   if (failed(materializeCovergroupDeclarations(
-          semanticRoot, builder, validated->unusedEmbeddedCovergroupTypes))) {
+          semanticRoot, builder, validated.unusedEmbeddedCovergroupTypes))) {
     abort();
     return;
   }
 
   FailureOr<PreparedClassDeclarations> classes = materializeClassDeclarations(
       module, design, semanticRoot, builder, semanticSymbols,
-      validated->unusedEmbeddedCovergroupTypes);
+      validated.unusedEmbeddedCovergroupTypes);
   if (failed(classes)) {
     abort();
     return;
@@ -7569,7 +7588,10 @@ void DesignPreparation::run() {
     for (Operation *root : constraintRoots)
       if (failed(freezeRandomConstraintPriorityInputs(
               root, propertyOffsets, totalWidth, builder, getPath,
-              getRandomStructureField, hasPriorityCalls))) {
+              [&](Type type, unsigned ordinal) {
+                return getRandomStructureField(type, ordinal);
+              },
+              hasPriorityCalls))) {
         invalid = true;
         return true;
       }
@@ -10583,7 +10605,11 @@ void DesignPreparation::run() {
       randomValueOwner = getNestedConstraintOwner(root);
       if (failed(freezeRandomConstraintPriorityInputs(
               root, randomPropertyOffsets, randomPropertyOffset, builder,
-              getRandomValuePath, getRandomStructureField, hasPriorityCalls))) {
+              getRandomValuePath,
+              [&](Type type, unsigned ordinal) {
+                return getRandomStructureField(type, ordinal);
+              },
+              hasPriorityCalls))) {
         invalid = true;
         return true;
       }
