@@ -1,0 +1,366 @@
+//===- PrepareDesign.h - talos-sim-prepare on one module --------*- C++ -*-===//
+//
+// The state of talos-sim-prepare on one module and the phases that freeze its
+// semantic design into simulation units. Prepare.cpp runs the phases in order.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef TALOS_LIB_CONVERSION_TALOSTOSIMULATION_PREPAREDESIGN_H
+#define TALOS_LIB_CONVERSION_TALOSTOSIMULATION_PREPAREDESIGN_H
+
+#include "Detail.h"
+#include "PrepareCaptures.h"
+#include "PrepareDeclarations.h"
+#include "PrepareNetTopology.h"
+#include "PrepareRandomFunctions.h"
+#include "PrepareTopology.h"
+#include "PrepareUnits.h"
+#include "PrepareValidation.h"
+#include "SemanticTypeIndex.h"
+
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/Support/LLVM.h"
+
+#include "llvm/ADT/APSInt.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <string>
+#include <utility>
+
+namespace talos {
+struct TalosSimPreparePassOptions;
+} // namespace talos
+
+namespace talos::simlowering {
+
+/// The work of talos-sim-prepare on one module: freezes its semantic design
+/// into simulation units. The pass builds one and runs it.
+class DesignPreparation {
+public:
+  DesignPreparation(mlir::ModuleOp module,
+                    const TalosSimPreparePassOptions &options);
+  // Some members refer to other members.
+  DesignPreparation(const DesignPreparation &) = delete;
+  DesignPreparation &operator=(const DesignPreparation &) = delete;
+
+  void run();
+
+  /// Whether run() found the design invalid or could not prepare it.
+  bool hasFailed() const { return passFailed; }
+
+private:
+  /// Which rarely used features the design has.
+  struct RareFeatures {
+    bool checkers = false;
+    bool proceduralCheckers = false;
+    bool classes = false;
+    bool timingChecks = false;
+    bool triggered = false;
+    bool matched = false;
+    bool getpattern = false;
+    bool stacktrace = false;
+  };
+  /// The compiler-owned cycle state of a static randc property.
+  struct StaticRandCStatePaths {
+    std::string key, position, domain;
+  };
+  struct NegativeTimingDelayedTerminalPlan {
+    std::string sourcePath;
+    DescriptorInfo source;
+    uint64_t delayedStorage = UINT64_MAX;
+    int64_t delayTicks = 0;
+    std::string monitorSymbol;
+  };
+  struct TimingTerminal {
+    std::string path;
+    uint64_t rootWidth = 0;
+    uint64_t low = 0;
+    uint64_t width = 0;
+    uint64_t lsb = 0;
+
+    bool isWhole() const { return low == 0 && width == rootWidth; }
+  };
+  struct SimpleTimingPath {
+    semantic::SVTimingPathSymbolOp declaration;
+    mlir::SmallVector<TimingTerminal, 2> inputs;
+    TimingTerminal output;
+    bool full = false;
+    int32_t polarity;
+    bool edgeSensitive = false;
+    int32_t edgeIdentifier = 0;
+    int32_t edgePolarity = 0;
+    mlir::SmallVector<int64_t, 12> delays;
+    mlir::SmallVector<int64_t, 12> pulseRejectLimits;
+    mlir::SmallVector<int64_t, 12> pulseErrorLimits;
+    bool pulseOnDetect = false;
+    bool pulseShowCancelled = false;
+    mlir::Operation *condition = nullptr;
+    bool ifnone = false;
+  };
+  struct CompatibleConcreteClass {
+    semantic::SVClassTypeOp classType;
+    unsigned depth;
+  };
+  using EffectiveConstraintGroup =
+      mlir::SmallVector<semantic::SVConstraintBlockSymbolOp, 2>;
+  struct RandomDomainPattern {
+    llvm::APInt mask;
+    llvm::APInt value;
+  };
+  struct RandomSubdomain {
+    uint64_t offset;
+    uint64_t width;
+    mlir::SmallVector<RandomDomainPattern> patterns;
+  };
+
+  /// Records that the pass fails. The pass reports it after run() returns.
+  void signalPassFailure() { passFailed = true; }
+  /// The field of an unpacked structure type with the given index, or null.
+  mlir::Operation *getRandomStructureField(mlir::Type type, unsigned ordinal);
+  /// Erases the partially built design and fails the pass. Any failure after
+  /// the design exists leaves a partially built design behind, so every exit
+  /// erases it rather than emitting half-lowered IR.
+  void abort() {
+    design.erase();
+    signalPassFailure();
+  }
+  uint64_t getScopeId(mlir::Operation *operation) {
+    return scopes.lookup(operation);
+  }
+  mlir::Operation *resolveDirectCallee(semantic::SVCallExpressionOp call) {
+    return preparedUnits.resolveDirectCallee(call, semanticSymbols);
+  }
+  /// The classes from the root base class down to `leaf`, cached per class.
+  mlir::LogicalResult collectClassHierarchy(
+      semantic::SVClassTypeOp leaf,
+      mlir::SmallVectorImpl<semantic::SVClassTypeOp> &hierarchy,
+      mlir::StringRef purpose);
+  /// The concrete classes compatible with `declaredClass`, cached per class.
+  mlir::FailureOr<mlir::SmallVector<CompatibleConcreteClass>>
+  getCompatibleConcreteClasses(semantic::SVClassTypeOp declaredClass,
+                               mlir::StringRef purpose);
+
+  // Randomization.
+  mlir::FailureOr<RandomConstraintCallTarget>
+  resolveConstraintHelperReceiver(semantic::SVCallExpressionOp call,
+                                  semantic::SVSubroutineSymbolOp target,
+                                  mlir::Operation *receiver);
+  void collectEffectiveConstraints(
+      mlir::ArrayRef<semantic::SVClassTypeOp> hierarchy,
+      mlir::SmallVectorImpl<EffectiveConstraintGroup> &groups);
+  bool isConstraintModeFixed(const EffectiveConstraintGroup &group);
+  mlir::FailureOr<mlir::SmallVector<int64_t>> collectStaticConstraintStorages(
+      mlir::ArrayRef<EffectiveConstraintGroup> groups, mlir::Location location);
+  mlir::ArrayAttr randomDomains(mlir::ArrayRef<RandomSubdomain> domains);
+  mlir::FailureOr<mlir::SmallVector<RandomDomainPattern>>
+  buildWholeDomain(mlir::Type type, mlir::Location location);
+  mlir::LogicalResult
+  collectRandomSubdomains(mlir::Type type, uint64_t baseOffset,
+                          mlir::SmallVectorImpl<RandomSubdomain> &result,
+                          mlir::Location location);
+  mlir::FailureOr<bool>
+  hasObservableRandomizationBehavior(semantic::SVClassTypeOp classType);
+  std::optional<llvm::APSInt> getBoundedRandomSize(
+      mlir::ArrayRef<mlir::Operation *> activeRoots,
+      llvm::function_ref<bool(mlir::Operation *)> isSizeOperand,
+      llvm::function_ref<std::optional<mlir::StringRef>(mlir::Operation *)>
+          referencedConstant);
+  bool freezeScopeRandomizeContract(
+      semantic::SVCallExpressionOp call,
+      mlir::SmallVector<mlir::Operation *> callChildren);
+  mlir::Operation *createEnclosingThis(semantic::SVCallExpressionOp call);
+  bool freezeRandomizeContract(semantic::SVCallExpressionOp call);
+  bool freezeRandModeContract(semantic::SVCallExpressionOp call);
+  bool freezeConstraintModeContract(semantic::SVCallExpressionOp call);
+  bool freezeObjectRandomDispatch(semantic::SVCallExpressionOp call);
+
+  // Capture sets and call contracts.
+  bool
+  usesContextStorage(mlir::Operation *source,
+                     const std::pair<std::string, DescriptorInfo> &capture);
+  mlir::ArrayAttr sortedPaths(const llvm::StringSet<> &set);
+  mlir::ArrayAttr readCaptureAttributes(mlir::Operation *source);
+  mlir::ArrayAttr writtenCaptureAttributes(mlir::Operation *source);
+  mlir::ArrayAttr calleeCaptureAttributes(mlir::Operation *source);
+  mlir::LogicalResult
+  freezeRandomizeHookCaptures(semantic::SVCallExpressionOp call);
+  void freezeCallContract(semantic::SVCallExpressionOp call);
+
+  // Constructors.
+  mlir::FlatSymbolRefAttr
+  constructorSymbolFor(semantic::SVClassTypeOp classType);
+  mlir::Operation *
+  constructorCaptureSourceFor(semantic::SVClassTypeOp classType);
+
+  // The root initializer.
+  mlir::FailureOr<mlir::SmallVector<mlir::Value>>
+  materializeRootOperands(PreparedUnit &unit, mlir::OpBuilder &bindingBuilder,
+                          mlir::Value bindingContext);
+
+  mlir::ModuleOp module;
+  const bool optimizeInputNets;
+  const bool pruneUnusedCoverage;
+  const bool preserveVPIMethodBindings;
+  const bool preserveVPIBoxBindings;
+  const bool enableVPITimingWrites;
+  const bool preserveVPIFrames;
+  bool passFailed = false;
+
+  /// Assertion declaration bodies, kept out of the module.
+  mlir::Block assertionMetadata;
+  std::optional<simlowering::SemanticTypeIndex> semanticTypes;
+  /// Makes semanticTypes the current type index while this object lives.
+  std::optional<simlowering::ScopedSemanticTypeIndex> semanticTypeScope;
+  mlir::MLIRContext *context = module.getContext();
+  ValidatedSemanticDesign validated;
+  semantic::SVRootSymbolOp semanticRoot;
+  llvm::StringMap<mlir::Operation *> &semanticSymbols = validated.symbols;
+  llvm::DenseMap<std::pair<mlir::Type, unsigned>, mlir::Operation *>
+      randomStructureFields;
+  bool indexedRandomStructureFields = false;
+  RareFeatures rareFeatures;
+  mlir::SmallVector<std::pair<mlir::Operation *, mlir::Operation *>>
+      primitiveAuthoredDelays;
+  unsigned matchedTrackers = 0;
+  llvm::StringSet<> explicitDelayedSources;
+  bool invalid = false;
+  mlir::SmallVector<mlir::Operation *> sourceUnits;
+  llvm::DenseMap<mlir::Type, semantic::SVEnumTypeOp> enumDeclarations;
+  uint64_t designPrecisionFs = std::numeric_limits<uint64_t>::max();
+
+  // The design shell and its declarations.
+  sim::SimDesignOp design;
+  mlir::OpBuilder builder = mlir::OpBuilder(context);
+  PreparedClassDeclarations classes;
+  mlir::SmallVector<semantic::SVClassTypeOp> &classSources = classes.sources;
+  llvm::DenseMap<mlir::Operation *, mlir::StringAttr> &classSymbols =
+      classes.symbols;
+  llvm::DenseMap<mlir::Operation *, mlir::FlatSymbolRefAttr>
+      &classFieldSymbols = classes.fieldSymbols;
+  llvm::DenseMap<mlir::Operation *, mlir::FlatSymbolRefAttr>
+      &randcKeyFieldSymbols = classes.randcKeyFieldSymbols;
+  llvm::DenseMap<mlir::Operation *, mlir::FlatSymbolRefAttr>
+      &randcPositionFieldSymbols = classes.randcPositionFieldSymbols;
+  llvm::DenseMap<mlir::Operation *, mlir::FlatSymbolRefAttr>
+      &randcDomainFieldSymbols = classes.randcDomainFieldSymbols;
+  llvm::DenseMap<mlir::Operation *, mlir::FlatSymbolRefAttr>
+      &classMethodSymbols = classes.methodSymbols;
+  llvm::DenseMap<mlir::Operation *, mlir::FlatSymbolRefAttr>
+      &implicitConstructorSymbols = classes.implicitConstructorSymbols;
+  llvm::DenseMap<mlir::Operation *, uint64_t> &virtualMethodSlots =
+      classes.virtualMethodSlots;
+  llvm::DenseMap<mlir::Operation *, uint64_t> &virtualMethodSignatures =
+      classes.virtualMethodSignatures;
+  llvm::StringMap<semantic::SVClassTypeOp> &semanticClasses =
+      classes.semanticClasses;
+  PreparedScopeDeclarations scopes;
+  PreparedPortAliases portAliases;
+  PreparedScopedDeclarations scopedDeclarations;
+  PreparedConcurrentAssertions assertions;
+  llvm::DenseMap<mlir::Operation *, mlir::FlatSymbolRefAttr> primitiveTerminals;
+  llvm::StringMap<DescriptorInfo> descriptors;
+  llvm::DenseMap<mlir::Operation *, StaticRandCStatePaths>
+      staticRandCStatePaths;
+  uint64_t nextStorageId = 0;
+  llvm::DenseMap<mlir::Operation *, uint64_t> sampleDefaultSnapshots;
+  mlir::SmallVector<semantic::SVCallExpressionOp> runtimeSDFCalls;
+  mlir::SmallVector<NegativeTimingDelayedTerminalPlan> negativeTimingTerminals;
+
+  // Timing.
+  bool negativeChecksEnabled = false;
+  ContinuousDriverMap continuousDrivers;
+  llvm::StringMap<mlir::SmallVector<SimpleTimingPath, 2>> simpleTimingPaths;
+  llvm::DenseSet<mlir::Operation *> solvedNegativeCorners;
+
+  // Driver actors and SDF delay cells.
+  llvm::DenseMap<mlir::Operation *, mlir::SmallVector<mlir::Attribute>>
+      frozenTimingRules;
+  llvm::DenseSet<mlir::Operation *> mergedPathDrivers;
+  llvm::DenseMap<mlir::Operation *, mlir::DenseI64ArrayAttr> sdfDelayCells;
+  llvm::DenseMap<mlir::Operation *,
+                 mlir::SmallVector<std::pair<std::string, DescriptorInfo>, 3>>
+      sdfDelayCaptures;
+  llvm::DenseMap<mlir::Operation *, mlir::SmallVector<mlir::Attribute>>
+      sdfCallTargets;
+
+  // Static initialization and the code-unit inventory.
+  llvm::DenseMap<mlir::Operation *, mlir::StringAttr> staticLiteralNets;
+  PreparedUnits preparedUnits;
+  mlir::SmallVector<PreparedUnit> &units = preparedUnits.units;
+  llvm::DenseMap<mlir::Operation *, std::string> &directCalleeNames =
+      preparedUnits.directCalleeNames;
+  llvm::DenseMap<mlir::Operation *, sim::SimCodeUnitDeclOp>
+      &codeUnitDeclarations = preparedUnits.declarations;
+  uint64_t rootCodeUnitID = 0;
+  sim::SimFuncOp rootInitializer;
+  llvm::DenseMap<mlir::Operation *, mlir::SmallVector<semantic::SVClassTypeOp>>
+      classHierarchyCache;
+  llvm::DenseMap<mlir::Operation *, mlir::SmallVector<CompatibleConcreteClass>>
+      compatibleConcreteClassCache;
+
+  // Randomization.
+  // IEEE 1800-2023 18.9: every constraint block starts enabled and only
+  // constraint_mode() can disable it. A named-block call reaches the effective
+  // block of that name. A class-wide call reaches every block of an object
+  // whose class derives from the receiver's static class: the blocks declared
+  // in that class, its ancestors and its descendants.
+  llvm::StringSet<> modeControlledBlockNames;
+  llvm::SmallPtrSet<mlir::Operation *, 8> modeControlledClasses;
+  llvm::SmallPtrSet<mlir::Operation *, 8> modeControlledAncestors;
+  llvm::DenseMap<mlir::Type, mlir::SmallVector<llvm::APInt>> enumValues;
+  llvm::DenseMap<mlir::Type, mlir::ArrayAttr> frozenEnumDomains;
+  llvm::DenseSet<mlir::Type> ambiguousFrozenEnumDomains;
+  static constexpr size_t maxRandomDomainPatterns = 4096;
+  llvm::DenseMap<mlir::Operation *, bool> randomizationBehaviorCache;
+
+  // Capture sets and call contracts.
+  PreparedCaptures preparedCaptures;
+  llvm::DenseMap<uint64_t, mlir::DenseI64ArrayAttr> primitiveDelayCells;
+  llvm::DenseMap<uint64_t, mlir::FlatSymbolRefAttr> undelayedWritableGates;
+  llvm::DenseMap<mlir::StringAttr, mlir::DenseI64ArrayAttr>
+      timingCheckDelayCells;
+  llvm::DenseMap<mlir::Operation *,
+                 mlir::SmallVector<std::pair<std::string, DescriptorInfo>>>
+      &unitCaptures = preparedCaptures.descriptors;
+  llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> &unitReadCaptures =
+      preparedCaptures.readDescriptors;
+  llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> &unitWrittenCaptures =
+      preparedCaptures.writtenDescriptors;
+  llvm::DenseMap<mlir::Operation *, mlir::SmallVector<PreparedLocal>>
+      &unitLocals = preparedCaptures.locals;
+  llvm::DenseMap<mlir::Operation *, mlir::SmallVector<PreparedConstant>>
+      &unitConstants = preparedCaptures.constants;
+  llvm::DenseMap<mlir::Operation *, mlir::SmallVector<PreparedLocal>>
+      &observerLocalCaptures = preparedCaptures.observerLocals;
+  llvm::DenseMap<mlir::Operation *, mlir::SmallVector<PreparedLocal>>
+      &observerValueCaptures = preparedCaptures.observerValues;
+  llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> &observerReadLocals =
+      preparedCaptures.observerReadLocals;
+  llvm::DenseSet<mlir::Operation *> &indirectRefTasks =
+      preparedCaptures.indirectRefTasks;
+  llvm::DenseMap<uint64_t, mlir::Operation *> timingConditions;
+  // Each callee's sorted capture path lists, built once after the capture sets
+  // are final: a callee has many call sites.
+  llvm::DenseMap<mlir::Operation *, mlir::ArrayAttr> readCaptureCache,
+      writtenCaptureCache, calleeCaptureCache;
+  llvm::SetVector<mlir::Attribute> retainedCoverageSymbols;
+
+  // Code-unit functions and the root initializer's builder.
+  llvm::DenseMap<mlir::Operation *, sim::SimFuncOp> unitFunctions;
+  mlir::OpBuilder rootBuilder = mlir::OpBuilder(context);
+  mlir::Value simContext;
+};
+
+} // namespace talos::simlowering
+
+#endif // TALOS_LIB_CONVERSION_TALOSTOSIMULATION_PREPAREDESIGN_H

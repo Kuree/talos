@@ -10,6 +10,7 @@
 #include "LowerUnit.h"
 #include "PrepareCaptures.h"
 #include "PrepareDeclarations.h"
+#include "PrepareDesign.h"
 #include "PrepareExpressions.h"
 #include "PrepareLocals.h"
 #include "PrepareNetTopology.h"
@@ -1072,316 +1073,18 @@ constructorSourceFor(semantic::SVClassTypeOp classType) {
   return semantic::SVSubroutineSymbolOp{};
 }
 
-/// The work of talos-sim-prepare on one module: freezes its semantic design
-/// into simulation units. The pass builds one and runs it.
-class DesignPreparation {
-public:
-  DesignPreparation(ModuleOp module, const TalosSimPreparePassOptions &options)
-      : module(module), optimizeInputNets(options.optimizeInputNets),
-        pruneUnusedCoverage(options.pruneUnusedCoverage),
-        preserveVPIMethodBindings(options.preserveVPIMethodBindings),
-        preserveVPIBoxBindings(options.preserveVPIBoxBindings),
-        enableVPITimingWrites(options.enableVPITimingWrites),
-        preserveVPIFrames(options.preserveVPIFrames) {}
-  // Some members refer to other members.
-  DesignPreparation(const DesignPreparation &) = delete;
-  DesignPreparation &operator=(const DesignPreparation &) = delete;
+} // namespace
 
-  void run();
+namespace simlowering {
 
-  /// Whether run() found the design invalid or could not prepare it.
-  bool hasFailed() const { return passFailed; }
-
-private:
-  /// Which rarely used features the design has.
-  struct RareFeatures {
-    bool checkers = false;
-    bool proceduralCheckers = false;
-    bool classes = false;
-    bool timingChecks = false;
-    bool triggered = false;
-    bool matched = false;
-    bool getpattern = false;
-    bool stacktrace = false;
-  };
-  /// The compiler-owned cycle state of a static randc property.
-  struct StaticRandCStatePaths {
-    std::string key, position, domain;
-  };
-  struct NegativeTimingDelayedTerminalPlan {
-    std::string sourcePath;
-    DescriptorInfo source;
-    uint64_t delayedStorage = UINT64_MAX;
-    int64_t delayTicks = 0;
-    std::string monitorSymbol;
-  };
-  struct TimingTerminal {
-    std::string path;
-    uint64_t rootWidth = 0;
-    uint64_t low = 0;
-    uint64_t width = 0;
-    uint64_t lsb = 0;
-
-    bool isWhole() const { return low == 0 && width == rootWidth; }
-  };
-  struct SimpleTimingPath {
-    semantic::SVTimingPathSymbolOp declaration;
-    SmallVector<TimingTerminal, 2> inputs;
-    TimingTerminal output;
-    bool full = false;
-    int32_t polarity;
-    bool edgeSensitive = false;
-    int32_t edgeIdentifier = 0;
-    int32_t edgePolarity = 0;
-    SmallVector<int64_t, 12> delays;
-    SmallVector<int64_t, 12> pulseRejectLimits;
-    SmallVector<int64_t, 12> pulseErrorLimits;
-    bool pulseOnDetect = false;
-    bool pulseShowCancelled = false;
-    Operation *condition = nullptr;
-    bool ifnone = false;
-  };
-  struct CompatibleConcreteClass {
-    semantic::SVClassTypeOp classType;
-    unsigned depth;
-  };
-  using EffectiveConstraintGroup =
-      SmallVector<semantic::SVConstraintBlockSymbolOp, 2>;
-  struct RandomDomainPattern {
-    APInt mask;
-    APInt value;
-  };
-  struct RandomSubdomain {
-    uint64_t offset;
-    uint64_t width;
-    SmallVector<RandomDomainPattern> patterns;
-  };
-
-  /// Records that the pass fails. The pass reports it after run() returns.
-  void signalPassFailure() { passFailed = true; }
-  /// The field of an unpacked structure type with the given index, or null.
-  Operation *getRandomStructureField(Type type, unsigned ordinal);
-  /// Erases the partially built design and fails the pass. Any failure after
-  /// the design exists leaves a partially built design behind, so every exit
-  /// erases it rather than emitting half-lowered IR.
-  void abort() {
-    design.erase();
-    signalPassFailure();
-  }
-  uint64_t getScopeId(Operation *operation) { return scopes.lookup(operation); }
-  Operation *resolveDirectCallee(semantic::SVCallExpressionOp call) {
-    return preparedUnits.resolveDirectCallee(call, semanticSymbols);
-  }
-  /// The classes from the root base class down to `leaf`, cached per class.
-  LogicalResult
-  collectClassHierarchy(semantic::SVClassTypeOp leaf,
-                        SmallVectorImpl<semantic::SVClassTypeOp> &hierarchy,
-                        StringRef purpose);
-  /// The concrete classes compatible with `declaredClass`, cached per class.
-  FailureOr<SmallVector<CompatibleConcreteClass>>
-  getCompatibleConcreteClasses(semantic::SVClassTypeOp declaredClass,
-                               StringRef purpose);
-
-  // Randomization.
-  FailureOr<RandomConstraintCallTarget>
-  resolveConstraintHelperReceiver(semantic::SVCallExpressionOp call,
-                                  semantic::SVSubroutineSymbolOp target,
-                                  Operation *receiver);
-  void collectEffectiveConstraints(
-      ArrayRef<semantic::SVClassTypeOp> hierarchy,
-      SmallVectorImpl<EffectiveConstraintGroup> &groups);
-  bool isConstraintModeFixed(const EffectiveConstraintGroup &group);
-  FailureOr<SmallVector<int64_t>>
-  collectStaticConstraintStorages(ArrayRef<EffectiveConstraintGroup> groups,
-                                  Location location);
-  ArrayAttr randomDomains(ArrayRef<RandomSubdomain> domains);
-  FailureOr<SmallVector<RandomDomainPattern>>
-  buildWholeDomain(Type type, Location location);
-  LogicalResult
-  collectRandomSubdomains(Type type, uint64_t baseOffset,
-                          SmallVectorImpl<RandomSubdomain> &result,
-                          Location location);
-  FailureOr<bool>
-  hasObservableRandomizationBehavior(semantic::SVClassTypeOp classType);
-  std::optional<APSInt>
-  getBoundedRandomSize(ArrayRef<Operation *> activeRoots,
-                       llvm::function_ref<bool(Operation *)> isSizeOperand,
-                       llvm::function_ref<std::optional<StringRef>(Operation *)>
-                           referencedConstant);
-  bool freezeScopeRandomizeContract(semantic::SVCallExpressionOp call,
-                                    SmallVector<Operation *> callChildren);
-  Operation *createEnclosingThis(semantic::SVCallExpressionOp call);
-  bool freezeRandomizeContract(semantic::SVCallExpressionOp call);
-  bool freezeRandModeContract(semantic::SVCallExpressionOp call);
-  bool freezeConstraintModeContract(semantic::SVCallExpressionOp call);
-  bool freezeObjectRandomDispatch(semantic::SVCallExpressionOp call);
-
-  // Capture sets and call contracts.
-  bool
-  usesContextStorage(Operation *source,
-                     const std::pair<std::string, DescriptorInfo> &capture);
-  ArrayAttr sortedPaths(const llvm::StringSet<> &set);
-  ArrayAttr readCaptureAttributes(Operation *source);
-  ArrayAttr writtenCaptureAttributes(Operation *source);
-  ArrayAttr calleeCaptureAttributes(Operation *source);
-  LogicalResult freezeRandomizeHookCaptures(semantic::SVCallExpressionOp call);
-  void freezeCallContract(semantic::SVCallExpressionOp call);
-
-  // Constructors.
-  FlatSymbolRefAttr constructorSymbolFor(semantic::SVClassTypeOp classType);
-  Operation *constructorCaptureSourceFor(semantic::SVClassTypeOp classType);
-
-  // The root initializer.
-  FailureOr<SmallVector<Value>>
-  materializeRootOperands(PreparedUnit &unit, OpBuilder &bindingBuilder,
-                          Value bindingContext);
-
-  ModuleOp module;
-  const bool optimizeInputNets;
-  const bool pruneUnusedCoverage;
-  const bool preserveVPIMethodBindings;
-  const bool preserveVPIBoxBindings;
-  const bool enableVPITimingWrites;
-  const bool preserveVPIFrames;
-  bool passFailed = false;
-
-  /// Assertion declaration bodies, kept out of the module.
-  Block assertionMetadata;
-  std::optional<simlowering::SemanticTypeIndex> semanticTypes;
-  /// Makes semanticTypes the current type index while this object lives.
-  std::optional<simlowering::ScopedSemanticTypeIndex> semanticTypeScope;
-  MLIRContext *context = module.getContext();
-  ValidatedSemanticDesign validated;
-  semantic::SVRootSymbolOp semanticRoot;
-  llvm::StringMap<Operation *> &semanticSymbols = validated.symbols;
-  llvm::DenseMap<std::pair<Type, unsigned>, Operation *> randomStructureFields;
-  bool indexedRandomStructureFields = false;
-  RareFeatures rareFeatures;
-  SmallVector<std::pair<Operation *, Operation *>> primitiveAuthoredDelays;
-  unsigned matchedTrackers = 0;
-  llvm::StringSet<> explicitDelayedSources;
-  bool invalid = false;
-  SmallVector<Operation *> sourceUnits;
-  llvm::DenseMap<Type, semantic::SVEnumTypeOp> enumDeclarations;
-  uint64_t designPrecisionFs = std::numeric_limits<uint64_t>::max();
-
-  // The design shell and its declarations.
-  sim::SimDesignOp design;
-  OpBuilder builder = OpBuilder(context);
-  PreparedClassDeclarations classes;
-  SmallVector<semantic::SVClassTypeOp> &classSources = classes.sources;
-  llvm::DenseMap<Operation *, StringAttr> &classSymbols = classes.symbols;
-  llvm::DenseMap<Operation *, FlatSymbolRefAttr> &classFieldSymbols =
-      classes.fieldSymbols;
-  llvm::DenseMap<Operation *, FlatSymbolRefAttr> &randcKeyFieldSymbols =
-      classes.randcKeyFieldSymbols;
-  llvm::DenseMap<Operation *, FlatSymbolRefAttr> &randcPositionFieldSymbols =
-      classes.randcPositionFieldSymbols;
-  llvm::DenseMap<Operation *, FlatSymbolRefAttr> &randcDomainFieldSymbols =
-      classes.randcDomainFieldSymbols;
-  llvm::DenseMap<Operation *, FlatSymbolRefAttr> &classMethodSymbols =
-      classes.methodSymbols;
-  llvm::DenseMap<Operation *, FlatSymbolRefAttr> &implicitConstructorSymbols =
-      classes.implicitConstructorSymbols;
-  llvm::DenseMap<Operation *, uint64_t> &virtualMethodSlots =
-      classes.virtualMethodSlots;
-  llvm::DenseMap<Operation *, uint64_t> &virtualMethodSignatures =
-      classes.virtualMethodSignatures;
-  llvm::StringMap<semantic::SVClassTypeOp> &semanticClasses =
-      classes.semanticClasses;
-  PreparedScopeDeclarations scopes;
-  PreparedPortAliases portAliases;
-  PreparedScopedDeclarations scopedDeclarations;
-  PreparedConcurrentAssertions assertions;
-  llvm::DenseMap<Operation *, FlatSymbolRefAttr> primitiveTerminals;
-  llvm::StringMap<DescriptorInfo> descriptors;
-  llvm::DenseMap<Operation *, StaticRandCStatePaths> staticRandCStatePaths;
-  uint64_t nextStorageId = 0;
-  llvm::DenseMap<Operation *, uint64_t> sampleDefaultSnapshots;
-  SmallVector<semantic::SVCallExpressionOp> runtimeSDFCalls;
-  SmallVector<NegativeTimingDelayedTerminalPlan> negativeTimingTerminals;
-
-  // Timing.
-  bool negativeChecksEnabled = false;
-  ContinuousDriverMap continuousDrivers;
-  llvm::StringMap<SmallVector<SimpleTimingPath, 2>> simpleTimingPaths;
-  llvm::DenseSet<Operation *> solvedNegativeCorners;
-
-  // Driver actors and SDF delay cells.
-  llvm::DenseMap<Operation *, SmallVector<Attribute>> frozenTimingRules;
-  llvm::DenseSet<Operation *> mergedPathDrivers;
-  llvm::DenseMap<Operation *, DenseI64ArrayAttr> sdfDelayCells;
-  llvm::DenseMap<Operation *,
-                 SmallVector<std::pair<std::string, DescriptorInfo>, 3>>
-      sdfDelayCaptures;
-  llvm::DenseMap<Operation *, SmallVector<Attribute>> sdfCallTargets;
-
-  // Static initialization and the code-unit inventory.
-  llvm::DenseMap<Operation *, StringAttr> staticLiteralNets;
-  PreparedUnits preparedUnits;
-  SmallVector<PreparedUnit> &units = preparedUnits.units;
-  llvm::DenseMap<Operation *, std::string> &directCalleeNames =
-      preparedUnits.directCalleeNames;
-  llvm::DenseMap<Operation *, sim::SimCodeUnitDeclOp> &codeUnitDeclarations =
-      preparedUnits.declarations;
-  uint64_t rootCodeUnitID = 0;
-  sim::SimFuncOp rootInitializer;
-  llvm::DenseMap<Operation *, SmallVector<semantic::SVClassTypeOp>>
-      classHierarchyCache;
-  llvm::DenseMap<Operation *, SmallVector<CompatibleConcreteClass>>
-      compatibleConcreteClassCache;
-
-  // Randomization.
-  // IEEE 1800-2023 18.9: every constraint block starts enabled and only
-  // constraint_mode() can disable it. A named-block call reaches the effective
-  // block of that name. A class-wide call reaches every block of an object
-  // whose class derives from the receiver's static class: the blocks declared
-  // in that class, its ancestors and its descendants.
-  llvm::StringSet<> modeControlledBlockNames;
-  llvm::SmallPtrSet<Operation *, 8> modeControlledClasses;
-  llvm::SmallPtrSet<Operation *, 8> modeControlledAncestors;
-  llvm::DenseMap<Type, SmallVector<APInt>> enumValues;
-  llvm::DenseMap<Type, ArrayAttr> frozenEnumDomains;
-  llvm::DenseSet<Type> ambiguousFrozenEnumDomains;
-  static constexpr size_t maxRandomDomainPatterns = 4096;
-  llvm::DenseMap<Operation *, bool> randomizationBehaviorCache;
-
-  // Capture sets and call contracts.
-  PreparedCaptures preparedCaptures;
-  llvm::DenseMap<uint64_t, DenseI64ArrayAttr> primitiveDelayCells;
-  llvm::DenseMap<uint64_t, FlatSymbolRefAttr> undelayedWritableGates;
-  llvm::DenseMap<StringAttr, DenseI64ArrayAttr> timingCheckDelayCells;
-  llvm::DenseMap<Operation *,
-                 SmallVector<std::pair<std::string, DescriptorInfo>>>
-      &unitCaptures = preparedCaptures.descriptors;
-  llvm::DenseMap<Operation *, llvm::StringSet<>> &unitReadCaptures =
-      preparedCaptures.readDescriptors;
-  llvm::DenseMap<Operation *, llvm::StringSet<>> &unitWrittenCaptures =
-      preparedCaptures.writtenDescriptors;
-  llvm::DenseMap<Operation *, SmallVector<PreparedLocal>> &unitLocals =
-      preparedCaptures.locals;
-  llvm::DenseMap<Operation *, SmallVector<PreparedConstant>> &unitConstants =
-      preparedCaptures.constants;
-  llvm::DenseMap<Operation *, SmallVector<PreparedLocal>>
-      &observerLocalCaptures = preparedCaptures.observerLocals;
-  llvm::DenseMap<Operation *, SmallVector<PreparedLocal>>
-      &observerValueCaptures = preparedCaptures.observerValues;
-  llvm::DenseMap<Operation *, llvm::StringSet<>> &observerReadLocals =
-      preparedCaptures.observerReadLocals;
-  llvm::DenseSet<Operation *> &indirectRefTasks =
-      preparedCaptures.indirectRefTasks;
-  llvm::DenseMap<uint64_t, Operation *> timingConditions;
-  // Each callee's sorted capture path lists, built once after the capture sets
-  // are final: a callee has many call sites.
-  llvm::DenseMap<Operation *, ArrayAttr> readCaptureCache, writtenCaptureCache,
-      calleeCaptureCache;
-  llvm::SetVector<Attribute> retainedCoverageSymbols;
-
-  // Code-unit functions and the root initializer's builder.
-  llvm::DenseMap<Operation *, sim::SimFuncOp> unitFunctions;
-  OpBuilder rootBuilder = OpBuilder(context);
-  Value simContext;
-};
+DesignPreparation::DesignPreparation(ModuleOp module,
+                                     const TalosSimPreparePassOptions &options)
+    : module(module), optimizeInputNets(options.optimizeInputNets),
+      pruneUnusedCoverage(options.pruneUnusedCoverage),
+      preserveVPIMethodBindings(options.preserveVPIMethodBindings),
+      preserveVPIBoxBindings(options.preserveVPIBoxBindings),
+      enableVPITimingWrites(options.enableVPITimingWrites),
+      preserveVPIFrames(options.preserveVPIFrames) {}
 
 Operation *DesignPreparation::getRandomStructureField(Type type,
                                                       unsigned ordinal) {
@@ -17229,6 +16932,8 @@ void DesignPreparation::run() {
   sim::SimReturnOp::create(rootBuilder, module.getLoc(), ValueRange{});
 }
 
+} // namespace simlowering
+
 void TalosSimPreparePass::runOnOperation() {
   TalosSimPreparePassOptions options;
   options.optimizeInputNets = optimizeInputNets;
@@ -17243,5 +16948,4 @@ void TalosSimPreparePass::runOnOperation() {
     signalPassFailure();
 }
 
-} // namespace
 } // namespace talos
