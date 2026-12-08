@@ -157,6 +157,13 @@ private:
   /// its semantic body.
   void materializeCodeUnits();
 
+  /// Synthesizes the code that no source statement spells out: the body of
+  /// each extern fork/join interface task, a shared helper for each plain
+  /// randomize() plan that several calls use, and implicit constructors; then
+  /// declares each class method for dispatch (slot and signature when
+  /// virtual) and links it to its implementation.
+  void synthesizeCodeUnits();
+
   /// Records that the pass fails. The pass reports it after run() returns.
   void signalPassFailure() { passFailed = true; }
   /// The field of an unpacked structure type with the given index, or null.

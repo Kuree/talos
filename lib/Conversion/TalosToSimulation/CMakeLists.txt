@@ -37,6 +37,7 @@ add_mlir_library(TalosToSimulation
   PrepareLocals.cpp
   PrepareExpressions.cpp
   Prepare.cpp
+  PrepareSynthesizedUnits.cpp
   PrepareCodeUnits.cpp
   PrepareTiming.cpp
   PrepareDriverDelays.cpp
