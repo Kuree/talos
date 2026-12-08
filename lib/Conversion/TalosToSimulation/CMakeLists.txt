@@ -37,6 +37,7 @@ add_mlir_library(TalosToSimulation
   PrepareLocals.cpp
   PrepareExpressions.cpp
   Prepare.cpp
+  PrepareInventory.cpp
   PrepareDesignShell.cpp
   PrepareCaptureSets.cpp
   PrepareCallContracts.cpp

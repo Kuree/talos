@@ -33,6 +33,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -126,6 +127,19 @@ private:
   // The phases of run(), in order. A phase that fails calls
   // signalPassFailure(), directly or through abort(), and returns; run() then
   // stops.
+
+  /// Sets aside assertion declaration bodies and primitive authored delays,
+  /// drops inactive generate blocks, validates the semantic design,
+  /// materializes inherited covergroup plans and synthesizes checker,
+  /// matched-tracker and delayed-driver semantics; then inventories rare
+  /// features, instance constants, $getpattern and $stacktrace uses, frontend
+  /// folds and call-specific facts, $dumpports selections, sequence events,
+  /// assertion locals, port defaults, source units, enum formats, methods and
+  /// domains, assignment patterns, stable IDs, disable targets, `@@` sampling,
+  /// the assertion inventory with its UPF and $assertcontrol targets, and the
+  /// design precision, freezing what later phases need on the semantic
+  /// operations.
+  void inventorySemanticDesign();
 
   /// Creates the design and points the builder into it, then the design's
   /// declarations: authored reflection names, covergroups, classes and the
@@ -310,6 +324,9 @@ private:
   RareFeatures rareFeatures;
   mlir::SmallVector<std::pair<mlir::Operation *, mlir::Operation *>>
       primitiveAuthoredDelays;
+  /// Owns the primitive authored-delay operations that phase A takes out of the
+  /// design; primitiveAuthoredDelays still points at them.
+  std::unique_ptr<mlir::Block> delayExpressions;
   unsigned matchedTrackers = 0;
   llvm::StringSet<> explicitDelayedSources;
   bool invalid = false;
