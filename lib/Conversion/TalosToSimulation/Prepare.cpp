@@ -1030,8 +1030,38 @@ static void checkConstructorConstAssignments(
   }
 }
 
-void TalosSimPreparePass::runOnOperation() {
-  ModuleOp module = getOperation();
+/// The work of talos-sim-prepare on one module: freezes its semantic design
+/// into simulation units. The pass builds one and runs it.
+class DesignPreparation {
+public:
+  DesignPreparation(ModuleOp module, const TalosSimPreparePassOptions &options)
+      : module(module), optimizeInputNets(options.optimizeInputNets),
+        pruneUnusedCoverage(options.pruneUnusedCoverage),
+        preserveVPIMethodBindings(options.preserveVPIMethodBindings),
+        preserveVPIBoxBindings(options.preserveVPIBoxBindings),
+        enableVPITimingWrites(options.enableVPITimingWrites),
+        preserveVPIFrames(options.preserveVPIFrames) {}
+
+  void run();
+
+  /// Whether run() found the design invalid or could not prepare it.
+  bool hasFailed() const { return passFailed; }
+
+private:
+  /// Records that the pass fails. The pass reports it after run() returns.
+  void signalPassFailure() { passFailed = true; }
+
+  ModuleOp module;
+  const bool optimizeInputNets;
+  const bool pruneUnusedCoverage;
+  const bool preserveVPIMethodBindings;
+  const bool preserveVPIBoxBindings;
+  const bool enableVPITimingWrites;
+  const bool preserveVPIFrames;
+  bool passFailed = false;
+};
+
+void DesignPreparation::run() {
   // Assertion declaration bodies supply reflection of the written syntax.
   // Keep them outside process, event monitor, and capture inventories.
   Block assertionMetadata;
@@ -1064,7 +1094,7 @@ void TalosSimPreparePass::runOnOperation() {
     signalPassFailure();
     return;
   }
-  MLIRContext *context = &getContext();
+  MLIRContext *context = module.getContext();
 
   bool usesFunctionalCoverageDatabase = false;
   module.walk([&](semantic::SVCallExpressionOp call) {
@@ -17143,6 +17173,20 @@ void TalosSimPreparePass::runOnOperation() {
         rootInitializer,
         builder.getArrayAttr(retainedCoverageSymbols.getArrayRef()));
   sim::SimReturnOp::create(rootBuilder, module.getLoc(), ValueRange{});
+}
+
+void TalosSimPreparePass::runOnOperation() {
+  TalosSimPreparePassOptions options;
+  options.optimizeInputNets = optimizeInputNets;
+  options.pruneUnusedCoverage = pruneUnusedCoverage;
+  options.preserveVPIMethodBindings = preserveVPIMethodBindings;
+  options.preserveVPIBoxBindings = preserveVPIBoxBindings;
+  options.enableVPITimingWrites = enableVPITimingWrites;
+  options.preserveVPIFrames = preserveVPIFrames;
+  DesignPreparation preparation(getOperation(), options);
+  preparation.run();
+  if (preparation.hasFailed())
+    signalPassFailure();
 }
 
 } // namespace
