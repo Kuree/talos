@@ -1083,6 +1083,11 @@ static void buildTalosToSimulationPipelineImpl(
   // A wait that reads its own automatics takes their values, so they stop
   // escaping into runtime boxes before the promotion below.
   designManager.addPass(createTalosSimCaptureObserverValuesPass());
+  // A local passed to a function's ref formal stops escaping the same way:
+  // the function takes its value and returns the final one. VPI frames show
+  // the source frames (37.43), so this needs VPI off.
+  if (vpiMode == "off")
+    designManager.addPass(createTalosSimCopyRefArgumentsPass());
   {
     OpPassManager &functionManager = designManager.nest<sim::SimFuncOp>();
     // IEEE 1800-2023 6.21: inlining removes local-reference escapes without

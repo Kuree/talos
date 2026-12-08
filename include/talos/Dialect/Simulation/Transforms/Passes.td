@@ -431,6 +431,31 @@ def TalosSimCaptureObserverValuesPass
   ];
 }
 
+def TalosSimCopyRefArgumentsPass
+    : Pass<"talos-sim-copy-ref-arguments", "talos::sim::SimDesignOp"> {
+  let summary = "Pass a private automatic to a function's ref formal by "
+                "value and copy the final value back";
+  let description = [{
+    A call passes the value of a private automatic cell (every use a whole
+    load, a store into it, or one reference of its own type passed to a call
+    whose callee only loads and stores that formal whole) to a clone of the
+    function that takes the formal by value and returns its final value. A
+    function returns without suspending (IEEE 1800-2023 13.4), the processes
+    it spawns cannot use the formal (9.3.2), and nothing else can name the
+    automatic (6.21, 13.3.1, 13.4.2), so the caller and the function see the
+    same changes (13.5.2), and the cell no longer escapes. The rewritten calls
+    drop their VPI call sites: run this only without VPI, whose frames show
+    the source (37.43).
+  }];
+  let dependentDialects = ["talos::sim::TalosSimulationDialect"];
+  let statistics = [
+    Statistic<"argumentsCopied", "arguments-copied",
+              "Ref arguments passed by value and copied back">,
+    Statistic<"functionsCopied", "functions-copied",
+              "Functions cloned to take ref arguments by value">
+  ];
+}
+
 def TalosSimEliminateDeadCapturesPass
     : Pass<"talos-sim-eliminate-dead-captures",
            "talos::sim::SimDesignOp"> {

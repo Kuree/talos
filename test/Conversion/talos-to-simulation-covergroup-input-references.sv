@@ -1,19 +1,21 @@
-// RUN: %talos --std=1800-2023 -emit-talos %s \
-// RUN:   | talos-opt '--lower-talos-to-sim=opt-level=0' \
-// RUN:       '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' \
-// RUN:       -o %t.lowered.mlir
+// RUN: %talos --std=1800-2023 -emit-talos %s -o %t.talos.mlir
+// RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=0 vpi=read' -o %t.lowered.mlir
 // RUN: FileCheck %s --check-prefix=INPUT < %t.lowered.mlir
 // RUN: talos-opt %t.lowered.mlir --canonicalize --cse | FileCheck %s --check-prefix=INPUT
 // RUN: talos-opt %t.lowered.mlir --canonicalize --cse | FileCheck %s --check-prefix=SHARED
-// RUN: talos-opt %t.lowered.mlir --convert-talos-sim-processes-to-llvm-coroutines \
+// RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=0' '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' -o %t.off.mlir
+// RUN: FileCheck %s --check-prefix=OFF < %t.off.mlir
+// RUN: talos-opt %t.off.mlir --encode-talos-sim-to-bytecode='vpi=off' --convert-talos-sim-processes-to-llvm-coroutines \
 // RUN:   | talos-translate --mlir-to-llvmir | opt -S -passes=verify -o /dev/null
-// RUN: talos-opt %t.lowered.mlir --encode-talos-sim-to-bytecode='vpi=off' -o /dev/null
 
 // IEEE 19.3 and 19.8.1: an input is a variable holding a copied value. Allocate
 // only when its address is used, at a point dominating conditional uses. Two
 // distinct formals require independent copies even for the same SSA constant.
 // Subsequent value reads load the copy after a writable helper call. Inputs
 // used solely as values, including the constructor payload, stay in SSA.
+// Without VPI these private copies then go to the helpers by value (13.5.2,
+// talos-sim-copy-ref-arguments), so the checks lower with VPI reads, which
+// keep the references.
 
 // INPUT: %[[CTOR_COPY:[^ ]+]] = simulation.ref.alloc {{.*}} : i32 -> !simulation.ref<i32>
 // INPUT: %[[CTOR_REF:[^ ]+]] = simulation.argument_ref.from_ref %[[CTOR_COPY]]
@@ -40,6 +42,16 @@
 // INPUT: %[[RIGHT_REF:[^ ]+]] = simulation.argument_ref.from_ref %[[RIGHT]]
 // INPUT: %[[OTHER:[^ ]+]] = simulation.call @[[READ]](%{{.*}}, %[[RIGHT_REF]])
 // INPUT: arith.addi %[[CURRENT]], %[[OTHER]]
+
+// Without VPI no reference is left: bump returns its result and the final
+// value of left, which is 2, so the sum is read_int(right) + 2.
+// OFF-NOT: simulation.argument_ref.from_ref
+// OFF: %{{.+}}:2 = simulation.call @{{unit_[0-9]+}}.__talos_copy_in_out_0(%{{[^)]+}}) : (!simulation.context) -> (i32, i32)
+// OFF-NOT: simulation.argument_ref.from_ref
+// OFF: %[[OTHER:.+]] = simulation.call @{{unit_[0-9]+}}.__talos_copy_in_out_0(%{{[^,]+}}, %{{[^)]+}}) : (!simulation.context, i32) -> i32
+// OFF: %[[LEFT:.+]] = arith.constant {{.*}} 2 : i32
+// OFF-NEXT: arith.addi %[[OTHER]], %[[LEFT]] : i32
+// OFF-NOT: simulation.argument_ref.from_ref
 
 // SHARED: simulation.covergroup.create {{.*}} argument_count 0
 // SHARED: simulation.ref.alloc %[[SAME:[^ ]+]] : i32 -> !simulation.ref<i32>
