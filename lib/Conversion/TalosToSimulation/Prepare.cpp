@@ -1031,6 +1031,33 @@ static void checkConstructorConstAssignments(
   }
 }
 
+static SmallVector<Operation *> getDriverDependencyRoots(Operation *unit) {
+  SmallVector<Operation *> dependencyRoots;
+  if (isa<semantic::SVContinuousAssignSymbolOp>(unit)) {
+    SmallVector<Operation *> roots = getChildren(unit);
+    auto assignment =
+        roots.empty()
+            ? semantic::SVAssignmentExpressionOp{}
+            : dyn_cast<semantic::SVAssignmentExpressionOp>(roots.front());
+    SmallVector<Operation *> children =
+        assignment ? getChildren(assignment) : SmallVector<Operation *>{};
+    if (children.size() == 2)
+      dependencyRoots.push_back(children.back());
+  } else if (isa<semantic::SVPrimitiveInstanceSymbolOp>(unit)) {
+    bool sawInput = false;
+    for (Operation *root : getChildren(unit)) {
+      if (isa<semantic::SVDelayControlOp, semantic::SVDelay3ControlOp>(root))
+        continue;
+      sawInput |= !isa<semantic::SVAssignmentExpressionOp>(root);
+      if (sawInput)
+        dependencyRoots.push_back(root);
+    }
+  } else if (isa<semantic::SVNetSymbolOp>(unit)) {
+    dependencyRoots = getNetInitializerExpressions(unit);
+  }
+  return dependencyRoots;
+}
+
 /// The work of talos-sim-prepare on one module: freezes its semantic design
 /// into simulation units. The pass builds one and runs it.
 class DesignPreparation {
@@ -1074,6 +1101,36 @@ private:
     int64_t delayTicks = 0;
     std::string monitorSymbol;
   };
+  struct TimingTerminal {
+    std::string path;
+    uint64_t rootWidth = 0;
+    uint64_t low = 0;
+    uint64_t width = 0;
+    uint64_t lsb = 0;
+
+    bool isWhole() const { return low == 0 && width == rootWidth; }
+  };
+  struct SimpleTimingPath {
+    semantic::SVTimingPathSymbolOp declaration;
+    SmallVector<TimingTerminal, 2> inputs;
+    TimingTerminal output;
+    bool full = false;
+    int32_t polarity;
+    bool edgeSensitive = false;
+    int32_t edgeIdentifier = 0;
+    int32_t edgePolarity = 0;
+    SmallVector<int64_t, 12> delays;
+    SmallVector<int64_t, 12> pulseRejectLimits;
+    SmallVector<int64_t, 12> pulseErrorLimits;
+    bool pulseOnDetect = false;
+    bool pulseShowCancelled = false;
+    Operation *condition = nullptr;
+    bool ifnone = false;
+  };
+  struct CompatibleConcreteClass {
+    semantic::SVClassTypeOp classType;
+    unsigned depth;
+  };
 
   /// Records that the pass fails. The pass reports it after run() returns.
   void signalPassFailure() { passFailed = true; }
@@ -1087,6 +1144,18 @@ private:
     signalPassFailure();
   }
   uint64_t getScopeId(Operation *operation) { return scopes.lookup(operation); }
+  Operation *resolveDirectCallee(semantic::SVCallExpressionOp call) {
+    return preparedUnits.resolveDirectCallee(call, semanticSymbols);
+  }
+  /// The classes from the root base class down to `leaf`, cached per class.
+  LogicalResult
+  collectClassHierarchy(semantic::SVClassTypeOp leaf,
+                        SmallVectorImpl<semantic::SVClassTypeOp> &hierarchy,
+                        StringRef purpose);
+  /// The concrete classes compatible with `declaredClass`, cached per class.
+  FailureOr<SmallVector<CompatibleConcreteClass>>
+  getCompatibleConcreteClasses(semantic::SVClassTypeOp declaredClass,
+                               StringRef purpose);
 
   ModuleOp module;
   const bool optimizeInputNets;
@@ -1152,6 +1221,36 @@ private:
   llvm::DenseMap<Operation *, uint64_t> sampleDefaultSnapshots;
   SmallVector<semantic::SVCallExpressionOp> runtimeSDFCalls;
   SmallVector<NegativeTimingDelayedTerminalPlan> negativeTimingTerminals;
+
+  // Timing.
+  bool negativeChecksEnabled = false;
+  ContinuousDriverMap continuousDrivers;
+  llvm::StringMap<SmallVector<SimpleTimingPath, 2>> simpleTimingPaths;
+  llvm::DenseSet<Operation *> solvedNegativeCorners;
+
+  // Driver actors and SDF delay cells.
+  llvm::DenseMap<Operation *, SmallVector<Attribute>> frozenTimingRules;
+  llvm::DenseSet<Operation *> mergedPathDrivers;
+  llvm::DenseMap<Operation *, DenseI64ArrayAttr> sdfDelayCells;
+  llvm::DenseMap<Operation *,
+                 SmallVector<std::pair<std::string, DescriptorInfo>, 3>>
+      sdfDelayCaptures;
+  llvm::DenseMap<Operation *, SmallVector<Attribute>> sdfCallTargets;
+
+  // Static initialization and the code-unit inventory.
+  llvm::DenseMap<Operation *, StringAttr> staticLiteralNets;
+  PreparedUnits preparedUnits;
+  SmallVector<PreparedUnit> &units = preparedUnits.units;
+  llvm::DenseMap<Operation *, std::string> &directCalleeNames =
+      preparedUnits.directCalleeNames;
+  llvm::DenseMap<Operation *, sim::SimCodeUnitDeclOp> &codeUnitDeclarations =
+      preparedUnits.declarations;
+  uint64_t rootCodeUnitID = 0;
+  sim::SimFuncOp rootInitializer;
+  llvm::DenseMap<Operation *, SmallVector<semantic::SVClassTypeOp>>
+      classHierarchyCache;
+  llvm::DenseMap<Operation *, SmallVector<CompatibleConcreteClass>>
+      compatibleConcreteClassCache;
 };
 
 Operation *DesignPreparation::getRandomStructureField(Type type,
@@ -1173,6 +1272,91 @@ Operation *DesignPreparation::getRandomStructureField(Type type,
     indexedRandomStructureFields = true;
   }
   return randomStructureFields.lookup({type, ordinal});
+}
+
+LogicalResult DesignPreparation::collectClassHierarchy(
+    semantic::SVClassTypeOp leaf,
+    SmallVectorImpl<semantic::SVClassTypeOp> &hierarchy, StringRef purpose) {
+  llvm::SmallPtrSet<Operation *, 8> visiting;
+  std::function<LogicalResult(semantic::SVClassTypeOp,
+                              SmallVectorImpl<semantic::SVClassTypeOp> &)>
+      collect = [&](semantic::SVClassTypeOp classType,
+                    SmallVectorImpl<semantic::SVClassTypeOp> &result)
+      -> LogicalResult {
+    auto cached = classHierarchyCache.find(classType);
+    if (cached != classHierarchyCache.end()) {
+      llvm::append_range(result, cached->second);
+      return success();
+    }
+    if (!visiting.insert(classType).second)
+      return classType.emitError("randomization class hierarchy is cyclic");
+    SmallVector<semantic::SVClassTypeOp> resolved;
+    if (std::optional<Type> baseType = classType.getBaseClass()) {
+      auto baseHandle = dyn_cast<semantic::ClassHandleType>(*baseType);
+      auto base = baseHandle ? semanticClasses.find(
+                                   baseHandle.getClassName().getLeafReference())
+                             : semanticClasses.end();
+      if (base == semanticClasses.end()) {
+        emitError(getSemanticLocation(classType))
+            << purpose << " cannot resolve the base class";
+        return failure();
+      }
+      if (failed(collect(base->second, resolved)))
+        return failure();
+    }
+    resolved.push_back(classType);
+    visiting.erase(classType);
+    auto [entry, inserted] =
+        classHierarchyCache.try_emplace(classType, std::move(resolved));
+    (void)inserted;
+    llvm::append_range(result, entry->second);
+    return success();
+  };
+  return collect(leaf, hierarchy);
+}
+
+auto DesignPreparation::getCompatibleConcreteClasses(
+    semantic::SVClassTypeOp declaredClass, StringRef purpose)
+    -> FailureOr<SmallVector<CompatibleConcreteClass>> {
+  auto cached = compatibleConcreteClassCache.find(declaredClass);
+  if (cached != compatibleConcreteClassCache.end())
+    return cached->second;
+  SmallVector<CompatibleConcreteClass> compatibleClasses;
+  StringRef targetInterface;
+  if (declaredClass.getIsInterface())
+    targetInterface =
+        cast<semantic::ClassHandleType>(declaredClass.getSemanticType())
+            .getClassName()
+            .getLeafReference();
+  for (semantic::SVClassTypeOp candidate : classSources) {
+    if (candidate.getIsAbstract() || candidate.getIsInterface())
+      continue;
+    SmallVector<semantic::SVClassTypeOp> hierarchy;
+    if (failed(collectClassHierarchy(candidate, hierarchy, purpose)))
+      return failure();
+    bool compatible = llvm::is_contained(hierarchy, declaredClass);
+    if (!compatible && !targetInterface.empty())
+      for (semantic::SVClassTypeOp hierarchyClass : hierarchy) {
+        for (Attribute attribute : hierarchyClass.getImplementedInterfaces()) {
+          auto type = dyn_cast<TypeAttr>(attribute);
+          auto interface =
+              type ? dyn_cast<semantic::ClassHandleType>(type.getValue())
+                   : semantic::ClassHandleType{};
+          if (interface &&
+              interface.getClassName().getLeafReference() == targetInterface) {
+            compatible = true;
+            break;
+          }
+        }
+        if (compatible)
+          break;
+      }
+    if (compatible)
+      compatibleClasses.push_back(
+          {candidate, static_cast<unsigned>(hierarchy.size())});
+  }
+  compatibleConcreteClassCache.try_emplace(declaredClass, compatibleClasses);
+  return compatibleClasses;
 }
 
 void DesignPreparation::run() {
@@ -4001,7 +4185,7 @@ void DesignPreparation::run() {
   // no negative limit, the delayed reference and data signals are copies of the
   // originals. Those of a negative check already have drivers (31.9.1).
   SmallVector<semantic::SVSystemTimingCheckSymbolOp> delayedSignalCopies;
-  bool negativeChecksEnabled =
+  negativeChecksEnabled =
       !sim::has<sim::metadata::NoNegativeTimingChecks>(module);
   if (rareFeatures.timingChecks)
     semanticRoot->walk([&](semantic::SVSystemTimingCheckSymbolOp check) {
@@ -4030,7 +4214,7 @@ void DesignPreparation::run() {
                              semanticSymbols, descriptors, scopes, builder);
   if (failed(preparedNetTopology))
     return abort();
-  ContinuousDriverMap &continuousDrivers = *preparedNetTopology;
+  continuousDrivers = std::move(*preparedNetTopology);
 
   // Source terminal occurrences survive net collapsing and paired-bank driver
   // planning. Bind only a complete scalar contribution; no ordinal or display
@@ -4080,33 +4264,6 @@ void DesignPreparation::run() {
   // isolated continuous driver. Conditional and overlapping paths instead
   // freeze a small rule set that lowering expands into straight-line selects;
   // the scheduler never interprets or scans a path table.
-  struct TimingTerminal {
-    std::string path;
-    uint64_t rootWidth = 0;
-    uint64_t low = 0;
-    uint64_t width = 0;
-    uint64_t lsb = 0;
-
-    bool isWhole() const { return low == 0 && width == rootWidth; }
-  };
-  struct SimpleTimingPath {
-    semantic::SVTimingPathSymbolOp declaration;
-    SmallVector<TimingTerminal, 2> inputs;
-    TimingTerminal output;
-    bool full = false;
-    int32_t polarity;
-    bool edgeSensitive = false;
-    int32_t edgeIdentifier = 0;
-    int32_t edgePolarity = 0;
-    SmallVector<int64_t, 12> delays;
-    SmallVector<int64_t, 12> pulseRejectLimits;
-    SmallVector<int64_t, 12> pulseErrorLimits;
-    bool pulseOnDetect = false;
-    bool pulseShowCancelled = false;
-    Operation *condition = nullptr;
-    bool ifnone = false;
-  };
-
   struct PulseStyleRange {
     uint64_t low;
     uint64_t width;
@@ -4234,7 +4391,6 @@ void DesignPreparation::run() {
          invariant, bool(input)});
   });
 
-  llvm::StringMap<SmallVector<SimpleTimingPath, 2>> simpleTimingPaths;
   semanticRoot->walk([&](semantic::SVTimingPathSymbolOp path) {
     if (!path->hasAttr("talos.simple_timing_path"))
       return;
@@ -5118,7 +5274,6 @@ void DesignPreparation::run() {
     }
   }
 
-  llvm::DenseSet<Operation *> solvedNegativeCorners;
   if (!invalid && rareFeatures.timingChecks && negativeChecksEnabled &&
       preserveVPIMethodBindings) {
     using Check = semantic::SVSystemTimingCheckSymbolOp;
@@ -5411,33 +5566,6 @@ void DesignPreparation::run() {
   if (invalid)
     return abort();
 
-  auto getDriverDependencyRoots = [&](Operation *unit) {
-    SmallVector<Operation *> dependencyRoots;
-    if (isa<semantic::SVContinuousAssignSymbolOp>(unit)) {
-      SmallVector<Operation *> roots = getChildren(unit);
-      auto assignment =
-          roots.empty()
-              ? semantic::SVAssignmentExpressionOp{}
-              : dyn_cast<semantic::SVAssignmentExpressionOp>(roots.front());
-      SmallVector<Operation *> children =
-          assignment ? getChildren(assignment) : SmallVector<Operation *>{};
-      if (children.size() == 2)
-        dependencyRoots.push_back(children.back());
-    } else if (isa<semantic::SVPrimitiveInstanceSymbolOp>(unit)) {
-      bool sawInput = false;
-      for (Operation *root : getChildren(unit)) {
-        if (isa<semantic::SVDelayControlOp, semantic::SVDelay3ControlOp>(root))
-          continue;
-        sawInput |= !isa<semantic::SVAssignmentExpressionOp>(root);
-        if (sawInput)
-          dependencyRoots.push_back(root);
-      }
-    } else if (isa<semantic::SVNetSymbolOp>(unit)) {
-      dependencyRoots = getNetInitializerExpressions(unit);
-    }
-    return dependencyRoots;
-  };
-
   // Map only statically whole, unique driver actors. This is used below to
   // prove the source closure of equal-delay paths through internal zero-delay
   // combinational nets; ambiguous or partial topology remains unsupported.
@@ -5484,13 +5612,6 @@ void DesignPreparation::run() {
     uint64_t width;
     bool procedural = false;
   };
-  llvm::DenseMap<Operation *, SmallVector<Attribute>> frozenTimingRules;
-  llvm::DenseSet<Operation *> mergedPathDrivers;
-  llvm::DenseMap<Operation *, DenseI64ArrayAttr> sdfDelayCells;
-  llvm::DenseMap<Operation *,
-                 SmallVector<std::pair<std::string, DescriptorInfo>, 3>>
-      sdfDelayCaptures;
-  llvm::DenseMap<Operation *, SmallVector<Attribute>> sdfCallTargets;
   llvm::StringMap<StringRef> sdfTerminalNames;
   if (!runtimeSDFCalls.empty())
     for (const auto &entry : semanticSymbols) {
@@ -6468,7 +6589,6 @@ void DesignPreparation::run() {
           target->second.kind == DescriptorInfo::Kind::Net)
         ++netDriverCounts[target->second.id];
     }
-  llvm::DenseMap<Operation *, StringAttr> staticLiteralNets;
   for (Operation *source : sourceUnits) {
     auto net = dyn_cast<semantic::SVNetSymbolOp>(source);
     // A delayed declaration assignment has not driven the net when static
@@ -6493,12 +6613,13 @@ void DesignPreparation::run() {
     staticLiteralNets.try_emplace(net, builder.getStringAttr(*spelling));
   }
 
-  FailureOr<PreparedUnits> preparedUnits = materializeCodeUnitDeclarations(
+  FailureOr<PreparedUnits> materializedUnits = materializeCodeUnitDeclarations(
       module, semanticRoot, sourceUnits, semanticSymbols, scopes, builder);
-  if (failed(preparedUnits))
+  if (failed(materializedUnits))
     return abort();
+  preparedUnits = std::move(*materializedUnits);
   if (failed(materializeProceduralStatements(
-          design, *preparedUnits, semanticSymbols, assertions, builder)))
+          design, preparedUnits, semanticSymbols, assertions, builder)))
     return abort();
   if (failed(materializeScopedDeclarations(module, design, scopedDeclarations,
                                            builder)))
@@ -6507,7 +6628,7 @@ void DesignPreparation::run() {
   // activation. Retain its exact static object before inventorying its calls;
   // the runtime then derives the call's lexical scope from that declaration.
   if (preserveVPIMethodBindings)
-    for (const PreparedUnit &unit : preparedUnits->units) {
+    for (const PreparedUnit &unit : preparedUnits.units) {
       auto property = dyn_cast<semantic::SVClassPropertySymbolOp>(unit.source);
       if (!isa<semantic::SVVariableSymbolOp>(unit.source) &&
           !(property &&
@@ -6524,19 +6645,16 @@ void DesignPreparation::run() {
                                               getSemanticLocation(unit.source),
                                               unit.id, descriptor->second.id);
     }
-  if (failed(materializeProceduralCalls(design, *preparedUnits, semanticSymbols,
+  if (failed(materializeProceduralCalls(design, preparedUnits, semanticSymbols,
                                         builder)))
     return abort();
   if (preserveVPIMethodBindings &&
       failed(materializeVPIInterfaceDispatch(design, semanticRoot,
-                                             *preparedUnits, scopes, builder)))
+                                             preparedUnits, scopes, builder)))
     return abort();
-  auto &units = preparedUnits->units;
-  auto &directCalleeNames = preparedUnits->directCalleeNames;
-  auto &codeUnitDeclarations = preparedUnits->declarations;
-  uint64_t rootCodeUnitID = preparedUnits->rootID;
+  rootCodeUnitID = preparedUnits.rootID;
   SymbolTableCollection anchorSymbols;
-  for (const PreparedUnit &unit : preparedUnits->units) {
+  for (const PreparedUnit &unit : preparedUnits.units) {
     // Clocking blocks, sequences, properties, and other semantic objects may
     // have executable helper units, but those helpers are not the physical
     // identity of the corresponding VPI object.  Only task/function anchors
@@ -6571,10 +6689,6 @@ void DesignPreparation::run() {
         context, sim::VPIObjectBackingKind::CodeUnit,
         builder.getI64IntegerAttr(unit.id), FlatSymbolRefAttr{}));
   }
-  auto resolveDirectCallee =
-      [&](semantic::SVCallExpressionOp call) -> Operation * {
-    return preparedUnits->resolveDirectCallee(call, semanticSymbols);
-  };
 
   // Create the root shell first. Its body is filled after all process shells
   // exist, so every spawn uses an immutable precomputed flat name.
@@ -6590,105 +6704,9 @@ void DesignPreparation::run() {
   rootAttrs.push_back(builder.getNamedAttr(
       "domain",
       sim::ExecutionDomainAttr::get(context, sim::ExecutionDomain::Design)));
-  auto rootInitializer = sim::SimFuncOp::create(
+  rootInitializer = sim::SimFuncOp::create(
       builder, module.getLoc(), "__talos_root", rootType,
       sim::EntryKind::RootInitializer, rootAttrs, rootArgAttrs);
-
-  llvm::DenseMap<Operation *, SmallVector<semantic::SVClassTypeOp>>
-      classHierarchyCache;
-  auto collectClassHierarchy =
-      [&](semantic::SVClassTypeOp leaf,
-          SmallVectorImpl<semantic::SVClassTypeOp> &hierarchy,
-          StringRef purpose) -> LogicalResult {
-    llvm::SmallPtrSet<Operation *, 8> visiting;
-    std::function<LogicalResult(semantic::SVClassTypeOp,
-                                SmallVectorImpl<semantic::SVClassTypeOp> &)>
-        collect = [&](semantic::SVClassTypeOp classType,
-                      SmallVectorImpl<semantic::SVClassTypeOp> &result)
-        -> LogicalResult {
-      auto cached = classHierarchyCache.find(classType);
-      if (cached != classHierarchyCache.end()) {
-        llvm::append_range(result, cached->second);
-        return success();
-      }
-      if (!visiting.insert(classType).second)
-        return classType.emitError("randomization class hierarchy is cyclic");
-      SmallVector<semantic::SVClassTypeOp> resolved;
-      if (std::optional<Type> baseType = classType.getBaseClass()) {
-        auto baseHandle = dyn_cast<semantic::ClassHandleType>(*baseType);
-        auto base = baseHandle
-                        ? semanticClasses.find(
-                              baseHandle.getClassName().getLeafReference())
-                        : semanticClasses.end();
-        if (base == semanticClasses.end()) {
-          emitError(getSemanticLocation(classType))
-              << purpose << " cannot resolve the base class";
-          return failure();
-        }
-        if (failed(collect(base->second, resolved)))
-          return failure();
-      }
-      resolved.push_back(classType);
-      visiting.erase(classType);
-      auto [entry, inserted] =
-          classHierarchyCache.try_emplace(classType, std::move(resolved));
-      (void)inserted;
-      llvm::append_range(result, entry->second);
-      return success();
-    };
-    return collect(leaf, hierarchy);
-  };
-
-  struct CompatibleConcreteClass {
-    semantic::SVClassTypeOp classType;
-    unsigned depth;
-  };
-  llvm::DenseMap<Operation *, SmallVector<CompatibleConcreteClass>>
-      compatibleConcreteClassCache;
-  auto getCompatibleConcreteClasses = [&](semantic::SVClassTypeOp declaredClass,
-                                          StringRef purpose)
-      -> FailureOr<SmallVector<CompatibleConcreteClass>> {
-    auto cached = compatibleConcreteClassCache.find(declaredClass);
-    if (cached != compatibleConcreteClassCache.end())
-      return cached->second;
-    SmallVector<CompatibleConcreteClass> compatibleClasses;
-    StringRef targetInterface;
-    if (declaredClass.getIsInterface())
-      targetInterface =
-          cast<semantic::ClassHandleType>(declaredClass.getSemanticType())
-              .getClassName()
-              .getLeafReference();
-    for (semantic::SVClassTypeOp candidate : classSources) {
-      if (candidate.getIsAbstract() || candidate.getIsInterface())
-        continue;
-      SmallVector<semantic::SVClassTypeOp> hierarchy;
-      if (failed(collectClassHierarchy(candidate, hierarchy, purpose)))
-        return failure();
-      bool compatible = llvm::is_contained(hierarchy, declaredClass);
-      if (!compatible && !targetInterface.empty())
-        for (semantic::SVClassTypeOp hierarchyClass : hierarchy) {
-          for (Attribute attribute :
-               hierarchyClass.getImplementedInterfaces()) {
-            auto type = dyn_cast<TypeAttr>(attribute);
-            auto interface =
-                type ? dyn_cast<semantic::ClassHandleType>(type.getValue())
-                     : semantic::ClassHandleType{};
-            if (interface && interface.getClassName().getLeafReference() ==
-                                 targetInterface) {
-              compatible = true;
-              break;
-            }
-          }
-          if (compatible)
-            break;
-        }
-      if (compatible)
-        compatibleClasses.push_back(
-            {candidate, static_cast<unsigned>(hierarchy.size())});
-    }
-    compatibleConcreteClassCache.try_emplace(declaredClass, compatibleClasses);
-    return compatibleClasses;
-  };
 
   // A constraint may call a side-effect-free function through a state object
   // (18.5.11, lrm-2023.txt:35533–35546). Keep that receiver and inventory
@@ -11987,7 +12005,7 @@ void DesignPreparation::run() {
             sim::VPITypeSemanticsAttr{});
       });
     };
-    for (const PreparedUnit &unit : preparedUnits->units) {
+    for (const PreparedUnit &unit : preparedUnits.units) {
       switch (unit.entryKind) {
       case sim::EntryKind::Observer:
       case sim::EntryKind::AlwaysComb:
@@ -12068,7 +12086,7 @@ void DesignPreparation::run() {
   // delay cells they allocate are not yet descriptors here; no unit names one,
   // and none starts with the automatic-local prefix the analysis reserves.
   FailureOr<PreparedCaptures> preparedCaptures = analyzeCodeUnitCaptures(
-      *preparedUnits, descriptors, semanticSymbols, classSources);
+      preparedUnits, descriptors, semanticSymbols, classSources);
   if (failed(preparedCaptures))
     return abort();
   llvm::DenseMap<uint64_t, DenseI64ArrayAttr> primitiveDelayCells;
@@ -12079,7 +12097,7 @@ void DesignPreparation::run() {
     if (enableVPITimingWrites)
       for (auto unit : design.getOps<sim::SimCodeUnitDeclOp>())
         primitiveCodeUnits[unit.getId()] = unit;
-    for (const PreparedUnit &unit : preparedUnits->units) {
+    for (const PreparedUnit &unit : preparedUnits.units) {
       auto source =
           dyn_cast<semantic::SVPrimitiveInstanceSymbolOp>(unit.source);
       auto delays = source ? source->getAttrOfType<DenseI64ArrayAttr>(
@@ -12246,18 +12264,19 @@ void DesignPreparation::run() {
 
   if (preserveVPIMethodBindings &&
       failed(materializeProceduralLocals(
-          design, *preparedUnits, *preparedCaptures, descriptors, builder)))
+          design, preparedUnits, *preparedCaptures, descriptors, builder)))
     return abort();
   if (failed(materializeProceduralExpressionRelations(
-          design, *preparedUnits, descriptors, assertions, assertionMetadata,
-          builder, scopedDeclarations.enumConstants, preserveVPIMethodBindings)))
+          design, preparedUnits, descriptors, assertions, assertionMetadata,
+          builder, scopedDeclarations.enumConstants,
+          preserveVPIMethodBindings)))
     return abort();
   if (preserveVPIMethodBindings &&
       (failed(materializeVPISpecify(
            design, semanticRoot, descriptors, builder, primitiveAuthoredDelays,
            designPrecisionFs, negativeChecksEnabled, enableVPITimingWrites,
            solvedNegativeCorners)) ||
-       failed(materializeVPIAttributes(design, semanticRoot, *preparedUnits,
+       failed(materializeVPIAttributes(design, semanticRoot, preparedUnits,
                                        descriptors, builder))))
     return abort();
   // IEEE 1800-2023 38.32: a timing check whose limits VPI may rewrite reads
@@ -12268,7 +12287,7 @@ void DesignPreparation::run() {
   llvm::DenseMap<StringAttr, DenseI64ArrayAttr> timingCheckDelayCells;
   if (enableVPITimingWrites) {
     SymbolTableCollection checkSymbols;
-    for (const PreparedUnit &unit : preparedUnits->units) {
+    for (const PreparedUnit &unit : preparedUnits.units) {
       auto name = isa<semantic::SVSystemTimingCheckSymbolOp>(unit.source)
                       ? sim::get<sim::metadata::VpiAnchor>(unit.source)
                       : FlatSymbolRefAttr{};
@@ -12735,11 +12754,11 @@ void DesignPreparation::run() {
       return;
     }
     SmallVector<const PreparedVirtualInterfaceCallee *> virtualTargets =
-        preparedUnits->resolveVirtualInterfaceCallees(call);
+        preparedUnits.resolveVirtualInterfaceCallees(call);
     llvm::sort(virtualTargets, [&](const auto *lhs, const auto *rhs) {
-      return preparedUnits->declarations.lookup(lhs->dispatchSource)
+      return preparedUnits.declarations.lookup(lhs->dispatchSource)
                  .getScopeId() <
-             preparedUnits->declarations.lookup(rhs->dispatchSource)
+             preparedUnits.declarations.lookup(rhs->dispatchSource)
                  .getScopeId();
     });
     Operation *targetSource = resolveDirectCallee(call);
@@ -12834,7 +12853,7 @@ void DesignPreparation::run() {
         Operation *candidate = record->source;
         candidates.push_back(sim::VirtualInterfaceCalleeAttr::get(
             context,
-            preparedUnits->declarations.lookup(record->dispatchSource)
+            preparedUnits.declarations.lookup(record->dispatchSource)
                 .getScopeId(),
             FlatSymbolRefAttr::get(context,
                                    directCalleeNames.lookup(candidate)),
@@ -12879,7 +12898,7 @@ void DesignPreparation::run() {
   // semantic source operations.  The complete candidate set, ABI, and capture
   // paths are immutable attributes copied along with every later call clone.
   semanticRoot->walk([&](semantic::SVCallExpressionOp call) {
-    if (!preparedUnits->resolveVirtualInterfaceCallees(call).empty())
+    if (!preparedUnits.resolveVirtualInterfaceCallees(call).empty())
       freezeCallContract(call);
   });
 
@@ -14429,7 +14448,7 @@ void DesignPreparation::run() {
   // virtual-interface machinery continues to call the interface stub, while
   // its prepared body becomes a static spawn/join aggregate with no runtime
   // dispatch inventory.
-  if (!preparedUnits->externForkJoinTargets.empty()) {
+  if (!preparedUnits.externForkJoinTargets.empty()) {
     [&]() LLVM_ATTRIBUTE_NOINLINE {
       llvm::DenseMap<Operation *, PreparedUnit *> unitsBySource;
       unitsBySource.reserve(units.size());
@@ -14442,8 +14461,8 @@ void DesignPreparation::run() {
         codeUnitIDs.insert(unit.id);
 
       SmallVector<Operation *> orderedStubs;
-      orderedStubs.reserve(preparedUnits->externForkJoinTargets.size());
-      for (const auto &aggregation : preparedUnits->externForkJoinTargets)
+      orderedStubs.reserve(preparedUnits.externForkJoinTargets.size());
+      for (const auto &aggregation : preparedUnits.externForkJoinTargets)
         orderedStubs.push_back(aggregation.first);
       llvm::sort(orderedStubs, [](Operation *lhs, Operation *rhs) {
         return getHierarchyName(lhs) < getHierarchyName(rhs);
@@ -14507,9 +14526,8 @@ void DesignPreparation::run() {
 
         SmallVector<sim::SimFuncOp> branches;
         SmallVector<SmallVector<unsigned>> branchArguments;
-        auto aggregation =
-            preparedUnits->externForkJoinTargets.find(stubSource);
-        assert(aggregation != preparedUnits->externForkJoinTargets.end());
+        auto aggregation = preparedUnits.externForkJoinTargets.find(stubSource);
+        assert(aggregation != preparedUnits.externForkJoinTargets.end());
         ArrayRef<Operation *> providers = aggregation->second;
         branches.reserve(providers.size());
         for (auto [providerIndex, providerSource] :
@@ -17016,7 +17034,7 @@ void DesignPreparation::run() {
             return;
           Operation *target = resolveDirectCallee(call);
           SmallVector<const PreparedVirtualInterfaceCallee *> virtualTargets =
-              preparedUnits->resolveVirtualInterfaceCallees(call);
+              preparedUnits.resolveVirtualInterfaceCallees(call);
           FailureOr<Type> callType = getNormalizedSemanticType(call);
           if (!target && virtualTargets.empty()) {
             result.unresolvedEventCall |=
