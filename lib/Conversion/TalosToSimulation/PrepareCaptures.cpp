@@ -1105,10 +1105,6 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
            found->second == sim::EntryKind::PortInput ||
            found->second == sim::EntryKind::PortOutput;
   };
-  auto isDirectContextStorage = [&](Operation *source, const auto &capture) {
-    return result.contextStorageSources.contains(source) &&
-           isContextResolvableStorage(capture.second);
-  };
 
   // A caller depends on each callee's capture contract. Propagate changes
   // backwards through that graph with a worklist instead of rescanning every
@@ -1147,17 +1143,39 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     for (const auto &capture : entry.second)
       capturedPaths[entry.first].insert(capture.first);
 
-  // StringSet provides fast membership but no insertion-order delta. Mirror
-  // its initial entries in vectors so each dependency edge can consume only
-  // paths added since its previous visit.
-  llvm::DenseMap<Operation *, SmallVector<StringRef>> orderedReads;
-  for (const auto &entry : result.readDescriptors)
-    for (const auto &read : entry.second)
-      orderedReads[entry.first].push_back(read.getKey());
-  llvm::DenseMap<Operation *, SmallVector<StringRef>> orderedWrites;
-  for (const auto &entry : writtenDescriptors)
-    for (const auto &written : entry.second)
-      orderedWrites[entry.first].push_back(written.getKey());
+  // The same paths reach thousands of callers in a class library, so the
+  // propagation names each path by a number: an edge visit then hashes an
+  // integer instead of the path. Each node's paths are also kept in insertion
+  // order, so a dependency edge consumes only the paths added since its
+  // previous visit, and the paths a node gains are added to its string set
+  // afterwards in the order this loop found them.
+  llvm::StringMap<unsigned> pathNumbers;
+  SmallVector<StringRef> pathNames;
+  struct PathSet {
+    llvm::DenseSet<unsigned> members;
+    SmallVector<unsigned> ordered;
+    size_t initial = 0;
+  };
+  auto numberPaths =
+      [&](const llvm::DenseMap<Operation *, llvm::StringSet<>> &strings,
+          llvm::DenseMap<Operation *, PathSet> &numbers) {
+        for (const auto &entry : strings) {
+          PathSet &paths = numbers[entry.first];
+          for (const auto &path : entry.second) {
+            auto [found, inserted] =
+                pathNumbers.try_emplace(path.getKey(), pathNames.size());
+            if (inserted)
+              pathNames.push_back(found->getKey());
+            paths.members.insert(found->second);
+            paths.ordered.push_back(found->second);
+          }
+          paths.initial = paths.ordered.size();
+        }
+      };
+  llvm::DenseMap<Operation *, PathSet> readPaths;
+  numberPaths(result.readDescriptors, readPaths);
+  llvm::DenseMap<Operation *, PathSet> writtenPaths;
+  numberPaths(writtenDescriptors, writtenPaths);
 
   // Populate every node before taking references to DenseMap values in the
   // propagation loop; inserting a previously empty destination there could
@@ -1167,8 +1185,8 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     (void)result.readDescriptors[node];
     (void)writtenDescriptors[node];
     (void)capturedPaths[node];
-    (void)orderedReads[node];
-    (void)orderedWrites[node];
+    (void)readPaths[node];
+    (void)writtenPaths[node];
   };
   for (const auto &entry : dependents) {
     prepareNode(entry.first);
@@ -1189,13 +1207,17 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     Operation *source = worklist[next];
     queued.erase(source);
     auto &sourceDescriptors = result.descriptors[source];
-    auto &sourceReads = orderedReads[source];
-    auto &sourceWrites = orderedWrites[source];
+    auto &sourceReads = readPaths[source];
+    auto &sourceWrites = writtenPaths[source];
     for (CaptureDependency &dependency : dependents[source]) {
       Operation *destination = dependency.destination;
       bool changed = false;
       auto &captures = result.descriptors[destination];
       auto &seen = capturedPaths[destination];
+      bool lexicalContinuous = hasLexicalContinuousSensitivity(destination);
+      bool destinationContext =
+          result.contextStorageSources.contains(destination);
+      bool sourceContext = result.contextStorageSources.contains(source);
       for (; dependency.descriptorCursor < sourceDescriptors.size();
            ++dependency.descriptorCursor) {
         const auto &capture = sourceDescriptors[dependency.descriptorCursor];
@@ -1203,34 +1225,33 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
         // context. Keeping callee-only storage in the caller made large class
         // libraries grow a quadratic capture ABI even though no reference is
         // passed at the call site.
-        if (isDirectContextStorage(destination, capture) ||
-            (hasLexicalContinuousSensitivity(destination) &&
-             isDirectContextStorage(source, capture)))
+        if ((destinationContext || (lexicalContinuous && sourceContext)) &&
+            isContextResolvableStorage(capture.second))
           continue;
         if (seen.insert(capture.first).second) {
           captures.push_back(capture);
           changed = true;
         }
       }
-      if (hasLexicalContinuousSensitivity(destination)) {
-        dependency.readCursor = sourceReads.size();
+      if (lexicalContinuous) {
+        dependency.readCursor = sourceReads.ordered.size();
       } else {
-        for (; dependency.readCursor < sourceReads.size();
+        PathSet &reads = readPaths[destination];
+        for (; dependency.readCursor < sourceReads.ordered.size();
              ++dependency.readCursor) {
-          StringRef read = sourceReads[dependency.readCursor];
-          auto inserted = result.readDescriptors[destination].insert(read);
-          if (inserted.second) {
-            orderedReads[destination].push_back(inserted.first->getKey());
+          unsigned read = sourceReads.ordered[dependency.readCursor];
+          if (reads.members.insert(read).second) {
+            reads.ordered.push_back(read);
             changed = true;
           }
         }
       }
-      for (; dependency.writtenCursor < sourceWrites.size();
+      PathSet &writes = writtenPaths[destination];
+      for (; dependency.writtenCursor < sourceWrites.ordered.size();
            ++dependency.writtenCursor) {
-        StringRef written = sourceWrites[dependency.writtenCursor];
-        auto inserted = writtenDescriptors[destination].insert(written);
-        if (inserted.second) {
-          orderedWrites[destination].push_back(inserted.first->getKey());
+        unsigned written = sourceWrites.ordered[dependency.writtenCursor];
+        if (writes.members.insert(written).second) {
+          writes.ordered.push_back(written);
           changed = true;
         }
       }
@@ -1244,6 +1265,17 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
         enqueue(destination);
     }
   }
+
+  // Each string set gains its new paths in the order the propagation found
+  // them, as when the loop inserted them itself.
+  for (auto [numbers, strings] :
+       {std::pair(&readPaths, &result.readDescriptors),
+        std::pair(&writtenPaths, &writtenDescriptors)})
+    for (const auto &[node, paths] : *numbers) {
+      llvm::StringSet<> &names = (*strings)[node];
+      for (unsigned path : ArrayRef(paths.ordered).drop_front(paths.initial))
+        names.insert(pathNames[path]);
+    }
 
   // IEEE 1800-2017 9.2.2.2.1 excludes variables written anywhere in an
   // always_comb procedure, including through called functions, from its
