@@ -137,12 +137,25 @@ private:
   /// path onto the continuous driver actors of its output.
   void prepareDriverDelays();
 
+  /// Records the nets whose sole driver is a literal, for static initializers
+  /// to fold; materializes the code-unit declarations with their procedural
+  /// statements, scoped declarations, calls and VPI bindings; and creates the
+  /// root initializer shell.
+  void inventoryCodeUnits();
+
   /// Reads the frontend's frozen enum domains, then freezes randomization into
   /// each call before the semantic class and constraint declarations are
   /// erased: the enclosing `this` of unqualified class builtins, rand_mode and
   /// constraint_mode contracts, object RNG dispatch and the randomize()
   /// contracts, and static property selections.
   void freezeRandomization();
+
+  /// Freezes what materialization would otherwise lose (virtual dispatch, call
+  /// contracts in sampled expressions and synthesized constructor captures)
+  /// and keeps the observers of sampled expressions alive through symbol DCE,
+  /// then fills the function of each prepared code unit by moving or cloning
+  /// its semantic body.
+  void materializeCodeUnits();
 
   /// Records that the pass fails. The pass reports it after run() returns.
   void signalPassFailure() { passFailed = true; }
@@ -398,6 +411,15 @@ std::optional<uint64_t> getUnsigned64(mlir::IntegerAttr attribute);
 /// its concatenations. A reference in an index or a right-hand side is not
 /// written.
 bool isWrittenResolutionReference(mlir::Operation *reference);
+
+/// The DPI identity of a C identifier: its stable hash folded to 32 bits, never
+/// zero.
+uint32_t getStableDPIID(mlir::StringRef cIdentifier);
+
+/// The constructor that `classType` itself declares (a direct method or a
+/// prototype), or null.
+semantic::SVSubroutineSymbolOp
+constructorSourceFor(semantic::SVClassTypeOp classType);
 
 } // namespace talos::simlowering
 
