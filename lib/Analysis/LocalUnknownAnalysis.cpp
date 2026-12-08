@@ -6,6 +6,7 @@
 #include "talos/Analysis/LocalStorageAnalysis.h"
 #include "talos/Analysis/NetConnectivityAnalysis.h"
 #include "talos/Analysis/OrderedDenseAnalysis.h"
+#include "talos/Analysis/ParallelWalk.h"
 #include "talos/Analysis/RangeSet.h"
 #include "talos/Analysis/ScopedIntegerRangeAnalysis.h"
 #include "talos/Analysis/StateDomainAnalysis.h"
@@ -2008,7 +2009,8 @@ LocalUnknownAnalysis::summarize(sim::SimDesignOp design,
     return summaries;
   auto topology = getIsolatedWireDriverTopology(design);
   // Summaries change no symbol, so every callee solve shares one table.
-  SymbolTableCollection symbols;
+  SymbolTableCollection symbolTables;
+  LockedSymbolTableCollection symbols(symbolTables);
   // Only called functions need summaries. A large callee keeps the
   // conservative default rather than a whole-body solve per caller design.
   constexpr unsigned maximumSummarizedOperations = 4096;
@@ -2110,12 +2112,24 @@ LocalUnknownAnalysis::summarize(sim::SimDesignOp design,
                                 .wasInterrupted();
     return summary;
   };
-  // Callees first: the call graph's strongly connected components come in
-  // post-order. A function without a summary keeps the conservative default,
-  // so a recursive component stays unsummarized.
+  // Callees first. A function without a summary keeps the conservative
+  // default, so a recursive component stays unsummarized. A summary reads
+  // only the summaries of its callees, which sit strictly lower in the
+  // condensed call graph: the functions of one height are summarized
+  // together, each worker solving only its own function.
   CallGraph graph(design);
+  llvm::DenseMap<const CallGraphNode *, unsigned> heights;
+  SmallVector<SmallVector<sim::SimFuncOp>> levels;
   for (auto scc = llvm::scc_begin(static_cast<const CallGraph *>(&graph));
        !scc.isAtEnd(); ++scc) {
+    unsigned height = 0;
+    for (const CallGraphNode *node : *scc)
+      for (const CallGraphNode::Edge &edge : *node)
+        if (auto callee = heights.find(edge.getTarget());
+            callee != heights.end())
+          height = std::max(height, callee->second + 1);
+    for (const CallGraphNode *node : *scc)
+      heights[node] = height;
     if (scc.hasCycle())
       continue;
     for (CallGraphNode *node : *scc) {
@@ -2123,9 +2137,25 @@ LocalUnknownAnalysis::summarize(sim::SimDesignOp design,
         continue;
       auto function =
           dyn_cast<sim::SimFuncOp>(node->getCallableRegion()->getParentOp());
-      if (function && functions.contains(function.getSymName()))
-        summaries[function.getSymName()] = summarizeOne(function);
+      if (!function || !functions.contains(function.getSymName()))
+        continue;
+      if (levels.size() <= height)
+        levels.resize(height + 1);
+      levels[height].push_back(function);
     }
+  }
+  for (MutableArrayRef<sim::SimFuncOp> level : levels) {
+    SmallVector<CalleeSummary> solved(level.size());
+    auto solve = [&](size_t index) {
+      solved[index] = summarizeOne(level[index]);
+    };
+    if (walksConcurrently(design, level.size()))
+      parallelForChunked(design.getContext(), level.size(), solve);
+    else
+      for (size_t index = 0; index != level.size(); ++index)
+        solve(index);
+    for (size_t index = 0; index != level.size(); ++index)
+      summaries[level[index].getSymName()] = std::move(solved[index]);
   }
   return summaries;
 }

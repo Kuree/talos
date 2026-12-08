@@ -18,6 +18,7 @@
 #include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Analysis/LogicBitAnalysis.h"
 #include "talos/Analysis/OrderedDenseAnalysis.h"
+#include "talos/Analysis/ParallelWalk.h"
 #include "talos/Analysis/PrivateStorageAnalysis.h"
 #include "talos/Analysis/SimulationEffectAnalysis.h"
 #include "talos/Analysis/SourceMemoryAnalysis.h"
@@ -701,11 +702,20 @@ struct TalosSimSimplifyBodiesPass
     provenance.prepare(design);
     auto clearEntries =
         getClearTerminationEntries(design, effects, provenance, vpi == "off");
-    SymbolTableCollection terminationSymbols;
-    for (auto function : design.getBody().front().getOps<sim::SimFuncOp>())
-      simplifyTerminationPolls(function, effects, provenance,
-                               clearEntries.contains(function),
-                               terminationSymbols);
+    // Each worker solves and rewrites only its own function; the effect
+    // summaries and entry proofs above are fixed, and removing polls changes
+    // no symbol.
+    SymbolTableCollection terminationTables;
+    LockedSymbolTableCollection terminationSymbols(terminationTables);
+    SmallVector<sim::SimFuncOp> pollFunctions(
+        design.getBody().front().getOps<sim::SimFuncOp>());
+    analysis::parallelForChunked(
+        design.getContext(), pollFunctions.size(), [&](size_t index) {
+          sim::SimFuncOp function = pollFunctions[index];
+          simplifyTerminationPolls(function, effects, provenance,
+                                   clearEntries.contains(function),
+                                   terminationSymbols);
+        });
     bool canonicalWrites =
         vpi == "off" ||
         (vpi == "read" &&
