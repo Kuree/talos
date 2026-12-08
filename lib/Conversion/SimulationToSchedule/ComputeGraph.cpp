@@ -16,6 +16,7 @@
 #include "talos/Analysis/ClassDispatchAnalysis.h"
 #include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/NetConnectivityAnalysis.h"
+#include "talos/Analysis/OperationAttributes.h"
 #include "talos/Analysis/SSAValueAnalysis.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
 #include "talos/Analysis/SimulationVPIAnalysis.h"
@@ -679,15 +680,19 @@ void appendPendingReads(const FunctionInfo &target,
 class SpawnEntries {
 public:
   explicit SpawnEntries(sim::SimDesignOp design) {
+    // Attributes are uniqued and many operations share one, so each is
+    // searched once.
+    llvm::DenseSet<Attribute> searched;
     design.getBody().walk([&](Operation *operation) {
       if (auto spawn = dyn_cast<sim::SimSpawnOp>(operation)) {
         sites[spawn.getCallee()].push_back(spawn);
         return;
       }
-      for (NamedAttribute attribute : operation->getAttrs()) {
+      for (NamedAttribute attribute : analysis::collectAttributes(operation)) {
         // Attributes without elements cannot name a symbol.
         if (isa<IntegerAttr, StringAttr, UnitAttr, BoolAttr, FloatAttr,
-                DenseArrayAttr>(attribute.getValue()))
+                DenseArrayAttr>(attribute.getValue()) ||
+            !searched.insert(attribute.getValue()).second)
           continue;
         attribute.getValue().walk([&](SymbolRefAttr reference) {
           otherUses.insert(reference.getRootReference().getValue());

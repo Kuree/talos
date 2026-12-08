@@ -7,6 +7,7 @@
 
 #include "PrepareValidation.h"
 
+#include "talos/Analysis/OperationAttributes.h"
 #include "talos/Coverage/CoverageDatabase.h"
 
 #include "Detail.h"
@@ -669,19 +670,26 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
             op->getAttrOfType<StringAttr>(SymbolTable::getSymbolAttrName()))
       result.symbols.try_emplace(name.getValue(), op);
   });
+  // Many operations share an attribute value: resolve each value once.
+  llvm::DenseMap<Attribute, SmallVector<SymbolRefAttr, 0>> unresolvedReferences;
   result.root->walk([&](Operation *op) {
-    for (NamedAttribute named : op->getAttrs()) {
+    for (NamedAttribute named : analysis::collectAttributes(op)) {
       if (!named.getName().strref().ends_with("_symbol"))
         continue;
-      named.getValue().walk([&](SymbolRefAttr reference) {
-        bool resolved = result.symbols.count(reference.getRootReference());
-        for (FlatSymbolRefAttr nested : reference.getNestedReferences())
-          resolved &= result.symbols.count(nested.getValue());
-        if (!resolved) {
-          op->emitError() << "unresolved semantic reference " << reference;
-          invalid = true;
-        }
-      });
+      auto [entry, inserted] =
+          unresolvedReferences.try_emplace(named.getValue());
+      if (inserted)
+        named.getValue().walk([&, &entry = entry](SymbolRefAttr reference) {
+          bool resolved = result.symbols.count(reference.getRootReference());
+          for (FlatSymbolRefAttr nested : reference.getNestedReferences())
+            resolved &= result.symbols.count(nested.getValue());
+          if (!resolved)
+            entry->second.push_back(reference);
+        });
+      for (SymbolRefAttr reference : entry->second) {
+        op->emitError() << "unresolved semantic reference " << reference;
+        invalid = true;
+      }
     }
   });
 
@@ -751,6 +759,7 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
   // Reject unsupported declarative families and dynamic object types before
   // producing target IR, so constructs never survive as silently dropped
   // semantics.
+  llvm::DenseMap<Attribute, SmallVector<Type, 0>> objectTypesByAttribute;
   module.walk([&](Operation *op) {
     if (!isSemanticOp(op))
       return;
@@ -1473,16 +1482,22 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
         }
       }
     }
-    for (NamedAttribute attr : op->getAttrs()) {
-      attr.getValue().walk([&](Type type) {
-        if (isa<semantic::ObjectType>(type)) {
-          emitError(getSemanticLocation(op))
-              << "unsupported dynamic or object type in the first simulation "
-                 "slice: "
-              << type;
-          invalid = true;
-        }
-      });
+    for (NamedAttribute attr : analysis::collectAttributes(op)) {
+      // Many operations share an attribute value: walk each value once.
+      auto [entry, inserted] =
+          objectTypesByAttribute.try_emplace(attr.getValue());
+      if (inserted)
+        attr.getValue().walk([&, &entry = entry](Type type) {
+          if (isa<semantic::ObjectType>(type))
+            entry->second.push_back(type);
+        });
+      for (Type type : entry->second) {
+        emitError(getSemanticLocation(op))
+            << "unsupported dynamic or object type in the first simulation "
+               "slice: "
+            << type;
+        invalid = true;
+      }
     }
   });
 

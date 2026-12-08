@@ -15,6 +15,7 @@
 #include "talos/Frontend/UPF.h"
 
 #include "Detail.h"
+#include "talos/Analysis/OperationAttributes.h"
 #include "talos/Dialect/ClassPath.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
@@ -5086,6 +5087,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
         {identity, modport, representative, firstDeclaration});
   };
   llvm::DenseSet<Type> inspectedInterfaceTypes;
+  // A walked attribute value has inspected every type it contains.
+  llvm::DenseSet<Attribute> inspectedAttributes;
   auto inspectOperation = [&](Operation *op) {
     auto inspectType = [&](Type type) {
       if (!inspectedInterfaceTypes.insert(type).second)
@@ -5097,8 +5100,9 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
                              builder.getStringAttr(""), op);
       });
     };
-    for (NamedAttribute named : op->getAttrs())
-      named.getValue().walk(inspectType);
+    for (NamedAttribute named : analysis::collectAttributes(op))
+      if (inspectedAttributes.insert(named.getValue()).second)
+        named.getValue().walk(inspectType);
     for (Type type : op->getOperandTypes())
       inspectType(type);
     for (Type type : op->getResultTypes())
@@ -7732,7 +7736,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
   });
   design.walk([&](Operation *operation) {
     observedOwner = operation;
-    for (NamedAttribute attribute : operation->getAttrs())
+    for (NamedAttribute attribute : analysis::collectAttributes(operation))
       semanticWalker.walk(attribute.getValue());
   });
   semanticRoot->walk([&](Operation *source) {

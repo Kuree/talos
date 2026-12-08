@@ -6466,6 +6466,7 @@ void TalosSimPreparePass::runOnOperation() {
   auto &directCalleeNames = preparedUnits->directCalleeNames;
   auto &codeUnitDeclarations = preparedUnits->declarations;
   uint64_t rootCodeUnitID = preparedUnits->rootID;
+  SymbolTableCollection anchorSymbols;
   for (const PreparedUnit &unit : preparedUnits->units) {
     // Clocking blocks, sequences, properties, and other semantic objects may
     // have executable helper units, but those helpers are not the physical
@@ -6485,7 +6486,7 @@ void TalosSimPreparePass::runOnOperation() {
     if (!anchorRef)
       continue;
     auto anchor = dyn_cast_or_null<sim::SimVPIObjectAnchorOp>(
-        SymbolTable::lookupSymbolIn(design, anchorRef));
+        anchorSymbols.lookupSymbolIn(design, anchorRef));
     if (!anchor || anchor.getBackingAttr())
       continue;
     if (subroutine.getIsDpiImport().value_or(false)) {
@@ -12465,27 +12466,45 @@ void TalosSimPreparePass::runOnOperation() {
     return preparedCaptures->contextStorageSources.contains(source) &&
            isContextResolvableStorage(capture.second);
   };
-  auto readCaptureAttributes = [&](Operation *source) {
+  // The capture sets are final from here on. A callee has many call sites:
+  // build each of its sorted path lists once.
+  auto sortedPaths = [&](const llvm::StringSet<> &set) {
     SmallVector<StringRef> paths;
-    for (const auto &read : unitReadCaptures[source])
-      paths.push_back(read.getKey());
+    for (const auto &entry : set)
+      paths.push_back(entry.getKey());
     llvm::sort(paths);
     SmallVector<Attribute> attributes;
     attributes.reserve(paths.size());
     for (StringRef path : paths)
       attributes.push_back(builder.getStringAttr(path));
-    return attributes;
+    return builder.getArrayAttr(attributes);
+  };
+  llvm::DenseMap<Operation *, ArrayAttr> readCaptureCache, writtenCaptureCache,
+      calleeCaptureCache;
+  auto readCaptureAttributes = [&](Operation *source) {
+    ArrayAttr &cached = readCaptureCache[source];
+    if (!cached)
+      cached = sortedPaths(unitReadCaptures[source]);
+    return cached;
   };
   auto writtenCaptureAttributes = [&](Operation *source) {
-    SmallVector<StringRef> paths;
-    for (const auto &written : unitWrittenCaptures[source])
-      paths.push_back(written.getKey());
-    llvm::sort(paths);
-    SmallVector<Attribute> attributes;
-    attributes.reserve(paths.size());
-    for (StringRef path : paths)
-      attributes.push_back(builder.getStringAttr(path));
-    return attributes;
+    ArrayAttr &cached = writtenCaptureCache[source];
+    if (!cached)
+      cached = sortedPaths(unitWrittenCaptures[source]);
+    return cached;
+  };
+  // The callee captures a caller provides: those not resolved through the
+  // context.
+  auto calleeCaptureAttributes = [&](Operation *source) {
+    ArrayAttr &cached = calleeCaptureCache[source];
+    if (cached)
+      return cached;
+    SmallVector<Attribute> captures;
+    for (const auto &capture : unitCaptures[source])
+      if (!usesContextStorage(source, capture))
+        captures.push_back(builder.getStringAttr(capture.first));
+    cached = builder.getArrayAttr(captures);
+    return cached;
   };
 
   for (PreparedUnit &unit : units) {
@@ -12587,16 +12606,10 @@ void TalosSimPreparePass::runOnOperation() {
             << "randomization hook source no longer resolves";
         return failure();
       }
-      SmallVector<Attribute> captures;
-      SmallVector<Attribute> reads = readCaptureAttributes(found->second);
-      for (const auto &capture : unitCaptures[found->second]) {
-        if (usesContextStorage(found->second, capture))
-          continue;
-        captures.push_back(builder.getStringAttr(capture.first));
-      }
-      return sim::RandomizeHookAttr::get(
-          context, hook.getCallee(), hook.getOwner(), hook.getSource(),
-          builder.getArrayAttr(captures), builder.getArrayAttr(reads));
+      return sim::RandomizeHookAttr::get(context, hook.getCallee(),
+                                         hook.getOwner(), hook.getSource(),
+                                         calleeCaptureAttributes(found->second),
+                                         readCaptureAttributes(found->second));
     };
     if (auto pre = sim::get<sim::metadata::RandomPreHook>(call)) {
       FailureOr<sim::RandomizeHookAttr> frozen = freeze(pre);
@@ -12710,7 +12723,6 @@ void TalosSimPreparePass::runOnOperation() {
                call.getHasThisClass()) {
       sim::mark<sim::metadata::StaticClassReceiver>(call);
     }
-    SmallVector<Attribute> capturePaths;
     bool dpiTarget = false;
     if (auto subroutine =
             dyn_cast<semantic::SVSubroutineSymbolOp>(targetSource);
@@ -12734,38 +12746,25 @@ void TalosSimPreparePass::runOnOperation() {
         subroutine && !subroutine.getIsDpiImport().value_or(false) &&
         subroutine.getSubroutineKind() == semantic::SVSubroutineKind::Task)
       sim::mark<sim::metadata::IsTask>(call);
-    SmallVector<Attribute> readCapturePaths =
-        readCaptureAttributes(targetSource);
-    for (auto &capture : unitCaptures[targetSource]) {
-      if (usesContextStorage(targetSource, capture))
-        continue;
-      capturePaths.push_back(builder.getStringAttr(capture.first));
-    }
-    sim::set<sim::metadata::CalleeCaptures>(call,
-                                            builder.getArrayAttr(capturePaths));
+    sim::set<sim::metadata::CalleeCaptures>(
+        call, calleeCaptureAttributes(targetSource));
     sim::set<sim::metadata::CalleeReadCaptures>(
-        call, builder.getArrayAttr(readCapturePaths));
+        call, readCaptureAttributes(targetSource));
     sim::set<sim::metadata::CalleeWrittenCaptures>(
-        call, builder.getArrayAttr(writtenCaptureAttributes(targetSource)));
+        call, writtenCaptureAttributes(targetSource));
     if (!virtualTargets.empty()) {
       SmallVector<Attribute> candidates;
       for (const PreparedVirtualInterfaceCallee *record : virtualTargets) {
         Operation *candidate = record->source;
-        SmallVector<Attribute> captures;
-        SmallVector<Attribute> readCaptures = readCaptureAttributes(candidate);
-        SmallVector<Attribute> writtenCaptures =
-            writtenCaptureAttributes(candidate);
-        for (const auto &capture : unitCaptures[candidate])
-          if (!usesContextStorage(candidate, capture))
-            captures.push_back(builder.getStringAttr(capture.first));
         candidates.push_back(sim::VirtualInterfaceCalleeAttr::get(
             context,
             preparedUnits->declarations.lookup(record->dispatchSource)
                 .getScopeId(),
             FlatSymbolRefAttr::get(context,
                                    directCalleeNames.lookup(candidate)),
-            builder.getArrayAttr(captures), builder.getArrayAttr(readCaptures),
-            builder.getArrayAttr(writtenCaptures)));
+            calleeCaptureAttributes(candidate),
+            readCaptureAttributes(candidate),
+            writtenCaptureAttributes(candidate)));
       }
       sim::set<sim::metadata::VirtualInterfaceCallees>(
           call, builder.getArrayAttr(candidates));
@@ -12891,14 +12890,10 @@ void TalosSimPreparePass::runOnOperation() {
         classType ? constructorCaptureSourceFor(classType) : nullptr;
     if (!source)
       return;
-    SmallVector<Attribute> captures;
-    for (const auto &capture : unitCaptures[source])
-      if (!usesContextStorage(source, capture))
-        captures.push_back(builder.getStringAttr(capture.first));
     sim::set<sim::metadata::CalleeCaptures>(construct,
-                                            builder.getArrayAttr(captures));
-    sim::set<sim::metadata::CalleeReadCaptures>(
-        construct, builder.getArrayAttr(readCaptureAttributes(source)));
+                                            calleeCaptureAttributes(source));
+    sim::set<sim::metadata::CalleeReadCaptures>(construct,
+                                                readCaptureAttributes(source));
   });
 
   // Most executable subroutines have exactly one frozen implementation. Move

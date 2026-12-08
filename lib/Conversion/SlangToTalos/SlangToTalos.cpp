@@ -2,6 +2,7 @@
 
 #include "talos/Conversion/SlangToTalos.h"
 
+#include "talos/Analysis/OperationAttributes.h"
 #include "talos/Dialect/Slang/SlangOps.h"
 #include "talos/Dialect/Talos/TalosOps.h"
 
@@ -437,7 +438,7 @@ public:
       if (!isLegal(&region))
         return false;
     }
-    for (NamedAttribute named : op->getAttrs()) {
+    for (NamedAttribute named : analysis::collectAttributes(op)) {
       bool legal = true;
       named.getValue().walk([&](Type type) {
         if (!isLegal(type))
