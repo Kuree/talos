@@ -3,6 +3,7 @@
 #include "talos/Analysis/ClassDispatchAnalysis.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationVPIAnalysis.h"
+#include "talos/Analysis/SymbolUses.h"
 #include "talos/Dialect/Schedule/ScheduleEnums.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
@@ -492,9 +493,11 @@ void TalosSimSCCPPass::runOnOperation() {
   // code units and dominates this pass on class-heavy designs. The user map
   // collects every symbol's users in a single walk instead.
   SymbolTableCollection symbolTables;
-  SymbolUserMap symbolUsers(symbolTables, design);
+  analysis::SymbolUsers symbolUsers;
+  // Without every use in view, any function may have a non-call use.
+  bool usesKnown = succeeded(symbolUsers.build(symbolTables, design));
 
-  SmallVector<char> hasNonCallUse(functions.size(), false);
+  SmallVector<char> hasNonCallUse(functions.size(), !usesKnown);
   for (auto [index, info] : llvm::enumerate(functions)) {
     // The user map keys on the symbol, not on the individual reference, so a
     // call-shaped user counts as a call only when the reference that names

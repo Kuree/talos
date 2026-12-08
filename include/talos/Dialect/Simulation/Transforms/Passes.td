@@ -164,6 +164,26 @@ def TalosSimThreadSuspensionPass
   ];
 }
 
+def TalosSimSymbolDCEPass
+    : Pass<"talos-sim-symbol-dce", "talos::sim::SimDesignOp"> {
+  let summary = "Erase the symbols of a design that nothing uses";
+  let description = [{
+    Erases the same symbols as MLIR's symbol-dce: starting from the symbols
+    that cannot be discarded and from every operation that is not a symbol,
+    marks each symbol a live operation references as live, and erases the
+    discardable symbols left unmarked. MLIR collects each operation's symbol
+    uses by walking its whole attribute dictionary, which an operation that
+    keeps its attributes as properties rebuilds on every request; this pass
+    reads the attributes in place and searches each distinct attribute value
+    once.
+  }];
+  let options = [
+    Option<"check", "check", "bool", "false",
+           "Also collect the symbol uses of each live operation with MLIR's "
+           "walk and fail when the two differ">
+  ];
+}
+
 def TalosSimSCCPPass
     : Pass<"talos-sim-sccp", "talos::sim::SimDesignOp"> {
   let summary = "Propagate constants across simulation code-unit boundaries";

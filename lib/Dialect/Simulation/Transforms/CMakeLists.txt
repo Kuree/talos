@@ -18,6 +18,7 @@ add_mlir_dialect_library(TalosSimulationTransforms
   RefineContinuousSensitivity.cpp
   SCCP.cpp
   SimplifyBodies.cpp
+  SymbolDCE.cpp
   ThreadSuspension.cpp
   TwoStateEvaluation.cpp
   UnrollBoundedLoops.cpp

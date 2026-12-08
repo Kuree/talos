@@ -985,7 +985,7 @@ static void buildTalosToSimulationPipelineImpl(
   // private code units before paying the per-function lowering cost.
   if (earlySymbolDCE) {
     OpPassManager &earlyDesignManager = manager.nest<sim::SimDesignOp>();
-    earlyDesignManager.addPass(createSymbolDCEPass());
+    earlyDesignManager.addPass(createTalosSimSymbolDCEPass());
   }
   // Coverage owns module-level schema metadata, so run it at the module
   // anchor after the nested early DCE has completed. A nested pass must not
@@ -1063,7 +1063,7 @@ static void buildTalosToSimulationPipelineImpl(
   // Graph metadata does not participate in symbol liveness. Complete all
   // symbol pruning before graph construction so its nested references can
   // never become stale.
-  designManager.addPass(createSymbolDCEPass());
+  designManager.addPass(createTalosSimSymbolDCEPass());
   designManager.addPass(
       std::make_unique<PruneUnusedInitializationBindingsPass>());
   TalosSimSCCPPassOptions firstSCCPOptions;
@@ -1121,7 +1121,7 @@ static void buildTalosToSimulationPipelineImpl(
     functionManager.addPass(createCanonicalizerPass());
     functionManager.addPass(createCSEPass());
   }
-  designManager.addPass(createSymbolDCEPass());
+  designManager.addPass(createTalosSimSymbolDCEPass());
 
   if (optLevel > 0 && (vpiMode == "off" || vpiMode == "read")) {
     // IEEE 1800-2023 23.3.3/4.9.6/4.7: an invisible single-driver port
@@ -1132,7 +1132,7 @@ static void buildTalosToSimulationPipelineImpl(
     designManager.addPass(
         createTalosSimAliasPortConnectionsPass(std::move(aliasOptions)));
     if (vpiMode == "off")
-      designManager.addPass(createSymbolDCEPass());
+      designManager.addPass(createTalosSimSymbolDCEPass());
     // IEEE 1800-2023 10.3.2/4.9.1/4.7/6.6.1: readers may evaluate a pure
     // single-driver continuous assignment themselves (see the pass).
     if (vpiMode == "off" && forwardCopies != "off") {
@@ -1141,7 +1141,7 @@ static void buildTalosToSimulationPipelineImpl(
       forwardOptions.closedModel = closedModel;
       designManager.addPass(
           createTalosSimForwardCopyProcessesPass(std::move(forwardOptions)));
-      designManager.addPass(createSymbolDCEPass());
+      designManager.addPass(createTalosSimSymbolDCEPass());
     }
   }
 
@@ -1177,7 +1177,7 @@ static void buildTalosToSimulationPipelineImpl(
     designManager.addPass(createTalosSimPropagateInitializedStoragePass(
         std::move(initializedStorageOptions)));
     // The report evaluators of decided checks are spawned no more.
-    designManager.addPass(createSymbolDCEPass());
+    designManager.addPass(createTalosSimSymbolDCEPass());
     TalosSimSimplifyBodiesPassOptions simplifyOptions;
     simplifyOptions.vpi = vpiMode.str();
     designManager.addPass(createTalosSimSimplifyBodiesPass(simplifyOptions));

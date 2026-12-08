@@ -23,6 +23,7 @@
 #include "talos/Analysis/SimulationEffectAnalysis.h"
 #include "talos/Analysis/SourceMemoryAnalysis.h"
 #include "talos/Analysis/StorageWriteAnalysis.h"
+#include "talos/Analysis/SymbolUses.h"
 #include "talos/Conversion/SimulationToSchedule/Utils.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
@@ -228,9 +229,9 @@ DenseSet<Operation *> getClearTerminationEntries(
   DenseMap<Operation *, SmallVector<sim::SimCallOp>> callsTo;
   DenseMap<Operation *, sim::SimFuncOp> targets;
   SymbolTableCollection symbols;
-  // Check that symbol traversal is complete before using the indexed users.
-  closedCalls &= bool(SymbolTable::getSymbolUses(design));
-  SymbolUserMap users(symbols, design);
+  // The indexed users are complete only when every symbol use is in view.
+  analysis::SymbolUsers users;
+  closedCalls &= succeeded(users.build(symbols, design));
   for (auto function : design.getOps<sim::SimFuncOp>()) {
     if (startsWithClearTermination(function))
       clearEntries.insert(function);

@@ -22,6 +22,7 @@ add_mlir_library(TalosSimulationAnalysis
   LogicBitAnalysis.cpp
   LocalStorageAnalysis.cpp
   LocalUnknownAnalysis.cpp
+  SymbolUses.cpp
   SteadyUnknownAnalysis.cpp
   TaskActivationAnalysis.cpp
   ManagedClassLayoutAnalysis.cpp
