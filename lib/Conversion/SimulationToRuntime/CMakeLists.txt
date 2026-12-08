@@ -12,6 +12,7 @@ add_mlir_library(TalosSimulationToRuntime
   TalosSimulationToStandard
   MLIRArithDialect
   MLIRIR
+  MLIRLLVMDialect
   MLIRPass
   MLIRTransforms
 )

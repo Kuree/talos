@@ -265,7 +265,8 @@ def ConvertTalosSimToRuntimePass
     "talos::runtime::TalosRuntimeDialect",
     "talos::sim::TalosSimulationDialect",
     "mlir::arith::ArithDialect",
-    "mlir::func::FuncDialect"
+    "mlir::func::FuncDialect",
+    "mlir::LLVM::LLVMDialect"
   ];
 }
 

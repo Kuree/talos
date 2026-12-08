@@ -17,6 +17,7 @@
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/Transforms/DialectConversion.h"
 
 #include "llvm/ADT/APInt.h"
@@ -247,6 +248,95 @@ static Value parity(OpBuilder &builder, Location loc, Value value) {
                                                folded);
 }
 
+/// Select `resultWidth` (at most 128) bits starting at signed bit `low` of a
+/// wide input by reading only the 64-bit input words the selection overlaps.
+/// `overlaps` holds exactly when the index is known and the selection
+/// overlaps the input; otherwise the result is 0 in the value plane and all
+/// ones (x) in the unknown plane. Bits outside the input read 0 in the value
+/// plane and 1 in the unknown plane (IEEE 1800-2023 11.5.1). Word 0 of the
+/// vector view is the least significant word, so the target must be little
+/// endian, as native lowering requires.
+static LogicValue wordDynamicExtract(OpBuilder &builder, Location loc,
+                                     Value input, Value inputUnknown, Value low,
+                                     Value overlaps, unsigned resultWidth) {
+  unsigned inputWidth = integerType(input).getWidth();
+  unsigned words = llvm::divideCeil(inputWidth, 64u);
+  unsigned resultWords = llvm::divideCeil(resultWidth, 64u);
+  auto wordType = builder.getI64Type();
+  auto resultType = builder.getIntegerType(resultWidth);
+  auto vectorType = VectorType::get({static_cast<int64_t>(words)}, wordType);
+  Value wordCount = integerConstant(builder, loc, wordType, words);
+  Value zeroWord = zero(builder, loc, wordType);
+  Value onesWord = ones(builder, loc, wordType);
+  Value zeroResult = zero(builder, loc, resultType);
+  Value onesResult = ones(builder, loc, resultType);
+  // A valid overlapping index lies in (-resultWidth, inputWidth), so it fits
+  // in 64 bits once invalid indices are replaced.
+  Value safeLow =
+      select(builder, loc, overlaps, low, zero(builder, loc, integerType(low)));
+  Value low64 = resizeInteger(builder, loc, safeLow, 64, true);
+  Value firstWord = builder.createOrFold<arith::ShRSIOp>(
+      loc, low64, integerConstant(builder, loc, wordType, 6));
+  Value shift = builder.createOrFold<arith::AndIOp>(
+      loc, low64, integerConstant(builder, loc, wordType, 63));
+  // Result word k joins input words firstWord + k and firstWord + k + 1, so
+  // the selection reads resultWords + 1 words. A word index outside
+  // [0, words) reads the plane's out-of-range bits. The remainder keeps every
+  // index in range, so LLVM can read each word directly from memory.
+  SmallVector<Value> wordInRange, wordIndex, lastWord;
+  for (unsigned offset = 0; offset <= resultWords; ++offset) {
+    Value index = builder.createOrFold<arith::AddIOp>(
+        loc, firstWord, integerConstant(builder, loc, wordType, offset));
+    wordInRange.push_back(builder.createOrFold<arith::CmpIOp>(
+        loc, arith::CmpIPredicate::ult, index, wordCount));
+    wordIndex.push_back(
+        builder.createOrFold<arith::RemUIOp>(loc, index, wordCount));
+    if (inputUnknown && inputWidth % 64 != 0)
+      lastWord.push_back(builder.createOrFold<arith::CmpIOp>(
+          loc, arith::CmpIPredicate::eq, index,
+          integerConstant(builder, loc, wordType, words - 1)));
+  }
+  auto selectPlane = [&](Value plane, bool unknownPlane) -> Value {
+    Value wide = resizeInteger(builder, loc, plane, words * 64, false);
+    Value vector = LLVM::BitcastOp::create(builder, loc, vectorType, wide);
+    SmallVector<Value> fetched;
+    for (unsigned offset = 0; offset <= resultWords; ++offset) {
+      Value word = LLVM::ExtractElementOp::create(builder, loc, vector,
+                                                  wordIndex[offset]);
+      // The unknown plane's bits above the input in its last word are x.
+      if (!lastWord.empty() && unknownPlane)
+        word = builder.createOrFold<arith::OrIOp>(
+            loc, word,
+            select(builder, loc, lastWord[offset],
+                   integerConstant(builder, loc, wordType,
+                                   APInt::getBitsSetFrom(64, inputWidth % 64)),
+                   zeroWord));
+      fetched.push_back(select(builder, loc, wordInRange[offset], word,
+                               unknownPlane ? onesWord : zeroWord));
+    }
+    auto joinedType = builder.getIntegerType(resultWords * 64);
+    Value joined = zero(builder, loc, joinedType);
+    for (unsigned offset = 0; offset != resultWords; ++offset) {
+      Value word = LLVM::FshrOp::create(builder, loc, fetched[offset + 1],
+                                        fetched[offset], shift);
+      word = resizeInteger(builder, loc, word, joinedType.getWidth(), false);
+      if (offset != 0)
+        word = builder.createOrFold<arith::ShLIOp>(
+            loc, word, integerConstant(builder, loc, joinedType, offset * 64));
+      joined = builder.createOrFold<arith::OrIOp>(loc, joined, word);
+    }
+    return resizeInteger(builder, loc, joined, resultWidth, false);
+  };
+  LogicValue result;
+  Value value = selectPlane(input, false);
+  result.value = select(builder, loc, overlaps, value, zeroResult);
+  if (inputUnknown) {
+    Value unknown = selectPlane(inputUnknown, true);
+    result.unknown = select(builder, loc, overlaps, unknown, onesResult);
+  }
+  return result;
+}
+
 /// Build a poison-free partial dynamic selection. The input is placed between
 /// low and high padding, then a guarded shift selects the requested window.
 /// Indices are interpreted as signed two's-complement values so negative
@@ -293,6 +383,16 @@ static FailureOr<LogicValue> dynamicExtract(OpBuilder &builder, Location loc,
       signedConstant(builder, loc, checkType, inputType.getWidth()));
   Value overlaps = boolAnd(builder, loc, indexKnown,
                            boolAnd(builder, loc, aboveLower, belowUpper));
+  // A variable selection of at most two words from an input wider than two
+  // words reads only the words it overlaps. Shifting the whole input costs
+  // time linear in its width per read, and LLVM's known-bits analysis of a
+  // variable shift costs compile time quadratic in it. A constant index keeps
+  // the shift, which folds to a fixed selection.
+  if (inputType.getWidth() > 128 && resultWidth <= 128 &&
+      !matchPattern(low, m_Constant()))
+    return wordDynamicExtract(builder, loc, input,
+                              fourStateResult ? inputUnknown : Value(),
+                              checkedLow, overlaps, resultWidth);
 
   Value adjusted = builder.createOrFold<arith::AddIOp>(
       loc, checkedLow, integerConstant(builder, loc, checkType, padding));
