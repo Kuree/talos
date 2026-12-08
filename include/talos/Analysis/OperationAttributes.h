@@ -7,6 +7,8 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
+#include <optional>
+
 namespace talos::analysis {
 
 /// The named attributes of `op` in name order, as `op->getAttrs()` lists

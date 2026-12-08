@@ -1,6 +1,7 @@
 //===- SimulationDialect.cpp - Executable simulation dialect ------------===//
 
 #include "SimulationVerifiers.h"
+#include "talos/Analysis/OperationAttributes.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
@@ -214,17 +215,19 @@ namespace {
 bool containsLateInlineMetadata(SimDesignOp design) {
   if (design.getComputeGraphAttr())
     return true;
-  bool found = false;
-  design.walk([&](Operation *operation) {
-    if (auto function = dyn_cast<SimFuncOp>(operation))
-      found |= static_cast<bool>(function.getEffectSummaryAttr()) ||
-               static_cast<bool>(function.getFragmentAbiAttr());
-    for (NamedAttribute named : operation->getAttrs())
-      found |=
-          isa<schedule::ContinuationSiteAttr, schedule::TimingSiteAttr,
-              schedule::NBASiteAttr, schedule::EventSiteAttr>(named.getValue());
-  });
-  return found;
+  return design
+      .walk([&](Operation *operation) {
+        if (auto function = dyn_cast<SimFuncOp>(operation))
+          if (function.getEffectSummaryAttr() || function.getFragmentAbiAttr())
+            return WalkResult::interrupt();
+        for (NamedAttribute named : analysis::collectAttributes(operation))
+          if (isa<schedule::ContinuationSiteAttr, schedule::TimingSiteAttr,
+                  schedule::NBASiteAttr, schedule::EventSiteAttr>(
+                  named.getValue()))
+            return WalkResult::interrupt();
+        return WalkResult::advance();
+      })
+      .wasInterrupted();
 }
 
 bool hasUnknownInlineMetadata(Operation *operation) {

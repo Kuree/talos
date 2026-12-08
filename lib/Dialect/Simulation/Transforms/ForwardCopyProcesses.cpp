@@ -42,6 +42,7 @@
 #include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Analysis/NetConnectivityAnalysis.h"
+#include "talos/Analysis/OperationAttributes.h"
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Analysis/SimulationEffectAnalysis.h"
 #include "talos/Analysis/StorageWriteAnalysis.h"
@@ -174,7 +175,7 @@ std::optional<Copy> matchCopy(sim::SimFuncOp function,
   }
   // Gate and user-defined primitives keep their terminals (the design
   // database describes them); timing constructs keep their nets.
-  for (NamedAttribute attr : function->getAttrs()) {
+  for (NamedAttribute attr : analysis::collectAttributes(function)) {
     StringRef name = attr.getName().getValue();
     if (name.contains("primitive") || name.contains("timing") ||
         name.contains("path") || name.contains("pulse")) {
@@ -688,11 +689,11 @@ summarize(sim::SimFuncOp function,
        function.getEntryKind() == sim::EntryKind::PortOutput) &&
       function.getHomeRegion() == sim::EventRegion::Active;
   bool timing = false;
-  for (NamedAttribute attr : function->getAttrs())
+  for (NamedAttribute attr : analysis::collectAttributes(function))
     timing |= isSpecial(attr.getName().getValue());
   function.walk([&](Operation *op) {
     timing |= isSpecial(op->getName().getStringRef());
-    for (NamedAttribute attr : op->getAttrs()) {
+    for (NamedAttribute attr : analysis::collectAttributes(op)) {
       timing |= isSpecial(attr.getName().getValue());
       if (attr.getName().getValue().ends_with("net_id"))
         if (auto id = dyn_cast<IntegerAttr>(attr.getValue()))
@@ -926,7 +927,7 @@ bool normalizePureExpression(sim::SimFuncOp function,
   function.walk([&](Operation *op) {
     ++cost;
     special |= isSpecial(op->getName().getStringRef());
-    for (NamedAttribute attr : op->getAttrs())
+    for (NamedAttribute attr : analysis::collectAttributes(op))
       special |= isSpecial(attr.getName().getValue());
   });
   if (special || cost > budget)
@@ -2114,7 +2115,7 @@ unsigned TalosSimForwardCopyProcessesPass::round(sim::SimDesignOp design,
   SmallVector<std::pair<Summary *, Root>> expressionWaiters;
   auto onlyCalleeReference = [](Operation *user, StringRef name) {
     unsigned references = 0;
-    for (NamedAttribute named : user->getAttrs())
+    for (NamedAttribute named : analysis::collectAttributes(user))
       named.getValue().walk([&](SymbolRefAttr reference) {
         references += reference.getRootReference().getValue() == name;
       });
@@ -3279,7 +3280,7 @@ void TalosSimForwardCopyProcessesPass::runOnOperation() {
     if (isa<sim::SimNetDeclOp, sim::SimStorageDeclOp, sim::SimPortDeclOp,
             sim::SimVPINetIdentityDeclOp>(op))
       return WalkResult::advance();
-    for (NamedAttribute attr : op->getAttrs())
+    for (NamedAttribute attr : analysis::collectAttributes(op))
       if (attr.getName().getValue().ends_with("net_id"))
         if (auto id = dyn_cast<IntegerAttr>(attr.getValue())) {
           if (isa<sim::SimDriverDeclOp>(op))

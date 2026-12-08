@@ -68,6 +68,7 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Analysis/NetConnectivityAnalysis.h"
+#include "talos/Analysis/OperationAttributes.h"
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
@@ -113,7 +114,7 @@ void renameNamedDrivers(Operation *op,
                         function_ref<uint64_t(uint64_t)> rename) {
   if (isa<sim::SimDriverDeclOp>(op))
     return;
-  for (NamedAttribute attr : op->getAttrs())
+  for (NamedAttribute attr : analysis::collectAttributes(op))
     if (attr.getName().getValue().ends_with("driver_id"))
       if (auto id = dyn_cast<IntegerAttr>(attr.getValue())) {
         uint64_t old = id.getValue().getZExtValue(), renamed = rename(old);

@@ -1,6 +1,7 @@
 //===- Inline.cpp - Talos-owned simulation inlining policy ------------===//
 
 #include "talos/Analysis/DPIEffectAnalysis.h"
+#include "talos/Analysis/OperationAttributes.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/TaskActivationAnalysis.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
@@ -497,7 +498,7 @@ void TalosSimInlinePass::runOnOperation() {
   };
   DenseMap<Operation *, SymbolUseSummary> symbolUses;
   design.walk([&](Operation *user) {
-    for (NamedAttribute named : user->getAttrs())
+    for (NamedAttribute named : analysis::collectAttributes(user))
       named.getValue().walk([&](SymbolRefAttr reference) {
         if (!reference.getNestedReferences().empty())
           return;
