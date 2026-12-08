@@ -164,6 +164,20 @@ private:
   /// virtual) and links it to its implementation.
   void synthesizeCodeUnits();
 
+  /// Materializes one resolution process per user-defined net, the timer-skew
+  /// helpers of timing-check coordinators, the monitor and commit helper that
+  /// publish each delayed terminal of a negative timing check, a fresh
+  /// synchronization object for each event slot in unpacked arrays and
+  /// structures, and the attachment of each runtime net delay evaluator; and
+  /// points the root builder at the root initializer.
+  void materializeNetsAndTimers();
+
+  /// Fills the root initializer: runs the static initializers and initializes
+  /// the delayed copies of negative timing checks, spawns every root process in
+  /// the order time zero requires, adds the virtual dispatch edges that symbol
+  /// reachability needs, and retains the coverage symbols.
+  void fillRootInitializer();
+
   /// Records that the pass fails. The pass reports it after run() returns.
   void signalPassFailure() { passFailed = true; }
   /// The field of an unpacked structure type with the given index, or null.
@@ -243,7 +257,8 @@ private:
   mlir::Operation *
   constructorCaptureSourceFor(semantic::SVClassTypeOp classType);
 
-  // The root initializer.
+  // The operands that bind a code unit's captures where the root initializer
+  // or a net delay evaluator calls it.
   mlir::FailureOr<mlir::SmallVector<mlir::Value>>
   materializeRootOperands(PreparedUnit &unit, mlir::OpBuilder &bindingBuilder,
                           mlir::Value bindingContext);

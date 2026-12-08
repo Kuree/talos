@@ -1,0 +1,805 @@
+//===- PrepareRootInitializer.cpp - The root initializer ------------------===//
+//
+// Fills the root initializer: static initialization, then the spawn order of
+// every root process at time zero, the virtual dispatch edges that keep live
+// implementations reachable, and the retained coverage symbols. Also the
+// operands that bind a code unit's captures where the root initializer or a
+// net delay evaluator calls it.
+//
+//===----------------------------------------------------------------------===//
+
+#include "PrepareDesign.h"
+
+#include "Detail.h"
+#include "PrepareDeclarations.h"
+#include "PrepareTopology.h"
+#include "PrepareUnits.h"
+#include "talos/Dialect/Schedule/ScheduleFields.h"
+#include "talos/Dialect/Simulation/SimulationVPI.h"
+
+#include "talos/Analysis/ClassDispatchAnalysis.h"
+
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
+
+#include <functional>
+#include <map>
+#include <optional>
+
+using namespace mlir;
+
+namespace talos::simlowering {
+
+void DesignPreparation::fillRootInitializer() {
+  // Design variable and static class-property initializers are zero-time
+  // private functions. Run all of them before creating any process so initial
+  // blocks observe fully initialized static state.
+  for (PreparedUnit &unit : units) {
+    auto property = dyn_cast<semantic::SVClassPropertySymbolOp>(unit.source);
+    bool initializer = isa<semantic::SVVariableSymbolOp>(unit.source) ||
+                       (property && property.getLifetime() ==
+                                        semantic::SVVariableLifetime::Static);
+    if (!initializer)
+      continue;
+    FailureOr<SmallVector<Value>> operands =
+        materializeRootOperands(unit, rootBuilder, simContext);
+    if (failed(operands))
+      return abort();
+    Value initializationActivation =
+        sim::SimRandomInitializationEnterOp::create(
+            rootBuilder, unit.function.getLoc(), simContext,
+            rootBuilder.getI64IntegerAttr(
+                scopes.lookupInitializationRandomScope(unit.source)));
+    sim::SimCallOp::create(rootBuilder, unit.function.getLoc(), TypeRange{},
+                           FlatSymbolRefAttr::get(context, unit.symbol),
+                           *operands, ArrayAttr{}, ArrayAttr{});
+    sim::SimRandomInitializationLeaveOp::create(
+        rootBuilder, unit.function.getLoc(), simContext,
+        initializationActivation);
+  }
+
+  // Initialize every implicit delayed copy after static variable
+  // initialization but before any timing coordinator can subscribe.  The
+  // once-spawned monitor then transports only real source publications; its
+  // initialization cannot manufacture a Clause 31 timing occurrence.
+  for (const auto &terminal : negativeTimingTerminals) {
+    if (terminal.delayTicks == 0)
+      continue;
+    Type valueType = terminal.source.type;
+    Type sourceHandleType = terminal.source.kind == DescriptorInfo::Kind::Net
+                                ? Type(sim::NetType::get(context, valueType))
+                                : Type(sim::RefType::get(context, valueType));
+    Value source =
+        terminal.source.kind == DescriptorInfo::Kind::Net
+            ? Value(sim::SimContextNetOp::create(
+                  rootBuilder, module.getLoc(), sourceHandleType, simContext,
+                  rootBuilder.getI64IntegerAttr(terminal.source.id)))
+            : Value(sim::SimContextStorageOp::create(
+                  rootBuilder, module.getLoc(), sourceHandleType, simContext,
+                  rootBuilder.getI64IntegerAttr(terminal.source.id)));
+    Value initial = terminal.source.kind == DescriptorInfo::Kind::Net
+                        ? Value(sim::SimNetReadOp::create(
+                              rootBuilder, module.getLoc(), valueType, source))
+                        : Value(sim::SimRefLoadOp::create(
+                              rootBuilder, module.getLoc(), valueType, source));
+    Value delayed = sim::SimContextStorageOp::create(
+        rootBuilder, module.getLoc(), sim::RefType::get(context, valueType),
+        simContext, rootBuilder.getI64IntegerAttr(terminal.delayedStorage));
+    sim::SimRefStoreOp::create(rootBuilder, module.getLoc(), initial, delayed);
+    sim::SimSpawnOp::create(
+        rootBuilder, module.getLoc(),
+        FlatSymbolRefAttr::get(context, terminal.monitorSymbol),
+        ValueRange{simContext, source}, ArrayAttr{}, ArrayAttr{});
+  }
+
+  auto spawnRootUnit = [&](PreparedUnit &unit) -> LogicalResult {
+    FailureOr<SmallVector<Value>> operands =
+        materializeRootOperands(unit, rootBuilder, simContext);
+    if (failed(operands))
+      return failure();
+    Value initializationActivation =
+        sim::SimRandomInitializationEnterOp::create(
+            rootBuilder, unit.function.getLoc(), simContext,
+            rootBuilder.getI64IntegerAttr(
+                scopes.lookupInitializationRandomScope(unit.source)));
+    sim::SimSpawnOp::create(rootBuilder, unit.function.getLoc(),
+                            sim::ProcessType::get(context),
+                            FlatSymbolRefAttr::get(context, unit.symbol),
+                            *operands, ArrayAttr{}, ArrayAttr{});
+    sim::SimRandomInitializationLeaveOp::create(
+        rootBuilder, unit.function.getLoc(), simContext,
+        initializationActivation);
+    return success();
+  };
+  auto isRootSpawned = [](const PreparedUnit &unit) {
+    return unit.entryKind != sim::EntryKind::Function &&
+           unit.entryKind != sim::EntryKind::Task &&
+           unit.entryKind != sim::EntryKind::Observer;
+  };
+  // The statement an always procedure reaches first, looking through the
+  // begin-end blocks that only group what follows.
+  std::function<Operation *(Operation *)> leadingStatement =
+      [&](Operation *statement) -> Operation * {
+    if (!isa<semantic::SVBlockStatementOp, semantic::SVStatementListOp>(
+            statement))
+      return statement;
+    SmallVector<Operation *> children = getChildren(statement);
+    if (children.empty())
+      return nullptr;
+    return leadingStatement(children.front());
+  };
+  // IEEE 1800-2017 9.2.2.1: "If an always procedure has no control for
+  // simulation time to advance, it will create a simulation deadlock
+  // condition." Such a procedure does not start by waiting -- it runs its body
+  // the moment it is spawned -- so putting it ahead of the continuous drivers
+  // would let it read a net before any driver had propagated, where 6.5 makes
+  // "the resultant value of multiple drivers ... determined by the resolution
+  // function of the net type". A clocking-event or sequence-endpoint monitor
+  // carries no procedural block of its own and always begins at its event
+  // control.
+  auto startsByWaiting = [&](const PreparedUnit &unit) {
+    if (unit.entryKind != sim::EntryKind::Always &&
+        unit.entryKind != sim::EntryKind::AlwaysFF)
+      return false;
+    auto procedure = dyn_cast<semantic::SVProceduralBlockSymbolOp>(unit.source);
+    if (!procedure)
+      return true;
+    SmallVector<Operation *> body = getChildren(procedure);
+    if (body.empty())
+      return false;
+    Operation *leading = leadingStatement(body.front());
+    return leading && isa<semantic::SVTimedStatementOp>(leading);
+  };
+  auto hasDeferredTimeZeroActivation = [](const PreparedUnit &unit) {
+    return unit.entryKind == sim::EntryKind::AlwaysComb ||
+           unit.entryKind == sim::EntryKind::AlwaysLatch;
+  };
+  // IEEE 1800-2017 4.9.1: a continuous assignment process "is also evaluated at
+  // time zero in order to propagate constant values. This includes implicit
+  // continuous assignments inferred from port connections." A driver whose
+  // source is constant never transitions afterwards, so this time-zero
+  // evaluation is the only one it gets; ordering it after an initial process
+  // that reads the driven net leaves that read observing the net's default
+  // value forever.
+  auto propagatesConstantsAtTimeZero = [](const PreparedUnit &unit) {
+    return unit.entryKind == sim::EntryKind::Continuous ||
+           unit.entryKind == sim::EntryKind::PortInitialize ||
+           unit.entryKind == sim::EntryKind::PortInput ||
+           unit.entryKind == sim::EntryKind::PortOutput;
+  };
+  auto initializesEventInput = [](const PreparedUnit &unit) {
+    if (unit.entryKind != sim::EntryKind::PortInput &&
+        unit.entryKind != sim::EntryKind::PortInitialize)
+      return false;
+    auto connection = dyn_cast<semantic::SVPortConnectionOp>(unit.source);
+    return connection &&
+           connection.getDirection() == semantic::SVArgumentDirection::In &&
+           isa<semantic::EventType>(connection.getFormalType());
+  };
+  auto isComputedEventInput = [&](const PreparedUnit &unit) {
+    if (!initializesEventInput(unit))
+      return false;
+    auto connection = cast<semantic::SVPortConnectionOp>(unit.source);
+    Operation *actual = getSingleRegionRoot(connection.getActual());
+    return !isa_and_nonnull<semantic::SVNamedValueExpressionOp,
+                            semantic::SVHierarchicalValueExpressionOp>(actual);
+  };
+
+  // Establish explicit always-process sensitivities before initial processes
+  // can trigger events or mutate their watched values. This deterministic
+  // Active-region order prevents a source-order race from losing an event
+  // before an `always @(event)` has suspended. An always process that is left
+  // out of that first group carries the reason on its function, so the compute
+  // graph does not order it ahead of the initial procedures it now follows.
+  SmallVector<PreparedUnit *> earlyEventInputs;
+  SmallVector<PreparedUnit *> computedEventInputs;
+  for (PreparedUnit &unit : units) {
+    if (isRootSpawned(unit) && initializesEventInput(unit)) {
+      earlyEventInputs.push_back(&unit);
+      if (isComputedEventInput(unit))
+        computedEventInputs.push_back(&unit);
+    }
+    if (isRootSpawned(unit) && sim::isStartupEntryKind(unit.entryKind) &&
+        !startsByWaiting(unit) && !propagatesConstantsAtTimeZero(unit))
+      ::talos::schedule::set<sim::startupWithoutSuspensionAttrName>(
+          unit.function, UnitAttr::get(context));
+  }
+  if (!earlyEventInputs.empty()) {
+    llvm::StringMap<unsigned> producerByPath;
+    for (auto [index, unit] : llvm::enumerate(earlyEventInputs)) {
+      auto connection = cast<semantic::SVPortConnectionOp>(unit->source);
+      StringRef internal = connection.getInternalPath().value_or(StringRef{});
+      if (internal.empty() ||
+          !producerByPath.try_emplace(internal, index).second) {
+        emitError(getSemanticLocation(connection))
+            << "cell-backed event input port has no unique destination";
+        return abort();
+      }
+    }
+    SmallVector<SmallVector<unsigned>> dependents(earlyEventInputs.size());
+    SmallVector<unsigned> dependencyCounts(earlyEventInputs.size());
+    for (auto [consumer, unit] : llvm::enumerate(earlyEventInputs)) {
+      auto connection = cast<semantic::SVPortConnectionOp>(unit->source);
+      Operation *actual = getSingleRegionRoot(connection.getActual());
+      StringRef path;
+      if (auto named =
+              dyn_cast_or_null<semantic::SVNamedValueExpressionOp>(actual))
+        path = named.getReferencedPath();
+      else if (auto hierarchical =
+                   dyn_cast_or_null<semantic::SVHierarchicalValueExpressionOp>(
+                       actual))
+        path = hierarchical.getReferencedPath();
+      else if (auto member =
+                   dyn_cast_or_null<semantic::SVMemberAccessExpressionOp>(
+                       actual))
+        path = member.getReferencedPath();
+      llvm::StringSet<> visited;
+      while (!path.empty() && visited.insert(path).second) {
+        auto producer = producerByPath.find(path);
+        if (producer != producerByPath.end()) {
+          dependents[producer->second].push_back(consumer);
+          ++dependencyCounts[consumer];
+          break;
+        }
+        auto alias = portAliases.aliases.find(path);
+        if (alias == portAliases.aliases.end())
+          break;
+        path = alias->second;
+      }
+    }
+    SmallVector<unsigned> ready;
+    for (auto [index, count] : llvm::enumerate(dependencyCounts))
+      if (count == 0)
+        ready.push_back(index);
+    SmallVector<PreparedUnit *> ordered;
+    for (size_t cursor = 0; cursor != ready.size(); ++cursor) {
+      unsigned producer = ready[cursor];
+      ordered.push_back(earlyEventInputs[producer]);
+      for (unsigned consumer : dependents[producer])
+        if (--dependencyCounts[consumer] == 0)
+          ready.push_back(consumer);
+    }
+    if (ordered.size() != earlyEventInputs.size()) {
+      emitError(getSemanticLocation(earlyEventInputs.front()->source))
+          << "cell-backed event input port dependency is cyclic";
+      return abort();
+    }
+    earlyEventInputs = std::move(ordered);
+  }
+  // Event controls capture the handle held by their event expression when
+  // they suspend. Publish every cell-backed input's initial handle before an
+  // `always @(formal)` can capture the formal's fresh local event instead.
+  llvm::SmallPtrSet<PreparedUnit *, 16> featureSpawned;
+  if (computedEventInputs.empty()) {
+    for (PreparedUnit *unit : earlyEventInputs)
+      if (failed(spawnRootUnit(*unit)))
+        return abort();
+    for (PreparedUnit &unit : units)
+      if (isRootSpawned(unit) && startsByWaiting(unit))
+        if (failed(spawnRootUnit(unit)))
+          return abort();
+  } else {
+    ::talos::schedule::set<sim::computedEventStartupAttrName>(
+        design, UnitAttr::get(context));
+    llvm::DenseMap<PreparedUnit *, unsigned> unitOrder;
+    for (auto [index, unit] : llvm::enumerate(units))
+      unitOrder[&unit] = index;
+
+    // Whole ref/input aliases are the same event cell regardless of spelling.
+    // Canonicalize them bidirectionally so producer and consumer paths meet.
+    llvm::StringMap<SmallVector<std::string, 2>> aliasNeighbors;
+    for (const auto &[path, target] : portAliases.aliases) {
+      auto view = portAliases.refViews.find(path);
+      if (view != portAliases.refViews.end() &&
+          (!view->second.identity || view->second.offset != 0 ||
+           view->second.packedOffset != 0 || !view->second.indices.empty()))
+        continue;
+      aliasNeighbors[path].push_back(target);
+      aliasNeighbors[target].push_back(path.str());
+    }
+    llvm::StringMap<std::string> canonicalPaths;
+    auto canonicalPath = [&](StringRef input) -> std::string {
+      if (auto found = canonicalPaths.find(input);
+          found != canonicalPaths.end())
+        return found->second;
+      llvm::StringSet<> visited;
+      SmallVector<std::string> pending{input.str()};
+      std::string canonical = input.str();
+      for (size_t cursor = 0; cursor != pending.size(); ++cursor) {
+        StringRef path = pending[cursor];
+        if (!visited.insert(path).second)
+          continue;
+        if (path.compare(canonical) < 0)
+          canonical = path.str();
+        if (auto found = aliasNeighbors.find(path);
+            found != aliasNeighbors.end())
+          llvm::append_range(pending, found->second);
+      }
+      for (StringRef path : visited.keys())
+        canonicalPaths[path] = canonical;
+      return canonical;
+    };
+
+    llvm::StringMap<SmallVector<PreparedUnit *, 1>> producersByPath;
+    auto addProducer = [&](StringRef path, PreparedUnit *producer) {
+      if (path.empty())
+        return;
+      auto &producers = producersByPath[canonicalPath(path)];
+      if (!llvm::is_contained(producers, producer))
+        producers.push_back(producer);
+    };
+    for (PreparedUnit &unit : units) {
+      if (!isRootSpawned(unit) || !propagatesConstantsAtTimeZero(unit))
+        continue;
+      if (auto connection = dyn_cast<semantic::SVPortConnectionOp>(unit.source);
+          connection &&
+          connection.getDirection() == semantic::SVArgumentDirection::In)
+        addProducer(connection.getInternalPath().value_or(StringRef{}), &unit);
+      for (const auto &path : unitWrittenCaptures[unit.source])
+        addProducer(path.getKey(), &unit);
+    }
+
+    llvm::SmallPtrSet<PreparedUnit *, 16> allEventInputs(
+        earlyEventInputs.begin(), earlyEventInputs.end());
+    llvm::SmallPtrSet<PreparedUnit *, 16> computedEventSet(
+        computedEventInputs.begin(), computedEventInputs.end());
+    llvm::SmallPtrSet<PreparedUnit *, 16> featureEventInputs(
+        computedEventInputs.begin(), computedEventInputs.end());
+    llvm::StringMap<PreparedUnit *> eventProducerByPath;
+    for (PreparedUnit *unit : earlyEventInputs) {
+      auto connection = cast<semantic::SVPortConnectionOp>(unit->source);
+      StringRef internal = connection.getInternalPath().value_or(StringRef{});
+      if (!internal.empty())
+        eventProducerByPath[canonicalPath(internal)] = unit;
+    }
+    llvm::DenseMap<PreparedUnit *, SmallVector<PreparedUnit *>>
+        featureDependents;
+    for (PreparedUnit *consumer : earlyEventInputs) {
+      if (isComputedEventInput(*consumer))
+        continue;
+      auto connection = cast<semantic::SVPortConnectionOp>(consumer->source);
+      Operation *actual = getSingleRegionRoot(connection.getActual());
+      auto path = actual ? actual->getAttrOfType<StringAttr>("referenced_path")
+                         : StringAttr{};
+      if (!path)
+        continue;
+      auto producer = eventProducerByPath.find(canonicalPath(path.getValue()));
+      if (producer != eventProducerByPath.end())
+        featureDependents[producer->second].push_back(consumer);
+    }
+    SmallVector<PreparedUnit *> featureWorklist(featureEventInputs.begin(),
+                                                featureEventInputs.end());
+    while (!featureWorklist.empty()) {
+      PreparedUnit *producer = featureWorklist.pop_back_val();
+      for (PreparedUnit *consumer : featureDependents.lookup(producer))
+        if (featureEventInputs.insert(consumer).second)
+          featureWorklist.push_back(consumer);
+    }
+
+    llvm::SmallPtrSet<PreparedUnit *, 32> startupSet;
+    startupSet.insert(featureEventInputs.begin(), featureEventInputs.end());
+    SmallVector<PreparedUnit *> pending(featureEventInputs.begin(),
+                                        featureEventInputs.end());
+    llvm::DenseMap<PreparedUnit *, SmallVector<PreparedUnit *, 2>> dependents;
+    llvm::DenseMap<PreparedUnit *, unsigned> dependencyCounts;
+    llvm::DenseSet<std::pair<PreparedUnit *, PreparedUnit *>> edges;
+    auto addDependency = [&](PreparedUnit *producer, PreparedUnit *consumer) {
+      if (!edges.insert({producer, consumer}).second)
+        return;
+      dependents[producer].push_back(consumer);
+      ++dependencyCounts[consumer];
+    };
+    for (size_t cursor = 0; cursor != pending.size(); ++cursor) {
+      PreparedUnit *consumer = pending[cursor];
+      if (computedEventSet.contains(consumer)) {
+        std::string destination =
+            canonicalPath(cast<semantic::SVPortConnectionOp>(consumer->source)
+                              .getInternalPath()
+                              .value_or(StringRef{}));
+        for (const auto &written : unitWrittenCaptures[consumer->source])
+          if (canonicalPath(written.getKey()) != destination) {
+            emitError(getSemanticLocation(consumer->source))
+                << "computed event input startup expression has effects "
+                   "outside its formal";
+            return abort();
+          }
+      }
+      auto addReadDependencies = [&](StringRef path) -> LogicalResult {
+        auto found = producersByPath.find(canonicalPath(path));
+        if (found == producersByPath.end())
+          return success();
+        for (PreparedUnit *producer : found->second) {
+          if (producer == consumer) {
+            emitError(getSemanticLocation(consumer->source))
+                << "computed event input startup dependency is cyclic";
+            return failure();
+          }
+          if (allEventInputs.contains(producer) &&
+              !featureEventInputs.contains(producer))
+            continue;
+          addDependency(producer, consumer);
+          if (startupSet.insert(producer).second)
+            pending.push_back(producer);
+        }
+        return success();
+      };
+      for (const auto &read : unitReadCaptures[consumer->source])
+        if (failed(addReadDependencies(read.getKey())))
+          return abort();
+      // An output port's internal source is implicit in its semantic
+      // connection rather than represented by an expression region, so the
+      // capture inventory only contains the external destination. Follow the
+      // internal source explicitly when it lies in a computed-event startup
+      // closure.
+      if (auto connection =
+              dyn_cast<semantic::SVPortConnectionOp>(consumer->source);
+          connection &&
+          connection.getDirection() == semantic::SVArgumentDirection::Out)
+        if (failed(addReadDependencies(
+                connection.getInternalPath().value_or(StringRef{}))))
+          return abort();
+    }
+
+    for (auto &entry : dependents)
+      llvm::sort(entry.second, [&](PreparedUnit *lhs, PreparedUnit *rhs) {
+        return unitOrder.lookup(lhs) < unitOrder.lookup(rhs);
+      });
+    std::map<unsigned, PreparedUnit *> ready;
+    for (PreparedUnit &unit : units)
+      if (startupSet.contains(&unit) && dependencyCounts.lookup(&unit) == 0)
+        ready.emplace(unitOrder.lookup(&unit), &unit);
+    SmallVector<PreparedUnit *> startupOrder;
+    while (!ready.empty()) {
+      auto next = ready.begin();
+      PreparedUnit *producer = next->second;
+      ready.erase(next);
+      startupOrder.push_back(producer);
+      for (PreparedUnit *consumer : dependents[producer])
+        if (--dependencyCounts[consumer] == 0)
+          ready.emplace(unitOrder.lookup(consumer), consumer);
+    }
+    if (startupOrder.size() != startupSet.size()) {
+      emitError(getSemanticLocation(computedEventInputs.front()->source))
+          << "computed event input startup dependency is cyclic";
+      return abort();
+    }
+
+    llvm::StringSet<> featureOutputs;
+    for (PreparedUnit *unit : featureEventInputs) {
+      auto connection = cast<semantic::SVPortConnectionOp>(unit->source);
+      featureOutputs.insert(
+          canonicalPath(connection.getInternalPath().value_or(StringRef{})));
+    }
+    struct WatchedPaths {
+      SmallVector<std::string> all;
+      SmallVector<std::string> signalTriggers;
+      bool unresolvedEventCall = false;
+    };
+    auto leadingWatchedPaths = [&](const PreparedUnit &unit) {
+      WatchedPaths result;
+      auto procedure =
+          dyn_cast<semantic::SVProceduralBlockSymbolOp>(unit.source);
+      auto collectExpression = [&](Operation *expression, bool signalTrigger) {
+        expression->walk([&](Operation *nested) {
+          if (auto referenced =
+                  nested->getAttrOfType<StringAttr>("referenced_path")) {
+            result.all.push_back(referenced.getValue().str());
+            if (signalTrigger)
+              result.signalTriggers.push_back(referenced.getValue().str());
+          }
+          auto call = dyn_cast<semantic::SVCallExpressionOp>(nested);
+          if (!call)
+            return;
+          Operation *target = resolveDirectCallee(call);
+          SmallVector<const PreparedVirtualInterfaceCallee *> virtualTargets =
+              preparedUnits.resolveVirtualInterfaceCallees(call);
+          FailureOr<Type> callType = getNormalizedSemanticType(call);
+          if (!target && virtualTargets.empty()) {
+            result.unresolvedEventCall |=
+                succeeded(callType) && isa<sim::EventType>(*callType);
+            return;
+          }
+          auto collectReads = [&](Operation *callee) {
+            for (const auto &read : unitReadCaptures[callee]) {
+              result.all.push_back(read.getKey().str());
+              if (signalTrigger)
+                result.signalTriggers.push_back(read.getKey().str());
+            }
+          };
+          collectReads(target);
+          for (const PreparedVirtualInterfaceCallee *candidate : virtualTargets)
+            collectReads(candidate->source);
+        });
+      };
+      auto collectEvent = [&](semantic::SVSignalEventControlOp event) {
+        SmallVector<Operation *> children = getChildren(event);
+        if (children.empty())
+          return;
+        FailureOr<Type> type = getNormalizedSemanticType(children.front());
+        if (failed(type)) {
+          result.unresolvedEventCall = true;
+          return;
+        }
+        collectExpression(children.front(), !isa<sim::EventType>(*type));
+      };
+      if (!procedure) {
+        // Clocking-event and sequence-endpoint monitors have no procedural
+        // wrapper. Classify each watched primary exactly as an ordinary event
+        // list does; an iff guard is a condition, not a trigger that must arm
+        // ahead of its time-zero producer.
+        unit.source->walk([&](semantic::SVSignalEventControlOp event) {
+          collectEvent(event);
+        });
+        return result;
+      }
+      SmallVector<Operation *> body = getChildren(procedure);
+      Operation *leading = body.empty() ? nullptr : leadingStatement(body[0]);
+      auto timed = dyn_cast_or_null<semantic::SVTimedStatementOp>(leading);
+      SmallVector<Operation *> timedChildren =
+          timed ? getChildren(timed) : SmallVector<Operation *>{};
+      if (timedChildren.empty())
+        return result;
+      Operation *control = timedChildren.front();
+      if (auto event = dyn_cast<semantic::SVSignalEventControlOp>(control))
+        collectEvent(event);
+      else if (auto list = dyn_cast<semantic::SVEventListControlOp>(control))
+        for (Operation *member : getChildren(list))
+          if (auto event = dyn_cast<semantic::SVSignalEventControlOp>(member))
+            collectEvent(event);
+      return result;
+    };
+
+    llvm::SmallPtrSet<PreparedUnit *, 16> affectedWaits;
+    for (PreparedUnit &unit : units) {
+      if (!isRootSpawned(unit) || !startsByWaiting(unit))
+        continue;
+      WatchedPaths watched = leadingWatchedPaths(unit);
+      bool affected = llvm::any_of(watched.all, [&](const std::string &path) {
+        return featureOutputs.contains(canonicalPath(path));
+      });
+      if (!affected)
+        continue;
+      if (watched.unresolvedEventCall) {
+        emitError(getSemanticLocation(unit.source))
+            << "computed event input startup ordering cannot resolve this "
+               "event-control call";
+        return abort();
+      }
+      bool observesPrerequisite =
+          llvm::any_of(watched.signalTriggers, [&](const std::string &path) {
+            auto found = producersByPath.find(canonicalPath(path));
+            return found != producersByPath.end() &&
+                   llvm::any_of(found->second, [&](PreparedUnit *producer) {
+                     return startupSet.contains(producer) &&
+                            !featureEventInputs.contains(producer);
+                   });
+          });
+      if (observesPrerequisite) {
+        emitError(getSemanticLocation(unit.source))
+            << "computed event input startup dependency is cyclic through "
+               "this event control";
+        return abort();
+      }
+      affectedWaits.insert(&unit);
+    }
+
+    for (PreparedUnit *unit : earlyEventInputs)
+      if (!featureEventInputs.contains(unit))
+        if (failed(spawnRootUnit(*unit)))
+          return abort();
+    for (PreparedUnit &unit : units)
+      if (isRootSpawned(unit) && startsByWaiting(unit) &&
+          !affectedWaits.contains(&unit))
+        if (failed(spawnRootUnit(unit)))
+          return abort();
+    for (PreparedUnit *unit : startupOrder) {
+      ::talos::schedule::set<sim::computedEventStartupAttrName>(
+          unit->function, UnitAttr::get(context));
+      if (failed(spawnRootUnit(*unit)))
+        return abort();
+      featureSpawned.insert(unit);
+    }
+    for (PreparedUnit &unit : units)
+      if (affectedWaits.contains(&unit))
+        if (failed(spawnRootUnit(unit)))
+          return abort();
+  }
+
+  // Then propagate the continuous drivers, so a constant reaches its readers
+  // instead of racing them in source order. Re-evaluation stays event-driven,
+  // so this only fixes which side of the time-zero race a constant lands on.
+  for (PreparedUnit &unit : units)
+    if (isRootSpawned(unit) && !initializesEventInput(unit) &&
+        !featureSpawned.contains(&unit) && !startsByWaiting(unit) &&
+        propagatesConstantsAtTimeZero(unit))
+      if (failed(spawnRootUnit(unit)))
+        return abort();
+
+  // IEEE 1800-2017 9.2.2.2 requires the automatic time-zero activation of an
+  // always_comb procedure to occur after all initial and always procedures
+  // have started. Section 9.2.2.3 applies the same rule to always_latch.
+  for (PreparedUnit &unit : units) {
+    if (!isRootSpawned(unit) || startsByWaiting(unit) ||
+        propagatesConstantsAtTimeZero(unit) ||
+        hasDeferredTimeZeroActivation(unit))
+      continue;
+    if (failed(spawnRootUnit(unit)))
+      return abort();
+  }
+  for (PreparedUnit &unit : units)
+    if (isRootSpawned(unit) && hasDeferredTimeZeroActivation(unit))
+      if (failed(spawnRootUnit(unit)))
+        return abort();
+  // Make virtual dispatch edges visible to generic symbol reachability while
+  // the prepared semantic calls still retain their static method identity.
+  // A live virtual call keeps every effective implementation compatible with
+  // its receiver type; a dead caller contributes no roots. The early
+  // devirtualization pass compacts the surviving slots after symbol DCE.
+  {
+    analysis::ClassDispatchAnalysis dispatch(design);
+    llvm::StringMap<sim::SimClassMethodDeclOp> methods;
+    design.walk([&](sim::SimClassMethodDeclOp method) {
+      methods[method.getSymName()] = method;
+    });
+    llvm::StringMap<SmallVector<Attribute>> targetsByMethod;
+    llvm::DenseMap<Operation *, llvm::SetVector<Attribute>> targetsByFunction;
+    llvm::DenseSet<std::pair<Operation *, Operation *>>
+        retainedDispatchFamilies;
+    // Covergroup templates remain in the semantic root until LowerUnit
+    // materializes sample helpers. Their virtual/interface calls are outside
+    // the design body but require the same compatible implementation roots.
+    module.walk([&](semantic::SVCallExpressionOp call) {
+      if (!sim::has<sim::metadata::ClassVirtual>(call))
+        return;
+      auto reference = sim::get<sim::metadata::ClassMethod>(call);
+      auto slot = sim::get<sim::metadata::ClassSlot>(call);
+      auto signature = sim::get<sim::metadata::ClassSignature>(call);
+      auto found =
+          reference ? methods.find(reference.getValue()) : methods.end();
+      if (found == methods.end() || !slot || !signature)
+        return;
+      sim::SimClassMethodDeclOp method = found->second;
+      auto [cached, inserted] =
+          targetsByMethod.try_emplace(method.getSymName());
+      if (inserted) {
+        sim::SimClassDeclOp owner = dispatch.lookup(method.getOwner());
+        for (sim::SimClassMethodDeclOp target :
+             dispatch.compatibleImplementations(
+                 owner, slot.getValue().getZExtValue(),
+                 signature.getValue().getZExtValue(), method.getIsTask()))
+          cached->second.push_back(
+              FlatSymbolRefAttr::get(context, target.getSymName()));
+      }
+      if (sim::SimFuncOp function = call->getParentOfType<sim::SimFuncOp>();
+          function &&
+          retainedDispatchFamilies.insert({function, method}).second)
+        targetsByFunction[function].insert(cached->second.begin(),
+                                           cached->second.end());
+      if (call->getParentOfType<semantic::SVCovergroupTypeOp>() &&
+          retainedDispatchFamilies.insert({nullptr, method}).second)
+        retainedCoverageSymbols.insert(cached->second.begin(),
+                                       cached->second.end());
+    });
+    for (auto &[operation, targetSet] : targetsByFunction) {
+      sim::SimFuncOp function = cast<sim::SimFuncOp>(operation);
+      OpBuilder markerBuilder =
+          OpBuilder::atBlockBegin(&function.getBody().front());
+      sim::SimClassDispatchTargetsOp::create(
+          markerBuilder, function.getLoc(),
+          builder.getArrayAttr(targetSet.getArrayRef()));
+    }
+  }
+
+  if (!retainedCoverageSymbols.empty())
+    cov::set<cov::RetainedSymbols>(
+        rootInitializer,
+        builder.getArrayAttr(retainedCoverageSymbols.getArrayRef()));
+  sim::SimReturnOp::create(rootBuilder, module.getLoc(), ValueRange{});
+}
+
+FailureOr<SmallVector<Value>> DesignPreparation::materializeRootOperands(
+    PreparedUnit &unit, OpBuilder &bindingBuilder, Value bindingContext) {
+  SmallVector<Value> operands{bindingContext};
+  for (unsigned index = 1; index < unit.function.getNumArguments(); ++index) {
+    DictionaryAttr attrs = unit.function.getArgAttrDict(index);
+    auto kind = dyn_cast_or_null<sim::CaptureKindAttr>(
+        attrs ? attrs.get(sim::metadata::CaptureKind::getNameStr())
+              : Attribute{});
+    auto descriptor = attrs ? attrs.getAs<IntegerAttr>(
+                                  sim::metadata::DescriptorId::getNameStr())
+                            : IntegerAttr{};
+    if (!kind || !descriptor) {
+      unit.function.emitError() << "root-invoked argument #" << index
+                                << " has no descriptor capture metadata";
+      return failure();
+    }
+    uint64_t id = descriptor.getValue().getZExtValue();
+    Type type = unit.function.getArgumentTypes()[index];
+    Location loc = unit.function.getLoc();
+    switch (kind.getValue()) {
+    case sim::CaptureKind::Storage: {
+      auto rootTypeAttr = attrs.getAs<TypeAttr>(
+          sim::metadata::DescriptorRootType::getNameStr());
+      Type contextType =
+          rootTypeAttr
+              ? Type(sim::RefType::get(context, rootTypeAttr.getValue()))
+              : type;
+      Value storage = sim::SimContextStorageOp::create(
+                          bindingBuilder, loc, contextType, bindingContext,
+                          bindingBuilder.getI64IntegerAttr(id))
+                          .getResult();
+      if (rootTypeAttr) {
+        auto low = attrs.getAs<IntegerAttr>(
+            sim::metadata::DescriptorLow::getNameStr());
+        if (!low) {
+          unit.function.emitError()
+              << "view capture is missing its descriptor offset";
+          return failure();
+        }
+        if (auto indices = attrs.getAs<DenseI64ArrayAttr>(
+                sim::metadata::DescriptorIndices::getNameStr())) {
+          auto aggregateType = attrs.getAs<TypeAttr>(
+              sim::metadata::DescriptorAggregateType::getNameStr());
+          if (!aggregateType) {
+            unit.function.emitError()
+                << "aggregate view capture is missing its result type";
+            return failure();
+          }
+          Type resultType =
+              sim::RefType::get(context, aggregateType.getValue());
+          storage = sim::SimRefSubelementOp::create(
+                        bindingBuilder, loc, resultType, storage, indices)
+                        .getResult();
+        }
+        if (storage.getType() != type) {
+          auto packedLow = attrs.getAs<IntegerAttr>(
+              sim::metadata::DescriptorPackedLow::getNameStr());
+          if (!packedLow) {
+            unit.function.emitError()
+                << "packed view capture is missing its bit offset";
+            return failure();
+          }
+          storage = sim::SimRefExtractOp::create(bindingBuilder, loc, type,
+                                                 storage, packedLow)
+                        .getResult();
+        }
+      }
+      operands.push_back(storage);
+      break;
+    }
+    case sim::CaptureKind::Net:
+      operands.push_back(sim::SimContextNetOp::create(
+                             bindingBuilder, loc, type, bindingContext,
+                             bindingBuilder.getI64IntegerAttr(id))
+                             .getResult());
+      break;
+    case sim::CaptureKind::Driver:
+      operands.push_back(sim::SimContextDriverOp::create(
+                             bindingBuilder, loc, type, bindingContext,
+                             bindingBuilder.getI64IntegerAttr(id))
+                             .getResult());
+      break;
+    case sim::CaptureKind::Event:
+      operands.push_back(sim::SimContextEventOp::create(
+                             bindingBuilder, loc, type, bindingContext,
+                             bindingBuilder.getI64IntegerAttr(id))
+                             .getResult());
+      break;
+    case sim::CaptureKind::Context:
+    case sim::CaptureKind::Formal:
+    case sim::CaptureKind::Value:
+      unit.function.emitError()
+          << "root-invoked argument #" << index
+          << " cannot be materialized by the root initializer";
+      return failure();
+    }
+  }
+  return operands;
+}
+
+} // namespace talos::simlowering
