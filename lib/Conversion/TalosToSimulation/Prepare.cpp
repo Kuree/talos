@@ -1063,11 +1063,30 @@ private:
     bool getpattern = false;
     bool stacktrace = false;
   };
+  /// The compiler-owned cycle state of a static randc property.
+  struct StaticRandCStatePaths {
+    std::string key, position, domain;
+  };
+  struct NegativeTimingDelayedTerminalPlan {
+    std::string sourcePath;
+    DescriptorInfo source;
+    uint64_t delayedStorage = UINT64_MAX;
+    int64_t delayTicks = 0;
+    std::string monitorSymbol;
+  };
 
   /// Records that the pass fails. The pass reports it after run() returns.
   void signalPassFailure() { passFailed = true; }
   /// The field of an unpacked structure type with the given index, or null.
   Operation *getRandomStructureField(Type type, unsigned ordinal);
+  /// Erases the partially built design and fails the pass. Any failure after
+  /// the design exists leaves a partially built design behind, so every exit
+  /// erases it rather than emitting half-lowered IR.
+  void abort() {
+    design.erase();
+    signalPassFailure();
+  }
+  uint64_t getScopeId(Operation *operation) { return scopes.lookup(operation); }
 
   ModuleOp module;
   const bool optimizeInputNets;
@@ -1097,6 +1116,42 @@ private:
   SmallVector<Operation *> sourceUnits;
   llvm::DenseMap<Type, semantic::SVEnumTypeOp> enumDeclarations;
   uint64_t designPrecisionFs = std::numeric_limits<uint64_t>::max();
+
+  // The design shell and its declarations.
+  sim::SimDesignOp design;
+  OpBuilder builder = OpBuilder(context);
+  PreparedClassDeclarations classes;
+  SmallVector<semantic::SVClassTypeOp> &classSources = classes.sources;
+  llvm::DenseMap<Operation *, StringAttr> &classSymbols = classes.symbols;
+  llvm::DenseMap<Operation *, FlatSymbolRefAttr> &classFieldSymbols =
+      classes.fieldSymbols;
+  llvm::DenseMap<Operation *, FlatSymbolRefAttr> &randcKeyFieldSymbols =
+      classes.randcKeyFieldSymbols;
+  llvm::DenseMap<Operation *, FlatSymbolRefAttr> &randcPositionFieldSymbols =
+      classes.randcPositionFieldSymbols;
+  llvm::DenseMap<Operation *, FlatSymbolRefAttr> &randcDomainFieldSymbols =
+      classes.randcDomainFieldSymbols;
+  llvm::DenseMap<Operation *, FlatSymbolRefAttr> &classMethodSymbols =
+      classes.methodSymbols;
+  llvm::DenseMap<Operation *, FlatSymbolRefAttr> &implicitConstructorSymbols =
+      classes.implicitConstructorSymbols;
+  llvm::DenseMap<Operation *, uint64_t> &virtualMethodSlots =
+      classes.virtualMethodSlots;
+  llvm::DenseMap<Operation *, uint64_t> &virtualMethodSignatures =
+      classes.virtualMethodSignatures;
+  llvm::StringMap<semantic::SVClassTypeOp> &semanticClasses =
+      classes.semanticClasses;
+  PreparedScopeDeclarations scopes;
+  PreparedPortAliases portAliases;
+  PreparedScopedDeclarations scopedDeclarations;
+  PreparedConcurrentAssertions assertions;
+  llvm::DenseMap<Operation *, FlatSymbolRefAttr> primitiveTerminals;
+  llvm::StringMap<DescriptorInfo> descriptors;
+  llvm::DenseMap<Operation *, StaticRandCStatePaths> staticRandCStatePaths;
+  uint64_t nextStorageId = 0;
+  llvm::DenseMap<Operation *, uint64_t> sampleDefaultSnapshots;
+  SmallVector<semantic::SVCallExpressionOp> runtimeSDFCalls;
+  SmallVector<NegativeTimingDelayedTerminalPlan> negativeTimingTerminals;
 };
 
 Operation *DesignPreparation::getRandomStructureField(Type type,
@@ -3095,12 +3150,11 @@ void DesignPreparation::run() {
 
   OpBuilder moduleBuilder(module.getBodyRegion());
   moduleBuilder.setInsertionPointToEnd(module.getBody());
-  auto design = sim::SimDesignOp::create(
+  design = sim::SimDesignOp::create(
       moduleBuilder, module.getLoc(), "design",
       moduleBuilder.getI64IntegerAttr(designPrecisionFs),
       schedule::ComputeGraphAttr{});
   design.getBody().push_back(new Block());
-  OpBuilder builder(context);
   builder.setInsertionPointToStart(&design.getBody().front());
 
   // Design images name reflected objects by their authored spelling. The
@@ -3137,37 +3191,21 @@ void DesignPreparation::run() {
     sim::addDisplayPaths(design, displayPaths);
   }
 
-  // Any failure from here on leaves a partially built design behind, so every
-  // exit erases it rather than emitting half-lowered IR.
-  auto abort = [&] {
-    design.erase();
-    signalPassFailure();
-  };
-
   if (failed(materializeCovergroupDeclarations(
           semanticRoot, builder, validated.unusedEmbeddedCovergroupTypes))) {
     abort();
     return;
   }
 
-  FailureOr<PreparedClassDeclarations> classes = materializeClassDeclarations(
-      module, design, semanticRoot, builder, semanticSymbols,
-      validated.unusedEmbeddedCovergroupTypes);
-  if (failed(classes)) {
+  FailureOr<PreparedClassDeclarations> materializedClasses =
+      materializeClassDeclarations(module, design, semanticRoot, builder,
+                                   semanticSymbols,
+                                   validated.unusedEmbeddedCovergroupTypes);
+  if (failed(materializedClasses)) {
     abort();
     return;
   }
-  auto &classSources = classes->sources;
-  auto &classSymbols = classes->symbols;
-  auto &classFieldSymbols = classes->fieldSymbols;
-  auto &randcKeyFieldSymbols = classes->randcKeyFieldSymbols;
-  auto &randcPositionFieldSymbols = classes->randcPositionFieldSymbols;
-  auto &randcDomainFieldSymbols = classes->randcDomainFieldSymbols;
-  auto &classMethodSymbols = classes->methodSymbols;
-  auto &implicitConstructorSymbols = classes->implicitConstructorSymbols;
-  auto &virtualMethodSlots = classes->virtualMethodSlots;
-  auto &virtualMethodSignatures = classes->virtualMethodSignatures;
-  auto &semanticClasses = classes->semanticClasses;
+  classes = std::move(*materializedClasses);
 
   // Coverpoint expressions are evaluated from their semantic declarations at
   // each manual sample site rather than cloned into a prepared code unit.
@@ -3194,31 +3232,31 @@ void DesignPreparation::run() {
       if (FlatSymbolRefAttr field = classFieldSymbols.lookup(property)) {
         sim::set<sim::metadata::ClassField>(nested, field);
         if (Type storageType =
-                classes->covergroupFieldStorageTypes.lookup(property))
+                classes.covergroupFieldStorageTypes.lookup(property))
           cov::set<cov::FieldStorageType>(nested, TypeAttr::get(storageType));
       }
     });
   });
 
-  FailureOr<PreparedScopeDeclarations> scopes = materializeScopeDeclarations(
-      semanticRoot, sourceUnits, designPrecisionFs, builder, semanticSymbols);
-  if (failed(scopes)) {
+  FailureOr<PreparedScopeDeclarations> materializedScopes =
+      materializeScopeDeclarations(semanticRoot, sourceUnits, designPrecisionFs,
+                                   builder, semanticSymbols);
+  if (failed(materializedScopes)) {
     abort();
     return;
   }
-  auto getScopeId = [&](Operation *operation) {
-    return scopes->lookup(operation);
-  };
+  scopes = std::move(*materializedScopes);
 
-  FailureOr<PreparedPortAliases> portAliases =
+  FailureOr<PreparedPortAliases> analyzedPortAliases =
       analyzePortAliases(semanticRoot, semanticSymbols,
                          optimizeInputNets && !cov::get<cov::Metrics>(module) &&
                              !saif::has<saif::Output>(module));
-  if (failed(portAliases)) {
+  if (failed(analyzedPortAliases)) {
     abort();
     return;
   }
-  auto &portConnections = portAliases->connections;
+  portAliases = std::move(*analyzedPortAliases);
+  auto &portConnections = portAliases.connections;
 
   // IEEE 1800-2017 6.6.8: an untyped interconnect acquires its executable
   // data/net type exclusively from the net ports it connects, and distinct
@@ -3688,20 +3726,17 @@ void DesignPreparation::run() {
   if (invalid)
     return abort();
 
-  PreparedScopedDeclarations scopedDeclarations;
-  PreparedConcurrentAssertions assertions;
-  llvm::DenseMap<Operation *, FlatSymbolRefAttr> primitiveTerminals;
   FailureOr<llvm::StringMap<DescriptorInfo>> preparedDescriptors =
       materializeDesignDescriptors(
-          module, design, semanticRoot, *portAliases, *scopes, *classes,
+          module, design, semanticRoot, portAliases, scopes, classes,
           designPrecisionFs, preserveVPIMethodBindings, preserveVPIBoxBindings,
           scopedDeclarations, assertions, primitiveTerminals, builder);
   if (failed(preparedDescriptors))
     return abort();
-  llvm::StringMap<DescriptorInfo> &descriptors = *preparedDescriptors;
+  descriptors = std::move(*preparedDescriptors);
 
   if (failed(materializeRandomConstraintTemplates(
-          design, *classes, semanticSymbols, descriptors)))
+          design, classes, semanticSymbols, descriptors)))
     return abort();
 
   // A static randc property shares one cycle across every object. Its source
@@ -3709,11 +3744,6 @@ void DesignPreparation::run() {
   // words and the managed domain beside it instead of per-instance fields.
   // These descriptors participate in the ordinary capture ABI, so native and
   // bytecode execution retain exactly the same persistent cycle state.
-  struct StaticRandCStatePaths {
-    std::string key, position, domain;
-  };
-  llvm::DenseMap<Operation *, StaticRandCStatePaths> staticRandCStatePaths;
-  uint64_t nextStorageId = 0;
   for (const auto &entry : descriptors)
     if (entry.second.kind == DescriptorInfo::Kind::Storage) {
       if (entry.second.id == UINT64_MAX) {
@@ -3723,18 +3753,9 @@ void DesignPreparation::run() {
       }
       nextStorageId = std::max(nextStorageId, entry.second.id + 1);
     }
-  struct NegativeTimingDelayedTerminalPlan {
-    std::string sourcePath;
-    DescriptorInfo source;
-    uint64_t delayedStorage = UINT64_MAX;
-    int64_t delayTicks = 0;
-    std::string monitorSymbol;
-  };
   // Nonconstant declaration initializers must execute exactly once. Retain
   // their result only for variables reached by sampled-value expressions;
   // unrelated static state acquires no extra storage or initialization work.
-  llvm::DenseMap<Operation *, uint64_t> sampleDefaultSnapshots;
-  SmallVector<semantic::SVCallExpressionOp> runtimeSDFCalls;
   semanticRoot.walk([&](semantic::SVCallExpressionOp call) {
     if (call.getSdfRuntimeAttr())
       runtimeSDFCalls.push_back(call);
@@ -3857,7 +3878,6 @@ void DesignPreparation::run() {
   });
   if (invalid)
     return abort();
-  SmallVector<NegativeTimingDelayedTerminalPlan> negativeTimingTerminals;
   Type i64 = builder.getI64Type();
   for (semantic::SVClassTypeOp classType : classSources)
     for (Operation *member : getChildren(classType)) {
@@ -4005,9 +4025,9 @@ void DesignPreparation::run() {
   if (invalid)
     return abort();
 
-  FailureOr<ContinuousDriverMap> preparedNetTopology = materializeNetTopology(
-      sourceUnits, *portAliases, delayedSignalCopies, semanticSymbols,
-      descriptors, *scopes, builder);
+  FailureOr<ContinuousDriverMap> preparedNetTopology =
+      materializeNetTopology(sourceUnits, portAliases, delayedSignalCopies,
+                             semanticSymbols, descriptors, scopes, builder);
   if (failed(preparedNetTopology))
     return abort();
   ContinuousDriverMap &continuousDrivers = *preparedNetTopology;
@@ -6474,7 +6494,7 @@ void DesignPreparation::run() {
   }
 
   FailureOr<PreparedUnits> preparedUnits = materializeCodeUnitDeclarations(
-      module, semanticRoot, sourceUnits, semanticSymbols, *scopes, builder);
+      module, semanticRoot, sourceUnits, semanticSymbols, scopes, builder);
   if (failed(preparedUnits))
     return abort();
   if (failed(materializeProceduralStatements(
@@ -6509,7 +6529,7 @@ void DesignPreparation::run() {
     return abort();
   if (preserveVPIMethodBindings &&
       failed(materializeVPIInterfaceDispatch(design, semanticRoot,
-                                             *preparedUnits, *scopes, builder)))
+                                             *preparedUnits, scopes, builder)))
     return abort();
   auto &units = preparedUnits->units;
   auto &directCalleeNames = preparedUnits->directCalleeNames;
@@ -8215,8 +8235,8 @@ void DesignPreparation::run() {
       if (!handle)
         return std::nullopt;
       semantic::SVClassTypeOp declared;
-      for (auto candidate : classes->sources)
-        if (classes->symbols.lookup(candidate) ==
+      for (auto candidate : classes.sources)
+        if (classes.symbols.lookup(candidate) ==
             handle.getClassName().getLeafReference()) {
           declared = candidate;
           break;
@@ -9630,7 +9650,7 @@ void DesignPreparation::run() {
     // need a storage-to-variable binding that the current scalar plan does not
     // carry. Keep every such case on the complete legacy path.
     sim::SimClassDeclOp exactDeclaration =
-        classes->declarations.lookup(foundClass->second);
+        classes.declarations.lookup(foundClass->second);
     FlatSymbolRefAttr constraintTemplate =
         exactDeclaration ? exactDeclaration.getRandomConstraintTemplateAttr()
                          : FlatSymbolRefAttr{};
@@ -11035,7 +11055,7 @@ void DesignPreparation::run() {
               field != classFieldSymbols.end()) {
             sim::set<sim::metadata::ClassField>(nested, field->second);
             if (Type storageType =
-                    classes->covergroupFieldStorageTypes.lookup(symbol->second))
+                    classes.covergroupFieldStorageTypes.lookup(symbol->second))
               cov::set<cov::FieldStorageType>(nested,
                                               TypeAttr::get(storageType));
           }
@@ -11954,7 +11974,7 @@ void DesignPreparation::run() {
           return;
         }
         uint64_t id = nextStorageId++;
-        uint64_t scopeID = scopes->lookup(symbol->second);
+        uint64_t scopeID = scopes.lookup(symbol->second);
         DescriptorInfo sample{DescriptorInfo::Kind::Storage, id, scopeID, *type,
                               sim::NetResolutionKind::Wire};
         sample.rootType = *type;
@@ -12788,8 +12808,8 @@ void DesignPreparation::run() {
       dpi::set<dpi::ImportId>(call, builder.getI32IntegerAttr(getStableDPIID(
                                         cIdentifier.getValue())));
       dpi::set<dpi::CIdentifier>(call, cIdentifier);
-      dpi::set<dpi::ScopeId>(call, builder.getI64IntegerAttr(
-                                       scopes->lookupDPIScope(targetSource)));
+      dpi::set<dpi::ScopeId>(
+          call, builder.getI64IntegerAttr(scopes.lookupDPIScope(targetSource)));
       if (subroutine.getIsPure().value_or(false))
         dpi::mark<dpi::Pure>(call);
       if (subroutine.getIsDpiContext().value_or(false))
@@ -13411,8 +13431,8 @@ void DesignPreparation::run() {
     uint64_t timeUnitFs = designPrecisionFs;
     uint64_t timePrecisionFs = designPrecisionFs;
     uint64_t scopeID = getScopeId(unit.source);
-    if (scopeID < scopes->declarations.size()) {
-      sim::SimScopeDeclOp scope = scopes->declarations[scopeID];
+    if (scopeID < scopes.declarations.size()) {
+      sim::SimScopeDeclOp scope = scopes.declarations[scopeID];
       timeUnitFs = scope->getAttrOfType<IntegerAttr>("dpi_unit_femtoseconds")
                        .getValue()
                        .getZExtValue();
@@ -13734,7 +13754,7 @@ void DesignPreparation::run() {
         NamedAttribute role = dpiImport ? dpi::named<dpi::Import>(marker)
                                         : dpi::named<dpi::Export>(marker);
         IntegerAttr scopeID =
-            builder.getI64IntegerAttr(scopes->lookupDPIScope(unit.source));
+            builder.getI64IntegerAttr(scopes.lookupDPIScope(unit.source));
         IntegerAttr logicalInputs =
             builder.getI32IntegerAttr(signature->logicalInputs);
         functionAttrs.push_back(role);
@@ -13999,7 +14019,7 @@ void DesignPreparation::run() {
           auto property = dyn_cast<semantic::SVClassPropertySymbolOp>(member);
           if (!property ||
               property.getLifetime() == semantic::SVVariableLifetime::Static ||
-              classes->covergroupFieldStorageTypes.count(property))
+              classes.covergroupFieldStorageTypes.count(property))
             continue;
           SmallVector<Operation *> initializer = getChildren(property);
           if (initializer.empty()) {
@@ -14340,7 +14360,7 @@ void DesignPreparation::run() {
              property.getLifetime() != semantic::SVVariableLifetime::Static)) {
           sim::set<sim::metadata::ClassField>(named, field->second);
           if (Type storageType =
-                  classes->covergroupFieldStorageTypes.lookup(symbol->second))
+                  classes.covergroupFieldStorageTypes.lookup(symbol->second))
             cov::set<cov::FieldStorageType>(named, TypeAttr::get(storageType));
         }
         return;
@@ -14380,7 +14400,7 @@ void DesignPreparation::run() {
              property.getLifetime() != semantic::SVVariableLifetime::Static)) {
           sim::set<sim::metadata::ClassField>(member, field->second);
           if (Type storageType =
-                  classes->covergroupFieldStorageTypes.lookup(symbol->second))
+                  classes.covergroupFieldStorageTypes.lookup(symbol->second))
             cov::set<cov::FieldStorageType>(member, TypeAttr::get(storageType));
         }
         return;
@@ -15320,7 +15340,7 @@ void DesignPreparation::run() {
       auto property = dyn_cast<semantic::SVClassPropertySymbolOp>(member);
       if (!property ||
           property.getLifetime() == semantic::SVVariableLifetime::Static ||
-          classes->covergroupFieldStorageTypes.count(property))
+          classes.covergroupFieldStorageTypes.count(property))
         continue;
       SmallVector<Operation *> initializer = getChildren(property);
       if (initializer.empty()) {
@@ -15382,7 +15402,7 @@ void DesignPreparation::run() {
       if (FlatSymbolRefAttr field = classFieldSymbols.lookup(property)) {
         sim::set<sim::metadata::ClassField>(expression, field);
         if (Type storageType =
-                classes->covergroupFieldStorageTypes.lookup(property))
+                classes.covergroupFieldStorageTypes.lookup(property))
           cov::set<cov::FieldStorageType>(expression, TypeAttr::get(storageType));
       }
     });
@@ -15422,7 +15442,7 @@ void DesignPreparation::run() {
       IntegerAttr interfaceOrdinal =
           classType.getIsInterface() && isVirtual
               ? builder.getI64IntegerAttr(
-                    classes->interfaceMethodOrdinals.lookup(method))
+                    classes.interfaceMethodOrdinals.lookup(method))
               : IntegerAttr{};
       sim::SimFuncOp implementation =
           isPure ? sim::SimFuncOp{} : typedImplementation;
@@ -16553,7 +16573,7 @@ void DesignPreparation::run() {
         sim::SimRandomInitializationEnterOp::create(
             rootBuilder, unit.function.getLoc(), simContext,
             rootBuilder.getI64IntegerAttr(
-                scopes->lookupInitializationRandomScope(unit.source)));
+                scopes.lookupInitializationRandomScope(unit.source)));
     sim::SimCallOp::create(rootBuilder, unit.function.getLoc(), TypeRange{},
                            FlatSymbolRefAttr::get(context, unit.symbol),
                            *operands, ArrayAttr{}, ArrayAttr{});
@@ -16605,7 +16625,7 @@ void DesignPreparation::run() {
         sim::SimRandomInitializationEnterOp::create(
             rootBuilder, unit.function.getLoc(), simContext,
             rootBuilder.getI64IntegerAttr(
-                scopes->lookupInitializationRandomScope(unit.source)));
+                scopes.lookupInitializationRandomScope(unit.source)));
     sim::SimSpawnOp::create(rootBuilder, unit.function.getLoc(),
                             sim::ProcessType::get(context),
                             FlatSymbolRefAttr::get(context, unit.symbol),
@@ -16745,8 +16765,8 @@ void DesignPreparation::run() {
           ++dependencyCounts[consumer];
           break;
         }
-        auto alias = portAliases->aliases.find(path);
-        if (alias == portAliases->aliases.end())
+        auto alias = portAliases.aliases.find(path);
+        if (alias == portAliases.aliases.end())
           break;
         path = alias->second;
       }
@@ -16792,9 +16812,9 @@ void DesignPreparation::run() {
     // Whole ref/input aliases are the same event cell regardless of spelling.
     // Canonicalize them bidirectionally so producer and consumer paths meet.
     llvm::StringMap<SmallVector<std::string, 2>> aliasNeighbors;
-    for (const auto &[path, target] : portAliases->aliases) {
-      auto view = portAliases->refViews.find(path);
-      if (view != portAliases->refViews.end() &&
+    for (const auto &[path, target] : portAliases.aliases) {
+      auto view = portAliases.refViews.find(path);
+      if (view != portAliases.refViews.end() &&
           (!view->second.identity || view->second.offset != 0 ||
            view->second.packedOffset != 0 || !view->second.indices.empty()))
         continue;
