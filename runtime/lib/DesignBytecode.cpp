@@ -5037,6 +5037,16 @@ talos_rt_status talos_rt_execute_design_observer(
           std::memcpy(address, &stable, sizeof(stable));
           continue;
         }
+        if (abi.kind == TALOS_RT_OBSERVER_CAPTURE_VALUE) {
+          if (layout.kind != TALOS_RT_DBREG_BITS || layout.width != abi.width ||
+              layout.size != 8 || abi.width > 64)
+            return TALOS_RT_INVALID_BYTECODE;
+          uint64_t bits = abi.width == 64
+                              ? stable
+                              : stable & ((uint64_t{1} << abi.width) - 1);
+          std::memcpy(address, &bits, sizeof(bits));
+          continue;
+        }
         if (layout.kind != TALOS_RT_DBREG_HANDLE || layout.size != 32)
           return TALOS_RT_INVALID_BYTECODE;
         uint32_t kind = abi.kind == TALOS_RT_OBSERVER_CAPTURE_STORAGE

@@ -1056,7 +1056,7 @@ talos_rt_status registerExactEvent(
         continue;
       }
       if (capture.payload0 != 0 || capture.payload1 != 0 ||
-          capture.payload2 != 0)
+          capture.payload2 != 0 || abi.kind == TALOS_RT_OBSERVER_CAPTURE_VALUE)
         return TALOS_RT_INVALID_DESIGN;
       if (abi.kind == TALOS_RT_OBSERVER_CAPTURE_COVERGROUP) {
         if (index != 0 || covergroupHandle != 0 || capture.stable_id == 0 ||
@@ -1169,6 +1169,7 @@ talos_rt_status registerExactEvent(
             capture.payload2 != 0)
           return TALOS_RT_INVALID_DESIGN;
         if (abi.kind == TALOS_RT_OBSERVER_CAPTURE_COVERGROUP ||
+            abi.kind == TALOS_RT_OBSERVER_CAPTURE_VALUE ||
             (abi.kind == TALOS_RT_OBSERVER_CAPTURE_EVENT &&
              talos_rt_stable_handle_is_dynamic_event(capture.stable_id)))
           return TALOS_RT_INVALID_DESIGN;

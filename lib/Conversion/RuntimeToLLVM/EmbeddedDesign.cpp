@@ -726,6 +726,10 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
       else if (auto reference = dyn_cast<sim::ArgumentRefType>(type))
         kind = TALOS_RT_OBSERVER_CAPTURE_ARGUMENT_REF,
         captureWidth = widthOf(reference.getElementType());
+      else if (auto integer = dyn_cast<IntegerType>(type);
+               integer && integer.getWidth() <= 64)
+        kind = TALOS_RT_OBSERVER_CAPTURE_VALUE,
+        captureWidth = integer.getWidth();
       if (kind == 0 || captureWidth == 0) {
         function.emitError() << "observer capture #" << index - 1
                              << " is not represented by the stable-handle ABI";

@@ -2376,7 +2376,7 @@ module {
     simulation.code_unit.decl 9000002 in 0 initial hierarchy "test.observer_bind_capture_abi.bad"
     simulation.func private @evaluator(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
-        %scalar: i8 {simulation.capture_kind = 2 : i32}) -> i1
+        %scalar: f64 {simulation.capture_kind = 2 : i32}) -> i1
         <{entry_kind = 14 : i32, code_unit_id = 9000001 : i64}> {
       %false = arith.constant false
       simulation.return %false : i1
@@ -2384,9 +2384,34 @@ module {
     simulation.func @bad(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> {
-      %scalar = arith.constant 0 : i8
-      // expected-error @+1 {{captures must use storage, net, driver, named-event, covergroup, or managed handles}}
-      %bound = simulation.observer.bind @evaluator values(%scalar : i8) captures 1 : !simulation.observer<i1>
+      %scalar = arith.constant 0.0 : f64
+      // expected-error @+1 {{captures must use storage, net, driver, named-event, covergroup, or managed handles, or two-state values}}
+      %bound = simulation.observer.bind @evaluator values(%scalar : f64) captures 1 : !simulation.observer<i1>
+      simulation.return
+    }
+  }
+}
+
+// -----
+
+module {
+  simulation.design @observer_bind_capture_abi {
+    simulation.scope.decl 0
+    simulation.code_unit.decl 9000001 in 0 observer hierarchy "test.observer_bind_capture_abi.evaluator"
+    simulation.code_unit.decl 9000002 in 0 initial hierarchy "test.observer_bind_capture_abi.bad"
+    simulation.func private @evaluator(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+        %scalar: i65 {simulation.capture_kind = 2 : i32}) -> i1
+        <{entry_kind = 14 : i32, code_unit_id = 9000001 : i64}> {
+      %false = arith.constant false
+      simulation.return %false : i1
+    }
+    simulation.func @bad(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        <{entry_kind = 1 : i32, code_unit_id = 9000002 : i64}> {
+      %scalar = arith.constant 0 : i65
+      // expected-error @+1 {{value captures must be at most 64 bits wide}}
+      %bound = simulation.observer.bind @evaluator values(%scalar : i65) captures 1 : !simulation.observer<i1>
       simulation.return
     }
   }

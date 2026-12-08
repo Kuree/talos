@@ -937,6 +937,13 @@ LogicalResult SimObserverBindOp::verify() {
       continue;
     if (isManagedHandleType(type))
       continue;
+    // A two-state value read when the binding was made; see
+    // TALOS_RT_OBSERVER_CAPTURE_VALUE.
+    if (auto integer = dyn_cast<IntegerType>(type)) {
+      if (integer.getWidth() > 64)
+        return emitOpError("value captures must be at most 64 bits wide");
+      continue;
+    }
     if (auto reference = dyn_cast<ArgumentRefType>(type))
       element = reference.getElementType();
     else if (auto reference = dyn_cast<RefType>(type))
@@ -950,7 +957,7 @@ LogicalResult SimObserverBindOp::verify() {
     else
       return emitOpError(
           "captures must use storage, net, driver, named-event, covergroup, "
-          "or managed handles");
+          "or managed handles, or two-state values");
     // IEEE 1800-2017 9.4.2 allows an event expression to select a member of an
     // aggregate as long as the expression itself reduces to a singular value,
     // so a capture may name the whole aggregate the evaluator indexes into.

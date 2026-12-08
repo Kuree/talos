@@ -757,7 +757,11 @@ enum {
   TALOS_RT_OBSERVER_CAPTURE_COVERGROUP = 6,
   // A language ref alias represented by three words: owner, payload, and
   // backing kind. The fourth computed-capture word is reserved and zero.
-  TALOS_RT_OBSERVER_CAPTURE_ARGUMENT_REF = 7
+  TALOS_RT_OBSERVER_CAPTURE_ARGUMENT_REF = 7,
+  // A two-state packed value of `width` (at most 64) bits, read when the wait
+  // began, in the low bits of stable_id; the other words are zero. It names
+  // no state, so it is neither retained nor decoded, and it never changes.
+  TALOS_RT_OBSERVER_CAPTURE_VALUE = 8
 };
 
 typedef struct talos_rt_observer_capture_abi_v1 {

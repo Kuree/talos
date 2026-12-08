@@ -194,9 +194,26 @@ public:
       dependencyCaptureIndices.push_back(-1);
     }
 
+    // A value capture fills the low bits of its record's first word; the
+    // evaluator thunk truncates it back.
+    SmallVector<Value> operands;
+    for (auto [value, converted] :
+         llvm::zip_equal(operation->getOperands(), adaptor.getOperands())) {
+      auto integer = dyn_cast<IntegerType>(value.getType());
+      if (!integer) {
+        llvm::append_range(operands, converted);
+        continue;
+      }
+      if (converted.size() != 1 || converted.front().getType() != integer)
+        return operation.emitOpError("value capture must convert to itself");
+      Value word = converted.front();
+      if (integer.getWidth() < 64)
+        word = LLVM::ZExtOp::create(rewriter, operation.getLoc(),
+                                    rewriter.getI64Type(), word);
+      operands.push_back(word);
+    }
     auto bridge = schedule::NativeObserverOp::create(
-        rewriter, operation.getLoc(), results.front(),
-        flatten(adaptor.getOperands()),
+        rewriter, operation.getLoc(), results.front(), operands,
         rewriter.getI64IntegerAttr(operation.getCaptureCount()));
     for (NamedAttribute attribute : operation->getAttrs())
       if (auto field = schedule::symbolizeField(attribute.getName().getValue()))

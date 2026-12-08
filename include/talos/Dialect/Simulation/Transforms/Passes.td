@@ -410,6 +410,27 @@ def TalosSimPruneVPIInventoryPass
   }];
 }
 
+def TalosSimCaptureObserverValuesPass
+    : Pass<"talos-sim-capture-observer-values", "talos::sim::SimDesignOp"> {
+  let summary = "Pass a wait observer the value of an automatic only its "
+                "suspended process can write";
+  let description = [{
+    A binding made right before the suspension that consumes its observer
+    passes the value of a private automatic cell (every use a whole load, a
+    store into it, or an observer binding) instead of a reference to it, when
+    every binding of that private evaluator qualifies at that position and the
+    evaluator only loads the formal whole. The owning process is suspended
+    while the observer is bound, so nothing writes the cell (IEEE 1800-2023
+    13.3.1, 13.4.2), and the cell no longer escapes. Two-state values of at
+    most 64 bits only.
+  }];
+  let dependentDialects = ["talos::sim::TalosSimulationDialect"];
+  let statistics = [
+    Statistic<"capturesByValue", "captures-by-value",
+              "Observer captures passed by value">
+  ];
+}
+
 def TalosSimEliminateDeadCapturesPass
     : Pass<"talos-sim-eliminate-dead-captures",
            "talos::sim::SimDesignOp"> {

@@ -32,10 +32,14 @@ LogicalResult makeNativeObserverThunk(ModuleOp module,
   if (inputs.empty() || inputs.front() != pointer || resultWidth == 0)
     return evaluator.emitError("observer evaluator has an invalid native ABI");
   uint32_t captureCount = inputs.size() - 1;
-  if (!llvm::all_of(inputs.drop_front(),
-                    [&](Type type) { return type == i64 || type == i192; }))
-    return evaluator.emitError(
-        "observer captures must lower to stable handles or argument refs");
+  // Stable handles and values of 64 bits are i64, argument refs i192, and
+  // narrower value captures (TALOS_RT_OBSERVER_CAPTURE_VALUE) their own width.
+  if (!llvm::all_of(inputs.drop_front(), [&](Type type) {
+        auto integer = dyn_cast<IntegerType>(type);
+        return integer && (integer.getWidth() <= 64 || type == i192);
+      }))
+    return evaluator.emitError("observer captures must lower to stable "
+                               "handles, argument refs or values");
   unsigned expectedResults = fourState ? 2 : 1;
   SmallVector<Type> results;
   Type returnType = evaluator.getFunctionType().getReturnType();
@@ -69,12 +73,17 @@ LogicalResult makeNativeObserverThunk(ModuleOp module,
   builder.setInsertionPointToStart(entry);
   SmallVector<Value> arguments{entry->getArgument(0)};
   Value captures = entry->getArgument(1);
-  for (uint32_t index = 0; index != captureCount; ++index)
-    arguments.push_back(LLVM::LoadOp::create(
-        builder, location, inputs[index + 1],
+  for (uint32_t index = 0; index != captureCount; ++index) {
+    Type input = inputs[index + 1];
+    Value argument = LLVM::LoadOp::create(
+        builder, location, input == i192 ? i192 : i64,
         byteGEP(builder, location, captures,
                 uint64_t{index} * sizeof(talos_rt_computed_capture_v1)),
-        8));
+        8);
+    if (input != i192 && input != i64)
+      argument = LLVM::TruncOp::create(builder, location, input, argument);
+    arguments.push_back(argument);
+  }
   auto call = LLVM::CallOp::create(
       builder, location, TypeRange{returnType},
       SymbolRefAttr::get(context, evaluator.getSymName()), arguments);

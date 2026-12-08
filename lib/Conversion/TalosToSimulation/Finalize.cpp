@@ -1080,6 +1080,9 @@ static void buildTalosToSimulationPipelineImpl(
   // IEEE 1800-2023 37.12, 37.43: only VPI can observe a task's frame.
   inlineOptions.synchronousTasks = vpiMode == "off";
   designManager.addPass(createTalosSimInlinePass(std::move(inlineOptions)));
+  // A wait that reads its own automatics takes their values, so they stop
+  // escaping into runtime boxes before the promotion below.
+  designManager.addPass(createTalosSimCaptureObserverValuesPass());
   {
     OpPassManager &functionManager = designManager.nest<sim::SimFuncOp>();
     // IEEE 1800-2023 6.21: inlining removes local-reference escapes without

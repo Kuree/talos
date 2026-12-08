@@ -6761,6 +6761,11 @@ def SimObserverBindOp : SimOp<"observer.bind", [
     argument. Dependencies are canonical storage, net, or named-event handles
     whose publications cause the evaluator to run. The operation itself does
     not evaluate the expression.
+
+    A two-state integer capture of at most 64 bits passes the value read when
+    the binding is made. Only an observer that a `suspend.observe` evaluates
+    as a primary or condition may carry one: exact event, snapshot, and
+    covergroup registrations reject it.
   }];
   let arguments = (ins FlatSymbolRefAttr:$evaluator,
                        Variadic<AnyType>:$values,

@@ -116,8 +116,9 @@ bool validObserverInventory(const talos_rt_execution_descriptor_v1 &execution) {
       const talos_rt_observer_capture_abi_v1 &abi =
           observer.capture_abi[capture];
       if (abi.kind < TALOS_RT_OBSERVER_CAPTURE_STORAGE ||
-          abi.kind > TALOS_RT_OBSERVER_CAPTURE_ARGUMENT_REF || abi.width == 0 ||
+          abi.kind > TALOS_RT_OBSERVER_CAPTURE_VALUE || abi.width == 0 ||
           (abi.kind == TALOS_RT_OBSERVER_CAPTURE_EVENT && abi.width != 1) ||
+          (abi.kind == TALOS_RT_OBSERVER_CAPTURE_VALUE && abi.width > 64) ||
           ((abi.kind == TALOS_RT_OBSERVER_CAPTURE_MANAGED ||
             abi.kind == TALOS_RT_OBSERVER_CAPTURE_COVERGROUP) &&
            abi.width != 64))

@@ -813,6 +813,11 @@ bool talos_rt_validate_computed_wait_record(
       if (abi.kind == TALOS_RT_OBSERVER_CAPTURE_MANAGED ||
           abi.kind == TALOS_RT_OBSERVER_CAPTURE_COVERGROUP)
         continue;
+      if (abi.kind == TALOS_RT_OBSERVER_CAPTURE_VALUE) {
+        if (value.payload0 != 0 || value.payload1 != 0 || value.payload2 != 0)
+          return false;
+        continue;
+      }
       uint64_t stable = value.stable_id;
       // Runtime-created named events use the disjoint dynamic-event
       // namespace, not the state-handle namespace. They are nevertheless a

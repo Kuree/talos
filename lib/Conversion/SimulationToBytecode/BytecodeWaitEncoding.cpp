@@ -14,7 +14,9 @@ namespace talos::bytecode {
 static uint32_t computedCaptureTransferSize(Type type) {
   if (isa<sim::ArgumentRefType>(type))
     return 3 * sizeof(uint64_t);
-  if (sim::isManagedHandleType(type) || isa<sim::CovergroupHandleType>(type))
+  // A value capture is a Bits register of at most one limb.
+  if (sim::isManagedHandleType(type) ||
+      isa<sim::CovergroupHandleType, IntegerType>(type))
     return sizeof(uint64_t);
   return sizeof(talos_rt_computed_capture_v1);
 }

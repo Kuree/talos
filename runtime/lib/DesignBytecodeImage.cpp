@@ -4006,6 +4006,13 @@ static bool matchesActivationBytecodeInventory(
               "covergroup observer capture layout is not an i64 value");
         continue;
       }
+      if (abi.kind == TALOS_RT_OBSERVER_CAPTURE_VALUE) {
+        if (captureLayout.kind != TALOS_RT_DBREG_BITS ||
+            captureLayout.width != abi.width || captureLayout.size != 8)
+          return rejectImage(__LINE__,
+                             "value observer capture layout is not its bits");
+        continue;
+      }
       if (captureLayout.kind != TALOS_RT_DBREG_HANDLE ||
           captureLayout.size != 32)
         return rejectImage(__LINE__,

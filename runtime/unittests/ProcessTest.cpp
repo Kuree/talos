@@ -19533,6 +19533,69 @@ TEST(RuntimeInternals, ComputedWaitAcceptsDynamicEventCapture) {
                                                       sizeof(record)));
 }
 
+TEST(RuntimeInternals, ValueCapturesAreNarrowAndCarryOnlyTheirBits) {
+  // TALOS_RT_OBSERVER_CAPTURE_VALUE: at most 64 bits, in stable_id alone.
+  talos_rt_observer_capture_abi_v1 captureABI{TALOS_RT_OBSERVER_CAPTURE_VALUE,
+                                              65};
+  talos_rt_observer_descriptor_v1 observer{99,
+                                           &captureABI,
+                                           1,
+                                           1,
+                                           0,
+                                           TALOS_RT_OBSERVER_NO_BYTECODE,
+                                           covergroupClockEventEvaluator,
+                                           0};
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.observers = &observer;
+  execution.observer_count = 1;
+  talos_rt_context *context = nullptr;
+  EXPECT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_INVALID_DESIGN);
+  captureABI.width = 64;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  talos_rt_v1_context_destroy(context);
+
+  struct ObserverWait {
+    talos_rt_computed_wait_record_v1 wait{};
+    talos_rt_computed_observer_v1 observer{};
+    talos_rt_computed_capture_v1 capture{};
+    talos_rt_computed_clause_v1 clause{};
+    uint64_t previousValue = 0;
+    uint64_t previousUnknown = 0;
+  } record;
+  record.wait = {TALOS_RT_VERSION,
+                 TALOS_RT_SUSPEND_OBSERVER,
+                 TALOS_RT_COMPUTED_WAIT_INTERLEAVED,
+                 1,
+                 1,
+                 1,
+                 0,
+                 1,
+                 offsetof(ObserverWait, observer),
+                 offsetof(ObserverWait, capture),
+                 offsetof(ObserverWait, clause),
+                 offsetof(ObserverWait, clause),
+                 offsetof(ObserverWait, previousValue),
+                 0,
+                 sizeof(ObserverWait),
+                 0};
+  record.observer = {
+      99, 0, 1,
+      0,  0, static_cast<uint32_t>(offsetof(ObserverWait, previousValue)),
+      0};
+  record.clause = {0, TALOS_RT_OBSERVER_CONDITION_NONE,
+                   TALOS_RT_WAIT_EDGE_CHANGE, 0};
+  // Any bits are a value; nothing is decoded as a handle.
+  record.capture.stable_id = UINT64_MAX;
+  EXPECT_TRUE(talos_rt_validate_computed_wait_record(&execution, &record.wait,
+                                                     sizeof(record)));
+  record.capture.payload0 = 1;
+  EXPECT_FALSE(talos_rt_validate_computed_wait_record(&execution, &record.wait,
+                                                      sizeof(record)));
+}
+
 TEST(RuntimeInternals,
      CovergroupClockEventsSampleEachAtomicPublicationAndShareOneCohort) {
   constexpr uint64_t observerID = 981;
