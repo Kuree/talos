@@ -127,6 +127,16 @@ private:
   // signalPassFailure(), directly or through abort(), and returns; run() then
   // stops.
 
+  /// Creates the design and points the builder into it, then the design's
+  /// declarations: authored reflection names, covergroups, classes and the
+  /// class-field attributes of coverpoint expressions, scopes, port aliases,
+  /// interconnect types, storage descriptors (and the next free storage id),
+  /// the runtime SDF calls, random constraint templates, randc cycle state
+  /// (static structure members included), the default-sample snapshots of
+  /// static variables read by sampled-value calls, and deferred-assertion
+  /// epochs.
+  void buildDesignShell();
+
   /// Materializes the continuous driver map and prepares specify-block timing:
   /// delayed timing-check signals, source terminal drivers, module paths with
   /// PATHPULSE$ and SDF pulse limits, the 31.9.1 negative timing check repair,
