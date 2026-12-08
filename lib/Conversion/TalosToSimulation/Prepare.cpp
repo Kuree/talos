@@ -1062,6 +1062,16 @@ static APInt widthMask(uint64_t width) {
   return width ? APInt::getAllOnes(static_cast<unsigned>(width)) : APInt(1, 0);
 }
 
+static semantic::SVSubroutineSymbolOp
+constructorSourceFor(semantic::SVClassTypeOp classType) {
+  for (Operation *child : getChildren(classType)) {
+    semantic::SVSubroutineSymbolOp method = getClassMethod(child);
+    if (method && method.getIsConstructor().value_or(false))
+      return method;
+  }
+  return semantic::SVSubroutineSymbolOp{};
+}
+
 /// The work of talos-sim-prepare on one module: freezes its semantic design
 /// into simulation units. The pass builds one and runs it.
 class DesignPreparation {
@@ -1206,6 +1216,26 @@ private:
   bool freezeConstraintModeContract(semantic::SVCallExpressionOp call);
   bool freezeObjectRandomDispatch(semantic::SVCallExpressionOp call);
 
+  // Capture sets and call contracts.
+  bool
+  usesContextStorage(Operation *source,
+                     const std::pair<std::string, DescriptorInfo> &capture);
+  ArrayAttr sortedPaths(const llvm::StringSet<> &set);
+  ArrayAttr readCaptureAttributes(Operation *source);
+  ArrayAttr writtenCaptureAttributes(Operation *source);
+  ArrayAttr calleeCaptureAttributes(Operation *source);
+  LogicalResult freezeRandomizeHookCaptures(semantic::SVCallExpressionOp call);
+  void freezeCallContract(semantic::SVCallExpressionOp call);
+
+  // Constructors.
+  FlatSymbolRefAttr constructorSymbolFor(semantic::SVClassTypeOp classType);
+  Operation *constructorCaptureSourceFor(semantic::SVClassTypeOp classType);
+
+  // The root initializer.
+  FailureOr<SmallVector<Value>>
+  materializeRootOperands(PreparedUnit &unit, OpBuilder &bindingBuilder,
+                          Value bindingContext);
+
   ModuleOp module;
   const bool optimizeInputNets;
   const bool pruneUnusedCoverage;
@@ -1315,6 +1345,42 @@ private:
   llvm::DenseSet<Type> ambiguousFrozenEnumDomains;
   static constexpr size_t maxRandomDomainPatterns = 4096;
   llvm::DenseMap<Operation *, bool> randomizationBehaviorCache;
+
+  // Capture sets and call contracts.
+  PreparedCaptures preparedCaptures;
+  llvm::DenseMap<uint64_t, DenseI64ArrayAttr> primitiveDelayCells;
+  llvm::DenseMap<uint64_t, FlatSymbolRefAttr> undelayedWritableGates;
+  llvm::DenseMap<StringAttr, DenseI64ArrayAttr> timingCheckDelayCells;
+  llvm::DenseMap<Operation *,
+                 SmallVector<std::pair<std::string, DescriptorInfo>>>
+      &unitCaptures = preparedCaptures.descriptors;
+  llvm::DenseMap<Operation *, llvm::StringSet<>> &unitReadCaptures =
+      preparedCaptures.readDescriptors;
+  llvm::DenseMap<Operation *, llvm::StringSet<>> &unitWrittenCaptures =
+      preparedCaptures.writtenDescriptors;
+  llvm::DenseMap<Operation *, SmallVector<PreparedLocal>> &unitLocals =
+      preparedCaptures.locals;
+  llvm::DenseMap<Operation *, SmallVector<PreparedConstant>> &unitConstants =
+      preparedCaptures.constants;
+  llvm::DenseMap<Operation *, SmallVector<PreparedLocal>>
+      &observerLocalCaptures = preparedCaptures.observerLocals;
+  llvm::DenseMap<Operation *, SmallVector<PreparedLocal>>
+      &observerValueCaptures = preparedCaptures.observerValues;
+  llvm::DenseMap<Operation *, llvm::StringSet<>> &observerReadLocals =
+      preparedCaptures.observerReadLocals;
+  llvm::DenseSet<Operation *> &indirectRefTasks =
+      preparedCaptures.indirectRefTasks;
+  llvm::DenseMap<uint64_t, Operation *> timingConditions;
+  // Each callee's sorted capture path lists, built once after the capture sets
+  // are final: a callee has many call sites.
+  llvm::DenseMap<Operation *, ArrayAttr> readCaptureCache, writtenCaptureCache,
+      calleeCaptureCache;
+  llvm::SetVector<Attribute> retainedCoverageSymbols;
+
+  // Code-unit functions and the root initializer's builder.
+  llvm::DenseMap<Operation *, sim::SimFuncOp> unitFunctions;
+  OpBuilder rootBuilder = OpBuilder(context);
+  Value simContext;
 };
 
 Operation *DesignPreparation::getRandomStructureField(Type type,
@@ -6312,6 +6378,370 @@ bool DesignPreparation::freezeObjectRandomDispatch(
   sim::set<sim::metadata::ObjectRandomDispatchClasses>(
       call, builder.getArrayAttr(classes));
   return true;
+}
+
+bool DesignPreparation::usesContextStorage(
+    Operation *source, const std::pair<std::string, DescriptorInfo> &capture) {
+  return preparedCaptures.contextStorageSources.contains(source) &&
+         isContextResolvableStorage(capture.second);
+}
+
+ArrayAttr DesignPreparation::sortedPaths(const llvm::StringSet<> &set) {
+  SmallVector<StringRef> paths;
+  for (const auto &entry : set)
+    paths.push_back(entry.getKey());
+  llvm::sort(paths);
+  SmallVector<Attribute> attributes;
+  attributes.reserve(paths.size());
+  for (StringRef path : paths)
+    attributes.push_back(builder.getStringAttr(path));
+  return builder.getArrayAttr(attributes);
+}
+
+ArrayAttr DesignPreparation::readCaptureAttributes(Operation *source) {
+  ArrayAttr &cached = readCaptureCache[source];
+  if (!cached)
+    cached = sortedPaths(unitReadCaptures[source]);
+  return cached;
+}
+
+ArrayAttr DesignPreparation::writtenCaptureAttributes(Operation *source) {
+  ArrayAttr &cached = writtenCaptureCache[source];
+  if (!cached)
+    cached = sortedPaths(unitWrittenCaptures[source]);
+  return cached;
+}
+
+// The callee captures a caller provides: those not resolved through the
+// context.
+ArrayAttr DesignPreparation::calleeCaptureAttributes(Operation *source) {
+  ArrayAttr &cached = calleeCaptureCache[source];
+  if (cached)
+    return cached;
+  SmallVector<Attribute> captures;
+  for (const auto &capture : unitCaptures[source])
+    if (!usesContextStorage(source, capture))
+      captures.push_back(builder.getStringAttr(capture.first));
+  cached = builder.getArrayAttr(captures);
+  return cached;
+}
+
+LogicalResult DesignPreparation::freezeRandomizeHookCaptures(
+    semantic::SVCallExpressionOp call) {
+  // Records the captures and reads of `hook`'s source subroutine.
+  auto freeze =
+      [&](sim::RandomizeHookAttr hook) -> FailureOr<sim::RandomizeHookAttr> {
+    if (!hook)
+      return hook;
+    auto found = semanticSymbols.find(hook.getSource().getLeafReference());
+    if (found == semanticSymbols.end()) {
+      emitError(getSemanticLocation(call))
+          << "randomization hook source no longer resolves";
+      return failure();
+    }
+    return sim::RandomizeHookAttr::get(context, hook.getCallee(),
+                                       hook.getOwner(), hook.getSource(),
+                                       calleeCaptureAttributes(found->second),
+                                       readCaptureAttributes(found->second));
+  };
+  if (auto pre = sim::get<sim::metadata::RandomPreHook>(call)) {
+    FailureOr<sim::RandomizeHookAttr> frozen = freeze(pre);
+    if (failed(frozen))
+      return failure();
+    sim::set<sim::metadata::RandomPreHook>(call, *frozen);
+  }
+  if (auto post = sim::get<sim::metadata::RandomPostHook>(call)) {
+    FailureOr<sim::RandomizeHookAttr> frozen = freeze(post);
+    if (failed(frozen))
+      return failure();
+    sim::set<sim::metadata::RandomPostHook>(call, *frozen);
+  }
+  auto nestedHooks = sim::get<sim::metadata::RandomNestedHooks>(call);
+  if (!nestedHooks)
+    return success();
+  SmallVector<Attribute> frozenHooks;
+  for (auto hooks : nestedHooks.getAsRange<sim::RandomNestedHooksAttr>()) {
+    FailureOr<sim::RandomizeHookAttr> pre = freeze(hooks.getPre());
+    FailureOr<sim::RandomizeHookAttr> post = freeze(hooks.getPost());
+    if (failed(pre) || failed(post))
+      return failure();
+    frozenHooks.push_back(sim::RandomNestedHooksAttr::get(
+        context, hooks.getObject(), *pre, *post));
+  }
+  sim::set<sim::metadata::RandomNestedHooks>(call,
+                                             builder.getArrayAttr(frozenHooks));
+  return success();
+}
+
+void DesignPreparation::freezeCallContract(semantic::SVCallExpressionOp call) {
+  // Virtual-interface calls are frozen while the original semantic tree is
+  // still intact.  Clones inherit this contract and must not try to resolve
+  // the (by then potentially erased) semantic callees again.
+  if (sim::has<sim::metadata::VirtualInterfaceCallees>(call))
+    return;
+  if (freezeRandModeContract(call))
+    return;
+  if (freezeConstraintModeContract(call))
+    return;
+  if (freezeObjectRandomDispatch(call))
+    return;
+  if (freezeRandomizeContract(call)) {
+    if (failed(freezeRandomizeHookCaptures(call)))
+      invalid = true;
+    return;
+  }
+  SmallVector<const PreparedVirtualInterfaceCallee *> virtualTargets =
+      preparedUnits.resolveVirtualInterfaceCallees(call);
+  llvm::sort(virtualTargets, [&](const auto *lhs, const auto *rhs) {
+    return preparedUnits.declarations.lookup(lhs->dispatchSource).getScopeId() <
+           preparedUnits.declarations.lookup(rhs->dispatchSource).getScopeId();
+  });
+  Operation *targetSource = resolveDirectCallee(call);
+  if (!targetSource && !virtualTargets.empty())
+    targetSource = virtualTargets.front()->source;
+  if (!targetSource)
+    return;
+  auto target = directCalleeNames.find(targetSource);
+  assert(target != directCalleeNames.end() &&
+         "resolved direct callee has no frozen symbol");
+  sim::set<sim::metadata::Callee>(
+      call, FlatSymbolRefAttr::get(context, target->second));
+  // Calls nested in a covergroup plan are not executable until constructor
+  // and sample helpers are materialized by LowerUnit. Keep their code units
+  // visible to the early SymbolDCE through a normal symbol-use attribute on
+  // the always-live root. A design-level pass removes this transient
+  // inventory after LowerUnit replaces the semantic calls with executable
+  // simulation.call ops.
+  bool coverageCall =
+      bool(call->getParentOfType<semantic::SVCovergroupTypeOp>());
+  if (coverageCall)
+    retainedCoverageSymbols.insert(
+        FlatSymbolRefAttr::get(context, target->second));
+  if (auto targetSubroutine =
+          dyn_cast<semantic::SVSubroutineSymbolOp>(targetSource);
+      targetSubroutine && getOwningClass(targetSubroutine) &&
+      !targetSubroutine.getIsStatic().value_or(false)) {
+    sim::mark<sim::metadata::ClassInstance>(call);
+    // In `super.member.method()`, Slang carries the super qualifier onto
+    // the outer call even though the selected member is the receiver. Only
+    // a call without an explicit receiver is a direct super-method call.
+    bool directSuperDispatch =
+        call.getIsSuperClass() && !call.getHasThisClass();
+    if (directSuperDispatch)
+      sim::mark<sim::metadata::ClassSuper>(call);
+    if (targetSubroutine.getIsVirtual().value_or(false) && !directSuperDispatch)
+      sim::mark<sim::metadata::ClassVirtual>(call);
+    if (FlatSymbolRefAttr method =
+            classMethodSymbols.lookup(targetSubroutine)) {
+      sim::set<sim::metadata::ClassMethod>(call, method);
+      if (coverageCall)
+        retainedCoverageSymbols.insert(method);
+      if (targetSubroutine.getIsVirtual().value_or(false)) {
+        sim::set<sim::metadata::ClassSlot>(
+            call, builder.getI64IntegerAttr(
+                      virtualMethodSlots.lookup(targetSubroutine)));
+        sim::set<sim::metadata::ClassSignature>(
+            call, builder.getI64IntegerAttr(
+                      virtualMethodSignatures.lookup(targetSubroutine)));
+      }
+    }
+  } else if (auto targetSubroutine =
+                 dyn_cast<semantic::SVSubroutineSymbolOp>(targetSource);
+             targetSubroutine && getOwningClass(targetSubroutine) &&
+             targetSubroutine.getIsStatic().value_or(false) &&
+             call.getHasThisClass()) {
+    sim::mark<sim::metadata::StaticClassReceiver>(call);
+  }
+  bool dpiTarget = false;
+  if (auto subroutine = dyn_cast<semantic::SVSubroutineSymbolOp>(targetSource);
+      subroutine && subroutine.getIsDpiImport().value_or(false)) {
+    dpiTarget = true;
+    StringAttr cIdentifier = subroutine.getDpiCIdentifierAttr();
+    dpi::set<dpi::ImportId>(call, builder.getI32IntegerAttr(
+                                      getStableDPIID(cIdentifier.getValue())));
+    dpi::set<dpi::CIdentifier>(call, cIdentifier);
+    dpi::set<dpi::ScopeId>(
+        call, builder.getI64IntegerAttr(scopes.lookupDPIScope(targetSource)));
+    if (subroutine.getIsPure().value_or(false))
+      dpi::mark<dpi::Pure>(call);
+    if (subroutine.getIsDpiContext().value_or(false))
+      dpi::mark<dpi::Context>(call);
+    if (subroutine.getSubroutineKind() == semantic::SVSubroutineKind::Task)
+      dpi::mark<dpi::Task>(call);
+  }
+  if (auto subroutine = dyn_cast<semantic::SVSubroutineSymbolOp>(targetSource);
+      subroutine && !subroutine.getIsDpiImport().value_or(false) &&
+      subroutine.getSubroutineKind() == semantic::SVSubroutineKind::Task)
+    sim::mark<sim::metadata::IsTask>(call);
+  sim::set<sim::metadata::CalleeCaptures>(
+      call, calleeCaptureAttributes(targetSource));
+  sim::set<sim::metadata::CalleeReadCaptures>(
+      call, readCaptureAttributes(targetSource));
+  sim::set<sim::metadata::CalleeWrittenCaptures>(
+      call, writtenCaptureAttributes(targetSource));
+  if (!virtualTargets.empty()) {
+    SmallVector<Attribute> candidates;
+    for (const PreparedVirtualInterfaceCallee *record : virtualTargets) {
+      Operation *candidate = record->source;
+      candidates.push_back(sim::VirtualInterfaceCalleeAttr::get(
+          context,
+          preparedUnits.declarations.lookup(record->dispatchSource)
+              .getScopeId(),
+          FlatSymbolRefAttr::get(context, directCalleeNames.lookup(candidate)),
+          calleeCaptureAttributes(candidate), readCaptureAttributes(candidate),
+          writtenCaptureAttributes(candidate)));
+    }
+    sim::set<sim::metadata::VirtualInterfaceCallees>(
+        call, builder.getArrayAttr(candidates));
+  }
+  SmallVector<Attribute> formals;
+  for (Operation *targetChild : getChildren(targetSource)) {
+    auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(targetChild);
+    if (!formal)
+      continue;
+    FailureOr<Type> formalType = getNormalizedSemanticType(formal);
+    if (failed(formalType)) {
+      invalid = true;
+      continue;
+    }
+    std::optional<Type> semanticType = formal.getSemanticType();
+    Type dpiSemanticType;
+    if (dpiTarget && semanticType) {
+      // Validate the C ABI here; unit lowering derives it from the type.
+      if (failed(getDPIABIKind(*semanticType, getSemanticLocation(formal)))) {
+        invalid = true;
+        continue;
+      }
+      dpiSemanticType = *semanticType;
+    }
+    formals.push_back(sim::CalleeFormalAttr::get(
+        context, getFormalDirection(formal.getDirection()), *formalType,
+        semanticType && isSignedSemanticType(*semanticType),
+        formal.getDirection() == semantic::SVArgumentDirection::Ref &&
+            indirectRefTasks.contains(targetSource),
+        isStaticFormal(formal), dpiSemanticType));
+  }
+  sim::set<sim::metadata::CalleeFormals>(call, builder.getArrayAttr(formals));
+}
+
+FlatSymbolRefAttr
+DesignPreparation::constructorSymbolFor(semantic::SVClassTypeOp classType) {
+  if (FlatSymbolRefAttr implicit = implicitConstructorSymbols.lookup(classType))
+    return implicit;
+  semantic::SVSubroutineSymbolOp method = constructorSourceFor(classType);
+  auto found =
+      method ? directCalleeNames.find(method) : directCalleeNames.end();
+  return found == directCalleeNames.end()
+             ? FlatSymbolRefAttr{}
+             : FlatSymbolRefAttr::get(context, found->second);
+}
+
+Operation *DesignPreparation::constructorCaptureSourceFor(
+    semantic::SVClassTypeOp classType) {
+  if (semantic::SVSubroutineSymbolOp method = constructorSourceFor(classType))
+    return method;
+  return implicitConstructorSymbols.count(classType) ? classType.getOperation()
+                                                     : nullptr;
+}
+
+FailureOr<SmallVector<Value>> DesignPreparation::materializeRootOperands(
+    PreparedUnit &unit, OpBuilder &bindingBuilder, Value bindingContext) {
+  SmallVector<Value> operands{bindingContext};
+  for (unsigned index = 1; index < unit.function.getNumArguments(); ++index) {
+    DictionaryAttr attrs = unit.function.getArgAttrDict(index);
+    auto kind = dyn_cast_or_null<sim::CaptureKindAttr>(
+        attrs ? attrs.get(sim::metadata::CaptureKind::getNameStr())
+              : Attribute{});
+    auto descriptor = attrs ? attrs.getAs<IntegerAttr>(
+                                  sim::metadata::DescriptorId::getNameStr())
+                            : IntegerAttr{};
+    if (!kind || !descriptor) {
+      unit.function.emitError() << "root-invoked argument #" << index
+                                << " has no descriptor capture metadata";
+      return failure();
+    }
+    uint64_t id = descriptor.getValue().getZExtValue();
+    Type type = unit.function.getArgumentTypes()[index];
+    Location loc = unit.function.getLoc();
+    switch (kind.getValue()) {
+    case sim::CaptureKind::Storage: {
+      auto rootTypeAttr = attrs.getAs<TypeAttr>(
+          sim::metadata::DescriptorRootType::getNameStr());
+      Type contextType =
+          rootTypeAttr
+              ? Type(sim::RefType::get(context, rootTypeAttr.getValue()))
+              : type;
+      Value storage = sim::SimContextStorageOp::create(
+                          bindingBuilder, loc, contextType, bindingContext,
+                          bindingBuilder.getI64IntegerAttr(id))
+                          .getResult();
+      if (rootTypeAttr) {
+        auto low = attrs.getAs<IntegerAttr>(
+            sim::metadata::DescriptorLow::getNameStr());
+        if (!low) {
+          unit.function.emitError()
+              << "view capture is missing its descriptor offset";
+          return failure();
+        }
+        if (auto indices = attrs.getAs<DenseI64ArrayAttr>(
+                sim::metadata::DescriptorIndices::getNameStr())) {
+          auto aggregateType = attrs.getAs<TypeAttr>(
+              sim::metadata::DescriptorAggregateType::getNameStr());
+          if (!aggregateType) {
+            unit.function.emitError()
+                << "aggregate view capture is missing its result type";
+            return failure();
+          }
+          Type resultType =
+              sim::RefType::get(context, aggregateType.getValue());
+          storage = sim::SimRefSubelementOp::create(
+                        bindingBuilder, loc, resultType, storage, indices)
+                        .getResult();
+        }
+        if (storage.getType() != type) {
+          auto packedLow = attrs.getAs<IntegerAttr>(
+              sim::metadata::DescriptorPackedLow::getNameStr());
+          if (!packedLow) {
+            unit.function.emitError()
+                << "packed view capture is missing its bit offset";
+            return failure();
+          }
+          storage = sim::SimRefExtractOp::create(bindingBuilder, loc, type,
+                                                 storage, packedLow)
+                        .getResult();
+        }
+      }
+      operands.push_back(storage);
+      break;
+    }
+    case sim::CaptureKind::Net:
+      operands.push_back(sim::SimContextNetOp::create(
+                             bindingBuilder, loc, type, bindingContext,
+                             bindingBuilder.getI64IntegerAttr(id))
+                             .getResult());
+      break;
+    case sim::CaptureKind::Driver:
+      operands.push_back(sim::SimContextDriverOp::create(
+                             bindingBuilder, loc, type, bindingContext,
+                             bindingBuilder.getI64IntegerAttr(id))
+                             .getResult());
+      break;
+    case sim::CaptureKind::Event:
+      operands.push_back(sim::SimContextEventOp::create(
+                             bindingBuilder, loc, type, bindingContext,
+                             bindingBuilder.getI64IntegerAttr(id))
+                             .getResult());
+      break;
+    case sim::CaptureKind::Context:
+    case sim::CaptureKind::Formal:
+    case sim::CaptureKind::Value:
+      unit.function.emitError()
+          << "root-invoked argument #" << index
+          << " cannot be materialized by the root initializer";
+      return failure();
+    }
+  }
+  return operands;
 }
 
 void DesignPreparation::run() {
@@ -12034,12 +12464,11 @@ void DesignPreparation::run() {
   // The writable gates below need the transitive foreign-code summary. The
   // delay cells they allocate are not yet descriptors here; no unit names one,
   // and none starts with the automatic-local prefix the analysis reserves.
-  FailureOr<PreparedCaptures> preparedCaptures = analyzeCodeUnitCaptures(
+  FailureOr<PreparedCaptures> analyzedCaptures = analyzeCodeUnitCaptures(
       preparedUnits, descriptors, semanticSymbols, classSources);
-  if (failed(preparedCaptures))
+  if (failed(analyzedCaptures))
     return abort();
-  llvm::DenseMap<uint64_t, DenseI64ArrayAttr> primitiveDelayCells;
-  llvm::DenseMap<uint64_t, FlatSymbolRefAttr> undelayedWritableGates;
+  preparedCaptures = std::move(*analyzedCaptures);
   if (preserveVPIMethodBindings) {
     SymbolTableCollection primitiveSymbols;
     llvm::DenseMap<uint64_t, sim::SimCodeUnitDeclOp> primitiveCodeUnits;
@@ -12178,7 +12607,7 @@ void DesignPreparation::run() {
       // moves the gate's code to bytecode when such a callback is registered
       // (VPIGateExposureAnalysis).
       if (source.getDelayFs() ||
-          preparedCaptures->mayRunForeignCode.contains(source)) {
+          preparedCaptures.mayRunForeignCode.contains(source)) {
         auto cells = allocateDelayCells(anchor, unit.source);
         if (failed(cells))
           return abort();
@@ -12213,7 +12642,7 @@ void DesignPreparation::run() {
 
   if (preserveVPIMethodBindings &&
       failed(materializeProceduralLocals(
-          design, preparedUnits, *preparedCaptures, descriptors, builder)))
+          design, preparedUnits, preparedCaptures, descriptors, builder)))
     return abort();
   if (failed(materializeProceduralExpressionRelations(
           design, preparedUnits, descriptors, assertions, assertionMetadata,
@@ -12233,7 +12662,6 @@ void DesignPreparation::run() {
   // check's anchor. The cells start at the anchor's limits, which, like
   // the coordinator's frozen ticks, are the check's limit arguments in
   // design-precision ticks (a writable check is never negative-adjusted).
-  llvm::DenseMap<StringAttr, DenseI64ArrayAttr> timingCheckDelayCells;
   if (enableVPITimingWrites) {
     SymbolTableCollection checkSymbols;
     for (const PreparedUnit &unit : preparedUnits.units) {
@@ -12259,22 +12687,13 @@ void DesignPreparation::run() {
     table.set("paths", builder.getArrayAttr(sdfCallTargets.lookup(call)));
     call.setSdfRuntimeAttr(table.getDictionary(context));
   }
-  auto &unitCaptures = preparedCaptures->descriptors;
   for (auto &[reader, cells] : sdfDelayCaptures)
     llvm::append_range(unitCaptures[reader], cells);
   // Only the image initializes a cell and only VPI writes it, so a cell read
   // orders no unit after another.
   for (auto &[reader, cells] : delayCellCaptures)
     llvm::append_range(unitCaptures[reader], cells);
-  auto &unitReadCaptures = preparedCaptures->readDescriptors;
-  auto &unitWrittenCaptures = preparedCaptures->writtenDescriptors;
-  auto &unitLocals = preparedCaptures->locals;
-  auto &unitConstants = preparedCaptures->constants;
-  auto &observerLocalCaptures = preparedCaptures->observerLocals;
-  auto &observerValueCaptures = preparedCaptures->observerValues;
-  auto &observerReadLocals = preparedCaptures->observerReadLocals;
-  auto &indirectRefTasks = preparedCaptures->indirectRefTasks;
-  auto &mayPublishSchedulerState = preparedCaptures->mayPublishSchedulerState;
+  auto &mayPublishSchedulerState = preparedCaptures.mayPublishSchedulerState;
 
   // A clocking-event primary and iff are evaluated synchronously at the
   // publication that affects their dependency set (IEEE 1800-2023 9.4.2.3).
@@ -12354,7 +12773,6 @@ void DesignPreparation::run() {
   if (invalid)
     return abort();
 
-  llvm::DenseMap<uint64_t, Operation *> timingConditions;
   semanticRoot->walk([&](Operation *nested) {
     auto nodeID = nested->getAttrOfType<IntegerAttr>("node_id");
     if (nodeID && sim::has<sim::metadata::Observer>(nested))
@@ -12506,50 +12924,7 @@ void DesignPreparation::run() {
   if (invalid)
     return abort();
 
-  auto usesContextStorage = [&](Operation *source, const auto &capture) {
-    return preparedCaptures->contextStorageSources.contains(source) &&
-           isContextResolvableStorage(capture.second);
-  };
-  // The capture sets are final from here on. A callee has many call sites:
-  // build each of its sorted path lists once.
-  auto sortedPaths = [&](const llvm::StringSet<> &set) {
-    SmallVector<StringRef> paths;
-    for (const auto &entry : set)
-      paths.push_back(entry.getKey());
-    llvm::sort(paths);
-    SmallVector<Attribute> attributes;
-    attributes.reserve(paths.size());
-    for (StringRef path : paths)
-      attributes.push_back(builder.getStringAttr(path));
-    return builder.getArrayAttr(attributes);
-  };
-  llvm::DenseMap<Operation *, ArrayAttr> readCaptureCache, writtenCaptureCache,
-      calleeCaptureCache;
-  auto readCaptureAttributes = [&](Operation *source) {
-    ArrayAttr &cached = readCaptureCache[source];
-    if (!cached)
-      cached = sortedPaths(unitReadCaptures[source]);
-    return cached;
-  };
-  auto writtenCaptureAttributes = [&](Operation *source) {
-    ArrayAttr &cached = writtenCaptureCache[source];
-    if (!cached)
-      cached = sortedPaths(unitWrittenCaptures[source]);
-    return cached;
-  };
-  // The callee captures a caller provides: those not resolved through the
-  // context.
-  auto calleeCaptureAttributes = [&](Operation *source) {
-    ArrayAttr &cached = calleeCaptureCache[source];
-    if (cached)
-      return cached;
-    SmallVector<Attribute> captures;
-    for (const auto &capture : unitCaptures[source])
-      if (!usesContextStorage(source, capture))
-        captures.push_back(builder.getStringAttr(capture.first));
-    cached = builder.getArrayAttr(captures);
-    return cached;
-  };
+  // The capture sets are final from here on.
 
   for (PreparedUnit &unit : units) {
     if (unit.entryKind != sim::EntryKind::Observer)
@@ -12637,211 +13012,7 @@ void DesignPreparation::run() {
   if (invalid)
     return abort();
 
-  auto freezeRandomizeHookCaptures =
-      [&](semantic::SVCallExpressionOp call) -> LogicalResult {
-    // Records the captures and reads of `hook`'s source subroutine.
-    auto freeze =
-        [&](sim::RandomizeHookAttr hook) -> FailureOr<sim::RandomizeHookAttr> {
-      if (!hook)
-        return hook;
-      auto found = semanticSymbols.find(hook.getSource().getLeafReference());
-      if (found == semanticSymbols.end()) {
-        emitError(getSemanticLocation(call))
-            << "randomization hook source no longer resolves";
-        return failure();
-      }
-      return sim::RandomizeHookAttr::get(context, hook.getCallee(),
-                                         hook.getOwner(), hook.getSource(),
-                                         calleeCaptureAttributes(found->second),
-                                         readCaptureAttributes(found->second));
-    };
-    if (auto pre = sim::get<sim::metadata::RandomPreHook>(call)) {
-      FailureOr<sim::RandomizeHookAttr> frozen = freeze(pre);
-      if (failed(frozen))
-        return failure();
-      sim::set<sim::metadata::RandomPreHook>(call, *frozen);
-    }
-    if (auto post = sim::get<sim::metadata::RandomPostHook>(call)) {
-      FailureOr<sim::RandomizeHookAttr> frozen = freeze(post);
-      if (failed(frozen))
-        return failure();
-      sim::set<sim::metadata::RandomPostHook>(call, *frozen);
-    }
-    auto nestedHooks = sim::get<sim::metadata::RandomNestedHooks>(call);
-    if (!nestedHooks)
-      return success();
-    SmallVector<Attribute> frozenHooks;
-    for (auto hooks : nestedHooks.getAsRange<sim::RandomNestedHooksAttr>()) {
-      FailureOr<sim::RandomizeHookAttr> pre = freeze(hooks.getPre());
-      FailureOr<sim::RandomizeHookAttr> post = freeze(hooks.getPost());
-      if (failed(pre) || failed(post))
-        return failure();
-      frozenHooks.push_back(sim::RandomNestedHooksAttr::get(
-          context, hooks.getObject(), *pre, *post));
-    }
-    sim::set<sim::metadata::RandomNestedHooks>(
-        call, builder.getArrayAttr(frozenHooks));
-    return success();
-  };
 
-  llvm::SetVector<Attribute> retainedCoverageSymbols;
-  auto freezeCallContract = [&](semantic::SVCallExpressionOp call) {
-    // Virtual-interface calls are frozen while the original semantic tree is
-    // still intact.  Clones inherit this contract and must not try to resolve
-    // the (by then potentially erased) semantic callees again.
-    if (sim::has<sim::metadata::VirtualInterfaceCallees>(call))
-      return;
-    if (freezeRandModeContract(call))
-      return;
-    if (freezeConstraintModeContract(call))
-      return;
-    if (freezeObjectRandomDispatch(call))
-      return;
-    if (freezeRandomizeContract(call)) {
-      if (failed(freezeRandomizeHookCaptures(call)))
-        invalid = true;
-      return;
-    }
-    SmallVector<const PreparedVirtualInterfaceCallee *> virtualTargets =
-        preparedUnits.resolveVirtualInterfaceCallees(call);
-    llvm::sort(virtualTargets, [&](const auto *lhs, const auto *rhs) {
-      return preparedUnits.declarations.lookup(lhs->dispatchSource)
-                 .getScopeId() <
-             preparedUnits.declarations.lookup(rhs->dispatchSource)
-                 .getScopeId();
-    });
-    Operation *targetSource = resolveDirectCallee(call);
-    if (!targetSource && !virtualTargets.empty())
-      targetSource = virtualTargets.front()->source;
-    if (!targetSource)
-      return;
-    auto target = directCalleeNames.find(targetSource);
-    assert(target != directCalleeNames.end() &&
-           "resolved direct callee has no frozen symbol");
-    sim::set<sim::metadata::Callee>(
-        call, FlatSymbolRefAttr::get(context, target->second));
-    // Calls nested in a covergroup plan are not executable until constructor
-    // and sample helpers are materialized by LowerUnit. Keep their code units
-    // visible to the early SymbolDCE through a normal symbol-use attribute on
-    // the always-live root. A design-level pass removes this transient
-    // inventory after LowerUnit replaces the semantic calls with executable
-    // simulation.call ops.
-    bool coverageCall =
-        bool(call->getParentOfType<semantic::SVCovergroupTypeOp>());
-    if (coverageCall)
-      retainedCoverageSymbols.insert(
-          FlatSymbolRefAttr::get(context, target->second));
-    if (auto targetSubroutine =
-            dyn_cast<semantic::SVSubroutineSymbolOp>(targetSource);
-        targetSubroutine && getOwningClass(targetSubroutine) &&
-        !targetSubroutine.getIsStatic().value_or(false)) {
-      sim::mark<sim::metadata::ClassInstance>(call);
-      // In `super.member.method()`, Slang carries the super qualifier onto
-      // the outer call even though the selected member is the receiver. Only
-      // a call without an explicit receiver is a direct super-method call.
-      bool directSuperDispatch =
-          call.getIsSuperClass() && !call.getHasThisClass();
-      if (directSuperDispatch)
-        sim::mark<sim::metadata::ClassSuper>(call);
-      if (targetSubroutine.getIsVirtual().value_or(false) &&
-          !directSuperDispatch)
-        sim::mark<sim::metadata::ClassVirtual>(call);
-      if (FlatSymbolRefAttr method =
-              classMethodSymbols.lookup(targetSubroutine)) {
-        sim::set<sim::metadata::ClassMethod>(call, method);
-        if (coverageCall)
-          retainedCoverageSymbols.insert(method);
-        if (targetSubroutine.getIsVirtual().value_or(false)) {
-          sim::set<sim::metadata::ClassSlot>(
-              call, builder.getI64IntegerAttr(
-                        virtualMethodSlots.lookup(targetSubroutine)));
-          sim::set<sim::metadata::ClassSignature>(
-              call, builder.getI64IntegerAttr(
-                        virtualMethodSignatures.lookup(targetSubroutine)));
-        }
-      }
-    } else if (auto targetSubroutine =
-                   dyn_cast<semantic::SVSubroutineSymbolOp>(targetSource);
-               targetSubroutine && getOwningClass(targetSubroutine) &&
-               targetSubroutine.getIsStatic().value_or(false) &&
-               call.getHasThisClass()) {
-      sim::mark<sim::metadata::StaticClassReceiver>(call);
-    }
-    bool dpiTarget = false;
-    if (auto subroutine =
-            dyn_cast<semantic::SVSubroutineSymbolOp>(targetSource);
-        subroutine && subroutine.getIsDpiImport().value_or(false)) {
-      dpiTarget = true;
-      StringAttr cIdentifier = subroutine.getDpiCIdentifierAttr();
-      dpi::set<dpi::ImportId>(call, builder.getI32IntegerAttr(getStableDPIID(
-                                        cIdentifier.getValue())));
-      dpi::set<dpi::CIdentifier>(call, cIdentifier);
-      dpi::set<dpi::ScopeId>(
-          call, builder.getI64IntegerAttr(scopes.lookupDPIScope(targetSource)));
-      if (subroutine.getIsPure().value_or(false))
-        dpi::mark<dpi::Pure>(call);
-      if (subroutine.getIsDpiContext().value_or(false))
-        dpi::mark<dpi::Context>(call);
-      if (subroutine.getSubroutineKind() == semantic::SVSubroutineKind::Task)
-        dpi::mark<dpi::Task>(call);
-    }
-    if (auto subroutine =
-            dyn_cast<semantic::SVSubroutineSymbolOp>(targetSource);
-        subroutine && !subroutine.getIsDpiImport().value_or(false) &&
-        subroutine.getSubroutineKind() == semantic::SVSubroutineKind::Task)
-      sim::mark<sim::metadata::IsTask>(call);
-    sim::set<sim::metadata::CalleeCaptures>(
-        call, calleeCaptureAttributes(targetSource));
-    sim::set<sim::metadata::CalleeReadCaptures>(
-        call, readCaptureAttributes(targetSource));
-    sim::set<sim::metadata::CalleeWrittenCaptures>(
-        call, writtenCaptureAttributes(targetSource));
-    if (!virtualTargets.empty()) {
-      SmallVector<Attribute> candidates;
-      for (const PreparedVirtualInterfaceCallee *record : virtualTargets) {
-        Operation *candidate = record->source;
-        candidates.push_back(sim::VirtualInterfaceCalleeAttr::get(
-            context,
-            preparedUnits.declarations.lookup(record->dispatchSource)
-                .getScopeId(),
-            FlatSymbolRefAttr::get(context,
-                                   directCalleeNames.lookup(candidate)),
-            calleeCaptureAttributes(candidate),
-            readCaptureAttributes(candidate),
-            writtenCaptureAttributes(candidate)));
-      }
-      sim::set<sim::metadata::VirtualInterfaceCallees>(
-          call, builder.getArrayAttr(candidates));
-    }
-    SmallVector<Attribute> formals;
-    for (Operation *targetChild : getChildren(targetSource)) {
-      auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(targetChild);
-      if (!formal)
-        continue;
-      FailureOr<Type> formalType = getNormalizedSemanticType(formal);
-      if (failed(formalType)) {
-        invalid = true;
-        continue;
-      }
-      std::optional<Type> semanticType = formal.getSemanticType();
-      Type dpiSemanticType;
-      if (dpiTarget && semanticType) {
-        // Validate the C ABI here; unit lowering derives it from the type.
-        if (failed(getDPIABIKind(*semanticType, getSemanticLocation(formal)))) {
-          invalid = true;
-          continue;
-        }
-        dpiSemanticType = *semanticType;
-      }
-      formals.push_back(sim::CalleeFormalAttr::get(
-          context, getFormalDirection(formal.getDirection()), *formalType,
-          semanticType && isSignedSemanticType(*semanticType),
-          formal.getDirection() == semantic::SVArgumentDirection::Ref &&
-              indirectRefTasks.contains(targetSource),
-          isStaticFormal(formal), dpiSemanticType));
-    }
-    sim::set<sim::metadata::CalleeFormals>(call, builder.getArrayAttr(formals));
-  };
 
   // Freeze virtual dispatch before materializing code units can erase their
   // semantic source operations.  The complete candidate set, ABI, and capture
@@ -12873,34 +13044,6 @@ void DesignPreparation::run() {
     });
   });
 
-  auto constructorSourceFor = [](semantic::SVClassTypeOp classType) {
-    for (Operation *child : getChildren(classType)) {
-      semantic::SVSubroutineSymbolOp method = getClassMethod(child);
-      if (method && method.getIsConstructor().value_or(false))
-        return method;
-    }
-    return semantic::SVSubroutineSymbolOp{};
-  };
-  auto constructorSymbolFor =
-      [&](semantic::SVClassTypeOp classType) -> FlatSymbolRefAttr {
-    if (FlatSymbolRefAttr implicit =
-            implicitConstructorSymbols.lookup(classType))
-      return implicit;
-    semantic::SVSubroutineSymbolOp method = constructorSourceFor(classType);
-    auto found =
-        method ? directCalleeNames.find(method) : directCalleeNames.end();
-    return found == directCalleeNames.end()
-               ? FlatSymbolRefAttr{}
-               : FlatSymbolRefAttr::get(context, found->second);
-  };
-  auto constructorCaptureSourceFor =
-      [&](semantic::SVClassTypeOp classType) -> Operation * {
-    if (semantic::SVSubroutineSymbolOp method = constructorSourceFor(classType))
-      return method;
-    return implicitConstructorSymbols.count(classType)
-               ? classType.getOperation()
-               : nullptr;
-  };
   auto constructedClassFor = [&](semantic::SVNewClassExpressionOp construct)
       -> semantic::SVClassTypeOp {
     if (construct.getIsSuperClass()) {
@@ -15049,7 +15192,6 @@ void DesignPreparation::run() {
   if (invalid)
     return abort();
 
-  llvm::DenseMap<Operation *, sim::SimFuncOp> unitFunctions;
   for (PreparedUnit &unit : units)
     if (unit.function)
       unitFunctions[unit.source] = unit.function;
@@ -16291,9 +16433,8 @@ void DesignPreparation::run() {
   if (invalid)
     return abort();
 
-  OpBuilder rootBuilder =
-      OpBuilder::atBlockEnd(&rootInitializer.getBody().front());
-  Value simContext = rootInitializer.getBody().front().getArgument(0);
+  rootBuilder = OpBuilder::atBlockEnd(&rootInitializer.getBody().front());
+  simContext = rootInitializer.getBody().front().getArgument(0);
 
   // IEEE 1800-2017 6.17: an event variable declared without an initial value
   // "is initialized to a new synchronization object". A scalar event variable
@@ -16350,112 +16491,12 @@ void DesignPreparation::run() {
       initializeEvents(storage, type, indices);
     }
   }
-  auto materializeRootOperands =
-      [&](PreparedUnit &unit, OpBuilder &bindingBuilder,
-          Value bindingContext) -> FailureOr<SmallVector<Value>> {
-    SmallVector<Value> operands{bindingContext};
-    for (unsigned index = 1; index < unit.function.getNumArguments(); ++index) {
-      DictionaryAttr attrs = unit.function.getArgAttrDict(index);
-      auto kind = dyn_cast_or_null<sim::CaptureKindAttr>(
-          attrs ? attrs.get(sim::metadata::CaptureKind::getNameStr())
-                : Attribute{});
-      auto descriptor = attrs ? attrs.getAs<IntegerAttr>(
-                                    sim::metadata::DescriptorId::getNameStr())
-                              : IntegerAttr{};
-      if (!kind || !descriptor) {
-        unit.function.emitError() << "root-invoked argument #" << index
-                                  << " has no descriptor capture metadata";
-        return failure();
-      }
-      uint64_t id = descriptor.getValue().getZExtValue();
-      Type type = unit.function.getArgumentTypes()[index];
-      Location loc = unit.function.getLoc();
-      switch (kind.getValue()) {
-      case sim::CaptureKind::Storage: {
-        auto rootTypeAttr = attrs.getAs<TypeAttr>(
-            sim::metadata::DescriptorRootType::getNameStr());
-        Type contextType =
-            rootTypeAttr
-                ? Type(sim::RefType::get(context, rootTypeAttr.getValue()))
-                : type;
-        Value storage = sim::SimContextStorageOp::create(
-                            bindingBuilder, loc, contextType, bindingContext,
-                            bindingBuilder.getI64IntegerAttr(id))
-                            .getResult();
-        if (rootTypeAttr) {
-          auto low = attrs.getAs<IntegerAttr>(
-              sim::metadata::DescriptorLow::getNameStr());
-          if (!low) {
-            unit.function.emitError()
-                << "view capture is missing its descriptor offset";
-            return failure();
-          }
-          if (auto indices = attrs.getAs<DenseI64ArrayAttr>(
-                  sim::metadata::DescriptorIndices::getNameStr())) {
-            auto aggregateType = attrs.getAs<TypeAttr>(
-                sim::metadata::DescriptorAggregateType::getNameStr());
-            if (!aggregateType) {
-              unit.function.emitError()
-                  << "aggregate view capture is missing its result type";
-              return failure();
-            }
-            Type resultType =
-                sim::RefType::get(context, aggregateType.getValue());
-            storage = sim::SimRefSubelementOp::create(
-                          bindingBuilder, loc, resultType, storage, indices)
-                          .getResult();
-          }
-          if (storage.getType() != type) {
-            auto packedLow = attrs.getAs<IntegerAttr>(
-                sim::metadata::DescriptorPackedLow::getNameStr());
-            if (!packedLow) {
-              unit.function.emitError()
-                  << "packed view capture is missing its bit offset";
-              return failure();
-            }
-            storage = sim::SimRefExtractOp::create(bindingBuilder, loc, type,
-                                                   storage, packedLow)
-                          .getResult();
-          }
-        }
-        operands.push_back(storage);
-        break;
-      }
-      case sim::CaptureKind::Net:
-        operands.push_back(
-            sim::SimContextNetOp::create(bindingBuilder, loc, type, bindingContext,
-                                         bindingBuilder.getI64IntegerAttr(id))
-                .getResult());
-        break;
-      case sim::CaptureKind::Driver:
-        operands.push_back(
-            sim::SimContextDriverOp::create(bindingBuilder, loc, type, bindingContext,
-                                            bindingBuilder.getI64IntegerAttr(id))
-                .getResult());
-        break;
-      case sim::CaptureKind::Event:
-        operands.push_back(
-            sim::SimContextEventOp::create(bindingBuilder, loc, type, bindingContext,
-                                           bindingBuilder.getI64IntegerAttr(id))
-                .getResult());
-        break;
-      case sim::CaptureKind::Context:
-      case sim::CaptureKind::Formal:
-      case sim::CaptureKind::Value:
-        unit.function.emitError()
-            << "root-invoked argument #" << index
-            << " cannot be materialized by the root initializer";
-        return failure();
-      }
-    }
-    return operands;
-  };
 
   for (PreparedUnit &unit : units) {
     if (unit.observerResult != ObserverResult::NetDelay)
       continue;
-    if (preparedCaptures->mayRunForeignCode.contains(unit.source) ||
-        preparedCaptures->mayPublishSchedulerState.contains(unit.source)) {
+    if (preparedCaptures.mayRunForeignCode.contains(unit.source) ||
+        preparedCaptures.mayPublishSchedulerState.contains(unit.source)) {
       emitError(getSemanticLocation(unit.source))
           << "a net delay evaluator must be read-only during net resolution";
       return abort();
