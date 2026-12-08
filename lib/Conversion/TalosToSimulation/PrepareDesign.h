@@ -150,6 +150,19 @@ private:
   /// contracts, and static property selections.
   void freezeRandomization();
 
+  /// Freezes randsequence production graphs, gives each clocking input read
+  /// that observes changes its own sample storage and allocates VPI delay
+  /// cells; analyzes the captures of every code unit; then completes them:
+  /// procedural locals and expression relations, VPI specify and attribute
+  /// objects, timing-check limit cells, SDF call tables, the delay-cell, SDF
+  /// and timing-path rule captures, the read-only check of event evaluators,
+  /// and the monitor state of computed procedural controls.
+  void computeCaptureSets();
+
+  /// Records each observer's final capture and dependency lists, and freezes
+  /// the outlined evaluator of each path condition into its driver rule.
+  void freezeFinalCaptures();
+
   /// Freezes what materialization would otherwise lose (virtual dispatch, call
   /// contracts in sampled expressions and synthesized constructor captures)
   /// and keeps the observers of sampled expressions alive through symbol DCE,
