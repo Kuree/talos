@@ -124,7 +124,18 @@ private:
   };
 
   // The phases of run(), in order. A phase that fails calls
-  // signalPassFailure() and returns; run() then stops.
+  // signalPassFailure(), directly or through abort(), and returns; run() then
+  // stops.
+
+  /// Materializes the continuous driver map and prepares specify-block timing:
+  /// delayed timing-check signals, source terminal drivers, module paths with
+  /// PATHPULSE$ and SDF pulse limits, the 31.9.1 negative timing check repair,
+  /// and the records of the sequence method matched.
+  void prepareNetTopologyAndTiming();
+
+  /// Freezes the delay rules, SDF delay cells and monitor rules of each module
+  /// path onto the continuous driver actors of its output.
+  void prepareDriverDelays();
 
   /// Reads the frontend's frozen enum domains, then freezes randomization into
   /// each call before the semantic class and constraint declarations are
@@ -376,6 +387,17 @@ private:
 /// The first operation of the first block of `operation`'s first region, or
 /// null.
 mlir::Operation *getFirstChild(mlir::Operation *operation);
+
+/// The value of `attribute` when its sign bit is clear and the value fits in
+/// 64 bits; nullopt otherwise, also for a null attribute.
+std::optional<uint64_t> getUnsigned64(mlir::IntegerAttr attribute);
+
+/// Whether `reference` names storage that the nearest enclosing assignment or
+/// increment/decrement operator writes: the named or hierarchical value of the
+/// destination, at the base of its member, element and range selects or within
+/// its concatenations. A reference in an index or a right-hand side is not
+/// written.
+bool isWrittenResolutionReference(mlir::Operation *reference);
 
 } // namespace talos::simlowering
 

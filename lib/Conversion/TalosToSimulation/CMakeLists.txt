@@ -37,6 +37,8 @@ add_mlir_library(TalosToSimulation
   PrepareLocals.cpp
   PrepareExpressions.cpp
   Prepare.cpp
+  PrepareTiming.cpp
+  PrepareDriverDelays.cpp
   PrepareRandomization.cpp
   PrepareRandomDomains.cpp
   PrepareRandomizeContract.cpp
