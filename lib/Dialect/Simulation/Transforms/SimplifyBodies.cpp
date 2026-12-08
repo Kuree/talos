@@ -257,35 +257,57 @@ DenseSet<Operation *> getClearTerminationEntries(
       targets[call] = function;
     }
   }
+  // Solving with a clear entry only lowers mayTerminate, at the entry and
+  // after suspends; reachability and the last poll are unchanged (a suspend
+  // writes scheduler state, so it ends the last poll either way). A function
+  // thus proves clear every call it proved clear before its entry became
+  // clear, and the order of the solves does not matter. Each round solves its
+  // functions against the entries known at its start, then records the proven
+  // calls in a fixed order; the callees whose entries became clear form the
+  // next round. Each worker solves only its own function.
+  LockedSymbolTableCollection lockedSymbols(symbols);
   DenseSet<Operation *> clearCalls;
-  for (unsigned index = 0; index < pending.size(); ++index) {
-    auto function = pending[index];
-    auto handles = provenance.derive(function);
-    DataFlowSolver solver(DataFlowConfig().setInterprocedural(false));
-    solver.load<dataflow::DeadCodeAnalysis>();
-    solver.load<dataflow::SparseConstantPropagation>();
-    solver.load<TerminationDataflow>(effects, handles,
-                                     clearEntries.contains(function), symbols);
-    if (failed(solver.initializeAndRun(function)))
-      continue;
-    function.walk([&](sim::SimCallOp call) {
-      auto target = targets.find(call);
-      if (target == targets.end())
+  while (!pending.empty()) {
+    SmallVector<SmallVector<sim::SimCallOp>> provenCalls(pending.size());
+    auto solve = [&](size_t index) {
+      sim::SimFuncOp function = pending[index];
+      auto handles = provenance.derive(function);
+      DataFlowSolver solver(DataFlowConfig().setInterprocedural(false));
+      solver.load<dataflow::DeadCodeAnalysis>();
+      solver.load<dataflow::SparseConstantPropagation>();
+      solver.load<TerminationDataflow>(effects, handles,
+                                       clearEntries.contains(function),
+                                       lockedSymbols);
+      if (failed(solver.initializeAndRun(function)))
         return;
-      auto *state = solver.lookupState<TerminationLattice>(
-          solver.getProgramPointBefore(call));
-      if (!state || !state->reachable || state->mayTerminate)
-        return;
-      clearCalls.insert(call);
-      auto callee = target->second;
-      if (!clearEntries.contains(callee) &&
-          llvm::all_of(callsTo.lookup(callee), [&](auto incoming) {
-            return clearCalls.contains(incoming);
-          })) {
-        clearEntries.insert(callee);
-        pending.push_back(callee);
+      function.walk([&](sim::SimCallOp call) {
+        if (!targets.contains(call))
+          return;
+        auto *state = solver.lookupState<TerminationLattice>(
+            solver.getProgramPointBefore(call));
+        if (state && state->reachable && !state->mayTerminate)
+          provenCalls[index].push_back(call);
+      });
+    };
+    if (analysis::walksConcurrently(design, pending.size()))
+      analysis::parallelForChunked(design.getContext(), pending.size(), solve);
+    else
+      for (size_t index = 0; index != pending.size(); ++index)
+        solve(index);
+    SmallVector<sim::SimFuncOp> next;
+    for (ArrayRef<sim::SimCallOp> calls : provenCalls)
+      for (sim::SimCallOp call : calls) {
+        clearCalls.insert(call);
+        sim::SimFuncOp callee = targets.lookup(call);
+        if (!clearEntries.contains(callee) &&
+            llvm::all_of(callsTo.find(callee)->second, [&](auto incoming) {
+              return clearCalls.contains(incoming);
+            })) {
+          clearEntries.insert(callee);
+          next.push_back(callee);
+        }
       }
-    });
+    pending = std::move(next);
   }
   return clearEntries;
 }
