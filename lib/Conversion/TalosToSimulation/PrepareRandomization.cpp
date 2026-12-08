@@ -1,0 +1,1022 @@
+//===- PrepareRandomization.cpp - Randomization contracts -----------------===//
+//
+// Freezes the class randomization facts that unit lowering needs while the
+// semantic class and constraint declarations still exist: rand_mode and
+// constraint_mode calls, object RNG dispatch, effective constraint sets, and
+// the enclosing `this` of unqualified class builtins.
+//
+//===----------------------------------------------------------------------===//
+
+#include "PrepareDesign.h"
+
+#include "Detail.h"
+#include "PrepareDeclarations.h"
+#include "PrepareRandomFunctions.h"
+#include "talos/Dialect/Schedule/ScheduleFields.h"
+#include "talos/Dialect/Simulation/SimulationVPI.h"
+
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/StringSwitch.h"
+
+#include <functional>
+#include <optional>
+
+using namespace mlir;
+
+namespace talos::simlowering {
+
+namespace {
+
+/// Slang flattens `vif.child.member` and `vif.child.method()` receivers to the
+/// original virtual handle while retaining the nested selection in the exact
+/// referenced symbol. Freeze that symbol ancestry for later unit isolation.
+static void freezeVirtualInterfaceReceiverMembers(
+    Operation *expression, Operation *receiver, SymbolRefAttr reference,
+    const llvm::StringMap<Operation *> &semanticSymbols, Builder &builder) {
+  if (!expression || !receiver || !reference ||
+      sim::has<sim::metadata::VirtualInterfaceReceiverMembers>(expression))
+    return;
+  auto typeAttr = receiver->getAttrOfType<TypeAttr>("semantic_type");
+  auto receiverType =
+      typeAttr ? dyn_cast<semantic::VirtualInterfaceType>(typeAttr.getValue())
+               : semantic::VirtualInterfaceType{};
+  if (!receiverType)
+    return;
+  auto target = semanticSymbols.find(reference.getLeafReference());
+  if (target == semanticSymbols.end())
+    return;
+
+  SmallVector<std::pair<StringAttr, SymbolRefAttr>> reversedMembers;
+  bool foundReceiver = false;
+  for (Operation *cursor = target->second->getParentOp(); cursor;
+       cursor = cursor->getParentOp()) {
+    if (auto body = dyn_cast<semantic::SVInstanceBodySymbolOp>(cursor)) {
+      if (body->getAttrOfType<SymbolRefAttr>("virtual_interface_identity") ==
+          receiverType.getInterfaceName()) {
+        foundReceiver = true;
+        break;
+      }
+      continue;
+    }
+    auto instance = dyn_cast<semantic::SVInstanceSymbolOp>(cursor);
+    if (!instance)
+      continue;
+    semantic::SVInstanceBodySymbolOp body;
+    for (Operation *child : getChildren(instance))
+      if ((body = dyn_cast<semantic::SVInstanceBodySymbolOp>(child)))
+        break;
+    auto identity =
+        body ? body->getAttrOfType<SymbolRefAttr>("virtual_interface_identity")
+             : SymbolRefAttr{};
+    if (identity)
+      reversedMembers.push_back(
+          {builder.getStringAttr(getDebugName(instance)), identity});
+  }
+  if (!foundReceiver || reversedMembers.empty())
+    return;
+
+  SmallVector<Attribute> members;
+  members.reserve(reversedMembers.size());
+  for (auto [member, identity] : llvm::reverse(reversedMembers))
+    members.push_back(sim::VirtualInterfaceMemberAttr::get(builder.getContext(),
+                                                           member, identity));
+  sim::set<sim::metadata::VirtualInterfaceReceiverMembers>(
+      expression, builder.getArrayAttr(members));
+}
+
+} // namespace
+
+void DesignPreparation::freezeRandomization() {
+  if (auto domains = module->getAttrOfType<ArrayAttr>("talos.enum_domains")) {
+    for (Attribute attribute : domains) {
+      auto domain = dyn_cast<DictionaryAttr>(attribute);
+      auto type = domain ? domain.getAs<TypeAttr>("type") : TypeAttr();
+      auto values = domain ? domain.getAs<ArrayAttr>("values") : ArrayAttr();
+      if (!type || !isa<semantic::EnumType>(type.getValue()) || !values) {
+        module.emitError("invalid frozen enum domain inventory");
+        signalPassFailure();
+        return;
+      }
+      auto [entry, inserted] =
+          frozenEnumDomains.try_emplace(type.getValue(), values);
+      // Semantic display names can collide across compilation units. Do not
+      // reject unrelated non-random enum uses, or select one domain silently.
+      if (!inserted && entry->second != values)
+        ambiguousFrozenEnumDomains.insert(type.getValue());
+    }
+  }
+  module->removeAttr("talos.enum_domains");
+
+  // The capture inventory must see class constraints after they have been
+  // cloned into their calling code unit. In particular, package and design
+  // variables referenced by a class constraint are ordinary unit captures.
+  SmallVector<semantic::SVCallExpressionOp> semanticCalls;
+  semanticRoot->walk([&](semantic::SVCallExpressionOp call) {
+    semanticCalls.push_back(call);
+    if (call.getHasThisClass())
+      freezeVirtualInterfaceReceiverMembers(call, getFirstChild(call),
+                                            call.getReferencedSymbolAttr(),
+                                            semanticSymbols, builder);
+  });
+  // An unqualified class builtin uses the enclosing method's this (8.11,
+  // lrm-2023.txt:11705–11709). Materialize it before planning mode changes
+  // (18.8–18.9, lines 36301–36313 and 36405–36417) and object RNG calls
+  // (18.13.3–18.13.5, lines 36752–36782).
+  for (semantic::SVCallExpressionOp call : semanticCalls) {
+    if (call.getHasThisClass() || call.getIsSystemCall() ||
+        !llvm::StringSwitch<bool>(call.getCalleeName())
+             .Cases({"rand_mode", "constraint_mode", "srandom", "get_randstate",
+                     "set_randstate"},
+                    true)
+             .Default(false))
+      continue;
+    auto reference = call.getReferencedSymbolAttr();
+    auto symbol = reference ? semanticSymbols.find(reference.getLeafReference())
+                            : semanticSymbols.end();
+    if (symbol == semanticSymbols.end())
+      continue;
+    auto target = dyn_cast<semantic::SVSubroutineSymbolOp>(symbol->second);
+    if (!target || !target.getIsBuiltin().value_or(false) ||
+        !getOwningClass(target))
+      continue;
+    if (Operation *receiver = createEnclosingThis(call)) {
+      // A symbol call places the receiver before arguments. System
+      // randomize() appends its receiver after any inline constraints.
+      call->getRegion(0).front().push_front(receiver);
+      call.setHasThisClass(true);
+    }
+  }
+  // Randomize plans record which constraint blocks no constraint_mode() call
+  // can disable, so resolve every such call first.
+  for (semantic::SVCallExpressionOp call : semanticCalls)
+    freezeConstraintModeContract(call);
+  for (semantic::SVCallExpressionOp call : semanticCalls)
+    if (!freezeRandModeContract(call) && !freezeConstraintModeContract(call) &&
+        !freezeObjectRandomDispatch(call))
+      freezeRandomizeContract(call);
+  if (invalid)
+    return abort();
+
+  // Freeze static property selections before capture analysis. Such a member
+  // is an addressable class-wide storage root, while its object prefix is only
+  // an evaluated qualifier and must not be classified as the assigned base.
+  semanticRoot->walk([&](semantic::SVMemberAccessExpressionOp member) {
+    freezeVirtualInterfaceReceiverMembers(member, getFirstChild(member),
+                                          member.getReferencedSymbol(),
+                                          semanticSymbols, builder);
+    auto symbol =
+        semanticSymbols.find(member.getReferencedSymbol().getLeafReference());
+    auto property =
+        symbol != semanticSymbols.end()
+            ? dyn_cast<semantic::SVClassPropertySymbolOp>(symbol->second)
+            : semantic::SVClassPropertySymbolOp{};
+    if (property &&
+        property.getLifetime() == semantic::SVVariableLifetime::Static)
+      sim::mark<sim::metadata::StaticClassProperty>(member);
+  });
+}
+
+LogicalResult DesignPreparation::collectClassHierarchy(
+    semantic::SVClassTypeOp leaf,
+    SmallVectorImpl<semantic::SVClassTypeOp> &hierarchy, StringRef purpose) {
+  llvm::SmallPtrSet<Operation *, 8> visiting;
+  std::function<LogicalResult(semantic::SVClassTypeOp,
+                              SmallVectorImpl<semantic::SVClassTypeOp> &)>
+      collect = [&](semantic::SVClassTypeOp classType,
+                    SmallVectorImpl<semantic::SVClassTypeOp> &result)
+      -> LogicalResult {
+    auto cached = classHierarchyCache.find(classType);
+    if (cached != classHierarchyCache.end()) {
+      llvm::append_range(result, cached->second);
+      return success();
+    }
+    if (!visiting.insert(classType).second)
+      return classType.emitError("randomization class hierarchy is cyclic");
+    SmallVector<semantic::SVClassTypeOp> resolved;
+    if (std::optional<Type> baseType = classType.getBaseClass()) {
+      auto baseHandle = dyn_cast<semantic::ClassHandleType>(*baseType);
+      auto base = baseHandle ? semanticClasses.find(
+                                   baseHandle.getClassName().getLeafReference())
+                             : semanticClasses.end();
+      if (base == semanticClasses.end()) {
+        emitError(getSemanticLocation(classType))
+            << purpose << " cannot resolve the base class";
+        return failure();
+      }
+      if (failed(collect(base->second, resolved)))
+        return failure();
+    }
+    resolved.push_back(classType);
+    visiting.erase(classType);
+    auto [entry, inserted] =
+        classHierarchyCache.try_emplace(classType, std::move(resolved));
+    (void)inserted;
+    llvm::append_range(result, entry->second);
+    return success();
+  };
+  return collect(leaf, hierarchy);
+}
+
+auto DesignPreparation::getCompatibleConcreteClasses(
+    semantic::SVClassTypeOp declaredClass, StringRef purpose)
+    -> FailureOr<SmallVector<CompatibleConcreteClass>> {
+  auto cached = compatibleConcreteClassCache.find(declaredClass);
+  if (cached != compatibleConcreteClassCache.end())
+    return cached->second;
+  SmallVector<CompatibleConcreteClass> compatibleClasses;
+  StringRef targetInterface;
+  if (declaredClass.getIsInterface())
+    targetInterface =
+        cast<semantic::ClassHandleType>(declaredClass.getSemanticType())
+            .getClassName()
+            .getLeafReference();
+  for (semantic::SVClassTypeOp candidate : classSources) {
+    if (candidate.getIsAbstract() || candidate.getIsInterface())
+      continue;
+    SmallVector<semantic::SVClassTypeOp> hierarchy;
+    if (failed(collectClassHierarchy(candidate, hierarchy, purpose)))
+      return failure();
+    bool compatible = llvm::is_contained(hierarchy, declaredClass);
+    if (!compatible && !targetInterface.empty())
+      for (semantic::SVClassTypeOp hierarchyClass : hierarchy) {
+        for (Attribute attribute : hierarchyClass.getImplementedInterfaces()) {
+          auto type = dyn_cast<TypeAttr>(attribute);
+          auto interface =
+              type ? dyn_cast<semantic::ClassHandleType>(type.getValue())
+                   : semantic::ClassHandleType{};
+          if (interface &&
+              interface.getClassName().getLeafReference() == targetInterface) {
+            compatible = true;
+            break;
+          }
+        }
+        if (compatible)
+          break;
+      }
+    if (compatible)
+      compatibleClasses.push_back(
+          {candidate, static_cast<unsigned>(hierarchy.size())});
+  }
+  compatibleConcreteClassCache.try_emplace(declaredClass, compatibleClasses);
+  return compatibleClasses;
+}
+
+// A constraint may call a side-effect-free function through a state object
+// (18.5.11, lrm-2023.txt:35533–35546). Keep that receiver and inventory
+// every implementation a virtual call could dispatch to.
+FailureOr<RandomConstraintCallTarget>
+DesignPreparation::resolveConstraintHelperReceiver(
+    semantic::SVCallExpressionOp call, semantic::SVSubroutineSymbolOp target,
+    Operation *receiver) {
+  auto type = receiver->getAttrOfType<TypeAttr>("semantic_type");
+  auto handle = type ? dyn_cast<semantic::ClassHandleType>(type.getValue())
+                     : semantic::ClassHandleType{};
+  auto declaredClass =
+      handle ? semanticClasses.find(handle.getClassName().getLeafReference())
+             : semanticClasses.end();
+  if (declaredClass == semanticClasses.end()) {
+    emitError(getSemanticLocation(call))
+        << "constraint instance function has no typed receiver";
+    return failure();
+  }
+  if (!target.getIsVirtual().value_or(false) || call.getIsSuperClass())
+    return RandomConstraintCallTarget{target, {target}};
+
+  auto slot = virtualMethodSlots.find(target);
+  if (slot == virtualMethodSlots.end() || slot->second == UINT32_MAX) {
+    emitError(getSemanticLocation(call))
+        << "constraint helper function has no virtual dispatch slot";
+    return failure();
+  }
+  auto classes = getCompatibleConcreteClasses(declaredClass->second,
+                                              "constraint helper dispatch");
+  if (failed(classes))
+    return failure();
+  RandomConstraintCallTarget result{target, {}};
+  for (const auto &candidate : *classes) {
+    SmallVector<semantic::SVClassTypeOp> hierarchy;
+    if (failed(collectClassHierarchy(candidate.classType, hierarchy,
+                                     "constraint helper dispatch")))
+      return failure();
+    semantic::SVSubroutineSymbolOp method;
+    for (semantic::SVClassTypeOp classType : llvm::reverse(hierarchy)) {
+      for (Operation *member : getChildren(classType)) {
+        auto override = getClassMethod(member);
+        auto candidateSlot = virtualMethodSlots.find(override);
+        if (override && candidateSlot != virtualMethodSlots.end() &&
+            candidateSlot->second == slot->second) {
+          method = override;
+          break;
+        }
+      }
+      if (method)
+        break;
+    }
+    if (!method) {
+      emitError(getSemanticLocation(call))
+          << "constraint helper dispatch has no concrete method";
+      return failure();
+    }
+    if (!llvm::is_contained(result.receiverMethods, method))
+      result.receiverMethods.push_back(method);
+  }
+  if (result.receiverMethods.empty()) {
+    emitError(getSemanticLocation(call))
+        << "constraint helper dispatch has no concrete receiver class";
+    return failure();
+  }
+  return result;
+}
+
+void DesignPreparation::collectEffectiveConstraints(
+    ArrayRef<semantic::SVClassTypeOp> hierarchy,
+    SmallVectorImpl<EffectiveConstraintGroup> &groups) {
+  llvm::StringMap<unsigned> namedIndices;
+  for (semantic::SVClassTypeOp classType : hierarchy) {
+    for (Operation *member : getChildren(classType)) {
+      auto constraint = dyn_cast<semantic::SVConstraintBlockSymbolOp>(member);
+      if (!constraint)
+        continue;
+      std::optional<StringRef> name = constraint.getName();
+      if (!name) {
+        groups.push_back({constraint});
+        continue;
+      }
+      auto [entry, inserted] =
+          namedIndices.try_emplace(*name, static_cast<unsigned>(groups.size()));
+      if (inserted) {
+        groups.push_back({constraint});
+        continue;
+      }
+      EffectiveConstraintGroup &group = groups[entry->second];
+      if (!constraint.getIsExtends().value_or(false))
+        group.clear();
+      group.push_back(constraint);
+    }
+  }
+}
+
+bool DesignPreparation::isConstraintModeFixed(
+    const EffectiveConstraintGroup &group) {
+  return llvm::all_of(group, [&](semantic::SVConstraintBlockSymbolOp block) {
+    std::optional<StringRef> name = block.getName();
+    if (!name || modeControlledBlockNames.contains(*name))
+      return false;
+    auto owner =
+        dyn_cast_or_null<semantic::SVClassTypeOp>(block->getParentOp());
+    auto hierarchy =
+        owner ? classHierarchyCache.find(owner) : classHierarchyCache.end();
+    return hierarchy != classHierarchyCache.end() &&
+           !modeControlledAncestors.contains(owner) &&
+           llvm::none_of(hierarchy->second,
+                         [&](semantic::SVClassTypeOp ancestor) {
+                           return modeControlledClasses.contains(ancestor);
+                         });
+  });
+}
+
+FailureOr<SmallVector<int64_t>>
+DesignPreparation::collectStaticConstraintStorages(
+    ArrayRef<EffectiveConstraintGroup> groups, Location location) {
+  SmallVector<int64_t> storages;
+  storages.reserve(groups.size());
+  for (const EffectiveConstraintGroup &group : groups) {
+    semantic::SVConstraintBlockSymbolOp constraint =
+        group.empty() ? semantic::SVConstraintBlockSymbolOp{} : group.back();
+    if (!constraint || !constraint.getIsStatic().value_or(false)) {
+      storages.push_back(-1);
+      continue;
+    }
+    auto storage = sim::get<sim::metadata::StaticConstraintStorage>(constraint);
+    if (!storage || storage.getValue().isNegative() ||
+        storage.getValue().getActiveBits() > 63) {
+      emitError(location)
+          << "static constraint block has no valid shared mode storage";
+      return failure();
+    }
+    storages.push_back(static_cast<int64_t>(storage.getValue().getZExtValue()));
+  }
+  return storages;
+}
+
+FailureOr<bool> DesignPreparation::hasObservableRandomizationBehavior(
+    semantic::SVClassTypeOp classType) {
+  auto cached = randomizationBehaviorCache.find(classType);
+  if (cached != randomizationBehaviorCache.end())
+    return cached->second;
+  SmallVector<semantic::SVClassTypeOp> hierarchy;
+  if (failed(collectClassHierarchy(classType, hierarchy,
+                                   "randomization behavior analysis")))
+    return failure();
+  for (semantic::SVClassTypeOp hierarchyClass : hierarchy)
+    for (Operation *member : getChildren(hierarchyClass)) {
+      if (auto property = dyn_cast<semantic::SVClassPropertySymbolOp>(member);
+          property && property.getRandMode() != semantic::SVRandMode::None) {
+        randomizationBehaviorCache[classType] = true;
+        return true;
+      }
+      if (auto method = getClassMethod(member);
+          method && method.getIsPrePostRandomize().value_or(false) &&
+          !method.getIsBuiltin().value_or(false)) {
+        randomizationBehaviorCache[classType] = true;
+        return true;
+      }
+    }
+  SmallVector<EffectiveConstraintGroup> effectiveConstraints;
+  collectEffectiveConstraints(hierarchy, effectiveConstraints);
+  bool hasBehavior = !effectiveConstraints.empty();
+  randomizationBehaviorCache[classType] = hasBehavior;
+  return hasBehavior;
+}
+
+Operation *
+DesignPreparation::createEnclosingThis(semantic::SVCallExpressionOp call) {
+  auto method = call->getParentOfType<semantic::SVSubroutineSymbolOp>();
+  std::optional<SymbolRefAttr> reference =
+      method ? method.getThisVariableSymbol() : std::nullopt;
+  auto symbol = reference ? semanticSymbols.find(reference->getLeafReference())
+                          : semanticSymbols.end();
+  if (symbol == semanticSymbols.end()) {
+    // A static method has no implicit this (8.10, lrm-2023.txt:11661–11681).
+    auto diagnostic = emitError(getSemanticLocation(call));
+    diagnostic << call.getCalleeName() << "() ";
+    if (method && method.getIsStatic().value_or(false))
+      diagnostic << "has no implicit this in a static class method";
+    else
+      diagnostic << "without a receiver requires an enclosing class method";
+    invalid = true;
+    return nullptr;
+  }
+  OperationState state(call.getLoc(),
+                       semantic::SVNamedValueExpressionOp::getOperationName());
+  for (StringRef name : {"node_id", "original_source_range", "source_range",
+                         "source_file", "source_end_line", "source_end_column"})
+    if (Attribute value = call->getAttr(name))
+      state.addAttribute(name, value);
+  state.addAttribute("is_signed", builder.getBoolAttr(false));
+  state.addAttribute("referenced_symbol", *reference);
+  if (Attribute path = symbol->second->getAttr("hierarchical_name"))
+    state.addAttribute("referenced_path", path);
+  state.addAttribute("semantic_type", symbol->second->getAttr("semantic_type"));
+  state.addRegion()->push_back(new Block());
+  return Operation::create(state);
+}
+
+// Preserve the distinction between the class-wide rand_mode builtin and a
+// property rand_mode builtin while the semantic declarations still exist.
+// The latter also needs the property's stable base-first randomization-plan
+// index; the unit pass sees only lowered class fields after preparation.
+bool DesignPreparation::freezeRandModeContract(
+    semantic::SVCallExpressionOp call) {
+  if (call.getCalleeName() != "rand_mode")
+    return false;
+  if (sim::has<sim::metadata::RandMode>(call))
+    return true;
+
+  SmallVector<Operation *> callChildren = getChildren(call);
+  if (callChildren.empty())
+    return false;
+  // IEEE 1800-2023 18.8: when the receiver names a rand class handle,
+  // object.random_variable.rand_mode(bit) changes only that variable's
+  // mode, not the modes inside the object it refers to. Slang binds such a
+  // call to the referenced class's object-wide builtin.
+  auto namesRandomVariable = [&](Operation *receiver) {
+    while (isa<semantic::SVElementSelectExpressionOp>(receiver)) {
+      SmallVector<Operation *> operands = getChildren(receiver);
+      if (operands.size() != 2)
+        return false;
+      receiver = operands.front();
+    }
+    if (!isa<semantic::SVMemberAccessExpressionOp,
+             semantic::SVNamedValueExpressionOp>(receiver))
+      return false;
+    auto reference =
+        receiver->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+    auto symbol = reference ? semanticSymbols.find(reference.getLeafReference())
+                            : semanticSymbols.end();
+    auto property =
+        symbol != semanticSymbols.end()
+            ? dyn_cast<semantic::SVClassPropertySymbolOp>(symbol->second)
+            : semantic::SVClassPropertySymbolOp{};
+    return property && property.getRandMode() != semantic::SVRandMode::None;
+  };
+  if (!call.getIsSystemCall() &&
+      !(call.getHasThisClass() && namesRandomVariable(callChildren.front()))) {
+    auto reference = call->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+    auto symbol = reference ? semanticSymbols.find(reference.getLeafReference())
+                            : semanticSymbols.end();
+    auto target = symbol != semanticSymbols.end()
+                      ? dyn_cast<semantic::SVSubroutineSymbolOp>(symbol->second)
+                      : semantic::SVSubroutineSymbolOp{};
+    if (!target || !target.getIsBuiltin().value_or(false) ||
+        target.getName().value_or("") != "rand_mode" || !getOwningClass(target))
+      return false;
+    sim::mark<sim::metadata::RandMode>(call);
+
+    semantic::SVClassTypeOp owner = getOwningClass(target);
+    struct DynamicClass {
+      semantic::SVClassTypeOp type;
+      unsigned depth;
+      SmallVector<int64_t> staticModeStorages;
+      SmallVector<Attribute> elementFields;
+    };
+    SmallVector<DynamicClass> compatible;
+    bool hasAdditionalModes = false;
+    for (semantic::SVClassTypeOp candidate : classSources) {
+      if (candidate.getIsAbstract() || candidate.getIsInterface())
+        continue;
+      SmallVector<semantic::SVClassTypeOp> hierarchy;
+      if (failed(collectClassHierarchy(candidate, hierarchy, "rand_mode"))) {
+        invalid = true;
+        return true;
+      }
+      if (!llvm::is_contained(hierarchy, owner))
+        continue;
+      SmallVector<int64_t> storages;
+      SmallVector<Attribute> elementFields;
+      for (semantic::SVClassTypeOp current : hierarchy) {
+        for (Operation *member : getChildren(current)) {
+          auto property = dyn_cast<semantic::SVClassPropertySymbolOp>(member);
+          if (!property || property.getRandMode() == semantic::SVRandMode::None)
+            continue;
+          FailureOr<Type> propertyType = getNormalizedSemanticType(property);
+          auto layout = succeeded(propertyType)
+                            ? getFixedRandomArrayLayout(*propertyType)
+                            : std::nullopt;
+          auto bitmap = sim::get<sim::metadata::RandomArrayModeField>(property);
+          auto elementStorage =
+              sim::get<sim::metadata::StaticRandomArrayModeStorage>(property);
+          if (layout && (bitmap || elementStorage))
+            elementFields.push_back(sim::RandomElementModesAttr::get(
+                context, layout->elementCount, bitmap,
+                bitmap ? std::nullopt
+                       : std::optional<uint64_t>(
+                             elementStorage.getValue().getZExtValue())));
+          if (auto members =
+                  sim::get<sim::metadata::RandomStructMembers>(property))
+            for (auto member :
+                 members.getAsRange<sim::RandomStructMemberAttr>()) {
+              auto memberLayout = getFixedRandomArrayLayout(member.getType());
+              FlatSymbolRefAttr memberBitmap = member.getElementModeField();
+              std::optional<uint64_t> memberStorage =
+                  member.getElementModeStorage();
+              if (!memberLayout || (!memberBitmap && !memberStorage))
+                continue;
+              elementFields.push_back(sim::RandomElementModesAttr::get(
+                  context, memberLayout->elementCount, memberBitmap,
+                  memberBitmap ? std::nullopt : memberStorage));
+            }
+          if (property.getLifetime() != semantic::SVVariableLifetime::Static)
+            continue;
+          auto storage =
+              sim::get<sim::metadata::StaticRandomModeStorage>(property);
+          if (!storage || storage.getValue().isNegative() ||
+              storage.getValue().getActiveBits() > 63) {
+            emitError(getSemanticLocation(property))
+                << "static random property has no valid shared rand_mode "
+                   "storage";
+            invalid = true;
+            return true;
+          }
+          storages.push_back(
+              static_cast<int64_t>(storage.getValue().getZExtValue()));
+        }
+      }
+      hasAdditionalModes |= !storages.empty() || !elementFields.empty();
+      compatible.push_back({candidate, static_cast<unsigned>(hierarchy.size()),
+                            std::move(storages), std::move(elementFields)});
+    }
+    if (hasAdditionalModes) {
+      llvm::sort(compatible,
+                 [&](const DynamicClass &lhs, const DynamicClass &rhs) {
+                   if (lhs.depth != rhs.depth)
+                     return lhs.depth > rhs.depth;
+                   return classSymbols.lookup(lhs.type).getValue() <
+                          classSymbols.lookup(rhs.type).getValue();
+                 });
+      SmallVector<Attribute> dispatch;
+      for (const DynamicClass &entry : compatible) {
+        StringAttr className = classSymbols.lookup(entry.type);
+        if (!className) {
+          emitError(getSemanticLocation(entry.type))
+              << "rand_mode dispatch class has no prepared symbol";
+          invalid = true;
+          return true;
+        }
+        FlatSymbolRefAttr classSymbol =
+            FlatSymbolRefAttr::get(context, className.getValue());
+        dispatch.push_back(sim::RandModeDispatchAttr::get(
+            context, classSymbol,
+            builder.getDenseI64ArrayAttr(entry.staticModeStorages),
+            builder.getArrayAttr(entry.elementFields)));
+      }
+      sim::set<sim::metadata::RandModeStaticDispatch>(
+          call, builder.getArrayAttr(dispatch));
+    }
+    return true;
+  }
+
+  Operation *propertyExpression = callChildren.front();
+  unsigned selectionCount = 0;
+  while (isa<semantic::SVElementSelectExpressionOp>(propertyExpression)) {
+    SmallVector<Operation *> operands = getChildren(propertyExpression);
+    if (operands.size() != 2)
+      return false;
+    propertyExpression = operands.front();
+    ++selectionCount;
+  }
+  SmallVector<int64_t> structurePath;
+  while (isa<semantic::SVMemberAccessExpressionOp>(propertyExpression)) {
+    auto operands = getChildren(propertyExpression);
+    auto type = operands.size() == 1
+                    ? operands.front()->getAttrOfType<TypeAttr>("semantic_type")
+                    : TypeAttr{};
+    auto structure =
+        type ? dyn_cast<semantic::SourceAggregateType>(type.getValue())
+             : semantic::SourceAggregateType{};
+    if (!structure || structure.getIsPacked() || structure.getIsUnion())
+      break;
+    auto ordinal =
+        propertyExpression->getAttrOfType<IntegerAttr>("field_ordinal");
+    if (!ordinal || ordinal.getValue().isNegative() ||
+        ordinal.getValue().getActiveBits() > 31) {
+      emitError(getSemanticLocation(call))
+          << "structure rand_mode member path is malformed";
+      invalid = true;
+      return true;
+    }
+    structurePath.insert(structurePath.begin(), ordinal.getInt());
+    propertyExpression = operands.front();
+  }
+  auto member =
+      dyn_cast<semantic::SVMemberAccessExpressionOp>(propertyExpression);
+  auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(propertyExpression);
+  auto reference = member || named
+                       ? propertyExpression->getAttrOfType<SymbolRefAttr>(
+                             "referenced_symbol")
+                       : SymbolRefAttr{};
+  auto symbol = reference ? semanticSymbols.find(reference.getLeafReference())
+                          : semanticSymbols.end();
+  auto property =
+      symbol != semanticSymbols.end()
+          ? dyn_cast<semantic::SVClassPropertySymbolOp>(symbol->second)
+          : semantic::SVClassPropertySymbolOp{};
+  if (!property)
+    return false;
+  if (property.getRandMode() == semantic::SVRandMode::None) {
+    emitError(getSemanticLocation(call))
+        << "rand_mode selects a variable that is not declared rand or randc";
+    invalid = true;
+    return true;
+  }
+
+  auto owner =
+      dyn_cast_or_null<semantic::SVClassTypeOp>(property->getParentOp());
+  if (!owner)
+    return false;
+  SmallVector<semantic::SVClassTypeOp> hierarchy;
+  if (failed(collectClassHierarchy(owner, hierarchy, "rand_mode"))) {
+    invalid = true;
+    return true;
+  }
+
+  unsigned propertyIndex = 0;
+  bool found = false;
+  for (semantic::SVClassTypeOp classType : hierarchy) {
+    for (Operation *classMember : getChildren(classType)) {
+      auto candidate = dyn_cast<semantic::SVClassPropertySymbolOp>(classMember);
+      if (!candidate || candidate.getRandMode() == semantic::SVRandMode::None)
+        continue;
+      if (candidate == property) {
+        found = true;
+        break;
+      }
+      ++propertyIndex;
+      if (auto members =
+              sim::get<sim::metadata::RandomStructMembers>(candidate))
+        propertyIndex += members.size();
+    }
+    if (found)
+      break;
+  }
+  if (!found || propertyIndex >= 64) {
+    emitError(getSemanticLocation(call))
+        << "property rand_mode exceeds the 64-property executable boundary";
+    invalid = true;
+    return true;
+  }
+  sim::mark<sim::metadata::RandMode>(call);
+  FailureOr<Type> propertyType = getNormalizedSemanticType(property);
+  FlatSymbolRefAttr selectedBitmap;
+  IntegerAttr selectedStorage;
+  if (auto members = sim::get<sim::metadata::RandomStructMembers>(property)) {
+    bool isStatic =
+        property.getLifetime() == semantic::SVVariableLifetime::Static;
+    uint64_t rootBit = uint64_t{1} << (isStatic ? 0 : propertyIndex);
+    uint64_t familyMask = 0;
+    uint64_t selectionMask = structurePath.empty() ? rootBit : 0;
+    SmallVector<Attribute> elementFields;
+    for (auto [index, member] :
+         llvm::enumerate(members.getAsRange<sim::RandomStructMemberAttr>())) {
+      uint64_t modeIndex = isStatic ? index + 1 : member.getModeIndex();
+      if (modeIndex >= 64) {
+        emitError(getSemanticLocation(call))
+            << "structure rand_mode exceeds its 64-bit mode inventory";
+        invalid = true;
+        return true;
+      }
+      uint64_t bit = uint64_t{1} << modeIndex;
+      familyMask |= bit;
+      ArrayRef<int64_t> path = member.getPath().asArrayRef();
+      if (structurePath.size() > path.size() ||
+          !llvm::equal(ArrayRef<int64_t>(structurePath),
+                       path.take_front(structurePath.size())))
+        continue;
+      selectionMask |= bit;
+      FlatSymbolRefAttr bitmap = member.getElementModeField();
+      IntegerAttr storage;
+      if (std::optional<uint64_t> elementStorage =
+              member.getElementModeStorage())
+        storage = builder.getI64IntegerAttr(*elementStorage);
+      Type type = member.getType();
+      if (path.size() == structurePath.size()) {
+        propertyType = type;
+        selectedBitmap = bitmap;
+        selectedStorage = storage;
+      }
+      if (!selectionCount)
+        if (auto layout = getFixedRandomArrayLayout(type);
+            layout && (bitmap || storage))
+          elementFields.push_back(sim::RandomElementModesAttr::get(
+              context, layout->elementCount, bitmap,
+              bitmap ? std::nullopt
+                     : std::optional<uint64_t>(
+                           storage.getValue().getZExtValue())));
+    }
+    FailureOr<Type> selectedType =
+        getNormalizedSemanticType(callChildren.front());
+    if ((!structurePath.empty() && !selectionMask) ||
+        (callChildren.size() == 1 && succeeded(selectedType) &&
+         isa<sim::UnpackedStructType, sim::UnpackedArrayType>(*selectedType))) {
+      emitError(getSemanticLocation(call))
+          << (!selectionMask
+                  ? "rand_mode selects a structure member that is not "
+                    "declared rand or randc"
+                  : "rand_mode() queries require a singular random member");
+      invalid = true;
+      return true;
+    }
+    sim::set<sim::metadata::RandModeStructDepth>(
+        call, builder.getI32IntegerAttr(structurePath.size()));
+    sim::set<sim::metadata::RandModeSelectionMask>(
+        call,
+        builder.getIntegerAttr(builder.getI64Type(), APInt(64, selectionMask)));
+    sim::set<sim::metadata::RandModeAncestorMask>(
+        call,
+        builder.getIntegerAttr(builder.getI64Type(),
+                               APInt(64, structurePath.empty() ? 0 : rootBit)));
+    sim::set<sim::metadata::RandModeFamilyMask>(
+        call,
+        builder.getIntegerAttr(builder.getI64Type(), APInt(64, familyMask)));
+    if (!elementFields.empty())
+      sim::set<sim::metadata::RandModeStructElementFields>(
+          call, builder.getArrayAttr(elementFields));
+  } else if (!structurePath.empty()) {
+    emitError(getSemanticLocation(call))
+        << "rand_mode structure has no qualified member inventory";
+    invalid = true;
+    return true;
+  }
+  auto arrayLayout = succeeded(propertyType)
+                         ? getFixedRandomArrayLayout(*propertyType)
+                         : std::nullopt;
+  if (arrayLayout) {
+    FailureOr<Type> selectedType =
+        getNormalizedSemanticType(callChildren.front());
+    if (callChildren.size() == 1 && succeeded(selectedType) &&
+        isa<sim::UnpackedArrayType>(*selectedType)) {
+      emitError(getSemanticLocation(call))
+          << "rand_mode() queries require a singular array element";
+      invalid = true;
+      return true;
+    }
+    auto bitmap = selectedBitmap
+                      ? selectedBitmap
+                      : sim::get<sim::metadata::RandomArrayModeField>(property);
+    auto storage =
+        selectedStorage
+            ? selectedStorage
+            : sim::get<sim::metadata::StaticRandomArrayModeStorage>(property);
+    if (!bitmap && !storage) {
+      emitError(getSemanticLocation(call))
+          << "array rand_mode has no element mode inventory";
+      invalid = true;
+      return true;
+    }
+    if (bitmap)
+      sim::set<sim::metadata::RandModeArrayField>(call, bitmap);
+    else
+      sim::set<sim::metadata::RandModeArrayStorage>(call, storage);
+    sim::set<sim::metadata::RandModeArrayType>(call,
+                                               TypeAttr::get(*propertyType));
+  } else if (selectionCount) {
+    emitError(getSemanticLocation(call))
+        << "selected rand_mode requires a fixed unpacked numeric array";
+    invalid = true;
+    return true;
+  }
+  if (property.getLifetime() == semantic::SVVariableLifetime::Static) {
+    auto storage = sim::get<sim::metadata::StaticRandomModeStorage>(property);
+    if (!storage || storage.getValue().isNegative() ||
+        storage.getValue().getActiveBits() > 63) {
+      emitError(getSemanticLocation(call))
+          << "static property rand_mode has no valid shared storage";
+      invalid = true;
+      return true;
+    }
+    sim::set<sim::metadata::RandModeStaticStorage>(call, storage);
+  } else {
+    sim::set<sim::metadata::RandModeProperty>(
+        call, builder.getI32IntegerAttr(propertyIndex));
+  }
+  return true;
+}
+
+// A class-wide constraint_mode call is a builtin method, while a named
+// constraint-block call is represented as a system call whose first child
+// is a member access. Freeze both forms and assign named blocks the same
+// base-first index used by the effective inherited constraint set.
+bool DesignPreparation::freezeConstraintModeContract(
+    semantic::SVCallExpressionOp call) {
+  if (call.getCalleeName() != "constraint_mode")
+    return false;
+  if (sim::has<sim::metadata::ConstraintMode>(call))
+    return true;
+
+  SmallVector<Operation *> callChildren = getChildren(call);
+  if (callChildren.empty())
+    return false;
+  if (!call.getIsSystemCall()) {
+    auto reference = call->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+    auto symbol = reference ? semanticSymbols.find(reference.getLeafReference())
+                            : semanticSymbols.end();
+    auto target = symbol != semanticSymbols.end()
+                      ? dyn_cast<semantic::SVSubroutineSymbolOp>(symbol->second)
+                      : semantic::SVSubroutineSymbolOp{};
+    if (!target || !target.getIsBuiltin().value_or(false) ||
+        target.getName().value_or("") != "constraint_mode" ||
+        !getOwningClass(target))
+      return false;
+    semantic::SVClassTypeOp owner = getOwningClass(target);
+    SmallVector<semantic::SVClassTypeOp> hierarchy;
+    if (failed(collectClassHierarchy(owner, hierarchy, "constraint_mode"))) {
+      invalid = true;
+      return true;
+    }
+    modeControlledClasses.insert(owner);
+    modeControlledAncestors.insert(hierarchy.begin(), hierarchy.end());
+    SmallVector<EffectiveConstraintGroup> groups;
+    collectEffectiveConstraints(hierarchy, groups);
+    if (groups.size() > 64) {
+      emitError(getSemanticLocation(call))
+          << "constraint_mode exceeds the 64-block executable boundary";
+      invalid = true;
+      return true;
+    }
+    FailureOr<SmallVector<int64_t>> staticStorages =
+        collectStaticConstraintStorages(groups, getSemanticLocation(call));
+    if (failed(staticStorages)) {
+      invalid = true;
+      return true;
+    }
+    sim::mark<sim::metadata::ConstraintMode>(call);
+    sim::set<sim::metadata::ConstraintModeStaticStorages>(
+        call, builder.getDenseI64ArrayAttr(*staticStorages));
+    return true;
+  }
+
+  // IEEE 1800-2017 18.9: the receiver names a constraint block, which a
+  // method of the owning class may name on its own. The frontend spells the
+  // qualified form as a member access and the implicit-`this` form as a
+  // direct reference to the block symbol; both identify the same block.
+  auto member =
+      dyn_cast<semantic::SVMemberAccessExpressionOp>(callChildren.front());
+  auto implicitReceiver =
+      dyn_cast<semantic::SVArbitrarySymbolExpressionOp>(callChildren.front());
+  auto reference =
+      member ? member->getAttrOfType<SymbolRefAttr>("referenced_symbol")
+      : implicitReceiver
+          ? implicitReceiver->getAttrOfType<SymbolRefAttr>("referenced_symbol")
+          : SymbolRefAttr{};
+  auto symbol = reference ? semanticSymbols.find(reference.getLeafReference())
+                          : semanticSymbols.end();
+  auto constraint =
+      symbol != semanticSymbols.end()
+          ? dyn_cast<semantic::SVConstraintBlockSymbolOp>(symbol->second)
+          : semantic::SVConstraintBlockSymbolOp{};
+  auto owner =
+      constraint
+          ? dyn_cast_or_null<semantic::SVClassTypeOp>(constraint->getParentOp())
+          : semantic::SVClassTypeOp{};
+  if (!constraint || !owner)
+    return false;
+
+  SmallVector<semantic::SVClassTypeOp> hierarchy;
+  if (failed(collectClassHierarchy(owner, hierarchy, "constraint_mode"))) {
+    invalid = true;
+    return true;
+  }
+  SmallVector<EffectiveConstraintGroup> groups;
+  collectEffectiveConstraints(hierarchy, groups);
+  if (groups.size() > 64) {
+    emitError(getSemanticLocation(call))
+        << "constraint_mode exceeds the 64-block executable boundary";
+    invalid = true;
+    return true;
+  }
+
+  std::optional<StringRef> targetName = constraint.getName();
+  if (targetName)
+    modeControlledBlockNames.insert(*targetName);
+  std::optional<unsigned> constraintIndex;
+  for (auto [index, group] : llvm::enumerate(groups)) {
+    bool matches = llvm::is_contained(group, constraint);
+    if (!matches && targetName && !group.empty())
+      matches = group.front().getName() == targetName;
+    if (matches) {
+      constraintIndex = index;
+      break;
+    }
+  }
+  if (!constraintIndex) {
+    emitError(getSemanticLocation(call))
+        << "constraint_mode cannot resolve its effective constraint block";
+    invalid = true;
+    return true;
+  }
+  sim::mark<sim::metadata::ConstraintMode>(call);
+  sim::set<sim::metadata::ConstraintModeBlock>(
+      call, builder.getI32IntegerAttr(*constraintIndex));
+  FailureOr<SmallVector<int64_t>> staticStorages =
+      collectStaticConstraintStorages(groups, getSemanticLocation(call));
+  if (failed(staticStorages)) {
+    invalid = true;
+    return true;
+  }
+  if ((*staticStorages)[*constraintIndex] >= 0)
+    sim::set<sim::metadata::ConstraintModeStaticStorage>(
+        call, builder.getI64IntegerAttr((*staticStorages)[*constraintIndex]));
+  return true;
+}
+
+bool DesignPreparation::freezeObjectRandomDispatch(
+    semantic::SVCallExpressionOp call) {
+  StringRef name = call.getCalleeName();
+  if (name != "get_randstate" && name != "set_randstate" && name != "srandom")
+    return false;
+  if (sim::has<sim::metadata::ObjectRandomDispatchClasses>(call))
+    return true;
+  SmallVector<Operation *> children = getChildren(call);
+  if (children.empty())
+    return false;
+  auto typeAttr = children.front()->getAttrOfType<TypeAttr>("semantic_type");
+  auto receiverType =
+      typeAttr ? dyn_cast<semantic::ClassHandleType>(typeAttr.getValue())
+               : semantic::ClassHandleType{};
+  if (!receiverType)
+    return false;
+  auto foundClass =
+      semanticClasses.find(receiverType.getClassName().getLeafReference());
+  if (foundClass == semanticClasses.end() ||
+      !foundClass->second.getIsInterface())
+    return false;
+
+  FailureOr<SmallVector<CompatibleConcreteClass>> compatible =
+      getCompatibleConcreteClasses(foundClass->second,
+                                   "object random-stream dispatch");
+  if (failed(compatible)) {
+    invalid = true;
+    return true;
+  }
+  llvm::sort(*compatible, [&](const CompatibleConcreteClass &lhs,
+                              const CompatibleConcreteClass &rhs) {
+    if (lhs.depth != rhs.depth)
+      return lhs.depth > rhs.depth;
+    return classSymbols.lookup(lhs.classType).getValue() <
+           classSymbols.lookup(rhs.classType).getValue();
+  });
+  SmallVector<Attribute> classes;
+  for (const CompatibleConcreteClass &entry : *compatible)
+    classes.push_back(FlatSymbolRefAttr::get(
+        context, classSymbols.lookup(entry.classType).getValue()));
+  sim::set<sim::metadata::ObjectRandomDispatchClasses>(
+      call, builder.getArrayAttr(classes));
+  return true;
+}
+
+} // namespace talos::simlowering

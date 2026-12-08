@@ -559,6 +559,14 @@ LogicalResult rewriteBuiltinBaseClasses(ModuleOp module) {
   return success();
 }
 
+semantic::SVClassTypeOp getOwningClass(Operation *member) {
+  for (Operation *parent = member ? member->getParentOp() : nullptr; parent;
+       parent = parent->getParentOp())
+    if (auto classType = dyn_cast<semantic::SVClassTypeOp>(parent))
+      return classType;
+  return {};
+}
+
 semantic::SVSubroutineSymbolOp getClassMethod(Operation *member) {
   if (auto method = dyn_cast<semantic::SVSubroutineSymbolOp>(member))
     return method;

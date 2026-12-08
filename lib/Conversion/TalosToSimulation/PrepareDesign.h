@@ -123,6 +123,16 @@ private:
     mlir::SmallVector<RandomDomainPattern> patterns;
   };
 
+  // The phases of run(), in order. A phase that fails calls
+  // signalPassFailure() and returns; run() then stops.
+
+  /// Reads the frontend's frozen enum domains, then freezes randomization into
+  /// each call before the semantic class and constraint declarations are
+  /// erased: the enclosing `this` of unqualified class builtins, rand_mode and
+  /// constraint_mode contracts, object RNG dispatch and the randomize()
+  /// contracts, and static property selections.
+  void freezeRandomization();
+
   /// Records that the pass fails. The pass reports it after run() returns.
   void signalPassFailure() { passFailed = true; }
   /// The field of an unpacked structure type with the given index, or null.
@@ -360,6 +370,12 @@ private:
   mlir::OpBuilder rootBuilder = mlir::OpBuilder(context);
   mlir::Value simContext;
 };
+
+// Helpers shared by the phase files, defined in Prepare.cpp.
+
+/// The first operation of the first block of `operation`'s first region, or
+/// null.
+mlir::Operation *getFirstChild(mlir::Operation *operation);
 
 } // namespace talos::simlowering
 

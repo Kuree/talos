@@ -53,6 +53,9 @@ struct PreparedScopeDeclarations {
   uint64_t lookupInitializationRandomScope(mlir::Operation *operation) const;
 };
 
+/// The innermost class that encloses `member`, or null.
+ir::SVClassTypeOp getOwningClass(mlir::Operation *member);
+
 /// Return the executable method behind either a direct method or prototype.
 ir::SVSubroutineSymbolOp getClassMethod(mlir::Operation *member);
 

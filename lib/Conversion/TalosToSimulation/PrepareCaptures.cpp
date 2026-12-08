@@ -145,14 +145,6 @@ markForeachIteratorObserverCapture(Operation *use, Operation *iterator,
   return false;
 }
 
-static semantic::SVClassTypeOp getOwningClass(Operation *member) {
-  for (Operation *parent = member ? member->getParentOp() : nullptr; parent;
-       parent = parent->getParentOp())
-    if (auto classType = dyn_cast<semantic::SVClassTypeOp>(parent))
-      return classType;
-  return {};
-}
-
 static semantic::SVSubroutineSymbolOp getOwningSubroutine(Operation *nested) {
   for (Operation *parent = nested ? nested->getParentOp() : nullptr; parent;
        parent = parent->getParentOp())
