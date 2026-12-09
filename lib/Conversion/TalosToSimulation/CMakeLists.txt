@@ -9,6 +9,11 @@ add_mlir_library(TalosToSimulation
   LowerUnitCalls.cpp
   LowerUnitConditionals.cpp
   LowerUnitConcurrent.cpp
+  LowerUnitConcurrentAttempts.cpp
+  LowerUnitConcurrentBranching.cpp
+  LowerUnitConcurrentMonitors.cpp
+  LowerUnitConcurrentPersistent.cpp
+  LowerUnitConcurrentProcedural.cpp
   PropertyAutomaton.cpp
   LowerUnitContainers.cpp
   LowerUnitControlFlow.cpp
