@@ -891,7 +891,10 @@ void refreshCallbackIngress(VPIState *state) {
 // scratch state.
 // The indirection lets context destruction on another thread atomically revoke
 // the simulation thread's binding before freeing the context-owned state.
-thread_local std::shared_ptr<VPIActiveSlot> activeSlot;
+// activeSlotOwner keeps the thread's slot alive; readers use the plain pointer,
+// which, unlike a thread_local with a destructor, needs no initialization check.
+thread_local std::shared_ptr<VPIActiveSlot> activeSlotOwner;
+thread_local VPIActiveSlot *activeSlot = nullptr;
 // Compatibility extension (docs/vpi.md): cocotb's bridge runs Python on
 // another thread while the simulation thread waits inside a VPI callback, and
 // that thread calls VPI. A thread with no simulation of its own acts, for the
@@ -12471,8 +12474,9 @@ talos_rt_v1_vpi_startup(talos_rt_context *context, const char *const *modules,
       boundState())
     return TALOS_RT_INVALID_ARGUMENT;
   if (!activeSlot) {
-    TALOS_RT_TRY { activeSlot = std::make_shared<VPIActiveSlot>(); }
+    TALOS_RT_TRY { activeSlotOwner = std::make_shared<VPIActiveSlot>(); }
     TALOS_RT_CATCH_ALL { return TALOS_RT_OUT_OF_MEMORY; }
+    activeSlot = activeSlotOwner.get();
   }
   if (!context->execution ||
       (context->execution->flags & TALOS_RT_EXECUTION_VPI_READ) == 0)
@@ -12481,7 +12485,7 @@ talos_rt_v1_vpi_startup(talos_rt_context *context, const char *const *modules,
   TALOS_RT_TRY { state = std::make_unique<VPIState>(); }
   TALOS_RT_CATCH_ALL { return TALOS_RT_OUT_OF_MEMORY; }
   state->context = context;
-  state->ownerSlot = activeSlot;
+  state->ownerSlot = activeSlotOwner;
   state->simulationThread = TalosContextMutex::threadTag();
   state->announceInteractiveScope = announceInteractiveScope;
   activeSlot->state.store(state.get(), std::memory_order_release);
