@@ -1938,8 +1938,30 @@ static FailureOr<FSMPragmaFile> parseFSMPragmas(ModuleOp module,
   return result;
 }
 
-void TalosSimPrepareCoveragePass::runOnOperation() {
-  ModuleOp module = getOperation();
+namespace {
+/// The work of talos-sim-prepare-coverage on one module: inventories its
+/// coverage obligations and emits the native schema. The pass builds one and
+/// runs it.
+class CoveragePreparation {
+public:
+  explicit CoveragePreparation(ModuleOp module) : module(module) {}
+
+  void run();
+
+  /// Whether run() reported an error.
+  bool hasFailed() const { return passFailed; }
+
+private:
+  /// Records that the pass fails. The pass reports it after run() returns.
+  void signalPassFailure() { passFailed = true; }
+  MLIRContext &getContext() { return *module.getContext(); }
+
+  ModuleOp module;
+  bool passFailed = false;
+};
+} // namespace
+
+void CoveragePreparation::run() {
   simlowering::SemanticTypeIndex semanticTypes(module);
   simlowering::ScopedSemanticTypeIndex semanticTypeScope(semanticTypes);
   bool hasExecutableCovergroups = false;
@@ -6104,6 +6126,13 @@ void TalosSimPrepareCoveragePass::runOnOperation() {
           &getContext(),
           ArrayRef<int8_t>(reinterpret_cast<const int8_t *>(encoded.data()),
                            encoded.size())));
+}
+
+void TalosSimPrepareCoveragePass::runOnOperation() {
+  CoveragePreparation preparation(getOperation());
+  preparation.run();
+  if (preparation.hasFailed())
+    signalPassFailure();
 }
 
 } // namespace talos
