@@ -1268,6 +1268,10 @@ FailureOr<PreparedClassDeclarations> materializeClassDeclarations(
     TypeAttr baseAttr = cov::get<cov::BaseGroup>(derived);
     if (!baseAttr)
       continue;
+    // A pruned group's handle gets no field, so it inherits no storage. Its
+    // bases are pruned too: a live base keeps the groups extending it live.
+    if (unusedEmbeddedCovergroupTypes.contains(derived.getSemanticType()))
+      continue;
     auto baseHandle =
         dyn_cast<semantic::CovergroupHandleType>(baseAttr.getValue());
     auto base = baseHandle

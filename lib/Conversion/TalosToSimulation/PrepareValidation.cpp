@@ -702,12 +702,15 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
   if (pruneUnusedCoverage) {
     llvm::DenseSet<Type> candidates;
     llvm::DenseMap<Type, SmallVector<Type>> derivedGroups;
+    llvm::DenseMap<Type, Type> baseGroups;
     result.root->walk([&](semantic::SVCovergroupTypeOp covergroup) {
       if (isa<semantic::SVClassTypeOp>(covergroup->getParentOp())) {
         candidates.insert(covergroup.getSemanticType());
-        if (auto base = covergroup.getBaseGroupAttr())
+        if (auto base = covergroup.getBaseGroupAttr()) {
           derivedGroups[base.getValue()].push_back(
               covergroup.getSemanticType());
+          baseGroups[covergroup.getSemanticType()] = base.getValue();
+        }
         covergroup->walk([&](Operation *nested) {
           embeddedCoverageOwnerByOperation.try_emplace(
               nested, covergroup.getSemanticType());
@@ -744,12 +747,19 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
     });
 
     // IEEE 1800-2023 19.4.1: a derived embedded covergroup replaces the
-    // instance of its base, so every group extending a live one is live.
+    // instance of its base, so every group extending a live one is live. The
+    // replacing instance is held by the base's handle, so the base of a live
+    // group is live too.
     SmallVector<Type> worklist(live.begin(), live.end());
-    while (!worklist.empty())
-      for (Type derived : derivedGroups.lookup(worklist.pop_back_val()))
+    while (!worklist.empty()) {
+      Type group = worklist.pop_back_val();
+      for (Type derived : derivedGroups.lookup(group))
         if (live.insert(derived).second)
           worklist.push_back(derived);
+      if (Type base = baseGroups.lookup(group))
+        if (live.insert(base).second)
+          worklist.push_back(base);
+    }
     if (!preserveAll)
       for (Type candidate : candidates)
         if (!live.contains(candidate))
