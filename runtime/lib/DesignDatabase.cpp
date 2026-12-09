@@ -6361,6 +6361,208 @@ public:
 
 private:
   const Database &database;
+
+  // Object sets, maps and counts that several sections fill and check.
+  static constexpr uint32_t parameterSourceFlags =
+      TALOS_RT_DESIGN_CAP_UNRESOLVED_TYPE_PARAMETER |
+      TALOS_RT_DESIGN_CAP_UNRESOLVED_VALUE_PARAMETER |
+      TALOS_RT_DESIGN_CAP_UNAVAILABLE_PARAMETER_DEFAULT;
+  std::unordered_set<uint64_t> unprovenPrimitiveWrites;
+  std::unordered_set<uint32_t> sourceClassProperties;
+  std::unordered_set<uint32_t> frameLocals, automaticFrameLocals;
+  std::unordered_map<uint32_t, uint32_t> frameLocalOwners;
+  std::unordered_set<uint32_t> frameLocalForward, frameLocalReverse;
+  std::unordered_map<uint32_t, std::string_view> fixedNames;
+  std::unordered_map<uint32_t, uint32_t> sourceClassPropertyOwners;
+  std::unordered_map<uint32_t, uint32_t> sourceClassPropertyScopes;
+  std::unordered_set<uint32_t> unresolvedTypeParameters;
+  std::unordered_set<uint32_t> unresolvedTypeAliases, namedUnresolvedAliases;
+  std::unordered_map<uint32_t, uint32_t> unresolvedAliasOwners,
+      unresolvedAliasScopes, unresolvedAliasTargets;
+  std::unordered_set<uint32_t> unresolvedValueParameters;
+  std::unordered_set<uint32_t> primitiveTerminals;
+  std::unordered_map<uint32_t, uint32_t> terminalDirections, primitiveTypes;
+  std::unordered_map<uint32_t, uint32_t> terminalOwners, terminalPrimitives;
+  std::unordered_set<uint32_t> foreachNulls, foreachNullProperties;
+  std::unordered_set<uint32_t> sourceExpressionObjects;
+  std::unordered_map<uint32_t, uint16_t> sourceExpressionOperators;
+  std::unordered_set<uint32_t> sourceExpressionConstants;
+  std::unordered_set<uint32_t> namedParameters;
+  std::unordered_set<uint32_t> unavailableParameterDefaults;
+  uint64_t assertionOccurrenceCount = 0, propertyInstanceCount = 0;
+  bool hasGeneratedInstanceScopes = false;
+
+  // Function returns and compilation units, from the fixed properties.
+  std::unordered_set<uint32_t> voidFunctions;
+  std::unordered_map<uint32_t, uint32_t> functionReturns;
+  std::unordered_map<uint32_t, bool> compilationUnits;
+
+  // Static objects with a semantic root binding, and the semantic walks' work
+  // item.
+  std::vector<bool> staticObjectSemanticRoots;
+  struct SemanticWorkItem {
+    uint32_t index;
+    bool finish;
+  };
+
+  // Canonical class types and their semantic bindings.
+  std::unordered_map<uint32_t, uint32_t> canonicalClassRoots;
+  std::unordered_map<uint64_t, uint32_t> canonicalClassTypes;
+  std::unordered_set<uint32_t> canonicalClassRootBindings;
+  std::unordered_map<uint32_t, uint32_t> semanticClassTargets;
+
+  // Canonical builtin type objects.
+  std::unordered_set<uint32_t> canonicalBuiltinObjects;
+
+  // Frame local names by owner.
+  std::unordered_map<uint32_t, std::unordered_set<std::string_view>> localNames;
+
+  // Bound events and modport parents.
+  std::unordered_set<uint32_t> boundEvents;
+  std::unordered_set<uint64_t> modportParents;
+
+  // Event array storage.
+  std::unordered_map<uint32_t, uint64_t> eventArrayStorage;
+  std::unordered_set<uint64_t> eventBackingStorage;
+
+  // Bound class fields, their storage and parents.
+  std::unordered_set<uint32_t> boundClassFields;
+  std::unordered_set<uint64_t> classBackingStorage;
+  std::unordered_set<uint64_t> classMemberParents;
+
+  // Lexical variable storage, owners and scopes.
+  std::unordered_set<uint32_t> lexicalVariableStorage;
+  std::unordered_map<uint32_t, uint32_t> lexicalVariableOwners,
+      lexicalVariableScopes;
+
+  // Referenced frozen values and frozen enum constants.
+  std::vector<uint8_t> frozenValueReferenced;
+  std::unordered_set<uint32_t> frozenEnumConstants;
+
+  // Statement parent states and site masks.
+  std::vector<uint8_t> parentState;
+  std::vector<uint8_t> siteMasks;
+
+  // Call objects, match-item and operand calls, call owners and scopes.
+  std::unordered_set<uint32_t> callObjects;
+  std::unordered_set<uint32_t> unclaimedMatchCalls;
+  std::unordered_set<uint32_t> operandCalls;
+  std::unordered_map<uint32_t, uint32_t> callOwners;
+  std::unordered_set<uint32_t> callScopes;
+
+  // Clocking IO and attribute counts, paths, timing checks and specparams.
+  uint32_t clockingIOCount = 0;
+  uint32_t attributeCount = 0;
+  struct PathProof {
+    bool inventory = false, instance = false, module = false;
+    uint32_t inputs = 0, outputs = 0, data = 0, edge = UINT32_MAX;
+  };
+  struct PathTermProof {
+    uint32_t owner = UINT32_MAX, reverse = UINT32_MAX;
+    uint64_t net = 0;
+  };
+  std::unordered_map<uint32_t, PathProof> modulePaths;
+  std::unordered_map<uint32_t, PathTermProof> pathTerms;
+  struct TimingCheckProof {
+    uint32_t reference = UINT32_MAX;
+    uint32_t data = UINT32_MAX;
+    bool inventory = false;
+    bool module = false;
+  };
+  struct TimingTermProof {
+    uint64_t signal = 0;
+    uint32_t check = UINT32_MAX;
+    uint32_t reverse = UINT32_MAX;
+  };
+  std::unordered_map<uint32_t, TimingCheckProof> timingChecks;
+  std::unordered_map<uint32_t, TimingTermProof> timingTerms;
+  std::unordered_map<uint32_t, uint8_t> specparams;
+
+  // Bound definitions, shared member inventories, the parameter value count.
+  std::vector<bool> boundDefinitions;
+  std::unordered_set<uint64_t> sharedMemberInventories;
+  uint32_t nextParameterValue = 0;
+
+  // Uses and proofs from the expressions, checked against the relations.
+  std::vector<std::pair<uint64_t, uint64_t>> assertionLexicalUses;
+  std::vector<std::pair<uint64_t, uint32_t>> lexicalCallScopes;
+  std::unordered_map<uint32_t, uint64_t> specifyTermSignals;
+  std::vector<std::pair<uint32_t, uint32_t>> letFormalProofs;
+  std::unordered_map<uint32_t, unsigned> primitiveDelayArities;
+
+  // Inverse port connection keys.
+  std::unordered_set<uint64_t> inverseConnectionKeys;
+
+  // Proofs from the relation table, checked after it.
+  struct IncomingRelation {
+    uint8_t modeMask = 0;
+    uint8_t sourceTable = 0;
+    uint32_t sourceIndex = 0;
+    uint16_t sourceKind = 0;
+    uint16_t selector = 0;
+    uint32_t ordinal = 0;
+  };
+  std::vector<IncomingRelation> incomingRelations;
+  bool haveStatementContainment = false;
+  struct PackageAssertionOwner {
+    std::optional<uint32_t> inventory;
+    std::optional<uint32_t> reverse;
+  };
+  std::unordered_map<uint32_t, PackageAssertionOwner> packageAssertionOwners;
+  std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> letFormalOwners;
+  std::unordered_map<uint64_t, uint64_t> assertionLexicalParents;
+  std::unordered_map<uint64_t, uint32_t> assertionDeclarationScopes;
+  std::unordered_set<uint64_t> staticLexicalChildren;
+  // Marked net records can have a lexical owner (true) or, for an
+  // interconnect declared directly in an instance, its scope owner (false).
+  std::unordered_map<uint32_t, bool> lexicalNetDeclarations;
+  struct PackageNetOwner {
+    uint32_t inventory = UINT32_MAX;
+    uint32_t reverse = UINT32_MAX;
+    uint8_t selectors = 0;
+    bool interconnect = false;
+  };
+  std::unordered_map<uint32_t, PackageNetOwner> packageNetOwners;
+  struct PackageNettypeOwner {
+    uint32_t inventory = UINT32_MAX;
+    uint32_t reverse = UINT32_MAX;
+  };
+  std::unordered_map<uint32_t, PackageNettypeOwner> packageNettypeOwners;
+  // The two low bits record the typed inventory and internal-scope edges.
+  // Array members use the same proof slot once their index entry is checked.
+  static constexpr uint8_t instanceInventory = 1, internalScope = 2;
+  static constexpr uint8_t instanceProof = instanceInventory | internalScope;
+  std::vector<uint64_t> generatedInstanceProofs;
+  std::vector<bool> generatedInstanceArrays;
+  std::unordered_set<uint64_t> staticLexicalParents;
+  std::unordered_set<uint64_t> canonicalMethodObjects;
+  std::unordered_set<uint64_t> statementTypedefObjects;
+  std::unordered_set<uint64_t> multipleTypedefOwners;
+  std::unordered_map<uint32_t, uint32_t> frozenEnumOwners;
+  std::unordered_map<uint32_t, std::vector<uint32_t>> frozenEnumInventories;
+  std::unordered_map<uint32_t, uint32_t> enumAliasTargets;
+  std::unordered_set<uint32_t> importTargets, importedEnumConstants;
+  std::unordered_map<uint32_t, std::unordered_set<uint32_t>>
+      namedPackageImports;
+  std::unordered_map<uint32_t, uint64_t> unresolvedParameterParents;
+  std::unordered_map<uint32_t, uint32_t> foreachNullOwners;
+  std::unordered_map<uint32_t, uint32_t> foreachCollections, foreachSlotCounts;
+  std::unordered_map<uint32_t, uint32_t> expressionParents;
+  std::unordered_map<uint32_t, uint32_t> expressionOperandCounts;
+  std::unordered_map<uint32_t, uint32_t> attributeOwners;
+  std::unordered_set<uint32_t> explicitClassAssignments;
+  std::unordered_map<uint32_t, uint32_t> actualScopes, lexicalClassScopes;
+  std::vector<std::pair<uint32_t, uint32_t>> expressionReferences;
+  std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>>
+      parameterPositions;
+  std::vector<uint32_t> firstStaticSuccessor;
+  std::vector<uint32_t> staticSuccessorCount;
+  std::vector<uint32_t> staticSuccessors;
+  std::vector<bool> reachableStatic;
+
+  // Names and objects that the name index covers.
+  std::vector<bool> indexedObjects;
+  std::unordered_map<uint64_t, uint64_t> indexedNames;
 };
 
 bool DatabaseValidator::run() {
@@ -6386,11 +6588,6 @@ bool DatabaseValidator::run() {
   std::array<std::unordered_set<uint64_t>,
              TALOS_RT_DESIGN_RECORD_STATIC_OBJECT + 1>
       stableIDs;
-  constexpr uint32_t parameterSourceFlags =
-      TALOS_RT_DESIGN_CAP_UNRESOLVED_TYPE_PARAMETER |
-      TALOS_RT_DESIGN_CAP_UNRESOLVED_VALUE_PARAMETER |
-      TALOS_RT_DESIGN_CAP_UNAVAILABLE_PARAMETER_DEFAULT;
-  std::unordered_set<uint64_t> unprovenPrimitiveWrites;
   auto validParameterSourceFlags = [](uint32_t kind, uint32_t caps) {
     using Kind = talos::reflection::VPIObjectKind;
     if ((caps & TALOS_RT_DESIGN_CAP_UNRESOLVED_TYPE_PARAMETER) != 0 &&
@@ -6410,33 +6607,10 @@ bool DatabaseValidator::run() {
     return kind == static_cast<uint32_t>(Kind::Constant) ||
            kind == static_cast<uint32_t>(Kind::Operation);
   };
-  std::unordered_set<uint32_t> sourceClassProperties;
-  std::unordered_set<uint32_t> frameLocals, automaticFrameLocals;
-  std::unordered_map<uint32_t, uint32_t> frameLocalOwners;
-  std::unordered_set<uint32_t> frameLocalForward, frameLocalReverse;
-  std::unordered_map<uint32_t, std::string_view> fixedNames;
-  std::unordered_map<uint32_t, uint32_t> sourceClassPropertyOwners;
-  std::unordered_map<uint32_t, uint32_t> sourceClassPropertyScopes;
-  std::unordered_set<uint32_t> unresolvedTypeParameters;
-  std::unordered_set<uint32_t> unresolvedTypeAliases, namedUnresolvedAliases;
-  std::unordered_map<uint32_t, uint32_t> unresolvedAliasOwners,
-      unresolvedAliasScopes, unresolvedAliasTargets;
-  std::unordered_set<uint32_t> unresolvedValueParameters;
-  std::unordered_set<uint32_t> primitiveTerminals;
-  std::unordered_map<uint32_t, uint32_t> terminalDirections, primitiveTypes;
-  std::unordered_map<uint32_t, uint32_t> terminalOwners, terminalPrimitives;
-  std::unordered_set<uint32_t> foreachNulls, foreachNullProperties;
-  std::unordered_set<uint32_t> sourceExpressionObjects;
-  std::unordered_map<uint32_t, uint16_t> sourceExpressionOperators;
-  std::unordered_set<uint32_t> sourceExpressionConstants;
-  std::unordered_set<uint32_t> namedParameters;
-  std::unordered_set<uint32_t> unavailableParameterDefaults;
   // parseHeader has checked the record tables and their extents. Track
   // validated record ordinals directly, with no allocation per declaration.
   std::vector<bool> reached(database.scopeCount + database.objectCount);
   uint64_t reachedCount = 0;
-  uint64_t assertionOccurrenceCount = 0, propertyInstanceCount = 0;
-  bool hasGeneratedInstanceScopes = false;
   std::vector<uint64_t> pending{database.root};
   while (!pending.empty()) {
     uint64_t offset = pending.back();
@@ -6727,9 +6901,6 @@ bool DatabaseValidator::run() {
   // Fixed properties are a sparse, globally sorted map.  Validate against the
   // generated exact-kind catalog once when publishing the immutable image so
   // every VPI query can use a zero-allocation binary search.
-  std::unordered_set<uint32_t> voidFunctions;
-  std::unordered_map<uint32_t, uint32_t> functionReturns;
-  std::unordered_map<uint32_t, bool> compilationUnits;
   bool havePreviousFixedProperty = false;
   uint32_t previousFixedSource = 0;
   uint16_t previousFixedSelector = 0;
@@ -7341,8 +7512,8 @@ bool DatabaseValidator::run() {
 
   uint32_t previousSemanticRootSource = 0;
   std::vector<bool> objectSemanticRoots(database.objectCount, false);
-  std::vector<bool> staticObjectSemanticRoots(database.staticObjectCount,
-                                              false);
+  staticObjectSemanticRoots =
+      std::vector<bool>(database.staticObjectCount, false);
   for (uint64_t index = 0; index != database.semanticRootBindingCount;
        ++index) {
     const uint8_t *binding = database.data + database.semanticRootBindings +
@@ -7795,10 +7966,6 @@ bool DatabaseValidator::run() {
     if ((caps & TALOS_RT_DESIGN_CAP_UNAVAILABLE_PARAMETER_DEFAULT) != 0)
       unavailableParameterDefaults.insert(packed);
   }
-  struct SemanticWorkItem {
-    uint32_t index;
-    bool finish;
-  };
   auto expectedPublicKind = [](uint32_t kind, uint32_t flags,
                                uint32_t elementKind) -> uint32_t {
     using VPIKind = talos::reflection::VPIObjectKind;
@@ -8035,8 +8202,6 @@ bool DatabaseValidator::run() {
   // Runtime classes and builtins have canonical typespec identities. Only
   // user classes need a runtime class-ID binding; builtins bind their exact
   // semantic specialization directly. Aliases retain their lexical spelling.
-  std::unordered_map<uint32_t, uint32_t> canonicalClassRoots;
-  std::unordered_map<uint64_t, uint32_t> canonicalClassTypes;
   uint64_t previousClassID = 0;
   for (uint64_t index = 0; index != database.classTypeBindingCount; ++index) {
     talos::reflection::ClassTypeBindingView binding(
@@ -8063,8 +8228,6 @@ bool DatabaseValidator::run() {
     previousClassID = classID;
     canonicalClassTypes.emplace(classID, packed);
   }
-  std::unordered_set<uint32_t> canonicalClassRootBindings;
-  std::unordered_map<uint32_t, uint32_t> semanticClassTargets;
   auto semanticRecord = [&](uint32_t index) {
     return database.data + database.semanticTypes +
            uint64_t{index} * kSemanticTypeSize;
@@ -8191,7 +8354,6 @@ bool DatabaseValidator::run() {
     return true;
   };
   std::unordered_map<uint32_t, uint32_t> canonicalBuiltinTypes;
-  std::unordered_set<uint32_t> canonicalBuiltinObjects;
   std::unordered_set<uint32_t> canonicalBuiltinChildren;
   for (const auto &[target, root] : canonicalClassRoots) {
     if (!isBuiltinClassKind(read32(semanticRecord(root)) & UINT32_C(0xff)))
@@ -8257,7 +8419,6 @@ bool DatabaseValidator::run() {
     }
   }
   std::unordered_map<uint32_t, std::unordered_set<uint32_t>> localOrdinals;
-  std::unordered_map<uint32_t, std::unordered_set<std::string_view>> localNames;
   uint64_t previousLocalID = 0;
   for (uint64_t index = 0; index != database.frameLocalBindingCount; ++index) {
     talos::reflection::FrameLocalBindingView binding(
@@ -8654,7 +8815,6 @@ bool DatabaseValidator::run() {
     if (!valueLayouts.count(ownerKey(LayoutOwnerKind::ReflectedObject, local)))
       return false;
 
-  std::unordered_set<uint32_t> boundEvents;
   uint32_t previousEvent = 0;
   for (uint64_t index = 0; index != database.eventBindingCount; ++index) {
     talos::reflection::EventBindingView binding(
@@ -8678,7 +8838,6 @@ bool DatabaseValidator::run() {
   }
 
   std::unordered_set<uint32_t> boundModports;
-  std::unordered_set<uint64_t> modportParents;
   std::unordered_map<uint32_t, std::unordered_set<std::string_view>>
       modportNames;
   uint32_t previousModport = 0;
@@ -8737,8 +8896,6 @@ bool DatabaseValidator::run() {
   // The lexical array owns the public identity; a checked binding keeps its
   // executable cells private. Physical and semantic dimensions are checked
   // against the relation-index shape below, after that inventory is validated.
-  std::unordered_map<uint32_t, uint64_t> eventArrayStorage;
-  std::unordered_set<uint64_t> eventBackingStorage;
   uint32_t previousEventArray = 0;
   for (uint64_t index = 0; index != database.eventArrayStorageBindingCount;
        ++index) {
@@ -8775,9 +8932,6 @@ bool DatabaseValidator::run() {
     previousEventArray = array;
   }
 
-  std::unordered_set<uint32_t> boundClassFields;
-  std::unordered_set<uint64_t> classBackingStorage;
-  std::unordered_set<uint64_t> classMemberParents;
   uint32_t previousMember = 0;
   for (uint64_t index = 0; index != database.classMemberBindingCount; ++index) {
     talos::reflection::ClassMemberBindingView binding(
@@ -8863,9 +9017,6 @@ bool DatabaseValidator::run() {
   }
   // Variables with lexical owners retain their storage
   // identity. Both directions of their lexical ownership must agree.
-  std::unordered_set<uint32_t> lexicalVariableStorage;
-  std::unordered_map<uint32_t, uint32_t> lexicalVariableOwners,
-      lexicalVariableScopes;
   for (uint32_t index = 0; index != database.objectCount; ++index) {
     uint64_t offset = database.objects + uint64_t{index} * kObjectSize;
     const uint8_t *object = database.data + offset;
@@ -8914,7 +9065,7 @@ bool DatabaseValidator::run() {
 
   // Validate the hash-consed immutable value pool once. Query-time lookup is
   // then one binary search over sparse source bindings and one indexed load.
-  std::vector<uint8_t> frozenValueReferenced(database.frozenValueCount, 0);
+  frozenValueReferenced = std::vector<uint8_t>(database.frozenValueCount, 0);
   std::unordered_map<uint64_t, std::vector<uint32_t>> frozenValueKeys;
   uint64_t nextFrozenPayload = 0;
   for (uint64_t index = 0; index != database.frozenValueCount; ++index) {
@@ -9078,7 +9229,6 @@ bool DatabaseValidator::run() {
   if (nextFrozenPayload != database.frozenValuePayloadSize)
     return false;
   uint32_t previousFrozenSource = 0;
-  std::unordered_set<uint32_t> frozenEnumConstants;
   for (uint64_t index = 0; index != database.frozenValueBindingCount; ++index) {
     const uint8_t *binding = database.data + database.frozenValueBindings +
                              index * kFrozenValueBindingSize;
@@ -9260,8 +9410,8 @@ bool DatabaseValidator::run() {
     if (!findFrozenValue(database, constant, value))
       return false;
   }
-  std::vector<uint8_t> parentState(database.statementCount, 0);
-  std::vector<uint8_t> siteMasks(database.statementCount, 0);
+  parentState = std::vector<uint8_t>(database.statementCount, 0);
+  siteMasks = std::vector<uint8_t>(database.statementCount, 0);
   uint64_t previousStatementID = 0;
   for (uint64_t index = 0; index != database.statementCount; ++index) {
     const uint8_t *statement =
@@ -9368,11 +9518,6 @@ bool DatabaseValidator::run() {
         return false;
     }
   }
-  std::unordered_set<uint32_t> callObjects;
-  std::unordered_set<uint32_t> unclaimedMatchCalls;
-  std::unordered_set<uint32_t> operandCalls;
-  std::unordered_map<uint32_t, uint32_t> callOwners;
-  std::unordered_set<uint32_t> callScopes;
   if (database.threadOriginBindingCount || database.callSiteBindingCount) {
     // IDs belong to a shared executable code-unit namespace. Legacy images
     // without origin bindings retain their existing per-record-kind checks.
@@ -9573,32 +9718,6 @@ bool DatabaseValidator::run() {
       return false;
 
   uint64_t previousStaticObjectID = 0;
-  uint32_t clockingIOCount = 0;
-  uint32_t attributeCount = 0;
-  struct PathProof {
-    bool inventory = false, instance = false, module = false;
-    uint32_t inputs = 0, outputs = 0, data = 0, edge = UINT32_MAX;
-  };
-  struct PathTermProof {
-    uint32_t owner = UINT32_MAX, reverse = UINT32_MAX;
-    uint64_t net = 0;
-  };
-  std::unordered_map<uint32_t, PathProof> modulePaths;
-  std::unordered_map<uint32_t, PathTermProof> pathTerms;
-  struct TimingCheckProof {
-    uint32_t reference = UINT32_MAX;
-    uint32_t data = UINT32_MAX;
-    bool inventory = false;
-    bool module = false;
-  };
-  struct TimingTermProof {
-    uint64_t signal = 0;
-    uint32_t check = UINT32_MAX;
-    uint32_t reverse = UINT32_MAX;
-  };
-  std::unordered_map<uint32_t, TimingCheckProof> timingChecks;
-  std::unordered_map<uint32_t, TimingTermProof> timingTerms;
-  std::unordered_map<uint32_t, uint8_t> specparams;
   for (uint64_t index = 0; index != database.staticObjectCount; ++index) {
     const uint8_t *object =
         database.data + database.staticObjects + index * kStaticObjectSize;
@@ -9746,8 +9865,7 @@ bool DatabaseValidator::run() {
       return false;
   }
 
-  std::vector<bool> boundDefinitions(database.definitionCount, false);
-  std::unordered_set<uint64_t> sharedMemberInventories;
+  boundDefinitions = std::vector<bool>(database.definitionCount, false);
   uint32_t nextDefinitionMember = 0;
   uint32_t nextDefinitionMemberRelation = 0;
   uint32_t nextDefinitionMemberRelationTarget = 0;
@@ -9982,7 +10100,6 @@ bool DatabaseValidator::run() {
       database.definitionSpecializationBindingCount)
     return false;
 
-  uint32_t nextParameterValue = 0;
   for (uint32_t index = 0;
        index != database.definitionSpecializationBindingCount; ++index) {
     const uint8_t *binding =
@@ -10090,13 +10207,8 @@ bool DatabaseValidator::run() {
     previousAttributeObject = attribute;
   }
   std::sort(attributeTargets.begin(), attributeTargets.end());
-  std::vector<std::pair<uint64_t, uint64_t>> assertionLexicalUses;
-  std::vector<std::pair<uint64_t, uint32_t>> lexicalCallScopes;
-  std::unordered_map<uint32_t, uint64_t> specifyTermSignals;
   if (!unprovenPrimitiveWrites.empty())
     return false;
-  std::vector<std::pair<uint32_t, uint32_t>> letFormalProofs;
-  std::unordered_map<uint32_t, unsigned> primitiveDelayArities;
   if (!validateExpressions(database, frozenValueReferenced, unclaimedMatchCalls,
                            operandCalls, assertionLexicalUses,
                            lexicalCallScopes, letFormalProofs, attributeTargets,
@@ -10437,7 +10549,6 @@ bool DatabaseValidator::run() {
     return false;
   std::vector<uint8_t> inverseTargets(
       database.definitionMemberInstanceRelationTargetCount, 0);
-  std::unordered_set<uint64_t> inverseConnectionKeys;
   uint32_t previousInversePort = 0;
   uint32_t previousInverseTarget = 0;
   for (uint32_t index = 0;
@@ -10568,16 +10679,7 @@ bool DatabaseValidator::run() {
     return last - first == 1 && first->second == targetIndex;
   };
 
-  struct IncomingRelation {
-    uint8_t modeMask = 0;
-    uint8_t sourceTable = 0;
-    uint32_t sourceIndex = 0;
-    uint16_t sourceKind = 0;
-    uint16_t selector = 0;
-    uint32_t ordinal = 0;
-  };
-  std::vector<IncomingRelation> incomingRelations(database.statementCount);
-  bool haveStatementContainment = false;
+  incomingRelations = std::vector<IncomingRelation>(database.statementCount);
   bool havePreviousRelation = false;
   uint8_t previousTable = 0;
   uint32_t previousSource = 0;
@@ -10587,64 +10689,20 @@ bool DatabaseValidator::run() {
   uint16_t currentSourceKind = 0;
   uint32_t expectedOrdinal = 0;
   uint32_t lastRootAssertion = 0;
-  struct PackageAssertionOwner {
-    std::optional<uint32_t> inventory;
-    std::optional<uint32_t> reverse;
-  };
-  std::unordered_map<uint32_t, PackageAssertionOwner> packageAssertionOwners;
   std::vector<bool> compactAssertionOwners, objectAssertionOwners;
-  std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> letFormalOwners;
   uint64_t ownedAssertionOccurrences = 0, propertyDeclarationLinks = 0;
-  std::unordered_map<uint64_t, uint64_t> assertionLexicalParents;
-  std::unordered_map<uint64_t, uint32_t> assertionDeclarationScopes;
   const talos::reflection::VPITraversalDescriptor *automaticEdge = nullptr;
   uint64_t automaticChildCursor = 0;
   uint32_t previousStatementScopeChild = UINT32_MAX;
-  std::unordered_set<uint64_t> staticLexicalChildren;
-  // Marked net records can have a lexical owner (true) or, for an
-  // interconnect declared directly in an instance, its scope owner (false).
-  std::unordered_map<uint32_t, bool> lexicalNetDeclarations;
-  struct PackageNetOwner {
-    uint32_t inventory = UINT32_MAX;
-    uint32_t reverse = UINT32_MAX;
-    uint8_t selectors = 0;
-    bool interconnect = false;
-  };
-  std::unordered_map<uint32_t, PackageNetOwner> packageNetOwners;
-  struct PackageNettypeOwner {
-    uint32_t inventory = UINT32_MAX;
-    uint32_t reverse = UINT32_MAX;
-  };
-  std::unordered_map<uint32_t, PackageNettypeOwner> packageNettypeOwners;
-  // The two low bits record the typed inventory and internal-scope edges.
-  // Array members use the same proof slot once their index entry is checked.
-  constexpr uint8_t instanceInventory = 1, internalScope = 2;
-  constexpr uint8_t instanceProof = instanceInventory | internalScope;
-  std::vector<uint64_t> generatedInstanceProofs(
+  generatedInstanceProofs = std::vector<uint64_t>(
       hasGeneratedInstanceScopes ? database.scopeCount : 0, UINT64_MAX);
-  std::vector<bool> generatedInstanceArrays(
-      hasGeneratedInstanceScopes ? database.objectCount : 0);
-  std::unordered_set<uint64_t> staticLexicalParents;
-  std::unordered_set<uint64_t> canonicalMethodObjects;
-  std::unordered_set<uint64_t> statementTypedefObjects;
+  generatedInstanceArrays =
+      std::vector<bool>(hasGeneratedInstanceScopes ? database.objectCount : 0);
   std::unordered_map<uint64_t, uint32_t> typedefOwners;
-  std::unordered_set<uint64_t> multipleTypedefOwners;
-  std::unordered_map<uint32_t, uint32_t> frozenEnumOwners;
-  std::unordered_map<uint32_t, std::vector<uint32_t>> frozenEnumInventories;
-  std::unordered_map<uint32_t, uint32_t> enumAliasTargets;
-  std::unordered_set<uint32_t> importTargets, importedEnumConstants;
   std::unordered_set<uint32_t> transientImports;
   auto *currentImports = &transientImports;
-  std::unordered_map<uint32_t, std::unordered_set<uint32_t>>
-      namedPackageImports;
-  std::unordered_map<uint32_t, uint64_t> unresolvedParameterParents;
-  std::unordered_map<uint32_t, uint32_t> foreachNullOwners;
-  std::unordered_map<uint32_t, uint32_t> foreachCollections, foreachSlotCounts;
   std::unordered_set<uint32_t> foreachIndexLocals;
-  std::unordered_map<uint32_t, uint32_t> expressionParents;
-  std::unordered_map<uint32_t, uint32_t> expressionOperandCounts;
-  std::unordered_map<uint32_t, uint32_t> attributeOwners, attributeParents;
-  std::unordered_set<uint32_t> explicitClassAssignments;
+  std::unordered_map<uint32_t, uint32_t> attributeParents;
   std::vector<bool> ownedClockingIO(clockingIOCount ? database.staticObjectCount
                                                     : 0);
   uint32_t ownedClockingIOCount = 0;
@@ -10652,15 +10710,10 @@ bool DatabaseValidator::run() {
   std::unordered_set<std::string_view> clockingIONames;
   std::optional<uint32_t> interfaceClockingNameOwner;
   std::unordered_set<std::string_view> interfaceClockingNames;
-  std::unordered_map<uint32_t, uint32_t> actualScopes, lexicalClassScopes;
-  std::vector<std::pair<uint32_t, uint32_t>> expressionReferences;
-  std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>>
-      parameterPositions;
-  std::vector<uint32_t> firstStaticSuccessor(database.staticObjectCount,
-                                             UINT32_MAX);
-  std::vector<uint32_t> staticSuccessorCount(database.staticObjectCount, 0);
-  std::vector<uint32_t> staticSuccessors;
-  std::vector<bool> reachableStatic(database.staticObjectCount, false);
+  firstStaticSuccessor =
+      std::vector<uint32_t>(database.staticObjectCount, UINT32_MAX);
+  staticSuccessorCount = std::vector<uint32_t>(database.staticObjectCount, 0);
+  reachableStatic = std::vector<bool>(database.staticObjectCount, false);
   auto relationEndpoint = [](talos::reflection::TableKind table,
                              uint32_t index) {
     return (static_cast<uint32_t>(table) << 30) | index;
@@ -13059,10 +13112,9 @@ bool DatabaseValidator::run() {
 
   uint64_t previousHash = 0;
   std::string_view previousName;
-  std::vector<bool> indexedScopes(database.scopeCount),
-      indexedObjects(database.objectCount),
-      indexedStatics(database.staticObjectCount);
-  std::unordered_map<uint64_t, uint64_t> indexedNames;
+  std::vector<bool> indexedScopes(database.scopeCount);
+  indexedObjects = std::vector<bool>(database.objectCount);
+  std::vector<bool> indexedStatics(database.staticObjectCount);
   indexedNames.reserve(static_cast<size_t>(database.indexCount));
   for (uint64_t index = 0; index != database.indexCount; ++index) {
     const uint8_t *entry = database.data + database.index + index * kIndexSize;
