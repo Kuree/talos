@@ -2108,6 +2108,34 @@ private:
   static EnumIdentity enumIdentity(Operation *owner, Type type);
   static std::string reportName(StringRef explicitName, StringRef hierarchy);
 
+  // The addition of a covergroup expression to the schema, with the next result
+  // ordinal of its evaluation phase; its id and plan are set on the expression.
+  LogicalResult addFunctionalExpression(
+      Operation *expression, uint64_t owner,
+      coverage::FunctionalExpressionOwnerKind ownerKind,
+      coverage::FunctionalExpressionRole role,
+      coverage::FunctionalExpressionEvaluationPhase phase,
+      uint32_t ownerOrdinal, uint32_t ownerSubordinal,
+      std::optional<coverage::FunctionalExpressionResultKind> forcedResult =
+          std::nullopt,
+      std::optional<uint32_t> forcedBitWidth = std::nullopt,
+      std::optional<coverage::CoverageSignedness> forcedSignedness =
+          std::nullopt,
+      uint32_t expressionFlags = 0);
+
+  // The addition of a covergroup option to the schema, with its typed plan and
+  // the expression of its value.
+  LogicalResult addFunctionalOption(
+      ir::SVCoverageOptionOp option, uint64_t owner,
+      coverage::FunctionalConfigurationOptionOwnerKind ownerKind,
+      ir::SVCoverageOptionOwnerKind expectedOwnerKind);
+
+  // A bin's source ranges and, when the coverage configuration's rules or a
+  // source directive exclude it, its exclusion.
+  LogicalResult inventoryFunctionalBinSource(Operation *sourceOwner,
+                                             uint64_t binID,
+                                             StringRef hierarchy);
+
   ModuleOp module;
   bool passFailed = false;
 
@@ -3308,6 +3336,357 @@ void CoveragePreparation::indexFunctionalSources() {
   });
 }
 
+LogicalResult CoveragePreparation::addFunctionalExpression(
+    Operation *expression, uint64_t owner,
+    coverage::FunctionalExpressionOwnerKind ownerKind,
+    coverage::FunctionalExpressionRole role,
+    coverage::FunctionalExpressionEvaluationPhase phase, uint32_t ownerOrdinal,
+    uint32_t ownerSubordinal,
+    std::optional<coverage::FunctionalExpressionResultKind> forcedResult,
+    std::optional<uint32_t> forcedBitWidth,
+    std::optional<coverage::CoverageSignedness> forcedSignedness,
+    uint32_t expressionFlags) {
+  coverage::Digest semanticDigest = functionalSemanticDigest(expression);
+  const uint64_t expressionID = stableFunctionalExpressionID(
+      owner, ownerKind, role, ownerOrdinal, ownerSubordinal, expression,
+      semanticDigest, prefixMaps);
+  auto [previous, inserted] =
+      expressionOwners.try_emplace(expressionID, expression);
+  if (!inserted)
+    return expression->emitError(
+               "functional coverage expression ID collision with ")
+           << previous->second->getLoc();
+
+  coverage::FunctionalExpression descriptor;
+  descriptor.id = expressionID;
+  descriptor.owner = owner;
+  descriptor.ownerKind = ownerKind;
+  descriptor.role = role;
+  descriptor.flags = expressionFlags;
+  descriptor.semanticDigest = semanticDigest;
+  descriptor.ownerOrdinal = ownerOrdinal;
+  descriptor.ownerSubordinal = ownerSubordinal;
+  descriptor.evaluationPhase = phase;
+  switch (phase) {
+  case coverage::FunctionalExpressionEvaluationPhase::Sample:
+    descriptor.resultOrdinal = sampleResultOrdinal++;
+    break;
+  case coverage::FunctionalExpressionEvaluationPhase::Option:
+    descriptor.resultOrdinal = optionResultOrdinal++;
+    break;
+  case coverage::FunctionalExpressionEvaluationPhase::Event:
+    descriptor.resultOrdinal = eventResultOrdinal++;
+    break;
+  default:
+    descriptor.resultOrdinal = constructorResultOrdinal++;
+    break;
+  }
+  if (forcedResult) {
+    descriptor.resultKind = *forcedResult;
+    descriptor.signedness = coverage::CoverageSignedness::NotApplicable;
+    if (*forcedResult == coverage::FunctionalExpressionResultKind::Set) {
+      FailureOr<Type> normalized =
+          simlowering::getNormalizedSemanticType(expression);
+      Type element;
+      if (succeeded(normalized)) {
+        if (auto packed = dyn_cast<sim::PackedArrayType>(*normalized))
+          element = packed.getElementType();
+        else if (auto fixed = dyn_cast<sim::UnpackedArrayType>(*normalized))
+          element = fixed.getElementType();
+        else if (auto dynamic = dyn_cast<sim::DynamicArrayType>(*normalized))
+          element = dynamic.getElementType();
+        else if (auto queue = dyn_cast<sim::QueueType>(*normalized))
+          element = queue.getElementType();
+      }
+      if (auto real = dyn_cast<FloatType>(element)) {
+        if (real.getWidth() != 32 && real.getWidth() != 64)
+          return expression->emitError(
+              "functional coverage set expression has an unsupported "
+              "real element type");
+        descriptor.bitWidth = real.getWidth();
+      } else {
+        std::optional<unsigned> width = sim::getPackedWidth(element);
+        auto semanticType =
+            expression->getAttrOfType<TypeAttr>("semantic_type");
+        Type semanticElement =
+            semanticType ? getCoverageSetElementType(semanticType.getValue())
+                         : Type{};
+        if (!width || !*width || *width > UINT32_MAX || !semanticElement)
+          return expression->emitError(
+              "functional coverage set expression does not have a "
+              "supported element type");
+        descriptor.bitWidth = static_cast<uint32_t>(*width);
+        descriptor.signedness =
+            simlowering::isSignedSemanticType(semanticElement)
+                ? coverage::CoverageSignedness::Signed
+                : coverage::CoverageSignedness::Unsigned;
+        if (isa<sim::LogicType>(sim::getPackedScalarType(element)))
+          descriptor.flags |= coverage::FunctionalExpressionSetElementFourState;
+      }
+    }
+  } else {
+    FailureOr<Type> normalized =
+        simlowering::getNormalizedSemanticType(expression);
+    if (failed(normalized))
+      return failure();
+    if (isa<sim::StringType>(*normalized)) {
+      descriptor.resultKind = coverage::FunctionalExpressionResultKind::String;
+      descriptor.signedness = coverage::CoverageSignedness::NotApplicable;
+    } else if (isa<Float32Type, Float64Type>(*normalized)) {
+      descriptor.resultKind =
+          (*normalized).isF32()
+              ? coverage::FunctionalExpressionResultKind::ShortReal
+              : coverage::FunctionalExpressionResultKind::Real;
+      descriptor.signedness = coverage::CoverageSignedness::NotApplicable;
+    } else {
+      std::optional<unsigned> width = sim::getPackedWidth(*normalized);
+      if (!width || !*width || *width > UINT32_MAX)
+        return expression->emitError(
+            "functional coverage expression does not have a "
+            "supported integral, real, or string result type");
+      descriptor.resultKind =
+          coverage::FunctionalExpressionResultKind::Integral;
+      descriptor.bitWidth = static_cast<uint32_t>(*width);
+      auto signedAttr = expression->getAttrOfType<BoolAttr>("is_signed");
+      auto semanticType = expression->getAttrOfType<TypeAttr>("semantic_type");
+      descriptor.signedness =
+          (signedAttr ? signedAttr.getValue()
+                      : semanticType && simlowering::isSignedSemanticType(
+                                            semanticType.getValue()))
+              ? coverage::CoverageSignedness::Signed
+              : coverage::CoverageSignedness::Unsigned;
+    }
+  }
+  if (forcedBitWidth || forcedSignedness) {
+    if (!forcedBitWidth || !*forcedBitWidth || !forcedSignedness ||
+        (descriptor.resultKind ==
+                 coverage::FunctionalExpressionResultKind::Aggregate
+             ? *forcedSignedness != coverage::CoverageSignedness::NotApplicable
+             : *forcedSignedness ==
+                       coverage::CoverageSignedness::NotApplicable ||
+                   descriptor.resultKind !=
+                       coverage::FunctionalExpressionResultKind::Integral))
+      return expression->emitError(
+          "functional expression has an invalid forced "
+          "result type");
+    descriptor.bitWidth = *forcedBitWidth;
+    descriptor.signedness = *forcedSignedness;
+  }
+  if (role == coverage::FunctionalExpressionRole::CoverpointSample &&
+      descriptor.resultKind ==
+          coverage::FunctionalExpressionResultKind::Integral) {
+    auto type = expression->getAttrOfType<TypeAttr>("semantic_type");
+    if (type && simlowering::isFourStateSemanticType(type.getValue()))
+      descriptor.flags |= coverage::FunctionalExpressionCoverpointFourState;
+  }
+  schema.functionalExpressions.push_back(descriptor);
+  cov::set<cov::FunctionalExpressionId>(
+      expression,
+      IntegerAttr::get(IntegerType::get(&getContext(), 64), expressionID));
+  cov::set<cov::FunctionalExpressionOrdinal>(
+      expression, IntegerAttr::get(IntegerType::get(&getContext(), 32),
+                                   descriptor.resultOrdinal));
+  cov::set<cov::FunctionalExpressionKind>(
+      expression,
+      IntegerAttr::get(IntegerType::get(&getContext(), 32),
+                       static_cast<uint32_t>(descriptor.resultKind)));
+  cov::set<cov::FunctionalExpressionBitWidth>(
+      expression, IntegerAttr::get(IntegerType::get(&getContext(), 32),
+                                   descriptor.bitWidth));
+  cov::set<cov::FunctionalExpressionSignedness>(
+      expression,
+      IntegerAttr::get(IntegerType::get(&getContext(), 32),
+                       static_cast<uint32_t>(descriptor.signedness)));
+  cov::set<cov::FunctionalExpressionPhase>(
+      expression,
+      IntegerAttr::get(IntegerType::get(&getContext(), 32),
+                       static_cast<uint32_t>(descriptor.evaluationPhase)));
+  cov::set<cov::FunctionalExpressionRole>(
+      expression, IntegerAttr::get(IntegerType::get(&getContext(), 32),
+                                   static_cast<uint32_t>(descriptor.role)));
+  return success();
+}
+
+LogicalResult CoveragePreparation::addFunctionalOption(
+    ir::SVCoverageOptionOp option, uint64_t owner,
+    coverage::FunctionalConfigurationOptionOwnerKind ownerKind,
+    ir::SVCoverageOptionOwnerKind expectedOwnerKind) {
+  std::optional<coverage::FunctionalConfigurationOptionKind> optionKind;
+  switch (option.getOptionKind()) {
+  case ir::SVCoverageOptionKind::Name:
+    optionKind = coverage::FunctionalConfigurationOptionKind::Name;
+    break;
+  case ir::SVCoverageOptionKind::Comment:
+    optionKind = coverage::FunctionalConfigurationOptionKind::Comment;
+    break;
+  case ir::SVCoverageOptionKind::Weight:
+    optionKind = coverage::FunctionalConfigurationOptionKind::Weight;
+    break;
+  case ir::SVCoverageOptionKind::Goal:
+    optionKind = coverage::FunctionalConfigurationOptionKind::Goal;
+    break;
+  case ir::SVCoverageOptionKind::AtLeast:
+    optionKind = coverage::FunctionalConfigurationOptionKind::AtLeast;
+    break;
+  case ir::SVCoverageOptionKind::AutoBinMax:
+    optionKind = coverage::FunctionalConfigurationOptionKind::AutoBinMax;
+    break;
+  case ir::SVCoverageOptionKind::CrossNumPrintMissing:
+    optionKind =
+        coverage::FunctionalConfigurationOptionKind::CrossNumPrintMissing;
+    break;
+  case ir::SVCoverageOptionKind::DetectOverlap:
+    optionKind = coverage::FunctionalConfigurationOptionKind::DetectOverlap;
+    break;
+  case ir::SVCoverageOptionKind::PerInstance:
+    optionKind = coverage::FunctionalConfigurationOptionKind::PerInstance;
+    break;
+  case ir::SVCoverageOptionKind::GetInstCoverage:
+    optionKind = coverage::FunctionalConfigurationOptionKind::GetInstCoverage;
+    break;
+  case ir::SVCoverageOptionKind::MergeInstances:
+    optionKind = coverage::FunctionalConfigurationOptionKind::MergeInstances;
+    break;
+  case ir::SVCoverageOptionKind::DistributeFirst:
+    optionKind = coverage::FunctionalConfigurationOptionKind::DistributeFirst;
+    break;
+  case ir::SVCoverageOptionKind::CrossRetainAutoBins:
+    optionKind =
+        coverage::FunctionalConfigurationOptionKind::CrossRetainAutoBins;
+    break;
+  case ir::SVCoverageOptionKind::RealInterval:
+    optionKind = coverage::FunctionalConfigurationOptionKind::RealInterval;
+    break;
+  case ir::SVCoverageOptionKind::Strobe:
+    optionKind = coverage::FunctionalConfigurationOptionKind::Strobe;
+    break;
+  }
+  SmallVector<Operation *> children = simlowering::getChildren(option);
+  // A definition cannot assign the same owner/scope/option twice.
+  // Use that semantic key for stable identity; resultOrdinal still
+  // preserves definition order for construction-time evaluation.
+  const uint32_t planOrdinal =
+      optionKind ? static_cast<uint32_t>(*optionKind) : 0;
+  const auto expressionOwnerKind =
+      ownerKind == coverage::FunctionalConfigurationOptionOwnerKind::Group
+          ? coverage::FunctionalExpressionOwnerKind::Type
+          : coverage::FunctionalExpressionOwnerKind::Item;
+  const coverage::FunctionalOptionScopeKind scope =
+      option.getScopeKind() == ir::SVCoverageOptionScopeKind::Type
+          ? coverage::FunctionalOptionScopeKind::Type
+          : coverage::FunctionalOptionScopeKind::Instance;
+  const std::optional<coverage::FunctionalExpressionResultKind> forcedResult =
+      optionKind &&
+              llvm::is_contained(
+                  {coverage::FunctionalConfigurationOptionKind::DetectOverlap,
+                   coverage::FunctionalConfigurationOptionKind::PerInstance,
+                   coverage::FunctionalConfigurationOptionKind::GetInstCoverage,
+                   coverage::FunctionalConfigurationOptionKind::MergeInstances,
+                   coverage::FunctionalConfigurationOptionKind::DistributeFirst,
+                   coverage::FunctionalConfigurationOptionKind::Strobe,
+                   coverage::FunctionalConfigurationOptionKind::
+                       CrossRetainAutoBins},
+                  *optionKind)
+          ? std::optional(coverage::FunctionalExpressionResultKind::Boolean)
+          : std::nullopt;
+  if (!optionKind || option.getOwnerKind() != expectedOwnerKind ||
+      children.size() != 1 ||
+      failed(addFunctionalExpression(
+          children.front(), owner, expressionOwnerKind,
+          coverage::FunctionalExpressionRole::OptionRHS,
+          coverage::FunctionalExpressionEvaluationPhase::Option, planOrdinal,
+          static_cast<uint32_t>(scope), forcedResult)))
+    return option.emitError("cannot build the typed functional option plan");
+
+  const uint64_t expressionID =
+      cov::get<cov::FunctionalExpressionId>(children.front())
+          .getValue()
+          .getZExtValue();
+  schema.functionalOptionPlans.push_back(
+      {owner, expressionID, ownerKind, scope, *optionKind, planOrdinal, 0});
+  return success();
+}
+
+LogicalResult CoveragePreparation::inventoryFunctionalBinSource(
+    Operation *sourceOwner, uint64_t binID, StringRef hierarchy) {
+  std::optional<SourceInfo> source = getSourceInfo(sourceOwner);
+  std::string storedPath;
+  if (source) {
+    auto persistRange = [&](coverage::FunctionalSourceRole role,
+                            uint32_t ordinal, const SourceRange &range,
+                            StringRef macroName = {}) {
+      FailureOr<uint64_t> file = internFile(range.startFile);
+      FailureOr<uint64_t> endFile = internFile(range.endFile);
+      if (failed(file) || failed(endFile))
+        return failure();
+      schema.functionalSourceRanges.push_back(
+          {binID, role, ordinal, *file, *endFile,
+           macroName.empty() ? range.macroName : macroName.str(),
+           range.startLine, range.startColumn, range.endLine, range.endColumn,
+           0});
+      return success();
+    };
+    if (failed(parseDirectiveRange(source->expanded)) ||
+        failed(persistRange(coverage::FunctionalSourceRole::Expanded, 0,
+                            source->expanded)) ||
+        (source->original &&
+         (failed(parseDirectiveRange(*source->original)) ||
+          failed(persistRange(coverage::FunctionalSourceRole::Original, 0,
+                              *source->original)))) ||
+        llvm::any_of(
+            llvm::enumerate(source->macroFrames), [&](auto indexedFrame) {
+              const MacroFrame &frame = indexedFrame.value();
+              uint32_t ordinal = indexedFrame.index();
+              return (frame.definition &&
+                      (failed(parseDirectiveRange(*frame.definition)) ||
+                       failed(persistRange(
+                           coverage::FunctionalSourceRole::MacroDefinition,
+                           ordinal, *frame.definition, frame.name)))) ||
+                     (frame.invocation &&
+                      (failed(parseDirectiveRange(*frame.invocation)) ||
+                       failed(persistRange(
+                           coverage::FunctionalSourceRole::MacroInvocation,
+                           ordinal, *frame.invocation, frame.name))));
+            }))
+      return failure();
+    storedPath = applyPrefixMaps(source->expanded.startFile, prefixMaps);
+  }
+  const bool included =
+      !hasFunctionalIncludes ||
+      llvm::any_of(coverageConfiguration->includes,
+                   [&](const CoverageRule &rule) {
+                     return (!rule.file || source) &&
+                            matchesRule(rule, 2, storedPath, hierarchy);
+                   });
+  const CoverageRule *excludingRule = nullptr;
+  for (const CoverageRule &rule : coverageConfiguration->excludes)
+    if ((!rule.file || source) && matchesRule(rule, 2, storedPath, hierarchy)) {
+      excludingRule = &rule;
+      break;
+    }
+  std::optional<StringRef> sourceReason;
+  if (source) {
+    sourceReason = directiveReason(directiveFiles, 2, source->expanded);
+    if (!sourceReason && source->original)
+      sourceReason = directiveReason(directiveFiles, 2, *source->original);
+    for (const MacroFrame &frame : source->macroFrames) {
+      if (!sourceReason && frame.definition)
+        sourceReason = directiveReason(directiveFiles, 2, *frame.definition);
+      if (!sourceReason && frame.invocation)
+        sourceReason = directiveReason(directiveFiles, 2, *frame.invocation);
+    }
+  }
+  if (!included || excludingRule || sourceReason) {
+    StringRef reason =
+        sourceReason    ? *sourceReason
+        : excludingRule ? StringRef(excludingRule->reason)
+                        : StringRef("not selected by coverage include rules");
+    schema.exclusions.push_back(
+        {binID, coverage::MetricKind::Functional, reason.str(), 0});
+  }
+  return success();
+}
+
 void CoveragePreparation::prepareCovergroup(
     sim::SimCovergroupDeclOp covergroup,
     llvm::function_ref<uint64_t(StringRef)> resolveScope) {
@@ -3378,182 +3757,6 @@ void CoveragePreparation::prepareCovergroup(
     }
   }
 
-  auto addFunctionalExpression =
-      [&](Operation *expression, uint64_t owner,
-          coverage::FunctionalExpressionOwnerKind ownerKind,
-          coverage::FunctionalExpressionRole role,
-          coverage::FunctionalExpressionEvaluationPhase phase,
-          uint32_t ownerOrdinal, uint32_t ownerSubordinal,
-          std::optional<coverage::FunctionalExpressionResultKind> forcedResult =
-              std::nullopt,
-          std::optional<uint32_t> forcedBitWidth = std::nullopt,
-          std::optional<coverage::CoverageSignedness> forcedSignedness =
-              std::nullopt,
-          uint32_t expressionFlags = 0) -> LogicalResult {
-    coverage::Digest semanticDigest = functionalSemanticDigest(expression);
-    const uint64_t expressionID = stableFunctionalExpressionID(
-        owner, ownerKind, role, ownerOrdinal, ownerSubordinal, expression,
-        semanticDigest, prefixMaps);
-    auto [previous, inserted] =
-        expressionOwners.try_emplace(expressionID, expression);
-    if (!inserted)
-      return expression->emitError(
-                 "functional coverage expression ID collision with ")
-             << previous->second->getLoc();
-
-    coverage::FunctionalExpression descriptor;
-    descriptor.id = expressionID;
-    descriptor.owner = owner;
-    descriptor.ownerKind = ownerKind;
-    descriptor.role = role;
-    descriptor.flags = expressionFlags;
-    descriptor.semanticDigest = semanticDigest;
-    descriptor.ownerOrdinal = ownerOrdinal;
-    descriptor.ownerSubordinal = ownerSubordinal;
-    descriptor.evaluationPhase = phase;
-    switch (phase) {
-    case coverage::FunctionalExpressionEvaluationPhase::Sample:
-      descriptor.resultOrdinal = sampleResultOrdinal++;
-      break;
-    case coverage::FunctionalExpressionEvaluationPhase::Option:
-      descriptor.resultOrdinal = optionResultOrdinal++;
-      break;
-    case coverage::FunctionalExpressionEvaluationPhase::Event:
-      descriptor.resultOrdinal = eventResultOrdinal++;
-      break;
-    default:
-      descriptor.resultOrdinal = constructorResultOrdinal++;
-      break;
-    }
-    if (forcedResult) {
-      descriptor.resultKind = *forcedResult;
-      descriptor.signedness = coverage::CoverageSignedness::NotApplicable;
-      if (*forcedResult == coverage::FunctionalExpressionResultKind::Set) {
-        FailureOr<Type> normalized =
-            simlowering::getNormalizedSemanticType(expression);
-        Type element;
-        if (succeeded(normalized)) {
-          if (auto packed = dyn_cast<sim::PackedArrayType>(*normalized))
-            element = packed.getElementType();
-          else if (auto fixed = dyn_cast<sim::UnpackedArrayType>(*normalized))
-            element = fixed.getElementType();
-          else if (auto dynamic = dyn_cast<sim::DynamicArrayType>(*normalized))
-            element = dynamic.getElementType();
-          else if (auto queue = dyn_cast<sim::QueueType>(*normalized))
-            element = queue.getElementType();
-        }
-        if (auto real = dyn_cast<FloatType>(element)) {
-          if (real.getWidth() != 32 && real.getWidth() != 64)
-            return expression->emitError(
-                "functional coverage set expression has an unsupported "
-                "real element type");
-          descriptor.bitWidth = real.getWidth();
-        } else {
-          std::optional<unsigned> width = sim::getPackedWidth(element);
-          auto semanticType =
-              expression->getAttrOfType<TypeAttr>("semantic_type");
-          Type semanticElement =
-              semanticType ? getCoverageSetElementType(semanticType.getValue())
-                           : Type{};
-          if (!width || !*width || *width > UINT32_MAX || !semanticElement)
-            return expression->emitError(
-                "functional coverage set expression does not have a "
-                "supported element type");
-          descriptor.bitWidth = static_cast<uint32_t>(*width);
-          descriptor.signedness =
-              simlowering::isSignedSemanticType(semanticElement)
-                  ? coverage::CoverageSignedness::Signed
-                  : coverage::CoverageSignedness::Unsigned;
-          if (isa<sim::LogicType>(sim::getPackedScalarType(element)))
-            descriptor.flags |=
-                coverage::FunctionalExpressionSetElementFourState;
-        }
-      }
-    } else {
-      FailureOr<Type> normalized =
-          simlowering::getNormalizedSemanticType(expression);
-      if (failed(normalized))
-        return failure();
-      if (isa<sim::StringType>(*normalized)) {
-        descriptor.resultKind =
-            coverage::FunctionalExpressionResultKind::String;
-        descriptor.signedness = coverage::CoverageSignedness::NotApplicable;
-      } else if (isa<Float32Type, Float64Type>(*normalized)) {
-        descriptor.resultKind =
-            (*normalized).isF32()
-                ? coverage::FunctionalExpressionResultKind::ShortReal
-                : coverage::FunctionalExpressionResultKind::Real;
-        descriptor.signedness = coverage::CoverageSignedness::NotApplicable;
-      } else {
-        std::optional<unsigned> width = sim::getPackedWidth(*normalized);
-        if (!width || !*width || *width > UINT32_MAX)
-          return expression->emitError(
-              "functional coverage expression does not have a "
-              "supported integral, real, or string result type");
-        descriptor.resultKind =
-            coverage::FunctionalExpressionResultKind::Integral;
-        descriptor.bitWidth = static_cast<uint32_t>(*width);
-        auto signedAttr = expression->getAttrOfType<BoolAttr>("is_signed");
-        auto semanticType =
-            expression->getAttrOfType<TypeAttr>("semantic_type");
-        descriptor.signedness =
-            (signedAttr ? signedAttr.getValue()
-                        : semanticType && simlowering::isSignedSemanticType(
-                                              semanticType.getValue()))
-                ? coverage::CoverageSignedness::Signed
-                : coverage::CoverageSignedness::Unsigned;
-      }
-    }
-    if (forcedBitWidth || forcedSignedness) {
-      if (!forcedBitWidth || !*forcedBitWidth || !forcedSignedness ||
-          (descriptor.resultKind ==
-                   coverage::FunctionalExpressionResultKind::Aggregate
-               ? *forcedSignedness !=
-                     coverage::CoverageSignedness::NotApplicable
-               : *forcedSignedness ==
-                         coverage::CoverageSignedness::NotApplicable ||
-                     descriptor.resultKind !=
-                         coverage::FunctionalExpressionResultKind::Integral))
-        return expression->emitError(
-            "functional expression has an invalid forced "
-            "result type");
-      descriptor.bitWidth = *forcedBitWidth;
-      descriptor.signedness = *forcedSignedness;
-    }
-    if (role == coverage::FunctionalExpressionRole::CoverpointSample &&
-        descriptor.resultKind ==
-            coverage::FunctionalExpressionResultKind::Integral) {
-      auto type = expression->getAttrOfType<TypeAttr>("semantic_type");
-      if (type && simlowering::isFourStateSemanticType(type.getValue()))
-        descriptor.flags |= coverage::FunctionalExpressionCoverpointFourState;
-    }
-    schema.functionalExpressions.push_back(descriptor);
-    cov::set<cov::FunctionalExpressionId>(
-        expression,
-        IntegerAttr::get(IntegerType::get(&getContext(), 64), expressionID));
-    cov::set<cov::FunctionalExpressionOrdinal>(
-        expression, IntegerAttr::get(IntegerType::get(&getContext(), 32),
-                                     descriptor.resultOrdinal));
-    cov::set<cov::FunctionalExpressionKind>(
-        expression,
-        IntegerAttr::get(IntegerType::get(&getContext(), 32),
-                         static_cast<uint32_t>(descriptor.resultKind)));
-    cov::set<cov::FunctionalExpressionBitWidth>(
-        expression, IntegerAttr::get(IntegerType::get(&getContext(), 32),
-                                     descriptor.bitWidth));
-    cov::set<cov::FunctionalExpressionSignedness>(
-        expression,
-        IntegerAttr::get(IntegerType::get(&getContext(), 32),
-                         static_cast<uint32_t>(descriptor.signedness)));
-    cov::set<cov::FunctionalExpressionPhase>(
-        expression,
-        IntegerAttr::get(IntegerType::get(&getContext(), 32),
-                         static_cast<uint32_t>(descriptor.evaluationPhase)));
-    cov::set<cov::FunctionalExpressionRole>(
-        expression, IntegerAttr::get(IntegerType::get(&getContext(), 32),
-                                     static_cast<uint32_t>(descriptor.role)));
-    return success();
-  };
   if (semanticCovergroup.getCoverageEventKind() ==
       ir::SVCoverageEventKind::Clocking) {
     Operation *control = nullptr;
@@ -3617,108 +3820,6 @@ void CoveragePreparation::prepareCovergroup(
       }
     }
   }
-  auto addFunctionalOption =
-      [&](ir::SVCoverageOptionOp option, uint64_t owner,
-          coverage::FunctionalConfigurationOptionOwnerKind ownerKind,
-          ir::SVCoverageOptionOwnerKind expectedOwnerKind) -> LogicalResult {
-    std::optional<coverage::FunctionalConfigurationOptionKind> optionKind;
-    switch (option.getOptionKind()) {
-    case ir::SVCoverageOptionKind::Name:
-      optionKind = coverage::FunctionalConfigurationOptionKind::Name;
-      break;
-    case ir::SVCoverageOptionKind::Comment:
-      optionKind = coverage::FunctionalConfigurationOptionKind::Comment;
-      break;
-    case ir::SVCoverageOptionKind::Weight:
-      optionKind = coverage::FunctionalConfigurationOptionKind::Weight;
-      break;
-    case ir::SVCoverageOptionKind::Goal:
-      optionKind = coverage::FunctionalConfigurationOptionKind::Goal;
-      break;
-    case ir::SVCoverageOptionKind::AtLeast:
-      optionKind = coverage::FunctionalConfigurationOptionKind::AtLeast;
-      break;
-    case ir::SVCoverageOptionKind::AutoBinMax:
-      optionKind = coverage::FunctionalConfigurationOptionKind::AutoBinMax;
-      break;
-    case ir::SVCoverageOptionKind::CrossNumPrintMissing:
-      optionKind =
-          coverage::FunctionalConfigurationOptionKind::CrossNumPrintMissing;
-      break;
-    case ir::SVCoverageOptionKind::DetectOverlap:
-      optionKind = coverage::FunctionalConfigurationOptionKind::DetectOverlap;
-      break;
-    case ir::SVCoverageOptionKind::PerInstance:
-      optionKind = coverage::FunctionalConfigurationOptionKind::PerInstance;
-      break;
-    case ir::SVCoverageOptionKind::GetInstCoverage:
-      optionKind = coverage::FunctionalConfigurationOptionKind::GetInstCoverage;
-      break;
-    case ir::SVCoverageOptionKind::MergeInstances:
-      optionKind = coverage::FunctionalConfigurationOptionKind::MergeInstances;
-      break;
-    case ir::SVCoverageOptionKind::DistributeFirst:
-      optionKind = coverage::FunctionalConfigurationOptionKind::DistributeFirst;
-      break;
-    case ir::SVCoverageOptionKind::CrossRetainAutoBins:
-      optionKind =
-          coverage::FunctionalConfigurationOptionKind::CrossRetainAutoBins;
-      break;
-    case ir::SVCoverageOptionKind::RealInterval:
-      optionKind = coverage::FunctionalConfigurationOptionKind::RealInterval;
-      break;
-    case ir::SVCoverageOptionKind::Strobe:
-      optionKind = coverage::FunctionalConfigurationOptionKind::Strobe;
-      break;
-    }
-    SmallVector<Operation *> children = simlowering::getChildren(option);
-    // A definition cannot assign the same owner/scope/option twice.
-    // Use that semantic key for stable identity; resultOrdinal still
-    // preserves definition order for construction-time evaluation.
-    const uint32_t planOrdinal =
-        optionKind ? static_cast<uint32_t>(*optionKind) : 0;
-    const auto expressionOwnerKind =
-        ownerKind == coverage::FunctionalConfigurationOptionOwnerKind::Group
-            ? coverage::FunctionalExpressionOwnerKind::Type
-            : coverage::FunctionalExpressionOwnerKind::Item;
-    const coverage::FunctionalOptionScopeKind scope =
-        option.getScopeKind() == ir::SVCoverageOptionScopeKind::Type
-            ? coverage::FunctionalOptionScopeKind::Type
-            : coverage::FunctionalOptionScopeKind::Instance;
-    const std::optional<coverage::FunctionalExpressionResultKind> forcedResult =
-        optionKind &&
-                llvm::is_contained(
-                    {coverage::FunctionalConfigurationOptionKind::DetectOverlap,
-                     coverage::FunctionalConfigurationOptionKind::PerInstance,
-                     coverage::FunctionalConfigurationOptionKind::
-                         GetInstCoverage,
-                     coverage::FunctionalConfigurationOptionKind::
-                         MergeInstances,
-                     coverage::FunctionalConfigurationOptionKind::
-                         DistributeFirst,
-                     coverage::FunctionalConfigurationOptionKind::Strobe,
-                     coverage::FunctionalConfigurationOptionKind::
-                         CrossRetainAutoBins},
-                    *optionKind)
-            ? std::optional(coverage::FunctionalExpressionResultKind::Boolean)
-            : std::nullopt;
-    if (!optionKind || option.getOwnerKind() != expectedOwnerKind ||
-        children.size() != 1 ||
-        failed(addFunctionalExpression(
-            children.front(), owner, expressionOwnerKind,
-            coverage::FunctionalExpressionRole::OptionRHS,
-            coverage::FunctionalExpressionEvaluationPhase::Option, planOrdinal,
-            static_cast<uint32_t>(scope), forcedResult)))
-      return option.emitError("cannot build the typed functional option plan");
-
-    const uint64_t expressionID =
-        cov::get<cov::FunctionalExpressionId>(children.front())
-            .getValue()
-            .getZExtValue();
-    schema.functionalOptionPlans.push_back(
-        {owner, expressionID, ownerKind, scope, *optionKind, planOrdinal, 0});
-    return success();
-  };
   uint32_t constructorFormalOrdinal = 0;
   uint32_t sampleFormalOrdinal = 0;
   for (Operation *child : simlowering::getChildren(semanticCovergroup)) {
@@ -4038,87 +4139,6 @@ void CoveragePreparation::prepareCovergroup(
           IntegerAttr::get(IntegerType::get(&getContext(), 64), itemID));
     }
   }
-  auto inventoryFunctionalBinSource =
-      [&](Operation *sourceOwner, uint64_t binID,
-          StringRef hierarchy) -> LogicalResult {
-    std::optional<SourceInfo> source = getSourceInfo(sourceOwner);
-    std::string storedPath;
-    if (source) {
-      auto persistRange = [&](coverage::FunctionalSourceRole role,
-                              uint32_t ordinal, const SourceRange &range,
-                              StringRef macroName = {}) {
-        FailureOr<uint64_t> file = internFile(range.startFile);
-        FailureOr<uint64_t> endFile = internFile(range.endFile);
-        if (failed(file) || failed(endFile))
-          return failure();
-        schema.functionalSourceRanges.push_back(
-            {binID, role, ordinal, *file, *endFile,
-             macroName.empty() ? range.macroName : macroName.str(),
-             range.startLine, range.startColumn, range.endLine, range.endColumn,
-             0});
-        return success();
-      };
-      if (failed(parseDirectiveRange(source->expanded)) ||
-          failed(persistRange(coverage::FunctionalSourceRole::Expanded, 0,
-                              source->expanded)) ||
-          (source->original &&
-           (failed(parseDirectiveRange(*source->original)) ||
-            failed(persistRange(coverage::FunctionalSourceRole::Original, 0,
-                                *source->original)))) ||
-          llvm::any_of(
-              llvm::enumerate(source->macroFrames), [&](auto indexedFrame) {
-                const MacroFrame &frame = indexedFrame.value();
-                uint32_t ordinal = indexedFrame.index();
-                return (frame.definition &&
-                        (failed(parseDirectiveRange(*frame.definition)) ||
-                         failed(persistRange(
-                             coverage::FunctionalSourceRole::MacroDefinition,
-                             ordinal, *frame.definition, frame.name)))) ||
-                       (frame.invocation &&
-                        (failed(parseDirectiveRange(*frame.invocation)) ||
-                         failed(persistRange(
-                             coverage::FunctionalSourceRole::MacroInvocation,
-                             ordinal, *frame.invocation, frame.name))));
-              }))
-        return failure();
-      storedPath = applyPrefixMaps(source->expanded.startFile, prefixMaps);
-    }
-    const bool included =
-        !hasFunctionalIncludes ||
-        llvm::any_of(coverageConfiguration->includes,
-                     [&](const CoverageRule &rule) {
-                       return (!rule.file || source) &&
-                              matchesRule(rule, 2, storedPath, hierarchy);
-                     });
-    const CoverageRule *excludingRule = nullptr;
-    for (const CoverageRule &rule : coverageConfiguration->excludes)
-      if ((!rule.file || source) &&
-          matchesRule(rule, 2, storedPath, hierarchy)) {
-        excludingRule = &rule;
-        break;
-      }
-    std::optional<StringRef> sourceReason;
-    if (source) {
-      sourceReason = directiveReason(directiveFiles, 2, source->expanded);
-      if (!sourceReason && source->original)
-        sourceReason = directiveReason(directiveFiles, 2, *source->original);
-      for (const MacroFrame &frame : source->macroFrames) {
-        if (!sourceReason && frame.definition)
-          sourceReason = directiveReason(directiveFiles, 2, *frame.definition);
-        if (!sourceReason && frame.invocation)
-          sourceReason = directiveReason(directiveFiles, 2, *frame.invocation);
-      }
-    }
-    if (!included || excludingRule || sourceReason) {
-      StringRef reason =
-          sourceReason    ? *sourceReason
-          : excludingRule ? StringRef(excludingRule->reason)
-                          : StringRef("not selected by coverage include rules");
-      schema.exclusions.push_back(
-          {binID, coverage::MetricKind::Functional, reason.str(), 0});
-    }
-    return success();
-  };
   for (Operation *child : simlowering::getChildren(semanticCovergroup)) {
     auto body = dyn_cast<ir::SVCovergroupBodySymbolOp>(child);
     if (!body)
