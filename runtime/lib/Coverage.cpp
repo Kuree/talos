@@ -4308,6 +4308,17 @@ private:
                                    const std::vector<PendingAtom> &atoms,
                                    uint64_t setID, uint64_t binID,
                                    uint32_t expansionOrdinal);
+
+  // Value-set and transition helpers of the bins.
+  static std::vector<PendingAtom> unpackPendingAtoms(const PendingSet &pending);
+  bool decodeTransitionBound(uint64_t expressionID, uint64_t &bound) const;
+  bool resolveTransitionBounds(const talos::coverage::TransitionStep &step,
+                               uint64_t &lowerBound,
+                               uint64_t &upperBound) const;
+  talos_rt_status
+  resolveTransitionAtom(const talos::coverage::FunctionalValueAtom &atom,
+                        const talos::coverage::FunctionalValueSet &set,
+                        bool wildcard, std::vector<PendingAtom> &result) const;
 };
 
 template <typename Index>
@@ -4745,225 +4756,233 @@ talos_rt_status FunctionalTypeResolver::resolveOptions() {
   return TALOS_RT_OK;
 }
 
-talos_rt_status FunctionalTypeResolver::resolveBins() {
+std::vector<FunctionalTypeResolver::PendingAtom>
+FunctionalTypeResolver::unpackPendingAtoms(const PendingSet &pending) {
+  std::vector<PendingAtom> result;
+  result.reserve(pending.atoms.size());
+  for (const auto &atom : pending.atoms) {
+    PendingAtom unpacked;
+    unpacked.atom = atom;
+    unpacked.atom.firstLimb = 0;
+    unpacked.limbs.insert(
+        unpacked.limbs.end(), pending.limbs.begin() + atom.firstLimb,
+        pending.limbs.begin() + atom.firstLimb + atom.limbCount);
+    result.push_back(std::move(unpacked));
+  }
+  return result;
+}
+
+bool FunctionalTypeResolver::decodeTransitionBound(uint64_t expressionID,
+                                                   uint64_t &bound) const {
   using namespace talos::coverage;
-  auto unpackPendingAtoms = [](const PendingSet &pending) {
-    std::vector<PendingAtom> result;
-    result.reserve(pending.atoms.size());
-    for (const auto &atom : pending.atoms) {
-      PendingAtom unpacked;
-      unpacked.atom = atom;
-      unpacked.atom.firstLimb = 0;
-      unpacked.limbs.insert(
-          unpacked.limbs.end(), pending.limbs.begin() + atom.firstLimb,
-          pending.limbs.begin() + atom.firstLimb + atom.limbCount);
-      result.push_back(std::move(unpacked));
-    }
-    return result;
-  };
-  auto decodeTransitionBound = [&](uint64_t expressionID,
-                                   uint64_t &bound) -> bool {
-    const FunctionalExpression *boundExpression =
-        expressionSchema(expressionID);
-    const auto *boundValue = expressionValue(expressionID);
-    FunctionalInteger integer;
-    bool unknown = false;
-    if (!boundExpression || !boundValue ||
-        !decodeFunctionalInteger(*boundValue, boundExpression->signedness,
-                                 integer, unknown) ||
-        unknown || integer.negative || integer.magnitude.size() > 1)
+  const FunctionalExpression *boundExpression = expressionSchema(expressionID);
+  const auto *boundValue = expressionValue(expressionID);
+  FunctionalInteger integer;
+  bool unknown = false;
+  if (!boundExpression || !boundValue ||
+      !decodeFunctionalInteger(*boundValue, boundExpression->signedness,
+                               integer, unknown) ||
+      unknown || integer.negative || integer.magnitude.size() > 1)
+    return false;
+  bound = integer.magnitude.empty() ? 0 : integer.magnitude.front();
+  return true;
+}
+
+bool FunctionalTypeResolver::resolveTransitionBounds(
+    const talos::coverage::TransitionStep &step, uint64_t &lowerBound,
+    uint64_t &upperBound) const {
+  using namespace talos::coverage;
+  const bool once = step.repetition == TransitionRepetitionKind::Once;
+  if (once) {
+    lowerBound = upperBound = 1;
+    return !step.flags && !step.lowerExpression && !step.upperExpression &&
+           step.lowerBound == 1 && step.upperBound == 1;
+  }
+  if (!step.flags) {
+    if (step.lowerExpression || step.upperExpression)
       return false;
-    bound = integer.magnitude.empty() ? 0 : integer.magnitude.front();
+    lowerBound = step.lowerBound;
+    upperBound = step.upperBound;
+  } else if (step.flags == TransitionStepNeedsResolution) {
+    if (!step.lowerExpression ||
+        !decodeTransitionBound(step.lowerExpression, lowerBound))
+      return false;
+    if (step.upperExpression) {
+      if (!decodeTransitionBound(step.upperExpression, upperBound))
+        return false;
+    } else
+      upperBound = lowerBound;
+  } else
+    return false;
+  return lowerBound && upperBound >= lowerBound &&
+         (step.repetition != TransitionRepetitionKind::Consecutive ||
+          upperBound != TransitionUnbounded);
+}
+
+talos_rt_status FunctionalTypeResolver::resolveTransitionAtom(
+    const talos::coverage::FunctionalValueAtom &atom,
+    const talos::coverage::FunctionalValueSet &set, bool wildcard,
+    std::vector<PendingAtom> &result) const {
+  using namespace talos::coverage;
+  if (atom.kind != FunctionalValueAtomKind::IntegralValue &&
+      atom.kind != FunctionalValueAtomKind::IntegralRange)
+    return TALOS_RT_INVALID_DESIGN;
+  const bool singleton = atom.kind == FunctionalValueAtomKind::IntegralValue;
+  const bool lowerUnbounded = atom.flags & FunctionalValueAtomLowerUnbounded;
+  const bool upperUnbounded = atom.flags & FunctionalValueAtomUpperUnbounded;
+  if (singleton && (lowerUnbounded || upperUnbounded))
+    return TALOS_RT_INVALID_DESIGN;
+  const auto *low =
+      lowerUnbounded ? nullptr : expressionValue(atom.lowerExpression);
+  const auto *high = upperUnbounded ? nullptr
+                     : singleton    ? low
+                                    : expressionValue(atom.upperExpression);
+  const FunctionalExpression *lowExpression =
+      lowerUnbounded ? nullptr : expressionSchema(atom.lowerExpression);
+  const FunctionalExpression *highExpression =
+      upperUnbounded ? nullptr
+                     : expressionSchema(singleton ? atom.lowerExpression
+                                                  : atom.upperExpression);
+  if ((!lowerUnbounded && (!low || !lowExpression)) ||
+      (!upperUnbounded && (!high || !highExpression)))
+    return TALOS_RT_INVALID_DESIGN;
+
+  const bool targetSigned = set.signedness == CoverageSignedness::Signed;
+  const FunctionalInteger targetMinimum =
+      targetSigned ? functionalPowerOfTwo(set.bitWidth - 1, true)
+                   : FunctionalInteger{};
+  const FunctionalInteger targetMaximum =
+      functionalMaximum(set.bitWidth, targetSigned);
+
+  const uint32_t limbCount = functionalLimbCount(set.bitWidth);
+  auto appendKnown = [&](const FunctionalInteger &lowValue,
+                         const FunctionalInteger &highValue) {
+    PendingAtom pending;
+    pending.atom.kind = atom.kind;
+    pending.atom.flags = atom.flags & (FunctionalValueAtomLowerInclusive |
+                                       FunctionalValueAtomUpperInclusive);
+    pending.atom.limbCount = limbCount;
+    std::vector<uint64_t> lowLimbs =
+        encodeFunctionalInteger(lowValue, set.bitWidth);
+    std::vector<uint64_t> highLimbs =
+        encodeFunctionalInteger(highValue, set.bitWidth);
+    for (uint32_t limb = 0; limb != limbCount; ++limb)
+      pending.limbs.push_back(
+          {0, 0, limb, lowLimbs[limb], 0, highLimbs[limb], 0, 0});
+    result.push_back(std::move(pending));
+  };
+  auto clipRange = [&](FunctionalInteger &lowValue,
+                       FunctionalInteger &highValue,
+                       const char *warningPrefix) {
+    if (compareFunctionalInteger(lowValue, highValue) > 0) {
+      std::fprintf(stderr,
+                   "warning: %stransition bin range has reversed bounds "
+                   "and is ignored\n",
+                   warningPrefix);
+      return false;
+    }
+    FunctionalInteger clippedLow =
+        compareFunctionalInteger(lowValue, targetMinimum) < 0 ? targetMinimum
+                                                              : lowValue;
+    FunctionalInteger clippedHigh =
+        compareFunctionalInteger(highValue, targetMaximum) > 0 ? targetMaximum
+                                                               : highValue;
+    if (compareFunctionalInteger(clippedLow, clippedHigh) > 0) {
+      std::fprintf(stderr,
+                   "warning: %stransition bin range is outside the "
+                   "effective coverpoint type and is ignored\n",
+                   warningPrefix);
+      return false;
+    }
+    if (compareFunctionalInteger(clippedLow, lowValue) != 0 ||
+        compareFunctionalInteger(clippedHigh, highValue) != 0)
+      std::fprintf(stderr,
+                   "warning: %stransition bin range is clipped to the "
+                   "effective coverpoint type\n",
+                   warningPrefix);
+    lowValue = std::move(clippedLow);
+    highValue = std::move(clippedHigh);
     return true;
   };
-  auto resolveTransitionBounds = [&](const TransitionStep &step,
-                                     uint64_t &lowerBound,
-                                     uint64_t &upperBound) -> bool {
-    const bool once = step.repetition == TransitionRepetitionKind::Once;
-    if (once) {
-      lowerBound = upperBound = 1;
-      return !step.flags && !step.lowerExpression && !step.upperExpression &&
-             step.lowerBound == 1 && step.upperBound == 1;
-    }
-    if (!step.flags) {
-      if (step.lowerExpression || step.upperExpression)
-        return false;
-      lowerBound = step.lowerBound;
-      upperBound = step.upperBound;
-    } else if (step.flags == TransitionStepNeedsResolution) {
-      if (!step.lowerExpression ||
-          !decodeTransitionBound(step.lowerExpression, lowerBound))
-        return false;
-      if (step.upperExpression) {
-        if (!decodeTransitionBound(step.upperExpression, upperBound))
-          return false;
-      } else
-        upperBound = lowerBound;
-    } else
-      return false;
-    return lowerBound && upperBound >= lowerBound &&
-           (step.repetition != TransitionRepetitionKind::Consecutive ||
-            upperBound != TransitionUnbounded);
-  };
-  auto resolveTransitionAtom =
-      [&](const FunctionalValueAtom &atom, const FunctionalValueSet &set,
-          bool wildcard, std::vector<PendingAtom> &result) -> talos_rt_status {
-    if (atom.kind != FunctionalValueAtomKind::IntegralValue &&
-        atom.kind != FunctionalValueAtomKind::IntegralRange)
-      return TALOS_RT_INVALID_DESIGN;
-    const bool singleton = atom.kind == FunctionalValueAtomKind::IntegralValue;
-    const bool lowerUnbounded = atom.flags & FunctionalValueAtomLowerUnbounded;
-    const bool upperUnbounded = atom.flags & FunctionalValueAtomUpperUnbounded;
-    if (singleton && (lowerUnbounded || upperUnbounded))
-      return TALOS_RT_INVALID_DESIGN;
-    const auto *low =
-        lowerUnbounded ? nullptr : expressionValue(atom.lowerExpression);
-    const auto *high = upperUnbounded ? nullptr
-                       : singleton    ? low
-                                      : expressionValue(atom.upperExpression);
-    const FunctionalExpression *lowExpression =
-        lowerUnbounded ? nullptr : expressionSchema(atom.lowerExpression);
-    const FunctionalExpression *highExpression =
-        upperUnbounded ? nullptr
-                       : expressionSchema(singleton ? atom.lowerExpression
-                                                    : atom.upperExpression);
-    if ((!lowerUnbounded && (!low || !lowExpression)) ||
-        (!upperUnbounded && (!high || !highExpression)))
-      return TALOS_RT_INVALID_DESIGN;
 
-    const bool targetSigned = set.signedness == CoverageSignedness::Signed;
-    const FunctionalInteger targetMinimum =
-        targetSigned ? functionalPowerOfTwo(set.bitWidth - 1, true)
-                     : FunctionalInteger{};
-    const FunctionalInteger targetMaximum =
-        functionalMaximum(set.bitWidth, targetSigned);
-
-    const uint32_t limbCount = functionalLimbCount(set.bitWidth);
-    auto appendKnown = [&](const FunctionalInteger &lowValue,
-                           const FunctionalInteger &highValue) {
-      PendingAtom pending;
-      pending.atom.kind = atom.kind;
-      pending.atom.flags = atom.flags & (FunctionalValueAtomLowerInclusive |
-                                         FunctionalValueAtomUpperInclusive);
-      pending.atom.limbCount = limbCount;
-      std::vector<uint64_t> lowLimbs =
-          encodeFunctionalInteger(lowValue, set.bitWidth);
-      std::vector<uint64_t> highLimbs =
-          encodeFunctionalInteger(highValue, set.bitWidth);
-      for (uint32_t limb = 0; limb != limbCount; ++limb)
-        pending.limbs.push_back(
-            {0, 0, limb, lowLimbs[limb], 0, highLimbs[limb], 0, 0});
-      result.push_back(std::move(pending));
-    };
-    auto clipRange = [&](FunctionalInteger &lowValue,
-                         FunctionalInteger &highValue,
-                         const char *warningPrefix) {
-      if (compareFunctionalInteger(lowValue, highValue) > 0) {
-        std::fprintf(stderr,
-                     "warning: %stransition bin range has reversed bounds "
-                     "and is ignored\n",
-                     warningPrefix);
-        return false;
-      }
-      FunctionalInteger clippedLow =
-          compareFunctionalInteger(lowValue, targetMinimum) < 0 ? targetMinimum
-                                                                : lowValue;
-      FunctionalInteger clippedHigh =
-          compareFunctionalInteger(highValue, targetMaximum) > 0 ? targetMaximum
-                                                                 : highValue;
-      if (compareFunctionalInteger(clippedLow, clippedHigh) > 0) {
-        std::fprintf(stderr,
-                     "warning: %stransition bin range is outside the "
-                     "effective coverpoint type and is ignored\n",
-                     warningPrefix);
-        return false;
-      }
-      if (compareFunctionalInteger(clippedLow, lowValue) != 0 ||
-          compareFunctionalInteger(clippedHigh, highValue) != 0)
-        std::fprintf(stderr,
-                     "warning: %stransition bin range is clipped to the "
-                     "effective coverpoint type\n",
-                     warningPrefix);
-      lowValue = std::move(clippedLow);
-      highValue = std::move(clippedHigh);
-      return true;
-    };
-
-    if (wildcard) {
-      FunctionalWildcardCube lowCube, highCube;
-      if ((!lowerUnbounded && !decodeFunctionalWildcardCube(
-                                  *low, lowExpression->signedness, lowCube)) ||
-          (!upperUnbounded && !decodeFunctionalWildcardCube(
-                                  *high, highExpression->signedness, highCube)))
-        return TALOS_RT_INVALID_DESIGN;
-      if (singleton) {
-        std::vector<FunctionalWildcardCube> alternatives =
-            castFunctionalWildcardCube(lowCube, set.bitWidth, set.signedness);
-        if (alternatives.empty()) {
-          std::fputs("warning: wildcard transition bin singleton is outside "
-                     "the effective coverpoint type and is ignored\n",
-                     stderr);
-          return TALOS_RT_OK;
-        }
-        if (alternatives.size() > ParseLimits{}.maxRecords - result.size())
-          return TALOS_RT_OUT_OF_RESOURCES;
-        for (const FunctionalWildcardCube &cube : alternatives) {
-          PendingAtom pending;
-          pending.atom.kind = atom.kind;
-          pending.atom.flags = atom.flags;
-          pending.atom.limbCount = limbCount;
-          for (uint32_t limb = 0; limb != limbCount; ++limb) {
-            uint64_t mask = cube.wildcard[limb];
-            uint64_t aval = cube.aval[limb] & ~mask;
-            pending.limbs.push_back({0, 0, limb, aval, mask, aval, mask, mask});
-          }
-          result.push_back(std::move(pending));
-        }
-        return TALOS_RT_OK;
-      }
-      FunctionalInteger lowValue =
-          lowerUnbounded ? targetMinimum : wildcardCubeExtreme(lowCube, false);
-      FunctionalInteger highValue =
-          upperUnbounded ? targetMaximum : wildcardCubeExtreme(highCube, true);
-      if (clipRange(lowValue, highValue, "wildcard "))
-        appendKnown(lowValue, highValue);
-      return TALOS_RT_OK;
-    }
-
-    FunctionalInteger lowValue = targetMinimum;
-    FunctionalInteger highValue = targetMaximum;
-    bool lowUnknown = false, highUnknown = false;
-    if ((!lowerUnbounded &&
-         !decodeFunctionalInteger(*low, lowExpression->signedness, lowValue,
-                                  lowUnknown)) ||
-        (!upperUnbounded &&
-         !decodeFunctionalInteger(*high, highExpression->signedness, highValue,
-                                  highUnknown)))
+  if (wildcard) {
+    FunctionalWildcardCube lowCube, highCube;
+    if ((!lowerUnbounded && !decodeFunctionalWildcardCube(
+                                *low, lowExpression->signedness, lowCube)) ||
+        (!upperUnbounded && !decodeFunctionalWildcardCube(
+                                *high, highExpression->signedness, highCube)))
       return TALOS_RT_INVALID_DESIGN;
-    if (lowUnknown || highUnknown) {
-      std::fputs(singleton
-                     ? "warning: transition bin singleton contains X or Z "
-                       "and is ignored\n"
-                     : "warning: transition bin range contains X or Z and is "
-                       "ignored\n",
-                 stderr);
-      return TALOS_RT_OK;
-    }
     if (singleton) {
-      if (!functionalIntegerRepresentable(lowValue, set.bitWidth,
-                                          set.signedness)) {
-        std::fputs("warning: transition bin singleton is outside the "
-                   "effective coverpoint type and is ignored\n",
+      std::vector<FunctionalWildcardCube> alternatives =
+          castFunctionalWildcardCube(lowCube, set.bitWidth, set.signedness);
+      if (alternatives.empty()) {
+        std::fputs("warning: wildcard transition bin singleton is outside "
+                   "the effective coverpoint type and is ignored\n",
                    stderr);
         return TALOS_RT_OK;
       }
-      highValue = lowValue;
-    } else if (!clipRange(lowValue, highValue, "")) {
+      if (alternatives.size() > ParseLimits{}.maxRecords - result.size())
+        return TALOS_RT_OUT_OF_RESOURCES;
+      for (const FunctionalWildcardCube &cube : alternatives) {
+        PendingAtom pending;
+        pending.atom.kind = atom.kind;
+        pending.atom.flags = atom.flags;
+        pending.atom.limbCount = limbCount;
+        for (uint32_t limb = 0; limb != limbCount; ++limb) {
+          uint64_t mask = cube.wildcard[limb];
+          uint64_t aval = cube.aval[limb] & ~mask;
+          pending.limbs.push_back({0, 0, limb, aval, mask, aval, mask, mask});
+        }
+        result.push_back(std::move(pending));
+      }
       return TALOS_RT_OK;
     }
-    appendKnown(lowValue, highValue);
+    FunctionalInteger lowValue =
+        lowerUnbounded ? targetMinimum : wildcardCubeExtreme(lowCube, false);
+    FunctionalInteger highValue =
+        upperUnbounded ? targetMaximum : wildcardCubeExtreme(highCube, true);
+    if (clipRange(lowValue, highValue, "wildcard "))
+      appendKnown(lowValue, highValue);
     return TALOS_RT_OK;
-  };
+  }
+
+  FunctionalInteger lowValue = targetMinimum;
+  FunctionalInteger highValue = targetMaximum;
+  bool lowUnknown = false, highUnknown = false;
+  if ((!lowerUnbounded &&
+       !decodeFunctionalInteger(*low, lowExpression->signedness, lowValue,
+                                lowUnknown)) ||
+      (!upperUnbounded &&
+       !decodeFunctionalInteger(*high, highExpression->signedness, highValue,
+                                highUnknown)))
+    return TALOS_RT_INVALID_DESIGN;
+  if (lowUnknown || highUnknown) {
+    std::fputs(singleton
+                   ? "warning: transition bin singleton contains X or Z "
+                     "and is ignored\n"
+                   : "warning: transition bin range contains X or Z and is "
+                     "ignored\n",
+               stderr);
+    return TALOS_RT_OK;
+  }
+  if (singleton) {
+    if (!functionalIntegerRepresentable(lowValue, set.bitWidth,
+                                        set.signedness)) {
+      std::fputs("warning: transition bin singleton is outside the "
+                 "effective coverpoint type and is ignored\n",
+                 stderr);
+      return TALOS_RT_OK;
+    }
+    highValue = lowValue;
+  } else if (!clipRange(lowValue, highValue, "")) {
+    return TALOS_RT_OK;
+  }
+  appendKnown(lowValue, highValue);
+  return TALOS_RT_OK;
+}
+
+talos_rt_status FunctionalTypeResolver::resolveBins() {
+  using namespace talos::coverage;
   for (const FunctionalBin *bin : templateBins) {
     auto item = resolvedItems.find(bin->item);
     if (item == resolvedItems.end())
