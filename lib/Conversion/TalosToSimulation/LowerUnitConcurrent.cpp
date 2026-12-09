@@ -3512,6 +3512,8 @@ private:
   Location location;
   SmallVector<Operation *> children;
 
+  void emitEvaluationCoverageHit(Value enabled = {});
+
   // The property automaton, and the stub that stands in for the property it
   // executes.
   std::optional<PropertyAutomaton> automaton;
@@ -3549,6 +3551,22 @@ private:
   Operation *clock;
   bool clockEventList = false;
   SmallVector<semantic::SVCallExpressionOp> globalFutureCalls;
+
+  Value queryAttemptEnabled();
+  Value queryAttemptEnabledForCoverage();
+  void ensureAttemptEnabled(Value &enabled);
+  Value gateNewAttempt(Value candidate, Value enabled);
+  Value queryActionState();
+  Value gateActionPermission(Value condition, Value enabled,
+                             bool reportedPassed, bool vacuous);
+  Value gateActionResult(Value condition, Value actionState,
+                         bool reportedPassed, bool vacuous);
+  Value
+  makeDisableActor(sim::SimDesignOp design, Operation *disable,
+                   sim::SimObserverBindOp disableObserverBinding,
+                   Value initialDisable, StringRef role, sim::EventRegion home,
+                   ArrayRef<Value> extra,
+                   llvm::function_ref<void(OpBuilder &, Block &)> onTransition);
 
   // The property: abort, negation, strengths, implication, sequences,
   // persistent forms and match calls.
@@ -3606,6 +3624,13 @@ private:
     Location location;
   };
 
+  bool usesWeakSequenceCompletion();
+  LogicalResult scheduleMatchCalls(ArrayRef<OutlinedMatchCall> calls,
+                                   uint64_t node);
+  FailureOr<OutlinedMatchCall>
+  outlineSampledMatchCall(semantic::SVCallExpressionOp call, uint64_t node,
+                          llvm::function_ref<bool(StringRef)> isLocal);
+
   // Monitor state, disable observers and reports.
   Type stateType;
   Value zero;
@@ -3631,12 +3656,54 @@ private:
   std::optional<ReportCallback> failReport;
   uint64_t node;
 
+  Value countNewAttempt(Value enabled);
+  Value automatonRef();
+  void guardReactiveCallback(sim::SimFuncOp evaluator,
+                             SmallVectorImpl<Value> &captures,
+                             Location callbackLocation,
+                             StringRef killEpochAttr);
+  SmallVector<Value>
+  materializeReactiveCallbackCaptures(ArrayRef<Value> callbackCaptures,
+                                      Location callbackLocation);
+  LogicalResult outlineDisableObserver(ArrayRef<Value> stateStorages);
+  LogicalResult cancelDisabledSample(Block *wait,
+                                     ArrayRef<Value> stateStorages);
+  LogicalResult cancelKilledSample(ArrayRef<Value> stateStorages,
+                                   ArrayRef<Value> queues = {});
+  void scheduleReportedResult(bool passed);
+  void scheduleResult(bool passed);
+
   // Result scheduling, persistent attempts and aborts, and end-of-simulation
   // reports.
   struct PersistentAbortPlan {
     FlatSymbolRefAttr dispatcher;
     SmallVector<Value> operands;
   };
+
+  bool shouldScheduleReportedResult(bool passed);
+  bool shouldScheduleResult(bool operandPassed);
+  void scheduleCount(Value count, bool passed);
+  Value computePersistentAttemptCount(Value attemptEnabled,
+                                      Value antecedentTruth,
+                                      Value handoffStorage);
+  LogicalResult outlineCountedEndOfSimulation(ArrayRef<Value> countStorages,
+                                              ArrayRef<Value> bitsetStorages,
+                                              bool passed,
+                                              StringRef identityTag,
+                                              Operation *source);
+  FailureOr<std::optional<PersistentAbortPlan>>
+  preparePersistentAbort(ArrayRef<Value> countStorages,
+                         ArrayRef<Value> bitsetStorages);
+  LogicalResult
+  abortPersistentSample(Block *wait,
+                        const std::optional<PersistentAbortPlan> &plan,
+                        Value currentAttemptCount);
+  LogicalResult outlineEndOfSimulationReports(
+      ArrayRef<Value> liveStateStorages, size_t horizon, size_t firstLiveAge,
+      std::optional<bool> operandStrongOverride,
+      std::optional<bool> completionPassedOverride = std::nullopt,
+      StringRef identitySuffix = {}, ArrayRef<Value> actionStateStorages = {},
+      Value pendingCount = {});
 
   // Local variables and match items.
   struct LocalState {
@@ -3647,7 +3714,2030 @@ private:
   SmallVector<LocalState> locals;
   llvm::StringMap<unsigned> localIndices;
   SmallVector<std::pair<std::string, unsigned>> localAliases;
+
+  LogicalResult prepareAssertionLocals();
+
+  // Local bindings.
+  void bindLocals(ArrayRef<Value> localValues);
+  FailureOr<SmallVector<Value>> initializeLocals();
+  FailureOr<SmallVector<Value>> applyMatchItems(ArrayRef<Operation *> items,
+                                                SmallVector<Value> localValues);
 };
+
+void ConcurrentAssertionLowering::emitEvaluationCoverageHit(Value enabled) {
+  auto point = cov::get<cov::LinePointIndex>(op);
+  if (!point)
+    return;
+  Value context = function.getBody().front().getArgument(0);
+  if (!enabled)
+    enabled = arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                        builder.getBoolAttr(true));
+  sim::SimCoveragePointHitOp::create(builder, location, context, enabled,
+                                     point);
+}
+
+Value ConcurrentAssertionLowering::queryAttemptEnabled() {
+  if (!attemptControlled)
+    return {};
+  Value context = function.getBody().front().getArgument(0);
+  auto enabled = sim::SimAssertionEnabledOp::create(
+      builder, location, builder.getI1Type(), context, assertionControlID);
+  sim::mark<sim::metadata::ConcurrentAttemptEnable>(enabled);
+  return enabled;
+}
+
+Value ConcurrentAssertionLowering::queryAttemptEnabledForCoverage() {
+  if (!cov::has<cov::LinePointIndex>(op))
+    return {};
+  return queryAttemptEnabled();
+}
+
+void ConcurrentAssertionLowering::ensureAttemptEnabled(Value &enabled) {
+  if (!enabled)
+    enabled = queryAttemptEnabled();
+}
+
+Value ConcurrentAssertionLowering::gateNewAttempt(Value candidate,
+                                                  Value enabled) {
+  if (!enabled)
+    return candidate;
+  auto gated = arith::AndIOp::create(builder, location, candidate, enabled);
+  sim::mark<sim::metadata::ConcurrentAttemptStart>(gated);
+  return gated;
+}
+
+Value ConcurrentAssertionLowering::queryActionState() {
+  if (!actionControlled)
+    return {};
+  Value context = function.getBody().front().getArgument(0);
+  auto state = sim::SimAssertionActionStateOp::create(
+      builder, location, builder.getI32Type(), context, assertionControlID);
+  sim::mark<sim::metadata::ConcurrentAttemptActionState>(state);
+  return state;
+}
+
+Value ConcurrentAssertionLowering::gateActionPermission(Value condition,
+                                                        Value enabled,
+                                                        bool reportedPassed,
+                                                        bool vacuous) {
+  if (!enabled)
+    return condition;
+  auto gated = arith::AndIOp::create(builder, location, condition, enabled);
+  sim::mark<sim::metadata::ConcurrentActionControl>(gated);
+  sim::set<sim::metadata::ConcurrentActionClass>(
+      gated, builder.getStringAttr(
+                 reportedPassed ? (vacuous ? "vacuous-pass" : "nonvacuous-pass")
+                                : "fail"));
+  return gated;
+}
+
+Value ConcurrentAssertionLowering::gateActionResult(Value condition,
+                                                    Value actionState,
+                                                    bool reportedPassed,
+                                                    bool vacuous) {
+  if (!actionState)
+    return condition;
+  int32_t mask = reportedPassed ? (vacuous ? 2 : 1) : 4;
+  Value selected = arith::AndIOp::create(
+      builder, location, actionState,
+      arith::ConstantOp::create(builder, location, builder.getI32Type(),
+                                builder.getI32IntegerAttr(mask)));
+  Value enabled = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::ne, selected,
+      arith::ConstantOp::create(builder, location, builder.getI32Type(),
+                                builder.getI32IntegerAttr(0)));
+  return gateActionPermission(condition, enabled, reportedPassed, vacuous);
+}
+
+Value ConcurrentAssertionLowering::makeDisableActor(
+    sim::SimDesignOp design, Operation *disable,
+    sim::SimObserverBindOp disableObserverBinding, Value initialDisable,
+    StringRef role, sim::EventRegion home, ArrayRef<Value> extra,
+    llvm::function_ref<void(OpBuilder &, Block &)> onTransition) {
+  auto nodeAttr = op->getAttrOfType<IntegerAttr>("node_id");
+  uint64_t node = nodeAttr ? nodeAttr.getValue().getZExtValue() : 0;
+  uint64_t scopeID = 0;
+  std::string parentHierarchy = function.getSymName().str();
+  uint64_t parentID = function.getCodeUnitId().value_or(0);
+  for (sim::SimCodeUnitDeclOp declaration :
+       design.getBody().front().getOps<sim::SimCodeUnitDeclOp>()) {
+    if (declaration.getId() != parentID)
+      continue;
+    scopeID = declaration.getScopeId();
+    parentHierarchy = declaration.getHierarchicalName().str();
+    break;
+  }
+  Value context = function.getBody().front().getArgument(0);
+  std::string symbol =
+      (function.getSymName() + ".$concurrent_" + role + "." + Twine(node))
+          .str();
+  std::string identity = (function.getSymName() + ".$concurrent_disable_" +
+                          role + "." + Twine(node))
+                             .str();
+  uint64_t codeUnitID = stableCodeUnitID(identity);
+  std::string hierarchy = (Twine(parentHierarchy) + ".$concurrent_disable_" +
+                           role + "." + Twine(node))
+                              .str();
+  SmallVector<Value> captures{context};
+  llvm::append_range(captures, disableObserverBinding.getValues());
+  unsigned initialDisableIndex = captures.size();
+  captures.push_back(initialDisable);
+  llvm::append_range(captures, extra);
+
+  SmallVector<Type> inputs;
+  SmallVector<DictionaryAttr> argumentAttrs;
+  for (auto [index, capture] : llvm::enumerate(captures)) {
+    inputs.push_back(capture.getType());
+    SmallVector<NamedAttribute> metadata;
+    if (auto argument = dyn_cast<BlockArgument>(capture);
+        argument && argument.getOwner() == &function.getBody().front()) {
+      if (DictionaryAttr source =
+              function.getArgAttrDict(argument.getArgNumber()))
+        llvm::append_range(metadata, source);
+    }
+    if (metadata.empty())
+      metadata.push_back(
+          sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
+              function.getContext(), index == 0 ? sim::CaptureKind::Context
+                                                : sim::CaptureKind::Formal)));
+    if (isa<sim::RefType>(capture.getType()) &&
+        !isStaticallyAllocatedOverrideTarget(capture))
+      metadata.push_back(sim::named<sim::metadata::AutomaticReferenceCapture>(
+          builder.getUnitAttr()));
+    argumentAttrs.push_back(builder.getDictionaryAttr(metadata));
+  }
+
+  OpBuilder outlineBuilder(function);
+  outlineBuilder.setInsertionPoint(function);
+  sim::SimCodeUnitDeclOp::create(
+      outlineBuilder, getSemanticLocation(disable), codeUnitID, scopeID,
+      sim::EntryKind::Fork, outlineBuilder.getStringAttr(hierarchy),
+      outlineBuilder.getStringAttr("concurrent assertion disable observer"),
+      outlineBuilder.getUnitAttr());
+  SmallVector<NamedAttribute> attributes{
+      sim::named<sim::metadata::Bindings>(outlineBuilder.getArrayAttr({})),
+      outlineBuilder.getNamedAttr("code_unit_id",
+                                  outlineBuilder.getI64IntegerAttr(codeUnitID)),
+      outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
+      outlineBuilder.getNamedAttr(
+          "home_region",
+          sim::EventRegionAttr::get(function.getContext(), home)),
+      outlineBuilder.getNamedAttr(
+          "domain", sim::ExecutionDomainAttr::get(
+                        function.getContext(), sim::ExecutionDomain::Design)),
+      sim::named<sim::metadata::HierarchicalName>(
+          outlineBuilder.getStringAttr(hierarchy)),
+  };
+  sim::SimFuncOp actor = sim::SimFuncOp::create(
+      outlineBuilder, getSemanticLocation(disable), symbol,
+      FunctionType::get(function.getContext(), inputs, TypeRange{}),
+      sim::EntryKind::Fork, attributes, argumentAttrs);
+  SymbolTable::setSymbolVisibility(actor, SymbolTable::Visibility::Private);
+  ::talos::schedule::set<::talos::schedule::Field::ConcurrentCancel>(
+      actor, builder.getUnitAttr());
+  ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
+      actor, builder.getUnitAttr());
+  ::talos::schedule::set<::talos::schedule::Field::PrioritySignalResume>(
+      actor, builder.getUnitAttr());
+
+  Block &entry = actor.getBody().front();
+  Block *waitDisable = new Block;
+  Block *transition = new Block;
+  waitDisable->addArgument(builder.getI1Type(), getSemanticLocation(disable));
+  actor.getBody().push_back(waitDisable);
+  actor.getBody().push_back(transition);
+  OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
+  cf::BranchOp::create(entryBuilder, getSemanticLocation(disable), waitDisable,
+                       ValueRange{entry.getArgument(initialDisableIndex)});
+
+  OpBuilder waitBuilder = OpBuilder::atBlockEnd(waitDisable);
+  SmallVector<Value> reboundValues;
+  for (unsigned index = 1; index != initialDisableIndex; ++index)
+    reboundValues.push_back(entry.getArgument(index));
+  auto reboundObserver = sim::SimObserverBindOp::create(
+      waitBuilder, getSemanticLocation(disable),
+      disableObserverBinding.getResult().getType(),
+      disableObserverBinding.getEvaluatorAttr(), reboundValues,
+      disableObserverBinding.getCaptureCountAttr());
+  SmallVector<Value> observed{reboundObserver.getResult(),
+                              waitDisable->getArgument(0)};
+  auto wait = sim::SimSuspendObserveOp::create(
+      waitBuilder, getSemanticLocation(disable), observed, 0,
+      ArrayRef<int32_t>{static_cast<int32_t>(sim::EdgeKind::Posedge)},
+      ArrayRef<int32_t>{-1}, schedule::ContinuationSiteAttr{},
+      sim::EventRegionAttr::get(function.getContext(), home), transition);
+  ::talos::schedule::set<::talos::schedule::Field::ConcurrentCancelLevelTrue>(
+      wait, builder.getUnitAttr());
+
+  OpBuilder transitionBuilder = OpBuilder::atBlockEnd(transition);
+  onTransition(transitionBuilder, entry);
+  Value currentTrue =
+      arith::ConstantOp::create(transitionBuilder, getSemanticLocation(disable),
+                                builder.getI1Type(), builder.getBoolAttr(true));
+  cf::BranchOp::create(transitionBuilder, getSemanticLocation(disable),
+                       waitDisable, ValueRange{currentTrue});
+
+  SmallVector<Value> spawned(captures);
+  return sim::SimSpawnOp::create(builder, getSemanticLocation(disable),
+                                 actor.getSymNameAttr(), spawned, ArrayAttr{},
+                                 ArrayAttr{})
+      .getResult();
+}
+
+bool ConcurrentAssertionLowering::usesWeakSequenceCompletion() {
+  if (explicitConsequentEndStrong)
+    return !*explicitConsequentEndStrong;
+  if (endStrength)
+    return endStrength.getStrength() == semantic::SVAssertionStrength::Weak;
+  return assertion;
+}
+
+LogicalResult ConcurrentAssertionLowering::scheduleMatchCalls(
+    ArrayRef<OutlinedMatchCall> calls, uint64_t node) {
+  if (calls.empty())
+    return success();
+  if (calls.size() == 1) {
+    sim::SimSpawnOp::create(builder, calls.front().location,
+                            cast<StringAttr>(calls.front().function->getAttr(
+                                SymbolTable::getSymbolAttrName())),
+                            calls.front().captures, ArrayAttr{}, ArrayAttr{});
+    return success();
+  }
+
+  // IEEE 1800-2023 16.11 (LRM 28568–28571) requires endpoint calls to run
+  // in source order, while assertion evaluation itself does not wait for
+  // them. A detached coordinator serializes the outlined Reactive calls.
+  Value context = calls.front().captures.front();
+  SmallVector<Type> inputs{context.getType()};
+  SmallVector<Value> captures{context};
+  SmallVector<DictionaryAttr> argumentAttrs{
+      captureMetadata(builder, sim::CaptureKind::Context)};
+  SmallVector<unsigned> callArgumentStarts;
+  for (const OutlinedMatchCall &call : calls) {
+    assert(!call.captures.empty() && call.captures.front() == context &&
+           "match-call actors must share their monitor context");
+    callArgumentStarts.push_back(inputs.size());
+    for (Value capture : ArrayRef(call.captures).drop_front()) {
+      inputs.push_back(capture.getType());
+      captures.push_back(capture);
+      DictionaryAttr baseMetadata =
+          captureMetadata(builder, sim::CaptureKind::Formal);
+      SmallVector<NamedAttribute> metadata(baseMetadata.begin(),
+                                           baseMetadata.end());
+      if (isa<sim::RefType>(capture.getType()))
+        metadata.push_back(sim::named<sim::metadata::AutomaticReferenceCapture>(
+            builder.getUnitAttr()));
+      argumentAttrs.push_back(builder.getDictionaryAttr(metadata));
+    }
+  }
+
+  uint64_t occurrence = nextForkOrdinal++;
+  std::string identity = (function.getSymName() + ".$concurrent_match_chain." +
+                          Twine(node) + "." + Twine(occurrence))
+                             .str();
+  uint64_t codeUnitID = stableCodeUnitID(identity);
+  uint64_t parentID = function.getCodeUnitId().value_or(0);
+  uint64_t scopeID = 0;
+  std::string parentHierarchy = function.getSymName().str();
+  auto design = function->getParentOfType<sim::SimDesignOp>();
+  if (!design)
+    return function.emitError(
+        "ordered assertion match calls require a simulation design");
+  for (sim::SimCodeUnitDeclOp declaration :
+       design.getBody().front().getOps<sim::SimCodeUnitDeclOp>()) {
+    if (declaration.getId() != parentID)
+      continue;
+    scopeID = declaration.getScopeId();
+    parentHierarchy = declaration.getHierarchicalName().str();
+    break;
+  }
+  std::string hierarchy =
+      (Twine(parentHierarchy) + ".$concurrent_match_chain." + Twine(occurrence))
+          .str();
+
+  OpBuilder outlineBuilder(function);
+  outlineBuilder.setInsertionPoint(function);
+  sim::SimCodeUnitDeclOp::create(
+      outlineBuilder, calls.front().location, codeUnitID, scopeID,
+      sim::EntryKind::Fork, outlineBuilder.getStringAttr(hierarchy),
+      outlineBuilder.getStringAttr("ordered assertion match calls"),
+      outlineBuilder.getUnitAttr());
+  SmallVector<NamedAttribute> attributes{
+      outlineBuilder.getNamedAttr("code_unit_id",
+                                  outlineBuilder.getI64IntegerAttr(codeUnitID)),
+      outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
+      outlineBuilder.getNamedAttr(
+          "home_region", sim::EventRegionAttr::get(function.getContext(),
+                                                   sim::EventRegion::Reactive)),
+      outlineBuilder.getNamedAttr(
+          "domain", sim::ExecutionDomainAttr::get(
+                        function.getContext(), sim::ExecutionDomain::Design)),
+      sim::named<sim::metadata::HierarchicalName>(
+          outlineBuilder.getStringAttr(hierarchy)),
+      sim::named<sim::metadata::ConcurrentMatchCallChain>(
+          outlineBuilder.getUnitAttr()),
+      ::talos::schedule::named<::talos::schedule::Field::DetachedControls>(
+          outlineBuilder.getUnitAttr()),
+  };
+  auto coordinator = sim::SimFuncOp::create(
+      outlineBuilder, calls.front().location,
+      (function.getSymName() + ".$concurrent_match_chain." + Twine(occurrence))
+          .str(),
+      FunctionType::get(function.getContext(), inputs, TypeRange{}),
+      sim::EntryKind::Fork, attributes, argumentAttrs);
+  SymbolTable::setSymbolVisibility(coordinator,
+                                   SymbolTable::Visibility::Private);
+
+  Block *currentCall = &coordinator.getBody().front();
+  for (auto [index, call] : llvm::enumerate(calls)) {
+    OpBuilder callBuilder = OpBuilder::atBlockEnd(currentCall);
+    SmallVector<Value> operands{coordinator.getArgument(0)};
+    unsigned start = callArgumentStarts[index];
+    unsigned count = call.captures.size() - 1;
+    llvm::append_range(operands,
+                       coordinator.getArguments().slice(start, count));
+    Value process =
+        sim::SimSpawnOp::create(callBuilder, call.location,
+                                cast<StringAttr>(call.function->getAttr(
+                                    SymbolTable::getSymbolAttrName())),
+                                operands, ArrayAttr{}, ArrayAttr{});
+    if (index + 1 == calls.size()) {
+      sim::SimReturnOp::create(callBuilder, call.location, ValueRange{});
+      break;
+    }
+    Block *nextCall = new Block();
+    coordinator.getBody().push_back(nextCall);
+    sim::SimSuspendAwaitOp::create(
+        callBuilder, call.location, process, ValueRange{},
+        schedule::ContinuationSiteAttr{},
+        sim::EventRegionAttr::get(function.getContext(),
+                                  sim::EventRegion::Reactive),
+        nextCall);
+    currentCall = nextCall;
+  }
+  sim::mark<sim::metadata::Lowered>(coordinator);
+  sim::SimSpawnOp::create(builder, calls.front().location,
+                          coordinator.getSymNameAttr(), captures, ArrayAttr{},
+                          ArrayAttr{});
+  return success();
+}
+
+FailureOr<ConcurrentAssertionLowering::OutlinedMatchCall>
+ConcurrentAssertionLowering::outlineSampledMatchCall(
+    semantic::SVCallExpressionOp call, uint64_t node,
+    llvm::function_ref<bool(StringRef)> isLocal) {
+  Operation *item = call.getOperation();
+  if (call.getHasOutputArguments() || call.getHasThisClass())
+    return emitError(getSemanticLocation(item))
+               << "bounded assertion match calls require value-only "
+                  "arguments and no implicit receiver",
+           failure();
+  SmallVector<std::pair<Operation *, Value>> sampledArguments;
+  for (Operation *argument : getChildren(call)) {
+    bool usesNonlocalValue = false;
+    bool hasUnsupportedEvaluation = false;
+    bool hasUnsampledStorage = false;
+    argument->walk([&](Operation *nested) {
+      if (isa<semantic::SVCallExpressionOp, semantic::SVAssignmentExpressionOp>(
+              nested))
+        hasUnsupportedEvaluation = true;
+      if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(nested)) {
+        semantic::SVUnaryOperator kind = unary.getOperatorKind();
+        hasUnsupportedEvaluation |=
+            kind == semantic::SVUnaryOperator::Preincrement ||
+            kind == semantic::SVUnaryOperator::Predecrement ||
+            kind == semantic::SVUnaryOperator::Postincrement ||
+            kind == semantic::SVUnaryOperator::Postdecrement;
+      }
+      StringRef path;
+      if (auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(nested)) {
+        path = named.getReferencedPath();
+        if (sim::has<sim::metadata::ClassField>(named))
+          hasUnsupportedEvaluation = true;
+      } else if (auto hierarchical =
+                     dyn_cast<semantic::SVHierarchicalValueExpressionOp>(
+                         nested)) {
+        path = hierarchical.getReferencedPath();
+      } else if (auto member =
+                     dyn_cast<semantic::SVMemberAccessExpressionOp>(nested)) {
+        path = member.getReferencedPath();
+        if (sim::has<sim::metadata::ClassField>(member))
+          hasUnsupportedEvaluation = true;
+      }
+      bool nonlocal = !path.empty() && !isLocal(path);
+      usesNonlocalValue |= nonlocal;
+      if (nonlocal) {
+        FailureOr<Type> type = getNormalizedSemanticType(nested);
+        hasUnsampledStorage |= failed(type) || !sim::getPackedWidth(*type);
+      }
+    });
+    if (!usesNonlocalValue)
+      continue;
+    if (hasUnsupportedEvaluation)
+      return emitError(getSemanticLocation(argument))
+                 << "sampled nonlocal assertion match-call arguments "
+                    "must be side-effect-free value expressions",
+             failure();
+    if (hasUnsampledStorage)
+      return emitError(getSemanticLocation(argument))
+                 << "sampled nonlocal assertion match-call arguments "
+                    "currently require every referenced storage leaf "
+                    "to have a fixed packed type",
+             failure();
+    FailureOr<Value> sampled = unit.lowerExpression(argument);
+    if (failed(sampled))
+      return failure();
+    if (!sim::getPackedWidth((*sampled).getType()))
+      return emitError(getSemanticLocation(argument))
+                 << "sampled nonlocal assertion match-call arguments "
+                    "must have a fixed packed value type",
+             failure();
+    sampledArguments.emplace_back(argument, *sampled);
+  }
+  auto itemNode = item->getAttrOfType<IntegerAttr>("node_id");
+  uint64_t itemID = itemNode ? itemNode.getValue().getZExtValue() : 0;
+  uint64_t occurrence = nextForkOrdinal;
+  std::string identity =
+      (function.getSymName() + ".$concurrent_match_call." + Twine(node) + "." +
+       Twine(itemID) + "." + Twine(occurrence))
+          .str();
+  auto previousCodeUnit = sim::get<sim::metadata::ForkCodeUnitId>(item);
+  sim::set<sim::metadata::ForkCodeUnitId>(
+      item, builder.getI64IntegerAttr(stableCodeUnitID(identity)));
+  FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> callback =
+      unit.outlineForkBranch(item, node, 3 + static_cast<unsigned>(occurrence),
+                             /*captureReferences=*/false, sampledArguments);
+  if (previousCodeUnit)
+    sim::set<sim::metadata::ForkCodeUnitId>(item, previousCodeUnit);
+  else
+    sim::remove<sim::metadata::ForkCodeUnitId>(item);
+  if (failed(callback))
+    return failure();
+  callback->first->setAttr(
+      "home_region", sim::EventRegionAttr::get(function.getContext(),
+                                               sim::EventRegion::Reactive));
+  callback->first->setAttr(
+      "domain", sim::ExecutionDomainAttr::get(function.getContext(),
+                                              sim::ExecutionDomain::Design));
+  sim::mark<sim::metadata::ConcurrentMatchCall>(callback->first);
+  ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
+      callback->first, builder.getUnitAttr());
+  return OutlinedMatchCall{callback->first, std::move(callback->second),
+                           getSemanticLocation(item)};
+}
+
+Value ConcurrentAssertionLowering::countNewAttempt(Value enabled) {
+  Value one = arith::ConstantOp::create(builder, location, stateType,
+                                        builder.getI64IntegerAttr(1));
+  if (!enabled)
+    return one;
+  auto count = arith::SelectOp::create(builder, location, enabled, one, zero);
+  sim::mark<sim::metadata::ConcurrentAttemptStart>(count);
+  return count;
+}
+
+Value ConcurrentAssertionLowering::automatonRef() {
+  return sim::SimRefAllocOp::create(
+      builder, location, sim::RefType::get(function.getContext(), stateType),
+      zero);
+}
+
+void ConcurrentAssertionLowering::guardReactiveCallback(
+    sim::SimFuncOp evaluator, SmallVectorImpl<Value> &captures,
+    Location callbackLocation, StringRef killEpochAttr) {
+  auto appendEpochArguments = [&](Value epochStorage, bool useControlEpoch) {
+    SmallVector<Type> inputTypes(evaluator.getFunctionType().getInputs());
+    inputTypes.push_back(epochStorage.getType());
+    inputTypes.push_back(stateType);
+    evaluator.setFunctionType(
+        FunctionType::get(function.getContext(), inputTypes, TypeRange{}));
+    Block &entry = evaluator.getBody().front();
+    BlockArgument epochReference =
+        entry.addArgument(epochStorage.getType(), callbackLocation);
+    BlockArgument expectedEpoch =
+        entry.addArgument(stateType, callbackLocation);
+    SmallVector<Attribute> argumentAttrs;
+    if (ArrayAttr attrs = evaluator.getArgAttrsAttr())
+      llvm::append_range(argumentAttrs, attrs);
+    while (argumentAttrs.size() + 2 < inputTypes.size())
+      argumentAttrs.push_back(builder.getDictionaryAttr({}));
+    argumentAttrs.push_back(builder.getDictionaryAttr({
+        sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
+            function.getContext(), sim::CaptureKind::Formal)),
+        sim::named<sim::metadata::AutomaticReferenceCapture>(
+            builder.getUnitAttr()),
+    }));
+    argumentAttrs.push_back(builder.getDictionaryAttr(
+        {sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
+            function.getContext(), sim::CaptureKind::Formal))}));
+    evaluator.setArgAttrsAttr(builder.getArrayAttr(argumentAttrs));
+
+    Block *body = entry.splitBlock(entry.begin());
+    Block *canceled = new Block;
+    evaluator.getBody().push_back(canceled);
+    OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
+    Value currentEpoch;
+    if (useControlEpoch) {
+      auto current = sim::SimAssertionKillEpochOp::create(
+          entryBuilder, callbackLocation, stateType, entry.getArgument(0),
+          assertionControlID);
+      current->setAttr(killEpochAttr, builder.getUnitAttr());
+      currentEpoch = current;
+    } else {
+      currentEpoch = sim::SimRefLoadOp::create(entryBuilder, callbackLocation,
+                                               stateType, epochReference);
+    }
+    Value current = arith::CmpIOp::create(entryBuilder, callbackLocation,
+                                          arith::CmpIPredicate::eq,
+                                          currentEpoch, expectedEpoch);
+    cf::CondBranchOp::create(entryBuilder, callbackLocation, current, body,
+                             canceled);
+    OpBuilder canceledBuilder = OpBuilder::atBlockEnd(canceled);
+    sim::SimReturnOp::create(canceledBuilder, callbackLocation, ValueRange{});
+    captures.push_back(epochStorage);
+  };
+
+  if (disableEpoch)
+    appendEpochArguments(disableEpoch, /*useControlEpoch=*/false);
+  if (killEpochStorage)
+    appendEpochArguments(killEpochStorage, /*useControlEpoch=*/true);
+}
+
+SmallVector<Value>
+ConcurrentAssertionLowering::materializeReactiveCallbackCaptures(
+    ArrayRef<Value> callbackCaptures, Location callbackLocation) {
+  SmallVector<Value> captures;
+  for (Value capture : callbackCaptures) {
+    captures.push_back(capture);
+    if (capture == disableEpoch)
+      captures.push_back(sim::SimRefLoadOp::create(builder, callbackLocation,
+                                                   stateType, disableEpoch));
+    if (capture == killEpochStorage)
+      captures.push_back(sim::SimRefLoadOp::create(
+          builder, callbackLocation, stateType, killEpochStorage));
+  }
+  return captures;
+}
+
+LogicalResult ConcurrentAssertionLowering::outlineDisableObserver(
+    ArrayRef<Value> stateStorages) {
+  if (!disable)
+    return success();
+  if (!disableDesign || !disableObserverBinding)
+    return function.emitError(
+               "concurrent disable outlining requires a design and "
+               "observer"),
+           failure();
+
+  // IEEE 1800-2023 16.12: the disable condition aborts every attempt live
+  // at any time between its Observed start and its end, inclusive; a
+  // Reactive disable in the attempt's final time step still revokes its
+  // queued report. Two detached actors watch each false-to-true transition:
+  //  - an Active canceller clears live attempts before the next Observed
+  //    evaluation, so an Active/NBA pulse cannot cancel attempts that only
+  //    start after it ended;
+  //  - a Reactive revoker advances the report epoch, but only for a
+  //    transition the canceller has not yet serviced, i.e. one after the
+  //    Observed region of this step. A pre-Observed pulse leaves the
+  //    reports of attempts started after it intact.
+  unsigned extraBegin = 1 + disableObserverBinding.getValues().size() + 1;
+  Value canceller = makeDisableActor(
+      disableDesign, disable, disableObserverBinding, initialDisable, "cancel",
+      sim::EventRegion::Active, stateStorages,
+      [&](OpBuilder &cancelBuilder, Block &entry) {
+        Value cancelZero = arith::ConstantOp::create(
+            cancelBuilder, getSemanticLocation(disable), stateType,
+            cancelBuilder.getI64IntegerAttr(0));
+        for (unsigned index = 0; index != stateStorages.size(); ++index)
+          sim::SimRefStoreOp::create(cancelBuilder,
+                                     getSemanticLocation(disable), cancelZero,
+                                     entry.getArgument(extraBegin + index));
+      });
+  makeDisableActor(
+      disableDesign, disable, disableObserverBinding, initialDisable, "revoke",
+      sim::EventRegion::Reactive, ArrayRef<Value>{disableEpoch, canceller},
+      [&](OpBuilder &revokeBuilder, Block &entry) {
+        Location at = getSemanticLocation(disable);
+        Value epochReference = entry.getArgument(extraBegin);
+        Value pending = sim::SimProcessEventPendingOp::create(
+            revokeBuilder, at, entry.getArgument(extraBegin + 1));
+        Value epoch = sim::SimRefLoadOp::create(revokeBuilder, at, stateType,
+                                                epochReference);
+        Value step =
+            arith::ExtUIOp::create(revokeBuilder, at, stateType, pending);
+        sim::SimRefStoreOp::create(
+            revokeBuilder, at,
+            arith::AddIOp::create(revokeBuilder, at, epoch, step),
+            epochReference);
+      });
+  return success();
+}
+
+LogicalResult ConcurrentAssertionLowering::cancelDisabledSample(
+    Block *wait, ArrayRef<Value> stateStorages) {
+  if (!disable)
+    return success();
+  FailureOr<Value> currentDisable = unit.lowerExpression(disable);
+  if (failed(currentDisable))
+    return failure();
+  FailureOr<Value> disabled =
+      unit.truthValue(*currentDisable, getSemanticLocation(disable));
+  if (failed(disabled))
+    return failure();
+  Block *cancelSample = unit.addBlock();
+  Block *evaluateSample = unit.addBlock();
+  cf::CondBranchOp::create(builder, getSemanticLocation(disable), *disabled,
+                           cancelSample, ValueRange{}, evaluateSample,
+                           ValueRange{});
+  unit.setCurrent(cancelSample);
+  for (Value storage : stateStorages)
+    sim::SimRefStoreOp::create(builder, getSemanticLocation(disable), zero,
+                               storage);
+  Value epoch = sim::SimRefLoadOp::create(builder, getSemanticLocation(disable),
+                                          stateType, disableEpoch);
+  Value one =
+      arith::ConstantOp::create(builder, getSemanticLocation(disable),
+                                stateType, builder.getI64IntegerAttr(1));
+  Value nextEpoch =
+      arith::AddIOp::create(builder, getSemanticLocation(disable), epoch, one);
+  sim::SimRefStoreOp::create(builder, getSemanticLocation(disable), nextEpoch,
+                             disableEpoch);
+  cf::BranchOp::create(builder, getSemanticLocation(disable), wait);
+  unit.setCurrent(evaluateSample);
+  return success();
+}
+
+LogicalResult
+ConcurrentAssertionLowering::cancelKilledSample(ArrayRef<Value> stateStorages,
+                                                ArrayRef<Value> queues) {
+  if (!killEpochStorage)
+    return success();
+  Value context = function.getBody().front().getArgument(0);
+  auto currentEpoch = sim::SimAssertionKillEpochOp::create(
+      builder, location, stateType, context, assertionControlID);
+  sim::mark<sim::metadata::ConcurrentKillEpochCheck>(currentEpoch);
+  Value seenEpoch =
+      sim::SimRefLoadOp::create(builder, location, stateType, killEpochStorage);
+  Value current = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::eq, currentEpoch, seenEpoch);
+  Block *cancelLive = unit.addBlock();
+  Block *continueSample = unit.addBlock();
+  cf::CondBranchOp::create(builder, location, current, continueSample,
+                           ValueRange{}, cancelLive, ValueRange{});
+  unit.setCurrent(cancelLive);
+  for (Value storage : stateStorages)
+    if (storage)
+      sim::SimRefStoreOp::create(builder, location, zero, storage);
+  for (Value queue : queues)
+    sim::SimContainerDeleteOp::create(builder, location, queue);
+  sim::SimRefStoreOp::create(builder, location, currentEpoch, killEpochStorage);
+  cf::BranchOp::create(builder, location, continueSample);
+  unit.setCurrent(continueSample);
+  return success();
+}
+
+void ConcurrentAssertionLowering::scheduleReportedResult(bool passed) {
+  std::optional<ReportCallback> &report = passed ? passReport : failReport;
+  if (!report)
+    return;
+  SmallVector<Value> captures =
+      materializeReactiveCallbackCaptures(report->captures, report->location);
+  sim::SimSpawnOp::create(builder, report->location,
+                          report->function.getSymNameAttr(), captures,
+                          ArrayAttr{}, ArrayAttr{});
+}
+
+void ConcurrentAssertionLowering::scheduleResult(bool passed) {
+  scheduleReportedResult(temporalNegation ? !passed : passed);
+}
+
+bool ConcurrentAssertionLowering::shouldScheduleReportedResult(bool passed) {
+  return (passed ? passReport : failReport).has_value();
+}
+
+bool ConcurrentAssertionLowering::shouldScheduleResult(bool operandPassed) {
+  bool reportedPassed = temporalNegation ? !operandPassed : operandPassed;
+  // A cover-property pass action executes for both vacuous and nonvacuous
+  // successful attempts.  Query the actual outlined callback as well, so
+  // silent pass/fail directions do not materialize empty conditional CFG.
+  return shouldScheduleReportedResult(reportedPassed);
+}
+
+void ConcurrentAssertionLowering::scheduleCount(Value count, bool passed) {
+  bool reportedPassed = temporalNegation ? !passed : passed;
+  std::optional<ReportCallback> &report =
+      reportedPassed ? passReport : failReport;
+  if (!report)
+    return;
+  Value one = arith::ConstantOp::create(builder, location, stateType,
+                                        builder.getI64IntegerAttr(1));
+  Block *loop = unit.addBlock();
+  Block *body = unit.addBlock();
+  Block *done = unit.addBlock();
+  loop->addArgument(stateType, location);
+  cf::BranchOp::create(builder, location, loop, ValueRange{count});
+  unit.setCurrent(loop);
+  Value remaining = loop->getArgument(0);
+  Value nonzero = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::ne, remaining, zero);
+  cf::CondBranchOp::create(builder, location, nonzero, body, ValueRange{}, done,
+                           ValueRange{});
+  unit.setCurrent(body);
+  scheduleResult(passed);
+  Value next = arith::SubIOp::create(builder, location, remaining, one);
+  cf::BranchOp::create(builder, location, loop, ValueRange{next});
+  unit.setCurrent(done);
+}
+
+// Compute the number of new attempts entering an aggregate persistent
+// consequent on this clock. A missing antecedent denotes a standalone
+// property. Nonoverlapped composition shifts a true antecedent through one
+// explicit handoff cell; a false antecedent completes at once.
+Value ConcurrentAssertionLowering::computePersistentAttemptCount(
+    Value attemptEnabled, Value antecedentTruth, Value handoffStorage) {
+  if (!antecedentTruth)
+    return countNewAttempt(attemptEnabled);
+
+  Value activeAntecedent = gateNewAttempt(antecedentTruth, attemptEnabled);
+  Value trueValue = arith::ConstantOp::create(
+      builder, location, builder.getI1Type(), builder.getBoolAttr(true));
+  Value antecedentFailed =
+      arith::XOrIOp::create(builder, location, antecedentTruth, trueValue);
+  Value activeAntecedentFailure =
+      gateNewAttempt(antecedentFailed, attemptEnabled);
+  Value one = arith::ConstantOp::create(builder, location, stateType,
+                                        builder.getI64IntegerAttr(1));
+  Value activation =
+      arith::SelectOp::create(builder, location, activeAntecedent, one, zero);
+  sim::mark<sim::metadata::PersistentImplicationActivation>(
+      activation.getDefiningOp());
+  Value antecedentResultCount = arith::SelectOp::create(
+      builder, location, activeAntecedentFailure, one, zero);
+  sim::mark<sim::metadata::PersistentImplicationAntecedentResult>(
+      antecedentResultCount.getDefiningOp());
+  scheduleCount(antecedentResultCount, !followedBy);
+
+  if (!handoffStorage)
+    return activation;
+  Value handoffActivation =
+      sim::SimRefLoadOp::create(builder, location, stateType, handoffStorage);
+  sim::SimRefStoreOp::create(builder, location, activation, handoffStorage);
+  return handoffActivation;
+}
+
+LogicalResult ConcurrentAssertionLowering::outlineCountedEndOfSimulation(
+    ArrayRef<Value> countStorages, ArrayRef<Value> bitsetStorages, bool passed,
+    StringRef identityTag, Operation *source) {
+  if (temporalNegation)
+    passed = !passed;
+  std::optional<ReportCallback> &report = passed ? passReport : failReport;
+  if ((countStorages.empty() && bitsetStorages.empty()) || !report)
+    return success();
+
+  auto design = function->getParentOfType<sim::SimDesignOp>();
+  if (!design)
+    return function.emitError("counted end-of-simulation completion requires a "
+                              "simulation design"),
+           failure();
+
+  uint64_t scopeID = 0;
+  std::string parentHierarchy = function.getSymName().str();
+  uint64_t parentID = function.getCodeUnitId().value_or(0);
+  for (sim::SimCodeUnitDeclOp declaration :
+       design.getBody().front().getOps<sim::SimCodeUnitDeclOp>()) {
+    if (declaration.getId() != parentID)
+      continue;
+    scopeID = declaration.getScopeId();
+    parentHierarchy = declaration.getHierarchicalName().str();
+    break;
+  }
+
+  Value context = function.getBody().front().getArgument(0);
+  SmallVector<Value> captures{context};
+  DenseMap<Value, unsigned> captureIndices;
+  captureIndices.try_emplace(context, 0);
+  SmallVector<unsigned> countIndices;
+  for (Value storage : countStorages) {
+    auto [entry, inserted] =
+        captureIndices.try_emplace(storage, captures.size());
+    if (inserted)
+      captures.push_back(storage);
+    countIndices.push_back(entry->second);
+  }
+  SmallVector<unsigned> bitsetIndices;
+  for (Value storage : bitsetStorages) {
+    auto [entry, inserted] =
+        captureIndices.try_emplace(storage, captures.size());
+    if (inserted)
+      captures.push_back(storage);
+    bitsetIndices.push_back(entry->second);
+  }
+  SmallVector<unsigned> reportCaptureIndices;
+  for (Value capture : report->captures) {
+    auto [entry, inserted] =
+        captureIndices.try_emplace(capture, captures.size());
+    if (inserted)
+      captures.push_back(capture);
+    reportCaptureIndices.push_back(entry->second);
+  }
+  SmallVector<Type> inputTypes;
+  SmallVector<DictionaryAttr> argumentAttrs;
+  for (auto [index, capture] : llvm::enumerate(captures)) {
+    inputTypes.push_back(capture.getType());
+    SmallVector<NamedAttribute> metadata;
+    if (auto argument = dyn_cast<BlockArgument>(capture);
+        argument && argument.getOwner() == &function.getBody().front()) {
+      if (DictionaryAttr sourceAttrs =
+              function.getArgAttrDict(argument.getArgNumber()))
+        llvm::append_range(metadata, sourceAttrs);
+    }
+    if (metadata.empty())
+      metadata.push_back(
+          sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
+              function.getContext(), index == 0 ? sim::CaptureKind::Context
+                                                : sim::CaptureKind::Formal)));
+    if (isa<sim::RefType>(capture.getType()) &&
+        !isStaticallyAllocatedOverrideTarget(capture))
+      metadata.push_back(sim::named<sim::metadata::AutomaticReferenceCapture>(
+          builder.getUnitAttr()));
+    argumentAttrs.push_back(builder.getDictionaryAttr(metadata));
+  }
+
+  std::string symbol = (function.getSymName() + ".$concurrent_eos_count." +
+                        Twine(node) + "." + identityTag)
+                           .str();
+  std::string identity =
+      (function.getSymName() + ".$concurrent_eos_count_identity." +
+       Twine(node) + "." + identityTag)
+          .str();
+  uint64_t codeUnitID = stableCodeUnitID(identity);
+  std::string hierarchy = (Twine(parentHierarchy) + ".$concurrent_eos_count." +
+                           Twine(node) + "." + identityTag)
+                              .str();
+  OpBuilder outlineBuilder(function);
+  outlineBuilder.setInsertionPoint(function);
+  sim::SimCodeUnitDeclOp::create(
+      outlineBuilder, getSemanticLocation(source), codeUnitID, scopeID,
+      sim::EntryKind::Final, outlineBuilder.getStringAttr(hierarchy),
+      outlineBuilder.getStringAttr(
+          "counted concurrent assertion end-of-simulation coordinator"),
+      outlineBuilder.getUnitAttr());
+  SmallVector<NamedAttribute> attributes{
+      sim::named<sim::metadata::Bindings>(outlineBuilder.getArrayAttr({})),
+      outlineBuilder.getNamedAttr("code_unit_id",
+                                  outlineBuilder.getI64IntegerAttr(codeUnitID)),
+      outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
+      outlineBuilder.getNamedAttr(
+          "home_region", sim::EventRegionAttr::get(function.getContext(),
+                                                   sim::EventRegion::Active)),
+      outlineBuilder.getNamedAttr(
+          "domain", sim::ExecutionDomainAttr::get(
+                        function.getContext(), sim::ExecutionDomain::Design)),
+      sim::named<sim::metadata::HierarchicalName>(
+          outlineBuilder.getStringAttr(hierarchy)),
+  };
+  sim::SimFuncOp coordinator = sim::SimFuncOp::create(
+      outlineBuilder, getSemanticLocation(source), symbol,
+      FunctionType::get(function.getContext(), inputTypes, TypeRange{}),
+      sim::EntryKind::Final, attributes, argumentAttrs);
+  SymbolTable::setSymbolVisibility(coordinator,
+                                   SymbolTable::Visibility::Private);
+  ::talos::schedule::set<::talos::schedule::Field::ConcurrentEosCoordinator>(
+      coordinator, builder.getUnitAttr());
+  ::talos::schedule::set<::talos::schedule::Field::ConcurrentEosCounted>(
+      coordinator, builder.getUnitAttr());
+  ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
+      coordinator, builder.getUnitAttr());
+  if (identityTag.starts_with("multiclock_"))
+    sim::mark<sim::metadata::MulticlockSequenceEosCoordinator>(coordinator);
+
+  Block &entry = coordinator.getBody().front();
+  OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
+  Value count =
+      arith::ConstantOp::create(entryBuilder, getSemanticLocation(source),
+                                stateType, entryBuilder.getI64IntegerAttr(0));
+  for (unsigned index : countIndices) {
+    Value amount =
+        sim::SimRefLoadOp::create(entryBuilder, getSemanticLocation(source),
+                                  stateType, entry.getArgument(index));
+    count = arith::AddIOp::create(entryBuilder, getSemanticLocation(source),
+                                  count, amount);
+  }
+  Value one =
+      arith::ConstantOp::create(entryBuilder, getSemanticLocation(source),
+                                stateType, entryBuilder.getI64IntegerAttr(1));
+  Block *current = &entry;
+  for (unsigned index : bitsetIndices) {
+    OpBuilder currentBuilder = OpBuilder::atBlockEnd(current);
+    Value bits =
+        sim::SimRefLoadOp::create(currentBuilder, getSemanticLocation(source),
+                                  stateType, entry.getArgument(index));
+    Block *bitLoop = new Block;
+    Block *bitBody = new Block;
+    Block *bitDone = new Block;
+    bitLoop->addArgument(stateType, getSemanticLocation(source));
+    bitLoop->addArgument(stateType, getSemanticLocation(source));
+    bitDone->addArgument(stateType, getSemanticLocation(source));
+    coordinator.getBody().push_back(bitLoop);
+    coordinator.getBody().push_back(bitBody);
+    coordinator.getBody().push_back(bitDone);
+    cf::BranchOp::create(currentBuilder, getSemanticLocation(source), bitLoop,
+                         ValueRange{bits, count});
+
+    OpBuilder bitLoopBuilder = OpBuilder::atBlockEnd(bitLoop);
+    Value remainingBits = bitLoop->getArgument(0);
+    Value accumulated = bitLoop->getArgument(1);
+    Value hasBits = arith::CmpIOp::create(
+        bitLoopBuilder, getSemanticLocation(source), arith::CmpIPredicate::ne,
+        remainingBits,
+        arith::ConstantOp::create(bitLoopBuilder, getSemanticLocation(source),
+                                  stateType,
+                                  bitLoopBuilder.getI64IntegerAttr(0)));
+    cf::CondBranchOp::create(bitLoopBuilder, getSemanticLocation(source),
+                             hasBits, bitBody, ValueRange{}, bitDone,
+                             ValueRange{accumulated});
+
+    OpBuilder bitBodyBuilder = OpBuilder::atBlockEnd(bitBody);
+    Value decremented = arith::SubIOp::create(
+        bitBodyBuilder, getSemanticLocation(source), remainingBits, one);
+    Value nextBits =
+        arith::AndIOp::create(bitBodyBuilder, getSemanticLocation(source),
+                              remainingBits, decremented);
+    Value nextAccumulated = arith::AddIOp::create(
+        bitBodyBuilder, getSemanticLocation(source), accumulated, one);
+    cf::BranchOp::create(bitBodyBuilder, getSemanticLocation(source), bitLoop,
+                         ValueRange{nextBits, nextAccumulated});
+    current = bitDone;
+    count = bitDone->getArgument(0);
+  }
+  Block *loop = new Block;
+  Block *body = new Block;
+  Block *done = new Block;
+  loop->addArgument(stateType, getSemanticLocation(source));
+  coordinator.getBody().push_back(loop);
+  coordinator.getBody().push_back(body);
+  coordinator.getBody().push_back(done);
+  OpBuilder currentBuilder = OpBuilder::atBlockEnd(current);
+  cf::BranchOp::create(currentBuilder, getSemanticLocation(source), loop,
+                       ValueRange{count});
+
+  OpBuilder loopBuilder = OpBuilder::atBlockEnd(loop);
+  Value remaining = loop->getArgument(0);
+  Value nonzero = arith::CmpIOp::create(
+      loopBuilder, getSemanticLocation(source), arith::CmpIPredicate::ne,
+      remaining,
+      arith::ConstantOp::create(loopBuilder, getSemanticLocation(source),
+                                stateType, loopBuilder.getI64IntegerAttr(0)));
+  cf::CondBranchOp::create(loopBuilder, getSemanticLocation(source), nonzero,
+                           body, ValueRange{}, done, ValueRange{});
+
+  OpBuilder bodyBuilder = OpBuilder::atBlockEnd(body);
+  SmallVector<Value> reportOperands;
+  for (auto [capture, index] :
+       llvm::zip_equal(report->captures, reportCaptureIndices)) {
+    Value argument = entry.getArgument(index);
+    reportOperands.push_back(argument);
+    if (capture == disableEpoch || capture == killEpochStorage)
+      reportOperands.push_back(sim::SimRefLoadOp::create(
+          bodyBuilder, report->location, stateType, argument));
+  }
+  sim::SimSpawnOp::create(bodyBuilder, report->location,
+                          report->function.getSymNameAttr(), reportOperands,
+                          ArrayAttr{}, ArrayAttr{});
+  Value next = arith::SubIOp::create(bodyBuilder, getSemanticLocation(source),
+                                     remaining, one);
+  cf::BranchOp::create(bodyBuilder, getSemanticLocation(source), loop,
+                       ValueRange{next});
+
+  OpBuilder doneBuilder = OpBuilder::atBlockEnd(done);
+  sim::SimReturnOp::create(doneBuilder, getSemanticLocation(source),
+                           ValueRange{});
+  sim::SimSpawnOp::create(builder, getSemanticLocation(source),
+                          coordinator.getSymNameAttr(), captures, ArrayAttr{},
+                          ArrayAttr{});
+  return success();
+}
+
+FailureOr<std::optional<ConcurrentAssertionLowering::PersistentAbortPlan>>
+ConcurrentAssertionLowering::preparePersistentAbort(
+    ArrayRef<Value> countStorages, ArrayRef<Value> bitsetStorages) {
+  if (!abort)
+    return std::optional<PersistentAbortPlan>{};
+  if (countStorages.empty() && bitsetStorages.empty())
+    return function.emitError(
+               "persistent property abort requires aggregate monitor state"),
+           failure();
+
+  auto design = function->getParentOfType<sim::SimDesignOp>();
+  if (!design)
+    return function.emitError(
+               "persistent property abort requires a simulation design"),
+           failure();
+
+  bool accepted = abort.getAction() == semantic::SVAssertionAbortAction::Accept;
+  bool reportedPassed = temporalNegationOutsideAbort ? !accepted : accepted;
+  std::optional<ReportCallback> *selectedReport =
+      reportedPassed ? &passReport : &failReport;
+  bool emitReports = selectedReport->has_value();
+
+  Value context = function.getBody().front().getArgument(0);
+  SmallVector<Value> captures{context};
+  DenseMap<Value, unsigned> captureIndices;
+  captureIndices.try_emplace(context, 0);
+  auto appendCapture = [&](Value value) {
+    auto [entry, inserted] = captureIndices.try_emplace(value, captures.size());
+    if (inserted)
+      captures.push_back(value);
+    return entry->second;
+  };
+  SmallVector<unsigned> countIndices;
+  for (Value storage : countStorages)
+    countIndices.push_back(appendCapture(storage));
+  SmallVector<unsigned> bitsetIndices;
+  for (Value storage : bitsetStorages)
+    bitsetIndices.push_back(appendCapture(storage));
+  SmallVector<unsigned> reportCaptureIndices;
+  if (emitReports)
+    for (Value capture : (*selectedReport)->captures)
+      reportCaptureIndices.push_back(appendCapture(capture));
+  SmallVector<Type> inputTypes;
+  SmallVector<DictionaryAttr> argumentAttrs;
+  for (auto [index, capture] : llvm::enumerate(captures)) {
+    inputTypes.push_back(capture.getType());
+    SmallVector<NamedAttribute> metadata;
+    if (auto argument = dyn_cast<BlockArgument>(capture);
+        argument && argument.getOwner() == &function.getBody().front()) {
+      if (DictionaryAttr sourceAttrs =
+              function.getArgAttrDict(argument.getArgNumber()))
+        llvm::append_range(metadata, sourceAttrs);
+    }
+    if (metadata.empty())
+      metadata.push_back(
+          sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
+              function.getContext(), index == 0 ? sim::CaptureKind::Context
+                                                : sim::CaptureKind::Formal)));
+    if (isa<sim::RefType>(capture.getType()) &&
+        !isStaticallyAllocatedOverrideTarget(capture))
+      metadata.push_back(sim::named<sim::metadata::AutomaticReferenceCapture>(
+          builder.getUnitAttr()));
+    argumentAttrs.push_back(builder.getDictionaryAttr(metadata));
+  }
+  unsigned extraCountIndex = inputTypes.size();
+  inputTypes.push_back(stateType);
+  argumentAttrs.push_back(builder.getDictionaryAttr(
+      {sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
+          function.getContext(), sim::CaptureKind::Formal))}));
+
+  uint64_t scopeID = 0;
+  std::string parentHierarchy = function.getSymName().str();
+  uint64_t parentID = function.getCodeUnitId().value_or(0);
+  for (sim::SimCodeUnitDeclOp declaration :
+       design.getBody().front().getOps<sim::SimCodeUnitDeclOp>()) {
+    if (declaration.getId() != parentID)
+      continue;
+    scopeID = declaration.getScopeId();
+    parentHierarchy = declaration.getHierarchicalName().str();
+    break;
+  }
+
+  StringRef action = accepted ? "accept" : "reject";
+  std::string symbol = (function.getSymName() + ".$concurrent_abort_count." +
+                        Twine(node) + "." + action)
+                           .str();
+  std::string identity =
+      (function.getSymName() + ".$concurrent_abort_count_identity." +
+       Twine(node) + "." + action)
+          .str();
+  uint64_t codeUnitID = stableCodeUnitID(identity);
+  std::string hierarchy =
+      (Twine(parentHierarchy) + ".$concurrent_abort_count." + Twine(node) +
+       "." + action)
+          .str();
+  OpBuilder outlineBuilder(function);
+  outlineBuilder.setInsertionPoint(function);
+  sim::SimCodeUnitDeclOp::create(
+      outlineBuilder, getSemanticLocation(abort), codeUnitID, scopeID,
+      sim::EntryKind::Function, outlineBuilder.getStringAttr(hierarchy),
+      outlineBuilder.getStringAttr(
+          "counted persistent concurrent assertion abort dispatcher"),
+      outlineBuilder.getUnitAttr());
+  SmallVector<NamedAttribute> attributes{
+      sim::named<sim::metadata::Bindings>(outlineBuilder.getArrayAttr({})),
+      outlineBuilder.getNamedAttr("code_unit_id",
+                                  outlineBuilder.getI64IntegerAttr(codeUnitID)),
+      outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
+      outlineBuilder.getNamedAttr(
+          "home_region", sim::EventRegionAttr::get(function.getContext(),
+                                                   sim::EventRegion::Active)),
+      outlineBuilder.getNamedAttr(
+          "domain", sim::ExecutionDomainAttr::get(
+                        function.getContext(), sim::ExecutionDomain::Design)),
+      sim::named<sim::metadata::HierarchicalName>(
+          outlineBuilder.getStringAttr(hierarchy)),
+  };
+  sim::SimFuncOp dispatcher = sim::SimFuncOp::create(
+      outlineBuilder, getSemanticLocation(abort), symbol,
+      FunctionType::get(function.getContext(), inputTypes, TypeRange{}),
+      sim::EntryKind::Function, attributes, argumentAttrs);
+  SymbolTable::setSymbolVisibility(dispatcher,
+                                   SymbolTable::Visibility::Private);
+  sim::mark<sim::metadata::ConcurrentAbortCounted>(dispatcher);
+
+  Block &entry = dispatcher.getBody().front();
+  OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
+  Value dispatchZero =
+      arith::ConstantOp::create(entryBuilder, getSemanticLocation(abort),
+                                stateType, entryBuilder.getI64IntegerAttr(0));
+  Value total = entry.getArgument(extraCountIndex);
+  for (unsigned index : countIndices) {
+    Value amount =
+        sim::SimRefLoadOp::create(entryBuilder, getSemanticLocation(abort),
+                                  stateType, entry.getArgument(index));
+    total = arith::AddIOp::create(entryBuilder, getSemanticLocation(abort),
+                                  total, amount);
+    sim::SimRefStoreOp::create(entryBuilder, getSemanticLocation(abort),
+                               dispatchZero, entry.getArgument(index));
+  }
+
+  // Count every live attempt represented by a bitset without introducing a
+  // Math dialect dependency into design bytecode. Kernighan's recurrence
+  // clears the least-significant set bit on each trip, so the generated CFG
+  // is proportional to the number of live attempts rather than the fixed
+  // state width. Each completed loop carries the accumulated total into the
+  // next bitset.
+  Value one;
+  if (!bitsetIndices.empty() || emitReports)
+    one =
+        arith::ConstantOp::create(entryBuilder, getSemanticLocation(abort),
+                                  stateType, entryBuilder.getI64IntegerAttr(1));
+  Block *currentBlock = &entry;
+  for (unsigned index : bitsetIndices) {
+    OpBuilder currentBuilder = OpBuilder::atBlockEnd(currentBlock);
+    Value bits =
+        sim::SimRefLoadOp::create(currentBuilder, getSemanticLocation(abort),
+                                  stateType, entry.getArgument(index));
+    sim::SimRefStoreOp::create(currentBuilder, getSemanticLocation(abort),
+                               dispatchZero, entry.getArgument(index));
+
+    Block *bitLoop = new Block;
+    Block *bitBody = new Block;
+    Block *bitDone = new Block;
+    bitLoop->addArgument(stateType, getSemanticLocation(abort));
+    bitLoop->addArgument(stateType, getSemanticLocation(abort));
+    bitDone->addArgument(stateType, getSemanticLocation(abort));
+    dispatcher.getBody().push_back(bitLoop);
+    dispatcher.getBody().push_back(bitBody);
+    dispatcher.getBody().push_back(bitDone);
+    cf::BranchOp::create(currentBuilder, getSemanticLocation(abort), bitLoop,
+                         ValueRange{bits, total});
+
+    OpBuilder loopBuilder = OpBuilder::atBlockEnd(bitLoop);
+    Value remainingBits = bitLoop->getArgument(0);
+    Value accumulated = bitLoop->getArgument(1);
+    Value nonzero = arith::CmpIOp::create(
+        loopBuilder, getSemanticLocation(abort), arith::CmpIPredicate::ne,
+        remainingBits, dispatchZero);
+    cf::CondBranchOp::create(loopBuilder, getSemanticLocation(abort), nonzero,
+                             bitBody, ValueRange{}, bitDone,
+                             ValueRange{accumulated});
+
+    OpBuilder bodyBuilder = OpBuilder::atBlockEnd(bitBody);
+    Value decremented = arith::SubIOp::create(
+        bodyBuilder, getSemanticLocation(abort), remainingBits, one);
+    Value nextBits = arith::AndIOp::create(
+        bodyBuilder, getSemanticLocation(abort), remainingBits, decremented);
+    Value nextAccumulated = arith::AddIOp::create(
+        bodyBuilder, getSemanticLocation(abort), accumulated, one);
+    cf::BranchOp::create(bodyBuilder, getSemanticLocation(abort), bitLoop,
+                         ValueRange{nextBits, nextAccumulated});
+
+    currentBlock = bitDone;
+    total = bitDone->getArgument(0);
+  }
+
+  if (emitReports) {
+    OpBuilder currentBuilder = OpBuilder::atBlockEnd(currentBlock);
+    Block *loop = new Block;
+    Block *body = new Block;
+    Block *done = new Block;
+    loop->addArgument(stateType, getSemanticLocation(abort));
+    dispatcher.getBody().push_back(loop);
+    dispatcher.getBody().push_back(body);
+    dispatcher.getBody().push_back(done);
+    cf::BranchOp::create(currentBuilder, getSemanticLocation(abort), loop,
+                         ValueRange{total});
+
+    OpBuilder loopBuilder = OpBuilder::atBlockEnd(loop);
+    Value remaining = loop->getArgument(0);
+    Value nonzero = arith::CmpIOp::create(
+        loopBuilder, getSemanticLocation(abort), arith::CmpIPredicate::ne,
+        remaining, dispatchZero);
+    cf::CondBranchOp::create(loopBuilder, getSemanticLocation(abort), nonzero,
+                             body, ValueRange{}, done, ValueRange{});
+
+    OpBuilder bodyBuilder = OpBuilder::atBlockEnd(body);
+    SmallVector<Value> reportOperands;
+    for (auto [capture, index] :
+         llvm::zip_equal((*selectedReport)->captures, reportCaptureIndices)) {
+      Value argument = entry.getArgument(index);
+      reportOperands.push_back(argument);
+      if (capture == disableEpoch || capture == killEpochStorage)
+        reportOperands.push_back(sim::SimRefLoadOp::create(
+            bodyBuilder, (*selectedReport)->location, stateType, argument));
+    }
+    sim::SimSpawnOp::create(bodyBuilder, (*selectedReport)->location,
+                            (*selectedReport)->function.getSymNameAttr(),
+                            reportOperands, ArrayAttr{}, ArrayAttr{});
+    Value next = arith::SubIOp::create(bodyBuilder, getSemanticLocation(abort),
+                                       remaining, one);
+    cf::BranchOp::create(bodyBuilder, getSemanticLocation(abort), loop,
+                         ValueRange{next});
+
+    OpBuilder doneBuilder = OpBuilder::atBlockEnd(done);
+    sim::SimReturnOp::create(doneBuilder, getSemanticLocation(abort),
+                             ValueRange{});
+  } else {
+    OpBuilder currentBuilder = OpBuilder::atBlockEnd(currentBlock);
+    sim::SimReturnOp::create(currentBuilder, getSemanticLocation(abort),
+                             ValueRange{});
+  }
+
+  PersistentAbortPlan plan{
+      FlatSymbolRefAttr::get(function.getContext(), dispatcher.getSymName()),
+      captures};
+  if (abort.getIsSynchronous())
+    return std::optional<PersistentAbortPlan>{std::move(plan)};
+
+  // IEEE 1800-2017 16.12.14 evaluates an asynchronous abort condition from
+  // sampled values at every simulation time step. The private runtime event
+  // is published immediately after the Preponed plane is captured. Static
+  // signal dependencies are deliberately omitted: their raw changes cannot
+  // change the sampled condition until the next event and would only cause
+  // redundant evaluator work later in the same slot.
+  Value preponedEvent = createPreponedSnapshotEvent(
+      builder, getSemanticLocation(abortCondition), context);
+  FailureOr<Value> observer =
+      unit.bindObserver(abortCondition, preponedEvent,
+                        /*includeStaticDependencies=*/false);
+  if (failed(observer))
+    return emitError(getSemanticLocation(abortCondition))
+               << "asynchronous property abort expression has no observer; "
+                  "its operands are not executable",
+           failure();
+  auto observerBinding = observer->getDefiningOp<sim::SimObserverBindOp>();
+  if (!observerBinding)
+    return emitError(getSemanticLocation(abortCondition))
+               << "asynchronous property abort expression has no observer "
+                  "binding",
+           failure();
+  for (Value capture : observerBinding.getValues())
+    if (isa<sim::RefType>(capture.getType()) &&
+        !isStaticallyAllocatedOverrideTarget(capture))
+      return emitError(getSemanticLocation(abortCondition))
+                 << "asynchronous property abort cannot observe an "
+                    "automatic variable",
+             failure();
+  appendObserverRequest(function, concurrentAbortObserverRequestAttrName,
+                        observerBinding.getEvaluatorAttr());
+
+  SmallVector<Value> actorCaptures{context};
+  DenseMap<Value, unsigned> actorCaptureIndices;
+  actorCaptureIndices.try_emplace(context, 0);
+  auto appendActorCapture = [&](Value value) {
+    auto [entry, inserted] =
+        actorCaptureIndices.try_emplace(value, actorCaptures.size());
+    if (inserted)
+      actorCaptures.push_back(value);
+    return entry->second;
+  };
+  SmallVector<unsigned> observerIndices;
+  for (Value capture : observerBinding.getValues())
+    observerIndices.push_back(appendActorCapture(capture));
+  SmallVector<unsigned> dispatcherIndices;
+  for (Value operand : plan.operands)
+    dispatcherIndices.push_back(appendActorCapture(operand));
+
+  SmallVector<Type> actorInputs;
+  SmallVector<DictionaryAttr> actorArgumentAttrs;
+  for (auto [index, capture] : llvm::enumerate(actorCaptures)) {
+    actorInputs.push_back(capture.getType());
+    SmallVector<NamedAttribute> metadata;
+    if (auto argument = dyn_cast<BlockArgument>(capture);
+        argument && argument.getOwner() == &function.getBody().front()) {
+      if (DictionaryAttr sourceAttrs =
+              function.getArgAttrDict(argument.getArgNumber()))
+        llvm::append_range(metadata, sourceAttrs);
+    }
+    if (metadata.empty())
+      metadata.push_back(
+          sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
+              function.getContext(), index == 0 ? sim::CaptureKind::Context
+                                                : sim::CaptureKind::Formal)));
+    if (isa<sim::RefType>(capture.getType()) &&
+        !isStaticallyAllocatedOverrideTarget(capture))
+      metadata.push_back(sim::named<sim::metadata::AutomaticReferenceCapture>(
+          builder.getUnitAttr()));
+    actorArgumentAttrs.push_back(builder.getDictionaryAttr(metadata));
+  }
+
+  std::string actorSymbol =
+      (function.getSymName() + ".$concurrent_abort." + Twine(node)).str();
+  std::string actorIdentity =
+      (function.getSymName() + ".$concurrent_abort_observer." + Twine(node))
+          .str();
+  uint64_t actorCodeUnitID = stableCodeUnitID(actorIdentity);
+  std::string actorHierarchy =
+      (Twine(parentHierarchy) + ".$concurrent_abort." + Twine(node)).str();
+  sim::SimCodeUnitDeclOp::create(
+      outlineBuilder, getSemanticLocation(abort), actorCodeUnitID, scopeID,
+      sim::EntryKind::Fork, outlineBuilder.getStringAttr(actorHierarchy),
+      outlineBuilder.getStringAttr("concurrent assertion abort observer"),
+      outlineBuilder.getUnitAttr());
+  SmallVector<NamedAttribute> actorAttributes{
+      sim::named<sim::metadata::Bindings>(outlineBuilder.getArrayAttr({})),
+      outlineBuilder.getNamedAttr(
+          "code_unit_id", outlineBuilder.getI64IntegerAttr(actorCodeUnitID)),
+      outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
+      outlineBuilder.getNamedAttr(
+          "home_region", sim::EventRegionAttr::get(function.getContext(),
+                                                   sim::EventRegion::Reactive)),
+      outlineBuilder.getNamedAttr(
+          "domain", sim::ExecutionDomainAttr::get(
+                        function.getContext(), sim::ExecutionDomain::Design)),
+      sim::named<sim::metadata::HierarchicalName>(
+          outlineBuilder.getStringAttr(actorHierarchy)),
+  };
+  sim::SimFuncOp actor = sim::SimFuncOp::create(
+      outlineBuilder, getSemanticLocation(abort), actorSymbol,
+      FunctionType::get(function.getContext(), actorInputs, TypeRange{}),
+      sim::EntryKind::Fork, actorAttributes, actorArgumentAttrs);
+  SymbolTable::setSymbolVisibility(actor, SymbolTable::Visibility::Private);
+  ::talos::schedule::set<::talos::schedule::Field::ConcurrentAbort>(
+      actor, builder.getUnitAttr());
+  sim::mark<sim::metadata::ConcurrentAbortCounted>(actor);
+  ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
+      actor, builder.getUnitAttr());
+  ::talos::schedule::set<::talos::schedule::Field::PrioritySignalResume>(
+      actor, builder.getUnitAttr());
+
+  Block &actorEntry = actor.getBody().front();
+  Block *waitAbort = new Block;
+  Block *abortLiveAttempts = new Block;
+  actor.getBody().push_back(waitAbort);
+  actor.getBody().push_back(abortLiveAttempts);
+  OpBuilder actorEntryBuilder = OpBuilder::atBlockEnd(&actorEntry);
+  cf::BranchOp::create(actorEntryBuilder, getSemanticLocation(abort),
+                       waitAbort);
+
+  OpBuilder waitBuilder = OpBuilder::atBlockEnd(waitAbort);
+  SmallVector<Value> reboundValues;
+  for (unsigned index : observerIndices)
+    reboundValues.push_back(actorEntry.getArgument(index));
+  auto reboundObserver = sim::SimObserverBindOp::create(
+      waitBuilder, getSemanticLocation(abortCondition),
+      observerBinding.getResult().getType(), observerBinding.getEvaluatorAttr(),
+      reboundValues, observerBinding.getCaptureCountAttr());
+  Value initialFalse = arith::ConstantOp::create(
+      waitBuilder, getSemanticLocation(abortCondition), waitBuilder.getI1Type(),
+      waitBuilder.getBoolAttr(false));
+  SmallVector<Value> observed{reboundObserver.getResult(), initialFalse};
+  auto abortWait = sim::SimSuspendObserveOp::create(
+      waitBuilder, getSemanticLocation(abortCondition), observed, 0,
+      ArrayRef<int32_t>{static_cast<int32_t>(sim::EdgeKind::Posedge)},
+      ArrayRef<int32_t>{-1}, schedule::ContinuationSiteAttr{},
+      sim::EventRegionAttr::get(function.getContext(),
+                                sim::EventRegion::Reactive),
+      abortLiveAttempts);
+  ::talos::schedule::set<::talos::schedule::Field::ConcurrentAbortLevelTrue>(
+      abortWait, builder.getUnitAttr());
+
+  OpBuilder abortBuilder = OpBuilder::atBlockEnd(abortLiveAttempts);
+  SmallVector<Value> dispatcherOperands;
+  for (unsigned index : dispatcherIndices)
+    dispatcherOperands.push_back(actorEntry.getArgument(index));
+  dispatcherOperands.push_back(
+      arith::ConstantOp::create(abortBuilder, getSemanticLocation(abort),
+                                stateType, abortBuilder.getI64IntegerAttr(0)));
+  sim::SimCallOp::create(abortBuilder, getSemanticLocation(abort), TypeRange{},
+                         plan.dispatcher, dispatcherOperands, ArrayAttr{},
+                         ArrayAttr{});
+  cf::BranchOp::create(abortBuilder, getSemanticLocation(abort), waitAbort);
+
+  sim::SimSpawnOp::create(builder, getSemanticLocation(abort),
+                          actor.getSymNameAttr(), actorCaptures, ArrayAttr{},
+                          ArrayAttr{});
+  return std::optional<PersistentAbortPlan>{std::move(plan)};
+}
+
+LogicalResult ConcurrentAssertionLowering::abortPersistentSample(
+    Block *wait, const std::optional<PersistentAbortPlan> &plan,
+    Value currentAttemptCount) {
+  if (!plan)
+    return success();
+  // Both synchronous and asynchronous abort conditions use the current
+  // clock occurrence's Preponed sample. The asynchronous observer covers
+  // every intervening time slot through the private snapshot event.
+  FailureOr<Value> condition = unit.lowerExpression(abortCondition);
+  if (failed(condition))
+    return failure();
+  FailureOr<Value> aborts =
+      unit.truthValue(*condition, getSemanticLocation(abortCondition));
+  if (failed(aborts))
+    return failure();
+
+  Block *aborted = unit.addBlock();
+  Block *evaluate = unit.addBlock();
+  cf::CondBranchOp::create(builder, getSemanticLocation(abort), *aborts,
+                           aborted, ValueRange{}, evaluate, ValueRange{});
+  unit.setCurrent(aborted);
+  SmallVector<Value> dispatcherOperands(plan->operands);
+  dispatcherOperands.push_back(currentAttemptCount);
+  sim::SimCallOp::create(builder, getSemanticLocation(abort), TypeRange{},
+                         plan->dispatcher, dispatcherOperands, ArrayAttr{},
+                         ArrayAttr{});
+  cf::BranchOp::create(builder, getSemanticLocation(abort), wait);
+  unit.setCurrent(evaluate);
+  return success();
+}
+
+LogicalResult ConcurrentAssertionLowering::outlineEndOfSimulationReports(
+    ArrayRef<Value> liveStateStorages, size_t horizon, size_t firstLiveAge,
+    std::optional<bool> operandStrongOverride,
+    std::optional<bool> completionPassedOverride, StringRef identitySuffix,
+    ArrayRef<Value> actionStateStorages, Value pendingCount) {
+  if (!endStrengthSource)
+    return success();
+  bool operandStrong = operandStrongOverride.value_or(
+      endStrength
+          ? endStrength.getStrength() == semantic::SVAssertionStrength::Strong
+          // A sequence is weak by default only as the property of
+          // assert/assume. Cover-property and restrict use strong
+          // sequence semantics.
+          : !assertion);
+  bool outerStrong = temporalNegation ? !operandStrong : operandStrong;
+  semantic::SVAssertionStrength outerStrength =
+      outerStrong ? semantic::SVAssertionStrength::Strong
+                  : semantic::SVAssertionStrength::Weak;
+  if (!completionPassedOverride) {
+    sim::mark<sim::metadata::StrongWeakMonitor>(function);
+    sim::set<sim::metadata::EndOfSimulationStrength>(
+        function, builder.getStringAttr(
+                      semantic::stringifySVAssertionStrength(outerStrength)));
+    if (temporalNegation)
+      sim::set<sim::metadata::NegatedOperandEndOfSimulationStrength>(
+          function,
+          builder.getStringAttr(semantic::stringifySVAssertionStrength(
+              operandStrong ? semantic::SVAssertionStrength::Strong
+                            : semantic::SVAssertionStrength::Weak)));
+  }
+
+  // A one-cycle property has no incomplete attempt at end of simulation.
+  // For longer traces each age bit denotes one distinct property attempt.
+  // Branching alternatives may carry the same attempt in several state
+  // words, so the final coordinator first unions those words and then emits
+  // exactly one completion per live age, oldest-first.
+  //
+  // A successful cover-property attempt executes its pass action regardless
+  // of whether separate operator-specific vacuity accounting classifies it
+  // as vacuous. In particular, IEEE 16.14.8 classifies sequence properties
+  // and explicit strong/weak sequence properties as nonvacuous.
+  bool operandPassed = !operandStrong;
+  bool completionPassed = completionPassedOverride.value_or(operandPassed);
+  if (temporalNegation)
+    completionPassed = !completionPassed;
+  Value actionStateStorage;
+  if (!actionStateStorages.empty()) {
+    if (actionStateStorages.size() != 3)
+      return function.emitError(
+                 "captured assertion action state requires three class "
+                 "bitsets"),
+             failure();
+    unsigned actionClass =
+        completionPassed ? (completionPassedOverride ? 1u : 0u) : 2u;
+    actionStateStorage = actionStateStorages[actionClass];
+  }
+  std::optional<ReportCallback> *selectedReport =
+      completionPassed ? &passReport : &failReport;
+  if ((pendingCount ||
+       (horizon > firstLiveAge && !liveStateStorages.empty())) &&
+      *selectedReport) {
+    auto design = function->getParentOfType<sim::SimDesignOp>();
+    if (!design)
+      return function.emitError(
+                 "strong/weak finalization requires a simulation design"),
+             failure();
+
+    uint64_t scopeID = 0;
+    std::string parentHierarchy = function.getSymName().str();
+    uint64_t parentID = function.getCodeUnitId().value_or(0);
+    for (sim::SimCodeUnitDeclOp declaration :
+         design.getBody().front().getOps<sim::SimCodeUnitDeclOp>()) {
+      if (declaration.getId() != parentID)
+        continue;
+      scopeID = declaration.getScopeId();
+      parentHierarchy = declaration.getHierarchicalName().str();
+      break;
+    }
+
+    ReportCallback &report = **selectedReport;
+    StringRef spelling =
+        completionPassedOverride
+            ? (completionPassed ? "pass" : "fail")
+            : semantic::stringifySVAssertionStrength(outerStrength);
+    std::string suffix = identitySuffix.empty()
+                             ? std::string{}
+                             : (Twine(".") + identitySuffix).str();
+    std::string reportSymbol =
+        (function.getSymName() + ".$concurrent_eos_report." + Twine(node) +
+         "." + spelling + suffix)
+            .str();
+    std::string reportIdentity =
+        (function.getSymName() + ".$concurrent_eos_report_identity." +
+         Twine(node) + "." + spelling + suffix)
+            .str();
+    uint64_t reportCodeUnitID = stableCodeUnitID(reportIdentity);
+    std::string reportHierarchy =
+        (Twine(parentHierarchy) + ".$concurrent_eos_report." + Twine(node) +
+         "." + spelling + suffix)
+            .str();
+
+    OpBuilder outlineBuilder(function);
+    outlineBuilder.setInsertionPoint(function);
+    sim::SimCodeUnitDeclOp::create(
+        outlineBuilder, getSemanticLocation(endStrengthSource),
+        reportCodeUnitID, scopeID, sim::EntryKind::Fork,
+        outlineBuilder.getStringAttr(reportHierarchy),
+        outlineBuilder.getStringAttr(
+            "concurrent assertion end-of-simulation report"),
+        outlineBuilder.getUnitAttr());
+    Operation *clonedReport = report.function->clone();
+    auto finalReport = cast<sim::SimFuncOp>(clonedReport);
+    finalReport.setSymName(reportSymbol);
+    finalReport->setAttr(
+        "entry_kind",
+        sim::EntryKindAttr::get(function.getContext(), sim::EntryKind::Fork));
+    finalReport->setAttr("home_region",
+                         sim::EventRegionAttr::get(function.getContext(),
+                                                   sim::EventRegion::Reactive));
+    finalReport->setAttr(
+        "domain", sim::ExecutionDomainAttr::get(function.getContext(),
+                                                sim::ExecutionDomain::Design));
+    finalReport->setAttr("code_unit_id",
+                         outlineBuilder.getI64IntegerAttr(reportCodeUnitID));
+    sim::set<sim::metadata::HierarchicalName>(
+        finalReport, outlineBuilder.getStringAttr(reportHierarchy));
+    sim::mark<sim::metadata::ConcurrentEosReport>(finalReport);
+    outlineBuilder.insert(clonedReport);
+
+    Value context = function.getBody().front().getArgument(0);
+    SmallVector<Value> captures{context};
+    DenseMap<Value, unsigned> captureIndices;
+    captureIndices.try_emplace(context, 0);
+    SmallVector<unsigned> stateCaptureIndices;
+    stateCaptureIndices.reserve(liveStateStorages.size());
+    for (Value storage : liveStateStorages) {
+      auto [entry, inserted] =
+          captureIndices.try_emplace(storage, captures.size());
+      if (inserted)
+        captures.push_back(storage);
+      stateCaptureIndices.push_back(entry->second);
+    }
+    std::optional<unsigned> countCaptureIndex;
+    if (pendingCount) {
+      auto [entry, inserted] =
+          captureIndices.try_emplace(pendingCount, captures.size());
+      if (inserted)
+        captures.push_back(pendingCount);
+      countCaptureIndex = entry->second;
+    }
+    std::optional<unsigned> actionStateCaptureIndex;
+    if (actionStateStorage) {
+      auto [entry, inserted] =
+          captureIndices.try_emplace(actionStateStorage, captures.size());
+      if (inserted)
+        captures.push_back(actionStateStorage);
+      actionStateCaptureIndex = entry->second;
+    }
+    SmallVector<unsigned> reportCaptureIndices;
+    reportCaptureIndices.reserve(report.captures.size());
+    for (Value capture : report.captures) {
+      auto [entry, inserted] =
+          captureIndices.try_emplace(capture, captures.size());
+      if (inserted)
+        captures.push_back(capture);
+      reportCaptureIndices.push_back(entry->second);
+    }
+    SmallVector<Type> inputs;
+    SmallVector<DictionaryAttr> argumentAttrs;
+    for (auto [index, capture] : llvm::enumerate(captures)) {
+      inputs.push_back(capture.getType());
+      SmallVector<NamedAttribute> metadata;
+      if (auto argument = dyn_cast<BlockArgument>(capture);
+          argument && argument.getOwner() == &function.getBody().front()) {
+        if (DictionaryAttr source =
+                function.getArgAttrDict(argument.getArgNumber()))
+          llvm::append_range(metadata, source);
+      }
+      if (metadata.empty())
+        metadata.push_back(
+            sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
+                function.getContext(), index == 0 ? sim::CaptureKind::Context
+                                                  : sim::CaptureKind::Formal)));
+      if (isa<sim::RefType>(capture.getType()) &&
+          !isStaticallyAllocatedOverrideTarget(capture))
+        metadata.push_back(sim::named<sim::metadata::AutomaticReferenceCapture>(
+            builder.getUnitAttr()));
+      argumentAttrs.push_back(builder.getDictionaryAttr(metadata));
+    }
+
+    std::string coordinatorSymbol =
+        (function.getSymName() + ".$concurrent_eos." + Twine(node) + "." +
+         spelling + suffix)
+            .str();
+    std::string coordinatorIdentity =
+        (function.getSymName() + ".$concurrent_eos_identity." + Twine(node) +
+         "." + spelling + suffix)
+            .str();
+    uint64_t coordinatorCodeUnitID = stableCodeUnitID(coordinatorIdentity);
+    std::string coordinatorHierarchy =
+        (Twine(parentHierarchy) + ".$concurrent_eos." + Twine(node) + "." +
+         spelling + suffix)
+            .str();
+    sim::SimCodeUnitDeclOp::create(
+        outlineBuilder, getSemanticLocation(endStrengthSource),
+        coordinatorCodeUnitID, scopeID, sim::EntryKind::Final,
+        outlineBuilder.getStringAttr(coordinatorHierarchy),
+        outlineBuilder.getStringAttr(
+            "concurrent assertion end-of-simulation coordinator"),
+        outlineBuilder.getUnitAttr());
+    SmallVector<NamedAttribute> attributes{
+        sim::named<sim::metadata::Bindings>(outlineBuilder.getArrayAttr({})),
+        outlineBuilder.getNamedAttr(
+            "code_unit_id",
+            outlineBuilder.getI64IntegerAttr(coordinatorCodeUnitID)),
+        outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
+        outlineBuilder.getNamedAttr(
+            "home_region", sim::EventRegionAttr::get(function.getContext(),
+                                                     sim::EventRegion::Active)),
+        outlineBuilder.getNamedAttr(
+            "domain", sim::ExecutionDomainAttr::get(
+                          function.getContext(), sim::ExecutionDomain::Design)),
+        sim::named<sim::metadata::HierarchicalName>(
+            outlineBuilder.getStringAttr(coordinatorHierarchy)),
+    };
+    sim::SimFuncOp coordinator = sim::SimFuncOp::create(
+        outlineBuilder, getSemanticLocation(endStrengthSource),
+        coordinatorSymbol,
+        FunctionType::get(function.getContext(), inputs, TypeRange{}),
+        sim::EntryKind::Final, attributes, argumentAttrs);
+    SymbolTable::setSymbolVisibility(coordinator,
+                                     SymbolTable::Visibility::Private);
+    ::talos::schedule::set<::talos::schedule::Field::ConcurrentEosCoordinator>(
+        coordinator, builder.getUnitAttr());
+    if (completionPassedOverride) {
+      sim::mark<sim::metadata::ConcurrentEosForcedCompletion>(coordinator);
+      sim::mark<sim::metadata::ConcurrentEosVacuous>(coordinator);
+    }
+    ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
+        coordinator, builder.getUnitAttr());
+
+    Block *current = &coordinator.getBody().front();
+    OpBuilder coordinatorBuilder = OpBuilder::atBlockEnd(current);
+    Value finalZero = arith::ConstantOp::create(
+        coordinatorBuilder, getSemanticLocation(endStrengthSource), stateType,
+        coordinatorBuilder.getI64IntegerAttr(0));
+    auto spawnReport = [&](OpBuilder &reportBuilder) {
+      SmallVector<Value> reportOperands;
+      reportOperands.reserve(reportCaptureIndices.size() +
+                             static_cast<size_t>(disableEpoch != nullptr));
+      for (auto [capture, index] :
+           llvm::zip_equal(report.captures, reportCaptureIndices)) {
+        Value argument = coordinator.getBody().front().getArgument(index);
+        reportOperands.push_back(argument);
+        if (capture == disableEpoch || capture == killEpochStorage)
+          reportOperands.push_back(sim::SimRefLoadOp::create(
+              reportBuilder, report.location, stateType, argument));
+      }
+      sim::SimSpawnOp::create(reportBuilder, report.location,
+                              finalReport.getSymNameAttr(), reportOperands,
+                              ArrayAttr{}, ArrayAttr{});
+    };
+    if (countCaptureIndex) {
+      // The automaton classifies every pending attempt using the strong
+      // and weak rules of IEEE 1800-2023 16.12.2 (LRM 28847–28852).
+      Location at = getSemanticLocation(endStrengthSource);
+      Value count =
+          sim::SimRefLoadOp::create(coordinatorBuilder, at, stateType,
+                                    current->getArgument(*countCaptureIndex));
+      Block *loop = new Block;
+      BlockArgument remaining = loop->addArgument(stateType, at);
+      Block *reportBlock = new Block;
+      Block *done = new Block;
+      coordinator.getBody().push_back(loop);
+      coordinator.getBody().push_back(reportBlock);
+      coordinator.getBody().push_back(done);
+      cf::BranchOp::create(coordinatorBuilder, at, loop, ValueRange{count});
+
+      coordinatorBuilder.setInsertionPointToEnd(loop);
+      Value hasPending =
+          arith::CmpIOp::create(coordinatorBuilder, at,
+                                arith::CmpIPredicate::ne, remaining, finalZero);
+      cf::CondBranchOp::create(coordinatorBuilder, at, hasPending, reportBlock,
+                               ValueRange{}, done, ValueRange{});
+
+      coordinatorBuilder.setInsertionPointToEnd(reportBlock);
+      spawnReport(coordinatorBuilder);
+      Value one =
+          arith::ConstantOp::create(coordinatorBuilder, at, stateType,
+                                    coordinatorBuilder.getI64IntegerAttr(1));
+      Value next =
+          arith::SubIOp::create(coordinatorBuilder, at, remaining, one);
+      cf::BranchOp::create(coordinatorBuilder, at, loop, ValueRange{next});
+      current = done;
+    }
+    Value live = finalZero;
+    for (unsigned index : stateCaptureIndices) {
+      Value alternative = sim::SimRefLoadOp::create(
+          coordinatorBuilder, getSemanticLocation(endStrengthSource), stateType,
+          current->getArgument(index));
+      live = arith::OrIOp::create(coordinatorBuilder,
+                                  getSemanticLocation(endStrengthSource), live,
+                                  alternative);
+    }
+    Value permittedActions;
+    if (actionStateCaptureIndex) {
+      permittedActions = sim::SimRefLoadOp::create(
+          coordinatorBuilder, getSemanticLocation(endStrengthSource), stateType,
+          current->getArgument(*actionStateCaptureIndex));
+      sim::mark<sim::metadata::ConcurrentAttemptActionStateLoad>(
+          permittedActions.getDefiningOp());
+    }
+    for (uint64_t age = horizon; age-- > firstLiveAge;) {
+      Block *reportBlock = new Block;
+      Block *continuation = new Block;
+      coordinator.getBody().push_back(reportBlock);
+      coordinator.getBody().push_back(continuation);
+      coordinatorBuilder.setInsertionPointToEnd(current);
+      Value mask = arith::ConstantOp::create(
+          coordinatorBuilder, getSemanticLocation(endStrengthSource), stateType,
+          coordinatorBuilder.getI64IntegerAttr(uint64_t{1} << age));
+      Value present = arith::AndIOp::create(
+          coordinatorBuilder, getSemanticLocation(endStrengthSource), live,
+          mask);
+      Value active = arith::CmpIOp::create(
+          coordinatorBuilder, getSemanticLocation(endStrengthSource),
+          arith::CmpIPredicate::ne, present, finalZero);
+      if (permittedActions) {
+        Value permittedBits = arith::AndIOp::create(
+            coordinatorBuilder, getSemanticLocation(endStrengthSource),
+            permittedActions, mask);
+        Value permitted = arith::CmpIOp::create(
+            coordinatorBuilder, getSemanticLocation(endStrengthSource),
+            arith::CmpIPredicate::ne, permittedBits, finalZero);
+        active = arith::AndIOp::create(coordinatorBuilder,
+                                       getSemanticLocation(endStrengthSource),
+                                       active, permitted);
+        sim::mark<sim::metadata::ConcurrentActionControl>(
+            active.getDefiningOp());
+      }
+      cf::CondBranchOp::create(
+          coordinatorBuilder, getSemanticLocation(endStrengthSource), active,
+          reportBlock, ValueRange{}, continuation, ValueRange{});
+
+      OpBuilder reportBuilder = OpBuilder::atBlockEnd(reportBlock);
+      spawnReport(reportBuilder);
+      cf::BranchOp::create(
+          reportBuilder, getSemanticLocation(endStrengthSource), continuation);
+      current = continuation;
+    }
+    OpBuilder returnBuilder = OpBuilder::atBlockEnd(current);
+    sim::SimReturnOp::create(
+        returnBuilder, getSemanticLocation(endStrengthSource), ValueRange{});
+
+    sim::SimSpawnOp::create(builder, getSemanticLocation(endStrengthSource),
+                            coordinator.getSymNameAttr(), captures, ArrayAttr{},
+                            ArrayAttr{});
+  }
+  return success();
+}
+
+LogicalResult ConcurrentAssertionLowering::prepareAssertionLocals() {
+  if (localInstance) {
+    ArrayAttr typeAttrs =
+        sim::get<sim::metadata::AssertionLocalTypes>(localInstance);
+    if (!typeAttrs ||
+        typeAttrs.size() != localInstance.getLocalVariableCount() ||
+        localInstance.getLocalVariablePaths().size() != typeAttrs.size() ||
+        localInstance.getLocalVariableHasInitializer().size() !=
+            typeAttrs.size())
+      return emitError(getSemanticLocation(localInstance))
+                 << "assertion local-variable type inventory is malformed",
+             failure();
+    SmallVector<Operation *> instanceChildren = getChildren(localInstance);
+    size_t initializerIndex = 1 + localInstance.getArgumentCount();
+    for (auto [index, pathAttr, typeAttr, hasInitializer] :
+         llvm::enumerate(localInstance.getLocalVariablePaths(), typeAttrs,
+                         localInstance.getLocalVariableHasInitializer())) {
+      auto path = dyn_cast<StringAttr>(pathAttr);
+      auto type = dyn_cast<TypeAttr>(typeAttr);
+      if (!path || !type || !sim::getPackedWidth(type.getValue()))
+        return emitError(getSemanticLocation(localInstance))
+                   << "bounded assertion locals require fixed packed types",
+               failure();
+      Operation *initializer = nullptr;
+      if (hasInitializer != 0) {
+        if (initializerIndex >= instanceChildren.size())
+          return localInstance.emitError("missing assertion local initializer"),
+                 failure();
+        initializer = instanceChildren[initializerIndex++];
+      } else if (std::optional<uint64_t> actual =
+                     getLocalFormalArgument(localInstance, path.getValue())) {
+        // IEEE 1800-2023 16.8.2, 16.12.19: an input local formal starts each
+        // attempt with the value of its actual argument.
+        initializer = instanceChildren[1 + *actual];
+      }
+      localIndices[path.getValue()] = locals.size();
+      locals.push_back({path.getValue().str(), type.getValue(), initializer});
+    }
+    if (initializerIndex != instanceChildren.size())
+      return localInstance.emitError(
+                 "unexpected assertion instance operands after locals"),
+             failure();
+    // IEEE 1800-2023 16.8.2: an output or inout local formal of a nested
+    // instance is copied to its actual, a local of the enclosing instance,
+    // when the nested sequence matches. Nothing else can read or write that
+    // actual while the single thread of this monitor is inside the nested
+    // body, so the two can share one cell.
+    for (semantic::SVAssertionInstanceExpressionOp nested :
+         nestedLocalInstances) {
+      SmallVector<Operation *> nestedChildren = getChildren(nested);
+      for (Attribute pathAttr : nested.getLocalVariablePaths()) {
+        StringRef path = cast<StringAttr>(pathAttr).getValue();
+        std::optional<uint64_t> actual = getLocalFormalArgument(nested, path);
+        auto reference =
+            actual ? nestedChildren[1 + *actual]->getAttrOfType<StringAttr>(
+                         "referenced_path")
+                   : StringAttr{};
+        auto target = reference ? localIndices.find(reference.getValue())
+                                : localIndices.end();
+        if (target == localIndices.end())
+          return emitError(getSemanticLocation(nested))
+                     << "bounded concurrent monitors require a nested "
+                        "assertion "
+                        "instance's locals to be formals whose actuals are "
+                        "locals "
+                        "of the enclosing instance",
+                 failure();
+        unsigned targetIndex = target->second;
+        auto [existing, inserted] = localIndices.try_emplace(path, targetIndex);
+        if (!inserted && existing->second != targetIndex)
+          return emitError(getSemanticLocation(nested))
+                     << "bounded concurrent monitors require one actual "
+                        "local "
+                        "for each local formal of a repeated assertion "
+                        "instance",
+                 failure();
+        if (inserted)
+          localAliases.emplace_back(path.str(), targetIndex);
+      }
+    }
+  }
+  return success();
+}
+
+void ConcurrentAssertionLowering::bindLocals(ArrayRef<Value> localValues) {
+  for (auto [local, value] : llvm::zip_equal(locals, localValues)) {
+    values[local.path] = value;
+    lvalues.erase(local.path);
+  }
+  for (const auto &[path, index] : localAliases) {
+    values[path] = localValues[index];
+    lvalues.erase(path);
+  }
+}
+
+FailureOr<SmallVector<Value>> ConcurrentAssertionLowering::initializeLocals() {
+  SmallVector<Value> result;
+  result.reserve(locals.size());
+  for (LocalState &local : locals) {
+    Value value = createDefaultValue(builder, location, local.type);
+    if (!value)
+      return failure();
+    result.push_back(value);
+  }
+  for (auto [index, local] : llvm::enumerate(locals)) {
+    if (!local.initializer)
+      continue;
+    bindLocals(result);
+    FailureOr<Value> initialized = unit.lowerExpression(local.initializer);
+    if (failed(initialized))
+      return failure();
+    FailureOr<Value> converted = unit.convert(
+        *initialized, local.type, UnitLowering::isSignedNode(local.initializer),
+        getSemanticLocation(local.initializer));
+    if (failed(converted))
+      return failure();
+    result[index] = *converted;
+  }
+  return result;
+}
+
+FailureOr<SmallVector<Value>>
+ConcurrentAssertionLowering::applyMatchItems(ArrayRef<Operation *> items,
+                                             SmallVector<Value> localValues) {
+  SmallVector<OutlinedMatchCall> calls;
+  for (Operation *item : items) {
+    auto assignment = dyn_cast<semantic::SVAssignmentExpressionOp>(item);
+    SmallVector<Operation *> operands = getChildren(item);
+    if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(item)) {
+      using Operator = semantic::SVUnaryOperator;
+      Operator kind = unary.getOperatorKind();
+      bool increment =
+          kind == Operator::Preincrement || kind == Operator::Postincrement;
+      bool decrement =
+          kind == Operator::Predecrement || kind == Operator::Postdecrement;
+      auto destination =
+          operands.size() == 1
+              ? dyn_cast<semantic::SVNamedValueExpressionOp>(operands.front())
+              : semantic::SVNamedValueExpressionOp{};
+      auto found = destination
+                       ? localIndices.find(destination.getReferencedPath())
+                       : localIndices.end();
+      Location at = getSemanticLocation(item);
+      if ((!increment && !decrement) || found == localIndices.end())
+        return emitError(at)
+                   << "assertion increment or decrement requires a local "
+                      "variable",
+               failure();
+      // IEEE 1800-2023 16.10 and 16.11 (LRM 28189–28200, 28532–28539)
+      // permit increment/decrement match items. The operand's new value
+      // belongs to this attempt, including for the postfix form.
+      unsigned index = found->second;
+      FailureOr<Value> updated = unit.incrementOrDecrement(
+          localValues[index], locals[index].type, increment,
+          UnitLowering::isSignedNode(destination), at);
+      if (failed(updated))
+        return failure();
+      localValues[index] = *updated;
+      continue;
+    }
+    if (!assignment) {
+      auto call = dyn_cast<semantic::SVCallExpressionOp>(item);
+      if (!call)
+        return emitError(getSemanticLocation(item))
+                   << "bounded assertion local flow supports assignment "
+                      "and subroutine-call match items",
+               failure();
+      bindLocals(localValues);
+      FailureOr<OutlinedMatchCall> callback =
+          outlineSampledMatchCall(call, node, [&](StringRef path) {
+            return localIndices.contains(path);
+          });
+      if (failed(callback))
+        return failure();
+      guardReactiveCallback(
+          callback->function, callback->captures, callback->location,
+          sim::metadata::ConcurrentMatchCallKillEpoch::getNameStr());
+      callback->captures = materializeReactiveCallbackCaptures(
+          callback->captures, callback->location);
+      calls.push_back(std::move(*callback));
+      continue;
+    }
+    if (assignment.getHasTimingControl() || assignment.getOperatorKind() ||
+        assignment.getAssignmentKind() !=
+            semantic::SVAssignmentKind::Blocking ||
+        operands.size() != 2)
+      return emitError(getSemanticLocation(item))
+                 << "bounded assertion local flow currently requires "
+                    "simple blocking match assignments",
+             failure();
+    auto destination =
+        dyn_cast<semantic::SVNamedValueExpressionOp>(operands.front());
+    auto found = destination
+                     ? localIndices.find(destination.getReferencedPath())
+                     : localIndices.end();
+    if (found == localIndices.end())
+      return emitError(getSemanticLocation(item))
+                 << "assertion match assignment does not target a local "
+                    "variable",
+             failure();
+    bindLocals(localValues);
+    FailureOr<Value> rhs = unit.lowerExpression(operands.back());
+    if (failed(rhs))
+      return failure();
+    unsigned index = found->second;
+    FailureOr<Value> converted = unit.convert(
+        *rhs, locals[index].type, UnitLowering::isSignedNode(operands.back()),
+        getSemanticLocation(item),
+        UnitLowering::isSignedNode(operands.front()));
+    if (failed(converted))
+      return failure();
+    localValues[index] = *converted;
+  }
+  if (failed(scheduleMatchCalls(calls, node)))
+    return failure();
+  return localValues;
+}
 
 LogicalResult ConcurrentAssertionLowering::run() {
   if (sim::has<sim::metadata::DefaultAssertionFailure>(op))
@@ -3659,17 +5749,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
   }
   if (sim::has<sim::metadata::GlobalFutureResolver>(op))
     return unit.lowerGlobalFutureAssertionResolver(op);
-  auto emitEvaluationCoverageHit = [&](Value enabled = {}) {
-    auto point = cov::get<cov::LinePointIndex>(op);
-    if (!point)
-      return;
-    Value context = function.getBody().front().getArgument(0);
-    if (!enabled)
-      enabled = arith::ConstantOp::create(
-          builder, location, builder.getI1Type(), builder.getBoolAttr(true));
-    sim::SimCoveragePointHitOp::create(builder, location, context, enabled,
-                                       point);
-  };
   children = getChildren(op);
 
   // A property that only the automaton executes leaves the bounded monitor a
@@ -4233,68 +6312,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
     return emitError(location)
                << "concurrent assertion has no prepared control ID",
            failure();
-  auto queryAttemptEnabled = [&]() -> Value {
-    if (!attemptControlled)
-      return {};
-    Value context = function.getBody().front().getArgument(0);
-    auto enabled = sim::SimAssertionEnabledOp::create(
-        builder, location, builder.getI1Type(), context, assertionControlID);
-    sim::mark<sim::metadata::ConcurrentAttemptEnable>(enabled);
-    return enabled;
-  };
-  auto queryAttemptEnabledForCoverage = [&]() -> Value {
-    if (!cov::has<cov::LinePointIndex>(op))
-      return {};
-    return queryAttemptEnabled();
-  };
-  auto ensureAttemptEnabled = [&](Value &enabled) {
-    if (!enabled)
-      enabled = queryAttemptEnabled();
-  };
-  auto gateNewAttempt = [&](Value candidate, Value enabled) -> Value {
-    if (!enabled)
-      return candidate;
-    auto gated = arith::AndIOp::create(builder, location, candidate, enabled);
-    sim::mark<sim::metadata::ConcurrentAttemptStart>(gated);
-    return gated;
-  };
-  auto queryActionState = [&]() -> Value {
-    if (!actionControlled)
-      return {};
-    Value context = function.getBody().front().getArgument(0);
-    auto state = sim::SimAssertionActionStateOp::create(
-        builder, location, builder.getI32Type(), context, assertionControlID);
-    sim::mark<sim::metadata::ConcurrentAttemptActionState>(state);
-    return state;
-  };
-  auto gateActionPermission = [&](Value condition, Value enabled,
-                                  bool reportedPassed, bool vacuous) -> Value {
-    if (!enabled)
-      return condition;
-    auto gated = arith::AndIOp::create(builder, location, condition, enabled);
-    sim::mark<sim::metadata::ConcurrentActionControl>(gated);
-    sim::set<sim::metadata::ConcurrentActionClass>(
-        gated,
-        builder.getStringAttr(
-            reportedPassed ? (vacuous ? "vacuous-pass" : "nonvacuous-pass")
-                           : "fail"));
-    return gated;
-  };
-  auto gateActionResult = [&](Value condition, Value actionState,
-                              bool reportedPassed, bool vacuous) -> Value {
-    if (!actionState)
-      return condition;
-    int32_t mask = reportedPassed ? (vacuous ? 2 : 1) : 4;
-    Value selected = arith::AndIOp::create(
-        builder, location, actionState,
-        arith::ConstantOp::create(builder, location, builder.getI32Type(),
-                                  builder.getI32IntegerAttr(mask)));
-    Value enabled = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::ne, selected,
-        arith::ConstantOp::create(builder, location, builder.getI32Type(),
-                                  builder.getI32IntegerAttr(0)));
-    return gateActionPermission(condition, enabled, reportedPassed, vacuous);
-  };
 
   if (op.getHasDefaultDisable()) {
     if (children.empty())
@@ -4422,142 +6439,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
     if (isGlobalFutureSampledFunction(call.getCalleeName()))
       globalFutureCalls.push_back(call);
   });
-  auto makeDisableActor =
-      [&](sim::SimDesignOp design, Operation *disable,
-          sim::SimObserverBindOp disableObserverBinding, Value initialDisable,
-          StringRef role, sim::EventRegion home, ArrayRef<Value> extra,
-          llvm::function_ref<void(OpBuilder &, Block &)> onTransition)
-      -> Value {
-    auto nodeAttr = op->getAttrOfType<IntegerAttr>("node_id");
-    uint64_t node = nodeAttr ? nodeAttr.getValue().getZExtValue() : 0;
-    uint64_t scopeID = 0;
-    std::string parentHierarchy = function.getSymName().str();
-    uint64_t parentID = function.getCodeUnitId().value_or(0);
-    for (sim::SimCodeUnitDeclOp declaration :
-         design.getBody().front().getOps<sim::SimCodeUnitDeclOp>()) {
-      if (declaration.getId() != parentID)
-        continue;
-      scopeID = declaration.getScopeId();
-      parentHierarchy = declaration.getHierarchicalName().str();
-      break;
-    }
-    Value context = function.getBody().front().getArgument(0);
-    std::string symbol =
-        (function.getSymName() + ".$concurrent_" + role + "." + Twine(node))
-            .str();
-    std::string identity = (function.getSymName() + ".$concurrent_disable_" +
-                            role + "." + Twine(node))
-                               .str();
-    uint64_t codeUnitID = stableCodeUnitID(identity);
-    std::string hierarchy = (Twine(parentHierarchy) + ".$concurrent_disable_" +
-                             role + "." + Twine(node))
-                                .str();
-    SmallVector<Value> captures{context};
-    llvm::append_range(captures, disableObserverBinding.getValues());
-    unsigned initialDisableIndex = captures.size();
-    captures.push_back(initialDisable);
-    llvm::append_range(captures, extra);
-
-    SmallVector<Type> inputs;
-    SmallVector<DictionaryAttr> argumentAttrs;
-    for (auto [index, capture] : llvm::enumerate(captures)) {
-      inputs.push_back(capture.getType());
-      SmallVector<NamedAttribute> metadata;
-      if (auto argument = dyn_cast<BlockArgument>(capture);
-          argument && argument.getOwner() == &function.getBody().front()) {
-        if (DictionaryAttr source =
-                function.getArgAttrDict(argument.getArgNumber()))
-          llvm::append_range(metadata, source);
-      }
-      if (metadata.empty())
-        metadata.push_back(
-            sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
-                function.getContext(), index == 0 ? sim::CaptureKind::Context
-                                                  : sim::CaptureKind::Formal)));
-      if (isa<sim::RefType>(capture.getType()) &&
-          !isStaticallyAllocatedOverrideTarget(capture))
-        metadata.push_back(sim::named<sim::metadata::AutomaticReferenceCapture>(
-            builder.getUnitAttr()));
-      argumentAttrs.push_back(builder.getDictionaryAttr(metadata));
-    }
-
-    OpBuilder outlineBuilder(function);
-    outlineBuilder.setInsertionPoint(function);
-    sim::SimCodeUnitDeclOp::create(
-        outlineBuilder, getSemanticLocation(disable), codeUnitID, scopeID,
-        sim::EntryKind::Fork, outlineBuilder.getStringAttr(hierarchy),
-        outlineBuilder.getStringAttr("concurrent assertion disable observer"),
-        outlineBuilder.getUnitAttr());
-    SmallVector<NamedAttribute> attributes{
-        sim::named<sim::metadata::Bindings>(outlineBuilder.getArrayAttr({})),
-        outlineBuilder.getNamedAttr(
-            "code_unit_id", outlineBuilder.getI64IntegerAttr(codeUnitID)),
-        outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
-        outlineBuilder.getNamedAttr(
-            "home_region",
-            sim::EventRegionAttr::get(function.getContext(), home)),
-        outlineBuilder.getNamedAttr(
-            "domain", sim::ExecutionDomainAttr::get(
-                          function.getContext(), sim::ExecutionDomain::Design)),
-        sim::named<sim::metadata::HierarchicalName>(
-            outlineBuilder.getStringAttr(hierarchy)),
-    };
-    sim::SimFuncOp actor = sim::SimFuncOp::create(
-        outlineBuilder, getSemanticLocation(disable), symbol,
-        FunctionType::get(function.getContext(), inputs, TypeRange{}),
-        sim::EntryKind::Fork, attributes, argumentAttrs);
-    SymbolTable::setSymbolVisibility(actor, SymbolTable::Visibility::Private);
-    ::talos::schedule::set<::talos::schedule::Field::ConcurrentCancel>(
-        actor, builder.getUnitAttr());
-    ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
-        actor, builder.getUnitAttr());
-    ::talos::schedule::set<::talos::schedule::Field::PrioritySignalResume>(
-        actor, builder.getUnitAttr());
-
-    Block &entry = actor.getBody().front();
-    Block *waitDisable = new Block;
-    Block *transition = new Block;
-    waitDisable->addArgument(builder.getI1Type(), getSemanticLocation(disable));
-    actor.getBody().push_back(waitDisable);
-    actor.getBody().push_back(transition);
-    OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
-    cf::BranchOp::create(entryBuilder, getSemanticLocation(disable),
-                         waitDisable,
-                         ValueRange{entry.getArgument(initialDisableIndex)});
-
-    OpBuilder waitBuilder = OpBuilder::atBlockEnd(waitDisable);
-    SmallVector<Value> reboundValues;
-    for (unsigned index = 1; index != initialDisableIndex; ++index)
-      reboundValues.push_back(entry.getArgument(index));
-    auto reboundObserver = sim::SimObserverBindOp::create(
-        waitBuilder, getSemanticLocation(disable),
-        disableObserverBinding.getResult().getType(),
-        disableObserverBinding.getEvaluatorAttr(), reboundValues,
-        disableObserverBinding.getCaptureCountAttr());
-    SmallVector<Value> observed{reboundObserver.getResult(),
-                                waitDisable->getArgument(0)};
-    auto wait = sim::SimSuspendObserveOp::create(
-        waitBuilder, getSemanticLocation(disable), observed, 0,
-        ArrayRef<int32_t>{static_cast<int32_t>(sim::EdgeKind::Posedge)},
-        ArrayRef<int32_t>{-1}, schedule::ContinuationSiteAttr{},
-        sim::EventRegionAttr::get(function.getContext(), home), transition);
-    ::talos::schedule::set<::talos::schedule::Field::ConcurrentCancelLevelTrue>(
-        wait, builder.getUnitAttr());
-
-    OpBuilder transitionBuilder = OpBuilder::atBlockEnd(transition);
-    onTransition(transitionBuilder, entry);
-    Value currentTrue = arith::ConstantOp::create(
-        transitionBuilder, getSemanticLocation(disable), builder.getI1Type(),
-        builder.getBoolAttr(true));
-    cf::BranchOp::create(transitionBuilder, getSemanticLocation(disable),
-                         waitDisable, ValueRange{currentTrue});
-
-    SmallVector<Value> spawned(captures);
-    return sim::SimSpawnOp::create(builder, getSemanticLocation(disable),
-                                   actor.getSymNameAttr(), spawned, ArrayAttr{},
-                                   ArrayAttr{})
-        .getResult();
-  };
 
   if (!globalFutureCalls.empty()) {
     if (expect || cover)
@@ -5583,13 +7464,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
     sequenceCompletionSource = endStrength.getOperation();
   if (consequentEndStrength)
     sequenceCompletionSource = consequentEndStrength.getOperation();
-  auto usesWeakSequenceCompletion = [&]() {
-    if (explicitConsequentEndStrong)
-      return !*explicitConsequentEndStrong;
-    if (endStrength)
-      return endStrength.getStrength() == semantic::SVAssertionStrength::Weak;
-    return assertion;
-  };
   branchingSequence = !sequenceAlternatives.empty();
   branchingAntecedent = !antecedentAlternatives.empty();
   branchingConsequent = !consequentAlternatives.empty();
@@ -6009,251 +7883,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
                << "assertion match items require a supported local-variable "
                   "assertion instance",
            failure();
-
-  auto scheduleMatchCalls =
-      [&](ArrayRef<OutlinedMatchCall> calls, uint64_t node) -> LogicalResult {
-    if (calls.empty())
-      return success();
-    if (calls.size() == 1) {
-      sim::SimSpawnOp::create(
-          builder, calls.front().location,
-          cast<StringAttr>(calls.front().function->getAttr(
-              SymbolTable::getSymbolAttrName())),
-          calls.front().captures, ArrayAttr{}, ArrayAttr{});
-      return success();
-    }
-
-    // IEEE 1800-2023 16.11 (LRM 28568–28571) requires endpoint calls to run
-    // in source order, while assertion evaluation itself does not wait for
-    // them. A detached coordinator serializes the outlined Reactive calls.
-    Value context = calls.front().captures.front();
-    SmallVector<Type> inputs{context.getType()};
-    SmallVector<Value> captures{context};
-    SmallVector<DictionaryAttr> argumentAttrs{
-        captureMetadata(builder, sim::CaptureKind::Context)};
-    SmallVector<unsigned> callArgumentStarts;
-    for (const OutlinedMatchCall &call : calls) {
-      assert(!call.captures.empty() && call.captures.front() == context &&
-             "match-call actors must share their monitor context");
-      callArgumentStarts.push_back(inputs.size());
-      for (Value capture : ArrayRef(call.captures).drop_front()) {
-        inputs.push_back(capture.getType());
-        captures.push_back(capture);
-        DictionaryAttr baseMetadata =
-            captureMetadata(builder, sim::CaptureKind::Formal);
-        SmallVector<NamedAttribute> metadata(baseMetadata.begin(),
-                                             baseMetadata.end());
-        if (isa<sim::RefType>(capture.getType()))
-          metadata.push_back(
-              sim::named<sim::metadata::AutomaticReferenceCapture>(
-                  builder.getUnitAttr()));
-        argumentAttrs.push_back(builder.getDictionaryAttr(metadata));
-      }
-    }
-
-    uint64_t occurrence = nextForkOrdinal++;
-    std::string identity =
-        (function.getSymName() + ".$concurrent_match_chain." + Twine(node) +
-         "." + Twine(occurrence))
-            .str();
-    uint64_t codeUnitID = stableCodeUnitID(identity);
-    uint64_t parentID = function.getCodeUnitId().value_or(0);
-    uint64_t scopeID = 0;
-    std::string parentHierarchy = function.getSymName().str();
-    auto design = function->getParentOfType<sim::SimDesignOp>();
-    if (!design)
-      return function.emitError(
-          "ordered assertion match calls require a simulation design");
-    for (sim::SimCodeUnitDeclOp declaration :
-         design.getBody().front().getOps<sim::SimCodeUnitDeclOp>()) {
-      if (declaration.getId() != parentID)
-        continue;
-      scopeID = declaration.getScopeId();
-      parentHierarchy = declaration.getHierarchicalName().str();
-      break;
-    }
-    std::string hierarchy = (Twine(parentHierarchy) +
-                             ".$concurrent_match_chain." + Twine(occurrence))
-                                .str();
-
-    OpBuilder outlineBuilder(function);
-    outlineBuilder.setInsertionPoint(function);
-    sim::SimCodeUnitDeclOp::create(
-        outlineBuilder, calls.front().location, codeUnitID, scopeID,
-        sim::EntryKind::Fork, outlineBuilder.getStringAttr(hierarchy),
-        outlineBuilder.getStringAttr("ordered assertion match calls"),
-        outlineBuilder.getUnitAttr());
-    SmallVector<NamedAttribute> attributes{
-        outlineBuilder.getNamedAttr(
-            "code_unit_id", outlineBuilder.getI64IntegerAttr(codeUnitID)),
-        outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
-        outlineBuilder.getNamedAttr(
-            "home_region",
-            sim::EventRegionAttr::get(function.getContext(),
-                                      sim::EventRegion::Reactive)),
-        outlineBuilder.getNamedAttr(
-            "domain",
-            sim::ExecutionDomainAttr::get(function.getContext(),
-                                          sim::ExecutionDomain::Design)),
-        sim::named<sim::metadata::HierarchicalName>(
-            outlineBuilder.getStringAttr(hierarchy)),
-        sim::named<sim::metadata::ConcurrentMatchCallChain>(
-            outlineBuilder.getUnitAttr()),
-        ::talos::schedule::named<::talos::schedule::Field::DetachedControls>(
-            outlineBuilder.getUnitAttr()),
-    };
-    auto coordinator = sim::SimFuncOp::create(
-        outlineBuilder, calls.front().location,
-        (function.getSymName() + ".$concurrent_match_chain." +
-         Twine(occurrence))
-            .str(),
-        FunctionType::get(function.getContext(), inputs, TypeRange{}),
-        sim::EntryKind::Fork, attributes, argumentAttrs);
-    SymbolTable::setSymbolVisibility(coordinator,
-                                     SymbolTable::Visibility::Private);
-
-    Block *currentCall = &coordinator.getBody().front();
-    for (auto [index, call] : llvm::enumerate(calls)) {
-      OpBuilder callBuilder = OpBuilder::atBlockEnd(currentCall);
-      SmallVector<Value> operands{coordinator.getArgument(0)};
-      unsigned start = callArgumentStarts[index];
-      unsigned count = call.captures.size() - 1;
-      llvm::append_range(operands,
-                         coordinator.getArguments().slice(start, count));
-      Value process =
-          sim::SimSpawnOp::create(callBuilder, call.location,
-                                  cast<StringAttr>(call.function->getAttr(
-                                      SymbolTable::getSymbolAttrName())),
-                                  operands, ArrayAttr{}, ArrayAttr{});
-      if (index + 1 == calls.size()) {
-        sim::SimReturnOp::create(callBuilder, call.location, ValueRange{});
-        break;
-      }
-      Block *nextCall = new Block();
-      coordinator.getBody().push_back(nextCall);
-      sim::SimSuspendAwaitOp::create(
-          callBuilder, call.location, process, ValueRange{},
-          schedule::ContinuationSiteAttr{},
-          sim::EventRegionAttr::get(function.getContext(),
-                                    sim::EventRegion::Reactive),
-          nextCall);
-      currentCall = nextCall;
-    }
-    sim::mark<sim::metadata::Lowered>(coordinator);
-    sim::SimSpawnOp::create(builder, calls.front().location,
-                            coordinator.getSymNameAttr(), captures,
-                            ArrayAttr{}, ArrayAttr{});
-    return success();
-  };
-  auto outlineSampledMatchCall =
-      [&](semantic::SVCallExpressionOp call, uint64_t node,
-          llvm::function_ref<bool(StringRef)> isLocal)
-      -> FailureOr<OutlinedMatchCall> {
-    Operation *item = call.getOperation();
-    if (call.getHasOutputArguments() || call.getHasThisClass())
-      return emitError(getSemanticLocation(item))
-                 << "bounded assertion match calls require value-only "
-                    "arguments and no implicit receiver",
-             failure();
-    SmallVector<std::pair<Operation *, Value>> sampledArguments;
-    for (Operation *argument : getChildren(call)) {
-      bool usesNonlocalValue = false;
-      bool hasUnsupportedEvaluation = false;
-      bool hasUnsampledStorage = false;
-      argument->walk([&](Operation *nested) {
-        if (isa<semantic::SVCallExpressionOp,
-                semantic::SVAssignmentExpressionOp>(nested))
-          hasUnsupportedEvaluation = true;
-        if (auto unary =
-                dyn_cast<semantic::SVUnaryExpressionOp>(nested)) {
-          semantic::SVUnaryOperator kind = unary.getOperatorKind();
-          hasUnsupportedEvaluation |=
-              kind == semantic::SVUnaryOperator::Preincrement ||
-              kind == semantic::SVUnaryOperator::Predecrement ||
-              kind == semantic::SVUnaryOperator::Postincrement ||
-              kind == semantic::SVUnaryOperator::Postdecrement;
-        }
-        StringRef path;
-        if (auto named =
-                dyn_cast<semantic::SVNamedValueExpressionOp>(nested)) {
-          path = named.getReferencedPath();
-          if (sim::has<sim::metadata::ClassField>(named))
-            hasUnsupportedEvaluation = true;
-        } else if (auto hierarchical = dyn_cast<
-                       semantic::SVHierarchicalValueExpressionOp>(
-                       nested)) {
-          path = hierarchical.getReferencedPath();
-        } else if (auto member =
-                       dyn_cast<semantic::SVMemberAccessExpressionOp>(
-                           nested)) {
-          path = member.getReferencedPath();
-          if (sim::has<sim::metadata::ClassField>(member))
-            hasUnsupportedEvaluation = true;
-        }
-        bool nonlocal = !path.empty() && !isLocal(path);
-        usesNonlocalValue |= nonlocal;
-        if (nonlocal) {
-          FailureOr<Type> type = getNormalizedSemanticType(nested);
-          hasUnsampledStorage |=
-              failed(type) || !sim::getPackedWidth(*type);
-        }
-      });
-      if (!usesNonlocalValue)
-        continue;
-      if (hasUnsupportedEvaluation)
-        return emitError(getSemanticLocation(argument))
-                   << "sampled nonlocal assertion match-call arguments "
-                      "must be side-effect-free value expressions",
-               failure();
-      if (hasUnsampledStorage)
-        return emitError(getSemanticLocation(argument))
-                   << "sampled nonlocal assertion match-call arguments "
-                      "currently require every referenced storage leaf "
-                      "to have a fixed packed type",
-               failure();
-      FailureOr<Value> sampled = unit.lowerExpression(argument);
-      if (failed(sampled))
-        return failure();
-      if (!sim::getPackedWidth((*sampled).getType()))
-        return emitError(getSemanticLocation(argument))
-                   << "sampled nonlocal assertion match-call arguments "
-                      "must have a fixed packed value type",
-               failure();
-      sampledArguments.emplace_back(argument, *sampled);
-    }
-    auto itemNode = item->getAttrOfType<IntegerAttr>("node_id");
-    uint64_t itemID = itemNode ? itemNode.getValue().getZExtValue() : 0;
-    uint64_t occurrence = nextForkOrdinal;
-    std::string identity =
-        (function.getSymName() + ".$concurrent_match_call." +
-         Twine(node) + "." + Twine(itemID) + "." + Twine(occurrence))
-            .str();
-    auto previousCodeUnit = sim::get<sim::metadata::ForkCodeUnitId>(item);
-    sim::set<sim::metadata::ForkCodeUnitId>(
-        item, builder.getI64IntegerAttr(stableCodeUnitID(identity)));
-    FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> callback =
-        unit.outlineForkBranch(item, node,
-                               3 + static_cast<unsigned>(occurrence),
-                               /*captureReferences=*/false, sampledArguments);
-    if (previousCodeUnit)
-      sim::set<sim::metadata::ForkCodeUnitId>(item, previousCodeUnit);
-    else
-      sim::remove<sim::metadata::ForkCodeUnitId>(item);
-    if (failed(callback))
-      return failure();
-    callback->first->setAttr(
-        "home_region",
-        sim::EventRegionAttr::get(function.getContext(),
-                                  sim::EventRegion::Reactive));
-    callback->first->setAttr("domain", sim::ExecutionDomainAttr::get(
-                                           function.getContext(),
-                                           sim::ExecutionDomain::Design));
-    sim::mark<sim::metadata::ConcurrentMatchCall>(callback->first);
-    ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
-        callback->first, builder.getUnitAttr());
-    return OutlinedMatchCall{callback->first, std::move(callback->second),
-                             getSemanticLocation(item)};
-  };
 
   if (expectMonitor) {
     // IEEE 1800-2023 16.17 admits any property. One attempt over a
@@ -6991,15 +8620,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
     sim::mark<sim::metadata::ConcurrentKillEpochStorage>(
         killEpochStorage.getDefiningOp());
   }
-  auto countNewAttempt = [&](Value enabled) -> Value {
-    Value one = arith::ConstantOp::create(builder, location, stateType,
-                                          builder.getI64IntegerAttr(1));
-    if (!enabled)
-      return one;
-    auto count = arith::SelectOp::create(builder, location, enabled, one, zero);
-    sim::mark<sim::metadata::ConcurrentAttemptStart>(count);
-    return count;
-  };
   persistentStateOwner = hasPersistentDelay || hasPersistentUnary ||
                          hasPersistentUntil || hasPersistentRepetition;
   bool needsState =
@@ -7054,11 +8674,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
   }
   // The automaton counts the live attempts per state and the attempts that
   // pass or fail if the run ends. Disable and kill clear these counts.
-  auto automatonRef = [&]() -> Value {
-    return sim::SimRefAllocOp::create(
-        builder, location, sim::RefType::get(function.getContext(), stateType),
-        zero);
-  };
   if (automaton) {
     for (size_t state = 0; state != automaton->states.size(); ++state) {
       automatonCounts.push_back(automatonRef());
@@ -7111,82 +8726,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
         zero);
   }
 
-  auto guardReactiveCallback = [&](sim::SimFuncOp evaluator,
-                                   SmallVectorImpl<Value> &captures,
-                                   Location callbackLocation,
-                                   StringRef killEpochAttr) {
-    auto appendEpochArguments = [&](Value epochStorage, bool useControlEpoch) {
-      SmallVector<Type> inputTypes(evaluator.getFunctionType().getInputs());
-      inputTypes.push_back(epochStorage.getType());
-      inputTypes.push_back(stateType);
-      evaluator.setFunctionType(
-          FunctionType::get(function.getContext(), inputTypes, TypeRange{}));
-      Block &entry = evaluator.getBody().front();
-      BlockArgument epochReference =
-          entry.addArgument(epochStorage.getType(), callbackLocation);
-      BlockArgument expectedEpoch =
-          entry.addArgument(stateType, callbackLocation);
-      SmallVector<Attribute> argumentAttrs;
-      if (ArrayAttr attrs = evaluator.getArgAttrsAttr())
-        llvm::append_range(argumentAttrs, attrs);
-      while (argumentAttrs.size() + 2 < inputTypes.size())
-        argumentAttrs.push_back(builder.getDictionaryAttr({}));
-      argumentAttrs.push_back(builder.getDictionaryAttr({
-          sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
-              function.getContext(), sim::CaptureKind::Formal)),
-          sim::named<sim::metadata::AutomaticReferenceCapture>(
-              builder.getUnitAttr()),
-      }));
-      argumentAttrs.push_back(builder.getDictionaryAttr(
-          {sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
-              function.getContext(), sim::CaptureKind::Formal))}));
-      evaluator.setArgAttrsAttr(builder.getArrayAttr(argumentAttrs));
-
-      Block *body = entry.splitBlock(entry.begin());
-      Block *canceled = new Block;
-      evaluator.getBody().push_back(canceled);
-      OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
-      Value currentEpoch;
-      if (useControlEpoch) {
-        auto current = sim::SimAssertionKillEpochOp::create(
-            entryBuilder, callbackLocation, stateType, entry.getArgument(0),
-            assertionControlID);
-        current->setAttr(killEpochAttr, builder.getUnitAttr());
-        currentEpoch = current;
-      } else {
-        currentEpoch = sim::SimRefLoadOp::create(entryBuilder, callbackLocation,
-                                                 stateType, epochReference);
-      }
-      Value current = arith::CmpIOp::create(entryBuilder, callbackLocation,
-                                            arith::CmpIPredicate::eq,
-                                            currentEpoch, expectedEpoch);
-      cf::CondBranchOp::create(entryBuilder, callbackLocation, current, body,
-                               canceled);
-      OpBuilder canceledBuilder = OpBuilder::atBlockEnd(canceled);
-      sim::SimReturnOp::create(canceledBuilder, callbackLocation, ValueRange{});
-      captures.push_back(epochStorage);
-    };
-
-    if (disableEpoch)
-      appendEpochArguments(disableEpoch, /*useControlEpoch=*/false);
-    if (killEpochStorage)
-      appendEpochArguments(killEpochStorage, /*useControlEpoch=*/true);
-  };
-  auto materializeReactiveCallbackCaptures =
-      [&](ArrayRef<Value> callbackCaptures,
-          Location callbackLocation) -> SmallVector<Value> {
-    SmallVector<Value> captures;
-    for (Value capture : callbackCaptures) {
-      captures.push_back(capture);
-      if (capture == disableEpoch)
-        captures.push_back(sim::SimRefLoadOp::create(builder, callbackLocation,
-                                                     stateType, disableEpoch));
-      if (capture == killEpochStorage)
-        captures.push_back(sim::SimRefLoadOp::create(
-            builder, callbackLocation, stateType, killEpochStorage));
-    }
-    return captures;
-  };
   auto nodeAttr = op->getAttrOfType<IntegerAttr>("node_id");
   node = nodeAttr ? nodeAttr.getValue().getZExtValue() : 0;
   auto outlineReport =
@@ -7279,143 +8818,11 @@ LogicalResult ConcurrentAssertionLowering::run() {
       failed(outlineReport(false, failReport)))
     return failure();
 
-  auto outlineDisableObserver =
-      [&](ArrayRef<Value> stateStorages) -> LogicalResult {
-    if (!disable)
-      return success();
-    if (!disableDesign || !disableObserverBinding)
-      return function.emitError(
-                 "concurrent disable outlining requires a design and "
-                 "observer"),
-             failure();
-
-    // IEEE 1800-2023 16.12: the disable condition aborts every attempt live
-    // at any time between its Observed start and its end, inclusive; a
-    // Reactive disable in the attempt's final time step still revokes its
-    // queued report. Two detached actors watch each false-to-true transition:
-    //  - an Active canceller clears live attempts before the next Observed
-    //    evaluation, so an Active/NBA pulse cannot cancel attempts that only
-    //    start after it ended;
-    //  - a Reactive revoker advances the report epoch, but only for a
-    //    transition the canceller has not yet serviced, i.e. one after the
-    //    Observed region of this step. A pre-Observed pulse leaves the
-    //    reports of attempts started after it intact.
-    unsigned extraBegin = 1 + disableObserverBinding.getValues().size() + 1;
-    Value canceller = makeDisableActor(
-        disableDesign, disable, disableObserverBinding, initialDisable,
-        "cancel", sim::EventRegion::Active, stateStorages,
-        [&](OpBuilder &cancelBuilder, Block &entry) {
-          Value cancelZero = arith::ConstantOp::create(
-              cancelBuilder, getSemanticLocation(disable), stateType,
-              cancelBuilder.getI64IntegerAttr(0));
-          for (unsigned index = 0; index != stateStorages.size(); ++index)
-            sim::SimRefStoreOp::create(cancelBuilder,
-                                       getSemanticLocation(disable),
-                                       cancelZero,
-                                       entry.getArgument(extraBegin + index));
-        });
-    makeDisableActor(
-        disableDesign, disable, disableObserverBinding, initialDisable,
-        "revoke", sim::EventRegion::Reactive,
-        ArrayRef<Value>{disableEpoch, canceller},
-        [&](OpBuilder &revokeBuilder, Block &entry) {
-          Location at = getSemanticLocation(disable);
-          Value epochReference = entry.getArgument(extraBegin);
-          Value pending = sim::SimProcessEventPendingOp::create(
-              revokeBuilder, at, entry.getArgument(extraBegin + 1));
-          Value epoch = sim::SimRefLoadOp::create(revokeBuilder, at, stateType,
-                                                  epochReference);
-          Value step = arith::ExtUIOp::create(revokeBuilder, at, stateType,
-                                              pending);
-          sim::SimRefStoreOp::create(
-              revokeBuilder, at,
-              arith::AddIOp::create(revokeBuilder, at, epoch, step),
-              epochReference);
-        });
-    return success();
-  };
-
-  auto cancelDisabledSample =
-      [&](Block *wait, ArrayRef<Value> stateStorages) -> LogicalResult {
-    if (!disable)
-      return success();
-    FailureOr<Value> currentDisable = unit.lowerExpression(disable);
-    if (failed(currentDisable))
-      return failure();
-    FailureOr<Value> disabled =
-        unit.truthValue(*currentDisable, getSemanticLocation(disable));
-    if (failed(disabled))
-      return failure();
-    Block *cancelSample = unit.addBlock();
-    Block *evaluateSample = unit.addBlock();
-    cf::CondBranchOp::create(builder, getSemanticLocation(disable), *disabled,
-                             cancelSample, ValueRange{}, evaluateSample,
-                             ValueRange{});
-    unit.setCurrent(cancelSample);
-    for (Value storage : stateStorages)
-      sim::SimRefStoreOp::create(builder, getSemanticLocation(disable), zero,
-                                 storage);
-    Value epoch = sim::SimRefLoadOp::create(
-        builder, getSemanticLocation(disable), stateType, disableEpoch);
-    Value one =
-        arith::ConstantOp::create(builder, getSemanticLocation(disable),
-                                  stateType, builder.getI64IntegerAttr(1));
-    Value nextEpoch = arith::AddIOp::create(
-        builder, getSemanticLocation(disable), epoch, one);
-    sim::SimRefStoreOp::create(builder, getSemanticLocation(disable), nextEpoch,
-                               disableEpoch);
-    cf::BranchOp::create(builder, getSemanticLocation(disable), wait);
-    unit.setCurrent(evaluateSample);
-    return success();
-  };
-
-  auto cancelKilledSample = [&](ArrayRef<Value> stateStorages,
-                                ArrayRef<Value> queues = {}) -> LogicalResult {
-    if (!killEpochStorage)
-      return success();
-    Value context = function.getBody().front().getArgument(0);
-    auto currentEpoch = sim::SimAssertionKillEpochOp::create(
-        builder, location, stateType, context, assertionControlID);
-    sim::mark<sim::metadata::ConcurrentKillEpochCheck>(currentEpoch);
-    Value seenEpoch = sim::SimRefLoadOp::create(builder, location, stateType,
-                                                killEpochStorage);
-    Value current = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::eq, currentEpoch, seenEpoch);
-    Block *cancelLive = unit.addBlock();
-    Block *continueSample = unit.addBlock();
-    cf::CondBranchOp::create(builder, location, current, continueSample,
-                             ValueRange{}, cancelLive, ValueRange{});
-    unit.setCurrent(cancelLive);
-    for (Value storage : stateStorages)
-      if (storage)
-        sim::SimRefStoreOp::create(builder, location, zero, storage);
-    for (Value queue : queues)
-      sim::SimContainerDeleteOp::create(builder, location, queue);
-    sim::SimRefStoreOp::create(builder, location, currentEpoch,
-                               killEpochStorage);
-    cf::BranchOp::create(builder, location, continueSample);
-    unit.setCurrent(continueSample);
-    return success();
-  };
-
   if (disable && !proceduralAttempt && !persistentStateOwner &&
       !branchingSequence && !branchingAntecedent && !branchingConsequent &&
       failed(outlineDisableObserver(fixedStateStorages)))
     return failure();
 
-  auto scheduleReportedResult = [&](bool passed) {
-    std::optional<ReportCallback> &report = passed ? passReport : failReport;
-    if (!report)
-      return;
-    SmallVector<Value> captures =
-        materializeReactiveCallbackCaptures(report->captures, report->location);
-    sim::SimSpawnOp::create(builder, report->location,
-                            report->function.getSymNameAttr(), captures,
-                            ArrayAttr{}, ArrayAttr{});
-  };
-  auto scheduleResult = [&](bool passed) {
-    scheduleReportedResult(temporalNegation ? !passed : passed);
-  };
   if (proceduralAttempt) {
     Block *done = unit.addBlock();
     Block *currentAttempt = unit.addBlock();
@@ -7599,1130 +9006,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
     unit.setCurrent(unit.addBlock());
     return success();
   }
-  auto shouldScheduleReportedResult = [&](bool passed) {
-    return (passed ? passReport : failReport).has_value();
-  };
-  auto shouldScheduleResult = [&](bool operandPassed) {
-    bool reportedPassed = temporalNegation ? !operandPassed : operandPassed;
-    // A cover-property pass action executes for both vacuous and nonvacuous
-    // successful attempts.  Query the actual outlined callback as well, so
-    // silent pass/fail directions do not materialize empty conditional CFG.
-    return shouldScheduleReportedResult(reportedPassed);
-  };
-  auto scheduleCount = [&](Value count, bool passed) {
-    bool reportedPassed = temporalNegation ? !passed : passed;
-    std::optional<ReportCallback> &report =
-        reportedPassed ? passReport : failReport;
-    if (!report)
-      return;
-    Value one = arith::ConstantOp::create(builder, location, stateType,
-                                          builder.getI64IntegerAttr(1));
-    Block *loop = unit.addBlock();
-    Block *body = unit.addBlock();
-    Block *done = unit.addBlock();
-    loop->addArgument(stateType, location);
-    cf::BranchOp::create(builder, location, loop, ValueRange{count});
-    unit.setCurrent(loop);
-    Value remaining = loop->getArgument(0);
-    Value nonzero = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::ne, remaining, zero);
-    cf::CondBranchOp::create(builder, location, nonzero, body, ValueRange{},
-                             done, ValueRange{});
-    unit.setCurrent(body);
-    scheduleResult(passed);
-    Value next = arith::SubIOp::create(builder, location, remaining, one);
-    cf::BranchOp::create(builder, location, loop, ValueRange{next});
-    unit.setCurrent(done);
-  };
-
-  // Compute the number of new attempts entering an aggregate persistent
-  // consequent on this clock. A missing antecedent denotes a standalone
-  // property. Nonoverlapped composition shifts a true antecedent through one
-  // explicit handoff cell; a false antecedent completes at once.
-  auto computePersistentAttemptCount = [&](Value attemptEnabled,
-                                           Value antecedentTruth,
-                                           Value handoffStorage) -> Value {
-    if (!antecedentTruth)
-      return countNewAttempt(attemptEnabled);
-
-    Value activeAntecedent = gateNewAttempt(antecedentTruth, attemptEnabled);
-    Value trueValue = arith::ConstantOp::create(
-        builder, location, builder.getI1Type(), builder.getBoolAttr(true));
-    Value antecedentFailed =
-        arith::XOrIOp::create(builder, location, antecedentTruth, trueValue);
-    Value activeAntecedentFailure =
-        gateNewAttempt(antecedentFailed, attemptEnabled);
-    Value one = arith::ConstantOp::create(builder, location, stateType,
-                                          builder.getI64IntegerAttr(1));
-    Value activation =
-        arith::SelectOp::create(builder, location, activeAntecedent, one, zero);
-    sim::mark<sim::metadata::PersistentImplicationActivation>(
-        activation.getDefiningOp());
-    Value antecedentResultCount = arith::SelectOp::create(
-        builder, location, activeAntecedentFailure, one, zero);
-    sim::mark<sim::metadata::PersistentImplicationAntecedentResult>(
-        antecedentResultCount.getDefiningOp());
-    scheduleCount(antecedentResultCount, !followedBy);
-
-    if (!handoffStorage)
-      return activation;
-    Value handoffActivation =
-        sim::SimRefLoadOp::create(builder, location, stateType, handoffStorage);
-    sim::SimRefStoreOp::create(builder, location, activation, handoffStorage);
-    return handoffActivation;
-  };
-
-  auto outlineCountedEndOfSimulation = [&](ArrayRef<Value> countStorages,
-                                           ArrayRef<Value> bitsetStorages,
-                                           bool passed, StringRef identityTag,
-                                           Operation *source) -> LogicalResult {
-    if (temporalNegation)
-      passed = !passed;
-    std::optional<ReportCallback> &report = passed ? passReport : failReport;
-    if ((countStorages.empty() && bitsetStorages.empty()) || !report)
-      return success();
-
-    auto design = function->getParentOfType<sim::SimDesignOp>();
-    if (!design)
-      return function.emitError(
-                 "counted end-of-simulation completion requires a "
-                 "simulation design"),
-             failure();
-
-    uint64_t scopeID = 0;
-    std::string parentHierarchy = function.getSymName().str();
-    uint64_t parentID = function.getCodeUnitId().value_or(0);
-    for (sim::SimCodeUnitDeclOp declaration :
-         design.getBody().front().getOps<sim::SimCodeUnitDeclOp>()) {
-      if (declaration.getId() != parentID)
-        continue;
-      scopeID = declaration.getScopeId();
-      parentHierarchy = declaration.getHierarchicalName().str();
-      break;
-    }
-
-    Value context = function.getBody().front().getArgument(0);
-    SmallVector<Value> captures{context};
-    DenseMap<Value, unsigned> captureIndices;
-    captureIndices.try_emplace(context, 0);
-    SmallVector<unsigned> countIndices;
-    for (Value storage : countStorages) {
-      auto [entry, inserted] =
-          captureIndices.try_emplace(storage, captures.size());
-      if (inserted)
-        captures.push_back(storage);
-      countIndices.push_back(entry->second);
-    }
-    SmallVector<unsigned> bitsetIndices;
-    for (Value storage : bitsetStorages) {
-      auto [entry, inserted] =
-          captureIndices.try_emplace(storage, captures.size());
-      if (inserted)
-        captures.push_back(storage);
-      bitsetIndices.push_back(entry->second);
-    }
-    SmallVector<unsigned> reportCaptureIndices;
-    for (Value capture : report->captures) {
-      auto [entry, inserted] =
-          captureIndices.try_emplace(capture, captures.size());
-      if (inserted)
-        captures.push_back(capture);
-      reportCaptureIndices.push_back(entry->second);
-    }
-    SmallVector<Type> inputTypes;
-    SmallVector<DictionaryAttr> argumentAttrs;
-    for (auto [index, capture] : llvm::enumerate(captures)) {
-      inputTypes.push_back(capture.getType());
-      SmallVector<NamedAttribute> metadata;
-      if (auto argument = dyn_cast<BlockArgument>(capture);
-          argument && argument.getOwner() == &function.getBody().front()) {
-        if (DictionaryAttr sourceAttrs =
-                function.getArgAttrDict(argument.getArgNumber()))
-          llvm::append_range(metadata, sourceAttrs);
-      }
-      if (metadata.empty())
-        metadata.push_back(
-            sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
-                function.getContext(), index == 0 ? sim::CaptureKind::Context
-                                                  : sim::CaptureKind::Formal)));
-      if (isa<sim::RefType>(capture.getType()) &&
-          !isStaticallyAllocatedOverrideTarget(capture))
-        metadata.push_back(sim::named<sim::metadata::AutomaticReferenceCapture>(
-            builder.getUnitAttr()));
-      argumentAttrs.push_back(builder.getDictionaryAttr(metadata));
-    }
-
-    std::string symbol = (function.getSymName() + ".$concurrent_eos_count." +
-                          Twine(node) + "." + identityTag)
-                             .str();
-    std::string identity =
-        (function.getSymName() + ".$concurrent_eos_count_identity." +
-         Twine(node) + "." + identityTag)
-            .str();
-    uint64_t codeUnitID = stableCodeUnitID(identity);
-    std::string hierarchy =
-        (Twine(parentHierarchy) + ".$concurrent_eos_count." + Twine(node) +
-         "." + identityTag)
-            .str();
-    OpBuilder outlineBuilder(function);
-    outlineBuilder.setInsertionPoint(function);
-    sim::SimCodeUnitDeclOp::create(
-        outlineBuilder, getSemanticLocation(source), codeUnitID, scopeID,
-        sim::EntryKind::Final, outlineBuilder.getStringAttr(hierarchy),
-        outlineBuilder.getStringAttr(
-            "counted concurrent assertion end-of-simulation coordinator"),
-        outlineBuilder.getUnitAttr());
-    SmallVector<NamedAttribute> attributes{
-        sim::named<sim::metadata::Bindings>(outlineBuilder.getArrayAttr({})),
-        outlineBuilder.getNamedAttr(
-            "code_unit_id", outlineBuilder.getI64IntegerAttr(codeUnitID)),
-        outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
-        outlineBuilder.getNamedAttr(
-            "home_region", sim::EventRegionAttr::get(function.getContext(),
-                                                     sim::EventRegion::Active)),
-        outlineBuilder.getNamedAttr(
-            "domain", sim::ExecutionDomainAttr::get(
-                          function.getContext(), sim::ExecutionDomain::Design)),
-        sim::named<sim::metadata::HierarchicalName>(
-            outlineBuilder.getStringAttr(hierarchy)),
-    };
-    sim::SimFuncOp coordinator = sim::SimFuncOp::create(
-        outlineBuilder, getSemanticLocation(source), symbol,
-        FunctionType::get(function.getContext(), inputTypes, TypeRange{}),
-        sim::EntryKind::Final, attributes, argumentAttrs);
-    SymbolTable::setSymbolVisibility(coordinator,
-                                     SymbolTable::Visibility::Private);
-    ::talos::schedule::set<::talos::schedule::Field::ConcurrentEosCoordinator>(
-        coordinator, builder.getUnitAttr());
-    ::talos::schedule::set<::talos::schedule::Field::ConcurrentEosCounted>(
-        coordinator, builder.getUnitAttr());
-    ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
-        coordinator, builder.getUnitAttr());
-    if (identityTag.starts_with("multiclock_"))
-      sim::mark<sim::metadata::MulticlockSequenceEosCoordinator>(coordinator);
-
-    Block &entry = coordinator.getBody().front();
-    OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
-    Value count =
-        arith::ConstantOp::create(entryBuilder, getSemanticLocation(source),
-                                  stateType, entryBuilder.getI64IntegerAttr(0));
-    for (unsigned index : countIndices) {
-      Value amount =
-          sim::SimRefLoadOp::create(entryBuilder, getSemanticLocation(source),
-                                    stateType, entry.getArgument(index));
-      count = arith::AddIOp::create(entryBuilder, getSemanticLocation(source),
-                                    count, amount);
-    }
-    Value one =
-        arith::ConstantOp::create(entryBuilder, getSemanticLocation(source),
-                                  stateType, entryBuilder.getI64IntegerAttr(1));
-    Block *current = &entry;
-    for (unsigned index : bitsetIndices) {
-      OpBuilder currentBuilder = OpBuilder::atBlockEnd(current);
-      Value bits =
-          sim::SimRefLoadOp::create(currentBuilder, getSemanticLocation(source),
-                                    stateType, entry.getArgument(index));
-      Block *bitLoop = new Block;
-      Block *bitBody = new Block;
-      Block *bitDone = new Block;
-      bitLoop->addArgument(stateType, getSemanticLocation(source));
-      bitLoop->addArgument(stateType, getSemanticLocation(source));
-      bitDone->addArgument(stateType, getSemanticLocation(source));
-      coordinator.getBody().push_back(bitLoop);
-      coordinator.getBody().push_back(bitBody);
-      coordinator.getBody().push_back(bitDone);
-      cf::BranchOp::create(currentBuilder, getSemanticLocation(source), bitLoop,
-                           ValueRange{bits, count});
-
-      OpBuilder bitLoopBuilder = OpBuilder::atBlockEnd(bitLoop);
-      Value remainingBits = bitLoop->getArgument(0);
-      Value accumulated = bitLoop->getArgument(1);
-      Value hasBits = arith::CmpIOp::create(
-          bitLoopBuilder, getSemanticLocation(source), arith::CmpIPredicate::ne,
-          remainingBits,
-          arith::ConstantOp::create(bitLoopBuilder, getSemanticLocation(source),
-                                    stateType,
-                                    bitLoopBuilder.getI64IntegerAttr(0)));
-      cf::CondBranchOp::create(bitLoopBuilder, getSemanticLocation(source),
-                               hasBits, bitBody, ValueRange{}, bitDone,
-                               ValueRange{accumulated});
-
-      OpBuilder bitBodyBuilder = OpBuilder::atBlockEnd(bitBody);
-      Value decremented = arith::SubIOp::create(
-          bitBodyBuilder, getSemanticLocation(source), remainingBits, one);
-      Value nextBits =
-          arith::AndIOp::create(bitBodyBuilder, getSemanticLocation(source),
-                                remainingBits, decremented);
-      Value nextAccumulated = arith::AddIOp::create(
-          bitBodyBuilder, getSemanticLocation(source), accumulated, one);
-      cf::BranchOp::create(bitBodyBuilder, getSemanticLocation(source), bitLoop,
-                           ValueRange{nextBits, nextAccumulated});
-      current = bitDone;
-      count = bitDone->getArgument(0);
-    }
-    Block *loop = new Block;
-    Block *body = new Block;
-    Block *done = new Block;
-    loop->addArgument(stateType, getSemanticLocation(source));
-    coordinator.getBody().push_back(loop);
-    coordinator.getBody().push_back(body);
-    coordinator.getBody().push_back(done);
-    OpBuilder currentBuilder = OpBuilder::atBlockEnd(current);
-    cf::BranchOp::create(currentBuilder, getSemanticLocation(source), loop,
-                         ValueRange{count});
-
-    OpBuilder loopBuilder = OpBuilder::atBlockEnd(loop);
-    Value remaining = loop->getArgument(0);
-    Value nonzero = arith::CmpIOp::create(
-        loopBuilder, getSemanticLocation(source), arith::CmpIPredicate::ne,
-        remaining,
-        arith::ConstantOp::create(loopBuilder, getSemanticLocation(source),
-                                  stateType, loopBuilder.getI64IntegerAttr(0)));
-    cf::CondBranchOp::create(loopBuilder, getSemanticLocation(source), nonzero,
-                             body, ValueRange{}, done, ValueRange{});
-
-    OpBuilder bodyBuilder = OpBuilder::atBlockEnd(body);
-    SmallVector<Value> reportOperands;
-    for (auto [capture, index] :
-         llvm::zip_equal(report->captures, reportCaptureIndices)) {
-      Value argument = entry.getArgument(index);
-      reportOperands.push_back(argument);
-      if (capture == disableEpoch || capture == killEpochStorage)
-        reportOperands.push_back(sim::SimRefLoadOp::create(
-            bodyBuilder, report->location, stateType, argument));
-    }
-    sim::SimSpawnOp::create(bodyBuilder, report->location,
-                            report->function.getSymNameAttr(), reportOperands,
-                            ArrayAttr{}, ArrayAttr{});
-    Value next = arith::SubIOp::create(bodyBuilder, getSemanticLocation(source),
-                                       remaining, one);
-    cf::BranchOp::create(bodyBuilder, getSemanticLocation(source), loop,
-                         ValueRange{next});
-
-    OpBuilder doneBuilder = OpBuilder::atBlockEnd(done);
-    sim::SimReturnOp::create(doneBuilder, getSemanticLocation(source),
-                             ValueRange{});
-    sim::SimSpawnOp::create(builder, getSemanticLocation(source),
-                            coordinator.getSymNameAttr(), captures, ArrayAttr{},
-                            ArrayAttr{});
-    return success();
-  };
-
-  auto preparePersistentAbort = [&](ArrayRef<Value> countStorages,
-                                    ArrayRef<Value> bitsetStorages)
-      -> FailureOr<std::optional<PersistentAbortPlan>> {
-    if (!abort)
-      return std::optional<PersistentAbortPlan>{};
-    if (countStorages.empty() && bitsetStorages.empty())
-      return function.emitError(
-                 "persistent property abort requires aggregate monitor state"),
-             failure();
-
-    auto design = function->getParentOfType<sim::SimDesignOp>();
-    if (!design)
-      return function.emitError(
-                 "persistent property abort requires a simulation design"),
-             failure();
-
-    bool accepted =
-        abort.getAction() == semantic::SVAssertionAbortAction::Accept;
-    bool reportedPassed = temporalNegationOutsideAbort ? !accepted : accepted;
-    std::optional<ReportCallback> *selectedReport =
-        reportedPassed ? &passReport : &failReport;
-    bool emitReports = selectedReport->has_value();
-
-    Value context = function.getBody().front().getArgument(0);
-    SmallVector<Value> captures{context};
-    DenseMap<Value, unsigned> captureIndices;
-    captureIndices.try_emplace(context, 0);
-    auto appendCapture = [&](Value value) {
-      auto [entry, inserted] =
-          captureIndices.try_emplace(value, captures.size());
-      if (inserted)
-        captures.push_back(value);
-      return entry->second;
-    };
-    SmallVector<unsigned> countIndices;
-    for (Value storage : countStorages)
-      countIndices.push_back(appendCapture(storage));
-    SmallVector<unsigned> bitsetIndices;
-    for (Value storage : bitsetStorages)
-      bitsetIndices.push_back(appendCapture(storage));
-    SmallVector<unsigned> reportCaptureIndices;
-    if (emitReports)
-      for (Value capture : (*selectedReport)->captures)
-        reportCaptureIndices.push_back(appendCapture(capture));
-    SmallVector<Type> inputTypes;
-    SmallVector<DictionaryAttr> argumentAttrs;
-    for (auto [index, capture] : llvm::enumerate(captures)) {
-      inputTypes.push_back(capture.getType());
-      SmallVector<NamedAttribute> metadata;
-      if (auto argument = dyn_cast<BlockArgument>(capture);
-          argument && argument.getOwner() == &function.getBody().front()) {
-        if (DictionaryAttr sourceAttrs =
-                function.getArgAttrDict(argument.getArgNumber()))
-          llvm::append_range(metadata, sourceAttrs);
-      }
-      if (metadata.empty())
-        metadata.push_back(
-            sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
-                function.getContext(), index == 0 ? sim::CaptureKind::Context
-                                                  : sim::CaptureKind::Formal)));
-      if (isa<sim::RefType>(capture.getType()) &&
-          !isStaticallyAllocatedOverrideTarget(capture))
-        metadata.push_back(sim::named<sim::metadata::AutomaticReferenceCapture>(
-            builder.getUnitAttr()));
-      argumentAttrs.push_back(builder.getDictionaryAttr(metadata));
-    }
-    unsigned extraCountIndex = inputTypes.size();
-    inputTypes.push_back(stateType);
-    argumentAttrs.push_back(builder.getDictionaryAttr(
-        {sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
-            function.getContext(), sim::CaptureKind::Formal))}));
-
-    uint64_t scopeID = 0;
-    std::string parentHierarchy = function.getSymName().str();
-    uint64_t parentID = function.getCodeUnitId().value_or(0);
-    for (sim::SimCodeUnitDeclOp declaration :
-         design.getBody().front().getOps<sim::SimCodeUnitDeclOp>()) {
-      if (declaration.getId() != parentID)
-        continue;
-      scopeID = declaration.getScopeId();
-      parentHierarchy = declaration.getHierarchicalName().str();
-      break;
-    }
-
-    StringRef action = accepted ? "accept" : "reject";
-    std::string symbol = (function.getSymName() + ".$concurrent_abort_count." +
-                          Twine(node) + "." + action)
-                             .str();
-    std::string identity =
-        (function.getSymName() + ".$concurrent_abort_count_identity." +
-         Twine(node) + "." + action)
-            .str();
-    uint64_t codeUnitID = stableCodeUnitID(identity);
-    std::string hierarchy =
-        (Twine(parentHierarchy) + ".$concurrent_abort_count." + Twine(node) +
-         "." + action)
-            .str();
-    OpBuilder outlineBuilder(function);
-    outlineBuilder.setInsertionPoint(function);
-    sim::SimCodeUnitDeclOp::create(
-        outlineBuilder, getSemanticLocation(abort), codeUnitID, scopeID,
-        sim::EntryKind::Function, outlineBuilder.getStringAttr(hierarchy),
-        outlineBuilder.getStringAttr(
-            "counted persistent concurrent assertion abort dispatcher"),
-        outlineBuilder.getUnitAttr());
-    SmallVector<NamedAttribute> attributes{
-        sim::named<sim::metadata::Bindings>(outlineBuilder.getArrayAttr({})),
-        outlineBuilder.getNamedAttr(
-            "code_unit_id", outlineBuilder.getI64IntegerAttr(codeUnitID)),
-        outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
-        outlineBuilder.getNamedAttr(
-            "home_region", sim::EventRegionAttr::get(function.getContext(),
-                                                     sim::EventRegion::Active)),
-        outlineBuilder.getNamedAttr(
-            "domain", sim::ExecutionDomainAttr::get(
-                          function.getContext(), sim::ExecutionDomain::Design)),
-        sim::named<sim::metadata::HierarchicalName>(
-            outlineBuilder.getStringAttr(hierarchy)),
-    };
-    sim::SimFuncOp dispatcher = sim::SimFuncOp::create(
-        outlineBuilder, getSemanticLocation(abort), symbol,
-        FunctionType::get(function.getContext(), inputTypes, TypeRange{}),
-        sim::EntryKind::Function, attributes, argumentAttrs);
-    SymbolTable::setSymbolVisibility(dispatcher,
-                                     SymbolTable::Visibility::Private);
-    sim::mark<sim::metadata::ConcurrentAbortCounted>(dispatcher);
-
-    Block &entry = dispatcher.getBody().front();
-    OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
-    Value dispatchZero =
-        arith::ConstantOp::create(entryBuilder, getSemanticLocation(abort),
-                                  stateType, entryBuilder.getI64IntegerAttr(0));
-    Value total = entry.getArgument(extraCountIndex);
-    for (unsigned index : countIndices) {
-      Value amount =
-          sim::SimRefLoadOp::create(entryBuilder, getSemanticLocation(abort),
-                                    stateType, entry.getArgument(index));
-      total = arith::AddIOp::create(entryBuilder, getSemanticLocation(abort),
-                                    total, amount);
-      sim::SimRefStoreOp::create(entryBuilder, getSemanticLocation(abort),
-                                 dispatchZero, entry.getArgument(index));
-    }
-
-    // Count every live attempt represented by a bitset without introducing a
-    // Math dialect dependency into design bytecode. Kernighan's recurrence
-    // clears the least-significant set bit on each trip, so the generated CFG
-    // is proportional to the number of live attempts rather than the fixed
-    // state width. Each completed loop carries the accumulated total into the
-    // next bitset.
-    Value one;
-    if (!bitsetIndices.empty() || emitReports)
-      one = arith::ConstantOp::create(entryBuilder, getSemanticLocation(abort),
-                                      stateType,
-                                      entryBuilder.getI64IntegerAttr(1));
-    Block *currentBlock = &entry;
-    for (unsigned index : bitsetIndices) {
-      OpBuilder currentBuilder = OpBuilder::atBlockEnd(currentBlock);
-      Value bits =
-          sim::SimRefLoadOp::create(currentBuilder, getSemanticLocation(abort),
-                                    stateType, entry.getArgument(index));
-      sim::SimRefStoreOp::create(currentBuilder, getSemanticLocation(abort),
-                                 dispatchZero, entry.getArgument(index));
-
-      Block *bitLoop = new Block;
-      Block *bitBody = new Block;
-      Block *bitDone = new Block;
-      bitLoop->addArgument(stateType, getSemanticLocation(abort));
-      bitLoop->addArgument(stateType, getSemanticLocation(abort));
-      bitDone->addArgument(stateType, getSemanticLocation(abort));
-      dispatcher.getBody().push_back(bitLoop);
-      dispatcher.getBody().push_back(bitBody);
-      dispatcher.getBody().push_back(bitDone);
-      cf::BranchOp::create(currentBuilder, getSemanticLocation(abort), bitLoop,
-                           ValueRange{bits, total});
-
-      OpBuilder loopBuilder = OpBuilder::atBlockEnd(bitLoop);
-      Value remainingBits = bitLoop->getArgument(0);
-      Value accumulated = bitLoop->getArgument(1);
-      Value nonzero = arith::CmpIOp::create(
-          loopBuilder, getSemanticLocation(abort), arith::CmpIPredicate::ne,
-          remainingBits, dispatchZero);
-      cf::CondBranchOp::create(loopBuilder, getSemanticLocation(abort), nonzero,
-                               bitBody, ValueRange{}, bitDone,
-                               ValueRange{accumulated});
-
-      OpBuilder bodyBuilder = OpBuilder::atBlockEnd(bitBody);
-      Value decremented = arith::SubIOp::create(
-          bodyBuilder, getSemanticLocation(abort), remainingBits, one);
-      Value nextBits = arith::AndIOp::create(
-          bodyBuilder, getSemanticLocation(abort), remainingBits, decremented);
-      Value nextAccumulated = arith::AddIOp::create(
-          bodyBuilder, getSemanticLocation(abort), accumulated, one);
-      cf::BranchOp::create(bodyBuilder, getSemanticLocation(abort), bitLoop,
-                           ValueRange{nextBits, nextAccumulated});
-
-      currentBlock = bitDone;
-      total = bitDone->getArgument(0);
-    }
-
-    if (emitReports) {
-      OpBuilder currentBuilder = OpBuilder::atBlockEnd(currentBlock);
-      Block *loop = new Block;
-      Block *body = new Block;
-      Block *done = new Block;
-      loop->addArgument(stateType, getSemanticLocation(abort));
-      dispatcher.getBody().push_back(loop);
-      dispatcher.getBody().push_back(body);
-      dispatcher.getBody().push_back(done);
-      cf::BranchOp::create(currentBuilder, getSemanticLocation(abort), loop,
-                           ValueRange{total});
-
-      OpBuilder loopBuilder = OpBuilder::atBlockEnd(loop);
-      Value remaining = loop->getArgument(0);
-      Value nonzero = arith::CmpIOp::create(
-          loopBuilder, getSemanticLocation(abort), arith::CmpIPredicate::ne,
-          remaining, dispatchZero);
-      cf::CondBranchOp::create(loopBuilder, getSemanticLocation(abort), nonzero,
-                               body, ValueRange{}, done, ValueRange{});
-
-      OpBuilder bodyBuilder = OpBuilder::atBlockEnd(body);
-      SmallVector<Value> reportOperands;
-      for (auto [capture, index] :
-           llvm::zip_equal((*selectedReport)->captures, reportCaptureIndices)) {
-        Value argument = entry.getArgument(index);
-        reportOperands.push_back(argument);
-        if (capture == disableEpoch || capture == killEpochStorage)
-          reportOperands.push_back(sim::SimRefLoadOp::create(
-              bodyBuilder, (*selectedReport)->location, stateType, argument));
-      }
-      sim::SimSpawnOp::create(bodyBuilder, (*selectedReport)->location,
-                              (*selectedReport)->function.getSymNameAttr(),
-                              reportOperands, ArrayAttr{}, ArrayAttr{});
-      Value next = arith::SubIOp::create(
-          bodyBuilder, getSemanticLocation(abort), remaining, one);
-      cf::BranchOp::create(bodyBuilder, getSemanticLocation(abort), loop,
-                           ValueRange{next});
-
-      OpBuilder doneBuilder = OpBuilder::atBlockEnd(done);
-      sim::SimReturnOp::create(doneBuilder, getSemanticLocation(abort),
-                               ValueRange{});
-    } else {
-      OpBuilder currentBuilder = OpBuilder::atBlockEnd(currentBlock);
-      sim::SimReturnOp::create(currentBuilder, getSemanticLocation(abort),
-                               ValueRange{});
-    }
-
-    PersistentAbortPlan plan{
-        FlatSymbolRefAttr::get(function.getContext(), dispatcher.getSymName()),
-        captures};
-    if (abort.getIsSynchronous())
-      return std::optional<PersistentAbortPlan>{std::move(plan)};
-
-    // IEEE 1800-2017 16.12.14 evaluates an asynchronous abort condition from
-    // sampled values at every simulation time step. The private runtime event
-    // is published immediately after the Preponed plane is captured. Static
-    // signal dependencies are deliberately omitted: their raw changes cannot
-    // change the sampled condition until the next event and would only cause
-    // redundant evaluator work later in the same slot.
-    Value preponedEvent = createPreponedSnapshotEvent(
-        builder, getSemanticLocation(abortCondition), context);
-    FailureOr<Value> observer =
-        unit.bindObserver(abortCondition, preponedEvent,
-                          /*includeStaticDependencies=*/false);
-    if (failed(observer))
-      return emitError(getSemanticLocation(abortCondition))
-                 << "asynchronous property abort expression has no observer; "
-                    "its operands are not executable",
-             failure();
-    auto observerBinding = observer->getDefiningOp<sim::SimObserverBindOp>();
-    if (!observerBinding)
-      return emitError(getSemanticLocation(abortCondition))
-                 << "asynchronous property abort expression has no observer "
-                    "binding",
-             failure();
-    for (Value capture : observerBinding.getValues())
-      if (isa<sim::RefType>(capture.getType()) &&
-          !isStaticallyAllocatedOverrideTarget(capture))
-        return emitError(getSemanticLocation(abortCondition))
-                   << "asynchronous property abort cannot observe an "
-                      "automatic variable",
-               failure();
-    appendObserverRequest(function, concurrentAbortObserverRequestAttrName,
-                          observerBinding.getEvaluatorAttr());
-
-    SmallVector<Value> actorCaptures{context};
-    DenseMap<Value, unsigned> actorCaptureIndices;
-    actorCaptureIndices.try_emplace(context, 0);
-    auto appendActorCapture = [&](Value value) {
-      auto [entry, inserted] =
-          actorCaptureIndices.try_emplace(value, actorCaptures.size());
-      if (inserted)
-        actorCaptures.push_back(value);
-      return entry->second;
-    };
-    SmallVector<unsigned> observerIndices;
-    for (Value capture : observerBinding.getValues())
-      observerIndices.push_back(appendActorCapture(capture));
-    SmallVector<unsigned> dispatcherIndices;
-    for (Value operand : plan.operands)
-      dispatcherIndices.push_back(appendActorCapture(operand));
-
-    SmallVector<Type> actorInputs;
-    SmallVector<DictionaryAttr> actorArgumentAttrs;
-    for (auto [index, capture] : llvm::enumerate(actorCaptures)) {
-      actorInputs.push_back(capture.getType());
-      SmallVector<NamedAttribute> metadata;
-      if (auto argument = dyn_cast<BlockArgument>(capture);
-          argument && argument.getOwner() == &function.getBody().front()) {
-        if (DictionaryAttr sourceAttrs =
-                function.getArgAttrDict(argument.getArgNumber()))
-          llvm::append_range(metadata, sourceAttrs);
-      }
-      if (metadata.empty())
-        metadata.push_back(
-            sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
-                function.getContext(), index == 0 ? sim::CaptureKind::Context
-                                                  : sim::CaptureKind::Formal)));
-      if (isa<sim::RefType>(capture.getType()) &&
-          !isStaticallyAllocatedOverrideTarget(capture))
-        metadata.push_back(sim::named<sim::metadata::AutomaticReferenceCapture>(
-            builder.getUnitAttr()));
-      actorArgumentAttrs.push_back(builder.getDictionaryAttr(metadata));
-    }
-
-    std::string actorSymbol =
-        (function.getSymName() + ".$concurrent_abort." + Twine(node)).str();
-    std::string actorIdentity =
-        (function.getSymName() + ".$concurrent_abort_observer." + Twine(node))
-            .str();
-    uint64_t actorCodeUnitID = stableCodeUnitID(actorIdentity);
-    std::string actorHierarchy =
-        (Twine(parentHierarchy) + ".$concurrent_abort." + Twine(node)).str();
-    sim::SimCodeUnitDeclOp::create(
-        outlineBuilder, getSemanticLocation(abort), actorCodeUnitID, scopeID,
-        sim::EntryKind::Fork, outlineBuilder.getStringAttr(actorHierarchy),
-        outlineBuilder.getStringAttr("concurrent assertion abort observer"),
-        outlineBuilder.getUnitAttr());
-    SmallVector<NamedAttribute> actorAttributes{
-        sim::named<sim::metadata::Bindings>(outlineBuilder.getArrayAttr({})),
-        outlineBuilder.getNamedAttr(
-            "code_unit_id", outlineBuilder.getI64IntegerAttr(actorCodeUnitID)),
-        outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
-        outlineBuilder.getNamedAttr(
-            "home_region",
-            sim::EventRegionAttr::get(function.getContext(),
-                                      sim::EventRegion::Reactive)),
-        outlineBuilder.getNamedAttr(
-            "domain", sim::ExecutionDomainAttr::get(
-                          function.getContext(), sim::ExecutionDomain::Design)),
-        sim::named<sim::metadata::HierarchicalName>(
-            outlineBuilder.getStringAttr(actorHierarchy)),
-    };
-    sim::SimFuncOp actor = sim::SimFuncOp::create(
-        outlineBuilder, getSemanticLocation(abort), actorSymbol,
-        FunctionType::get(function.getContext(), actorInputs, TypeRange{}),
-        sim::EntryKind::Fork, actorAttributes, actorArgumentAttrs);
-    SymbolTable::setSymbolVisibility(actor, SymbolTable::Visibility::Private);
-    ::talos::schedule::set<::talos::schedule::Field::ConcurrentAbort>(
-        actor, builder.getUnitAttr());
-    sim::mark<sim::metadata::ConcurrentAbortCounted>(actor);
-    ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
-        actor, builder.getUnitAttr());
-    ::talos::schedule::set<::talos::schedule::Field::PrioritySignalResume>(
-        actor, builder.getUnitAttr());
-
-    Block &actorEntry = actor.getBody().front();
-    Block *waitAbort = new Block;
-    Block *abortLiveAttempts = new Block;
-    actor.getBody().push_back(waitAbort);
-    actor.getBody().push_back(abortLiveAttempts);
-    OpBuilder actorEntryBuilder = OpBuilder::atBlockEnd(&actorEntry);
-    cf::BranchOp::create(actorEntryBuilder, getSemanticLocation(abort),
-                         waitAbort);
-
-    OpBuilder waitBuilder = OpBuilder::atBlockEnd(waitAbort);
-    SmallVector<Value> reboundValues;
-    for (unsigned index : observerIndices)
-      reboundValues.push_back(actorEntry.getArgument(index));
-    auto reboundObserver = sim::SimObserverBindOp::create(
-        waitBuilder, getSemanticLocation(abortCondition),
-        observerBinding.getResult().getType(),
-        observerBinding.getEvaluatorAttr(), reboundValues,
-        observerBinding.getCaptureCountAttr());
-    Value initialFalse = arith::ConstantOp::create(
-        waitBuilder, getSemanticLocation(abortCondition),
-        waitBuilder.getI1Type(), waitBuilder.getBoolAttr(false));
-    SmallVector<Value> observed{reboundObserver.getResult(), initialFalse};
-    auto abortWait = sim::SimSuspendObserveOp::create(
-        waitBuilder, getSemanticLocation(abortCondition), observed, 0,
-        ArrayRef<int32_t>{static_cast<int32_t>(sim::EdgeKind::Posedge)},
-        ArrayRef<int32_t>{-1}, schedule::ContinuationSiteAttr{},
-        sim::EventRegionAttr::get(function.getContext(),
-                                  sim::EventRegion::Reactive),
-        abortLiveAttempts);
-    ::talos::schedule::set<::talos::schedule::Field::ConcurrentAbortLevelTrue>(
-        abortWait, builder.getUnitAttr());
-
-    OpBuilder abortBuilder = OpBuilder::atBlockEnd(abortLiveAttempts);
-    SmallVector<Value> dispatcherOperands;
-    for (unsigned index : dispatcherIndices)
-      dispatcherOperands.push_back(actorEntry.getArgument(index));
-    dispatcherOperands.push_back(arith::ConstantOp::create(
-        abortBuilder, getSemanticLocation(abort), stateType,
-        abortBuilder.getI64IntegerAttr(0)));
-    sim::SimCallOp::create(abortBuilder, getSemanticLocation(abort),
-                           TypeRange{}, plan.dispatcher, dispatcherOperands,
-                           ArrayAttr{}, ArrayAttr{});
-    cf::BranchOp::create(abortBuilder, getSemanticLocation(abort), waitAbort);
-
-    sim::SimSpawnOp::create(builder, getSemanticLocation(abort),
-                            actor.getSymNameAttr(), actorCaptures, ArrayAttr{},
-                            ArrayAttr{});
-    return std::optional<PersistentAbortPlan>{std::move(plan)};
-  };
-
-  auto abortPersistentSample =
-      [&](Block *wait, const std::optional<PersistentAbortPlan> &plan,
-          Value currentAttemptCount) -> LogicalResult {
-    if (!plan)
-      return success();
-    // Both synchronous and asynchronous abort conditions use the current
-    // clock occurrence's Preponed sample. The asynchronous observer covers
-    // every intervening time slot through the private snapshot event.
-    FailureOr<Value> condition = unit.lowerExpression(abortCondition);
-    if (failed(condition))
-      return failure();
-    FailureOr<Value> aborts =
-        unit.truthValue(*condition, getSemanticLocation(abortCondition));
-    if (failed(aborts))
-      return failure();
-
-    Block *aborted = unit.addBlock();
-    Block *evaluate = unit.addBlock();
-    cf::CondBranchOp::create(builder, getSemanticLocation(abort), *aborts,
-                             aborted, ValueRange{}, evaluate, ValueRange{});
-    unit.setCurrent(aborted);
-    SmallVector<Value> dispatcherOperands(plan->operands);
-    dispatcherOperands.push_back(currentAttemptCount);
-    sim::SimCallOp::create(builder, getSemanticLocation(abort), TypeRange{},
-                           plan->dispatcher, dispatcherOperands, ArrayAttr{},
-                           ArrayAttr{});
-    cf::BranchOp::create(builder, getSemanticLocation(abort), wait);
-    unit.setCurrent(evaluate);
-    return success();
-  };
-
-  auto outlineEndOfSimulationReports =
-      [&](ArrayRef<Value> liveStateStorages, size_t horizon,
-          size_t firstLiveAge, std::optional<bool> operandStrongOverride,
-          std::optional<bool> completionPassedOverride = std::nullopt,
-          StringRef identitySuffix = {},
-          ArrayRef<Value> actionStateStorages = {},
-          Value pendingCount = {}) -> LogicalResult {
-    if (!endStrengthSource)
-      return success();
-    bool operandStrong = operandStrongOverride.value_or(
-        endStrength
-            ? endStrength.getStrength() == semantic::SVAssertionStrength::Strong
-            // A sequence is weak by default only as the property of
-            // assert/assume. Cover-property and restrict use strong
-            // sequence semantics.
-            : !assertion);
-    bool outerStrong = temporalNegation ? !operandStrong : operandStrong;
-    semantic::SVAssertionStrength outerStrength =
-        outerStrong ? semantic::SVAssertionStrength::Strong
-                    : semantic::SVAssertionStrength::Weak;
-    if (!completionPassedOverride) {
-      sim::mark<sim::metadata::StrongWeakMonitor>(function);
-      sim::set<sim::metadata::EndOfSimulationStrength>(
-          function, builder.getStringAttr(
-                        semantic::stringifySVAssertionStrength(outerStrength)));
-      if (temporalNegation)
-        sim::set<sim::metadata::NegatedOperandEndOfSimulationStrength>(
-            function,
-            builder.getStringAttr(semantic::stringifySVAssertionStrength(
-                operandStrong ? semantic::SVAssertionStrength::Strong
-                              : semantic::SVAssertionStrength::Weak)));
-    }
-
-    // A one-cycle property has no incomplete attempt at end of simulation.
-    // For longer traces each age bit denotes one distinct property attempt.
-    // Branching alternatives may carry the same attempt in several state
-    // words, so the final coordinator first unions those words and then emits
-    // exactly one completion per live age, oldest-first.
-    //
-    // A successful cover-property attempt executes its pass action regardless
-    // of whether separate operator-specific vacuity accounting classifies it
-    // as vacuous. In particular, IEEE 16.14.8 classifies sequence properties
-    // and explicit strong/weak sequence properties as nonvacuous.
-    bool operandPassed = !operandStrong;
-    bool completionPassed = completionPassedOverride.value_or(operandPassed);
-    if (temporalNegation)
-      completionPassed = !completionPassed;
-    Value actionStateStorage;
-    if (!actionStateStorages.empty()) {
-      if (actionStateStorages.size() != 3)
-        return function.emitError(
-                   "captured assertion action state requires three class "
-                   "bitsets"),
-               failure();
-      unsigned actionClass =
-          completionPassed ? (completionPassedOverride ? 1u : 0u) : 2u;
-      actionStateStorage = actionStateStorages[actionClass];
-    }
-    std::optional<ReportCallback> *selectedReport =
-        completionPassed ? &passReport : &failReport;
-    if ((pendingCount ||
-         (horizon > firstLiveAge && !liveStateStorages.empty())) &&
-        *selectedReport) {
-      auto design = function->getParentOfType<sim::SimDesignOp>();
-      if (!design)
-        return function.emitError(
-                   "strong/weak finalization requires a simulation design"),
-               failure();
-
-      uint64_t scopeID = 0;
-      std::string parentHierarchy = function.getSymName().str();
-      uint64_t parentID = function.getCodeUnitId().value_or(0);
-      for (sim::SimCodeUnitDeclOp declaration :
-           design.getBody().front().getOps<sim::SimCodeUnitDeclOp>()) {
-        if (declaration.getId() != parentID)
-          continue;
-        scopeID = declaration.getScopeId();
-        parentHierarchy = declaration.getHierarchicalName().str();
-        break;
-      }
-
-      ReportCallback &report = **selectedReport;
-      StringRef spelling =
-          completionPassedOverride
-              ? (completionPassed ? "pass" : "fail")
-              : semantic::stringifySVAssertionStrength(outerStrength);
-      std::string suffix = identitySuffix.empty()
-                               ? std::string{}
-                               : (Twine(".") + identitySuffix).str();
-      std::string reportSymbol =
-          (function.getSymName() + ".$concurrent_eos_report." + Twine(node) +
-           "." + spelling + suffix)
-              .str();
-      std::string reportIdentity =
-          (function.getSymName() + ".$concurrent_eos_report_identity." +
-           Twine(node) + "." + spelling + suffix)
-              .str();
-      uint64_t reportCodeUnitID = stableCodeUnitID(reportIdentity);
-      std::string reportHierarchy =
-          (Twine(parentHierarchy) + ".$concurrent_eos_report." + Twine(node) +
-           "." + spelling + suffix)
-              .str();
-
-      OpBuilder outlineBuilder(function);
-      outlineBuilder.setInsertionPoint(function);
-      sim::SimCodeUnitDeclOp::create(
-          outlineBuilder, getSemanticLocation(endStrengthSource),
-          reportCodeUnitID, scopeID, sim::EntryKind::Fork,
-          outlineBuilder.getStringAttr(reportHierarchy),
-          outlineBuilder.getStringAttr(
-              "concurrent assertion end-of-simulation report"),
-          outlineBuilder.getUnitAttr());
-      Operation *clonedReport = report.function->clone();
-      auto finalReport = cast<sim::SimFuncOp>(clonedReport);
-      finalReport.setSymName(reportSymbol);
-      finalReport->setAttr(
-          "entry_kind",
-          sim::EntryKindAttr::get(function.getContext(), sim::EntryKind::Fork));
-      finalReport->setAttr(
-          "home_region", sim::EventRegionAttr::get(function.getContext(),
-                                                   sim::EventRegion::Reactive));
-      finalReport->setAttr(
-          "domain", sim::ExecutionDomainAttr::get(
-                        function.getContext(), sim::ExecutionDomain::Design));
-      finalReport->setAttr("code_unit_id",
-                           outlineBuilder.getI64IntegerAttr(reportCodeUnitID));
-      sim::set<sim::metadata::HierarchicalName>(
-          finalReport, outlineBuilder.getStringAttr(reportHierarchy));
-      sim::mark<sim::metadata::ConcurrentEosReport>(finalReport);
-      outlineBuilder.insert(clonedReport);
-
-      Value context = function.getBody().front().getArgument(0);
-      SmallVector<Value> captures{context};
-      DenseMap<Value, unsigned> captureIndices;
-      captureIndices.try_emplace(context, 0);
-      SmallVector<unsigned> stateCaptureIndices;
-      stateCaptureIndices.reserve(liveStateStorages.size());
-      for (Value storage : liveStateStorages) {
-        auto [entry, inserted] =
-            captureIndices.try_emplace(storage, captures.size());
-        if (inserted)
-          captures.push_back(storage);
-        stateCaptureIndices.push_back(entry->second);
-      }
-      std::optional<unsigned> countCaptureIndex;
-      if (pendingCount) {
-        auto [entry, inserted] =
-            captureIndices.try_emplace(pendingCount, captures.size());
-        if (inserted)
-          captures.push_back(pendingCount);
-        countCaptureIndex = entry->second;
-      }
-      std::optional<unsigned> actionStateCaptureIndex;
-      if (actionStateStorage) {
-        auto [entry, inserted] =
-            captureIndices.try_emplace(actionStateStorage, captures.size());
-        if (inserted)
-          captures.push_back(actionStateStorage);
-        actionStateCaptureIndex = entry->second;
-      }
-      SmallVector<unsigned> reportCaptureIndices;
-      reportCaptureIndices.reserve(report.captures.size());
-      for (Value capture : report.captures) {
-        auto [entry, inserted] =
-            captureIndices.try_emplace(capture, captures.size());
-        if (inserted)
-          captures.push_back(capture);
-        reportCaptureIndices.push_back(entry->second);
-      }
-      SmallVector<Type> inputs;
-      SmallVector<DictionaryAttr> argumentAttrs;
-      for (auto [index, capture] : llvm::enumerate(captures)) {
-        inputs.push_back(capture.getType());
-        SmallVector<NamedAttribute> metadata;
-        if (auto argument = dyn_cast<BlockArgument>(capture);
-            argument && argument.getOwner() == &function.getBody().front()) {
-          if (DictionaryAttr source =
-                  function.getArgAttrDict(argument.getArgNumber()))
-            llvm::append_range(metadata, source);
-        }
-        if (metadata.empty())
-          metadata.push_back(
-              sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
-                  function.getContext(), index == 0
-                                             ? sim::CaptureKind::Context
-                                             : sim::CaptureKind::Formal)));
-        if (isa<sim::RefType>(capture.getType()) &&
-            !isStaticallyAllocatedOverrideTarget(capture))
-          metadata.push_back(
-              sim::named<sim::metadata::AutomaticReferenceCapture>(
-                  builder.getUnitAttr()));
-        argumentAttrs.push_back(builder.getDictionaryAttr(metadata));
-      }
-
-      std::string coordinatorSymbol =
-          (function.getSymName() + ".$concurrent_eos." + Twine(node) + "." +
-           spelling + suffix)
-              .str();
-      std::string coordinatorIdentity =
-          (function.getSymName() + ".$concurrent_eos_identity." + Twine(node) +
-           "." + spelling + suffix)
-              .str();
-      uint64_t coordinatorCodeUnitID = stableCodeUnitID(coordinatorIdentity);
-      std::string coordinatorHierarchy =
-          (Twine(parentHierarchy) + ".$concurrent_eos." + Twine(node) + "." +
-           spelling + suffix)
-              .str();
-      sim::SimCodeUnitDeclOp::create(
-          outlineBuilder, getSemanticLocation(endStrengthSource),
-          coordinatorCodeUnitID, scopeID, sim::EntryKind::Final,
-          outlineBuilder.getStringAttr(coordinatorHierarchy),
-          outlineBuilder.getStringAttr(
-              "concurrent assertion end-of-simulation coordinator"),
-          outlineBuilder.getUnitAttr());
-      SmallVector<NamedAttribute> attributes{
-          sim::named<sim::metadata::Bindings>(outlineBuilder.getArrayAttr({})),
-          outlineBuilder.getNamedAttr(
-              "code_unit_id",
-              outlineBuilder.getI64IntegerAttr(coordinatorCodeUnitID)),
-          outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
-          outlineBuilder.getNamedAttr(
-              "home_region",
-              sim::EventRegionAttr::get(function.getContext(),
-                                        sim::EventRegion::Active)),
-          outlineBuilder.getNamedAttr(
-              "domain",
-              sim::ExecutionDomainAttr::get(function.getContext(),
-                                            sim::ExecutionDomain::Design)),
-          sim::named<sim::metadata::HierarchicalName>(
-              outlineBuilder.getStringAttr(coordinatorHierarchy)),
-      };
-      sim::SimFuncOp coordinator = sim::SimFuncOp::create(
-          outlineBuilder, getSemanticLocation(endStrengthSource),
-          coordinatorSymbol,
-          FunctionType::get(function.getContext(), inputs, TypeRange{}),
-          sim::EntryKind::Final, attributes, argumentAttrs);
-      SymbolTable::setSymbolVisibility(coordinator,
-                                       SymbolTable::Visibility::Private);
-      ::talos::schedule::set<
-          ::talos::schedule::Field::ConcurrentEosCoordinator>(
-          coordinator, builder.getUnitAttr());
-      if (completionPassedOverride) {
-        sim::mark<sim::metadata::ConcurrentEosForcedCompletion>(coordinator);
-        sim::mark<sim::metadata::ConcurrentEosVacuous>(coordinator);
-      }
-      ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
-          coordinator, builder.getUnitAttr());
-
-      Block *current = &coordinator.getBody().front();
-      OpBuilder coordinatorBuilder = OpBuilder::atBlockEnd(current);
-      Value finalZero = arith::ConstantOp::create(
-          coordinatorBuilder, getSemanticLocation(endStrengthSource), stateType,
-          coordinatorBuilder.getI64IntegerAttr(0));
-      auto spawnReport = [&](OpBuilder &reportBuilder) {
-        SmallVector<Value> reportOperands;
-        reportOperands.reserve(reportCaptureIndices.size() +
-                               static_cast<size_t>(disableEpoch != nullptr));
-        for (auto [capture, index] :
-             llvm::zip_equal(report.captures, reportCaptureIndices)) {
-          Value argument = coordinator.getBody().front().getArgument(index);
-          reportOperands.push_back(argument);
-          if (capture == disableEpoch || capture == killEpochStorage)
-            reportOperands.push_back(sim::SimRefLoadOp::create(
-                reportBuilder, report.location, stateType, argument));
-        }
-        sim::SimSpawnOp::create(reportBuilder, report.location,
-                                finalReport.getSymNameAttr(), reportOperands,
-                                ArrayAttr{}, ArrayAttr{});
-      };
-      if (countCaptureIndex) {
-        // The automaton classifies every pending attempt using the strong
-        // and weak rules of IEEE 1800-2023 16.12.2 (LRM 28847–28852).
-        Location at = getSemanticLocation(endStrengthSource);
-        Value count = sim::SimRefLoadOp::create(
-            coordinatorBuilder, at, stateType,
-            current->getArgument(*countCaptureIndex));
-        Block *loop = new Block;
-        BlockArgument remaining = loop->addArgument(stateType, at);
-        Block *reportBlock = new Block;
-        Block *done = new Block;
-        coordinator.getBody().push_back(loop);
-        coordinator.getBody().push_back(reportBlock);
-        coordinator.getBody().push_back(done);
-        cf::BranchOp::create(coordinatorBuilder, at, loop, ValueRange{count});
-
-        coordinatorBuilder.setInsertionPointToEnd(loop);
-        Value hasPending = arith::CmpIOp::create(
-            coordinatorBuilder, at, arith::CmpIPredicate::ne, remaining,
-            finalZero);
-        cf::CondBranchOp::create(coordinatorBuilder, at, hasPending,
-                                 reportBlock, ValueRange{}, done, ValueRange{});
-
-        coordinatorBuilder.setInsertionPointToEnd(reportBlock);
-        spawnReport(coordinatorBuilder);
-        Value one = arith::ConstantOp::create(
-            coordinatorBuilder, at, stateType,
-            coordinatorBuilder.getI64IntegerAttr(1));
-        Value next = arith::SubIOp::create(coordinatorBuilder, at, remaining,
-                                          one);
-        cf::BranchOp::create(coordinatorBuilder, at, loop, ValueRange{next});
-        current = done;
-      }
-      Value live = finalZero;
-      for (unsigned index : stateCaptureIndices) {
-        Value alternative = sim::SimRefLoadOp::create(
-            coordinatorBuilder, getSemanticLocation(endStrengthSource),
-            stateType, current->getArgument(index));
-        live = arith::OrIOp::create(coordinatorBuilder,
-                                    getSemanticLocation(endStrengthSource),
-                                    live, alternative);
-      }
-      Value permittedActions;
-      if (actionStateCaptureIndex) {
-        permittedActions = sim::SimRefLoadOp::create(
-            coordinatorBuilder, getSemanticLocation(endStrengthSource),
-            stateType, current->getArgument(*actionStateCaptureIndex));
-        sim::mark<sim::metadata::ConcurrentAttemptActionStateLoad>(
-            permittedActions.getDefiningOp());
-      }
-      for (uint64_t age = horizon; age-- > firstLiveAge;) {
-        Block *reportBlock = new Block;
-        Block *continuation = new Block;
-        coordinator.getBody().push_back(reportBlock);
-        coordinator.getBody().push_back(continuation);
-        coordinatorBuilder.setInsertionPointToEnd(current);
-        Value mask = arith::ConstantOp::create(
-            coordinatorBuilder, getSemanticLocation(endStrengthSource),
-            stateType,
-            coordinatorBuilder.getI64IntegerAttr(uint64_t{1} << age));
-        Value present = arith::AndIOp::create(
-            coordinatorBuilder, getSemanticLocation(endStrengthSource), live,
-            mask);
-        Value active = arith::CmpIOp::create(
-            coordinatorBuilder, getSemanticLocation(endStrengthSource),
-            arith::CmpIPredicate::ne, present, finalZero);
-        if (permittedActions) {
-          Value permittedBits = arith::AndIOp::create(
-              coordinatorBuilder, getSemanticLocation(endStrengthSource),
-              permittedActions, mask);
-          Value permitted = arith::CmpIOp::create(
-              coordinatorBuilder, getSemanticLocation(endStrengthSource),
-              arith::CmpIPredicate::ne, permittedBits, finalZero);
-          active = arith::AndIOp::create(coordinatorBuilder,
-                                         getSemanticLocation(endStrengthSource),
-                                         active, permitted);
-          sim::mark<sim::metadata::ConcurrentActionControl>(
-              active.getDefiningOp());
-        }
-        cf::CondBranchOp::create(
-            coordinatorBuilder, getSemanticLocation(endStrengthSource), active,
-            reportBlock, ValueRange{}, continuation, ValueRange{});
-
-        OpBuilder reportBuilder = OpBuilder::atBlockEnd(reportBlock);
-        spawnReport(reportBuilder);
-        cf::BranchOp::create(reportBuilder,
-                             getSemanticLocation(endStrengthSource),
-                             continuation);
-        current = continuation;
-      }
-      OpBuilder returnBuilder = OpBuilder::atBlockEnd(current);
-      sim::SimReturnOp::create(
-          returnBuilder, getSemanticLocation(endStrengthSource), ValueRange{});
-
-      sim::SimSpawnOp::create(builder, getSemanticLocation(endStrengthSource),
-                              coordinator.getSymNameAttr(), captures,
-                              ArrayAttr{}, ArrayAttr{});
-    }
-    return success();
-  };
 
   if (windowSequence) {
     if (!endStrengthSource)
@@ -11191,92 +11474,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
     return success();
   }
 
-  auto prepareAssertionLocals = [&]() -> LogicalResult {
-    if (localInstance) {
-      ArrayAttr typeAttrs =
-          sim::get<sim::metadata::AssertionLocalTypes>(localInstance);
-      if (!typeAttrs ||
-          typeAttrs.size() != localInstance.getLocalVariableCount() ||
-          localInstance.getLocalVariablePaths().size() != typeAttrs.size() ||
-          localInstance.getLocalVariableHasInitializer().size() !=
-              typeAttrs.size())
-        return emitError(getSemanticLocation(localInstance))
-                   << "assertion local-variable type inventory is malformed",
-               failure();
-      SmallVector<Operation *> instanceChildren = getChildren(localInstance);
-      size_t initializerIndex = 1 + localInstance.getArgumentCount();
-      for (auto [index, pathAttr, typeAttr, hasInitializer] :
-           llvm::enumerate(localInstance.getLocalVariablePaths(), typeAttrs,
-                           localInstance.getLocalVariableHasInitializer())) {
-        auto path = dyn_cast<StringAttr>(pathAttr);
-        auto type = dyn_cast<TypeAttr>(typeAttr);
-        if (!path || !type || !sim::getPackedWidth(type.getValue()))
-          return emitError(getSemanticLocation(localInstance))
-                     << "bounded assertion locals require fixed packed types",
-                 failure();
-        Operation *initializer = nullptr;
-        if (hasInitializer != 0) {
-          if (initializerIndex >= instanceChildren.size())
-            return localInstance.emitError(
-                       "missing assertion local initializer"),
-                   failure();
-          initializer = instanceChildren[initializerIndex++];
-        } else if (std::optional<uint64_t> actual =
-                       getLocalFormalArgument(localInstance, path.getValue())) {
-          // IEEE 1800-2023 16.8.2, 16.12.19: an input local formal starts each
-          // attempt with the value of its actual argument.
-          initializer = instanceChildren[1 + *actual];
-        }
-        localIndices[path.getValue()] = locals.size();
-        locals.push_back({path.getValue().str(), type.getValue(), initializer});
-      }
-      if (initializerIndex != instanceChildren.size())
-        return localInstance.emitError(
-                   "unexpected assertion instance operands after locals"),
-               failure();
-      // IEEE 1800-2023 16.8.2: an output or inout local formal of a nested
-      // instance is copied to its actual, a local of the enclosing instance,
-      // when the nested sequence matches. Nothing else can read or write that
-      // actual while the single thread of this monitor is inside the nested
-      // body, so the two can share one cell.
-      for (semantic::SVAssertionInstanceExpressionOp nested :
-           nestedLocalInstances) {
-        SmallVector<Operation *> nestedChildren = getChildren(nested);
-        for (Attribute pathAttr : nested.getLocalVariablePaths()) {
-          StringRef path = cast<StringAttr>(pathAttr).getValue();
-          std::optional<uint64_t> actual = getLocalFormalArgument(nested, path);
-          auto reference =
-              actual ? nestedChildren[1 + *actual]->getAttrOfType<StringAttr>(
-                           "referenced_path")
-                     : StringAttr{};
-          auto target = reference ? localIndices.find(reference.getValue())
-                                  : localIndices.end();
-          if (target == localIndices.end())
-            return emitError(getSemanticLocation(nested))
-                       << "bounded concurrent monitors require a nested "
-                          "assertion "
-                          "instance's locals to be formals whose actuals are "
-                          "locals "
-                          "of the enclosing instance",
-                   failure();
-          unsigned targetIndex = target->second;
-          auto [existing, inserted] =
-              localIndices.try_emplace(path, targetIndex);
-          if (!inserted && existing->second != targetIndex)
-            return emitError(getSemanticLocation(nested))
-                       << "bounded concurrent monitors require one actual "
-                          "local "
-                          "for each local formal of a repeated assertion "
-                          "instance",
-                   failure();
-          if (inserted)
-            localAliases.emplace_back(path.str(), targetIndex);
-        }
-      }
-    }
-    return success();
-  };
-
   llvm::StringMap<Value> enclosingValues, enclosingLValues;
   if (localMonitor) {
     enclosingValues = values;
@@ -11288,138 +11485,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
       lvalues = std::move(enclosingLValues);
     }
   });
-  auto bindLocals = [&](ArrayRef<Value> localValues) {
-    for (auto [local, value] : llvm::zip_equal(locals, localValues)) {
-      values[local.path] = value;
-      lvalues.erase(local.path);
-    }
-    for (const auto &[path, index] : localAliases) {
-      values[path] = localValues[index];
-      lvalues.erase(path);
-    }
-  };
-  auto initializeLocals = [&]() -> FailureOr<SmallVector<Value>> {
-    SmallVector<Value> result;
-    result.reserve(locals.size());
-    for (LocalState &local : locals) {
-      Value value = createDefaultValue(builder, location, local.type);
-      if (!value)
-        return failure();
-      result.push_back(value);
-    }
-    for (auto [index, local] : llvm::enumerate(locals)) {
-      if (!local.initializer)
-        continue;
-      bindLocals(result);
-      FailureOr<Value> initialized = unit.lowerExpression(local.initializer);
-      if (failed(initialized))
-        return failure();
-      FailureOr<Value> converted =
-          unit.convert(*initialized, local.type,
-                       UnitLowering::isSignedNode(local.initializer),
-                       getSemanticLocation(local.initializer));
-      if (failed(converted))
-        return failure();
-      result[index] = *converted;
-    }
-    return result;
-  };
-  auto applyMatchItems =
-      [&](ArrayRef<Operation *> items,
-          SmallVector<Value> localValues) -> FailureOr<SmallVector<Value>> {
-    SmallVector<OutlinedMatchCall> calls;
-    for (Operation *item : items) {
-      auto assignment = dyn_cast<semantic::SVAssignmentExpressionOp>(item);
-      SmallVector<Operation *> operands = getChildren(item);
-      if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(item)) {
-        using Operator = semantic::SVUnaryOperator;
-        Operator kind = unary.getOperatorKind();
-        bool increment =
-            kind == Operator::Preincrement || kind == Operator::Postincrement;
-        bool decrement =
-            kind == Operator::Predecrement || kind == Operator::Postdecrement;
-        auto destination =
-            operands.size() == 1
-                ? dyn_cast<semantic::SVNamedValueExpressionOp>(operands.front())
-                : semantic::SVNamedValueExpressionOp{};
-        auto found = destination
-                         ? localIndices.find(destination.getReferencedPath())
-                         : localIndices.end();
-        Location at = getSemanticLocation(item);
-        if ((!increment && !decrement) || found == localIndices.end())
-          return emitError(at)
-                     << "assertion increment or decrement requires a local "
-                        "variable",
-                 failure();
-        // IEEE 1800-2023 16.10 and 16.11 (LRM 28189–28200, 28532–28539)
-        // permit increment/decrement match items. The operand's new value
-        // belongs to this attempt, including for the postfix form.
-        unsigned index = found->second;
-        FailureOr<Value> updated = unit.incrementOrDecrement(
-            localValues[index], locals[index].type, increment,
-            UnitLowering::isSignedNode(destination), at);
-        if (failed(updated))
-          return failure();
-        localValues[index] = *updated;
-        continue;
-      }
-      if (!assignment) {
-        auto call = dyn_cast<semantic::SVCallExpressionOp>(item);
-        if (!call)
-          return emitError(getSemanticLocation(item))
-                     << "bounded assertion local flow supports assignment "
-                        "and subroutine-call match items",
-                 failure();
-        bindLocals(localValues);
-        FailureOr<OutlinedMatchCall> callback =
-            outlineSampledMatchCall(call, node, [&](StringRef path) {
-              return localIndices.contains(path);
-            });
-        if (failed(callback))
-          return failure();
-        guardReactiveCallback(
-            callback->function, callback->captures, callback->location,
-            sim::metadata::ConcurrentMatchCallKillEpoch::getNameStr());
-        callback->captures = materializeReactiveCallbackCaptures(
-            callback->captures, callback->location);
-        calls.push_back(std::move(*callback));
-        continue;
-      }
-      if (assignment.getHasTimingControl() || assignment.getOperatorKind() ||
-          assignment.getAssignmentKind() !=
-              semantic::SVAssignmentKind::Blocking ||
-          operands.size() != 2)
-        return emitError(getSemanticLocation(item))
-                   << "bounded assertion local flow currently requires "
-                      "simple blocking match assignments",
-               failure();
-      auto destination =
-          dyn_cast<semantic::SVNamedValueExpressionOp>(operands.front());
-      auto found = destination
-                       ? localIndices.find(destination.getReferencedPath())
-                       : localIndices.end();
-      if (found == localIndices.end())
-        return emitError(getSemanticLocation(item))
-                   << "assertion match assignment does not target a local "
-                      "variable",
-               failure();
-      bindLocals(localValues);
-      FailureOr<Value> rhs = unit.lowerExpression(operands.back());
-      if (failed(rhs))
-        return failure();
-      unsigned index = found->second;
-      FailureOr<Value> converted = unit.convert(
-          *rhs, locals[index].type, UnitLowering::isSignedNode(operands.back()),
-          getSemanticLocation(item),
-          UnitLowering::isSignedNode(operands.front()));
-      if (failed(converted))
-        return failure();
-      localValues[index] = *converted;
-    }
-    if (failed(scheduleMatchCalls(calls, node)))
-      return failure();
-    return localValues;
-  };
 
   if (multiClockAttempt) {
     if (localMonitor && failed(prepareAssertionLocals()))
