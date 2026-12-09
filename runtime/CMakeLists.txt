@@ -48,6 +48,16 @@ set(_talos_runtime_common_sources
   lib/StochasticQueue.cpp
   lib/VCD.cpp
   lib/VPI.cpp
+  lib/VPIArrays.cpp
+  lib/VPICallbacks.cpp
+  lib/VPIDecompile.cpp
+  lib/VPIDelays.cpp
+  lib/VPILifecycle.cpp
+  lib/VPINavigation.cpp
+  lib/VPIProperties.cpp
+  lib/VPISelection.cpp
+  lib/VPIValueRead.cpp
+  lib/VPIValueWrite.cpp
   lib/VPIValueLayout.cpp
   lib/VPIObjectModelABI.cpp
 )

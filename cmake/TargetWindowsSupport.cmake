@@ -14,7 +14,9 @@ set(_talos_windows_runtime_sources
   DPI FileIO Format ManagedHeap Plusargs Process ProcessAllocation ProcessAOT
   NativeRangeSync ProcessNativeState ProcessNBA ProcessObservers ProcessSignals ProcessState
   ProcessTable ProcessTransitions ProcessValidation Random RandSolve RandSamplePlan
-  RandReal RandSolveWide Runtime Sampled StochasticQueue System VCD VPI VPIValueLayout
+  RandReal RandSolveWide Runtime Sampled StochasticQueue System VCD
+  VPI VPIArrays VPICallbacks VPIDecompile VPIDelays VPILifecycle VPINavigation
+  VPIProperties VPISelection VPIValueRead VPIValueWrite VPIValueLayout
   ScanFormat DynamicScanBytecode ContainerBitstream RecursiveBitstream
   ContainerBitstreamBytecode ClassBitstream ClassBitstreamBytecode DPIExport
   DPIExportBytecode EventSnapshot DPIOpenArray DPIAggregate StaticSpecializationGuard
@@ -50,7 +52,7 @@ foreach(flavor IN ITEMS native lto)
     set(object "${_talos_windows_runtime_dir}/${flavor}/${source}.obj")
     list(APPEND objects "${object}")
     set(version_dependency)
-    if(source STREQUAL "VPI")
+    if(source STREQUAL "VPILifecycle")
       set(version_dependency "${CMAKE_BINARY_DIR}/include/talos/Version.h")
     endif()
     add_custom_command(

@@ -161,6 +161,16 @@ native_members = [
     "System.o",
     "VCD.o",
     "VPI.o",
+    "VPIArrays.o",
+    "VPICallbacks.o",
+    "VPIDecompile.o",
+    "VPIDelays.o",
+    "VPILifecycle.o",
+    "VPINavigation.o",
+    "VPIProperties.o",
+    "VPISelection.o",
+    "VPIValueRead.o",
+    "VPIValueWrite.o",
     "VPIValueLayout.o",
     # Pay-for-play services are deliberately the archive tail. The wasm graph
     # uses the same order when it cannot provide an ELF feature text section.

@@ -178,6 +178,11 @@ if(TALOS_RT_BYTECODE_VALIDATION_DIAGNOSTICS)
   list(APPEND _talos_target_runtime_definitions
     -DTALOS_RT_BYTECODE_VALIDATION_DIAGNOSTICS=1)
 endif()
+# VPI.cpp and its topic files: each includes VPIShared.h, which includes the
+# generated reflection headers.
+set(_talos_target_runtime_vpi_sources
+    VPI VPIArrays VPICallbacks VPIDecompile VPIDelays VPILifecycle
+    VPINavigation VPIProperties VPISelection VPIValueRead VPIValueWrite)
 set(_talos_target_runtime_common_sources
     ABI Bytecode Containers Coverage CoverageBlockEvents CoverageDatabase SAIF SAIFLibrary SAIFEvents SAIFReference DesignBytecode DesignBytecodeImage
     DesignBytecodeIntrinsics DesignBytecodeLogic DesignBytecodeNets
@@ -185,7 +190,8 @@ set(_talos_target_runtime_common_sources
     Format ManagedHeap Plusargs Process ProcessAllocation ProcessAOT
     NativeRangeSync ProcessNativeState ProcessNBA ProcessObservers ProcessSignals ProcessState
     ProcessTable ProcessTransitions ProcessValidation Random RandSolve RandSamplePlan RandReal RandSolveWide Runtime
-    Sampled StochasticQueue System VCD VPI VPIValueLayout)
+    Sampled StochasticQueue System VCD ${_talos_target_runtime_vpi_sources}
+    VPIValueLayout)
 set(_talos_target_runtime_cold_tail_sources
     ScanFormat DynamicScanBytecode ContainerBitstream RecursiveBitstream
     ContainerBitstreamBytecode ClassBitstream ClassBitstreamBytecode DPIExport
@@ -197,7 +203,7 @@ foreach(source IN LISTS _talos_target_runtime_common_sources
   set(lto_object "${_talos_target_runtime_dir}/${source}.bc")
   set(source_dependencies
       "${_talos_runtime_source_dir}/lib/${source}.cpp")
-  if(source STREQUAL "VPI")
+  if(source STREQUAL "VPILifecycle")
     list(APPEND source_dependencies
       "${_talos_target_reflection_include_dir}/talos/Version.h")
   endif()
@@ -211,7 +217,8 @@ foreach(source IN LISTS _talos_target_runtime_common_sources
     list(APPEND source_dependencies
       "${_talos_runtime_source_dir}/lib/ContainerBitstream.cpp")
   endif()
-  if(source STREQUAL "DesignDatabase" OR source STREQUAL "VPI")
+  if(source STREQUAL "DesignDatabase" OR
+     source IN_LIST _talos_target_runtime_vpi_sources)
     list(APPEND source_dependencies
       ${_talos_target_runtime_reflection_headers})
   endif()
