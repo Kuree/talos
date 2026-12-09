@@ -155,12 +155,11 @@ std::string getExplicitDelayedSignalPath(llvm::StringRef sourcePath);
 
 /// IEEE 1800-2023 31.9.1: an explicit delayed_reference or delayed_data of a
 /// negative timing check carries the delayed copy of its signal. Add a
-/// continuous assignment of that copy to each one, and report the signals whose
-/// delayed copies need a name.
+/// continuous assignment of that copy to each one, marked with the signal it
+/// delays, whose delayed copy then needs a name.
 mlir::LogicalResult
 synthesizeExplicitDelayedDrivers(semantic::SVRootSymbolOp root,
-                                 mlir::Builder &builder,
-                                 llvm::StringSet<> &delayedSources);
+                                 mlir::Builder &builder);
 
 /// IEEE 1800-2023 17.3: give the assertions of a procedural checker instance
 /// the clock of their instantiation, ahead of resolveInferredAssertionQueries.
@@ -196,13 +195,13 @@ synthesizeFreeCheckerVariables(semantic::SVRootSymbolOp root,
 void rewriteTriggeredLocalOutputs(semantic::SVRootSymbolOp root,
                                   mlir::Builder &builder);
 
-/// IEEE 1800-2023 16.13.5, F.6.1: `@(c)(T.matched)` is true at the first tick of
-/// c after an end point of T. For each use add a process recording the end
-/// points of T and one recording the ticks of c, numbered by `trackers`, and drop
-/// the operand so that the use only reads those records.
+/// IEEE 1800-2023 16.13.5, F.6.1: `@(c)(T.matched)` is true at the first tick
+/// of c after an end point of T. For each use add a process recording the end
+/// points of T and one recording the ticks of c, numbering the use, its records
+/// and both processes from zero, and drop the operand so that the use only
+/// reads those records.
 mlir::LogicalResult synthesizeMatchedTrackers(semantic::SVRootSymbolOp root,
-                                              mlir::Builder &builder,
-                                              unsigned &trackers);
+                                              mlir::Builder &builder);
 
 /// IEEE 1800-2023 16.14.7: replace each $inferred_clock and $inferred_disable
 /// reached through a concurrent assertion's property with the event from clock

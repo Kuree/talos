@@ -142,9 +142,10 @@ private:
 
   /// Indexes the semantic design for the phases after it, in one walk: the
   /// semantic root, the symbol map, the enum declarations, whether there are
-  /// timing checks, the source units and the mailbox type index. Then checks
-  /// the delays, user-defined primitive declarations and time scales of the
-  /// source units and computes the design precision.
+  /// timing checks, the source units, the number of matched trackers, the
+  /// signals with explicit delayed copies and the mailbox type index. Then
+  /// checks the delays, user-defined primitive declarations and time scales of
+  /// the source units and computes the design precision.
   void indexSemanticDesign();
 
   /// Creates the design and points the builder into it, then the design's
@@ -338,11 +339,11 @@ private:
   /// Owns the primitive authored-delay operations that phase A takes out of the
   /// design; primitiveAuthoredDelays still points at them.
   std::unique_ptr<mlir::Block> delayExpressions;
-  unsigned matchedTrackers = 0;
-  llvm::StringSet<> explicitDelayedSources;
   bool invalid = false;
   // From indexSemanticDesign.
   mlir::SmallVector<mlir::Operation *> sourceUnits;
+  unsigned matchedTrackers = 0;
+  llvm::StringSet<> explicitDelayedSources;
   llvm::DenseMap<mlir::Type, semantic::SVEnumTypeOp> enumDeclarations;
   bool hasTimingChecks = false;
   uint64_t designPrecisionFs = std::numeric_limits<uint64_t>::max();

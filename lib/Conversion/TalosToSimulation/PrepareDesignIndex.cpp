@@ -90,6 +90,16 @@ void DesignPreparation::indexSemanticDesign() {
       }
       if (insideRoot) {
         hasTimingChecks |= isa<semantic::SVSystemTimingCheckSymbolOp>(op);
+        // Phase A marks the processes it adds for each use of the sequence
+        // method matched, and the drivers it adds for explicit delayed signals.
+        if (isa<semantic::SVProceduralBlockSymbolOp>(op)) {
+          if (auto tracker = sim::get<sim::metadata::MatchedTracker>(op))
+            matchedTrackers = std::max(
+                matchedTrackers, static_cast<unsigned>(tracker.getInt() + 1));
+        } else if (isa<semantic::SVContinuousAssignSymbolOp>(op)) {
+          if (auto source = sim::get<sim::metadata::DelayedSignalSource>(op))
+            explicitDelayedSources.insert(source.getValue());
+        }
         if (!compileTimeOnly) {
           if (auto body = dyn_cast<semantic::SVInstanceBodySymbolOp>(op))
             instanceBodies.push_back(body);

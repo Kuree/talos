@@ -395,6 +395,7 @@ using ImplicationAntecedent =
     TalosSimulationDialect::ImplicationAntecedentAttrHelper;
 using ImplicationAntecedentFailure =
     TalosSimulationDialect::ImplicationAntecedentFailureAttrHelper;
+using MatchedTracker = TalosSimulationDialect::MatchedTrackerAttrHelper;
 using MixedEmptyAntecedentCurrentTickChannels =
     TalosSimulationDialect::MixedEmptyAntecedentCurrentTickChannelsAttrHelper;
 using MixedEmptyAntecedentHandoffChannels =
@@ -548,6 +549,8 @@ using InterconnectNettype =
 using InterconnectVpiType =
     TalosSimulationDialect::InterconnectVpiTypeAttrHelper;
 using MosTopologyIds = TalosSimulationDialect::MosTopologyIdsAttrHelper;
+using DelayedSignalSource =
+    TalosSimulationDialect::DelayedSignalSourceAttrHelper;
 using NegativeTimingAdjusted =
     TalosSimulationDialect::NegativeTimingAdjustedAttrHelper;
 using NegativeTimingDelayCommit =

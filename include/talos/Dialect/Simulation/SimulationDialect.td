@@ -309,6 +309,10 @@ def TalosSimulationDialect : Dialect {
     "::mlir::UnitAttr":$global_future_wait,
     "::mlir::UnitAttr":$implication_antecedent,
     "::mlir::UnitAttr":$implication_antecedent_failure,
+    // The number of the sequence method matched use (IEEE 1800-2023 16.13.5)
+    // that a call, or one of the two processes recording its end points and
+    // clock ticks, belongs to.
+    "::mlir::IntegerAttr":$matched_tracker,
     "::mlir::IntegerAttr":$mixed_empty_antecedent_current_tick_channels,
     "::mlir::IntegerAttr":$mixed_empty_antecedent_handoff_channels,
     "::mlir::UnitAttr":$mixed_empty_antecedent_nonoverlap,
@@ -433,6 +437,10 @@ def TalosSimulationDialect : Dialect {
     "::mlir::SymbolRefAttr":$interconnect_nettype,
     "::talos::sim::VPITypeSemanticsAttr":$interconnect_vpi_type,
     "::mlir::DenseI64ArrayAttr":$mos_topology_ids,
+    // The source of the explicit delayed signal (IEEE 1800-2023 31.9.1) that a
+    // compiler-made continuous assignment drives from the source's delayed
+    // copy.
+    "::mlir::StringAttr":$delayed_signal_source,
     "::mlir::UnitAttr":$negative_timing_adjusted,
     "::mlir::UnitAttr":$negative_timing_delay_commit,
     "::mlir::UnitAttr":$negative_timing_delay_monitor,

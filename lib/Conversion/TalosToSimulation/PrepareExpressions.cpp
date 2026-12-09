@@ -4095,9 +4095,8 @@ std::string getExplicitDelayedSignalPath(StringRef sourcePath) {
   return (Twine("__talos_negative_timing_explicit|") + sourcePath).str();
 }
 
-LogicalResult
-synthesizeExplicitDelayedDrivers(semantic::SVRootSymbolOp root, Builder &builder,
-                                 llvm::StringSet<> &delayedSources) {
+LogicalResult synthesizeExplicitDelayedDrivers(semantic::SVRootSymbolOp root,
+                                               Builder &builder) {
   SmallVector<semantic::SVSystemTimingCheckSymbolOp> checks;
   int64_t nextNodeId = 0;
   root->walk([&](Operation *op) {
@@ -4143,7 +4142,6 @@ synthesizeExplicitDelayedDrivers(semantic::SVRootSymbolOp root, Builder &builder
         return emitError(getSemanticLocation(check))
                << "IEEE 1800-2023 31.9.1 delayed signal must have the width of "
                   "the signal it delays, which must be named directly";
-      delayedSources.insert(path.getValue());
       // The driver reads a descriptor that preparation binds to the delayed
       // copy of the source once the delays are solved.
       Operation *driven = cloneWithFreshNodes(assignment);
@@ -4172,8 +4170,10 @@ synthesizeExplicitDelayedDrivers(semantic::SVRootSymbolOp root, Builder &builder
       Block *body = new Block();
       state.addRegion()->push_back(body);
       body->push_back(driven);
+      Operation *driver = Operation::create(state);
+      sim::set<sim::metadata::DelayedSignalSource>(driver, path);
       check->getBlock()->getOperations().insertAfter(check->getIterator(),
-                                                     Operation::create(state));
+                                                     driver);
     }
     check->removeAttr("talos.delayed_signal_args");
   }
@@ -5429,7 +5429,8 @@ void rewriteTriggeredLocalOutputs(semantic::SVRootSymbolOp root,
 }
 
 LogicalResult synthesizeMatchedTrackers(semantic::SVRootSymbolOp root,
-                                        Builder &builder, unsigned &trackers) {
+                                        Builder &builder) {
+  unsigned trackers = 0;
   SmallVector<semantic::SVCallExpressionOp> calls;
   int64_t nextNodeId = 0;
   root->walk([&](Operation *op) {
@@ -5470,7 +5471,7 @@ LogicalResult synthesizeMatchedTrackers(semantic::SVRootSymbolOp root,
     while (anchor->getParentOp() &&
            !isa<semantic::SVInstanceBodySymbolOp>(anchor->getParentOp()))
       anchor = anchor->getParentOp();
-    Attribute index = builder.getI64IntegerAttr(trackers);
+    IntegerAttr index = builder.getI64IntegerAttr(trackers);
     auto makeProcess = [&](Operation *event, StringRef task) {
       // Each is `always @(event) task;`, which the call itself is the model of.
       Location location = call.getLoc();
@@ -5480,7 +5481,7 @@ LogicalResult synthesizeMatchedTrackers(semantic::SVRootSymbolOp root,
       record->setAttr("callee_name", builder.getStringAttr(task));
       record->setAttr("argument_count", builder.getI64IntegerAttr(0));
       record->setAttr("defaulted_arguments", builder.getDenseI64ArrayAttr({}));
-      record->setAttr("talos.matched_index", index);
+      sim::set<sim::metadata::MatchedTracker>(record, index);
       record->setAttr("is_void_casted", builder.getUnitAttr());
       SmallVector<NamedAttribute> common;
       for (NamedAttribute attribute : call->getAttrs()) {
@@ -5518,6 +5519,7 @@ LogicalResult synthesizeMatchedTrackers(semantic::SVRootSymbolOp root,
       Operation *block =
           makeOp(semantic::SVProceduralBlockSymbolOp::getOperationName(),
                  blockAttributes, {timed});
+      sim::set<sim::metadata::MatchedTracker>(block, index);
       anchor->getBlock()->getOperations().insertAfter(anchor->getIterator(),
                                                       block);
     };
@@ -5540,7 +5542,7 @@ LogicalResult synthesizeMatchedTrackers(semantic::SVRootSymbolOp root,
     children.front()->erase();
     call->setAttr("argument_count", builder.getI64IntegerAttr(0));
     call->setAttr("defaulted_arguments", builder.getDenseI64ArrayAttr({}));
-    call->setAttr("talos.matched_index", index);
+    sim::set<sim::metadata::MatchedTracker>(call, index);
     ++trackers;
   }
   return success();

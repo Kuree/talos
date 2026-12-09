@@ -1671,7 +1671,7 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
           sim::VPITypeSemanticsAttr{});
     }
     semanticRoot->walk([&](semantic::SVCallExpressionOp call) {
-      if (auto index = call->getAttrOfType<IntegerAttr>("talos.matched_index"))
+      if (auto index = sim::get<sim::metadata::MatchedTracker>(call))
         call->setAttr("talos.matched_storage",
                       builder.getI64IntegerAttr(firstMatchedStorage +
                                                 4 * index.getInt()));

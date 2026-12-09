@@ -355,15 +355,14 @@ void DesignPreparation::inventorySemanticDesign() {
     synthesizeProceduralCheckers(semanticRoot, validated.symbols,
                                  coveragePlanBuilder);
   if (rareFeatures.matched &&
-      failed(synthesizeMatchedTrackers(semanticRoot, coveragePlanBuilder,
-                                       matchedTrackers))) {
+      failed(synthesizeMatchedTrackers(semanticRoot, coveragePlanBuilder))) {
     signalPassFailure();
     return;
   }
   if (rareFeatures.timingChecks &&
       !sim::has<sim::metadata::NoNegativeTimingChecks>(module) &&
-      failed(synthesizeExplicitDelayedDrivers(semanticRoot, coveragePlanBuilder,
-                                              explicitDelayedSources))) {
+      failed(synthesizeExplicitDelayedDrivers(semanticRoot,
+                                              coveragePlanBuilder))) {
     signalPassFailure();
     return;
   }
