@@ -4133,8 +4133,10 @@ public:
                          const talos::coverage::Database *sourceSchema)
       : context(context), destination(destination), typeID(typeID),
         expressions(expressions), expressionCount(expressionCount),
-        resolvedConfiguration(resolvedConfiguration), templates(templates),
-        prepared(prepared), sourceSchema(sourceSchema) {}
+        resolvedConfiguration(resolvedConfiguration), prepared(prepared),
+        schema(sourceSchema ? *sourceSchema : destination),
+        itemIDs{templates.itemIDs, {}}, binIDs{templates.binIDs, {}},
+        valueSetIDs{templates.valueSetIDs, {}} {}
   talos_rt_status run();
 
 private:
@@ -4144,16 +4146,121 @@ private:
   const talos_rt_functional_value_v1 *expressions;
   uint64_t expressionCount;
   talos::coverage::Digest &resolvedConfiguration;
-  const FunctionalCoverageConstructionSchemas &templates;
   PreparedFunctionalConstruction *prepared;
-  const talos::coverage::Database *sourceSchema;
+
+  // The schema, the type's template bins and schema rows by ID, the
+  // construction expressions, and the resolved rows that later sections fill.
+  const talos::coverage::Database &schema;
+  FunctionalIdentityReservations itemIDs, binIDs, valueSetIDs;
+  std::vector<talos::coverage::ResolvedFunctionalItem> resolvedItemRows;
+  IndexMap<uint64_t, size_t> resolvedItemPositions;
+  IndexMap<uint64_t, uint64_t> resolvedItems;
+  std::vector<const talos::coverage::FunctionalBin *> templateBins;
+  struct PendingSet {
+    talos::coverage::ResolvedFunctionalValueSet set;
+    std::vector<talos::coverage::ResolvedFunctionalValueAtom> atoms;
+    std::vector<talos::coverage::ResolvedFunctionalValueLimb> limbs;
+  };
+  struct PendingAtom {
+    talos::coverage::ResolvedFunctionalValueAtom atom;
+    std::vector<talos::coverage::ResolvedFunctionalValueLimb> limbs;
+  };
+  struct PendingDefaultArray {
+    const talos::coverage::FunctionalBin *bin = nullptr;
+    const talos::coverage::FunctionalBinPlan *plan = nullptr;
+    uint64_t item = 0;
+    uint64_t firstBinID = 0;
+    uint32_t groupIndex = 0;
+  };
+  std::vector<talos::coverage::ResolvedFunctionalBin> resolvedBinRows;
+  std::vector<talos::coverage::ResolvedFunctionalBin> resolvedCrossBinRows;
+  std::vector<talos::coverage::ResolvedFunctionalBinPlan> resolvedPlanRows;
+  std::vector<talos::coverage::ResolvedFunctionalBinGroup> resolvedGroupRows;
+  std::vector<talos::coverage::ResolvedTransitionStep>
+      resolvedTransitionStepRows;
+  std::vector<talos::coverage::ResolvedTransitionAlternative>
+      resolvedTransitionAlternativeRows;
+  std::vector<talos::coverage::ResolvedTransitionExpansionGroup>
+      resolvedTransitionExpansionGroupRows;
+  std::vector<PendingSet> pendingSets;
+  std::vector<PendingDefaultArray> pendingDefaultArrays;
+  IndexMap<uint64_t, uint32_t> nextResolvedBinOrdinal;
+  IndexSet<uint64_t> transitionAlternativeIDs;
+  IndexMap<uint64_t, const talos_rt_functional_value_v1 *> expressionValues;
+  IndexMap<uint64_t, const talos::coverage::FunctionalExpression *>
+      expressionSchemas;
+  IndexMap<uint64_t, const talos::coverage::FunctionalExpression *>
+      coverpointSamples;
+  IndexMap<uint64_t, std::vector<const talos::coverage::FunctionalExpression *>>
+      binWithExpressions;
+  IndexMap<uint64_t, const talos::coverage::CrossPlan *> templateCrossPlans;
+  IndexMap<uint64_t, const talos::coverage::FunctionalBinPlan *> binPlans;
+  IndexMap<uint64_t, const talos::coverage::TransitionProgram *>
+      transitionPrograms;
+  IndexMap<uint64_t, const talos::coverage::FunctionalValueSet *> valueSets;
+  IndexSet<uint64_t> suppressAutomaticBins;
+
+  // Configuration options, per item and for the group.
+  std::vector<talos::coverage::FunctionalConfigurationOption>
+      configurationOptionRows;
+  IndexMap<uint64_t, uint64_t> itemAtLeast;
+  IndexMap<uint64_t, uint64_t> itemAutoBinMax;
+  IndexMap<uint64_t, bool> itemCrossRetainAutoBins;
+  IndexMap<uint64_t, double> itemRealInterval;
+  std::optional<uint64_t> groupAtLeast;
+  std::optional<uint64_t> groupAutoBinMax;
+  std::optional<bool> groupCrossRetainAutoBins;
+  bool groupDistributeFirst = false;
+  double groupRealInterval = 1.0;
+
+  // The bin record limit.
+  static constexpr uint64_t binRecordLimit =
+      std::min<uint64_t>(UINT32_MAX, talos::coverage::ParseLimits{}.maxRecords);
+
+  // Resolved cross selector bindings and tuple sets.
+  std::vector<talos::coverage::ResolvedCrossSelectorBinding>
+      resolvedSelectorBindingRows;
+  std::vector<talos::coverage::ResolvedFunctionalTupleSet> resolvedTupleSetRows;
+  std::vector<talos::coverage::ResolvedFunctionalTuple> resolvedTupleRows;
+  std::vector<talos::coverage::ResolvedFunctionalTupleComponent>
+      resolvedTupleComponentRows;
+
+  // Resolved value sets, atoms and limbs.
+  std::vector<talos::coverage::ResolvedFunctionalValueSet> resolvedSetRows;
+  std::vector<talos::coverage::ResolvedFunctionalValueAtom> resolvedAtomRows;
+  std::vector<talos::coverage::ResolvedFunctionalValueLimb> resolvedLimbRows;
+
+  // The zero-key bundle the configuration fingerprint is derived over, where
+  // each resolved table starts in it, its set queries and transition
+  // exclusions.
+  talos::coverage::Database fingerprintLocal;
+  std::unique_ptr<talos::coverage::Database> fingerprintOwned;
+  talos::coverage::Database *fingerprintInput = nullptr;
+  uint32_t binBase;
+  uint32_t atomBase;
+  uint32_t limbBase;
+  uint32_t transitionStepBase;
+  uint32_t transitionAlternativeBase;
+  uint32_t tupleBase;
+  uint32_t tupleComponentBase;
+  std::unique_ptr<FunctionalCoverageSetQueryIndex> queryStorage;
+  FunctionalCoverageSetQueryIndex *setQueries = nullptr;
+  std::unordered_set<uint64_t> suppressedTransitionAlternatives;
+
+  // Resolved cross plans and automatic cross nodes, and where they start in the
+  // bundle.
+  std::vector<talos::coverage::ResolvedCrossPlan> resolvedCrossPlanRows;
+  std::vector<uint64_t> resolvedCrossCountLimbs;
+  std::vector<talos::coverage::ResolvedCrossAutomaticNode>
+      resolvedCrossNodeRows;
+  std::vector<talos::coverage::ResolvedCrossAutomaticEdge>
+      resolvedCrossEdgeRows;
+  uint32_t crossCountBase;
+  uint32_t crossEdgeBase;
 };
 
 talos_rt_status FunctionalTypeResolver::run() {
   using namespace talos::coverage;
-  const Database &schema = sourceSchema ? *sourceSchema : destination;
-  FunctionalIdentityReservations itemIDs{templates.itemIDs, {}},
-      binIDs{templates.binIDs, {}}, valueSetIDs{templates.valueSetIDs, {}};
 
   std::vector<const FunctionalItem *> templateItems;
   for (const auto &item : schema.functionalItems)
@@ -4165,9 +4272,6 @@ talos_rt_status FunctionalTypeResolver::run() {
   for (const auto *item : templateItems)
     itemOrdinals.emplace(item->id, item->ordinal);
 
-  std::vector<ResolvedFunctionalItem> resolvedItemRows;
-  IndexMap<uint64_t, size_t> resolvedItemPositions;
-  IndexMap<uint64_t, uint64_t> resolvedItems;
   for (const FunctionalItem *item : templateItems) {
     uint64_t id = resolvedFunctionalID("functional.resolved.item", typeID,
                                        item->id, 0, itemIDs);
@@ -4189,7 +4293,6 @@ talos_rt_status FunctionalTypeResolver::run() {
     resolvedItems.emplace(item->id, id);
   }
 
-  std::vector<const FunctionalBin *> templateBins;
   for (const auto &bin : schema.functionalBins)
     if (resolvedItems.count(bin.item))
       templateBins.push_back(&bin);
@@ -4197,41 +4300,8 @@ talos_rt_status FunctionalTypeResolver::run() {
     return std::make_tuple(itemOrdinals.at(bin->item), bin->ordinal, bin->id);
   });
 
-  struct PendingSet {
-    ResolvedFunctionalValueSet set;
-    std::vector<ResolvedFunctionalValueAtom> atoms;
-    std::vector<ResolvedFunctionalValueLimb> limbs;
-  };
-  struct PendingAtom {
-    ResolvedFunctionalValueAtom atom;
-    std::vector<ResolvedFunctionalValueLimb> limbs;
-  };
-  struct PendingDefaultArray {
-    const FunctionalBin *bin = nullptr;
-    const FunctionalBinPlan *plan = nullptr;
-    uint64_t item = 0;
-    uint64_t firstBinID = 0;
-    uint32_t groupIndex = 0;
-  };
-  std::vector<ResolvedFunctionalBin> resolvedBinRows;
-  std::vector<ResolvedFunctionalBin> resolvedCrossBinRows;
-  std::vector<ResolvedFunctionalBinPlan> resolvedPlanRows;
-  std::vector<ResolvedFunctionalBinGroup> resolvedGroupRows;
-  std::vector<ResolvedTransitionStep> resolvedTransitionStepRows;
-  std::vector<ResolvedTransitionAlternative> resolvedTransitionAlternativeRows;
-  std::vector<ResolvedTransitionExpansionGroup>
-      resolvedTransitionExpansionGroupRows;
-  std::vector<PendingSet> pendingSets;
-  std::vector<PendingDefaultArray> pendingDefaultArrays;
-  IndexMap<uint64_t, uint32_t> nextResolvedBinOrdinal;
-  IndexSet<uint64_t> transitionAlternativeIDs;
-  IndexMap<uint64_t, const talos_rt_functional_value_v1 *> expressionValues;
   for (uint64_t i = 0; i != expressionCount; ++i)
     expressionValues.emplace(expressions[i].id, &expressions[i]);
-  IndexMap<uint64_t, const FunctionalExpression *> expressionSchemas;
-  IndexMap<uint64_t, const FunctionalExpression *> coverpointSamples;
-  IndexMap<uint64_t, std::vector<const FunctionalExpression *>>
-      binWithExpressions;
   for (const auto &row : schema.functionalExpressions) {
     expressionSchemas.emplace(row.id, &row);
     if (row.ownerKind == FunctionalExpressionOwnerKind::Item &&
@@ -4246,19 +4316,14 @@ talos_rt_status FunctionalTypeResolver::run() {
     sortByKey(predicates.begin(), predicates.end(),
               [](const auto *row) { return row->ownerOrdinal; });
   }
-  IndexMap<uint64_t, const CrossPlan *> templateCrossPlans;
   for (const auto &row : schema.crossPlans)
     templateCrossPlans.emplace(row.item, &row);
-  IndexMap<uint64_t, const FunctionalBinPlan *> binPlans;
   for (const auto &row : schema.functionalBinPlans)
     binPlans.emplace(row.bin, &row);
-  IndexMap<uint64_t, const TransitionProgram *> transitionPrograms;
   for (const auto &row : schema.transitionPrograms)
     transitionPrograms.emplace(row.bin, &row);
-  IndexMap<uint64_t, const FunctionalValueSet *> valueSets;
   for (const auto &row : schema.functionalValueSets)
     valueSets.emplace(row.id, &row);
-  IndexSet<uint64_t> suppressAutomaticBins;
   for (const auto *bin : templateBins)
     if ((bin->flags & FunctionalBinAutomatic) ||
         ((bin->kind == FunctionalBinKind::State ||
@@ -4295,17 +4360,7 @@ talos_rt_status FunctionalTypeResolver::run() {
     long double magnitude = floatingFunctionalMagnitude(integer.magnitude);
     return static_cast<double>(integer.negative ? -magnitude : magnitude);
   };
-  std::vector<FunctionalConfigurationOption> configurationOptionRows;
-  IndexMap<uint64_t, uint64_t> itemAtLeast;
-  IndexMap<uint64_t, uint64_t> itemAutoBinMax;
-  IndexMap<uint64_t, bool> itemCrossRetainAutoBins;
-  IndexMap<uint64_t, double> itemRealInterval;
-  std::optional<uint64_t> groupAtLeast;
-  std::optional<uint64_t> groupAutoBinMax;
-  std::optional<bool> groupCrossRetainAutoBins;
-  bool groupDistributeFirst = false;
   std::optional<size_t> distributeFirstRow;
-  double groupRealInterval = 1.0;
   for (const FunctionalOptionPlan &plan : schema.functionalOptionPlans) {
     const bool group =
         plan.ownerKind == FunctionalConfigurationOptionOwnerKind::Group;
@@ -6879,8 +6934,6 @@ talos_rt_status FunctionalTypeResolver::run() {
   }
   std::vector<std::optional<std::vector<FunctionalMagnitude>>> defaultDomains(
       resolvedItemRows.size());
-  const uint64_t binRecordLimit =
-      std::min<uint64_t>(UINT32_MAX, ParseLimits{}.maxRecords);
   for (const PendingDefaultArray &pendingDefault : pendingDefaultArrays) {
     auto position = resolvedItemPositions.find(pendingDefault.item);
     const ResolvedFunctionalItem *resolvedItem =
@@ -7412,7 +7465,6 @@ talos_rt_status FunctionalTypeResolver::run() {
     return TALOS_RT_OK;
   };
 
-  std::vector<ResolvedCrossSelectorBinding> resolvedSelectorBindingRows;
   const auto programsBySelector =
       detail::groupRecords(schema.crossPredicateNodes,
                            [](const auto &node) { return node.selector; });
@@ -7986,9 +8038,6 @@ talos_rt_status FunctionalTypeResolver::run() {
   }
   sortByKey(pendingTupleSets.begin(), pendingTupleSets.end(),
             [](const auto &pending) { return pending.set.id; });
-  std::vector<ResolvedFunctionalTupleSet> resolvedTupleSetRows;
-  std::vector<ResolvedFunctionalTuple> resolvedTupleRows;
-  std::vector<ResolvedFunctionalTupleComponent> resolvedTupleComponentRows;
   for (PendingTupleSet &pending : pendingTupleSets) {
     pending.set.firstTuple = resolvedTupleRows.size();
     for (ResolvedFunctionalTuple &tuple : pending.tuples) {
@@ -8024,9 +8073,6 @@ talos_rt_status FunctionalTypeResolver::run() {
             pending.set.ownerSelector, pending.set.ownerOrdinal,
             pending.set.ownerSubordinal);
       });
-  std::vector<ResolvedFunctionalValueSet> resolvedSetRows;
-  std::vector<ResolvedFunctionalValueAtom> resolvedAtomRows;
-  std::vector<ResolvedFunctionalValueLimb> resolvedLimbRows;
   const uint64_t valueRecordLimit =
       std::min<uint64_t>(UINT32_MAX, ParseLimits{}.maxRecords);
   if (pendingSets.size() > valueRecordLimit)
@@ -8047,22 +8093,20 @@ talos_rt_status FunctionalTypeResolver::run() {
 
   // Derive configuration identity over a temporary zero-key bundle.  The
   // digest deliberately excludes resolved IDs but includes resolved semantics.
-  Database fingerprintLocal;
-  std::unique_ptr<Database> fingerprintOwned;
   if (prepared)
     fingerprintOwned = std::make_unique<Database>(schema);
   else
     fingerprintLocal = schema;
-  Database &fingerprintInput = prepared ? *fingerprintOwned : fingerprintLocal;
-  uint32_t binBase = fingerprintInput.resolvedFunctionalBins.size();
-  uint32_t atomBase = fingerprintInput.resolvedFunctionalValueAtoms.size();
-  uint32_t limbBase = fingerprintInput.resolvedFunctionalValueLimbs.size();
-  uint32_t transitionStepBase = fingerprintInput.resolvedTransitionSteps.size();
-  uint32_t transitionAlternativeBase =
-      fingerprintInput.resolvedTransitionAlternatives.size();
-  uint32_t tupleBase = fingerprintInput.resolvedFunctionalTupleSetTuples.size();
-  uint32_t tupleComponentBase =
-      fingerprintInput.resolvedFunctionalTupleSetComponents.size();
+  fingerprintInput = prepared ? fingerprintOwned.get() : &fingerprintLocal;
+  binBase = fingerprintInput->resolvedFunctionalBins.size();
+  atomBase = fingerprintInput->resolvedFunctionalValueAtoms.size();
+  limbBase = fingerprintInput->resolvedFunctionalValueLimbs.size();
+  transitionStepBase = fingerprintInput->resolvedTransitionSteps.size();
+  transitionAlternativeBase =
+      fingerprintInput->resolvedTransitionAlternatives.size();
+  tupleBase = fingerprintInput->resolvedFunctionalTupleSetTuples.size();
+  tupleComponentBase =
+      fingerprintInput->resolvedFunctionalTupleSetComponents.size();
   for (auto &group : resolvedGroupRows)
     group.firstBin += binBase;
   for (auto &set : resolvedSetRows)
@@ -8077,75 +8121,74 @@ talos_rt_status FunctionalTypeResolver::run() {
     set.firstTuple += tupleBase;
   for (auto &tuple : resolvedTupleRows)
     tuple.firstComponent += tupleComponentBase;
-  fingerprintInput.resolvedFunctionalItems.insert(
-      fingerprintInput.resolvedFunctionalItems.end(), resolvedItemRows.begin(),
+  fingerprintInput->resolvedFunctionalItems.insert(
+      fingerprintInput->resolvedFunctionalItems.end(), resolvedItemRows.begin(),
       resolvedItemRows.end());
-  fingerprintInput.resolvedFunctionalBins.insert(
-      fingerprintInput.resolvedFunctionalBins.end(), resolvedBinRows.begin(),
+  fingerprintInput->resolvedFunctionalBins.insert(
+      fingerprintInput->resolvedFunctionalBins.end(), resolvedBinRows.begin(),
       resolvedBinRows.end());
-  fingerprintInput.resolvedFunctionalValueSets.insert(
-      fingerprintInput.resolvedFunctionalValueSets.end(),
+  fingerprintInput->resolvedFunctionalValueSets.insert(
+      fingerprintInput->resolvedFunctionalValueSets.end(),
       resolvedSetRows.begin(), resolvedSetRows.end());
-  fingerprintInput.resolvedFunctionalValueAtoms.insert(
-      fingerprintInput.resolvedFunctionalValueAtoms.end(),
+  fingerprintInput->resolvedFunctionalValueAtoms.insert(
+      fingerprintInput->resolvedFunctionalValueAtoms.end(),
       resolvedAtomRows.begin(), resolvedAtomRows.end());
-  fingerprintInput.resolvedFunctionalValueLimbs.insert(
-      fingerprintInput.resolvedFunctionalValueLimbs.end(),
+  fingerprintInput->resolvedFunctionalValueLimbs.insert(
+      fingerprintInput->resolvedFunctionalValueLimbs.end(),
       resolvedLimbRows.begin(), resolvedLimbRows.end());
-  fingerprintInput.resolvedFunctionalBinPlans.insert(
-      fingerprintInput.resolvedFunctionalBinPlans.end(),
+  fingerprintInput->resolvedFunctionalBinPlans.insert(
+      fingerprintInput->resolvedFunctionalBinPlans.end(),
       resolvedPlanRows.begin(), resolvedPlanRows.end());
-  fingerprintInput.resolvedFunctionalBinGroups.insert(
-      fingerprintInput.resolvedFunctionalBinGroups.end(),
+  fingerprintInput->resolvedFunctionalBinGroups.insert(
+      fingerprintInput->resolvedFunctionalBinGroups.end(),
       resolvedGroupRows.begin(), resolvedGroupRows.end());
-  fingerprintInput.resolvedTransitionSteps.insert(
-      fingerprintInput.resolvedTransitionSteps.end(),
+  fingerprintInput->resolvedTransitionSteps.insert(
+      fingerprintInput->resolvedTransitionSteps.end(),
       resolvedTransitionStepRows.begin(), resolvedTransitionStepRows.end());
-  fingerprintInput.resolvedTransitionAlternatives.insert(
-      fingerprintInput.resolvedTransitionAlternatives.end(),
+  fingerprintInput->resolvedTransitionAlternatives.insert(
+      fingerprintInput->resolvedTransitionAlternatives.end(),
       resolvedTransitionAlternativeRows.begin(),
       resolvedTransitionAlternativeRows.end());
-  fingerprintInput.resolvedTransitionExpansionGroups.insert(
-      fingerprintInput.resolvedTransitionExpansionGroups.end(),
+  fingerprintInput->resolvedTransitionExpansionGroups.insert(
+      fingerprintInput->resolvedTransitionExpansionGroups.end(),
       resolvedTransitionExpansionGroupRows.begin(),
       resolvedTransitionExpansionGroupRows.end());
-  fingerprintInput.functionalConfigurationOptions.insert(
-      fingerprintInput.functionalConfigurationOptions.end(),
+  fingerprintInput->functionalConfigurationOptions.insert(
+      fingerprintInput->functionalConfigurationOptions.end(),
       configurationOptionRows.begin(), configurationOptionRows.end());
-  fingerprintInput.resolvedCrossSelectorBindings.insert(
-      fingerprintInput.resolvedCrossSelectorBindings.end(),
+  fingerprintInput->resolvedCrossSelectorBindings.insert(
+      fingerprintInput->resolvedCrossSelectorBindings.end(),
       resolvedSelectorBindingRows.begin(), resolvedSelectorBindingRows.end());
-  fingerprintInput.resolvedFunctionalTupleSets.insert(
-      fingerprintInput.resolvedFunctionalTupleSets.end(),
+  fingerprintInput->resolvedFunctionalTupleSets.insert(
+      fingerprintInput->resolvedFunctionalTupleSets.end(),
       resolvedTupleSetRows.begin(), resolvedTupleSetRows.end());
-  fingerprintInput.resolvedFunctionalTupleSetTuples.insert(
-      fingerprintInput.resolvedFunctionalTupleSetTuples.end(),
+  fingerprintInput->resolvedFunctionalTupleSetTuples.insert(
+      fingerprintInput->resolvedFunctionalTupleSetTuples.end(),
       resolvedTupleRows.begin(), resolvedTupleRows.end());
-  fingerprintInput.resolvedFunctionalTupleSetComponents.insert(
-      fingerprintInput.resolvedFunctionalTupleSetComponents.end(),
+  fingerprintInput->resolvedFunctionalTupleSetComponents.insert(
+      fingerprintInput->resolvedFunctionalTupleSetComponents.end(),
       resolvedTupleComponentRows.begin(), resolvedTupleComponentRows.end());
-  auto queryStorage = std::make_unique<FunctionalCoverageSetQueryIndex>(
-      fingerprintInput, typeID, Digest{});
-  auto &setQueries = *queryStorage;
+  queryStorage = std::make_unique<FunctionalCoverageSetQueryIndex>(
+      *fingerprintInput, typeID, Digest{});
+  setQueries = queryStorage.get();
   talos_rt_status stateExclusionStatus = markStaticallyEmptyStateBins(
-      fingerprintInput, typeID, Digest{}, setQueries);
+      *fingerprintInput, typeID, Digest{}, *setQueries);
   if (stateExclusionStatus != TALOS_RT_OK)
     return stateExclusionStatus;
-  std::unordered_set<uint64_t> suppressedTransitionAlternatives;
   std::unordered_set<uint64_t> emptyTransitionBins;
   talos_rt_status transitionExclusionStatus = deriveTransitionExclusions(
-      fingerprintInput, typeID, Digest{}, suppressedTransitionAlternatives,
-      emptyTransitionBins, setQueries);
+      *fingerprintInput, typeID, Digest{}, suppressedTransitionAlternatives,
+      emptyTransitionBins, *setQueries);
   if (transitionExclusionStatus != TALOS_RT_OK)
     return transitionExclusionStatus;
-  for (auto &bin : fingerprintInput.resolvedFunctionalBins)
+  for (auto &bin : fingerprintInput->resolvedFunctionalBins)
     if (bin.type == typeID && bin.configuration == Digest{} &&
         emptyTransitionBins.count(bin.id))
       bin.flags |= FunctionalBinEmpty;
   for (size_t index = 0; index != resolvedBinRows.size(); ++index) {
     auto &row = resolvedBinRows[index];
     const auto &resolved =
-        fingerprintInput.resolvedFunctionalBins[binBase + index];
+        fingerprintInput->resolvedFunctionalBins[binBase + index];
     if (resolved.type != typeID || resolved.configuration != Digest{} ||
         resolved.id != row.id)
       return TALOS_RT_INVALID_DESIGN;
@@ -8172,7 +8215,7 @@ talos_rt_status FunctionalTypeResolver::run() {
     }
     for (const auto &binding :
          prepared->schema->resolvedCrossSelectorBindings) {
-      auto count = setQueries.matchCount(binding);
+      auto count = setQueries->matchCount(binding);
       if (detail::DecisionCountProjectionIndex::compareMagnitudes(
               count, prepared->maximumMatchCount) > 0)
         prepared->maximumMatchCount = std::move(count);
@@ -8214,8 +8257,8 @@ talos_rt_status FunctionalTypeResolver::run() {
   }
 
   PreparedFunctionalConstruction selectionIndex;
-  initializeSelectionIndex(selectionIndex, fingerprintInput, setQueries, typeID,
-                           Digest{}, suppressedTransitionAlternatives);
+  initializeSelectionIndex(selectionIndex, *fingerprintInput, *setQueries,
+                           typeID, Digest{}, suppressedTransitionAlternatives);
   IndexMap<std::pair<uint64_t, uint64_t>, size_t> resolvedBinTemplates;
   IndexMap<uint64_t, std::vector<const ResolvedFunctionalBin *>> orderedBins;
   for (size_t ordinal = 0; ordinal != resolvedBinRows.size(); ++ordinal) {
@@ -8269,14 +8312,14 @@ talos_rt_status FunctionalTypeResolver::run() {
         return false;
       edgeCount += node.edges.size();
     }
-    if (!recordsFit(fingerprintInput.resolvedCrossPlans.size(),
+    if (!recordsFit(fingerprintInput->resolvedCrossPlans.size(),
                     generatedCrossPlanCount, 1) ||
-        !recordsFit(fingerprintInput.resolvedCrossAutomaticBinCountLimbs.size(),
-                    generatedCrossLimbCount,
-                    pending.automaticBinCount.size()) ||
-        !recordsFit(fingerprintInput.resolvedCrossAutomaticNodes.size(),
+        !recordsFit(
+            fingerprintInput->resolvedCrossAutomaticBinCountLimbs.size(),
+            generatedCrossLimbCount, pending.automaticBinCount.size()) ||
+        !recordsFit(fingerprintInput->resolvedCrossAutomaticNodes.size(),
                     generatedCrossNodeCount, pending.nodes.size()) ||
-        !recordsFit(fingerprintInput.resolvedCrossAutomaticEdges.size(),
+        !recordsFit(fingerprintInput->resolvedCrossAutomaticEdges.size(),
                     generatedCrossEdgeCount, edgeCount))
       return false;
     ++generatedCrossPlanCount;
@@ -8337,12 +8380,12 @@ talos_rt_status FunctionalTypeResolver::run() {
     std::shared_ptr<PreparedCrossValueIndex> symbolic;
     for (uint32_t index = 0; index != staticPlan->binCount; ++index) {
       const auto &bin = schema.crossBins[staticPlan->firstBin + index];
-      const auto *root = setQueries.lookup(setQueries.selectors,
-                                           fingerprintInput.crossSelectorNodes,
-                                           bin.rootSelector);
+      const auto *root = setQueries->lookup(
+          setQueries->selectors, fingerprintInput->crossSelectorNodes,
+          bin.rootSelector);
       if (!root)
         return TALOS_RT_INVALID_DESIGN;
-      if (crossSelectorUsesWith(schema, *root, setQueries)) {
+      if (crossSelectorUsesWith(schema, *root, *setQueries)) {
         symbolic = selectionKernel(selectionIndex, *staticPlan);
         if (!symbolic->check())
           return symbolic->status;
@@ -8373,9 +8416,9 @@ talos_rt_status FunctionalTypeResolver::run() {
         return TALOS_RT_INVALID_DESIGN;
       auto &row = resolvedBinRows[mirror->second];
       row.flags |= FunctionalBinEmpty;
-      fingerprintInput.resolvedFunctionalBins[binBase + mirror->second].flags =
+      fingerprintInput->resolvedFunctionalBins[binBase + mirror->second].flags =
           row.flags;
-      if (setQueries.bins.find(row.id) == setQueries.bins.end())
+      if (setQueries->bins.find(row.id) == setQueries->bins.end())
         return TALOS_RT_INVALID_DESIGN;
       return TALOS_RT_OK;
     };
@@ -8388,9 +8431,9 @@ talos_rt_status FunctionalTypeResolver::run() {
     for (uint32_t binIndex = 0; binIndex != staticPlan->binCount; ++binIndex) {
       const CrossBinPlan &crossBin =
           schema.crossBins[staticPlan->firstBin + binIndex];
-      const auto *node = setQueries.lookup(setQueries.selectors,
-                                           fingerprintInput.crossSelectorNodes,
-                                           crossBin.rootSelector);
+      const auto *node = setQueries->lookup(
+          setQueries->selectors, fingerprintInput->crossSelectorNodes,
+          crossBin.rootSelector);
       CrossSelectorDNF alternatives;
       if (crossBin.cross != cross->templateItem || !node ||
           node->cross != cross->templateItem)
@@ -8410,7 +8453,7 @@ talos_rt_status FunctionalTypeResolver::run() {
         hasSignificantAlternative = selected != 0;
         selection.selected = selected;
       } else {
-        const bool usesSet = crossSelectorUsesSet(schema, *node, setQueries);
+        const bool usesSet = crossSelectorUsesSet(schema, *node, *setQueries);
         talos_rt_status selectorStatus = decodeCrossSelectorDNF(
             schema, *node, recordLimit, alternatives, usesSet);
         if (selectorStatus != TALOS_RT_OK)
@@ -8480,8 +8523,8 @@ talos_rt_status FunctionalTypeResolver::run() {
               if (selected && selectedSet) {
                 bool intersects = false;
                 selectionStatus = resolvedFunctionalBinIntersectsValueSet(
-                    fingerprintInput, typeID, Digest{}, bin->id, *selectedSet,
-                    suppressedTransitionAlternatives, setQueries, intersects);
+                    *fingerprintInput, typeID, Digest{}, bin->id, *selectedSet,
+                    suppressedTransitionAlternatives, *setQueries, intersects);
                 selected = selectionStatus == TALOS_RT_OK && intersects;
               }
               return term.negated ? !selected : selected;
@@ -8521,8 +8564,8 @@ talos_rt_status FunctionalTypeResolver::run() {
               targetBinIDs[ordinal].push_back(bin->id);
           std::vector<std::vector<uint64_t>> candidates;
           selectorStatus = resolvedCrossSelectorSetCandidates(
-              fingerprintInput, typeID, Digest{}, cross->id, *node,
-              targetBinIDs, suppressedTransitionAlternatives, setQueries,
+              *fingerprintInput, typeID, Digest{}, cross->id, *node,
+              targetBinIDs, suppressedTransitionAlternatives, *setQueries,
               candidates);
           if (selectorStatus != TALOS_RT_OK)
             return selectorStatus;
@@ -8876,12 +8919,12 @@ talos_rt_status FunctionalTypeResolver::run() {
           stateCounts[ordinal][stateIndex] = found->second.count;
           continue;
         }
-        if (!recordsFit(fingerprintInput.resolvedCrossAutomaticNodes.size(),
+        if (!recordsFit(fingerprintInput->resolvedCrossAutomaticNodes.size(),
                         generatedCrossNodeCount, pending.nodes.size() + 1))
           return TALOS_RT_OUT_OF_RESOURCES;
-        if (!recordsFit(fingerprintInput.resolvedCrossAutomaticEdges.size(),
+        if (!recordsFit(fingerprintInput->resolvedCrossAutomaticEdges.size(),
                         generatedCrossEdgeCount, pendingEdgeCount) ||
-            !recordsFit(fingerprintInput.resolvedCrossAutomaticEdges.size(),
+            !recordsFit(fingerprintInput->resolvedCrossAutomaticEdges.size(),
                         generatedCrossEdgeCount + pendingEdgeCount,
                         signature.size()))
           return TALOS_RT_OUT_OF_RESOURCES;
@@ -8916,8 +8959,6 @@ talos_rt_status FunctionalTypeResolver::run() {
       return TALOS_RT_OUT_OF_RESOURCES;
   }
 
-  std::vector<ResolvedCrossPlan> resolvedCrossPlanRows;
-  std::vector<uint64_t> resolvedCrossCountLimbs;
   std::vector<PendingCrossNode> pendingCrossNodes;
   for (PendingCross &pending : pendingCrosses) {
     if (resolvedCrossCountLimbs.size() > UINT32_MAX ||
@@ -8939,8 +8980,6 @@ talos_rt_status FunctionalTypeResolver::run() {
   sortByKey(
       pendingCrossNodes.begin(), pendingCrossNodes.end(),
       [](const auto &node) { return std::tie(node.node.cross, node.node.id); });
-  std::vector<ResolvedCrossAutomaticNode> resolvedCrossNodeRows;
-  std::vector<ResolvedCrossAutomaticEdge> resolvedCrossEdgeRows;
   for (PendingCrossNode &pending : pendingCrossNodes) {
     if (resolvedCrossEdgeRows.size() > UINT32_MAX ||
         pending.edges.size() > UINT32_MAX - resolvedCrossEdgeRows.size())
@@ -8952,28 +8991,26 @@ talos_rt_status FunctionalTypeResolver::run() {
                                  pending.edges.begin(), pending.edges.end());
   }
 
-  const uint32_t crossCountBase =
-      fingerprintInput.resolvedCrossAutomaticBinCountLimbs.size();
-  const uint32_t crossEdgeBase =
-      fingerprintInput.resolvedCrossAutomaticEdges.size();
+  crossCountBase = fingerprintInput->resolvedCrossAutomaticBinCountLimbs.size();
+  crossEdgeBase = fingerprintInput->resolvedCrossAutomaticEdges.size();
   for (auto &plan : resolvedCrossPlanRows)
     plan.firstAutomaticBinCountLimb += crossCountBase;
   for (auto &node : resolvedCrossNodeRows)
     node.firstEdge += crossEdgeBase;
-  fingerprintInput.resolvedCrossPlans.insert(
-      fingerprintInput.resolvedCrossPlans.end(), resolvedCrossPlanRows.begin(),
+  fingerprintInput->resolvedCrossPlans.insert(
+      fingerprintInput->resolvedCrossPlans.end(), resolvedCrossPlanRows.begin(),
       resolvedCrossPlanRows.end());
-  fingerprintInput.resolvedCrossAutomaticBinCountLimbs.insert(
-      fingerprintInput.resolvedCrossAutomaticBinCountLimbs.end(),
+  fingerprintInput->resolvedCrossAutomaticBinCountLimbs.insert(
+      fingerprintInput->resolvedCrossAutomaticBinCountLimbs.end(),
       resolvedCrossCountLimbs.begin(), resolvedCrossCountLimbs.end());
-  fingerprintInput.resolvedCrossAutomaticNodes.insert(
-      fingerprintInput.resolvedCrossAutomaticNodes.end(),
+  fingerprintInput->resolvedCrossAutomaticNodes.insert(
+      fingerprintInput->resolvedCrossAutomaticNodes.end(),
       resolvedCrossNodeRows.begin(), resolvedCrossNodeRows.end());
-  fingerprintInput.resolvedCrossAutomaticEdges.insert(
-      fingerprintInput.resolvedCrossAutomaticEdges.end(),
+  fingerprintInput->resolvedCrossAutomaticEdges.insert(
+      fingerprintInput->resolvedCrossAutomaticEdges.end(),
       resolvedCrossEdgeRows.begin(), resolvedCrossEdgeRows.end());
   Digest configuration = computeFunctionalConfigurationFingerprint(
-      fingerprintInput, typeID, Digest{});
+      *fingerprintInput, typeID, Digest{});
   resolvedConfiguration = configuration;
   if (std::any_of(
           schema.functionalConfigurations.begin(),
