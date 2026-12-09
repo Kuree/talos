@@ -1088,17 +1088,51 @@ bool isNestedInCodeUnit(Operation *op) {
   return false;
 }
 
-FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
-    ModuleOp module, sim::SimDesignOp design,
-    semantic::SVRootSymbolOp semanticRoot,
-    const PreparedPortAliases &portAliases,
-    const PreparedScopeDeclarations &scopes,
-    const PreparedClassDeclarations &classes, uint64_t designPrecisionFs,
-    bool preserveVPIMethodBindings, bool preserveVPIBoxBindings,
-    PreparedScopedDeclarations &scopedDeclarations,
-    PreparedConcurrentAssertions &assertions,
-    llvm::DenseMap<Operation *, FlatSymbolRefAttr> &primitiveTerminals,
-    OpBuilder &builder) {
+namespace {
+/// The state of materializing one design's descriptors: the parameters of
+/// materializeDesignDescriptors; run() is its body.
+class DesignDescriptorMaterializer {
+public:
+  DesignDescriptorMaterializer(
+      ModuleOp module, sim::SimDesignOp design,
+      semantic::SVRootSymbolOp semanticRoot,
+      const PreparedPortAliases &portAliases,
+      const PreparedScopeDeclarations &scopes,
+      const PreparedClassDeclarations &classes, uint64_t designPrecisionFs,
+      bool preserveVPIMethodBindings, bool preserveVPIBoxBindings,
+      PreparedScopedDeclarations &scopedDeclarations,
+      PreparedConcurrentAssertions &assertions,
+      llvm::DenseMap<Operation *, FlatSymbolRefAttr> &primitiveTerminals,
+      OpBuilder &builder)
+      : module(module), design(design), semanticRoot(semanticRoot),
+        portAliases(portAliases), scopes(scopes), classes(classes),
+        designPrecisionFs(designPrecisionFs),
+        preserveVPIMethodBindings(preserveVPIMethodBindings),
+        preserveVPIBoxBindings(preserveVPIBoxBindings),
+        scopedDeclarations(scopedDeclarations), assertions(assertions),
+        primitiveTerminals(primitiveTerminals), builder(builder) {}
+
+  /// The design's descriptors by hierarchical path, or failure().
+  FailureOr<llvm::StringMap<DescriptorInfo>> run();
+
+private:
+  ModuleOp module;
+  sim::SimDesignOp design;
+  semantic::SVRootSymbolOp semanticRoot;
+  const PreparedPortAliases &portAliases;
+  const PreparedScopeDeclarations &scopes;
+  const PreparedClassDeclarations &classes;
+  uint64_t designPrecisionFs;
+  bool preserveVPIMethodBindings;
+  bool preserveVPIBoxBindings;
+  PreparedScopedDeclarations &scopedDeclarations;
+  PreparedConcurrentAssertions &assertions;
+  llvm::DenseMap<Operation *, FlatSymbolRefAttr> &primitiveTerminals;
+  OpBuilder &builder;
+};
+} // namespace
+
+FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
   OpBuilder::InsertionGuard insertionGuard(builder);
   builder.setInsertionPointToEnd(&design.getBody().front());
   llvm::StringMap<DescriptorInfo> descriptors;
@@ -7750,6 +7784,25 @@ FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
   if (invalid)
     return failure();
   return descriptors;
+}
+
+FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
+    ModuleOp module, sim::SimDesignOp design,
+    semantic::SVRootSymbolOp semanticRoot,
+    const PreparedPortAliases &portAliases,
+    const PreparedScopeDeclarations &scopes,
+    const PreparedClassDeclarations &classes, uint64_t designPrecisionFs,
+    bool preserveVPIMethodBindings, bool preserveVPIBoxBindings,
+    PreparedScopedDeclarations &scopedDeclarations,
+    PreparedConcurrentAssertions &assertions,
+    llvm::DenseMap<Operation *, FlatSymbolRefAttr> &primitiveTerminals,
+    OpBuilder &builder) {
+  return DesignDescriptorMaterializer(
+             module, design, semanticRoot, portAliases, scopes, classes,
+             designPrecisionFs, preserveVPIMethodBindings,
+             preserveVPIBoxBindings, scopedDeclarations, assertions,
+             primitiveTerminals, builder)
+      .run();
 }
 
 } // namespace talos::simlowering
