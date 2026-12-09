@@ -3482,7 +3482,7 @@ public:
         monitorResumeRegion(unit.monitorResumeRegion),
         conditionalAssertionEvaluation(unit.conditionalAssertionEvaluation),
         nextForkOrdinal(unit.nextForkOrdinal), op(op),
-        useAutomaton(useAutomaton) {}
+        useAutomaton(useAutomaton), location(getSemanticLocation(op)) {}
 
   LogicalResult run();
 
@@ -3507,10 +3507,149 @@ private:
   // The statement being lowered.
   semantic::SVConcurrentAssertionStatementOp op;
   bool useAutomaton;
+
+  // The statement.
+  Location location;
+  SmallVector<Operation *> children;
+
+  // The property automaton, and the stub that stands in for the property it
+  // executes.
+  std::optional<PropertyAutomaton> automaton;
+  Operation *automatonProperty = nullptr;
+  Operation *automatonStub = nullptr;
+  std::unique_ptr<Block> automatonHolder;
+
+  // The statement kind, its reports and the procedural epoch.
+  bool proceduralAttempt;
+  bool proceduralStatement;
+  Value proceduralEpochCurrent;
+
+  // Whether the statement is an expect, and whether this is its monitor.
+  bool expect;
+  bool expectMonitor;
+
+  // Assertion and action control, disable, clocks, local instances and global
+  // future calls.
+  bool cover;
+  bool coverSequence;
+  bool assertion;
+  bool observable;
+  IntegerAttr assertionControlID;
+  bool attemptControlled;
+  bool killControlled;
+  bool actionControlled;
+  size_t prefix = 0;
+  Operation *disable = nullptr;
+  // The outermost instance owns the monitor's locals. A nested instance's local
+  // formals alias the locals of the outer instance that are their actuals.
+  semantic::SVAssertionInstanceExpressionOp localInstance;
+  SmallVector<semantic::SVAssertionInstanceExpressionOp> nestedLocalInstances;
+  bool localMonitor;
+  Operation *property;
+  Operation *clock;
+  bool clockEventList = false;
+  SmallVector<semantic::SVCallExpressionOp> globalFutureCalls;
+
+  // The property: abort, negation, strengths, implication, sequences,
+  // persistent forms and match calls.
+  semantic::SVAbortAssertionExprOp abort;
+  Operation *abortCondition = nullptr;
+  // Distinguish abort(not(P)) from not(abort(P)).  Both retain the same
+  // monitor for P, but only the latter negates the result forced by the abort
+  // condition itself.
+  bool temporalNegationOutsideAbort = false;
+  semantic::SVUnaryAssertionExprOp temporalNegation;
+  semantic::SVStrongWeakAssertionExprOp endStrength;
+  std::optional<bool> explicitConsequentEndStrong;
+  Operation *endStrengthSource;
+  bool firstMatch = false;
+  bool multiClockAttempt = false;
+  MultiClockSequence multiClockSequence;
+  semantic::SVBinaryAssertionExprOp implication;
+  std::optional<FiniteSequenceWindows> windowSequence;
+  FixedSequence sequence;
+  FixedSequence antecedentSequence;
+  FixedSequenceAlternatives antecedentAlternatives;
+  FixedSequenceAlternatives consequentAlternatives;
+  FixedSequenceAlternatives sequenceAlternatives;
+  PersistentRepetitionSequence persistentRepetition;
+  bool hasPersistentRepetition = false;
+  FixedSequenceAge persistentAntecedentConsequent;
+  bool persistentAntecedentImplication = false;
+  PersistentUntilProperty persistentUntil;
+  bool hasPersistentUntil = false;
+  PersistentUnaryProperty persistentUnary;
+  bool hasPersistentUnary = false;
+  PersistentDelaySequence persistentDelay;
+  bool hasPersistentDelay = false;
+  bool nonoverlapped = false;
+  bool followedBy = false;
+  size_t antecedentAlternativeAdmissionCount = 1;
+  size_t consequentAlternativeAdmissionCount = 1;
+  std::optional<bool> consequentUniformIntrinsicEndStrong;
+  std::optional<bool> expectEndStrong;
+  Operation *sequenceCompletionSource;
+  bool branchingSequence;
+  bool branchingAntecedent;
+  bool branchingConsequent;
+  bool expectOneCycleBoolean;
+  bool expectBoundedBranching;
+  bool deterministicImplicationNeedsEOS;
+  bool combinedBoundedBranching;
+  bool combinedBooleanBranching;
+  size_t antecedentHorizon;
+  size_t consequentHorizon;
+  std::optional<bool> plainEndStrong;
+  struct OutlinedMatchCall {
+    sim::SimFuncOp function;
+    SmallVector<Value> captures;
+    Location location;
+  };
+
+  // Monitor state, disable observers and reports.
+  Type stateType;
+  Value zero;
+  Value killEpochStorage;
+  bool persistentStateOwner;
+  Value stateStorage;
+  SmallVector<Value, 3> attemptActionStateStorages;
+  SmallVector<Value, 4> fixedStateStorages;
+  Value windowLive;
+  SmallVector<SmallVector<Value>> windowHistories;
+  SmallVector<Value> automatonCounts, automatonNextCounts;
+  Value automatonPassesAtEnd, automatonFailsAtEnd;
+  Value disableEpoch;
+  Value initialDisable;
+  sim::SimObserverBindOp disableObserverBinding;
+  sim::SimDesignOp disableDesign;
+  struct ReportCallback {
+    sim::SimFuncOp function;
+    SmallVector<Value> captures;
+    Location location;
+  };
+  std::optional<ReportCallback> passReport;
+  std::optional<ReportCallback> failReport;
+  uint64_t node;
+
+  // Result scheduling, persistent attempts and aborts, and end-of-simulation
+  // reports.
+  struct PersistentAbortPlan {
+    FlatSymbolRefAttr dispatcher;
+    SmallVector<Value> operands;
+  };
+
+  // Local variables and match items.
+  struct LocalState {
+    std::string path;
+    Type type;
+    Operation *initializer = nullptr;
+  };
+  SmallVector<LocalState> locals;
+  llvm::StringMap<unsigned> localIndices;
+  SmallVector<std::pair<std::string, unsigned>> localAliases;
 };
 
 LogicalResult ConcurrentAssertionLowering::run() {
-  Location location = getSemanticLocation(op);
   if (sim::has<sim::metadata::DefaultAssertionFailure>(op))
     return unit.emitDefaultAssertionFailure(op, location,
                                             "concurrent assertion");
@@ -3531,15 +3670,11 @@ LogicalResult ConcurrentAssertionLowering::run() {
     sim::SimCoveragePointHitOp::create(builder, location, context, enabled,
                                        point);
   };
-  SmallVector<Operation *> children = getChildren(op);
+  children = getChildren(op);
 
   // A property that only the automaton executes leaves the bounded monitor a
   // plain true property at its root, whose clock, disable, assertion control and
   // reports are those of the real one. See the automaton's loop below.
-  std::optional<PropertyAutomaton> automaton;
-  Operation *automatonProperty = nullptr;
-  Operation *automatonStub = nullptr;
-  std::unique_ptr<Block> automatonHolder;
   auto restoreAutomatonProperty = llvm::scope_exit([&] {
     if (!automatonProperty)
       return;
@@ -3630,9 +3765,9 @@ LogicalResult ConcurrentAssertionLowering::run() {
     }
   }
 
-  bool proceduralAttempt =
+  proceduralAttempt =
       sim::has<sim::metadata::ProceduralAssertionAttempt>(function);
-  bool proceduralStatement =
+  proceduralStatement =
       op.getIsProcedural().value_or(false) &&
       op.getAssertionKind() != semantic::SVAssertionKind::Expect;
   auto referencesAutomaticStorage = [&](Operation *root) {
@@ -3690,7 +3825,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
              failure();
     proceduralStatement = false;
   }
-  Value proceduralEpochCurrent;
   if (proceduralAttempt) {
     auto referencePath =
         sim::get<sim::metadata::ProceduralAssertionEpochReference>(op);
@@ -3889,8 +4023,8 @@ LogicalResult ConcurrentAssertionLowering::run() {
     return success();
   }
 
-  bool expect = op.getAssertionKind() == semantic::SVAssertionKind::Expect;
-  bool expectMonitor = sim::has<sim::metadata::ExpectMonitor>(op);
+  expect = op.getAssertionKind() == semantic::SVAssertionKind::Expect;
+  expectMonitor = sim::has<sim::metadata::ExpectMonitor>(op);
   if (expect && !expectMonitor) {
     size_t actionCount = static_cast<size_t>(op.getHasPassAction()) +
                          static_cast<size_t>(op.getHasFailAction());
@@ -4055,14 +4189,13 @@ LogicalResult ConcurrentAssertionLowering::run() {
     return success();
   }
 
-  bool cover =
-      op.getAssertionKind() == semantic::SVAssertionKind::CoverProperty ||
+  cover = op.getAssertionKind() == semantic::SVAssertionKind::CoverProperty ||
+          op.getAssertionKind() == semantic::SVAssertionKind::CoverSequence;
+  coverSequence =
       op.getAssertionKind() == semantic::SVAssertionKind::CoverSequence;
-  bool coverSequence =
-      op.getAssertionKind() == semantic::SVAssertionKind::CoverSequence;
-  bool assertion = op.getAssertionKind() == semantic::SVAssertionKind::Assert ||
-                   op.getAssertionKind() == semantic::SVAssertionKind::Assume;
-  bool observable = assertion || cover;
+  assertion = op.getAssertionKind() == semantic::SVAssertionKind::Assert ||
+              op.getAssertionKind() == semantic::SVAssertionKind::Assume;
+  observable = assertion || cover;
   if (!observable && !expectMonitor &&
       op.getAssertionKind() != semantic::SVAssertionKind::Restrict) {
     emitError(location)
@@ -4076,8 +4209,7 @@ LogicalResult ConcurrentAssertionLowering::run() {
   // it into a procedural control activation across clock waits. Unlabeled
   // assertions selected through a module scope carry their prepared identity
   // directly on the directive.
-  IntegerAttr assertionControlID =
-      sim::get<sim::metadata::AssertionControlTargetId>(op);
+  assertionControlID = sim::get<sim::metadata::AssertionControlTargetId>(op);
   if (auto block =
           dyn_cast_or_null<semantic::SVBlockStatementOp>(op->getParentOp())) {
     if (auto path = block.getBlockPathAttr())
@@ -4090,12 +4222,11 @@ LogicalResult ConcurrentAssertionLowering::run() {
   }
   if (assertionControlID)
     sim::set<sim::metadata::AssertionTargetId>(function, assertionControlID);
-  bool attemptControlled =
+  attemptControlled =
       !expectMonitor && sim::has<sim::metadata::AssertionControlled>(op);
-  bool killControlled =
+  killControlled =
       !expectMonitor && sim::has<sim::metadata::AssertionKillControlled>(op);
-  bool actionControlled =
-      sim::has<sim::metadata::AssertionActionControlled>(op);
+  actionControlled = sim::has<sim::metadata::AssertionActionControlled>(op);
   if ((attemptControlled || killControlled || actionControlled) &&
       (!assertionControlID ||
        !assertionControlID.getValue().isStrictlyPositive()))
@@ -4165,8 +4296,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
     return gateActionPermission(condition, enabled, reportedPassed, vacuous);
   };
 
-  size_t prefix = 0;
-  Operation *disable = nullptr;
   if (op.getHasDefaultDisable()) {
     if (children.empty())
       return op.emitError("missing resolved default disable expression"),
@@ -4194,10 +4323,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
   if (children.size() != expected)
     return op.emitError("malformed concurrent assertion inventory"), failure();
 
-  // The outermost instance owns the monitor's locals. A nested instance's local
-  // formals alias the locals of the outer instance that are their actuals.
-  semantic::SVAssertionInstanceExpressionOp localInstance;
-  SmallVector<semantic::SVAssertionInstanceExpressionOp> nestedLocalInstances;
   children[prefix]->walk<WalkOrder::PreOrder>(
       [&](semantic::SVAssertionInstanceExpressionOp instance) {
         if (instance.getLocalVariableCount() == 0)
@@ -4213,16 +4338,16 @@ LogicalResult ConcurrentAssertionLowering::run() {
   bool matchItems = false;
   children[prefix]->walk(
       [&](semantic::SVSequenceWithMatchExprOp) { matchItems = true; });
-  bool localMonitor = localInstance || (matchItems && !expectMonitor);
+  localMonitor = localInstance || (matchItems && !expectMonitor);
 
-  Operation *property = unwrapAssertionInstance(children[prefix]);
+  property = unwrapAssertionInstance(children[prefix]);
   if (!property)
     return op.emitError("recursive, local-variable, or malformed assertion "
                         "instances are not executable by the bounded AOT "
                         "monitor"),
            failure();
 
-  Operation *clock = contextualClock ? contextualClock : defaultClock;
+  clock = contextualClock ? contextualClock : defaultClock;
   if (auto clocking = dyn_cast<semantic::SVClockingAssertionExprOp>(property)) {
     SmallVector<Operation *> clocked = getChildren(clocking);
     if (clocked.size() != 2)
@@ -4262,7 +4387,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
   // IEEE 1800-2023 F.3.1: `e1 or e2` and `e1, e2` tick when any member event
   // occurs, once per time step. The suspension watches the members together, so
   // a list of direct signal events needs no further handling by the monitor.
-  bool clockEventList = false;
   if (auto list = dyn_cast<semantic::SVEventListControlOp>(clock)) {
     clockEventList = llvm::all_of(getChildren(list), [](Operation *member) {
       auto event = dyn_cast<semantic::SVSignalEventControlOp>(member);
@@ -4294,7 +4418,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
     return op.emitError("disable iff wraps an unsupported assertion instance"),
            failure();
 
-  SmallVector<semantic::SVCallExpressionOp> globalFutureCalls;
   property->walk([&](semantic::SVCallExpressionOp call) {
     if (isGlobalFutureSampledFunction(call.getCalleeName()))
       globalFutureCalls.push_back(call);
@@ -4776,12 +4899,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
     return success();
   }
 
-  semantic::SVAbortAssertionExprOp abort;
-  Operation *abortCondition = nullptr;
-  // Distinguish abort(not(P)) from not(abort(P)).  Both retain the same
-  // monitor for P, but only the latter negates the result forced by the abort
-  // condition itself.
-  bool temporalNegationOutsideAbort = false;
   if (auto candidate =
           dyn_cast_or_null<semantic::SVAbortAssertionExprOp>(property)) {
     SmallVector<Operation *> nested = getChildren(candidate);
@@ -4797,7 +4914,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
              failure();
   }
 
-  semantic::SVUnaryAssertionExprOp temporalNegation;
   if (auto candidate =
           dyn_cast_or_null<semantic::SVUnaryAssertionExprOp>(property);
       candidate &&
@@ -4888,9 +5004,7 @@ LogicalResult ConcurrentAssertionLowering::run() {
     }
   }
 
-  semantic::SVStrongWeakAssertionExprOp endStrength;
   semantic::SVStrongWeakAssertionExprOp consequentEndStrength;
-  std::optional<bool> explicitConsequentEndStrong;
   if (auto candidate =
           dyn_cast_or_null<semantic::SVStrongWeakAssertionExprOp>(property)) {
     SmallVector<Operation *> nested = getChildren(candidate);
@@ -4903,12 +5017,11 @@ LogicalResult ConcurrentAssertionLowering::run() {
                  "strong/weak wraps an unsupported assertion instance"),
              failure();
   }
-  Operation *endStrengthSource =
+  endStrengthSource =
       endStrength
           ? endStrength.getOperation()
           : (temporalNegation ? temporalNegation.getOperation() : nullptr);
 
-  bool firstMatch = false;
   Operation *outerFirstMatchOperation = nullptr;
   Operation *outerFirstMatchSequence = nullptr;
   if (auto first = dyn_cast<semantic::SVFirstMatchAssertionExprOp>(property)) {
@@ -4941,8 +5054,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
            hasOnlyFirstMatchBoundary(candidate, outerFirstMatchOperation);
   };
 
-  bool multiClockAttempt = false;
-  MultiClockSequence multiClockSequence;
   FailureOr<MultiClockSequence> compiledMultiClock =
       compileMultiClockSequence(property, clock);
   if (succeeded(compiledMultiClock) && compiledMultiClock->changesClock &&
@@ -4992,35 +5103,12 @@ LogicalResult ConcurrentAssertionLowering::run() {
     multiClockAttempt = true;
   }
 
-  semantic::SVBinaryAssertionExprOp implication;
-  std::optional<FiniteSequenceWindows> windowSequence;
-  FixedSequence sequence;
-  FixedSequence antecedentSequence;
-  FixedSequenceAlternatives antecedentAlternatives;
-  FixedSequenceAlternatives consequentAlternatives;
-  FixedSequenceAlternatives sequenceAlternatives;
-  PersistentRepetitionSequence persistentRepetition;
-  bool hasPersistentRepetition = false;
-  FixedSequenceAge persistentAntecedentConsequent;
-  bool persistentAntecedentImplication = false;
-  PersistentUntilProperty persistentUntil;
-  bool hasPersistentUntil = false;
-  PersistentUnaryProperty persistentUnary;
-  bool hasPersistentUnary = false;
-  PersistentDelaySequence persistentDelay;
-  bool hasPersistentDelay = false;
-  bool nonoverlapped = false;
-  bool followedBy = false;
-  size_t antecedentAlternativeAdmissionCount = 1;
-  size_t consequentAlternativeAdmissionCount = 1;
   bool consequentAlternativesAdmissionEligible = true;
   bool consequentEndStrengthComposable = true;
   Operation *directFirstMatchConsequent = nullptr;
   Operation *directFirstMatchConsequentSequence = nullptr;
   Operation *consequentFirstMatchOperation = nullptr;
   bool erasedConsequentFirstMatch = false;
-  std::optional<bool> consequentUniformIntrinsicEndStrong;
-  std::optional<bool> expectEndStrong;
   auto recordBooleanMinimization = [&](const BooleanMinimizationStats &stats,
                                        sim::BooleanMinimizationScope scope) {
     SmallVector<Attribute> records;
@@ -5490,7 +5578,7 @@ LogicalResult ConcurrentAssertionLowering::run() {
         function, builder.getStringAttr(semantic::stringifySVAssertionStrength(
                       consequentEndStrength.getStrength())));
   }
-  Operation *sequenceCompletionSource = property;
+  sequenceCompletionSource = property;
   if (endStrength)
     sequenceCompletionSource = endStrength.getOperation();
   if (consequentEndStrength)
@@ -5502,9 +5590,9 @@ LogicalResult ConcurrentAssertionLowering::run() {
       return endStrength.getStrength() == semantic::SVAssertionStrength::Weak;
     return assertion;
   };
-  bool branchingSequence = !sequenceAlternatives.empty();
-  bool branchingAntecedent = !antecedentAlternatives.empty();
-  bool branchingConsequent = !consequentAlternatives.empty();
+  branchingSequence = !sequenceAlternatives.empty();
+  branchingAntecedent = !antecedentAlternatives.empty();
+  branchingConsequent = !consequentAlternatives.empty();
   auto isOneCycleExpectSequence = [](const FixedSequence &candidate) {
     return candidate.ages.size() == 1 &&
            candidate.firstMatchBoundaries.empty() &&
@@ -5516,12 +5604,12 @@ LogicalResult ConcurrentAssertionLowering::run() {
              return age.matchItems.empty();
            });
   };
-  bool expectOneCycleBoolean =
+  expectOneCycleBoolean =
       expectMonitor && !implication &&
       (branchingSequence
            ? llvm::all_of(sequenceAlternatives, isOneCycleExpectSequence)
            : isOneCycleExpectSequence(sequence));
-  bool expectBoundedBranching =
+  expectBoundedBranching =
       expectMonitor && branchingSequence &&
       llvm::all_of(sequenceAlternatives, isBoundedBranchingExpectSequence);
   bool expectHasIntrinsicEndStrength =
@@ -5544,7 +5632,7 @@ LogicalResult ConcurrentAssertionLowering::run() {
                     "end-of-simulation state",
              failure();
   }
-  bool deterministicImplicationNeedsEOS =
+  deterministicImplicationNeedsEOS =
       implication && !branchingAntecedent && !branchingConsequent &&
       !hasPersistentDelay && !hasPersistentUnary && !hasPersistentUntil &&
       !hasPersistentRepetition &&
@@ -5561,7 +5649,7 @@ LogicalResult ConcurrentAssertionLowering::run() {
       antecedentAlternativeAdmissionCount <=
           maxFixedSequenceAlternatives / consequentAlternativeAdmissionCount;
   bool combinedBranching = branchingAntecedent && branchingConsequent;
-  bool combinedBoundedBranching =
+  combinedBoundedBranching =
       combinedBranching && rawCombinedBranchingWithinLimit &&
       consequentAlternativesAdmissionEligible &&
       llvm::all_of(
@@ -5573,12 +5661,11 @@ LogicalResult ConcurrentAssertionLowering::run() {
                                   return age.matchItems.empty();
                                 });
           });
-  bool combinedBooleanBranching =
-      combinedBoundedBranching &&
-      llvm::all_of(consequentAlternatives,
-                   [](const FixedSequence &alternative) {
-                     return alternative.ages.size() == 1;
-                   });
+  combinedBooleanBranching = combinedBoundedBranching &&
+                             llvm::all_of(consequentAlternatives,
+                                          [](const FixedSequence &alternative) {
+                                            return alternative.ages.size() == 1;
+                                          });
   bool boundedFirstMatch =
       firstMatch || erasedConsequentFirstMatch ||
       llvm::any_of(sequenceAlternatives,
@@ -5604,10 +5691,10 @@ LogicalResult ConcurrentAssertionLowering::run() {
       sequence.ages.size() > 63)
     return op.emitError("concurrent monitor horizon must be 1..63 cycles"),
            failure();
-  size_t antecedentHorizon = antecedentSequence.ages.size();
+  antecedentHorizon = antecedentSequence.ages.size();
   for (const FixedSequence &alternative : antecedentAlternatives)
     antecedentHorizon = std::max(antecedentHorizon, alternative.ages.size());
-  size_t consequentHorizon = sequence.ages.size();
+  consequentHorizon = sequence.ages.size();
   for (const FixedSequence &alternative : sequenceAlternatives)
     consequentHorizon = std::max(consequentHorizon, alternative.ages.size());
   for (const FixedSequence &alternative : consequentAlternatives)
@@ -5770,7 +5857,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
   // property of assert/assume (a sequence there is weak(sequence), F.3.4.3.1),
   // strong for cover and restrict, and the operator's own strength for
   // s_nexttime, s_always, s_eventually and their weak forms (16.12.11).
-  std::optional<bool> plainEndStrong;
   if (!implication && !expectMonitor && !endStrengthSource &&
       !multiClockAttempt && !hasPersistentDelay && !hasPersistentUnary &&
       !hasPersistentUntil && !hasPersistentRepetition) {
@@ -5924,11 +6010,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
                   "assertion instance",
            failure();
 
-  struct OutlinedMatchCall {
-    sim::SimFuncOp function;
-    SmallVector<Value> captures;
-    Location location;
-  };
   auto scheduleMatchCalls =
       [&](ArrayRef<OutlinedMatchCall> calls, uint64_t node) -> LogicalResult {
     if (calls.empty())
@@ -6896,10 +6977,9 @@ LogicalResult ConcurrentAssertionLowering::run() {
                   "ticks also requires weak completion and no disable iff",
            failure();
 
-  Type stateType = builder.getI64Type();
-  Value zero = arith::ConstantOp::create(builder, location, stateType,
-                                         builder.getI64IntegerAttr(0));
-  Value killEpochStorage;
+  stateType = builder.getI64Type();
+  zero = arith::ConstantOp::create(builder, location, stateType,
+                                   builder.getI64IntegerAttr(0));
   if (killControlled && !proceduralAttempt) {
     Value context = function.getBody().front().getArgument(0);
     auto initialKillEpoch = sim::SimAssertionKillEpochOp::create(
@@ -6920,8 +7000,8 @@ LogicalResult ConcurrentAssertionLowering::run() {
     sim::mark<sim::metadata::ConcurrentAttemptStart>(count);
     return count;
   };
-  bool persistentStateOwner = hasPersistentDelay || hasPersistentUnary ||
-                              hasPersistentUntil || hasPersistentRepetition;
+  persistentStateOwner = hasPersistentDelay || hasPersistentUnary ||
+                         hasPersistentUntil || hasPersistentRepetition;
   bool needsState =
       !proceduralAttempt &&
       ((disable && !persistentStateOwner && !branchingSequence &&
@@ -6935,7 +7015,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
   if (implication && antecedentHorizon > 1)
     sim::set<sim::metadata::BoundedAntecedentHorizon>(
         function, builder.getI64IntegerAttr(antecedentHorizon));
-  Value stateStorage;
   if (needsState)
     stateStorage = sim::SimRefAllocOp::create(
         builder, location, sim::RefType::get(function.getContext(), stateType),
@@ -6944,7 +7023,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
   // 1800-2023 20.11, LRM 42105–42127). Save one bitset per action class
   // across the nonoverlapped handoff and multicycle consequents. Linear
   // monitors have one attempt per age, and uncontrolled paths need no bits.
-  SmallVector<Value, 3> attemptActionStateStorages;
   if (actionControlled && !branchingSequence && !branchingAntecedent &&
       !branchingConsequent && (consequentHorizon > 1 || nonoverlapped)) {
     attemptActionStateStorages.reserve(3);
@@ -6957,12 +7035,9 @@ LogicalResult ConcurrentAssertionLowering::run() {
       attemptActionStateStorages.push_back(storage);
     }
   }
-  SmallVector<Value, 4> fixedStateStorages;
   if (stateStorage)
     fixedStateStorages.push_back(stateStorage);
   llvm::append_range(fixedStateStorages, attemptActionStateStorages);
-  Value windowLive;
-  SmallVector<SmallVector<Value>> windowHistories;
   if (windowSequence) {
     auto allocate = [&]() -> Value {
       auto type = sim::RefType::get(function.getContext(), stateType);
@@ -6984,8 +7059,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
         builder, location, sim::RefType::get(function.getContext(), stateType),
         zero);
   };
-  SmallVector<Value> automatonCounts, automatonNextCounts;
-  Value automatonPassesAtEnd, automatonFailsAtEnd;
   if (automaton) {
     for (size_t state = 0; state != automaton->states.size(); ++state) {
       automatonCounts.push_back(automatonRef());
@@ -6998,10 +7071,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
     fixedStateStorages.push_back(automatonFailsAtEnd);
   }
 
-  Value disableEpoch;
-  Value initialDisable;
-  sim::SimObserverBindOp disableObserverBinding;
-  sim::SimDesignOp disableDesign;
   if (disable && !proceduralAttempt) {
     // `disable iff` is unsampled and asynchronous. Bind its two-state truth
     // value as a computed observer: every false-to-true transition wakes a
@@ -7042,11 +7111,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
         zero);
   }
 
-  struct ReportCallback {
-    sim::SimFuncOp function;
-    SmallVector<Value> captures;
-    Location location;
-  };
   auto guardReactiveCallback = [&](sim::SimFuncOp evaluator,
                                    SmallVectorImpl<Value> &captures,
                                    Location callbackLocation,
@@ -7123,10 +7187,8 @@ LogicalResult ConcurrentAssertionLowering::run() {
     }
     return captures;
   };
-  std::optional<ReportCallback> passReport;
-  std::optional<ReportCallback> failReport;
   auto nodeAttr = op->getAttrOfType<IntegerAttr>("node_id");
-  uint64_t node = nodeAttr ? nodeAttr.getValue().getZExtValue() : 0;
+  node = nodeAttr ? nodeAttr.getValue().getZExtValue() : 0;
   auto outlineReport =
       [&](bool passed, std::optional<ReportCallback> &report) -> LogicalResult {
     if (!observable || (!passed && cover))
@@ -7846,10 +7908,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
     return success();
   };
 
-  struct PersistentAbortPlan {
-    FlatSymbolRefAttr dispatcher;
-    SmallVector<Value> operands;
-  };
   auto preparePersistentAbort = [&](ArrayRef<Value> countStorages,
                                     ArrayRef<Value> bitsetStorages)
       -> FailureOr<std::optional<PersistentAbortPlan>> {
@@ -11133,14 +11191,6 @@ LogicalResult ConcurrentAssertionLowering::run() {
     return success();
   }
 
-  struct LocalState {
-    std::string path;
-    Type type;
-    Operation *initializer = nullptr;
-  };
-  SmallVector<LocalState> locals;
-  llvm::StringMap<unsigned> localIndices;
-  SmallVector<std::pair<std::string, unsigned>> localAliases;
   auto prepareAssertionLocals = [&]() -> LogicalResult {
     if (localInstance) {
       ArrayAttr typeAttrs =
