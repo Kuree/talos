@@ -6352,7 +6352,18 @@ auto traversalRange(uint32_t kind) {
   return std::make_pair(first, last);
 }
 
-bool validateDatabaseImpl(const Database &database) {
+// Validates a database image once, when it loads: run() checks every table and
+// the cross-table invariants that queries rely on.
+class DatabaseValidator {
+public:
+  explicit DatabaseValidator(const Database &database) : database(database) {}
+  bool run();
+
+private:
+  const Database &database;
+};
+
+bool DatabaseValidator::run() {
   if (database.scopeCount == 0 || !isScopeOffset(database, database.root))
     return false;
   if (auto bindings = coverageScopeTable(database); bindings.count) {
@@ -13356,6 +13367,10 @@ bool validateDatabaseImpl(const Database &database) {
          validateInitializers(database) &&
          validateInterfaceCallDispatch(database, fixedNames) &&
          validateLexicalInheritance(database, fixedNames);
+}
+
+bool validateDatabaseImpl(const Database &database) {
+  return DatabaseValidator(database).run();
 }
 
 // Reflection entry points have a C ABI. Keep allocator failures and malformed
