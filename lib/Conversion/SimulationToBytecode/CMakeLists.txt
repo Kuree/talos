@@ -16,6 +16,12 @@ add_mlir_library(TalosSimulationToBytecode
   BytecodeSuspensionEncoding.cpp
   BytecodeWaitEncoding.cpp
   DesignDatabaseSerialization.cpp
+  DesignDatabaseSerializationExpressions.cpp
+  DesignDatabaseSerializationImage.cpp
+  DesignDatabaseSerializationRecords.cpp
+  DesignDatabaseSerializationReferences.cpp
+  DesignDatabaseSerializationRelations.cpp
+  DesignDatabaseSerializationTypes.cpp
   SimulationToBytecode.cpp
 
   DEPENDS
