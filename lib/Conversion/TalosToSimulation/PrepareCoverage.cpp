@@ -1952,6 +1952,32 @@ public:
   bool hasFailed() const { return passFailed; }
 
 private:
+  // Functional coverage records whose pooled rows are appended to the schema
+  // once every covergroup is prepared, and the type identity of an enumeration.
+  struct PendingValueSet {
+    coverage::FunctionalValueSet set;
+    SmallVector<coverage::FunctionalValueAtom> atoms;
+    SmallVector<coverage::FunctionalValueLimb> limbs;
+  };
+  struct PendingCrossPlan {
+    coverage::CrossPlan plan;
+    SmallVector<coverage::CrossTarget> targets;
+    SmallVector<coverage::CrossBinPlan> bins;
+    SmallVector<coverage::CrossSelectorNode> selectors;
+    SmallVector<coverage::CrossPredicateNode> predicates;
+    SmallVector<uint64_t> predicateOperands;
+    SmallVector<coverage::CrossSelectorOperand> selectorOperands;
+  };
+  struct PendingTransitionAlternative {
+    coverage::TransitionAlternative alternative;
+    SmallVector<coverage::TransitionStep> steps;
+  };
+  struct PendingTransitionProgram {
+    coverage::TransitionProgram program;
+    SmallVector<PendingTransitionAlternative> alternatives;
+  };
+  using EnumIdentity = std::pair<Type, Attribute>;
+
   // The phases of run(), in order, inside run()'s semantic type scope (its
   // ScopedSemanticTypeIndex). A phase that fails calls signalPassFailure()
   // and returns; run() then stops.
@@ -2026,6 +2052,39 @@ private:
   llvm::DenseMap<Operation *, ScopeInventory> scopeInventories;
   llvm::StringMap<uint64_t> fileIDs;
   llvm::DenseMap<uint64_t, std::string> filePaths;
+
+  // Functional coverage: the language version, whether a rule includes
+  // functional coverage, the owners of the ids, the type ids, the runtime
+  // classes, covergroup types and semantic covergroups by name, the selector
+  // and value set owners, the pending value sets, cross plans and transition
+  // programs, and the enumerators by type identity.
+  uint32_t languageVersion = 2017;
+  bool hasFunctionalIncludes = false;
+  llvm::DenseMap<uint64_t, Operation *> typeOwners;
+  llvm::DenseMap<uint64_t, Operation *> itemOwners;
+  llvm::DenseMap<uint64_t, Operation *> binOwners;
+  llvm::DenseMap<uint64_t, Operation *> expressionOwners;
+  llvm::DenseMap<uint64_t, Operation *> formalOwners;
+  llvm::DenseMap<Type, std::pair<uint64_t, uint32_t>> aggregateTypeIDs;
+  llvm::DenseMap<uint64_t, Type> aggregateTypesByID;
+  llvm::DenseMap<Type, uint64_t> containerTypeIDs;
+  llvm::DenseMap<uint64_t, Type> containerTypesByID;
+  llvm::DenseMap<Type, uint64_t> classTypeIDs;
+  llvm::DenseMap<uint64_t, Type> classTypesByID;
+  llvm::DenseMap<Type, uint64_t> virtualTypeIDs;
+  llvm::DenseMap<uint64_t, Type> virtualTypesByID;
+  llvm::DenseMap<StringAttr, uint64_t> interfaceTypeIDs;
+  llvm::DenseMap<uint64_t, StringAttr> interfaceNamesByID;
+  llvm::DenseMap<StringAttr, uint64_t> runtimeClassIDs;
+  llvm::DenseMap<StringAttr, uint64_t> covergroupTypeIDs;
+  llvm::DenseMap<uint64_t, Operation *> selectorOwners;
+  SmallVector<PendingValueSet> pendingValueSets;
+  SmallVector<PendingCrossPlan, 0> pendingCrossPlans;
+  SmallVector<PendingTransitionProgram, 0> pendingTransitionPrograms;
+  llvm::DenseMap<uint64_t, Operation *> valueSetOwners;
+  llvm::StringMap<ir::SVCovergroupTypeOp> semanticCovergroups;
+  llvm::DenseMap<EnumIdentity, SmallVector<ir::SVEnumValueSymbolOp>>
+      enumDeclarations;
 };
 } // namespace
 
@@ -3118,7 +3177,6 @@ void CoveragePreparation::prepareToggleCoverage() {
 }
 
 void CoveragePreparation::prepareFunctionalCoverage() {
-  uint32_t languageVersion = 2017;
   if (auto version = cov::get<cov::LanguageVersion>(module)) {
     uint64_t value = version.getValue().getZExtValue();
     if (value != 2017 && value != 2023) {
@@ -3129,65 +3187,17 @@ void CoveragePreparation::prepareFunctionalCoverage() {
     }
     languageVersion = static_cast<uint32_t>(value);
   }
-  const bool hasFunctionalIncludes = llvm::any_of(
+  hasFunctionalIncludes = llvm::any_of(
       coverageConfiguration->includes,
       [](const CoverageRule &rule) { return rule.metrics.test(2); });
-  llvm::DenseMap<uint64_t, Operation *> typeOwners;
-  llvm::DenseMap<uint64_t, Operation *> itemOwners;
-  llvm::DenseMap<uint64_t, Operation *> binOwners;
-  llvm::DenseMap<uint64_t, Operation *> expressionOwners;
-  llvm::DenseMap<uint64_t, Operation *> formalOwners;
-  llvm::DenseMap<Type, std::pair<uint64_t, uint32_t>> aggregateTypeIDs;
-  llvm::DenseMap<uint64_t, Type> aggregateTypesByID;
-  llvm::DenseMap<Type, uint64_t> containerTypeIDs;
-  llvm::DenseMap<uint64_t, Type> containerTypesByID;
-  llvm::DenseMap<Type, uint64_t> classTypeIDs;
-  llvm::DenseMap<uint64_t, Type> classTypesByID;
-  llvm::DenseMap<Type, uint64_t> virtualTypeIDs;
-  llvm::DenseMap<uint64_t, Type> virtualTypesByID;
-  llvm::DenseMap<StringAttr, uint64_t> interfaceTypeIDs;
-  llvm::DenseMap<uint64_t, StringAttr> interfaceNamesByID;
-  llvm::DenseMap<StringAttr, uint64_t> runtimeClassIDs;
   module.walk([&](sim::SimClassDeclOp declaration) {
     runtimeClassIDs.try_emplace(declaration.getSymNameAttr(),
                                 declaration.getId());
   });
-  llvm::DenseMap<StringAttr, uint64_t> covergroupTypeIDs;
   module.walk([&](sim::SimCovergroupDeclOp declaration) {
     covergroupTypeIDs.try_emplace(declaration.getSymNameAttr(),
                                   declaration.getSchemaType());
   });
-  llvm::DenseMap<uint64_t, Operation *> selectorOwners;
-  struct PendingValueSet {
-    coverage::FunctionalValueSet set;
-    SmallVector<coverage::FunctionalValueAtom> atoms;
-    SmallVector<coverage::FunctionalValueLimb> limbs;
-  };
-  struct PendingCrossPlan {
-    coverage::CrossPlan plan;
-    SmallVector<coverage::CrossTarget> targets;
-    SmallVector<coverage::CrossBinPlan> bins;
-    SmallVector<coverage::CrossSelectorNode> selectors;
-    SmallVector<coverage::CrossPredicateNode> predicates;
-    SmallVector<uint64_t> predicateOperands;
-    SmallVector<coverage::CrossSelectorOperand> selectorOperands;
-  };
-  struct PendingTransitionAlternative {
-    coverage::TransitionAlternative alternative;
-    SmallVector<coverage::TransitionStep> steps;
-  };
-  struct PendingTransitionProgram {
-    coverage::TransitionProgram program;
-    SmallVector<PendingTransitionAlternative> alternatives;
-  };
-  SmallVector<PendingValueSet> pendingValueSets;
-  SmallVector<PendingCrossPlan, 0> pendingCrossPlans;
-  SmallVector<PendingTransitionProgram, 0> pendingTransitionPrograms;
-  llvm::DenseMap<uint64_t, Operation *> valueSetOwners;
-  llvm::StringMap<ir::SVCovergroupTypeOp> semanticCovergroups;
-  using EnumIdentity = std::pair<Type, Attribute>;
-  llvm::DenseMap<EnumIdentity, SmallVector<ir::SVEnumValueSymbolOp>>
-      enumDeclarations;
   auto enumIdentity = [](Operation *owner, Type type) -> EnumIdentity {
     return {type, owner->getAttr(simlowering::vpiSourceTypeIdentityAttrName)};
   };
