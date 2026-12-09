@@ -44,6 +44,7 @@ public:
 
   ::mlir::LogicalResult lower(::mlir::ArrayRef<::mlir::Operation *> roots);
 
+  friend class ConcurrentAssertionLowering;
   friend class RandomizeLowering;
   friend ::mlir::LogicalResult materializeCovergroupClockingSamplers(
       sim::SimDesignOp design, const UnitLoweringInputs &loweringInputs);

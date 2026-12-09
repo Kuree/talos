@@ -3460,17 +3460,66 @@ LogicalResult UnitLowering::lowerConcurrentAssertion(
   return failure();
 }
 
-LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
-    semantic::SVConcurrentAssertionStatementOp op, bool useAutomaton) {
+/// One attempt at lowering a concurrent assertion statement, over the
+/// UnitLowering that emits the code. lowerConcurrentAssertionImpl makes one per
+/// attempt and runs it once; lowerConcurrentAssertion may try a statement
+/// twice, without and then with the property automaton.
+class ConcurrentAssertionLowering {
+public:
+  ConcurrentAssertionLowering(UnitLowering &unit,
+                              semantic::SVConcurrentAssertionStatementOp op,
+                              bool useAutomaton)
+      : unit(unit), function(unit.function), builder(unit.builder),
+        expressionCaptures(unit.expressionCaptures),
+        proceduralAssertionEpoch(unit.proceduralAssertionEpoch),
+        nonFlushingSuspensions(unit.nonFlushingSuspensions),
+        proceduralAssertionLabels(unit.proceduralAssertionLabels),
+        values(unit.values), lvalues(unit.lvalues),
+        descriptorIDs(unit.descriptorIDs),
+        activeSampledClock(unit.activeSampledClock),
+        sampleAssertionValues(unit.sampleAssertionValues),
+        monitorHomeRegion(unit.monitorHomeRegion),
+        monitorResumeRegion(unit.monitorResumeRegion),
+        conditionalAssertionEvaluation(unit.conditionalAssertionEvaluation),
+        nextForkOrdinal(unit.nextForkOrdinal), op(op),
+        useAutomaton(useAutomaton) {}
+
+  LogicalResult run();
+
+private:
+  UnitLowering &unit;
+  // The UnitLowering state the lowering reads and writes, by its own names.
+  sim::SimFuncOp &function;
+  OpBuilder &builder;
+  llvm::DenseMap<Operation *, Value> &expressionCaptures;
+  Value &proceduralAssertionEpoch;
+  llvm::SmallPtrSet<Operation *, 2> &nonFlushingSuspensions;
+  llvm::DenseMap<Operation *, StringRef> &proceduralAssertionLabels;
+  llvm::StringMap<Value> &values;
+  llvm::StringMap<Value> &lvalues;
+  llvm::StringMap<uint64_t> &descriptorIDs;
+  Operation *&activeSampledClock;
+  bool &sampleAssertionValues;
+  sim::EventRegion &monitorHomeRegion;
+  sim::EventRegion &monitorResumeRegion;
+  bool &conditionalAssertionEvaluation;
+  uint64_t &nextForkOrdinal;
+  // The statement being lowered.
+  semantic::SVConcurrentAssertionStatementOp op;
+  bool useAutomaton;
+};
+
+LogicalResult ConcurrentAssertionLowering::run() {
   Location location = getSemanticLocation(op);
   if (sim::has<sim::metadata::DefaultAssertionFailure>(op))
-    return emitDefaultAssertionFailure(op, location, "concurrent assertion");
+    return unit.emitDefaultAssertionFailure(op, location,
+                                            "concurrent assertion");
   if (sim::has<sim::metadata::AssertionCoverageReport>(op)) {
-    emitAssertionCoverageHit(op, location);
+    unit.emitAssertionCoverageHit(op, location);
     return success();
   }
   if (sim::has<sim::metadata::GlobalFutureResolver>(op))
-    return lowerGlobalFutureAssertionResolver(op);
+    return unit.lowerGlobalFutureAssertionResolver(op);
   auto emitEvaluationCoverageHit = [&](Value enabled = {}) {
     auto point = cov::get<cov::LinePointIndex>(op);
     if (!point)
@@ -3745,12 +3794,12 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       if (!automaticPath.empty())
         frozen = frozenAutomaticValues.lookup(automaticPath);
       if (!frozen) {
-        FailureOr<Value> value = lowerExpression(nested);
+        FailureOr<Value> value = unit.lowerExpression(nested);
         if (failed(value)) {
           captureResult = failure();
           return WalkResult::interrupt();
         }
-        frozen = cloneSequentialValue(*value, getSemanticLocation(nested));
+        frozen = unit.cloneSequentialValue(*value, getSemanticLocation(nested));
         if (!automaticPath.empty())
           frozenAutomaticValues.try_emplace(automaticPath, frozen);
       }
@@ -3795,7 +3844,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     if (auto label = proceduralAssertionLabels.find(op);
         label != proceduralAssertionLabels.end()) {
       Value labelEpoch =
-          getProceduralAssertionLabelEpoch(label->second, location);
+          unit.getProceduralAssertionLabelEpoch(label->second, location);
       epochCaptures.emplace_back(labelReferencePath, labelEpoch);
       epochCaptures.emplace_back(labelValuePath,
                                  sim::SimRefLoadOp::create(builder, location,
@@ -3803,9 +3852,10 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                                                            labelEpoch));
     }
     FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> attempt =
-        outlineForkBranch(op, node, /*branchIndex=*/48,
-                          /*captureReferences=*/true, frozenExpressions,
-                          /*globalFutureCurrentCaptures=*/{}, epochCaptures);
+        unit.outlineForkBranch(op, node, /*branchIndex=*/48,
+                               /*captureReferences=*/true, frozenExpressions,
+                               /*globalFutureCurrentCaptures=*/{},
+                               epochCaptures);
     sim::remove<sim::metadata::ProceduralAssertionAttempt>(op);
     if (previousEpochReference)
       sim::set<sim::metadata::ProceduralAssertionEpochReference>(
@@ -3907,9 +3957,9 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     values[donePath] = completed;
     lvalues[resultPath] = resultStorage;
     FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> monitor =
-        outlineForkBranch(op, node, /*branchIndex=*/16,
-                          /*captureReferences=*/true, {}, {},
-                          cancellationCaptures);
+        unit.outlineForkBranch(op, node, /*branchIndex=*/16,
+                               /*captureReferences=*/true, {}, {},
+                               cancellationCaptures);
     if (previousDoneValue)
       values[donePath] = previousDoneValue;
     else
@@ -3937,11 +3987,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
 
     Block *completionWait = nullptr;
     if (hasDisable) {
-      completionWait = addBlock();
-      emitBranch(completionWait);
-      setCurrent(completionWait);
+      completionWait = unit.addBlock();
+      unit.emitBranch(completionWait);
+      unit.setCurrent(completionWait);
     }
-    Block *completedBlock = addBlock();
+    Block *completedBlock = unit.addBlock();
     auto completion = sim::SimSuspendEventOp::create(
         builder, location, completed, ValueRange{},
         schedule::ContinuationSiteAttr{},
@@ -3949,56 +3999,59 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                                   sim::EventRegion::Reactive),
         completedBlock);
     nonFlushingSuspensions.insert(completion);
-    setCurrent(completedBlock);
+    unit.setCurrent(completedBlock);
     if (hasDisable) {
       Type process = sim::ProcessType::get(function.getContext());
       Value watcher =
           sim::SimRefLoadOp::create(builder, location, process, watcherStorage);
       Value noWatcher =
           sim::SimProcessNullOp::create(builder, location, process);
-      Block *stop = addBlock();
-      Block *checkCancelled = addBlock();
+      Block *stop = unit.addBlock();
+      Block *checkCancelled = unit.addBlock();
       Value absent =
           sim::SimProcessEqualOp::create(builder, location, watcher, noWatcher);
       cf::CondBranchOp::create(builder, location, absent, checkCancelled,
                                ValueRange{}, stop, ValueRange{});
-      setCurrent(stop);
+      unit.setCurrent(stop);
       sim::SimProcessControlOp::create(
           builder, location, sim::ProcessControlKind::Kill, watcher,
           ValueRange{}, schedule::ContinuationSiteAttr{}, checkCancelled);
-      setCurrent(checkCancelled);
+      unit.setCurrent(checkCancelled);
       // Expect unblocks only on success or failure (IEEE 1800-2023 16.17,
       // LRM 32694–32697). A disabled attempt produces neither result
       // (16.12, LRM 28825–28829), so the caller remains blocked.
       Value suppressed = sim::SimRefLoadOp::create(
           builder, location, builder.getI1Type(), cancelled);
-      Block *report = addBlock();
+      Block *report = unit.addBlock();
       cf::CondBranchOp::create(builder, location, suppressed, completionWait,
                                ValueRange{}, report, ValueRange{});
-      setCurrent(report);
+      unit.setCurrent(report);
     }
     Value passed = sim::SimRefLoadOp::create(
         builder, location, builder.getI1Type(), resultStorage);
-    Block *passBlock = addBlock();
-    Block *failBlock = addBlock();
-    Block *mergeBlock = addBlock();
+    Block *passBlock = unit.addBlock();
+    Block *failBlock = unit.addBlock();
+    Block *mergeBlock = unit.addBlock();
     cf::CondBranchOp::create(builder, location, passed, passBlock, ValueRange{},
                              failBlock, ValueRange{});
     size_t actionBase = children.size() - actionCount;
-    setCurrent(passBlock);
-    emitAssertionCoverageHit(op, location);
-    if (op.getHasPassAction() && failed(lowerStatement(children[actionBase])))
+    unit.setCurrent(passBlock);
+    unit.emitAssertionCoverageHit(op, location);
+    if (op.getHasPassAction() &&
+        failed(unit.lowerStatement(children[actionBase])))
       return failure();
-    emitBranch(mergeBlock);
-    setCurrent(failBlock);
+    unit.emitBranch(mergeBlock);
+    unit.setCurrent(failBlock);
     if (op.getHasFailAction()) {
-      if (failed(lowerStatement(children[actionBase + op.getHasPassAction()])))
+      if (failed(unit.lowerStatement(
+              children[actionBase + op.getHasPassAction()])))
         return failure();
-    } else if (failed(emitDefaultAssertionFailure(op, location, "expect"))) {
+    } else if (failed(
+                   unit.emitDefaultAssertionFailure(op, location, "expect"))) {
       return failure();
     }
-    emitBranch(mergeBlock);
-    setCurrent(mergeBlock);
+    unit.emitBranch(mergeBlock);
+    unit.setCurrent(mergeBlock);
     return success();
   }
 
@@ -4438,9 +4491,9 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
           op, builder.getI64IntegerAttr(stableCodeUnitID(identity)));
       sim::mark<sim::metadata::GlobalFutureResolver>(op);
       FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> resolver =
-          outlineForkBranch(op, node, vacuous ? 33 : 32,
-                            /*captureReferences=*/true, expressionCaptures,
-                            futureCurrentCaptures, vacuityCapture);
+          unit.outlineForkBranch(op, node, vacuous ? 33 : 32,
+                                 /*captureReferences=*/true, expressionCaptures,
+                                 futureCurrentCaptures, vacuityCapture);
       sim::remove<sim::metadata::GlobalFutureResolver>(op);
       if (previousCaptures)
         sim::set<sim::metadata::CalleeCaptures>(op, previousCaptures);
@@ -4483,11 +4536,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       }
       if (disable) {
         Location at = getSemanticLocation(disable);
-        FailureOr<Value> condition = lowerExpression(disable);
+        FailureOr<Value> condition = unit.lowerExpression(disable);
         if (failed(condition))
           return failure();
-        FailureOr<Value> initial = truthValue(*condition, at);
-        FailureOr<Value> observer = bindObserver(disable);
+        FailureOr<Value> initial = unit.truthValue(*condition, at);
+        FailureOr<Value> observer = unit.bindObserver(disable);
         if (failed(initial) || failed(observer))
           return failure();
         auto binding = observer->getDefiningOp<sim::SimObserverBindOp>();
@@ -4513,16 +4566,16 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
             });
       }
     }
-    Block *wait = addBlock();
-    emitBranch(wait);
-    Block *sample = addBlock();
-    setCurrent(wait);
-    if (failed(emitEventSuspend(clock, sample)))
+    Block *wait = unit.addBlock();
+    unit.emitBranch(wait);
+    Block *sample = unit.addBlock();
+    unit.setCurrent(wait);
+    if (failed(unit.emitEventSuspend(clock, sample)))
       return failure();
     wait->getTerminator()->setAttr(
         "resume_region",
         sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion));
-    setCurrent(sample);
+    unit.setCurrent(sample);
     Value attemptEnabled = queryAttemptEnabledForCoverage();
     emitEvaluationCoverageHit(attemptEnabled);
 
@@ -4549,36 +4602,36 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     }
     Block *spawn = sample;
     if (disable) {
-      FailureOr<Value> disabledValue = lowerExpression(disable);
+      FailureOr<Value> disabledValue = unit.lowerExpression(disable);
       if (failed(disabledValue))
         return failure();
       FailureOr<Value> disabled =
-          truthValue(*disabledValue, getSemanticLocation(disable));
+          unit.truthValue(*disabledValue, getSemanticLocation(disable));
       if (failed(disabled))
         return failure();
-      spawn = addBlock();
+      spawn = unit.addBlock();
       cf::CondBranchOp::create(builder, getSemanticLocation(disable), *disabled,
                                wait, ValueRange{}, spawn, ValueRange{});
-      setCurrent(spawn);
+      unit.setCurrent(spawn);
     }
     Block *newAttempt = nullptr;
     if (pending) {
       // IEEE 1800-2023 16.9.3 (LRM 27223–27252) ends a matched
       // attempt at the nonoverlapped consequent clock, even though its
       // result is reported at the following global clock.
-      newAttempt = addBlock();
-      Block *startResolver = addBlock();
+      newAttempt = unit.addBlock();
+      Block *startResolver = unit.addBlock();
       cf::CondBranchOp::create(builder, location, handoff, startResolver,
                                ValueRange{}, newAttempt, ValueRange{});
-      setCurrent(startResolver);
+      unit.setCurrent(startResolver);
     } else {
       ensureAttemptEnabled(attemptEnabled);
       if (attemptEnabled) {
-        Block *enabledSpawn = addBlock();
+        Block *enabledSpawn = unit.addBlock();
         cf::CondBranchOp::create(builder, location, attemptEnabled,
                                  enabledSpawn, ValueRange{}, wait,
                                  ValueRange{});
-        setCurrent(enabledSpawn);
+        unit.setCurrent(enabledSpawn);
       }
     }
 
@@ -4641,7 +4694,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         if (!containsFuture(node)) {
           if (!capturedExpressions.insert(node).second)
             return success();
-          FailureOr<Value> value = lowerExpression(node);
+          FailureOr<Value> value = unit.lowerExpression(node);
           if (failed(value))
             return failure();
           expressionCaptures.emplace_back(node, *value);
@@ -4662,8 +4715,8 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         SmallVector<Operation *> arguments = getChildren(call);
         if (call.getArgumentCount() != 1 || arguments.size() != 1)
           return call.emitError("requires exactly one argument"), failure();
-        FailureOr<Value> currentValue =
-            lowerSampledValue(arguments.front(), getSemanticLocation(call));
+        FailureOr<Value> currentValue = unit.lowerSampledValue(
+            arguments.front(), getSemanticLocation(call));
         if (failed(currentValue))
           return failure();
         futureCurrentCaptures.emplace_back(call.getOperation(), *currentValue);
@@ -4674,13 +4727,13 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       return failure();
     cf::BranchOp::create(builder, location, newAttempt ? newAttempt : wait);
     if (pending) {
-      setCurrent(newAttempt);
+      unit.setCurrent(newAttempt);
       ensureAttemptEnabled(attemptEnabled);
       if (attemptEnabled) {
-        Block *enabled = addBlock();
+        Block *enabled = unit.addBlock();
         cf::CondBranchOp::create(builder, location, attemptEnabled, enabled,
                                  ValueRange{}, wait, ValueRange{});
-        setCurrent(enabled);
+        unit.setCurrent(enabled);
       }
       FailureOr<Value> antecedent;
       {
@@ -4690,28 +4743,28 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         antecedent = evaluateGlobalFutureBoolean(
             builder, location, futurePlan->antecedent,
             [&](Operation *predicate) -> FailureOr<Value> {
-              FailureOr<Value> value = lowerExpression(predicate);
+              FailureOr<Value> value = unit.lowerExpression(predicate);
               if (failed(value))
                 return failure();
-              return truthValue(*value, getSemanticLocation(predicate));
+              return unit.truthValue(*value, getSemanticLocation(predicate));
             },
             [&](const FixedSequenceAge::CaseGuard &guard) -> FailureOr<Value> {
-              FailureOr<Value> selector = lowerExpression(guard.selector);
+              FailureOr<Value> selector = unit.lowerExpression(guard.selector);
               if (failed(selector))
                 return failure();
-              return lowerCaseLabel(*selector, selector->getType(),
-                                    guard.selector, guard.label,
-                                    semantic::SVCaseCondition::Normal);
+              return unit.lowerCaseLabel(*selector, selector->getType(),
+                                         guard.selector, guard.label,
+                                         semantic::SVCaseCondition::Normal);
             });
       }
       if (failed(antecedent))
         return failure();
       sim::SimRefStoreOp::create(builder, location, *antecedent, pending);
       if (op.getHasPassAction() || cov::has<cov::AssertionPointIndex>(op)) {
-        Block *vacuous = addBlock();
+        Block *vacuous = unit.addBlock();
         cf::CondBranchOp::create(builder, location, *antecedent, wait,
                                  ValueRange{}, vacuous, ValueRange{});
-        setCurrent(vacuous);
+        unit.setCurrent(vacuous);
         Value marker = arith::ConstantIntOp::create(builder, location, 1, 1);
         if (failed(
                 spawnResolver({}, {}, {{globalFutureVacuousCapture, marker}})))
@@ -6077,7 +6130,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                       "currently require every referenced storage leaf "
                       "to have a fixed packed type",
                failure();
-      FailureOr<Value> sampled = lowerExpression(argument);
+      FailureOr<Value> sampled = unit.lowerExpression(argument);
       if (failed(sampled))
         return failure();
       if (!sim::getPackedWidth((*sampled).getType()))
@@ -6098,9 +6151,9 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     sim::set<sim::metadata::ForkCodeUnitId>(
         item, builder.getI64IntegerAttr(stableCodeUnitID(identity)));
     FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> callback =
-        outlineForkBranch(item, node,
-                          3 + static_cast<unsigned>(occurrence),
-                          /*captureReferences=*/false, sampledArguments);
+        unit.outlineForkBranch(item, node,
+                               3 + static_cast<unsigned>(occurrence),
+                               /*captureReferences=*/false, sampledArguments);
     if (previousCodeUnit)
       sim::set<sim::metadata::ForkCodeUnitId>(item, previousCodeUnit);
     else
@@ -6161,9 +6214,9 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     function->setAttr(
         "domain", sim::ExecutionDomainAttr::get(function.getContext(),
                                                 sim::ExecutionDomain::Design));
-    Block *successBlock = addBlock();
-    Block *failureBlock = addBlock();
-    Block *wait = addBlock();
+    Block *successBlock = unit.addBlock();
+    Block *failureBlock = unit.addBlock();
+    Block *wait = unit.addBlock();
     Type expectStateType = builder.getI64Type();
     Value expectZero;
     SmallVector<Value> expectBranchingStateWords;
@@ -6228,11 +6281,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                    << "expect disable has no cancellation captures",
                failure();
       Location at = getSemanticLocation(disable);
-      FailureOr<Value> initial = lowerExpression(disable);
+      FailureOr<Value> initial = unit.lowerExpression(disable);
       if (failed(initial))
         return failure();
-      FailureOr<Value> disabled = truthValue(*initial, at);
-      FailureOr<Value> observer = bindObserver(disable);
+      FailureOr<Value> disabled = unit.truthValue(*initial, at);
+      FailureOr<Value> observer = unit.bindObserver(disable);
       if (failed(disabled) || failed(observer))
         return failure();
       auto binding = observer->getDefiningOp<sim::SimObserverBindOp>();
@@ -6270,7 +6323,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                 startedRef);
           });
       sim::SimRefStoreOp::create(builder, location, watcher, watcherStorage);
-      cancelledBlock = addBlock();
+      cancelledBlock = unit.addBlock();
     }
     uint64_t expectNode = 0;
     if (auto nodeAttr = op->getAttrOfType<IntegerAttr>("node_id"))
@@ -6415,7 +6468,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     sim::SimSpawnOp::create(builder, location,
                             finalCoordinator.getSymNameAttr(), finalCaptures,
                             ArrayAttr{}, ArrayAttr{});
-    emitBranch(wait);
+    unit.emitBranch(wait);
 
     bool savedSampleAssertionValues = sampleAssertionValues;
     sampleAssertionValues = true;
@@ -6439,20 +6492,20 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       // 32694–32705).
       llvm::SaveAndRestore<bool> unsampled(sampleAssertionValues, false);
       Location at = getSemanticLocation(disable);
-      FailureOr<Value> current = lowerExpression(disable);
+      FailureOr<Value> current = unit.lowerExpression(disable);
       if (failed(current))
         return failure();
-      FailureOr<Value> disableNow = truthValue(*current, at);
+      FailureOr<Value> disableNow = unit.truthValue(*current, at);
       if (failed(disableNow))
         return failure();
       Value alreadyCancelled = sim::SimRefLoadOp::create(
           builder, at, builder.getI1Type(), cancelled);
       Value skip =
           arith::OrIOp::create(builder, at, alreadyCancelled, *disableNow);
-      Block *active = addBlock();
+      Block *active = unit.addBlock();
       cf::CondBranchOp::create(builder, at, skip, cancelledBlock, ValueRange{},
                                active, ValueRange{});
-      setCurrent(active);
+      unit.setCurrent(active);
       return success();
     };
     // One clock tick's sampled match of a sequence age. Alternatives sampled
@@ -6490,11 +6543,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
             return found->second;
           }
         }
-        FailureOr<Value> value = lowerExpression(predicate);
+        FailureOr<Value> value = unit.lowerExpression(predicate);
         if (failed(value))
           return failure();
         FailureOr<Value> truth =
-            truthValue(*value, getSemanticLocation(predicate));
+            unit.truthValue(*value, getSemanticLocation(predicate));
         if (failed(truth))
           return failure();
         cache.predicates[predicate] = *truth;
@@ -6528,15 +6581,15 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
               found != cache.selectors.end()) {
             selector = found->second;
           } else {
-            FailureOr<Value> lowered = lowerExpression(guard.selector);
+            FailureOr<Value> lowered = unit.lowerExpression(guard.selector);
             if (failed(lowered))
               return failure();
             selector = *lowered;
             cache.selectors[guard.selector] = selector;
           }
-          FailureOr<Value> comparison =
-              lowerCaseLabel(selector, selector.getType(), guard.selector,
-                             guard.label, semantic::SVCaseCondition::Normal);
+          FailureOr<Value> comparison = unit.lowerCaseLabel(
+              selector, selector.getType(), guard.selector, guard.label,
+              semantic::SVCaseCondition::Normal);
           if (failed(comparison) || !comparison->getType().isInteger(1))
             return failure();
           matched = *comparison;
@@ -6556,14 +6609,14 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       sim::set<sim::metadata::ExpectOneCycleAlternatives>(
           function, builder.getI64IntegerAttr(
                         branchingSequence ? sequenceAlternatives.size() : 1));
-      Block *sample = addBlock();
-      setCurrent(wait);
-      if (failed(emitEventSuspend(clock, sample)))
+      Block *sample = unit.addBlock();
+      unit.setCurrent(wait);
+      if (failed(unit.emitEventSuspend(clock, sample)))
         return failure();
       wait->getTerminator()->setAttr(
           "resume_region", sim::EventRegionAttr::get(function.getContext(),
                                                      monitorResumeRegion));
-      setCurrent(sample);
+      unit.setCurrent(sample);
       if (failed(guardExpectSample()))
         return failure();
       emitEvaluationCoverageHit();
@@ -6608,14 +6661,14 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
 
       Block *ageWait = wait;
       for (size_t age = 0; age < horizon; ++age) {
-        Block *sample = addBlock();
-        setCurrent(ageWait);
-        if (failed(emitEventSuspend(clock, sample)))
+        Block *sample = unit.addBlock();
+        unit.setCurrent(ageWait);
+        if (failed(unit.emitEventSuspend(clock, sample)))
           return failure();
         ageWait->getTerminator()->setAttr(
             "resume_region", sim::EventRegionAttr::get(function.getContext(),
                                                        monitorResumeRegion));
-        setCurrent(sample);
+        unit.setCurrent(sample);
         if (failed(guardExpectSample()))
           return failure();
         if (age == 0) {
@@ -6686,11 +6739,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                                    ValueRange{}, failureBlock, ValueRange{});
           continue;
         }
-        Block *notSuccessful = addBlock();
-        Block *nextWait = addBlock();
+        Block *notSuccessful = unit.addBlock();
+        Block *nextWait = unit.addBlock();
         cf::CondBranchOp::create(builder, location, successAny, successBlock,
                                  ValueRange{}, notSuccessful, ValueRange{});
-        setCurrent(notSuccessful);
+        unit.setCurrent(notSuccessful);
         cf::CondBranchOp::create(builder, location, continueAny, nextWait,
                                  ValueRange{}, failureBlock, ValueRange{});
         ageWait = nextWait;
@@ -6721,7 +6774,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       // that tick's evaluated predicates.
       ExpectAgeCache cache;
       for (auto [index, step] : llvm::enumerate(steps)) {
-        setCurrent(wait);
+        unit.setCurrent(wait);
         if (implication && index == consequentStep) {
           Value pending = arith::ConstantOp::create(
               builder, location, builder.getI1Type(),
@@ -6731,13 +6784,13 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         }
         if (step.waitsForClock) {
           cache.clear();
-          Block *sample = addBlock();
-          if (failed(emitEventSuspend(clock, sample)))
+          Block *sample = unit.addBlock();
+          if (failed(unit.emitEventSuspend(clock, sample)))
             return failure();
           wait->getTerminator()->setAttr(
               "resume_region", sim::EventRegionAttr::get(function.getContext(),
                                                          monitorResumeRegion));
-          setCurrent(sample);
+          unit.setCurrent(sample);
         }
         if (failed(guardExpectSample()))
           return failure();
@@ -6748,12 +6801,14 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         FailureOr<Value> matches = evaluateExpectAge(*step.age, cache);
         if (failed(matches))
           return failure();
-        Block *matched = index + 1 == steps.size() ? successBlock : addBlock();
-        Block *runItems = step.age->matchItems.empty() ? matched : addBlock();
+        Block *matched =
+            index + 1 == steps.size() ? successBlock : unit.addBlock();
+        Block *runItems =
+            step.age->matchItems.empty() ? matched : unit.addBlock();
         cf::CondBranchOp::create(builder, location, *matches, runItems,
                                  ValueRange{}, step.mismatch, ValueRange{});
         if (runItems != matched) {
-          setCurrent(runItems);
+          unit.setCurrent(runItems);
           SmallVector<OutlinedMatchCall> calls;
           for (Operation *item : step.age->matchItems) {
             auto call = dyn_cast<semantic::SVCallExpressionOp>(item);
@@ -6769,13 +6824,13 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
           }
           if (failed(scheduleMatchCalls(calls, expectNode)))
             return failure();
-          emitBranch(matched);
+          unit.emitBranch(matched);
         }
         wait = matched;
       }
     }
     auto finish = [&](Block *block, bool passed) {
-      setCurrent(block);
+      unit.setCurrent(block);
       Value result = arith::ConstantOp::create(
           builder, location, builder.getI1Type(), builder.getBoolAttr(passed));
       sim::SimRefStoreOp::create(builder, location, result, resultStorage);
@@ -6790,19 +6845,19 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     finish(successBlock, !temporalNegation);
     finish(failureBlock, temporalNegation);
     if (cancelledBlock) {
-      setCurrent(cancelledBlock);
+      unit.setCurrent(cancelledBlock);
       Value yes = arith::ConstantOp::create(
           builder, location, builder.getI1Type(), builder.getBoolAttr(true));
       sim::SimRefStoreOp::create(builder, location, yes, cancelled);
       sim::SimRefStoreOp::create(builder, location, yes, expectDoneStorage);
-      Block *done = addBlock();
+      Block *done = unit.addBlock();
       sim::SimProcessControlOp::create(
           builder, location, sim::ProcessControlKind::Kill, watcher,
           ValueRange{}, schedule::ContinuationSiteAttr{}, done);
-      setCurrent(done);
+      unit.setCurrent(done);
       sim::SimReturnOp::create(builder, location, ValueRange{});
     }
-    setCurrent(addBlock());
+    unit.setCurrent(unit.addBlock());
     return success();
   }
   // IEEE 1800 evaluates sampled predicates and monitor state in Observed.
@@ -6953,14 +7008,15 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     // cold Reactive actor which clears live attempts and advances an epoch.
     // Reactive reports capture that epoch and become no-ops when cancellation
     // overtakes an already queued callback in the same time slot.
-    FailureOr<Value> current = lowerExpression(disable);
+    FailureOr<Value> current = unit.lowerExpression(disable);
     if (failed(current))
       return failure();
-    FailureOr<Value> truth = truthValue(*current, getSemanticLocation(disable));
+    FailureOr<Value> truth =
+        unit.truthValue(*current, getSemanticLocation(disable));
     if (failed(truth))
       return failure();
     initialDisable = *truth;
-    FailureOr<Value> observer = bindObserver(disable);
+    FailureOr<Value> observer = unit.bindObserver(disable);
     if (failed(observer))
       return emitError(getSemanticLocation(disable))
                  << "disable iff expression has no asynchronous observer; "
@@ -7112,9 +7168,9 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         if (Value value = expressionCaptures.lookup(nested))
           frozenActionExpressions.emplace_back(nested, value);
       });
-      return outlineForkBranch(outlined, node, ordinal,
-                               /*captureReferences=*/true,
-                               frozenActionExpressions);
+      return unit.outlineForkBranch(outlined, node, ordinal,
+                                    /*captureReferences=*/true,
+                                    frozenActionExpressions);
     }();
     if (defaultFailure)
       sim::remove<sim::metadata::DefaultAssertionFailure>(op);
@@ -7221,19 +7277,19 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       [&](Block *wait, ArrayRef<Value> stateStorages) -> LogicalResult {
     if (!disable)
       return success();
-    FailureOr<Value> currentDisable = lowerExpression(disable);
+    FailureOr<Value> currentDisable = unit.lowerExpression(disable);
     if (failed(currentDisable))
       return failure();
     FailureOr<Value> disabled =
-        truthValue(*currentDisable, getSemanticLocation(disable));
+        unit.truthValue(*currentDisable, getSemanticLocation(disable));
     if (failed(disabled))
       return failure();
-    Block *cancelSample = addBlock();
-    Block *evaluateSample = addBlock();
+    Block *cancelSample = unit.addBlock();
+    Block *evaluateSample = unit.addBlock();
     cf::CondBranchOp::create(builder, getSemanticLocation(disable), *disabled,
                              cancelSample, ValueRange{}, evaluateSample,
                              ValueRange{});
-    setCurrent(cancelSample);
+    unit.setCurrent(cancelSample);
     for (Value storage : stateStorages)
       sim::SimRefStoreOp::create(builder, getSemanticLocation(disable), zero,
                                  storage);
@@ -7247,7 +7303,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     sim::SimRefStoreOp::create(builder, getSemanticLocation(disable), nextEpoch,
                                disableEpoch);
     cf::BranchOp::create(builder, getSemanticLocation(disable), wait);
-    setCurrent(evaluateSample);
+    unit.setCurrent(evaluateSample);
     return success();
   };
 
@@ -7263,11 +7319,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                                                 killEpochStorage);
     Value current = arith::CmpIOp::create(
         builder, location, arith::CmpIPredicate::eq, currentEpoch, seenEpoch);
-    Block *cancelLive = addBlock();
-    Block *continueSample = addBlock();
+    Block *cancelLive = unit.addBlock();
+    Block *continueSample = unit.addBlock();
     cf::CondBranchOp::create(builder, location, current, continueSample,
                              ValueRange{}, cancelLive, ValueRange{});
-    setCurrent(cancelLive);
+    unit.setCurrent(cancelLive);
     for (Value storage : stateStorages)
       if (storage)
         sim::SimRefStoreOp::create(builder, location, zero, storage);
@@ -7276,7 +7332,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     sim::SimRefStoreOp::create(builder, location, currentEpoch,
                                killEpochStorage);
     cf::BranchOp::create(builder, location, continueSample);
-    setCurrent(continueSample);
+    unit.setCurrent(continueSample);
     return success();
   };
 
@@ -7299,11 +7355,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     scheduleReportedResult(temporalNegation ? !passed : passed);
   };
   if (proceduralAttempt) {
-    Block *done = addBlock();
-    Block *currentAttempt = addBlock();
+    Block *done = unit.addBlock();
+    Block *currentAttempt = unit.addBlock();
     cf::CondBranchOp::create(builder, location, proceduralEpochCurrent,
                              currentAttempt, ValueRange{}, done, ValueRange{});
-    setCurrent(currentAttempt);
+    unit.setCurrent(currentAttempt);
 
     // Waits for the next leading clock event and continues in `sample`.
     // Sampled predicates are evaluated in Observed.
@@ -7312,7 +7368,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       for (Block &block : function.getBody())
         existing.insert(&block);
       Block *waitBlock = builder.getInsertionBlock();
-      if (failed(emitEventSuspend(clock, sample)))
+      if (failed(unit.emitEventSuspend(clock, sample)))
         return failure();
       auto observed =
           sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion);
@@ -7320,7 +7376,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         if ((&block == waitBlock || !existing.contains(&block)) &&
             !block.empty() && sim::isSuspensionOp(&block.back()))
           block.back().setAttr("resume_region", observed);
-      setCurrent(sample);
+      unit.setCurrent(sample);
       return success();
     };
 
@@ -7339,7 +7395,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         auto path = source->getAttrOfType<StringAttr>("referenced_path");
         auto descriptor =
             path ? descriptorIDs.find(path.getValue()) : descriptorIDs.end();
-        FailureOr<Value> clockReference = lowerExpression(source, true);
+        FailureOr<Value> clockReference = unit.lowerExpression(source, true);
         if (failed(clockReference))
           return failure();
         Type element;
@@ -7365,26 +7421,26 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                           .getResult()
                     : occurred;
       }
-      Block *wait = addBlock();
-      Block *start = addBlock();
+      Block *wait = unit.addBlock();
+      Block *start = unit.addBlock();
       cf::CondBranchOp::create(builder, location, current, start, ValueRange{},
                                wait, ValueRange{});
-      setCurrent(wait);
+      unit.setCurrent(wait);
       if (failed(waitForClock(start)))
         return failure();
     }
     if (disable) {
-      FailureOr<Value> currentDisable = lowerExpression(disable);
+      FailureOr<Value> currentDisable = unit.lowerExpression(disable);
       if (failed(currentDisable))
         return failure();
       FailureOr<Value> disabled =
-          truthValue(*currentDisable, getSemanticLocation(disable));
+          unit.truthValue(*currentDisable, getSemanticLocation(disable));
       if (failed(disabled))
         return failure();
-      Block *evaluate = addBlock();
+      Block *evaluate = unit.addBlock();
       cf::CondBranchOp::create(builder, getSemanticLocation(disable), *disabled,
                                done, ValueRange{}, evaluate, ValueRange{});
-      setCurrent(evaluate);
+      unit.setCurrent(evaluate);
     }
 
     bool savedSampleAssertionValues = sampleAssertionValues;
@@ -7404,11 +7460,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         if (auto found = predicateCache.find(predicate);
             found != predicateCache.end())
           return found->second;
-        FailureOr<Value> value = lowerExpression(predicate);
+        FailureOr<Value> value = unit.lowerExpression(predicate);
         if (failed(value))
           return failure();
         FailureOr<Value> truth =
-            truthValue(*value, getSemanticLocation(predicate));
+            unit.truthValue(*value, getSemanticLocation(predicate));
         if (failed(truth))
           return failure();
         predicateCache.try_emplace(predicate, *truth);
@@ -7451,34 +7507,34 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     for (auto [index, age] : llvm::enumerate(sequence.ages))
       steps.push_back(
           {&age, false, index != 0 || (implication && nonoverlapped)});
-    Block *passedBlock = addBlock();
-    Block *failedBlock = addBlock();
+    Block *passedBlock = unit.addBlock();
+    Block *failedBlock = unit.addBlock();
     Block *vacuous = followedBy ? failedBlock : passedBlock;
     for (auto [index, step] : llvm::enumerate(steps)) {
       if (step.waitsForClock) {
         predicateCache.clear();
-        if (failed(waitForClock(addBlock())))
+        if (failed(waitForClock(unit.addBlock())))
           return failure();
       }
       FailureOr<Value> matches = evaluateAge(*step.age);
       if (failed(matches))
         return failure();
-      Block *next = index + 1 == steps.size() ? passedBlock : addBlock();
+      Block *next = index + 1 == steps.size() ? passedBlock : unit.addBlock();
       cf::CondBranchOp::create(builder, location, *matches, next, ValueRange{},
                                step.antecedent ? vacuous : failedBlock,
                                ValueRange{});
       if (next != passedBlock)
-        setCurrent(next);
+        unit.setCurrent(next);
     }
-    setCurrent(passedBlock);
+    unit.setCurrent(passedBlock);
     scheduleResult(true);
     cf::BranchOp::create(builder, location, done);
-    setCurrent(failedBlock);
+    unit.setCurrent(failedBlock);
     scheduleResult(false);
     cf::BranchOp::create(builder, location, done);
-    setCurrent(done);
+    unit.setCurrent(done);
     sim::SimReturnOp::create(builder, location, ValueRange{});
-    setCurrent(addBlock());
+    unit.setCurrent(unit.addBlock());
     return success();
   }
   auto shouldScheduleReportedResult = [&](bool passed) {
@@ -7499,22 +7555,22 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       return;
     Value one = arith::ConstantOp::create(builder, location, stateType,
                                           builder.getI64IntegerAttr(1));
-    Block *loop = addBlock();
-    Block *body = addBlock();
-    Block *done = addBlock();
+    Block *loop = unit.addBlock();
+    Block *body = unit.addBlock();
+    Block *done = unit.addBlock();
     loop->addArgument(stateType, location);
     cf::BranchOp::create(builder, location, loop, ValueRange{count});
-    setCurrent(loop);
+    unit.setCurrent(loop);
     Value remaining = loop->getArgument(0);
     Value nonzero = arith::CmpIOp::create(
         builder, location, arith::CmpIPredicate::ne, remaining, zero);
     cf::CondBranchOp::create(builder, location, nonzero, body, ValueRange{},
                              done, ValueRange{});
-    setCurrent(body);
+    unit.setCurrent(body);
     scheduleResult(passed);
     Value next = arith::SubIOp::create(builder, location, remaining, one);
     cf::BranchOp::create(builder, location, loop, ValueRange{next});
-    setCurrent(done);
+    unit.setCurrent(done);
   };
 
   // Compute the number of new attempts entering an aggregate persistent
@@ -8055,8 +8111,8 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     Value preponedEvent = createPreponedSnapshotEvent(
         builder, getSemanticLocation(abortCondition), context);
     FailureOr<Value> observer =
-        bindObserver(abortCondition, preponedEvent,
-                     /*includeStaticDependencies=*/false);
+        unit.bindObserver(abortCondition, preponedEvent,
+                          /*includeStaticDependencies=*/false);
     if (failed(observer))
       return emitError(getSemanticLocation(abortCondition))
                  << "asynchronous property abort expression has no observer; "
@@ -8217,26 +8273,26 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     // Both synchronous and asynchronous abort conditions use the current
     // clock occurrence's Preponed sample. The asynchronous observer covers
     // every intervening time slot through the private snapshot event.
-    FailureOr<Value> condition = lowerExpression(abortCondition);
+    FailureOr<Value> condition = unit.lowerExpression(abortCondition);
     if (failed(condition))
       return failure();
     FailureOr<Value> aborts =
-        truthValue(*condition, getSemanticLocation(abortCondition));
+        unit.truthValue(*condition, getSemanticLocation(abortCondition));
     if (failed(aborts))
       return failure();
 
-    Block *aborted = addBlock();
-    Block *evaluate = addBlock();
+    Block *aborted = unit.addBlock();
+    Block *evaluate = unit.addBlock();
     cf::CondBranchOp::create(builder, getSemanticLocation(abort), *aborts,
                              aborted, ValueRange{}, evaluate, ValueRange{});
-    setCurrent(aborted);
+    unit.setCurrent(aborted);
     SmallVector<Value> dispatcherOperands(plan->operands);
     dispatcherOperands.push_back(currentAttemptCount);
     sim::SimCallOp::create(builder, getSemanticLocation(abort), TypeRange{},
                            plan->dispatcher, dispatcherOperands, ArrayAttr{},
                            ArrayAttr{});
     cf::BranchOp::create(builder, getSemanticLocation(abort), wait);
-    setCurrent(evaluate);
+    unit.setCurrent(evaluate);
     return success();
   };
 
@@ -8618,16 +8674,16 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                                              !usesWeakSequenceCompletion())))
       return failure();
 
-    Block *wait = addBlock();
-    Block *sample = addBlock();
-    emitBranch(wait);
-    setCurrent(wait);
-    if (failed(emitEventSuspend(clock, sample)))
+    Block *wait = unit.addBlock();
+    Block *sample = unit.addBlock();
+    unit.emitBranch(wait);
+    unit.setCurrent(wait);
+    if (failed(unit.emitEventSuspend(clock, sample)))
       return failure();
     wait->getTerminator()->setAttr(
         "resume_region",
         sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion));
-    setCurrent(sample);
+    unit.setCurrent(sample);
     Value enabled = queryAttemptEnabledForCoverage();
     emitEvaluationCoverageHit(enabled);
     if (failed(cancelDisabledSample(wait, fixedStateStorages)) ||
@@ -8683,11 +8739,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         possibleLater = either(possibleLater, prefix);
         store(prefix, history.front());
       }
-      FailureOr<Value> value = lowerExpression(term.predicate);
+      FailureOr<Value> value = unit.lowerExpression(term.predicate);
       if (failed(value))
         return failure();
       FailureOr<Value> matches =
-          truthValue(*value, getSemanticLocation(term.predicate));
+          unit.truthValue(*value, getSemanticLocation(term.predicate));
       if (failed(matches))
         return failure();
       prefix = arith::SelectOp::create(builder, location, *matches, candidates,
@@ -8708,19 +8764,19 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
             builder.getI64IntegerAttr(uint64_t{1} << age));
         Value hasResult = arith::CmpIOp::create(
             builder, location, arith::CmpIPredicate::ne, both(ages, bit), zero);
-        Block *matched = addBlock();
-        Block *next = addBlock();
+        Block *matched = unit.addBlock();
+        Block *next = unit.addBlock();
         cf::CondBranchOp::create(builder, location, hasResult, matched,
                                  ValueRange{}, next, ValueRange{});
-        setCurrent(matched);
+        unit.setCurrent(matched);
         scheduleResult(passed);
-        emitBranch(next);
-        setCurrent(next);
+        unit.emitBranch(next);
+        unit.setCurrent(next);
       }
     };
     report(successes, true);
     report(failures, false);
-    emitBranch(wait);
+    unit.emitBranch(wait);
     return success();
   }
 
@@ -8751,7 +8807,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       SmallVector<sim::SimObserverBindOp> bindings;
       for (int atom : automaton->asyncAtoms) {
         Operation *condition = automaton->atoms[atom];
-        FailureOr<Value> observer = bindObserver(
+        FailureOr<Value> observer = unit.bindObserver(
             condition, preponedEvent, /*includeStaticDependencies=*/false);
         auto binding = succeeded(observer)
                            ? observer->getDefiningOp<sim::SimObserverBindOp>()
@@ -9124,17 +9180,17 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                               ArrayAttr{}, ArrayAttr{});
     }
 
-    Block *wait = addBlock();
-    Block *sample = addBlock();
-    emitBranch(wait);
-    setCurrent(wait);
-    if (failed(emitEventSuspend(clock, sample)))
+    Block *wait = unit.addBlock();
+    Block *sample = unit.addBlock();
+    unit.emitBranch(wait);
+    unit.setCurrent(wait);
+    if (failed(unit.emitEventSuspend(clock, sample)))
       return failure();
     // The clock occurrence samples in Preponed; evaluation resumes in Observed.
     wait->getTerminator()->setAttr(
         "resume_region",
         sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion));
-    setCurrent(sample);
+    unit.setCurrent(sample);
     Value attemptEnabled = queryAttemptEnabledForCoverage();
     emitEvaluationCoverageHit(attemptEnabled);
     Value actionState = queryActionState();
@@ -9154,9 +9210,9 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     // The sampled truth of every atom is one letter of the property's word.
     SmallVector<Value> atoms;
     for (Operation *atom : automaton->atoms) {
-      FailureOr<Value> value = lowerExpression(atom);
+      FailureOr<Value> value = unit.lowerExpression(atom);
       FailureOr<Value> truth =
-          succeeded(value) ? truthValue(*value, getSemanticLocation(atom))
+          succeeded(value) ? unit.truthValue(*value, getSemanticLocation(atom))
                            : FailureOr<Value>(failure());
       if (failed(truth))
         return failure();
@@ -9193,24 +9249,24 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       Value count = load(automatonCounts[index]);
       Value live = arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::ne, count, zero);
-      Block *done = addBlock();
+      Block *done = unit.addBlock();
       DenseMap<int, Block *> nodeBlocks;
       std::function<Block *(int)> blockOf = [&](int node) -> Block * {
         if (Block *known = nodeBlocks.lookup(node))
           return known;
-        Block *block = addBlock();
+        Block *block = unit.addBlock();
         nodeBlocks[node] = block;
         const PropertyAutomaton::Node &decision = automaton->nodes[node];
         if (decision.atom >= 0) {
           Block *whenFalse = blockOf(decision.whenFalse);
           Block *whenTrue = blockOf(decision.whenTrue);
-          setCurrent(block);
+          unit.setCurrent(block);
           cf::CondBranchOp::create(builder, location, atoms[decision.atom],
                                    whenTrue, ValueRange{}, whenFalse,
                                    ValueRange{});
           return block;
         }
-        setCurrent(block);
+        unit.setCurrent(block);
         Value target =
             decision.whenFalse >= 0
                 ? automatonNextCounts[decision.whenFalse]
@@ -9223,10 +9279,10 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       };
       Block *entry = builder.getInsertionBlock();
       Block *root = blockOf(state.root);
-      setCurrent(entry);
+      unit.setCurrent(entry);
       cf::CondBranchOp::create(builder, location, live, root, ValueRange{}, done,
                                ValueRange{});
-      setCurrent(done);
+      unit.setCurrent(done);
     }
     for (auto [current, next] :
          llvm::zip_equal(automatonCounts, automatonNextCounts))
@@ -9254,16 +9310,16 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     store(atEndPass, automatonPassesAtEnd);
     store(atEndFail, automatonFailsAtEnd);
     if (wakeAbort) {
-      Block *notify = addBlock();
-      Block *continueClock = addBlock();
+      Block *notify = unit.addBlock();
+      Block *continueClock = unit.addBlock();
       cf::CondBranchOp::create(builder, location, wakeAbort, notify,
                                continueClock);
-      setCurrent(notify);
+      unit.setCurrent(notify);
       sim::SimEventTriggerOp::create(builder, location, abortActivation,
                                      Value{}, builder.getBoolAttr(false),
                                      schedule::EventSiteAttr{}, UnitAttr{});
-      emitBranch(continueClock);
-      setCurrent(continueClock);
+      unit.emitBranch(continueClock);
+      unit.setCurrent(continueClock);
     }
 
     // Each attempt that finished on this letter reports once (16.14.1), and a
@@ -9273,24 +9329,24 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
           arith::ConstantOp::create(builder, location, builder.getI1Type(),
                                     builder.getBoolAttr(true)),
           actionState, passed, vacuous);
-      Block *loop = addBlock();
-      Block *report = addBlock();
-      Block *after = addBlock();
+      Block *loop = unit.addBlock();
+      Block *report = unit.addBlock();
+      Block *after = unit.addBlock();
       cf::CondBranchOp::create(builder, location, permitted, loop, ValueRange{},
                                after, ValueRange{});
-      setCurrent(loop);
+      unit.setCurrent(loop);
       Value remaining = load(counter);
       cf::CondBranchOp::create(
           builder, location,
           arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
                                 remaining, zero),
           report, ValueRange{}, after, ValueRange{});
-      setCurrent(report);
+      unit.setCurrent(report);
       scheduleResult(passed);
       store(arith::SubIOp::create(builder, location, remaining, integer(1)),
             counter);
       cf::BranchOp::create(builder, location, loop);
-      setCurrent(after);
+      unit.setCurrent(after);
     };
     reportAll(passes, true, false);
     reportAll(vacuousPasses, true, true);
@@ -9345,8 +9401,8 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     Value preponedEvent = createPreponedSnapshotEvent(
         builder, getSemanticLocation(abortCondition), context);
     FailureOr<Value> observer =
-        bindObserver(abortCondition, preponedEvent,
-                     /*includeStaticDependencies=*/false);
+        unit.bindObserver(abortCondition, preponedEvent,
+                          /*includeStaticDependencies=*/false);
     if (failed(observer))
       return emitError(getSemanticLocation(abortCondition))
                  << "asynchronous property abort expression has no observer; "
@@ -9658,16 +9714,16 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                                              sequenceCompletionSource)))
       return failure();
 
-    Block *wait = addBlock();
-    Block *sample = addBlock();
-    emitBranch(wait);
-    setCurrent(wait);
-    if (failed(emitEventSuspend(clock, sample)))
+    Block *wait = unit.addBlock();
+    Block *sample = unit.addBlock();
+    unit.emitBranch(wait);
+    unit.setCurrent(wait);
+    if (failed(unit.emitEventSuspend(clock, sample)))
       return failure();
     wait->getTerminator()->setAttr(
         "resume_region",
         sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion));
-    setCurrent(sample);
+    unit.setCurrent(sample);
     Value attemptEnabled = queryAttemptEnabledForCoverage();
     emitEvaluationCoverageHit(attemptEnabled);
 
@@ -9714,11 +9770,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
             return found->second;
           }
         }
-        FailureOr<Value> value = lowerExpression(predicate);
+        FailureOr<Value> value = unit.lowerExpression(predicate);
         if (failed(value))
           return failure();
         FailureOr<Value> truth =
-            truthValue(*value, getSemanticLocation(predicate));
+            unit.truthValue(*value, getSemanticLocation(predicate));
         if (failed(truth))
           return failure();
         predicateCache[predicate] = *truth;
@@ -9962,16 +10018,16 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
             /*passed=*/!persistentUnary.eventually, spelling, property)))
       return failure();
 
-    Block *wait = addBlock();
-    Block *sample = addBlock();
-    emitBranch(wait);
-    setCurrent(wait);
-    if (failed(emitEventSuspend(clock, sample)))
+    Block *wait = unit.addBlock();
+    Block *sample = unit.addBlock();
+    unit.emitBranch(wait);
+    unit.setCurrent(wait);
+    if (failed(unit.emitEventSuspend(clock, sample)))
       return failure();
     wait->getTerminator()->setAttr(
         "resume_region",
         sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion));
-    setCurrent(sample);
+    unit.setCurrent(sample);
     Value attemptEnabled = queryAttemptEnabledForCoverage();
     emitEvaluationCoverageHit(attemptEnabled);
 
@@ -10011,11 +10067,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
           return found->second;
         }
       }
-      FailureOr<Value> value = lowerExpression(predicate);
+      FailureOr<Value> value = unit.lowerExpression(predicate);
       if (failed(value))
         return failure();
       FailureOr<Value> result =
-          truthValue(*value, getSemanticLocation(predicate));
+          unit.truthValue(*value, getSemanticLocation(predicate));
       if (failed(result))
         return failure();
       predicateCache[predicate] = *result;
@@ -10169,16 +10225,16 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
             /*passed=*/!persistentUntil.strong,
             persistentUntil.strong ? "until_strong" : "until_weak", property)))
       return failure();
-    Block *wait = addBlock();
-    Block *sample = addBlock();
-    emitBranch(wait);
-    setCurrent(wait);
-    if (failed(emitEventSuspend(clock, sample)))
+    Block *wait = unit.addBlock();
+    Block *sample = unit.addBlock();
+    unit.emitBranch(wait);
+    unit.setCurrent(wait);
+    if (failed(unit.emitEventSuspend(clock, sample)))
       return failure();
     wait->getTerminator()->setAttr(
         "resume_region",
         sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion));
-    setCurrent(sample);
+    unit.setCurrent(sample);
     Value attemptEnabled = queryAttemptEnabledForCoverage();
     emitEvaluationCoverageHit(attemptEnabled);
 
@@ -10217,11 +10273,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
             return found->second;
           }
         }
-        FailureOr<Value> value = lowerExpression(predicate);
+        FailureOr<Value> value = unit.lowerExpression(predicate);
         if (failed(value))
           return failure();
         FailureOr<Value> truth =
-            truthValue(*value, getSemanticLocation(predicate));
+            unit.truthValue(*value, getSemanticLocation(predicate));
         if (failed(truth))
           return failure();
         predicateCache[predicate] = *truth;
@@ -10502,16 +10558,16 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                                              sequenceCompletionSource)))
       return failure();
 
-    Block *wait = addBlock();
-    Block *sample = addBlock();
-    emitBranch(wait);
-    setCurrent(wait);
-    if (failed(emitEventSuspend(clock, sample)))
+    Block *wait = unit.addBlock();
+    Block *sample = unit.addBlock();
+    unit.emitBranch(wait);
+    unit.setCurrent(wait);
+    if (failed(unit.emitEventSuspend(clock, sample)))
       return failure();
     wait->getTerminator()->setAttr(
         "resume_region",
         sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion));
-    setCurrent(sample);
+    unit.setCurrent(sample);
     Value attemptEnabled = queryAttemptEnabledForCoverage();
     emitEvaluationCoverageHit(attemptEnabled);
 
@@ -10556,11 +10612,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
           return found->second;
         }
       }
-      FailureOr<Value> value = lowerExpression(predicate);
+      FailureOr<Value> value = unit.lowerExpression(predicate);
       if (failed(value))
         return failure();
       FailureOr<Value> truth =
-          truthValue(*value, getSemanticLocation(predicate));
+          unit.truthValue(*value, getSemanticLocation(predicate));
       if (failed(truth))
         return failure();
       predicateCache[predicate] = *truth;
@@ -10606,7 +10662,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         return failure();
       Value value = predicateValueCache.lookup(predicate);
       FailureOr<Value> scalar =
-          toPackedScalar(value, getSemanticLocation(predicate));
+          unit.toPackedScalar(value, getSemanticLocation(predicate));
       if (failed(scalar))
         return failure();
       if (auto logic = dyn_cast<sim::LogicType>((*scalar).getType())) {
@@ -11205,12 +11261,13 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       if (!local.initializer)
         continue;
       bindLocals(result);
-      FailureOr<Value> initialized = lowerExpression(local.initializer);
+      FailureOr<Value> initialized = unit.lowerExpression(local.initializer);
       if (failed(initialized))
         return failure();
       FailureOr<Value> converted =
-          convert(*initialized, local.type, isSignedNode(local.initializer),
-                  getSemanticLocation(local.initializer));
+          unit.convert(*initialized, local.type,
+                       UnitLowering::isSignedNode(local.initializer),
+                       getSemanticLocation(local.initializer));
       if (failed(converted))
         return failure();
       result[index] = *converted;
@@ -11248,9 +11305,9 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         // permit increment/decrement match items. The operand's new value
         // belongs to this attempt, including for the postfix form.
         unsigned index = found->second;
-        FailureOr<Value> updated =
-            incrementOrDecrement(localValues[index], locals[index].type,
-                                 increment, isSignedNode(destination), at);
+        FailureOr<Value> updated = unit.incrementOrDecrement(
+            localValues[index], locals[index].type, increment,
+            UnitLowering::isSignedNode(destination), at);
         if (failed(updated))
           return failure();
         localValues[index] = *updated;
@@ -11297,13 +11354,14 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                       "variable",
                failure();
       bindLocals(localValues);
-      FailureOr<Value> rhs = lowerExpression(operands.back());
+      FailureOr<Value> rhs = unit.lowerExpression(operands.back());
       if (failed(rhs))
         return failure();
       unsigned index = found->second;
-      FailureOr<Value> converted =
-          convert(*rhs, locals[index].type, isSignedNode(operands.back()),
-                  getSemanticLocation(item), isSignedNode(operands.front()));
+      FailureOr<Value> converted = unit.convert(
+          *rhs, locals[index].type, UnitLowering::isSignedNode(operands.back()),
+          getSemanticLocation(item),
+          UnitLowering::isSignedNode(operands.front()));
       if (failed(converted))
         return failure();
       localValues[index] = *converted;
@@ -11394,10 +11452,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                      << "virtual multi-clock event has no frozen receiver, "
                         "clock, and iff inventory",
                  failure();
-        FailureOr<Value> receiver = lowerExpression(accessChildren.front());
+        FailureOr<Value> receiver =
+            unit.lowerExpression(accessChildren.front());
         if (failed(receiver))
           return failure();
-        handle = lowerVirtualInterfaceClock(access, *receiver);
+        handle = unit.lowerVirtualInterfaceClock(access, *receiver);
         if (declaredClockingIff)
           postCondition = accessChildren[2];
       } else if (declaredClockingIff) {
@@ -11410,9 +11469,9 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                  failure();
         handleExpression = clockingChildren.front();
         postCondition = clockingChildren.back();
-        handle = lowerExpression(handleExpression, true);
+        handle = unit.lowerExpression(handleExpression, true);
       } else {
-        handle = lowerExpression(primaryExpression, true);
+        handle = unit.lowerExpression(primaryExpression, true);
       }
       if (failed(handle))
         return failure();
@@ -11447,12 +11506,12 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         continue;
       }
       if (!isAddressableExpression(children.back()) ||
-          !hasWatchableSignalHandle(children.back())) {
+          !unit.hasWatchableSignalHandle(children.back())) {
         conditionIndices.push_back(-1);
         postConditions.push_back(children.back());
         continue;
       }
-      FailureOr<Value> condition = lowerExpression(children.back(), true);
+      FailureOr<Value> condition = unit.lowerExpression(children.back(), true);
       if (failed(condition))
         return failure();
       if (isa<sim::RefType, sim::NetType, sim::DriverType>(
@@ -11548,11 +11607,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
             sequenceCompletionSource ? sequenceCompletionSource : property)))
       return failure();
 
-    Block *wait = addBlock();
-    Block *drain = addBlock();
-    Block *process = addBlock();
-    emitBranch(wait);
-    setCurrent(wait);
+    Block *wait = unit.addBlock();
+    Block *drain = unit.addBlock();
+    Block *process = unit.addBlock();
+    unit.emitBranch(wait);
+    unit.setCurrent(wait);
     SmallVector<Value> waitValues(clockHandles.begin(), clockHandles.end());
     llvm::append_range(waitValues, conditionHandles);
     sim::SimSuspendClockSetOp::create(
@@ -11566,7 +11625,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                                   sim::EventRegion::Observed),
         drain);
 
-    setCurrent(drain);
+    unit.setCurrent(drain);
     Value context = function.getBody().front().getArgument(0);
     Value cohort = sim::SimClockOccurrenceConsumeOp::create(
         builder, location, builder.getI64Type(), context,
@@ -11576,7 +11635,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     cf::CondBranchOp::create(builder, location, hasCohort, process,
                              ValueRange{}, wait, ValueRange{});
 
-    setCurrent(process);
+    unit.setCurrent(process);
     // IEEE 1800-2023 20.11 (LRM 42096–42104) kills all live attempts.
     // Clear every clock destination's pending tokens before this cohort
     // consumes them, even if $asserton ran after the kill.
@@ -11602,14 +11661,14 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       Operation *savedSampledClock = activeSampledClock;
       sampleAssertionValues = true;
       activeSampledClock = clocks[index];
-      FailureOr<Value> value = lowerExpression(condition);
+      FailureOr<Value> value = unit.lowerExpression(condition);
       if (failed(value)) {
         sampleAssertionValues = savedSampleAssertionValues;
         activeSampledClock = savedSampledClock;
         return failure();
       }
       FailureOr<Value> truth =
-          truthValue(*value, getSemanticLocation(condition));
+          unit.truthValue(*value, getSemanticLocation(condition));
       sampleAssertionValues = savedSampleAssertionValues;
       activeSampledClock = savedSampledClock;
       if (failed(truth))
@@ -11655,26 +11714,26 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       };
       auto runFrom = [&](size_t first,
                          SmallVector<Value> payload) -> LogicalResult {
-        Block *end = addBlock();
+        Block *end = unit.addBlock();
         for (size_t index = first; index != multiClockSequence.stages.size();
              ++index) {
           const MultiClockSequenceStage &stage =
               multiClockSequence.stages[index];
           if (index != first && stage.delay != 0) {
             if (stage.delay == MultiClockSequenceStage::kAtOrAfterTick) {
-              Block *defer = addBlock();
-              Block *current = addBlock();
+              Block *defer = unit.addBlock();
+              Block *current = unit.addBlock();
               cf::CondBranchOp::create(builder, location, present[index],
                                        current, ValueRange{}, defer,
                                        ValueRange{});
-              setCurrent(defer);
+              unit.setCurrent(defer);
               queuePayload(index, payload);
-              emitBranch(end);
-              setCurrent(current);
+              unit.emitBranch(end);
+              unit.setCurrent(current);
             } else {
               queuePayload(index, payload);
-              emitBranch(end);
-              setCurrent(end);
+              unit.emitBranch(end);
+              unit.setCurrent(end);
               return success();
             }
           }
@@ -11684,27 +11743,27 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
           bindLocals(payload);
           Value matches = present[index];
           for (Operation *predicate : stage.predicates) {
-            FailureOr<Value> value = lowerExpression(predicate);
+            FailureOr<Value> value = unit.lowerExpression(predicate);
             if (failed(value))
               return failure();
             FailureOr<Value> truth =
-                truthValue(*value, getSemanticLocation(predicate));
+                unit.truthValue(*value, getSemanticLocation(predicate));
             if (failed(truth))
               return failure();
             matches = arith::AndIOp::create(builder, location, matches, *truth);
           }
-          Block *matched = addBlock();
-          Block *missed = addBlock();
+          Block *matched = unit.addBlock();
+          Block *missed = unit.addBlock();
           cf::CondBranchOp::create(builder, location, matches, matched,
                                    ValueRange{}, missed, ValueRange{});
-          setCurrent(missed);
+          unit.setCurrent(missed);
           Value result = stage.antecedent ? localSuccess : localFailure;
           Value count =
               sim::SimRefLoadOp::create(builder, location, stateType, result);
           increment(count, one);
           sim::SimRefStoreOp::create(builder, location, count, result);
-          emitBranch(end);
-          setCurrent(matched);
+          unit.emitBranch(end);
+          unit.setCurrent(matched);
           FailureOr<SmallVector<Value>> updated =
               applyMatchItems(stage.matchItems, std::move(payload));
           if (failed(updated))
@@ -11716,16 +11775,16 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         sim::SimRefStoreOp::create(
             builder, location,
             arith::AddIOp::create(builder, location, count, one), localSuccess);
-        emitBranch(end);
-        setCurrent(end);
+        unit.emitBranch(end);
+        unit.setCurrent(end);
         return success();
       };
       for (size_t index = multiClockSequence.stages.size(); index-- > 0;) {
         if (!tokenStorages[index])
           continue;
-        Block *drainPayloads = addBlock();
-        Block *evaluate = addBlock();
-        Block *after = addBlock();
+        Block *drainPayloads = unit.addBlock();
+        Block *evaluate = unit.addBlock();
+        Block *after = unit.addBlock();
         drainPayloads->addArgument(stateType, location);
         Value count = sim::SimRefLoadOp::create(builder, location, stateType,
                                                 tokenStorages[index]);
@@ -11733,13 +11792,13 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                                                present[index], count, zero);
         cf::BranchOp::create(builder, location, drainPayloads,
                              ValueRange{amount});
-        setCurrent(drainPayloads);
+        unit.setCurrent(drainPayloads);
         Value left = drainPayloads->getArgument(0);
         Value pending = arith::CmpIOp::create(
             builder, location, arith::CmpIPredicate::ne, left, zero);
         cf::CondBranchOp::create(builder, location, pending, evaluate,
                                  ValueRange{}, after, ValueRange{});
-        setCurrent(evaluate);
+        unit.setCurrent(evaluate);
         Value next = arith::SubIOp::create(builder, location, left, one);
         sim::SimRefStoreOp::create(builder, location, next,
                                    tokenStorages[index]);
@@ -11752,16 +11811,16 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
           return failure();
         cf::BranchOp::create(builder, location, drainPayloads,
                              ValueRange{next});
-        setCurrent(after);
+        unit.setCurrent(after);
       }
       Value enabled = bitPresent(sourceClockIndex);
       if (Value control = queryAttemptEnabled())
         enabled = arith::AndIOp::create(builder, location, enabled, control);
-      Block *launch = addBlock();
-      Block *report = addBlock();
+      Block *launch = unit.addBlock();
+      Block *report = unit.addBlock();
       cf::CondBranchOp::create(builder, location, enabled, launch, ValueRange{},
                                report, ValueRange{});
-      setCurrent(launch);
+      unit.setCurrent(launch);
       FailureOr<SmallVector<Value>> payload = initializeLocals();
       if (failed(payload))
         return failure();
@@ -11769,9 +11828,9 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         queuePayload(0, *payload);
       else if (failed(runFrom(0, std::move(*payload))))
         return failure();
-      emitBranch(report);
+      unit.emitBranch(report);
 
-      setCurrent(report);
+      unit.setCurrent(report);
       scheduleCount(
           sim::SimRefLoadOp::create(builder, location, stateType, localSuccess),
           true);
@@ -11791,14 +11850,14 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       Value matches = arith::ConstantOp::create(
           builder, location, builder.getI1Type(), builder.getBoolAttr(true));
       for (Operation *predicate : stage.predicates) {
-        FailureOr<Value> value = lowerExpression(predicate);
+        FailureOr<Value> value = unit.lowerExpression(predicate);
         if (failed(value)) {
           sampleAssertionValues = savedSampleAssertionValues;
           activeSampledClock = savedSampledClock;
           return failure();
         }
         FailureOr<Value> truth =
-            truthValue(*value, getSemanticLocation(predicate));
+            unit.truthValue(*value, getSemanticLocation(predicate));
         if (failed(truth)) {
           sampleAssertionValues = savedSampleAssertionValues;
           activeSampledClock = savedSampledClock;
@@ -12497,16 +12556,16 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     if (failed(outlineBranchingAntecedentEndOfSimulation()))
       return failure();
 
-    Block *wait = addBlock();
-    Block *sample = addBlock();
-    emitBranch(wait);
-    setCurrent(wait);
-    if (failed(emitEventSuspend(clock, sample)))
+    Block *wait = unit.addBlock();
+    Block *sample = unit.addBlock();
+    unit.emitBranch(wait);
+    unit.setCurrent(wait);
+    if (failed(unit.emitEventSuspend(clock, sample)))
       return failure();
     wait->getTerminator()->setAttr(
         "resume_region",
         sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion));
-    setCurrent(sample);
+    unit.setCurrent(sample);
     Value attemptEnabled = queryAttemptEnabledForCoverage();
     emitEvaluationCoverageHit(attemptEnabled);
 
@@ -12551,11 +12610,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         if (auto found = predicateCache.find(predicate);
             !localMonitor && found != predicateCache.end())
           return found->second;
-        FailureOr<Value> value = lowerExpression(predicate);
+        FailureOr<Value> value = unit.lowerExpression(predicate);
         if (failed(value))
           return failure();
         FailureOr<Value> truth =
-            truthValue(*value, getSemanticLocation(predicate));
+            unit.truthValue(*value, getSemanticLocation(predicate));
         if (failed(truth))
           return failure();
         if (!localMonitor)
@@ -12588,16 +12647,16 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
               !localMonitor && found != caseSelectorCache.end()) {
             selector = found->second;
           } else {
-            FailureOr<Value> lowered = lowerExpression(guard.selector);
+            FailureOr<Value> lowered = unit.lowerExpression(guard.selector);
             if (failed(lowered))
               return failure();
             selector = *lowered;
             if (!localMonitor)
               caseSelectorCache[guard.selector] = selector;
           }
-          FailureOr<Value> comparison =
-              lowerCaseLabel(selector, selector.getType(), guard.selector,
-                             guard.label, semantic::SVCaseCondition::Normal);
+          FailureOr<Value> comparison = unit.lowerCaseLabel(
+              selector, selector.getType(), guard.selector, guard.label,
+              semantic::SVCaseCondition::Normal);
           if (failed(comparison) || !comparison->getType().isInteger(1))
             return failure();
           matched = *comparison;
@@ -12616,19 +12675,19 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
             SmallVector<Value> input) -> FailureOr<SmallVector<Value>> {
       if (age.matchItems.empty())
         return input;
-      Block *update = addBlock();
-      Block *next = addBlock();
+      Block *update = unit.addBlock();
+      Block *next = unit.addBlock();
       for (const LocalState &local : locals)
         next->addArgument(local.type, location);
       cf::CondBranchOp::create(builder, location, matched, update, ValueRange{},
                                next, input);
-      setCurrent(update);
+      unit.setCurrent(update);
       FailureOr<SmallVector<Value>> output =
           applyMatchItems(age.matchItems, input);
       if (failed(output))
         return failure();
       cf::BranchOp::create(builder, location, next, *output);
-      setCurrent(next);
+      unit.setCurrent(next);
       return SmallVector<Value>(next->getArguments());
     };
     std::optional<Value> combinedConsequentTruth;
@@ -12662,14 +12721,14 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       bool reportedPassed = temporalNegation ? !passed : passed;
       condition = gateActionResult(condition, currentActionState,
                                    reportedPassed, vacuous);
-      Block *report = addBlock();
-      Block *continuation = addBlock();
+      Block *report = unit.addBlock();
+      Block *continuation = unit.addBlock();
       cf::CondBranchOp::create(builder, location, condition, report,
                                ValueRange{}, continuation, ValueRange{});
-      setCurrent(report);
+      unit.setCurrent(report);
       scheduleResult(passed);
-      emitBranch(continuation);
-      setCurrent(continuation);
+      unit.emitBranch(continuation);
+      unit.setCurrent(continuation);
     };
 
     SmallVector<Value> activeAny(antecedentHorizon, falseValue);
@@ -13275,16 +13334,16 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                                 : plainEndStrong)))
       return failure();
 
-    Block *wait = addBlock();
-    Block *sample = addBlock();
-    emitBranch(wait);
-    setCurrent(wait);
-    if (failed(emitEventSuspend(clock, sample)))
+    Block *wait = unit.addBlock();
+    Block *sample = unit.addBlock();
+    unit.emitBranch(wait);
+    unit.setCurrent(wait);
+    if (failed(unit.emitEventSuspend(clock, sample)))
       return failure();
     wait->getTerminator()->setAttr(
         "resume_region",
         sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion));
-    setCurrent(sample);
+    unit.setCurrent(sample);
     Value attemptEnabled = queryAttemptEnabledForCoverage();
     emitEvaluationCoverageHit(attemptEnabled);
 
@@ -13328,11 +13387,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
             found != predicateCache.end()) {
           truth = found->second;
         } else {
-          FailureOr<Value> value = lowerExpression(predicate);
+          FailureOr<Value> value = unit.lowerExpression(predicate);
           if (failed(value))
             return failure();
           FailureOr<Value> converted =
-              truthValue(*value, getSemanticLocation(predicate));
+              unit.truthValue(*value, getSemanticLocation(predicate));
           if (failed(converted))
             return failure();
           truth = *converted;
@@ -13366,15 +13425,16 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
               found != caseSelectorCache.end()) {
             selector = found->second;
           } else {
-            FailureOr<Value> loweredSelector = lowerExpression(guard.selector);
+            FailureOr<Value> loweredSelector =
+                unit.lowerExpression(guard.selector);
             if (failed(loweredSelector))
               return failure();
             selector = *loweredSelector;
             caseSelectorCache[guard.selector] = selector;
           }
-          FailureOr<Value> comparison =
-              lowerCaseLabel(selector, selector.getType(), guard.selector,
-                             guard.label, semantic::SVCaseCondition::Normal);
+          FailureOr<Value> comparison = unit.lowerCaseLabel(
+              selector, selector.getType(), guard.selector, guard.label,
+              semantic::SVCaseCondition::Normal);
           if (failed(comparison) || !(*comparison).getType().isInteger(1))
             return failure();
           matched = *comparison;
@@ -13586,14 +13646,14 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       bool reportedPassed = temporalNegation ? !passed : passed;
       condition = gateActionResult(condition, currentActionState,
                                    reportedPassed, vacuous);
-      Block *report = addBlock();
-      Block *continuation = addBlock();
+      Block *report = unit.addBlock();
+      Block *continuation = unit.addBlock();
       cf::CondBranchOp::create(builder, location, condition, report,
                                ValueRange{}, continuation, ValueRange{});
-      setCurrent(report);
+      unit.setCurrent(report);
       scheduleResult(passed);
-      emitBranch(continuation);
-      setCurrent(continuation);
+      unit.emitBranch(continuation);
+      unit.setCurrent(continuation);
     };
     if (perMatchCover) {
       sim::mark<sim::metadata::CoverSequencePerMatch>(function);
@@ -13702,10 +13762,10 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       Value result = arith::ConstantOp::create(
           builder, location, builder.getI1Type(), builder.getBoolAttr(true));
       auto evaluatePredicate = [&](Operation *predicate) -> FailureOr<Value> {
-        FailureOr<Value> value = lowerExpression(predicate);
+        FailureOr<Value> value = unit.lowerExpression(predicate);
         if (failed(value))
           return failure();
-        return truthValue(*value, getSemanticLocation(predicate));
+        return unit.truthValue(*value, getSemanticLocation(predicate));
       };
       for (Operation *predicate : age.predicates) {
         FailureOr<Value> truth = evaluatePredicate(predicate);
@@ -13740,14 +13800,14 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                                /*vacuous=*/false);
       if (!observable)
         return success();
-      Block *report = addBlock();
-      Block *continuation = addBlock();
+      Block *report = unit.addBlock();
+      Block *continuation = unit.addBlock();
       cf::CondBranchOp::create(builder, location, fails, report, ValueRange{},
                                continuation, ValueRange{});
-      setCurrent(report);
+      unit.setCurrent(report);
       scheduleResult(false);
-      emitBranch(continuation);
-      setCurrent(continuation);
+      unit.emitBranch(continuation);
+      unit.setCurrent(continuation);
       return success();
     };
     auto reportSuccess = [&] {
@@ -13760,14 +13820,14 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
           arith::ConstantOp::create(builder, location, builder.getI1Type(),
                                     builder.getBoolAttr(true)),
           localActionState, /*reportedPassed=*/true, /*vacuous=*/false);
-      Block *report = addBlock();
-      Block *continuation = addBlock();
+      Block *report = unit.addBlock();
+      Block *continuation = unit.addBlock();
       cf::CondBranchOp::create(builder, location, permitted, report,
                                ValueRange{}, continuation, ValueRange{});
-      setCurrent(report);
+      unit.setCurrent(report);
       scheduleResult(true);
-      emitBranch(continuation);
-      setCurrent(continuation);
+      unit.emitBranch(continuation);
+      unit.setCurrent(continuation);
     };
     auto reportAntecedentFailure = [&](Value enabled,
                                        Value matches) -> LogicalResult {
@@ -13786,27 +13846,27 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
                                /*vacuous=*/!followedBy);
       if (!observable)
         return success();
-      Block *report = addBlock();
-      Block *continuation = addBlock();
+      Block *report = unit.addBlock();
+      Block *continuation = unit.addBlock();
       cf::CondBranchOp::create(builder, location, fails, report, ValueRange{},
                                continuation, ValueRange{});
-      setCurrent(report);
+      unit.setCurrent(report);
       scheduleResult(!followedBy);
-      emitBranch(continuation);
-      setCurrent(continuation);
+      unit.emitBranch(continuation);
+      unit.setCurrent(continuation);
       return success();
     };
 
-    Block *wait = addBlock();
-    Block *sample = addBlock();
-    emitBranch(wait);
-    setCurrent(wait);
-    if (failed(emitEventSuspend(clock, sample)))
+    Block *wait = unit.addBlock();
+    Block *sample = unit.addBlock();
+    unit.emitBranch(wait);
+    unit.setCurrent(wait);
+    if (failed(unit.emitEventSuspend(clock, sample)))
       return failure();
     wait->getTerminator()->setAttr(
         "resume_region",
         sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion));
-    setCurrent(sample);
+    unit.setCurrent(sample);
     Value attemptEnabled = queryAttemptEnabledForCoverage();
     emitEvaluationCoverageHit(attemptEnabled);
     localActionState = queryActionState();
@@ -13852,12 +13912,12 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         return failure();
       Value matched =
           arith::AndIOp::create(builder, location, triggered, *first);
-      Block *firstMatched = addBlock();
-      Block *afterFirst = addBlock();
+      Block *firstMatched = unit.addBlock();
+      Block *afterFirst = unit.addBlock();
       afterFirst->addArgument(stateType, location);
       cf::CondBranchOp::create(builder, location, matched, firstMatched,
                                ValueRange{}, afterFirst, ValueRange{baseState});
-      setCurrent(firstMatched);
+      unit.setCurrent(firstMatched);
       FailureOr<SmallVector<Value>> updated =
           applyMatchItems(sequence.ages.front().matchItems, localValues);
       if (failed(updated))
@@ -13874,7 +13934,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       }
       cf::BranchOp::create(builder, location, afterFirst,
                            ValueRange{matchedState});
-      setCurrent(afterFirst);
+      unit.setCurrent(afterFirst);
       return afterFirst->getArgument(0);
     };
 
@@ -13894,11 +13954,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         return failure();
       Value advances =
           arith::AndIOp::create(builder, location, active, *matches);
-      Block *matched = addBlock();
-      Block *continued = addBlock();
+      Block *matched = unit.addBlock();
+      Block *continued = unit.addBlock();
       cf::CondBranchOp::create(builder, location, advances, matched,
                                ValueRange{}, continued, ValueRange{});
-      setCurrent(matched);
+      unit.setCurrent(matched);
       FailureOr<SmallVector<Value>> updated =
           applyMatchItems(sequence.ages[age].matchItems, ageLocals);
       if (failed(updated))
@@ -13907,8 +13967,8 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         reportSuccess();
       else
         storeLocals(age + 1, *updated);
-      emitBranch(continued);
-      setCurrent(continued);
+      unit.emitBranch(continued);
+      unit.setCurrent(continued);
       if (age + 1 != sequence.ages.size()) {
         Value nextMask = arith::ConstantOp::create(
             builder, location, stateType,
@@ -13945,13 +14005,13 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
             arith::AndIOp::create(builder, location, active, *matches);
         sim::mark<sim::metadata::ImplicationAntecedent>(
             advances.getDefiningOp());
-        Block *matched = addBlock();
-        Block *continued = addBlock();
+        Block *matched = unit.addBlock();
+        Block *continued = unit.addBlock();
         continued->addArgument(stateType, location);
         cf::CondBranchOp::create(builder, location, advances, matched,
                                  ValueRange{}, continued,
                                  ValueRange{nextState});
-        setCurrent(matched);
+        unit.setCurrent(matched);
         FailureOr<SmallVector<Value>> updated =
             applyMatchItems(antecedentSequence.ages[age].matchItems, ageLocals);
         if (failed(updated))
@@ -13974,19 +14034,19 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         }
         cf::BranchOp::create(builder, location, continued,
                              ValueRange{advancedState});
-        setCurrent(continued);
+        unit.setCurrent(continued);
         nextState = continued->getArgument(0);
       }
     }
 
-    Block *afterStart = addBlock();
+    Block *afterStart = unit.addBlock();
     afterStart->addArgument(stateType, location);
     ensureAttemptEnabled(attemptEnabled);
     if (attemptEnabled) {
-      Block *evaluateStart = addBlock();
+      Block *evaluateStart = unit.addBlock();
       cf::CondBranchOp::create(builder, location, attemptEnabled, evaluateStart,
                                ValueRange{}, afterStart, ValueRange{nextState});
-      setCurrent(evaluateStart);
+      unit.setCurrent(evaluateStart);
     }
 
     FailureOr<SmallVector<Value>> initialLocals = initializeLocals();
@@ -14004,10 +14064,10 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
         (implication && failed(reportAntecedentFailure(one, *starts))))
       return failure();
 
-    Block *startMatched = addBlock();
+    Block *startMatched = unit.addBlock();
     cf::CondBranchOp::create(builder, location, *starts, startMatched,
                              ValueRange{}, afterStart, ValueRange{nextState});
-    setCurrent(startMatched);
+    unit.setCurrent(startMatched);
     SmallVector<Value> startLocals = *initialLocals;
     if (implication) {
       FailureOr<SmallVector<Value>> updated = applyMatchItems(
@@ -14048,7 +14108,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     }
     cf::BranchOp::create(builder, location, afterStart,
                          ValueRange{startedState});
-    setCurrent(afterStart);
+    unit.setCurrent(afterStart);
     nextState = afterStart->getArgument(0);
     if (stateStorage)
       sim::SimRefStoreOp::create(builder, location, nextState, stateStorage);
@@ -14056,18 +14116,18 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     return success();
   }
 
-  Block *wait = addBlock();
-  Block *sample = addBlock();
-  emitBranch(wait);
-  setCurrent(wait);
-  if (failed(emitEventSuspend(clock, sample)))
+  Block *wait = unit.addBlock();
+  Block *sample = unit.addBlock();
+  unit.emitBranch(wait);
+  unit.setCurrent(wait);
+  if (failed(unit.emitEventSuspend(clock, sample)))
     return failure();
   // The clock occurrence samples in Preponed; bounded evaluation and monitor
   // bookkeeping resume in Observed.
   wait->getTerminator()->setAttr(
       "resume_region",
       sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion));
-  setCurrent(sample);
+  unit.setCurrent(sample);
   Value attemptEnabled = queryAttemptEnabledForCoverage();
   emitEvaluationCoverageHit(attemptEnabled);
   Value state = zero;
@@ -14190,17 +14250,17 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       condition = gateActionResult(condition, currentActionState,
                                    reportedPassed, vacuous);
     }
-    Block *report = addBlock();
-    Block *continuation = addBlock();
+    Block *report = unit.addBlock();
+    Block *continuation = unit.addBlock();
     cf::CondBranchOp::create(builder, location, condition, report, ValueRange{},
                              continuation, ValueRange{});
-    setCurrent(report);
+    unit.setCurrent(report);
     if (alreadyReported)
       scheduleReportedResult(passed);
     else
       scheduleResult(passed);
-    emitBranch(continuation);
-    setCurrent(continuation);
+    unit.emitBranch(continuation);
+    unit.setCurrent(continuation);
     return success();
   };
   auto evaluateAge = [&](const FixedSequenceAge &age) -> FailureOr<Value> {
@@ -14212,11 +14272,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
       if (found != predicateCache.end()) {
         truth = found->second;
       } else {
-        FailureOr<Value> value = lowerExpression(predicate);
+        FailureOr<Value> value = unit.lowerExpression(predicate);
         if (failed(value))
           return failure();
         FailureOr<Value> converted =
-            truthValue(*value, getSemanticLocation(predicate));
+            unit.truthValue(*value, getSemanticLocation(predicate));
         if (failed(converted))
           return failure();
         truth = *converted;
@@ -14247,22 +14307,22 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     // All four abort operators use the ordinary assertion-sampled value of
     // their Boolean condition. Async versus sync controls whether additional
     // time slots are observed, not the value domain at a property clock.
-    FailureOr<Value> condition = lowerExpression(abortCondition);
+    FailureOr<Value> condition = unit.lowerExpression(abortCondition);
     if (failed(condition))
       return failure();
     FailureOr<Value> sampled =
-        truthValue(*condition, getSemanticLocation(abortCondition));
+        unit.truthValue(*condition, getSemanticLocation(abortCondition));
     if (failed(sampled))
       return failure();
     Value aborts = *sampled;
     bool accepted =
         abort.getAction() == semantic::SVAssertionAbortAction::Accept;
     bool reportedPassed = temporalNegationOutsideAbort ? !accepted : accepted;
-    Block *aborted = addBlock();
-    Block *evaluate = addBlock();
+    Block *aborted = unit.addBlock();
+    Block *evaluate = unit.addBlock();
     cf::CondBranchOp::create(builder, location, aborts, aborted, ValueRange{},
                              evaluate, ValueRange{});
-    setCurrent(aborted);
+    unit.setCurrent(aborted);
     // Every live state bit represents one independent property attempt. Abort
     // each exactly once, then include the attempt that starts on this clock.
     // The abort result is vacuous and an enclosing temporal negation flips
@@ -14295,7 +14355,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     if (stateStorage)
       sim::SimRefStoreOp::create(builder, location, zero, stateStorage);
     cf::BranchOp::create(builder, location, wait);
-    setCurrent(evaluate);
+    unit.setCurrent(evaluate);
   }
 
   Value nextState = zero;
@@ -14489,6 +14549,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
   }
   cf::BranchOp::create(builder, location, wait);
   return success();
+}
+
+LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
+    semantic::SVConcurrentAssertionStatementOp op, bool useAutomaton) {
+  return ConcurrentAssertionLowering(*this, op, useAutomaton).run();
 }
 
 } // namespace talos::simlowering
