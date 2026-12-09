@@ -4257,7 +4257,115 @@ private:
       resolvedCrossEdgeRows;
   uint32_t crossCountBase;
   uint32_t crossEdgeBase;
+
+  // Lookups, effective options and pending-set packing that several sections
+  // use.
+  template <typename Index> static auto lookup(const Index &index, uint64_t id);
+  const talos_rt_functional_value_v1 *expressionValue(uint64_t id) const;
+  const talos::coverage::FunctionalExpression *
+  expressionSchema(uint64_t id) const;
+  std::optional<double>
+  decodeRealBound(const talos_rt_functional_value_v1 &value,
+                  uint64_t expressionID, bool &hasUnknown) const;
+  uint64_t effectiveAtLeast(uint64_t item) const;
+  uint64_t effectiveAutoBinMax(uint64_t item) const;
+  bool effectiveCrossRetainAutoBins(uint64_t item) const;
+  double effectiveRealInterval(uint64_t item) const;
+  static PendingSet packPendingSet(const PendingSet &base,
+                                   const std::vector<PendingAtom> &atoms,
+                                   uint64_t setID, uint64_t binID,
+                                   uint32_t expansionOrdinal);
 };
+
+template <typename Index>
+auto FunctionalTypeResolver::lookup(const Index &index, uint64_t id) {
+  auto entry = index.find(id);
+  return entry == index.end() ? nullptr : entry->second;
+}
+
+const talos_rt_functional_value_v1 *
+FunctionalTypeResolver::expressionValue(uint64_t id) const {
+  auto entry = expressionValues.find(id);
+  return entry == expressionValues.end() ? nullptr : entry->second;
+}
+
+const talos::coverage::FunctionalExpression *
+FunctionalTypeResolver::expressionSchema(uint64_t id) const {
+  auto entry = expressionSchemas.find(id);
+  return entry == expressionSchemas.end() ? nullptr : entry->second;
+}
+
+std::optional<double> FunctionalTypeResolver::decodeRealBound(
+    const talos_rt_functional_value_v1 &value, uint64_t expressionID,
+    bool &hasUnknown) const {
+  using namespace talos::coverage;
+  if (isFunctionalRealValueKind(value.kind))
+    return functionalRealValue(value);
+  const auto *expression = expressionSchema(expressionID);
+  FunctionalInteger integer;
+  bool unknown = false;
+  if (!expression ||
+      expression->resultKind != FunctionalExpressionResultKind::Integral ||
+      !decodeFunctionalInteger(value, expression->signedness, integer, unknown))
+    return std::nullopt;
+  hasUnknown |= unknown;
+  long double magnitude = floatingFunctionalMagnitude(integer.magnitude);
+  return static_cast<double>(integer.negative ? -magnitude : magnitude);
+}
+
+uint64_t FunctionalTypeResolver::effectiveAtLeast(uint64_t item) const {
+  auto found = itemAtLeast.find(item);
+  if (found != itemAtLeast.end())
+    return found->second;
+  return groupAtLeast.value_or(1);
+}
+
+uint64_t FunctionalTypeResolver::effectiveAutoBinMax(uint64_t item) const {
+  auto found = itemAutoBinMax.find(item);
+  if (found != itemAutoBinMax.end())
+    return found->second;
+  return groupAutoBinMax.value_or(64);
+}
+
+bool FunctionalTypeResolver::effectiveCrossRetainAutoBins(uint64_t item) const {
+  auto found = itemCrossRetainAutoBins.find(item);
+  if (found != itemCrossRetainAutoBins.end())
+    return found->second;
+  return groupCrossRetainAutoBins.value_or(true);
+}
+
+double FunctionalTypeResolver::effectiveRealInterval(uint64_t item) const {
+  auto found = itemRealInterval.find(item);
+  return found == itemRealInterval.end() ? groupRealInterval : found->second;
+}
+
+FunctionalTypeResolver::PendingSet FunctionalTypeResolver::packPendingSet(
+    const PendingSet &base, const std::vector<PendingAtom> &atoms,
+    uint64_t setID, uint64_t binID, uint32_t expansionOrdinal) {
+  PendingSet result;
+  result.set = base.set;
+  result.set.id = setID;
+  result.set.ownerBin = binID;
+  result.set.ownerOrdinal = expansionOrdinal;
+  result.set.firstAtom = 0;
+  result.set.atomCount = static_cast<uint32_t>(atoms.size());
+  for (uint32_t atomOrdinal = 0; atomOrdinal != atoms.size(); ++atomOrdinal) {
+    PendingAtom unpacked = atoms[atomOrdinal];
+    unpacked.atom.valueSet = setID;
+    unpacked.atom.ordinal = atomOrdinal;
+    unpacked.atom.firstLimb = static_cast<uint32_t>(result.limbs.size());
+    for (uint32_t limbOrdinal = 0; limbOrdinal != unpacked.limbs.size();
+         ++limbOrdinal) {
+      unpacked.limbs[limbOrdinal].valueSet = setID;
+      unpacked.limbs[limbOrdinal].atomOrdinal = atomOrdinal;
+      unpacked.limbs[limbOrdinal].ordinal = limbOrdinal;
+    }
+    result.atoms.push_back(unpacked.atom);
+    result.limbs.insert(result.limbs.end(), unpacked.limbs.begin(),
+                        unpacked.limbs.end());
+  }
+  return result;
+}
 
 talos_rt_status FunctionalTypeResolver::run() {
   using namespace talos::coverage;
@@ -4330,36 +4438,6 @@ talos_rt_status FunctionalTypeResolver::run() {
           bin->kind == FunctionalBinKind::Transition) &&
          !(bin->flags & (FunctionalBinIgnore | FunctionalBinIllegal))))
       suppressAutomaticBins.insert(bin->item);
-  auto lookup = [](const auto &index, uint64_t id) {
-    auto entry = index.find(id);
-    return entry == index.end() ? nullptr : entry->second;
-  };
-  auto expressionValue =
-      [&](uint64_t id) -> const talos_rt_functional_value_v1 * {
-    auto entry = expressionValues.find(id);
-    return entry == expressionValues.end() ? nullptr : entry->second;
-  };
-  auto expressionSchema = [&](uint64_t id) -> const FunctionalExpression * {
-    auto entry = expressionSchemas.find(id);
-    return entry == expressionSchemas.end() ? nullptr : entry->second;
-  };
-  auto decodeRealBound = [&](const talos_rt_functional_value_v1 &value,
-                             uint64_t expressionID,
-                             bool &hasUnknown) -> std::optional<double> {
-    if (isFunctionalRealValueKind(value.kind))
-      return functionalRealValue(value);
-    const auto *expression = expressionSchema(expressionID);
-    FunctionalInteger integer;
-    bool unknown = false;
-    if (!expression ||
-        expression->resultKind != FunctionalExpressionResultKind::Integral ||
-        !decodeFunctionalInteger(value, expression->signedness, integer,
-                                 unknown))
-      return std::nullopt;
-    hasUnknown |= unknown;
-    long double magnitude = floatingFunctionalMagnitude(integer.magnitude);
-    return static_cast<double>(integer.negative ? -magnitude : magnitude);
-  };
   std::optional<size_t> distributeFirstRow;
   for (const FunctionalOptionPlan &plan : schema.functionalOptionPlans) {
     const bool group =
@@ -4600,28 +4678,6 @@ talos_rt_status FunctionalTypeResolver::run() {
          0,
          groupDistributeFirst,
          {}});
-  auto effectiveAtLeast = [&](uint64_t item) {
-    auto found = itemAtLeast.find(item);
-    if (found != itemAtLeast.end())
-      return found->second;
-    return groupAtLeast.value_or(1);
-  };
-  auto effectiveAutoBinMax = [&](uint64_t item) {
-    auto found = itemAutoBinMax.find(item);
-    if (found != itemAutoBinMax.end())
-      return found->second;
-    return groupAutoBinMax.value_or(64);
-  };
-  auto effectiveCrossRetainAutoBins = [&](uint64_t item) {
-    auto found = itemCrossRetainAutoBins.find(item);
-    if (found != itemCrossRetainAutoBins.end())
-      return found->second;
-    return groupCrossRetainAutoBins.value_or(true);
-  };
-  auto effectiveRealInterval = [&](uint64_t item) {
-    auto found = itemRealInterval.find(item);
-    return found == itemRealInterval.end() ? groupRealInterval : found->second;
-  };
   auto unpackPendingAtoms = [](const PendingSet &pending) {
     std::vector<PendingAtom> result;
     result.reserve(pending.atoms.size());
@@ -4633,34 +4689,6 @@ talos_rt_status FunctionalTypeResolver::run() {
           unpacked.limbs.end(), pending.limbs.begin() + atom.firstLimb,
           pending.limbs.begin() + atom.firstLimb + atom.limbCount);
       result.push_back(std::move(unpacked));
-    }
-    return result;
-  };
-  auto packPendingSet = [](const PendingSet &base,
-                           const std::vector<PendingAtom> &atoms,
-                           uint64_t setID, uint64_t binID,
-                           uint32_t expansionOrdinal) {
-    PendingSet result;
-    result.set = base.set;
-    result.set.id = setID;
-    result.set.ownerBin = binID;
-    result.set.ownerOrdinal = expansionOrdinal;
-    result.set.firstAtom = 0;
-    result.set.atomCount = static_cast<uint32_t>(atoms.size());
-    for (uint32_t atomOrdinal = 0; atomOrdinal != atoms.size(); ++atomOrdinal) {
-      PendingAtom unpacked = atoms[atomOrdinal];
-      unpacked.atom.valueSet = setID;
-      unpacked.atom.ordinal = atomOrdinal;
-      unpacked.atom.firstLimb = static_cast<uint32_t>(result.limbs.size());
-      for (uint32_t limbOrdinal = 0; limbOrdinal != unpacked.limbs.size();
-           ++limbOrdinal) {
-        unpacked.limbs[limbOrdinal].valueSet = setID;
-        unpacked.limbs[limbOrdinal].atomOrdinal = atomOrdinal;
-        unpacked.limbs[limbOrdinal].ordinal = limbOrdinal;
-      }
-      result.atoms.push_back(unpacked.atom);
-      result.limbs.insert(result.limbs.end(), unpacked.limbs.begin(),
-                          unpacked.limbs.end());
     }
     return result;
   };
