@@ -140,8 +140,9 @@ constexpr bool relationSourcePackingIsStable() {
 }
 static_assert(relationSourcePackingIsStable());
 
-/// The state of serializing one design's reflection database:
-/// serializeDesignDatabase's parameters; run() is its body.
+/// Serializes one design's reflection database: run() calls the phases in
+/// order. The members are serializeDesignDatabase's parameters and the state
+/// the phases share.
 class DesignDatabaseSerializer {
 public:
   DesignDatabaseSerializer(
@@ -153,10 +154,73 @@ public:
         storageOffsets(storageOffsets), netOffsets(netOffsets),
         driverOffsets(driverOffsets) {}
 
-  /// The database image.
+  /// The database image, or an empty image on failure.
   SmallVector<uint8_t> run();
 
 private:
+  // The phases of run(), in the order it calls them.
+
+  /// Collects the design's declaration operations by kind and by symbol, with
+  /// the port sources and connections.
+  LogicalResult collectDeclarations();
+  /// Builds the scope, object, static object and statement records, with their
+  /// static inventory IDs and forwarded waveform sources.
+  LogicalResult collectRecords();
+  /// Adds the call and local records, resolves display paths and static lookup
+  /// names, sorts the record tables and checks the scope tree.
+  LogicalResult finalizeObjectTable();
+  /// Indexes the records by ID and by declaration, and builds the definition
+  /// tables and the thread origin bindings.
+  LogicalResult indexRecordsAndDefinitions();
+  /// Resolves the image object references of anchors, types, class members and
+  /// aliases, and builds the call-site, frame-local, code-unit, event and
+  /// terminal driver bindings.
+  LogicalResult resolveObjectRefs();
+  /// Builds the storage, net and port references and the definition member
+  /// instance relations.
+  LogicalResult bindDefinitionMembers();
+  /// Adds the automatic relations of ports, the physical child chain and
+  /// statement scopes.
+  LogicalResult addAutomaticRelations();
+  /// Adds the relations of automatic and static procedural variables in source
+  /// order.
+  LogicalResult orderProceduralVariables();
+  /// Adds the lexical ownership, typespec, enum, modport and class inheritance
+  /// relations.
+  LogicalResult addLexicalAndTypeRelations();
+  /// Binds class members, class call dispatch and interface callables.
+  LogicalResult bindClassMembersAndDispatch();
+  /// Adds the statement, initializer, call-site and foreach relations.
+  LogicalResult addStatementRelations();
+  /// Adds the design's general relations, sorts the relation table and builds
+  /// the relation index.
+  LogicalResult resolveGeneralRelations();
+  /// Interns the physical type of every object.
+  LogicalResult internPhysicalTypes();
+  /// Interns the semantic types of anchors, typespecs and objects, and the
+  /// class type bindings.
+  LogicalResult internSemanticTypes();
+  /// Builds the value element and box type bindings that pair source semantics
+  /// with storage.
+  LogicalResult buildValueLayouts();
+  /// Freezes immutable object values and builds the expression tables.
+  LogicalResult freezeValuesAndBuildExpressions();
+  /// Collects the fixed properties and the resolved-net and net-delay runs.
+  LogicalResult collectFixedProperties();
+  /// Interns the strings and lays out the image's tables.
+  LogicalResult planImageLayout();
+  /// Writes the scope, object, static object, type, statement, statement site
+  /// and relation tables.
+  LogicalResult writeObjectTables();
+  /// Writes the semantic directory with the coverage scopes, the semantic type
+  /// and interface tables, and the binding tables.
+  void writeSemanticAndBindingTables();
+  /// Writes the definition, terminal driver, expression, frozen value,
+  /// relation index, fixed property and net run tables.
+  void writeDefinitionExpressionAndPropertyTables();
+  /// Appends the string table and the name index, and writes the header.
+  LogicalResult writeStringsIndexAndHeader();
+
   sim::SimDesignOp design;
   uint32_t profile;
   bool includeStatements;
@@ -897,6 +961,786 @@ bool DesignDatabaseSerializer::isReflectableType(Type type) {
   });
 }
 
+LogicalResult DesignDatabaseSerializer::collectDeclarations() {
+  for (Operation &operation : design.getBody().front()) {
+    if (auto expression = dyn_cast<sim::SimVPIExpressionDeclOp>(operation)) {
+      if (includeStatements)
+        expressionsBySymbol[expression.getSymName()] = expression;
+    } else if (auto definition =
+                   dyn_cast<sim::SimVPIDefinitionDeclOp>(operation)) {
+      if (includeStatements) {
+        definitionDeclarations.push_back(definition);
+        definitionsBySymbol[definition.getSymName()] = definition;
+      }
+    } else if (auto binding =
+                   dyn_cast<sim::SimVPIDefinitionBindingOp>(operation)) {
+      if (includeStatements)
+        primitiveDefinitionBindings.push_back(binding);
+    } else if (auto member =
+                   dyn_cast<sim::SimVPIDefinitionMemberDeclOp>(operation)) {
+      if (includeStatements) {
+        definitionMemberDeclarations.push_back(member);
+        definitionMembersBySymbol[member.getSymName()] = member;
+      }
+    } else if (auto specialization =
+                   dyn_cast<sim::SimVPIDefinitionSpecializationDeclOp>(
+                       operation)) {
+      if (includeStatements) {
+        definitionSpecializationDeclarations.push_back(specialization);
+        definitionSpecializationsBySymbol[specialization.getSymName()] =
+            specialization;
+      }
+    } else if (auto binding =
+                   dyn_cast<sim::SimVPIDefinitionMemberSpecializationOp>(
+                       operation)) {
+      if (includeStatements)
+        definitionMemberSpecializations.push_back(binding);
+    } else if (auto binding =
+                   dyn_cast<sim::SimVPIDefinitionMemberInstanceBindingOp>(
+                       operation)) {
+      if (includeStatements)
+        definitionMemberInstanceBindings.push_back(binding);
+    } else if (auto relation =
+                   dyn_cast<sim::SimVPIDefinitionMemberInstanceRelationOp>(
+                       operation)) {
+      if (includeStatements)
+        definitionMemberInstanceRelationDeclarations.push_back(relation);
+    } else if (auto anchor = dyn_cast<sim::SimVPIObjectAnchorOp>(operation)) {
+      if (includeStatements) {
+        anchors.push_back(anchor);
+        anchorsBySymbol[anchor.getSymName()] = anchor;
+        anchorsByInventoryId[anchor.getInventoryId()] = anchor;
+      }
+    } else if (auto nettype = dyn_cast<sim::SimVPINettypeDeclOp>(operation)) {
+      if (includeStatements) {
+        nettypes.push_back(nettype);
+        nettypesBySymbol[nettype.getSymName()] = nettype;
+      }
+    } else if (isa<sim::SimVPILexicalClassTypespecDeclOp,
+                   sim::SimVPIClassExtendsDeclOp,
+                   sim::SimVPIClassParameterAssignDeclOp>(operation)) {
+      if (includeStatements) {
+        sourceInheritance.push_back(&operation);
+        sourceInheritanceBySymbol
+            [cast<StringAttr>(operation.getAttr("sym_name")).getValue()] =
+                &operation;
+      }
+    } else if (auto alias =
+                   dyn_cast<sim::SimVPIUnresolvedTypeAliasDeclOp>(operation)) {
+      if (includeStatements) {
+        unresolvedAliases.push_back(alias);
+        unresolvedAliasesBySymbol[alias.getSymName()] = alias;
+      }
+    } else if (auto typespec = dyn_cast<sim::SimVPITypespecDeclOp>(operation)) {
+      if (includeStatements) {
+        typespecs.push_back(typespec);
+        typespecsBySymbol[typespec.getSymName()] = typespec;
+        if (typespec.getOrigin() == sim::VPITypespecOrigin::AnonymousEnum) {
+          auto identity = typespec.getSourceTypeIdentity();
+          if (!identity) {
+            typespec.emitOpError(
+                "anonymous enum typespec has no source type identity");
+            return failure();
+          }
+          if (!anonymousTypespecsByIdentity.try_emplace(*identity, typespec)
+                   .second) {
+            typespec.emitOpError(
+                "duplicate anonymous enum source type identity");
+            return failure();
+          }
+        }
+      }
+    } else if (auto member =
+                   dyn_cast<sim::SimVPIClassMemberDeclOp>(operation)) {
+      if (includeStatements) {
+        classMembers.push_back(member);
+        classMembersBySymbol[member.getSymName()] = member;
+        if (member.getStaticStorage())
+          classStaticStorage.insert(*member.getStaticStorage());
+        if (member.getFieldAttr())
+          classMemberFields[member] =
+              classMemberSymbols
+                  .lookupNearestSymbolFrom<sim::SimClassFieldDeclOp>(
+                      member, member.getFieldAttr());
+      }
+    } else if (auto enumConstant =
+                   dyn_cast<sim::SimVPIEnumConstDeclOp>(operation)) {
+      if (includeStatements) {
+        enumConstants.push_back(enumConstant);
+        enumConstantsById[enumConstant.getId()] = enumConstant;
+      }
+    } else if (auto identity =
+                   dyn_cast<sim::SimVPINetIdentityDeclOp>(operation)) {
+      netIdentitySources[identity.getId()] = {identity.getHierarchicalName(),
+                                              identity.getScopeId(),
+                                              identity.getType()};
+      netIdentityBacking[identity.getId()] = identity.getBackingNetId();
+    } else if (auto relation = dyn_cast<sim::SimVPIRelationDeclOp>(operation)) {
+      if (relation.getSource().getKind() == sim::VPIObjectRefKind::Port &&
+          relation.getTarget().getKind() ==
+              sim::VPIObjectRefKind::NetIdentity &&
+          relation.getSelector() ==
+              static_cast<uint32_t>(VPIRelationKind::LowConnRel) &&
+          relation.getMode() == sim::VPIRelationMode::Handle)
+        declaredPortNets[relation.getSource().getId().getInt()] =
+            relation.getTarget().getId().getInt();
+    } else if (auto storage = dyn_cast<sim::SimStorageDeclOp>(operation)) {
+      if (auto name = storage.getHierarchicalName())
+        storageSources[storage.getId()] =
+            PortSource{*name, storage.getScopeId(), storage.getType()};
+      else if (includeStatements)
+        storageSources[storage.getId()] =
+            PortSource{{}, storage.getScopeId(), storage.getType()};
+    } else if (auto net = dyn_cast<sim::SimNetDeclOp>(operation)) {
+      ++netCount;
+      if (auto name = net.getHierarchicalName())
+        netSources[net.getId()] =
+            PortSource{*name, net.getScopeId(), net.getType()};
+      else if (includeStatements)
+        netSources[net.getId()] =
+            PortSource{{}, net.getScopeId(), net.getType()};
+    }
+  }
+  for (sim::SimPortDeclOp port :
+       design.getBody().front().getOps<sim::SimPortDeclOp>()) {
+    auto declared = declaredPortNets.find(port.getId());
+    if (declared != declaredPortNets.end()) {
+      auto source = netIdentitySources.find(declared->second);
+      if (!port.getSourceIsNet() || port.getSourceLow() != 0 ||
+          source == netIdentitySources.end() ||
+          netIdentityBacking.lookup(declared->second) != port.getSourceId() ||
+          source->second.scope != port.getScopeId() ||
+          source->second.type != port.getType()) {
+        port.emitOpError("declared low connection disagrees with net backing");
+        return failure();
+      }
+      if (includeStatements)
+        wholePortConnections.try_emplace(
+            port.getId(), PortConnection{port.getSourceId(), true});
+      if (source->second.name == port.getHierarchicalName())
+        directNetIdentityPorts.try_emplace(declared->second, port);
+      continue;
+    }
+    const auto &sources = port.getSourceIsNet() ? netSources : storageSources;
+    auto source = sources.find(port.getSourceId());
+    if (port.getSourceLow() != 0 || source == sources.end() ||
+        source->second.scope != port.getScopeId() ||
+        source->second.type != port.getType())
+      continue;
+    if (includeStatements) {
+      (port.getSourceIsNet() ? wholeNetPortSources : wholeStoragePortSources)
+          .insert(port.getSourceId());
+      wholePortConnections.try_emplace(
+          port.getId(),
+          PortConnection{port.getSourceId(), port.getSourceIsNet()});
+    }
+    if (source->second.name != port.getHierarchicalName() ||
+        source->second.name.empty())
+      continue;
+    auto &directPorts =
+        port.getSourceIsNet() ? directNetPorts : directStoragePorts;
+    directPorts.try_emplace(port.getSourceId(), port);
+  }
+  return success();
+}
+
+LogicalResult DesignDatabaseSerializer::collectRecords() {
+  // Static records come from four ID spaces; a static ID keeps the space in
+  // its low bits so that records of different spaces never share one.
+  enum StaticInventorySpace : uint64_t {
+    // sim::vpiSourceInventoryID.
+    SourceInventorySpace,
+    TypespecSpace,
+    EnumConstantSpace,
+    NettypeSpace,
+    StaticInventorySpaceCount,
+  };
+  constexpr uint64_t maxStaticInventoryID =
+      (UINT64_MAX - (StaticInventorySpaceCount - 1)) /
+      StaticInventorySpaceCount;
+  auto staticInventoryID =
+      [&](Operation *operation, uint64_t id,
+          StaticInventorySpace space) -> std::optional<uint64_t> {
+    if (id > maxStaticInventoryID) {
+      operation->emitError("VPI static inventory ID cannot be encoded");
+      return std::nullopt;
+    }
+    return id * StaticInventorySpaceCount + space;
+  };
+  auto sourceInventoryID = [&](Operation *operation) {
+    return staticInventoryID(operation, *sim::vpiSourceInventoryID(operation),
+                             SourceInventorySpace);
+  };
+
+  // IEEE 1800-2023 21.7: a net or variable whose continuous copy was
+  // forwarded into its readers is never written again; at the end of each
+  // time slot its value is bits of its source (sim::metadata::WaveformSource,
+  // possibly through further forwarded copies), so its record names those
+  // canonical bits.
+  DenseMap<uint64_t, Operation *> forwardedStorage, forwardedNets;
+  for (Operation &operation : design.getBody().front()) {
+    if (!sim::has<sim::metadata::WaveformSource>(&operation))
+      continue;
+    if (auto storage = dyn_cast<sim::SimStorageDeclOp>(operation))
+      forwardedStorage[storage.getId()] = &operation;
+    else if (auto net = dyn_cast<sim::SimNetDeclOp>(operation))
+      forwardedNets[net.getId()] = &operation;
+  }
+  // Each forwarded copy names the source it read when it was forwarded, so
+  // the chain is acyclic and as long as the forwarding rounds that built it.
+  // A chain that does not end at a laid-out root is a compiler bug: report
+  // it rather than dump a stale or wrong range.
+  bool invalidWaveformSource = false;
+  auto stateOffsetOf = [&](bool isNet, uint64_t id) -> uint64_t {
+    uint64_t offset = 0;
+    Operation *forwarded = nullptr;
+    for (unsigned depth = 0;; ++depth) {
+      Operation *declaration =
+          (isNet ? forwardedNets : forwardedStorage).lookup(id);
+      if (!declaration)
+        break;
+      DenseI64ArrayAttr source =
+          sim::get<sim::metadata::WaveformSource>(declaration);
+      if (source.size() != 3 || source[1] < 0 || source[2] < 0 ||
+          depth == forwardedNets.size() + forwardedStorage.size()) {
+        declaration->emitOpError("has a malformed or cyclic waveform source");
+        invalidWaveformSource = true;
+        return 0;
+      }
+      forwarded = declaration;
+      isNet = source[0] != 0;
+      id = static_cast<uint64_t>(source[1]);
+      offset += static_cast<uint64_t>(source[2]);
+    }
+    const llvm::DenseMap<uint64_t, uint64_t> &offsets =
+        isNet ? netOffsets : storageOffsets;
+    auto found = offsets.find(id);
+    if (found == offsets.end()) {
+      if (forwarded) {
+        forwarded->emitOpError("waveform source has no state layout");
+        invalidWaveformSource = true;
+      }
+      return 0;
+    }
+    return found->second + offset;
+  };
+
+  // IEEE 1800-2023 38.32: a VPI-writable object's delay cells hold its
+  // delays, not a variable of the design, so neither VPI (37.17) nor a
+  // waveform dump (21.7.1.2) names, reads or writes them.
+  llvm::DenseSet<uint64_t> delayCells = sim::collectVPIDelayCellStorages(design);
+  // IEEE 1800-2023 21.7.2.1 (lrm-2023.txt:45337, 45465-45467): a waveform
+  // dump declares each named event of a dumped scope as a VCD event and marks
+  // each time step that triggers it. Without VPI, a waveform database still
+  // lists every bound named event of a scope, with its event binding.
+  if (!includeStatements) {
+    llvm::StringSet<> bound;
+    for (auto binding :
+         design.getBody().front().getOps<sim::SimVPIEventBindingOp>())
+      bound.insert(binding.getEventAttr().getValue());
+    for (auto anchor :
+         design.getBody().front().getOps<sim::SimVPIObjectAnchorOp>())
+      if (anchor.getVpiKind() ==
+              static_cast<uint32_t>(VPIObjectKind::NamedEvent) &&
+          !anchor.getBackingAttr() && bound.contains(anchor.getSymName()))
+        waveformEvents[anchor.getSymName()] = anchor;
+  }
+  for (Operation &operation : design.getBody().front()) {
+    if (auto scope = dyn_cast<sim::SimScopeDeclOp>(operation))
+      scopes.push_back(scope);
+    else if (auto statement = dyn_cast<sim::SimStatementDeclOp>(operation)) {
+      if (includeStatements)
+        statements.push_back({statement, sourceFor(statement)});
+    } else if (auto declaration =
+                   dyn_cast<sim::SimVPIForeachDeclOp>(operation)) {
+      if (includeStatements)
+        foreachDeclarations.push_back(declaration);
+    } else if (auto local = dyn_cast<sim::SimVPILocalDeclOp>(operation)) {
+      if (includeStatements) {
+        localDeclarations.push_back(local);
+        localsBySymbol.try_emplace(local.getSymName(), local);
+      }
+    } else if (auto binding =
+                   dyn_cast<sim::SimVPIStaticLocalBindingOp>(operation)) {
+      if (includeStatements)
+        staticLocalBindings[binding.getStorageId()] = binding;
+    } else if (auto call = dyn_cast<sim::SimVPICallDeclOp>(operation)) {
+      if (includeStatements)
+        callDeclarations.push_back(call);
+    } else if (auto dispatch =
+                   dyn_cast<sim::SimVPIClassCallDispatchOp>(operation)) {
+      if (includeStatements)
+        classCallDispatchDeclarations.push_back(dispatch);
+    } else if (auto dispatch =
+                   dyn_cast<sim::SimVPIInterfaceCallDispatchOp>(operation)) {
+      if (includeStatements)
+        interfaceCallDeclarations.push_back(dispatch);
+    } else if (auto site = dyn_cast<sim::SimStatementSiteDeclOp>(operation)) {
+      if (includeStatements)
+        statementSites.push_back({site});
+    } else if (auto relation =
+                   dyn_cast<sim::SimVPIStatementRelationDeclOp>(operation)) {
+      if (includeStatements)
+        relationDeclarations.push_back(relation);
+    } else if (auto relation = dyn_cast<sim::SimVPIRelationDeclOp>(operation)) {
+      if (!includeStatements)
+        continue;
+      generalRelationDeclarations.push_back(relation);
+      auto source = relation.getSource();
+      if (relation.getSelector() == instanceSelector &&
+          relation.getMode() == sim::VPIRelationMode::Handle &&
+          source.getKind() == sim::VPIObjectRefKind::Statement)
+        explicitStatementInstances.insert(
+            source.getId().getValue().getZExtValue());
+    } else if (auto identity =
+                   dyn_cast<sim::SimVPINetIdentityDeclOp>(operation)) {
+      // A net identity names a net of its own scope that port collapsing
+      // backed with another scope's net, such as an output port connected
+      // straight to the parent. A waveform dump lists it too: $dumpvars dumps
+      // every variable of a scope (21.7.1.2, lrm-2023.txt:45099-45100) and
+      // $dumpports every port (21.7.3.1, lrm-2023.txt:45758-45759). Without
+      // VPI only designs with a waveform database pay for these records.
+      if (identity.getId() > UINT64_MAX - netCount) {
+        identity.emitOpError("stable VPI net identity ID cannot be encoded");
+        return failure();
+      }
+      uint64_t stableID = netCount + identity.getId();
+      uint32_t caps = profile & kDatabaseProfileWrite ? 3u : 1u;
+      if (auto port = directNetIdentityPorts.lookup(identity.getId()))
+        caps = addPortMetadata(port, caps);
+      objects.push_back(
+          {TALOS_RT_DESIGN_RECORD_NET,
+           sim::vpiKindForNet(identity.getVpiTypeAttr()), caps, stableID,
+           identity.getScopeId(), identity.getHierarchicalName().str(),
+           identity.getType(),
+           stateOffsetOf(true, identity.getBackingNetId()),
+           sourceFor(identity), true, identity});
+    } else if (auto anchor = dyn_cast<sim::SimVPIObjectAnchorOp>(operation)) {
+      if (!includeStatements && !waveformEvents.contains(anchor.getSymName()))
+        continue;
+      sim::VPIObjectBackingAttr backing = anchor.getBackingAttr();
+      if (backing && backing.getKind() != sim::VPIObjectBackingKind::Class)
+        continue;
+      auto id = sourceInventoryID(anchor);
+      if (!id)
+        return failure();
+      const bool localDirection =
+          hasVPILocalDeclarationDirection(anchor.getVpiKind());
+      const bool assertionLocal = sim::isVPIAssertionLocal(anchor);
+      std::string name = anchor.getHierarchicalName().str();
+      if (anchor.getVpiKind() ==
+              static_cast<uint32_t>(VPIObjectKind::Package) &&
+          !StringRef(name).ends_with("::"))
+        name.append("::");
+      const auto *indexed = findVPIIndexedAccess(anchor.getVpiKind());
+      bool hasSemanticShape =
+          anchor.getVpiKind() ==
+              static_cast<uint32_t>(VPIObjectKind::NamedEvent) ||
+          anchor.getIndexRangesAttr() || anchor.getSparseIndicesAttr() ||
+          anchor.getMemberIndicesAttr() || anchor.getPrimitiveInputCountAttr();
+      bool semanticIdentity = anchor.getVpiKind() ==
+                              static_cast<uint32_t>(VPIObjectKind::ClassDefn);
+      bool specializedOwner =
+          anchor.getParentAttr() &&
+          typespecsBySymbol.contains(anchor.getParentAttr().getValue());
+      bool sourceExpression =
+          anchor.getVpiKind() ==
+              static_cast<uint32_t>(VPIObjectKind::Constant) ||
+          anchor.getVpiKind() ==
+              static_cast<uint32_t>(VPIObjectKind::Operation);
+      bool primitiveTerminal =
+          anchor.getVpiKind() == static_cast<uint32_t>(VPIObjectKind::PrimTerm);
+      // A standalone RefObj has reference identity and no value of its own.
+      bool reference = anchor.getVpiKind() == uint32_t(VPIObjectKind::RefObj);
+      bool attribute =
+          anchor.getVpiKind() == uint32_t(VPIObjectKind::Attribute);
+      bool indexName = !name.empty() && !specializedOwner && !sourceExpression;
+      bool compact =
+          assertionLocal ||
+          (!sourceExpression &&
+           hasVPIObjectRepresentation(anchor.getVpiKind(),
+                                      VPIObjectRepresentation::StaticImage) &&
+           (primitiveTerminal || reference ||
+            !findVPIValuePolicy(anchor.getVpiKind()) ||
+            anchor.getImmutableValueAttr() ||
+            sim::get<sim::metadata::VpiUdpRow>(anchor)) &&
+           !indexed && !hasSemanticShape && !semanticIdentity &&
+           !specializedOwner);
+      uint16_t staticFlags =
+          anchor.getHasExplicitParameterRangeAttr()
+              ? static_cast<uint16_t>(
+                    TALOS_RT_DESIGN_CAP_PARAMETER_EXPLICIT_RANGE)
+              : 0;
+      if (anchor.getUnresolvedTypeParameterAttr())
+        staticFlags |= TALOS_RT_DESIGN_CAP_UNRESOLVED_TYPE_PARAMETER;
+      if (anchor.getUnavailableDefaultAttr())
+        staticFlags |= TALOS_RT_DESIGN_CAP_UNAVAILABLE_PARAMETER_DEFAULT;
+      if (anchor.getUnresolvedValueParameterAttr())
+        staticFlags |= TALOS_RT_DESIGN_CAP_UNRESOLVED_VALUE_PARAMETER;
+      if (assertionLocal) {
+        name = anchor.getDebugName().str();
+        staticFlags |= TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL;
+      }
+      if (attribute) {
+        name = anchor.getDebugName().str();
+        if (auto properties = anchor->getAttrOfType<sim::VPIPropertySetAttr>(
+                "vpi_properties"))
+          for (Attribute entry : properties.getProperties()) {
+            auto property = cast<sim::VPIPropertyAttr>(entry);
+            if (property.getSelector().getInt() == 55 &&
+                cast<BoolAttr>(property.getValue()).getValue())
+              staticFlags |= attributeOnDefinition;
+          }
+      }
+      if (compact &&
+          vpiObjectSetContains(VPIObjectSetID::ConcurrentAssertionObjects,
+                               anchor.getVpiKind()))
+        if (auto properties = anchor->getAttrOfType<sim::VPIPropertySetAttr>(
+                "vpi_properties"))
+          for (Attribute attribute : properties.getProperties()) {
+            auto property = cast<sim::VPIPropertyAttr>(attribute);
+            auto bits = concurrentAssertionPropertyBits(
+                property.getSelector().getInt());
+            if (bits.known) {
+              staticFlags |= bits.known;
+              if (cast<BoolAttr>(property.getValue()).getValue())
+                staticFlags |= bits.value;
+            }
+          }
+      if (auto direction = sim::get<sim::metadata::VpiIODirection>(anchor))
+        staticFlags |= static_cast<uint16_t>(direction.getValue());
+      if (compact && anchor.getVpiKind() == uint32_t(VPIObjectKind::IODecl))
+        name = anchor.getDebugName().str();
+      if (compact && localDirection) {
+        // Formal and clocking IO names are local to their declarations.
+        name = anchor.getDebugName().str();
+        if (auto properties = anchor->getAttrOfType<sim::VPIPropertySetAttr>(
+                "vpi_properties"))
+          for (Attribute attribute : properties.getProperties()) {
+            auto property = cast<sim::VPIPropertyAttr>(attribute);
+            if (property.getSelector().getInt() == 20)
+              staticFlags |= encodeAssertionFormalDirection(
+                  cast<IntegerAttr>(property.getValue()).getInt());
+          }
+      }
+      if (compact && isVPIClockingObject(anchor.getVpiKind()))
+        if (auto properties = anchor->getAttrOfType<sim::VPIPropertySetAttr>(
+                "vpi_properties"))
+          for (Attribute attribute : properties.getProperties()) {
+            auto property = cast<sim::VPIPropertyAttr>(attribute);
+            uint32_t selector = property.getSelector().getInt();
+            if (isVPIClockingEdgeProperty(selector))
+              staticFlags |= encodeClockingEdge(
+                  selector, cast<IntegerAttr>(property.getValue()).getInt());
+          }
+      bool modulePath = anchor.getVpiKind() == uint32_t(VPIObjectKind::ModPath);
+      bool pathTerm = anchor.getVpiKind() == uint32_t(VPIObjectKind::PathTerm);
+      if (modulePath || pathTerm)
+        for (auto property :
+             anchor->getAttrOfType<sim::VPIPropertySetAttr>("vpi_properties")
+                 .getProperties()
+                 .getAsRange<sim::VPIPropertyAttr>()) {
+          uint32_t selector = property.getSelector().getInt();
+          uint32_t value =
+              selector == 71 ? cast<BoolAttr>(property.getValue()).getValue()
+                             : cast<IntegerAttr>(property.getValue()).getInt();
+          staticFlags |= modulePath ? encodeModulePathProperty(selector, value)
+                                    : encodePathTermProperty(selector, value);
+        }
+      bool timingCheck = anchor.getVpiKind() == uint32_t(VPIObjectKind::Tchk);
+      bool checkTerm = anchor.getVpiKind() == uint32_t(VPIObjectKind::TchkTerm);
+      if (timingCheck || checkTerm) {
+        auto property =
+            anchor->getAttrOfType<sim::VPIPropertySetAttr>("vpi_properties")
+                .getProperties()
+                .getAsRange<sim::VPIPropertyAttr>();
+        staticFlags =
+            cast<IntegerAttr>((*property.begin()).getValue()).getInt();
+        if (sim::has<sim::metadata::VpiTimingCheckHasNotifier>(anchor))
+          staticFlags |= timingCheckHasNotifier;
+        if (anchor->hasAttr("vpi_timing_check_arguments_unavailable"))
+          staticFlags |= timingCheckArgumentsUnavailable;
+      }
+      if (compact)
+        staticObjects.push_back({*id, anchor.getEnclosingScopeId(),
+                                 std::move(name), anchor.getVpiKind(),
+                                 staticFlags, sourceFor(anchor), anchor});
+      else
+        objects.push_back({TALOS_RT_DESIGN_RECORD_STATIC_OBJECT,
+                           anchor.getVpiKind(), staticFlags, *id,
+                           anchor.getEnclosingScopeId(), std::move(name),
+                           Type{}, 0, sourceFor(anchor), indexName, anchor});
+    } else if (auto member =
+                   dyn_cast<sim::SimVPIClassMemberDeclOp>(operation)) {
+      if (!includeStatements)
+        continue;
+      auto field = classMemberFields.lookup(member);
+      auto id = sourceInventoryID(member);
+      if (!id || (member.getFieldAttr() && !field))
+        return failure();
+      bool specialized = typespecsBySymbol.contains(member.getOwner());
+      bool indexName =
+          !field || (field.getIsStatic() ? specialized : !specialized);
+      uint32_t flags = field ? 0 : TALOS_RT_DESIGN_CAP_SOURCE_CLASS_PROPERTY;
+      objects.push_back({TALOS_RT_DESIGN_RECORD_STATIC_OBJECT,
+                         sim::vpiKindForClassMember(member.getVpiType()), flags,
+                         *id, member.getScopeId(),
+                         member.getHierarchicalName().str(),
+                         field ? field.getType() : Type{}, 0, sourceFor(member),
+                         indexName, member});
+    } else if (auto nettype = dyn_cast<sim::SimVPINettypeDeclOp>(operation)) {
+      if (!includeStatements)
+        continue;
+      auto id = staticInventoryID(nettype, nettype.getId(), NettypeSpace);
+      if (!id)
+        return failure();
+      objects.push_back({TALOS_RT_DESIGN_RECORD_STATIC_OBJECT,
+                         static_cast<uint16_t>(VPIObjectKind::NettypeDecl), 0,
+                         *id, nettype.getScopeId(),
+                         nettype.getHierarchicalName().str(), Type{}, 0,
+                         sourceFor(nettype), true, nettype});
+    } else if (isa<sim::SimVPILexicalClassTypespecDeclOp,
+                   sim::SimVPIClassExtendsDeclOp,
+                   sim::SimVPIClassParameterAssignDeclOp>(operation)) {
+      if (!includeStatements)
+        continue;
+      auto type = dyn_cast<sim::SimVPILexicalClassTypespecDeclOp>(operation);
+      auto clause = dyn_cast<sim::SimVPIClassExtendsDeclOp>(operation);
+      auto assignment =
+          dyn_cast<sim::SimVPIClassParameterAssignDeclOp>(operation);
+      auto id = type ? staticInventoryID(type, type.getId(), TypespecSpace)
+                     : sourceInventoryID(&operation);
+      if (!id)
+        return failure();
+      uint32_t kind =
+          static_cast<uint32_t>(type     ? VPIObjectKind::ClassTypespec
+                                : clause ? VPIObjectKind::Extends
+                                         : VPIObjectKind::ParamAssign);
+      uint32_t caps =
+          type     ? TALOS_RT_DESIGN_CAP_LEXICAL_CLASS_TYPESPEC
+          : clause ? 0
+                   : TALOS_RT_DESIGN_CAP_DEFAULT_CLASS_PARAMETER_ASSIGNMENT;
+      if (assignment &&
+          (assignment.getRhsAttr() || assignment.getUnavailableRhsAttr()))
+        caps = TALOS_RT_DESIGN_CAP_EXPLICIT_CLASS_PARAMETER_ASSIGNMENT;
+      if (assignment && assignment.getUnavailableRhsAttr())
+        caps |= TALOS_RT_DESIGN_CAP_UNAVAILABLE_CLASS_PARAMETER_RHS;
+      if (type && type.getUnavailableParametersAttr())
+        caps |= TALOS_RT_DESIGN_CAP_UNAVAILABLE_CLASS_PARAMETERS;
+      if (clause && clause.getUnavailableBaseAttr())
+        caps |= TALOS_RT_DESIGN_CAP_UNAVAILABLE_CLASS_BASE;
+      if (clause && clause.getUnavailableArgumentsAttr())
+        caps |= TALOS_RT_DESIGN_CAP_UNAVAILABLE_CONSTRUCTOR_ARGUMENTS;
+      objects.push_back(
+          {TALOS_RT_DESIGN_RECORD_STATIC_OBJECT, kind, caps, *id,
+           static_cast<uint64_t>(
+               cast<IntegerAttr>(operation.getAttr("scope_id")).getInt()),
+           type ? type.getDebugName().str() : std::string{}, Type{}, 0,
+           sourceFor(&operation), false, &operation});
+    } else if (auto alias =
+                   dyn_cast<sim::SimVPIUnresolvedTypeAliasDeclOp>(operation)) {
+      if (!includeStatements)
+        continue;
+      auto id = staticInventoryID(alias, alias.getId(), TypespecSpace);
+      if (!id)
+        return failure();
+      objects.push_back({TALOS_RT_DESIGN_RECORD_STATIC_OBJECT,
+                         static_cast<uint16_t>(VPIObjectKind::TypeParameter),
+                         TALOS_RT_DESIGN_CAP_UNRESOLVED_TYPE_ALIAS |
+                             TALOS_RT_DESIGN_CAP_NAMED_TYPESPEC,
+                         *id, alias.getScopeId(),
+                         alias.getHierarchicalName().str(), Type{}, 0,
+                         sourceFor(alias), true, alias});
+    } else if (auto typespec = dyn_cast<sim::SimVPITypespecDeclOp>(operation)) {
+      if (!includeStatements)
+        continue;
+      auto id = staticInventoryID(typespec, typespec.getId(), TypespecSpace);
+      if (!id)
+        return failure();
+      auto vpiKind = sim::vpiKindForTypespec(typespec.getTargetType());
+      if (!vpiKind) {
+        typespec.emitOpError(
+            "source type has no concrete IEEE VPI typespec object");
+        return failure();
+      }
+      uint32_t caps =
+          typespec.getOrigin() == sim::VPITypespecOrigin::Typedef
+              ? static_cast<uint32_t>(TALOS_RT_DESIGN_CAP_NAMED_TYPESPEC)
+              : 0;
+      objects.push_back(
+          {TALOS_RT_DESIGN_RECORD_STATIC_OBJECT, *vpiKind, caps, *id,
+           typespec.getScopeId(), typespec.getHierarchicalName().str(), Type{},
+           0, sourceFor(typespec),
+           typespec.getOrigin() == sim::VPITypespecOrigin::Typedef &&
+               !typespec.getStatementScopeIdAttr(),
+           typespec});
+    } else if (auto enumConstant =
+                   dyn_cast<sim::SimVPIEnumConstDeclOp>(operation)) {
+      if (!includeStatements)
+        continue;
+      auto owner =
+          typespecsBySymbol.find(enumConstant.getEnumTypespecAttr().getValue());
+      if (owner == typespecsBySymbol.end()) {
+        enumConstant.emitOpError(
+            "owning VPI enum typespec was not preserved for serialization");
+        return failure();
+      }
+      auto id = staticInventoryID(enumConstant, enumConstant.getId(),
+                                  EnumConstantSpace);
+      if (!id)
+        return failure();
+      std::string name =
+          (owner->second.getHierarchicalName() + "::" + enumConstant.getName())
+              .str();
+      objects.push_back({TALOS_RT_DESIGN_RECORD_STATIC_OBJECT,
+                         static_cast<uint16_t>(VPIObjectKind::EnumConst), 0,
+                         *id, owner->second.getScopeId(), std::move(name),
+                         Type{}, 0, sourceFor(enumConstant),
+                         !owner->second.getStatementScopeIdAttr(),
+                         enumConstant});
+    } else if (auto storage = dyn_cast<sim::SimStorageDeclOp>(operation)) {
+      if (sim::has<sim::metadata::InternalState>(storage) ||
+          delayCells.contains(storage.getId()))
+        continue;
+      if (!isReflectableType(storage.getType()) &&
+          !classStaticStorage.contains(storage.getId())) {
+        if (includeStatements && hasFixedReflectionMetadata(storage)) {
+          storage.emitOpError(
+              "fixed VPI metadata would be dropped with an unsupported "
+              "physical type");
+          return failure();
+        }
+        continue;
+      }
+      if (FlatSymbolRefAttr reference =
+              sim::get<sim::metadata::VpiIdentityDelegated>(storage);
+          reference && !classStaticStorage.contains(storage.getId())) {
+        auto owner = anchorsBySymbol.find(reference.getValue());
+        if (includeStatements &&
+            (owner == anchorsBySymbol.end() ||
+             owner->second.getVpiKind() !=
+                 static_cast<uint32_t>(VPIObjectKind::NamedEventArray) ||
+             owner->second.getEnclosingScopeId() != storage.getScopeId() ||
+             !storage.getHierarchicalName() ||
+             owner->second.getHierarchicalName() !=
+                 *storage.getHierarchicalName())) {
+          storage.emitOpError(
+              "delegated VPI identity does not match a named-event-array "
+              "anchor");
+          return failure();
+        }
+        if (includeStatements && hasFixedReflectionMetadata(storage) &&
+            (!reference || owner == anchorsBySymbol.end() ||
+             !sameFixedReflectionMetadata(storage, owner->second))) {
+          storage.emitOpError(
+              "delegated VPI metadata must exactly match its object anchor");
+          return failure();
+        }
+        if (includeStatements && hasFixedReflectionMetadata(storage))
+          explicitlyHandledFixedMetadata.insert(storage);
+        // Without VPI the array is still a variable a waveform dump selects.
+        if (includeStatements) {
+          eventArrayStorage[storage] = owner->second;
+          eventArraySemantics[owner->second] = storage.getVpiTypeAttr();
+        }
+      }
+      uint32_t caps = profile & kDatabaseProfileWrite ? 3u : 1u;
+      if (sim::SimPortDeclOp port = directStoragePorts.lookup(storage.getId()))
+        caps = addPortMetadata(port, caps);
+      objects.push_back({2, sim::vpiKindForStorage(storage.getVpiTypeAttr()),
+                         caps, storage.getId(), storage.getScopeId(),
+                         storage.getHierarchicalName()
+                             .value_or(storage.getDebugName().value_or(
+                                 fallbackName("storage", storage.getId())))
+                             .str(),
+                         storage.getType(),
+                         stateOffsetOf(false, storage.getId()),
+                         sourceFor(storage), true, storage});
+    } else if (auto net = dyn_cast<sim::SimNetDeclOp>(operation)) {
+      if (!isReflectableType(net.getType())) {
+        if (includeStatements && hasFixedReflectionMetadata(net)) {
+          net.emitOpError(
+              "fixed VPI metadata would be dropped with an unsupported "
+              "physical type");
+          return failure();
+        }
+        continue;
+      }
+      uint32_t caps = profile & kDatabaseProfileWrite ? 3u : 1u;
+      if (sim::SimPortDeclOp port = directNetPorts.lookup(net.getId()))
+        caps = addPortMetadata(port, caps);
+      objects.push_back({3, sim::vpiKindForNet(net.getVpiTypeAttr()), caps,
+                         net.getId(), net.getScopeId(),
+                         net.getHierarchicalName()
+                             .value_or(net.getDebugName().value_or(
+                                 fallbackName("net", net.getId())))
+                             .str(),
+                         net.getType(), stateOffsetOf(true, net.getId()),
+                         sourceFor(net), true, net});
+    } else if (auto driver = dyn_cast<sim::SimDriverDeclOp>(operation)) {
+      if (!isReflectableType(driver.getType()))
+        continue;
+      objects.push_back({4, 0, profile & kDatabaseProfileWrite ? 3u : 1u,
+                         driver.getId(), driver.getScopeId(),
+                         (driver.getHierarchicalName().value_or(
+                              driver.getDebugName().value_or(
+                                  fallbackName("driver", driver.getId()))) +
+                          ".$driver." + Twine(driver.getId()))
+                             .str(),
+                         driver.getType(), driverOffsets.lookup(driver.getId()),
+                         sourceFor(driver), true, driver});
+    } else if (auto port = dyn_cast<sim::SimPortDeclOp>(operation)) {
+      if (!isReflectableType(port.getType())) {
+        if (includeStatements && hasFixedReflectionMetadata(port)) {
+          port.emitOpError(
+              "fixed VPI metadata would be dropped with an unsupported "
+              "physical type");
+          return failure();
+        }
+        continue;
+      }
+      sim::SimPortDeclOp direct =
+          (port.getSourceIsNet() ? directNetPorts : directStoragePorts)
+              .lookup(port.getSourceId());
+      if (auto declared = declaredPortNets.find(port.getId());
+          declared != declaredPortNets.end())
+        direct = directNetIdentityPorts.lookup(declared->second);
+      if (direct == port && !includeStatements)
+        continue;
+      uint32_t caps = TALOS_RT_DESIGN_CAP_READ;
+      caps = addPortMetadata(port, caps);
+      bool wholeSource = wholePortConnections.count(port.getId()) != 0;
+      if (wholeSource)
+        caps |= TALOS_RT_DESIGN_CAP_PORT_WHOLE_SOURCE;
+      uint64_t sourceOffset =
+          stateOffsetOf(port.getSourceIsNet(), port.getSourceId());
+      objects.push_back({TALOS_RT_DESIGN_RECORD_PORT,
+                         static_cast<uint16_t>(VPIObjectKind::Port), caps,
+                         port.getId(), port.getScopeId(),
+                         port.getHierarchicalName().str(), port.getType(),
+                         sourceOffset + port.getSourceLow(), sourceFor(port),
+                         direct != port, port});
+    } else if (auto codeUnit = dyn_cast<sim::SimCodeUnitDeclOp>(operation)) {
+      bool internal = !sim::isVPIVisibleCodeUnit(codeUnit);
+      objects.push_back(
+          {(codeUnit.getCodeUnitKind() == sim::EntryKind::Function ||
+            codeUnit.getCodeUnitKind() == sim::EntryKind::Observer)
+               ? 7u
+               : 5u,
+           sim::vpiKindForCodeUnit(codeUnit),
+           internal ? static_cast<uint32_t>(TALOS_RT_DESIGN_CAP_INTERNAL) : 0,
+           codeUnit.getId(), codeUnit.getScopeId(),
+           codeUnit.getHierarchicalName().str(), Type{}, 0, sourceFor(codeUnit),
+           !internal, codeUnit});
+    }
+  }
+  if (invalidWaveformSource)
+    return failure();
+  if (scopes.empty())
+    return failure();
+  return success();
+}
+
 sim::SimVPIObjectAnchorOp DesignDatabaseSerializer::netInventoryOwner(
     sim::SimVPIRelationDeclOp relation) {
   auto source = relation.getSource();
@@ -925,6 +1769,313 @@ bool DesignDatabaseSerializer::hasStaticLookupName(
          !(object.flags & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL);
 }
 
+LogicalResult DesignDatabaseSerializer::finalizeObjectTable() {
+  // A nested call is an expression occurrence, not an invented statement.
+  // Keep it unindexed and distinct even when spelling and location coincide.
+  llvm::sort(callDeclarations, [](auto left, auto right) {
+    return left.getId() < right.getId();
+  });
+  uint64_t nextCallObjectID = 0;
+  for (const Record &object : objects)
+    if (object.kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT)
+      nextCallObjectID = std::max(nextCallObjectID, object.id);
+  for (const StaticObjectRecord &object : staticObjects)
+    nextCallObjectID = std::max(nextCallObjectID, object.id);
+  llvm::sort(localDeclarations, [](auto left, auto right) {
+    return left.getId() < right.getId();
+  });
+  for (sim::SimVPILocalDeclOp local : localDeclarations) {
+    if (nextCallObjectID == UINT64_MAX) {
+      local.emitOpError("local declaration object identity cannot be encoded");
+      return failure();
+    }
+    objects.push_back({TALOS_RT_DESIGN_RECORD_STATIC_OBJECT,
+                       sim::vpiKindForClassMember(local.getVpiType()),
+                       TALOS_RT_DESIGN_CAP_FRAME_LOCAL, ++nextCallObjectID,
+                       local.getScopeId(), local.getHierarchicalName().str(),
+                       local.getValueType(), 0, sourceFor(local), false,
+                       local});
+  }
+  for (auto dispatch : classCallDispatchDeclarations)
+    classDispatchCalls.insert(dispatch.getCall());
+  for (auto dispatch : interfaceCallDeclarations)
+    interfaceDispatchCalls.insert(dispatch.getCall());
+  for (sim::SimVPICallDeclOp call : callDeclarations) {
+    if (call.getStatementId())
+      continue;
+    if (nextCallObjectID == UINT64_MAX) {
+      call.emitOpError("call occurrence object identity cannot be encoded");
+      return failure();
+    }
+    objects.push_back({TALOS_RT_DESIGN_RECORD_STATIC_OBJECT,
+                       static_cast<uint32_t>(call.getVpiKind()), 0,
+                       ++nextCallObjectID, call.getScopeId(),
+                       call.getName().str(), Type{}, 0, sourceFor(call), false,
+                       call});
+  }
+  llvm::sort(foreachDeclarations, [](auto left, auto right) {
+    return left.getStatementId() < right.getStatementId();
+  });
+  for (auto declaration : foreachDeclarations) {
+    auto statement = llvm::find_if(statements, [&](StatementRecord record) {
+      return record.declaration.getId() == declaration.getStatementId();
+    });
+    if (statement == statements.end()) {
+      declaration.emitOpError("foreach statement was not serialized");
+      return failure();
+    }
+    for (auto [ordinal, index] :
+         llvm::enumerate(declaration.getLoopVariables())) {
+      if (!isa<UnitAttr>(index))
+        continue;
+      if (nextCallObjectID == UINT64_MAX) {
+        declaration.emitOpError("foreach skip identity cannot be encoded");
+        return failure();
+      }
+      uint64_t id = ++nextCallObjectID;
+      foreachNullIDs[{declaration, ordinal}] = id;
+      staticObjects.push_back({id, statement->declaration.getScopeId(), "",
+                               static_cast<uint32_t>(VPIObjectKind::Operation),
+                               0, sourceFor(declaration), declaration});
+    }
+  }
+  // Direct lookup of a static property denotes its class declaration view.
+  // Its backing storage is implementation identity, not a second VPI object.
+  for (Record &object : objects)
+    if (auto storage =
+            dyn_cast_if_present<sim::SimStorageDeclOp>(object.identity);
+        storage && (classStaticStorage.contains(storage.getId()) ||
+                    eventArrayStorage.contains(storage))) {
+      object.indexName = false;
+      object.caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
+    }
+  for (Record &object : objects)
+    if (auto storage =
+            dyn_cast_if_present<sim::SimStorageDeclOp>(object.identity);
+        storage && staticLocalBindings.contains(storage.getId()))
+      object.caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
+  // Records take the authored spelling of their compiler paths. A record
+  // whose path has private components can share its display name with another
+  // declaration; the name index below keeps that name for the other one.
+  sim::DisplayPathResolver displayPaths(design);
+  llvm::SmallString<128> displayStorage;
+  for (Record &object : objects) {
+    StringRef display = displayPaths.resolve(object.name, displayStorage);
+    if (display != object.name) {
+      object.privatePath = true;
+      object.name = display.str();
+    }
+  }
+  for (StaticObjectRecord &object : staticObjects) {
+    StringRef display = displayPaths.resolve(object.name, displayStorage);
+    if (display != object.name)
+      object.name = display.str();
+  }
+  // IEEE 1800-2023 37.10 details 5 and 6. Authored unit members can have
+  // identical display names. Use exact lexical ownership to qualify their
+  // names, and leave them out of the lookup index. The physical root also
+  // stores named packages, which form their own namespace.
+  auto firstUnit = llvm::find_if(anchors, [](sim::SimVPIObjectAnchorOp anchor) {
+    return anchor.getIsCompilationUnitAttr();
+  });
+  if (firstUnit != anchors.end()) {
+    uint64_t unitScope = firstUnit->getEnclosingScopeId();
+    DenseMap<Operation *, bool> unitDeclarations;
+    DenseSet<uint64_t> unitStorage, unitCodeUnits, unitNets, unitNetIdentities;
+    for (auto relation : generalRelationDeclarations) {
+      auto owner = netInventoryOwner(relation);
+      if (!owner || !owner.getIsCompilationUnitAttr())
+        continue;
+      auto target = relation.getTarget();
+      auto &ids = target.getKind() == sim::VPIObjectRefKind::Net
+                      ? unitNets
+                      : unitNetIdentities;
+      ids.insert(target.getId().getUInt());
+    }
+    std::function<bool(Operation *)> belongsToUnit = [&](Operation *op) {
+      auto [entry, inserted] = unitDeclarations.try_emplace(op, false);
+      if (!inserted)
+        return entry->second;
+      FlatSymbolRefAttr owner;
+      if (auto anchor = dyn_cast<sim::SimVPIObjectAnchorOp>(op)) {
+        if (anchor.getIsCompilationUnitAttr())
+          return entry->second = true;
+        if (vpiObjectSetContains(VPIObjectSetID::InstanceObjects,
+                                 anchor.getVpiKind()))
+          return false;
+        owner = anchor.getParentAttr();
+      } else if (auto constant = dyn_cast<sim::SimVPIEnumConstDeclOp>(op)) {
+        owner = constant.getEnumTypespecAttr();
+      } else {
+        owner = op->getAttrOfType<FlatSymbolRefAttr>("owner");
+      }
+      if (!owner)
+        return false;
+      Operation *parent = anchorsBySymbol.lookup(owner.getValue());
+      if (!parent)
+        parent = typespecsBySymbol.lookup(owner.getValue());
+      if (!parent)
+        return false;
+      // Resolving the parent can grow the cache.
+      bool inUnit = belongsToUnit(parent);
+      unitDeclarations[op] = inUnit;
+      return inUnit;
+    };
+    for (auto anchor : anchors) {
+      auto backing = anchor.getBackingAttr();
+      if (!backing || !backing.getId() ||
+          anchor.getEnclosingScopeId() != unitScope || !belongsToUnit(anchor))
+        continue;
+      if (backing.getKind() == sim::VPIObjectBackingKind::Storage)
+        unitStorage.insert(backing.getId().getInt());
+      else if (backing.getKind() == sim::VPIObjectBackingKind::CodeUnit)
+        unitCodeUnits.insert(backing.getId().getInt());
+      else if (backing.getKind() == sim::VPIObjectBackingKind::Net)
+        unitNets.insert(backing.getId().getInt());
+    }
+    auto qualify = [](std::string &name) {
+      if (StringRef(name).starts_with("$unit."))
+        name.replace(0, compilationUnitName.size() + 1, compilationUnitPrefix);
+      else if (!name.empty() && !isVPICompilationUnitName(name))
+        name.insert(0, compilationUnitPrefix);
+    };
+    for (Record &object : objects) {
+      if (!object.identity || object.scope != unitScope ||
+          isa<sim::SimVPILexicalClassTypespecDeclOp>(object.identity))
+        continue;
+      bool hasUnitBacking = false;
+      if (auto storage = dyn_cast<sim::SimStorageDeclOp>(object.identity)) {
+        hasUnitBacking = unitStorage.contains(storage.getId());
+        if (!hasUnitBacking)
+          if (auto binding = staticLocalBindings.lookup(storage.getId());
+              binding && unitCodeUnits.contains(binding.getCodeUnitId()))
+            hasUnitBacking = true;
+      } else if (auto codeUnit =
+                     dyn_cast<sim::SimCodeUnitDeclOp>(object.identity))
+        hasUnitBacking = unitCodeUnits.contains(codeUnit.getId());
+      else if (auto local = dyn_cast<sim::SimVPILocalDeclOp>(object.identity))
+        hasUnitBacking = unitCodeUnits.contains(local.getCodeUnitId());
+      else if (auto net = dyn_cast<sim::SimNetDeclOp>(object.identity))
+        hasUnitBacking = unitNets.contains(net.getId());
+      else if (auto net =
+                   dyn_cast<sim::SimVPINetIdentityDeclOp>(object.identity))
+        hasUnitBacking = unitNetIdentities.contains(net.getId());
+      if (!hasUnitBacking && !belongsToUnit(object.identity))
+        continue;
+      qualify(object.name);
+      object.indexName = false;
+    }
+    for (StaticObjectRecord &object : staticObjects)
+      if (object.scope == unitScope && belongsToUnit(object.identity) &&
+          object.vpiKind != uint32_t(VPIObjectKind::Attribute) &&
+          !hasVPILocalDeclarationDirection(object.vpiKind) &&
+          !(object.flags & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL))
+        qualify(object.name);
+  }
+  llvm::StringMap<uint32_t> staticNameCounts;
+  for (const Record &object : objects)
+    if (object.kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT)
+      ++staticNameCounts[object.name];
+  for (const StaticObjectRecord &object : staticObjects)
+    if (hasStaticLookupName(object))
+      ++staticNameCounts[object.name];
+  SmallVector<StaticObjectRecord> uniqueStaticObjects;
+  uniqueStaticObjects.reserve(staticObjects.size());
+  for (StaticObjectRecord &object : staticObjects) {
+    if (!hasStaticLookupName(object) ||
+        staticNameCounts.lookup(object.name) == 1) {
+      uniqueStaticObjects.push_back(std::move(object));
+      continue;
+    }
+    uint32_t flags = object.flags;
+    if (isVPIClockingObject(object.vpiKind))
+      flags &= ~clockingEdgeMask; // Full records use ordinary fixed properties.
+    objects.push_back({TALOS_RT_DESIGN_RECORD_STATIC_OBJECT, object.vpiKind,
+                       flags, object.id, object.scope, std::move(object.name),
+                       Type{}, 0, std::move(object.source), true,
+                       object.identity});
+  }
+  staticObjects = std::move(uniqueStaticObjects);
+  llvm::sort(scopes, [](auto left, auto right) {
+    return left.getId() < right.getId();
+  });
+  llvm::sort(objects, [](const Record &left, const Record &right) {
+    return std::tie(left.scope, left.name, left.kind, left.id) <
+           std::tie(right.scope, right.name, right.kind, right.id);
+  });
+  llvm::sort(staticObjects, [](const StaticObjectRecord &left,
+                               const StaticObjectRecord &right) {
+    return left.id < right.id;
+  });
+  for (size_t index = 1; index < staticObjects.size(); ++index)
+    if (staticObjects[index - 1].id == staticObjects[index].id) {
+      staticObjects[index].identity->emitError(
+          "duplicate compact VPI static object ID");
+      return failure();
+    }
+  llvm::StringMap<uint32_t> firstStaticName;
+  for (auto [index, object] : llvm::enumerate(objects)) {
+    if (object.kind != TALOS_RT_DESIGN_RECORD_STATIC_OBJECT ||
+        !object.indexName)
+      continue;
+    auto [entry, inserted] =
+        firstStaticName.try_emplace(object.name, static_cast<uint32_t>(index));
+    if (inserted)
+      continue;
+    objects[entry->second].indexName = false;
+    object.indexName = false;
+  }
+  llvm::sort(statements, [](StatementRecord left, StatementRecord right) {
+    return left.declaration.getId() < right.declaration.getId();
+  });
+  llvm::sort(statementSites,
+             [](StatementSiteRecord left, StatementSiteRecord right) {
+               return left.declaration.getId() < right.declaration.getId();
+             });
+  if (scopes.size() > UINT32_MAX || objects.size() > UINT32_MAX ||
+      staticObjects.size() > UINT32_MAX || statements.size() > UINT32_MAX ||
+      statementSites.size() > UINT32_MAX) {
+    design.emitOpError("reflection table exceeds 32-bit compact indices");
+    return failure();
+  }
+  DenseSet<uint64_t> scopeIDs;
+  for (auto scope : scopes) {
+    if (!scopeIDs.insert(scope.getId()).second) {
+      scope.emitOpError("duplicate scope ID in reflection database");
+      return failure();
+    }
+    if (!scope.getParent()) {
+      if (root) {
+        scope.emitOpError(
+            "reflection database requires exactly one root scope");
+        return failure();
+      }
+      root = scope;
+    }
+  }
+  if (!root) {
+    design.emitOpError("reflection database requires a root scope");
+    return failure();
+  }
+  for (auto scope : scopes)
+    if (scope.getParent() && !scopeIDs.contains(*scope.getParent())) {
+      scope.emitOpError("reflection parent scope does not exist");
+      return failure();
+    }
+  for (const Record &object : objects)
+    if (!scopeIDs.contains(object.scope)) {
+      design.emitOpError("reflection object references an unknown scope");
+      return failure();
+    }
+  for (const StaticObjectRecord &object : staticObjects)
+    if (!scopeIDs.contains(object.scope)) {
+      object.identity->emitError(
+          "compact VPI object references an unknown scope");
+      return failure();
+    }
+  return success();
+}
+
 std::pair<const VPITraversalDescriptor *, const VPITraversalDescriptor *>
 DesignDatabaseSerializer::automaticEdges(uint32_t sourceKind) {
   auto first = std::lower_bound(
@@ -936,6 +2087,325 @@ DesignDatabaseSerializer::automaticEdges(uint32_t sourceKind) {
   while (last != std::end(vpiTraversals) && last->sourceType == sourceKind)
     ++last;
   return std::make_pair(first, last);
+}
+
+LogicalResult DesignDatabaseSerializer::indexRecordsAndDefinitions() {
+  for (auto [index, scope] : llvm::enumerate(scopes))
+    scopeIndices[scope.getId()] = static_cast<uint32_t>(index);
+  for (auto [index, object] : llvm::enumerate(objects))
+    if (object.identity)
+      objectIndices[object.identity] = static_cast<uint32_t>(index);
+
+  if (includeStatements) {
+    DenseSet<Operation *> referencedDefinitions;
+    for (sim::SimScopeDeclOp scope : scopes) {
+      FlatSymbolRefAttr reference = scope.getVpiDefinitionAttr();
+      if (!reference)
+        continue;
+      auto found = definitionsBySymbol.find(reference.getValue());
+      if (found == definitionsBySymbol.end()) {
+        scope.emitOpError(
+            "references a VPI definition that was not serialized");
+        return failure();
+      }
+      referencedDefinitions.insert(found->second);
+    }
+    for (auto binding : primitiveDefinitionBindings) {
+      auto found = definitionsBySymbol.find(binding.getDefinition());
+      if (found == definitionsBySymbol.end()) {
+        binding.emitOpError(
+            "references a VPI definition that was not serialized");
+        return failure();
+      }
+      referencedDefinitions.insert(found->second);
+    }
+    llvm::sort(definitionDeclarations, [](auto left, auto right) {
+      return left.getSymName() < right.getSymName();
+    });
+    for (sim::SimVPIDefinitionDeclOp definition : definitionDeclarations) {
+      if (!referencedDefinitions.contains(definition))
+        continue;
+      if (definitions.size() == UINT32_MAX) {
+        definition.emitOpError("VPI definition table exceeds 32-bit indices");
+        return failure();
+      }
+      Source source = sourceForLocation(definition.getDefinitionLocAttr());
+      if (definition.getDefinitionName().contains('\0')) {
+        definition.emitOpError(
+            "source definition name contains an embedded NUL");
+        return failure();
+      }
+      if (StringRef(source.file).contains('\0')) {
+        definition.emitOpError(
+            "source definition filename contains an embedded NUL");
+        return failure();
+      }
+      if (source.file.empty() && source.lineColumn != 0) {
+        definition.emitOpError(
+            "source definition location requires a filename");
+        return failure();
+      }
+      if ((source.lineColumn >> 32) > INT32_MAX) {
+        definition.emitOpError(
+            "definition line exceeds the VPI 32-bit integer range");
+        return failure();
+      }
+      definitionIndices[definition] = static_cast<uint32_t>(definitions.size());
+      definitions.push_back({definition, std::move(source), 0, 0, 0, 0});
+    }
+
+    llvm::sort(definitionMemberDeclarations, [&](auto left, auto right) {
+      auto leftDefinition =
+          definitionsBySymbol.find(left.getDefinitionAttr().getValue());
+      auto rightDefinition =
+          definitionsBySymbol.find(right.getDefinitionAttr().getValue());
+      uint32_t leftIndex =
+          leftDefinition == definitionsBySymbol.end()
+              ? UINT32_MAX
+              : definitionIndices.lookup(leftDefinition->second);
+      uint32_t rightIndex =
+          rightDefinition == definitionsBySymbol.end()
+              ? UINT32_MAX
+              : definitionIndices.lookup(rightDefinition->second);
+      return std::make_tuple(leftIndex, left.getOrdinal()) <
+             std::make_tuple(rightIndex, right.getOrdinal());
+    });
+    for (sim::SimVPIDefinitionMemberDeclOp member :
+         definitionMemberDeclarations) {
+      auto definition =
+          definitionsBySymbol.find(member.getDefinitionAttr().getValue());
+      if (definition == definitionsBySymbol.end() ||
+          !definitionIndices.count(definition->second) ||
+          definitionMembers.size() == UINT32_MAX) {
+        member.emitOpError("VPI definition member cannot be encoded");
+        return failure();
+      }
+      uint32_t definitionIndex = definitionIndices.lookup(definition->second);
+      DefinitionRecord &owner = definitions[definitionIndex];
+      if (owner.memberCount == 0)
+        owner.firstMember = static_cast<uint32_t>(definitionMembers.size());
+      if (member.getOrdinal() != owner.memberCount) {
+        member.emitOpError(
+            "VPI definition member ordinals must be dense and unique");
+        return failure();
+      }
+      Source source = sourceFor(member);
+      if (member.getMemberName().contains('\0') ||
+          StringRef(source.file).contains('\0') ||
+          (source.file.empty() && source.lineColumn != 0) ||
+          (source.lineColumn >> 32) > INT32_MAX) {
+        member.emitOpError("VPI definition member source cannot be encoded");
+        return failure();
+      }
+      definitionMemberIndices[member] =
+          static_cast<uint32_t>(definitionMembers.size());
+      definitionMembers.push_back({member, std::move(source), definitionIndex});
+      ++owner.memberCount;
+    }
+
+    definitionEndpointCounts.resize(definitions.size());
+    for (auto [index, member] : llvm::enumerate(definitionMembers))
+      if (member.declaration.getVpiKind() == uint32_t(VPIObjectKind::IODecl) ||
+          member.declaration.getVpiKind() ==
+              uint32_t(VPIObjectKind::ParamAssign))
+        definitionMemberEndpointOrdinals[index] =
+            definitionEndpointCounts[member.definition]++;
+
+    // Build one compact target range for each generated definition-member
+    // traversal. The ranges and target lists are shared by every instance.
+    for (auto [definitionIndex, definition] : llvm::enumerate(definitions)) {
+      definition.firstMemberRelation =
+          static_cast<uint32_t>(definitionMemberRelations.size());
+      auto [edgeFirst, edgeLast] = automaticEdges(
+          static_cast<uint32_t>(definition.declaration.getVpiKind()));
+      for (auto edge = edgeFirst; edge != edgeLast; ++edge) {
+        bool parameters =
+            edge->automaticRelation == VPIAutomaticRelation::DirectChild &&
+            edge->mode == VPITraversalMode::Iterate &&
+            (edge->selector ==
+                 static_cast<uint32_t>(VPIObjectKind::Parameter) ||
+             edge->selector ==
+                 static_cast<uint32_t>(VPIObjectKind::TypeParameter) ||
+             edge->selector ==
+                 static_cast<uint32_t>(VPIObjectKind::ParamAssign));
+        if (edge->automaticRelation != VPIAutomaticRelation::DefinitionMember &&
+            !parameters)
+          continue;
+        uint32_t firstTarget =
+            static_cast<uint32_t>(definitionMemberRelationTargets.size());
+        for (uint32_t ordinal = 0; ordinal != definition.memberCount;
+             ++ordinal) {
+          uint32_t memberIndex = definition.firstMember + ordinal;
+          if (vpiObjectSetContains(
+                  edge->targets,
+                  definitionMembers[memberIndex].declaration.getVpiKind())) {
+            if (definitionMemberRelationTargets.size() >=
+                kDefinitionMemberInstanceTargetFlag) {
+              definition.declaration.emitOpError(
+                  "VPI definition-member target table exceeds its compact "
+                  "token encoding");
+              return failure();
+            }
+            definitionMemberRelationTargets.push_back(memberIndex);
+          }
+        }
+        uint32_t count =
+            static_cast<uint32_t>(definitionMemberRelationTargets.size()) -
+            firstTarget;
+        if (count == 0)
+          continue;
+        definitionMemberRelations.push_back(
+            {static_cast<uint16_t>(edge->selector), firstTarget, count});
+        ++definition.memberRelationCount;
+      }
+    }
+
+    llvm::sort(definitionSpecializationDeclarations, [](auto left, auto right) {
+      return left.getSymName() < right.getSymName();
+    });
+    for (sim::SimVPIDefinitionSpecializationDeclOp specialization :
+         definitionSpecializationDeclarations) {
+      auto definition = definitionsBySymbol.find(
+          specialization.getDefinitionAttr().getValue());
+      if (definition == definitionsBySymbol.end() ||
+          !definitionIndices.count(definition->second) ||
+          definitionSpecializations.size() == UINT32_MAX) {
+        specialization.emitOpError(
+            "VPI definition specialization cannot be encoded");
+        return failure();
+      }
+      definitionSpecializationIndices[specialization] =
+          static_cast<uint32_t>(definitionSpecializations.size());
+      definitionSpecializations.push_back(
+          {specialization, definitionIndices.lookup(definition->second), 0, 0});
+    }
+    for (auto [scopeIndex, scope] : llvm::enumerate(scopes)) {
+      FlatSymbolRefAttr reference = scope.getVpiDefinitionAttr();
+      if (!reference)
+        continue;
+      auto found = definitionsBySymbol.find(reference.getValue());
+      uint32_t packedSource = 0;
+      if (definitionBindings.size() >= kVirtualBindingLimit ||
+          found == definitionsBySymbol.end() ||
+          !tryPackTableIndex(TableKind::Scope,
+                             static_cast<uint32_t>(scopeIndex), packedSource)) {
+        scope.emitOpError("VPI definition binding cannot be encoded");
+        return failure();
+      }
+      uint32_t specializationIndex = UINT32_MAX;
+      if (FlatSymbolRefAttr specialization = scope.getVpiSpecializationAttr()) {
+        auto specialized =
+            definitionSpecializationsBySymbol.find(specialization.getValue());
+        if (specialized == definitionSpecializationsBySymbol.end() ||
+            !definitionSpecializationIndices.count(specialized->second)) {
+          scope.emitOpError("VPI definition specialization cannot be encoded");
+          return failure();
+        }
+        specializationIndex =
+            definitionSpecializationIndices.lookup(specialized->second);
+        if (definitionSpecializations[specializationIndex].definition !=
+            definitionIndices.lookup(found->second)) {
+          scope.emitOpError("VPI specialization belongs to another definition");
+          return failure();
+        }
+      }
+      definitionBindings.push_back({packedSource,
+                                    definitionIndices.lookup(found->second),
+                                    specializationIndex, 0});
+      definitionForSource[packedSource] =
+          definitionIndices.lookup(found->second);
+    }
+    for (auto binding : primitiveDefinitionBindings) {
+      auto source = anchorsBySymbol.find(binding.getSource());
+      auto definition = definitionsBySymbol.find(binding.getDefinition());
+      uint32_t packedSource = 0;
+      if (source == anchorsBySymbol.end() ||
+          definition == definitionsBySymbol.end() ||
+          !objectIndices.count(source->second) ||
+          !definitionIndices.count(definition->second) ||
+          definitionBindings.size() >= kVirtualBindingLimit ||
+          !tryPackTableIndex(TableKind::Object,
+                             objectIndices.lookup(source->second),
+                             packedSource) ||
+          definitionForSource.count(packedSource)) {
+        binding.emitOpError("primitive definition binding cannot be encoded");
+        return failure();
+      }
+      uint32_t definitionIndex = definitionIndices.lookup(definition->second);
+      definitionBindings.push_back(
+          {packedSource, definitionIndex, UINT32_MAX, 0});
+      definitionForSource[packedSource] = definitionIndex;
+    }
+    llvm::sort(definitionBindings, [](const DefinitionBindingRecord &left,
+                                      const DefinitionBindingRecord &right) {
+      return left.sourceIndexAndTable < right.sourceIndexAndTable;
+    });
+    for (DefinitionBindingRecord &binding : definitionBindings) {
+      uint32_t endpointCount = definitionEndpointCounts[binding.definition];
+      if (definitionMemberEndpoints.size() > UINT32_MAX - endpointCount) {
+        design.emitOpError("VPI definition-member endpoint table exceeds "
+                           "32-bit indices");
+        return failure();
+      }
+      binding.firstMemberEndpoint =
+          static_cast<uint32_t>(definitionMemberEndpoints.size());
+      definitionMemberEndpoints.resize(definitionMemberEndpoints.size() +
+                                       endpointCount);
+    }
+  }
+  for (auto [index, object] : llvm::enumerate(objects)) {
+    if (object.kind == TALOS_RT_DESIGN_RECORD_PROCESS ||
+        object.kind == TALOS_RT_DESIGN_RECORD_FUNCTION)
+      codeUnitObjectIndices[object.id] = static_cast<uint32_t>(index);
+    if (isa_and_present<sim::SimNetDeclOp>(object.identity))
+      physicalNetObjectIndices[object.id] = static_cast<uint32_t>(index);
+    if (isa_and_present<sim::SimStorageDeclOp>(object.identity))
+      physicalStorageObjectIndices[object.id] = static_cast<uint32_t>(index);
+    if (includeStatements && object.kind == TALOS_RT_DESIGN_RECORD_STORAGE &&
+        wholeStoragePortSources.contains(object.id))
+      canonicalStorageTargetIndices.try_emplace(object.id,
+                                                static_cast<uint32_t>(index));
+    if (includeStatements && object.kind == TALOS_RT_DESIGN_RECORD_NET &&
+        wholeNetPortSources.contains(object.id))
+      canonicalNetTargetIndices.try_emplace(object.id,
+                                            static_cast<uint32_t>(index));
+  }
+  for (auto [index, object] : llvm::enumerate(staticObjects)) {
+    staticObjectIndices[object.identity] = static_cast<uint32_t>(index);
+    if (isa_and_present<sim::SimVPIForeachDeclOp>(object.identity))
+      foreachNullIndices[object.id] = static_cast<uint32_t>(index);
+  }
+  for (const Record &object : objects) {
+    auto identity =
+        dyn_cast_if_present<sim::SimVPINetIdentityDeclOp>(object.identity);
+    if (!identity)
+      continue;
+    if (!physicalNetObjectIndices.contains(identity.getBackingNetId())) {
+      identity.emitOpError("backing net was not serialized");
+      return failure();
+    }
+  }
+  for (auto [index, statement] : llvm::enumerate(statements)) {
+    statementIndices[statement.declaration.getId()] =
+        static_cast<uint32_t>(index);
+    statementKinds[statement.declaration.getId()] =
+        statement.declaration.getVpiKind();
+  }
+
+  if (includeStatements) {
+    for (auto binding :
+         design.getBody().front().getOps<sim::SimVPIThreadOriginBindingOp>()) {
+      auto statement = statementIndices.find(binding.getStatementId());
+      if (!codeUnitObjectIndices.contains(binding.getCodeUnitId()) ||
+          statement == statementIndices.end()) {
+        binding.emitOpError("thread-origin endpoint was not serialized");
+        return failure();
+      }
+      threadOriginBindings.push_back(
+          {binding.getCodeUnitId(), statement->second});
+    }
+  }
+  return success();
 }
 
 std::pair<uint64_t, uint32_t> DesignDatabaseSerializer::relationIdentity(
@@ -1024,6 +2494,2486 @@ LogicalResult DesignDatabaseSerializer::addRelation(
         "reflection relation table exceeds 32-bit indices");
   relations.push_back({sourceTable, sourceIndex, iterate, packedTarget, ordinal,
                        static_cast<uint16_t>(selector), packedSource});
+  return success();
+}
+
+LogicalResult DesignDatabaseSerializer::resolveObjectRefs() {
+  // IEEE 1800-2023 16.11 and 37.54: the call-site match-item flag marks a call
+  // that a match-item projection reflects, so the validator can require every
+  // flagged call to be claimed. A match-item call whose sequence has no
+  // reflected projection is an ordinary call site.
+  DenseSet<StringRef> projectedMatchCalls;
+  for (sim::SimVPIRelationDeclOp relation : generalRelationDeclarations)
+    if (relation.getSelector() == uint32_t(VPIRelationKind::MatchItemRel) &&
+        relation.getTarget().getKind() == sim::VPIObjectRefKind::Symbol)
+      projectedMatchCalls.insert(relation.getTarget().getSymbol().getValue());
+  for (sim::SimVPICallDeclOp call : callDeclarations) {
+    TableKind table = TableKind::Object;
+    uint32_t index = objectIndices.lookup(call);
+    if (auto statementID = call.getStatementId()) {
+      table = TableKind::Statement;
+      index = statementIndices.lookup(*statementID);
+    }
+    uint32_t packed = 0;
+    if (!tryPackTableIndex(table, index, packed)) {
+      call.emitOpError("call occurrence object reference cannot be packed");
+      return failure();
+    }
+    callRefsBySymbol[call.getSymName()] = call;
+    callSiteBindings.push_back(
+        {call.getId(), packed,
+         codeUnitObjectIndices.lookup(call.getCodeUnitId()),
+         static_cast<uint32_t>(call.getIsIndirect()) |
+             (classDispatchCalls.contains(call.getSymName()) ? 2u : 0u) |
+             (interfaceDispatchCalls.contains(call.getSymName()) ? 4u : 0u) |
+             (call.getIsMatchItem() &&
+                      projectedMatchCalls.contains(call.getSymName())
+                  ? callSiteSequenceMatchItem
+                  : 0u) |
+             (call.getUserTaskSlotAttr() ? callSiteUserSystemTask : 0u),
+         call.getUserTaskSlot().value_or(0)});
+  }
+
+  for (sim::SimVPILocalDeclOp local : localDeclarations) {
+    uint32_t owner = codeUnitObjectIndices.lookup(local.getCodeUnitId());
+    uint32_t scope = 0;
+    TableKind table = TableKind::Object;
+    uint32_t index = owner;
+    if (auto statement = local.getStatementScopeId()) {
+      table = TableKind::Statement;
+      index = statementIndices.lookup(*statement);
+    }
+    if (!tryPackTableIndex(table, index, scope)) {
+      local.emitOpError("local procedural scope reference cannot be packed");
+      return failure();
+    }
+    frameLocalBindings.push_back({local.getId(), objectIndices.lookup(local),
+                                  owner, scope,
+                                  static_cast<uint32_t>(local.getOrdinal())});
+  }
+
+  if (includeStatements) {
+    for (auto [index, object] : llvm::enumerate(objects))
+      if (auto storage =
+              dyn_cast_if_present<sim::SimStorageDeclOp>(object.identity);
+          storage && (classStaticStorage.contains(storage.getId()) ||
+                      eventArrayStorage.contains(storage) ||
+                      staticLocalBindings.contains(storage.getId())))
+        lexicallyAnchoredObjectIndices.insert(static_cast<uint32_t>(index));
+    for (sim::SimVPIObjectAnchorOp anchor : anchors) {
+      sim::VPIObjectBackingAttr backing = anchor.getBackingAttr();
+      if (!backing || backing.getKind() == sim::VPIObjectBackingKind::Class) {
+        auto compact = staticObjectIndices.find(anchor);
+        if (compact != staticObjectIndices.end())
+          anchorRefs[anchor] = {TableKind::StaticObject, compact->second,
+                                anchor.getVpiKind()};
+        else
+          anchorRefs[anchor] = {TableKind::Object, objectIndices.lookup(anchor),
+                                anchor.getVpiKind()};
+        continue;
+      }
+      if (backing.getKind() == sim::VPIObjectBackingKind::Scope) {
+        uint64_t id = backing.getId().getValue().getZExtValue();
+        uint32_t index = scopeIndices.lookup(id);
+        anchorRefs[anchor] = {TableKind::Scope, index,
+                              sim::vpiKindForScope(scopes[index])};
+        auto parent =
+            anchor.getParentAttr()
+                ? anchorsBySymbol.lookup(anchor.getParentAttr().getValue())
+                : sim::SimVPIObjectAnchorOp{};
+        if (parent && parent.getParentAttr() &&
+            vpiObjectSetContains(VPIObjectSetID::InstanceArrayObjects,
+                                 parent.getVpiKind()))
+          parent = anchorsBySymbol.lookup(parent.getParentAttr().getValue());
+        // IEEE 1800-2023 37.85 assigns generated instances and arrays to
+        // their lexical scope. Their execution parent remains the instance.
+        if (parent && parent.getVpiKind() == uint32_t(VPIObjectKind::GenScope))
+          generatedInstanceScopes.insert(index);
+        continue;
+      }
+      if (backing.getKind() == sim::VPIObjectBackingKind::Storage) {
+        uint64_t id = backing.getId().getValue().getZExtValue();
+        auto found = physicalStorageObjectIndices.find(id);
+        if (found == physicalStorageObjectIndices.end()) {
+          anchor.emitOpError("backing storage was not serialized");
+          return failure();
+        }
+        uint32_t index = found->second;
+        anchorRefs[anchor] = {TableKind::Object, index, objects[index].vpiKind};
+        // The storage itself is public. Its source anchor determines lexical
+        // containment for declarations outside their physical instance.
+        if (vpiObjectSetContains(VPIObjectSetID::DataVariableObjects,
+                                 anchor.getVpiKind())) {
+          objects[index].caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
+          anchoredVariableStorageIDs.insert(id);
+        }
+        lexicallyAnchoredObjectIndices.insert(index);
+        continue;
+      }
+      if (backing.getKind() == sim::VPIObjectBackingKind::Net) {
+        uint64_t id = backing.getId().getValue().getZExtValue();
+        auto found = physicalNetObjectIndices.find(id);
+        if (found == physicalNetObjectIndices.end()) {
+          anchor.emitOpError("backing net was not serialized");
+          return failure();
+        }
+        uint32_t index = found->second;
+        objects[index].vpiKind = anchor.getVpiKind();
+        objects[index].caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
+        anchorRefs[anchor] = {TableKind::Object, index, anchor.getVpiKind()};
+        lexicallyAnchoredObjectIndices.insert(index);
+        continue;
+      }
+      uint64_t id = backing.getId().getValue().getZExtValue();
+      uint32_t index = codeUnitObjectIndices.lookup(id);
+      anchorRefs[anchor] = {TableKind::Object, index, objects[index].vpiKind};
+      objects[index].caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
+      if (anchor.getParentAttr() &&
+          typespecsBySymbol.contains(anchor.getParentAttr().getValue()))
+        objects[index].indexName = false;
+      lexicallyAnchoredObjectIndices.insert(index);
+    }
+    SymbolTableCollection sourceScopeSymbols;
+    for (auto binding :
+         design.getBody().front().getOps<sim::SimVPICodeUnitScopeBindingOp>()) {
+      auto source =
+          sourceScopeSymbols.lookupNearestSymbolFrom<sim::SimVPIObjectAnchorOp>(
+              binding, binding.getSourceAttr());
+      auto found = anchorRefs.find(source);
+      if (found == anchorRefs.end() ||
+          !codeUnitObjectIndices.contains(binding.getCodeUnitId())) {
+        binding.emitOpError("code-unit source scope was not serialized");
+        return failure();
+      }
+      uint32_t packed = 0;
+      if (!tryPackTableIndex(found->second.table, found->second.index,
+                             packed)) {
+        binding.emitOpError("code-unit source scope cannot be packed");
+        return failure();
+      }
+      auto unit = cast<sim::SimCodeUnitDeclOp>(
+          objects[codeUnitObjectIndices.lookup(binding.getCodeUnitId())]
+              .identity);
+      const bool taskViaFunction =
+          unit.getCodeUnitKind() == sim::EntryKind::Function &&
+          sim::vpiCallableSourceKind(unit) == sim::EntryKind::Task;
+      codeUnitScopeBindings.push_back(
+          {binding.getCodeUnitId(), packed, taskViaFunction ? 1u : 0u});
+      codeUnitSourceRefs.try_emplace(binding.getCodeUnitId(), found->second);
+    }
+    llvm::sort(codeUnitScopeBindings, [](auto left, auto right) {
+      return left.codeUnitID < right.codeUnitID;
+    });
+    for (auto &local : frameLocalBindings) {
+      if (unpackTableIndexKind(local.scope) == TableKind::Statement)
+        continue;
+      auto source = codeUnitSourceRefs.find(objects[local.owner].id);
+      if (source != codeUnitSourceRefs.end() &&
+          !tryPackTableIndex(source->second.table, source->second.index,
+                             local.scope))
+        return failure();
+    }
+    for (auto [storage, anchor] : eventArrayStorage) {
+      ImageObjectRef target = anchorRefs.lookup(anchor);
+      uint32_t packed = 0;
+      if (!tryPackTableIndex(target.table, target.index, packed)) {
+        storage->emitError("named-event-array binding index cannot be packed");
+        return failure();
+      }
+      eventArrayStorageBindings.push_back(
+          {packed, objectIndices.lookup(storage)});
+    }
+    // The declaration and its scalar members share the exact semantic type
+    // retained on the executable storage, including source typedef identity.
+    for (sim::SimVPIObjectAnchorOp anchor : anchors) {
+      if (!anchor.getParentAttr() ||
+          anchor.getVpiKind() !=
+              static_cast<uint32_t>(VPIObjectKind::NamedEvent))
+        continue;
+      auto parent = anchorsBySymbol.find(anchor.getParentAttr().getValue());
+      if (parent == anchorsBySymbol.end())
+        continue;
+      sim::VPITypeSemanticsAttr semantic =
+          eventArraySemantics.lookup(parent->second);
+      while (semantic && semantic.getKind() == sim::VPITypeKind::UnpackedArray)
+        semantic = cast<sim::VPITypeSemanticsAttr>(semantic.getChildren()[0]);
+      if (semantic)
+        eventArraySemantics[anchor] = semantic;
+    }
+    DenseMap<uint64_t, uint32_t> terminalDriverObjects;
+    for (auto [index, object] : llvm::enumerate(objects))
+      if (auto driver = dyn_cast<sim::SimDriverDeclOp>(object.identity))
+        terminalDriverObjects[driver.getId()] = index;
+    for (auto binding : design.getOps<sim::SimVPITerminalDriverBindingOp>()) {
+      auto terminal = anchorsBySymbol.find(binding.getTerminal());
+      auto low = terminalDriverObjects.find(binding.getLowDriverId());
+      auto high = binding.getHighDriverId()
+                      ? terminalDriverObjects.find(*binding.getHighDriverId())
+                      : terminalDriverObjects.end();
+      if (terminal == anchorsBySymbol.end() ||
+          low == terminalDriverObjects.end() ||
+          (binding.getHighDriverId() && high == terminalDriverObjects.end())) {
+        binding.emitOpError("terminal or driver was not serialized");
+        return failure();
+      }
+      auto target = anchorRefs.lookup(terminal->second);
+      uint32_t packed = 0;
+      if (!tryPackTableIndex(target.table, target.index, packed)) {
+        binding.emitOpError("primitive terminal index cannot be packed");
+        return failure();
+      }
+      terminalDriverBindings.push_back(
+          {packed, low->second,
+           high == terminalDriverObjects.end() ? UINT32_MAX : high->second,
+           static_cast<uint32_t>(binding.getBitOffset())});
+    }
+    llvm::sort(terminalDriverBindings, [](const auto &left, const auto &right) {
+      return left.terminal < right.terminal;
+    });
+    for (auto binding :
+         design.getBody().front().getOps<sim::SimVPIEventBindingOp>()) {
+      auto found = anchorsBySymbol.find(binding.getEventAttr().getValue());
+      if (found == anchorsBySymbol.end()) {
+        binding.emitOpError("named-event anchor was not serialized");
+        return failure();
+      }
+      ImageObjectRef target = anchorRefs.lookup(found->second);
+      uint32_t packed = 0;
+      if (!tryPackTableIndex(target.table, target.index, packed)) {
+        binding.emitOpError("named-event binding index cannot be packed");
+        return failure();
+      }
+      eventBindings.push_back({packed, binding.getEventId()});
+    }
+    for (Operation *declaration : sourceInheritance) {
+      uint32_t index = objectIndices.lookup(declaration);
+      sourceInheritanceRefs[declaration] = {TableKind::Object, index,
+                                            objects[index].vpiKind};
+    }
+    for (auto alias : unresolvedAliases) {
+      uint32_t index = objectIndices.lookup(alias);
+      unresolvedAliasRefs[alias] = {TableKind::Object, index,
+                                    objects[index].vpiKind};
+    }
+    for (sim::SimVPITypespecDeclOp typespec : typespecs) {
+      uint32_t index = objectIndices.lookup(typespec);
+      typespecRefs[typespec] = {TableKind::Object, index,
+                                objects[index].vpiKind};
+    }
+    for (sim::SimVPINettypeDeclOp nettype : nettypes) {
+      uint32_t index = objectIndices.lookup(nettype);
+      nettypeRefs[nettype] = {TableKind::Object, index, objects[index].vpiKind};
+    }
+    for (sim::SimVPIClassMemberDeclOp member : classMembers) {
+      uint32_t index = objectIndices.lookup(member);
+      classMemberRefs[member] = {TableKind::Object, index,
+                                 objects[index].vpiKind};
+    }
+  }
+
+  // A waveform database binds just the named events it lists.
+  if (!includeStatements)
+    for (auto binding :
+         design.getBody().front().getOps<sim::SimVPIEventBindingOp>()) {
+      sim::SimVPIObjectAnchorOp anchor =
+          waveformEvents.lookup(binding.getEventAttr().getValue());
+      auto index = anchor ? objectIndices.find(anchor.getOperation())
+                          : objectIndices.end();
+      if (index == objectIndices.end())
+        continue;
+      uint32_t packed = 0;
+      if (!tryPackTableIndex(TableKind::Object, index->second, packed)) {
+        binding.emitOpError("named-event binding index cannot be packed");
+        return failure();
+      }
+      eventBindings.push_back({packed, binding.getEventId()});
+    }
+  return success();
+}
+
+LogicalResult DesignDatabaseSerializer::bindDefinitionMembers() {
+  if (includeStatements) {
+    for (auto [index, object] : llvm::enumerate(objects)) {
+      ImageObjectRef reference{TableKind::Object, static_cast<uint32_t>(index),
+                               object.vpiKind};
+      if (object.kind == TALOS_RT_DESIGN_RECORD_STORAGE)
+        storageRefs.try_emplace(object.id, reference);
+      else if (object.kind == TALOS_RT_DESIGN_RECORD_NET) {
+        if (auto identity = dyn_cast_if_present<sim::SimVPINetIdentityDeclOp>(
+                object.identity))
+          netIdentityRefs.try_emplace(identity.getId(), reference);
+        else
+          netRefs.try_emplace(object.id, reference);
+      } else if (object.kind == TALOS_RT_DESIGN_RECORD_PORT)
+        portRefs.try_emplace(object.id, reference);
+    }
+
+    DenseMap<uint64_t, uint32_t> definitionBindingByScope;
+    for (auto [bindingIndex, binding] : llvm::enumerate(definitionBindings)) {
+      if (unpackTableIndexKind(binding.sourceIndexAndTable) != TableKind::Scope)
+        continue;
+      uint32_t scopeIndex = unpackTableIndex(binding.sourceIndexAndTable);
+      if (scopeIndex < scopes.size())
+        definitionBindingByScope[scopes[scopeIndex].getId()] =
+            static_cast<uint32_t>(bindingIndex);
+    }
+    DenseMap<std::pair<uint32_t, uint32_t>, sim::VPITypeSemanticsAttr>
+        effectiveMemberTypes;
+    for (sim::SimVPIDefinitionMemberSpecializationOp specialized :
+         definitionMemberSpecializations) {
+      auto specialization = definitionSpecializationsBySymbol.find(
+          specialized.getSpecializationAttr().getValue());
+      auto member = definitionMembersBySymbol.find(
+          specialized.getMemberAttr().getValue());
+      if (specialization == definitionSpecializationsBySymbol.end() ||
+          member == definitionMembersBySymbol.end() ||
+          !definitionSpecializationIndices.count(specialization->second) ||
+          !definitionMemberIndices.count(member->second))
+        continue;
+      effectiveMemberTypes.try_emplace(
+          std::make_pair(
+              definitionSpecializationIndices.lookup(specialization->second),
+              definitionMemberIndices.lookup(member->second)),
+          specialized.getEffectiveType());
+    }
+    const VPITraversalDescriptor *exprEdge =
+        findVPITraversal(static_cast<uint32_t>(VPIObjectKind::IODecl),
+                         static_cast<uint32_t>(VPIRelationKind::ExprRel),
+                         VPITraversalMode::Handle);
+    const VPITraversalDescriptor *refActualEdge =
+        findVPITraversal(static_cast<uint32_t>(VPIObjectKind::RefObj),
+                         static_cast<uint32_t>(VPIRelationKind::ActualRel),
+                         VPITraversalMode::Handle);
+    for (sim::SimVPIDefinitionMemberInstanceBindingOp endpoint :
+         definitionMemberInstanceBindings) {
+      auto bindingIndex = definitionBindingByScope.find(endpoint.getScopeId());
+      auto member =
+          definitionMembersBySymbol.find(endpoint.getMemberAttr().getValue());
+      if (bindingIndex == definitionBindingByScope.end() ||
+          member == definitionMembersBySymbol.end() ||
+          !definitionMemberIndices.count(member->second)) {
+        endpoint.emitOpError(
+            "VPI definition-member endpoint cannot be encoded");
+        return failure();
+      }
+      DefinitionBindingRecord &binding =
+          definitionBindings[bindingIndex->second];
+      uint32_t memberIndex = definitionMemberIndices.lookup(member->second);
+      const DefinitionRecord &definition = definitions[binding.definition];
+      if (memberIndex < definition.firstMember ||
+          memberIndex - definition.firstMember >= definition.memberCount) {
+        endpoint.emitOpError("VPI endpoint member belongs to another scope "
+                             "definition");
+        return failure();
+      }
+      if (member->second.getVpiKind() == uint32_t(VPIObjectKind::ParamAssign)) {
+        auto reference = endpoint.getExprTarget();
+        auto child = definitionBindingByScope.find(
+            reference.getId().getValue().getZExtValue());
+        auto target =
+            definitionMembersBySymbol.find(reference.getSymbol().getValue());
+        if (reference.getKind() != sim::VPIObjectRefKind::DefinitionMember ||
+            child == definitionBindingByScope.end() ||
+            target == definitionMembersBySymbol.end() ||
+            !definitionMemberIndices.count(target->second)) {
+          endpoint.emitOpError("assignment Lhs endpoint was not serialized");
+          return failure();
+        }
+        auto pair = std::make_pair(
+            child->second, definitionMemberIndices.lookup(target->second));
+        auto [entry, inserted] =
+            boundMemberIndices.try_emplace(pair, expressionBoundMembers.size());
+        if (inserted)
+          expressionBoundMembers.push_back(pair);
+        uint32_t slot = binding.firstMemberEndpoint +
+                        definitionMemberEndpointOrdinals.lookup(memberIndex);
+        if (entry->second >= (uint32_t{1} << 30) ||
+            slot >= definitionMemberEndpoints.size() ||
+            definitionMemberEndpoints[slot].targetIndexAndTable != UINT32_MAX) {
+          endpoint.emitOpError(
+              "assignment endpoint is duplicate or not encodable");
+          return failure();
+        }
+        definitionMemberEndpoints[slot].targetIndexAndTable = entry->second;
+        continue;
+      }
+      uint64_t id = endpoint.getExprTarget().getId().getValue().getZExtValue();
+      std::optional<ImageObjectRef> target;
+      switch (endpoint.getExprTarget().getKind()) {
+      case sim::VPIObjectRefKind::Storage: {
+        auto found = storageRefs.find(id);
+        if (found != storageRefs.end())
+          target = found->second;
+        break;
+      }
+      case sim::VPIObjectRefKind::Net: {
+        auto found = netRefs.find(id);
+        if (found != netRefs.end())
+          target = found->second;
+        break;
+      }
+      case sim::VPIObjectRefKind::NetIdentity: {
+        auto found = netIdentityRefs.find(id);
+        if (found != netIdentityRefs.end())
+          target = found->second;
+        break;
+      }
+      case sim::VPIObjectRefKind::Statement:
+      case sim::VPIObjectRefKind::CodeUnit:
+      case sim::VPIObjectRefKind::EnumConstant:
+      case sim::VPIObjectRefKind::Port:
+      case sim::VPIObjectRefKind::Symbol:
+      case sim::VPIObjectRefKind::DefinitionMember:
+        break;
+      }
+      bool ref =
+          member->second.getDirection().value_or(
+              sim::VPIIODirection::Undefined) == sim::VPIIODirection::Ref;
+      if (ref) {
+        auto effective = effectiveMemberTypes.find(
+            std::make_pair(binding.specialization, memberIndex));
+        auto storage = target && target->index < objects.size()
+                           ? dyn_cast_if_present<sim::SimStorageDeclOp>(
+                                 objects[target->index].identity)
+                           : sim::SimStorageDeclOp{};
+        if (effective == effectiveMemberTypes.end() || !storage ||
+            !sim::areEquivalentVPIRefTypes(effective->second,
+                                           storage.getVpiTypeAttr())) {
+          endpoint.emitOpError(
+              "ref actual type does not match its specialized member "
+              "type: formal ")
+              << (effective == effectiveMemberTypes.end()
+                      ? Attribute{}
+                      : Attribute(effective->second))
+              << ", actual "
+              << (storage ? Attribute(storage.getVpiTypeAttr()) : Attribute{});
+          return failure();
+        }
+      }
+      bool legalTarget =
+          target && exprEdge &&
+          (ref ? endpoint.getExprTarget().getKind() ==
+                         sim::VPIObjectRefKind::Storage &&
+                     refActualEdge &&
+                     vpiObjectSetContains(
+                         exprEdge->targets,
+                         static_cast<uint32_t>(VPIObjectKind::RefObj)) &&
+                     vpiObjectSetContains(refActualEdge->targets,
+                                          target->vpiKind)
+               : vpiObjectSetContains(exprEdge->targets, target->vpiKind));
+      if (!legalTarget) {
+        endpoint.emitOpError(
+            "expression endpoint is not legal for a VPI IO declaration");
+        return failure();
+      }
+      uint32_t packedTarget = 0;
+      if (!tryPackTableIndex(target->table, target->index, packedTarget)) {
+        endpoint.emitOpError("VPI expression endpoint cannot be packed");
+        return failure();
+      }
+      uint32_t slot = binding.firstMemberEndpoint +
+                      definitionMemberEndpointOrdinals.lookup(memberIndex);
+      if (slot >= definitionMemberEndpoints.size() ||
+          definitionMemberEndpoints[slot].targetIndexAndTable != UINT32_MAX) {
+        endpoint.emitOpError(
+            "duplicate VPI definition-member expression endpoint");
+        return failure();
+      }
+      definitionMemberEndpoints[slot].targetIndexAndTable = packedTarget;
+    }
+
+    struct PreparedMemberInstanceRelation {
+      sim::SimVPIDefinitionMemberInstanceRelationOp declaration;
+      uint32_t binding = 0;
+      uint32_t memberAndFlags = 0;
+      uint16_t selector = 0;
+      uint16_t mode = 0;
+      uint32_t inverseSelector = 0;
+      uint32_t ordinal = 0;
+      uint32_t packedTarget = 0;
+    };
+    SmallVector<PreparedMemberInstanceRelation> preparedRelations;
+    preparedRelations.reserve(
+        definitionMemberInstanceRelationDeclarations.size());
+    for (sim::SimVPIDefinitionMemberInstanceRelationOp relation :
+         definitionMemberInstanceRelationDeclarations) {
+      auto binding = definitionBindingByScope.find(relation.getScopeId());
+      auto member =
+          definitionMembersBySymbol.find(relation.getMemberAttr().getValue());
+      uint64_t targetId =
+          relation.getTarget().getId().getValue().getZExtValue();
+      auto target = portRefs.find(targetId);
+      if (binding == definitionBindingByScope.end() ||
+          member == definitionMembersBySymbol.end() ||
+          !definitionMemberIndices.count(member->second) ||
+          relation.getTarget().getKind() != sim::VPIObjectRefKind::Port ||
+          target == portRefs.end()) {
+        relation.emitOpError(
+            "VPI definition-member instance relation cannot be encoded");
+        return failure();
+      }
+      uint32_t memberIndex = definitionMemberIndices.lookup(member->second);
+      if (memberIndex >= kDefinitionMemberRefObjectFlag ||
+          target->second.vpiKind !=
+              static_cast<uint32_t>(VPIObjectKind::Port)) {
+        relation.emitOpError(
+            "VPI definition-member instance relation endpoint is invalid");
+        return failure();
+      }
+      const DefinitionBindingRecord &sourceBinding =
+          definitionBindings[binding->second];
+      const DefinitionRecord &sourceDefinition =
+          definitions[sourceBinding.definition];
+      if (memberIndex < sourceDefinition.firstMember ||
+          memberIndex - sourceDefinition.firstMember >=
+              sourceDefinition.memberCount ||
+          member->second.getDirection().value_or(
+              sim::VPIIODirection::Undefined) != sim::VPIIODirection::Ref) {
+        relation.emitOpError(
+            "VPI definition-member relation source is not a RefObj");
+        return failure();
+      }
+      uint32_t endpointIndex =
+          sourceBinding.firstMemberEndpoint +
+          definitionMemberEndpointOrdinals.lookup(memberIndex);
+      if (endpointIndex >= definitionMemberEndpoints.size() ||
+          definitionMemberEndpoints[endpointIndex].targetIndexAndTable ==
+              UINT32_MAX) {
+        relation.emitOpError(
+            "VPI definition-member relation source has no instance endpoint");
+        return failure();
+      }
+      auto mode = static_cast<VPITraversalMode>(
+          static_cast<uint32_t>(relation.getMode()));
+      const VPITraversalDescriptor *edge =
+          findVPITraversal(static_cast<uint32_t>(VPIObjectKind::RefObj),
+                           relation.getSelector(), mode);
+      if (!edge ||
+          edge->automaticRelation !=
+              VPIAutomaticRelation::DefinitionMemberInstanceRelation ||
+          edge->inverseSelector == 0 ||
+          !vpiObjectSetContains(edge->targets, target->second.vpiKind)) {
+        relation.emitOpError(
+            "relation is not legal in the generated VPI object model");
+        return failure();
+      }
+      uint32_t packedTarget = 0;
+      if (!tryPackTableIndex(target->second.table, target->second.index,
+                             packedTarget)) {
+        relation.emitOpError("VPI port target cannot be packed");
+        return failure();
+      }
+      auto port = dyn_cast_if_present<sim::SimPortDeclOp>(
+          objects[target->second.index].identity);
+      if (edge->inverseSelector ==
+              static_cast<uint32_t>(VPIRelationKind::LowConnRel) &&
+          (!port || port.getDirection() != sim::PortDirection::InOut)) {
+        relation.emitOpError(
+            "owning ref port must have inout execution direction");
+        return failure();
+      }
+      preparedRelations.push_back(
+          {relation, binding->second,
+           kDefinitionMemberRefObjectFlag | memberIndex,
+           static_cast<uint16_t>(relation.getSelector()),
+           static_cast<uint16_t>(relation.getMode()), edge->inverseSelector,
+           static_cast<uint32_t>(relation.getOrdinal()), packedTarget});
+    }
+    llvm::sort(preparedRelations, [](const auto &left, const auto &right) {
+      return std::make_tuple(left.binding, left.memberAndFlags, left.selector,
+                             left.mode, left.ordinal, left.packedTarget) <
+             std::make_tuple(right.binding, right.memberAndFlags,
+                             right.selector, right.mode, right.ordinal,
+                             right.packedTarget);
+    });
+    std::tuple<uint32_t, uint32_t, uint16_t, uint16_t> previousKey{};
+    bool haveKey = false;
+    uint32_t expectedOrdinal = 0;
+    llvm::DenseSet<uint32_t> targetsInGroup;
+    llvm::DenseSet<std::pair<uint32_t, uint32_t>> inverseKeys;
+    llvm::DenseSet<uint32_t> refLowConnectionPorts;
+    for (PreparedMemberInstanceRelation &relation : preparedRelations) {
+      auto key = std::make_tuple(relation.binding, relation.memberAndFlags,
+                                 relation.selector, relation.mode);
+      if (!haveKey || key != previousKey) {
+        if (definitionMemberInstanceRelations.size() == UINT32_MAX ||
+            definitionMemberInstanceRelationTargets.size() >=
+                kDefinitionMemberInstanceTargetFlag) {
+          relation.declaration.emitOpError(
+              "VPI definition-member relation table exceeds 32-bit indices");
+          return failure();
+        }
+        definitionMemberInstanceRelations.push_back(
+            {relation.binding, relation.memberAndFlags, relation.selector,
+             relation.mode,
+             static_cast<uint32_t>(
+                 definitionMemberInstanceRelationTargets.size()),
+             0});
+        previousKey = key;
+        haveKey = true;
+        expectedOrdinal = 0;
+        targetsInGroup.clear();
+      }
+      if (relation.ordinal != expectedOrdinal++) {
+        relation.declaration.emitOpError(
+            "VPI definition-member relation ordinals must be dense");
+        return failure();
+      }
+      if (!targetsInGroup.insert(relation.packedTarget).second) {
+        relation.declaration.emitOpError(
+            "duplicate target in a VPI definition-member relation");
+        return failure();
+      }
+      uint32_t inverseSelector = relation.inverseSelector;
+      if (!inverseKeys.insert({relation.packedTarget, inverseSelector})
+               .second) {
+        relation.declaration.emitOpError(
+            "VPI port has more than one reference connection");
+        return failure();
+      }
+      if (definitionMemberInstanceRelationTargets.size() >=
+              kDefinitionMemberInstanceTargetFlag ||
+          definitionMemberInstanceRelations.back().targetCount == UINT32_MAX) {
+        relation.declaration.emitOpError(
+            "VPI definition-member relation target table exceeds its "
+            "compact encoding");
+        return failure();
+      }
+      uint32_t targetIndex =
+          static_cast<uint32_t>(definitionMemberInstanceRelationTargets.size());
+      definitionMemberInstanceRelationTargets.push_back(relation.packedTarget);
+      definitionMemberInstanceRelationInverses.push_back({targetIndex});
+      if (inverseSelector == static_cast<uint32_t>(VPIRelationKind::LowConnRel))
+        refLowConnectionPorts.insert(relation.packedTarget);
+      ++definitionMemberInstanceRelations.back().targetCount;
+    }
+    llvm::sort(
+        definitionMemberInstanceRelationInverses,
+        [&](const auto &left, const auto &right) {
+          return std::tie(definitionMemberInstanceRelationTargets[left.target],
+                          left.target) <
+                 std::tie(definitionMemberInstanceRelationTargets[right.target],
+                          right.target);
+        });
+
+    // Ref ports have a synthetic RefObj as their low connection. Ordinary
+    // whole ports keep the canonical net/variable connection below.
+    for (uint32_t packedPort : refLowConnectionPorts) {
+      Record &port = objects[unpackTableIndex(packedPort)];
+      port.caps &= ~TALOS_RT_DESIGN_CAP_PORT_WHOLE_SOURCE;
+      port.caps |= TALOS_RT_DESIGN_CAP_PORT_REF;
+      wholePortConnections.erase(port.id);
+    }
+  }
+  return success();
+}
+
+LogicalResult DesignDatabaseSerializer::addAutomaticRelations() {
+  if (includeStatements) {
+    // A whole-source port's vpiLowConn is the canonical vpiReg/vpiNet object.
+    // Same-name ports have a distinct, deliberately unindexed vpiPort
+    // identity; explicitly renamed ports retain their indexed formal name.
+    for (auto [sourceIndex, object] : llvm::enumerate(objects)) {
+      if (object.kind != TALOS_RT_DESIGN_RECORD_PORT)
+        continue;
+      auto connection = wholePortConnections.find(object.id);
+      if (connection == wholePortConnections.end())
+        continue;
+      if (declaredPortNets.contains(object.id))
+        continue;
+      const auto &targets = connection->second.sourceIsNet
+                                ? canonicalNetTargetIndices
+                                : canonicalStorageTargetIndices;
+      auto target = targets.find(connection->second.sourceID);
+      if (target == targets.end()) {
+        design.emitOpError("direct VPI port has no canonical low connection");
+        return failure();
+      }
+      const Record &canonical = objects[target->second];
+      if (failed(addAutomaticRelation(
+              TableKind::Object, static_cast<uint32_t>(sourceIndex),
+              object.vpiKind, TableKind::Object, target->second,
+              canonical.vpiKind, VPIAutomaticRelation::DirectPortConnection)))
+        return failure();
+    }
+
+    // A lexical net declaration replaces the inventory inherited from its
+    // physical scope. The flag excludes it from the physical-child fallback.
+    for (auto relation : generalRelationDeclarations) {
+      auto owner = netInventoryOwner(relation);
+      if (!owner || (owner.getVpiKind() != uint32_t(VPIObjectKind::GenScope) &&
+                     owner.getVpiKind() != uint32_t(VPIObjectKind::Package)))
+        continue;
+      auto target = relation.getTarget();
+      const auto &refs = target.getKind() == sim::VPIObjectRefKind::Net
+                             ? netRefs
+                             : netIdentityRefs;
+      auto found = refs.find(target.getId().getUInt());
+      if (found == refs.end()) {
+        relation.emitOpError("lexically owned net was not serialized");
+        return failure();
+      }
+      uint32_t index = found->second.index;
+      objects[index].caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
+      lexicallyAnchoredObjectIndices.insert(index);
+      ImageObjectRef sourceRef = anchorRefs.lookup(owner);
+      const ImageObjectRef &targetRef = found->second;
+      if (failed(addRelation(relation, sourceRef.table, sourceRef.index,
+                             sourceRef.vpiKind, relation.getSelector(),
+                             VPITraversalMode::Iterate, targetRef.table,
+                             targetRef.index, targetRef.vpiKind,
+                             static_cast<uint32_t>(relation.getOrdinal()))))
+        return failure();
+      if (sourceRef.vpiKind == uint32_t(VPIObjectKind::Package) &&
+          failed(addRelation(
+              relation, targetRef.table, targetRef.index, targetRef.vpiKind,
+              uint32_t(VPIRelationKind::InstanceRel), VPITraversalMode::Handle,
+              sourceRef.table, sourceRef.index, sourceRef.vpiKind)))
+        return failure();
+      serializedNetInventory.insert(relation);
+      ++netInventoryOrdinals[{owner, relation.getSelector()}];
+    }
+
+    // Emit forward relations in the same deterministic order as the immutable
+    // child chain: child scopes by stable ID, followed by objects in the
+    // normalized object-table order.
+    for (auto [targetIndex, scope] : llvm::enumerate(scopes)) {
+      if (!scope.getParent())
+        continue;
+      uint32_t ownerIndex = scopeIndices.lookup(*scope.getParent());
+      sim::SimScopeDeclOp owner = scopes[ownerIndex];
+      if ((!generatedInstanceScopes.contains(
+               static_cast<uint32_t>(targetIndex)) &&
+           failed(addAutomaticRelation(
+               TableKind::Scope, ownerIndex, sim::vpiKindForScope(owner),
+               TableKind::Scope, static_cast<uint32_t>(targetIndex),
+               sim::vpiKindForScope(scope),
+               VPIAutomaticRelation::DirectChild))) ||
+          failed(addAutomaticRelation(
+              TableKind::Scope, static_cast<uint32_t>(targetIndex),
+              sim::vpiKindForScope(scope), TableKind::Scope, ownerIndex,
+              sim::vpiKindForScope(owner), VPIAutomaticRelation::ParentScope)))
+        return failure();
+    }
+    for (auto [targetIndex, object] : llvm::enumerate(objects)) {
+      // Static records use explicit lexical and declaration relations below;
+      // their physical owner exists only to keep the pointer-free record
+      // reachable and is not necessarily their IEEE lexical owner.
+      if (object.kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT ||
+          lexicallyAnchoredObjectIndices.contains(
+              static_cast<uint32_t>(targetIndex)))
+        continue;
+      uint32_t ownerIndex = scopeIndices.lookup(object.scope);
+      sim::SimScopeDeclOp owner = scopes[ownerIndex];
+      if (failed(addAutomaticRelation(
+              TableKind::Scope, ownerIndex, sim::vpiKindForScope(owner),
+              TableKind::Object, static_cast<uint32_t>(targetIndex),
+              object.vpiKind, VPIAutomaticRelation::DirectChild)) ||
+          failed(addAutomaticRelation(
+              TableKind::Object, static_cast<uint32_t>(targetIndex),
+              object.vpiKind, TableKind::Scope, ownerIndex,
+              sim::vpiKindForScope(owner), VPIAutomaticRelation::ParentScope)))
+        return failure();
+    }
+    statementScopeRefs.resize(statements.size());
+    for (auto [sourceIndex, entry] : llvm::enumerate(statements)) {
+      sim::SimStatementDeclOp statement = entry.declaration;
+      TableKind targetTable = TableKind::Scope;
+      uint32_t targetIndex = scopeIndices.lookup(statement.getScopeId());
+      uint32_t targetKind = sim::vpiKindForScope(scopes[targetIndex]);
+
+      for (std::optional<uint64_t> parentID = statement.getParentId();
+           parentID;) {
+        uint32_t parentIndex = statementIndices.lookup(*parentID);
+        sim::SimStatementDeclOp parent = statements[parentIndex].declaration;
+        if (parent.getIsScope()) {
+          targetTable = TableKind::Statement;
+          targetIndex = parentIndex;
+          targetKind = static_cast<uint32_t>(parent.getVpiKind());
+          break;
+        }
+        parentID = parent.getParentId();
+      }
+
+      if (targetTable == TableKind::Scope)
+        if (auto ownerID = statement.getCodeUnitId()) {
+          uint32_t ownerIndex = codeUnitObjectIndices.lookup(*ownerID);
+          uint32_t ownerKind = objects[ownerIndex].vpiKind;
+          const auto *ownerDescriptor = findVPIObjectKind(ownerKind);
+          if (ownerDescriptor && (ownerDescriptor->families &
+                                  vpiFamilyMask(VPIObjectFamily::Scope)) != 0) {
+            targetTable = TableKind::Object;
+            targetIndex = ownerIndex;
+            targetKind = ownerKind;
+          }
+        }
+
+      uint32_t statementKind = statement.getVpiKind();
+      if (targetTable == TableKind::Scope) {
+        const auto *scopeEdge =
+            findVPITraversal(statementKind, uint32_t(VPIRelationKind::ScopeRel),
+                             VPITraversalMode::Handle);
+        if (scopeEdge &&
+            scopeEdge->automaticRelation == VPIAutomaticRelation::ParentScope)
+          if (auto lexical = sim::get<sim::metadata::VpiAnchor>(statement)) {
+            auto anchor = anchorsBySymbol.lookup(lexical.getValue());
+            if (anchor &&
+                anchor.getVpiKind() == uint32_t(VPIObjectKind::GenScope) &&
+                vpiObjectSetContains(scopeEdge->targets, anchor.getVpiKind())) {
+              auto reference = anchorRefs.lookup(anchor);
+              targetTable = reference.table;
+              targetIndex = reference.index;
+              targetKind = reference.vpiKind;
+              entry.hasGeneratedScope = true;
+            }
+          }
+      }
+      statementScopeRefs[sourceIndex] = {targetTable, targetIndex, targetKind};
+      if (failed(addAutomaticRelation(
+              TableKind::Statement, static_cast<uint32_t>(sourceIndex),
+              statementKind, targetTable, targetIndex, targetKind,
+              VPIAutomaticRelation::ParentScope)))
+        return failure();
+      // IEEE 1800-2023 37.12: discover each real statement scope from
+      // the same nearest lexical owner that its vpiScope relation returns.
+      if (statement.getIsScope() &&
+          failed(addAutomaticRelation(
+              targetTable, targetIndex, targetKind, TableKind::Statement,
+              sourceIndex, statementKind, VPIAutomaticRelation::DirectChild,
+              uint32_t(VPIRelationKind::InternalScopeRel))))
+        return failure();
+    }
+  }
+  return success();
+}
+
+LogicalResult DesignDatabaseSerializer::orderProceduralVariables() {
+  // Automatic and static declarations share source order, while automatic
+  // frame inventory retains its independent dense activation-local order.
+  struct ProceduralVariable {
+    Operation *declaration;
+    uint32_t scope, ordinal, object;
+  };
+  SmallVector<ProceduralVariable> proceduralVariables;
+  for (auto [index, binding] : llvm::enumerate(frameLocalBindings)) {
+    auto local = localDeclarations[index];
+    proceduralVariables.push_back(
+        {local, binding.scope,
+         local.getSourceOrdinal().value_or(local.getOrdinal()),
+         binding.object});
+  }
+  for (auto [storageID, binding] : staticLocalBindings) {
+    auto storage = storageRefs.find(storageID);
+    if (storage == storageRefs.end() ||
+        storage->second.table != TableKind::Object) {
+      binding.emitOpError("static local source storage was not serialized");
+      return failure();
+    }
+    uint32_t scope = 0;
+    auto statement = binding.getStatementScopeId();
+    if (!tryPackTableIndex(
+            statement ? TableKind::Statement : TableKind::Object,
+            statement ? statementIndices.lookup(*statement)
+                      : codeUnitObjectIndices.lookup(binding.getCodeUnitId()),
+            scope))
+      return failure();
+    proceduralVariables.push_back(
+        {binding, scope, binding.getOrdinal(), storage->second.index});
+  }
+  llvm::sort(proceduralVariables, [](const auto &left, const auto &right) {
+    return std::tie(left.scope, left.ordinal) <
+           std::tie(right.scope, right.ordinal);
+  });
+  DenseMap<std::pair<uint32_t, uint32_t>, uint32_t> localSelectorOrdinals;
+  for (const auto &variable : proceduralVariables) {
+    TableKind scopeTable = unpackTableIndexKind(variable.scope);
+    uint32_t scopeIndex = unpackTableIndex(variable.scope);
+    uint32_t scopeKind = scopeTable == TableKind::Statement
+                             ? statements[scopeIndex].declaration.getVpiKind()
+                         : scopeTable == TableKind::StaticObject
+                             ? staticObjects[scopeIndex].vpiKind
+                             : objects[scopeIndex].vpiKind;
+    uint32_t kind = objects[variable.object].vpiKind;
+    if (failed(addAutomaticRelation(scopeTable, scopeIndex, scopeKind,
+                                    TableKind::Object, variable.object, kind,
+                                    VPIAutomaticRelation::DirectChild)))
+      return failure();
+    for (uint32_t selector :
+         {static_cast<uint32_t>(VPIRelationKind::VariablesRel),
+          static_cast<uint32_t>(VPIObjectKind::RegArray),
+          static_cast<uint32_t>(VPIObjectKind::Memory),
+          static_cast<uint32_t>(VPIObjectKind::NamedEvent),
+          static_cast<uint32_t>(VPIObjectKind::NamedEventArray),
+          static_cast<uint32_t>(VPIObjectKind::VirtualInterfaceVar)}) {
+      const auto *edge =
+          findVPITraversal(scopeKind, selector, VPITraversalMode::Iterate);
+      if (scopeKind == static_cast<uint32_t>(VPIObjectKind::ForeachStmt) ||
+          !edge || !vpiObjectSetContains(edge->targets, kind) ||
+          edge->automaticRelation == VPIAutomaticRelation::DirectChild)
+        continue;
+      if (failed(addRelation(
+              variable.declaration, scopeTable, scopeIndex, scopeKind, selector,
+              VPITraversalMode::Iterate, TableKind::Object, variable.object,
+              kind, localSelectorOrdinals[{variable.scope, selector}]++)))
+        return failure();
+    }
+    const auto *scopeEdge =
+        findVPITraversal(kind, static_cast<uint32_t>(VPIRelationKind::ScopeRel),
+                         VPITraversalMode::Handle);
+    if (scopeEdge && vpiObjectSetContains(scopeEdge->targets, scopeKind) &&
+        failed(addRelation(
+            variable.declaration, TableKind::Object, variable.object, kind,
+            static_cast<uint32_t>(VPIRelationKind::ScopeRel),
+            VPITraversalMode::Handle, scopeTable, scopeIndex, scopeKind)))
+      return failure();
+  }
+  return success();
+}
+
+LogicalResult DesignDatabaseSerializer::addLexicalAndTypeRelations() {
+  if (includeStatements) {
+    auto lookupLexicalOwner = [&](FlatSymbolRefAttr symbol) -> Operation * {
+      if (auto found = anchorsBySymbol.find(symbol.getValue());
+          found != anchorsBySymbol.end())
+        return found->second;
+      if (auto found = typespecsBySymbol.find(symbol.getValue());
+          found != typespecsBySymbol.end() &&
+          (found->second.getOrigin() ==
+               sim::VPITypespecOrigin::ClassSpecialization ||
+           found->second.getOrigin() == sim::VPITypespecOrigin::BuiltinClass))
+        return found->second;
+      auto *declaration = SymbolTable::lookupSymbolIn(design, symbol);
+      return isa_and_nonnull<sim::SimVPIClassParameterAssignDeclOp>(declaration)
+                 ? declaration
+                 : nullptr;
+    };
+    auto lexicalOwnerRef = [&](Operation *owner) {
+      if (isa<sim::SimVPIObjectAnchorOp>(owner))
+        return anchorRefs.lookup(owner);
+      if (isa<sim::SimVPIClassParameterAssignDeclOp>(owner))
+        return sourceInheritanceRefs.lookup(owner);
+      return typespecRefs.lookup(owner);
+    };
+    DenseMap<Operation *, DenseMap<int64_t, uint32_t>> sparseArrayOrdinals;
+    auto arrayElementOrdinal = [&](sim::SimVPIObjectAnchorOp array,
+                                   sim::SimVPIObjectAnchorOp member)
+        -> FailureOr<std::optional<uint32_t>> {
+      DenseI64ArrayAttr memberIndices = member.getMemberIndicesAttr();
+      if (!memberIndices)
+        return std::optional<uint32_t>{};
+      ArrayRef<int64_t> indices = memberIndices.asArrayRef();
+      if (DenseI64ArrayAttr ranges = array.getIndexRangesAttr()) {
+        ArrayRef<int64_t> bounds = ranges.asArrayRef();
+        if (bounds.size() != indices.size() * 2)
+          return member.emitOpError(
+              "VPI array member index rank does not match its parent");
+        uint64_t flattened = 0;
+        for (size_t dimension = 0; dimension != indices.size(); ++dimension) {
+          uint64_t ordinal = 0, extent = 0;
+          if (!declaredIndexOrdinal(bounds[dimension * 2],
+                                    bounds[dimension * 2 + 1],
+                                    indices[dimension], ordinal, extent) ||
+              ordinal > UINT32_MAX ||
+              flattened > (UINT32_MAX - ordinal) / extent)
+            return member.emitOpError(
+                "VPI array member index cannot be flattened");
+          flattened = flattened * extent + ordinal;
+        }
+        return std::optional<uint32_t>(static_cast<uint32_t>(flattened));
+      }
+      if (DenseI64ArrayAttr sparse = array.getSparseIndicesAttr()) {
+        if (indices.size() != 1)
+          return member.emitOpError(
+              "generate-scope array member must have one index");
+        ArrayRef<int64_t> values = sparse.asArrayRef();
+        auto [ordinals, inserted] = sparseArrayOrdinals.try_emplace(array);
+        if (inserted)
+          for (auto [ordinal, value] : llvm::enumerate(values))
+            if (!ordinals->second
+                     .try_emplace(value, static_cast<uint32_t>(ordinal))
+                     .second)
+              return array.emitOpError(
+                  "generate-scope array contains duplicate source indices");
+        auto found = ordinals->second.find(indices.front());
+        if (found == ordinals->second.end())
+          return member.emitOpError(
+              "generate-scope member index is absent from its parent");
+        return std::optional<uint32_t>(found->second);
+      }
+      return member.emitOpError(
+          "indexed VPI member parent has no immutable index metadata");
+    };
+    llvm::sort(anchors, [](sim::SimVPIObjectAnchorOp left,
+                           sim::SimVPIObjectAnchorOp right) {
+      StringRef leftParent =
+          left.getParentAttr() ? left.getParentAttr().getValue() : StringRef{};
+      StringRef rightParent = right.getParentAttr()
+                                  ? right.getParentAttr().getValue()
+                                  : StringRef{};
+      return std::tuple(leftParent, left.getOwnerOrdinal(),
+                        left.getInventoryId()) <
+             std::tuple(rightParent, right.getOwnerOrdinal(),
+                        right.getInventoryId());
+    });
+    auto lexicalOrdinals = std::move(netInventoryOrdinals);
+    DenseMap<uint32_t, uint32_t> rootOrdinals;
+    const uint32_t assertionSelector = uint32_t(VPIRelationKind::AssertionRel);
+    SmallVector<std::pair<Operation *, ImageObjectRef>> rootAssertions;
+    for (sim::SimVPIObjectAnchorOp anchor : anchors) {
+      auto parentSymbol = anchor.getParentAttr();
+      ImageObjectRef target = anchorRefs.lookup(anchor);
+      if (auto owner = sim::get<sim::metadata::VpiStatementOwner>(anchor)) {
+        auto statement = statementIndices.find(owner.getUInt());
+        if (statement == statementIndices.end()) {
+          anchor.emitOpError("property specification owner was not serialized");
+          return failure();
+        }
+        auto source = statements[statement->second].declaration;
+        if (failed(addRelation(
+                anchor, TableKind::Statement, statement->second,
+                source.getVpiKind(), uint32_t(VPIObjectKind::PropertySpec),
+                VPITraversalMode::Handle, target.table, target.index,
+                target.vpiKind)))
+          return failure();
+        continue;
+      }
+      const bool propertyInstance =
+          target.vpiKind == uint32_t(VPIObjectKind::PropertyInst);
+      const bool assertion =
+          !propertyInstance &&
+          vpiObjectSetContains(VPIObjectSetID::AssertionTargetObjects,
+                               target.vpiKind);
+      if (assertion)
+        rootAssertions.emplace_back(anchor, target);
+      // A named package is a root vpiInstance (37.10). Its compilation
+      // unit also owns it lexically, so emit both relationships.
+      if (!parentSymbol ||
+          target.vpiKind == static_cast<uint32_t>(VPIObjectKind::Package)) {
+        uint32_t selector = static_cast<uint32_t>(VPIRelationKind::InstanceRel);
+        const VPITraversalDescriptor *rootEdge =
+            findVPITraversal(0, selector, VPITraversalMode::Iterate);
+        if (!rootEdge ||
+            !vpiObjectSetContains(rootEdge->targets, target.vpiKind)) {
+          selector = target.vpiKind;
+          rootEdge = findVPITraversal(0, selector, VPITraversalMode::Iterate);
+        }
+        if (rootEdge &&
+            vpiObjectSetContains(rootEdge->targets, target.vpiKind) &&
+            failed(addRelation(
+                anchor, TableKind::Scope, scopeIndices.lookup(root.getId()), 0,
+                selector, VPITraversalMode::Iterate, target.table, target.index,
+                target.vpiKind, rootOrdinals[selector]++)))
+          return failure();
+        if (!parentSymbol)
+          continue;
+      }
+      Operation *parent = lookupLexicalOwner(parentSymbol);
+      if (!parent) {
+        anchor.emitOpError(
+            "lexical parent was not preserved for serialization");
+        return failure();
+      }
+      ImageObjectRef source = lexicalOwnerRef(parent);
+      if (sim::isVPIAssertionLocal(anchor)) {
+        uint32_t selector = uint32_t(VPIRelationKind::VariablesRel);
+        if (failed(addRelation(
+                anchor, source.table, source.index, source.vpiKind, selector,
+                VPITraversalMode::Iterate, target.table, target.index,
+                target.vpiKind, lexicalOrdinals[{parent, selector}]++)))
+          return failure();
+        continue;
+      }
+      if (target.vpiKind == uint32_t(VPIObjectKind::PropertySpec) ||
+          propertyInstance) {
+        uint32_t selector = uint32_t(VPIRelationKind::PropertyRel);
+        if (source.vpiKind == uint32_t(VPIObjectKind::PropertyDecl))
+          selector = uint32_t(VPIObjectKind::PropertySpec);
+        else if (source.vpiKind == uint32_t(VPIObjectKind::PropertySpec))
+          selector = uint32_t(VPIObjectKind::PropertyExpr);
+        if (failed(addRelation(anchor, source.table, source.index,
+                               source.vpiKind, selector,
+                               VPITraversalMode::Handle, target.table,
+                               target.index, target.vpiKind)))
+          return failure();
+        if (propertyInstance) {
+          auto directive = cast<sim::SimVPIObjectAnchorOp>(parent);
+          if (source.vpiKind == uint32_t(VPIObjectKind::PropertySpec)) {
+            auto owner = directive.getParentAttr();
+            directive = owner ? anchorsBySymbol.lookup(owner.getValue())
+                              : sim::SimVPIObjectAnchorOp{};
+          }
+          if (directive &&
+              vpiObjectSetContains(VPIObjectSetID::ConcurrentAssertionObjects,
+                                   directive.getVpiKind())) {
+            rootAssertions.emplace_back(anchor, target);
+            uint32_t instance =
+                scopeIndices.lookup(anchor.getEnclosingScopeId());
+            if (failed(addAutomaticRelation(
+                    TableKind::Scope, instance,
+                    sim::vpiKindForScope(scopes[instance]), target.table,
+                    target.index, target.vpiKind,
+                    VPIAutomaticRelation::DirectChild, assertionSelector)))
+              return failure();
+            auto owner = directive.getParentAttr();
+            auto generate = owner ? anchorsBySymbol.lookup(owner.getValue())
+                                  : sim::SimVPIObjectAnchorOp{};
+            if (generate &&
+                generate.getVpiKind() == uint32_t(VPIObjectKind::GenScope)) {
+              auto ref = anchorRefs.lookup(generate);
+              if (failed(addRelation(
+                      anchor, ref.table, ref.index, ref.vpiKind,
+                      assertionSelector, VPITraversalMode::Iterate,
+                      target.table, target.index, target.vpiKind,
+                      lexicalOrdinals[{generate, assertionSelector}]++)))
+                return failure();
+            }
+          }
+        }
+        continue;
+      }
+      if (source.vpiKind == uint32_t(VPIObjectKind::UdpDefn) &&
+          target.vpiKind == uint32_t(VPIObjectKind::Initial)) {
+        if (failed(addRelation(anchor, source.table, source.index,
+                               source.vpiKind, target.vpiKind,
+                               VPITraversalMode::Handle, target.table,
+                               target.index, target.vpiKind)))
+          return failure();
+        continue;
+      }
+      if (target.vpiKind == static_cast<uint32_t>(VPIObjectKind::PrimTerm)) {
+        if (failed(addRelation(
+                anchor, target.table, target.index, target.vpiKind,
+                static_cast<uint32_t>(VPIRelationKind::PrimitiveRel),
+                VPITraversalMode::Handle, source.table, source.index,
+                source.vpiKind)))
+          return failure();
+      }
+      if (target.vpiKind == uint32_t(VPIObjectKind::TchkTerm) &&
+          failed(addRelation(anchor, target.table, target.index, target.vpiKind,
+                             uint32_t(VPIObjectKind::Tchk),
+                             VPITraversalMode::Handle, source.table,
+                             source.index, source.vpiKind)))
+        return failure();
+      if (target.vpiKind == static_cast<uint32_t>(VPIObjectKind::Modport)) {
+        uint32_t packed = 0;
+        if (source.table != TableKind::Scope ||
+            source.vpiKind != static_cast<uint32_t>(VPIObjectKind::Interface) ||
+            !tryPackTableIndex(target.table, target.index, packed)) {
+          anchor.emitOpError("modport has no physical interface owner");
+          return failure();
+        }
+        modportBindings.push_back(
+            {packed, source.index, anchor.getDebugName().str()});
+      }
+      uint32_t lexicalSelector = target.vpiKind;
+      bool packageInterconnect =
+          source.vpiKind == uint32_t(VPIObjectKind::Package) &&
+          (target.vpiKind == uint32_t(VPIObjectKind::InterconnectNet) ||
+           target.vpiKind == uint32_t(VPIObjectKind::InterconnectArray));
+      if (packageInterconnect)
+        lexicalSelector =
+            target.vpiKind == uint32_t(VPIObjectKind::InterconnectArray)
+                ? uint32_t(VPIObjectKind::NetArray)
+                : uint32_t(VPIObjectKind::Net);
+      if (source.vpiKind == static_cast<uint32_t>(VPIObjectKind::GenScope)) {
+        if (assertion) {
+          lexicalSelector = assertionSelector;
+          uint32_t instance = scopeIndices.lookup(anchor.getEnclosingScopeId());
+          if (failed(addAutomaticRelation(
+                  TableKind::Scope, instance,
+                  sim::vpiKindForScope(scopes[instance]), target.table,
+                  target.index, target.vpiKind,
+                  VPIAutomaticRelation::DirectChild, assertionSelector)))
+            return failure();
+        } else if (target.vpiKind ==
+                   static_cast<uint32_t>(VPIObjectKind::InterconnectNet))
+          lexicalSelector = static_cast<uint32_t>(VPIObjectKind::Net);
+        else if (target.vpiKind ==
+                 static_cast<uint32_t>(VPIObjectKind::InterconnectArray))
+          lexicalSelector = static_cast<uint32_t>(VPIObjectKind::NetArray);
+      }
+      if (source.vpiKind == static_cast<uint32_t>(VPIObjectKind::Package) &&
+          vpiObjectSetContains(VPIObjectSetID::DataVariableObjects,
+                               target.vpiKind))
+        lexicalSelector = static_cast<uint32_t>(VPIRelationKind::VariablesRel);
+      if (source.vpiKind ==
+              static_cast<uint32_t>(VPIObjectKind::ClassTypespec) &&
+          vpiObjectSetContains(VPIObjectSetID::ParameterIterationObjects,
+                               target.vpiKind))
+        lexicalSelector = static_cast<uint32_t>(VPIObjectKind::Parameter);
+      const VPIIndexedAccessDescriptor *indexed =
+          findVPIIndexedAccess(source.vpiKind);
+      if (indexed &&
+          indexed->accessKind == VPIIndexedAccessKind::RelationElement &&
+          indexedVPIResultAllowed(*indexed, target.vpiKind))
+        lexicalSelector = indexed->relationSelector;
+      const VPITraversalDescriptor *lexicalEdge = findVPITraversal(
+          source.vpiKind, lexicalSelector, VPITraversalMode::Iterate);
+      uint32_t lexicalOrdinal = lexicalOrdinals[{parent, lexicalSelector}]++;
+      FailureOr<std::optional<uint32_t>> indexedOrdinal =
+          std::optional<uint32_t>{};
+      if (auto array = dyn_cast<sim::SimVPIObjectAnchorOp>(parent))
+        indexedOrdinal = arrayElementOrdinal(array, anchor);
+      if (failed(indexedOrdinal))
+        return failure();
+      if (*indexedOrdinal)
+        lexicalOrdinal = **indexedOrdinal;
+      if (lexicalEdge &&
+          (lexicalEdge->automaticRelation !=
+               VPIAutomaticRelation::DirectChild ||
+           packageInterconnect) &&
+          vpiObjectSetContains(lexicalEdge->targets, target.vpiKind) &&
+          failed(addRelation(parent, source.table, source.index, source.vpiKind,
+                             lexicalSelector, VPITraversalMode::Iterate,
+                             target.table, target.index, target.vpiKind,
+                             lexicalOrdinal)))
+        return failure();
+      if (!packageInterconnect &&
+          failed(addAutomaticRelation(
+              source.table, source.index, source.vpiKind, target.table,
+              target.index, target.vpiKind, VPIAutomaticRelation::DirectChild)))
+        return failure();
+      if (packageInterconnect &&
+          failed(addRelation(anchor, target.table, target.index, target.vpiKind,
+                             uint32_t(VPIRelationKind::InstanceRel),
+                             VPITraversalMode::Handle, source.table,
+                             source.index, source.vpiKind)))
+        return failure();
+      if (source.vpiKind == static_cast<uint32_t>(VPIObjectKind::GenScope) &&
+          vpiObjectSetContains(VPIObjectSetID::DataVariableObjects,
+                               target.vpiKind)) {
+        // IEEE 1800-2023 37.85 exposes the same storage through the generic
+        // variable inventory and the legacy array-variable iteration.
+        uint32_t variables =
+            static_cast<uint32_t>(VPIRelationKind::VariablesRel);
+        if (failed(addRelation(
+                anchor, source.table, source.index, source.vpiKind, variables,
+                VPITraversalMode::Iterate, target.table, target.index,
+                target.vpiKind, lexicalOrdinals[{parent, variables}]++)))
+          return failure();
+        uint32_t memory = static_cast<uint32_t>(VPIObjectKind::Memory);
+        if (target.vpiKind == static_cast<uint32_t>(VPIObjectKind::RegArray) &&
+            failed(addRelation(
+                anchor, source.table, source.index, source.vpiKind, memory,
+                VPITraversalMode::Iterate, target.table, target.index,
+                target.vpiKind, lexicalOrdinals[{parent, memory}]++)))
+          return failure();
+      }
+      // A reverse lexical relation may name an effective enclosing object,
+      // not the immediate structural parent. For example, an instance-array
+      // member and a primitive nested in a generate scope both return their
+      // enclosing vpiModule. Derive each such relation from the generated
+      // target set and select its nearest matching ancestor.
+      auto [parentFirst, parentLast] = automaticEdges(target.vpiKind);
+      for (auto edge = parentFirst; edge != parentLast; ++edge) {
+        if (edge->mode != VPITraversalMode::Handle ||
+            (edge->automaticRelation != VPIAutomaticRelation::ParentScope &&
+             edge->automaticRelation != VPIAutomaticRelation::IndexedContainer))
+          continue;
+        // IEEE 1800-2023 37.39 detail 1. vpiModule does not escape an
+        // interface that owns the specify block.
+        if (target.vpiKind == uint32_t(VPIObjectKind::ModPath) &&
+            edge->selector == uint32_t(VPIObjectKind::Module) &&
+            source.vpiKind == uint32_t(VPIObjectKind::Interface))
+          continue;
+        Operation *ancestor = parent;
+        while (ancestor) {
+          ImageObjectRef ancestorRef = lexicalOwnerRef(ancestor);
+          if (vpiObjectSetContains(edge->targets, ancestorRef.vpiKind)) {
+            if (failed(addRelation(anchor, target.table, target.index,
+                                   target.vpiKind, edge->selector,
+                                   VPITraversalMode::Handle, ancestorRef.table,
+                                   ancestorRef.index, ancestorRef.vpiKind)))
+              return failure();
+            break;
+          }
+          FlatSymbolRefAttr ancestorParent;
+          if (auto object = dyn_cast<sim::SimVPIObjectAnchorOp>(ancestor))
+            ancestorParent = object.getParentAttr();
+          else if (isa<sim::SimVPIClassParameterAssignDeclOp>(ancestor))
+            break;
+          else
+            ancestorParent =
+                cast<sim::SimVPITypespecDeclOp>(ancestor).getOwnerAttr();
+          if (!ancestorParent)
+            break;
+          Operation *next = lookupLexicalOwner(ancestorParent);
+          if (!next) {
+            ancestor->emitOpError(
+                "lexical ancestor was not preserved for serialization");
+            return failure();
+          }
+          ancestor = next;
+        }
+      }
+    }
+
+    for (auto [index, entry] : llvm::enumerate(statements)) {
+      auto statement = entry.declaration;
+      uint32_t kind = statement.getVpiKind();
+      if (!vpiObjectSetContains(VPIObjectSetID::AssertionTargetObjects, kind))
+        continue;
+      ImageObjectRef target{TableKind::Statement, static_cast<uint32_t>(index),
+                            kind};
+      rootAssertions.emplace_back(statement, target);
+      uint32_t scope = scopeIndices.lookup(statement.getScopeId());
+      ImageObjectRef instance{TableKind::Scope, scope,
+                              sim::vpiKindForScope(scopes[scope])};
+      if (auto ownerSymbol = sim::get<sim::metadata::VpiAnchor>(statement)) {
+        Operation *owner = lookupLexicalOwner(ownerSymbol);
+        if (!owner) {
+          statement.emitOpError("assertion lexical owner was not serialized");
+          return failure();
+        }
+        ImageObjectRef lexical = lexicalOwnerRef(owner);
+        if (lexical.vpiKind == uint32_t(VPIObjectKind::Package)) {
+          instance = lexical;
+          // Packages and compilation units share the same physical root.
+          // Keep a reverse edge only where the statement's scope cannot
+          // identify the package instance.
+          if (statement.getScopeId() == root.getId() &&
+              !explicitStatementInstances.contains(statement.getId()) &&
+              failed(addRelation(statement, target.table, target.index, kind,
+                                 instanceSelector, VPITraversalMode::Handle,
+                                 instance.table, instance.index,
+                                 instance.vpiKind)))
+            return failure();
+        } else if (failed(addRelation(
+                       statement, lexical.table, lexical.index, lexical.vpiKind,
+                       assertionSelector, VPITraversalMode::Iterate,
+                       target.table, target.index, kind,
+                       lexicalOrdinals[{owner, assertionSelector}]++))) {
+          return failure();
+        }
+      }
+      if (failed(addAutomaticRelation(
+              instance.table, instance.index, instance.vpiKind, target.table,
+              target.index, kind, VPIAutomaticRelation::DirectChild,
+              assertionSelector)))
+        return failure();
+    }
+    // IEEE 1800-2023 39.3.1. The design-wide inventory refers to the same
+    // records as instance and statement traversal. Packed index order makes
+    // duplicate targets detectable in one pass with no extra memory.
+    llvm::sort(rootAssertions, [](const auto &left, const auto &right) {
+      return std::tie(left.second.table, left.second.index) <
+             std::tie(right.second.table, right.second.index);
+    });
+    for (auto [ordinal, entry] : llvm::enumerate(rootAssertions)) {
+      const auto &[declaration, target] = entry;
+      if (failed(addRelation(
+              declaration, TableKind::Scope, scopeIndices.lookup(root.getId()),
+              0, assertionSelector, VPITraversalMode::Iterate, target.table,
+              target.index, target.vpiKind, static_cast<uint32_t>(ordinal))))
+        return failure();
+    }
+
+    llvm::sort(typespecs, [](sim::SimVPITypespecDeclOp left,
+                             sim::SimVPITypespecDeclOp right) {
+      return left.getId() < right.getId();
+    });
+    DenseMap<Operation *, uint32_t> typedefOrdinals, interfaceTypespecOrdinals;
+
+    llvm::sort(nettypes, [](sim::SimVPINettypeDeclOp left,
+                            sim::SimVPINettypeDeclOp right) {
+      return left.getId() < right.getId();
+    });
+    DenseMap<Operation *, uint32_t> nettypeOrdinals;
+    for (sim::SimVPINettypeDeclOp nettype : nettypes) {
+      Operation *owner = lookupLexicalOwner(nettype.getOwnerAttr());
+      if (!owner) {
+        nettype.emitOpError("VPI nettype owner was not preserved");
+        return failure();
+      }
+      ImageObjectRef ownerRef = lexicalOwnerRef(owner);
+      ImageObjectRef nettypeRef = nettypeRefs.lookup(nettype);
+      if (failed(addRelation(
+              owner, ownerRef.table, ownerRef.index, ownerRef.vpiKind,
+              static_cast<uint32_t>(VPIRelationKind::NetTypedefRel),
+              VPITraversalMode::Iterate, nettypeRef.table, nettypeRef.index,
+              nettypeRef.vpiKind, nettypeOrdinals[owner]++)))
+        return failure();
+      // Named packages and compilation units share the physical design root.
+      // Only those owners need an explicit reverse relation.
+      if (ownerRef.vpiKind == uint32_t(VPIObjectKind::Package) &&
+          failed(addRelation(
+              nettype, nettypeRef.table, nettypeRef.index, nettypeRef.vpiKind,
+              uint32_t(VPIRelationKind::InstanceRel), VPITraversalMode::Handle,
+              ownerRef.table, ownerRef.index, ownerRef.vpiKind)))
+        return failure();
+      if (FlatSymbolRefAttr alias = nettype.getDirectAliasAttr()) {
+        auto target = nettypesBySymbol.find(alias.getValue());
+        if (target == nettypesBySymbol.end()) {
+          nettype.emitOpError("VPI direct nettype alias was not serialized");
+          return failure();
+        }
+        ImageObjectRef targetRef = nettypeRefs.lookup(target->second);
+        if (failed(addRelation(
+                nettype, nettypeRef.table, nettypeRef.index, nettypeRef.vpiKind,
+                static_cast<uint32_t>(VPIRelationKind::NetTypedefAliasRel),
+                VPITraversalMode::Handle, targetRef.table, targetRef.index,
+                targetRef.vpiKind)))
+          return failure();
+      }
+      if (FlatSymbolRefAttr resolver = nettype.getResolutionFunctionAttr()) {
+        auto target = anchorsBySymbol.find(resolver.getValue());
+        if (target == anchorsBySymbol.end()) {
+          nettype.emitOpError("VPI nettype resolver was not serialized");
+          return failure();
+        }
+        ImageObjectRef targetRef = anchorRefs.lookup(target->second);
+        if (failed(addRelation(nettype, nettypeRef.table, nettypeRef.index,
+                               nettypeRef.vpiKind,
+                               static_cast<uint32_t>(VPIRelationKind::WithRel),
+                               VPITraversalMode::Handle, targetRef.table,
+                               targetRef.index, targetRef.vpiKind)))
+          return failure();
+      }
+    }
+
+    DenseMap<Operation *, uint32_t> classSpecializationOrdinals;
+    DenseMap<Operation *, sim::SimVPITypespecDeclOp> enumAliasTargets;
+    for (sim::SimVPITypespecDeclOp typespec : typespecs) {
+      Operation *owner = nullptr;
+      ImageObjectRef ownerRef;
+      if (auto statementID = typespec.getStatementScopeId()) {
+        auto found = statementIndices.find(*statementID);
+        if (found != statementIndices.end()) {
+          auto statement = statements[found->second].declaration;
+          owner = statement;
+          ownerRef = {TableKind::Statement, found->second,
+                      statement.getVpiKind()};
+        }
+      } else {
+        owner = lookupLexicalOwner(typespec.getOwnerAttr());
+        if (owner)
+          ownerRef = lexicalOwnerRef(owner);
+      }
+      if (!owner) {
+        typespec.emitOpError("VPI typespec owner was not preserved");
+        return failure();
+      }
+      ImageObjectRef typespecRef = typespecRefs.lookup(typespec);
+      if (typespec.getOrigin() == sim::VPITypespecOrigin::ClassSpecialization) {
+        uint32_t ordinal = classSpecializationOrdinals[owner]++;
+        if (failed(addRelation(
+                typespec, ownerRef.table, ownerRef.index, ownerRef.vpiKind,
+                static_cast<uint32_t>(VPIObjectKind::ClassTypespec),
+                VPITraversalMode::Iterate, typespecRef.table, typespecRef.index,
+                typespecRef.vpiKind, ordinal)) ||
+            failed(addRelation(typespec, typespecRef.table, typespecRef.index,
+                               typespecRef.vpiKind,
+                               static_cast<uint32_t>(VPIObjectKind::ClassDefn),
+                               VPITraversalMode::Handle, ownerRef.table,
+                               ownerRef.index, ownerRef.vpiKind)) ||
+            failed(addRelation(typespec, typespecRef.table, typespecRef.index,
+                               typespecRef.vpiKind,
+                               static_cast<uint32_t>(VPIRelationKind::ScopeRel),
+                               VPITraversalMode::Handle, ownerRef.table,
+                               ownerRef.index, ownerRef.vpiKind)))
+          return failure();
+      } else if (typespec.getOrigin() == sim::VPITypespecOrigin::Typedef) {
+        uint32_t ordinal = typedefOrdinals[owner]++;
+        if (failed(addRelation(
+                owner, ownerRef.table, ownerRef.index, ownerRef.vpiKind,
+                static_cast<uint32_t>(VPIRelationKind::TypedefRel),
+                VPITraversalMode::Iterate, typespecRef.table, typespecRef.index,
+                typespecRef.vpiKind, ordinal)))
+          return failure();
+      } else if (typespec.getOrigin() == sim::VPITypespecOrigin::Interface) {
+        if (failed(addRelation(
+                owner, ownerRef.table, ownerRef.index, ownerRef.vpiKind,
+                static_cast<uint32_t>(VPIObjectKind::Typespec),
+                VPITraversalMode::Iterate, typespecRef.table, typespecRef.index,
+                typespecRef.vpiKind, interfaceTypespecOrdinals[owner]++)))
+          return failure();
+      }
+
+      if (const VPITraversalDescriptor *instanceEdge = findVPITraversal(
+              typespecRef.vpiKind,
+              static_cast<uint32_t>(VPIRelationKind::InstanceRel),
+              VPITraversalMode::Handle);
+          instanceEdge &&
+          vpiObjectSetContains(instanceEdge->targets, ownerRef.vpiKind) &&
+          failed(
+              addRelation(typespec, typespecRef.table, typespecRef.index,
+                          typespecRef.vpiKind,
+                          static_cast<uint32_t>(VPIRelationKind::InstanceRel),
+                          VPITraversalMode::Handle, ownerRef.table,
+                          ownerRef.index, ownerRef.vpiKind)))
+        return failure();
+
+      ArrayAttr aliases = typespec.getTargetType().getTypedefAliases();
+      if (!aliases || aliases.empty())
+        continue;
+      size_t aliasIndex = 0;
+      auto firstAlias = cast<SymbolRefAttr>(aliases[0]);
+      if (firstAlias.getRootReference() == typespec.getSymNameAttr())
+        aliasIndex = 1;
+      if (aliasIndex == aliases.size())
+        continue;
+      auto alias = cast<SymbolRefAttr>(aliases[aliasIndex]);
+      auto target = typespecsBySymbol.find(alias.getRootReference().getValue());
+      if (target == typespecsBySymbol.end()) {
+        typespec.emitOpError("VPI typedef alias target was not preserved");
+        return failure();
+      }
+      ImageObjectRef targetRef = typespecRefs.lookup(target->second);
+      if (typespecRef.vpiKind == uint32_t(VPIObjectKind::EnumTypespec))
+        enumAliasTargets[typespec] = target->second;
+      if (failed(addRelation(
+              typespec, typespecRef.table, typespecRef.index,
+              typespecRef.vpiKind,
+              static_cast<uint32_t>(VPIRelationKind::TypedefAliasRel),
+              VPITraversalMode::Handle, targetRef.table, targetRef.index,
+              targetRef.vpiKind)))
+        return failure();
+    }
+
+    auto sourceSymbolRef = [&](FlatSymbolRefAttr symbol) -> ImageObjectRef {
+      if (auto source = sourceInheritanceBySymbol.lookup(symbol.getValue()))
+        return sourceInheritanceRefs.lookup(source);
+      if (auto anchor = anchorsBySymbol.lookup(symbol.getValue()))
+        return anchorRefs.lookup(anchor);
+      if (auto typespec = typespecsBySymbol.lookup(symbol.getValue()))
+        return typespecRefs.lookup(typespec);
+      if (auto alias = unresolvedAliasesBySymbol.lookup(symbol.getValue()))
+        return unresolvedAliasRefs.lookup(alias);
+      llvm_unreachable(
+          "verified source inheritance reference was not serialized");
+    };
+    auto inheritanceRelation = [&](Operation *declaration, ImageObjectRef from,
+                                   uint32_t selector, VPITraversalMode mode,
+                                   ImageObjectRef to, uint32_t ordinal = 0) {
+      return addRelation(declaration, from.table, from.index, from.vpiKind,
+                         selector, mode, to.table, to.index, to.vpiKind,
+                         ordinal);
+    };
+    llvm::DenseMap<Attribute, sim::SimVPIClassExtendsDeclOp>
+        sourceExtendsByOwner;
+    for (Operation *declaration : sourceInheritance)
+      if (auto clause = dyn_cast<sim::SimVPIClassExtendsDeclOp>(declaration))
+        sourceExtendsByOwner[clause.getOwnerAttr()] = clause;
+    auto originalHandleTarget = [&](FlatSymbolRefAttr source,
+                                    uint32_t selector) {
+      for (auto relation : generalRelationDeclarations)
+        if (relation.getSource().getKind() == sim::VPIObjectRefKind::Symbol &&
+            relation.getSource().getSymbol() == source &&
+            relation.getSelector() == selector &&
+            relation.getMode() == sim::VPIRelationMode::Handle &&
+            relation.getTarget().getKind() == sim::VPIObjectRefKind::Symbol)
+          return relation.getTarget().getSymbol();
+      return FlatSymbolRefAttr{};
+    };
+    for (Operation *declaration : sourceInheritance) {
+      ImageObjectRef self = sourceInheritanceRefs.lookup(declaration);
+      if (auto type =
+              dyn_cast<sim::SimVPILexicalClassTypespecDeclOp>(declaration)) {
+        if (failed(inheritanceRelation(
+                type, self, static_cast<uint32_t>(VPIObjectKind::ClassDefn),
+                VPITraversalMode::Handle,
+                sourceSymbolRef(type.getDefinitionAttr()))) ||
+            failed(inheritanceRelation(
+                type, self, static_cast<uint32_t>(VPIRelationKind::ScopeRel),
+                VPITraversalMode::Handle,
+                sourceSymbolRef(type.getOwnerAttr()))))
+          return failure();
+        uint32_t parameterOrdinal = 0;
+        for (auto parameter : anchors) {
+          if (parameter.getParentAttr() != type.getDefinitionAttr() ||
+              !vpiObjectSetContains(VPIObjectSetID::ParameterIterationObjects,
+                                    parameter.getVpiKind()))
+            continue;
+          if (failed(inheritanceRelation(
+                  type, self, static_cast<uint32_t>(VPIObjectKind::Parameter),
+                  VPITraversalMode::Iterate, anchorRefs.lookup(parameter),
+                  parameterOrdinal++)))
+            return failure();
+        }
+        FlatSymbolRefAttr inheritedType;
+        if (auto base = sourceExtendsByOwner.lookup(type.getDefinitionAttr()))
+          inheritedType = base.getBaseTypespecAttr();
+        else if (auto clause = originalHandleTarget(
+                     type.getDefinitionAttr(),
+                     static_cast<uint32_t>(VPIRelationKind::ExtendsRel)))
+          inheritedType = originalHandleTarget(
+              clause, static_cast<uint32_t>(VPIObjectKind::ClassTypespec));
+        if (inheritedType &&
+            failed(inheritanceRelation(
+                type, self, static_cast<uint32_t>(VPIRelationKind::ExtendsRel),
+                VPITraversalMode::Handle, sourceSymbolRef(inheritedType))))
+          return failure();
+      } else if (auto clause =
+                     dyn_cast<sim::SimVPIClassExtendsDeclOp>(declaration)) {
+        auto owner = sourceSymbolRef(clause.getOwnerAttr());
+        if (failed(inheritanceRelation(
+                clause, owner,
+                static_cast<uint32_t>(VPIRelationKind::ExtendsRel),
+                VPITraversalMode::Handle, self)) ||
+            failed(inheritanceRelation(
+                clause, self, static_cast<uint32_t>(VPIObjectKind::ClassDefn),
+                VPITraversalMode::Handle, owner)))
+          return failure();
+        if (auto base = clause.getBaseTypespecAttr())
+          if (failed(inheritanceRelation(
+                  clause, self,
+                  static_cast<uint32_t>(VPIObjectKind::ClassTypespec),
+                  VPITraversalMode::Handle, sourceSymbolRef(base))))
+            return failure();
+      } else if (auto assignment =
+                     dyn_cast<sim::SimVPIClassParameterAssignDeclOp>(
+                         declaration)) {
+        auto parameter = sourceSymbolRef(assignment.getParameterAttr());
+        if (failed(inheritanceRelation(
+                assignment, sourceSymbolRef(assignment.getOwnerAttr()),
+                static_cast<uint32_t>(VPIObjectKind::ParamAssign),
+                VPITraversalMode::Iterate, self, assignment.getOrdinal())) ||
+            failed(inheritanceRelation(
+                assignment, self,
+                static_cast<uint32_t>(VPIRelationKind::LhsRel),
+                VPITraversalMode::Handle, parameter)) ||
+            failed(inheritanceRelation(
+                assignment, self,
+                static_cast<uint32_t>(VPIRelationKind::ScopeRel),
+                VPITraversalMode::Handle,
+                sourceSymbolRef(assignment.getOwnerAttr()))))
+          return failure();
+        if (auto rhs = assignment.getRhsAttr()) {
+          if (failed(inheritanceRelation(
+                  assignment, self,
+                  static_cast<uint32_t>(VPIRelationKind::RhsRel),
+                  VPITraversalMode::Handle, sourceSymbolRef(rhs))))
+            return failure();
+        }
+        if (assignment.getRhsAttr() || assignment.getUnavailableRhsAttr())
+          continue;
+        for (auto relation : generalRelationDeclarations)
+          if (relation.getSource().getKind() == sim::VPIObjectRefKind::Symbol &&
+              relation.getSource().getSymbol() ==
+                  assignment.getParameterAttr() &&
+              relation.getSelector() ==
+                  static_cast<uint32_t>(VPIRelationKind::ExprRel) &&
+              relation.getMode() == sim::VPIRelationMode::Handle) {
+            if (relation.getTarget().getKind() !=
+                sim::VPIObjectRefKind::Symbol) {
+              assignment.emitOpError(
+                  "original parameter default must preserve symbolic identity");
+              return failure();
+            }
+            if (failed(inheritanceRelation(
+                    assignment, self,
+                    static_cast<uint32_t>(VPIRelationKind::RhsRel),
+                    VPITraversalMode::Handle,
+                    sourceSymbolRef(relation.getTarget().getSymbol()))))
+              return failure();
+          }
+      }
+    }
+
+    llvm::sort(unresolvedAliases, [](auto left, auto right) {
+      return left.getId() < right.getId();
+    });
+    for (auto alias : unresolvedAliases) {
+      Operation *owner = lookupLexicalOwner(alias.getOwnerAttr());
+      ImageObjectRef ownerRef = lexicalOwnerRef(owner);
+      ImageObjectRef aliasRef = unresolvedAliasRefs.lookup(alias);
+      ImageObjectRef targetRef{};
+      if (auto target = unresolvedAliasesBySymbol.lookup(alias.getTarget()))
+        targetRef = unresolvedAliasRefs.lookup(target);
+      else
+        targetRef =
+            anchorRefs.lookup(anchorsBySymbol.lookup(alias.getTarget()));
+      if (failed(addRelation(
+              alias, ownerRef.table, ownerRef.index, ownerRef.vpiKind,
+              static_cast<uint32_t>(VPIRelationKind::TypedefRel),
+              VPITraversalMode::Iterate, aliasRef.table, aliasRef.index,
+              aliasRef.vpiKind, typedefOrdinals[owner]++)) ||
+          failed(addRelation(
+              alias, aliasRef.table, aliasRef.index, aliasRef.vpiKind,
+              static_cast<uint32_t>(VPIRelationKind::TypedefAliasRel),
+              VPITraversalMode::Handle, targetRef.table, targetRef.index,
+              targetRef.vpiKind)) ||
+          failed(addRelation(alias, aliasRef.table, aliasRef.index,
+                             aliasRef.vpiKind,
+                             static_cast<uint32_t>(VPIRelationKind::ScopeRel),
+                             VPITraversalMode::Handle, ownerRef.table,
+                             ownerRef.index, ownerRef.vpiKind)))
+        return failure();
+    }
+
+    llvm::sort(enumConstants, [](sim::SimVPIEnumConstDeclOp left,
+                                 sim::SimVPIEnumConstDeclOp right) {
+      return std::tuple(left.getEnumTypespecAttr().getValue(),
+                        left.getOrdinal(), left.getId()) <
+             std::tuple(right.getEnumTypespecAttr().getValue(),
+                        right.getOrdinal(), right.getId());
+    });
+    DenseMap<Operation *, SmallVector<sim::SimVPIEnumConstDeclOp>>
+        membersByEnum;
+    auto addEnumMember = [&](sim::SimVPITypespecDeclOp owner,
+                             sim::SimVPIEnumConstDeclOp member) {
+      ImageObjectRef ownerRef = typespecRefs.lookup(owner);
+      uint32_t targetIndex = objectIndices.lookup(member);
+      return addRelation(owner, ownerRef.table, ownerRef.index,
+                         ownerRef.vpiKind, uint32_t(VPIObjectKind::EnumConst),
+                         VPITraversalMode::Iterate, TableKind::Object,
+                         targetIndex, objects[targetIndex].vpiKind,
+                         member.getOrdinal());
+    };
+    for (sim::SimVPIEnumConstDeclOp enumConstant : enumConstants) {
+      auto owner =
+          typespecsBySymbol.find(enumConstant.getEnumTypespecAttr().getValue());
+      ImageObjectRef ownerRef = typespecRefs.lookup(owner->second);
+      uint32_t targetIndex = objectIndices.lookup(enumConstant);
+      uint32_t targetKind = objects[targetIndex].vpiKind;
+      membersByEnum[owner->second].push_back(enumConstant);
+      if (failed(addEnumMember(owner->second, enumConstant)) ||
+          failed(addRelation(enumConstant, TableKind::Object, targetIndex,
+                             targetKind,
+                             static_cast<uint32_t>(VPIObjectKind::EnumTypespec),
+                             VPITraversalMode::Handle, ownerRef.table,
+                             ownerRef.index, ownerRef.vpiKind)))
+        return failure();
+    }
+    // The alias retains its declaration identity. Its enumerators are the
+    // same objects as those of the aliased type (LRM lines 67945–67950 and
+    // 67998–68009).
+    for (auto owner : typespecs) {
+      auto target = enumAliasTargets.lookup(owner);
+      if (!target)
+        continue;
+      llvm::SmallDenseSet<Operation *, 4> visited{owner};
+      while (!membersByEnum.contains(target)) {
+        if (!visited.insert(target).second) {
+          owner.emitOpError("cyclic enum typedef alias");
+          return failure();
+        }
+        auto next = enumAliasTargets.find(target);
+        if (next == enumAliasTargets.end())
+          break;
+        target = next->second;
+      }
+      auto members = membersByEnum.find(target);
+      if (members == membersByEnum.end())
+        continue;
+      for (auto member : members->second)
+        if (failed(addEnumMember(owner, member)))
+          return failure();
+    }
+
+    auto addDeclaredTypespec = [&](Operation *identity,
+                                   ImageObjectRef source) -> LogicalResult {
+      sim::VPITypeSemanticsAttr semantic;
+      if (auto storage = dyn_cast_if_present<sim::SimStorageDeclOp>(identity))
+        semantic = storage.getVpiTypeAttr();
+      else if (auto net = dyn_cast_if_present<sim::SimNetDeclOp>(identity))
+        semantic = net.getVpiTypeAttr();
+      else if (auto netIdentity =
+                   dyn_cast_if_present<sim::SimVPINetIdentityDeclOp>(identity))
+        semantic = netIdentity.getVpiTypeAttr();
+      else if (auto port = dyn_cast_if_present<sim::SimPortDeclOp>(identity))
+        semantic = port.getVpiTypeAttr();
+      else if (auto nettype =
+                   dyn_cast_if_present<sim::SimVPINettypeDeclOp>(identity))
+        semantic = nettype.getTargetType();
+      else if (auto member =
+                   dyn_cast_if_present<sim::SimVPIClassMemberDeclOp>(identity))
+        semantic = member.getVpiType();
+      else if (auto local =
+                   dyn_cast_if_present<sim::SimVPILocalDeclOp>(identity))
+        semantic = local.getVpiType();
+      else if (auto anchor =
+                   dyn_cast_if_present<sim::SimVPIObjectAnchorOp>(identity))
+        semantic = anchor.getVpiTypeAttr();
+      if (!semantic)
+        semantic = eventArraySemantics.lookup(identity);
+      if (!semantic)
+        return success();
+      FlatSymbolRefAttr declaredNettype;
+      if (auto net = dyn_cast_if_present<sim::SimNetDeclOp>(identity))
+        declaredNettype = net.getNettypeAttr();
+      else if (auto netIdentity =
+                   dyn_cast_if_present<sim::SimVPINetIdentityDeclOp>(identity))
+        declaredNettype = netIdentity.getNettypeAttr();
+      if (declaredNettype) {
+        auto target = nettypesBySymbol.find(declaredNettype.getValue());
+        if (target == nettypesBySymbol.end()) {
+          return identity->emitError("VPI nettype target was not serialized");
+        }
+        ImageObjectRef targetRef = nettypeRefs.lookup(target->second);
+        if (failed(addRelation(identity, source.table, source.index,
+                               source.vpiKind,
+                               static_cast<uint32_t>(VPIObjectKind::Typespec),
+                               VPITraversalMode::Handle, targetRef.table,
+                               targetRef.index, targetRef.vpiKind)))
+          return failure();
+        return success();
+      }
+      SymbolRefAttr reference;
+      if (ArrayAttr aliases = semantic.getTypedefAliases();
+          aliases && !aliases.empty())
+        reference = cast<SymbolRefAttr>(aliases[0]);
+      else if (semantic.getKind() == sim::VPITypeKind::VirtualInterface)
+        reference = semantic.getSymbol();
+      sim::SimVPITypespecDeclOp targetTypespec;
+      if (reference) {
+        auto target =
+            typespecsBySymbol.find(reference.getRootReference().getValue());
+        if (target == typespecsBySymbol.end()) {
+          return identity->emitError("VPI typespec target was not preserved");
+        }
+        targetTypespec = target->second;
+      } else if (semantic.getKind() == sim::VPITypeKind::Enum) {
+        auto sourceTypeIdentity =
+            sim::get<sim::metadata::VpiSourceTypeIdentity>(identity);
+        if (!sourceTypeIdentity) {
+          return identity->emitError(
+              "anonymous enum VPI value has no source type identity");
+        }
+        targetTypespec = anonymousTypespecsByIdentity.lookup(
+            sourceTypeIdentity.getValue().getZExtValue());
+        if (!targetTypespec) {
+          return identity->emitError(
+              "anonymous enum VPI value has no matching typespec identity");
+        }
+      }
+      if (!targetTypespec)
+        return success();
+      ImageObjectRef targetRef = typespecRefs.lookup(targetTypespec);
+      return addRelation(identity, source.table, source.index, source.vpiKind,
+                         static_cast<uint32_t>(VPIObjectKind::Typespec),
+                         VPITraversalMode::Handle, targetRef.table,
+                         targetRef.index, targetRef.vpiKind);
+    };
+    for (auto [index, object] : llvm::enumerate(objects))
+      if (failed(addDeclaredTypespec(
+              object.identity, {TableKind::Object, static_cast<uint32_t>(index),
+                                object.vpiKind})))
+        return failure();
+    for (auto [index, object] : llvm::enumerate(staticObjects))
+      if (failed(addDeclaredTypespec(
+              object.identity, {TableKind::StaticObject,
+                                static_cast<uint32_t>(index), object.vpiKind})))
+        return failure();
+  }
+  return success();
+}
+
+LogicalResult DesignDatabaseSerializer::bindClassMembersAndDispatch() {
+  auto memberOwnerRef = [&](FlatSymbolRefAttr owner) -> ImageObjectRef {
+    if (auto found = anchorsBySymbol.find(owner.getValue());
+        found != anchorsBySymbol.end())
+      return anchorRefs.lookup(found->second);
+    return typespecRefs.lookup(typespecsBySymbol.lookup(owner.getValue()));
+  };
+  auto appendMemberBinding =
+      [&](Operation *operation, ImageObjectRef member, ImageObjectRef owner,
+          FlatSymbolRefAttr classSymbol, bool isStatic, bool isMethod,
+          uint64_t byteOffset, uint64_t eventID,
+          std::optional<uint64_t> storageID, StringRef name) -> LogicalResult {
+    auto declaration =
+        classMemberSymbols.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+            operation, classSymbol);
+    ClassMemberBindingRecord binding{};
+    binding.storage = UINT32_MAX;
+    binding.byteOffset = byteOffset;
+    binding.eventID = eventID;
+    binding.name = name.str();
+    binding.flags = static_cast<uint32_t>(isStatic) |
+                    (static_cast<uint32_t>(isMethod) << 1);
+    if (!declaration ||
+        !tryPackTableIndex(member.table, member.index, binding.member) ||
+        !tryPackTableIndex(owner.table, owner.index, binding.owner))
+      return operation->emitError("class member identity was not serialized");
+    binding.classID = declaration.getId();
+    if (storageID) {
+      auto storage = storageRefs.find(*storageID);
+      if (storage == storageRefs.end() ||
+          !tryPackTableIndex(storage->second.table, storage->second.index,
+                             binding.storage))
+        return operation->emitError(
+            "static class member storage was not serialized");
+    }
+    classMemberBindings.push_back(binding);
+    return success();
+  };
+  llvm::sort(classMembers, [&](auto left, auto right) {
+    auto ordinal = [&](auto member) -> uint64_t {
+      auto field = classMemberFields.lookup(member);
+      return field ? field.getOrdinal() : member.getId();
+    };
+    return std::make_tuple(left.getOwner(), ordinal(left), left.getId()) <
+           std::make_tuple(right.getOwner(), ordinal(right), right.getId());
+  });
+  DenseMap<std::pair<uint32_t, uint32_t>, uint32_t> memberOrdinals;
+  for (sim::SimVPIClassMemberDeclOp member : classMembers) {
+    auto field = classMemberFields.lookup(member);
+    ImageObjectRef source = memberOwnerRef(member.getOwnerAttr());
+    ImageObjectRef target = classMemberRefs.lookup(member);
+    uint32_t packedOwner = 0;
+    if (!tryPackTableIndex(source.table, source.index, packedOwner))
+      return failure();
+    if (field && !field.getIsStatic() && !field.getOffset()) {
+      member.emitOpError("class field layout was not materialized");
+      return failure();
+    }
+    if (field &&
+        failed(appendMemberBinding(
+            member, target, source, field.getOwnerAttr(), field.getIsStatic(),
+            false, field.getOffset().value_or(UINT64_MAX),
+            member.getStaticEvent().value_or(UINT64_MAX),
+            member.getStaticStorage(), member.getDebugName())))
+      return failure();
+    if (failed(addAutomaticRelation(source.table, source.index, source.vpiKind,
+                                    target.table, target.index, target.vpiKind,
+                                    VPIAutomaticRelation::DirectChild)))
+      return failure();
+    for (uint32_t selector :
+         {static_cast<uint32_t>(VPIRelationKind::VariablesRel),
+          static_cast<uint32_t>(VPIObjectKind::RegArray),
+          static_cast<uint32_t>(VPIObjectKind::Memory),
+          static_cast<uint32_t>(VPIObjectKind::NamedEvent),
+          static_cast<uint32_t>(VPIObjectKind::NamedEventArray),
+          static_cast<uint32_t>(VPIObjectKind::VirtualInterfaceVar)}) {
+      auto *edge =
+          findVPITraversal(source.vpiKind, selector, VPITraversalMode::Iterate);
+      if (!edge || !vpiObjectSetContains(edge->targets, target.vpiKind))
+        continue;
+      if (edge->automaticRelation == VPIAutomaticRelation::DirectChild)
+        continue;
+      if (failed(addRelation(member, source.table, source.index, source.vpiKind,
+                             selector, VPITraversalMode::Iterate, target.table,
+                             target.index, target.vpiKind,
+                             memberOrdinals[{packedOwner, selector}]++)))
+        return failure();
+    }
+    const auto *scopeEdge = findVPITraversal(
+        target.vpiKind, static_cast<uint32_t>(VPIRelationKind::ScopeRel),
+        VPITraversalMode::Handle);
+    if (scopeEdge && vpiObjectSetContains(scopeEdge->targets, source.vpiKind) &&
+        failed(addRelation(member, target.table, target.index, target.vpiKind,
+                           static_cast<uint32_t>(VPIRelationKind::ScopeRel),
+                           VPITraversalMode::Handle, source.table, source.index,
+                           source.vpiKind)))
+      return failure();
+  }
+  for (sim::SimVPIObjectAnchorOp anchor : anchors) {
+    if (!anchor.getClassMethodAttr())
+      continue;
+    auto method =
+        classMemberSymbols.lookupNearestSymbolFrom<sim::SimClassMethodDeclOp>(
+            anchor, anchor.getClassMethodAttr());
+    if (!method || !anchor.getParentAttr() ||
+        failed(appendMemberBinding(anchor, anchorRefs.lookup(anchor),
+                                   memberOwnerRef(anchor.getParentAttr()),
+                                   method.getOwnerAttr(), method.getIsStatic(),
+                                   true, UINT64_MAX, UINT64_MAX, std::nullopt,
+                                   anchor.getDebugName())))
+      return failure();
+  }
+  llvm::sort(classMemberBindings, [](const auto &left, const auto &right) {
+    return left.member < right.member;
+  });
+
+  if (!classCallDispatchDeclarations.empty()) {
+    // Preserve authoritative direct declarations as well as the resolved pairs.
+    // The reader recomputes effective dispatch, including pure overrides and
+    // interface lowest-slot selection, instead of trusting a target whitelist.
+    analysis::ClassDispatchAnalysis dispatchAnalysis(design);
+    SymbolTableCollection symbols;
+    DenseMap<uint32_t, uint64_t> reflectedMethodOwners;
+    for (const auto &member : classMemberBindings)
+      if ((member.flags & 2) &&
+          unpackTableIndexKind(member.member) == TableKind::Object)
+        reflectedMethodOwners.try_emplace(unpackTableIndex(member.member),
+                                          member.classID);
+    auto reflectedCodeUnit =
+        [&](sim::SimClassMethodDeclOp method) -> std::optional<uint32_t> {
+      auto implementation = method.getImplementationAttr();
+      if (!implementation)
+        return std::nullopt;
+      auto function = symbols.lookupNearestSymbolFrom<sim::SimFuncOp>(
+          method, implementation);
+      if (!function || !function.getCodeUnitId())
+        return std::nullopt;
+      auto unit = codeUnitObjectIndices.find(*function.getCodeUnitId());
+      if (unit == codeUnitObjectIndices.end())
+        return std::nullopt;
+      auto owner = reflectedMethodOwners.find(unit->second);
+      if (owner == reflectedMethodOwners.end() ||
+          owner->second != dispatchAnalysis.lookup(method.getOwner()).getId())
+        return std::nullopt;
+      return unit->second;
+    };
+    for (sim::SimClassDeclOp declaration : dispatchAnalysis.getClasses()) {
+      const uint64_t classID = declaration.getId();
+      uint32_t flags = (declaration.getIsInterface() ? 1u : 0u) |
+                       (declaration.getIsAbstract() ? 2u : 0u);
+      classDispatchParentBindings.push_back({classID, 0, 0, flags});
+      if (auto base = declaration.getBase())
+        classDispatchParentBindings.push_back(
+            {classID, dispatchAnalysis.lookup(*base).getId(), 1, 0});
+      if (ArrayAttr interfaces = declaration.getInterfacesAttr())
+        for (Attribute attribute : interfaces) {
+          auto reference = cast<FlatSymbolRefAttr>(attribute);
+          classDispatchParentBindings.push_back(
+              {classID, dispatchAnalysis.lookup(reference.getValue()).getId(),
+               2, 0});
+        }
+    }
+    for (auto method :
+         design.getBody().front().getOps<sim::SimClassMethodDeclOp>()) {
+      if (!method.getIsVirtual())
+        continue;
+      uint32_t codeUnitIndex = UINT32_MAX;
+      uint32_t flags =
+          (method.getIsTask() ? 1u : 0u) | (method.getIsPure() ? 2u : 0u);
+      if (auto index = reflectedCodeUnit(method))
+        codeUnitIndex = *index;
+      if (codeUnitIndex == UINT32_MAX)
+        flags |= 4;
+      classDispatchMethodBindings.push_back(
+          {dispatchAnalysis.lookup(method.getOwner()).getId(),
+           *method.getSlot(), *method.getSignatureId(), codeUnitIndex, flags});
+    }
+    for (auto dispatch : classCallDispatchDeclarations) {
+      auto call = symbols.lookupNearestSymbolFrom<sim::SimVPICallDeclOp>(
+          dispatch, dispatch.getCallAttr());
+      auto method = symbols.lookupNearestSymbolFrom<sim::SimClassMethodDeclOp>(
+          dispatch, dispatch.getMethodAttr());
+      auto receiver = dispatchAnalysis.lookup(
+          cast<sim::ClassHandleType>(dispatch.getReceiverType()));
+      // A zero target is the contract header, including an empty pure domain.
+      callDispatchBindings.push_back({call.getId(), 0, receiver.getId(),
+                                      *method.getSlot(),
+                                      *method.getSignatureId()});
+      for (auto implementation : dispatchAnalysis.compatibleImplementations(
+               receiver, *method.getSlot(), *method.getSignatureId(),
+               method.getIsTask())) {
+        auto index = reflectedCodeUnit(implementation);
+        if (!index)
+          continue;
+        callDispatchBindings.push_back({call.getId(), objects[*index].id,
+                                        receiver.getId(), *method.getSlot(),
+                                        *method.getSignatureId()});
+      }
+    }
+    llvm::sort(callDispatchBindings, [](const auto &left, const auto &right) {
+      return std::tie(left.callID, left.codeUnitID) <
+             std::tie(right.callID, right.codeUnitID);
+    });
+    llvm::sort(classDispatchMethodBindings,
+               [](const auto &left, const auto &right) {
+                 return std::tie(left.classID, left.slot, left.signatureID) <
+                        std::tie(right.classID, right.slot, right.signatureID);
+               });
+    llvm::sort(
+        classDispatchParentBindings, [](const auto &left, const auto &right) {
+          return std::tie(left.classID, left.kind, left.parentClassID) <
+                 std::tie(right.classID, right.kind, right.parentClassID);
+        });
+  }
+
+  if (!interfaceCallDeclarations.empty()) {
+    // Source-owned contracts have already proved the original callable ABI.
+    // Retain nominal membership and declaration-owned extern implementation
+    // identities so the reader can independently derive each call's targets.
+    SymbolTableCollection symbols;
+    DenseSet<Operation *> requiredMembers;
+    for (auto contract : interfaceCallDeclarations)
+      requiredMembers.insert(
+          symbols.lookupNearestSymbolFrom<sim::SimVPIInterfaceMemberDeclOp>(
+              contract, contract.getMemberAttr()));
+    struct MemberRecord {
+      sim::SimVPIInterfaceMemberDeclOp declaration;
+      uint32_t nominal;
+    };
+    SmallVector<MemberRecord> members;
+    DenseSet<uint32_t> nominalTypes;
+    auto nominalReference = [&](Operation *source, FlatSymbolRefAttr reference,
+                                uint32_t &packed) -> LogicalResult {
+      auto type = symbols.lookupNearestSymbolFrom<sim::SimVPITypespecDeclOp>(
+          source, reference);
+      auto found = typespecRefs.find(type);
+      if (found == typespecRefs.end() ||
+          !tryPackTableIndex(found->second.table, found->second.index, packed))
+        return source->emitOpError("interface nominal type was not serialized");
+      return success();
+    };
+    for (auto member :
+         design.getBody().front().getOps<sim::SimVPIInterfaceMemberDeclOp>()) {
+      if (!requiredMembers.contains(member))
+        continue;
+      uint32_t nominal;
+      if (failed(
+              nominalReference(member, member.getInterfaceTypeAttr(), nominal)))
+        return failure();
+      members.push_back({member, nominal});
+      nominalTypes.insert(nominal);
+    }
+    llvm::sort(members, [](auto left, auto right) {
+      return std::make_pair(left.nominal, left.declaration.getName()) <
+             std::make_pair(right.nominal, right.declaration.getName());
+    });
+    DenseMap<std::pair<Attribute, Attribute>, uint32_t> signatureIDs;
+    auto internSignature = [&](TypeAttr type, DenseI32ArrayAttr directions) {
+      auto [entry, inserted] = signatureIDs.try_emplace(
+          std::make_pair(Attribute(type), Attribute(directions)),
+          static_cast<uint32_t>(signatureIDs.size()) + 1);
+      return entry->second;
+    };
+    DenseMap<Operation *, uint32_t> memberIndices;
+    for (auto [index, record] : llvm::enumerate(members)) {
+      auto member = record.declaration;
+      memberIndices[member] = static_cast<uint32_t>(index);
+      interfaceCallables.push_back(
+          {record.nominal, member.getName(),
+           static_cast<uint16_t>(member.getMemberKind() == sim::EntryKind::Task
+                                     ? VPIObjectKind::Task
+                                     : VPIObjectKind::Function),
+           static_cast<uint16_t>(member.getIsExtern()),
+           internSignature(member.getSignatureAttr(),
+                           member.getDirectionsAttr())});
+    }
+    for (auto instance : design.getBody()
+                             .front()
+                             .getOps<sim::SimVPIInterfaceInstanceBindingOp>()) {
+      uint32_t nominal;
+      if (failed(nominalReference(instance, instance.getInterfaceTypeAttr(),
+                                  nominal)))
+        return failure();
+      if (!nominalTypes.contains(nominal))
+        continue;
+      auto scope = scopeIndices.find(instance.getScopeId());
+      if (scope == scopeIndices.end()) {
+        instance.emitOpError("interface instance scope was not serialized");
+        return failure();
+      }
+      interfaceInstances.push_back({scope->second, nominal});
+    }
+    DenseSet<uint32_t> requiredSignatureUnits;
+    for (auto callable :
+         design.getBody().front().getOps<sim::SimVPICallableDeclOp>()) {
+      if (!callable.getInterfaceMemberAttr())
+        continue;
+      auto member =
+          symbols.lookupNearestSymbolFrom<sim::SimVPIInterfaceMemberDeclOp>(
+              callable, callable.getInterfaceMemberAttr());
+      auto index = memberIndices.find(member);
+      if (index == memberIndices.end())
+        continue;
+      auto declaration = codeUnitObjectIndices.find(callable.getCodeUnitId());
+      // Ordinary extern calls execute the resolved provider directly. An extern
+      // fork/join executes its declared aggregation unit, including zero
+      // exports.
+      uint64_t implementationID = callable.getCodeUnitId();
+      if (auto exports = callable.getInterfaceExports();
+          exports && !callable.getIsForkJoin())
+        implementationID = exports->front();
+      auto implementation = codeUnitObjectIndices.find(implementationID);
+      if (declaration == codeUnitObjectIndices.end() ||
+          implementation == codeUnitObjectIndices.end()) {
+        callable.emitOpError("interface callable endpoint was not serialized");
+        return failure();
+      }
+      uint32_t scope = scopeIndices.lookup(objects[declaration->second].scope);
+      interfaceCallableBindings.push_back(
+          {index->second, scope, declaration->second, implementation->second});
+      interfaceDeclarationIDs.insert(callable.getCodeUnitId());
+      requiredSignatureUnits.insert(declaration->second);
+      requiredSignatureUnits.insert(implementation->second);
+    }
+    // Source ABI facts are emitted from declarations, independently of the
+    // selected implementation rows. Omit facts with no dispatch endpoint.
+    for (auto callable :
+         design.getBody().front().getOps<sim::SimVPICallableDeclOp>()) {
+      auto unit = codeUnitObjectIndices.find(callable.getCodeUnitId());
+      if (unit == codeUnitObjectIndices.end() ||
+          !requiredSignatureUnits.contains(unit->second))
+        continue;
+      callableSignatureBindings.push_back(
+          {unit->second,
+           internSignature(callable.getSignatureAttr(),
+                           callable.getDirectionsAttr()),
+           (callable.getInterfaceExportsAttr() ? 1u : 0u) |
+               (callable.getIsForkJoin() ? 2u : 0u)});
+    }
+    llvm::sort(callableSignatureBindings,
+               [](const auto &left, const auto &right) {
+                 return left.unit < right.unit;
+               });
+    for (auto contract : interfaceCallDeclarations) {
+      auto call = symbols.lookupNearestSymbolFrom<sim::SimVPICallDeclOp>(
+          contract, contract.getCallAttr());
+      auto member =
+          symbols.lookupNearestSymbolFrom<sim::SimVPIInterfaceMemberDeclOp>(
+              contract, contract.getMemberAttr());
+      interfaceCallBindings.push_back(
+          {call.getId(), memberIndices.lookup(member), contract.getAccess()});
+    }
+    llvm::sort(interfaceInstances, [](const auto &left, const auto &right) {
+      return left.scope < right.scope;
+    });
+    llvm::sort(interfaceCallableBindings,
+               [](const auto &left, const auto &right) {
+                 return std::tie(left.member, left.scope) <
+                        std::tie(right.member, right.scope);
+               });
+    llvm::sort(interfaceCallBindings, [](const auto &left, const auto &right) {
+      return left.id < right.id;
+    });
+  }
+  return success();
+}
+
+LogicalResult DesignDatabaseSerializer::addStatementRelations() {
+  for (sim::SimVPIStatementRelationDeclOp relation : relationDeclarations) {
+    TableKind sourceTable = TableKind::Scope;
+    uint32_t sourceIndex = 0;
+    switch (relation.getSourceKind()) {
+    case sim::VPIStatementSourceKind::Scope: {
+      auto source = scopeIndices.find(relation.getSourceId());
+      if (source == scopeIndices.end()) {
+        relation.emitOpError("relation source scope was not serialized");
+        return failure();
+      }
+      sourceIndex = source->second;
+      break;
+    }
+    case sim::VPIStatementSourceKind::CodeUnit: {
+      sourceTable = TableKind::Object;
+      auto source = codeUnitObjectIndices.find(relation.getSourceId());
+      if (source == codeUnitObjectIndices.end()) {
+        relation.emitOpError("relation source code unit was not serialized");
+        return failure();
+      }
+      sourceIndex = source->second;
+      break;
+    }
+    case sim::VPIStatementSourceKind::Statement: {
+      sourceTable = TableKind::Statement;
+      auto source = statementIndices.find(relation.getSourceId());
+      if (source == statementIndices.end()) {
+        relation.emitOpError("relation source statement was not serialized");
+        return failure();
+      }
+      sourceIndex = source->second;
+      break;
+    }
+    case sim::VPIStatementSourceKind::Anchor: {
+      auto source = anchorsByInventoryId.find(relation.getSourceId());
+      if (source == anchorsByInventoryId.end()) {
+        relation.emitOpError("relation source VPI anchor was not serialized");
+        return failure();
+      }
+      auto reference = anchorRefs.find(source->second);
+      if (reference == anchorRefs.end()) {
+        relation.emitOpError(
+            "relation source VPI anchor has no image object reference");
+        return failure();
+      }
+      sourceTable = reference->second.table;
+      sourceIndex = reference->second.index;
+      break;
+    }
+    }
+    auto target = statementIndices.find(relation.getTargetStatementId());
+    if (target == statementIndices.end()) {
+      relation.emitOpError("relation target statement was not serialized");
+      return failure();
+    }
+    uint32_t targetIndexAndTable = 0;
+    if (!tryPackTableIndex(TableKind::Statement, target->second,
+                           targetIndexAndTable)) {
+      relation.emitOpError("relation target table index cannot be packed");
+      return failure();
+    }
+    for (uint32_t mode = 0; mode != 2; ++mode) {
+      if ((relation.getModeMask() & (uint32_t{1} << mode)) == 0)
+        continue;
+      bool iterate = mode != 0;
+      uint16_t sourceKindAndTable = 0;
+      if (!tryPackRelationSource(sourceTable, relation.getSourceVpiKind(),
+                                 iterate, sourceKindAndTable)) {
+        relation.emitOpError("relation source VPI kind cannot be packed");
+        return failure();
+      }
+      if (relations.size() == UINT32_MAX) {
+        relation.emitOpError(
+            "reflection relation table exceeds 32-bit indices");
+        return failure();
+      }
+      relations.push_back(
+          {sourceTable, sourceIndex, iterate, targetIndexAndTable,
+           static_cast<uint32_t>(relation.getOrdinal()),
+           static_cast<uint16_t>(relation.getSelector()), sourceKindAndTable});
+    }
+  }
+  DenseMap<uint64_t, ImageObjectRef> initializerScopes;
+  if (includeStatements) {
+    DenseMap<uint32_t, ImageObjectRef> sourceScopes;
+    for (const RelationRecord &relation : relations) {
+      if (relation.iterate ||
+          relation.selector != static_cast<uint32_t>(VPIRelationKind::ScopeRel))
+        continue;
+      uint32_t source = 0;
+      if (!tryPackTableIndex(relation.sourceTable, relation.sourceIndex,
+                             source))
+        return failure();
+      auto table = unpackTableIndexKind(relation.targetIndexAndTable);
+      auto index = unpackTableIndex(relation.targetIndexAndTable);
+      uint32_t kind =
+          table == TableKind::Scope ? sim::vpiKindForScope(scopes[index])
+          : table == TableKind::Statement
+              ? statements[index].declaration.getVpiKind()
+          : table == TableKind::StaticObject ? staticObjects[index].vpiKind
+                                             : objects[index].vpiKind;
+      sourceScopes.try_emplace(source, ImageObjectRef{table, index, kind});
+    }
+    DenseMap<uint64_t, ImageObjectRef> initializerSources = storageRefs;
+    for (sim::SimVPIClassMemberDeclOp member : classMembers)
+      if (auto storage = member.getStaticStorage();
+          storage && typespecsBySymbol.contains(member.getOwner()))
+        initializerSources[*storage] = classMemberRefs.lookup(member);
+    for (auto [storage, anchor] : eventArrayStorage)
+      initializerSources[cast<sim::SimStorageDeclOp>(storage).getId()] =
+          anchorRefs.lookup(anchor);
+    for (auto binding :
+         design.getBody().front().getOps<sim::SimVPIInitializerBindingOp>()) {
+      auto source = initializerSources.find(binding.getStorageId());
+      uint32_t packed = 0;
+      if (source == initializerSources.end() ||
+          !tryPackTableIndex(source->second.table, source->second.index,
+                             packed) ||
+          !sourceScopes.contains(packed)) {
+        binding.emitOpError(
+            "initializer source variable or lexical scope was not serialized");
+        return failure();
+      }
+      initializerBindings.push_back({binding.getCodeUnitId(), packed, 0});
+      initializerScopes.try_emplace(binding.getCodeUnitId(),
+                                    sourceScopes.lookup(packed));
+    }
+    llvm::sort(initializerBindings, [](auto left, auto right) {
+      return left.codeUnitID < right.codeUnitID;
+    });
+  }
+
+  for (auto [ordinal, call] : llvm::enumerate(callDeclarations)) {
+    const auto binding = callSiteBindings[ordinal];
+    TableKind sourceTable = unpackTableIndexKind(binding.object);
+    uint32_t sourceIndex = unpackTableIndex(binding.object);
+    const uint32_t callKind = call.getVpiKind();
+    // The nearest retained scope owns the occurrence; enclosing expressions
+    // and composite statements do not become false lexical scopes. A call in
+    // a statement has that statement's lexical owner, which is the gen scope
+    // of a generated process (IEEE 1800-2023 37.85). A call statement is its
+    // own statement record, so the two vpiScope relations must agree.
+    TableKind scopeTable = TableKind::Scope;
+    uint32_t scopeIndex = scopeIndices.lookup(call.getScopeId());
+    uint32_t scopeKind = sim::vpiKindForScope(scopes[scopeIndex]);
+    if (auto enclosing = call.getEnclosingStatementId()) {
+      uint32_t index = statementIndices.lookup(*enclosing);
+      auto statement = statements[index].declaration;
+      ImageObjectRef owner = statement.getIsScope()
+                                 ? ImageObjectRef{TableKind::Statement, index,
+                                                  statement.getVpiKind()}
+                                 : statementScopeRefs[index];
+      scopeTable = owner.table;
+      scopeIndex = owner.index;
+      scopeKind = owner.vpiKind;
+    } else {
+      auto source = codeUnitSourceRefs.find(call.getCodeUnitId());
+      ImageObjectRef ownerRef =
+          source != codeUnitSourceRefs.end()
+              ? source->second
+              : ImageObjectRef{TableKind::Object, binding.owner,
+                               objects[binding.owner].vpiKind};
+      const auto *owner = findVPIObjectKind(ownerRef.vpiKind);
+      if (owner && (owner->families & vpiFamilyMask(VPIObjectFamily::Scope))) {
+        scopeTable = ownerRef.table;
+        scopeIndex = ownerRef.index;
+        scopeKind = ownerRef.vpiKind;
+      }
+    }
+    if (auto initializer = initializerScopes.find(call.getCodeUnitId());
+        initializer != initializerScopes.end()) {
+      scopeTable = initializer->second.table;
+      scopeIndex = initializer->second.index;
+      scopeKind = initializer->second.vpiKind;
+    }
+    if (findVPITraversal(callKind,
+                         static_cast<uint32_t>(VPIRelationKind::ScopeRel),
+                         VPITraversalMode::Handle) &&
+        failed(addRelation(call, sourceTable, sourceIndex, callKind,
+                           static_cast<uint32_t>(VPIRelationKind::ScopeRel),
+                           VPITraversalMode::Handle, scopeTable, scopeIndex,
+                           scopeKind)))
+      return failure();
+    if (auto calleeID = call.getCalleeCodeUnitId()) {
+      uint32_t callee = codeUnitObjectIndices.lookup(*calleeID);
+      auto mapped = codeUnitSourceRefs.find(*calleeID);
+      ImageObjectRef target = mapped != codeUnitSourceRefs.end()
+                                  ? mapped->second
+                                  : ImageObjectRef{TableKind::Object, callee,
+                                                   objects[callee].vpiKind};
+      if (failed(addRelation(call, sourceTable, sourceIndex, callKind,
+                             target.vpiKind, VPITraversalMode::Handle,
+                             target.table, target.index, target.vpiKind)))
+        return failure();
+    }
+  }
+
+  for (auto declaration : foreachDeclarations) {
+    uint32_t statement = statementIndices.lookup(declaration.getStatementId());
+    uint32_t foreachKind = static_cast<uint32_t>(VPIObjectKind::ForeachStmt);
+    ImageObjectRef collection;
+    if (declaration.getCollection().getKind() ==
+        sim::VPIObjectRefKind::Storage) {
+      auto found = storageRefs.find(
+          declaration.getCollection().getId().getValue().getZExtValue());
+      if (found == storageRefs.end()) {
+        declaration.emitOpError("foreach collection was not serialized");
+        return failure();
+      }
+      collection = found->second;
+    } else {
+      auto local = localsBySymbol.lookup(
+          declaration.getCollection().getSymbol().getValue());
+      if (!local || !objectIndices.contains(local)) {
+        declaration.emitOpError("foreach local collection was not serialized");
+        return failure();
+      }
+      collection = {TableKind::Object, objectIndices.lookup(local),
+                    sim::vpiKindForClassMember(local.getVpiType())};
+    }
+    if (failed(addRelation(declaration, TableKind::Statement, statement,
+                           foreachKind,
+                           static_cast<uint32_t>(VPIRelationKind::VariablesRel),
+                           VPITraversalMode::Iterate, collection.table,
+                           collection.index, collection.vpiKind, 0)))
+      return failure();
+    for (auto [ordinal, index] :
+         llvm::enumerate(declaration.getLoopVariables())) {
+      ImageObjectRef target;
+      if (auto symbol = dyn_cast<FlatSymbolRefAttr>(index)) {
+        auto local = localsBySymbol.lookup(symbol.getValue());
+        target = {TableKind::Object, objectIndices.lookup(local),
+                  sim::vpiKindForClassMember(local.getVpiType())};
+      } else {
+        target = {TableKind::StaticObject,
+                  foreachNullIndices.lookup(
+                      foreachNullIDs.lookup({declaration, ordinal})),
+                  static_cast<uint32_t>(VPIObjectKind::Operation)};
+      }
+      if (failed(addRelation(
+              declaration, TableKind::Statement, statement, foreachKind,
+              static_cast<uint32_t>(VPIRelationKind::LoopVarsRel),
+              VPITraversalMode::Iterate, target.table, target.index,
+              target.vpiKind, ordinal)))
+        return failure();
+    }
+  }
   return success();
 }
 
@@ -1139,6 +5089,338 @@ DesignDatabaseSerializer::definitionMemberFor(sim::VPIObjectRefAttr reference) {
              ? definitionMembersBySymbol.lookup(
                    reference.getSymbol().getValue())
              : sim::SimVPIDefinitionMemberDeclOp{};
+}
+
+LogicalResult DesignDatabaseSerializer::resolveGeneralRelations() {
+  // Explicit graph edges cannot replace or extend a slice owned by another
+  // inventory producer. In particular, typespec owners, aliases, and lexical
+  // anchors synthesize relations that are not all tagged automatic in the LRM
+  // traversal model. Check the final physical identities, including backings.
+  DenseSet<uint64_t> synthesizedRelationGroups;
+  for (const RelationRecord &relation : relations)
+    synthesizedRelationGroups.insert(
+        relationIdentity(relation.sourceIndex, relation.selector,
+                         relation.sourceKindAndTable, 0)
+            .first);
+  auto isCaseLabel = [&](sim::SimVPIRelationDeclOp relation) {
+    auto source = relation.getSource();
+    if (source.getKind() != sim::VPIObjectRefKind::Statement ||
+        relation.getSelector() != uint32_t(VPIRelationKind::ExprRel) ||
+        relation.getMode() != sim::VPIRelationMode::Iterate)
+      return false;
+    auto statement =
+        statementIndices.find(source.getId().getValue().getZExtValue());
+    return statement != statementIndices.end() &&
+           statements[statement->second].declaration.getVpiKind() ==
+               uint32_t(VPIObjectKind::CaseItem);
+  };
+  auto isOrderedArgument = [&](sim::SimVPIRelationDeclOp relation) {
+    if (relation.getMode() != sim::VPIRelationMode::Iterate)
+      return false;
+    auto source = relation.getSource();
+    if (source.getKind() != sim::VPIObjectRefKind::Symbol)
+      return false;
+    StringRef name = source.getSymbol().getValue();
+    auto anchor = anchorsBySymbol.lookup(name);
+    if (anchor && anchor.getVpiKind() == uint32_t(VPIObjectKind::Tchk))
+      return relation.getSelector() == uint32_t(VPIRelationKind::ExprRel);
+    if (relation.getSelector() != uint32_t(VPIRelationKind::ArgumentRel))
+      return false;
+    if (anchor)
+      return anchor.getVpiKind() == uint32_t(VPIObjectKind::PropertyInst);
+    auto found = callRefsBySymbol.find(name);
+    return found != callRefsBySymbol.end() &&
+           (found->second.getVpiKind() == uint32_t(VPIObjectKind::FuncCall) ||
+            found->second.getVpiKind() == uint32_t(VPIObjectKind::TaskCall) ||
+            found->second.getUserTaskSlotAttr());
+  };
+  auto expressionUseSource = [&](sim::SimVPIRelationDeclOp relation) {
+    if (!isCaseLabel(relation))
+      return relation.getSource();
+    auto index = statementIndices.lookup(
+        relation.getSource().getId().getValue().getZExtValue());
+    auto parent = statements[index].declaration.getParentIdAttr();
+    return parent ? sim::VPIObjectRefAttr::get(relation.getContext(),
+                                               sim::VPIObjectRefKind::Statement,
+                                               parent)
+                  : sim::VPIObjectRefAttr{};
+  };
+  DenseSet<Attribute> compactExpressionGroups;
+  DenseSet<std::pair<Attribute, Attribute>> caseTargets;
+  for (auto relation : generalRelationDeclarations)
+    if ((isCaseLabel(relation) || isOrderedArgument(relation)) &&
+        (!caseTargets.insert({relation.getSource(), relation.getTarget()})
+              .second ||
+         expressionFor(relation.getTarget()) ||
+         relation.getTarget().getKind() ==
+             sim::VPIObjectRefKind::DefinitionMember))
+      compactExpressionGroups.insert(relation.getSource());
+  for (sim::SimVPIRelationDeclOp relation : generalRelationDeclarations) {
+    if (serializedNetInventory.contains(relation))
+      continue;
+    if (relation.getSource().getKind() ==
+        sim::VPIObjectRefKind::DefinitionMember) {
+      // Whole contextual declaration Uses are derived from the independently
+      // validated forward root. They need no per-instance reverse record.
+      bool exactUse =
+          relation.getSelector() == uint32_t(VPIRelationKind::UseRel) &&
+          relation.getMode() == sim::VPIRelationMode::Iterate &&
+          llvm::any_of(generalRelationDeclarations, [&](auto forward) {
+            return expressionUseSource(forward) == relation.getTarget() &&
+                   forward.getTarget() == relation.getSource() &&
+                   (forward.getMode() == sim::VPIRelationMode::Handle ||
+                    isCaseLabel(forward) || isOrderedArgument(forward));
+          });
+      if (!exactUse) {
+        relation.emitOpError("contextual declaration relation requires an "
+                             "exact expression root");
+        return failure();
+      }
+      continue;
+    }
+    if (definitionMemberFor(relation.getSource())) {
+      expressionRootDeclarations.push_back(relation);
+      continue;
+    }
+    if (auto expression = expressionFor(relation.getSource())) {
+      if (relation.getSelector() == uint32_t(VPIObjectKind::Attribute)) {
+        auto target = resolvePhysicalReference(relation, relation.getTarget(),
+                                               "expression attribute");
+        if (!target || target->table != TableKind::StaticObject ||
+            target->vpiKind != uint32_t(VPIObjectKind::Attribute))
+          return failure();
+        expressionAttributeGroups[expression].emplace_back(
+            relation.getOrdinal(), target->index);
+      } else if (reflection::isVPIComputedChildRelation(expression.getVpiKind(),
+                                                        relation.getSelector()))
+        expressionChildren[expression].push_back(relation);
+      continue;
+    }
+    if (relation.getSelector() == uint32_t(VPIRelationKind::ParentRel) &&
+        expressionFor(relation.getTarget()) &&
+        relation.getSource().getKind() == sim::VPIObjectRefKind::Symbol) {
+      auto source =
+          anchorsBySymbol.lookup(relation.getSource().getSymbol().getValue());
+      if (source && source.getVpiKind() == uint32_t(VPIObjectKind::Attribute))
+        continue; // The expression attribute table supplies the inverse.
+    }
+    auto formal =
+        relation.getTarget().getKind() == sim::VPIObjectRefKind::Symbol
+            ? anchorsBySymbol.lookup(
+                  relation.getTarget().getSymbol().getValue())
+            : sim::SimVPIObjectAnchorOp{};
+    bool bareFormal = formal && isVPIAssertionFormal(formal.getVpiKind()) &&
+                      relation.getMode() == sim::VPIRelationMode::Handle;
+    if (bareFormal ||
+        ((isCaseLabel(relation) || isOrderedArgument(relation)) &&
+         compactExpressionGroups.contains(relation.getSource())) ||
+        expressionFor(relation.getTarget()) ||
+        relation.getTarget().getKind() ==
+            sim::VPIObjectRefKind::DefinitionMember) {
+      expressionRootDeclarations.push_back(relation);
+      continue;
+    }
+    std::optional<ImageObjectRef> source =
+        resolvePhysicalReference(relation, relation.getSource(), "source");
+    std::optional<ImageObjectRef> target =
+        resolvePhysicalReference(relation, relation.getTarget(), "target");
+    if (!source || !target)
+      return failure();
+    auto mode = static_cast<VPITraversalMode>(
+        static_cast<uint32_t>(relation.getMode()));
+    uint16_t packedSource = 0;
+    if (!tryPackRelationSource(source->table, source->vpiKind,
+                               mode == VPITraversalMode::Iterate,
+                               packedSource)) {
+      relation.emitOpError("relation source VPI kind cannot be packed");
+      return failure();
+    }
+    if (synthesizedRelationGroups.contains(
+            relationIdentity(source->index, relation.getSelector(),
+                             packedSource, 0)
+                .first)) {
+      relation.emitOpError(
+          "relation source, selector, and access mode are already supplied "
+          "by design inventory");
+      return failure();
+    }
+    if (failed(addRelation(relation, source->table, source->index,
+                           source->vpiKind, relation.getSelector(), mode,
+                           target->table, target->index, target->vpiKind,
+                           static_cast<uint32_t>(relation.getOrdinal()))))
+      return failure();
+  }
+  if (relations.size() > UINT32_MAX) {
+    design.emitOpError("reflection relation table exceeds 32-bit indices");
+    return failure();
+  }
+  llvm::sort(relations, [](const RelationRecord &left,
+                           const RelationRecord &right) {
+    return std::tie(left.sourceTable, left.sourceIndex, left.selector,
+                    left.iterate, left.ordinal, left.targetIndexAndTable) <
+           std::tie(right.sourceTable, right.sourceIndex, right.selector,
+                    right.iterate, right.ordinal, right.targetIndexAndTable);
+  });
+  // An item of an unnamed block is reached through its block, never by name.
+  // The validator applies the same rule to the same vpiScope relations.
+  for (const RelationRecord &relation : relations) {
+    TableKind scopeTable = unpackTableIndexKind(relation.targetIndexAndTable);
+    uint32_t scopeIndex = unpackTableIndex(relation.targetIndexAndTable);
+    if (relation.sourceTable == TableKind::Object && !relation.iterate &&
+        relation.selector == uint16_t(VPIRelationKind::ScopeRel) &&
+        scopeTable == TableKind::Statement &&
+        isUnnamedBlockItemScope(
+            scopeTable, statements[scopeIndex].declaration.getVpiKind()))
+      objects[relation.sourceIndex].indexName = false;
+  }
+
+  for (sim::SimVPIObjectAnchorOp anchor : anchors) {
+    DenseI64ArrayAttr ranges = anchor.getIndexRangesAttr();
+    DenseI64ArrayAttr sparse = anchor.getSparseIndicesAttr();
+    if (!ranges && !sparse)
+      continue;
+    auto object = objectIndices.find(anchor);
+    if (object == objectIndices.end()) {
+      anchor.emitOpError("relation-indexed VPI array was not serialized");
+      return failure();
+    }
+    const auto *access = findVPIIndexedAccess(anchor.getVpiKind());
+    if (!access ||
+        access->accessKind != VPIIndexedAccessKind::RelationElement) {
+      anchor.emitOpError(
+          "relation-indexed VPI array has no generated access policy");
+      return failure();
+    }
+    RelationIndexRecord record;
+    record.objectIndex = object->second;
+    uint64_t expectedElements = 0;
+    if (ranges) {
+      ArrayRef<int64_t> values = ranges.asArrayRef();
+      if (values.empty() || values.size() % 2 != 0 ||
+          values.size() / 2 > UINT16_MAX ||
+          relationIndexDimensions.size() > UINT32_MAX) {
+        anchor.emitOpError("fixed VPI array dimensions cannot be encoded");
+        return failure();
+      }
+      record.firstDimension =
+          static_cast<uint32_t>(relationIndexDimensions.size());
+      record.dimensionCount = static_cast<uint16_t>(values.size() / 2);
+      expectedElements = 1;
+      for (size_t offset = 0; offset != values.size(); offset += 2) {
+        uint64_t ordinal = 0, extent = 0;
+        if (!declaredIndexOrdinal(values[offset], values[offset + 1],
+                                  values[offset], ordinal, extent) ||
+            extent > UINT32_MAX || expectedElements > UINT32_MAX / extent) {
+          anchor.emitOpError("fixed VPI array extent exceeds relation image");
+          return failure();
+        }
+        relationIndexDimensions.push_back({values[offset], values[offset + 1]});
+        expectedElements *= extent;
+      }
+    } else {
+      ArrayRef<int64_t> values = sparse.asArrayRef();
+      if (values.size() > UINT32_MAX ||
+          relationIndexKeys.size() > UINT32_MAX - values.size() ||
+          relationIndexKeys.size() + values.size() >
+              UINT32_MAX - values.size()) {
+        anchor.emitOpError("sparse VPI array indices cannot be encoded");
+        return failure();
+      }
+      expectedElements = values.size();
+      record.dimensionCount = 1;
+      record.flags = 1;
+      record.firstOrdinalKey = static_cast<uint32_t>(relationIndexKeys.size());
+      for (auto [ordinal, index] : llvm::enumerate(values))
+        relationIndexKeys.push_back({index, static_cast<uint32_t>(ordinal)});
+      record.firstKey = static_cast<uint32_t>(relationIndexKeys.size());
+      for (auto [ordinal, index] : llvm::enumerate(values))
+        relationIndexKeys.push_back({index, static_cast<uint32_t>(ordinal)});
+      llvm::MutableArrayRef<RelationIndexKeyRecord> keys =
+          llvm::MutableArrayRef(relationIndexKeys)
+              .slice(record.firstKey, values.size());
+      llvm::sort(keys, [](const RelationIndexKeyRecord &left,
+                          const RelationIndexKeyRecord &right) {
+        return left.index < right.index;
+      });
+      for (size_t index = 1; index < keys.size(); ++index)
+        if (keys[index - 1].index == keys[index].index) {
+          anchor.emitOpError("sparse VPI array contains a duplicate index");
+          return failure();
+        }
+    }
+
+    auto firstRelation = std::lower_bound(
+        relations.begin(), relations.end(), record.objectIndex,
+        [&](const RelationRecord &relation, uint32_t objectIndex) {
+          return std::tie(relation.sourceTable, relation.sourceIndex,
+                          relation.selector, relation.iterate) <
+                 std::tuple(TableKind::Object, objectIndex,
+                            static_cast<uint16_t>(access->relationSelector),
+                            true);
+        });
+    uint32_t relationCount = 0;
+    for (auto relation = firstRelation;
+         relation != relations.end() &&
+         relation->sourceTable == TableKind::Object &&
+         relation->sourceIndex == record.objectIndex && relation->iterate &&
+         relation->selector == access->relationSelector;
+         ++relation) {
+      if (relation->ordinal != relationCount) {
+        anchor.emitOpError(
+            "VPI array relations are not dense in declared index order");
+        return failure();
+      }
+      ++relationCount;
+    }
+    if (relationCount != expectedElements) {
+      anchor.emitOpError("VPI array relation count does not match its shape");
+      return failure();
+    }
+    relationIndices.push_back(record);
+  }
+  llvm::sort(relationIndices, [](const RelationIndexRecord &left,
+                                 const RelationIndexRecord &right) {
+    return left.objectIndex < right.objectIndex;
+  });
+  for (size_t index = 1; index < relationIndices.size(); ++index)
+    if (relationIndices[index - 1].objectIndex ==
+        relationIndices[index].objectIndex) {
+      design.emitOpError("duplicate relation index for a VPI array object");
+      return failure();
+    }
+  for (auto [relationIndex, entry] : llvm::enumerate(relationIndices)) {
+    uint32_t sourceKind = objects[entry.objectIndex].vpiKind;
+    const auto *access = findVPIIndexedAccess(sourceKind);
+    auto firstRelation = std::lower_bound(
+        relations.begin(), relations.end(), entry.objectIndex,
+        [&](const RelationRecord &relation, uint32_t objectIndex) {
+          return std::tie(relation.sourceTable, relation.sourceIndex,
+                          relation.selector, relation.iterate) <
+                 std::tuple(TableKind::Object, objectIndex,
+                            static_cast<uint16_t>(access->relationSelector),
+                            true);
+        });
+    for (auto relation = firstRelation;
+         relation != relations.end() &&
+         relation->sourceTable == TableKind::Object &&
+         relation->sourceIndex == entry.objectIndex && relation->iterate &&
+         relation->selector == access->relationSelector;
+         ++relation)
+      relationIndexMembers.push_back({relation->targetIndexAndTable,
+                                      static_cast<uint32_t>(relationIndex),
+                                      relation->ordinal});
+  }
+  llvm::sort(relationIndexMembers, [](const RelationIndexMemberRecord &left,
+                                      const RelationIndexMemberRecord &right) {
+    return left.targetIndexAndTable < right.targetIndexAndTable;
+  });
+  for (size_t index = 1; index < relationIndexMembers.size(); ++index)
+    if (relationIndexMembers[index - 1].targetIndexAndTable ==
+        relationIndexMembers[index].targetIndexAndTable) {
+      design.emitOpError("VPI object belongs to multiple static arrays");
+      return failure();
+    }
+  return success();
 }
 
 bool DesignDatabaseSerializer::isScalarType(Type type) {
@@ -1359,6 +5641,57 @@ std::optional<uint32_t> DesignDatabaseSerializer::addType(Type type,
 
 bool DesignDatabaseSerializer::classedStorage(sim::SimStorageDeclOp storage) {
   return storage && !classStaticStorage.contains(storage.getId());
+}
+
+LogicalResult DesignDatabaseSerializer::internPhysicalTypes() {
+  // IEEE 1800-2023 Table 21-11 (lrm-2023.txt:46303, 46338) dumps int, integer
+  // and an enum based on one as a VCD integer and time as time, though they
+  // lower to the physical type of a same-width vector. A scalar record keeps
+  // that source class as a flag. A signature mirrors the physical recursion
+  // of addType: a flag for a scalar, an array of child signatures (UnitAttr
+  // for none) for an aggregate, and null when no leaf has a class, so a type
+  // without one keeps a single record.
+  signatureContext = design.getContext();
+  // Only a waveform dump reads the source class, and it declares nets as
+  // wire, so only module storage takes the class of its semantic type. A port
+  // whose whole source is that storage must share its physical type, and so
+  // takes the storage's class. Class static storage must share the type of
+  // its class member, which keeps a single record like every other type. The
+  // VPI value layout below pairs the same semantic with the storage, so both
+  // reach one physical record. A storage layout continues through a mailbox
+  // handle to the mailbox's element records, which the mailbox typespec's
+  // layout binds as well. The typespec's layout therefore takes classes too:
+  // both derive each record from the same physical and semantic type, so they
+  // reach the same records, and an image whose legacy mailbox element table
+  // binds only the typespec's still reaches every record.
+  DenseMap<uint64_t, sim::SimStorageDeclOp> storageByID;
+  for (const Record &object : objects)
+    if (auto storage = dyn_cast_or_null<sim::SimStorageDeclOp>(object.identity))
+      storageByID[storage.getId()] = storage;
+  auto sourceClassSemantic =
+      [&](Operation *identity) -> sim::VPITypeSemanticsAttr {
+    auto storage = dyn_cast_or_null<sim::SimStorageDeclOp>(identity);
+    if (auto port = dyn_cast_or_null<sim::SimPortDeclOp>(identity))
+      if (!port.getSourceIsNet() && wholePortConnections.count(port.getId()))
+        storage = storageByID.lookup(port.getSourceId());
+    if (!classedStorage(storage))
+      return {};
+    return storage.getVpiTypeAttr();
+  };
+  objectTypeIndices = SmallVector<uint32_t>(objects.size(), UINT32_MAX);
+  for (auto [index, object] : llvm::enumerate(objects)) {
+    if (!object.type)
+      continue;
+    Attribute signature =
+        sourceSignature(object.type, sourceClassSemantic(object.identity));
+    std::optional<uint32_t> typeIndex = addType(object.type, signature);
+    if (!typeIndex)
+      return failure();
+    objectTypeIndices[index] = *typeIndex;
+  }
+  if (typeError)
+    return failure();
+  return success();
 }
 
 bool DesignDatabaseSerializer::packSemanticObject(ImageObjectRef reference,
@@ -1623,4247 +5956,7 @@ DesignDatabaseSerializer::addSemanticType(sim::VPITypeSemanticsAttr semantic) {
   return internSemanticType(semantic, UINT32_MAX);
 }
 
-uint64_t DesignDatabaseSerializer::intern(StringRef value) {
-  auto found = stringOffsets.find(value);
-  if (found != stringOffsets.end())
-    return found->second;
-  uint64_t offset = strings.size();
-  llvm::append_range(strings, value.bytes());
-  strings.push_back(0);
-  stringOffsets[value] = offset;
-  return offset;
-}
-
-SmallVector<uint8_t> DesignDatabaseSerializer::run() {
-  for (Operation &operation : design.getBody().front()) {
-    if (auto expression = dyn_cast<sim::SimVPIExpressionDeclOp>(operation)) {
-      if (includeStatements)
-        expressionsBySymbol[expression.getSymName()] = expression;
-    } else if (auto definition =
-                   dyn_cast<sim::SimVPIDefinitionDeclOp>(operation)) {
-      if (includeStatements) {
-        definitionDeclarations.push_back(definition);
-        definitionsBySymbol[definition.getSymName()] = definition;
-      }
-    } else if (auto binding =
-                   dyn_cast<sim::SimVPIDefinitionBindingOp>(operation)) {
-      if (includeStatements)
-        primitiveDefinitionBindings.push_back(binding);
-    } else if (auto member =
-                   dyn_cast<sim::SimVPIDefinitionMemberDeclOp>(operation)) {
-      if (includeStatements) {
-        definitionMemberDeclarations.push_back(member);
-        definitionMembersBySymbol[member.getSymName()] = member;
-      }
-    } else if (auto specialization =
-                   dyn_cast<sim::SimVPIDefinitionSpecializationDeclOp>(
-                       operation)) {
-      if (includeStatements) {
-        definitionSpecializationDeclarations.push_back(specialization);
-        definitionSpecializationsBySymbol[specialization.getSymName()] =
-            specialization;
-      }
-    } else if (auto binding =
-                   dyn_cast<sim::SimVPIDefinitionMemberSpecializationOp>(
-                       operation)) {
-      if (includeStatements)
-        definitionMemberSpecializations.push_back(binding);
-    } else if (auto binding =
-                   dyn_cast<sim::SimVPIDefinitionMemberInstanceBindingOp>(
-                       operation)) {
-      if (includeStatements)
-        definitionMemberInstanceBindings.push_back(binding);
-    } else if (auto relation =
-                   dyn_cast<sim::SimVPIDefinitionMemberInstanceRelationOp>(
-                       operation)) {
-      if (includeStatements)
-        definitionMemberInstanceRelationDeclarations.push_back(relation);
-    } else if (auto anchor = dyn_cast<sim::SimVPIObjectAnchorOp>(operation)) {
-      if (includeStatements) {
-        anchors.push_back(anchor);
-        anchorsBySymbol[anchor.getSymName()] = anchor;
-        anchorsByInventoryId[anchor.getInventoryId()] = anchor;
-      }
-    } else if (auto nettype = dyn_cast<sim::SimVPINettypeDeclOp>(operation)) {
-      if (includeStatements) {
-        nettypes.push_back(nettype);
-        nettypesBySymbol[nettype.getSymName()] = nettype;
-      }
-    } else if (isa<sim::SimVPILexicalClassTypespecDeclOp,
-                   sim::SimVPIClassExtendsDeclOp,
-                   sim::SimVPIClassParameterAssignDeclOp>(operation)) {
-      if (includeStatements) {
-        sourceInheritance.push_back(&operation);
-        sourceInheritanceBySymbol
-            [cast<StringAttr>(operation.getAttr("sym_name")).getValue()] =
-                &operation;
-      }
-    } else if (auto alias =
-                   dyn_cast<sim::SimVPIUnresolvedTypeAliasDeclOp>(operation)) {
-      if (includeStatements) {
-        unresolvedAliases.push_back(alias);
-        unresolvedAliasesBySymbol[alias.getSymName()] = alias;
-      }
-    } else if (auto typespec = dyn_cast<sim::SimVPITypespecDeclOp>(operation)) {
-      if (includeStatements) {
-        typespecs.push_back(typespec);
-        typespecsBySymbol[typespec.getSymName()] = typespec;
-        if (typespec.getOrigin() == sim::VPITypespecOrigin::AnonymousEnum) {
-          auto identity = typespec.getSourceTypeIdentity();
-          if (!identity) {
-            typespec.emitOpError(
-                "anonymous enum typespec has no source type identity");
-            return {};
-          }
-          if (!anonymousTypespecsByIdentity.try_emplace(*identity, typespec)
-                   .second) {
-            typespec.emitOpError(
-                "duplicate anonymous enum source type identity");
-            return {};
-          }
-        }
-      }
-    } else if (auto member =
-                   dyn_cast<sim::SimVPIClassMemberDeclOp>(operation)) {
-      if (includeStatements) {
-        classMembers.push_back(member);
-        classMembersBySymbol[member.getSymName()] = member;
-        if (member.getStaticStorage())
-          classStaticStorage.insert(*member.getStaticStorage());
-        if (member.getFieldAttr())
-          classMemberFields[member] =
-              classMemberSymbols
-                  .lookupNearestSymbolFrom<sim::SimClassFieldDeclOp>(
-                      member, member.getFieldAttr());
-      }
-    } else if (auto enumConstant =
-                   dyn_cast<sim::SimVPIEnumConstDeclOp>(operation)) {
-      if (includeStatements) {
-        enumConstants.push_back(enumConstant);
-        enumConstantsById[enumConstant.getId()] = enumConstant;
-      }
-    } else if (auto identity =
-                   dyn_cast<sim::SimVPINetIdentityDeclOp>(operation)) {
-      netIdentitySources[identity.getId()] = {identity.getHierarchicalName(),
-                                              identity.getScopeId(),
-                                              identity.getType()};
-      netIdentityBacking[identity.getId()] = identity.getBackingNetId();
-    } else if (auto relation = dyn_cast<sim::SimVPIRelationDeclOp>(operation)) {
-      if (relation.getSource().getKind() == sim::VPIObjectRefKind::Port &&
-          relation.getTarget().getKind() ==
-              sim::VPIObjectRefKind::NetIdentity &&
-          relation.getSelector() ==
-              static_cast<uint32_t>(VPIRelationKind::LowConnRel) &&
-          relation.getMode() == sim::VPIRelationMode::Handle)
-        declaredPortNets[relation.getSource().getId().getInt()] =
-            relation.getTarget().getId().getInt();
-    } else if (auto storage = dyn_cast<sim::SimStorageDeclOp>(operation)) {
-      if (auto name = storage.getHierarchicalName())
-        storageSources[storage.getId()] =
-            PortSource{*name, storage.getScopeId(), storage.getType()};
-      else if (includeStatements)
-        storageSources[storage.getId()] =
-            PortSource{{}, storage.getScopeId(), storage.getType()};
-    } else if (auto net = dyn_cast<sim::SimNetDeclOp>(operation)) {
-      ++netCount;
-      if (auto name = net.getHierarchicalName())
-        netSources[net.getId()] =
-            PortSource{*name, net.getScopeId(), net.getType()};
-      else if (includeStatements)
-        netSources[net.getId()] =
-            PortSource{{}, net.getScopeId(), net.getType()};
-    }
-  }
-  for (sim::SimPortDeclOp port :
-       design.getBody().front().getOps<sim::SimPortDeclOp>()) {
-    auto declared = declaredPortNets.find(port.getId());
-    if (declared != declaredPortNets.end()) {
-      auto source = netIdentitySources.find(declared->second);
-      if (!port.getSourceIsNet() || port.getSourceLow() != 0 ||
-          source == netIdentitySources.end() ||
-          netIdentityBacking.lookup(declared->second) != port.getSourceId() ||
-          source->second.scope != port.getScopeId() ||
-          source->second.type != port.getType()) {
-        port.emitOpError("declared low connection disagrees with net backing");
-        return {};
-      }
-      if (includeStatements)
-        wholePortConnections.try_emplace(
-            port.getId(), PortConnection{port.getSourceId(), true});
-      if (source->second.name == port.getHierarchicalName())
-        directNetIdentityPorts.try_emplace(declared->second, port);
-      continue;
-    }
-    const auto &sources = port.getSourceIsNet() ? netSources : storageSources;
-    auto source = sources.find(port.getSourceId());
-    if (port.getSourceLow() != 0 || source == sources.end() ||
-        source->second.scope != port.getScopeId() ||
-        source->second.type != port.getType())
-      continue;
-    if (includeStatements) {
-      (port.getSourceIsNet() ? wholeNetPortSources : wholeStoragePortSources)
-          .insert(port.getSourceId());
-      wholePortConnections.try_emplace(
-          port.getId(),
-          PortConnection{port.getSourceId(), port.getSourceIsNet()});
-    }
-    if (source->second.name != port.getHierarchicalName() ||
-        source->second.name.empty())
-      continue;
-    auto &directPorts =
-        port.getSourceIsNet() ? directNetPorts : directStoragePorts;
-    directPorts.try_emplace(port.getSourceId(), port);
-  }
-
-  // Static records come from four ID spaces; a static ID keeps the space in
-  // its low bits so that records of different spaces never share one.
-  enum StaticInventorySpace : uint64_t {
-    // sim::vpiSourceInventoryID.
-    SourceInventorySpace,
-    TypespecSpace,
-    EnumConstantSpace,
-    NettypeSpace,
-    StaticInventorySpaceCount,
-  };
-  constexpr uint64_t maxStaticInventoryID =
-      (UINT64_MAX - (StaticInventorySpaceCount - 1)) /
-      StaticInventorySpaceCount;
-  auto staticInventoryID =
-      [&](Operation *operation, uint64_t id,
-          StaticInventorySpace space) -> std::optional<uint64_t> {
-    if (id > maxStaticInventoryID) {
-      operation->emitError("VPI static inventory ID cannot be encoded");
-      return std::nullopt;
-    }
-    return id * StaticInventorySpaceCount + space;
-  };
-  auto sourceInventoryID = [&](Operation *operation) {
-    return staticInventoryID(operation, *sim::vpiSourceInventoryID(operation),
-                             SourceInventorySpace);
-  };
-
-  // IEEE 1800-2023 21.7: a net or variable whose continuous copy was
-  // forwarded into its readers is never written again; at the end of each
-  // time slot its value is bits of its source (sim::metadata::WaveformSource,
-  // possibly through further forwarded copies), so its record names those
-  // canonical bits.
-  DenseMap<uint64_t, Operation *> forwardedStorage, forwardedNets;
-  for (Operation &operation : design.getBody().front()) {
-    if (!sim::has<sim::metadata::WaveformSource>(&operation))
-      continue;
-    if (auto storage = dyn_cast<sim::SimStorageDeclOp>(operation))
-      forwardedStorage[storage.getId()] = &operation;
-    else if (auto net = dyn_cast<sim::SimNetDeclOp>(operation))
-      forwardedNets[net.getId()] = &operation;
-  }
-  // Each forwarded copy names the source it read when it was forwarded, so
-  // the chain is acyclic and as long as the forwarding rounds that built it.
-  // A chain that does not end at a laid-out root is a compiler bug: report
-  // it rather than dump a stale or wrong range.
-  bool invalidWaveformSource = false;
-  auto stateOffsetOf = [&](bool isNet, uint64_t id) -> uint64_t {
-    uint64_t offset = 0;
-    Operation *forwarded = nullptr;
-    for (unsigned depth = 0;; ++depth) {
-      Operation *declaration =
-          (isNet ? forwardedNets : forwardedStorage).lookup(id);
-      if (!declaration)
-        break;
-      DenseI64ArrayAttr source =
-          sim::get<sim::metadata::WaveformSource>(declaration);
-      if (source.size() != 3 || source[1] < 0 || source[2] < 0 ||
-          depth == forwardedNets.size() + forwardedStorage.size()) {
-        declaration->emitOpError("has a malformed or cyclic waveform source");
-        invalidWaveformSource = true;
-        return 0;
-      }
-      forwarded = declaration;
-      isNet = source[0] != 0;
-      id = static_cast<uint64_t>(source[1]);
-      offset += static_cast<uint64_t>(source[2]);
-    }
-    const llvm::DenseMap<uint64_t, uint64_t> &offsets =
-        isNet ? netOffsets : storageOffsets;
-    auto found = offsets.find(id);
-    if (found == offsets.end()) {
-      if (forwarded) {
-        forwarded->emitOpError("waveform source has no state layout");
-        invalidWaveformSource = true;
-      }
-      return 0;
-    }
-    return found->second + offset;
-  };
-
-  // IEEE 1800-2023 38.32: a VPI-writable object's delay cells hold its
-  // delays, not a variable of the design, so neither VPI (37.17) nor a
-  // waveform dump (21.7.1.2) names, reads or writes them.
-  llvm::DenseSet<uint64_t> delayCells = sim::collectVPIDelayCellStorages(design);
-  // IEEE 1800-2023 21.7.2.1 (lrm-2023.txt:45337, 45465-45467): a waveform
-  // dump declares each named event of a dumped scope as a VCD event and marks
-  // each time step that triggers it. Without VPI, a waveform database still
-  // lists every bound named event of a scope, with its event binding.
-  if (!includeStatements) {
-    llvm::StringSet<> bound;
-    for (auto binding :
-         design.getBody().front().getOps<sim::SimVPIEventBindingOp>())
-      bound.insert(binding.getEventAttr().getValue());
-    for (auto anchor :
-         design.getBody().front().getOps<sim::SimVPIObjectAnchorOp>())
-      if (anchor.getVpiKind() ==
-              static_cast<uint32_t>(VPIObjectKind::NamedEvent) &&
-          !anchor.getBackingAttr() && bound.contains(anchor.getSymName()))
-        waveformEvents[anchor.getSymName()] = anchor;
-  }
-  for (Operation &operation : design.getBody().front()) {
-    if (auto scope = dyn_cast<sim::SimScopeDeclOp>(operation))
-      scopes.push_back(scope);
-    else if (auto statement = dyn_cast<sim::SimStatementDeclOp>(operation)) {
-      if (includeStatements)
-        statements.push_back({statement, sourceFor(statement)});
-    } else if (auto declaration =
-                   dyn_cast<sim::SimVPIForeachDeclOp>(operation)) {
-      if (includeStatements)
-        foreachDeclarations.push_back(declaration);
-    } else if (auto local = dyn_cast<sim::SimVPILocalDeclOp>(operation)) {
-      if (includeStatements) {
-        localDeclarations.push_back(local);
-        localsBySymbol.try_emplace(local.getSymName(), local);
-      }
-    } else if (auto binding =
-                   dyn_cast<sim::SimVPIStaticLocalBindingOp>(operation)) {
-      if (includeStatements)
-        staticLocalBindings[binding.getStorageId()] = binding;
-    } else if (auto call = dyn_cast<sim::SimVPICallDeclOp>(operation)) {
-      if (includeStatements)
-        callDeclarations.push_back(call);
-    } else if (auto dispatch =
-                   dyn_cast<sim::SimVPIClassCallDispatchOp>(operation)) {
-      if (includeStatements)
-        classCallDispatchDeclarations.push_back(dispatch);
-    } else if (auto dispatch =
-                   dyn_cast<sim::SimVPIInterfaceCallDispatchOp>(operation)) {
-      if (includeStatements)
-        interfaceCallDeclarations.push_back(dispatch);
-    } else if (auto site = dyn_cast<sim::SimStatementSiteDeclOp>(operation)) {
-      if (includeStatements)
-        statementSites.push_back({site});
-    } else if (auto relation =
-                   dyn_cast<sim::SimVPIStatementRelationDeclOp>(operation)) {
-      if (includeStatements)
-        relationDeclarations.push_back(relation);
-    } else if (auto relation = dyn_cast<sim::SimVPIRelationDeclOp>(operation)) {
-      if (!includeStatements)
-        continue;
-      generalRelationDeclarations.push_back(relation);
-      auto source = relation.getSource();
-      if (relation.getSelector() == instanceSelector &&
-          relation.getMode() == sim::VPIRelationMode::Handle &&
-          source.getKind() == sim::VPIObjectRefKind::Statement)
-        explicitStatementInstances.insert(
-            source.getId().getValue().getZExtValue());
-    } else if (auto identity =
-                   dyn_cast<sim::SimVPINetIdentityDeclOp>(operation)) {
-      // A net identity names a net of its own scope that port collapsing
-      // backed with another scope's net, such as an output port connected
-      // straight to the parent. A waveform dump lists it too: $dumpvars dumps
-      // every variable of a scope (21.7.1.2, lrm-2023.txt:45099-45100) and
-      // $dumpports every port (21.7.3.1, lrm-2023.txt:45758-45759). Without
-      // VPI only designs with a waveform database pay for these records.
-      if (identity.getId() > UINT64_MAX - netCount) {
-        identity.emitOpError("stable VPI net identity ID cannot be encoded");
-        return {};
-      }
-      uint64_t stableID = netCount + identity.getId();
-      uint32_t caps = profile & kDatabaseProfileWrite ? 3u : 1u;
-      if (auto port = directNetIdentityPorts.lookup(identity.getId()))
-        caps = addPortMetadata(port, caps);
-      objects.push_back(
-          {TALOS_RT_DESIGN_RECORD_NET,
-           sim::vpiKindForNet(identity.getVpiTypeAttr()), caps, stableID,
-           identity.getScopeId(), identity.getHierarchicalName().str(),
-           identity.getType(),
-           stateOffsetOf(true, identity.getBackingNetId()),
-           sourceFor(identity), true, identity});
-    } else if (auto anchor = dyn_cast<sim::SimVPIObjectAnchorOp>(operation)) {
-      if (!includeStatements && !waveformEvents.contains(anchor.getSymName()))
-        continue;
-      sim::VPIObjectBackingAttr backing = anchor.getBackingAttr();
-      if (backing && backing.getKind() != sim::VPIObjectBackingKind::Class)
-        continue;
-      auto id = sourceInventoryID(anchor);
-      if (!id)
-        return {};
-      const bool localDirection =
-          hasVPILocalDeclarationDirection(anchor.getVpiKind());
-      const bool assertionLocal = sim::isVPIAssertionLocal(anchor);
-      std::string name = anchor.getHierarchicalName().str();
-      if (anchor.getVpiKind() ==
-              static_cast<uint32_t>(VPIObjectKind::Package) &&
-          !StringRef(name).ends_with("::"))
-        name.append("::");
-      const auto *indexed = findVPIIndexedAccess(anchor.getVpiKind());
-      bool hasSemanticShape =
-          anchor.getVpiKind() ==
-              static_cast<uint32_t>(VPIObjectKind::NamedEvent) ||
-          anchor.getIndexRangesAttr() || anchor.getSparseIndicesAttr() ||
-          anchor.getMemberIndicesAttr() || anchor.getPrimitiveInputCountAttr();
-      bool semanticIdentity = anchor.getVpiKind() ==
-                              static_cast<uint32_t>(VPIObjectKind::ClassDefn);
-      bool specializedOwner =
-          anchor.getParentAttr() &&
-          typespecsBySymbol.contains(anchor.getParentAttr().getValue());
-      bool sourceExpression =
-          anchor.getVpiKind() ==
-              static_cast<uint32_t>(VPIObjectKind::Constant) ||
-          anchor.getVpiKind() ==
-              static_cast<uint32_t>(VPIObjectKind::Operation);
-      bool primitiveTerminal =
-          anchor.getVpiKind() == static_cast<uint32_t>(VPIObjectKind::PrimTerm);
-      // A standalone RefObj has reference identity and no value of its own.
-      bool reference = anchor.getVpiKind() == uint32_t(VPIObjectKind::RefObj);
-      bool attribute =
-          anchor.getVpiKind() == uint32_t(VPIObjectKind::Attribute);
-      bool indexName = !name.empty() && !specializedOwner && !sourceExpression;
-      bool compact =
-          assertionLocal ||
-          (!sourceExpression &&
-           hasVPIObjectRepresentation(anchor.getVpiKind(),
-                                      VPIObjectRepresentation::StaticImage) &&
-           (primitiveTerminal || reference ||
-            !findVPIValuePolicy(anchor.getVpiKind()) ||
-            anchor.getImmutableValueAttr() ||
-            sim::get<sim::metadata::VpiUdpRow>(anchor)) &&
-           !indexed && !hasSemanticShape && !semanticIdentity &&
-           !specializedOwner);
-      uint16_t staticFlags =
-          anchor.getHasExplicitParameterRangeAttr()
-              ? static_cast<uint16_t>(
-                    TALOS_RT_DESIGN_CAP_PARAMETER_EXPLICIT_RANGE)
-              : 0;
-      if (anchor.getUnresolvedTypeParameterAttr())
-        staticFlags |= TALOS_RT_DESIGN_CAP_UNRESOLVED_TYPE_PARAMETER;
-      if (anchor.getUnavailableDefaultAttr())
-        staticFlags |= TALOS_RT_DESIGN_CAP_UNAVAILABLE_PARAMETER_DEFAULT;
-      if (anchor.getUnresolvedValueParameterAttr())
-        staticFlags |= TALOS_RT_DESIGN_CAP_UNRESOLVED_VALUE_PARAMETER;
-      if (assertionLocal) {
-        name = anchor.getDebugName().str();
-        staticFlags |= TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL;
-      }
-      if (attribute) {
-        name = anchor.getDebugName().str();
-        if (auto properties = anchor->getAttrOfType<sim::VPIPropertySetAttr>(
-                "vpi_properties"))
-          for (Attribute entry : properties.getProperties()) {
-            auto property = cast<sim::VPIPropertyAttr>(entry);
-            if (property.getSelector().getInt() == 55 &&
-                cast<BoolAttr>(property.getValue()).getValue())
-              staticFlags |= attributeOnDefinition;
-          }
-      }
-      if (compact &&
-          vpiObjectSetContains(VPIObjectSetID::ConcurrentAssertionObjects,
-                               anchor.getVpiKind()))
-        if (auto properties = anchor->getAttrOfType<sim::VPIPropertySetAttr>(
-                "vpi_properties"))
-          for (Attribute attribute : properties.getProperties()) {
-            auto property = cast<sim::VPIPropertyAttr>(attribute);
-            auto bits = concurrentAssertionPropertyBits(
-                property.getSelector().getInt());
-            if (bits.known) {
-              staticFlags |= bits.known;
-              if (cast<BoolAttr>(property.getValue()).getValue())
-                staticFlags |= bits.value;
-            }
-          }
-      if (auto direction = sim::get<sim::metadata::VpiIODirection>(anchor))
-        staticFlags |= static_cast<uint16_t>(direction.getValue());
-      if (compact && anchor.getVpiKind() == uint32_t(VPIObjectKind::IODecl))
-        name = anchor.getDebugName().str();
-      if (compact && localDirection) {
-        // Formal and clocking IO names are local to their declarations.
-        name = anchor.getDebugName().str();
-        if (auto properties = anchor->getAttrOfType<sim::VPIPropertySetAttr>(
-                "vpi_properties"))
-          for (Attribute attribute : properties.getProperties()) {
-            auto property = cast<sim::VPIPropertyAttr>(attribute);
-            if (property.getSelector().getInt() == 20)
-              staticFlags |= encodeAssertionFormalDirection(
-                  cast<IntegerAttr>(property.getValue()).getInt());
-          }
-      }
-      if (compact && isVPIClockingObject(anchor.getVpiKind()))
-        if (auto properties = anchor->getAttrOfType<sim::VPIPropertySetAttr>(
-                "vpi_properties"))
-          for (Attribute attribute : properties.getProperties()) {
-            auto property = cast<sim::VPIPropertyAttr>(attribute);
-            uint32_t selector = property.getSelector().getInt();
-            if (isVPIClockingEdgeProperty(selector))
-              staticFlags |= encodeClockingEdge(
-                  selector, cast<IntegerAttr>(property.getValue()).getInt());
-          }
-      bool modulePath = anchor.getVpiKind() == uint32_t(VPIObjectKind::ModPath);
-      bool pathTerm = anchor.getVpiKind() == uint32_t(VPIObjectKind::PathTerm);
-      if (modulePath || pathTerm)
-        for (auto property :
-             anchor->getAttrOfType<sim::VPIPropertySetAttr>("vpi_properties")
-                 .getProperties()
-                 .getAsRange<sim::VPIPropertyAttr>()) {
-          uint32_t selector = property.getSelector().getInt();
-          uint32_t value =
-              selector == 71 ? cast<BoolAttr>(property.getValue()).getValue()
-                             : cast<IntegerAttr>(property.getValue()).getInt();
-          staticFlags |= modulePath ? encodeModulePathProperty(selector, value)
-                                    : encodePathTermProperty(selector, value);
-        }
-      bool timingCheck = anchor.getVpiKind() == uint32_t(VPIObjectKind::Tchk);
-      bool checkTerm = anchor.getVpiKind() == uint32_t(VPIObjectKind::TchkTerm);
-      if (timingCheck || checkTerm) {
-        auto property =
-            anchor->getAttrOfType<sim::VPIPropertySetAttr>("vpi_properties")
-                .getProperties()
-                .getAsRange<sim::VPIPropertyAttr>();
-        staticFlags =
-            cast<IntegerAttr>((*property.begin()).getValue()).getInt();
-        if (sim::has<sim::metadata::VpiTimingCheckHasNotifier>(anchor))
-          staticFlags |= timingCheckHasNotifier;
-        if (anchor->hasAttr("vpi_timing_check_arguments_unavailable"))
-          staticFlags |= timingCheckArgumentsUnavailable;
-      }
-      if (compact)
-        staticObjects.push_back({*id, anchor.getEnclosingScopeId(),
-                                 std::move(name), anchor.getVpiKind(),
-                                 staticFlags, sourceFor(anchor), anchor});
-      else
-        objects.push_back({TALOS_RT_DESIGN_RECORD_STATIC_OBJECT,
-                           anchor.getVpiKind(), staticFlags, *id,
-                           anchor.getEnclosingScopeId(), std::move(name),
-                           Type{}, 0, sourceFor(anchor), indexName, anchor});
-    } else if (auto member =
-                   dyn_cast<sim::SimVPIClassMemberDeclOp>(operation)) {
-      if (!includeStatements)
-        continue;
-      auto field = classMemberFields.lookup(member);
-      auto id = sourceInventoryID(member);
-      if (!id || (member.getFieldAttr() && !field))
-        return {};
-      bool specialized = typespecsBySymbol.contains(member.getOwner());
-      bool indexName =
-          !field || (field.getIsStatic() ? specialized : !specialized);
-      uint32_t flags = field ? 0 : TALOS_RT_DESIGN_CAP_SOURCE_CLASS_PROPERTY;
-      objects.push_back({TALOS_RT_DESIGN_RECORD_STATIC_OBJECT,
-                         sim::vpiKindForClassMember(member.getVpiType()), flags,
-                         *id, member.getScopeId(),
-                         member.getHierarchicalName().str(),
-                         field ? field.getType() : Type{}, 0, sourceFor(member),
-                         indexName, member});
-    } else if (auto nettype = dyn_cast<sim::SimVPINettypeDeclOp>(operation)) {
-      if (!includeStatements)
-        continue;
-      auto id = staticInventoryID(nettype, nettype.getId(), NettypeSpace);
-      if (!id)
-        return {};
-      objects.push_back({TALOS_RT_DESIGN_RECORD_STATIC_OBJECT,
-                         static_cast<uint16_t>(VPIObjectKind::NettypeDecl), 0,
-                         *id, nettype.getScopeId(),
-                         nettype.getHierarchicalName().str(), Type{}, 0,
-                         sourceFor(nettype), true, nettype});
-    } else if (isa<sim::SimVPILexicalClassTypespecDeclOp,
-                   sim::SimVPIClassExtendsDeclOp,
-                   sim::SimVPIClassParameterAssignDeclOp>(operation)) {
-      if (!includeStatements)
-        continue;
-      auto type = dyn_cast<sim::SimVPILexicalClassTypespecDeclOp>(operation);
-      auto clause = dyn_cast<sim::SimVPIClassExtendsDeclOp>(operation);
-      auto assignment =
-          dyn_cast<sim::SimVPIClassParameterAssignDeclOp>(operation);
-      auto id = type ? staticInventoryID(type, type.getId(), TypespecSpace)
-                     : sourceInventoryID(&operation);
-      if (!id)
-        return {};
-      uint32_t kind =
-          static_cast<uint32_t>(type     ? VPIObjectKind::ClassTypespec
-                                : clause ? VPIObjectKind::Extends
-                                         : VPIObjectKind::ParamAssign);
-      uint32_t caps =
-          type     ? TALOS_RT_DESIGN_CAP_LEXICAL_CLASS_TYPESPEC
-          : clause ? 0
-                   : TALOS_RT_DESIGN_CAP_DEFAULT_CLASS_PARAMETER_ASSIGNMENT;
-      if (assignment &&
-          (assignment.getRhsAttr() || assignment.getUnavailableRhsAttr()))
-        caps = TALOS_RT_DESIGN_CAP_EXPLICIT_CLASS_PARAMETER_ASSIGNMENT;
-      if (assignment && assignment.getUnavailableRhsAttr())
-        caps |= TALOS_RT_DESIGN_CAP_UNAVAILABLE_CLASS_PARAMETER_RHS;
-      if (type && type.getUnavailableParametersAttr())
-        caps |= TALOS_RT_DESIGN_CAP_UNAVAILABLE_CLASS_PARAMETERS;
-      if (clause && clause.getUnavailableBaseAttr())
-        caps |= TALOS_RT_DESIGN_CAP_UNAVAILABLE_CLASS_BASE;
-      if (clause && clause.getUnavailableArgumentsAttr())
-        caps |= TALOS_RT_DESIGN_CAP_UNAVAILABLE_CONSTRUCTOR_ARGUMENTS;
-      objects.push_back(
-          {TALOS_RT_DESIGN_RECORD_STATIC_OBJECT, kind, caps, *id,
-           static_cast<uint64_t>(
-               cast<IntegerAttr>(operation.getAttr("scope_id")).getInt()),
-           type ? type.getDebugName().str() : std::string{}, Type{}, 0,
-           sourceFor(&operation), false, &operation});
-    } else if (auto alias =
-                   dyn_cast<sim::SimVPIUnresolvedTypeAliasDeclOp>(operation)) {
-      if (!includeStatements)
-        continue;
-      auto id = staticInventoryID(alias, alias.getId(), TypespecSpace);
-      if (!id)
-        return {};
-      objects.push_back({TALOS_RT_DESIGN_RECORD_STATIC_OBJECT,
-                         static_cast<uint16_t>(VPIObjectKind::TypeParameter),
-                         TALOS_RT_DESIGN_CAP_UNRESOLVED_TYPE_ALIAS |
-                             TALOS_RT_DESIGN_CAP_NAMED_TYPESPEC,
-                         *id, alias.getScopeId(),
-                         alias.getHierarchicalName().str(), Type{}, 0,
-                         sourceFor(alias), true, alias});
-    } else if (auto typespec = dyn_cast<sim::SimVPITypespecDeclOp>(operation)) {
-      if (!includeStatements)
-        continue;
-      auto id = staticInventoryID(typespec, typespec.getId(), TypespecSpace);
-      if (!id)
-        return {};
-      auto vpiKind = sim::vpiKindForTypespec(typespec.getTargetType());
-      if (!vpiKind) {
-        typespec.emitOpError(
-            "source type has no concrete IEEE VPI typespec object");
-        return {};
-      }
-      uint32_t caps =
-          typespec.getOrigin() == sim::VPITypespecOrigin::Typedef
-              ? static_cast<uint32_t>(TALOS_RT_DESIGN_CAP_NAMED_TYPESPEC)
-              : 0;
-      objects.push_back(
-          {TALOS_RT_DESIGN_RECORD_STATIC_OBJECT, *vpiKind, caps, *id,
-           typespec.getScopeId(), typespec.getHierarchicalName().str(), Type{},
-           0, sourceFor(typespec),
-           typespec.getOrigin() == sim::VPITypespecOrigin::Typedef &&
-               !typespec.getStatementScopeIdAttr(),
-           typespec});
-    } else if (auto enumConstant =
-                   dyn_cast<sim::SimVPIEnumConstDeclOp>(operation)) {
-      if (!includeStatements)
-        continue;
-      auto owner =
-          typespecsBySymbol.find(enumConstant.getEnumTypespecAttr().getValue());
-      if (owner == typespecsBySymbol.end()) {
-        enumConstant.emitOpError(
-            "owning VPI enum typespec was not preserved for serialization");
-        return {};
-      }
-      auto id = staticInventoryID(enumConstant, enumConstant.getId(),
-                                  EnumConstantSpace);
-      if (!id)
-        return {};
-      std::string name =
-          (owner->second.getHierarchicalName() + "::" + enumConstant.getName())
-              .str();
-      objects.push_back({TALOS_RT_DESIGN_RECORD_STATIC_OBJECT,
-                         static_cast<uint16_t>(VPIObjectKind::EnumConst), 0,
-                         *id, owner->second.getScopeId(), std::move(name),
-                         Type{}, 0, sourceFor(enumConstant),
-                         !owner->second.getStatementScopeIdAttr(),
-                         enumConstant});
-    } else if (auto storage = dyn_cast<sim::SimStorageDeclOp>(operation)) {
-      if (sim::has<sim::metadata::InternalState>(storage) ||
-          delayCells.contains(storage.getId()))
-        continue;
-      if (!isReflectableType(storage.getType()) &&
-          !classStaticStorage.contains(storage.getId())) {
-        if (includeStatements && hasFixedReflectionMetadata(storage)) {
-          storage.emitOpError(
-              "fixed VPI metadata would be dropped with an unsupported "
-              "physical type");
-          return {};
-        }
-        continue;
-      }
-      if (FlatSymbolRefAttr reference =
-              sim::get<sim::metadata::VpiIdentityDelegated>(storage);
-          reference && !classStaticStorage.contains(storage.getId())) {
-        auto owner = anchorsBySymbol.find(reference.getValue());
-        if (includeStatements &&
-            (owner == anchorsBySymbol.end() ||
-             owner->second.getVpiKind() !=
-                 static_cast<uint32_t>(VPIObjectKind::NamedEventArray) ||
-             owner->second.getEnclosingScopeId() != storage.getScopeId() ||
-             !storage.getHierarchicalName() ||
-             owner->second.getHierarchicalName() !=
-                 *storage.getHierarchicalName())) {
-          storage.emitOpError(
-              "delegated VPI identity does not match a named-event-array "
-              "anchor");
-          return {};
-        }
-        if (includeStatements && hasFixedReflectionMetadata(storage) &&
-            (!reference || owner == anchorsBySymbol.end() ||
-             !sameFixedReflectionMetadata(storage, owner->second))) {
-          storage.emitOpError(
-              "delegated VPI metadata must exactly match its object anchor");
-          return {};
-        }
-        if (includeStatements && hasFixedReflectionMetadata(storage))
-          explicitlyHandledFixedMetadata.insert(storage);
-        // Without VPI the array is still a variable a waveform dump selects.
-        if (includeStatements) {
-          eventArrayStorage[storage] = owner->second;
-          eventArraySemantics[owner->second] = storage.getVpiTypeAttr();
-        }
-      }
-      uint32_t caps = profile & kDatabaseProfileWrite ? 3u : 1u;
-      if (sim::SimPortDeclOp port = directStoragePorts.lookup(storage.getId()))
-        caps = addPortMetadata(port, caps);
-      objects.push_back({2, sim::vpiKindForStorage(storage.getVpiTypeAttr()),
-                         caps, storage.getId(), storage.getScopeId(),
-                         storage.getHierarchicalName()
-                             .value_or(storage.getDebugName().value_or(
-                                 fallbackName("storage", storage.getId())))
-                             .str(),
-                         storage.getType(),
-                         stateOffsetOf(false, storage.getId()),
-                         sourceFor(storage), true, storage});
-    } else if (auto net = dyn_cast<sim::SimNetDeclOp>(operation)) {
-      if (!isReflectableType(net.getType())) {
-        if (includeStatements && hasFixedReflectionMetadata(net)) {
-          net.emitOpError(
-              "fixed VPI metadata would be dropped with an unsupported "
-              "physical type");
-          return {};
-        }
-        continue;
-      }
-      uint32_t caps = profile & kDatabaseProfileWrite ? 3u : 1u;
-      if (sim::SimPortDeclOp port = directNetPorts.lookup(net.getId()))
-        caps = addPortMetadata(port, caps);
-      objects.push_back({3, sim::vpiKindForNet(net.getVpiTypeAttr()), caps,
-                         net.getId(), net.getScopeId(),
-                         net.getHierarchicalName()
-                             .value_or(net.getDebugName().value_or(
-                                 fallbackName("net", net.getId())))
-                             .str(),
-                         net.getType(), stateOffsetOf(true, net.getId()),
-                         sourceFor(net), true, net});
-    } else if (auto driver = dyn_cast<sim::SimDriverDeclOp>(operation)) {
-      if (!isReflectableType(driver.getType()))
-        continue;
-      objects.push_back({4, 0, profile & kDatabaseProfileWrite ? 3u : 1u,
-                         driver.getId(), driver.getScopeId(),
-                         (driver.getHierarchicalName().value_or(
-                              driver.getDebugName().value_or(
-                                  fallbackName("driver", driver.getId()))) +
-                          ".$driver." + Twine(driver.getId()))
-                             .str(),
-                         driver.getType(), driverOffsets.lookup(driver.getId()),
-                         sourceFor(driver), true, driver});
-    } else if (auto port = dyn_cast<sim::SimPortDeclOp>(operation)) {
-      if (!isReflectableType(port.getType())) {
-        if (includeStatements && hasFixedReflectionMetadata(port)) {
-          port.emitOpError(
-              "fixed VPI metadata would be dropped with an unsupported "
-              "physical type");
-          return {};
-        }
-        continue;
-      }
-      sim::SimPortDeclOp direct =
-          (port.getSourceIsNet() ? directNetPorts : directStoragePorts)
-              .lookup(port.getSourceId());
-      if (auto declared = declaredPortNets.find(port.getId());
-          declared != declaredPortNets.end())
-        direct = directNetIdentityPorts.lookup(declared->second);
-      if (direct == port && !includeStatements)
-        continue;
-      uint32_t caps = TALOS_RT_DESIGN_CAP_READ;
-      caps = addPortMetadata(port, caps);
-      bool wholeSource = wholePortConnections.count(port.getId()) != 0;
-      if (wholeSource)
-        caps |= TALOS_RT_DESIGN_CAP_PORT_WHOLE_SOURCE;
-      uint64_t sourceOffset =
-          stateOffsetOf(port.getSourceIsNet(), port.getSourceId());
-      objects.push_back({TALOS_RT_DESIGN_RECORD_PORT,
-                         static_cast<uint16_t>(VPIObjectKind::Port), caps,
-                         port.getId(), port.getScopeId(),
-                         port.getHierarchicalName().str(), port.getType(),
-                         sourceOffset + port.getSourceLow(), sourceFor(port),
-                         direct != port, port});
-    } else if (auto codeUnit = dyn_cast<sim::SimCodeUnitDeclOp>(operation)) {
-      bool internal = !sim::isVPIVisibleCodeUnit(codeUnit);
-      objects.push_back(
-          {(codeUnit.getCodeUnitKind() == sim::EntryKind::Function ||
-            codeUnit.getCodeUnitKind() == sim::EntryKind::Observer)
-               ? 7u
-               : 5u,
-           sim::vpiKindForCodeUnit(codeUnit),
-           internal ? static_cast<uint32_t>(TALOS_RT_DESIGN_CAP_INTERNAL) : 0,
-           codeUnit.getId(), codeUnit.getScopeId(),
-           codeUnit.getHierarchicalName().str(), Type{}, 0, sourceFor(codeUnit),
-           !internal, codeUnit});
-    }
-  }
-  if (invalidWaveformSource)
-    return {};
-  if (scopes.empty())
-    return {};
-  // A nested call is an expression occurrence, not an invented statement.
-  // Keep it unindexed and distinct even when spelling and location coincide.
-  llvm::sort(callDeclarations, [](auto left, auto right) {
-    return left.getId() < right.getId();
-  });
-  uint64_t nextCallObjectID = 0;
-  for (const Record &object : objects)
-    if (object.kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT)
-      nextCallObjectID = std::max(nextCallObjectID, object.id);
-  for (const StaticObjectRecord &object : staticObjects)
-    nextCallObjectID = std::max(nextCallObjectID, object.id);
-  llvm::sort(localDeclarations, [](auto left, auto right) {
-    return left.getId() < right.getId();
-  });
-  for (sim::SimVPILocalDeclOp local : localDeclarations) {
-    if (nextCallObjectID == UINT64_MAX) {
-      local.emitOpError("local declaration object identity cannot be encoded");
-      return {};
-    }
-    objects.push_back({TALOS_RT_DESIGN_RECORD_STATIC_OBJECT,
-                       sim::vpiKindForClassMember(local.getVpiType()),
-                       TALOS_RT_DESIGN_CAP_FRAME_LOCAL, ++nextCallObjectID,
-                       local.getScopeId(), local.getHierarchicalName().str(),
-                       local.getValueType(), 0, sourceFor(local), false,
-                       local});
-  }
-  for (auto dispatch : classCallDispatchDeclarations)
-    classDispatchCalls.insert(dispatch.getCall());
-  for (auto dispatch : interfaceCallDeclarations)
-    interfaceDispatchCalls.insert(dispatch.getCall());
-  for (sim::SimVPICallDeclOp call : callDeclarations) {
-    if (call.getStatementId())
-      continue;
-    if (nextCallObjectID == UINT64_MAX) {
-      call.emitOpError("call occurrence object identity cannot be encoded");
-      return {};
-    }
-    objects.push_back({TALOS_RT_DESIGN_RECORD_STATIC_OBJECT,
-                       static_cast<uint32_t>(call.getVpiKind()), 0,
-                       ++nextCallObjectID, call.getScopeId(),
-                       call.getName().str(), Type{}, 0, sourceFor(call), false,
-                       call});
-  }
-  llvm::sort(foreachDeclarations, [](auto left, auto right) {
-    return left.getStatementId() < right.getStatementId();
-  });
-  for (auto declaration : foreachDeclarations) {
-    auto statement = llvm::find_if(statements, [&](StatementRecord record) {
-      return record.declaration.getId() == declaration.getStatementId();
-    });
-    if (statement == statements.end()) {
-      declaration.emitOpError("foreach statement was not serialized");
-      return {};
-    }
-    for (auto [ordinal, index] :
-         llvm::enumerate(declaration.getLoopVariables())) {
-      if (!isa<UnitAttr>(index))
-        continue;
-      if (nextCallObjectID == UINT64_MAX) {
-        declaration.emitOpError("foreach skip identity cannot be encoded");
-        return {};
-      }
-      uint64_t id = ++nextCallObjectID;
-      foreachNullIDs[{declaration, ordinal}] = id;
-      staticObjects.push_back({id, statement->declaration.getScopeId(), "",
-                               static_cast<uint32_t>(VPIObjectKind::Operation),
-                               0, sourceFor(declaration), declaration});
-    }
-  }
-  // Direct lookup of a static property denotes its class declaration view.
-  // Its backing storage is implementation identity, not a second VPI object.
-  for (Record &object : objects)
-    if (auto storage =
-            dyn_cast_if_present<sim::SimStorageDeclOp>(object.identity);
-        storage && (classStaticStorage.contains(storage.getId()) ||
-                    eventArrayStorage.contains(storage))) {
-      object.indexName = false;
-      object.caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
-    }
-  for (Record &object : objects)
-    if (auto storage =
-            dyn_cast_if_present<sim::SimStorageDeclOp>(object.identity);
-        storage && staticLocalBindings.contains(storage.getId()))
-      object.caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
-  // Records take the authored spelling of their compiler paths. A record
-  // whose path has private components can share its display name with another
-  // declaration; the name index below keeps that name for the other one.
-  sim::DisplayPathResolver displayPaths(design);
-  llvm::SmallString<128> displayStorage;
-  for (Record &object : objects) {
-    StringRef display = displayPaths.resolve(object.name, displayStorage);
-    if (display != object.name) {
-      object.privatePath = true;
-      object.name = display.str();
-    }
-  }
-  for (StaticObjectRecord &object : staticObjects) {
-    StringRef display = displayPaths.resolve(object.name, displayStorage);
-    if (display != object.name)
-      object.name = display.str();
-  }
-  // IEEE 1800-2023 37.10 details 5 and 6. Authored unit members can have
-  // identical display names. Use exact lexical ownership to qualify their
-  // names, and leave them out of the lookup index. The physical root also
-  // stores named packages, which form their own namespace.
-  auto firstUnit = llvm::find_if(anchors, [](sim::SimVPIObjectAnchorOp anchor) {
-    return anchor.getIsCompilationUnitAttr();
-  });
-  if (firstUnit != anchors.end()) {
-    uint64_t unitScope = firstUnit->getEnclosingScopeId();
-    DenseMap<Operation *, bool> unitDeclarations;
-    DenseSet<uint64_t> unitStorage, unitCodeUnits, unitNets, unitNetIdentities;
-    for (auto relation : generalRelationDeclarations) {
-      auto owner = netInventoryOwner(relation);
-      if (!owner || !owner.getIsCompilationUnitAttr())
-        continue;
-      auto target = relation.getTarget();
-      auto &ids = target.getKind() == sim::VPIObjectRefKind::Net
-                      ? unitNets
-                      : unitNetIdentities;
-      ids.insert(target.getId().getUInt());
-    }
-    std::function<bool(Operation *)> belongsToUnit = [&](Operation *op) {
-      auto [entry, inserted] = unitDeclarations.try_emplace(op, false);
-      if (!inserted)
-        return entry->second;
-      FlatSymbolRefAttr owner;
-      if (auto anchor = dyn_cast<sim::SimVPIObjectAnchorOp>(op)) {
-        if (anchor.getIsCompilationUnitAttr())
-          return entry->second = true;
-        if (vpiObjectSetContains(VPIObjectSetID::InstanceObjects,
-                                 anchor.getVpiKind()))
-          return false;
-        owner = anchor.getParentAttr();
-      } else if (auto constant = dyn_cast<sim::SimVPIEnumConstDeclOp>(op)) {
-        owner = constant.getEnumTypespecAttr();
-      } else {
-        owner = op->getAttrOfType<FlatSymbolRefAttr>("owner");
-      }
-      if (!owner)
-        return false;
-      Operation *parent = anchorsBySymbol.lookup(owner.getValue());
-      if (!parent)
-        parent = typespecsBySymbol.lookup(owner.getValue());
-      if (!parent)
-        return false;
-      // Resolving the parent can grow the cache.
-      bool inUnit = belongsToUnit(parent);
-      unitDeclarations[op] = inUnit;
-      return inUnit;
-    };
-    for (auto anchor : anchors) {
-      auto backing = anchor.getBackingAttr();
-      if (!backing || !backing.getId() ||
-          anchor.getEnclosingScopeId() != unitScope || !belongsToUnit(anchor))
-        continue;
-      if (backing.getKind() == sim::VPIObjectBackingKind::Storage)
-        unitStorage.insert(backing.getId().getInt());
-      else if (backing.getKind() == sim::VPIObjectBackingKind::CodeUnit)
-        unitCodeUnits.insert(backing.getId().getInt());
-      else if (backing.getKind() == sim::VPIObjectBackingKind::Net)
-        unitNets.insert(backing.getId().getInt());
-    }
-    auto qualify = [](std::string &name) {
-      if (StringRef(name).starts_with("$unit."))
-        name.replace(0, compilationUnitName.size() + 1, compilationUnitPrefix);
-      else if (!name.empty() && !isVPICompilationUnitName(name))
-        name.insert(0, compilationUnitPrefix);
-    };
-    for (Record &object : objects) {
-      if (!object.identity || object.scope != unitScope ||
-          isa<sim::SimVPILexicalClassTypespecDeclOp>(object.identity))
-        continue;
-      bool hasUnitBacking = false;
-      if (auto storage = dyn_cast<sim::SimStorageDeclOp>(object.identity)) {
-        hasUnitBacking = unitStorage.contains(storage.getId());
-        if (!hasUnitBacking)
-          if (auto binding = staticLocalBindings.lookup(storage.getId());
-              binding && unitCodeUnits.contains(binding.getCodeUnitId()))
-            hasUnitBacking = true;
-      } else if (auto codeUnit =
-                     dyn_cast<sim::SimCodeUnitDeclOp>(object.identity))
-        hasUnitBacking = unitCodeUnits.contains(codeUnit.getId());
-      else if (auto local = dyn_cast<sim::SimVPILocalDeclOp>(object.identity))
-        hasUnitBacking = unitCodeUnits.contains(local.getCodeUnitId());
-      else if (auto net = dyn_cast<sim::SimNetDeclOp>(object.identity))
-        hasUnitBacking = unitNets.contains(net.getId());
-      else if (auto net =
-                   dyn_cast<sim::SimVPINetIdentityDeclOp>(object.identity))
-        hasUnitBacking = unitNetIdentities.contains(net.getId());
-      if (!hasUnitBacking && !belongsToUnit(object.identity))
-        continue;
-      qualify(object.name);
-      object.indexName = false;
-    }
-    for (StaticObjectRecord &object : staticObjects)
-      if (object.scope == unitScope && belongsToUnit(object.identity) &&
-          object.vpiKind != uint32_t(VPIObjectKind::Attribute) &&
-          !hasVPILocalDeclarationDirection(object.vpiKind) &&
-          !(object.flags & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL))
-        qualify(object.name);
-  }
-  llvm::StringMap<uint32_t> staticNameCounts;
-  for (const Record &object : objects)
-    if (object.kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT)
-      ++staticNameCounts[object.name];
-  for (const StaticObjectRecord &object : staticObjects)
-    if (hasStaticLookupName(object))
-      ++staticNameCounts[object.name];
-  SmallVector<StaticObjectRecord> uniqueStaticObjects;
-  uniqueStaticObjects.reserve(staticObjects.size());
-  for (StaticObjectRecord &object : staticObjects) {
-    if (!hasStaticLookupName(object) ||
-        staticNameCounts.lookup(object.name) == 1) {
-      uniqueStaticObjects.push_back(std::move(object));
-      continue;
-    }
-    uint32_t flags = object.flags;
-    if (isVPIClockingObject(object.vpiKind))
-      flags &= ~clockingEdgeMask; // Full records use ordinary fixed properties.
-    objects.push_back({TALOS_RT_DESIGN_RECORD_STATIC_OBJECT, object.vpiKind,
-                       flags, object.id, object.scope, std::move(object.name),
-                       Type{}, 0, std::move(object.source), true,
-                       object.identity});
-  }
-  staticObjects = std::move(uniqueStaticObjects);
-  llvm::sort(scopes, [](auto left, auto right) {
-    return left.getId() < right.getId();
-  });
-  llvm::sort(objects, [](const Record &left, const Record &right) {
-    return std::tie(left.scope, left.name, left.kind, left.id) <
-           std::tie(right.scope, right.name, right.kind, right.id);
-  });
-  llvm::sort(staticObjects, [](const StaticObjectRecord &left,
-                               const StaticObjectRecord &right) {
-    return left.id < right.id;
-  });
-  for (size_t index = 1; index < staticObjects.size(); ++index)
-    if (staticObjects[index - 1].id == staticObjects[index].id) {
-      staticObjects[index].identity->emitError(
-          "duplicate compact VPI static object ID");
-      return {};
-    }
-  llvm::StringMap<uint32_t> firstStaticName;
-  for (auto [index, object] : llvm::enumerate(objects)) {
-    if (object.kind != TALOS_RT_DESIGN_RECORD_STATIC_OBJECT ||
-        !object.indexName)
-      continue;
-    auto [entry, inserted] =
-        firstStaticName.try_emplace(object.name, static_cast<uint32_t>(index));
-    if (inserted)
-      continue;
-    objects[entry->second].indexName = false;
-    object.indexName = false;
-  }
-  llvm::sort(statements, [](StatementRecord left, StatementRecord right) {
-    return left.declaration.getId() < right.declaration.getId();
-  });
-  llvm::sort(statementSites,
-             [](StatementSiteRecord left, StatementSiteRecord right) {
-               return left.declaration.getId() < right.declaration.getId();
-             });
-  if (scopes.size() > UINT32_MAX || objects.size() > UINT32_MAX ||
-      staticObjects.size() > UINT32_MAX || statements.size() > UINT32_MAX ||
-      statementSites.size() > UINT32_MAX) {
-    design.emitOpError("reflection table exceeds 32-bit compact indices");
-    return {};
-  }
-  DenseSet<uint64_t> scopeIDs;
-  for (auto scope : scopes) {
-    if (!scopeIDs.insert(scope.getId()).second) {
-      scope.emitOpError("duplicate scope ID in reflection database");
-      return {};
-    }
-    if (!scope.getParent()) {
-      if (root) {
-        scope.emitOpError(
-            "reflection database requires exactly one root scope");
-        return {};
-      }
-      root = scope;
-    }
-  }
-  if (!root) {
-    design.emitOpError("reflection database requires a root scope");
-    return {};
-  }
-  for (auto scope : scopes)
-    if (scope.getParent() && !scopeIDs.contains(*scope.getParent())) {
-      scope.emitOpError("reflection parent scope does not exist");
-      return {};
-    }
-  for (const Record &object : objects)
-    if (!scopeIDs.contains(object.scope)) {
-      design.emitOpError("reflection object references an unknown scope");
-      return {};
-    }
-  for (const StaticObjectRecord &object : staticObjects)
-    if (!scopeIDs.contains(object.scope)) {
-      object.identity->emitError(
-          "compact VPI object references an unknown scope");
-      return {};
-    }
-
-  for (auto [index, scope] : llvm::enumerate(scopes))
-    scopeIndices[scope.getId()] = static_cast<uint32_t>(index);
-  for (auto [index, object] : llvm::enumerate(objects))
-    if (object.identity)
-      objectIndices[object.identity] = static_cast<uint32_t>(index);
-
-  if (includeStatements) {
-    DenseSet<Operation *> referencedDefinitions;
-    for (sim::SimScopeDeclOp scope : scopes) {
-      FlatSymbolRefAttr reference = scope.getVpiDefinitionAttr();
-      if (!reference)
-        continue;
-      auto found = definitionsBySymbol.find(reference.getValue());
-      if (found == definitionsBySymbol.end()) {
-        scope.emitOpError(
-            "references a VPI definition that was not serialized");
-        return {};
-      }
-      referencedDefinitions.insert(found->second);
-    }
-    for (auto binding : primitiveDefinitionBindings) {
-      auto found = definitionsBySymbol.find(binding.getDefinition());
-      if (found == definitionsBySymbol.end()) {
-        binding.emitOpError(
-            "references a VPI definition that was not serialized");
-        return {};
-      }
-      referencedDefinitions.insert(found->second);
-    }
-    llvm::sort(definitionDeclarations, [](auto left, auto right) {
-      return left.getSymName() < right.getSymName();
-    });
-    for (sim::SimVPIDefinitionDeclOp definition : definitionDeclarations) {
-      if (!referencedDefinitions.contains(definition))
-        continue;
-      if (definitions.size() == UINT32_MAX) {
-        definition.emitOpError("VPI definition table exceeds 32-bit indices");
-        return {};
-      }
-      Source source = sourceForLocation(definition.getDefinitionLocAttr());
-      if (definition.getDefinitionName().contains('\0')) {
-        definition.emitOpError(
-            "source definition name contains an embedded NUL");
-        return {};
-      }
-      if (StringRef(source.file).contains('\0')) {
-        definition.emitOpError(
-            "source definition filename contains an embedded NUL");
-        return {};
-      }
-      if (source.file.empty() && source.lineColumn != 0) {
-        definition.emitOpError(
-            "source definition location requires a filename");
-        return {};
-      }
-      if ((source.lineColumn >> 32) > INT32_MAX) {
-        definition.emitOpError(
-            "definition line exceeds the VPI 32-bit integer range");
-        return {};
-      }
-      definitionIndices[definition] = static_cast<uint32_t>(definitions.size());
-      definitions.push_back({definition, std::move(source), 0, 0, 0, 0});
-    }
-
-    llvm::sort(definitionMemberDeclarations, [&](auto left, auto right) {
-      auto leftDefinition =
-          definitionsBySymbol.find(left.getDefinitionAttr().getValue());
-      auto rightDefinition =
-          definitionsBySymbol.find(right.getDefinitionAttr().getValue());
-      uint32_t leftIndex =
-          leftDefinition == definitionsBySymbol.end()
-              ? UINT32_MAX
-              : definitionIndices.lookup(leftDefinition->second);
-      uint32_t rightIndex =
-          rightDefinition == definitionsBySymbol.end()
-              ? UINT32_MAX
-              : definitionIndices.lookup(rightDefinition->second);
-      return std::make_tuple(leftIndex, left.getOrdinal()) <
-             std::make_tuple(rightIndex, right.getOrdinal());
-    });
-    for (sim::SimVPIDefinitionMemberDeclOp member :
-         definitionMemberDeclarations) {
-      auto definition =
-          definitionsBySymbol.find(member.getDefinitionAttr().getValue());
-      if (definition == definitionsBySymbol.end() ||
-          !definitionIndices.count(definition->second) ||
-          definitionMembers.size() == UINT32_MAX) {
-        member.emitOpError("VPI definition member cannot be encoded");
-        return {};
-      }
-      uint32_t definitionIndex = definitionIndices.lookup(definition->second);
-      DefinitionRecord &owner = definitions[definitionIndex];
-      if (owner.memberCount == 0)
-        owner.firstMember = static_cast<uint32_t>(definitionMembers.size());
-      if (member.getOrdinal() != owner.memberCount) {
-        member.emitOpError(
-            "VPI definition member ordinals must be dense and unique");
-        return {};
-      }
-      Source source = sourceFor(member);
-      if (member.getMemberName().contains('\0') ||
-          StringRef(source.file).contains('\0') ||
-          (source.file.empty() && source.lineColumn != 0) ||
-          (source.lineColumn >> 32) > INT32_MAX) {
-        member.emitOpError("VPI definition member source cannot be encoded");
-        return {};
-      }
-      definitionMemberIndices[member] =
-          static_cast<uint32_t>(definitionMembers.size());
-      definitionMembers.push_back({member, std::move(source), definitionIndex});
-      ++owner.memberCount;
-    }
-
-    definitionEndpointCounts.resize(definitions.size());
-    for (auto [index, member] : llvm::enumerate(definitionMembers))
-      if (member.declaration.getVpiKind() == uint32_t(VPIObjectKind::IODecl) ||
-          member.declaration.getVpiKind() ==
-              uint32_t(VPIObjectKind::ParamAssign))
-        definitionMemberEndpointOrdinals[index] =
-            definitionEndpointCounts[member.definition]++;
-
-    // Build one compact target range for each generated definition-member
-    // traversal. The ranges and target lists are shared by every instance.
-    for (auto [definitionIndex, definition] : llvm::enumerate(definitions)) {
-      definition.firstMemberRelation =
-          static_cast<uint32_t>(definitionMemberRelations.size());
-      auto [edgeFirst, edgeLast] = automaticEdges(
-          static_cast<uint32_t>(definition.declaration.getVpiKind()));
-      for (auto edge = edgeFirst; edge != edgeLast; ++edge) {
-        bool parameters =
-            edge->automaticRelation == VPIAutomaticRelation::DirectChild &&
-            edge->mode == VPITraversalMode::Iterate &&
-            (edge->selector ==
-                 static_cast<uint32_t>(VPIObjectKind::Parameter) ||
-             edge->selector ==
-                 static_cast<uint32_t>(VPIObjectKind::TypeParameter) ||
-             edge->selector ==
-                 static_cast<uint32_t>(VPIObjectKind::ParamAssign));
-        if (edge->automaticRelation != VPIAutomaticRelation::DefinitionMember &&
-            !parameters)
-          continue;
-        uint32_t firstTarget =
-            static_cast<uint32_t>(definitionMemberRelationTargets.size());
-        for (uint32_t ordinal = 0; ordinal != definition.memberCount;
-             ++ordinal) {
-          uint32_t memberIndex = definition.firstMember + ordinal;
-          if (vpiObjectSetContains(
-                  edge->targets,
-                  definitionMembers[memberIndex].declaration.getVpiKind())) {
-            if (definitionMemberRelationTargets.size() >=
-                kDefinitionMemberInstanceTargetFlag) {
-              definition.declaration.emitOpError(
-                  "VPI definition-member target table exceeds its compact "
-                  "token encoding");
-              return {};
-            }
-            definitionMemberRelationTargets.push_back(memberIndex);
-          }
-        }
-        uint32_t count =
-            static_cast<uint32_t>(definitionMemberRelationTargets.size()) -
-            firstTarget;
-        if (count == 0)
-          continue;
-        definitionMemberRelations.push_back(
-            {static_cast<uint16_t>(edge->selector), firstTarget, count});
-        ++definition.memberRelationCount;
-      }
-    }
-
-    llvm::sort(definitionSpecializationDeclarations, [](auto left, auto right) {
-      return left.getSymName() < right.getSymName();
-    });
-    for (sim::SimVPIDefinitionSpecializationDeclOp specialization :
-         definitionSpecializationDeclarations) {
-      auto definition = definitionsBySymbol.find(
-          specialization.getDefinitionAttr().getValue());
-      if (definition == definitionsBySymbol.end() ||
-          !definitionIndices.count(definition->second) ||
-          definitionSpecializations.size() == UINT32_MAX) {
-        specialization.emitOpError(
-            "VPI definition specialization cannot be encoded");
-        return {};
-      }
-      definitionSpecializationIndices[specialization] =
-          static_cast<uint32_t>(definitionSpecializations.size());
-      definitionSpecializations.push_back(
-          {specialization, definitionIndices.lookup(definition->second), 0, 0});
-    }
-    for (auto [scopeIndex, scope] : llvm::enumerate(scopes)) {
-      FlatSymbolRefAttr reference = scope.getVpiDefinitionAttr();
-      if (!reference)
-        continue;
-      auto found = definitionsBySymbol.find(reference.getValue());
-      uint32_t packedSource = 0;
-      if (definitionBindings.size() >= kVirtualBindingLimit ||
-          found == definitionsBySymbol.end() ||
-          !tryPackTableIndex(TableKind::Scope,
-                             static_cast<uint32_t>(scopeIndex), packedSource)) {
-        scope.emitOpError("VPI definition binding cannot be encoded");
-        return {};
-      }
-      uint32_t specializationIndex = UINT32_MAX;
-      if (FlatSymbolRefAttr specialization = scope.getVpiSpecializationAttr()) {
-        auto specialized =
-            definitionSpecializationsBySymbol.find(specialization.getValue());
-        if (specialized == definitionSpecializationsBySymbol.end() ||
-            !definitionSpecializationIndices.count(specialized->second)) {
-          scope.emitOpError("VPI definition specialization cannot be encoded");
-          return {};
-        }
-        specializationIndex =
-            definitionSpecializationIndices.lookup(specialized->second);
-        if (definitionSpecializations[specializationIndex].definition !=
-            definitionIndices.lookup(found->second)) {
-          scope.emitOpError("VPI specialization belongs to another definition");
-          return {};
-        }
-      }
-      definitionBindings.push_back({packedSource,
-                                    definitionIndices.lookup(found->second),
-                                    specializationIndex, 0});
-      definitionForSource[packedSource] =
-          definitionIndices.lookup(found->second);
-    }
-    for (auto binding : primitiveDefinitionBindings) {
-      auto source = anchorsBySymbol.find(binding.getSource());
-      auto definition = definitionsBySymbol.find(binding.getDefinition());
-      uint32_t packedSource = 0;
-      if (source == anchorsBySymbol.end() ||
-          definition == definitionsBySymbol.end() ||
-          !objectIndices.count(source->second) ||
-          !definitionIndices.count(definition->second) ||
-          definitionBindings.size() >= kVirtualBindingLimit ||
-          !tryPackTableIndex(TableKind::Object,
-                             objectIndices.lookup(source->second),
-                             packedSource) ||
-          definitionForSource.count(packedSource)) {
-        binding.emitOpError("primitive definition binding cannot be encoded");
-        return {};
-      }
-      uint32_t definitionIndex = definitionIndices.lookup(definition->second);
-      definitionBindings.push_back(
-          {packedSource, definitionIndex, UINT32_MAX, 0});
-      definitionForSource[packedSource] = definitionIndex;
-    }
-    llvm::sort(definitionBindings, [](const DefinitionBindingRecord &left,
-                                      const DefinitionBindingRecord &right) {
-      return left.sourceIndexAndTable < right.sourceIndexAndTable;
-    });
-    for (DefinitionBindingRecord &binding : definitionBindings) {
-      uint32_t endpointCount = definitionEndpointCounts[binding.definition];
-      if (definitionMemberEndpoints.size() > UINT32_MAX - endpointCount) {
-        design.emitOpError("VPI definition-member endpoint table exceeds "
-                           "32-bit indices");
-        return {};
-      }
-      binding.firstMemberEndpoint =
-          static_cast<uint32_t>(definitionMemberEndpoints.size());
-      definitionMemberEndpoints.resize(definitionMemberEndpoints.size() +
-                                       endpointCount);
-    }
-  }
-  for (auto [index, object] : llvm::enumerate(objects)) {
-    if (object.kind == TALOS_RT_DESIGN_RECORD_PROCESS ||
-        object.kind == TALOS_RT_DESIGN_RECORD_FUNCTION)
-      codeUnitObjectIndices[object.id] = static_cast<uint32_t>(index);
-    if (isa_and_present<sim::SimNetDeclOp>(object.identity))
-      physicalNetObjectIndices[object.id] = static_cast<uint32_t>(index);
-    if (isa_and_present<sim::SimStorageDeclOp>(object.identity))
-      physicalStorageObjectIndices[object.id] = static_cast<uint32_t>(index);
-    if (includeStatements && object.kind == TALOS_RT_DESIGN_RECORD_STORAGE &&
-        wholeStoragePortSources.contains(object.id))
-      canonicalStorageTargetIndices.try_emplace(object.id,
-                                                static_cast<uint32_t>(index));
-    if (includeStatements && object.kind == TALOS_RT_DESIGN_RECORD_NET &&
-        wholeNetPortSources.contains(object.id))
-      canonicalNetTargetIndices.try_emplace(object.id,
-                                            static_cast<uint32_t>(index));
-  }
-  for (auto [index, object] : llvm::enumerate(staticObjects)) {
-    staticObjectIndices[object.identity] = static_cast<uint32_t>(index);
-    if (isa_and_present<sim::SimVPIForeachDeclOp>(object.identity))
-      foreachNullIndices[object.id] = static_cast<uint32_t>(index);
-  }
-  for (const Record &object : objects) {
-    auto identity =
-        dyn_cast_if_present<sim::SimVPINetIdentityDeclOp>(object.identity);
-    if (!identity)
-      continue;
-    if (!physicalNetObjectIndices.contains(identity.getBackingNetId())) {
-      identity.emitOpError("backing net was not serialized");
-      return {};
-    }
-  }
-  for (auto [index, statement] : llvm::enumerate(statements)) {
-    statementIndices[statement.declaration.getId()] =
-        static_cast<uint32_t>(index);
-    statementKinds[statement.declaration.getId()] =
-        statement.declaration.getVpiKind();
-  }
-
-  if (includeStatements) {
-    for (auto binding :
-         design.getBody().front().getOps<sim::SimVPIThreadOriginBindingOp>()) {
-      auto statement = statementIndices.find(binding.getStatementId());
-      if (!codeUnitObjectIndices.contains(binding.getCodeUnitId()) ||
-          statement == statementIndices.end()) {
-        binding.emitOpError("thread-origin endpoint was not serialized");
-        return {};
-      }
-      threadOriginBindings.push_back(
-          {binding.getCodeUnitId(), statement->second});
-    }
-  }
-
-  // IEEE 1800-2023 16.11 and 37.54: the call-site match-item flag marks a call
-  // that a match-item projection reflects, so the validator can require every
-  // flagged call to be claimed. A match-item call whose sequence has no
-  // reflected projection is an ordinary call site.
-  DenseSet<StringRef> projectedMatchCalls;
-  for (sim::SimVPIRelationDeclOp relation : generalRelationDeclarations)
-    if (relation.getSelector() == uint32_t(VPIRelationKind::MatchItemRel) &&
-        relation.getTarget().getKind() == sim::VPIObjectRefKind::Symbol)
-      projectedMatchCalls.insert(relation.getTarget().getSymbol().getValue());
-  for (sim::SimVPICallDeclOp call : callDeclarations) {
-    TableKind table = TableKind::Object;
-    uint32_t index = objectIndices.lookup(call);
-    if (auto statementID = call.getStatementId()) {
-      table = TableKind::Statement;
-      index = statementIndices.lookup(*statementID);
-    }
-    uint32_t packed = 0;
-    if (!tryPackTableIndex(table, index, packed)) {
-      call.emitOpError("call occurrence object reference cannot be packed");
-      return {};
-    }
-    callRefsBySymbol[call.getSymName()] = call;
-    callSiteBindings.push_back(
-        {call.getId(), packed,
-         codeUnitObjectIndices.lookup(call.getCodeUnitId()),
-         static_cast<uint32_t>(call.getIsIndirect()) |
-             (classDispatchCalls.contains(call.getSymName()) ? 2u : 0u) |
-             (interfaceDispatchCalls.contains(call.getSymName()) ? 4u : 0u) |
-             (call.getIsMatchItem() &&
-                      projectedMatchCalls.contains(call.getSymName())
-                  ? callSiteSequenceMatchItem
-                  : 0u) |
-             (call.getUserTaskSlotAttr() ? callSiteUserSystemTask : 0u),
-         call.getUserTaskSlot().value_or(0)});
-  }
-
-  for (sim::SimVPILocalDeclOp local : localDeclarations) {
-    uint32_t owner = codeUnitObjectIndices.lookup(local.getCodeUnitId());
-    uint32_t scope = 0;
-    TableKind table = TableKind::Object;
-    uint32_t index = owner;
-    if (auto statement = local.getStatementScopeId()) {
-      table = TableKind::Statement;
-      index = statementIndices.lookup(*statement);
-    }
-    if (!tryPackTableIndex(table, index, scope)) {
-      local.emitOpError("local procedural scope reference cannot be packed");
-      return {};
-    }
-    frameLocalBindings.push_back({local.getId(), objectIndices.lookup(local),
-                                  owner, scope,
-                                  static_cast<uint32_t>(local.getOrdinal())});
-  }
-
-  if (includeStatements) {
-    for (auto [index, object] : llvm::enumerate(objects))
-      if (auto storage =
-              dyn_cast_if_present<sim::SimStorageDeclOp>(object.identity);
-          storage && (classStaticStorage.contains(storage.getId()) ||
-                      eventArrayStorage.contains(storage) ||
-                      staticLocalBindings.contains(storage.getId())))
-        lexicallyAnchoredObjectIndices.insert(static_cast<uint32_t>(index));
-    for (sim::SimVPIObjectAnchorOp anchor : anchors) {
-      sim::VPIObjectBackingAttr backing = anchor.getBackingAttr();
-      if (!backing || backing.getKind() == sim::VPIObjectBackingKind::Class) {
-        auto compact = staticObjectIndices.find(anchor);
-        if (compact != staticObjectIndices.end())
-          anchorRefs[anchor] = {TableKind::StaticObject, compact->second,
-                                anchor.getVpiKind()};
-        else
-          anchorRefs[anchor] = {TableKind::Object, objectIndices.lookup(anchor),
-                                anchor.getVpiKind()};
-        continue;
-      }
-      if (backing.getKind() == sim::VPIObjectBackingKind::Scope) {
-        uint64_t id = backing.getId().getValue().getZExtValue();
-        uint32_t index = scopeIndices.lookup(id);
-        anchorRefs[anchor] = {TableKind::Scope, index,
-                              sim::vpiKindForScope(scopes[index])};
-        auto parent =
-            anchor.getParentAttr()
-                ? anchorsBySymbol.lookup(anchor.getParentAttr().getValue())
-                : sim::SimVPIObjectAnchorOp{};
-        if (parent && parent.getParentAttr() &&
-            vpiObjectSetContains(VPIObjectSetID::InstanceArrayObjects,
-                                 parent.getVpiKind()))
-          parent = anchorsBySymbol.lookup(parent.getParentAttr().getValue());
-        // IEEE 1800-2023 37.85 assigns generated instances and arrays to
-        // their lexical scope. Their execution parent remains the instance.
-        if (parent && parent.getVpiKind() == uint32_t(VPIObjectKind::GenScope))
-          generatedInstanceScopes.insert(index);
-        continue;
-      }
-      if (backing.getKind() == sim::VPIObjectBackingKind::Storage) {
-        uint64_t id = backing.getId().getValue().getZExtValue();
-        auto found = physicalStorageObjectIndices.find(id);
-        if (found == physicalStorageObjectIndices.end()) {
-          anchor.emitOpError("backing storage was not serialized");
-          return {};
-        }
-        uint32_t index = found->second;
-        anchorRefs[anchor] = {TableKind::Object, index, objects[index].vpiKind};
-        // The storage itself is public. Its source anchor determines lexical
-        // containment for declarations outside their physical instance.
-        if (vpiObjectSetContains(VPIObjectSetID::DataVariableObjects,
-                                 anchor.getVpiKind())) {
-          objects[index].caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
-          anchoredVariableStorageIDs.insert(id);
-        }
-        lexicallyAnchoredObjectIndices.insert(index);
-        continue;
-      }
-      if (backing.getKind() == sim::VPIObjectBackingKind::Net) {
-        uint64_t id = backing.getId().getValue().getZExtValue();
-        auto found = physicalNetObjectIndices.find(id);
-        if (found == physicalNetObjectIndices.end()) {
-          anchor.emitOpError("backing net was not serialized");
-          return {};
-        }
-        uint32_t index = found->second;
-        objects[index].vpiKind = anchor.getVpiKind();
-        objects[index].caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
-        anchorRefs[anchor] = {TableKind::Object, index, anchor.getVpiKind()};
-        lexicallyAnchoredObjectIndices.insert(index);
-        continue;
-      }
-      uint64_t id = backing.getId().getValue().getZExtValue();
-      uint32_t index = codeUnitObjectIndices.lookup(id);
-      anchorRefs[anchor] = {TableKind::Object, index, objects[index].vpiKind};
-      objects[index].caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
-      if (anchor.getParentAttr() &&
-          typespecsBySymbol.contains(anchor.getParentAttr().getValue()))
-        objects[index].indexName = false;
-      lexicallyAnchoredObjectIndices.insert(index);
-    }
-    SymbolTableCollection sourceScopeSymbols;
-    for (auto binding :
-         design.getBody().front().getOps<sim::SimVPICodeUnitScopeBindingOp>()) {
-      auto source =
-          sourceScopeSymbols.lookupNearestSymbolFrom<sim::SimVPIObjectAnchorOp>(
-              binding, binding.getSourceAttr());
-      auto found = anchorRefs.find(source);
-      if (found == anchorRefs.end() ||
-          !codeUnitObjectIndices.contains(binding.getCodeUnitId())) {
-        binding.emitOpError("code-unit source scope was not serialized");
-        return {};
-      }
-      uint32_t packed = 0;
-      if (!tryPackTableIndex(found->second.table, found->second.index,
-                             packed)) {
-        binding.emitOpError("code-unit source scope cannot be packed");
-        return {};
-      }
-      auto unit = cast<sim::SimCodeUnitDeclOp>(
-          objects[codeUnitObjectIndices.lookup(binding.getCodeUnitId())]
-              .identity);
-      const bool taskViaFunction =
-          unit.getCodeUnitKind() == sim::EntryKind::Function &&
-          sim::vpiCallableSourceKind(unit) == sim::EntryKind::Task;
-      codeUnitScopeBindings.push_back(
-          {binding.getCodeUnitId(), packed, taskViaFunction ? 1u : 0u});
-      codeUnitSourceRefs.try_emplace(binding.getCodeUnitId(), found->second);
-    }
-    llvm::sort(codeUnitScopeBindings, [](auto left, auto right) {
-      return left.codeUnitID < right.codeUnitID;
-    });
-    for (auto &local : frameLocalBindings) {
-      if (unpackTableIndexKind(local.scope) == TableKind::Statement)
-        continue;
-      auto source = codeUnitSourceRefs.find(objects[local.owner].id);
-      if (source != codeUnitSourceRefs.end() &&
-          !tryPackTableIndex(source->second.table, source->second.index,
-                             local.scope))
-        return {};
-    }
-    for (auto [storage, anchor] : eventArrayStorage) {
-      ImageObjectRef target = anchorRefs.lookup(anchor);
-      uint32_t packed = 0;
-      if (!tryPackTableIndex(target.table, target.index, packed)) {
-        storage->emitError("named-event-array binding index cannot be packed");
-        return {};
-      }
-      eventArrayStorageBindings.push_back(
-          {packed, objectIndices.lookup(storage)});
-    }
-    // The declaration and its scalar members share the exact semantic type
-    // retained on the executable storage, including source typedef identity.
-    for (sim::SimVPIObjectAnchorOp anchor : anchors) {
-      if (!anchor.getParentAttr() ||
-          anchor.getVpiKind() !=
-              static_cast<uint32_t>(VPIObjectKind::NamedEvent))
-        continue;
-      auto parent = anchorsBySymbol.find(anchor.getParentAttr().getValue());
-      if (parent == anchorsBySymbol.end())
-        continue;
-      sim::VPITypeSemanticsAttr semantic =
-          eventArraySemantics.lookup(parent->second);
-      while (semantic && semantic.getKind() == sim::VPITypeKind::UnpackedArray)
-        semantic = cast<sim::VPITypeSemanticsAttr>(semantic.getChildren()[0]);
-      if (semantic)
-        eventArraySemantics[anchor] = semantic;
-    }
-    DenseMap<uint64_t, uint32_t> terminalDriverObjects;
-    for (auto [index, object] : llvm::enumerate(objects))
-      if (auto driver = dyn_cast<sim::SimDriverDeclOp>(object.identity))
-        terminalDriverObjects[driver.getId()] = index;
-    for (auto binding : design.getOps<sim::SimVPITerminalDriverBindingOp>()) {
-      auto terminal = anchorsBySymbol.find(binding.getTerminal());
-      auto low = terminalDriverObjects.find(binding.getLowDriverId());
-      auto high = binding.getHighDriverId()
-                      ? terminalDriverObjects.find(*binding.getHighDriverId())
-                      : terminalDriverObjects.end();
-      if (terminal == anchorsBySymbol.end() ||
-          low == terminalDriverObjects.end() ||
-          (binding.getHighDriverId() && high == terminalDriverObjects.end())) {
-        binding.emitOpError("terminal or driver was not serialized");
-        return {};
-      }
-      auto target = anchorRefs.lookup(terminal->second);
-      uint32_t packed = 0;
-      if (!tryPackTableIndex(target.table, target.index, packed)) {
-        binding.emitOpError("primitive terminal index cannot be packed");
-        return {};
-      }
-      terminalDriverBindings.push_back(
-          {packed, low->second,
-           high == terminalDriverObjects.end() ? UINT32_MAX : high->second,
-           static_cast<uint32_t>(binding.getBitOffset())});
-    }
-    llvm::sort(terminalDriverBindings, [](const auto &left, const auto &right) {
-      return left.terminal < right.terminal;
-    });
-    for (auto binding :
-         design.getBody().front().getOps<sim::SimVPIEventBindingOp>()) {
-      auto found = anchorsBySymbol.find(binding.getEventAttr().getValue());
-      if (found == anchorsBySymbol.end()) {
-        binding.emitOpError("named-event anchor was not serialized");
-        return {};
-      }
-      ImageObjectRef target = anchorRefs.lookup(found->second);
-      uint32_t packed = 0;
-      if (!tryPackTableIndex(target.table, target.index, packed)) {
-        binding.emitOpError("named-event binding index cannot be packed");
-        return {};
-      }
-      eventBindings.push_back({packed, binding.getEventId()});
-    }
-    for (Operation *declaration : sourceInheritance) {
-      uint32_t index = objectIndices.lookup(declaration);
-      sourceInheritanceRefs[declaration] = {TableKind::Object, index,
-                                            objects[index].vpiKind};
-    }
-    for (auto alias : unresolvedAliases) {
-      uint32_t index = objectIndices.lookup(alias);
-      unresolvedAliasRefs[alias] = {TableKind::Object, index,
-                                    objects[index].vpiKind};
-    }
-    for (sim::SimVPITypespecDeclOp typespec : typespecs) {
-      uint32_t index = objectIndices.lookup(typespec);
-      typespecRefs[typespec] = {TableKind::Object, index,
-                                objects[index].vpiKind};
-    }
-    for (sim::SimVPINettypeDeclOp nettype : nettypes) {
-      uint32_t index = objectIndices.lookup(nettype);
-      nettypeRefs[nettype] = {TableKind::Object, index, objects[index].vpiKind};
-    }
-    for (sim::SimVPIClassMemberDeclOp member : classMembers) {
-      uint32_t index = objectIndices.lookup(member);
-      classMemberRefs[member] = {TableKind::Object, index,
-                                 objects[index].vpiKind};
-    }
-  }
-
-  // A waveform database binds just the named events it lists.
-  if (!includeStatements)
-    for (auto binding :
-         design.getBody().front().getOps<sim::SimVPIEventBindingOp>()) {
-      sim::SimVPIObjectAnchorOp anchor =
-          waveformEvents.lookup(binding.getEventAttr().getValue());
-      auto index = anchor ? objectIndices.find(anchor.getOperation())
-                          : objectIndices.end();
-      if (index == objectIndices.end())
-        continue;
-      uint32_t packed = 0;
-      if (!tryPackTableIndex(TableKind::Object, index->second, packed)) {
-        binding.emitOpError("named-event binding index cannot be packed");
-        return {};
-      }
-      eventBindings.push_back({packed, binding.getEventId()});
-    }
-
-  if (includeStatements) {
-    for (auto [index, object] : llvm::enumerate(objects)) {
-      ImageObjectRef reference{TableKind::Object, static_cast<uint32_t>(index),
-                               object.vpiKind};
-      if (object.kind == TALOS_RT_DESIGN_RECORD_STORAGE)
-        storageRefs.try_emplace(object.id, reference);
-      else if (object.kind == TALOS_RT_DESIGN_RECORD_NET) {
-        if (auto identity = dyn_cast_if_present<sim::SimVPINetIdentityDeclOp>(
-                object.identity))
-          netIdentityRefs.try_emplace(identity.getId(), reference);
-        else
-          netRefs.try_emplace(object.id, reference);
-      } else if (object.kind == TALOS_RT_DESIGN_RECORD_PORT)
-        portRefs.try_emplace(object.id, reference);
-    }
-
-    DenseMap<uint64_t, uint32_t> definitionBindingByScope;
-    for (auto [bindingIndex, binding] : llvm::enumerate(definitionBindings)) {
-      if (unpackTableIndexKind(binding.sourceIndexAndTable) != TableKind::Scope)
-        continue;
-      uint32_t scopeIndex = unpackTableIndex(binding.sourceIndexAndTable);
-      if (scopeIndex < scopes.size())
-        definitionBindingByScope[scopes[scopeIndex].getId()] =
-            static_cast<uint32_t>(bindingIndex);
-    }
-    DenseMap<std::pair<uint32_t, uint32_t>, sim::VPITypeSemanticsAttr>
-        effectiveMemberTypes;
-    for (sim::SimVPIDefinitionMemberSpecializationOp specialized :
-         definitionMemberSpecializations) {
-      auto specialization = definitionSpecializationsBySymbol.find(
-          specialized.getSpecializationAttr().getValue());
-      auto member = definitionMembersBySymbol.find(
-          specialized.getMemberAttr().getValue());
-      if (specialization == definitionSpecializationsBySymbol.end() ||
-          member == definitionMembersBySymbol.end() ||
-          !definitionSpecializationIndices.count(specialization->second) ||
-          !definitionMemberIndices.count(member->second))
-        continue;
-      effectiveMemberTypes.try_emplace(
-          std::make_pair(
-              definitionSpecializationIndices.lookup(specialization->second),
-              definitionMemberIndices.lookup(member->second)),
-          specialized.getEffectiveType());
-    }
-    const VPITraversalDescriptor *exprEdge =
-        findVPITraversal(static_cast<uint32_t>(VPIObjectKind::IODecl),
-                         static_cast<uint32_t>(VPIRelationKind::ExprRel),
-                         VPITraversalMode::Handle);
-    const VPITraversalDescriptor *refActualEdge =
-        findVPITraversal(static_cast<uint32_t>(VPIObjectKind::RefObj),
-                         static_cast<uint32_t>(VPIRelationKind::ActualRel),
-                         VPITraversalMode::Handle);
-    for (sim::SimVPIDefinitionMemberInstanceBindingOp endpoint :
-         definitionMemberInstanceBindings) {
-      auto bindingIndex = definitionBindingByScope.find(endpoint.getScopeId());
-      auto member =
-          definitionMembersBySymbol.find(endpoint.getMemberAttr().getValue());
-      if (bindingIndex == definitionBindingByScope.end() ||
-          member == definitionMembersBySymbol.end() ||
-          !definitionMemberIndices.count(member->second)) {
-        endpoint.emitOpError(
-            "VPI definition-member endpoint cannot be encoded");
-        return {};
-      }
-      DefinitionBindingRecord &binding =
-          definitionBindings[bindingIndex->second];
-      uint32_t memberIndex = definitionMemberIndices.lookup(member->second);
-      const DefinitionRecord &definition = definitions[binding.definition];
-      if (memberIndex < definition.firstMember ||
-          memberIndex - definition.firstMember >= definition.memberCount) {
-        endpoint.emitOpError("VPI endpoint member belongs to another scope "
-                             "definition");
-        return {};
-      }
-      if (member->second.getVpiKind() == uint32_t(VPIObjectKind::ParamAssign)) {
-        auto reference = endpoint.getExprTarget();
-        auto child = definitionBindingByScope.find(
-            reference.getId().getValue().getZExtValue());
-        auto target =
-            definitionMembersBySymbol.find(reference.getSymbol().getValue());
-        if (reference.getKind() != sim::VPIObjectRefKind::DefinitionMember ||
-            child == definitionBindingByScope.end() ||
-            target == definitionMembersBySymbol.end() ||
-            !definitionMemberIndices.count(target->second)) {
-          endpoint.emitOpError("assignment Lhs endpoint was not serialized");
-          return {};
-        }
-        auto pair = std::make_pair(
-            child->second, definitionMemberIndices.lookup(target->second));
-        auto [entry, inserted] =
-            boundMemberIndices.try_emplace(pair, expressionBoundMembers.size());
-        if (inserted)
-          expressionBoundMembers.push_back(pair);
-        uint32_t slot = binding.firstMemberEndpoint +
-                        definitionMemberEndpointOrdinals.lookup(memberIndex);
-        if (entry->second >= (uint32_t{1} << 30) ||
-            slot >= definitionMemberEndpoints.size() ||
-            definitionMemberEndpoints[slot].targetIndexAndTable != UINT32_MAX) {
-          endpoint.emitOpError(
-              "assignment endpoint is duplicate or not encodable");
-          return {};
-        }
-        definitionMemberEndpoints[slot].targetIndexAndTable = entry->second;
-        continue;
-      }
-      uint64_t id = endpoint.getExprTarget().getId().getValue().getZExtValue();
-      std::optional<ImageObjectRef> target;
-      switch (endpoint.getExprTarget().getKind()) {
-      case sim::VPIObjectRefKind::Storage: {
-        auto found = storageRefs.find(id);
-        if (found != storageRefs.end())
-          target = found->second;
-        break;
-      }
-      case sim::VPIObjectRefKind::Net: {
-        auto found = netRefs.find(id);
-        if (found != netRefs.end())
-          target = found->second;
-        break;
-      }
-      case sim::VPIObjectRefKind::NetIdentity: {
-        auto found = netIdentityRefs.find(id);
-        if (found != netIdentityRefs.end())
-          target = found->second;
-        break;
-      }
-      case sim::VPIObjectRefKind::Statement:
-      case sim::VPIObjectRefKind::CodeUnit:
-      case sim::VPIObjectRefKind::EnumConstant:
-      case sim::VPIObjectRefKind::Port:
-      case sim::VPIObjectRefKind::Symbol:
-      case sim::VPIObjectRefKind::DefinitionMember:
-        break;
-      }
-      bool ref =
-          member->second.getDirection().value_or(
-              sim::VPIIODirection::Undefined) == sim::VPIIODirection::Ref;
-      if (ref) {
-        auto effective = effectiveMemberTypes.find(
-            std::make_pair(binding.specialization, memberIndex));
-        auto storage = target && target->index < objects.size()
-                           ? dyn_cast_if_present<sim::SimStorageDeclOp>(
-                                 objects[target->index].identity)
-                           : sim::SimStorageDeclOp{};
-        if (effective == effectiveMemberTypes.end() || !storage ||
-            !sim::areEquivalentVPIRefTypes(effective->second,
-                                           storage.getVpiTypeAttr())) {
-          endpoint.emitOpError(
-              "ref actual type does not match its specialized member "
-              "type: formal ")
-              << (effective == effectiveMemberTypes.end()
-                      ? Attribute{}
-                      : Attribute(effective->second))
-              << ", actual "
-              << (storage ? Attribute(storage.getVpiTypeAttr()) : Attribute{});
-          return {};
-        }
-      }
-      bool legalTarget =
-          target && exprEdge &&
-          (ref ? endpoint.getExprTarget().getKind() ==
-                         sim::VPIObjectRefKind::Storage &&
-                     refActualEdge &&
-                     vpiObjectSetContains(
-                         exprEdge->targets,
-                         static_cast<uint32_t>(VPIObjectKind::RefObj)) &&
-                     vpiObjectSetContains(refActualEdge->targets,
-                                          target->vpiKind)
-               : vpiObjectSetContains(exprEdge->targets, target->vpiKind));
-      if (!legalTarget) {
-        endpoint.emitOpError(
-            "expression endpoint is not legal for a VPI IO declaration");
-        return {};
-      }
-      uint32_t packedTarget = 0;
-      if (!tryPackTableIndex(target->table, target->index, packedTarget)) {
-        endpoint.emitOpError("VPI expression endpoint cannot be packed");
-        return {};
-      }
-      uint32_t slot = binding.firstMemberEndpoint +
-                      definitionMemberEndpointOrdinals.lookup(memberIndex);
-      if (slot >= definitionMemberEndpoints.size() ||
-          definitionMemberEndpoints[slot].targetIndexAndTable != UINT32_MAX) {
-        endpoint.emitOpError(
-            "duplicate VPI definition-member expression endpoint");
-        return {};
-      }
-      definitionMemberEndpoints[slot].targetIndexAndTable = packedTarget;
-    }
-
-    struct PreparedMemberInstanceRelation {
-      sim::SimVPIDefinitionMemberInstanceRelationOp declaration;
-      uint32_t binding = 0;
-      uint32_t memberAndFlags = 0;
-      uint16_t selector = 0;
-      uint16_t mode = 0;
-      uint32_t inverseSelector = 0;
-      uint32_t ordinal = 0;
-      uint32_t packedTarget = 0;
-    };
-    SmallVector<PreparedMemberInstanceRelation> preparedRelations;
-    preparedRelations.reserve(
-        definitionMemberInstanceRelationDeclarations.size());
-    for (sim::SimVPIDefinitionMemberInstanceRelationOp relation :
-         definitionMemberInstanceRelationDeclarations) {
-      auto binding = definitionBindingByScope.find(relation.getScopeId());
-      auto member =
-          definitionMembersBySymbol.find(relation.getMemberAttr().getValue());
-      uint64_t targetId =
-          relation.getTarget().getId().getValue().getZExtValue();
-      auto target = portRefs.find(targetId);
-      if (binding == definitionBindingByScope.end() ||
-          member == definitionMembersBySymbol.end() ||
-          !definitionMemberIndices.count(member->second) ||
-          relation.getTarget().getKind() != sim::VPIObjectRefKind::Port ||
-          target == portRefs.end()) {
-        relation.emitOpError(
-            "VPI definition-member instance relation cannot be encoded");
-        return {};
-      }
-      uint32_t memberIndex = definitionMemberIndices.lookup(member->second);
-      if (memberIndex >= kDefinitionMemberRefObjectFlag ||
-          target->second.vpiKind !=
-              static_cast<uint32_t>(VPIObjectKind::Port)) {
-        relation.emitOpError(
-            "VPI definition-member instance relation endpoint is invalid");
-        return {};
-      }
-      const DefinitionBindingRecord &sourceBinding =
-          definitionBindings[binding->second];
-      const DefinitionRecord &sourceDefinition =
-          definitions[sourceBinding.definition];
-      if (memberIndex < sourceDefinition.firstMember ||
-          memberIndex - sourceDefinition.firstMember >=
-              sourceDefinition.memberCount ||
-          member->second.getDirection().value_or(
-              sim::VPIIODirection::Undefined) != sim::VPIIODirection::Ref) {
-        relation.emitOpError(
-            "VPI definition-member relation source is not a RefObj");
-        return {};
-      }
-      uint32_t endpointIndex =
-          sourceBinding.firstMemberEndpoint +
-          definitionMemberEndpointOrdinals.lookup(memberIndex);
-      if (endpointIndex >= definitionMemberEndpoints.size() ||
-          definitionMemberEndpoints[endpointIndex].targetIndexAndTable ==
-              UINT32_MAX) {
-        relation.emitOpError(
-            "VPI definition-member relation source has no instance endpoint");
-        return {};
-      }
-      auto mode = static_cast<VPITraversalMode>(
-          static_cast<uint32_t>(relation.getMode()));
-      const VPITraversalDescriptor *edge =
-          findVPITraversal(static_cast<uint32_t>(VPIObjectKind::RefObj),
-                           relation.getSelector(), mode);
-      if (!edge ||
-          edge->automaticRelation !=
-              VPIAutomaticRelation::DefinitionMemberInstanceRelation ||
-          edge->inverseSelector == 0 ||
-          !vpiObjectSetContains(edge->targets, target->second.vpiKind)) {
-        relation.emitOpError(
-            "relation is not legal in the generated VPI object model");
-        return {};
-      }
-      uint32_t packedTarget = 0;
-      if (!tryPackTableIndex(target->second.table, target->second.index,
-                             packedTarget)) {
-        relation.emitOpError("VPI port target cannot be packed");
-        return {};
-      }
-      auto port = dyn_cast_if_present<sim::SimPortDeclOp>(
-          objects[target->second.index].identity);
-      if (edge->inverseSelector ==
-              static_cast<uint32_t>(VPIRelationKind::LowConnRel) &&
-          (!port || port.getDirection() != sim::PortDirection::InOut)) {
-        relation.emitOpError(
-            "owning ref port must have inout execution direction");
-        return {};
-      }
-      preparedRelations.push_back(
-          {relation, binding->second,
-           kDefinitionMemberRefObjectFlag | memberIndex,
-           static_cast<uint16_t>(relation.getSelector()),
-           static_cast<uint16_t>(relation.getMode()), edge->inverseSelector,
-           static_cast<uint32_t>(relation.getOrdinal()), packedTarget});
-    }
-    llvm::sort(preparedRelations, [](const auto &left, const auto &right) {
-      return std::make_tuple(left.binding, left.memberAndFlags, left.selector,
-                             left.mode, left.ordinal, left.packedTarget) <
-             std::make_tuple(right.binding, right.memberAndFlags,
-                             right.selector, right.mode, right.ordinal,
-                             right.packedTarget);
-    });
-    std::tuple<uint32_t, uint32_t, uint16_t, uint16_t> previousKey{};
-    bool haveKey = false;
-    uint32_t expectedOrdinal = 0;
-    llvm::DenseSet<uint32_t> targetsInGroup;
-    llvm::DenseSet<std::pair<uint32_t, uint32_t>> inverseKeys;
-    llvm::DenseSet<uint32_t> refLowConnectionPorts;
-    for (PreparedMemberInstanceRelation &relation : preparedRelations) {
-      auto key = std::make_tuple(relation.binding, relation.memberAndFlags,
-                                 relation.selector, relation.mode);
-      if (!haveKey || key != previousKey) {
-        if (definitionMemberInstanceRelations.size() == UINT32_MAX ||
-            definitionMemberInstanceRelationTargets.size() >=
-                kDefinitionMemberInstanceTargetFlag) {
-          relation.declaration.emitOpError(
-              "VPI definition-member relation table exceeds 32-bit indices");
-          return {};
-        }
-        definitionMemberInstanceRelations.push_back(
-            {relation.binding, relation.memberAndFlags, relation.selector,
-             relation.mode,
-             static_cast<uint32_t>(
-                 definitionMemberInstanceRelationTargets.size()),
-             0});
-        previousKey = key;
-        haveKey = true;
-        expectedOrdinal = 0;
-        targetsInGroup.clear();
-      }
-      if (relation.ordinal != expectedOrdinal++) {
-        relation.declaration.emitOpError(
-            "VPI definition-member relation ordinals must be dense");
-        return {};
-      }
-      if (!targetsInGroup.insert(relation.packedTarget).second) {
-        relation.declaration.emitOpError(
-            "duplicate target in a VPI definition-member relation");
-        return {};
-      }
-      uint32_t inverseSelector = relation.inverseSelector;
-      if (!inverseKeys.insert({relation.packedTarget, inverseSelector})
-               .second) {
-        relation.declaration.emitOpError(
-            "VPI port has more than one reference connection");
-        return {};
-      }
-      if (definitionMemberInstanceRelationTargets.size() >=
-              kDefinitionMemberInstanceTargetFlag ||
-          definitionMemberInstanceRelations.back().targetCount == UINT32_MAX) {
-        relation.declaration.emitOpError(
-            "VPI definition-member relation target table exceeds its "
-            "compact encoding");
-        return {};
-      }
-      uint32_t targetIndex =
-          static_cast<uint32_t>(definitionMemberInstanceRelationTargets.size());
-      definitionMemberInstanceRelationTargets.push_back(relation.packedTarget);
-      definitionMemberInstanceRelationInverses.push_back({targetIndex});
-      if (inverseSelector == static_cast<uint32_t>(VPIRelationKind::LowConnRel))
-        refLowConnectionPorts.insert(relation.packedTarget);
-      ++definitionMemberInstanceRelations.back().targetCount;
-    }
-    llvm::sort(
-        definitionMemberInstanceRelationInverses,
-        [&](const auto &left, const auto &right) {
-          return std::tie(definitionMemberInstanceRelationTargets[left.target],
-                          left.target) <
-                 std::tie(definitionMemberInstanceRelationTargets[right.target],
-                          right.target);
-        });
-
-    // Ref ports have a synthetic RefObj as their low connection. Ordinary
-    // whole ports keep the canonical net/variable connection below.
-    for (uint32_t packedPort : refLowConnectionPorts) {
-      Record &port = objects[unpackTableIndex(packedPort)];
-      port.caps &= ~TALOS_RT_DESIGN_CAP_PORT_WHOLE_SOURCE;
-      port.caps |= TALOS_RT_DESIGN_CAP_PORT_REF;
-      wholePortConnections.erase(port.id);
-    }
-  }
-
-  if (includeStatements) {
-    // A whole-source port's vpiLowConn is the canonical vpiReg/vpiNet object.
-    // Same-name ports have a distinct, deliberately unindexed vpiPort
-    // identity; explicitly renamed ports retain their indexed formal name.
-    for (auto [sourceIndex, object] : llvm::enumerate(objects)) {
-      if (object.kind != TALOS_RT_DESIGN_RECORD_PORT)
-        continue;
-      auto connection = wholePortConnections.find(object.id);
-      if (connection == wholePortConnections.end())
-        continue;
-      if (declaredPortNets.contains(object.id))
-        continue;
-      const auto &targets = connection->second.sourceIsNet
-                                ? canonicalNetTargetIndices
-                                : canonicalStorageTargetIndices;
-      auto target = targets.find(connection->second.sourceID);
-      if (target == targets.end()) {
-        design.emitOpError("direct VPI port has no canonical low connection");
-        return {};
-      }
-      const Record &canonical = objects[target->second];
-      if (failed(addAutomaticRelation(
-              TableKind::Object, static_cast<uint32_t>(sourceIndex),
-              object.vpiKind, TableKind::Object, target->second,
-              canonical.vpiKind, VPIAutomaticRelation::DirectPortConnection)))
-        return {};
-    }
-
-    // A lexical net declaration replaces the inventory inherited from its
-    // physical scope. The flag excludes it from the physical-child fallback.
-    for (auto relation : generalRelationDeclarations) {
-      auto owner = netInventoryOwner(relation);
-      if (!owner || (owner.getVpiKind() != uint32_t(VPIObjectKind::GenScope) &&
-                     owner.getVpiKind() != uint32_t(VPIObjectKind::Package)))
-        continue;
-      auto target = relation.getTarget();
-      const auto &refs = target.getKind() == sim::VPIObjectRefKind::Net
-                             ? netRefs
-                             : netIdentityRefs;
-      auto found = refs.find(target.getId().getUInt());
-      if (found == refs.end()) {
-        relation.emitOpError("lexically owned net was not serialized");
-        return {};
-      }
-      uint32_t index = found->second.index;
-      objects[index].caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
-      lexicallyAnchoredObjectIndices.insert(index);
-      ImageObjectRef sourceRef = anchorRefs.lookup(owner);
-      const ImageObjectRef &targetRef = found->second;
-      if (failed(addRelation(relation, sourceRef.table, sourceRef.index,
-                             sourceRef.vpiKind, relation.getSelector(),
-                             VPITraversalMode::Iterate, targetRef.table,
-                             targetRef.index, targetRef.vpiKind,
-                             static_cast<uint32_t>(relation.getOrdinal()))))
-        return {};
-      if (sourceRef.vpiKind == uint32_t(VPIObjectKind::Package) &&
-          failed(addRelation(
-              relation, targetRef.table, targetRef.index, targetRef.vpiKind,
-              uint32_t(VPIRelationKind::InstanceRel), VPITraversalMode::Handle,
-              sourceRef.table, sourceRef.index, sourceRef.vpiKind)))
-        return {};
-      serializedNetInventory.insert(relation);
-      ++netInventoryOrdinals[{owner, relation.getSelector()}];
-    }
-
-    // Emit forward relations in the same deterministic order as the immutable
-    // child chain: child scopes by stable ID, followed by objects in the
-    // normalized object-table order.
-    for (auto [targetIndex, scope] : llvm::enumerate(scopes)) {
-      if (!scope.getParent())
-        continue;
-      uint32_t ownerIndex = scopeIndices.lookup(*scope.getParent());
-      sim::SimScopeDeclOp owner = scopes[ownerIndex];
-      if ((!generatedInstanceScopes.contains(
-               static_cast<uint32_t>(targetIndex)) &&
-           failed(addAutomaticRelation(
-               TableKind::Scope, ownerIndex, sim::vpiKindForScope(owner),
-               TableKind::Scope, static_cast<uint32_t>(targetIndex),
-               sim::vpiKindForScope(scope),
-               VPIAutomaticRelation::DirectChild))) ||
-          failed(addAutomaticRelation(
-              TableKind::Scope, static_cast<uint32_t>(targetIndex),
-              sim::vpiKindForScope(scope), TableKind::Scope, ownerIndex,
-              sim::vpiKindForScope(owner), VPIAutomaticRelation::ParentScope)))
-        return {};
-    }
-    for (auto [targetIndex, object] : llvm::enumerate(objects)) {
-      // Static records use explicit lexical and declaration relations below;
-      // their physical owner exists only to keep the pointer-free record
-      // reachable and is not necessarily their IEEE lexical owner.
-      if (object.kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT ||
-          lexicallyAnchoredObjectIndices.contains(
-              static_cast<uint32_t>(targetIndex)))
-        continue;
-      uint32_t ownerIndex = scopeIndices.lookup(object.scope);
-      sim::SimScopeDeclOp owner = scopes[ownerIndex];
-      if (failed(addAutomaticRelation(
-              TableKind::Scope, ownerIndex, sim::vpiKindForScope(owner),
-              TableKind::Object, static_cast<uint32_t>(targetIndex),
-              object.vpiKind, VPIAutomaticRelation::DirectChild)) ||
-          failed(addAutomaticRelation(
-              TableKind::Object, static_cast<uint32_t>(targetIndex),
-              object.vpiKind, TableKind::Scope, ownerIndex,
-              sim::vpiKindForScope(owner), VPIAutomaticRelation::ParentScope)))
-        return {};
-    }
-    statementScopeRefs.resize(statements.size());
-    for (auto [sourceIndex, entry] : llvm::enumerate(statements)) {
-      sim::SimStatementDeclOp statement = entry.declaration;
-      TableKind targetTable = TableKind::Scope;
-      uint32_t targetIndex = scopeIndices.lookup(statement.getScopeId());
-      uint32_t targetKind = sim::vpiKindForScope(scopes[targetIndex]);
-
-      for (std::optional<uint64_t> parentID = statement.getParentId();
-           parentID;) {
-        uint32_t parentIndex = statementIndices.lookup(*parentID);
-        sim::SimStatementDeclOp parent = statements[parentIndex].declaration;
-        if (parent.getIsScope()) {
-          targetTable = TableKind::Statement;
-          targetIndex = parentIndex;
-          targetKind = static_cast<uint32_t>(parent.getVpiKind());
-          break;
-        }
-        parentID = parent.getParentId();
-      }
-
-      if (targetTable == TableKind::Scope)
-        if (auto ownerID = statement.getCodeUnitId()) {
-          uint32_t ownerIndex = codeUnitObjectIndices.lookup(*ownerID);
-          uint32_t ownerKind = objects[ownerIndex].vpiKind;
-          const auto *ownerDescriptor = findVPIObjectKind(ownerKind);
-          if (ownerDescriptor && (ownerDescriptor->families &
-                                  vpiFamilyMask(VPIObjectFamily::Scope)) != 0) {
-            targetTable = TableKind::Object;
-            targetIndex = ownerIndex;
-            targetKind = ownerKind;
-          }
-        }
-
-      uint32_t statementKind = statement.getVpiKind();
-      if (targetTable == TableKind::Scope) {
-        const auto *scopeEdge =
-            findVPITraversal(statementKind, uint32_t(VPIRelationKind::ScopeRel),
-                             VPITraversalMode::Handle);
-        if (scopeEdge &&
-            scopeEdge->automaticRelation == VPIAutomaticRelation::ParentScope)
-          if (auto lexical = sim::get<sim::metadata::VpiAnchor>(statement)) {
-            auto anchor = anchorsBySymbol.lookup(lexical.getValue());
-            if (anchor &&
-                anchor.getVpiKind() == uint32_t(VPIObjectKind::GenScope) &&
-                vpiObjectSetContains(scopeEdge->targets, anchor.getVpiKind())) {
-              auto reference = anchorRefs.lookup(anchor);
-              targetTable = reference.table;
-              targetIndex = reference.index;
-              targetKind = reference.vpiKind;
-              entry.hasGeneratedScope = true;
-            }
-          }
-      }
-      statementScopeRefs[sourceIndex] = {targetTable, targetIndex, targetKind};
-      if (failed(addAutomaticRelation(
-              TableKind::Statement, static_cast<uint32_t>(sourceIndex),
-              statementKind, targetTable, targetIndex, targetKind,
-              VPIAutomaticRelation::ParentScope)))
-        return {};
-      // IEEE 1800-2023 37.12: discover each real statement scope from
-      // the same nearest lexical owner that its vpiScope relation returns.
-      if (statement.getIsScope() &&
-          failed(addAutomaticRelation(
-              targetTable, targetIndex, targetKind, TableKind::Statement,
-              sourceIndex, statementKind, VPIAutomaticRelation::DirectChild,
-              uint32_t(VPIRelationKind::InternalScopeRel))))
-        return {};
-    }
-  }
-
-  // Automatic and static declarations share source order, while automatic
-  // frame inventory retains its independent dense activation-local order.
-  struct ProceduralVariable {
-    Operation *declaration;
-    uint32_t scope, ordinal, object;
-  };
-  SmallVector<ProceduralVariable> proceduralVariables;
-  for (auto [index, binding] : llvm::enumerate(frameLocalBindings)) {
-    auto local = localDeclarations[index];
-    proceduralVariables.push_back(
-        {local, binding.scope,
-         local.getSourceOrdinal().value_or(local.getOrdinal()),
-         binding.object});
-  }
-  for (auto [storageID, binding] : staticLocalBindings) {
-    auto storage = storageRefs.find(storageID);
-    if (storage == storageRefs.end() ||
-        storage->second.table != TableKind::Object) {
-      binding.emitOpError("static local source storage was not serialized");
-      return {};
-    }
-    uint32_t scope = 0;
-    auto statement = binding.getStatementScopeId();
-    if (!tryPackTableIndex(
-            statement ? TableKind::Statement : TableKind::Object,
-            statement ? statementIndices.lookup(*statement)
-                      : codeUnitObjectIndices.lookup(binding.getCodeUnitId()),
-            scope))
-      return {};
-    proceduralVariables.push_back(
-        {binding, scope, binding.getOrdinal(), storage->second.index});
-  }
-  llvm::sort(proceduralVariables, [](const auto &left, const auto &right) {
-    return std::tie(left.scope, left.ordinal) <
-           std::tie(right.scope, right.ordinal);
-  });
-  DenseMap<std::pair<uint32_t, uint32_t>, uint32_t> localSelectorOrdinals;
-  for (const auto &variable : proceduralVariables) {
-    TableKind scopeTable = unpackTableIndexKind(variable.scope);
-    uint32_t scopeIndex = unpackTableIndex(variable.scope);
-    uint32_t scopeKind = scopeTable == TableKind::Statement
-                             ? statements[scopeIndex].declaration.getVpiKind()
-                         : scopeTable == TableKind::StaticObject
-                             ? staticObjects[scopeIndex].vpiKind
-                             : objects[scopeIndex].vpiKind;
-    uint32_t kind = objects[variable.object].vpiKind;
-    if (failed(addAutomaticRelation(scopeTable, scopeIndex, scopeKind,
-                                    TableKind::Object, variable.object, kind,
-                                    VPIAutomaticRelation::DirectChild)))
-      return {};
-    for (uint32_t selector :
-         {static_cast<uint32_t>(VPIRelationKind::VariablesRel),
-          static_cast<uint32_t>(VPIObjectKind::RegArray),
-          static_cast<uint32_t>(VPIObjectKind::Memory),
-          static_cast<uint32_t>(VPIObjectKind::NamedEvent),
-          static_cast<uint32_t>(VPIObjectKind::NamedEventArray),
-          static_cast<uint32_t>(VPIObjectKind::VirtualInterfaceVar)}) {
-      const auto *edge =
-          findVPITraversal(scopeKind, selector, VPITraversalMode::Iterate);
-      if (scopeKind == static_cast<uint32_t>(VPIObjectKind::ForeachStmt) ||
-          !edge || !vpiObjectSetContains(edge->targets, kind) ||
-          edge->automaticRelation == VPIAutomaticRelation::DirectChild)
-        continue;
-      if (failed(addRelation(
-              variable.declaration, scopeTable, scopeIndex, scopeKind, selector,
-              VPITraversalMode::Iterate, TableKind::Object, variable.object,
-              kind, localSelectorOrdinals[{variable.scope, selector}]++)))
-        return {};
-    }
-    const auto *scopeEdge =
-        findVPITraversal(kind, static_cast<uint32_t>(VPIRelationKind::ScopeRel),
-                         VPITraversalMode::Handle);
-    if (scopeEdge && vpiObjectSetContains(scopeEdge->targets, scopeKind) &&
-        failed(addRelation(
-            variable.declaration, TableKind::Object, variable.object, kind,
-            static_cast<uint32_t>(VPIRelationKind::ScopeRel),
-            VPITraversalMode::Handle, scopeTable, scopeIndex, scopeKind)))
-      return {};
-  }
-
-  if (includeStatements) {
-    auto lookupLexicalOwner = [&](FlatSymbolRefAttr symbol) -> Operation * {
-      if (auto found = anchorsBySymbol.find(symbol.getValue());
-          found != anchorsBySymbol.end())
-        return found->second;
-      if (auto found = typespecsBySymbol.find(symbol.getValue());
-          found != typespecsBySymbol.end() &&
-          (found->second.getOrigin() ==
-               sim::VPITypespecOrigin::ClassSpecialization ||
-           found->second.getOrigin() == sim::VPITypespecOrigin::BuiltinClass))
-        return found->second;
-      auto *declaration = SymbolTable::lookupSymbolIn(design, symbol);
-      return isa_and_nonnull<sim::SimVPIClassParameterAssignDeclOp>(declaration)
-                 ? declaration
-                 : nullptr;
-    };
-    auto lexicalOwnerRef = [&](Operation *owner) {
-      if (isa<sim::SimVPIObjectAnchorOp>(owner))
-        return anchorRefs.lookup(owner);
-      if (isa<sim::SimVPIClassParameterAssignDeclOp>(owner))
-        return sourceInheritanceRefs.lookup(owner);
-      return typespecRefs.lookup(owner);
-    };
-    DenseMap<Operation *, DenseMap<int64_t, uint32_t>> sparseArrayOrdinals;
-    auto arrayElementOrdinal = [&](sim::SimVPIObjectAnchorOp array,
-                                   sim::SimVPIObjectAnchorOp member)
-        -> FailureOr<std::optional<uint32_t>> {
-      DenseI64ArrayAttr memberIndices = member.getMemberIndicesAttr();
-      if (!memberIndices)
-        return std::optional<uint32_t>{};
-      ArrayRef<int64_t> indices = memberIndices.asArrayRef();
-      if (DenseI64ArrayAttr ranges = array.getIndexRangesAttr()) {
-        ArrayRef<int64_t> bounds = ranges.asArrayRef();
-        if (bounds.size() != indices.size() * 2)
-          return member.emitOpError(
-              "VPI array member index rank does not match its parent");
-        uint64_t flattened = 0;
-        for (size_t dimension = 0; dimension != indices.size(); ++dimension) {
-          uint64_t ordinal = 0, extent = 0;
-          if (!declaredIndexOrdinal(bounds[dimension * 2],
-                                    bounds[dimension * 2 + 1],
-                                    indices[dimension], ordinal, extent) ||
-              ordinal > UINT32_MAX ||
-              flattened > (UINT32_MAX - ordinal) / extent)
-            return member.emitOpError(
-                "VPI array member index cannot be flattened");
-          flattened = flattened * extent + ordinal;
-        }
-        return std::optional<uint32_t>(static_cast<uint32_t>(flattened));
-      }
-      if (DenseI64ArrayAttr sparse = array.getSparseIndicesAttr()) {
-        if (indices.size() != 1)
-          return member.emitOpError(
-              "generate-scope array member must have one index");
-        ArrayRef<int64_t> values = sparse.asArrayRef();
-        auto [ordinals, inserted] = sparseArrayOrdinals.try_emplace(array);
-        if (inserted)
-          for (auto [ordinal, value] : llvm::enumerate(values))
-            if (!ordinals->second
-                     .try_emplace(value, static_cast<uint32_t>(ordinal))
-                     .second)
-              return array.emitOpError(
-                  "generate-scope array contains duplicate source indices");
-        auto found = ordinals->second.find(indices.front());
-        if (found == ordinals->second.end())
-          return member.emitOpError(
-              "generate-scope member index is absent from its parent");
-        return std::optional<uint32_t>(found->second);
-      }
-      return member.emitOpError(
-          "indexed VPI member parent has no immutable index metadata");
-    };
-    llvm::sort(anchors, [](sim::SimVPIObjectAnchorOp left,
-                           sim::SimVPIObjectAnchorOp right) {
-      StringRef leftParent =
-          left.getParentAttr() ? left.getParentAttr().getValue() : StringRef{};
-      StringRef rightParent = right.getParentAttr()
-                                  ? right.getParentAttr().getValue()
-                                  : StringRef{};
-      return std::tuple(leftParent, left.getOwnerOrdinal(),
-                        left.getInventoryId()) <
-             std::tuple(rightParent, right.getOwnerOrdinal(),
-                        right.getInventoryId());
-    });
-    auto lexicalOrdinals = std::move(netInventoryOrdinals);
-    DenseMap<uint32_t, uint32_t> rootOrdinals;
-    const uint32_t assertionSelector = uint32_t(VPIRelationKind::AssertionRel);
-    SmallVector<std::pair<Operation *, ImageObjectRef>> rootAssertions;
-    for (sim::SimVPIObjectAnchorOp anchor : anchors) {
-      auto parentSymbol = anchor.getParentAttr();
-      ImageObjectRef target = anchorRefs.lookup(anchor);
-      if (auto owner = sim::get<sim::metadata::VpiStatementOwner>(anchor)) {
-        auto statement = statementIndices.find(owner.getUInt());
-        if (statement == statementIndices.end()) {
-          anchor.emitOpError("property specification owner was not serialized");
-          return {};
-        }
-        auto source = statements[statement->second].declaration;
-        if (failed(addRelation(
-                anchor, TableKind::Statement, statement->second,
-                source.getVpiKind(), uint32_t(VPIObjectKind::PropertySpec),
-                VPITraversalMode::Handle, target.table, target.index,
-                target.vpiKind)))
-          return {};
-        continue;
-      }
-      const bool propertyInstance =
-          target.vpiKind == uint32_t(VPIObjectKind::PropertyInst);
-      const bool assertion =
-          !propertyInstance &&
-          vpiObjectSetContains(VPIObjectSetID::AssertionTargetObjects,
-                               target.vpiKind);
-      if (assertion)
-        rootAssertions.emplace_back(anchor, target);
-      // A named package is a root vpiInstance (37.10). Its compilation
-      // unit also owns it lexically, so emit both relationships.
-      if (!parentSymbol ||
-          target.vpiKind == static_cast<uint32_t>(VPIObjectKind::Package)) {
-        uint32_t selector = static_cast<uint32_t>(VPIRelationKind::InstanceRel);
-        const VPITraversalDescriptor *rootEdge =
-            findVPITraversal(0, selector, VPITraversalMode::Iterate);
-        if (!rootEdge ||
-            !vpiObjectSetContains(rootEdge->targets, target.vpiKind)) {
-          selector = target.vpiKind;
-          rootEdge = findVPITraversal(0, selector, VPITraversalMode::Iterate);
-        }
-        if (rootEdge &&
-            vpiObjectSetContains(rootEdge->targets, target.vpiKind) &&
-            failed(addRelation(
-                anchor, TableKind::Scope, scopeIndices.lookup(root.getId()), 0,
-                selector, VPITraversalMode::Iterate, target.table, target.index,
-                target.vpiKind, rootOrdinals[selector]++)))
-          return {};
-        if (!parentSymbol)
-          continue;
-      }
-      Operation *parent = lookupLexicalOwner(parentSymbol);
-      if (!parent) {
-        anchor.emitOpError(
-            "lexical parent was not preserved for serialization");
-        return {};
-      }
-      ImageObjectRef source = lexicalOwnerRef(parent);
-      if (sim::isVPIAssertionLocal(anchor)) {
-        uint32_t selector = uint32_t(VPIRelationKind::VariablesRel);
-        if (failed(addRelation(
-                anchor, source.table, source.index, source.vpiKind, selector,
-                VPITraversalMode::Iterate, target.table, target.index,
-                target.vpiKind, lexicalOrdinals[{parent, selector}]++)))
-          return {};
-        continue;
-      }
-      if (target.vpiKind == uint32_t(VPIObjectKind::PropertySpec) ||
-          propertyInstance) {
-        uint32_t selector = uint32_t(VPIRelationKind::PropertyRel);
-        if (source.vpiKind == uint32_t(VPIObjectKind::PropertyDecl))
-          selector = uint32_t(VPIObjectKind::PropertySpec);
-        else if (source.vpiKind == uint32_t(VPIObjectKind::PropertySpec))
-          selector = uint32_t(VPIObjectKind::PropertyExpr);
-        if (failed(addRelation(anchor, source.table, source.index,
-                               source.vpiKind, selector,
-                               VPITraversalMode::Handle, target.table,
-                               target.index, target.vpiKind)))
-          return {};
-        if (propertyInstance) {
-          auto directive = cast<sim::SimVPIObjectAnchorOp>(parent);
-          if (source.vpiKind == uint32_t(VPIObjectKind::PropertySpec)) {
-            auto owner = directive.getParentAttr();
-            directive = owner ? anchorsBySymbol.lookup(owner.getValue())
-                              : sim::SimVPIObjectAnchorOp{};
-          }
-          if (directive &&
-              vpiObjectSetContains(VPIObjectSetID::ConcurrentAssertionObjects,
-                                   directive.getVpiKind())) {
-            rootAssertions.emplace_back(anchor, target);
-            uint32_t instance =
-                scopeIndices.lookup(anchor.getEnclosingScopeId());
-            if (failed(addAutomaticRelation(
-                    TableKind::Scope, instance,
-                    sim::vpiKindForScope(scopes[instance]), target.table,
-                    target.index, target.vpiKind,
-                    VPIAutomaticRelation::DirectChild, assertionSelector)))
-              return {};
-            auto owner = directive.getParentAttr();
-            auto generate = owner ? anchorsBySymbol.lookup(owner.getValue())
-                                  : sim::SimVPIObjectAnchorOp{};
-            if (generate &&
-                generate.getVpiKind() == uint32_t(VPIObjectKind::GenScope)) {
-              auto ref = anchorRefs.lookup(generate);
-              if (failed(addRelation(
-                      anchor, ref.table, ref.index, ref.vpiKind,
-                      assertionSelector, VPITraversalMode::Iterate,
-                      target.table, target.index, target.vpiKind,
-                      lexicalOrdinals[{generate, assertionSelector}]++)))
-                return {};
-            }
-          }
-        }
-        continue;
-      }
-      if (source.vpiKind == uint32_t(VPIObjectKind::UdpDefn) &&
-          target.vpiKind == uint32_t(VPIObjectKind::Initial)) {
-        if (failed(addRelation(anchor, source.table, source.index,
-                               source.vpiKind, target.vpiKind,
-                               VPITraversalMode::Handle, target.table,
-                               target.index, target.vpiKind)))
-          return {};
-        continue;
-      }
-      if (target.vpiKind == static_cast<uint32_t>(VPIObjectKind::PrimTerm)) {
-        if (failed(addRelation(
-                anchor, target.table, target.index, target.vpiKind,
-                static_cast<uint32_t>(VPIRelationKind::PrimitiveRel),
-                VPITraversalMode::Handle, source.table, source.index,
-                source.vpiKind)))
-          return {};
-      }
-      if (target.vpiKind == uint32_t(VPIObjectKind::TchkTerm) &&
-          failed(addRelation(anchor, target.table, target.index, target.vpiKind,
-                             uint32_t(VPIObjectKind::Tchk),
-                             VPITraversalMode::Handle, source.table,
-                             source.index, source.vpiKind)))
-        return {};
-      if (target.vpiKind == static_cast<uint32_t>(VPIObjectKind::Modport)) {
-        uint32_t packed = 0;
-        if (source.table != TableKind::Scope ||
-            source.vpiKind != static_cast<uint32_t>(VPIObjectKind::Interface) ||
-            !tryPackTableIndex(target.table, target.index, packed)) {
-          anchor.emitOpError("modport has no physical interface owner");
-          return {};
-        }
-        modportBindings.push_back(
-            {packed, source.index, anchor.getDebugName().str()});
-      }
-      uint32_t lexicalSelector = target.vpiKind;
-      bool packageInterconnect =
-          source.vpiKind == uint32_t(VPIObjectKind::Package) &&
-          (target.vpiKind == uint32_t(VPIObjectKind::InterconnectNet) ||
-           target.vpiKind == uint32_t(VPIObjectKind::InterconnectArray));
-      if (packageInterconnect)
-        lexicalSelector =
-            target.vpiKind == uint32_t(VPIObjectKind::InterconnectArray)
-                ? uint32_t(VPIObjectKind::NetArray)
-                : uint32_t(VPIObjectKind::Net);
-      if (source.vpiKind == static_cast<uint32_t>(VPIObjectKind::GenScope)) {
-        if (assertion) {
-          lexicalSelector = assertionSelector;
-          uint32_t instance = scopeIndices.lookup(anchor.getEnclosingScopeId());
-          if (failed(addAutomaticRelation(
-                  TableKind::Scope, instance,
-                  sim::vpiKindForScope(scopes[instance]), target.table,
-                  target.index, target.vpiKind,
-                  VPIAutomaticRelation::DirectChild, assertionSelector)))
-            return {};
-        } else if (target.vpiKind ==
-                   static_cast<uint32_t>(VPIObjectKind::InterconnectNet))
-          lexicalSelector = static_cast<uint32_t>(VPIObjectKind::Net);
-        else if (target.vpiKind ==
-                 static_cast<uint32_t>(VPIObjectKind::InterconnectArray))
-          lexicalSelector = static_cast<uint32_t>(VPIObjectKind::NetArray);
-      }
-      if (source.vpiKind == static_cast<uint32_t>(VPIObjectKind::Package) &&
-          vpiObjectSetContains(VPIObjectSetID::DataVariableObjects,
-                               target.vpiKind))
-        lexicalSelector = static_cast<uint32_t>(VPIRelationKind::VariablesRel);
-      if (source.vpiKind ==
-              static_cast<uint32_t>(VPIObjectKind::ClassTypespec) &&
-          vpiObjectSetContains(VPIObjectSetID::ParameterIterationObjects,
-                               target.vpiKind))
-        lexicalSelector = static_cast<uint32_t>(VPIObjectKind::Parameter);
-      const VPIIndexedAccessDescriptor *indexed =
-          findVPIIndexedAccess(source.vpiKind);
-      if (indexed &&
-          indexed->accessKind == VPIIndexedAccessKind::RelationElement &&
-          indexedVPIResultAllowed(*indexed, target.vpiKind))
-        lexicalSelector = indexed->relationSelector;
-      const VPITraversalDescriptor *lexicalEdge = findVPITraversal(
-          source.vpiKind, lexicalSelector, VPITraversalMode::Iterate);
-      uint32_t lexicalOrdinal = lexicalOrdinals[{parent, lexicalSelector}]++;
-      FailureOr<std::optional<uint32_t>> indexedOrdinal =
-          std::optional<uint32_t>{};
-      if (auto array = dyn_cast<sim::SimVPIObjectAnchorOp>(parent))
-        indexedOrdinal = arrayElementOrdinal(array, anchor);
-      if (failed(indexedOrdinal))
-        return {};
-      if (*indexedOrdinal)
-        lexicalOrdinal = **indexedOrdinal;
-      if (lexicalEdge &&
-          (lexicalEdge->automaticRelation !=
-               VPIAutomaticRelation::DirectChild ||
-           packageInterconnect) &&
-          vpiObjectSetContains(lexicalEdge->targets, target.vpiKind) &&
-          failed(addRelation(parent, source.table, source.index, source.vpiKind,
-                             lexicalSelector, VPITraversalMode::Iterate,
-                             target.table, target.index, target.vpiKind,
-                             lexicalOrdinal)))
-        return {};
-      if (!packageInterconnect &&
-          failed(addAutomaticRelation(
-              source.table, source.index, source.vpiKind, target.table,
-              target.index, target.vpiKind, VPIAutomaticRelation::DirectChild)))
-        return {};
-      if (packageInterconnect &&
-          failed(addRelation(anchor, target.table, target.index, target.vpiKind,
-                             uint32_t(VPIRelationKind::InstanceRel),
-                             VPITraversalMode::Handle, source.table,
-                             source.index, source.vpiKind)))
-        return {};
-      if (source.vpiKind == static_cast<uint32_t>(VPIObjectKind::GenScope) &&
-          vpiObjectSetContains(VPIObjectSetID::DataVariableObjects,
-                               target.vpiKind)) {
-        // IEEE 1800-2023 37.85 exposes the same storage through the generic
-        // variable inventory and the legacy array-variable iteration.
-        uint32_t variables =
-            static_cast<uint32_t>(VPIRelationKind::VariablesRel);
-        if (failed(addRelation(
-                anchor, source.table, source.index, source.vpiKind, variables,
-                VPITraversalMode::Iterate, target.table, target.index,
-                target.vpiKind, lexicalOrdinals[{parent, variables}]++)))
-          return {};
-        uint32_t memory = static_cast<uint32_t>(VPIObjectKind::Memory);
-        if (target.vpiKind == static_cast<uint32_t>(VPIObjectKind::RegArray) &&
-            failed(addRelation(
-                anchor, source.table, source.index, source.vpiKind, memory,
-                VPITraversalMode::Iterate, target.table, target.index,
-                target.vpiKind, lexicalOrdinals[{parent, memory}]++)))
-          return {};
-      }
-      // A reverse lexical relation may name an effective enclosing object,
-      // not the immediate structural parent. For example, an instance-array
-      // member and a primitive nested in a generate scope both return their
-      // enclosing vpiModule. Derive each such relation from the generated
-      // target set and select its nearest matching ancestor.
-      auto [parentFirst, parentLast] = automaticEdges(target.vpiKind);
-      for (auto edge = parentFirst; edge != parentLast; ++edge) {
-        if (edge->mode != VPITraversalMode::Handle ||
-            (edge->automaticRelation != VPIAutomaticRelation::ParentScope &&
-             edge->automaticRelation != VPIAutomaticRelation::IndexedContainer))
-          continue;
-        // IEEE 1800-2023 37.39 detail 1. vpiModule does not escape an
-        // interface that owns the specify block.
-        if (target.vpiKind == uint32_t(VPIObjectKind::ModPath) &&
-            edge->selector == uint32_t(VPIObjectKind::Module) &&
-            source.vpiKind == uint32_t(VPIObjectKind::Interface))
-          continue;
-        Operation *ancestor = parent;
-        while (ancestor) {
-          ImageObjectRef ancestorRef = lexicalOwnerRef(ancestor);
-          if (vpiObjectSetContains(edge->targets, ancestorRef.vpiKind)) {
-            if (failed(addRelation(anchor, target.table, target.index,
-                                   target.vpiKind, edge->selector,
-                                   VPITraversalMode::Handle, ancestorRef.table,
-                                   ancestorRef.index, ancestorRef.vpiKind)))
-              return {};
-            break;
-          }
-          FlatSymbolRefAttr ancestorParent;
-          if (auto object = dyn_cast<sim::SimVPIObjectAnchorOp>(ancestor))
-            ancestorParent = object.getParentAttr();
-          else if (isa<sim::SimVPIClassParameterAssignDeclOp>(ancestor))
-            break;
-          else
-            ancestorParent =
-                cast<sim::SimVPITypespecDeclOp>(ancestor).getOwnerAttr();
-          if (!ancestorParent)
-            break;
-          Operation *next = lookupLexicalOwner(ancestorParent);
-          if (!next) {
-            ancestor->emitOpError(
-                "lexical ancestor was not preserved for serialization");
-            return {};
-          }
-          ancestor = next;
-        }
-      }
-    }
-
-    for (auto [index, entry] : llvm::enumerate(statements)) {
-      auto statement = entry.declaration;
-      uint32_t kind = statement.getVpiKind();
-      if (!vpiObjectSetContains(VPIObjectSetID::AssertionTargetObjects, kind))
-        continue;
-      ImageObjectRef target{TableKind::Statement, static_cast<uint32_t>(index),
-                            kind};
-      rootAssertions.emplace_back(statement, target);
-      uint32_t scope = scopeIndices.lookup(statement.getScopeId());
-      ImageObjectRef instance{TableKind::Scope, scope,
-                              sim::vpiKindForScope(scopes[scope])};
-      if (auto ownerSymbol = sim::get<sim::metadata::VpiAnchor>(statement)) {
-        Operation *owner = lookupLexicalOwner(ownerSymbol);
-        if (!owner) {
-          statement.emitOpError("assertion lexical owner was not serialized");
-          return {};
-        }
-        ImageObjectRef lexical = lexicalOwnerRef(owner);
-        if (lexical.vpiKind == uint32_t(VPIObjectKind::Package)) {
-          instance = lexical;
-          // Packages and compilation units share the same physical root.
-          // Keep a reverse edge only where the statement's scope cannot
-          // identify the package instance.
-          if (statement.getScopeId() == root.getId() &&
-              !explicitStatementInstances.contains(statement.getId()) &&
-              failed(addRelation(statement, target.table, target.index, kind,
-                                 instanceSelector, VPITraversalMode::Handle,
-                                 instance.table, instance.index,
-                                 instance.vpiKind)))
-            return {};
-        } else if (failed(addRelation(
-                       statement, lexical.table, lexical.index, lexical.vpiKind,
-                       assertionSelector, VPITraversalMode::Iterate,
-                       target.table, target.index, kind,
-                       lexicalOrdinals[{owner, assertionSelector}]++))) {
-          return {};
-        }
-      }
-      if (failed(addAutomaticRelation(
-              instance.table, instance.index, instance.vpiKind, target.table,
-              target.index, kind, VPIAutomaticRelation::DirectChild,
-              assertionSelector)))
-        return {};
-    }
-    // IEEE 1800-2023 39.3.1. The design-wide inventory refers to the same
-    // records as instance and statement traversal. Packed index order makes
-    // duplicate targets detectable in one pass with no extra memory.
-    llvm::sort(rootAssertions, [](const auto &left, const auto &right) {
-      return std::tie(left.second.table, left.second.index) <
-             std::tie(right.second.table, right.second.index);
-    });
-    for (auto [ordinal, entry] : llvm::enumerate(rootAssertions)) {
-      const auto &[declaration, target] = entry;
-      if (failed(addRelation(
-              declaration, TableKind::Scope, scopeIndices.lookup(root.getId()),
-              0, assertionSelector, VPITraversalMode::Iterate, target.table,
-              target.index, target.vpiKind, static_cast<uint32_t>(ordinal))))
-        return {};
-    }
-
-    llvm::sort(typespecs, [](sim::SimVPITypespecDeclOp left,
-                             sim::SimVPITypespecDeclOp right) {
-      return left.getId() < right.getId();
-    });
-    DenseMap<Operation *, uint32_t> typedefOrdinals, interfaceTypespecOrdinals;
-
-    llvm::sort(nettypes, [](sim::SimVPINettypeDeclOp left,
-                            sim::SimVPINettypeDeclOp right) {
-      return left.getId() < right.getId();
-    });
-    DenseMap<Operation *, uint32_t> nettypeOrdinals;
-    for (sim::SimVPINettypeDeclOp nettype : nettypes) {
-      Operation *owner = lookupLexicalOwner(nettype.getOwnerAttr());
-      if (!owner) {
-        nettype.emitOpError("VPI nettype owner was not preserved");
-        return {};
-      }
-      ImageObjectRef ownerRef = lexicalOwnerRef(owner);
-      ImageObjectRef nettypeRef = nettypeRefs.lookup(nettype);
-      if (failed(addRelation(
-              owner, ownerRef.table, ownerRef.index, ownerRef.vpiKind,
-              static_cast<uint32_t>(VPIRelationKind::NetTypedefRel),
-              VPITraversalMode::Iterate, nettypeRef.table, nettypeRef.index,
-              nettypeRef.vpiKind, nettypeOrdinals[owner]++)))
-        return {};
-      // Named packages and compilation units share the physical design root.
-      // Only those owners need an explicit reverse relation.
-      if (ownerRef.vpiKind == uint32_t(VPIObjectKind::Package) &&
-          failed(addRelation(
-              nettype, nettypeRef.table, nettypeRef.index, nettypeRef.vpiKind,
-              uint32_t(VPIRelationKind::InstanceRel), VPITraversalMode::Handle,
-              ownerRef.table, ownerRef.index, ownerRef.vpiKind)))
-        return {};
-      if (FlatSymbolRefAttr alias = nettype.getDirectAliasAttr()) {
-        auto target = nettypesBySymbol.find(alias.getValue());
-        if (target == nettypesBySymbol.end()) {
-          nettype.emitOpError("VPI direct nettype alias was not serialized");
-          return {};
-        }
-        ImageObjectRef targetRef = nettypeRefs.lookup(target->second);
-        if (failed(addRelation(
-                nettype, nettypeRef.table, nettypeRef.index, nettypeRef.vpiKind,
-                static_cast<uint32_t>(VPIRelationKind::NetTypedefAliasRel),
-                VPITraversalMode::Handle, targetRef.table, targetRef.index,
-                targetRef.vpiKind)))
-          return {};
-      }
-      if (FlatSymbolRefAttr resolver = nettype.getResolutionFunctionAttr()) {
-        auto target = anchorsBySymbol.find(resolver.getValue());
-        if (target == anchorsBySymbol.end()) {
-          nettype.emitOpError("VPI nettype resolver was not serialized");
-          return {};
-        }
-        ImageObjectRef targetRef = anchorRefs.lookup(target->second);
-        if (failed(addRelation(nettype, nettypeRef.table, nettypeRef.index,
-                               nettypeRef.vpiKind,
-                               static_cast<uint32_t>(VPIRelationKind::WithRel),
-                               VPITraversalMode::Handle, targetRef.table,
-                               targetRef.index, targetRef.vpiKind)))
-          return {};
-      }
-    }
-
-    DenseMap<Operation *, uint32_t> classSpecializationOrdinals;
-    DenseMap<Operation *, sim::SimVPITypespecDeclOp> enumAliasTargets;
-    for (sim::SimVPITypespecDeclOp typespec : typespecs) {
-      Operation *owner = nullptr;
-      ImageObjectRef ownerRef;
-      if (auto statementID = typespec.getStatementScopeId()) {
-        auto found = statementIndices.find(*statementID);
-        if (found != statementIndices.end()) {
-          auto statement = statements[found->second].declaration;
-          owner = statement;
-          ownerRef = {TableKind::Statement, found->second,
-                      statement.getVpiKind()};
-        }
-      } else {
-        owner = lookupLexicalOwner(typespec.getOwnerAttr());
-        if (owner)
-          ownerRef = lexicalOwnerRef(owner);
-      }
-      if (!owner) {
-        typespec.emitOpError("VPI typespec owner was not preserved");
-        return {};
-      }
-      ImageObjectRef typespecRef = typespecRefs.lookup(typespec);
-      if (typespec.getOrigin() == sim::VPITypespecOrigin::ClassSpecialization) {
-        uint32_t ordinal = classSpecializationOrdinals[owner]++;
-        if (failed(addRelation(
-                typespec, ownerRef.table, ownerRef.index, ownerRef.vpiKind,
-                static_cast<uint32_t>(VPIObjectKind::ClassTypespec),
-                VPITraversalMode::Iterate, typespecRef.table, typespecRef.index,
-                typespecRef.vpiKind, ordinal)) ||
-            failed(addRelation(typespec, typespecRef.table, typespecRef.index,
-                               typespecRef.vpiKind,
-                               static_cast<uint32_t>(VPIObjectKind::ClassDefn),
-                               VPITraversalMode::Handle, ownerRef.table,
-                               ownerRef.index, ownerRef.vpiKind)) ||
-            failed(addRelation(typespec, typespecRef.table, typespecRef.index,
-                               typespecRef.vpiKind,
-                               static_cast<uint32_t>(VPIRelationKind::ScopeRel),
-                               VPITraversalMode::Handle, ownerRef.table,
-                               ownerRef.index, ownerRef.vpiKind)))
-          return {};
-      } else if (typespec.getOrigin() == sim::VPITypespecOrigin::Typedef) {
-        uint32_t ordinal = typedefOrdinals[owner]++;
-        if (failed(addRelation(
-                owner, ownerRef.table, ownerRef.index, ownerRef.vpiKind,
-                static_cast<uint32_t>(VPIRelationKind::TypedefRel),
-                VPITraversalMode::Iterate, typespecRef.table, typespecRef.index,
-                typespecRef.vpiKind, ordinal)))
-          return {};
-      } else if (typespec.getOrigin() == sim::VPITypespecOrigin::Interface) {
-        if (failed(addRelation(
-                owner, ownerRef.table, ownerRef.index, ownerRef.vpiKind,
-                static_cast<uint32_t>(VPIObjectKind::Typespec),
-                VPITraversalMode::Iterate, typespecRef.table, typespecRef.index,
-                typespecRef.vpiKind, interfaceTypespecOrdinals[owner]++)))
-          return {};
-      }
-
-      if (const VPITraversalDescriptor *instanceEdge = findVPITraversal(
-              typespecRef.vpiKind,
-              static_cast<uint32_t>(VPIRelationKind::InstanceRel),
-              VPITraversalMode::Handle);
-          instanceEdge &&
-          vpiObjectSetContains(instanceEdge->targets, ownerRef.vpiKind) &&
-          failed(
-              addRelation(typespec, typespecRef.table, typespecRef.index,
-                          typespecRef.vpiKind,
-                          static_cast<uint32_t>(VPIRelationKind::InstanceRel),
-                          VPITraversalMode::Handle, ownerRef.table,
-                          ownerRef.index, ownerRef.vpiKind)))
-        return {};
-
-      ArrayAttr aliases = typespec.getTargetType().getTypedefAliases();
-      if (!aliases || aliases.empty())
-        continue;
-      size_t aliasIndex = 0;
-      auto firstAlias = cast<SymbolRefAttr>(aliases[0]);
-      if (firstAlias.getRootReference() == typespec.getSymNameAttr())
-        aliasIndex = 1;
-      if (aliasIndex == aliases.size())
-        continue;
-      auto alias = cast<SymbolRefAttr>(aliases[aliasIndex]);
-      auto target = typespecsBySymbol.find(alias.getRootReference().getValue());
-      if (target == typespecsBySymbol.end()) {
-        typespec.emitOpError("VPI typedef alias target was not preserved");
-        return {};
-      }
-      ImageObjectRef targetRef = typespecRefs.lookup(target->second);
-      if (typespecRef.vpiKind == uint32_t(VPIObjectKind::EnumTypespec))
-        enumAliasTargets[typespec] = target->second;
-      if (failed(addRelation(
-              typespec, typespecRef.table, typespecRef.index,
-              typespecRef.vpiKind,
-              static_cast<uint32_t>(VPIRelationKind::TypedefAliasRel),
-              VPITraversalMode::Handle, targetRef.table, targetRef.index,
-              targetRef.vpiKind)))
-        return {};
-    }
-
-    auto sourceSymbolRef = [&](FlatSymbolRefAttr symbol) -> ImageObjectRef {
-      if (auto source = sourceInheritanceBySymbol.lookup(symbol.getValue()))
-        return sourceInheritanceRefs.lookup(source);
-      if (auto anchor = anchorsBySymbol.lookup(symbol.getValue()))
-        return anchorRefs.lookup(anchor);
-      if (auto typespec = typespecsBySymbol.lookup(symbol.getValue()))
-        return typespecRefs.lookup(typespec);
-      if (auto alias = unresolvedAliasesBySymbol.lookup(symbol.getValue()))
-        return unresolvedAliasRefs.lookup(alias);
-      llvm_unreachable(
-          "verified source inheritance reference was not serialized");
-    };
-    auto inheritanceRelation = [&](Operation *declaration, ImageObjectRef from,
-                                   uint32_t selector, VPITraversalMode mode,
-                                   ImageObjectRef to, uint32_t ordinal = 0) {
-      return addRelation(declaration, from.table, from.index, from.vpiKind,
-                         selector, mode, to.table, to.index, to.vpiKind,
-                         ordinal);
-    };
-    llvm::DenseMap<Attribute, sim::SimVPIClassExtendsDeclOp>
-        sourceExtendsByOwner;
-    for (Operation *declaration : sourceInheritance)
-      if (auto clause = dyn_cast<sim::SimVPIClassExtendsDeclOp>(declaration))
-        sourceExtendsByOwner[clause.getOwnerAttr()] = clause;
-    auto originalHandleTarget = [&](FlatSymbolRefAttr source,
-                                    uint32_t selector) {
-      for (auto relation : generalRelationDeclarations)
-        if (relation.getSource().getKind() == sim::VPIObjectRefKind::Symbol &&
-            relation.getSource().getSymbol() == source &&
-            relation.getSelector() == selector &&
-            relation.getMode() == sim::VPIRelationMode::Handle &&
-            relation.getTarget().getKind() == sim::VPIObjectRefKind::Symbol)
-          return relation.getTarget().getSymbol();
-      return FlatSymbolRefAttr{};
-    };
-    for (Operation *declaration : sourceInheritance) {
-      ImageObjectRef self = sourceInheritanceRefs.lookup(declaration);
-      if (auto type =
-              dyn_cast<sim::SimVPILexicalClassTypespecDeclOp>(declaration)) {
-        if (failed(inheritanceRelation(
-                type, self, static_cast<uint32_t>(VPIObjectKind::ClassDefn),
-                VPITraversalMode::Handle,
-                sourceSymbolRef(type.getDefinitionAttr()))) ||
-            failed(inheritanceRelation(
-                type, self, static_cast<uint32_t>(VPIRelationKind::ScopeRel),
-                VPITraversalMode::Handle,
-                sourceSymbolRef(type.getOwnerAttr()))))
-          return {};
-        uint32_t parameterOrdinal = 0;
-        for (auto parameter : anchors) {
-          if (parameter.getParentAttr() != type.getDefinitionAttr() ||
-              !vpiObjectSetContains(VPIObjectSetID::ParameterIterationObjects,
-                                    parameter.getVpiKind()))
-            continue;
-          if (failed(inheritanceRelation(
-                  type, self, static_cast<uint32_t>(VPIObjectKind::Parameter),
-                  VPITraversalMode::Iterate, anchorRefs.lookup(parameter),
-                  parameterOrdinal++)))
-            return {};
-        }
-        FlatSymbolRefAttr inheritedType;
-        if (auto base = sourceExtendsByOwner.lookup(type.getDefinitionAttr()))
-          inheritedType = base.getBaseTypespecAttr();
-        else if (auto clause = originalHandleTarget(
-                     type.getDefinitionAttr(),
-                     static_cast<uint32_t>(VPIRelationKind::ExtendsRel)))
-          inheritedType = originalHandleTarget(
-              clause, static_cast<uint32_t>(VPIObjectKind::ClassTypespec));
-        if (inheritedType &&
-            failed(inheritanceRelation(
-                type, self, static_cast<uint32_t>(VPIRelationKind::ExtendsRel),
-                VPITraversalMode::Handle, sourceSymbolRef(inheritedType))))
-          return {};
-      } else if (auto clause =
-                     dyn_cast<sim::SimVPIClassExtendsDeclOp>(declaration)) {
-        auto owner = sourceSymbolRef(clause.getOwnerAttr());
-        if (failed(inheritanceRelation(
-                clause, owner,
-                static_cast<uint32_t>(VPIRelationKind::ExtendsRel),
-                VPITraversalMode::Handle, self)) ||
-            failed(inheritanceRelation(
-                clause, self, static_cast<uint32_t>(VPIObjectKind::ClassDefn),
-                VPITraversalMode::Handle, owner)))
-          return {};
-        if (auto base = clause.getBaseTypespecAttr())
-          if (failed(inheritanceRelation(
-                  clause, self,
-                  static_cast<uint32_t>(VPIObjectKind::ClassTypespec),
-                  VPITraversalMode::Handle, sourceSymbolRef(base))))
-            return {};
-      } else if (auto assignment =
-                     dyn_cast<sim::SimVPIClassParameterAssignDeclOp>(
-                         declaration)) {
-        auto parameter = sourceSymbolRef(assignment.getParameterAttr());
-        if (failed(inheritanceRelation(
-                assignment, sourceSymbolRef(assignment.getOwnerAttr()),
-                static_cast<uint32_t>(VPIObjectKind::ParamAssign),
-                VPITraversalMode::Iterate, self, assignment.getOrdinal())) ||
-            failed(inheritanceRelation(
-                assignment, self,
-                static_cast<uint32_t>(VPIRelationKind::LhsRel),
-                VPITraversalMode::Handle, parameter)) ||
-            failed(inheritanceRelation(
-                assignment, self,
-                static_cast<uint32_t>(VPIRelationKind::ScopeRel),
-                VPITraversalMode::Handle,
-                sourceSymbolRef(assignment.getOwnerAttr()))))
-          return {};
-        if (auto rhs = assignment.getRhsAttr()) {
-          if (failed(inheritanceRelation(
-                  assignment, self,
-                  static_cast<uint32_t>(VPIRelationKind::RhsRel),
-                  VPITraversalMode::Handle, sourceSymbolRef(rhs))))
-            return {};
-        }
-        if (assignment.getRhsAttr() || assignment.getUnavailableRhsAttr())
-          continue;
-        for (auto relation : generalRelationDeclarations)
-          if (relation.getSource().getKind() == sim::VPIObjectRefKind::Symbol &&
-              relation.getSource().getSymbol() ==
-                  assignment.getParameterAttr() &&
-              relation.getSelector() ==
-                  static_cast<uint32_t>(VPIRelationKind::ExprRel) &&
-              relation.getMode() == sim::VPIRelationMode::Handle) {
-            if (relation.getTarget().getKind() !=
-                sim::VPIObjectRefKind::Symbol) {
-              assignment.emitOpError(
-                  "original parameter default must preserve symbolic identity");
-              return {};
-            }
-            if (failed(inheritanceRelation(
-                    assignment, self,
-                    static_cast<uint32_t>(VPIRelationKind::RhsRel),
-                    VPITraversalMode::Handle,
-                    sourceSymbolRef(relation.getTarget().getSymbol()))))
-              return {};
-          }
-      }
-    }
-
-    llvm::sort(unresolvedAliases, [](auto left, auto right) {
-      return left.getId() < right.getId();
-    });
-    for (auto alias : unresolvedAliases) {
-      Operation *owner = lookupLexicalOwner(alias.getOwnerAttr());
-      ImageObjectRef ownerRef = lexicalOwnerRef(owner);
-      ImageObjectRef aliasRef = unresolvedAliasRefs.lookup(alias);
-      ImageObjectRef targetRef{};
-      if (auto target = unresolvedAliasesBySymbol.lookup(alias.getTarget()))
-        targetRef = unresolvedAliasRefs.lookup(target);
-      else
-        targetRef =
-            anchorRefs.lookup(anchorsBySymbol.lookup(alias.getTarget()));
-      if (failed(addRelation(
-              alias, ownerRef.table, ownerRef.index, ownerRef.vpiKind,
-              static_cast<uint32_t>(VPIRelationKind::TypedefRel),
-              VPITraversalMode::Iterate, aliasRef.table, aliasRef.index,
-              aliasRef.vpiKind, typedefOrdinals[owner]++)) ||
-          failed(addRelation(
-              alias, aliasRef.table, aliasRef.index, aliasRef.vpiKind,
-              static_cast<uint32_t>(VPIRelationKind::TypedefAliasRel),
-              VPITraversalMode::Handle, targetRef.table, targetRef.index,
-              targetRef.vpiKind)) ||
-          failed(addRelation(alias, aliasRef.table, aliasRef.index,
-                             aliasRef.vpiKind,
-                             static_cast<uint32_t>(VPIRelationKind::ScopeRel),
-                             VPITraversalMode::Handle, ownerRef.table,
-                             ownerRef.index, ownerRef.vpiKind)))
-        return {};
-    }
-
-    llvm::sort(enumConstants, [](sim::SimVPIEnumConstDeclOp left,
-                                 sim::SimVPIEnumConstDeclOp right) {
-      return std::tuple(left.getEnumTypespecAttr().getValue(),
-                        left.getOrdinal(), left.getId()) <
-             std::tuple(right.getEnumTypespecAttr().getValue(),
-                        right.getOrdinal(), right.getId());
-    });
-    DenseMap<Operation *, SmallVector<sim::SimVPIEnumConstDeclOp>>
-        membersByEnum;
-    auto addEnumMember = [&](sim::SimVPITypespecDeclOp owner,
-                             sim::SimVPIEnumConstDeclOp member) {
-      ImageObjectRef ownerRef = typespecRefs.lookup(owner);
-      uint32_t targetIndex = objectIndices.lookup(member);
-      return addRelation(owner, ownerRef.table, ownerRef.index,
-                         ownerRef.vpiKind, uint32_t(VPIObjectKind::EnumConst),
-                         VPITraversalMode::Iterate, TableKind::Object,
-                         targetIndex, objects[targetIndex].vpiKind,
-                         member.getOrdinal());
-    };
-    for (sim::SimVPIEnumConstDeclOp enumConstant : enumConstants) {
-      auto owner =
-          typespecsBySymbol.find(enumConstant.getEnumTypespecAttr().getValue());
-      ImageObjectRef ownerRef = typespecRefs.lookup(owner->second);
-      uint32_t targetIndex = objectIndices.lookup(enumConstant);
-      uint32_t targetKind = objects[targetIndex].vpiKind;
-      membersByEnum[owner->second].push_back(enumConstant);
-      if (failed(addEnumMember(owner->second, enumConstant)) ||
-          failed(addRelation(enumConstant, TableKind::Object, targetIndex,
-                             targetKind,
-                             static_cast<uint32_t>(VPIObjectKind::EnumTypespec),
-                             VPITraversalMode::Handle, ownerRef.table,
-                             ownerRef.index, ownerRef.vpiKind)))
-        return {};
-    }
-    // The alias retains its declaration identity. Its enumerators are the
-    // same objects as those of the aliased type (LRM lines 67945–67950 and
-    // 67998–68009).
-    for (auto owner : typespecs) {
-      auto target = enumAliasTargets.lookup(owner);
-      if (!target)
-        continue;
-      llvm::SmallDenseSet<Operation *, 4> visited{owner};
-      while (!membersByEnum.contains(target)) {
-        if (!visited.insert(target).second) {
-          owner.emitOpError("cyclic enum typedef alias");
-          return {};
-        }
-        auto next = enumAliasTargets.find(target);
-        if (next == enumAliasTargets.end())
-          break;
-        target = next->second;
-      }
-      auto members = membersByEnum.find(target);
-      if (members == membersByEnum.end())
-        continue;
-      for (auto member : members->second)
-        if (failed(addEnumMember(owner, member)))
-          return {};
-    }
-
-    auto addDeclaredTypespec = [&](Operation *identity,
-                                   ImageObjectRef source) -> LogicalResult {
-      sim::VPITypeSemanticsAttr semantic;
-      if (auto storage = dyn_cast_if_present<sim::SimStorageDeclOp>(identity))
-        semantic = storage.getVpiTypeAttr();
-      else if (auto net = dyn_cast_if_present<sim::SimNetDeclOp>(identity))
-        semantic = net.getVpiTypeAttr();
-      else if (auto netIdentity =
-                   dyn_cast_if_present<sim::SimVPINetIdentityDeclOp>(identity))
-        semantic = netIdentity.getVpiTypeAttr();
-      else if (auto port = dyn_cast_if_present<sim::SimPortDeclOp>(identity))
-        semantic = port.getVpiTypeAttr();
-      else if (auto nettype =
-                   dyn_cast_if_present<sim::SimVPINettypeDeclOp>(identity))
-        semantic = nettype.getTargetType();
-      else if (auto member =
-                   dyn_cast_if_present<sim::SimVPIClassMemberDeclOp>(identity))
-        semantic = member.getVpiType();
-      else if (auto local =
-                   dyn_cast_if_present<sim::SimVPILocalDeclOp>(identity))
-        semantic = local.getVpiType();
-      else if (auto anchor =
-                   dyn_cast_if_present<sim::SimVPIObjectAnchorOp>(identity))
-        semantic = anchor.getVpiTypeAttr();
-      if (!semantic)
-        semantic = eventArraySemantics.lookup(identity);
-      if (!semantic)
-        return success();
-      FlatSymbolRefAttr declaredNettype;
-      if (auto net = dyn_cast_if_present<sim::SimNetDeclOp>(identity))
-        declaredNettype = net.getNettypeAttr();
-      else if (auto netIdentity =
-                   dyn_cast_if_present<sim::SimVPINetIdentityDeclOp>(identity))
-        declaredNettype = netIdentity.getNettypeAttr();
-      if (declaredNettype) {
-        auto target = nettypesBySymbol.find(declaredNettype.getValue());
-        if (target == nettypesBySymbol.end()) {
-          return identity->emitError("VPI nettype target was not serialized");
-        }
-        ImageObjectRef targetRef = nettypeRefs.lookup(target->second);
-        if (failed(addRelation(identity, source.table, source.index,
-                               source.vpiKind,
-                               static_cast<uint32_t>(VPIObjectKind::Typespec),
-                               VPITraversalMode::Handle, targetRef.table,
-                               targetRef.index, targetRef.vpiKind)))
-          return failure();
-        return success();
-      }
-      SymbolRefAttr reference;
-      if (ArrayAttr aliases = semantic.getTypedefAliases();
-          aliases && !aliases.empty())
-        reference = cast<SymbolRefAttr>(aliases[0]);
-      else if (semantic.getKind() == sim::VPITypeKind::VirtualInterface)
-        reference = semantic.getSymbol();
-      sim::SimVPITypespecDeclOp targetTypespec;
-      if (reference) {
-        auto target =
-            typespecsBySymbol.find(reference.getRootReference().getValue());
-        if (target == typespecsBySymbol.end()) {
-          return identity->emitError("VPI typespec target was not preserved");
-        }
-        targetTypespec = target->second;
-      } else if (semantic.getKind() == sim::VPITypeKind::Enum) {
-        auto sourceTypeIdentity =
-            sim::get<sim::metadata::VpiSourceTypeIdentity>(identity);
-        if (!sourceTypeIdentity) {
-          return identity->emitError(
-              "anonymous enum VPI value has no source type identity");
-        }
-        targetTypespec = anonymousTypespecsByIdentity.lookup(
-            sourceTypeIdentity.getValue().getZExtValue());
-        if (!targetTypespec) {
-          return identity->emitError(
-              "anonymous enum VPI value has no matching typespec identity");
-        }
-      }
-      if (!targetTypespec)
-        return success();
-      ImageObjectRef targetRef = typespecRefs.lookup(targetTypespec);
-      return addRelation(identity, source.table, source.index, source.vpiKind,
-                         static_cast<uint32_t>(VPIObjectKind::Typespec),
-                         VPITraversalMode::Handle, targetRef.table,
-                         targetRef.index, targetRef.vpiKind);
-    };
-    for (auto [index, object] : llvm::enumerate(objects))
-      if (failed(addDeclaredTypespec(
-              object.identity, {TableKind::Object, static_cast<uint32_t>(index),
-                                object.vpiKind})))
-        return {};
-    for (auto [index, object] : llvm::enumerate(staticObjects))
-      if (failed(addDeclaredTypespec(
-              object.identity, {TableKind::StaticObject,
-                                static_cast<uint32_t>(index), object.vpiKind})))
-        return {};
-  }
-
-  auto memberOwnerRef = [&](FlatSymbolRefAttr owner) -> ImageObjectRef {
-    if (auto found = anchorsBySymbol.find(owner.getValue());
-        found != anchorsBySymbol.end())
-      return anchorRefs.lookup(found->second);
-    return typespecRefs.lookup(typespecsBySymbol.lookup(owner.getValue()));
-  };
-  auto appendMemberBinding =
-      [&](Operation *operation, ImageObjectRef member, ImageObjectRef owner,
-          FlatSymbolRefAttr classSymbol, bool isStatic, bool isMethod,
-          uint64_t byteOffset, uint64_t eventID,
-          std::optional<uint64_t> storageID, StringRef name) -> LogicalResult {
-    auto declaration =
-        classMemberSymbols.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-            operation, classSymbol);
-    ClassMemberBindingRecord binding{};
-    binding.storage = UINT32_MAX;
-    binding.byteOffset = byteOffset;
-    binding.eventID = eventID;
-    binding.name = name.str();
-    binding.flags = static_cast<uint32_t>(isStatic) |
-                    (static_cast<uint32_t>(isMethod) << 1);
-    if (!declaration ||
-        !tryPackTableIndex(member.table, member.index, binding.member) ||
-        !tryPackTableIndex(owner.table, owner.index, binding.owner))
-      return operation->emitError("class member identity was not serialized");
-    binding.classID = declaration.getId();
-    if (storageID) {
-      auto storage = storageRefs.find(*storageID);
-      if (storage == storageRefs.end() ||
-          !tryPackTableIndex(storage->second.table, storage->second.index,
-                             binding.storage))
-        return operation->emitError(
-            "static class member storage was not serialized");
-    }
-    classMemberBindings.push_back(binding);
-    return success();
-  };
-  llvm::sort(classMembers, [&](auto left, auto right) {
-    auto ordinal = [&](auto member) -> uint64_t {
-      auto field = classMemberFields.lookup(member);
-      return field ? field.getOrdinal() : member.getId();
-    };
-    return std::make_tuple(left.getOwner(), ordinal(left), left.getId()) <
-           std::make_tuple(right.getOwner(), ordinal(right), right.getId());
-  });
-  DenseMap<std::pair<uint32_t, uint32_t>, uint32_t> memberOrdinals;
-  for (sim::SimVPIClassMemberDeclOp member : classMembers) {
-    auto field = classMemberFields.lookup(member);
-    ImageObjectRef source = memberOwnerRef(member.getOwnerAttr());
-    ImageObjectRef target = classMemberRefs.lookup(member);
-    uint32_t packedOwner = 0;
-    if (!tryPackTableIndex(source.table, source.index, packedOwner))
-      return {};
-    if (field && !field.getIsStatic() && !field.getOffset()) {
-      member.emitOpError("class field layout was not materialized");
-      return {};
-    }
-    if (field &&
-        failed(appendMemberBinding(
-            member, target, source, field.getOwnerAttr(), field.getIsStatic(),
-            false, field.getOffset().value_or(UINT64_MAX),
-            member.getStaticEvent().value_or(UINT64_MAX),
-            member.getStaticStorage(), member.getDebugName())))
-      return {};
-    if (failed(addAutomaticRelation(source.table, source.index, source.vpiKind,
-                                    target.table, target.index, target.vpiKind,
-                                    VPIAutomaticRelation::DirectChild)))
-      return {};
-    for (uint32_t selector :
-         {static_cast<uint32_t>(VPIRelationKind::VariablesRel),
-          static_cast<uint32_t>(VPIObjectKind::RegArray),
-          static_cast<uint32_t>(VPIObjectKind::Memory),
-          static_cast<uint32_t>(VPIObjectKind::NamedEvent),
-          static_cast<uint32_t>(VPIObjectKind::NamedEventArray),
-          static_cast<uint32_t>(VPIObjectKind::VirtualInterfaceVar)}) {
-      auto *edge =
-          findVPITraversal(source.vpiKind, selector, VPITraversalMode::Iterate);
-      if (!edge || !vpiObjectSetContains(edge->targets, target.vpiKind))
-        continue;
-      if (edge->automaticRelation == VPIAutomaticRelation::DirectChild)
-        continue;
-      if (failed(addRelation(member, source.table, source.index, source.vpiKind,
-                             selector, VPITraversalMode::Iterate, target.table,
-                             target.index, target.vpiKind,
-                             memberOrdinals[{packedOwner, selector}]++)))
-        return {};
-    }
-    const auto *scopeEdge = findVPITraversal(
-        target.vpiKind, static_cast<uint32_t>(VPIRelationKind::ScopeRel),
-        VPITraversalMode::Handle);
-    if (scopeEdge && vpiObjectSetContains(scopeEdge->targets, source.vpiKind) &&
-        failed(addRelation(member, target.table, target.index, target.vpiKind,
-                           static_cast<uint32_t>(VPIRelationKind::ScopeRel),
-                           VPITraversalMode::Handle, source.table, source.index,
-                           source.vpiKind)))
-      return {};
-  }
-  for (sim::SimVPIObjectAnchorOp anchor : anchors) {
-    if (!anchor.getClassMethodAttr())
-      continue;
-    auto method =
-        classMemberSymbols.lookupNearestSymbolFrom<sim::SimClassMethodDeclOp>(
-            anchor, anchor.getClassMethodAttr());
-    if (!method || !anchor.getParentAttr() ||
-        failed(appendMemberBinding(anchor, anchorRefs.lookup(anchor),
-                                   memberOwnerRef(anchor.getParentAttr()),
-                                   method.getOwnerAttr(), method.getIsStatic(),
-                                   true, UINT64_MAX, UINT64_MAX, std::nullopt,
-                                   anchor.getDebugName())))
-      return {};
-  }
-  llvm::sort(classMemberBindings, [](const auto &left, const auto &right) {
-    return left.member < right.member;
-  });
-
-  if (!classCallDispatchDeclarations.empty()) {
-    // Preserve authoritative direct declarations as well as the resolved pairs.
-    // The reader recomputes effective dispatch, including pure overrides and
-    // interface lowest-slot selection, instead of trusting a target whitelist.
-    analysis::ClassDispatchAnalysis dispatchAnalysis(design);
-    SymbolTableCollection symbols;
-    DenseMap<uint32_t, uint64_t> reflectedMethodOwners;
-    for (const auto &member : classMemberBindings)
-      if ((member.flags & 2) &&
-          unpackTableIndexKind(member.member) == TableKind::Object)
-        reflectedMethodOwners.try_emplace(unpackTableIndex(member.member),
-                                          member.classID);
-    auto reflectedCodeUnit =
-        [&](sim::SimClassMethodDeclOp method) -> std::optional<uint32_t> {
-      auto implementation = method.getImplementationAttr();
-      if (!implementation)
-        return std::nullopt;
-      auto function = symbols.lookupNearestSymbolFrom<sim::SimFuncOp>(
-          method, implementation);
-      if (!function || !function.getCodeUnitId())
-        return std::nullopt;
-      auto unit = codeUnitObjectIndices.find(*function.getCodeUnitId());
-      if (unit == codeUnitObjectIndices.end())
-        return std::nullopt;
-      auto owner = reflectedMethodOwners.find(unit->second);
-      if (owner == reflectedMethodOwners.end() ||
-          owner->second != dispatchAnalysis.lookup(method.getOwner()).getId())
-        return std::nullopt;
-      return unit->second;
-    };
-    for (sim::SimClassDeclOp declaration : dispatchAnalysis.getClasses()) {
-      const uint64_t classID = declaration.getId();
-      uint32_t flags = (declaration.getIsInterface() ? 1u : 0u) |
-                       (declaration.getIsAbstract() ? 2u : 0u);
-      classDispatchParentBindings.push_back({classID, 0, 0, flags});
-      if (auto base = declaration.getBase())
-        classDispatchParentBindings.push_back(
-            {classID, dispatchAnalysis.lookup(*base).getId(), 1, 0});
-      if (ArrayAttr interfaces = declaration.getInterfacesAttr())
-        for (Attribute attribute : interfaces) {
-          auto reference = cast<FlatSymbolRefAttr>(attribute);
-          classDispatchParentBindings.push_back(
-              {classID, dispatchAnalysis.lookup(reference.getValue()).getId(),
-               2, 0});
-        }
-    }
-    for (auto method :
-         design.getBody().front().getOps<sim::SimClassMethodDeclOp>()) {
-      if (!method.getIsVirtual())
-        continue;
-      uint32_t codeUnitIndex = UINT32_MAX;
-      uint32_t flags =
-          (method.getIsTask() ? 1u : 0u) | (method.getIsPure() ? 2u : 0u);
-      if (auto index = reflectedCodeUnit(method))
-        codeUnitIndex = *index;
-      if (codeUnitIndex == UINT32_MAX)
-        flags |= 4;
-      classDispatchMethodBindings.push_back(
-          {dispatchAnalysis.lookup(method.getOwner()).getId(),
-           *method.getSlot(), *method.getSignatureId(), codeUnitIndex, flags});
-    }
-    for (auto dispatch : classCallDispatchDeclarations) {
-      auto call = symbols.lookupNearestSymbolFrom<sim::SimVPICallDeclOp>(
-          dispatch, dispatch.getCallAttr());
-      auto method = symbols.lookupNearestSymbolFrom<sim::SimClassMethodDeclOp>(
-          dispatch, dispatch.getMethodAttr());
-      auto receiver = dispatchAnalysis.lookup(
-          cast<sim::ClassHandleType>(dispatch.getReceiverType()));
-      // A zero target is the contract header, including an empty pure domain.
-      callDispatchBindings.push_back({call.getId(), 0, receiver.getId(),
-                                      *method.getSlot(),
-                                      *method.getSignatureId()});
-      for (auto implementation : dispatchAnalysis.compatibleImplementations(
-               receiver, *method.getSlot(), *method.getSignatureId(),
-               method.getIsTask())) {
-        auto index = reflectedCodeUnit(implementation);
-        if (!index)
-          continue;
-        callDispatchBindings.push_back({call.getId(), objects[*index].id,
-                                        receiver.getId(), *method.getSlot(),
-                                        *method.getSignatureId()});
-      }
-    }
-    llvm::sort(callDispatchBindings, [](const auto &left, const auto &right) {
-      return std::tie(left.callID, left.codeUnitID) <
-             std::tie(right.callID, right.codeUnitID);
-    });
-    llvm::sort(classDispatchMethodBindings,
-               [](const auto &left, const auto &right) {
-                 return std::tie(left.classID, left.slot, left.signatureID) <
-                        std::tie(right.classID, right.slot, right.signatureID);
-               });
-    llvm::sort(
-        classDispatchParentBindings, [](const auto &left, const auto &right) {
-          return std::tie(left.classID, left.kind, left.parentClassID) <
-                 std::tie(right.classID, right.kind, right.parentClassID);
-        });
-  }
-
-  if (!interfaceCallDeclarations.empty()) {
-    // Source-owned contracts have already proved the original callable ABI.
-    // Retain nominal membership and declaration-owned extern implementation
-    // identities so the reader can independently derive each call's targets.
-    SymbolTableCollection symbols;
-    DenseSet<Operation *> requiredMembers;
-    for (auto contract : interfaceCallDeclarations)
-      requiredMembers.insert(
-          symbols.lookupNearestSymbolFrom<sim::SimVPIInterfaceMemberDeclOp>(
-              contract, contract.getMemberAttr()));
-    struct MemberRecord {
-      sim::SimVPIInterfaceMemberDeclOp declaration;
-      uint32_t nominal;
-    };
-    SmallVector<MemberRecord> members;
-    DenseSet<uint32_t> nominalTypes;
-    auto nominalReference = [&](Operation *source, FlatSymbolRefAttr reference,
-                                uint32_t &packed) -> LogicalResult {
-      auto type = symbols.lookupNearestSymbolFrom<sim::SimVPITypespecDeclOp>(
-          source, reference);
-      auto found = typespecRefs.find(type);
-      if (found == typespecRefs.end() ||
-          !tryPackTableIndex(found->second.table, found->second.index, packed))
-        return source->emitOpError("interface nominal type was not serialized");
-      return success();
-    };
-    for (auto member :
-         design.getBody().front().getOps<sim::SimVPIInterfaceMemberDeclOp>()) {
-      if (!requiredMembers.contains(member))
-        continue;
-      uint32_t nominal;
-      if (failed(
-              nominalReference(member, member.getInterfaceTypeAttr(), nominal)))
-        return {};
-      members.push_back({member, nominal});
-      nominalTypes.insert(nominal);
-    }
-    llvm::sort(members, [](auto left, auto right) {
-      return std::make_pair(left.nominal, left.declaration.getName()) <
-             std::make_pair(right.nominal, right.declaration.getName());
-    });
-    DenseMap<std::pair<Attribute, Attribute>, uint32_t> signatureIDs;
-    auto internSignature = [&](TypeAttr type, DenseI32ArrayAttr directions) {
-      auto [entry, inserted] = signatureIDs.try_emplace(
-          std::make_pair(Attribute(type), Attribute(directions)),
-          static_cast<uint32_t>(signatureIDs.size()) + 1);
-      return entry->second;
-    };
-    DenseMap<Operation *, uint32_t> memberIndices;
-    for (auto [index, record] : llvm::enumerate(members)) {
-      auto member = record.declaration;
-      memberIndices[member] = static_cast<uint32_t>(index);
-      interfaceCallables.push_back(
-          {record.nominal, member.getName(),
-           static_cast<uint16_t>(member.getMemberKind() == sim::EntryKind::Task
-                                     ? VPIObjectKind::Task
-                                     : VPIObjectKind::Function),
-           static_cast<uint16_t>(member.getIsExtern()),
-           internSignature(member.getSignatureAttr(),
-                           member.getDirectionsAttr())});
-    }
-    for (auto instance : design.getBody()
-                             .front()
-                             .getOps<sim::SimVPIInterfaceInstanceBindingOp>()) {
-      uint32_t nominal;
-      if (failed(nominalReference(instance, instance.getInterfaceTypeAttr(),
-                                  nominal)))
-        return {};
-      if (!nominalTypes.contains(nominal))
-        continue;
-      auto scope = scopeIndices.find(instance.getScopeId());
-      if (scope == scopeIndices.end()) {
-        instance.emitOpError("interface instance scope was not serialized");
-        return {};
-      }
-      interfaceInstances.push_back({scope->second, nominal});
-    }
-    DenseSet<uint32_t> requiredSignatureUnits;
-    for (auto callable :
-         design.getBody().front().getOps<sim::SimVPICallableDeclOp>()) {
-      if (!callable.getInterfaceMemberAttr())
-        continue;
-      auto member =
-          symbols.lookupNearestSymbolFrom<sim::SimVPIInterfaceMemberDeclOp>(
-              callable, callable.getInterfaceMemberAttr());
-      auto index = memberIndices.find(member);
-      if (index == memberIndices.end())
-        continue;
-      auto declaration = codeUnitObjectIndices.find(callable.getCodeUnitId());
-      // Ordinary extern calls execute the resolved provider directly. An extern
-      // fork/join executes its declared aggregation unit, including zero
-      // exports.
-      uint64_t implementationID = callable.getCodeUnitId();
-      if (auto exports = callable.getInterfaceExports();
-          exports && !callable.getIsForkJoin())
-        implementationID = exports->front();
-      auto implementation = codeUnitObjectIndices.find(implementationID);
-      if (declaration == codeUnitObjectIndices.end() ||
-          implementation == codeUnitObjectIndices.end()) {
-        callable.emitOpError("interface callable endpoint was not serialized");
-        return {};
-      }
-      uint32_t scope = scopeIndices.lookup(objects[declaration->second].scope);
-      interfaceCallableBindings.push_back(
-          {index->second, scope, declaration->second, implementation->second});
-      interfaceDeclarationIDs.insert(callable.getCodeUnitId());
-      requiredSignatureUnits.insert(declaration->second);
-      requiredSignatureUnits.insert(implementation->second);
-    }
-    // Source ABI facts are emitted from declarations, independently of the
-    // selected implementation rows. Omit facts with no dispatch endpoint.
-    for (auto callable :
-         design.getBody().front().getOps<sim::SimVPICallableDeclOp>()) {
-      auto unit = codeUnitObjectIndices.find(callable.getCodeUnitId());
-      if (unit == codeUnitObjectIndices.end() ||
-          !requiredSignatureUnits.contains(unit->second))
-        continue;
-      callableSignatureBindings.push_back(
-          {unit->second,
-           internSignature(callable.getSignatureAttr(),
-                           callable.getDirectionsAttr()),
-           (callable.getInterfaceExportsAttr() ? 1u : 0u) |
-               (callable.getIsForkJoin() ? 2u : 0u)});
-    }
-    llvm::sort(callableSignatureBindings,
-               [](const auto &left, const auto &right) {
-                 return left.unit < right.unit;
-               });
-    for (auto contract : interfaceCallDeclarations) {
-      auto call = symbols.lookupNearestSymbolFrom<sim::SimVPICallDeclOp>(
-          contract, contract.getCallAttr());
-      auto member =
-          symbols.lookupNearestSymbolFrom<sim::SimVPIInterfaceMemberDeclOp>(
-              contract, contract.getMemberAttr());
-      interfaceCallBindings.push_back(
-          {call.getId(), memberIndices.lookup(member), contract.getAccess()});
-    }
-    llvm::sort(interfaceInstances, [](const auto &left, const auto &right) {
-      return left.scope < right.scope;
-    });
-    llvm::sort(interfaceCallableBindings,
-               [](const auto &left, const auto &right) {
-                 return std::tie(left.member, left.scope) <
-                        std::tie(right.member, right.scope);
-               });
-    llvm::sort(interfaceCallBindings, [](const auto &left, const auto &right) {
-      return left.id < right.id;
-    });
-  }
-
-  for (sim::SimVPIStatementRelationDeclOp relation : relationDeclarations) {
-    TableKind sourceTable = TableKind::Scope;
-    uint32_t sourceIndex = 0;
-    switch (relation.getSourceKind()) {
-    case sim::VPIStatementSourceKind::Scope: {
-      auto source = scopeIndices.find(relation.getSourceId());
-      if (source == scopeIndices.end()) {
-        relation.emitOpError("relation source scope was not serialized");
-        return {};
-      }
-      sourceIndex = source->second;
-      break;
-    }
-    case sim::VPIStatementSourceKind::CodeUnit: {
-      sourceTable = TableKind::Object;
-      auto source = codeUnitObjectIndices.find(relation.getSourceId());
-      if (source == codeUnitObjectIndices.end()) {
-        relation.emitOpError("relation source code unit was not serialized");
-        return {};
-      }
-      sourceIndex = source->second;
-      break;
-    }
-    case sim::VPIStatementSourceKind::Statement: {
-      sourceTable = TableKind::Statement;
-      auto source = statementIndices.find(relation.getSourceId());
-      if (source == statementIndices.end()) {
-        relation.emitOpError("relation source statement was not serialized");
-        return {};
-      }
-      sourceIndex = source->second;
-      break;
-    }
-    case sim::VPIStatementSourceKind::Anchor: {
-      auto source = anchorsByInventoryId.find(relation.getSourceId());
-      if (source == anchorsByInventoryId.end()) {
-        relation.emitOpError("relation source VPI anchor was not serialized");
-        return {};
-      }
-      auto reference = anchorRefs.find(source->second);
-      if (reference == anchorRefs.end()) {
-        relation.emitOpError(
-            "relation source VPI anchor has no image object reference");
-        return {};
-      }
-      sourceTable = reference->second.table;
-      sourceIndex = reference->second.index;
-      break;
-    }
-    }
-    auto target = statementIndices.find(relation.getTargetStatementId());
-    if (target == statementIndices.end()) {
-      relation.emitOpError("relation target statement was not serialized");
-      return {};
-    }
-    uint32_t targetIndexAndTable = 0;
-    if (!tryPackTableIndex(TableKind::Statement, target->second,
-                           targetIndexAndTable)) {
-      relation.emitOpError("relation target table index cannot be packed");
-      return {};
-    }
-    for (uint32_t mode = 0; mode != 2; ++mode) {
-      if ((relation.getModeMask() & (uint32_t{1} << mode)) == 0)
-        continue;
-      bool iterate = mode != 0;
-      uint16_t sourceKindAndTable = 0;
-      if (!tryPackRelationSource(sourceTable, relation.getSourceVpiKind(),
-                                 iterate, sourceKindAndTable)) {
-        relation.emitOpError("relation source VPI kind cannot be packed");
-        return {};
-      }
-      if (relations.size() == UINT32_MAX) {
-        relation.emitOpError(
-            "reflection relation table exceeds 32-bit indices");
-        return {};
-      }
-      relations.push_back(
-          {sourceTable, sourceIndex, iterate, targetIndexAndTable,
-           static_cast<uint32_t>(relation.getOrdinal()),
-           static_cast<uint16_t>(relation.getSelector()), sourceKindAndTable});
-    }
-  }
-  DenseMap<uint64_t, ImageObjectRef> initializerScopes;
-  if (includeStatements) {
-    DenseMap<uint32_t, ImageObjectRef> sourceScopes;
-    for (const RelationRecord &relation : relations) {
-      if (relation.iterate ||
-          relation.selector != static_cast<uint32_t>(VPIRelationKind::ScopeRel))
-        continue;
-      uint32_t source = 0;
-      if (!tryPackTableIndex(relation.sourceTable, relation.sourceIndex,
-                             source))
-        return {};
-      auto table = unpackTableIndexKind(relation.targetIndexAndTable);
-      auto index = unpackTableIndex(relation.targetIndexAndTable);
-      uint32_t kind =
-          table == TableKind::Scope ? sim::vpiKindForScope(scopes[index])
-          : table == TableKind::Statement
-              ? statements[index].declaration.getVpiKind()
-          : table == TableKind::StaticObject ? staticObjects[index].vpiKind
-                                             : objects[index].vpiKind;
-      sourceScopes.try_emplace(source, ImageObjectRef{table, index, kind});
-    }
-    DenseMap<uint64_t, ImageObjectRef> initializerSources = storageRefs;
-    for (sim::SimVPIClassMemberDeclOp member : classMembers)
-      if (auto storage = member.getStaticStorage();
-          storage && typespecsBySymbol.contains(member.getOwner()))
-        initializerSources[*storage] = classMemberRefs.lookup(member);
-    for (auto [storage, anchor] : eventArrayStorage)
-      initializerSources[cast<sim::SimStorageDeclOp>(storage).getId()] =
-          anchorRefs.lookup(anchor);
-    for (auto binding :
-         design.getBody().front().getOps<sim::SimVPIInitializerBindingOp>()) {
-      auto source = initializerSources.find(binding.getStorageId());
-      uint32_t packed = 0;
-      if (source == initializerSources.end() ||
-          !tryPackTableIndex(source->second.table, source->second.index,
-                             packed) ||
-          !sourceScopes.contains(packed)) {
-        binding.emitOpError(
-            "initializer source variable or lexical scope was not serialized");
-        return {};
-      }
-      initializerBindings.push_back({binding.getCodeUnitId(), packed, 0});
-      initializerScopes.try_emplace(binding.getCodeUnitId(),
-                                    sourceScopes.lookup(packed));
-    }
-    llvm::sort(initializerBindings, [](auto left, auto right) {
-      return left.codeUnitID < right.codeUnitID;
-    });
-  }
-
-  for (auto [ordinal, call] : llvm::enumerate(callDeclarations)) {
-    const auto binding = callSiteBindings[ordinal];
-    TableKind sourceTable = unpackTableIndexKind(binding.object);
-    uint32_t sourceIndex = unpackTableIndex(binding.object);
-    const uint32_t callKind = call.getVpiKind();
-    // The nearest retained scope owns the occurrence; enclosing expressions
-    // and composite statements do not become false lexical scopes. A call in
-    // a statement has that statement's lexical owner, which is the gen scope
-    // of a generated process (IEEE 1800-2023 37.85). A call statement is its
-    // own statement record, so the two vpiScope relations must agree.
-    TableKind scopeTable = TableKind::Scope;
-    uint32_t scopeIndex = scopeIndices.lookup(call.getScopeId());
-    uint32_t scopeKind = sim::vpiKindForScope(scopes[scopeIndex]);
-    if (auto enclosing = call.getEnclosingStatementId()) {
-      uint32_t index = statementIndices.lookup(*enclosing);
-      auto statement = statements[index].declaration;
-      ImageObjectRef owner = statement.getIsScope()
-                                 ? ImageObjectRef{TableKind::Statement, index,
-                                                  statement.getVpiKind()}
-                                 : statementScopeRefs[index];
-      scopeTable = owner.table;
-      scopeIndex = owner.index;
-      scopeKind = owner.vpiKind;
-    } else {
-      auto source = codeUnitSourceRefs.find(call.getCodeUnitId());
-      ImageObjectRef ownerRef =
-          source != codeUnitSourceRefs.end()
-              ? source->second
-              : ImageObjectRef{TableKind::Object, binding.owner,
-                               objects[binding.owner].vpiKind};
-      const auto *owner = findVPIObjectKind(ownerRef.vpiKind);
-      if (owner && (owner->families & vpiFamilyMask(VPIObjectFamily::Scope))) {
-        scopeTable = ownerRef.table;
-        scopeIndex = ownerRef.index;
-        scopeKind = ownerRef.vpiKind;
-      }
-    }
-    if (auto initializer = initializerScopes.find(call.getCodeUnitId());
-        initializer != initializerScopes.end()) {
-      scopeTable = initializer->second.table;
-      scopeIndex = initializer->second.index;
-      scopeKind = initializer->second.vpiKind;
-    }
-    if (findVPITraversal(callKind,
-                         static_cast<uint32_t>(VPIRelationKind::ScopeRel),
-                         VPITraversalMode::Handle) &&
-        failed(addRelation(call, sourceTable, sourceIndex, callKind,
-                           static_cast<uint32_t>(VPIRelationKind::ScopeRel),
-                           VPITraversalMode::Handle, scopeTable, scopeIndex,
-                           scopeKind)))
-      return {};
-    if (auto calleeID = call.getCalleeCodeUnitId()) {
-      uint32_t callee = codeUnitObjectIndices.lookup(*calleeID);
-      auto mapped = codeUnitSourceRefs.find(*calleeID);
-      ImageObjectRef target = mapped != codeUnitSourceRefs.end()
-                                  ? mapped->second
-                                  : ImageObjectRef{TableKind::Object, callee,
-                                                   objects[callee].vpiKind};
-      if (failed(addRelation(call, sourceTable, sourceIndex, callKind,
-                             target.vpiKind, VPITraversalMode::Handle,
-                             target.table, target.index, target.vpiKind)))
-        return {};
-    }
-  }
-
-  for (auto declaration : foreachDeclarations) {
-    uint32_t statement = statementIndices.lookup(declaration.getStatementId());
-    uint32_t foreachKind = static_cast<uint32_t>(VPIObjectKind::ForeachStmt);
-    ImageObjectRef collection;
-    if (declaration.getCollection().getKind() ==
-        sim::VPIObjectRefKind::Storage) {
-      auto found = storageRefs.find(
-          declaration.getCollection().getId().getValue().getZExtValue());
-      if (found == storageRefs.end()) {
-        declaration.emitOpError("foreach collection was not serialized");
-        return {};
-      }
-      collection = found->second;
-    } else {
-      auto local = localsBySymbol.lookup(
-          declaration.getCollection().getSymbol().getValue());
-      if (!local || !objectIndices.contains(local)) {
-        declaration.emitOpError("foreach local collection was not serialized");
-        return {};
-      }
-      collection = {TableKind::Object, objectIndices.lookup(local),
-                    sim::vpiKindForClassMember(local.getVpiType())};
-    }
-    if (failed(addRelation(declaration, TableKind::Statement, statement,
-                           foreachKind,
-                           static_cast<uint32_t>(VPIRelationKind::VariablesRel),
-                           VPITraversalMode::Iterate, collection.table,
-                           collection.index, collection.vpiKind, 0)))
-      return {};
-    for (auto [ordinal, index] :
-         llvm::enumerate(declaration.getLoopVariables())) {
-      ImageObjectRef target;
-      if (auto symbol = dyn_cast<FlatSymbolRefAttr>(index)) {
-        auto local = localsBySymbol.lookup(symbol.getValue());
-        target = {TableKind::Object, objectIndices.lookup(local),
-                  sim::vpiKindForClassMember(local.getVpiType())};
-      } else {
-        target = {TableKind::StaticObject,
-                  foreachNullIndices.lookup(
-                      foreachNullIDs.lookup({declaration, ordinal})),
-                  static_cast<uint32_t>(VPIObjectKind::Operation)};
-      }
-      if (failed(addRelation(
-              declaration, TableKind::Statement, statement, foreachKind,
-              static_cast<uint32_t>(VPIRelationKind::LoopVarsRel),
-              VPITraversalMode::Iterate, target.table, target.index,
-              target.vpiKind, ordinal)))
-        return {};
-    }
-  }
-
-  // Explicit graph edges cannot replace or extend a slice owned by another
-  // inventory producer. In particular, typespec owners, aliases, and lexical
-  // anchors synthesize relations that are not all tagged automatic in the LRM
-  // traversal model. Check the final physical identities, including backings.
-  DenseSet<uint64_t> synthesizedRelationGroups;
-  for (const RelationRecord &relation : relations)
-    synthesizedRelationGroups.insert(
-        relationIdentity(relation.sourceIndex, relation.selector,
-                         relation.sourceKindAndTable, 0)
-            .first);
-  auto isCaseLabel = [&](sim::SimVPIRelationDeclOp relation) {
-    auto source = relation.getSource();
-    if (source.getKind() != sim::VPIObjectRefKind::Statement ||
-        relation.getSelector() != uint32_t(VPIRelationKind::ExprRel) ||
-        relation.getMode() != sim::VPIRelationMode::Iterate)
-      return false;
-    auto statement =
-        statementIndices.find(source.getId().getValue().getZExtValue());
-    return statement != statementIndices.end() &&
-           statements[statement->second].declaration.getVpiKind() ==
-               uint32_t(VPIObjectKind::CaseItem);
-  };
-  auto isOrderedArgument = [&](sim::SimVPIRelationDeclOp relation) {
-    if (relation.getMode() != sim::VPIRelationMode::Iterate)
-      return false;
-    auto source = relation.getSource();
-    if (source.getKind() != sim::VPIObjectRefKind::Symbol)
-      return false;
-    StringRef name = source.getSymbol().getValue();
-    auto anchor = anchorsBySymbol.lookup(name);
-    if (anchor && anchor.getVpiKind() == uint32_t(VPIObjectKind::Tchk))
-      return relation.getSelector() == uint32_t(VPIRelationKind::ExprRel);
-    if (relation.getSelector() != uint32_t(VPIRelationKind::ArgumentRel))
-      return false;
-    if (anchor)
-      return anchor.getVpiKind() == uint32_t(VPIObjectKind::PropertyInst);
-    auto found = callRefsBySymbol.find(name);
-    return found != callRefsBySymbol.end() &&
-           (found->second.getVpiKind() == uint32_t(VPIObjectKind::FuncCall) ||
-            found->second.getVpiKind() == uint32_t(VPIObjectKind::TaskCall) ||
-            found->second.getUserTaskSlotAttr());
-  };
-  auto expressionUseSource = [&](sim::SimVPIRelationDeclOp relation) {
-    if (!isCaseLabel(relation))
-      return relation.getSource();
-    auto index = statementIndices.lookup(
-        relation.getSource().getId().getValue().getZExtValue());
-    auto parent = statements[index].declaration.getParentIdAttr();
-    return parent ? sim::VPIObjectRefAttr::get(relation.getContext(),
-                                               sim::VPIObjectRefKind::Statement,
-                                               parent)
-                  : sim::VPIObjectRefAttr{};
-  };
-  DenseSet<Attribute> compactExpressionGroups;
-  DenseSet<std::pair<Attribute, Attribute>> caseTargets;
-  for (auto relation : generalRelationDeclarations)
-    if ((isCaseLabel(relation) || isOrderedArgument(relation)) &&
-        (!caseTargets.insert({relation.getSource(), relation.getTarget()})
-              .second ||
-         expressionFor(relation.getTarget()) ||
-         relation.getTarget().getKind() ==
-             sim::VPIObjectRefKind::DefinitionMember))
-      compactExpressionGroups.insert(relation.getSource());
-  for (sim::SimVPIRelationDeclOp relation : generalRelationDeclarations) {
-    if (serializedNetInventory.contains(relation))
-      continue;
-    if (relation.getSource().getKind() ==
-        sim::VPIObjectRefKind::DefinitionMember) {
-      // Whole contextual declaration Uses are derived from the independently
-      // validated forward root. They need no per-instance reverse record.
-      bool exactUse =
-          relation.getSelector() == uint32_t(VPIRelationKind::UseRel) &&
-          relation.getMode() == sim::VPIRelationMode::Iterate &&
-          llvm::any_of(generalRelationDeclarations, [&](auto forward) {
-            return expressionUseSource(forward) == relation.getTarget() &&
-                   forward.getTarget() == relation.getSource() &&
-                   (forward.getMode() == sim::VPIRelationMode::Handle ||
-                    isCaseLabel(forward) || isOrderedArgument(forward));
-          });
-      if (!exactUse) {
-        relation.emitOpError("contextual declaration relation requires an "
-                             "exact expression root");
-        return {};
-      }
-      continue;
-    }
-    if (definitionMemberFor(relation.getSource())) {
-      expressionRootDeclarations.push_back(relation);
-      continue;
-    }
-    if (auto expression = expressionFor(relation.getSource())) {
-      if (relation.getSelector() == uint32_t(VPIObjectKind::Attribute)) {
-        auto target = resolvePhysicalReference(relation, relation.getTarget(),
-                                               "expression attribute");
-        if (!target || target->table != TableKind::StaticObject ||
-            target->vpiKind != uint32_t(VPIObjectKind::Attribute))
-          return {};
-        expressionAttributeGroups[expression].emplace_back(
-            relation.getOrdinal(), target->index);
-      } else if (reflection::isVPIComputedChildRelation(expression.getVpiKind(),
-                                                        relation.getSelector()))
-        expressionChildren[expression].push_back(relation);
-      continue;
-    }
-    if (relation.getSelector() == uint32_t(VPIRelationKind::ParentRel) &&
-        expressionFor(relation.getTarget()) &&
-        relation.getSource().getKind() == sim::VPIObjectRefKind::Symbol) {
-      auto source =
-          anchorsBySymbol.lookup(relation.getSource().getSymbol().getValue());
-      if (source && source.getVpiKind() == uint32_t(VPIObjectKind::Attribute))
-        continue; // The expression attribute table supplies the inverse.
-    }
-    auto formal =
-        relation.getTarget().getKind() == sim::VPIObjectRefKind::Symbol
-            ? anchorsBySymbol.lookup(
-                  relation.getTarget().getSymbol().getValue())
-            : sim::SimVPIObjectAnchorOp{};
-    bool bareFormal = formal && isVPIAssertionFormal(formal.getVpiKind()) &&
-                      relation.getMode() == sim::VPIRelationMode::Handle;
-    if (bareFormal ||
-        ((isCaseLabel(relation) || isOrderedArgument(relation)) &&
-         compactExpressionGroups.contains(relation.getSource())) ||
-        expressionFor(relation.getTarget()) ||
-        relation.getTarget().getKind() ==
-            sim::VPIObjectRefKind::DefinitionMember) {
-      expressionRootDeclarations.push_back(relation);
-      continue;
-    }
-    std::optional<ImageObjectRef> source =
-        resolvePhysicalReference(relation, relation.getSource(), "source");
-    std::optional<ImageObjectRef> target =
-        resolvePhysicalReference(relation, relation.getTarget(), "target");
-    if (!source || !target)
-      return {};
-    auto mode = static_cast<VPITraversalMode>(
-        static_cast<uint32_t>(relation.getMode()));
-    uint16_t packedSource = 0;
-    if (!tryPackRelationSource(source->table, source->vpiKind,
-                               mode == VPITraversalMode::Iterate,
-                               packedSource)) {
-      relation.emitOpError("relation source VPI kind cannot be packed");
-      return {};
-    }
-    if (synthesizedRelationGroups.contains(
-            relationIdentity(source->index, relation.getSelector(),
-                             packedSource, 0)
-                .first)) {
-      relation.emitOpError(
-          "relation source, selector, and access mode are already supplied "
-          "by design inventory");
-      return {};
-    }
-    if (failed(addRelation(relation, source->table, source->index,
-                           source->vpiKind, relation.getSelector(), mode,
-                           target->table, target->index, target->vpiKind,
-                           static_cast<uint32_t>(relation.getOrdinal()))))
-      return {};
-  }
-  if (relations.size() > UINT32_MAX) {
-    design.emitOpError("reflection relation table exceeds 32-bit indices");
-    return {};
-  }
-  llvm::sort(relations, [](const RelationRecord &left,
-                           const RelationRecord &right) {
-    return std::tie(left.sourceTable, left.sourceIndex, left.selector,
-                    left.iterate, left.ordinal, left.targetIndexAndTable) <
-           std::tie(right.sourceTable, right.sourceIndex, right.selector,
-                    right.iterate, right.ordinal, right.targetIndexAndTable);
-  });
-  // An item of an unnamed block is reached through its block, never by name.
-  // The validator applies the same rule to the same vpiScope relations.
-  for (const RelationRecord &relation : relations) {
-    TableKind scopeTable = unpackTableIndexKind(relation.targetIndexAndTable);
-    uint32_t scopeIndex = unpackTableIndex(relation.targetIndexAndTable);
-    if (relation.sourceTable == TableKind::Object && !relation.iterate &&
-        relation.selector == uint16_t(VPIRelationKind::ScopeRel) &&
-        scopeTable == TableKind::Statement &&
-        isUnnamedBlockItemScope(
-            scopeTable, statements[scopeIndex].declaration.getVpiKind()))
-      objects[relation.sourceIndex].indexName = false;
-  }
-
-  for (sim::SimVPIObjectAnchorOp anchor : anchors) {
-    DenseI64ArrayAttr ranges = anchor.getIndexRangesAttr();
-    DenseI64ArrayAttr sparse = anchor.getSparseIndicesAttr();
-    if (!ranges && !sparse)
-      continue;
-    auto object = objectIndices.find(anchor);
-    if (object == objectIndices.end()) {
-      anchor.emitOpError("relation-indexed VPI array was not serialized");
-      return {};
-    }
-    const auto *access = findVPIIndexedAccess(anchor.getVpiKind());
-    if (!access ||
-        access->accessKind != VPIIndexedAccessKind::RelationElement) {
-      anchor.emitOpError(
-          "relation-indexed VPI array has no generated access policy");
-      return {};
-    }
-    RelationIndexRecord record;
-    record.objectIndex = object->second;
-    uint64_t expectedElements = 0;
-    if (ranges) {
-      ArrayRef<int64_t> values = ranges.asArrayRef();
-      if (values.empty() || values.size() % 2 != 0 ||
-          values.size() / 2 > UINT16_MAX ||
-          relationIndexDimensions.size() > UINT32_MAX) {
-        anchor.emitOpError("fixed VPI array dimensions cannot be encoded");
-        return {};
-      }
-      record.firstDimension =
-          static_cast<uint32_t>(relationIndexDimensions.size());
-      record.dimensionCount = static_cast<uint16_t>(values.size() / 2);
-      expectedElements = 1;
-      for (size_t offset = 0; offset != values.size(); offset += 2) {
-        uint64_t ordinal = 0, extent = 0;
-        if (!declaredIndexOrdinal(values[offset], values[offset + 1],
-                                  values[offset], ordinal, extent) ||
-            extent > UINT32_MAX || expectedElements > UINT32_MAX / extent) {
-          anchor.emitOpError("fixed VPI array extent exceeds relation image");
-          return {};
-        }
-        relationIndexDimensions.push_back({values[offset], values[offset + 1]});
-        expectedElements *= extent;
-      }
-    } else {
-      ArrayRef<int64_t> values = sparse.asArrayRef();
-      if (values.size() > UINT32_MAX ||
-          relationIndexKeys.size() > UINT32_MAX - values.size() ||
-          relationIndexKeys.size() + values.size() >
-              UINT32_MAX - values.size()) {
-        anchor.emitOpError("sparse VPI array indices cannot be encoded");
-        return {};
-      }
-      expectedElements = values.size();
-      record.dimensionCount = 1;
-      record.flags = 1;
-      record.firstOrdinalKey = static_cast<uint32_t>(relationIndexKeys.size());
-      for (auto [ordinal, index] : llvm::enumerate(values))
-        relationIndexKeys.push_back({index, static_cast<uint32_t>(ordinal)});
-      record.firstKey = static_cast<uint32_t>(relationIndexKeys.size());
-      for (auto [ordinal, index] : llvm::enumerate(values))
-        relationIndexKeys.push_back({index, static_cast<uint32_t>(ordinal)});
-      llvm::MutableArrayRef<RelationIndexKeyRecord> keys =
-          llvm::MutableArrayRef(relationIndexKeys)
-              .slice(record.firstKey, values.size());
-      llvm::sort(keys, [](const RelationIndexKeyRecord &left,
-                          const RelationIndexKeyRecord &right) {
-        return left.index < right.index;
-      });
-      for (size_t index = 1; index < keys.size(); ++index)
-        if (keys[index - 1].index == keys[index].index) {
-          anchor.emitOpError("sparse VPI array contains a duplicate index");
-          return {};
-        }
-    }
-
-    auto firstRelation = std::lower_bound(
-        relations.begin(), relations.end(), record.objectIndex,
-        [&](const RelationRecord &relation, uint32_t objectIndex) {
-          return std::tie(relation.sourceTable, relation.sourceIndex,
-                          relation.selector, relation.iterate) <
-                 std::tuple(TableKind::Object, objectIndex,
-                            static_cast<uint16_t>(access->relationSelector),
-                            true);
-        });
-    uint32_t relationCount = 0;
-    for (auto relation = firstRelation;
-         relation != relations.end() &&
-         relation->sourceTable == TableKind::Object &&
-         relation->sourceIndex == record.objectIndex && relation->iterate &&
-         relation->selector == access->relationSelector;
-         ++relation) {
-      if (relation->ordinal != relationCount) {
-        anchor.emitOpError(
-            "VPI array relations are not dense in declared index order");
-        return {};
-      }
-      ++relationCount;
-    }
-    if (relationCount != expectedElements) {
-      anchor.emitOpError("VPI array relation count does not match its shape");
-      return {};
-    }
-    relationIndices.push_back(record);
-  }
-  llvm::sort(relationIndices, [](const RelationIndexRecord &left,
-                                 const RelationIndexRecord &right) {
-    return left.objectIndex < right.objectIndex;
-  });
-  for (size_t index = 1; index < relationIndices.size(); ++index)
-    if (relationIndices[index - 1].objectIndex ==
-        relationIndices[index].objectIndex) {
-      design.emitOpError("duplicate relation index for a VPI array object");
-      return {};
-    }
-  for (auto [relationIndex, entry] : llvm::enumerate(relationIndices)) {
-    uint32_t sourceKind = objects[entry.objectIndex].vpiKind;
-    const auto *access = findVPIIndexedAccess(sourceKind);
-    auto firstRelation = std::lower_bound(
-        relations.begin(), relations.end(), entry.objectIndex,
-        [&](const RelationRecord &relation, uint32_t objectIndex) {
-          return std::tie(relation.sourceTable, relation.sourceIndex,
-                          relation.selector, relation.iterate) <
-                 std::tuple(TableKind::Object, objectIndex,
-                            static_cast<uint16_t>(access->relationSelector),
-                            true);
-        });
-    for (auto relation = firstRelation;
-         relation != relations.end() &&
-         relation->sourceTable == TableKind::Object &&
-         relation->sourceIndex == entry.objectIndex && relation->iterate &&
-         relation->selector == access->relationSelector;
-         ++relation)
-      relationIndexMembers.push_back({relation->targetIndexAndTable,
-                                      static_cast<uint32_t>(relationIndex),
-                                      relation->ordinal});
-  }
-  llvm::sort(relationIndexMembers, [](const RelationIndexMemberRecord &left,
-                                      const RelationIndexMemberRecord &right) {
-    return left.targetIndexAndTable < right.targetIndexAndTable;
-  });
-  for (size_t index = 1; index < relationIndexMembers.size(); ++index)
-    if (relationIndexMembers[index - 1].targetIndexAndTable ==
-        relationIndexMembers[index].targetIndexAndTable) {
-      design.emitOpError("VPI object belongs to multiple static arrays");
-      return {};
-    }
-
-  // IEEE 1800-2023 Table 21-11 (lrm-2023.txt:46303, 46338) dumps int, integer
-  // and an enum based on one as a VCD integer and time as time, though they
-  // lower to the physical type of a same-width vector. A scalar record keeps
-  // that source class as a flag. A signature mirrors the physical recursion
-  // of addType: a flag for a scalar, an array of child signatures (UnitAttr
-  // for none) for an aggregate, and null when no leaf has a class, so a type
-  // without one keeps a single record.
-  signatureContext = design.getContext();
-  // Only a waveform dump reads the source class, and it declares nets as
-  // wire, so only module storage takes the class of its semantic type. A port
-  // whose whole source is that storage must share its physical type, and so
-  // takes the storage's class. Class static storage must share the type of
-  // its class member, which keeps a single record like every other type. The
-  // VPI value layout below pairs the same semantic with the storage, so both
-  // reach one physical record. A storage layout continues through a mailbox
-  // handle to the mailbox's element records, which the mailbox typespec's
-  // layout binds as well. The typespec's layout therefore takes classes too:
-  // both derive each record from the same physical and semantic type, so they
-  // reach the same records, and an image whose legacy mailbox element table
-  // binds only the typespec's still reaches every record.
-  DenseMap<uint64_t, sim::SimStorageDeclOp> storageByID;
-  for (const Record &object : objects)
-    if (auto storage = dyn_cast_or_null<sim::SimStorageDeclOp>(object.identity))
-      storageByID[storage.getId()] = storage;
-  auto sourceClassSemantic =
-      [&](Operation *identity) -> sim::VPITypeSemanticsAttr {
-    auto storage = dyn_cast_or_null<sim::SimStorageDeclOp>(identity);
-    if (auto port = dyn_cast_or_null<sim::SimPortDeclOp>(identity))
-      if (!port.getSourceIsNet() && wholePortConnections.count(port.getId()))
-        storage = storageByID.lookup(port.getSourceId());
-    if (!classedStorage(storage))
-      return {};
-    return storage.getVpiTypeAttr();
-  };
-  objectTypeIndices = SmallVector<uint32_t>(objects.size(), UINT32_MAX);
-  for (auto [index, object] : llvm::enumerate(objects)) {
-    if (!object.type)
-      continue;
-    Attribute signature =
-        sourceSignature(object.type, sourceClassSemantic(object.identity));
-    std::optional<uint32_t> typeIndex = addType(object.type, signature);
-    if (!typeIndex)
-      return {};
-    objectTypeIndices[index] = *typeIndex;
-  }
-  if (typeError)
-    return {};
-
+LogicalResult DesignDatabaseSerializer::internSemanticTypes() {
   for (sim::SimVPIObjectAnchorOp anchor : anchors) {
     sim::VPIObjectBackingAttr backing = anchor.getBackingAttr();
     if (!backing || backing.getKind() != sim::VPIObjectBackingKind::Class ||
@@ -5872,7 +5965,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
     auto reference = anchorRefs.find(anchor);
     if (reference == anchorRefs.end()) {
       anchor.emitOpError("canonical VPI semantic identity was not serialized");
-      return {};
+      return failure();
     }
     semanticIdentityObjects[backing.getSymbol().getValue()] = reference->second;
   }
@@ -5882,7 +5975,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       auto reference = typespecRefs.find(typespec);
       if (reference == typespecRefs.end()) {
         typespec.emitOpError("canonical builtin class was not serialized");
-        return {};
+        return failure();
       }
       builtinClassObjects[sim::stripVPITypedefAliases(semantic)] =
           reference->second;
@@ -5894,7 +5987,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       if (owner == anchorsBySymbol.end() || reference == typespecRefs.end()) {
         typespec.emitOpError(
             "canonical class specialization was not serialized");
-        return {};
+        return failure();
       }
       StringRef identity = semantic.getSymbol().getRootReference().getValue();
       classSpecializationObjects[identity] = reference->second;
@@ -5912,13 +6005,13 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
     if (reference == typespecRefs.end()) {
       typespec.emitOpError(
           "canonical VPI interface identity was not serialized");
-      return {};
+      return failure();
     }
     if (!semanticIdentityObjects.try_emplace(identity, reference->second)
              .second) {
       typespec.emitOpError("duplicates a canonical VPI semantic identity for ")
           << identity;
-      return {};
+      return failure();
     }
   }
 
@@ -5932,7 +6025,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
     if (!declaration ||
         !packSemanticObject(typespecRefs.lookup(typespec), packed)) {
       typespec.emitOpError("could not bind canonical class specialization");
-      return {};
+      return failure();
     }
     classTypeBindings.push_back({declaration.getId(), packed});
   }
@@ -5950,13 +6043,13 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
         if (object.identity)
           object.identity->emitError(
               "could not serialize exact VPI semantic type graph");
-        return {};
+        return failure();
       }
       uint32_t packed = 0;
       if (!packSemanticObject(
               {TableKind::Object, static_cast<uint32_t>(index), object.vpiKind},
               packed))
-        return {};
+        return failure();
       semanticRootBindings.push_back({packed, *rootIndex});
     }
     for (auto [index, object] : llvm::enumerate(staticObjects)) {
@@ -5967,13 +6060,13 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       if (!rootIndex) {
         object.identity->emitError(
             "could not serialize exact VPI semantic type graph");
-        return {};
+        return failure();
       }
       uint32_t packed = 0;
       if (!packSemanticObject({TableKind::StaticObject,
                                static_cast<uint32_t>(index), object.vpiKind},
                               packed))
-        return {};
+        return failure();
       semanticRootBindings.push_back({packed, *rootIndex});
     }
     SmallVector<SmallVector<DefinitionSpecializationBindingRecord>>
@@ -5990,7 +6083,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
           !definitionMemberIndices.count(member->second)) {
         binding.emitOpError(
             "VPI member specialization references unserialized inventory");
-        return {};
+        return failure();
       }
       uint32_t specializationIndex =
           definitionSpecializationIndices.lookup(specialization->second);
@@ -5998,13 +6091,13 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       if (definitionSpecializations[specializationIndex].definition !=
           definitionMembers[memberIndex].definition) {
         binding.emitOpError("VPI member belongs to another definition");
-        return {};
+        return failure();
       }
       sim::VPITypeSemanticsAttr semantic = binding.getEffectiveTypeAttr();
       std::optional<uint32_t> rootIndex = addSemanticType(semantic);
       if (!rootIndex) {
         binding.emitOpError("could not serialize effective VPI member type");
-        return {};
+        return failure();
       }
       bindingsBySpecialization[specializationIndex].push_back(
           {memberIndex, *rootIndex, binding});
@@ -6019,7 +6112,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
                              }) != bindings.end()) {
         definitionSpecializations[index].declaration.emitOpError(
             "duplicates an effective VPI definition member binding");
-        return {};
+        return failure();
       }
       DefinitionSpecializationRecord &specialization =
           definitionSpecializations[index];
@@ -6040,12 +6133,15 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
               return left.objectIndexAndTable == right.objectIndexAndTable;
             }) != semanticRootBindings.end()) {
       design.emitOpError("duplicate VPI semantic root binding");
-      return {};
+      return failure();
     }
     if (semanticTypeError)
-      return {};
+      return failure();
   }
+  return success();
+}
 
+LogicalResult DesignDatabaseSerializer::buildValueLayouts() {
   // Pair exact source semantics with normalized storage for all reflected
   // values. Managed handles hide element/key types in the physical graph;
   // one typed owner namespace retains those child layouts without inferring
@@ -6143,14 +6239,14 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
           !tryPackTableIndex(reference->second.table, reference->second.index,
                              packed)) {
         typespec.emitOpError("canonical mailbox typespec was not serialized");
-        return {};
+        return failure();
       }
       if (failed(appendValueLayout(
               typespec, ValueLayoutOwnerKind::ReflectedObject, packed,
               message.getValue(),
               cast<sim::VPITypeSemanticsAttr>(
                   typespec.getTargetType().getChildren()[0]))))
-        return {};
+        return failure();
     }
     for (auto [index, object] : llvm::enumerate(objects)) {
       if (!object.identity || !object.type ||
@@ -6165,7 +6261,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
           failed(appendValueLayout(object.identity,
                                    ValueLayoutOwnerKind::ReflectedObject,
                                    packed, object.type, semantic)))
-        return {};
+        return failure();
     }
     SmallVector<sim::SimVPIBoxTypeDeclOp> descriptors;
     for (auto descriptor :
@@ -6180,20 +6276,23 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       if (!semantic || !physical || index > UINT32_MAX ||
           (index && descriptors[index - 1].getId() == descriptor.getId())) {
         descriptor.emitOpError("box type descriptor could not be serialized");
-        return {};
+        return failure();
       }
       boxTypeBindings.push_back({descriptor.getId(), *semantic, *physical});
       if (failed(appendValueLayout(
               descriptor, ValueLayoutOwnerKind::BoxDescriptor, index,
               descriptor.getValueType(), descriptor.getVpiType())))
-        return {};
+        return failure();
     }
   }
   llvm::sort(valueElementBindings, [](const auto &left, const auto &right) {
     return std::tie(left.ownerKind, left.ownerIndex, left.semanticType) <
            std::tie(right.ownerKind, right.ownerIndex, right.semanticType);
   });
+  return success();
+}
 
+LogicalResult DesignDatabaseSerializer::freezeValuesAndBuildExpressions() {
   // Freeze immutable object values only after anchor identities have their
   // final physical table/index. Values are hash-consed separately from sparse
   // source bindings so later definition specializations can reuse this pool.
@@ -6217,7 +6316,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
         auto reference = anchorRefs.find(anchor);
         if (reference == anchorRefs.end()) {
           anchor.emitOpError("immutable VPI value source was not serialized");
-          return {};
+          return failure();
         }
         immutableSources.emplace_back(anchor, frozen, reference->second);
       }
@@ -6227,7 +6326,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
         if (index == objectIndices.end()) {
           constant.emitOpError(
               "immutable enum value source was not serialized");
-          return {};
+          return failure();
         }
         immutableSources.emplace_back(
             constant, frozen,
@@ -6340,11 +6439,11 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       uint32_t packedSource = 0;
       if (!tryPackTableIndex(reference.table, reference.index, packedSource)) {
         source->emitOpError("immutable VPI value source cannot be packed");
-        return {};
+        return failure();
       }
       auto value = internFrozenValue(source, frozen);
       if (!value)
-        return {};
+        return failure();
       frozenValueBindings.push_back({packedSource, *value});
     }
     for (auto anchor : anchors) {
@@ -6360,7 +6459,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
           !definitionForSource.count(packedOwner)) {
         anchor.emitOpError(
             "UDP table entry requires a bound source definition");
-        return {};
+        return failure();
       }
       auto definition =
           definitions[definitionForSource.lookup(packedOwner)].declaration;
@@ -6369,7 +6468,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       if (uint64_t(row.size()) !=
           *owner.getPrimitiveInputCount() + 1 + sequential) {
         anchor.emitOpError("UDP row size disagrees with the source definition");
-        return {};
+        return failure();
       }
       SmallVector<uint8_t> payload;
       for (uint16_t symbol : row.asArrayRef()) {
@@ -6381,7 +6480,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
                                          (sequential ? udpTableSequential : 0),
                                      payload.size() * 8, payload, {});
       if (!value)
-        return {};
+        return failure();
       frozenValueBindings.push_back({packedEntry, *value});
     }
     for (auto anchor : anchors) {
@@ -6395,7 +6494,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
           reference.vpiKind != uint32_t(VPIObjectKind::ModPath) ||
           !tryPackTableIndex(reference.table, reference.index, packedSource)) {
         anchor.emitOpError("VPI module-path timing has no compact anchor");
-        return {};
+        return failure();
       }
       uint32_t flags =
           uint32_t(FrozenValueKind::PathTiming) |
@@ -6442,7 +6541,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       auto value = internFrozenBytes(
           anchor, flags, timing.getDelays().size() * 64, payload, StringAttr{});
       if (!value)
-        return {};
+        return failure();
       frozenValueBindings.push_back({packedSource, *value});
     }
     for (auto anchor : anchors) {
@@ -6460,7 +6559,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
               uint32_t(primitive ? VPIObjectKind::Gate : VPIObjectKind::Tchk) ||
           !tryPackTableIndex(reference.table, reference.index, packedSource)) {
         anchor.emitOpError("VPI delays have no exact object record");
-        return {};
+        return failure();
       }
       uint32_t flags = primitive ? primitiveTimingKind : timingCheckLimitsKind;
       if (profile & kDatabaseProfileWrite)
@@ -6495,7 +6594,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       auto value = internFrozenBytes(anchor, flags, limits.size() * 64, payload,
                                      StringAttr{});
       if (!value)
-        return {};
+        return failure();
       frozenValueBindings.push_back({packedSource, *value});
     }
     for (auto [index, binding] :
@@ -6503,7 +6602,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       if (auto frozen = binding.declaration.getImmutableValueAttr()) {
         auto value = internFrozenValue(binding.declaration, frozen);
         if (!value)
-          return {};
+          return failure();
         definitionParameterValues.push_back(
             {static_cast<uint32_t>(index), *value});
       }
@@ -6671,7 +6770,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       if (expressionRoots.size() >= expressionCursorLimit) {
         relation.emitOpError(
             "expression root count exceeds the compact cursor limit");
-        return {};
+        return failure();
       }
       auto memberOwner = definitionMemberFor(relation.getSource());
       std::optional<uint64_t> context;
@@ -6679,7 +6778,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       uint16_t rootMode = uint16_t(relation.getMode());
       if (memberOwner) {
         if (!definitionMemberIndices.count(memberOwner))
-          return {};
+          return failure();
         packedOwner = definitionMemberIndices.lookup(memberOwner);
         definition = definitionMembers[packedOwner].definition;
         context = UINT64_MAX; // Deliberately no instance scope.
@@ -6693,7 +6792,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
             !tryPackTableIndex(owner->table, owner->index, packedOwner)) {
           relation.emitOpError(
               "expression root requires an exact retained source context");
-          return {};
+          return failure();
         }
         if (auto instance = expressionScopeBindings.find(*context);
             instance != expressionScopeBindings.end())
@@ -6740,12 +6839,12 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
           auto node = work.pop_back_val();
           if (ordinals.contains(node)) {
             node.emitOpError("expression occurrence is shared or cyclic");
-            return {};
+            return failure();
           }
           if (order.size() >= expressionCursorLimit) {
             node.emitOpError(
                 "expression node count exceeds the compact cursor limit");
-            return {};
+            return failure();
           }
           ordinals[node] = static_cast<uint32_t>(order.size());
           order.push_back(node);
@@ -6795,7 +6894,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
             if (found == typespecRefs.end() ||
                 !packSemanticObject(found->second, enumIdentity)) {
               node.emitOpError("enum constant typespec was not serialized");
-              return {};
+              return failure();
             }
           }
           auto semantic =
@@ -6807,7 +6906,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
                   ? internFrozenValue(node, node.getImmutableValueAttr())
                   : std::optional<uint32_t>(UINT32_MAX);
           if (!semantic || !frozen)
-            return {};
+            return failure();
           uint16_t code = node.getVpiKind() == uint32_t(VPIObjectKind::Constant)
                               ? (node.getSourceOnly() ? 10 : vpiIntegerConstant)
                               : uint16_t(node.getOpType().value_or(
@@ -6849,7 +6948,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
                   expressionCursorLimit - operands.size()) {
             node.emitOpError(
                 "expression operands exceed the compact cursor limit");
-            return {};
+            return failure();
           }
           uint32_t first = static_cast<uint32_t>(operands.size());
           if (systemCall) {
@@ -6865,7 +6964,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
             }
             if (!scope || leaves.size() >= (uint32_t{1} << 31)) {
               node.emitOpError("lexical system call has no exact scope");
-              return {};
+              return failure();
             }
             // No function declaration exists for a built-in. Reserve one
             // private leaf slot for its spelling and exact lexical scope.
@@ -6903,14 +7002,14 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
               failed(appendOperand(
                   node, subject,
                   sim::get<sim::metadata::VpiExpressionIdentifier>(node))))
-            return {};
+            return failure();
           for (auto child : expressionChildren[node]) {
             if (child.getSelector() == uint32_t(VPIRelationKind::UseRel))
               continue;
             if (failed(appendOperand(
                     child, child.getTarget(),
                     sim::get<sim::metadata::VpiExpressionIdentifier>(child))))
-              return {};
+              return failure();
           }
           nodes.push_back(
               {uint16_t(node.getVpiKind()), code, *semantic, first,
@@ -6923,7 +7022,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
         if (!target) {
           relation.emitOpError(
               "contextual root has no exact declaration binding");
-          return {};
+          return failure();
         }
         leaves.push_back(*target);
       }
@@ -6976,7 +7075,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
               shapes.size() > UINT32_MAX - expressionLeafShapes.size()) {
             relation.emitOpError(
                 "expression template pools exceed their compact limits");
-            return {};
+            return failure();
           }
           expressionTemplates.push_back(
               {definition, uint32_t(expressionNodes.size()),
@@ -6991,7 +7090,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       if (leaves.size() > UINT32_MAX - expressionLeaves.size()) {
         relation.emitOpError(
             "expression leaf bindings exceed the compact limit");
-        return {};
+        return failure();
       }
       expressionRoots.push_back({packedOwner,
                                  templateIndex,
@@ -7007,7 +7106,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
             continue;
           if (memberOwner) {
             node.emitOpError("requires attributes on an elaborated expression");
-            return {};
+            return failure();
           }
           for (auto [index, object] : found->second)
             pendingAttributes.push_back(
@@ -7027,7 +7126,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
           expressionRoots.size() >= expressionCursorLimit) {
         original.emitOpError(
             "original type default has no compact source root");
-        return {};
+        return failure();
       }
       Source source = sourceFor(original);
       expressionRoots.push_back(
@@ -7045,18 +7144,18 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
     if (!expressionAttributeGroups.empty()) {
       design.emitOpError(
           "expression attribute owner has no retained occurrence");
-      return {};
+      return failure();
     }
     if (pendingAttributes.size() >= UINT32_MAX) {
       design.emitOpError("too many VPI expression attributes");
-      return {};
+      return failure();
     }
     for (auto [key, attribute] : pendingAttributes) {
       auto root = llvm::lower_bound(
           expressionRoots, key,
           [&](const auto &row, const auto &key) { return rootKey(row) < key; });
       if (root == expressionRoots.end() || rootKey(*root) != key)
-        return {};
+        return failure();
       attribute.root = static_cast<uint32_t>(root - expressionRoots.begin());
       expressionAttributeRecords.push_back(attribute);
     }
@@ -7083,10 +7182,13 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
               return left.sourceIndexAndTable == right.sourceIndexAndTable;
             }) != frozenValueBindings.end()) {
       design.emitOpError("duplicate immutable VPI value binding");
-      return {};
+      return failure();
     }
   }
+  return success();
+}
 
+LogicalResult DesignDatabaseSerializer::collectFixedProperties() {
   // Resolve immutable property ownership only after the physical tables have
   // reached their deterministic order. A backed source anchor aliases a scope
   // or code-unit record. Both operations may contribute disjoint metadata;
@@ -7120,35 +7222,35 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       if (failed(rememberPropertySource(TableKind::Scope,
                                         static_cast<uint32_t>(index),
                                         sim::vpiKindForScope(scope), scope)))
-        return {};
+        return failure();
     for (auto [index, object] : llvm::enumerate(objects))
       if (object.identity &&
           failed(rememberPropertySource(TableKind::Object,
                                         static_cast<uint32_t>(index),
                                         object.vpiKind, object.identity)))
-        return {};
+        return failure();
     for (auto [index, object] : llvm::enumerate(staticObjects))
       if (failed(rememberPropertySource(TableKind::StaticObject,
                                         static_cast<uint32_t>(index),
                                         object.vpiKind, object.identity)))
-        return {};
+        return failure();
     for (auto [index, statement] : llvm::enumerate(statements))
       if (failed(rememberPropertySource(
               TableKind::Statement, static_cast<uint32_t>(index),
               statement.declaration.getVpiKind(), statement.declaration)))
-        return {};
+        return failure();
 
     for (const auto &[anchorOperation, reference] : anchorRefs) {
       auto anchor = cast<sim::SimVPIObjectAnchorOp>(anchorOperation);
       uint32_t packed = 0;
       if (!tryPackTableIndex(reference.table, reference.index, packed)) {
         anchor.emitOpError("backed VPI property source index cannot be packed");
-        return {};
+        return failure();
       }
       auto found = propertySources.find(packed);
       if (found == propertySources.end()) {
         anchor.emitOpError("backed VPI property source was not serialized");
-        return {};
+        return failure();
       }
       found->second.vpiKind = reference.vpiKind;
       if (found->second.operations.front() != anchorOperation)
@@ -7172,7 +7274,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       return WalkResult::advance();
     });
     if (metadataWalk.wasInterrupted())
-      return {};
+      return failure();
   }
 
   DenseMap<uint64_t, unsigned> fixedPropertyIndices;
@@ -7514,14 +7616,14 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
                                           source.vpiKind)) ||
             failed(
                 addCodeUnitProperties(operation, packedSource, source.vpiKind)))
-          return {};
+          return failure();
     }
     for (auto [index, call] : llvm::enumerate(callDeclarations)) {
       const auto *property = reflection::findVPIProperty(call.getVpiKind(), 2);
       if (property &&
           failed(addFixedProperty(call, callSiteBindings[index].object,
                                   call.getVpiKind(), 2, call.getNameAttr())))
-        return {};
+        return failure();
     }
     // Required image Booleans encode false by absence. Optional image facts
     // retain explicit false because absence requests the derived fallback.
@@ -7620,7 +7722,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       while (bit != connected.end() && bit->net == netID) {
         if (bit->offset >= *width) {
           net.emitOpError("connected net bit exceeds its declared width");
-          return {};
+          return failure();
         }
         appendResolvedRun(objectIndex, position, bit->offset - position,
                           ownType);
@@ -7715,7 +7817,21 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
              std::tie(right.objectIndex, right.firstBit);
     });
   }
+  return success();
+}
 
+uint64_t DesignDatabaseSerializer::intern(StringRef value) {
+  auto found = stringOffsets.find(value);
+  if (found != stringOffsets.end())
+    return found->second;
+  uint64_t offset = strings.size();
+  llvm::append_range(strings, value.bytes());
+  strings.push_back(0);
+  stringOffsets[value] = offset;
+  return offset;
+}
+
+LogicalResult DesignDatabaseSerializer::planImageLayout() {
   strings = SmallVector<uint8_t>(1, 0);
   for (const auto &value : frozenValues)
     if (value.literalSpelling)
@@ -7784,7 +7900,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       strings.size() > UINT32_MAX) {
     design.emitOpError(
         "semantic reflection string table exceeds 32-bit offsets");
-    return {};
+    return failure();
   }
 
   output = SmallVector<uint8_t>(HeaderLayout.size, 0);
@@ -7815,7 +7931,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
           : 0;
   if (semanticDirectoryOffset > UINT32_MAX) {
     design.emitOpError("reflection extension directory exceeds 32-bit offset");
-    return {};
+    return failure();
   }
   if (includeStatements)
     for (auto [index, scope] : llvm::enumerate(scopes))
@@ -7996,7 +8112,10 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       frozenValueBindings.size() * FrozenValueBindingLayout.size;
   stringOffset = frozenValuePayloadOffset + frozenValuePayload.size();
   output.resize(stringOffset, 0);
+  return success();
+}
 
+LogicalResult DesignDatabaseSerializer::writeObjectTables() {
   DenseMap<uint64_t, SmallVector<uint64_t>> children;
   for (auto scope : scopes)
     if (auto parent = scope.getParent())
@@ -8017,7 +8136,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
     uint32_t vpiKind = sim::vpiKindForScope(scope);
     if (!tryPackRecordKindPayload(RecordKind::Scope, vpiKind, packedKind)) {
       scope.emitOpError("scope record or VPI kind cannot be packed");
-      return {};
+      return failure();
     }
     writer.setKindAndVPIKind(packedKind);
     writer.setCaps(
@@ -8047,7 +8166,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
     if (!tryPackRecordKindPayload(static_cast<RecordKind>(object.kind),
                                   object.vpiKind, packedKind)) {
       design.emitOpError("object record or VPI kind cannot be packed");
-      return {};
+      return failure();
     }
     writer.setKindAndVPIKind(packedKind);
     writer.setCaps(object.caps);
@@ -8077,7 +8196,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
                                       values[dimension], ordinal, extent) ||
                 extent > UINT64_MAX / width) {
               anchor.emitOpError("VPI array extent cannot be encoded");
-              return {};
+              return failure();
             }
             width *= extent;
           }
@@ -8119,7 +8238,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
             reference.vpiKind != uint32_t(VPIObjectKind::Gate)) {
           object.identity->emitOpError(
               "primitive delay actor lacks its exact gate");
-          return {};
+          return failure();
         }
         // A code unit has no numeric range. Keep the reverse witness in
         // its unused right field, independent of removable debug locations.
@@ -8136,7 +8255,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
         if (mapped == codeUnitObjectIndices.end()) {
           object.identity->emitOpError(
               "writable gate delay lacks its executable actor");
-          return {};
+          return failure();
         }
         // Static gates have no state range. Reference the exact actor in
         // that unused field; zero continues to denote no write target.
@@ -8148,7 +8267,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
   for (auto [index, object] : llvm::enumerate(staticObjects)) {
     if (object.vpiKind > UINT16_MAX) {
       object.identity->emitError("compact VPI object kind exceeds 16 bits");
-      return {};
+      return failure();
     }
     StaticObjectWriter writer(output.data() + staticObjectOffset +
                               index * StaticObjectLayout.size);
@@ -8190,14 +8309,14 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
     auto scope = scopeIndices.find(statement.getScopeId());
     if (scope == scopeIndices.end()) {
       statement.emitOpError("statement reflection scope was not serialized");
-      return {};
+      return failure();
     }
     uint32_t ownerIndex = UINT32_MAX;
     if (auto ownerID = statement.getCodeUnitId()) {
       auto owner = codeUnitObjectIndices.find(*ownerID);
       if (owner == codeUnitObjectIndices.end()) {
         statement.emitOpError("statement reflection owner was not serialized");
-        return {};
+        return failure();
       }
       ownerIndex = owner->second;
     }
@@ -8218,7 +8337,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       uint64_t relative = intern(entry.source.file);
       if (relative > UINT32_MAX) {
         statement.emitOpError("statement source string offset exceeds 32 bits");
-        return {};
+        return failure();
       }
       writer.setSourceFile(static_cast<uint32_t>(relative));
       writer.setSourceLine(
@@ -8229,7 +8348,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       uint64_t relative = intern(*name);
       if (relative > UINT32_MAX) {
         statement.emitOpError("statement name string offset exceeds 32 bits");
-        return {};
+        return failure();
       }
       writer.setName(static_cast<uint32_t>(relative));
     } else {
@@ -8270,7 +8389,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
     auto statement = statementIndices.find(site.getStatementId());
     if (statement == statementIndices.end()) {
       site.emitOpError("statement site target was not serialized");
-      return {};
+      return failure();
     }
     StatementSiteWriter writer(output.data() + statementSiteOffset +
                                index * StatementSiteLayout.size);
@@ -8288,6 +8407,10 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
     writer.setSelector(relation.selector);
     writer.setSourceKindAndTable(relation.sourceKindAndTable);
   }
+  return success();
+}
+
+void DesignDatabaseSerializer::writeSemanticAndBindingTables() {
   if (hasSemanticDirectory) {
     SemanticDirectoryWriter writer(output.data() + semanticDirectoryOffset);
     writer.setSemanticTypeOffset(semanticTypeOffset);
@@ -8708,6 +8831,9 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
     writer.setObjectIndexAndTable(binding.objectIndexAndTable);
     writer.setSemanticType(binding.semanticType);
   }
+}
+
+void DesignDatabaseSerializer::writeDefinitionExpressionAndPropertyTables() {
   for (auto [index, definition] : llvm::enumerate(definitions)) {
     DefinitionWriter writer(output.data() + definitionOffset +
                             index * DefinitionLayout.size);
@@ -9014,6 +9140,9 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
     writer.setFall(entry.delays[1]);
     writer.setThird(entry.delays[2]);
   }
+}
+
+LogicalResult DesignDatabaseSerializer::writeStringsIndexAndHeader() {
   llvm::append_range(output, strings);
   alignTo(output, 8);
   indexOffset = output.size();
@@ -9059,7 +9188,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
     if (names[index - 1].text == names[index].text) {
       design.emitOpError() << "duplicate hierarchical reflection name '"
                            << names[index].text << "'";
-      return {};
+      return failure();
     }
   output.resize(indexOffset + names.size() * IndexLayout.size, 0);
   for (auto [index, entry] : llvm::enumerate(names)) {
@@ -9099,6 +9228,52 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
   writer.setRelationOffset(relationOffset);
   writer.setRelationCount(relations.size());
   writer.setChecksum(checksum(output, field::HeaderChecksum));
+  return success();
+}
+
+SmallVector<uint8_t> DesignDatabaseSerializer::run() {
+  if (failed(collectDeclarations()))
+    return {};
+  if (failed(collectRecords()))
+    return {};
+  if (failed(finalizeObjectTable()))
+    return {};
+  if (failed(indexRecordsAndDefinitions()))
+    return {};
+  if (failed(resolveObjectRefs()))
+    return {};
+  if (failed(bindDefinitionMembers()))
+    return {};
+  if (failed(addAutomaticRelations()))
+    return {};
+  if (failed(orderProceduralVariables()))
+    return {};
+  if (failed(addLexicalAndTypeRelations()))
+    return {};
+  if (failed(bindClassMembersAndDispatch()))
+    return {};
+  if (failed(addStatementRelations()))
+    return {};
+  if (failed(resolveGeneralRelations()))
+    return {};
+  if (failed(internPhysicalTypes()))
+    return {};
+  if (failed(internSemanticTypes()))
+    return {};
+  if (failed(buildValueLayouts()))
+    return {};
+  if (failed(freezeValuesAndBuildExpressions()))
+    return {};
+  if (failed(collectFixedProperties()))
+    return {};
+  if (failed(planImageLayout()))
+    return {};
+  if (failed(writeObjectTables()))
+    return {};
+  writeSemanticAndBindingTables();
+  writeDefinitionExpressionAndPropertyTables();
+  if (failed(writeStringsIndexAndHeader()))
+    return {};
   return std::move(output);
 }
 
