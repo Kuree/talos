@@ -3,6 +3,12 @@ add_mlir_library(TalosSimulationIR
   SimulationCanonicalization.cpp
   SimulationContainerOps.cpp
   SimulationDeclOps.cpp
+  SimulationDesignVerifier.cpp
+  SimulationDesignVerifierAnchors.cpp
+  SimulationDesignVerifierCode.cpp
+  SimulationDesignVerifierDefinitions.cpp
+  SimulationDesignVerifierRelations.cpp
+  SimulationDesignVerifierTypes.cpp
   SimulationDialect.cpp
   SimulationProcessOps.cpp
   SimulationTimingOps.cpp

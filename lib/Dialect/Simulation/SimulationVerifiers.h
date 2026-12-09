@@ -11,6 +11,8 @@
 
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
+#include <cstdint>
+#include <limits>
 #include <optional>
 
 namespace talos::sim {
@@ -83,6 +85,31 @@ mlir::LogicalResult
 verifyVPITypeSemantics(llvm::function_ref<mlir::InFlightDiagnostic()> emitError,
                        mlir::Type executableType,
                        VPITypeSemanticsAttr semantics);
+
+/// The interface dispatch slot: the slot of every virtual method of an
+/// interface class, and of no other virtual method; the largest slot of the
+/// 32-bit dispatch ABI.
+static constexpr uint64_t interfaceDispatchSlot =
+    std::numeric_limits<uint32_t>::max();
+
+/// The VPI object kind of `scope`: its declared kind; else an interface for an
+/// interface instance, 0 for the root scope and a module for any other scope.
+uint32_t effectiveScopeVPIKind(SimScopeDeclOp scope);
+
+/// The VPI properties `operation` carries (its "vpi_properties" attribute), if
+/// any.
+VPIPropertySetAttr reflectionProperties(mlir::Operation *operation);
+
+/// True when `operation`'s VPI properties give the net type (vpiNetType,
+/// IEEE 1800-2023 Annex K) `expected`.
+bool hasNetSubtype(mlir::Operation *operation, int64_t expected);
+
+/// The declaration `reference` names from `from` when it can own lexical VPI
+/// declarations: a VPI object anchor, a class parameter assignment, or a class
+/// specialization or builtin class typespec; else null.
+mlir::Operation *
+lookupVPILexicalOwner(mlir::Operation *from, mlir::FlatSymbolRefAttr reference,
+                      mlir::SymbolTableCollection &symbolTable);
 
 } // namespace talos::sim
 
