@@ -2121,6 +2121,16 @@ private:
   /// execution plans.
   void prepareItems();
 
+  /// Prepares a cross of the covergroup, for prepareItems(): its options, iff
+  /// expression and tuple layout, and its bins' selectors and predicates, into
+  /// a pending cross plan.
+  void prepareCross(ir::SVCoverCrossSymbolOp cross);
+
+  /// Prepares a coverpoint of the covergroup, for prepareItems(): its options
+  /// and expressions, the automatic bins of an enumeration without named bins,
+  /// and each bin with its value set or transition program and its plan.
+  void prepareCoverpoint(ir::SVCoverpointSymbolOp coverpoint);
+
   /// Records that the pass fails. The pass reports it after run() returns.
   void signalPassFailure() { passFailed = true; }
   MLIRContext &getContext() { return *module.getContext(); }
@@ -4176,6 +4186,1560 @@ void CoveragePreparation::inventoryItems() {
   }
 }
 
+void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
+  const uint64_t itemID = functionalItemIDs.lookup(cross);
+  if (!itemID) {
+    cross.emitError("cross has no typed functional item identity");
+    signalPassFailure();
+    return;
+  }
+  ArrayAttr effectiveTargets = cov::get<cov::EffectiveTargetSymbols>(cross);
+  auto getEffectiveTarget = [&](size_t ordinal,
+                                Attribute targetAttr) -> StringRef {
+    if (effectiveTargets && ordinal < effectiveTargets.size())
+      if (auto name = dyn_cast<StringAttr>(effectiveTargets[ordinal]))
+        return name.getValue();
+    if (auto target = dyn_cast<SymbolRefAttr>(targetAttr))
+      return target.getLeafReference();
+    return {};
+  };
+  SmallVector<Operation *> crossChildren = simlowering::getChildren(cross);
+  uint64_t iffExpression = 0;
+  if (cross.getHasIff()) {
+    if (crossChildren.empty() ||
+        failed(addFunctionalExpression(
+            crossChildren.front(), itemID,
+            coverage::FunctionalExpressionOwnerKind::Item,
+            coverage::FunctionalExpressionRole::CrossIff,
+            coverage::FunctionalExpressionEvaluationPhase::Sample, 0, 0,
+            coverage::FunctionalExpressionResultKind::Boolean))) {
+      cross.emitError("cannot build the typed cross iff expression plan");
+      signalPassFailure();
+      return;
+    }
+    iffExpression = cov::get<cov::FunctionalExpressionId>(crossChildren.front())
+                        .getValue()
+                        .getZExtValue();
+  }
+  for (Operation *crossChild : crossChildren) {
+    auto option = dyn_cast<ir::SVCoverageOptionOp>(crossChild);
+    if (!option)
+      continue;
+    if (failed(addFunctionalOption(
+            option, itemID,
+            coverage::FunctionalConfigurationOptionOwnerKind::Item,
+            ir::SVCoverageOptionOwnerKind::Cross))) {
+      signalPassFailure();
+      return;
+    }
+  }
+
+  PendingCrossPlan pending;
+  pending.plan.item = itemID;
+  pending.plan.retainAutoPolicy = coverage::CrossRetainAutoPolicy::Deferred;
+  pending.plan.iffExpression = iffExpression;
+  Builder builder(&getContext());
+  SmallVector<Attribute> tupleFields;
+  tupleFields.reserve(cross.getTargetSymbols().size());
+  for (auto [ordinal, targetAttr] : llvm::enumerate(cross.getTargetSymbols())) {
+    if (ordinal > UINT32_MAX) {
+      cross.emitError("cross target inventory exceeds v1 limits");
+      signalPassFailure();
+      return;
+    }
+    StringRef effectiveTarget = getEffectiveTarget(ordinal, targetAttr);
+    auto target = coverpointItemIDs.find(effectiveTarget);
+    const uint64_t targetID =
+        target == coverpointItemIDs.end() ? 0 : target->second;
+    if (!targetID) {
+      cross.emitError()
+          << "cross target " << ordinal
+          << " has no coverpoint item in the enclosing functional "
+             "type";
+      signalPassFailure();
+      return;
+    }
+    auto targetOperation = coverpointOperations.find(effectiveTarget);
+    auto point =
+        targetOperation == coverpointOperations.end()
+            ? ir::SVCoverpointSymbolOp{}
+            : dyn_cast<ir::SVCoverpointSymbolOp>(targetOperation->second);
+    FailureOr<Type> targetType =
+        point ? simlowering::getNormalizedSemanticType(point)
+              : FailureOr<Type>(failure());
+    StringRef targetName =
+        point ? simlowering::getDebugName(point) : StringRef{};
+    if (failed(targetType) || targetName.empty()) {
+      cross.emitError() << "cross target " << ordinal
+                        << " has no canonical CrossValType field";
+      signalPassFailure();
+      return;
+    }
+    tupleFields.push_back(
+        sim::FieldAttr::get(&getContext(), builder.getStringAttr(targetName),
+                            *targetType, static_cast<uint32_t>(ordinal), 0));
+    pending.targets.push_back(
+        {itemID, targetID, static_cast<uint32_t>(ordinal)});
+  }
+  auto encodedTuple = analysis::encodeNativeStorageLayout(
+      sim::UnpackedStructType::get(&getContext(),
+                                   builder.getArrayAttr(tupleFields)),
+      cross);
+  if (failed(encodedTuple)) {
+    signalPassFailure();
+    return;
+  }
+  Type tupleType = *encodedTuple;
+  FailureOr<simlowering::ContainerElementDescriptor> tupleDescriptor =
+      simlowering::describeContainerElement(
+          tupleType, simlowering::getSemanticLocation(cross));
+  std::optional<uint64_t> tupleSpan = sim::getProvenanceSpan(tupleType);
+  if (failed(tupleDescriptor) || !tupleSpan || !*tupleSpan ||
+      tupleDescriptor->kind != sim::ElementKind::Aggregate ||
+      tupleDescriptor->typeID == 0 ||
+      tupleDescriptor->valueSize != (*tupleSpan + 7) / 8 ||
+      tupleDescriptor->bitWidth != tupleDescriptor->valueSize * 8) {
+    cross.emitError("cross has no canonical CrossValType container layout");
+    signalPassFailure();
+    return;
+  }
+  pending.plan.tupleElementType = tupleDescriptor->typeID;
+  pending.plan.tupleProvenanceSpan = *tupleSpan;
+  pending.plan.tupleFlags =
+      sim::bitEnumContainsAny(tupleDescriptor->flags,
+                              sim::ElementFlags::FourState)
+          ? coverage::CrossTupleFourState
+          : 0;
+  for (auto [ordinal, target] : llvm::enumerate(pending.targets)) {
+    Type fieldType = sim::getAggregateElementType(tupleType, ordinal);
+    std::optional<std::pair<uint64_t, uint64_t>> fieldLayout =
+        sim::getAggregateProvenanceSubelement(tupleType, ordinal);
+    std::optional<unsigned> packedWidth = sim::getPackedWidth(fieldType);
+    const bool real = isa<Float32Type, Float64Type>(fieldType);
+    const uint32_t bitWidth = real ? cast<FloatType>(fieldType).getWidth()
+                              : packedWidth && *packedWidth <= UINT32_MAX
+                                  ? static_cast<uint32_t>(*packedWidth)
+                                  : 0;
+    StringRef effectiveTarget =
+        getEffectiveTarget(ordinal, cross.getTargetSymbols()[ordinal]);
+    auto targetOperation = coverpointOperations.find(effectiveTarget);
+    auto point =
+        targetOperation == coverpointOperations.end()
+            ? ir::SVCoverpointSymbolOp{}
+            : dyn_cast<ir::SVCoverpointSymbolOp>(targetOperation->second);
+    SmallVector<Operation *> pointChildren =
+        point ? simlowering::getChildren(point) : SmallVector<Operation *>{};
+    Operation *sourceExpression =
+        pointChildren.empty() ? nullptr : pointChildren.front();
+    auto sourceType =
+        sourceExpression
+            ? sourceExpression->getAttrOfType<TypeAttr>("semantic_type")
+            : TypeAttr{};
+    while (point && !point.getHasExplicitType() && sourceType &&
+           !isa<ir::EnumType>(sourceType.getValue())) {
+      auto conversion =
+          dyn_cast<ir::SVConversionExpressionOp>(sourceExpression);
+      auto implicit = sourceExpression->getAttrOfType<BoolAttr>("is_implicit");
+      SmallVector<Operation *> children =
+          simlowering::getChildren(sourceExpression);
+      if (!conversion || !implicit || !implicit.getValue() ||
+          children.size() != 1)
+        break;
+      sourceExpression = children.front();
+      sourceType = sourceExpression->getAttrOfType<TypeAttr>("semantic_type");
+    }
+    const bool isSigned =
+        sourceType && simlowering::isSignedSemanticType(sourceType.getValue());
+    const bool fourState =
+        packedWidth && isa<sim::LogicType>(sim::getPackedScalarType(fieldType));
+    const bool domainFourState =
+        sourceType &&
+        simlowering::isFourStateSemanticType(sourceType.getValue());
+    if (!fieldLayout || !bitWidth || !point || fieldLayout->second < bitWidth ||
+        fieldLayout->second > *tupleSpan ||
+        fieldLayout->first > *tupleSpan - fieldLayout->second) {
+      cross.emitError() << "cross target " << ordinal
+                        << " has no canonical CrossValType provenance layout";
+      signalPassFailure();
+      return;
+    }
+    target.tupleBitOffset = fieldLayout->first;
+    target.tupleBitWidth = bitWidth;
+    target.tupleResultKind =
+        real ? (fieldType.isF32()
+                    ? coverage::FunctionalExpressionResultKind::ShortReal
+                    : coverage::FunctionalExpressionResultKind::Real)
+             : coverage::FunctionalExpressionResultKind::Integral;
+    target.tupleSignedness = real ? coverage::CoverageSignedness::NotApplicable
+                             : isSigned
+                                 ? coverage::CoverageSignedness::Signed
+                                 : coverage::CoverageSignedness::Unsigned;
+    target.tupleFlags =
+        (fourState ? coverage::CrossTupleFieldFourState : 0) |
+        (domainFourState ? coverage::CrossTargetDomainFourState : 0);
+  }
+  uint32_t crossBinOrdinal = 0;
+  uint32_t selectorOrdinal = 0;
+  std::function<FailureOr<uint64_t>(Operation *)> emitCrossSelector;
+  emitCrossSelector = [&](Operation *selector) -> FailureOr<uint64_t> {
+    if (auto with =
+            dyn_cast_or_null<ir::SVBinSelectWithFilterExprOp>(selector)) {
+      SmallVector<Operation *> operands = simlowering::getChildren(with);
+      if (operands.size() != size_t{2} + with.getHasMatches()) {
+        with.emitError("cross selector with expression has malformed "
+                       "children");
+        return failure();
+      }
+      FailureOr<uint64_t> subject = emitCrossSelector(operands.front());
+      if (failed(subject))
+        return failure();
+      const uint64_t selectorID =
+          stableFunctionalEntityID("functional.cross-selector", itemID, with);
+      auto [selectorOwner, insertedSelector] =
+          selectorOwners.try_emplace(selectorID, with.getOperation());
+      if (!insertedSelector) {
+        with.emitError("functional cross selector ID collision")
+            << " with " << selectorOwner->second->getLoc();
+        return failure();
+      }
+      if (pending.selectors.size() >= UINT32_MAX ||
+          pending.selectorOperands.size() >= UINT32_MAX) {
+        with.emitError("functional cross selector inventory "
+                       "exceeds v1 limits");
+        return failure();
+      }
+
+      Operation *predicate = operands[1];
+      auto scalarAttr = cov::get<cov::CrossWithScalar>(predicate);
+      const bool scalarPredicate = scalarAttr && scalarAttr.getValue();
+      auto targetPaths = cov::get<cov::CrossWithTargetPaths>(predicate);
+      if (!targetPaths || targetPaths.size() != pending.targets.size())
+        return predicate->emitError(
+            "cross selector with has no validated iterator plan");
+      auto program = scalarPredicate
+                         ? std::nullopt
+                         : planCrossPredicate(predicate, targetPaths);
+      uint64_t predicateRoot = 0, withExpression = 0;
+      if (program) {
+        llvm::DenseMap<CrossPredicateKey, uint64_t> ids;
+        uint32_t ordinal = 0;
+        for (const auto &entry : *program) {
+          const uint64_t id =
+              stableID("functional.cross-predicate-node",
+                       (Twine(selectorID) + "." + Twine(ordinal)).str());
+          coverage::CrossPredicateNode node;
+          node.id = id;
+          node.selector = selectorID;
+          node.kind = entry.kind;
+          node.bitWidth = entry.bitWidth;
+          node.signedness = entry.signedness;
+          node.ordinal = ordinal++;
+          node.flags = entry.flags;
+          node.elementWidth = entry.elementWidth;
+          node.indexBase = entry.indexBase;
+          if (pending.predicateOperands.size() > UINT32_MAX ||
+              entry.operandKeys.size() >
+                  UINT32_MAX - pending.predicateOperands.size()) {
+            entry.expression->emitError(
+                "cross predicate operand inventory exceeds the "
+                "format limits");
+            return failure();
+          }
+          node.firstOperand = pending.predicateOperands.size();
+          node.operandCount = entry.operandKeys.size();
+          for (CrossPredicateKey operand : entry.operandKeys)
+            pending.predicateOperands.push_back(ids.lookup(operand));
+          if (entry.kind == coverage::CrossPredicateKind::Target)
+            node.target = pending.targets[entry.targetOrdinal].target;
+          if (entry.kind == coverage::CrossPredicateKind::Value) {
+            if (failed(addFunctionalExpression(
+                    entry.expression, selectorID,
+                    coverage::FunctionalExpressionOwnerKind::Selector,
+                    coverage::FunctionalExpressionRole::PredicateValue,
+                    coverage::FunctionalExpressionEvaluationPhase::Constructor,
+                    node.ordinal, 0)))
+              return failure();
+            node.expression =
+                cov::get<cov::FunctionalExpressionId>(entry.expression)
+                    .getValue()
+                    .getZExtValue();
+          }
+          ids.try_emplace(entry.key, id);
+          pending.predicates.push_back(node);
+          predicateRoot = id;
+        }
+      } else {
+        if (failed(addFunctionalExpression(
+                predicate, selectorID,
+                coverage::FunctionalExpressionOwnerKind::Selector,
+                coverage::FunctionalExpressionRole::SelectorWith,
+                coverage::FunctionalExpressionEvaluationPhase::Constructor, 0,
+                0,
+                scalarPredicate
+                    ? coverage::FunctionalExpressionResultKind::Boolean
+                    : coverage::FunctionalExpressionResultKind::TupleQueue)))
+          return failure();
+        withExpression = cov::get<cov::FunctionalExpressionId>(predicate)
+                             .getValue()
+                             .getZExtValue();
+        if (!scalarPredicate) {
+          cov::set<cov::CrossWithTupleType>(predicate,
+                                            TypeAttr::get(tupleType));
+          cov::set<cov::CrossWithSelectorId>(
+              predicate, builder.getI64IntegerAttr(selectorID));
+        }
+      }
+      coverage::CrossMatchesPolicy matchesPolicy =
+          coverage::CrossMatchesPolicy::Count;
+      uint64_t matchesCount = 1;
+      uint64_t matchesExpression = 0;
+      if (with.getHasMatches()) {
+        Operation *matches = operands.back();
+        matchesCount = 0;
+        if (isa<ir::SVUnboundedLiteralOp>(matches)) {
+          matchesPolicy = coverage::CrossMatchesPolicy::All;
+        } else if (std::optional<StringRef> spelling =
+                       simlowering::getConstantSpelling(matches)) {
+          FailureOr<Type> normalized =
+              simlowering::getNormalizedSemanticType(matches);
+          std::optional<unsigned> width = succeeded(normalized)
+                                              ? sim::getPackedWidth(*normalized)
+                                              : std::nullopt;
+          FailureOr<simlowering::ParsedConstant> parsed =
+              width && *width
+                  ? simlowering::parseSVInteger(
+                        *spelling, *width,
+                        simlowering::getSemanticLocation(matches))
+                  : FailureOr<simlowering::ParsedConstant>(failure());
+          auto signedAttr = matches->getAttrOfType<BoolAttr>("is_signed");
+          auto semanticType = matches->getAttrOfType<TypeAttr>("semantic_type");
+          const bool isSigned =
+              signedAttr ? signedAttr.getValue()
+                         : semanticType && simlowering::isSignedSemanticType(
+                                               semanticType.getValue());
+          if (failed(parsed) || !parsed->unknown.isZero() ||
+              parsed->value.isZero() ||
+              (isSigned && parsed->value.isNegative())) {
+            matches->emitError("cross selector matches constant "
+                               "must be a positive v1 integer");
+            return failure();
+          }
+          if (parsed->value.getActiveBits() > 64) {
+            if (failed(addFunctionalExpression(
+                    matches, selectorID,
+                    coverage::FunctionalExpressionOwnerKind::Selector,
+                    coverage::FunctionalExpressionRole::SelectorMatches,
+                    coverage::FunctionalExpressionEvaluationPhase::Constructor,
+                    0, 0)))
+              return failure();
+            matchesExpression = cov::get<cov::FunctionalExpressionId>(matches)
+                                    .getValue()
+                                    .getZExtValue();
+          } else
+            matchesCount = parsed->value.getZExtValue();
+        } else {
+          if (failed(addFunctionalExpression(
+                  matches, selectorID,
+                  coverage::FunctionalExpressionOwnerKind::Selector,
+                  coverage::FunctionalExpressionRole::SelectorMatches,
+                  coverage::FunctionalExpressionEvaluationPhase::Constructor, 0,
+                  0))) {
+            matches->emitError("cannot inventory cross selector matches "
+                               "expression");
+            return failure();
+          }
+          matchesExpression = cov::get<cov::FunctionalExpressionId>(matches)
+                                  .getValue()
+                                  .getZExtValue();
+        }
+      }
+      const uint32_t firstOperand = pending.selectorOperands.size();
+      pending.selectorOperands.push_back({selectorID, *subject, 0});
+      pending.selectors.push_back(
+          {selectorID, itemID, 0, 0, 0, withExpression, 0, 0, matchesExpression,
+           firstOperand, 1, coverage::CrossSelectorKind::With,
+           selectorOrdinal++,
+           scalarPredicate ? coverage::CrossSelectorScalarWith : 0,
+           matchesPolicy, matchesCount, predicateRoot});
+      return selectorID;
+    }
+    if (auto set = dyn_cast_or_null<ir::SVSetExprBinsSelectExprOp>(selector)) {
+      SmallVector<Operation *> operands = simlowering::getChildren(set);
+      if (operands.size() != size_t{1} + set.getHasMatches()) {
+        set.emitError("cross_set_expression selector has malformed children");
+        return failure();
+      }
+      const uint64_t selectorID =
+          stableFunctionalEntityID("functional.cross-selector", itemID, set);
+      auto [selectorOwner, insertedSelector] =
+          selectorOwners.try_emplace(selectorID, set.getOperation());
+      if (!insertedSelector) {
+        set.emitError("functional cross selector ID collision")
+            << " with " << selectorOwner->second->getLoc();
+        return failure();
+      }
+      if (pending.selectors.size() >= UINT32_MAX ||
+          pending.selectorOperands.size() > UINT32_MAX) {
+        set.emitError("functional cross selector inventory exceeds "
+                      "v1 limits");
+        return failure();
+      }
+
+      Operation *construction = operands.front();
+      if (failed(addFunctionalExpression(
+              construction, selectorID,
+              coverage::FunctionalExpressionOwnerKind::Selector,
+              coverage::FunctionalExpressionRole::BinSet,
+              coverage::FunctionalExpressionEvaluationPhase::Constructor, 0, 0,
+              coverage::FunctionalExpressionResultKind::TupleQueue))) {
+        construction->emitError("cannot inventory cross_set_expression");
+        return failure();
+      }
+      const uint64_t constructionExpression =
+          cov::get<cov::FunctionalExpressionId>(construction)
+              .getValue()
+              .getZExtValue();
+
+      coverage::CrossMatchesPolicy matchesPolicy =
+          coverage::CrossMatchesPolicy::Count;
+      uint64_t matchesCount = 1;
+      uint64_t matchesExpression = 0;
+      if (set.getHasMatches()) {
+        Operation *matches = operands.back();
+        matchesCount = 0;
+        if (isa<ir::SVUnboundedLiteralOp>(matches)) {
+          matchesPolicy = coverage::CrossMatchesPolicy::All;
+        } else if (std::optional<StringRef> spelling =
+                       simlowering::getConstantSpelling(matches)) {
+          FailureOr<Type> normalized =
+              simlowering::getNormalizedSemanticType(matches);
+          std::optional<unsigned> width = succeeded(normalized)
+                                              ? sim::getPackedWidth(*normalized)
+                                              : std::nullopt;
+          FailureOr<simlowering::ParsedConstant> parsed =
+              width && *width
+                  ? simlowering::parseSVInteger(
+                        *spelling, *width,
+                        simlowering::getSemanticLocation(matches))
+                  : FailureOr<simlowering::ParsedConstant>(failure());
+          auto signedAttr = matches->getAttrOfType<BoolAttr>("is_signed");
+          auto semanticType = matches->getAttrOfType<TypeAttr>("semantic_type");
+          const bool isSigned =
+              signedAttr ? signedAttr.getValue()
+                         : semanticType && simlowering::isSignedSemanticType(
+                                               semanticType.getValue());
+          if (failed(parsed) || !parsed->unknown.isZero() ||
+              parsed->value.isZero() ||
+              (isSigned && parsed->value.isNegative())) {
+            matches->emitError(
+                "cross_set_expression matches constant must be a "
+                "positive v1 integer");
+            return failure();
+          }
+          if (parsed->value.getActiveBits() > 64) {
+            if (failed(addFunctionalExpression(
+                    matches, selectorID,
+                    coverage::FunctionalExpressionOwnerKind::Selector,
+                    coverage::FunctionalExpressionRole::SelectorMatches,
+                    coverage::FunctionalExpressionEvaluationPhase::Constructor,
+                    0, 0)))
+              return failure();
+            matchesExpression = cov::get<cov::FunctionalExpressionId>(matches)
+                                    .getValue()
+                                    .getZExtValue();
+          } else
+            matchesCount = parsed->value.getZExtValue();
+        } else {
+          if (failed(addFunctionalExpression(
+                  matches, selectorID,
+                  coverage::FunctionalExpressionOwnerKind::Selector,
+                  coverage::FunctionalExpressionRole::SelectorMatches,
+                  coverage::FunctionalExpressionEvaluationPhase::Constructor, 0,
+                  0))) {
+            matches->emitError("cannot inventory cross_set_expression matches "
+                               "expression");
+            return failure();
+          }
+          matchesExpression = cov::get<cov::FunctionalExpressionId>(matches)
+                                  .getValue()
+                                  .getZExtValue();
+        }
+      }
+
+      pending.selectors.push_back(
+          {selectorID, itemID, 0, 0, 0, 0, constructionExpression, 0,
+           matchesExpression,
+           static_cast<uint32_t>(pending.selectorOperands.size()), 0,
+           coverage::CrossSelectorKind::Set, selectorOrdinal++, 0,
+           matchesPolicy, matchesCount});
+      return selectorID;
+    }
+    if (auto allTuples =
+            dyn_cast_or_null<ir::SVCrossIdBinsSelectExprOp>(selector)) {
+      if (!simlowering::getChildren(allTuples).empty()) {
+        allTuples.emitError("enclosing-cross selector must be a leaf");
+        return failure();
+      }
+      const uint64_t selectorID = stableFunctionalEntityID(
+          "functional.cross-selector", itemID, allTuples);
+      auto [selectorOwner, insertedSelector] =
+          selectorOwners.try_emplace(selectorID, allTuples.getOperation());
+      if (!insertedSelector) {
+        allTuples.emitError("functional cross selector ID "
+                            "collision")
+            << " with " << selectorOwner->second->getLoc();
+        return failure();
+      }
+      if (pending.selectors.size() >= UINT32_MAX ||
+          pending.selectorOperands.size() > UINT32_MAX) {
+        allTuples.emitError("functional cross selector inventory exceeds v1 "
+                            "limits");
+        return failure();
+      }
+      pending.selectors.push_back(
+          {selectorID, itemID, 0, 0, 0, 0, 0, 0, 0,
+           static_cast<uint32_t>(pending.selectorOperands.size()), 0,
+           coverage::CrossSelectorKind::AllTuples, selectorOrdinal++, 0,
+           coverage::CrossMatchesPolicy::None, 0});
+      return selectorID;
+    }
+    if (auto condition =
+            dyn_cast_or_null<ir::SVConditionBinsSelectExprOp>(selector)) {
+      auto effectiveTarget = cov::get<cov::EffectiveTargetSymbol>(condition);
+      StringRef targetSymbol =
+          effectiveTarget ? effectiveTarget.getValue()
+                          : condition.getTargetSymbol().getLeafReference();
+      auto target = coverpointItemIDs.find(targetSymbol);
+      auto targetOperation = coverpointOperations.find(targetSymbol);
+      auto targetBin = coverpointBinTargets.find(targetSymbol);
+      const uint64_t targetItemID =
+          target != coverpointItemIDs.end()         ? target->second
+          : targetBin != coverpointBinTargets.end() ? targetBin->second.item
+                                                    : 0;
+      Operation *targetCoverpoint =
+          targetOperation != coverpointOperations.end()
+              ? targetOperation->second
+          : targetBin != coverpointBinTargets.end()
+              ? targetBin->second.coverpoint
+              : nullptr;
+      const uint64_t targetBinID =
+          targetBin != coverpointBinTargets.end() ? targetBin->second.bin : 0;
+      if (!targetItemID || !targetCoverpoint) {
+        condition.emitError("binsof target has no typed "
+                            "coverpoint or coverpoint-bin "
+                            "identity");
+        return failure();
+      }
+
+      const uint64_t conditionID = stableFunctionalEntityID(
+          "functional.cross-selector", itemID, condition);
+      auto [selectorOwner, insertedSelector] =
+          selectorOwners.try_emplace(conditionID, condition.getOperation());
+      if (!insertedSelector) {
+        condition.emitError("functional cross selector ID "
+                            "collision")
+            << " with " << selectorOwner->second->getLoc();
+        return failure();
+      }
+
+      uint64_t valueSetID = 0;
+      if (condition.getIntersectCount()) {
+        SmallVector<Operation *> targetChildren =
+            simlowering::getChildren(targetCoverpoint);
+        FailureOr<Type> normalized =
+            targetChildren.empty() ? FailureOr<Type>(failure())
+                                   : simlowering::getNormalizedSemanticType(
+                                         targetChildren.front());
+        std::optional<unsigned> width = succeeded(normalized)
+                                            ? sim::getPackedWidth(*normalized)
+                                            : std::nullopt;
+        const bool targetIsReal =
+            succeeded(normalized) && isa<Float32Type, Float64Type>(*normalized);
+        if (!targetIsReal && (!width || !*width || *width > UINT32_MAX)) {
+          condition.emitError("binsof intersect target must have "
+                              "an integral or real v1 type");
+          return failure();
+        }
+        valueSetID = stableFunctionalEntityID(
+            "functional.cross-selector-value-set", conditionID, condition);
+        auto [valueSetOwner, insertedValueSet] =
+            valueSetOwners.try_emplace(valueSetID, condition.getOperation());
+        if (!insertedValueSet) {
+          condition.emitError("functional cross selector "
+                              "value-set ID collision")
+              << " with " << valueSetOwner->second->getLoc();
+          return failure();
+        }
+        PendingValueSet selected;
+        selected.set.id = valueSetID;
+        selected.set.item = targetItemID;
+        selected.set.bitWidth = targetIsReal ? 64 : *width;
+        selected.set.kind = targetIsReal
+                                ? coverage::FunctionalValueSetKind::Real
+                                : coverage::FunctionalValueSetKind::Integral;
+        auto targetSourceType =
+            targetChildren.front()->getAttrOfType<TypeAttr>("semantic_type");
+        selected.set.signedness =
+            targetIsReal ? coverage::CoverageSignedness::NotApplicable
+            : targetSourceType && simlowering::isSignedSemanticType(
+                                      targetSourceType.getValue())
+                ? coverage::CoverageSignedness::Signed
+                : coverage::CoverageSignedness::Unsigned;
+        selected.set.flags = coverage::FunctionalValueSetNeedsResolution;
+        SmallVector<Operation *> intersections =
+            simlowering::getChildren(condition);
+        if (intersections.size() != condition.getIntersectCount()) {
+          condition.emitError("binsof intersect child count is "
+                              "inconsistent");
+          return failure();
+        }
+        for (auto [atomOrdinal, value] : llvm::enumerate(intersections)) {
+          auto valueRange = dyn_cast<ir::SVValueRangeExpressionOp>(value);
+          SmallVector<Operation *> endpoints =
+              valueRange ? simlowering::getChildren(value)
+                         : SmallVector<Operation *>{};
+          Operation *lower = endpoints.empty() ? value : endpoints.front();
+          Operation *upper = endpoints.size() == 2 ? endpoints.back() : nullptr;
+          const bool lowerUnbounded = simlowering::isUnboundedEndpoint(lower);
+          const bool upperUnbounded =
+              upper && simlowering::isUnboundedEndpoint(upper);
+          if ((lowerUnbounded || upperUnbounded) &&
+              (!upper || (lowerUnbounded && upperUnbounded))) {
+            condition.emitError("binsof intersect open range must have exactly "
+                                "one bounded endpoint");
+            return failure();
+          }
+          lower = peelFunctionalValueCast(lower, selected.set.bitWidth,
+                                          *normalized);
+          if (upper)
+            upper = peelFunctionalValueCast(upper, selected.set.bitWidth,
+                                            *normalized);
+          coverage::FunctionalValueAtom atom;
+          atom.valueSet = valueSetID;
+          atom.ordinal = atomOrdinal;
+          atom.kind =
+              targetIsReal ? coverage::FunctionalValueAtomKind::RealInterval
+              : upper      ? coverage::FunctionalValueAtomKind::IntegralRange
+                           : coverage::FunctionalValueAtomKind::IntegralValue;
+          atom.flags = coverage::FunctionalValueAtomLowerInclusive |
+                       coverage::FunctionalValueAtomUpperInclusive;
+          if (targetIsReal && upper) {
+            atom.flags |= coverage::FunctionalValueAtomRealRange;
+          }
+          if (lowerUnbounded)
+            atom.flags |= coverage::FunctionalValueAtomLowerUnbounded;
+          if (upperUnbounded)
+            atom.flags |= coverage::FunctionalValueAtomUpperUnbounded;
+          if (!lowerUnbounded) {
+            if (failed(addFunctionalExpression(
+                    lower, valueSetID,
+                    coverage::FunctionalExpressionOwnerKind::ValueSet,
+                    upper ? coverage::FunctionalExpressionRole::ValueAtomLower
+                          : coverage::FunctionalExpressionRole::
+                                ValueAtomSingleton,
+                    coverage::FunctionalExpressionEvaluationPhase::Constructor,
+                    atomOrdinal, 0))) {
+              condition.emitError("cannot inventory binsof intersect value");
+              return failure();
+            }
+            atom.lowerExpression = cov::get<cov::FunctionalExpressionId>(lower)
+                                       .getValue()
+                                       .getZExtValue();
+          }
+          if (upper && !upperUnbounded) {
+            if (failed(addFunctionalExpression(
+                    upper, valueSetID,
+                    coverage::FunctionalExpressionOwnerKind::ValueSet,
+                    coverage::FunctionalExpressionRole::ValueAtomUpper,
+                    coverage::FunctionalExpressionEvaluationPhase::Constructor,
+                    atomOrdinal, 0))) {
+              condition.emitError("cannot inventory binsof intersect range");
+              return failure();
+            }
+            atom.upperExpression = cov::get<cov::FunctionalExpressionId>(upper)
+                                       .getValue()
+                                       .getZExtValue();
+          }
+          selected.atoms.push_back(atom);
+        }
+        pendingValueSets.push_back(std::move(selected));
+      }
+
+      if (pending.selectors.size() >= UINT32_MAX ||
+          pending.selectorOperands.size() > UINT32_MAX) {
+        condition.emitError("functional cross selector inventory exceeds v1 "
+                            "limits");
+        return failure();
+      }
+      pending.selectors.push_back(
+          {conditionID, itemID, targetItemID, targetBinID, valueSetID, 0, 0, 0,
+           0, static_cast<uint32_t>(pending.selectorOperands.size()), 0,
+           coverage::CrossSelectorKind::Binsof, selectorOrdinal++, 0,
+           coverage::CrossMatchesPolicy::None, 0});
+      return conditionID;
+    }
+
+    if (auto negation =
+            dyn_cast_or_null<ir::SVUnaryBinsSelectExprOp>(selector)) {
+      SmallVector<Operation *> operands = simlowering::getChildren(negation);
+      if (negation.getOperatorKind() !=
+              ir::SVCoverageSelectUnaryOperator::Negation ||
+          operands.size() != 1 ||
+          !isa<ir::SVConditionBinsSelectExprOp>(operands.front())) {
+        negation.emitError("expected negation of one binsof condition");
+        return failure();
+      }
+      FailureOr<uint64_t> child = emitCrossSelector(operands[0]);
+      if (failed(child))
+        return failure();
+      const uint64_t negationID = stableFunctionalEntityID(
+          "functional.cross-selector", itemID, negation);
+      auto [selectorOwner, insertedSelector] =
+          selectorOwners.try_emplace(negationID, negation.getOperation());
+      if (!insertedSelector) {
+        negation.emitError("functional cross selector ID "
+                           "collision")
+            << " with " << selectorOwner->second->getLoc();
+        return failure();
+      }
+      if (pending.selectors.size() >= UINT32_MAX ||
+          pending.selectorOperands.size() >= UINT32_MAX) {
+        negation.emitError("functional cross selector inventory exceeds v1 "
+                           "limits");
+        return failure();
+      }
+      const uint32_t firstOperand = pending.selectorOperands.size();
+      pending.selectorOperands.push_back({negationID, *child, 0});
+      pending.selectors.push_back(
+          {negationID, itemID, 0, 0, 0, 0, 0, 0, 0, firstOperand, 1,
+           coverage::CrossSelectorKind::Not, selectorOrdinal++, 0,
+           coverage::CrossMatchesPolicy::None, 0});
+      return negationID;
+    }
+
+    if (auto conjunction =
+            dyn_cast_or_null<ir::SVBinaryBinsSelectExprOp>(selector)) {
+      SmallVector<Operation *> operands = simlowering::getChildren(conjunction);
+      const auto operatorKind = conjunction.getOperatorKind();
+      if (!llvm::is_contained({ir::SVCoverageSelectBinaryOperator::And,
+                               ir::SVCoverageSelectBinaryOperator::Or},
+                              operatorKind) ||
+          operands.size() != 2) {
+        conjunction.emitError("expected a binary AND/OR cross selector");
+        return failure();
+      }
+      FailureOr<uint64_t> left = emitCrossSelector(operands[0]);
+      FailureOr<uint64_t> right = emitCrossSelector(operands[1]);
+      if (failed(left) || failed(right))
+        return failure();
+      const uint64_t conjunctionID = stableFunctionalEntityID(
+          "functional.cross-selector", itemID, conjunction);
+      auto [selectorOwner, insertedSelector] =
+          selectorOwners.try_emplace(conjunctionID, conjunction.getOperation());
+      if (!insertedSelector) {
+        conjunction.emitError("functional cross selector ID "
+                              "collision")
+            << " with " << selectorOwner->second->getLoc();
+        return failure();
+      }
+      if (pending.selectors.size() >= UINT32_MAX ||
+          pending.selectorOperands.size() > UINT32_MAX - 2) {
+        conjunction.emitError("functional cross selector inventory exceeds v1 "
+                              "limits");
+        return failure();
+      }
+      const uint32_t firstOperand = pending.selectorOperands.size();
+      pending.selectorOperands.push_back({conjunctionID, *left, 0});
+      pending.selectorOperands.push_back({conjunctionID, *right, 1});
+      pending.selectors.push_back(
+          {conjunctionID, itemID, 0, 0, 0, 0, 0, 0, 0, firstOperand, 2,
+           operatorKind == ir::SVCoverageSelectBinaryOperator::And
+               ? coverage::CrossSelectorKind::And
+               : coverage::CrossSelectorKind::Or,
+           selectorOrdinal++, 0, coverage::CrossMatchesPolicy::None, 0});
+      return conjunctionID;
+    }
+
+    if (selector)
+      selector->emitError("unsupported explicit cross selector");
+    return failure();
+  };
+  WalkResult crossBinResult = cross.walk([&](ir::SVCoverageBinSymbolOp bin)
+                                             -> WalkResult {
+    FailureOr<simlowering::CoverageBinChildren> children =
+        simlowering::decodeCoverageBinChildren(bin);
+    Operation *selector = succeeded(children) ? children->crossSelect : nullptr;
+    if (failed(children) || !selector) {
+      bin.emitError("explicit cross bin has no valid selector tree");
+      return WalkResult::interrupt();
+    }
+
+    const std::string binName = reportName(simlowering::getDebugName(bin),
+                                           simlowering::getHierarchyName(bin));
+    const auto itemHierarchy = functionalItemHierarchies.find(cross);
+    if (itemHierarchy == functionalItemHierarchies.end()) {
+      cross.emitError("cross has no canonical functional item hierarchy");
+      return WalkResult::interrupt();
+    }
+    const std::string hierarchy =
+        (Twine(itemHierarchy->second) + "." + binName).str();
+    const uint64_t binID =
+        stableFunctionalEntityID("functional.cross-bin", itemID, bin);
+    auto [binOwner, insertedBin] =
+        binOwners.try_emplace(binID, bin.getOperation());
+    if (!insertedBin) {
+      bin.emitError("functional cross bin ID collision")
+          << " with " << binOwner->second->getLoc();
+      return WalkResult::interrupt();
+    }
+    if (children->iff &&
+        failed(addFunctionalExpression(
+            children->iff, binID, coverage::FunctionalExpressionOwnerKind::Bin,
+            coverage::FunctionalExpressionRole::BinIff,
+            coverage::FunctionalExpressionEvaluationPhase::Sample, 0, 0,
+            coverage::FunctionalExpressionResultKind::Boolean))) {
+      bin.emitError("cannot build the typed explicit cross-bin iff "
+                    "expression plan");
+      return WalkResult::interrupt();
+    }
+
+    uint32_t binFlags = 0;
+    if (bin.getBinsKind() == ir::SVCoverageBinKind::IgnoreBins)
+      binFlags |= coverage::FunctionalBinIgnore;
+    if (bin.getBinsKind() == ir::SVCoverageBinKind::IllegalBins)
+      binFlags |= coverage::FunctionalBinIllegal;
+    schema.functionalBins.push_back(
+        {binID, itemID, binName, coverage::FunctionalBinKind::Cross, binFlags,
+         1, crossBinOrdinal++, hierarchy});
+    if (failed(inventoryFunctionalBinSource(bin, binID, hierarchy))) {
+      bin.emitError("cannot inventory explicit cross bin source");
+      return WalkResult::interrupt();
+    }
+    FailureOr<uint64_t> rootSelectorID = emitCrossSelector(selector);
+    if (failed(rootSelectorID))
+      return WalkResult::interrupt();
+    pending.bins.push_back({binID, itemID, *rootSelectorID, 0});
+    return WalkResult::advance();
+  });
+  if (crossBinResult.wasInterrupted()) {
+    signalPassFailure();
+    return;
+  }
+  pendingCrossPlans.push_back(std::move(pending));
+}
+
+void CoveragePreparation::prepareCoverpoint(
+    ir::SVCoverpointSymbolOp coverpoint) {
+  const uint64_t itemID = functionalItemIDs.lookup(coverpoint);
+  if (!itemID) {
+    coverpoint.emitError("coverpoint has no typed functional item identity");
+    signalPassFailure();
+    return;
+  }
+  const auto itemHierarchy = functionalItemHierarchies.find(coverpoint);
+  if (itemHierarchy == functionalItemHierarchies.end()) {
+    coverpoint.emitError(
+        "coverpoint has no canonical functional item hierarchy");
+    signalPassFailure();
+    return;
+  }
+  const StringRef pointHierarchy = itemHierarchy->second;
+  SmallVector<Operation *> pointChildren = simlowering::getChildren(coverpoint);
+  const unsigned pointExpressionCount = coverpoint.getHasIff() ? 2 : 1;
+  if (pointChildren.size() < pointExpressionCount ||
+      failed(addFunctionalExpression(
+          pointChildren.front(), itemID,
+          coverage::FunctionalExpressionOwnerKind::Item,
+          coverage::FunctionalExpressionRole::CoverpointSample,
+          coverage::FunctionalExpressionEvaluationPhase::Sample, 0, 0)) ||
+      (coverpoint.getHasIff() &&
+       failed(addFunctionalExpression(
+           pointChildren[1], itemID,
+           coverage::FunctionalExpressionOwnerKind::Item,
+           coverage::FunctionalExpressionRole::CoverpointIff,
+           coverage::FunctionalExpressionEvaluationPhase::Sample, 0, 0,
+           coverage::FunctionalExpressionResultKind::Boolean)))) {
+    coverpoint.emitError(
+        "cannot build the typed functional sample expression plan");
+    signalPassFailure();
+    return;
+  }
+  for (Operation *child : pointChildren) {
+    auto option = dyn_cast<ir::SVCoverageOptionOp>(child);
+    if (!option)
+      continue;
+    if (failed(addFunctionalOption(
+            option, itemID,
+            coverage::FunctionalConfigurationOptionOwnerKind::Item,
+            ir::SVCoverageOptionOwnerKind::Coverpoint))) {
+      signalPassFailure();
+      return;
+    }
+  }
+  FailureOr<Type> normalizedPointType =
+      simlowering::getNormalizedSemanticType(pointChildren.front());
+  const bool pointIsReal = succeeded(normalizedPointType) &&
+                           isa<Float32Type, Float64Type>(*normalizedPointType);
+  uint64_t pointWidth = 0;
+  if (succeeded(normalizedPointType))
+    if (std::optional<unsigned> width =
+            sim::getPackedWidth(*normalizedPointType))
+      pointWidth = *width;
+  auto pointSourceType =
+      pointChildren.front()->getAttrOfType<TypeAttr>("semantic_type");
+  Operation *pointSourceExpression = pointChildren.front();
+  while (!coverpoint.getHasExplicitType() && pointSourceType &&
+         !isa<ir::EnumType>(pointSourceType.getValue())) {
+    auto conversion =
+        dyn_cast<ir::SVConversionExpressionOp>(pointSourceExpression);
+    auto implicit =
+        pointSourceExpression->getAttrOfType<BoolAttr>("is_implicit");
+    SmallVector<Operation *> conversionChildren =
+        simlowering::getChildren(pointSourceExpression);
+    if (!conversion || !implicit || !implicit.getValue() ||
+        conversionChildren.size() != 1)
+      break;
+    pointSourceExpression = conversionChildren.front();
+    pointSourceType =
+        pointSourceExpression->getAttrOfType<TypeAttr>("semantic_type");
+  }
+  const bool pointIsSigned =
+      pointSourceType &&
+      simlowering::isSignedSemanticType(pointSourceType.getValue());
+  uint32_t binOrdinal = 0;
+  const bool hasNamedCoverageBin =
+      llvm::any_of(pointChildren, [](Operation *candidate) {
+        auto bin = dyn_cast<ir::SVCoverageBinSymbolOp>(candidate);
+        return bin && bin.getBinsKind() == ir::SVCoverageBinKind::Bins;
+      });
+  if (!hasNamedCoverageBin && pointSourceType &&
+      isa<ir::EnumType>(pointSourceType.getValue())) {
+    const uint64_t pointBitWidth = pointWidth;
+    auto declaration = enumDeclarations.find(
+        enumIdentity(pointSourceExpression, pointSourceType.getValue()));
+    if (!pointBitWidth || pointBitWidth > UINT32_MAX ||
+        declaration == enumDeclarations.end()) {
+      coverpoint.emitError("automatic enum bins require an integral enum "
+                           "declaration inventory");
+      signalPassFailure();
+      return;
+    }
+    bool hasEnumerator = false;
+    for (auto enumerator : declaration->second) {
+      hasEnumerator = true;
+      StringRef enumeratorName = simlowering::getDebugName(enumerator);
+      auto spelling = enumerator->getAttrOfType<StringAttr>("constant_value");
+      FailureOr<simlowering::ParsedConstant> parsed =
+          spelling ? simlowering::parseSVInteger(
+                         spelling.getValue(), pointBitWidth,
+                         simlowering::getSemanticLocation(enumerator))
+                   : FailureOr<simlowering::ParsedConstant>(failure());
+      if (enumeratorName.empty() || failed(parsed)) {
+        enumerator.emitError(
+            "automatic enum bin has malformed declaration data");
+        signalPassFailure();
+        return;
+      }
+      const std::string binName = (Twine("auto[") + enumeratorName + "]").str();
+      const std::string hierarchy =
+          (Twine(pointHierarchy) + "." + binName).str();
+      const uint64_t binID = stableFunctionalEntityID(
+          "functional.enum-automatic-bin", itemID, enumerator);
+      auto [binOwner, insertedBin] =
+          binOwners.try_emplace(binID, enumerator.getOperation());
+      if (!insertedBin) {
+        enumerator.emitError(
+            "functional coverage automatic enum bin ID collision")
+            << " with " << binOwner->second->getLoc();
+        signalPassFailure();
+        return;
+      }
+      const uint64_t valueSetID = stableFunctionalEntityID(
+          "functional.enum-automatic-value-set", binID, enumerator);
+      auto [valueSetOwner, insertedValueSet] =
+          valueSetOwners.try_emplace(valueSetID, enumerator.getOperation());
+      if (!insertedValueSet) {
+        enumerator.emitError("functional coverage automatic enum value-set ID "
+                             "collision")
+            << " with " << valueSetOwner->second->getLoc();
+        signalPassFailure();
+        return;
+      }
+      schema.functionalBins.push_back(
+          {binID, itemID, binName, coverage::FunctionalBinKind::State,
+           coverage::FunctionalBinAutomatic, 1, binOrdinal, hierarchy});
+      PendingValueSet pending;
+      pending.set.id = valueSetID;
+      pending.set.item = itemID;
+      pending.set.bitWidth = pointBitWidth;
+      pending.set.signedness = pointIsSigned
+                                   ? coverage::CoverageSignedness::Signed
+                                   : coverage::CoverageSignedness::Unsigned;
+      // Section 19.5.3 names one bin for every enum member, but
+      // automatic bins only consider two-state values. Preserve an
+      // X/Z member as a zero-atom bin; resolution marks it empty.
+      if (parsed->unknown.isZero()) {
+        coverage::FunctionalValueAtom atom;
+        atom.valueSet = valueSetID;
+        atom.limbCount = (pointBitWidth + 63) / 64;
+        atom.kind = coverage::FunctionalValueAtomKind::IntegralValue;
+        atom.flags = coverage::FunctionalValueAtomLowerInclusive |
+                     coverage::FunctionalValueAtomUpperInclusive;
+        for (uint32_t limbOrdinal = 0; limbOrdinal != atom.limbCount;
+             ++limbOrdinal) {
+          uint64_t bitOffset64 = uint64_t{limbOrdinal} * 64;
+          unsigned bitOffset = static_cast<unsigned>(bitOffset64);
+          unsigned width = static_cast<unsigned>(
+              std::min<uint64_t>(64, pointBitWidth - bitOffset64));
+          uint64_t value =
+              parsed->value.extractBitsAsZExtValue(width, bitOffset);
+          pending.limbs.push_back(
+              {valueSetID, 0, limbOrdinal, value, 0, value, 0, 0});
+        }
+        pending.atoms.push_back(atom);
+      }
+      pendingValueSets.push_back(std::move(pending));
+      schema.functionalBinPlans.push_back({binID, valueSetID});
+      if (failed(inventoryFunctionalBinSource(coverpoint, binID, hierarchy))) {
+        signalPassFailure();
+        return;
+      }
+      ++binOrdinal;
+    }
+    if (!hasEnumerator) {
+      coverpoint.emitError(
+          "automatic enum bins require at least one enumerator");
+      signalPassFailure();
+      return;
+    }
+  }
+  for (Operation *candidate : pointChildren) {
+    auto bin = dyn_cast<ir::SVCoverageBinSymbolOp>(candidate);
+    if (!bin)
+      continue;
+    const std::string binName = reportName(simlowering::getDebugName(bin),
+                                           simlowering::getHierarchyName(bin));
+    const std::string hierarchy = (Twine(pointHierarchy) + "." + binName).str();
+    const uint64_t binID =
+        stableFunctionalEntityID("functional.bin", itemID, bin);
+    auto [binOwner, insertedBin] =
+        binOwners.try_emplace(binID, bin.getOperation());
+    if (!insertedBin) {
+      bin.emitError("functional coverage bin ID collision")
+          << " with " << binOwner->second->getLoc();
+      signalPassFailure();
+      return;
+    }
+    FailureOr<simlowering::CoverageBinChildren> binChildren =
+        simlowering::decodeCoverageBinChildren(bin);
+    if (failed(binChildren)) {
+      bin.emitError("cannot build the typed functional bin expression plan");
+      signalPassFailure();
+      return;
+    }
+    uint32_t binFlags = 0;
+    if (bin.getIsDefault() && !bin.getIsDefaultSequence())
+      binFlags |= coverage::FunctionalBinDefault;
+    if (bin.getIsDefaultSequence())
+      binFlags |= coverage::FunctionalBinDefaultSequence;
+    if (bin.getBinsKind() == ir::SVCoverageBinKind::IgnoreBins)
+      binFlags |= coverage::FunctionalBinIgnore;
+    if (bin.getBinsKind() == ir::SVCoverageBinKind::IllegalBins)
+      binFlags |= coverage::FunctionalBinIllegal;
+    if (bin.getIsWildcard())
+      binFlags |= coverage::FunctionalBinWildcard;
+    const bool transition =
+        bin.getTransitionSetCount() != 0 || bin.getIsDefaultSequence();
+    schema.functionalBins.push_back(
+        {binID, itemID, binName,
+         transition ? coverage::FunctionalBinKind::Transition
+                    : coverage::FunctionalBinKind::State,
+         binFlags, 1, binOrdinal, hierarchy});
+    if (binChildren->iff &&
+        failed(addFunctionalExpression(
+            binChildren->iff, binID,
+            coverage::FunctionalExpressionOwnerKind::Bin,
+            coverage::FunctionalExpressionRole::BinIff,
+            coverage::FunctionalExpressionEvaluationPhase::Sample, 0, 0,
+            coverage::FunctionalExpressionResultKind::Boolean))) {
+      bin.emitError("cannot inventory the functional bin iff");
+      signalPassFailure();
+      return;
+    }
+
+    uint64_t valueSetID = 0;
+    if (transition) {
+      const bool defaultSequence = bin.getIsDefaultSequence();
+      if (pointIsReal ||
+          (defaultSequence && !binChildren->transitions.empty()) ||
+          (!defaultSequence && binChildren->transitions.empty())) {
+        bin.emitError("transition bins require an integral "
+                      "coverpoint and default sequence must not "
+                      "contain explicit sequences");
+        signalPassFailure();
+        return;
+      }
+      PendingTransitionProgram transitionProgram;
+      transitionProgram.program.bin = binID;
+      transitionProgram.program.item = itemID;
+      for (auto [alternativeOrdinal, transitionSet] :
+           llvm::enumerate(binChildren->transitions)) {
+        if (alternativeOrdinal > UINT32_MAX || transitionSet.ranges.empty() ||
+            transitionSet.ranges.size() > UINT32_MAX) {
+          bin.emitError("transition sequence exceeds the v1 limits");
+          signalPassFailure();
+          return;
+        }
+        PendingTransitionAlternative transitionAlternative;
+        transitionAlternative.alternative.bin = binID;
+        transitionAlternative.alternative.ordinal =
+            static_cast<uint32_t>(alternativeOrdinal);
+        for (auto [stepOrdinal, transitionRange] :
+             llvm::enumerate(transitionSet.ranges)) {
+          const bool consecutive =
+              transitionRange.repeatKind ==
+              ir::SVCoverageTransitionRepeatKind::Consecutive;
+          const bool gotoRepetition = transitionRange.repeatKind ==
+                                      ir::SVCoverageTransitionRepeatKind::GoTo;
+          const bool nonconsecutive =
+              transitionRange.repeatKind ==
+              ir::SVCoverageTransitionRepeatKind::Nonconsecutive;
+          if (stepOrdinal > UINT32_MAX || transitionRange.items.empty() ||
+              (transitionRange.repeatKind !=
+                   ir::SVCoverageTransitionRepeatKind::None &&
+               !consecutive && !gotoRepetition && !nonconsecutive)) {
+            bin.emitError("this transition step is outside the "
+                          "bounded-repetition v1 slice");
+            signalPassFailure();
+            return;
+          }
+          const std::string valueSetKind =
+              (Twine("functional.transition-step-value-set.") +
+               Twine(alternativeOrdinal) + "." + Twine(stepOrdinal))
+                  .str();
+          const uint64_t stepValueSetID = stableFunctionalEntityID(
+              valueSetKind, binID, transitionRange.items.front());
+          auto [valueSetOwner, insertedValueSet] = valueSetOwners.try_emplace(
+              stepValueSetID, transitionRange.items.front());
+          if (!stepValueSetID || !insertedValueSet) {
+            auto diagnostic =
+                bin.emitError("functional transition value-set ID collision");
+            if (!insertedValueSet)
+              diagnostic << " with " << valueSetOwner->second->getLoc();
+            signalPassFailure();
+            return;
+          }
+          PendingValueSet pending;
+          pending.set.id = stepValueSetID;
+          pending.set.item = itemID;
+          pending.set.bitWidth = pointWidth;
+          pending.set.kind = coverage::FunctionalValueSetKind::Integral;
+          pending.set.signedness = pointIsSigned
+                                       ? coverage::CoverageSignedness::Signed
+                                       : coverage::CoverageSignedness::Unsigned;
+          pending.set.flags = coverage::FunctionalValueSetNeedsResolution;
+          for (auto [atomOrdinal, value] :
+               llvm::enumerate(transitionRange.items)) {
+            SmallVector<Operation *> endpoints =
+                simlowering::getChildren(value);
+            Operation *lower = endpoints.empty() ? value : endpoints.front();
+            Operation *upper =
+                endpoints.size() == 2 ? endpoints.back() : nullptr;
+            auto peelEffectiveTypeCast = [&](Operation *expression) {
+              auto conversion =
+                  dyn_cast<ir::SVConversionExpressionOp>(expression);
+              BoolAttr implicit =
+                  expression->getAttrOfType<BoolAttr>("is_implicit");
+              if (!conversion || !implicit || !implicit.getValue())
+                return expression;
+              FailureOr<Type> normalized =
+                  simlowering::getNormalizedSemanticType(expression);
+              std::optional<unsigned> width =
+                  succeeded(normalized) ? sim::getPackedWidth(*normalized)
+                                        : std::nullopt;
+              SmallVector<Operation *> children =
+                  simlowering::getChildren(conversion);
+              return width && *width == pointWidth && children.size() == 1
+                         ? children.front()
+                         : expression;
+            };
+            lower = peelEffectiveTypeCast(lower);
+            if (upper)
+              upper = peelEffectiveTypeCast(upper);
+            const bool lowerUnbounded = simlowering::isUnboundedEndpoint(lower);
+            const bool upperUnbounded =
+                upper && simlowering::isUnboundedEndpoint(upper);
+            if ((lowerUnbounded || upperUnbounded) &&
+                (!upper || (lowerUnbounded && upperUnbounded))) {
+              bin.emitError("transition open range must have exactly "
+                            "one bounded endpoint");
+              signalPassFailure();
+              return;
+            }
+            coverage::FunctionalValueAtom atom;
+            atom.valueSet = stepValueSetID;
+            atom.ordinal = atomOrdinal;
+            atom.kind = upper
+                            ? coverage::FunctionalValueAtomKind::IntegralRange
+                            : coverage::FunctionalValueAtomKind::IntegralValue;
+            atom.flags = coverage::FunctionalValueAtomLowerInclusive |
+                         coverage::FunctionalValueAtomUpperInclusive;
+            if (lowerUnbounded)
+              atom.flags |= coverage::FunctionalValueAtomLowerUnbounded;
+            if (upperUnbounded)
+              atom.flags |= coverage::FunctionalValueAtomUpperUnbounded;
+            if (!lowerUnbounded) {
+              if (failed(addFunctionalExpression(
+                      lower, stepValueSetID,
+                      coverage::FunctionalExpressionOwnerKind::ValueSet,
+                      upper ? coverage::FunctionalExpressionRole::ValueAtomLower
+                            : coverage::FunctionalExpressionRole::
+                                  ValueAtomSingleton,
+                      coverage::FunctionalExpressionEvaluationPhase::
+                          Constructor,
+                      atomOrdinal, 0))) {
+                bin.emitError("cannot inventory a transition value");
+                signalPassFailure();
+                return;
+              }
+              atom.lowerExpression =
+                  cov::get<cov::FunctionalExpressionId>(lower)
+                      .getValue()
+                      .getZExtValue();
+            }
+            if (upper && !upperUnbounded) {
+              if (failed(addFunctionalExpression(
+                      upper, stepValueSetID,
+                      coverage::FunctionalExpressionOwnerKind::ValueSet,
+                      coverage::FunctionalExpressionRole::ValueAtomUpper,
+                      coverage::FunctionalExpressionEvaluationPhase::
+                          Constructor,
+                      atomOrdinal, 0))) {
+                bin.emitError("cannot inventory a transition range bound");
+                signalPassFailure();
+                return;
+              }
+              atom.upperExpression =
+                  cov::get<cov::FunctionalExpressionId>(upper)
+                      .getValue()
+                      .getZExtValue();
+            }
+            pending.atoms.push_back(atom);
+          }
+          pendingValueSets.push_back(std::move(pending));
+          coverage::TransitionStep step;
+          step.bin = binID;
+          step.valueSet = stepValueSetID;
+          step.alternativeOrdinal = static_cast<uint32_t>(alternativeOrdinal);
+          step.ordinal = static_cast<uint32_t>(stepOrdinal);
+          if (consecutive || gotoRepetition || nonconsecutive) {
+            if (!transitionRange.repeatFrom) {
+              bin.emitError("transition repetition has no lower "
+                            "bound");
+              signalPassFailure();
+              return;
+            }
+            step.repetition =
+                consecutive ? coverage::TransitionRepetitionKind::Consecutive
+                : gotoRepetition
+                    ? coverage::TransitionRepetitionKind::Goto
+                    : coverage::TransitionRepetitionKind::Nonconsecutive;
+            step.flags = coverage::TransitionStepNeedsResolution;
+            if (failed(addFunctionalExpression(
+                    transitionRange.repeatFrom, binID,
+                    coverage::FunctionalExpressionOwnerKind::Bin,
+                    coverage::FunctionalExpressionRole::RepeatLower,
+                    coverage::FunctionalExpressionEvaluationPhase::Constructor,
+                    alternativeOrdinal, stepOrdinal))) {
+              bin.emitError("cannot inventory a transition repeat "
+                            "lower bound");
+              signalPassFailure();
+              return;
+            }
+            step.lowerExpression = cov::get<cov::FunctionalExpressionId>(
+                                       transitionRange.repeatFrom)
+                                       .getValue()
+                                       .getZExtValue();
+            if (transitionRange.repeatTo) {
+              if (failed(addFunctionalExpression(
+                      transitionRange.repeatTo, binID,
+                      coverage::FunctionalExpressionOwnerKind::Bin,
+                      coverage::FunctionalExpressionRole::RepeatUpper,
+                      coverage::FunctionalExpressionEvaluationPhase::
+                          Constructor,
+                      alternativeOrdinal, stepOrdinal))) {
+                bin.emitError("cannot inventory a transition repeat "
+                              "upper bound");
+                signalPassFailure();
+                return;
+              }
+              step.upperExpression = cov::get<cov::FunctionalExpressionId>(
+                                         transitionRange.repeatTo)
+                                         .getValue()
+                                         .getZExtValue();
+            }
+          }
+          transitionAlternative.steps.push_back(step);
+        }
+        transitionAlternative.alternative.terminalValueSet =
+            transitionAlternative.steps.back().valueSet;
+        transitionProgram.alternatives.push_back(
+            std::move(transitionAlternative));
+      }
+      pendingTransitionPrograms.push_back(std::move(transitionProgram));
+    }
+    if (!transition && !bin.getIsDefault()) {
+      // Materialize the optional before validating and recording it.
+      // Besides making the postcondition explicit, this avoids a
+      // false maybe-uninitialized warning from some GCC versions
+      // when the optional is dereferenced below the early return.
+      const uint64_t pointBitWidth = pointIsReal ? 64 : pointWidth;
+      if (!pointBitWidth || pointBitWidth > UINT32_MAX) {
+        bin.emitError("functional bin does not have a supported "
+                      "coverpoint width");
+        signalPassFailure();
+        return;
+      }
+      valueSetID = stableFunctionalEntityID("functional.value-set", binID, bin);
+      auto [valueSetOwner, insertedValueSet] =
+          valueSetOwners.try_emplace(valueSetID, bin.getOperation());
+      if (!insertedValueSet) {
+        bin.emitError("functional coverage value-set ID collision")
+            << " with " << valueSetOwner->second->getLoc();
+        signalPassFailure();
+        return;
+      }
+      PendingValueSet pending;
+      pending.set.id = valueSetID;
+      pending.set.item = itemID;
+      pending.set.bitWidth = static_cast<uint32_t>(pointBitWidth);
+      pending.set.kind = pointIsReal
+                             ? coverage::FunctionalValueSetKind::Real
+                             : coverage::FunctionalValueSetKind::Integral;
+      pending.set.signedness =
+          pointIsReal     ? coverage::CoverageSignedness::NotApplicable
+          : pointIsSigned ? coverage::CoverageSignedness::Signed
+                          : coverage::CoverageSignedness::Unsigned;
+      pending.set.flags = coverage::FunctionalValueSetNeedsResolution;
+      if (binChildren->with) {
+        auto candidates = cov::get<cov::WithCandidateValues>(binChildren->with);
+        auto iteratorPath = cov::get<cov::WithIteratorPath>(binChildren->with);
+        if (!candidates || !iteratorPath || candidates.empty() ||
+            candidates.size() > coverage::MaxFunctionalWithCandidates) {
+          bin.emitError("functional bin with predicate has no "
+                        "validated finite candidate plan");
+          signalPassFailure();
+          return;
+        }
+        SmallVector<int64_t> expressionIDs;
+        SmallVector<int64_t> resultOrdinals;
+        expressionIDs.reserve(candidates.size());
+        resultOrdinals.reserve(candidates.size());
+        const coverage::Digest semanticDigest =
+            functionalSemanticDigest(binChildren->with);
+        for (auto [candidateOrdinal, candidate] : llvm::enumerate(candidates)) {
+          auto integer = dyn_cast<IntegerAttr>(candidate);
+          auto integerType = integer ? dyn_cast<IntegerType>(integer.getType())
+                                     : IntegerType{};
+          if (!integerType || integerType.getWidth() != pointBitWidth ||
+              candidateOrdinal > UINT32_MAX) {
+            bin.emitError("functional bin with predicate has a "
+                          "malformed candidate value");
+            signalPassFailure();
+            return;
+          }
+          const uint32_t ownerOrdinal = static_cast<uint32_t>(candidateOrdinal);
+          const uint64_t expressionID = stableFunctionalExpressionID(
+              binID, coverage::FunctionalExpressionOwnerKind::Bin,
+              coverage::FunctionalExpressionRole::BinWith, ownerOrdinal, 0,
+              binChildren->with, semanticDigest, prefixMaps);
+          auto [previous, inserted] =
+              expressionOwners.try_emplace(expressionID, binChildren->with);
+          if (!inserted) {
+            binChildren->with->emitError(
+                "functional coverage expression ID collision with ")
+                << previous->second->getLoc();
+            signalPassFailure();
+            return;
+          }
+
+          coverage::FunctionalExpression descriptor;
+          descriptor.id = expressionID;
+          descriptor.owner = binID;
+          descriptor.ownerKind = coverage::FunctionalExpressionOwnerKind::Bin;
+          descriptor.role = coverage::FunctionalExpressionRole::BinWith;
+          descriptor.resultKind =
+              coverage::FunctionalExpressionResultKind::Boolean;
+          descriptor.signedness = coverage::CoverageSignedness::NotApplicable;
+          descriptor.semanticDigest = semanticDigest;
+          descriptor.ownerOrdinal = ownerOrdinal;
+          descriptor.ownerSubordinal = 0;
+          descriptor.evaluationPhase =
+              coverage::FunctionalExpressionEvaluationPhase::Constructor;
+          descriptor.resultOrdinal = constructorResultOrdinal++;
+          schema.functionalExpressions.push_back(descriptor);
+          expressionIDs.push_back(static_cast<int64_t>(expressionID));
+          resultOrdinals.push_back(descriptor.resultOrdinal);
+        }
+        cov::set<cov::WithExpressionIds>(
+            binChildren->with,
+            DenseI64ArrayAttr::get(&getContext(), expressionIDs));
+        cov::set<cov::WithExpressionOrdinals>(
+            binChildren->with,
+            DenseI64ArrayAttr::get(&getContext(), resultOrdinals));
+
+        // A BinWith root represents a candidate batch in the sole
+        // v1 contract. Never leave a misleading singular
+        // FunctionalExpression descriptor on that operation.
+        cov::remove<cov::FunctionalExpressionId>(binChildren->with);
+        cov::remove<cov::FunctionalExpressionOrdinal>(binChildren->with);
+        cov::remove<cov::FunctionalExpressionKind>(binChildren->with);
+        cov::remove<cov::FunctionalExpressionBitWidth>(binChildren->with);
+        cov::remove<cov::FunctionalExpressionSignedness>(binChildren->with);
+        cov::remove<cov::FunctionalExpressionPhase>(binChildren->with);
+        cov::remove<cov::FunctionalExpressionRole>(binChildren->with);
+      }
+      if (binChildren->setCoverage) {
+        if (failed(addFunctionalExpression(
+                binChildren->setCoverage, valueSetID,
+                coverage::FunctionalExpressionOwnerKind::ValueSet,
+                coverage::FunctionalExpressionRole::BinSet,
+                coverage::FunctionalExpressionEvaluationPhase::Constructor, 0,
+                0, coverage::FunctionalExpressionResultKind::Set))) {
+          bin.emitError("cannot inventory the functional bin set");
+          signalPassFailure();
+          return;
+        }
+        pending.set.setExpression =
+            cov::get<cov::FunctionalExpressionId>(binChildren->setCoverage)
+                .getValue()
+                .getZExtValue();
+      } else {
+        for (auto [atomOrdinal, value] : llvm::enumerate(binChildren->values)) {
+          auto valueRange = dyn_cast<ir::SVValueRangeExpressionOp>(value);
+          SmallVector<Operation *> endpoints =
+              valueRange ? simlowering::getChildren(value)
+                         : SmallVector<Operation *>{};
+          Operation *lower = endpoints.empty() ? value : endpoints.front();
+          Operation *upper = endpoints.size() == 2 ? endpoints.back() : nullptr;
+          const bool lowerUnbounded = simlowering::isUnboundedEndpoint(lower);
+          const bool upperUnbounded =
+              upper && simlowering::isUnboundedEndpoint(upper);
+          if ((lowerUnbounded || upperUnbounded) &&
+              (!upper || (lowerUnbounded && upperUnbounded))) {
+            bin.emitError("functional bin open range must have "
+                          "exactly one bounded endpoint");
+            signalPassFailure();
+            return;
+          }
+          lower = peelFunctionalValueCast(
+              lower, pointBitWidth,
+              succeeded(normalizedPointType) ? *normalizedPointType : Type{});
+          if (upper)
+            upper = peelFunctionalValueCast(
+                upper, pointBitWidth,
+                succeeded(normalizedPointType) ? *normalizedPointType : Type{});
+          coverage::FunctionalValueAtom atom;
+          atom.valueSet = valueSetID;
+          atom.ordinal = atomOrdinal;
+          atom.kind =
+              pointIsReal ? coverage::FunctionalValueAtomKind::RealInterval
+              : upper     ? coverage::FunctionalValueAtomKind::IntegralRange
+                          : coverage::FunctionalValueAtomKind::IntegralValue;
+          atom.flags = coverage::FunctionalValueAtomLowerInclusive |
+                       coverage::FunctionalValueAtomUpperInclusive;
+          if (pointIsReal && valueRange) {
+            atom.flags |= coverage::FunctionalValueAtomRealRange;
+            if (valueRange.getRangeKind() ==
+                ir::SVValueRangeKind::AbsoluteTolerance)
+              atom.flags |= coverage::FunctionalValueAtomAbsoluteTolerance;
+            else if (valueRange.getRangeKind() ==
+                     ir::SVValueRangeKind::RelativeTolerance)
+              atom.flags |= coverage::FunctionalValueAtomRelativeTolerance;
+          }
+          if (lowerUnbounded)
+            atom.flags |= coverage::FunctionalValueAtomLowerUnbounded;
+          if (upperUnbounded)
+            atom.flags |= coverage::FunctionalValueAtomUpperUnbounded;
+          if (!lowerUnbounded) {
+            if (failed(addFunctionalExpression(
+                    lower, valueSetID,
+                    coverage::FunctionalExpressionOwnerKind::ValueSet,
+                    upper ? coverage::FunctionalExpressionRole::ValueAtomLower
+                          : coverage::FunctionalExpressionRole::
+                                ValueAtomSingleton,
+                    coverage::FunctionalExpressionEvaluationPhase::Constructor,
+                    atomOrdinal, 0))) {
+              bin.emitError("cannot inventory a functional bin value");
+              signalPassFailure();
+              return;
+            }
+            atom.lowerExpression = cov::get<cov::FunctionalExpressionId>(lower)
+                                       .getValue()
+                                       .getZExtValue();
+          }
+          if (upper && !upperUnbounded) {
+            if (failed(addFunctionalExpression(
+                    upper, valueSetID,
+                    coverage::FunctionalExpressionOwnerKind::ValueSet,
+                    coverage::FunctionalExpressionRole::ValueAtomUpper,
+                    coverage::FunctionalExpressionEvaluationPhase::Constructor,
+                    atomOrdinal, 0))) {
+              bin.emitError("cannot inventory a functional bin range bound");
+              signalPassFailure();
+              return;
+            }
+            atom.upperExpression = cov::get<cov::FunctionalExpressionId>(upper)
+                                       .getValue()
+                                       .getZExtValue();
+          }
+          pending.atoms.push_back(atom);
+        }
+      }
+      pendingValueSets.push_back(std::move(pending));
+    }
+    uint64_t iffExpressionID = 0;
+    if (binChildren->iff)
+      iffExpressionID = cov::get<cov::FunctionalExpressionId>(binChildren->iff)
+                            .getValue()
+                            .getZExtValue();
+    coverage::FunctionalBinPlan plan;
+    plan.bin = binID;
+    plan.valueSet = valueSetID;
+    plan.iffExpression = iffExpressionID;
+    if (bin.getIsArray()) {
+      if (binChildren->numberOfBins) {
+        if (failed(addFunctionalExpression(
+                binChildren->numberOfBins, binID,
+                coverage::FunctionalExpressionOwnerKind::Bin,
+                coverage::FunctionalExpressionRole::ArrayCardinality,
+                coverage::FunctionalExpressionEvaluationPhase::Constructor, 0,
+                0))) {
+          bin.emitError("cannot inventory the functional bin-array count");
+          signalPassFailure();
+          return;
+        }
+        plan.cardinalityExpression =
+            cov::get<cov::FunctionalExpressionId>(binChildren->numberOfBins)
+                .getValue()
+                .getZExtValue();
+        plan.arrayMode = coverage::FunctionalBinArrayMode::Fixed;
+        plan.distribution = coverage::FunctionalBinDistributionKind::Uniform;
+      } else {
+        plan.arrayMode = coverage::FunctionalBinArrayMode::Unsized;
+        plan.distribution = coverage::FunctionalBinDistributionKind::PerValue;
+      }
+    }
+    schema.functionalBinPlans.push_back(plan);
+
+    if (failed(inventoryFunctionalBinSource(bin, binID, hierarchy))) {
+      signalPassFailure();
+      return;
+    }
+    ++binOrdinal;
+  }
+}
+
 void CoveragePreparation::prepareItems() {
   for (Operation *child : simlowering::getChildren(semanticCovergroup)) {
     auto body = dyn_cast<ir::SVCovergroupBodySymbolOp>(child);
@@ -4193,1661 +5757,17 @@ void CoveragePreparation::prepareItems() {
         continue;
       }
       if (auto cross = dyn_cast<ir::SVCoverCrossSymbolOp>(member)) {
-        const uint64_t itemID = functionalItemIDs.lookup(cross);
-        if (!itemID) {
-          cross.emitError("cross has no typed functional item identity");
-          signalPassFailure();
+        prepareCross(cross);
+        if (hasFailed())
           return;
-        }
-        ArrayAttr effectiveTargets =
-            cov::get<cov::EffectiveTargetSymbols>(cross);
-        auto getEffectiveTarget = [&](size_t ordinal,
-                                      Attribute targetAttr) -> StringRef {
-          if (effectiveTargets && ordinal < effectiveTargets.size())
-            if (auto name = dyn_cast<StringAttr>(effectiveTargets[ordinal]))
-              return name.getValue();
-          if (auto target = dyn_cast<SymbolRefAttr>(targetAttr))
-            return target.getLeafReference();
-          return {};
-        };
-        SmallVector<Operation *> crossChildren =
-            simlowering::getChildren(cross);
-        uint64_t iffExpression = 0;
-        if (cross.getHasIff()) {
-          if (crossChildren.empty() ||
-              failed(addFunctionalExpression(
-                  crossChildren.front(), itemID,
-                  coverage::FunctionalExpressionOwnerKind::Item,
-                  coverage::FunctionalExpressionRole::CrossIff,
-                  coverage::FunctionalExpressionEvaluationPhase::Sample, 0, 0,
-                  coverage::FunctionalExpressionResultKind::Boolean))) {
-            cross.emitError("cannot build the typed cross iff expression plan");
-            signalPassFailure();
-            return;
-          }
-          iffExpression =
-              cov::get<cov::FunctionalExpressionId>(crossChildren.front())
-                  .getValue()
-                  .getZExtValue();
-        }
-        for (Operation *crossChild : crossChildren) {
-          auto option = dyn_cast<ir::SVCoverageOptionOp>(crossChild);
-          if (!option)
-            continue;
-          if (failed(addFunctionalOption(
-                  option, itemID,
-                  coverage::FunctionalConfigurationOptionOwnerKind::Item,
-                  ir::SVCoverageOptionOwnerKind::Cross))) {
-            signalPassFailure();
-            return;
-          }
-        }
-
-        PendingCrossPlan pending;
-        pending.plan.item = itemID;
-        pending.plan.retainAutoPolicy =
-            coverage::CrossRetainAutoPolicy::Deferred;
-        pending.plan.iffExpression = iffExpression;
-        Builder builder(&getContext());
-        SmallVector<Attribute> tupleFields;
-        tupleFields.reserve(cross.getTargetSymbols().size());
-        for (auto [ordinal, targetAttr] :
-             llvm::enumerate(cross.getTargetSymbols())) {
-          if (ordinal > UINT32_MAX) {
-            cross.emitError("cross target inventory exceeds v1 limits");
-            signalPassFailure();
-            return;
-          }
-          StringRef effectiveTarget = getEffectiveTarget(ordinal, targetAttr);
-          auto target = coverpointItemIDs.find(effectiveTarget);
-          const uint64_t targetID =
-              target == coverpointItemIDs.end() ? 0 : target->second;
-          if (!targetID) {
-            cross.emitError()
-                << "cross target " << ordinal
-                << " has no coverpoint item in the enclosing functional "
-                   "type";
-            signalPassFailure();
-            return;
-          }
-          auto targetOperation = coverpointOperations.find(effectiveTarget);
-          auto point =
-              targetOperation == coverpointOperations.end()
-                  ? ir::SVCoverpointSymbolOp{}
-                  : dyn_cast<ir::SVCoverpointSymbolOp>(targetOperation->second);
-          FailureOr<Type> targetType =
-              point ? simlowering::getNormalizedSemanticType(point)
-                    : FailureOr<Type>(failure());
-          StringRef targetName =
-              point ? simlowering::getDebugName(point) : StringRef{};
-          if (failed(targetType) || targetName.empty()) {
-            cross.emitError() << "cross target " << ordinal
-                              << " has no canonical CrossValType field";
-            signalPassFailure();
-            return;
-          }
-          tupleFields.push_back(sim::FieldAttr::get(
-              &getContext(), builder.getStringAttr(targetName), *targetType,
-              static_cast<uint32_t>(ordinal), 0));
-          pending.targets.push_back(
-              {itemID, targetID, static_cast<uint32_t>(ordinal)});
-        }
-        auto encodedTuple = analysis::encodeNativeStorageLayout(
-            sim::UnpackedStructType::get(&getContext(),
-                                         builder.getArrayAttr(tupleFields)),
-            cross);
-        if (failed(encodedTuple)) {
-          signalPassFailure();
-          return;
-        }
-        Type tupleType = *encodedTuple;
-        FailureOr<simlowering::ContainerElementDescriptor> tupleDescriptor =
-            simlowering::describeContainerElement(
-                tupleType, simlowering::getSemanticLocation(cross));
-        std::optional<uint64_t> tupleSpan = sim::getProvenanceSpan(tupleType);
-        if (failed(tupleDescriptor) || !tupleSpan || !*tupleSpan ||
-            tupleDescriptor->kind != sim::ElementKind::Aggregate ||
-            tupleDescriptor->typeID == 0 ||
-            tupleDescriptor->valueSize != (*tupleSpan + 7) / 8 ||
-            tupleDescriptor->bitWidth != tupleDescriptor->valueSize * 8) {
-          cross.emitError(
-              "cross has no canonical CrossValType container layout");
-          signalPassFailure();
-          return;
-        }
-        pending.plan.tupleElementType = tupleDescriptor->typeID;
-        pending.plan.tupleProvenanceSpan = *tupleSpan;
-        pending.plan.tupleFlags =
-            sim::bitEnumContainsAny(tupleDescriptor->flags,
-                                    sim::ElementFlags::FourState)
-                ? coverage::CrossTupleFourState
-                : 0;
-        for (auto [ordinal, target] : llvm::enumerate(pending.targets)) {
-          Type fieldType = sim::getAggregateElementType(tupleType, ordinal);
-          std::optional<std::pair<uint64_t, uint64_t>> fieldLayout =
-              sim::getAggregateProvenanceSubelement(tupleType, ordinal);
-          std::optional<unsigned> packedWidth = sim::getPackedWidth(fieldType);
-          const bool real = isa<Float32Type, Float64Type>(fieldType);
-          const uint32_t bitWidth = real ? cast<FloatType>(fieldType).getWidth()
-                                    : packedWidth && *packedWidth <= UINT32_MAX
-                                        ? static_cast<uint32_t>(*packedWidth)
-                                        : 0;
-          StringRef effectiveTarget =
-              getEffectiveTarget(ordinal, cross.getTargetSymbols()[ordinal]);
-          auto targetOperation = coverpointOperations.find(effectiveTarget);
-          auto point =
-              targetOperation == coverpointOperations.end()
-                  ? ir::SVCoverpointSymbolOp{}
-                  : dyn_cast<ir::SVCoverpointSymbolOp>(targetOperation->second);
-          SmallVector<Operation *> pointChildren =
-              point ? simlowering::getChildren(point)
-                    : SmallVector<Operation *>{};
-          Operation *sourceExpression =
-              pointChildren.empty() ? nullptr : pointChildren.front();
-          auto sourceType =
-              sourceExpression
-                  ? sourceExpression->getAttrOfType<TypeAttr>("semantic_type")
-                  : TypeAttr{};
-          while (point && !point.getHasExplicitType() && sourceType &&
-                 !isa<ir::EnumType>(sourceType.getValue())) {
-            auto conversion =
-                dyn_cast<ir::SVConversionExpressionOp>(sourceExpression);
-            auto implicit =
-                sourceExpression->getAttrOfType<BoolAttr>("is_implicit");
-            SmallVector<Operation *> children =
-                simlowering::getChildren(sourceExpression);
-            if (!conversion || !implicit || !implicit.getValue() ||
-                children.size() != 1)
-              break;
-            sourceExpression = children.front();
-            sourceType =
-                sourceExpression->getAttrOfType<TypeAttr>("semantic_type");
-          }
-          const bool isSigned = sourceType && simlowering::isSignedSemanticType(
-                                                  sourceType.getValue());
-          const bool fourState =
-              packedWidth &&
-              isa<sim::LogicType>(sim::getPackedScalarType(fieldType));
-          const bool domainFourState =
-              sourceType &&
-              simlowering::isFourStateSemanticType(sourceType.getValue());
-          if (!fieldLayout || !bitWidth || !point ||
-              fieldLayout->second < bitWidth ||
-              fieldLayout->second > *tupleSpan ||
-              fieldLayout->first > *tupleSpan - fieldLayout->second) {
-            cross.emitError()
-                << "cross target " << ordinal
-                << " has no canonical CrossValType provenance layout";
-            signalPassFailure();
-            return;
-          }
-          target.tupleBitOffset = fieldLayout->first;
-          target.tupleBitWidth = bitWidth;
-          target.tupleResultKind =
-              real ? (fieldType.isF32()
-                          ? coverage::FunctionalExpressionResultKind::ShortReal
-                          : coverage::FunctionalExpressionResultKind::Real)
-                   : coverage::FunctionalExpressionResultKind::Integral;
-          target.tupleSignedness =
-              real       ? coverage::CoverageSignedness::NotApplicable
-              : isSigned ? coverage::CoverageSignedness::Signed
-                         : coverage::CoverageSignedness::Unsigned;
-          target.tupleFlags =
-              (fourState ? coverage::CrossTupleFieldFourState : 0) |
-              (domainFourState ? coverage::CrossTargetDomainFourState : 0);
-        }
-        uint32_t crossBinOrdinal = 0;
-        uint32_t selectorOrdinal = 0;
-        std::function<FailureOr<uint64_t>(Operation *)> emitCrossSelector;
-        emitCrossSelector = [&](Operation *selector) -> FailureOr<uint64_t> {
-          if (auto with =
-                  dyn_cast_or_null<ir::SVBinSelectWithFilterExprOp>(selector)) {
-            SmallVector<Operation *> operands = simlowering::getChildren(with);
-            if (operands.size() != size_t{2} + with.getHasMatches()) {
-              with.emitError("cross selector with expression has malformed "
-                             "children");
-              return failure();
-            }
-            FailureOr<uint64_t> subject = emitCrossSelector(operands.front());
-            if (failed(subject))
-              return failure();
-            const uint64_t selectorID = stableFunctionalEntityID(
-                "functional.cross-selector", itemID, with);
-            auto [selectorOwner, insertedSelector] =
-                selectorOwners.try_emplace(selectorID, with.getOperation());
-            if (!insertedSelector) {
-              with.emitError("functional cross selector ID collision")
-                  << " with " << selectorOwner->second->getLoc();
-              return failure();
-            }
-            if (pending.selectors.size() >= UINT32_MAX ||
-                pending.selectorOperands.size() >= UINT32_MAX) {
-              with.emitError("functional cross selector inventory "
-                             "exceeds v1 limits");
-              return failure();
-            }
-
-            Operation *predicate = operands[1];
-            auto scalarAttr = cov::get<cov::CrossWithScalar>(predicate);
-            const bool scalarPredicate = scalarAttr && scalarAttr.getValue();
-            auto targetPaths = cov::get<cov::CrossWithTargetPaths>(predicate);
-            if (!targetPaths || targetPaths.size() != pending.targets.size())
-              return predicate->emitError(
-                  "cross selector with has no validated iterator plan");
-            auto program = scalarPredicate
-                               ? std::nullopt
-                               : planCrossPredicate(predicate, targetPaths);
-            uint64_t predicateRoot = 0, withExpression = 0;
-            if (program) {
-              llvm::DenseMap<CrossPredicateKey, uint64_t> ids;
-              uint32_t ordinal = 0;
-              for (const auto &entry : *program) {
-                const uint64_t id =
-                    stableID("functional.cross-predicate-node",
-                             (Twine(selectorID) + "." + Twine(ordinal)).str());
-                coverage::CrossPredicateNode node;
-                node.id = id;
-                node.selector = selectorID;
-                node.kind = entry.kind;
-                node.bitWidth = entry.bitWidth;
-                node.signedness = entry.signedness;
-                node.ordinal = ordinal++;
-                node.flags = entry.flags;
-                node.elementWidth = entry.elementWidth;
-                node.indexBase = entry.indexBase;
-                if (pending.predicateOperands.size() > UINT32_MAX ||
-                    entry.operandKeys.size() >
-                        UINT32_MAX - pending.predicateOperands.size()) {
-                  entry.expression->emitError(
-                      "cross predicate operand inventory exceeds the "
-                      "format limits");
-                  return failure();
-                }
-                node.firstOperand = pending.predicateOperands.size();
-                node.operandCount = entry.operandKeys.size();
-                for (CrossPredicateKey operand : entry.operandKeys)
-                  pending.predicateOperands.push_back(ids.lookup(operand));
-                if (entry.kind == coverage::CrossPredicateKind::Target)
-                  node.target = pending.targets[entry.targetOrdinal].target;
-                if (entry.kind == coverage::CrossPredicateKind::Value) {
-                  if (failed(addFunctionalExpression(
-                          entry.expression, selectorID,
-                          coverage::FunctionalExpressionOwnerKind::Selector,
-                          coverage::FunctionalExpressionRole::PredicateValue,
-                          coverage::FunctionalExpressionEvaluationPhase::
-                              Constructor,
-                          node.ordinal, 0)))
-                    return failure();
-                  node.expression =
-                      cov::get<cov::FunctionalExpressionId>(entry.expression)
-                          .getValue()
-                          .getZExtValue();
-                }
-                ids.try_emplace(entry.key, id);
-                pending.predicates.push_back(node);
-                predicateRoot = id;
-              }
-            } else {
-              if (failed(addFunctionalExpression(
-                      predicate, selectorID,
-                      coverage::FunctionalExpressionOwnerKind::Selector,
-                      coverage::FunctionalExpressionRole::SelectorWith,
-                      coverage::FunctionalExpressionEvaluationPhase::
-                          Constructor,
-                      0, 0,
-                      scalarPredicate
-                          ? coverage::FunctionalExpressionResultKind::Boolean
-                          : coverage::FunctionalExpressionResultKind::
-                                TupleQueue)))
-                return failure();
-              withExpression = cov::get<cov::FunctionalExpressionId>(predicate)
-                                   .getValue()
-                                   .getZExtValue();
-              if (!scalarPredicate) {
-                cov::set<cov::CrossWithTupleType>(predicate,
-                                                  TypeAttr::get(tupleType));
-                cov::set<cov::CrossWithSelectorId>(
-                    predicate, builder.getI64IntegerAttr(selectorID));
-              }
-            }
-            coverage::CrossMatchesPolicy matchesPolicy =
-                coverage::CrossMatchesPolicy::Count;
-            uint64_t matchesCount = 1;
-            uint64_t matchesExpression = 0;
-            if (with.getHasMatches()) {
-              Operation *matches = operands.back();
-              matchesCount = 0;
-              if (isa<ir::SVUnboundedLiteralOp>(matches)) {
-                matchesPolicy = coverage::CrossMatchesPolicy::All;
-              } else if (std::optional<StringRef> spelling =
-                             simlowering::getConstantSpelling(matches)) {
-                FailureOr<Type> normalized =
-                    simlowering::getNormalizedSemanticType(matches);
-                std::optional<unsigned> width =
-                    succeeded(normalized) ? sim::getPackedWidth(*normalized)
-                                          : std::nullopt;
-                FailureOr<simlowering::ParsedConstant> parsed =
-                    width && *width
-                        ? simlowering::parseSVInteger(
-                              *spelling, *width,
-                              simlowering::getSemanticLocation(matches))
-                        : FailureOr<simlowering::ParsedConstant>(failure());
-                auto signedAttr = matches->getAttrOfType<BoolAttr>("is_signed");
-                auto semanticType =
-                    matches->getAttrOfType<TypeAttr>("semantic_type");
-                const bool isSigned =
-                    signedAttr
-                        ? signedAttr.getValue()
-                        : semanticType && simlowering::isSignedSemanticType(
-                                              semanticType.getValue());
-                if (failed(parsed) || !parsed->unknown.isZero() ||
-                    parsed->value.isZero() ||
-                    (isSigned && parsed->value.isNegative())) {
-                  matches->emitError("cross selector matches constant "
-                                     "must be a positive v1 integer");
-                  return failure();
-                }
-                if (parsed->value.getActiveBits() > 64) {
-                  if (failed(addFunctionalExpression(
-                          matches, selectorID,
-                          coverage::FunctionalExpressionOwnerKind::Selector,
-                          coverage::FunctionalExpressionRole::SelectorMatches,
-                          coverage::FunctionalExpressionEvaluationPhase::
-                              Constructor,
-                          0, 0)))
-                    return failure();
-                  matchesExpression =
-                      cov::get<cov::FunctionalExpressionId>(matches)
-                          .getValue()
-                          .getZExtValue();
-                } else
-                  matchesCount = parsed->value.getZExtValue();
-              } else {
-                if (failed(addFunctionalExpression(
-                        matches, selectorID,
-                        coverage::FunctionalExpressionOwnerKind::Selector,
-                        coverage::FunctionalExpressionRole::SelectorMatches,
-                        coverage::FunctionalExpressionEvaluationPhase::
-                            Constructor,
-                        0, 0))) {
-                  matches->emitError("cannot inventory cross selector matches "
-                                     "expression");
-                  return failure();
-                }
-                matchesExpression =
-                    cov::get<cov::FunctionalExpressionId>(matches)
-                        .getValue()
-                        .getZExtValue();
-              }
-            }
-            const uint32_t firstOperand = pending.selectorOperands.size();
-            pending.selectorOperands.push_back({selectorID, *subject, 0});
-            pending.selectors.push_back(
-                {selectorID, itemID, 0, 0, 0, withExpression, 0, 0,
-                 matchesExpression, firstOperand, 1,
-                 coverage::CrossSelectorKind::With, selectorOrdinal++,
-                 scalarPredicate ? coverage::CrossSelectorScalarWith : 0,
-                 matchesPolicy, matchesCount, predicateRoot});
-            return selectorID;
-          }
-          if (auto set =
-                  dyn_cast_or_null<ir::SVSetExprBinsSelectExprOp>(selector)) {
-            SmallVector<Operation *> operands = simlowering::getChildren(set);
-            if (operands.size() != size_t{1} + set.getHasMatches()) {
-              set.emitError(
-                  "cross_set_expression selector has malformed children");
-              return failure();
-            }
-            const uint64_t selectorID = stableFunctionalEntityID(
-                "functional.cross-selector", itemID, set);
-            auto [selectorOwner, insertedSelector] =
-                selectorOwners.try_emplace(selectorID, set.getOperation());
-            if (!insertedSelector) {
-              set.emitError("functional cross selector ID collision")
-                  << " with " << selectorOwner->second->getLoc();
-              return failure();
-            }
-            if (pending.selectors.size() >= UINT32_MAX ||
-                pending.selectorOperands.size() > UINT32_MAX) {
-              set.emitError("functional cross selector inventory exceeds "
-                            "v1 limits");
-              return failure();
-            }
-
-            Operation *construction = operands.front();
-            if (failed(addFunctionalExpression(
-                    construction, selectorID,
-                    coverage::FunctionalExpressionOwnerKind::Selector,
-                    coverage::FunctionalExpressionRole::BinSet,
-                    coverage::FunctionalExpressionEvaluationPhase::Constructor,
-                    0, 0,
-                    coverage::FunctionalExpressionResultKind::TupleQueue))) {
-              construction->emitError("cannot inventory cross_set_expression");
-              return failure();
-            }
-            const uint64_t constructionExpression =
-                cov::get<cov::FunctionalExpressionId>(construction)
-                    .getValue()
-                    .getZExtValue();
-
-            coverage::CrossMatchesPolicy matchesPolicy =
-                coverage::CrossMatchesPolicy::Count;
-            uint64_t matchesCount = 1;
-            uint64_t matchesExpression = 0;
-            if (set.getHasMatches()) {
-              Operation *matches = operands.back();
-              matchesCount = 0;
-              if (isa<ir::SVUnboundedLiteralOp>(matches)) {
-                matchesPolicy = coverage::CrossMatchesPolicy::All;
-              } else if (std::optional<StringRef> spelling =
-                             simlowering::getConstantSpelling(matches)) {
-                FailureOr<Type> normalized =
-                    simlowering::getNormalizedSemanticType(matches);
-                std::optional<unsigned> width =
-                    succeeded(normalized) ? sim::getPackedWidth(*normalized)
-                                          : std::nullopt;
-                FailureOr<simlowering::ParsedConstant> parsed =
-                    width && *width
-                        ? simlowering::parseSVInteger(
-                              *spelling, *width,
-                              simlowering::getSemanticLocation(matches))
-                        : FailureOr<simlowering::ParsedConstant>(failure());
-                auto signedAttr = matches->getAttrOfType<BoolAttr>("is_signed");
-                auto semanticType =
-                    matches->getAttrOfType<TypeAttr>("semantic_type");
-                const bool isSigned =
-                    signedAttr
-                        ? signedAttr.getValue()
-                        : semanticType && simlowering::isSignedSemanticType(
-                                              semanticType.getValue());
-                if (failed(parsed) || !parsed->unknown.isZero() ||
-                    parsed->value.isZero() ||
-                    (isSigned && parsed->value.isNegative())) {
-                  matches->emitError(
-                      "cross_set_expression matches constant must be a "
-                      "positive v1 integer");
-                  return failure();
-                }
-                if (parsed->value.getActiveBits() > 64) {
-                  if (failed(addFunctionalExpression(
-                          matches, selectorID,
-                          coverage::FunctionalExpressionOwnerKind::Selector,
-                          coverage::FunctionalExpressionRole::SelectorMatches,
-                          coverage::FunctionalExpressionEvaluationPhase::
-                              Constructor,
-                          0, 0)))
-                    return failure();
-                  matchesExpression =
-                      cov::get<cov::FunctionalExpressionId>(matches)
-                          .getValue()
-                          .getZExtValue();
-                } else
-                  matchesCount = parsed->value.getZExtValue();
-              } else {
-                if (failed(addFunctionalExpression(
-                        matches, selectorID,
-                        coverage::FunctionalExpressionOwnerKind::Selector,
-                        coverage::FunctionalExpressionRole::SelectorMatches,
-                        coverage::FunctionalExpressionEvaluationPhase::
-                            Constructor,
-                        0, 0))) {
-                  matches->emitError(
-                      "cannot inventory cross_set_expression matches "
-                      "expression");
-                  return failure();
-                }
-                matchesExpression =
-                    cov::get<cov::FunctionalExpressionId>(matches)
-                        .getValue()
-                        .getZExtValue();
-              }
-            }
-
-            pending.selectors.push_back(
-                {selectorID, itemID, 0, 0, 0, 0, constructionExpression, 0,
-                 matchesExpression,
-                 static_cast<uint32_t>(pending.selectorOperands.size()), 0,
-                 coverage::CrossSelectorKind::Set, selectorOrdinal++, 0,
-                 matchesPolicy, matchesCount});
-            return selectorID;
-          }
-          if (auto allTuples =
-                  dyn_cast_or_null<ir::SVCrossIdBinsSelectExprOp>(selector)) {
-            if (!simlowering::getChildren(allTuples).empty()) {
-              allTuples.emitError("enclosing-cross selector must be a leaf");
-              return failure();
-            }
-            const uint64_t selectorID = stableFunctionalEntityID(
-                "functional.cross-selector", itemID, allTuples);
-            auto [selectorOwner, insertedSelector] = selectorOwners.try_emplace(
-                selectorID, allTuples.getOperation());
-            if (!insertedSelector) {
-              allTuples.emitError("functional cross selector ID "
-                                  "collision")
-                  << " with " << selectorOwner->second->getLoc();
-              return failure();
-            }
-            if (pending.selectors.size() >= UINT32_MAX ||
-                pending.selectorOperands.size() > UINT32_MAX) {
-              allTuples.emitError(
-                  "functional cross selector inventory exceeds v1 "
-                  "limits");
-              return failure();
-            }
-            pending.selectors.push_back(
-                {selectorID, itemID, 0, 0, 0, 0, 0, 0, 0,
-                 static_cast<uint32_t>(pending.selectorOperands.size()), 0,
-                 coverage::CrossSelectorKind::AllTuples, selectorOrdinal++, 0,
-                 coverage::CrossMatchesPolicy::None, 0});
-            return selectorID;
-          }
-          if (auto condition =
-                  dyn_cast_or_null<ir::SVConditionBinsSelectExprOp>(selector)) {
-            auto effectiveTarget =
-                cov::get<cov::EffectiveTargetSymbol>(condition);
-            StringRef targetSymbol =
-                effectiveTarget
-                    ? effectiveTarget.getValue()
-                    : condition.getTargetSymbol().getLeafReference();
-            auto target = coverpointItemIDs.find(targetSymbol);
-            auto targetOperation = coverpointOperations.find(targetSymbol);
-            auto targetBin = coverpointBinTargets.find(targetSymbol);
-            const uint64_t targetItemID =
-                target != coverpointItemIDs.end() ? target->second
-                : targetBin != coverpointBinTargets.end()
-                    ? targetBin->second.item
-                    : 0;
-            Operation *targetCoverpoint =
-                targetOperation != coverpointOperations.end()
-                    ? targetOperation->second
-                : targetBin != coverpointBinTargets.end()
-                    ? targetBin->second.coverpoint
-                    : nullptr;
-            const uint64_t targetBinID = targetBin != coverpointBinTargets.end()
-                                             ? targetBin->second.bin
-                                             : 0;
-            if (!targetItemID || !targetCoverpoint) {
-              condition.emitError("binsof target has no typed "
-                                  "coverpoint or coverpoint-bin "
-                                  "identity");
-              return failure();
-            }
-
-            const uint64_t conditionID = stableFunctionalEntityID(
-                "functional.cross-selector", itemID, condition);
-            auto [selectorOwner, insertedSelector] = selectorOwners.try_emplace(
-                conditionID, condition.getOperation());
-            if (!insertedSelector) {
-              condition.emitError("functional cross selector ID "
-                                  "collision")
-                  << " with " << selectorOwner->second->getLoc();
-              return failure();
-            }
-
-            uint64_t valueSetID = 0;
-            if (condition.getIntersectCount()) {
-              SmallVector<Operation *> targetChildren =
-                  simlowering::getChildren(targetCoverpoint);
-              FailureOr<Type> normalized =
-                  targetChildren.empty()
-                      ? FailureOr<Type>(failure())
-                      : simlowering::getNormalizedSemanticType(
-                            targetChildren.front());
-              std::optional<unsigned> width =
-                  succeeded(normalized) ? sim::getPackedWidth(*normalized)
-                                        : std::nullopt;
-              const bool targetIsReal =
-                  succeeded(normalized) &&
-                  isa<Float32Type, Float64Type>(*normalized);
-              if (!targetIsReal && (!width || !*width || *width > UINT32_MAX)) {
-                condition.emitError("binsof intersect target must have "
-                                    "an integral or real v1 type");
-                return failure();
-              }
-              valueSetID = stableFunctionalEntityID(
-                  "functional.cross-selector-value-set", conditionID,
-                  condition);
-              auto [valueSetOwner, insertedValueSet] =
-                  valueSetOwners.try_emplace(valueSetID,
-                                             condition.getOperation());
-              if (!insertedValueSet) {
-                condition.emitError("functional cross selector "
-                                    "value-set ID collision")
-                    << " with " << valueSetOwner->second->getLoc();
-                return failure();
-              }
-              PendingValueSet selected;
-              selected.set.id = valueSetID;
-              selected.set.item = targetItemID;
-              selected.set.bitWidth = targetIsReal ? 64 : *width;
-              selected.set.kind =
-                  targetIsReal ? coverage::FunctionalValueSetKind::Real
-                               : coverage::FunctionalValueSetKind::Integral;
-              auto targetSourceType =
-                  targetChildren.front()->getAttrOfType<TypeAttr>(
-                      "semantic_type");
-              selected.set.signedness =
-                  targetIsReal ? coverage::CoverageSignedness::NotApplicable
-                  : targetSourceType && simlowering::isSignedSemanticType(
-                                            targetSourceType.getValue())
-                      ? coverage::CoverageSignedness::Signed
-                      : coverage::CoverageSignedness::Unsigned;
-              selected.set.flags = coverage::FunctionalValueSetNeedsResolution;
-              SmallVector<Operation *> intersections =
-                  simlowering::getChildren(condition);
-              if (intersections.size() != condition.getIntersectCount()) {
-                condition.emitError("binsof intersect child count is "
-                                    "inconsistent");
-                return failure();
-              }
-              for (auto [atomOrdinal, value] : llvm::enumerate(intersections)) {
-                auto valueRange = dyn_cast<ir::SVValueRangeExpressionOp>(value);
-                SmallVector<Operation *> endpoints =
-                    valueRange ? simlowering::getChildren(value)
-                               : SmallVector<Operation *>{};
-                Operation *lower =
-                    endpoints.empty() ? value : endpoints.front();
-                Operation *upper =
-                    endpoints.size() == 2 ? endpoints.back() : nullptr;
-                const bool lowerUnbounded =
-                    simlowering::isUnboundedEndpoint(lower);
-                const bool upperUnbounded =
-                    upper && simlowering::isUnboundedEndpoint(upper);
-                if ((lowerUnbounded || upperUnbounded) &&
-                    (!upper || (lowerUnbounded && upperUnbounded))) {
-                  condition.emitError(
-                      "binsof intersect open range must have exactly "
-                      "one bounded endpoint");
-                  return failure();
-                }
-                lower = peelFunctionalValueCast(lower, selected.set.bitWidth,
-                                                *normalized);
-                if (upper)
-                  upper = peelFunctionalValueCast(upper, selected.set.bitWidth,
-                                                  *normalized);
-                coverage::FunctionalValueAtom atom;
-                atom.valueSet = valueSetID;
-                atom.ordinal = atomOrdinal;
-                atom.kind =
-                    targetIsReal
-                        ? coverage::FunctionalValueAtomKind::RealInterval
-                    : upper ? coverage::FunctionalValueAtomKind::IntegralRange
-                            : coverage::FunctionalValueAtomKind::IntegralValue;
-                atom.flags = coverage::FunctionalValueAtomLowerInclusive |
-                             coverage::FunctionalValueAtomUpperInclusive;
-                if (targetIsReal && upper) {
-                  atom.flags |= coverage::FunctionalValueAtomRealRange;
-                }
-                if (lowerUnbounded)
-                  atom.flags |= coverage::FunctionalValueAtomLowerUnbounded;
-                if (upperUnbounded)
-                  atom.flags |= coverage::FunctionalValueAtomUpperUnbounded;
-                if (!lowerUnbounded) {
-                  if (failed(addFunctionalExpression(
-                          lower, valueSetID,
-                          coverage::FunctionalExpressionOwnerKind::ValueSet,
-                          upper ? coverage::FunctionalExpressionRole::
-                                      ValueAtomLower
-                                : coverage::FunctionalExpressionRole::
-                                      ValueAtomSingleton,
-                          coverage::FunctionalExpressionEvaluationPhase::
-                              Constructor,
-                          atomOrdinal, 0))) {
-                    condition.emitError(
-                        "cannot inventory binsof intersect value");
-                    return failure();
-                  }
-                  atom.lowerExpression =
-                      cov::get<cov::FunctionalExpressionId>(lower)
-                          .getValue()
-                          .getZExtValue();
-                }
-                if (upper && !upperUnbounded) {
-                  if (failed(addFunctionalExpression(
-                          upper, valueSetID,
-                          coverage::FunctionalExpressionOwnerKind::ValueSet,
-                          coverage::FunctionalExpressionRole::ValueAtomUpper,
-                          coverage::FunctionalExpressionEvaluationPhase::
-                              Constructor,
-                          atomOrdinal, 0))) {
-                    condition.emitError(
-                        "cannot inventory binsof intersect range");
-                    return failure();
-                  }
-                  atom.upperExpression =
-                      cov::get<cov::FunctionalExpressionId>(upper)
-                          .getValue()
-                          .getZExtValue();
-                }
-                selected.atoms.push_back(atom);
-              }
-              pendingValueSets.push_back(std::move(selected));
-            }
-
-            if (pending.selectors.size() >= UINT32_MAX ||
-                pending.selectorOperands.size() > UINT32_MAX) {
-              condition.emitError(
-                  "functional cross selector inventory exceeds v1 "
-                  "limits");
-              return failure();
-            }
-            pending.selectors.push_back(
-                {conditionID, itemID, targetItemID, targetBinID, valueSetID, 0,
-                 0, 0, 0,
-                 static_cast<uint32_t>(pending.selectorOperands.size()), 0,
-                 coverage::CrossSelectorKind::Binsof, selectorOrdinal++, 0,
-                 coverage::CrossMatchesPolicy::None, 0});
-            return conditionID;
-          }
-
-          if (auto negation =
-                  dyn_cast_or_null<ir::SVUnaryBinsSelectExprOp>(selector)) {
-            SmallVector<Operation *> operands =
-                simlowering::getChildren(negation);
-            if (negation.getOperatorKind() !=
-                    ir::SVCoverageSelectUnaryOperator::Negation ||
-                operands.size() != 1 ||
-                !isa<ir::SVConditionBinsSelectExprOp>(operands.front())) {
-              negation.emitError("expected negation of one binsof condition");
-              return failure();
-            }
-            FailureOr<uint64_t> child = emitCrossSelector(operands[0]);
-            if (failed(child))
-              return failure();
-            const uint64_t negationID = stableFunctionalEntityID(
-                "functional.cross-selector", itemID, negation);
-            auto [selectorOwner, insertedSelector] =
-                selectorOwners.try_emplace(negationID, negation.getOperation());
-            if (!insertedSelector) {
-              negation.emitError("functional cross selector ID "
-                                 "collision")
-                  << " with " << selectorOwner->second->getLoc();
-              return failure();
-            }
-            if (pending.selectors.size() >= UINT32_MAX ||
-                pending.selectorOperands.size() >= UINT32_MAX) {
-              negation.emitError(
-                  "functional cross selector inventory exceeds v1 "
-                  "limits");
-              return failure();
-            }
-            const uint32_t firstOperand = pending.selectorOperands.size();
-            pending.selectorOperands.push_back({negationID, *child, 0});
-            pending.selectors.push_back(
-                {negationID, itemID, 0, 0, 0, 0, 0, 0, 0, firstOperand, 1,
-                 coverage::CrossSelectorKind::Not, selectorOrdinal++, 0,
-                 coverage::CrossMatchesPolicy::None, 0});
-            return negationID;
-          }
-
-          if (auto conjunction =
-                  dyn_cast_or_null<ir::SVBinaryBinsSelectExprOp>(selector)) {
-            SmallVector<Operation *> operands =
-                simlowering::getChildren(conjunction);
-            const auto operatorKind = conjunction.getOperatorKind();
-            if (!llvm::is_contained({ir::SVCoverageSelectBinaryOperator::And,
-                                     ir::SVCoverageSelectBinaryOperator::Or},
-                                    operatorKind) ||
-                operands.size() != 2) {
-              conjunction.emitError("expected a binary AND/OR cross selector");
-              return failure();
-            }
-            FailureOr<uint64_t> left = emitCrossSelector(operands[0]);
-            FailureOr<uint64_t> right = emitCrossSelector(operands[1]);
-            if (failed(left) || failed(right))
-              return failure();
-            const uint64_t conjunctionID = stableFunctionalEntityID(
-                "functional.cross-selector", itemID, conjunction);
-            auto [selectorOwner, insertedSelector] = selectorOwners.try_emplace(
-                conjunctionID, conjunction.getOperation());
-            if (!insertedSelector) {
-              conjunction.emitError("functional cross selector ID "
-                                    "collision")
-                  << " with " << selectorOwner->second->getLoc();
-              return failure();
-            }
-            if (pending.selectors.size() >= UINT32_MAX ||
-                pending.selectorOperands.size() > UINT32_MAX - 2) {
-              conjunction.emitError(
-                  "functional cross selector inventory exceeds v1 "
-                  "limits");
-              return failure();
-            }
-            const uint32_t firstOperand = pending.selectorOperands.size();
-            pending.selectorOperands.push_back({conjunctionID, *left, 0});
-            pending.selectorOperands.push_back({conjunctionID, *right, 1});
-            pending.selectors.push_back(
-                {conjunctionID, itemID, 0, 0, 0, 0, 0, 0, 0, firstOperand, 2,
-                 operatorKind == ir::SVCoverageSelectBinaryOperator::And
-                     ? coverage::CrossSelectorKind::And
-                     : coverage::CrossSelectorKind::Or,
-                 selectorOrdinal++, 0, coverage::CrossMatchesPolicy::None, 0});
-            return conjunctionID;
-          }
-
-          if (selector)
-            selector->emitError("unsupported explicit cross selector");
-          return failure();
-        };
-        WalkResult crossBinResult =
-            cross.walk([&](ir::SVCoverageBinSymbolOp bin) -> WalkResult {
-              FailureOr<simlowering::CoverageBinChildren> children =
-                  simlowering::decodeCoverageBinChildren(bin);
-              Operation *selector =
-                  succeeded(children) ? children->crossSelect : nullptr;
-              if (failed(children) || !selector) {
-                bin.emitError("explicit cross bin has no valid selector tree");
-                return WalkResult::interrupt();
-              }
-
-              const std::string binName =
-                  reportName(simlowering::getDebugName(bin),
-                             simlowering::getHierarchyName(bin));
-              const auto itemHierarchy = functionalItemHierarchies.find(cross);
-              if (itemHierarchy == functionalItemHierarchies.end()) {
-                cross.emitError(
-                    "cross has no canonical functional item hierarchy");
-                return WalkResult::interrupt();
-              }
-              const std::string hierarchy =
-                  (Twine(itemHierarchy->second) + "." + binName).str();
-              const uint64_t binID =
-                  stableFunctionalEntityID("functional.cross-bin", itemID, bin);
-              auto [binOwner, insertedBin] =
-                  binOwners.try_emplace(binID, bin.getOperation());
-              if (!insertedBin) {
-                bin.emitError("functional cross bin ID collision")
-                    << " with " << binOwner->second->getLoc();
-                return WalkResult::interrupt();
-              }
-              if (children->iff &&
-                  failed(addFunctionalExpression(
-                      children->iff, binID,
-                      coverage::FunctionalExpressionOwnerKind::Bin,
-                      coverage::FunctionalExpressionRole::BinIff,
-                      coverage::FunctionalExpressionEvaluationPhase::Sample, 0,
-                      0, coverage::FunctionalExpressionResultKind::Boolean))) {
-                bin.emitError("cannot build the typed explicit cross-bin iff "
-                              "expression plan");
-                return WalkResult::interrupt();
-              }
-
-              uint32_t binFlags = 0;
-              if (bin.getBinsKind() == ir::SVCoverageBinKind::IgnoreBins)
-                binFlags |= coverage::FunctionalBinIgnore;
-              if (bin.getBinsKind() == ir::SVCoverageBinKind::IllegalBins)
-                binFlags |= coverage::FunctionalBinIllegal;
-              schema.functionalBins.push_back(
-                  {binID, itemID, binName, coverage::FunctionalBinKind::Cross,
-                   binFlags, 1, crossBinOrdinal++, hierarchy});
-              if (failed(inventoryFunctionalBinSource(bin, binID, hierarchy))) {
-                bin.emitError("cannot inventory explicit cross bin source");
-                return WalkResult::interrupt();
-              }
-              FailureOr<uint64_t> rootSelectorID = emitCrossSelector(selector);
-              if (failed(rootSelectorID))
-                return WalkResult::interrupt();
-              pending.bins.push_back({binID, itemID, *rootSelectorID, 0});
-              return WalkResult::advance();
-            });
-        if (crossBinResult.wasInterrupted()) {
-          signalPassFailure();
-          return;
-        }
-        pendingCrossPlans.push_back(std::move(pending));
         continue;
       }
       auto coverpoint = dyn_cast<ir::SVCoverpointSymbolOp>(member);
       if (!coverpoint)
         continue;
-      const uint64_t itemID = functionalItemIDs.lookup(coverpoint);
-      if (!itemID) {
-        coverpoint.emitError(
-            "coverpoint has no typed functional item identity");
-        signalPassFailure();
+      prepareCoverpoint(coverpoint);
+      if (hasFailed())
         return;
-      }
-      const auto itemHierarchy = functionalItemHierarchies.find(coverpoint);
-      if (itemHierarchy == functionalItemHierarchies.end()) {
-        coverpoint.emitError(
-            "coverpoint has no canonical functional item hierarchy");
-        signalPassFailure();
-        return;
-      }
-      const StringRef pointHierarchy = itemHierarchy->second;
-      SmallVector<Operation *> pointChildren =
-          simlowering::getChildren(coverpoint);
-      const unsigned pointExpressionCount = coverpoint.getHasIff() ? 2 : 1;
-      if (pointChildren.size() < pointExpressionCount ||
-          failed(addFunctionalExpression(
-              pointChildren.front(), itemID,
-              coverage::FunctionalExpressionOwnerKind::Item,
-              coverage::FunctionalExpressionRole::CoverpointSample,
-              coverage::FunctionalExpressionEvaluationPhase::Sample, 0, 0)) ||
-          (coverpoint.getHasIff() &&
-           failed(addFunctionalExpression(
-               pointChildren[1], itemID,
-               coverage::FunctionalExpressionOwnerKind::Item,
-               coverage::FunctionalExpressionRole::CoverpointIff,
-               coverage::FunctionalExpressionEvaluationPhase::Sample, 0, 0,
-               coverage::FunctionalExpressionResultKind::Boolean)))) {
-        coverpoint.emitError(
-            "cannot build the typed functional sample expression plan");
-        signalPassFailure();
-        return;
-      }
-      for (Operation *child : pointChildren) {
-        auto option = dyn_cast<ir::SVCoverageOptionOp>(child);
-        if (!option)
-          continue;
-        if (failed(addFunctionalOption(
-                option, itemID,
-                coverage::FunctionalConfigurationOptionOwnerKind::Item,
-                ir::SVCoverageOptionOwnerKind::Coverpoint))) {
-          signalPassFailure();
-          return;
-        }
-      }
-      FailureOr<Type> normalizedPointType =
-          simlowering::getNormalizedSemanticType(pointChildren.front());
-      const bool pointIsReal =
-          succeeded(normalizedPointType) &&
-          isa<Float32Type, Float64Type>(*normalizedPointType);
-      uint64_t pointWidth = 0;
-      if (succeeded(normalizedPointType))
-        if (std::optional<unsigned> width =
-                sim::getPackedWidth(*normalizedPointType))
-          pointWidth = *width;
-      auto pointSourceType =
-          pointChildren.front()->getAttrOfType<TypeAttr>("semantic_type");
-      Operation *pointSourceExpression = pointChildren.front();
-      while (!coverpoint.getHasExplicitType() && pointSourceType &&
-             !isa<ir::EnumType>(pointSourceType.getValue())) {
-        auto conversion =
-            dyn_cast<ir::SVConversionExpressionOp>(pointSourceExpression);
-        auto implicit =
-            pointSourceExpression->getAttrOfType<BoolAttr>("is_implicit");
-        SmallVector<Operation *> conversionChildren =
-            simlowering::getChildren(pointSourceExpression);
-        if (!conversion || !implicit || !implicit.getValue() ||
-            conversionChildren.size() != 1)
-          break;
-        pointSourceExpression = conversionChildren.front();
-        pointSourceType =
-            pointSourceExpression->getAttrOfType<TypeAttr>("semantic_type");
-      }
-      const bool pointIsSigned =
-          pointSourceType &&
-          simlowering::isSignedSemanticType(pointSourceType.getValue());
-      uint32_t binOrdinal = 0;
-      const bool hasNamedCoverageBin =
-          llvm::any_of(pointChildren, [](Operation *candidate) {
-            auto bin = dyn_cast<ir::SVCoverageBinSymbolOp>(candidate);
-            return bin && bin.getBinsKind() == ir::SVCoverageBinKind::Bins;
-          });
-      if (!hasNamedCoverageBin && pointSourceType &&
-          isa<ir::EnumType>(pointSourceType.getValue())) {
-        const uint64_t pointBitWidth = pointWidth;
-        auto declaration = enumDeclarations.find(
-            enumIdentity(pointSourceExpression, pointSourceType.getValue()));
-        if (!pointBitWidth || pointBitWidth > UINT32_MAX ||
-            declaration == enumDeclarations.end()) {
-          coverpoint.emitError("automatic enum bins require an integral enum "
-                               "declaration inventory");
-          signalPassFailure();
-          return;
-        }
-        bool hasEnumerator = false;
-        for (auto enumerator : declaration->second) {
-          hasEnumerator = true;
-          StringRef enumeratorName = simlowering::getDebugName(enumerator);
-          auto spelling =
-              enumerator->getAttrOfType<StringAttr>("constant_value");
-          FailureOr<simlowering::ParsedConstant> parsed =
-              spelling ? simlowering::parseSVInteger(
-                             spelling.getValue(), pointBitWidth,
-                             simlowering::getSemanticLocation(enumerator))
-                       : FailureOr<simlowering::ParsedConstant>(failure());
-          if (enumeratorName.empty() || failed(parsed)) {
-            enumerator.emitError(
-                "automatic enum bin has malformed declaration data");
-            signalPassFailure();
-            return;
-          }
-          const std::string binName =
-              (Twine("auto[") + enumeratorName + "]").str();
-          const std::string hierarchy =
-              (Twine(pointHierarchy) + "." + binName).str();
-          const uint64_t binID = stableFunctionalEntityID(
-              "functional.enum-automatic-bin", itemID, enumerator);
-          auto [binOwner, insertedBin] =
-              binOwners.try_emplace(binID, enumerator.getOperation());
-          if (!insertedBin) {
-            enumerator.emitError(
-                "functional coverage automatic enum bin ID collision")
-                << " with " << binOwner->second->getLoc();
-            signalPassFailure();
-            return;
-          }
-          const uint64_t valueSetID = stableFunctionalEntityID(
-              "functional.enum-automatic-value-set", binID, enumerator);
-          auto [valueSetOwner, insertedValueSet] =
-              valueSetOwners.try_emplace(valueSetID, enumerator.getOperation());
-          if (!insertedValueSet) {
-            enumerator.emitError(
-                "functional coverage automatic enum value-set ID "
-                "collision")
-                << " with " << valueSetOwner->second->getLoc();
-            signalPassFailure();
-            return;
-          }
-          schema.functionalBins.push_back(
-              {binID, itemID, binName, coverage::FunctionalBinKind::State,
-               coverage::FunctionalBinAutomatic, 1, binOrdinal, hierarchy});
-          PendingValueSet pending;
-          pending.set.id = valueSetID;
-          pending.set.item = itemID;
-          pending.set.bitWidth = pointBitWidth;
-          pending.set.signedness = pointIsSigned
-                                       ? coverage::CoverageSignedness::Signed
-                                       : coverage::CoverageSignedness::Unsigned;
-          // Section 19.5.3 names one bin for every enum member, but
-          // automatic bins only consider two-state values. Preserve an
-          // X/Z member as a zero-atom bin; resolution marks it empty.
-          if (parsed->unknown.isZero()) {
-            coverage::FunctionalValueAtom atom;
-            atom.valueSet = valueSetID;
-            atom.limbCount = (pointBitWidth + 63) / 64;
-            atom.kind = coverage::FunctionalValueAtomKind::IntegralValue;
-            atom.flags = coverage::FunctionalValueAtomLowerInclusive |
-                         coverage::FunctionalValueAtomUpperInclusive;
-            for (uint32_t limbOrdinal = 0; limbOrdinal != atom.limbCount;
-                 ++limbOrdinal) {
-              uint64_t bitOffset64 = uint64_t{limbOrdinal} * 64;
-              unsigned bitOffset = static_cast<unsigned>(bitOffset64);
-              unsigned width = static_cast<unsigned>(
-                  std::min<uint64_t>(64, pointBitWidth - bitOffset64));
-              uint64_t value =
-                  parsed->value.extractBitsAsZExtValue(width, bitOffset);
-              pending.limbs.push_back(
-                  {valueSetID, 0, limbOrdinal, value, 0, value, 0, 0});
-            }
-            pending.atoms.push_back(atom);
-          }
-          pendingValueSets.push_back(std::move(pending));
-          schema.functionalBinPlans.push_back({binID, valueSetID});
-          if (failed(
-                  inventoryFunctionalBinSource(coverpoint, binID, hierarchy))) {
-            signalPassFailure();
-            return;
-          }
-          ++binOrdinal;
-        }
-        if (!hasEnumerator) {
-          coverpoint.emitError(
-              "automatic enum bins require at least one enumerator");
-          signalPassFailure();
-          return;
-        }
-      }
-      for (Operation *candidate : pointChildren) {
-        auto bin = dyn_cast<ir::SVCoverageBinSymbolOp>(candidate);
-        if (!bin)
-          continue;
-        const std::string binName = reportName(
-            simlowering::getDebugName(bin), simlowering::getHierarchyName(bin));
-        const std::string hierarchy =
-            (Twine(pointHierarchy) + "." + binName).str();
-        const uint64_t binID =
-            stableFunctionalEntityID("functional.bin", itemID, bin);
-        auto [binOwner, insertedBin] =
-            binOwners.try_emplace(binID, bin.getOperation());
-        if (!insertedBin) {
-          bin.emitError("functional coverage bin ID collision")
-              << " with " << binOwner->second->getLoc();
-          signalPassFailure();
-          return;
-        }
-        FailureOr<simlowering::CoverageBinChildren> binChildren =
-            simlowering::decodeCoverageBinChildren(bin);
-        if (failed(binChildren)) {
-          bin.emitError(
-              "cannot build the typed functional bin expression plan");
-          signalPassFailure();
-          return;
-        }
-        uint32_t binFlags = 0;
-        if (bin.getIsDefault() && !bin.getIsDefaultSequence())
-          binFlags |= coverage::FunctionalBinDefault;
-        if (bin.getIsDefaultSequence())
-          binFlags |= coverage::FunctionalBinDefaultSequence;
-        if (bin.getBinsKind() == ir::SVCoverageBinKind::IgnoreBins)
-          binFlags |= coverage::FunctionalBinIgnore;
-        if (bin.getBinsKind() == ir::SVCoverageBinKind::IllegalBins)
-          binFlags |= coverage::FunctionalBinIllegal;
-        if (bin.getIsWildcard())
-          binFlags |= coverage::FunctionalBinWildcard;
-        const bool transition =
-            bin.getTransitionSetCount() != 0 || bin.getIsDefaultSequence();
-        schema.functionalBins.push_back(
-            {binID, itemID, binName,
-             transition ? coverage::FunctionalBinKind::Transition
-                        : coverage::FunctionalBinKind::State,
-             binFlags, 1, binOrdinal, hierarchy});
-        if (binChildren->iff &&
-            failed(addFunctionalExpression(
-                binChildren->iff, binID,
-                coverage::FunctionalExpressionOwnerKind::Bin,
-                coverage::FunctionalExpressionRole::BinIff,
-                coverage::FunctionalExpressionEvaluationPhase::Sample, 0, 0,
-                coverage::FunctionalExpressionResultKind::Boolean))) {
-          bin.emitError("cannot inventory the functional bin iff");
-          signalPassFailure();
-          return;
-        }
-
-        uint64_t valueSetID = 0;
-        if (transition) {
-          const bool defaultSequence = bin.getIsDefaultSequence();
-          if (pointIsReal ||
-              (defaultSequence && !binChildren->transitions.empty()) ||
-              (!defaultSequence && binChildren->transitions.empty())) {
-            bin.emitError("transition bins require an integral "
-                          "coverpoint and default sequence must not "
-                          "contain explicit sequences");
-            signalPassFailure();
-            return;
-          }
-          PendingTransitionProgram transitionProgram;
-          transitionProgram.program.bin = binID;
-          transitionProgram.program.item = itemID;
-          for (auto [alternativeOrdinal, transitionSet] :
-               llvm::enumerate(binChildren->transitions)) {
-            if (alternativeOrdinal > UINT32_MAX ||
-                transitionSet.ranges.empty() ||
-                transitionSet.ranges.size() > UINT32_MAX) {
-              bin.emitError("transition sequence exceeds the v1 limits");
-              signalPassFailure();
-              return;
-            }
-            PendingTransitionAlternative transitionAlternative;
-            transitionAlternative.alternative.bin = binID;
-            transitionAlternative.alternative.ordinal =
-                static_cast<uint32_t>(alternativeOrdinal);
-            for (auto [stepOrdinal, transitionRange] :
-                 llvm::enumerate(transitionSet.ranges)) {
-              const bool consecutive =
-                  transitionRange.repeatKind ==
-                  ir::SVCoverageTransitionRepeatKind::Consecutive;
-              const bool gotoRepetition =
-                  transitionRange.repeatKind ==
-                  ir::SVCoverageTransitionRepeatKind::GoTo;
-              const bool nonconsecutive =
-                  transitionRange.repeatKind ==
-                  ir::SVCoverageTransitionRepeatKind::Nonconsecutive;
-              if (stepOrdinal > UINT32_MAX || transitionRange.items.empty() ||
-                  (transitionRange.repeatKind !=
-                       ir::SVCoverageTransitionRepeatKind::None &&
-                   !consecutive && !gotoRepetition && !nonconsecutive)) {
-                bin.emitError("this transition step is outside the "
-                              "bounded-repetition v1 slice");
-                signalPassFailure();
-                return;
-              }
-              const std::string valueSetKind =
-                  (Twine("functional.transition-step-value-set.") +
-                   Twine(alternativeOrdinal) + "." + Twine(stepOrdinal))
-                      .str();
-              const uint64_t stepValueSetID = stableFunctionalEntityID(
-                  valueSetKind, binID, transitionRange.items.front());
-              auto [valueSetOwner, insertedValueSet] =
-                  valueSetOwners.try_emplace(stepValueSetID,
-                                             transitionRange.items.front());
-              if (!stepValueSetID || !insertedValueSet) {
-                auto diagnostic = bin.emitError(
-                    "functional transition value-set ID collision");
-                if (!insertedValueSet)
-                  diagnostic << " with " << valueSetOwner->second->getLoc();
-                signalPassFailure();
-                return;
-              }
-              PendingValueSet pending;
-              pending.set.id = stepValueSetID;
-              pending.set.item = itemID;
-              pending.set.bitWidth = pointWidth;
-              pending.set.kind = coverage::FunctionalValueSetKind::Integral;
-              pending.set.signedness =
-                  pointIsSigned ? coverage::CoverageSignedness::Signed
-                                : coverage::CoverageSignedness::Unsigned;
-              pending.set.flags = coverage::FunctionalValueSetNeedsResolution;
-              for (auto [atomOrdinal, value] :
-                   llvm::enumerate(transitionRange.items)) {
-                SmallVector<Operation *> endpoints =
-                    simlowering::getChildren(value);
-                Operation *lower =
-                    endpoints.empty() ? value : endpoints.front();
-                Operation *upper =
-                    endpoints.size() == 2 ? endpoints.back() : nullptr;
-                auto peelEffectiveTypeCast = [&](Operation *expression) {
-                  auto conversion =
-                      dyn_cast<ir::SVConversionExpressionOp>(expression);
-                  BoolAttr implicit =
-                      expression->getAttrOfType<BoolAttr>("is_implicit");
-                  if (!conversion || !implicit || !implicit.getValue())
-                    return expression;
-                  FailureOr<Type> normalized =
-                      simlowering::getNormalizedSemanticType(expression);
-                  std::optional<unsigned> width =
-                      succeeded(normalized) ? sim::getPackedWidth(*normalized)
-                                            : std::nullopt;
-                  SmallVector<Operation *> children =
-                      simlowering::getChildren(conversion);
-                  return width && *width == pointWidth && children.size() == 1
-                             ? children.front()
-                             : expression;
-                };
-                lower = peelEffectiveTypeCast(lower);
-                if (upper)
-                  upper = peelEffectiveTypeCast(upper);
-                const bool lowerUnbounded =
-                    simlowering::isUnboundedEndpoint(lower);
-                const bool upperUnbounded =
-                    upper && simlowering::isUnboundedEndpoint(upper);
-                if ((lowerUnbounded || upperUnbounded) &&
-                    (!upper || (lowerUnbounded && upperUnbounded))) {
-                  bin.emitError("transition open range must have exactly "
-                                "one bounded endpoint");
-                  signalPassFailure();
-                  return;
-                }
-                coverage::FunctionalValueAtom atom;
-                atom.valueSet = stepValueSetID;
-                atom.ordinal = atomOrdinal;
-                atom.kind =
-                    upper ? coverage::FunctionalValueAtomKind::IntegralRange
-                          : coverage::FunctionalValueAtomKind::IntegralValue;
-                atom.flags = coverage::FunctionalValueAtomLowerInclusive |
-                             coverage::FunctionalValueAtomUpperInclusive;
-                if (lowerUnbounded)
-                  atom.flags |= coverage::FunctionalValueAtomLowerUnbounded;
-                if (upperUnbounded)
-                  atom.flags |= coverage::FunctionalValueAtomUpperUnbounded;
-                if (!lowerUnbounded) {
-                  if (failed(addFunctionalExpression(
-                          lower, stepValueSetID,
-                          coverage::FunctionalExpressionOwnerKind::ValueSet,
-                          upper ? coverage::FunctionalExpressionRole::
-                                      ValueAtomLower
-                                : coverage::FunctionalExpressionRole::
-                                      ValueAtomSingleton,
-                          coverage::FunctionalExpressionEvaluationPhase::
-                              Constructor,
-                          atomOrdinal, 0))) {
-                    bin.emitError("cannot inventory a transition value");
-                    signalPassFailure();
-                    return;
-                  }
-                  atom.lowerExpression =
-                      cov::get<cov::FunctionalExpressionId>(lower)
-                          .getValue()
-                          .getZExtValue();
-                }
-                if (upper && !upperUnbounded) {
-                  if (failed(addFunctionalExpression(
-                          upper, stepValueSetID,
-                          coverage::FunctionalExpressionOwnerKind::ValueSet,
-                          coverage::FunctionalExpressionRole::ValueAtomUpper,
-                          coverage::FunctionalExpressionEvaluationPhase::
-                              Constructor,
-                          atomOrdinal, 0))) {
-                    bin.emitError("cannot inventory a transition range bound");
-                    signalPassFailure();
-                    return;
-                  }
-                  atom.upperExpression =
-                      cov::get<cov::FunctionalExpressionId>(upper)
-                          .getValue()
-                          .getZExtValue();
-                }
-                pending.atoms.push_back(atom);
-              }
-              pendingValueSets.push_back(std::move(pending));
-              coverage::TransitionStep step;
-              step.bin = binID;
-              step.valueSet = stepValueSetID;
-              step.alternativeOrdinal =
-                  static_cast<uint32_t>(alternativeOrdinal);
-              step.ordinal = static_cast<uint32_t>(stepOrdinal);
-              if (consecutive || gotoRepetition || nonconsecutive) {
-                if (!transitionRange.repeatFrom) {
-                  bin.emitError("transition repetition has no lower "
-                                "bound");
-                  signalPassFailure();
-                  return;
-                }
-                step.repetition =
-                    consecutive
-                        ? coverage::TransitionRepetitionKind::Consecutive
-                    : gotoRepetition
-                        ? coverage::TransitionRepetitionKind::Goto
-                        : coverage::TransitionRepetitionKind::Nonconsecutive;
-                step.flags = coverage::TransitionStepNeedsResolution;
-                if (failed(addFunctionalExpression(
-                        transitionRange.repeatFrom, binID,
-                        coverage::FunctionalExpressionOwnerKind::Bin,
-                        coverage::FunctionalExpressionRole::RepeatLower,
-                        coverage::FunctionalExpressionEvaluationPhase::
-                            Constructor,
-                        alternativeOrdinal, stepOrdinal))) {
-                  bin.emitError("cannot inventory a transition repeat "
-                                "lower bound");
-                  signalPassFailure();
-                  return;
-                }
-                step.lowerExpression = cov::get<cov::FunctionalExpressionId>(
-                                           transitionRange.repeatFrom)
-                                           .getValue()
-                                           .getZExtValue();
-                if (transitionRange.repeatTo) {
-                  if (failed(addFunctionalExpression(
-                          transitionRange.repeatTo, binID,
-                          coverage::FunctionalExpressionOwnerKind::Bin,
-                          coverage::FunctionalExpressionRole::RepeatUpper,
-                          coverage::FunctionalExpressionEvaluationPhase::
-                              Constructor,
-                          alternativeOrdinal, stepOrdinal))) {
-                    bin.emitError("cannot inventory a transition repeat "
-                                  "upper bound");
-                    signalPassFailure();
-                    return;
-                  }
-                  step.upperExpression = cov::get<cov::FunctionalExpressionId>(
-                                             transitionRange.repeatTo)
-                                             .getValue()
-                                             .getZExtValue();
-                }
-              }
-              transitionAlternative.steps.push_back(step);
-            }
-            transitionAlternative.alternative.terminalValueSet =
-                transitionAlternative.steps.back().valueSet;
-            transitionProgram.alternatives.push_back(
-                std::move(transitionAlternative));
-          }
-          pendingTransitionPrograms.push_back(std::move(transitionProgram));
-        }
-        if (!transition && !bin.getIsDefault()) {
-          // Materialize the optional before validating and recording it.
-          // Besides making the postcondition explicit, this avoids a
-          // false maybe-uninitialized warning from some GCC versions
-          // when the optional is dereferenced below the early return.
-          const uint64_t pointBitWidth = pointIsReal ? 64 : pointWidth;
-          if (!pointBitWidth || pointBitWidth > UINT32_MAX) {
-            bin.emitError("functional bin does not have a supported "
-                          "coverpoint width");
-            signalPassFailure();
-            return;
-          }
-          valueSetID =
-              stableFunctionalEntityID("functional.value-set", binID, bin);
-          auto [valueSetOwner, insertedValueSet] =
-              valueSetOwners.try_emplace(valueSetID, bin.getOperation());
-          if (!insertedValueSet) {
-            bin.emitError("functional coverage value-set ID collision")
-                << " with " << valueSetOwner->second->getLoc();
-            signalPassFailure();
-            return;
-          }
-          PendingValueSet pending;
-          pending.set.id = valueSetID;
-          pending.set.item = itemID;
-          pending.set.bitWidth = static_cast<uint32_t>(pointBitWidth);
-          pending.set.kind = pointIsReal
-                                 ? coverage::FunctionalValueSetKind::Real
-                                 : coverage::FunctionalValueSetKind::Integral;
-          pending.set.signedness =
-              pointIsReal     ? coverage::CoverageSignedness::NotApplicable
-              : pointIsSigned ? coverage::CoverageSignedness::Signed
-                              : coverage::CoverageSignedness::Unsigned;
-          pending.set.flags = coverage::FunctionalValueSetNeedsResolution;
-          if (binChildren->with) {
-            auto candidates =
-                cov::get<cov::WithCandidateValues>(binChildren->with);
-            auto iteratorPath =
-                cov::get<cov::WithIteratorPath>(binChildren->with);
-            if (!candidates || !iteratorPath || candidates.empty() ||
-                candidates.size() > coverage::MaxFunctionalWithCandidates) {
-              bin.emitError("functional bin with predicate has no "
-                            "validated finite candidate plan");
-              signalPassFailure();
-              return;
-            }
-            SmallVector<int64_t> expressionIDs;
-            SmallVector<int64_t> resultOrdinals;
-            expressionIDs.reserve(candidates.size());
-            resultOrdinals.reserve(candidates.size());
-            const coverage::Digest semanticDigest =
-                functionalSemanticDigest(binChildren->with);
-            for (auto [candidateOrdinal, candidate] :
-                 llvm::enumerate(candidates)) {
-              auto integer = dyn_cast<IntegerAttr>(candidate);
-              auto integerType = integer
-                                     ? dyn_cast<IntegerType>(integer.getType())
-                                     : IntegerType{};
-              if (!integerType || integerType.getWidth() != pointBitWidth ||
-                  candidateOrdinal > UINT32_MAX) {
-                bin.emitError("functional bin with predicate has a "
-                              "malformed candidate value");
-                signalPassFailure();
-                return;
-              }
-              const uint32_t ownerOrdinal =
-                  static_cast<uint32_t>(candidateOrdinal);
-              const uint64_t expressionID = stableFunctionalExpressionID(
-                  binID, coverage::FunctionalExpressionOwnerKind::Bin,
-                  coverage::FunctionalExpressionRole::BinWith, ownerOrdinal, 0,
-                  binChildren->with, semanticDigest, prefixMaps);
-              auto [previous, inserted] =
-                  expressionOwners.try_emplace(expressionID, binChildren->with);
-              if (!inserted) {
-                binChildren->with->emitError(
-                    "functional coverage expression ID collision with ")
-                    << previous->second->getLoc();
-                signalPassFailure();
-                return;
-              }
-
-              coverage::FunctionalExpression descriptor;
-              descriptor.id = expressionID;
-              descriptor.owner = binID;
-              descriptor.ownerKind =
-                  coverage::FunctionalExpressionOwnerKind::Bin;
-              descriptor.role = coverage::FunctionalExpressionRole::BinWith;
-              descriptor.resultKind =
-                  coverage::FunctionalExpressionResultKind::Boolean;
-              descriptor.signedness =
-                  coverage::CoverageSignedness::NotApplicable;
-              descriptor.semanticDigest = semanticDigest;
-              descriptor.ownerOrdinal = ownerOrdinal;
-              descriptor.ownerSubordinal = 0;
-              descriptor.evaluationPhase =
-                  coverage::FunctionalExpressionEvaluationPhase::Constructor;
-              descriptor.resultOrdinal = constructorResultOrdinal++;
-              schema.functionalExpressions.push_back(descriptor);
-              expressionIDs.push_back(static_cast<int64_t>(expressionID));
-              resultOrdinals.push_back(descriptor.resultOrdinal);
-            }
-            cov::set<cov::WithExpressionIds>(
-                binChildren->with,
-                DenseI64ArrayAttr::get(&getContext(), expressionIDs));
-            cov::set<cov::WithExpressionOrdinals>(
-                binChildren->with,
-                DenseI64ArrayAttr::get(&getContext(), resultOrdinals));
-
-            // A BinWith root represents a candidate batch in the sole
-            // v1 contract. Never leave a misleading singular
-            // FunctionalExpression descriptor on that operation.
-            cov::remove<cov::FunctionalExpressionId>(binChildren->with);
-            cov::remove<cov::FunctionalExpressionOrdinal>(binChildren->with);
-            cov::remove<cov::FunctionalExpressionKind>(binChildren->with);
-            cov::remove<cov::FunctionalExpressionBitWidth>(binChildren->with);
-            cov::remove<cov::FunctionalExpressionSignedness>(binChildren->with);
-            cov::remove<cov::FunctionalExpressionPhase>(binChildren->with);
-            cov::remove<cov::FunctionalExpressionRole>(binChildren->with);
-          }
-          if (binChildren->setCoverage) {
-            if (failed(addFunctionalExpression(
-                    binChildren->setCoverage, valueSetID,
-                    coverage::FunctionalExpressionOwnerKind::ValueSet,
-                    coverage::FunctionalExpressionRole::BinSet,
-                    coverage::FunctionalExpressionEvaluationPhase::Constructor,
-                    0, 0, coverage::FunctionalExpressionResultKind::Set))) {
-              bin.emitError("cannot inventory the functional bin set");
-              signalPassFailure();
-              return;
-            }
-            pending.set.setExpression =
-                cov::get<cov::FunctionalExpressionId>(binChildren->setCoverage)
-                    .getValue()
-                    .getZExtValue();
-          } else {
-            for (auto [atomOrdinal, value] :
-                 llvm::enumerate(binChildren->values)) {
-              auto valueRange = dyn_cast<ir::SVValueRangeExpressionOp>(value);
-              SmallVector<Operation *> endpoints =
-                  valueRange ? simlowering::getChildren(value)
-                             : SmallVector<Operation *>{};
-              Operation *lower = endpoints.empty() ? value : endpoints.front();
-              Operation *upper =
-                  endpoints.size() == 2 ? endpoints.back() : nullptr;
-              const bool lowerUnbounded =
-                  simlowering::isUnboundedEndpoint(lower);
-              const bool upperUnbounded =
-                  upper && simlowering::isUnboundedEndpoint(upper);
-              if ((lowerUnbounded || upperUnbounded) &&
-                  (!upper || (lowerUnbounded && upperUnbounded))) {
-                bin.emitError("functional bin open range must have "
-                              "exactly one bounded endpoint");
-                signalPassFailure();
-                return;
-              }
-              lower = peelFunctionalValueCast(lower, pointBitWidth,
-                                              succeeded(normalizedPointType)
-                                                  ? *normalizedPointType
-                                                  : Type{});
-              if (upper)
-                upper = peelFunctionalValueCast(upper, pointBitWidth,
-                                                succeeded(normalizedPointType)
-                                                    ? *normalizedPointType
-                                                    : Type{});
-              coverage::FunctionalValueAtom atom;
-              atom.valueSet = valueSetID;
-              atom.ordinal = atomOrdinal;
-              atom.kind =
-                  pointIsReal ? coverage::FunctionalValueAtomKind::RealInterval
-                  : upper ? coverage::FunctionalValueAtomKind::IntegralRange
-                          : coverage::FunctionalValueAtomKind::IntegralValue;
-              atom.flags = coverage::FunctionalValueAtomLowerInclusive |
-                           coverage::FunctionalValueAtomUpperInclusive;
-              if (pointIsReal && valueRange) {
-                atom.flags |= coverage::FunctionalValueAtomRealRange;
-                if (valueRange.getRangeKind() ==
-                    ir::SVValueRangeKind::AbsoluteTolerance)
-                  atom.flags |= coverage::FunctionalValueAtomAbsoluteTolerance;
-                else if (valueRange.getRangeKind() ==
-                         ir::SVValueRangeKind::RelativeTolerance)
-                  atom.flags |= coverage::FunctionalValueAtomRelativeTolerance;
-              }
-              if (lowerUnbounded)
-                atom.flags |= coverage::FunctionalValueAtomLowerUnbounded;
-              if (upperUnbounded)
-                atom.flags |= coverage::FunctionalValueAtomUpperUnbounded;
-              if (!lowerUnbounded) {
-                if (failed(addFunctionalExpression(
-                        lower, valueSetID,
-                        coverage::FunctionalExpressionOwnerKind::ValueSet,
-                        upper
-                            ? coverage::FunctionalExpressionRole::ValueAtomLower
-                            : coverage::FunctionalExpressionRole::
-                                  ValueAtomSingleton,
-                        coverage::FunctionalExpressionEvaluationPhase::
-                            Constructor,
-                        atomOrdinal, 0))) {
-                  bin.emitError("cannot inventory a functional bin value");
-                  signalPassFailure();
-                  return;
-                }
-                atom.lowerExpression =
-                    cov::get<cov::FunctionalExpressionId>(lower)
-                        .getValue()
-                        .getZExtValue();
-              }
-              if (upper && !upperUnbounded) {
-                if (failed(addFunctionalExpression(
-                        upper, valueSetID,
-                        coverage::FunctionalExpressionOwnerKind::ValueSet,
-                        coverage::FunctionalExpressionRole::ValueAtomUpper,
-                        coverage::FunctionalExpressionEvaluationPhase::
-                            Constructor,
-                        atomOrdinal, 0))) {
-                  bin.emitError(
-                      "cannot inventory a functional bin range bound");
-                  signalPassFailure();
-                  return;
-                }
-                atom.upperExpression =
-                    cov::get<cov::FunctionalExpressionId>(upper)
-                        .getValue()
-                        .getZExtValue();
-              }
-              pending.atoms.push_back(atom);
-            }
-          }
-          pendingValueSets.push_back(std::move(pending));
-        }
-        uint64_t iffExpressionID = 0;
-        if (binChildren->iff)
-          iffExpressionID =
-              cov::get<cov::FunctionalExpressionId>(binChildren->iff)
-                  .getValue()
-                  .getZExtValue();
-        coverage::FunctionalBinPlan plan;
-        plan.bin = binID;
-        plan.valueSet = valueSetID;
-        plan.iffExpression = iffExpressionID;
-        if (bin.getIsArray()) {
-          if (binChildren->numberOfBins) {
-            if (failed(addFunctionalExpression(
-                    binChildren->numberOfBins, binID,
-                    coverage::FunctionalExpressionOwnerKind::Bin,
-                    coverage::FunctionalExpressionRole::ArrayCardinality,
-                    coverage::FunctionalExpressionEvaluationPhase::Constructor,
-                    0, 0))) {
-              bin.emitError("cannot inventory the functional bin-array count");
-              signalPassFailure();
-              return;
-            }
-            plan.cardinalityExpression =
-                cov::get<cov::FunctionalExpressionId>(binChildren->numberOfBins)
-                    .getValue()
-                    .getZExtValue();
-            plan.arrayMode = coverage::FunctionalBinArrayMode::Fixed;
-            plan.distribution =
-                coverage::FunctionalBinDistributionKind::Uniform;
-          } else {
-            plan.arrayMode = coverage::FunctionalBinArrayMode::Unsized;
-            plan.distribution =
-                coverage::FunctionalBinDistributionKind::PerValue;
-          }
-        }
-        schema.functionalBinPlans.push_back(plan);
-
-        if (failed(inventoryFunctionalBinSource(bin, binID, hierarchy))) {
-          signalPassFailure();
-          return;
-        }
-        ++binOrdinal;
-      }
     }
   }
 }
