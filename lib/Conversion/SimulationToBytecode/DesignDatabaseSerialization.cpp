@@ -518,6 +518,16 @@ private:
   SmallVector<ResolvedNetRunRecord> resolvedNetRuns;
   SmallVector<NetDelayRunRecord> netDelayRuns;
 
+  // Source positions, fixed reflection metadata, fallback names, port metadata
+  // and reflectable types.
+  static Source sourceForLocation(LocationAttr sourceLocation);
+  Source sourceFor(Operation *operation);
+  static bool hasFixedReflectionMetadata(Operation *operation);
+  static bool sameFixedReflectionMetadata(Operation *left, Operation *right);
+  static std::string fallbackName(StringRef kind, uint64_t id);
+  static uint32_t addPortMetadata(sim::SimPortDeclOp port, uint32_t caps);
+  bool isReflectableType(Type type);
+
   // Port sources and connections.
   struct PortSource {
     StringRef name;
@@ -550,6 +560,11 @@ private:
   DenseSet<StringRef> interfaceDispatchCalls;
   sim::SimScopeDeclOp root;
 
+  // Net inventory owners and static lookup names.
+  sim::SimVPIObjectAnchorOp
+  netInventoryOwner(sim::SimVPIRelationDeclOp relation);
+  static bool hasStaticLookupName(const StaticObjectRecord &object);
+
   // Each record's index in its table, by ID or by declaration operation.
   DenseMap<uint64_t, uint32_t> scopeIndices, codeUnitObjectIndices,
       statementIndices, statementKinds;
@@ -559,6 +574,11 @@ private:
   DenseMap<uint64_t, uint32_t> canonicalStorageTargetIndices,
       canonicalNetTargetIndices, physicalNetObjectIndices,
       physicalStorageObjectIndices;
+
+  // The automatic traversal edges of an object kind.
+  static std::pair<const VPITraversalDescriptor *,
+                   const VPITraversalDescriptor *>
+  automaticEdges(uint32_t sourceKind);
 
   // Image object references, and the relations, ordinals and anchored objects
   // recorded so far.
@@ -579,6 +599,23 @@ private:
   DenseMap<uint64_t, ImageObjectRef> codeUnitSourceRefs;
   // The vpiScope target of each statement, by statement index.
   SmallVector<ImageObjectRef> statementScopeRefs;
+
+  // Relation emission.
+  static std::pair<uint64_t, uint32_t> relationIdentity(uint32_t sourceIndex,
+                                                        uint16_t selector,
+                                                        uint16_t packedSource,
+                                                        uint32_t packedTarget);
+  LogicalResult addAutomaticRelation(TableKind sourceTable,
+                                     uint32_t sourceIndex, uint32_t sourceKind,
+                                     TableKind targetTable,
+                                     uint32_t targetIndex, uint32_t targetKind,
+                                     VPIAutomaticRelation automaticKind,
+                                     uint32_t selectorFilter = 0);
+  LogicalResult addRelation(Operation *sourceOperation, TableKind sourceTable,
+                            uint32_t sourceIndex, uint32_t sourceKind,
+                            uint32_t selector, VPITraversalMode mode,
+                            TableKind targetTable, uint32_t targetIndex,
+                            uint32_t targetKind, uint32_t ordinal = 0);
 
   // Image object references of storage, nets and ports, by ID.
   DenseMap<uint64_t, ImageObjectRef> storageRefs, netRefs, netIdentityRefs,
@@ -611,6 +648,15 @@ private:
   SmallVector<RelationIndexKeyRecord> relationIndexKeys;
   SmallVector<RelationIndexMemberRecord> relationIndexMembers;
 
+  // Physical references, and the expressions and definition members that
+  // relations name.
+  std::optional<ImageObjectRef>
+  resolvePhysicalReference(Operation *use, sim::VPIObjectRefAttr reference,
+                           StringRef endpoint);
+  sim::SimVPIExpressionDeclOp expressionFor(sim::VPIObjectRefAttr reference);
+  sim::SimVPIDefinitionMemberDeclOp
+  definitionMemberFor(sim::VPIObjectRefAttr reference);
+
   // Physical types: the table, its interning map and each object's type index.
   struct TypeRecord {
     uint32_t kind = 0;
@@ -630,6 +676,14 @@ private:
   DenseMap<std::pair<Type, Attribute>, uint32_t> typeIndices;
   bool typeError = false;
   SmallVector<uint32_t> objectTypeIndices;
+
+  // Physical type interning and type signatures.
+  static bool isScalarType(Type type);
+  static SmallVector<Type> physicalChildren(Type type);
+  Attribute sourceSignature(Type type, sim::VPITypeSemanticsAttr semantic);
+  static Attribute childSignature(Attribute signature, size_t ordinal);
+  std::optional<uint32_t> addType(Type type, Attribute signature);
+  bool classedStorage(sim::SimStorageDeclOp storage);
 
   // Semantic types and class type bindings.
   llvm::StringMap<ImageObjectRef> semanticIdentityObjects;
@@ -671,6 +725,15 @@ private:
   DenseMap<std::tuple<Attribute, uint32_t, uint32_t>, uint32_t>
       semanticTypeIndices;
   bool semanticTypeError = false;
+
+  // Semantic type interning.
+  bool packSemanticObject(ImageObjectRef reference, uint32_t &packed);
+  sim::VPITypeSemanticsAttr
+  semanticArrayShape(sim::SimVPIObjectAnchorOp anchor);
+  sim::VPITypeSemanticsAttr semanticForObject(Operation *identity);
+  std::optional<uint32_t> internSemanticType(sim::VPITypeSemanticsAttr semantic,
+                                             uint32_t identityTarget);
+  std::optional<uint32_t> addSemanticType(sim::VPITypeSemanticsAttr semantic);
 
   // The string table, the image and its table offsets.
   SmallVector<uint8_t> strings;
@@ -746,80 +809,832 @@ private:
   uint64_t frozenValuePayloadOffset;
   uint64_t stringOffset;
   uint64_t indexOffset = 0;
+
+  // String interning.
+  uint64_t intern(StringRef value);
 };
 
 } // namespace
 
-SmallVector<uint8_t> DesignDatabaseSerializer::run() {
-  auto sourceForLocation = [](LocationAttr sourceLocation) {
-    Source source;
-    if (sourceLocation)
-      if (auto location = sourceLocation.findInstanceOf<FileLineColLoc>()) {
-        source.file = location.getFilename().getValue().str();
-        source.lineColumn =
-            uint64_t{location.getLine()} << 32 | uint64_t{location.getColumn()};
-      }
-    return source;
+DesignDatabaseSerializer::Source
+DesignDatabaseSerializer::sourceForLocation(LocationAttr sourceLocation) {
+  Source source;
+  if (sourceLocation)
+    if (auto location = sourceLocation.findInstanceOf<FileLineColLoc>()) {
+      source.file = location.getFilename().getValue().str();
+      source.lineColumn =
+          uint64_t{location.getLine()} << 32 | uint64_t{location.getColumn()};
+    }
+  return source;
+}
+
+DesignDatabaseSerializer::Source
+DesignDatabaseSerializer::sourceFor(Operation *operation) {
+  return sourceForLocation(operation->getLoc());
+}
+
+bool DesignDatabaseSerializer::hasFixedReflectionMetadata(
+    Operation *operation) {
+  return operation->hasAttr("is_protected") ||
+         (operation->hasAttr("definition_loc") &&
+          !isa<sim::SimVPIDefinitionDeclOp>(operation)) ||
+         operation->hasAttr("vpi_properties");
+}
+
+bool DesignDatabaseSerializer::sameFixedReflectionMetadata(Operation *left,
+                                                           Operation *right) {
+  return left->getAttr("is_protected") == right->getAttr("is_protected") &&
+         left->getAttr("definition_loc") == right->getAttr("definition_loc") &&
+         left->getAttr("vpi_properties") == right->getAttr("vpi_properties");
+}
+
+std::string DesignDatabaseSerializer::fallbackName(StringRef kind,
+                                                   uint64_t id) {
+  return (kind + "." + Twine(id)).str();
+}
+
+uint32_t DesignDatabaseSerializer::addPortMetadata(sim::SimPortDeclOp port,
+                                                   uint32_t caps) {
+  if (port.getDirection() != sim::PortDirection::Output)
+    caps |= TALOS_RT_DESIGN_CAP_PORT_INPUT;
+  if (port.getDirection() != sim::PortDirection::Input)
+    caps |= TALOS_RT_DESIGN_CAP_PORT_OUTPUT;
+  caps |= static_cast<uint32_t>(port.getOrdinal())
+          << TALOS_RT_DESIGN_CAP_PORT_ORDINAL_SHIFT;
+  return caps;
+}
+
+bool DesignDatabaseSerializer::isReflectableType(Type type) {
+  if (!simulationWidth(type))
+    return false;
+  // IEEE 1800-2023 37.33: a class variable is a VPI object whether or not
+  // it references an object; its storage is the managed reference word.
+  if (isa<IntegerType, sim::LogicType, sim::StringType, sim::ClassHandleType,
+          sim::DynamicArrayType, sim::QueueType, sim::MailboxType,
+          sim::SemaphoreType, sim::AssocArrayType, sim::ProcessType,
+          sim::CovergroupHandleType, sim::VirtualInterfaceType, sim::EventType,
+          sim::ChandleType>(type) ||
+      type.isF32() || type.isF64())
+    return true;
+  if (auto array = dyn_cast<sim::PackedArrayType>(type))
+    return isReflectableType(array.getElementType());
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+    return isReflectableType(array.getElementType());
+  ArrayAttr fields;
+  if (auto aggregate = dyn_cast<sim::PackedStructType>(type))
+    fields = aggregate.getFields();
+  else if (auto aggregate = dyn_cast<sim::UnpackedStructType>(type))
+    fields = aggregate.getFields();
+  else if (auto aggregate = dyn_cast<sim::PackedUnionType>(type))
+    fields = aggregate.getFields();
+  else if (auto aggregate = dyn_cast<sim::UnpackedUnionType>(type))
+    fields = aggregate.getFields();
+  else
+    return false;
+  return llvm::all_of(fields, [&](Attribute attribute) {
+    auto field = dyn_cast<sim::FieldAttr>(attribute);
+    return field && isReflectableType(field.getType());
+  });
+}
+
+sim::SimVPIObjectAnchorOp DesignDatabaseSerializer::netInventoryOwner(
+    sim::SimVPIRelationDeclOp relation) {
+  auto source = relation.getSource();
+  auto target = relation.getTarget();
+  if (relation.getMode() != sim::VPIRelationMode::Iterate ||
+      source.getKind() != sim::VPIObjectRefKind::Symbol ||
+      (target.getKind() != sim::VPIObjectRefKind::Net &&
+       target.getKind() != sim::VPIObjectRefKind::NetIdentity) ||
+      (relation.getSelector() != uint32_t(VPIObjectKind::Net) &&
+       relation.getSelector() != uint32_t(VPIObjectKind::NetArray)))
+    return sim::SimVPIObjectAnchorOp{};
+  return anchorsBySymbol.lookup(source.getSymbol().getValue());
+}
+
+// Preserve ambiguous hierarchy names in the full object table, where
+// relation-only objects retain a display name independently of the index.
+// Local declaration names and reference expressions do not participate
+// in lookup. A reference's displayed name can also name a variable.
+bool DesignDatabaseSerializer::hasStaticLookupName(
+    const StaticObjectRecord &object) {
+  return !object.name.empty() && !isVPICompilationUnitName(object.name) &&
+         object.vpiKind != uint32_t(VPIObjectKind::Attribute) &&
+         object.vpiKind != uint32_t(VPIObjectKind::IODecl) &&
+         object.vpiKind != uint32_t(VPIObjectKind::RefObj) &&
+         !hasVPILocalDeclarationDirection(object.vpiKind) &&
+         !(object.flags & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL);
+}
+
+std::pair<const VPITraversalDescriptor *, const VPITraversalDescriptor *>
+DesignDatabaseSerializer::automaticEdges(uint32_t sourceKind) {
+  auto first = std::lower_bound(
+      std::begin(vpiTraversals), std::end(vpiTraversals), sourceKind,
+      [](const VPITraversalDescriptor &edge, uint32_t kind) {
+        return edge.sourceType < kind;
+      });
+  auto last = first;
+  while (last != std::end(vpiTraversals) && last->sourceType == sourceKind)
+    ++last;
+  return std::make_pair(first, last);
+}
+
+std::pair<uint64_t, uint32_t> DesignDatabaseSerializer::relationIdentity(
+    uint32_t sourceIndex, uint16_t selector, uint16_t packedSource,
+    uint32_t packedTarget) {
+  uint64_t source =
+      (uint64_t{sourceIndex} << 32) | (uint64_t{selector} << 16) | packedSource;
+  return std::pair(source, packedTarget);
+}
+
+LogicalResult DesignDatabaseSerializer::addAutomaticRelation(
+    TableKind sourceTable, uint32_t sourceIndex, uint32_t sourceKind,
+    TableKind targetTable, uint32_t targetIndex, uint32_t targetKind,
+    VPIAutomaticRelation automaticKind, uint32_t selectorFilter) {
+  if (sourceKind == 0 || targetKind == 0)
+    return success();
+  uint32_t packedTarget = 0;
+  if (!tryPackTableIndex(targetTable, targetIndex, packedTarget))
+    return design.emitOpError(
+        "automatic VPI relation target index cannot be packed");
+  auto [first, last] = automaticEdges(sourceKind);
+  for (auto edge = first; edge != last; ++edge) {
+    if (edge->automaticRelation != automaticKind ||
+        (selectorFilter && edge->selector != selectorFilter) ||
+        !vpiObjectSetContains(edge->targets, targetKind))
+      continue;
+    bool iterate = edge->mode == VPITraversalMode::Iterate;
+    uint16_t packedSource = 0;
+    if (!tryPackRelationSource(sourceTable, sourceKind, iterate, packedSource))
+      return design.emitOpError(
+          "automatic VPI relation source kind cannot be packed");
+    if (!relationIdentities
+             .insert(relationIdentity(sourceIndex, edge->selector, packedSource,
+                                      packedTarget))
+             .second)
+      continue;
+    uint32_t ordinal = 0;
+    if (iterate) {
+      uint64_t ordinalKey =
+          (uint64_t{static_cast<uint8_t>(sourceTable)} << 48) |
+          (uint64_t{sourceIndex} << 18) | (uint64_t{edge->selector} << 2) | 1;
+      ordinal = automaticOrdinals[ordinalKey]++;
+    }
+    if (relations.size() == UINT32_MAX)
+      return design.emitOpError(
+          "reflection relation table exceeds 32-bit indices");
+    relations.push_back({sourceTable, sourceIndex, iterate, packedTarget,
+                         ordinal, static_cast<uint16_t>(edge->selector),
+                         packedSource});
+  }
+  return success();
+}
+
+LogicalResult DesignDatabaseSerializer::addRelation(
+    Operation *sourceOperation, TableKind sourceTable, uint32_t sourceIndex,
+    uint32_t sourceKind, uint32_t selector, VPITraversalMode mode,
+    TableKind targetTable, uint32_t targetIndex, uint32_t targetKind,
+    uint32_t ordinal) {
+  const VPITraversalDescriptor *edge =
+      findVPITraversal(sourceKind, selector, mode);
+  if (!edge || !vpiObjectSetContains(edge->targets, targetKind))
+    return sourceOperation->emitError(
+        "preserved VPI relation is not legal in the generated object "
+        "model");
+  uint32_t packedTarget = 0;
+  if (!tryPackTableIndex(targetTable, targetIndex, packedTarget))
+    return sourceOperation->emitError(
+        "preserved VPI relation target index cannot be packed");
+  bool iterate = mode == VPITraversalMode::Iterate;
+  uint16_t packedSource = 0;
+  if (!tryPackRelationSource(sourceTable, sourceKind, iterate, packedSource))
+    return sourceOperation->emitError(
+        "preserved VPI relation source kind cannot be packed");
+  const bool sharedDeclarationSlot =
+      isa<sim::SimVPIRelationDeclOp>(sourceOperation) && iterate &&
+      sim::vpiIteratorHasSharedDeclarationSlots(sourceKind, selector,
+                                                targetKind);
+  if (!relationIdentities
+           .insert(relationIdentity(sourceIndex, selector, packedSource,
+                                    packedTarget))
+           .second &&
+      !sharedDeclarationSlot)
+    return success();
+  if (relations.size() == UINT32_MAX)
+    return sourceOperation->emitError(
+        "reflection relation table exceeds 32-bit indices");
+  relations.push_back({sourceTable, sourceIndex, iterate, packedTarget, ordinal,
+                       static_cast<uint16_t>(selector), packedSource});
+  return success();
+}
+
+std::optional<DesignDatabaseSerializer::ImageObjectRef>
+DesignDatabaseSerializer::resolvePhysicalReference(
+    Operation *use, sim::VPIObjectRefAttr reference, StringRef endpoint) {
+  uint64_t id =
+      reference.getId() ? reference.getId().getValue().getZExtValue() : 0;
+  std::optional<ImageObjectRef> resolved;
+  switch (reference.getKind()) {
+  case sim::VPIObjectRefKind::Statement: {
+    auto found = statementIndices.find(id);
+    if (found != statementIndices.end())
+      resolved = ImageObjectRef{TableKind::Statement, found->second,
+                                statementKinds.lookup(id)};
+    break;
+  }
+  case sim::VPIObjectRefKind::CodeUnit: {
+    auto found = codeUnitObjectIndices.find(id);
+    if (found != codeUnitObjectIndices.end() && objects[found->second].vpiKind)
+      resolved = ImageObjectRef{TableKind::Object, found->second,
+                                objects[found->second].vpiKind};
+    break;
+  }
+  case sim::VPIObjectRefKind::Storage: {
+    auto found = storageRefs.find(id);
+    if (found != storageRefs.end())
+      resolved = found->second;
+    break;
+  }
+  case sim::VPIObjectRefKind::Net: {
+    auto found = netRefs.find(id);
+    if (found != netRefs.end())
+      resolved = found->second;
+    break;
+  }
+  case sim::VPIObjectRefKind::NetIdentity: {
+    auto found = netIdentityRefs.find(id);
+    if (found != netIdentityRefs.end())
+      resolved = found->second;
+    break;
+  }
+  case sim::VPIObjectRefKind::EnumConstant: {
+    auto found = enumConstantsById.find(id);
+    if (found != enumConstantsById.end())
+      resolved =
+          ImageObjectRef{TableKind::Object, objectIndices.lookup(found->second),
+                         uint32_t(VPIObjectKind::EnumConst)};
+    break;
+  }
+  case sim::VPIObjectRefKind::Port: {
+    auto found = portRefs.find(id);
+    if (found != portRefs.end())
+      resolved = found->second;
+    break;
+  }
+  case sim::VPIObjectRefKind::DefinitionMember:
+    break;
+  case sim::VPIObjectRefKind::Symbol: {
+    StringRef name = reference.getSymbol().getValue();
+    if (auto anchor = anchorsBySymbol.find(name);
+        anchor != anchorsBySymbol.end())
+      resolved = anchorRefs.lookup(anchor->second);
+    else if (auto typespec = typespecsBySymbol.find(name);
+             typespec != typespecsBySymbol.end())
+      resolved = typespecRefs.lookup(typespec->second);
+    else if (auto source = sourceInheritanceBySymbol.find(name);
+             source != sourceInheritanceBySymbol.end())
+      resolved = sourceInheritanceRefs.lookup(source->second);
+    else if (auto alias = unresolvedAliasesBySymbol.find(name);
+             alias != unresolvedAliasesBySymbol.end())
+      resolved = unresolvedAliasRefs.lookup(alias->second);
+    else if (auto nettype = nettypesBySymbol.find(name);
+             nettype != nettypesBySymbol.end())
+      resolved = nettypeRefs.lookup(nettype->second);
+    else if (auto member = classMembersBySymbol.find(name);
+             member != classMembersBySymbol.end())
+      resolved = classMemberRefs.lookup(member->second);
+    else if (auto call = callRefsBySymbol.find(name);
+             call != callRefsBySymbol.end())
+      resolved = call->second.getStatementId()
+                     ? ImageObjectRef{TableKind::Statement,
+                                      statementIndices.lookup(
+                                          *call->second.getStatementId()),
+                                      call->second.getVpiKind()}
+                     : ImageObjectRef{TableKind::Object,
+                                      objectIndices.lookup(call->second),
+                                      call->second.getVpiKind()};
+    else if (auto local = localsBySymbol.find(name);
+             local != localsBySymbol.end())
+      resolved = ImageObjectRef{
+          TableKind::Object, objectIndices.lookup(local->second),
+          sim::vpiKindForClassMember(local->second.getVpiType())};
+    break;
+  }
+  }
+  if (!resolved)
+    use->emitOpError() << endpoint << " VPI reference " << reference
+                       << " was not serialized";
+  return resolved;
+}
+
+sim::SimVPIExpressionDeclOp
+DesignDatabaseSerializer::expressionFor(sim::VPIObjectRefAttr reference) {
+  return reference.getKind() == sim::VPIObjectRefKind::Symbol
+             ? expressionsBySymbol.lookup(reference.getSymbol().getValue())
+             : sim::SimVPIExpressionDeclOp{};
+}
+
+sim::SimVPIDefinitionMemberDeclOp
+DesignDatabaseSerializer::definitionMemberFor(sim::VPIObjectRefAttr reference) {
+  return reference.getKind() == sim::VPIObjectRefKind::Symbol
+             ? definitionMembersBySymbol.lookup(
+                   reference.getSymbol().getValue())
+             : sim::SimVPIDefinitionMemberDeclOp{};
+}
+
+bool DesignDatabaseSerializer::isScalarType(Type type) {
+  return isa<IntegerType, sim::LogicType>(type);
+}
+
+SmallVector<Type> DesignDatabaseSerializer::physicalChildren(Type type) {
+  SmallVector<Type> children;
+  ArrayAttr fields;
+  if (auto array = dyn_cast<sim::PackedArrayType>(type))
+    children.push_back(array.getElementType());
+  else if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+    children.push_back(array.getElementType());
+  else if (auto value = dyn_cast<sim::PackedStructType>(type))
+    fields = value.getFields();
+  else if (auto value = dyn_cast<sim::UnpackedStructType>(type))
+    fields = value.getFields();
+  else if (auto value = dyn_cast<sim::PackedUnionType>(type))
+    fields = value.getFields();
+  else if (auto value = dyn_cast<sim::UnpackedUnionType>(type))
+    fields = value.getFields();
+  if (fields)
+    for (Attribute field : fields)
+      if (auto attribute = dyn_cast<sim::FieldAttr>(field))
+        children.push_back(attribute.getType());
+  return children;
+}
+
+Attribute
+DesignDatabaseSerializer::sourceSignature(Type type,
+                                          sim::VPITypeSemanticsAttr semantic) {
+  if (!semantic)
+    return {};
+  auto flag = [&](uint32_t value) -> Attribute {
+    if (!isScalarType(type))
+      return {};
+    return IntegerAttr::get(IntegerType::get(signatureContext, 32), value);
   };
-  auto sourceFor = [&](Operation *operation) {
-    return sourceForLocation(operation->getLoc());
-  };
-  auto hasFixedReflectionMetadata = [](Operation *operation) {
-    return operation->hasAttr("is_protected") ||
-           (operation->hasAttr("definition_loc") &&
-            !isa<sim::SimVPIDefinitionDeclOp>(operation)) ||
-           operation->hasAttr("vpi_properties");
-  };
-  auto sameFixedReflectionMetadata = [](Operation *left, Operation *right) {
-    return left->getAttr("is_protected") == right->getAttr("is_protected") &&
-           left->getAttr("definition_loc") ==
-               right->getAttr("definition_loc") &&
-           left->getAttr("vpi_properties") == right->getAttr("vpi_properties");
-  };
-  auto fallbackName = [](StringRef kind, uint64_t id) {
-    return (kind + "." + Twine(id)).str();
-  };
-  auto addPortMetadata = [](sim::SimPortDeclOp port, uint32_t caps) {
-    if (port.getDirection() != sim::PortDirection::Output)
-      caps |= TALOS_RT_DESIGN_CAP_PORT_INPUT;
-    if (port.getDirection() != sim::PortDirection::Input)
-      caps |= TALOS_RT_DESIGN_CAP_PORT_OUTPUT;
-    caps |= static_cast<uint32_t>(port.getOrdinal())
-            << TALOS_RT_DESIGN_CAP_PORT_ORDINAL_SHIFT;
-    return caps;
-  };
-  std::function<bool(Type)> isReflectableType = [&](Type type) {
-    if (!simulationWidth(type))
-      return false;
-    // IEEE 1800-2023 37.33: a class variable is a VPI object whether or not
-    // it references an object; its storage is the managed reference word.
-    if (isa<IntegerType, sim::LogicType, sim::StringType, sim::ClassHandleType,
-            sim::DynamicArrayType, sim::QueueType, sim::MailboxType,
-            sim::SemaphoreType, sim::AssocArrayType, sim::ProcessType,
-            sim::CovergroupHandleType, sim::VirtualInterfaceType,
-            sim::EventType, sim::ChandleType>(type) ||
-        type.isF32() || type.isF64())
-      return true;
-    if (auto array = dyn_cast<sim::PackedArrayType>(type))
-      return isReflectableType(array.getElementType());
-    if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
-      return isReflectableType(array.getElementType());
+  ArrayAttr children = semantic.getChildren();
+  switch (semantic.getKind()) {
+  case sim::VPITypeKind::Int:
+  case sim::VPITypeKind::Integer:
+    return flag(TALOS_RT_DESIGN_TYPE_SOURCE_INTEGER);
+  case sim::VPITypeKind::Time:
+    return flag(TALOS_RT_DESIGN_TYPE_SOURCE_TIME);
+  case sim::VPITypeKind::Enum:
+    // The enum dumps as its base type (lrm-2023.txt:46338).
+    if (!isScalarType(type) || children.size() != 1)
+      return {};
+    return sourceSignature(type,
+                           dyn_cast<sim::VPITypeSemanticsAttr>(children[0]));
+  default:
+    break;
+  }
+  SmallVector<Type> childTypes = physicalChildren(type);
+  if (childTypes.empty() || childTypes.size() != children.size())
+    return {};
+  SmallVector<Attribute> signatures;
+  bool any = false;
+  for (auto [childType, child] : llvm::zip_equal(childTypes, children)) {
+    Attribute signature =
+        sourceSignature(childType, dyn_cast<sim::VPITypeSemanticsAttr>(child));
+    any |= static_cast<bool>(signature);
+    signatures.push_back(signature ? signature
+                                   : UnitAttr::get(signatureContext));
+  }
+  return any ? ArrayAttr::get(signatureContext, signatures) : Attribute();
+}
+
+Attribute DesignDatabaseSerializer::childSignature(Attribute signature,
+                                                   size_t ordinal) {
+  auto signatures = dyn_cast_or_null<ArrayAttr>(signature);
+  if (!signatures || ordinal >= signatures.size() ||
+      isa<UnitAttr>(signatures[ordinal]))
+    return {};
+  return signatures[ordinal];
+}
+
+std::optional<uint32_t> DesignDatabaseSerializer::addType(Type type,
+                                                          Attribute signature) {
+  auto key = std::make_pair(type, signature);
+  if (auto found = typeIndices.find(key); found != typeIndices.end())
+    return found->second;
+  std::optional<uint32_t> width = simulationWidth(type);
+  if (!width) {
+    typeError = true;
+    return std::nullopt;
+  }
+  uint32_t index = types.size();
+  typeIndices[key] = index;
+  types.emplace_back();
+  TypeRecord &record = types[index];
+  record.width = *width;
+  record.left = static_cast<int64_t>(*width - 1);
+  record.right = 0;
+  if (containsLogic(type))
+    record.flags |= 1;
+  if (auto sourceClass = dyn_cast_or_null<IntegerAttr>(signature))
+    record.flags |= static_cast<uint32_t>(sourceClass.getInt());
+  if (auto integer = dyn_cast<IntegerType>(type)) {
+    record.kind = 1;
+    record.flags |= integer.isSigned() ? 2 : 0;
+    record.flags |= 4;
+    record.name = "bits";
+  } else if (type.isF32()) {
+    record.kind = 1;
+    record.name = "shortreal";
+  } else if (type.isF64()) {
+    record.kind = 1;
+    record.name = "real";
+  } else if (isa<sim::LogicType>(type)) {
+    record.kind = 1;
+    record.flags |= 4;
+    record.name = "logic";
+  } else if (isa<sim::StringType>(type)) {
+    record.kind = 1;
+    record.name = "string";
+  } else if (isa<sim::ClassHandleType>(type)) {
+    record.kind = 1;
+    record.name = "class";
+  } else if (isa<sim::EventType>(type)) {
+    // A waveform dump declares an event variable as a VCD event, whose
+    // handle names the runtime event it marks (21.7.2.1).
+    record.kind = 1;
+    record.name = "event";
+  } else if (sim::isManagedHandleType(type) ||
+             sim::isSimulationHandleType(type)) {
+    record.kind = 1;
+    record.name = "handle";
+  } else if (auto packed = dyn_cast<sim::PackedArrayType>(type)) {
+    record.kind = 2;
+    record.flags |= 4;
+    record.left = packed.getLeft();
+    record.right = packed.getRight();
+    record.name = "packed_array";
+    auto element =
+        addType(packed.getElementType(), childSignature(signature, 0));
+    if (!element)
+      return std::nullopt;
+    types[index].element = *element;
+  } else if (auto unpacked = dyn_cast<sim::UnpackedArrayType>(type)) {
+    record.kind = 2;
+    record.left = unpacked.getLeft();
+    record.right = unpacked.getRight();
+    record.name = "unpacked_array";
+    auto element =
+        addType(unpacked.getElementType(), childSignature(signature, 0));
+    if (!element)
+      return std::nullopt;
+    types[index].element = *element;
+  } else {
     ArrayAttr fields;
-    if (auto aggregate = dyn_cast<sim::PackedStructType>(type))
-      fields = aggregate.getFields();
-    else if (auto aggregate = dyn_cast<sim::UnpackedStructType>(type))
-      fields = aggregate.getFields();
-    else if (auto aggregate = dyn_cast<sim::PackedUnionType>(type))
-      fields = aggregate.getFields();
-    else if (auto aggregate = dyn_cast<sim::UnpackedUnionType>(type))
-      fields = aggregate.getFields();
-    else
-      return false;
-    return llvm::all_of(fields, [&](Attribute attribute) {
+    bool packed = false;
+    bool tagged = false;
+    uint64_t tagBits = 0;
+    if (auto value = dyn_cast<sim::PackedStructType>(type)) {
+      record.kind = 3;
+      packed = true;
+      fields = value.getFields();
+      record.name = "packed_struct";
+    } else if (auto value = dyn_cast<sim::UnpackedStructType>(type)) {
+      record.kind = 3;
+      fields = value.getFields();
+      record.name = "unpacked_struct";
+    } else if (auto value = dyn_cast<sim::PackedUnionType>(type)) {
+      record.kind = 4;
+      packed = true;
+      tagged = value.getIsTagged();
+      tagBits = value.getTagBits();
+      fields = value.getFields();
+      record.name = "packed_union";
+    } else if (auto value = dyn_cast<sim::UnpackedUnionType>(type)) {
+      record.kind = 4;
+      tagged = value.getIsTagged();
+      fields = value.getFields();
+      if (tagged)
+        tagBits = llvm::Log2_64_Ceil(static_cast<uint64_t>(fields.size()) + 1);
+      record.name = "unpacked_union";
+    } else {
+      typeError = true;
+      return std::nullopt;
+    }
+    if (packed)
+      types[index].flags |= 4;
+    if (tagged)
+      types[index].flags |= 8;
+    types[index].ordinal = tagBits;
+    types[index].firstChild = types.size();
+    types[index].childCount = fields.size();
+    for (size_t field = 0; field != fields.size(); ++field)
+      types.emplace_back();
+    for (auto [ordinal, attribute] : llvm::enumerate(fields)) {
       auto field = dyn_cast<sim::FieldAttr>(attribute);
-      return field && isReflectableType(field.getType());
-    });
+      if (!field) {
+        typeError = true;
+        return std::nullopt;
+      }
+      auto element =
+          addType(field.getType(), childSignature(signature, ordinal));
+      if (!element)
+        return std::nullopt;
+      TypeRecord &child = types[types[index].firstChild + ordinal];
+      child.kind = 5;
+      child.flags = containsLogic(field.getType()) ? 1 : 0;
+      child.width = *simulationWidth(field.getType());
+      child.left = static_cast<int64_t>(child.width - 1);
+      child.right = 0;
+      child.element = *element;
+      child.ordinal = ordinal;
+      if (auto subelement = sim::getAggregateProvenanceSubelement(
+              type, static_cast<unsigned>(ordinal)))
+        child.packedOffset = subelement->first;
+      child.name = field.getName().getValue().str();
+    }
+  }
+  return index;
+}
+
+bool DesignDatabaseSerializer::classedStorage(sim::SimStorageDeclOp storage) {
+  return storage && !classStaticStorage.contains(storage.getId());
+}
+
+bool DesignDatabaseSerializer::packSemanticObject(ImageObjectRef reference,
+                                                  uint32_t &packed) {
+  if ((reference.table != TableKind::Object &&
+       reference.table != TableKind::StaticObject) ||
+      !tryPackTableIndex(reference.table, reference.index, packed) ||
+      packed == UINT32_MAX) {
+    semanticTypeError = true;
+    return false;
+  }
+  return true;
+}
+
+sim::VPITypeSemanticsAttr
+DesignDatabaseSerializer::semanticArrayShape(sim::SimVPIObjectAnchorOp anchor) {
+  DenseI64ArrayAttr ranges = anchor.getIndexRangesAttr();
+  DenseI64ArrayAttr dimensionFlags = anchor.getIndexDimensionFlagsAttr();
+  const bool namedEvent =
+      anchor.getVpiKind() == static_cast<uint32_t>(VPIObjectKind::NamedEvent);
+  const bool namedEventArray =
+      anchor.getVpiKind() ==
+      static_cast<uint32_t>(VPIObjectKind::NamedEventArray);
+  if ((!ranges || ranges.empty()) && !namedEvent)
+    return sim::VPITypeSemanticsAttr{};
+  MLIRContext *context = anchor.getContext();
+  auto make = [&](sim::VPITypeKind kind, ArrayRef<int64_t> range,
+                  ArrayRef<Attribute> children) {
+    return sim::VPITypeSemanticsAttr::get(
+        context, kind, false, false, StringAttr{}, SymbolRefAttr{},
+        StringAttr{}, DenseI64ArrayAttr::get(context, range),
+        ArrayAttr::get(context, children), ArrayAttr::get(context, {}),
+        BoolAttr{}, BoolAttr{}, IntegerAttr{}, IntegerAttr{}, IntegerAttr{},
+        IntegerAttr{}, IntegerAttr{}, BoolAttr{}, DenseI64ArrayAttr{},
+        DenseI64ArrayAttr{}, DenseI64ArrayAttr{}, ArrayAttr{}, BoolAttr{});
   };
+  sim::VPITypeSemanticsAttr current =
+      make(namedEvent || namedEventArray ? sim::VPITypeKind::Event
+                                         : sim::VPITypeKind::Untyped,
+           {}, {});
+  if (!ranges || ranges.empty())
+    return current;
+  ArrayRef<int64_t> values = ranges.asArrayRef();
+  for (size_t offset = values.size(); offset != 0; offset -= 2) {
+    Attribute child = current;
+    bool packed =
+        dimensionFlags && dimensionFlags.asArrayRef()[offset / 2 - 1] != 0;
+    current = make(packed ? sim::VPITypeKind::PackedArray
+                          : sim::VPITypeKind::UnpackedArray,
+                   values.slice(offset - 2, 2), {child});
+  }
+  return current;
+}
+
+sim::VPITypeSemanticsAttr
+DesignDatabaseSerializer::semanticForObject(Operation *identity) {
+  if (!identity)
+    return {};
+  if (auto storage = dyn_cast<sim::SimStorageDeclOp>(identity))
+    return storage.getVpiTypeAttr();
+  if (auto member = dyn_cast<sim::SimVPIClassMemberDeclOp>(identity))
+    return member.getVpiType();
+  if (auto local = dyn_cast<sim::SimVPILocalDeclOp>(identity))
+    return local.getVpiType();
+  if (auto binding =
+          dyn_cast<sim::SimVPIDefinitionMemberSpecializationOp>(identity))
+    return binding.getEffectiveType();
+  if (auto expression = dyn_cast<sim::SimVPIExpressionDeclOp>(identity))
+    return expression.getVpiTypeAttr();
+  if (auto call = dyn_cast<sim::SimVPICallDeclOp>(identity))
+    return call.getVpiTypeAttr();
+  if (auto net = dyn_cast<sim::SimNetDeclOp>(identity))
+    return net.getVpiTypeAttr();
+  if (auto netIdentity = dyn_cast<sim::SimVPINetIdentityDeclOp>(identity))
+    return netIdentity.getVpiTypeAttr();
+  if (auto port = dyn_cast<sim::SimPortDeclOp>(identity))
+    return port.getVpiTypeAttr();
+  if (auto anchor = dyn_cast<sim::SimVPIObjectAnchorOp>(identity)) {
+    if (sim::VPITypeSemanticsAttr semantic = anchor.getVpiTypeAttr())
+      return semantic;
+    if (auto semantic = eventArraySemantics.lookup(anchor))
+      return semantic;
+    return semanticArrayShape(anchor);
+  }
+  auto typespec = dyn_cast<sim::SimVPITypespecDeclOp>(identity);
+  if (auto constant = dyn_cast<sim::SimVPIEnumConstDeclOp>(identity))
+    if (constant.getImmutableValueAttr())
+      typespec =
+          typespecsBySymbol.lookup(constant.getEnumTypespecAttr().getValue());
+  if (typespec) {
+    sim::VPITypeSemanticsAttr semantic = typespec.getTargetType();
+    ArrayAttr aliases = semantic.getTypedefAliases();
+    if (!aliases || aliases.empty())
+      return semantic;
+    auto first = cast<SymbolRefAttr>(aliases[0]);
+    if (first.getRootReference().getValue() != typespec.getSymName())
+      return semantic;
+
+    // A declaration's own typespec starts one layer farther into the alias
+    // chain than a variable whose declared type names that declaration.
+    // Keeping separate semantic roots makes vpiTypespec(var) return the
+    // outer typedef while vpiTypedefAlias(typedef) returns the next typedef.
+    ArrayAttr remaining;
+    if (aliases.size() > 1)
+      remaining = ArrayAttr::get(typespec.getContext(),
+                                 aliases.getValue().drop_front());
+    return sim::VPITypeSemanticsAttr::get(
+        typespec.getContext(), semantic.getKind(), semantic.getIsSigned(),
+        semantic.getIsFourState(), semantic.getName(), semantic.getSymbol(),
+        semantic.getModport(), semantic.getRange(), semantic.getChildren(),
+        semantic.getChildNames(), semantic.getIsTagged(), semantic.getIsSoft(),
+        semantic.getBitWidth(), semantic.getSelectableWidth(),
+        semantic.getBitstreamWidth(), semantic.getTagBits(),
+        semantic.getQueueBound(), semantic.getWildcardIndex(),
+        semantic.getChildOrdinals(), semantic.getChildPackedOffsets(),
+        semantic.getChildRandTypes(), remaining, semantic.getProjected());
+  }
+  if (auto nettype = dyn_cast<sim::SimVPINettypeDeclOp>(identity))
+    return nettype.getTargetType();
+  return {};
+}
+
+std::optional<uint32_t>
+DesignDatabaseSerializer::internSemanticType(sim::VPITypeSemanticsAttr semantic,
+                                             uint32_t identityTarget) {
+  if (!semantic)
+    return std::nullopt;
+  uint32_t aliasObject = UINT32_MAX;
+  if (ArrayAttr aliases = semantic.getTypedefAliases();
+      identityTarget == UINT32_MAX && aliases && !aliases.empty()) {
+    auto alias = cast<SymbolRefAttr>(aliases[0]);
+    auto target = typespecsBySymbol.find(alias.getRootReference().getValue());
+    if (target == typespecsBySymbol.end()) {
+      semanticTypeError = true;
+      return std::nullopt;
+    }
+    auto reference = typespecRefs.find(target->second);
+    if (reference == typespecRefs.end() ||
+        !packSemanticObject(reference->second, aliasObject))
+      return std::nullopt;
+  }
+  if (SymbolRefAttr identity = semantic.getSymbol()) {
+    auto target =
+        semanticIdentityObjects.find(identity.getRootReference().getValue());
+    if (target != semanticIdentityObjects.end()) {
+      if (!packSemanticObject(target->second, identityTarget))
+        return std::nullopt;
+    } else if (semantic.getKind() == sim::VPITypeKind::Class ||
+               semantic.getKind() == sim::VPITypeKind::VirtualInterface) {
+      semanticTypeError = true;
+      return std::nullopt;
+    }
+  }
+  auto key = std::make_tuple(Attribute(semantic), aliasObject, identityTarget);
+  if (auto found = semanticTypeIndices.find(key);
+      found != semanticTypeIndices.end())
+    return found->second;
+  if (semanticTypes.size() == UINT32_MAX ||
+      semanticTypeEdges.size() > UINT32_MAX - semantic.getChildren().size()) {
+    semanticTypeError = true;
+    return std::nullopt;
+  }
+  uint32_t index = static_cast<uint32_t>(semanticTypes.size());
+  semanticTypeIndices[key] = index;
+  semanticTypes.push_back({semantic, 0, 0, 0, aliasObject, identityTarget});
+  if (semantic.getKind() == sim::VPITypeKind::Class) {
+    auto canonical = classSpecializationObjects.find(
+        semantic.getSymbol().getRootReference().getValue());
+    if (canonical != classSpecializationObjects.end()) {
+      uint32_t packed = 0;
+      if (!packSemanticObject(canonical->second, packed))
+        return std::nullopt;
+      semanticClassBindings.push_back({index, packed});
+    }
+  }
+  if (semantic.getKind() == sim::VPITypeKind::Mailbox ||
+      semantic.getKind() == sim::VPITypeKind::Semaphore ||
+      semantic.getKind() == sim::VPITypeKind::Process) {
+    auto canonical =
+        builtinClassObjects.find(sim::stripVPITypedefAliases(semantic));
+    if (canonical != builtinClassObjects.end()) {
+      uint32_t packed = 0;
+      if (!packSemanticObject(canonical->second, packed))
+        return std::nullopt;
+      semanticClassBindings.push_back({index, packed});
+    }
+  }
+  const uint32_t firstEdge = static_cast<uint32_t>(semanticTypeEdges.size());
+  const uint32_t edgeCount =
+      static_cast<uint32_t>(semantic.getChildren().size());
+  semanticTypes[index].firstEdge = firstEdge;
+  semanticTypes[index].edgeCount = edgeCount;
+  semanticTypeEdges.resize(semanticTypeEdges.size() + edgeCount);
+
+  using Kind = sim::VPITypeKind;
+  for (auto [ordinal, childAttr] : llvm::enumerate(semantic.getChildren())) {
+    auto child = addSemanticType(cast<sim::VPITypeSemanticsAttr>(childAttr));
+    if (!child)
+      return std::nullopt;
+    SemanticTypeEdgeRecord &edge = semanticTypeEdges[firstEdge + ordinal];
+    edge.child = *child;
+    edge.ordinal = static_cast<uint32_t>(ordinal);
+    switch (semantic.getKind()) {
+    case Kind::Enum:
+      edge.role = TALOS_RT_DESIGN_SEMANTIC_EDGE_ENUM_BASE;
+      break;
+    case Kind::AssocArray:
+      edge.role = ordinal == 0 ? TALOS_RT_DESIGN_SEMANTIC_EDGE_ASSOC_INDEX
+                               : TALOS_RT_DESIGN_SEMANTIC_EDGE_ELEMENT;
+      break;
+    case Kind::PackedStruct:
+    case Kind::UnpackedStruct:
+    case Kind::PackedUnion:
+    case Kind::UnpackedUnion:
+      edge.role = TALOS_RT_DESIGN_SEMANTIC_EDGE_MEMBER;
+      edge.name =
+          cast<StringAttr>(semantic.getChildNames()[ordinal]).getValue().str();
+      edge.ordinal = static_cast<uint32_t>(
+          semantic.getChildOrdinals().asArrayRef()[ordinal]);
+      edge.packedOffset = static_cast<uint64_t>(
+          semantic.getChildPackedOffsets().asArrayRef()[ordinal]);
+      edge.flags =
+          semantic.getChildRandTypes()
+              ? static_cast<uint32_t>(
+                    semantic.getChildRandTypes().asArrayRef()[ordinal])
+              : static_cast<uint32_t>(TALOS_RT_DESIGN_SEMANTIC_EDGE_NOT_RANDOM);
+      break;
+    default:
+      edge.role = TALOS_RT_DESIGN_SEMANTIC_EDGE_ELEMENT;
+      break;
+    }
+  }
+  if (semantic.getKind() == Kind::PackedArray ||
+      semantic.getKind() == Kind::PackedOpenArray) {
+    const SemanticTypeEdgeRecord &edge = semanticTypeEdges[firstEdge];
+    uint32_t elementKind = semanticTypes[edge.child].publicVPIKind;
+    semanticTypes[index].publicVPIKind =
+        elementKind == static_cast<uint32_t>(VPIObjectKind::EnumTypespec) ||
+                elementKind ==
+                    static_cast<uint32_t>(VPIObjectKind::StructTypespec) ||
+                elementKind ==
+                    static_cast<uint32_t>(VPIObjectKind::UnionTypespec) ||
+                elementKind ==
+                    static_cast<uint32_t>(VPIObjectKind::PackedArrayTypespec)
+            ? static_cast<uint32_t>(VPIObjectKind::PackedArrayTypespec)
+            : elementKind;
+  } else if (semantic.getKind() == Kind::Untyped) {
+    semanticTypes[index].publicVPIKind = 0;
+  } else {
+    std::optional<uint32_t> publicKind = sim::vpiKindForTypespec(semantic);
+    if (!publicKind) {
+      semanticTypeError = true;
+      return std::nullopt;
+    }
+    semanticTypes[index].publicVPIKind = *publicKind;
+  }
+  return index;
+}
+
+std::optional<uint32_t>
+DesignDatabaseSerializer::addSemanticType(sim::VPITypeSemanticsAttr semantic) {
+  return internSemanticType(semantic, UINT32_MAX);
+}
+
+uint64_t DesignDatabaseSerializer::intern(StringRef value) {
+  auto found = stringOffsets.find(value);
+  if (found != stringOffsets.end())
+    return found->second;
+  uint64_t offset = strings.size();
+  llvm::append_range(strings, value.bytes());
+  strings.push_back(0);
+  stringOffsets[value] = offset;
+  return offset;
+}
+
+SmallVector<uint8_t> DesignDatabaseSerializer::run() {
   for (Operation &operation : design.getBody().front()) {
     if (auto expression = dyn_cast<sim::SimVPIExpressionDeclOp>(operation)) {
       if (includeStatements)
@@ -1694,18 +2509,6 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
     if (display != object.name)
       object.name = display.str();
   }
-  auto netInventoryOwner = [&](sim::SimVPIRelationDeclOp relation) {
-    auto source = relation.getSource();
-    auto target = relation.getTarget();
-    if (relation.getMode() != sim::VPIRelationMode::Iterate ||
-        source.getKind() != sim::VPIObjectRefKind::Symbol ||
-        (target.getKind() != sim::VPIObjectRefKind::Net &&
-         target.getKind() != sim::VPIObjectRefKind::NetIdentity) ||
-        (relation.getSelector() != uint32_t(VPIObjectKind::Net) &&
-         relation.getSelector() != uint32_t(VPIObjectKind::NetArray)))
-      return sim::SimVPIObjectAnchorOp{};
-    return anchorsBySymbol.lookup(source.getSymbol().getValue());
-  };
   // IEEE 1800-2023 37.10 details 5 and 6. Authored unit members can have
   // identical display names. Use exact lexical ownership to qualify their
   // names, and leave them out of the lookup index. The physical root also
@@ -1807,18 +2610,6 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
           !(object.flags & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL))
         qualify(object.name);
   }
-  // Preserve ambiguous hierarchy names in the full object table, where
-  // relation-only objects retain a display name independently of the index.
-  // Local declaration names and reference expressions do not participate
-  // in lookup. A reference's displayed name can also name a variable.
-  auto hasStaticLookupName = [](const StaticObjectRecord &object) {
-    return !object.name.empty() && !isVPICompilationUnitName(object.name) &&
-           object.vpiKind != uint32_t(VPIObjectKind::Attribute) &&
-           object.vpiKind != uint32_t(VPIObjectKind::IODecl) &&
-           object.vpiKind != uint32_t(VPIObjectKind::RefObj) &&
-           !hasVPILocalDeclarationDirection(object.vpiKind) &&
-           !(object.flags & TALOS_RT_DESIGN_CAP_ASSERTION_LOCAL);
-  };
   llvm::StringMap<uint32_t> staticNameCounts;
   for (const Record &object : objects)
     if (object.kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT)
@@ -1926,18 +2717,6 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
   for (auto [index, object] : llvm::enumerate(objects))
     if (object.identity)
       objectIndices[object.identity] = static_cast<uint32_t>(index);
-
-  auto automaticEdges = [](uint32_t sourceKind) {
-    auto first = std::lower_bound(
-        std::begin(vpiTraversals), std::end(vpiTraversals), sourceKind,
-        [](const VPITraversalDescriptor &edge, uint32_t kind) {
-          return edge.sourceType < kind;
-        });
-    auto last = first;
-    while (last != std::end(vpiTraversals) && last->sourceType == sourceKind)
-      ++last;
-    return std::make_pair(first, last);
-  };
 
   if (includeStatements) {
     DenseSet<Operation *> referencedDefinitions;
@@ -2302,95 +3081,6 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
                                   owner, scope,
                                   static_cast<uint32_t>(local.getOrdinal())});
   }
-
-  auto relationIdentity = [](uint32_t sourceIndex, uint16_t selector,
-                             uint16_t packedSource, uint32_t packedTarget) {
-    uint64_t source = (uint64_t{sourceIndex} << 32) |
-                      (uint64_t{selector} << 16) | packedSource;
-    return std::pair(source, packedTarget);
-  };
-  auto addAutomaticRelation =
-      [&](TableKind sourceTable, uint32_t sourceIndex, uint32_t sourceKind,
-          TableKind targetTable, uint32_t targetIndex, uint32_t targetKind,
-          VPIAutomaticRelation automaticKind,
-          uint32_t selectorFilter = 0) -> LogicalResult {
-    if (sourceKind == 0 || targetKind == 0)
-      return success();
-    uint32_t packedTarget = 0;
-    if (!tryPackTableIndex(targetTable, targetIndex, packedTarget))
-      return design.emitOpError(
-          "automatic VPI relation target index cannot be packed");
-    auto [first, last] = automaticEdges(sourceKind);
-    for (auto edge = first; edge != last; ++edge) {
-      if (edge->automaticRelation != automaticKind ||
-          (selectorFilter && edge->selector != selectorFilter) ||
-          !vpiObjectSetContains(edge->targets, targetKind))
-        continue;
-      bool iterate = edge->mode == VPITraversalMode::Iterate;
-      uint16_t packedSource = 0;
-      if (!tryPackRelationSource(sourceTable, sourceKind, iterate,
-                                 packedSource))
-        return design.emitOpError(
-            "automatic VPI relation source kind cannot be packed");
-      if (!relationIdentities
-               .insert(relationIdentity(sourceIndex, edge->selector,
-                                        packedSource, packedTarget))
-               .second)
-        continue;
-      uint32_t ordinal = 0;
-      if (iterate) {
-        uint64_t ordinalKey =
-            (uint64_t{static_cast<uint8_t>(sourceTable)} << 48) |
-            (uint64_t{sourceIndex} << 18) | (uint64_t{edge->selector} << 2) | 1;
-        ordinal = automaticOrdinals[ordinalKey]++;
-      }
-      if (relations.size() == UINT32_MAX)
-        return design.emitOpError(
-            "reflection relation table exceeds 32-bit indices");
-      relations.push_back({sourceTable, sourceIndex, iterate, packedTarget,
-                           ordinal, static_cast<uint16_t>(edge->selector),
-                           packedSource});
-    }
-    return success();
-  };
-  auto addRelation =
-      [&](Operation *sourceOperation, TableKind sourceTable,
-          uint32_t sourceIndex, uint32_t sourceKind, uint32_t selector,
-          VPITraversalMode mode, TableKind targetTable, uint32_t targetIndex,
-          uint32_t targetKind, uint32_t ordinal = 0) -> LogicalResult {
-    const VPITraversalDescriptor *edge =
-        findVPITraversal(sourceKind, selector, mode);
-    if (!edge || !vpiObjectSetContains(edge->targets, targetKind))
-      return sourceOperation->emitError(
-          "preserved VPI relation is not legal in the generated object "
-          "model");
-    uint32_t packedTarget = 0;
-    if (!tryPackTableIndex(targetTable, targetIndex, packedTarget))
-      return sourceOperation->emitError(
-          "preserved VPI relation target index cannot be packed");
-    bool iterate = mode == VPITraversalMode::Iterate;
-    uint16_t packedSource = 0;
-    if (!tryPackRelationSource(sourceTable, sourceKind, iterate, packedSource))
-      return sourceOperation->emitError(
-          "preserved VPI relation source kind cannot be packed");
-    const bool sharedDeclarationSlot =
-        isa<sim::SimVPIRelationDeclOp>(sourceOperation) && iterate &&
-        sim::vpiIteratorHasSharedDeclarationSlots(sourceKind, selector,
-                                                  targetKind);
-    if (!relationIdentities
-             .insert(relationIdentity(sourceIndex, selector, packedSource,
-                                      packedTarget))
-             .second &&
-        !sharedDeclarationSlot)
-      return success();
-    if (relations.size() == UINT32_MAX)
-      return sourceOperation->emitError(
-          "reflection relation table exceeds 32-bit indices");
-    relations.push_back({sourceTable, sourceIndex, iterate, packedTarget,
-                         ordinal, static_cast<uint16_t>(selector),
-                         packedSource});
-    return success();
-  };
 
   if (includeStatements) {
     for (auto [index, object] : llvm::enumerate(objects))
@@ -4807,110 +5497,6 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
         relationIdentity(relation.sourceIndex, relation.selector,
                          relation.sourceKindAndTable, 0)
             .first);
-  auto resolvePhysicalReference =
-      [&](Operation *use, sim::VPIObjectRefAttr reference,
-          StringRef endpoint) -> std::optional<ImageObjectRef> {
-    uint64_t id =
-        reference.getId() ? reference.getId().getValue().getZExtValue() : 0;
-    std::optional<ImageObjectRef> resolved;
-    switch (reference.getKind()) {
-    case sim::VPIObjectRefKind::Statement: {
-      auto found = statementIndices.find(id);
-      if (found != statementIndices.end())
-        resolved = ImageObjectRef{TableKind::Statement, found->second,
-                                  statementKinds.lookup(id)};
-      break;
-    }
-    case sim::VPIObjectRefKind::CodeUnit: {
-      auto found = codeUnitObjectIndices.find(id);
-      if (found != codeUnitObjectIndices.end() &&
-          objects[found->second].vpiKind)
-        resolved = ImageObjectRef{TableKind::Object, found->second,
-                                  objects[found->second].vpiKind};
-      break;
-    }
-    case sim::VPIObjectRefKind::Storage: {
-      auto found = storageRefs.find(id);
-      if (found != storageRefs.end())
-        resolved = found->second;
-      break;
-    }
-    case sim::VPIObjectRefKind::Net: {
-      auto found = netRefs.find(id);
-      if (found != netRefs.end())
-        resolved = found->second;
-      break;
-    }
-    case sim::VPIObjectRefKind::NetIdentity: {
-      auto found = netIdentityRefs.find(id);
-      if (found != netIdentityRefs.end())
-        resolved = found->second;
-      break;
-    }
-    case sim::VPIObjectRefKind::EnumConstant: {
-      auto found = enumConstantsById.find(id);
-      if (found != enumConstantsById.end())
-        resolved = ImageObjectRef{TableKind::Object,
-                                  objectIndices.lookup(found->second),
-                                  uint32_t(VPIObjectKind::EnumConst)};
-      break;
-    }
-    case sim::VPIObjectRefKind::Port: {
-      auto found = portRefs.find(id);
-      if (found != portRefs.end())
-        resolved = found->second;
-      break;
-    }
-    case sim::VPIObjectRefKind::DefinitionMember:
-      break;
-    case sim::VPIObjectRefKind::Symbol: {
-      StringRef name = reference.getSymbol().getValue();
-      if (auto anchor = anchorsBySymbol.find(name);
-          anchor != anchorsBySymbol.end())
-        resolved = anchorRefs.lookup(anchor->second);
-      else if (auto typespec = typespecsBySymbol.find(name);
-               typespec != typespecsBySymbol.end())
-        resolved = typespecRefs.lookup(typespec->second);
-      else if (auto source = sourceInheritanceBySymbol.find(name);
-               source != sourceInheritanceBySymbol.end())
-        resolved = sourceInheritanceRefs.lookup(source->second);
-      else if (auto alias = unresolvedAliasesBySymbol.find(name);
-               alias != unresolvedAliasesBySymbol.end())
-        resolved = unresolvedAliasRefs.lookup(alias->second);
-      else if (auto nettype = nettypesBySymbol.find(name);
-               nettype != nettypesBySymbol.end())
-        resolved = nettypeRefs.lookup(nettype->second);
-      else if (auto member = classMembersBySymbol.find(name);
-               member != classMembersBySymbol.end())
-        resolved = classMemberRefs.lookup(member->second);
-      else if (auto call = callRefsBySymbol.find(name);
-               call != callRefsBySymbol.end())
-        resolved = call->second.getStatementId()
-                       ? ImageObjectRef{TableKind::Statement,
-                                        statementIndices.lookup(
-                                            *call->second.getStatementId()),
-                                        call->second.getVpiKind()}
-                       : ImageObjectRef{TableKind::Object,
-                                        objectIndices.lookup(call->second),
-                                        call->second.getVpiKind()};
-      else if (auto local = localsBySymbol.find(name);
-               local != localsBySymbol.end())
-        resolved = ImageObjectRef{
-            TableKind::Object, objectIndices.lookup(local->second),
-            sim::vpiKindForClassMember(local->second.getVpiType())};
-      break;
-    }
-    }
-    if (!resolved)
-      use->emitOpError() << endpoint << " VPI reference " << reference
-                         << " was not serialized";
-    return resolved;
-  };
-  auto expressionFor = [&](sim::VPIObjectRefAttr reference) {
-    return reference.getKind() == sim::VPIObjectRefKind::Symbol
-               ? expressionsBySymbol.lookup(reference.getSymbol().getValue())
-               : sim::SimVPIExpressionDeclOp{};
-  };
   auto isCaseLabel = [&](sim::SimVPIRelationDeclOp relation) {
     auto source = relation.getSource();
     if (source.getKind() != sim::VPIObjectRefKind::Statement ||
@@ -4964,12 +5550,6 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
          relation.getTarget().getKind() ==
              sim::VPIObjectRefKind::DefinitionMember))
       compactExpressionGroups.insert(relation.getSource());
-  auto definitionMemberFor = [&](sim::VPIObjectRefAttr reference) {
-    return reference.getKind() == sim::VPIObjectRefKind::Symbol
-               ? definitionMembersBySymbol.lookup(
-                     reference.getSymbol().getValue())
-               : sim::SimVPIDefinitionMemberDeclOp{};
-  };
   for (sim::SimVPIRelationDeclOp relation : generalRelationDeclarations) {
     if (serializedNetInventory.contains(relation))
       continue;
@@ -5244,216 +5824,6 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
   // for none) for an aggregate, and null when no leaf has a class, so a type
   // without one keeps a single record.
   signatureContext = design.getContext();
-  auto isScalarType = [](Type type) {
-    return isa<IntegerType, sim::LogicType>(type);
-  };
-  auto physicalChildren = [](Type type) {
-    SmallVector<Type> children;
-    ArrayAttr fields;
-    if (auto array = dyn_cast<sim::PackedArrayType>(type))
-      children.push_back(array.getElementType());
-    else if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
-      children.push_back(array.getElementType());
-    else if (auto value = dyn_cast<sim::PackedStructType>(type))
-      fields = value.getFields();
-    else if (auto value = dyn_cast<sim::UnpackedStructType>(type))
-      fields = value.getFields();
-    else if (auto value = dyn_cast<sim::PackedUnionType>(type))
-      fields = value.getFields();
-    else if (auto value = dyn_cast<sim::UnpackedUnionType>(type))
-      fields = value.getFields();
-    if (fields)
-      for (Attribute field : fields)
-        if (auto attribute = dyn_cast<sim::FieldAttr>(field))
-          children.push_back(attribute.getType());
-    return children;
-  };
-  std::function<Attribute(Type, sim::VPITypeSemanticsAttr)> sourceSignature =
-      [&](Type type, sim::VPITypeSemanticsAttr semantic) -> Attribute {
-    if (!semantic)
-      return {};
-    auto flag = [&](uint32_t value) -> Attribute {
-      if (!isScalarType(type))
-        return {};
-      return IntegerAttr::get(IntegerType::get(signatureContext, 32), value);
-    };
-    ArrayAttr children = semantic.getChildren();
-    switch (semantic.getKind()) {
-    case sim::VPITypeKind::Int:
-    case sim::VPITypeKind::Integer:
-      return flag(TALOS_RT_DESIGN_TYPE_SOURCE_INTEGER);
-    case sim::VPITypeKind::Time:
-      return flag(TALOS_RT_DESIGN_TYPE_SOURCE_TIME);
-    case sim::VPITypeKind::Enum:
-      // The enum dumps as its base type (lrm-2023.txt:46338).
-      if (!isScalarType(type) || children.size() != 1)
-        return {};
-      return sourceSignature(type,
-                             dyn_cast<sim::VPITypeSemanticsAttr>(children[0]));
-    default:
-      break;
-    }
-    SmallVector<Type> childTypes = physicalChildren(type);
-    if (childTypes.empty() || childTypes.size() != children.size())
-      return {};
-    SmallVector<Attribute> signatures;
-    bool any = false;
-    for (auto [childType, child] : llvm::zip_equal(childTypes, children)) {
-      Attribute signature = sourceSignature(
-          childType, dyn_cast<sim::VPITypeSemanticsAttr>(child));
-      any |= static_cast<bool>(signature);
-      signatures.push_back(signature ? signature
-                                     : UnitAttr::get(signatureContext));
-    }
-    return any ? ArrayAttr::get(signatureContext, signatures) : Attribute();
-  };
-  auto childSignature = [](Attribute signature, size_t ordinal) -> Attribute {
-    auto signatures = dyn_cast_or_null<ArrayAttr>(signature);
-    if (!signatures || ordinal >= signatures.size() ||
-        isa<UnitAttr>(signatures[ordinal]))
-      return {};
-    return signatures[ordinal];
-  };
-  std::function<std::optional<uint32_t>(Type, Attribute)> addType =
-      [&](Type type, Attribute signature) -> std::optional<uint32_t> {
-    auto key = std::make_pair(type, signature);
-    if (auto found = typeIndices.find(key); found != typeIndices.end())
-      return found->second;
-    std::optional<uint32_t> width = simulationWidth(type);
-    if (!width) {
-      typeError = true;
-      return std::nullopt;
-    }
-    uint32_t index = types.size();
-    typeIndices[key] = index;
-    types.emplace_back();
-    TypeRecord &record = types[index];
-    record.width = *width;
-    record.left = static_cast<int64_t>(*width - 1);
-    record.right = 0;
-    if (containsLogic(type))
-      record.flags |= 1;
-    if (auto sourceClass = dyn_cast_or_null<IntegerAttr>(signature))
-      record.flags |= static_cast<uint32_t>(sourceClass.getInt());
-    if (auto integer = dyn_cast<IntegerType>(type)) {
-      record.kind = 1;
-      record.flags |= integer.isSigned() ? 2 : 0;
-      record.flags |= 4;
-      record.name = "bits";
-    } else if (type.isF32()) {
-      record.kind = 1;
-      record.name = "shortreal";
-    } else if (type.isF64()) {
-      record.kind = 1;
-      record.name = "real";
-    } else if (isa<sim::LogicType>(type)) {
-      record.kind = 1;
-      record.flags |= 4;
-      record.name = "logic";
-    } else if (isa<sim::StringType>(type)) {
-      record.kind = 1;
-      record.name = "string";
-    } else if (isa<sim::ClassHandleType>(type)) {
-      record.kind = 1;
-      record.name = "class";
-    } else if (isa<sim::EventType>(type)) {
-      // A waveform dump declares an event variable as a VCD event, whose
-      // handle names the runtime event it marks (21.7.2.1).
-      record.kind = 1;
-      record.name = "event";
-    } else if (sim::isManagedHandleType(type) ||
-               sim::isSimulationHandleType(type)) {
-      record.kind = 1;
-      record.name = "handle";
-    } else if (auto packed = dyn_cast<sim::PackedArrayType>(type)) {
-      record.kind = 2;
-      record.flags |= 4;
-      record.left = packed.getLeft();
-      record.right = packed.getRight();
-      record.name = "packed_array";
-      auto element =
-          addType(packed.getElementType(), childSignature(signature, 0));
-      if (!element)
-        return std::nullopt;
-      types[index].element = *element;
-    } else if (auto unpacked = dyn_cast<sim::UnpackedArrayType>(type)) {
-      record.kind = 2;
-      record.left = unpacked.getLeft();
-      record.right = unpacked.getRight();
-      record.name = "unpacked_array";
-      auto element =
-          addType(unpacked.getElementType(), childSignature(signature, 0));
-      if (!element)
-        return std::nullopt;
-      types[index].element = *element;
-    } else {
-      ArrayAttr fields;
-      bool packed = false;
-      bool tagged = false;
-      uint64_t tagBits = 0;
-      if (auto value = dyn_cast<sim::PackedStructType>(type)) {
-        record.kind = 3;
-        packed = true;
-        fields = value.getFields();
-        record.name = "packed_struct";
-      } else if (auto value = dyn_cast<sim::UnpackedStructType>(type)) {
-        record.kind = 3;
-        fields = value.getFields();
-        record.name = "unpacked_struct";
-      } else if (auto value = dyn_cast<sim::PackedUnionType>(type)) {
-        record.kind = 4;
-        packed = true;
-        tagged = value.getIsTagged();
-        tagBits = value.getTagBits();
-        fields = value.getFields();
-        record.name = "packed_union";
-      } else if (auto value = dyn_cast<sim::UnpackedUnionType>(type)) {
-        record.kind = 4;
-        tagged = value.getIsTagged();
-        fields = value.getFields();
-        if (tagged)
-          tagBits =
-              llvm::Log2_64_Ceil(static_cast<uint64_t>(fields.size()) + 1);
-        record.name = "unpacked_union";
-      } else {
-        typeError = true;
-        return std::nullopt;
-      }
-      if (packed)
-        types[index].flags |= 4;
-      if (tagged)
-        types[index].flags |= 8;
-      types[index].ordinal = tagBits;
-      types[index].firstChild = types.size();
-      types[index].childCount = fields.size();
-      for (size_t field = 0; field != fields.size(); ++field)
-        types.emplace_back();
-      for (auto [ordinal, attribute] : llvm::enumerate(fields)) {
-        auto field = dyn_cast<sim::FieldAttr>(attribute);
-        if (!field) {
-          typeError = true;
-          return std::nullopt;
-        }
-        auto element =
-            addType(field.getType(), childSignature(signature, ordinal));
-        if (!element)
-          return std::nullopt;
-        TypeRecord &child = types[types[index].firstChild + ordinal];
-        child.kind = 5;
-        child.flags = containsLogic(field.getType()) ? 1 : 0;
-        child.width = *simulationWidth(field.getType());
-        child.left = static_cast<int64_t>(child.width - 1);
-        child.right = 0;
-        child.element = *element;
-        child.ordinal = ordinal;
-        if (auto subelement = sim::getAggregateProvenanceSubelement(
-                type, static_cast<unsigned>(ordinal)))
-          child.packedOffset = subelement->first;
-        child.name = field.getName().getValue().str();
-      }
-    }
-    return index;
-  };
   // Only a waveform dump reads the source class, and it declares nets as
   // wire, so only module storage takes the class of its semantic type. A port
   // whose whole source is that storage must share its physical type, and so
@@ -5470,9 +5840,6 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
   for (const Record &object : objects)
     if (auto storage = dyn_cast_or_null<sim::SimStorageDeclOp>(object.identity))
       storageByID[storage.getId()] = storage;
-  auto classedStorage = [&](sim::SimStorageDeclOp storage) {
-    return storage && !classStaticStorage.contains(storage.getId());
-  };
   auto sourceClassSemantic =
       [&](Operation *identity) -> sim::VPITypeSemanticsAttr {
     auto storage = dyn_cast_or_null<sim::SimStorageDeclOp>(identity);
@@ -5555,17 +5922,6 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
     }
   }
 
-  auto packSemanticObject = [&](ImageObjectRef reference,
-                                uint32_t &packed) -> bool {
-    if ((reference.table != TableKind::Object &&
-         reference.table != TableKind::StaticObject) ||
-        !tryPackTableIndex(reference.table, reference.index, packed) ||
-        packed == UINT32_MAX) {
-      semanticTypeError = true;
-      return false;
-    }
-    return true;
-  };
   for (sim::SimVPITypespecDeclOp typespec : typespecs) {
     if (typespec.getOrigin() != sim::VPITypespecOrigin::ClassSpecialization)
       continue;
@@ -5584,255 +5940,6 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
     return left.classID < right.classID;
   });
 
-  auto semanticArrayShape = [&](sim::SimVPIObjectAnchorOp anchor) {
-    DenseI64ArrayAttr ranges = anchor.getIndexRangesAttr();
-    DenseI64ArrayAttr dimensionFlags = anchor.getIndexDimensionFlagsAttr();
-    const bool namedEvent =
-        anchor.getVpiKind() == static_cast<uint32_t>(VPIObjectKind::NamedEvent);
-    const bool namedEventArray =
-        anchor.getVpiKind() ==
-        static_cast<uint32_t>(VPIObjectKind::NamedEventArray);
-    if ((!ranges || ranges.empty()) && !namedEvent)
-      return sim::VPITypeSemanticsAttr{};
-    MLIRContext *context = anchor.getContext();
-    auto make = [&](sim::VPITypeKind kind, ArrayRef<int64_t> range,
-                    ArrayRef<Attribute> children) {
-      return sim::VPITypeSemanticsAttr::get(
-          context, kind, false, false, StringAttr{}, SymbolRefAttr{},
-          StringAttr{}, DenseI64ArrayAttr::get(context, range),
-          ArrayAttr::get(context, children), ArrayAttr::get(context, {}),
-          BoolAttr{}, BoolAttr{}, IntegerAttr{}, IntegerAttr{}, IntegerAttr{},
-          IntegerAttr{}, IntegerAttr{}, BoolAttr{}, DenseI64ArrayAttr{},
-          DenseI64ArrayAttr{}, DenseI64ArrayAttr{}, ArrayAttr{}, BoolAttr{});
-    };
-    sim::VPITypeSemanticsAttr current =
-        make(namedEvent || namedEventArray ? sim::VPITypeKind::Event
-                                           : sim::VPITypeKind::Untyped,
-             {}, {});
-    if (!ranges || ranges.empty())
-      return current;
-    ArrayRef<int64_t> values = ranges.asArrayRef();
-    for (size_t offset = values.size(); offset != 0; offset -= 2) {
-      Attribute child = current;
-      bool packed =
-          dimensionFlags && dimensionFlags.asArrayRef()[offset / 2 - 1] != 0;
-      current = make(packed ? sim::VPITypeKind::PackedArray
-                            : sim::VPITypeKind::UnpackedArray,
-                     values.slice(offset - 2, 2), {child});
-    }
-    return current;
-  };
-  auto semanticForObject =
-      [&](Operation *identity) -> sim::VPITypeSemanticsAttr {
-    if (!identity)
-      return {};
-    if (auto storage = dyn_cast<sim::SimStorageDeclOp>(identity))
-      return storage.getVpiTypeAttr();
-    if (auto member = dyn_cast<sim::SimVPIClassMemberDeclOp>(identity))
-      return member.getVpiType();
-    if (auto local = dyn_cast<sim::SimVPILocalDeclOp>(identity))
-      return local.getVpiType();
-    if (auto binding =
-            dyn_cast<sim::SimVPIDefinitionMemberSpecializationOp>(identity))
-      return binding.getEffectiveType();
-    if (auto expression = dyn_cast<sim::SimVPIExpressionDeclOp>(identity))
-      return expression.getVpiTypeAttr();
-    if (auto call = dyn_cast<sim::SimVPICallDeclOp>(identity))
-      return call.getVpiTypeAttr();
-    if (auto net = dyn_cast<sim::SimNetDeclOp>(identity))
-      return net.getVpiTypeAttr();
-    if (auto netIdentity = dyn_cast<sim::SimVPINetIdentityDeclOp>(identity))
-      return netIdentity.getVpiTypeAttr();
-    if (auto port = dyn_cast<sim::SimPortDeclOp>(identity))
-      return port.getVpiTypeAttr();
-    if (auto anchor = dyn_cast<sim::SimVPIObjectAnchorOp>(identity)) {
-      if (sim::VPITypeSemanticsAttr semantic = anchor.getVpiTypeAttr())
-        return semantic;
-      if (auto semantic = eventArraySemantics.lookup(anchor))
-        return semantic;
-      return semanticArrayShape(anchor);
-    }
-    auto typespec = dyn_cast<sim::SimVPITypespecDeclOp>(identity);
-    if (auto constant = dyn_cast<sim::SimVPIEnumConstDeclOp>(identity))
-      if (constant.getImmutableValueAttr())
-        typespec =
-            typespecsBySymbol.lookup(constant.getEnumTypespecAttr().getValue());
-    if (typespec) {
-      sim::VPITypeSemanticsAttr semantic = typespec.getTargetType();
-      ArrayAttr aliases = semantic.getTypedefAliases();
-      if (!aliases || aliases.empty())
-        return semantic;
-      auto first = cast<SymbolRefAttr>(aliases[0]);
-      if (first.getRootReference().getValue() != typespec.getSymName())
-        return semantic;
-
-      // A declaration's own typespec starts one layer farther into the alias
-      // chain than a variable whose declared type names that declaration.
-      // Keeping separate semantic roots makes vpiTypespec(var) return the
-      // outer typedef while vpiTypedefAlias(typedef) returns the next typedef.
-      ArrayAttr remaining;
-      if (aliases.size() > 1)
-        remaining = ArrayAttr::get(typespec.getContext(),
-                                   aliases.getValue().drop_front());
-      return sim::VPITypeSemanticsAttr::get(
-          typespec.getContext(), semantic.getKind(), semantic.getIsSigned(),
-          semantic.getIsFourState(), semantic.getName(), semantic.getSymbol(),
-          semantic.getModport(), semantic.getRange(), semantic.getChildren(),
-          semantic.getChildNames(), semantic.getIsTagged(),
-          semantic.getIsSoft(), semantic.getBitWidth(),
-          semantic.getSelectableWidth(), semantic.getBitstreamWidth(),
-          semantic.getTagBits(), semantic.getQueueBound(),
-          semantic.getWildcardIndex(), semantic.getChildOrdinals(),
-          semantic.getChildPackedOffsets(), semantic.getChildRandTypes(),
-          remaining, semantic.getProjected());
-    }
-    if (auto nettype = dyn_cast<sim::SimVPINettypeDeclOp>(identity))
-      return nettype.getTargetType();
-    return {};
-  };
-  std::function<std::optional<uint32_t>(sim::VPITypeSemanticsAttr, uint32_t)>
-      internSemanticType;
-  auto addSemanticType = [&](sim::VPITypeSemanticsAttr semantic) {
-    return internSemanticType(semantic, UINT32_MAX);
-  };
-  internSemanticType = [&](sim::VPITypeSemanticsAttr semantic,
-                           uint32_t identityTarget) -> std::optional<uint32_t> {
-    if (!semantic)
-      return std::nullopt;
-    uint32_t aliasObject = UINT32_MAX;
-    if (ArrayAttr aliases = semantic.getTypedefAliases();
-        identityTarget == UINT32_MAX && aliases && !aliases.empty()) {
-      auto alias = cast<SymbolRefAttr>(aliases[0]);
-      auto target = typespecsBySymbol.find(alias.getRootReference().getValue());
-      if (target == typespecsBySymbol.end()) {
-        semanticTypeError = true;
-        return std::nullopt;
-      }
-      auto reference = typespecRefs.find(target->second);
-      if (reference == typespecRefs.end() ||
-          !packSemanticObject(reference->second, aliasObject))
-        return std::nullopt;
-    }
-    if (SymbolRefAttr identity = semantic.getSymbol()) {
-      auto target =
-          semanticIdentityObjects.find(identity.getRootReference().getValue());
-      if (target != semanticIdentityObjects.end()) {
-        if (!packSemanticObject(target->second, identityTarget))
-          return std::nullopt;
-      } else if (semantic.getKind() == sim::VPITypeKind::Class ||
-                 semantic.getKind() == sim::VPITypeKind::VirtualInterface) {
-        semanticTypeError = true;
-        return std::nullopt;
-      }
-    }
-    auto key =
-        std::make_tuple(Attribute(semantic), aliasObject, identityTarget);
-    if (auto found = semanticTypeIndices.find(key);
-        found != semanticTypeIndices.end())
-      return found->second;
-    if (semanticTypes.size() == UINT32_MAX ||
-        semanticTypeEdges.size() > UINT32_MAX - semantic.getChildren().size()) {
-      semanticTypeError = true;
-      return std::nullopt;
-    }
-    uint32_t index = static_cast<uint32_t>(semanticTypes.size());
-    semanticTypeIndices[key] = index;
-    semanticTypes.push_back({semantic, 0, 0, 0, aliasObject, identityTarget});
-    if (semantic.getKind() == sim::VPITypeKind::Class) {
-      auto canonical = classSpecializationObjects.find(
-          semantic.getSymbol().getRootReference().getValue());
-      if (canonical != classSpecializationObjects.end()) {
-        uint32_t packed = 0;
-        if (!packSemanticObject(canonical->second, packed))
-          return std::nullopt;
-        semanticClassBindings.push_back({index, packed});
-      }
-    }
-    if (semantic.getKind() == sim::VPITypeKind::Mailbox ||
-        semantic.getKind() == sim::VPITypeKind::Semaphore ||
-        semantic.getKind() == sim::VPITypeKind::Process) {
-      auto canonical =
-          builtinClassObjects.find(sim::stripVPITypedefAliases(semantic));
-      if (canonical != builtinClassObjects.end()) {
-        uint32_t packed = 0;
-        if (!packSemanticObject(canonical->second, packed))
-          return std::nullopt;
-        semanticClassBindings.push_back({index, packed});
-      }
-    }
-    const uint32_t firstEdge = static_cast<uint32_t>(semanticTypeEdges.size());
-    const uint32_t edgeCount =
-        static_cast<uint32_t>(semantic.getChildren().size());
-    semanticTypes[index].firstEdge = firstEdge;
-    semanticTypes[index].edgeCount = edgeCount;
-    semanticTypeEdges.resize(semanticTypeEdges.size() + edgeCount);
-
-    using Kind = sim::VPITypeKind;
-    for (auto [ordinal, childAttr] : llvm::enumerate(semantic.getChildren())) {
-      auto child = addSemanticType(cast<sim::VPITypeSemanticsAttr>(childAttr));
-      if (!child)
-        return std::nullopt;
-      SemanticTypeEdgeRecord &edge = semanticTypeEdges[firstEdge + ordinal];
-      edge.child = *child;
-      edge.ordinal = static_cast<uint32_t>(ordinal);
-      switch (semantic.getKind()) {
-      case Kind::Enum:
-        edge.role = TALOS_RT_DESIGN_SEMANTIC_EDGE_ENUM_BASE;
-        break;
-      case Kind::AssocArray:
-        edge.role = ordinal == 0 ? TALOS_RT_DESIGN_SEMANTIC_EDGE_ASSOC_INDEX
-                                 : TALOS_RT_DESIGN_SEMANTIC_EDGE_ELEMENT;
-        break;
-      case Kind::PackedStruct:
-      case Kind::UnpackedStruct:
-      case Kind::PackedUnion:
-      case Kind::UnpackedUnion:
-        edge.role = TALOS_RT_DESIGN_SEMANTIC_EDGE_MEMBER;
-        edge.name = cast<StringAttr>(semantic.getChildNames()[ordinal])
-                        .getValue()
-                        .str();
-        edge.ordinal = static_cast<uint32_t>(
-            semantic.getChildOrdinals().asArrayRef()[ordinal]);
-        edge.packedOffset = static_cast<uint64_t>(
-            semantic.getChildPackedOffsets().asArrayRef()[ordinal]);
-        edge.flags =
-            semantic.getChildRandTypes()
-                ? static_cast<uint32_t>(
-                      semantic.getChildRandTypes().asArrayRef()[ordinal])
-                : static_cast<uint32_t>(
-                      TALOS_RT_DESIGN_SEMANTIC_EDGE_NOT_RANDOM);
-        break;
-      default:
-        edge.role = TALOS_RT_DESIGN_SEMANTIC_EDGE_ELEMENT;
-        break;
-      }
-    }
-    if (semantic.getKind() == Kind::PackedArray ||
-        semantic.getKind() == Kind::PackedOpenArray) {
-      const SemanticTypeEdgeRecord &edge = semanticTypeEdges[firstEdge];
-      uint32_t elementKind = semanticTypes[edge.child].publicVPIKind;
-      semanticTypes[index].publicVPIKind =
-          elementKind == static_cast<uint32_t>(VPIObjectKind::EnumTypespec) ||
-                  elementKind ==
-                      static_cast<uint32_t>(VPIObjectKind::StructTypespec) ||
-                  elementKind ==
-                      static_cast<uint32_t>(VPIObjectKind::UnionTypespec) ||
-                  elementKind ==
-                      static_cast<uint32_t>(VPIObjectKind::PackedArrayTypespec)
-              ? static_cast<uint32_t>(VPIObjectKind::PackedArrayTypespec)
-              : elementKind;
-    } else if (semantic.getKind() == Kind::Untyped) {
-      semanticTypes[index].publicVPIKind = 0;
-    } else {
-      std::optional<uint32_t> publicKind = sim::vpiKindForTypespec(semantic);
-      if (!publicKind) {
-        semanticTypeError = true;
-        return std::nullopt;
-      }
-      semanticTypes[index].publicVPIKind = *publicKind;
-    }
-    return index;
-  };
   if (includeStatements) {
     for (auto [index, object] : llvm::enumerate(objects)) {
       sim::VPITypeSemanticsAttr semantic = semanticForObject(object.identity);
@@ -7610,16 +7717,6 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
   }
 
   strings = SmallVector<uint8_t>(1, 0);
-  auto intern = [&](StringRef value) {
-    auto found = stringOffsets.find(value);
-    if (found != stringOffsets.end())
-      return found->second;
-    uint64_t offset = strings.size();
-    llvm::append_range(strings, value.bytes());
-    strings.push_back(0);
-    stringOffsets[value] = offset;
-    return offset;
-  };
   for (const auto &value : frozenValues)
     if (value.literalSpelling)
       intern(value.literalSpelling.getValue());
