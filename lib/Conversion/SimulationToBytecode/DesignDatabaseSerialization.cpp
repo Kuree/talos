@@ -140,13 +140,34 @@ constexpr bool relationSourcePackingIsStable() {
 }
 static_assert(relationSourcePackingIsStable());
 
+/// The state of serializing one design's reflection database:
+/// serializeDesignDatabase's parameters; run() is its body.
+class DesignDatabaseSerializer {
+public:
+  DesignDatabaseSerializer(
+      sim::SimDesignOp design, uint32_t profile, bool includeStatements,
+      const llvm::DenseMap<uint64_t, uint64_t> &storageOffsets,
+      const llvm::DenseMap<uint64_t, uint64_t> &netOffsets,
+      const llvm::DenseMap<uint64_t, uint64_t> &driverOffsets)
+      : design(design), profile(profile), includeStatements(includeStatements),
+        storageOffsets(storageOffsets), netOffsets(netOffsets),
+        driverOffsets(driverOffsets) {}
+
+  /// The database image.
+  SmallVector<uint8_t> run();
+
+private:
+  sim::SimDesignOp design;
+  uint32_t profile;
+  bool includeStatements;
+  const llvm::DenseMap<uint64_t, uint64_t> &storageOffsets;
+  const llvm::DenseMap<uint64_t, uint64_t> &netOffsets;
+  const llvm::DenseMap<uint64_t, uint64_t> &driverOffsets;
+};
+
 } // namespace
 
-SmallVector<uint8_t> serializeDesignDatabase(
-    sim::SimDesignOp design, uint32_t profile, bool includeStatements,
-    const llvm::DenseMap<uint64_t, uint64_t> &storageOffsets,
-    const llvm::DenseMap<uint64_t, uint64_t> &netOffsets,
-    const llvm::DenseMap<uint64_t, uint64_t> &driverOffsets) {
+SmallVector<uint8_t> DesignDatabaseSerializer::run() {
   SymbolTableCollection classMemberSymbols;
   struct Source {
     std::string file;
@@ -8886,6 +8907,16 @@ SmallVector<uint8_t> serializeDesignDatabase(
   writer.setRelationCount(relations.size());
   writer.setChecksum(checksum(output, field::HeaderChecksum));
   return output;
+}
+
+SmallVector<uint8_t> serializeDesignDatabase(
+    sim::SimDesignOp design, uint32_t profile, bool includeStatements,
+    const llvm::DenseMap<uint64_t, uint64_t> &storageOffsets,
+    const llvm::DenseMap<uint64_t, uint64_t> &netOffsets,
+    const llvm::DenseMap<uint64_t, uint64_t> &driverOffsets) {
+  return DesignDatabaseSerializer(design, profile, includeStatements,
+                                  storageOffsets, netOffsets, driverOffsets)
+      .run();
 }
 
 } // namespace talos::bytecode
