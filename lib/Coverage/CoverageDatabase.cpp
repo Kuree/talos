@@ -3087,8 +3087,6 @@ Status DatabaseValidator::run() {
   const auto functionalValueSetsByID = indexRecords(db.functionalValueSets);
   const auto functionalExpressionsByID = indexRecords(db.functionalExpressions);
   const auto selectorsByID = indexRecords(db.crossSelectorNodes);
-  const auto crossPlansByItem =
-      indexRecords(db.crossPlans, [](const auto &row) { return row.item; });
   const auto transitionProgramsByBin = indexRecords(
       db.transitionPrograms, [](const auto &row) { return row.bin; });
   const auto resolvedItemsByTemplate =
@@ -3111,8 +3109,6 @@ Status DatabaseValidator::run() {
                                    FunctionalExpressionRole::CoverpointSample));
     return rows.empty() ? nullptr : &rows.front();
   };
-  const auto binsByItem =
-      groupRecords(db.functionalBins, [](const auto &row) { return row.item; });
   const auto binsByType = groupRecords(db.functionalBins, [&](const auto &row) {
     const auto *item = lookupRecord(functionalItemsByID, row.item);
     return item ? item->type : uint64_t{0};
@@ -5062,7 +5058,6 @@ Status DatabaseValidator::run() {
                       }))
     return fail(Status::UnsortedOrDuplicate, "resolved_instance_order");
 
-  using ConfigurationKey = std::pair<uint64_t, Digest>;
   IndexSet<ConfigurationKey> configurations;
   for (const auto &configuration : db.functionalConfigurations)
     if (!functionalTypesByID.count(configuration.type) ||
