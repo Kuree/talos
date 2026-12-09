@@ -65,6 +65,43 @@ public:
   FailureOr<Value> run();
 
 private:
+  // The phases of run(), in the order it calls them.
+
+  // Separates the element plans from the call's children and finds the receiver
+  // of a shared helper.
+  LogicalResult prepareCall();
+  // A call dispatched on a nested random object.
+  FailureOr<Value> lowerNestedDispatch();
+  // A call dispatched on the receiver's class.
+  FailureOr<Value> lowerDispatch();
+  // The call's metadata, receiver and constraint template.
+  LogicalResult readCallMetadata();
+  // Randomize hooks and the planned random properties.
+  LogicalResult planProperties();
+  // Nested random objects: their hooks, and the constraints of null ones.
+  LogicalResult planNestedObjects();
+  // Constraint modes and runtime element plans.
+  LogicalResult planElements();
+  // Random streams and property domains.
+  LogicalResult planPropertyDomains();
+  // randc plans, alias equalities, solve-before edges and priorities.
+  LogicalResult planOrdering();
+  // The program instructions and the arithmetic graph.
+  void initializeProgram();
+  // The fallback program, guard prefixes and safe constraint values.
+  LogicalResult prepareGuards();
+  // Priority contexts, soft constraints and dist weights.
+  LogicalResult emitConstraintProgram();
+  // The serialized program.
+  LogicalResult serializeProgram();
+  // Proposal tables, domains and definitions.
+  LogicalResult planProposals();
+  // The sampler.
+  void emitSampler();
+  // The constraint check, native stages, retries and writeback; returns the
+  // result of randomize().
+  FailureOr<Value> emitStagesAndWriteback();
+
   UnitLowering &unit;
   // The UnitLowering state the lowering reads and writes, by its own names.
   OpBuilder &builder;
@@ -102,6 +139,8 @@ private:
   sim::SimRandomConstraintTemplateOp constraintTemplate;
 
   bool isReceiverChild(size_t index);
+  FailureOr<Value> lowerSharedHelper(semantic::SVCallExpressionOp alternative,
+                                     Value receiver, Type resultType);
 
   // Randomize hooks and the planned random properties.
   struct DomainPattern {
@@ -631,6 +670,7 @@ private:
   bool hasFiniteDomains;
   bool wideProgram;
   uint64_t fallbackAttempts = 1;
+  bool completeFallbackDomain = true;
   bool useForeachRankSampler;
   solver::RandomProgramAnalysis analysis;
   bool softProposalExact;
@@ -774,6 +814,458 @@ bool RandomizeLowering::isReceiverChild(size_t index) {
   return !scopeRandomize && index == receiverIndex;
 }
 
+LogicalResult RandomizeLowering::prepareCall() {
+  children = getChildren(op);
+  llvm::erase_if(children, [&](Operation *child) {
+    if (!sim::has<sim::metadata::RandomElementPlanContainer>(child) &&
+        !sim::has<sim::metadata::RandomClassElementPlan>(child))
+      return false;
+    elementPlans.push_back(cast<semantic::SVCallExpressionOp>(child));
+    return true;
+  });
+  if (!receiverOverride &&
+      sim::has<sim::metadata::RandomizeHelperReceiver>(op)) {
+    Block &entry = function.getBody().front();
+    if (entry.getNumArguments() < 2 ||
+        !isa<sim::ClassHandleType>(entry.getArgument(1).getType())) {
+      emitError(location)
+          << "shared randomize helper has no class receiver argument";
+      return failure();
+    }
+    receiverOverride = entry.getArgument(1);
+  }
+  return success();
+}
+
+FailureOr<Value>
+RandomizeLowering::lowerSharedHelper(semantic::SVCallExpressionOp alternative,
+                                     Value receiver, Type resultType) {
+  auto helper = sim::get<sim::metadata::RandomizeHelper>(alternative);
+  auto planClass = sim::get<sim::metadata::RandomizePlanClass>(alternative);
+  if (!helper || !planClass)
+    return failure();
+  llvm::StringSet<> readCaptures;
+  if (auto reads =
+          sim::get<sim::metadata::RandomizeHelperReadCaptures>(alternative))
+    for (Attribute read : reads)
+      readCaptures.insert(cast<StringAttr>(read).getValue());
+  for (const auto &read : readCaptures) {
+    Value capture = values.lookup(read.getKey());
+    if (!capture)
+      capture = lvalues.lookup(read.getKey());
+    if (capture)
+      unit.recordSensitivity(capture);
+  }
+  SmallVector<Value> arguments;
+  if (auto captures =
+          sim::get<sim::metadata::RandomizeHelperCaptures>(alternative))
+    for (Attribute captureAttr : captures) {
+      StringRef path = cast<StringAttr>(captureAttr).getValue();
+      Value capture = values.lookup(path);
+      if (!capture) {
+        emitError(location)
+            << "shared randomize helper capture has no local binding: " << path;
+        return failure();
+      }
+      arguments.push_back(capture);
+    }
+  Type receiverType =
+      sim::ClassHandleType::get(function.getContext(), planClass);
+  if (receiver.getType() != receiverType)
+    receiver =
+        sim::SimClassCastOp::create(builder, location, receiverType, receiver);
+  auto invocation = sim::SimClassDirectCallOp::create(
+      builder, location, TypeRange{resultType}, helper, receiver, arguments);
+  if (failed(unit.emitTerminationPoll(location)))
+    return failure();
+  return invocation.getResult(0);
+}
+
+FailureOr<Value> RandomizeLowering::lowerNestedDispatch() {
+  auto receiverIndexAttr = sim::get<sim::metadata::RandomReceiverIndex>(op);
+  auto field = sim::get<sim::metadata::RandomizeNestedDispatchField>(op);
+  auto storageTypeAttr =
+      sim::get<sim::metadata::RandomizeNestedDispatchStorageType>(op);
+  auto dispatchPath = sim::get<sim::metadata::RandomizeNestedDispatchPath>(op);
+  auto dispatchSelectionPath =
+      sim::get<sim::metadata::RandomizeNestedDispatchSelectionPath>(op);
+  FailureOr<Type> resultType = getNormalizedSemanticType(op);
+  if (!receiverIndexAttr || !field || !storageTypeAttr || failed(resultType) ||
+      receiverIndexAttr.getValue().isNegative() ||
+      receiverIndexAttr.getValue().getActiveBits() > 64 ||
+      receiverIndexAttr.getValue().getZExtValue() >= children.size() ||
+      !isa<sim::ClassHandleType>(storageTypeAttr.getValue()) ||
+      (static_cast<bool>(dispatchPath) !=
+       static_cast<bool>(dispatchSelectionPath)) ||
+      (dispatchPath &&
+       (dispatchPath.empty() || dispatchSelectionPath.empty()))) {
+    emitError(location) << "nested randomize dispatch has malformed metadata";
+    return failure();
+  }
+  unsigned receiverIndex =
+      static_cast<unsigned>(receiverIndexAttr.getValue().getZExtValue());
+  FailureOr<Value> loweredReceiver =
+      receiverOverride ? FailureOr<Value>(receiverOverride)
+                       : unit.lowerExpression(children[receiverIndex]);
+  if (failed(loweredReceiver) ||
+      !isa<sim::ClassHandleType>((*loweredReceiver).getType())) {
+    emitError(location)
+        << "nested randomize dispatch receiver is not a class object";
+    return failure();
+  }
+  if (auto planClass = sim::get<sim::metadata::RandomizePlanClass>(op)) {
+    Type targetType =
+        sim::ClassHandleType::get(function.getContext(), planClass);
+    if ((*loweredReceiver).getType() != targetType)
+      loweredReceiver = sim::SimClassCastOp::create(
+                            builder, location, targetType, *loweredReceiver)
+                            .getResult();
+  }
+  auto receiverType =
+      dyn_cast<sim::ClassHandleType>((*loweredReceiver).getType());
+  if (!receiverType)
+    return failure();
+
+  SmallVector<semantic::SVCallExpressionOp> alternatives;
+  semantic::SVCallExpressionOp nullAlternative;
+  auto getSelectedPlan = [&](semantic::SVCallExpressionOp alternative) {
+    if (auto selectedPlans =
+            sim::get<sim::metadata::RandomizeNestedPlans>(alternative))
+      for (auto selected :
+           selectedPlans.getAsRange<sim::RandomNestedSelectionAttr>()) {
+        if (dispatchSelectionPath) {
+          if (selected.getPath() == dispatchSelectionPath)
+            return selected;
+        } else if (!selected.getPath() && selected.getField() == field) {
+          return selected;
+        }
+      }
+    return sim::RandomNestedSelectionAttr{};
+  };
+  for (Operation *child : children) {
+    auto alternative = dyn_cast<semantic::SVCallExpressionOp>(child);
+    if (!alternative ||
+        (!sim::has<sim::metadata::Randomize>(alternative) &&
+         !sim::has<sim::metadata::RandomizeNestedDispatch>(alternative)))
+      continue;
+    sim::RandomNestedSelectionAttr selectedPlan = getSelectedPlan(alternative);
+    if (!selectedPlan)
+      continue;
+    if (!selectedPlan.getTarget())
+      nullAlternative = alternative;
+    else
+      alternatives.push_back(alternative);
+  }
+  if (!nullAlternative) {
+    emitError(location) << "nested randomize dispatch has no null alternative";
+    return failure();
+  }
+  Block *done = unit.addBlock();
+  Value doneResult = done->addArgument(*resultType, location);
+  Block *nullBlock = unit.addBlock();
+  Block *nonNullBlock = unit.addBlock();
+  Value object;
+  if (dispatchPath) {
+    Value owner = *loweredReceiver;
+    auto ownerType = receiverType;
+    for (auto [index, step] : llvm::enumerate(
+             dispatchPath.getAsRange<sim::RandomObjectStepAttr>())) {
+      FlatSymbolRefAttr pathField = step.getField();
+      sim::ClassHandleType pathConcreteType = step.getConcrete();
+      bool isTarget = index + 1 == dispatchPath.size();
+      if (static_cast<bool>(pathConcreteType) == isTarget ||
+          (index == 0 && (pathField != field ||
+                          step.getStorage() != storageTypeAttr.getValue()))) {
+        emitError(location) << "nested randomize dispatch path is malformed";
+        return failure();
+      }
+      Type referenceType = sim::ManagedRefType::get(
+          function.getContext(), step.getStorage(), ownerType.getClassName());
+      Value reference = sim::SimClassFieldRefOp::create(
+          builder, location, referenceType, owner, pathField);
+      FailureOr<Value> loaded = unit.loadReference(reference, location);
+      if (failed(loaded))
+        return failure();
+      if (isTarget) {
+        object = *loaded;
+        break;
+      }
+      Value ancestorNull = sim::SimManagedIsNullOp::create(
+          builder, location, builder.getI1Type(), *loaded);
+      Block *pathBlock = unit.addBlock();
+      cf::CondBranchOp::create(builder, location, ancestorNull, nullBlock,
+                               ValueRange{}, pathBlock, ValueRange{});
+      unit.setCurrent(pathBlock);
+      owner = *loaded;
+      if (owner.getType() != pathConcreteType)
+        owner = sim::SimClassCastOp::create(builder, location, pathConcreteType,
+                                            owner);
+      ownerType = pathConcreteType;
+    }
+  } else {
+    Type referenceType = sim::ManagedRefType::get(function.getContext(),
+                                                  storageTypeAttr.getValue(),
+                                                  receiverType.getClassName());
+    Value reference = sim::SimClassFieldRefOp::create(
+        builder, location, referenceType, *loweredReceiver, field);
+    FailureOr<Value> loaded = unit.loadReference(reference, location);
+    if (failed(loaded))
+      return failure();
+    object = *loaded;
+  }
+  if (!object) {
+    emitError(location) << "nested randomize dispatch path has no target";
+    return failure();
+  }
+  Value isNull = sim::SimManagedIsNullOp::create(builder, location,
+                                                 builder.getI1Type(), object);
+  cf::CondBranchOp::create(builder, location, isNull, nullBlock, ValueRange{},
+                           nonNullBlock, ValueRange{});
+  unit.setCurrent(nullBlock);
+  FailureOr<Value> nullResult =
+      sim::has<sim::metadata::RandomizeHelper>(nullAlternative)
+          ? lowerSharedHelper(nullAlternative, *loweredReceiver, *resultType)
+          : unit.lowerRandomize(nullAlternative, *loweredReceiver);
+  if (failed(nullResult))
+    return failure();
+  cf::BranchOp::create(builder, location, done, ValueRange{*nullResult});
+  unit.setCurrent(nonNullBlock);
+  for (semantic::SVCallExpressionOp alternative : alternatives) {
+    sim::RandomNestedSelectionAttr selectedPlan = getSelectedPlan(alternative);
+    FlatSymbolRefAttr planClass =
+        selectedPlan ? selectedPlan.getTarget() : FlatSymbolRefAttr{};
+    if (!planClass) {
+      emitError(location) << "nested randomize alternative has no target class";
+      return failure();
+    }
+    Value matches =
+        sim::SimClassIsInstanceOp::create(builder, location, object, planClass);
+    Block *selected = unit.addBlock();
+    Block *next = unit.addBlock();
+    cf::CondBranchOp::create(builder, location, matches, selected, ValueRange{},
+                             next, ValueRange{});
+    unit.setCurrent(selected);
+    FailureOr<Value> result =
+        sim::has<sim::metadata::RandomizeHelper>(alternative)
+            ? lowerSharedHelper(alternative, *loweredReceiver, *resultType)
+            : unit.lowerRandomize(alternative, *loweredReceiver);
+    if (failed(result))
+      return failure();
+    cf::BranchOp::create(builder, location, done, ValueRange{*result});
+    unit.setCurrent(next);
+  }
+  FailureOr<Value> noPlan = unit.convert(
+      arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                builder.getBoolAttr(false)),
+      *resultType, false, location);
+  if (failed(noPlan))
+    return failure();
+  cf::BranchOp::create(builder, location, done, ValueRange{*noPlan});
+  unit.setCurrent(done);
+  return doneResult;
+}
+
+FailureOr<Value> RandomizeLowering::lowerDispatch() {
+  auto receiverIndexAttr = sim::get<sim::metadata::RandomReceiverIndex>(op);
+  FailureOr<Type> resultType = getNormalizedSemanticType(op);
+  if (!receiverIndexAttr || failed(resultType) ||
+      receiverIndexAttr.getValue().isNegative() ||
+      receiverIndexAttr.getValue().getActiveBits() > 64 ||
+      receiverIndexAttr.getValue().getZExtValue() >= children.size()) {
+    emitError(location) << "randomize dispatch has malformed metadata";
+    return failure();
+  }
+  unsigned receiverIndex =
+      static_cast<unsigned>(receiverIndexAttr.getValue().getZExtValue());
+  FailureOr<Value> loweredReceiver =
+      receiverOverride ? FailureOr<Value>(receiverOverride)
+                       : unit.lowerExpression(children[receiverIndex]);
+  if (failed(loweredReceiver) ||
+      !isa<sim::ClassHandleType>((*loweredReceiver).getType())) {
+    emitError(location) << "randomize dispatch receiver is not a class object";
+    return failure();
+  }
+
+  SmallVector<semantic::SVCallExpressionOp> alternatives;
+  for (Operation *child : children)
+    if (auto alternative = dyn_cast<semantic::SVCallExpressionOp>(child);
+        alternative &&
+        sim::has<sim::metadata::RandomizePlanClass>(alternative) &&
+        (sim::has<sim::metadata::Randomize>(alternative) ||
+         sim::has<sim::metadata::RandomizeNestedDispatch>(alternative)))
+      alternatives.push_back(alternative);
+
+  Block *done = unit.addBlock();
+  Value doneResult = done->addArgument(*resultType, location);
+  for (semantic::SVCallExpressionOp alternative : alternatives) {
+    auto planClass = sim::get<sim::metadata::RandomizePlanClass>(alternative);
+    if (!planClass) {
+      emitError(location) << "randomize alternative has no target class";
+      return failure();
+    }
+    Value matches = sim::SimClassIsInstanceOp::create(
+        builder, location, *loweredReceiver, planClass);
+    Block *selected = unit.addBlock();
+    Block *next = unit.addBlock();
+    cf::CondBranchOp::create(builder, location, matches, selected, ValueRange{},
+                             next, ValueRange{});
+    unit.setCurrent(selected);
+    FailureOr<Value> result =
+        sim::has<sim::metadata::RandomizeHelper>(alternative)
+            ? lowerSharedHelper(alternative, *loweredReceiver, *resultType)
+            : unit.lowerRandomize(alternative, *loweredReceiver);
+    if (failed(result))
+      return failure();
+    cf::BranchOp::create(builder, location, done, ValueRange{*result});
+    unit.setCurrent(next);
+  }
+  FailureOr<Value> noObject = unit.convert(
+      arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                builder.getBoolAttr(false)),
+      *resultType, false, location);
+  if (failed(noObject))
+    return failure();
+  cf::BranchOp::create(builder, location, done, ValueRange{*noObject});
+  unit.setCurrent(done);
+  return doneResult;
+}
+
+LogicalResult RandomizeLowering::readCallMetadata() {
+  properties = sim::get<sim::metadata::RandomProperties>(op);
+  containerProperties = sim::get<sim::metadata::RandomContainerProperties>(op);
+  nestedConstraintModes =
+      sim::get<sim::metadata::RandomNestedConstraintModes>(op);
+  nestedHooks = sim::get<sim::metadata::RandomNestedHooks>(op);
+  recursiveAliasGuards =
+      sim::get<sim::metadata::RandomRecursiveAliasGuards>(op);
+  auto totalWidthAttr = sim::get<sim::metadata::RandomTotalWidth>(op);
+  auto receiverIndexAttr = sim::get<sim::metadata::RandomReceiverIndex>(op);
+  auto constraintCountAttr = sim::get<sim::metadata::RandomConstraintCount>(op);
+  staticConstraintStorages =
+      sim::get<sim::metadata::ConstraintModeStaticStorages>(op);
+  auto constraintTemplateAttr =
+      sim::get<sim::metadata::RandomizeConstraintTemplate>(op);
+  scopeRandomize = sim::has<sim::metadata::RandomizeScope>(op);
+  if ((!scopeRandomize && children.empty()) || !properties ||
+      !containerProperties || !nestedConstraintModes || !nestedHooks ||
+      !recursiveAliasGuards || !totalWidthAttr ||
+      (!scopeRandomize && !receiverIndexAttr) || !constraintCountAttr) {
+    emitError(location) << "randomize call has no frozen constraint plan";
+    return failure();
+  }
+  APInt totalWidthValue = totalWidthAttr.getValue();
+  APInt constraintCountValue = constraintCountAttr.getValue();
+  if (totalWidthValue.isNegative() || totalWidthValue.getActiveBits() > 64 ||
+      constraintCountValue.isNegative() ||
+      constraintCountValue.getActiveBits() > 64) {
+    emitError(location) << "randomize call has malformed constraint metadata";
+    return failure();
+  }
+  receiverIndex = std::numeric_limits<unsigned>::max();
+  if (!scopeRandomize) {
+    APInt receiverIndexValue = receiverIndexAttr.getValue();
+    if (receiverIndexValue.isNegative() ||
+        receiverIndexValue.getActiveBits() > 64 ||
+        receiverIndexValue.getZExtValue() >= children.size()) {
+      emitError(location) << "randomize call has malformed receiver metadata";
+      return failure();
+    }
+    receiverIndex = static_cast<unsigned>(receiverIndexValue.getZExtValue());
+  }
+  totalWidth = totalWidthValue.getZExtValue();
+  constraintCount = constraintCountValue.getZExtValue();
+  checkerOnly = sim::has<sim::metadata::RandomizeCheckerOnly>(op);
+  if (totalWidth > UINT32_MAX || constraintCount > 64 ||
+      (staticConstraintStorages &&
+       static_cast<uint64_t>(staticConstraintStorages.size()) !=
+           constraintCount) ||
+      (staticConstraintStorages &&
+       llvm::any_of(staticConstraintStorages.asArrayRef(),
+                    [](int64_t storage) { return storage < -1; }))) {
+    emitError(location)
+        << "randomize plan exceeds its bit-offset or constraint-mode boundary";
+    return failure();
+  }
+
+  if (scopeRandomize) {
+    if (receiverOverride || constraintTemplateAttr) {
+      emitError(location)
+          << "std::randomize cannot carry an object receiver or class "
+             "constraint template";
+      return failure();
+    }
+  } else {
+    FailureOr<Value> loweredReceiver =
+        receiverOverride ? FailureOr<Value>(receiverOverride)
+                         : unit.lowerExpression(children[receiverIndex]);
+    if (receiverOverride) {
+      auto planClass = sim::get<sim::metadata::RandomizePlanClass>(op);
+      if (!planClass) {
+        emitError(location)
+            << "randomize receiver override has no target class";
+        return failure();
+      }
+      Type targetType =
+          sim::ClassHandleType::get(function.getContext(), planClass);
+      if ((*loweredReceiver).getType() != targetType)
+        loweredReceiver = sim::SimClassCastOp::create(
+                              builder, location, targetType, *loweredReceiver)
+                              .getResult();
+    }
+    objectType =
+        succeeded(loweredReceiver)
+            ? dyn_cast<sim::ClassHandleType>((*loweredReceiver).getType())
+            : sim::ClassHandleType{};
+    if (failed(loweredReceiver) || !objectType)
+      return failure();
+    receiver = *loweredReceiver;
+  }
+
+  if (constraintTemplateAttr) {
+    constraintTemplate =
+        unit.lookupNearestSymbolFrom<sim::SimRandomConstraintTemplateOp>(
+            function, constraintTemplateAttr);
+    auto planClass = sim::get<sim::metadata::RandomizePlanClass>(op);
+    if (!constraintTemplate || !planClass ||
+        constraintTemplate.getOwnerAttr() != planClass ||
+        !staticConstraintStorages) {
+      emitError(location)
+          << "randomize constraint-template metadata is inconsistent";
+      return failure();
+    }
+    ArrayAttr blocks = constraintTemplate.getConstraintBlocks();
+    if (blocks.size() != constraintCount) {
+      emitError(location)
+          << "randomize constraint template has a different block inventory";
+      return failure();
+    }
+    for (auto [index, blockAttr] : llvm::enumerate(blocks)) {
+      auto block = cast<sim::RandomConstraintBlockReferenceAttr>(blockAttr);
+      int64_t expectedStorage = staticConstraintStorages[index];
+      switch (block.getKind()) {
+      case sim::RandomConstraintBlockReferenceKind::ObjectBlock:
+        if (block.getIndex().getValue().getZExtValue() != index ||
+            expectedStorage != -1) {
+          emitError(location)
+              << "randomize constraint template object block is inconsistent";
+          return failure();
+        }
+        break;
+      case sim::RandomConstraintBlockReferenceKind::Storage:
+        if (expectedStorage < 0 ||
+            block.getStorage().getValue().getZExtValue() !=
+                static_cast<uint64_t>(expectedStorage)) {
+          emitError(location)
+              << "randomize constraint template static block is inconsistent";
+          return failure();
+        }
+        break;
+      }
+    }
+  }
+  return success();
+}
+
 // Calls a pre_randomize() or post_randomize() method of `object`.
 LogicalResult RandomizeLowering::callHook(sim::RandomizeHookAttr hook,
                                           Value object) {
@@ -890,6 +1382,569 @@ Type RandomizeLowering::containerOwnerType(const ContainerProperty &property) {
              : property.nestedObjectPath.back().concreteType;
 }
 
+LogicalResult RandomizeLowering::planProperties() {
+  if (failed(callHook(sim::get<sim::metadata::RandomPreHook>(op), receiver)))
+    return failure();
+
+  uint64_t plannedWidth = 0;
+  i64 = builder.getI64Type();
+  for (auto property : properties.getAsRange<sim::RandomPropertyAttr>()) {
+    FlatSymbolRefAttr field = property.getField();
+    StringAttr referencePath = property.getPath();
+    sim::RandomContainerSizeAttr containerSize = property.getContainerSize();
+    bool isContainerSize = static_cast<bool>(containerSize);
+    sim::RandomContainerElementsAttr containerElements =
+        property.getContainerElements();
+    sim::RandomNestedObjectAttr nested = property.getNested();
+    bool isNestedObject = static_cast<bool>(nested);
+    FlatSymbolRefAttr nestedObjectField =
+        nested ? nested.getField() : FlatSymbolRefAttr{};
+    uint64_t width = property.getWidth();
+    if (width > UINT32_MAX - plannedWidth) {
+      emitError(location)
+          << "randomize property plan exceeds its 32-bit bit-offset space";
+      return failure();
+    }
+    Type type = property.getType();
+    std::optional<unsigned> typeWidth = getRandomPropertyWidth(type);
+    if (!typeWidth || *typeWidth != width) {
+      emitError(location) << "randomize property type width is inconsistent";
+      return failure();
+    }
+    sim::RandomMemberStorageAttr member = property.getMember();
+    DenseI64ArrayAttr storagePath =
+        member ? member.getPath() : DenseI64ArrayAttr{};
+    Type storageType = member ? member.getType() : Type{};
+    if (member) {
+      Type selected = storageType;
+      for (int64_t ordinal : storagePath.asArrayRef()) {
+        auto structure = dyn_cast<sim::UnpackedStructType>(selected);
+        if (!structure || ordinal < 0 ||
+            static_cast<uint64_t>(ordinal) >=
+                sim::getAggregateNumElements(selected)) {
+          emitError(location) << "random structure member path is malformed";
+          return failure();
+        }
+        selected = sim::getAggregateElementType(selected, ordinal);
+      }
+      Type selectedTarget = isContainerSize     ? containerSize.getType()
+                            : containerElements ? containerElements.getType()
+                                                : type;
+      if (selected != selectedTarget) {
+        emitError(location)
+            << "random structure member path type is inconsistent";
+        return failure();
+      }
+    }
+    Value reference;
+    Value nestedObjectReference;
+    FlatSymbolRefAttr nestedModeField;
+    if (isNestedObject) {
+      Type objectReferenceType =
+          sim::ManagedRefType::get(function.getContext(), nested.getStorage(),
+                                   objectType.getClassName());
+      nestedObjectReference = sim::SimClassFieldRefOp::create(
+          builder, location, objectReferenceType, receiver, nestedObjectField);
+      auto nestedDeclaration =
+          unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+              function, nested.getConcrete().getClassName());
+      while (nestedDeclaration &&
+             !sim::has<sim::metadata::RandomModeField>(nestedDeclaration)) {
+        if (!nestedDeclaration.getBaseAttr())
+          break;
+        nestedDeclaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+            function, nestedDeclaration.getBaseAttr());
+      }
+      nestedModeField =
+          nestedDeclaration
+              ? sim::get<sim::metadata::RandomModeField>(nestedDeclaration)
+              : FlatSymbolRefAttr{};
+      if (!nestedModeField) {
+        emitError(location) << "nested rand object has no rand_mode field";
+        return failure();
+      }
+    } else if (field) {
+      // Scope randomization keeps the process stream even when one of the
+      // variables is a field of the enclosing this (lrm-2023.txt:36569–36582).
+      Value owner = scopeRandomize ? thisObject : receiver;
+      auto ownerType = owner ? dyn_cast<sim::ClassHandleType>(owner.getType())
+                             : sim::ClassHandleType{};
+      if (!ownerType) {
+        emitError(location) << "randomized class field has no owning object";
+        return failure();
+      }
+      Type referencedType = storagePath         ? storageType
+                            : isContainerSize   ? containerSize.getType()
+                            : containerElements ? containerElements.getType()
+                                                : type;
+      Type referenceType = sim::ManagedRefType::get(
+          function.getContext(), referencedType, ownerType.getClassName());
+      reference = sim::SimClassFieldRefOp::create(builder, location,
+                                                  referenceType, owner, field);
+    } else {
+      reference = elementBindings ? elementBindings->destination
+                                  : lvalues.lookup(referencePath.getValue());
+      Type referencedType = storagePath         ? storageType
+                            : isContainerSize   ? containerSize.getType()
+                            : containerElements ? containerElements.getType()
+                                                : type;
+      if (!reference ||
+          unit.getReferenceElementType(reference) != referencedType) {
+        emitError(location)
+            << "static random property has no typed unit-local reference: "
+            << referencePath.getValue();
+        return failure();
+      }
+    }
+    std::optional<uint64_t> randomModeStorage = property.getModeStorage();
+    if (randomModeStorage && *randomModeStorage > INT64_MAX) {
+      emitError(location) << "static random property mode is malformed";
+      return failure();
+    }
+    FlatSymbolRefAttr elementModeField = property.getElementModeField();
+    std::optional<uint64_t> elementModeStorage =
+        property.getElementModeStorage();
+    std::optional<uint32_t> elementWidth = property.getElementWidth();
+    Value elementModeReference;
+    FlatSymbolRefAttr nestedElementModeField;
+    if (elementWidth) {
+      auto layout = getFixedRandomArrayLayout(type);
+      if (!layout || *elementWidth != layout->elementWidth ||
+          (elementModeStorage && *elementModeStorage > INT64_MAX)) {
+        emitError(location) << "randomize array element modes are malformed";
+        return failure();
+      }
+      if (isNestedObject) {
+        nestedElementModeField = elementModeField;
+      } else if (!sim::has<sim::metadata::RandomizeExplicitProperties>(op)) {
+        Type bitmapType = builder.getIntegerType(layout->elementCount);
+        if (elementModeField)
+          elementModeReference = sim::SimClassFieldRefOp::create(
+              builder, location,
+              sim::ManagedRefType::get(function.getContext(), bitmapType,
+                                       objectType.getClassName()),
+              receiver, elementModeField);
+        else
+          elementModeReference = sim::SimContextStorageOp::create(
+              builder, location,
+              sim::RefType::get(function.getContext(), bitmapType),
+              function.getBody().front().getArgument(0),
+              builder.getI64IntegerAttr(*elementModeStorage));
+      }
+    }
+    if (referencePath && !elementBindings &&
+        !sim::has<sim::metadata::RandomizeExplicitProperties>(op) &&
+        !randomModeStorage) {
+      emitError(location)
+          << "ordinary static random property has no shared rand_mode state";
+      return failure();
+    }
+    Value randcKeyReference;
+    Value randcPositionReference;
+    Value randcDomainReference;
+    if (property.getIsRandC()) {
+      auto cyclicWidth = sim::getPackedWidth(type);
+      if (auto layout = getFixedRandomArrayLayout(type))
+        cyclicWidth = layout->elementWidth;
+      Type wordState = getRandomCyclicStateType(type, i64);
+      Type domainState = getRandomCyclicStateType(
+          type, sim::StringType::get(function.getContext()));
+      sim::RandomCycleStateAttr cycle = property.getCycle();
+      if (!cyclicWidth || *cyclicWidth > 32 || !cycle) {
+        emitError(location) << "randc property plan is malformed";
+        return failure();
+      }
+      if (cycle.isInstanceState()) {
+        auto keyField = cast<FlatSymbolRefAttr>(cycle.getKey());
+        auto positionField = cast<FlatSymbolRefAttr>(cycle.getPosition());
+        auto domainField = cast<FlatSymbolRefAttr>(cycle.getDomain());
+        Type stateReferenceType = sim::ManagedRefType::get(
+            function.getContext(), wordState, objectType.getClassName());
+        randcKeyReference = sim::SimClassFieldRefOp::create(
+            builder, location, stateReferenceType, receiver, keyField);
+        randcPositionReference = sim::SimClassFieldRefOp::create(
+            builder, location, stateReferenceType, receiver, positionField);
+        randcDomainReference = sim::SimClassFieldRefOp::create(
+            builder, location,
+            sim::ManagedRefType::get(function.getContext(), domainState,
+                                     objectType.getClassName()),
+            receiver, domainField);
+      } else {
+        randcKeyReference =
+            lvalues.lookup(cast<StringAttr>(cycle.getKey()).getValue());
+        randcPositionReference =
+            lvalues.lookup(cast<StringAttr>(cycle.getPosition()).getValue());
+        randcDomainReference =
+            lvalues.lookup(cast<StringAttr>(cycle.getDomain()).getValue());
+        if (!randcKeyReference || !randcPositionReference ||
+            !randcDomainReference ||
+            unit.getReferenceElementType(randcKeyReference) != wordState ||
+            unit.getReferenceElementType(randcPositionReference) != wordState ||
+            unit.getReferenceElementType(randcDomainReference) != domainState) {
+          emitError(location)
+              << "static randc state has no typed unit-local references";
+          return failure();
+        }
+      }
+    }
+    SmallVector<PropertyDomain> propertyDomains;
+    if (ArrayAttr domains = property.getDomains()) {
+      llvm::SmallBitVector coveredBits(width);
+      for (auto domain : domains.getAsRange<sim::RandomDomainAttr>()) {
+        uint64_t domainOffset = domain.getOffset();
+        uint64_t domainWidth = domain.getWidth();
+        if (domainOffset > width || domainWidth > width - domainOffset) {
+          emitError(location) << "randomize property domain is out of range";
+          return failure();
+        }
+        // Domain ranges are disjoint. Visit each covered bit once rather than
+        // rebuilding an aggregate-width mask for every array leaf.
+        for (uint64_t bit = domainOffset; bit != domainOffset + domainWidth;
+             ++bit) {
+          if (coveredBits.test(bit)) {
+            emitError(location) << "randomize property domains overlap";
+            return failure();
+          }
+          coveredBits.set(bit);
+        }
+        PropertyDomain propertyDomain{static_cast<uint32_t>(domainOffset),
+                                      static_cast<unsigned>(domainWidth),
+                                      {},
+                                      0};
+        SmallVector<solver::RandomDomainPattern> overlapPatterns;
+        APInt cardinality(domainWidth + 1, 0);
+        for (auto pattern :
+             domain.getPatterns().getAsRange<sim::RandomPatternAttr>()) {
+          IntegerAttr maskAttr = pattern.getMask();
+          IntegerAttr valueAttr = pattern.getValue();
+          if (maskAttr.getValue().getActiveBits() > domainWidth ||
+              valueAttr.getValue().getActiveBits() > domainWidth) {
+            emitError(location)
+                << "randomize property domain pattern is malformed";
+            return failure();
+          }
+          APInt patternMask = maskAttr.getValue().zextOrTrunc(domainWidth);
+          APInt patternValue = valueAttr.getValue().zextOrTrunc(domainWidth);
+          if (!(patternValue & ~patternMask).isZero()) {
+            emitError(location)
+                << "randomize property domain pattern is inconsistent";
+            return failure();
+          }
+          overlapPatterns.push_back({patternMask, patternValue});
+          APInt freeMask = ~patternMask;
+          unsigned freeBits = freeMask.popcount();
+          cardinality += APInt::getOneBitSet(domainWidth + 1, freeBits);
+          uint64_t patternCardinality =
+              freeBits >= 64 ? 0 : uint64_t{1} << freeBits;
+          propertyDomain.patterns.push_back(
+              {patternMask, patternValue, freeMask, patternCardinality});
+        }
+        solver::Satisfiability overlap =
+            solver::checkRandomDomainOverlap(overlapPatterns);
+        if (overlap != solver::Satisfiability::Unsatisfiable) {
+          emitError(location)
+              << (overlap == solver::Satisfiability::Satisfiable
+                      ? "randomize property domain patterns overlap"
+                      : "could not prove disjoint randomize property domain "
+                        "patterns within compiler solver resources");
+          return failure();
+        }
+        if (cardinality == APInt::getOneBitSet(domainWidth + 1, domainWidth))
+          continue;
+        // Generated-code radix paths use a 64-bit count even when the encoded
+        // value is wider. Larger counts use the compiler-generated sampler.
+        propertyDomain.cardinality =
+            cardinality.getActiveBits() <= 64 ? cardinality.getZExtValue() : 0;
+        propertyDomains.push_back(std::move(propertyDomain));
+      }
+    }
+    SmallVector<ObjectPathElement> nestedObjectPath;
+    if (failed(parseNestedObjectPath(nested ? nested.getPath() : ArrayAttr{},
+                                     nestedObjectPath)))
+      return failure();
+    planned.push_back(
+        {field,
+         type,
+         static_cast<unsigned>(width),
+         property.getModeIndex(),
+         isContainerSize,
+         containerSize ? containerSize.getType() : Type{},
+         containerSize ? containerSize.getSizeConstraintMask() : 0,
+         containerSize && containerSize.getUnconditional(),
+         nestedObjectReference,
+         nested ? Type(nested.getConcrete()) : Type{},
+         field,
+         nested ? nested.getOuterModeIndex() : 0,
+         nestedModeField,
+         property.getIsSigned(),
+         reference,
+         property.getIsRandC(),
+         randcKeyReference,
+         randcPositionReference,
+         {},
+         {},
+         randomModeStorage,
+         std::move(propertyDomains),
+         std::move(nestedObjectPath),
+         nestedObjectField,
+         {}});
+    planned.back().elementModeReference = elementModeReference;
+    planned.back().nestedElementModeField = nestedElementModeField;
+    planned.back().randcDomainReference = randcDomainReference;
+    planned.back().storagePath = storagePath;
+    planned.back().storageType = storageType;
+    planned.back().parentModeMask = member ? member.getParentModeMask() : 0;
+    planned.back().staticModeMask =
+        member ? member.getStaticModeMask() : UINT64_MAX;
+    planned.back().elementWidth = elementWidth.value_or(0);
+    if (containerElements) {
+      if (containerElements.getSizeProperty() >= planned.size() - 1 ||
+          !planned[containerElements.getSizeProperty()].isContainerSize ||
+          planned[containerElements.getSizeProperty()].containerType !=
+              containerElements.getType()) {
+        emitError(location)
+            << "random container elements have no preceding size property";
+        return failure();
+      }
+      planned.back().isContainerElements = true;
+      planned.back().sizePropertyIndex = containerElements.getSizeProperty();
+      planned.back().containerType = containerElements.getType();
+    }
+    plannedWidth += width;
+  }
+  if (plannedWidth != totalWidth) {
+    emitError(location) << "randomize property plan width is inconsistent";
+    return failure();
+  }
+  hasRealProperties = llvm::any_of(planned, [](const Property &property) {
+    return static_cast<bool>(getRandomRealElementType(property.type));
+  });
+#ifndef TALOS_ENABLE_Z3
+  if (hasRealProperties) {
+    emitError(location) << "IEEE real randomization requires compiler Z3 plans";
+    return failure();
+  }
+#endif
+  for (auto property :
+       containerProperties.getAsRange<sim::RandomContainerAttr>()) {
+    FlatSymbolRefAttr field = property.getField();
+    sim::RandomNestedObjectAttr nested = property.getNested();
+    FlatSymbolRefAttr nestedObjectField =
+        nested ? nested.getField() : FlatSymbolRefAttr{};
+    bool inertClassHandles = property.getInertClassHandles();
+    bool isNestedObject = static_cast<bool>(nested);
+    Type containerElementType;
+    if (auto array = dyn_cast<sim::DynamicArrayType>(property.getType()))
+      containerElementType = array.getElementType();
+    else if (auto queue = dyn_cast<sim::QueueType>(property.getType()))
+      containerElementType = queue.getElementType();
+    else if (auto assoc = dyn_cast<sim::AssocArrayType>(property.getType()))
+      containerElementType = assoc.getElementType();
+    uint64_t elementWidth = property.getElementWidth();
+    Type elementType = property.getElementType();
+    if (!containerElementType || containerElementType != elementType ||
+        ((!inertClassHandles &&
+          sim::getPackedWidth(elementType) != elementWidth) ||
+         (inertClassHandles && !isa<sim::ClassHandleType>(elementType)))) {
+      emitError(location) << "random dynamic-container type is inconsistent";
+      return failure();
+    }
+    Value reference;
+    Value nestedObjectReference;
+    FlatSymbolRefAttr nestedModeField;
+    if (isNestedObject) {
+      Type objectReferenceType =
+          sim::ManagedRefType::get(function.getContext(), nested.getStorage(),
+                                   objectType.getClassName());
+      nestedObjectReference = sim::SimClassFieldRefOp::create(
+          builder, location, objectReferenceType, receiver, nestedObjectField);
+      auto nestedDeclaration =
+          unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+              function, nested.getConcrete().getClassName());
+      while (nestedDeclaration &&
+             !sim::has<sim::metadata::RandomModeField>(nestedDeclaration)) {
+        if (!nestedDeclaration.getBaseAttr())
+          break;
+        nestedDeclaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+            function, nestedDeclaration.getBaseAttr());
+      }
+      nestedModeField =
+          nestedDeclaration
+              ? sim::get<sim::metadata::RandomModeField>(nestedDeclaration)
+              : FlatSymbolRefAttr{};
+      if (!nestedModeField) {
+        emitError(location) << "nested rand object has no rand_mode field";
+        return failure();
+      }
+    } else {
+      Type referenceType = sim::ManagedRefType::get(
+          function.getContext(), property.getType(), objectType.getClassName());
+      reference = sim::SimClassFieldRefOp::create(
+          builder, location, referenceType, receiver, field);
+    }
+    SmallVector<ObjectPathElement> nestedObjectPath;
+    if (failed(parseNestedObjectPath(nested ? nested.getPath() : ArrayAttr{},
+                                     nestedObjectPath)))
+      return failure();
+    plannedContainers.push_back(
+        {property.getType(), elementType, static_cast<unsigned>(elementWidth),
+         property.getModeIndex(), reference, nestedObjectReference,
+         nested ? Type(nested.getConcrete()) : Type{}, field,
+         nested ? nested.getOuterModeIndex() : 0, nestedModeField,
+         std::move(nestedObjectPath), inertClassHandles, nestedObjectField});
+  }
+  // An unconstrained container member randomizes the elements of its
+  // existing value (18.4, lrm-2023.txt:34401–34405). Its size property is
+  // state when the plan carries no size constraint or element shadow.
+  for (auto [index, property] : llvm::enumerate(planned)) {
+    if (!property.storagePath || !property.isContainerSize ||
+        property.hasUnconditionalSizeConstraint ||
+        property.sizeConstraintMask ||
+        llvm::any_of(planned, [&](const Property &elements) {
+          return elements.isContainerElements &&
+                 elements.sizePropertyIndex == index;
+        }))
+      continue;
+    Type elementType =
+        TypeSwitch<Type, Type>(property.containerType)
+            .Case<sim::DynamicArrayType, sim::QueueType>(
+                [](auto container) { return container.getElementType(); });
+    auto width = sim::getPackedWidth(elementType);
+    if (!width)
+      return emitError(location) << "random dynamic structure member must have "
+                                    "packed integral elements";
+    plannedContainers.push_back({property.containerType,
+                                 elementType,
+                                 *width,
+                                 property.modeIndex,
+                                 property.reference,
+                                 {},
+                                 {},
+                                 {},
+                                 0,
+                                 {},
+                                 {},
+                                 false,
+                                 {},
+                                 static_cast<unsigned>(index)});
+  }
+  containerNeedsIdentity = SmallVector<bool>(plannedContainers.size(), false);
+  auto sameContainerOccurrence = [](const ContainerProperty &left,
+                                    const ContainerProperty &right) {
+    if (left.nestedObjectRootField != right.nestedObjectRootField ||
+        left.nestedObjectPath.size() != right.nestedObjectPath.size())
+      return false;
+    return llvm::equal(left.nestedObjectPath, right.nestedObjectPath,
+                       [](const ObjectPathElement &leftElement,
+                          const ObjectPathElement &rightElement) {
+                         return leftElement.field == rightElement.field;
+                       });
+  };
+  for (auto [leftIndex, left] : llvm::enumerate(plannedContainers)) {
+    if (!left.nestedObjectReference)
+      continue;
+    for (auto [relativeRightIndex, right] : llvm::enumerate(
+             ArrayRef(plannedContainers).drop_front(leftIndex + 1))) {
+      unsigned rightIndex = leftIndex + 1 + relativeRightIndex;
+      if (!right.nestedObjectReference ||
+          left.nestedField != right.nestedField ||
+          containerOwnerType(left) != containerOwnerType(right) ||
+          sameContainerOccurrence(left, right))
+        continue;
+      containerNeedsIdentity[leftIndex] = true;
+      containerNeedsIdentity[rightIndex] = true;
+    }
+  }
+  hasRandC = llvm::any_of(
+      planned, [](const Property &property) { return property.isRandC; });
+  for (auto [index, child] : llvm::enumerate(children))
+    if (!isReceiverChild(index))
+      child->walk([&](semantic::SVForeachConstraintOp) {
+        hasRuntimeForeachConstraint = true;
+      });
+#ifdef TALOS_ENABLE_Z3
+  useCyclicPlan = !checkerOnly && hasRandC && !hasRuntimeForeachConstraint;
+#endif
+  if (!checkerOnly && !useCyclicPlan &&
+      llvm::any_of(planned, [](const Property &property) {
+        return property.isRandC && isa<sim::UnpackedArrayType>(property.type);
+      })) {
+    emitError(location) << "randc arrays require compiler sampling plans "
+                           "without runtime foreach constraints";
+    return failure();
+  }
+
+  if (elementBindings) {
+    stateReference = elementBindings->stateReference;
+    state =
+        sim::SimManagedLoadOp::create(builder, location, i64, stateReference);
+    increment = elementBindings->increment;
+    mode = elementBindings->propertyMode;
+    constraintMode = elementBindings->constraintMode;
+  } else if (scopeRandomize) {
+    // IEEE 1800-2017 18.12 and 18.14: scope randomization belongs to the
+    // calling process's random stream, the same stream used by $urandom and
+    // process random-state methods. Keep the opaque increment unchanged while
+    // the generated solver advances and commits the state word.
+    randomContext = function.getBody().front().getArgument(0);
+    auto randomState =
+        sim::SimRandomStateOp::create(builder, location, randomContext);
+    state = randomState.getState();
+    increment = randomState.getIncrement();
+    mode = arith::ConstantOp::create(builder, location, i64,
+                                     builder.getI64IntegerAttr(0));
+    constraintMode = arith::ConstantOp::create(builder, location, i64,
+                                               builder.getI64IntegerAttr(0));
+  } else {
+    sim::SimClassDeclOp declaration =
+        unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+            function, objectType.getClassName());
+    while (declaration &&
+           !sim::has<sim::metadata::RandomStateField>(declaration)) {
+      if (!declaration.getBaseAttr())
+        break;
+      declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+          function, declaration.getBaseAttr());
+    }
+    auto stateField =
+        declaration ? sim::get<sim::metadata::RandomStateField>(declaration)
+                    : FlatSymbolRefAttr{};
+    auto incrementField =
+        declaration ? sim::get<sim::metadata::RandomIncrementField>(declaration)
+                    : FlatSymbolRefAttr{};
+    auto modeField = declaration
+                         ? sim::get<sim::metadata::RandomModeField>(declaration)
+                         : FlatSymbolRefAttr{};
+    auto constraintModeField =
+        declaration ? sim::get<sim::metadata::ConstraintModeField>(declaration)
+                    : FlatSymbolRefAttr{};
+    if (!declaration || !stateField || !incrementField || !modeField ||
+        !constraintModeField) {
+      emitError(location)
+          << "randomize receiver has no object-local stream or mode state";
+      return failure();
+    }
+    Type randomReferenceType = sim::ManagedRefType::get(
+        function.getContext(), i64, objectType.getClassName());
+    stateReference = sim::SimClassFieldRefOp::create(
+        builder, location, randomReferenceType, receiver, stateField);
+    Value incrementReference = sim::SimClassFieldRefOp::create(
+        builder, location, randomReferenceType, receiver, incrementField);
+    Value modeReference = sim::SimClassFieldRefOp::create(
+        builder, location, randomReferenceType, receiver, modeField);
+    Value constraintModeReference = sim::SimClassFieldRefOp::create(
+        builder, location, randomReferenceType, receiver, constraintModeField);
+    state =
+        sim::SimManagedLoadOp::create(builder, location, i64, stateReference);
+    increment = sim::SimManagedLoadOp::create(builder, location, i64,
+                                              incrementReference);
+    mode = sim::SimManagedLoadOp::create(builder, location, i64, modeReference);
+    constraintMode = sim::SimManagedLoadOp::create(builder, location, i64,
+                                                   constraintModeReference);
+  }
+  return success();
+}
+
 Value RandomizeLowering::loadRandomState() {
   if (scopeRandomize && !elementBindings)
     return sim::SimRandomStateOp::create(builder, location, randomContext)
@@ -916,6 +1971,476 @@ Value RandomizeLowering::constantLike(Value exemplar, uint64_t value) {
   return arith::ConstantOp::create(
       builder, location, type,
       builder.getIntegerAttr(type, APInt(type.getWidth(), value)));
+}
+
+LogicalResult RandomizeLowering::planNestedObjects() {
+  for (auto guard :
+       recursiveAliasGuards.getAsRange<sim::RandomAliasGuardAttr>()) {
+    sim::RandomNestedObjectAttr nested = guard.getObject();
+    FlatSymbolRefAttr field = nested.getField();
+    sim::ClassHandleType rootConcreteType = nested.getConcrete();
+    SmallVector<ObjectPathElement> path;
+    if (failed(parseNestedObjectPath(nested.getPath(), path)))
+      return failure();
+    auto rootDeclaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+        function, rootConcreteType.getClassName());
+    while (rootDeclaration &&
+           !sim::has<sim::metadata::RandomModeField>(rootDeclaration)) {
+      if (!rootDeclaration.getBaseAttr())
+        break;
+      rootDeclaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+          function, rootDeclaration.getBaseAttr());
+    }
+    auto rootModeField =
+        rootDeclaration
+            ? sim::get<sim::metadata::RandomModeField>(rootDeclaration)
+            : FlatSymbolRefAttr{};
+    if (!rootModeField) {
+      emitError(location)
+          << "recursive random-object root has no rand_mode field";
+      return failure();
+    }
+
+    Type rootReferenceType = sim::ManagedRefType::get(
+        function.getContext(), nested.getStorage(), objectType.getClassName());
+    Value rootReference = sim::SimClassFieldRefOp::create(
+        builder, location, rootReferenceType, receiver, field);
+    FailureOr<Value> loadedRoot = unit.loadReference(rootReference, location);
+    if (failed(loadedRoot))
+      return failure();
+    Value rootNull = sim::SimManagedIsNullOp::create(
+        builder, location, builder.getI1Type(), *loadedRoot);
+    uint64_t outerModeIndex = nested.getOuterModeIndex();
+    Value outerModeBit = arith::AndIOp::create(
+        builder, location, mode, constant64(uint64_t{1} << outerModeIndex));
+    Value outerEnabled =
+        arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                              outerModeBit, constant64(0));
+    Value rootNonNull = arith::XOrIOp::create(
+        builder, location, rootNull,
+        arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                  builder.getBoolAttr(true)));
+    Value rootActive =
+        arith::AndIOp::create(builder, location, outerEnabled, rootNonNull);
+    Block *continueBlock = unit.addBlock();
+    Block *rootPresentBlock = unit.addBlock();
+    cf::CondBranchOp::create(builder, location, rootActive, rootPresentBlock,
+                             ValueRange{}, continueBlock, ValueRange{});
+    unit.setCurrent(rootPresentBlock);
+
+    Value currentObject = *loadedRoot;
+    if (currentObject.getType() != rootConcreteType)
+      currentObject = sim::SimClassCastOp::create(
+          builder, location, rootConcreteType, currentObject);
+    auto currentType = rootConcreteType;
+    FlatSymbolRefAttr currentModeField = rootModeField;
+    SmallVector<Value> activeObjects{currentObject};
+    for (const ObjectPathElement &element : path) {
+      Type modeReferenceType = sim::ManagedRefType::get(
+          function.getContext(), i64, currentType.getClassName());
+      Value currentModeReference =
+          sim::SimClassFieldRefOp::create(builder, location, modeReferenceType,
+                                          currentObject, currentModeField);
+      Value currentMode = sim::SimManagedLoadOp::create(builder, location, i64,
+                                                        currentModeReference);
+      Value edgeModeBit =
+          arith::AndIOp::create(builder, location, currentMode,
+                                constant64(uint64_t{1} << element.modeIndex));
+      Value edgeEnabled =
+          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                edgeModeBit, constant64(0));
+      Type edgeReferenceType =
+          sim::ManagedRefType::get(function.getContext(), element.storageType,
+                                   currentType.getClassName());
+      Value edgeReference = sim::SimClassFieldRefOp::create(
+          builder, location, edgeReferenceType, currentObject, element.field);
+      FailureOr<Value> loadedEdge = unit.loadReference(edgeReference, location);
+      if (failed(loadedEdge))
+        return failure();
+      Value edgeNull = sim::SimManagedIsNullOp::create(
+          builder, location, builder.getI1Type(), *loadedEdge);
+      Value edgeNonNull = arith::XOrIOp::create(
+          builder, location, edgeNull,
+          arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                    builder.getBoolAttr(true)));
+      Value edgeActive =
+          arith::AndIOp::create(builder, location, edgeEnabled, edgeNonNull);
+      Block *edgePresentBlock = unit.addBlock();
+      cf::CondBranchOp::create(builder, location, edgeActive, edgePresentBlock,
+                               ValueRange{}, continueBlock, ValueRange{});
+      unit.setCurrent(edgePresentBlock);
+      currentObject = *loadedEdge;
+      if (currentObject.getType() != element.concreteType)
+        currentObject = sim::SimClassCastOp::create(
+            builder, location, element.concreteType, currentObject);
+      activeObjects.push_back(currentObject);
+      currentType = cast<sim::ClassHandleType>(element.concreteType);
+      currentModeField = element.modeField;
+    }
+
+    unsigned aliasDepth = guard.getAliasDepth();
+    Value targetID =
+        sim::SimClassIdOp::create(builder, location, activeObjects.back());
+    Value ancestorID =
+        sim::SimClassIdOp::create(builder, location, activeObjects[aliasDepth]);
+    Value closesCycle = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::eq, targetID, ancestorID);
+    Block *unsupportedBlock = unit.addBlock();
+    cf::CondBranchOp::create(builder, location, closesCycle, continueBlock,
+                             ValueRange{}, unsupportedBlock, ValueRange{});
+    unit.setCurrent(unsupportedBlock);
+    if (failed(unit.emitRuntimeFatal(
+            location,
+            "randomize encountered a distinct object beyond the static "
+            "recursive graph plan")))
+      return failure();
+    unit.setCurrent(continueBlock);
+  }
+  for (auto hooks : nestedHooks.getAsRange<sim::RandomNestedHooksAttr>()) {
+    sim::RandomNestedObjectAttr nested = hooks.getObject();
+    FlatSymbolRefAttr field = nested.getField();
+    ArrayAttr pathAttr = nested.getPath();
+    SmallVector<ObjectPathElement> path;
+    if (failed(parseNestedObjectPath(pathAttr, path)))
+      return failure();
+    Type objectReferenceType = sim::ManagedRefType::get(
+        function.getContext(), nested.getStorage(), objectType.getClassName());
+    Value objectReference = sim::SimClassFieldRefOp::create(
+        builder, location, objectReferenceType, receiver, field);
+    FailureOr<Value> loadedObject =
+        unit.loadReference(objectReference, location);
+    if (failed(loadedObject))
+      return failure();
+    Value object = *loadedObject;
+    Value isNull = sim::SimManagedIsNullOp::create(builder, location,
+                                                   builder.getI1Type(), object);
+    uint64_t outerModeIndex = nested.getOuterModeIndex();
+    Value outerModeBit = arith::AndIOp::create(
+        builder, location, mode, constant64(uint64_t{1} << outerModeIndex));
+    Value outerEnabled =
+        arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                              outerModeBit, constant64(0));
+    Value nonNull = arith::XOrIOp::create(
+        builder, location, isNull,
+        arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                  builder.getBoolAttr(true)));
+    Value enabled =
+        arith::AndIOp::create(builder, location, outerEnabled, nonNull);
+    if (object.getType() != nested.getConcrete())
+      object = sim::SimClassCastOp::create(builder, location,
+                                           nested.getConcrete(), object);
+    if (!path.empty()) {
+      Type targetType = path.back().concreteType;
+      Block *missingBlock = unit.addBlock();
+      Block *rootPresentBlock = unit.addBlock();
+      Block *pathMergeBlock = unit.addBlock();
+      pathMergeBlock->addArgument(targetType, location);
+      pathMergeBlock->addArgument(builder.getI1Type(), location);
+      cf::CondBranchOp::create(builder, location, enabled, rootPresentBlock,
+                               ValueRange{}, missingBlock, ValueRange{});
+
+      unit.setCurrent(missingBlock);
+      Value missingObject = createDefaultValue(builder, location, targetType);
+      if (!missingObject)
+        return failure();
+      Value falseValue = arith::ConstantOp::create(
+          builder, location, builder.getI1Type(), builder.getBoolAttr(false));
+      cf::BranchOp::create(builder, location, pathMergeBlock,
+                           ValueRange{missingObject, falseValue});
+
+      unit.setCurrent(rootPresentBlock);
+      auto currentType = nested.getConcrete();
+      for (const ObjectPathElement &element : path) {
+        sim::SimClassDeclOp currentDeclaration =
+            unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+                function, currentType.getClassName());
+        while (currentDeclaration &&
+               !sim::has<sim::metadata::RandomModeField>(currentDeclaration)) {
+          if (!currentDeclaration.getBaseAttr())
+            break;
+          currentDeclaration =
+              unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+                  function, currentDeclaration.getBaseAttr());
+        }
+        auto currentModeField =
+            currentDeclaration
+                ? sim::get<sim::metadata::RandomModeField>(currentDeclaration)
+                : FlatSymbolRefAttr{};
+        if (!currentModeField) {
+          emitError(location) << "nested hook path has no rand_mode field";
+          return failure();
+        }
+        Type modeReferenceType = sim::ManagedRefType::get(
+            function.getContext(), i64, currentType.getClassName());
+        Value currentModeReference = sim::SimClassFieldRefOp::create(
+            builder, location, modeReferenceType, object, currentModeField);
+        Value currentMode = sim::SimManagedLoadOp::create(
+            builder, location, i64, currentModeReference);
+        Value edgeModeBit =
+            arith::AndIOp::create(builder, location, currentMode,
+                                  constant64(uint64_t{1} << element.modeIndex));
+        Value edgeEnabled =
+            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                  edgeModeBit, constant64(0));
+        Type edgeReferenceType =
+            sim::ManagedRefType::get(function.getContext(), element.storageType,
+                                     currentType.getClassName());
+        Value edgeReference = sim::SimClassFieldRefOp::create(
+            builder, location, edgeReferenceType, object, element.field);
+        FailureOr<Value> loadedEdge =
+            unit.loadReference(edgeReference, location);
+        if (failed(loadedEdge))
+          return failure();
+        Value edgeNull = sim::SimManagedIsNullOp::create(
+            builder, location, builder.getI1Type(), *loadedEdge);
+        Value edgeNonNull = arith::XOrIOp::create(
+            builder, location, edgeNull,
+            arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                      builder.getBoolAttr(true)));
+        Value edgeActive =
+            arith::AndIOp::create(builder, location, edgeEnabled, edgeNonNull);
+        Block *edgePresentBlock = unit.addBlock();
+        cf::CondBranchOp::create(builder, location, edgeActive,
+                                 edgePresentBlock, ValueRange{}, missingBlock,
+                                 ValueRange{});
+        unit.setCurrent(edgePresentBlock);
+        object = *loadedEdge;
+        if (object.getType() != element.concreteType)
+          object = sim::SimClassCastOp::create(builder, location,
+                                               element.concreteType, object);
+        currentType = cast<sim::ClassHandleType>(element.concreteType);
+      }
+      Value trueValue = arith::ConstantOp::create(
+          builder, location, builder.getI1Type(), builder.getBoolAttr(true));
+      cf::BranchOp::create(builder, location, pathMergeBlock,
+                           ValueRange{object, trueValue});
+      unit.setCurrent(pathMergeBlock);
+      object = pathMergeBlock->getArgument(0);
+      enabled = pathMergeBlock->getArgument(1);
+    }
+    Value objectID = sim::SimClassIdOp::create(builder, location, object);
+    Value alreadyVisited = arith::ConstantOp::create(
+        builder, location, builder.getI1Type(), builder.getBoolAttr(false));
+    for (const NestedHookRuntime &previous : nestedHookRuntimes) {
+      Value sameID =
+          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                objectID, previous.objectID);
+      Value previousMatch =
+          arith::AndIOp::create(builder, location, previous.enabled, sameID);
+      alreadyVisited = arith::OrIOp::create(builder, location, alreadyVisited,
+                                            previousMatch);
+    }
+    Value firstVisit = arith::XOrIOp::create(
+        builder, location, alreadyVisited,
+        arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                  builder.getBoolAttr(true)));
+    Value callEnabled =
+        arith::AndIOp::create(builder, location, enabled, firstVisit);
+    Block *callBlock = unit.addBlock();
+    Block *mergeBlock = unit.addBlock();
+    cf::CondBranchOp::create(builder, location, callEnabled, callBlock,
+                             ValueRange{}, mergeBlock, ValueRange{});
+    unit.setCurrent(callBlock);
+    if (failed(callHook(hooks.getPre(), object)))
+      return failure();
+    cf::BranchOp::create(builder, location, mergeBlock);
+    unit.setCurrent(mergeBlock);
+    nestedHookRuntimes.push_back({hooks, object, callEnabled, objectID});
+  }
+  nullNestedConstraintMask = constant64(0);
+  for (auto constraints :
+       nestedConstraintModes.getAsRange<sim::RandomNestedConstraintsAttr>()) {
+    sim::RandomNestedObjectAttr nested = constraints.getObject();
+    FlatSymbolRefAttr field = nested.getField();
+    DenseI64ArrayAttr globalIndices = constraints.getGlobalIndices();
+    ArrayAttr pathAttr = nested.getPath();
+    if (globalIndices.empty() || globalIndices.size() > 64) {
+      emitError(location) << "nested constraint-mode plan is malformed";
+      return failure();
+    }
+    uint64_t globalMask = 0;
+    for (int64_t index : globalIndices.asArrayRef()) {
+      if (index < 0 || static_cast<uint64_t>(index) >= constraintCount ||
+          (globalMask & (uint64_t{1} << index)) != 0) {
+        emitError(location) << "nested constraint-mode index is malformed";
+        return failure();
+      }
+      globalMask |= uint64_t{1} << index;
+    }
+    SmallVector<ObjectPathElement> path;
+    if (failed(parseNestedObjectPath(pathAttr, path)))
+      return failure();
+    Type objectReferenceType = sim::ManagedRefType::get(
+        function.getContext(), nested.getStorage(), objectType.getClassName());
+    Value objectReference = sim::SimClassFieldRefOp::create(
+        builder, location, objectReferenceType, receiver, field);
+    FailureOr<Value> loadedObject =
+        unit.loadReference(objectReference, location);
+    if (failed(loadedObject))
+      return failure();
+    Value isNull = sim::SimManagedIsNullOp::create(
+        builder, location, builder.getI1Type(), *loadedObject);
+    uint64_t outerModeIndex = nested.getOuterModeIndex();
+    Value outerModeBit = arith::AndIOp::create(
+        builder, location, mode, constant64(uint64_t{1} << outerModeIndex));
+    Value outerDisabled =
+        arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
+                              outerModeBit, constant64(0));
+    Value rootInactive =
+        arith::OrIOp::create(builder, location, isNull, outerDisabled);
+    Block *disabledBlock = unit.addBlock();
+    Block *objectBlock = unit.addBlock();
+    Block *mergeBlock = unit.addBlock();
+    mergeBlock->addArgument(i64, location);
+    mergeBlock->addArgument(builder.getI1Type(), location);
+    cf::CondBranchOp::create(builder, location, rootInactive, disabledBlock,
+                             ValueRange{}, objectBlock, ValueRange{});
+
+    unit.setCurrent(disabledBlock);
+    Value disabledMode = arith::OrIOp::create(builder, location, constraintMode,
+                                              constant64(globalMask));
+    Value trueValue = arith::ConstantOp::create(
+        builder, location, builder.getI1Type(), builder.getBoolAttr(true));
+    cf::BranchOp::create(builder, location, mergeBlock,
+                         ValueRange{disabledMode, trueValue});
+
+    unit.setCurrent(objectBlock);
+    Value object = *loadedObject;
+    if (object.getType() != nested.getConcrete())
+      object = sim::SimClassCastOp::create(builder, location,
+                                           nested.getConcrete(), object);
+    auto concreteType = nested.getConcrete();
+    for (const ObjectPathElement &element : path) {
+      sim::SimClassDeclOp currentDeclaration =
+          unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+              function, concreteType.getClassName());
+      while (currentDeclaration &&
+             !sim::has<sim::metadata::RandomModeField>(currentDeclaration)) {
+        if (!currentDeclaration.getBaseAttr())
+          break;
+        currentDeclaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+            function, currentDeclaration.getBaseAttr());
+      }
+      auto currentModeField =
+          currentDeclaration
+              ? sim::get<sim::metadata::RandomModeField>(currentDeclaration)
+              : FlatSymbolRefAttr{};
+      if (!currentModeField) {
+        emitError(location) << "nested constraint path has no rand_mode field";
+        return failure();
+      }
+      Type modeReferenceType = sim::ManagedRefType::get(
+          function.getContext(), i64, concreteType.getClassName());
+      Value modeReference = sim::SimClassFieldRefOp::create(
+          builder, location, modeReferenceType, object, currentModeField);
+      Value objectMode =
+          sim::SimManagedLoadOp::create(builder, location, i64, modeReference);
+      Value edgeModeBit =
+          arith::AndIOp::create(builder, location, objectMode,
+                                constant64(uint64_t{1} << element.modeIndex));
+      Value edgeDisabled =
+          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
+                                edgeModeBit, constant64(0));
+      Type edgeReferenceType =
+          sim::ManagedRefType::get(function.getContext(), element.storageType,
+                                   concreteType.getClassName());
+      Value edgeReference = sim::SimClassFieldRefOp::create(
+          builder, location, edgeReferenceType, object, element.field);
+      FailureOr<Value> loadedEdge = unit.loadReference(edgeReference, location);
+      if (failed(loadedEdge))
+        return failure();
+      Value edgeNull = sim::SimManagedIsNullOp::create(
+          builder, location, builder.getI1Type(), *loadedEdge);
+      Value edgeInactive =
+          arith::OrIOp::create(builder, location, edgeDisabled, edgeNull);
+      Block *nextObjectBlock = unit.addBlock();
+      cf::CondBranchOp::create(builder, location, edgeInactive, disabledBlock,
+                               ValueRange{}, nextObjectBlock, ValueRange{});
+      unit.setCurrent(nextObjectBlock);
+      object = *loadedEdge;
+      if (object.getType() != element.concreteType)
+        object = sim::SimClassCastOp::create(builder, location,
+                                             element.concreteType, object);
+      concreteType = cast<sim::ClassHandleType>(element.concreteType);
+    }
+    sim::SimClassDeclOp nestedDeclaration =
+        unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+            function, concreteType.getClassName());
+    while (nestedDeclaration &&
+           !sim::has<sim::metadata::ConstraintModeField>(nestedDeclaration)) {
+      if (!nestedDeclaration.getBaseAttr())
+        break;
+      nestedDeclaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+          function, nestedDeclaration.getBaseAttr());
+    }
+    auto nestedModeField =
+        nestedDeclaration
+            ? sim::get<sim::metadata::ConstraintModeField>(nestedDeclaration)
+            : FlatSymbolRefAttr{};
+    if (!nestedModeField) {
+      emitError(location) << "nested rand object has no constraint_mode field";
+      return failure();
+    }
+    Type nestedModeReferenceType = sim::ManagedRefType::get(
+        function.getContext(), i64, concreteType.getClassName());
+    Value nestedModeReference = sim::SimClassFieldRefOp::create(
+        builder, location, nestedModeReferenceType, object, nestedModeField);
+    Value nestedMode = sim::SimManagedLoadOp::create(builder, location, i64,
+                                                     nestedModeReference);
+    Value mappedMode = arith::AndIOp::create(builder, location, constraintMode,
+                                             constant64(~globalMask));
+    for (auto [localIndex, globalIndex] :
+         llvm::enumerate(globalIndices.asArrayRef())) {
+      Value localBit = arith::AndIOp::create(
+          builder, location, nestedMode, constant64(uint64_t{1} << localIndex));
+      if (static_cast<uint64_t>(globalIndex) > localIndex)
+        localBit = arith::ShLIOp::create(
+            builder, location, localBit,
+            constant64(static_cast<uint64_t>(globalIndex) - localIndex));
+      else if (static_cast<uint64_t>(globalIndex) < localIndex)
+        localBit = arith::ShRUIOp::create(
+            builder, location, localBit,
+            constant64(localIndex - static_cast<uint64_t>(globalIndex)));
+      mappedMode =
+          arith::OrIOp::create(builder, location, mappedMode, localBit);
+    }
+    Value falseValue = arith::ConstantOp::create(
+        builder, location, builder.getI1Type(), builder.getBoolAttr(false));
+    cf::BranchOp::create(builder, location, mergeBlock,
+                         ValueRange{mappedMode, falseValue});
+    unit.setCurrent(mergeBlock);
+    constraintMode = mergeBlock->getArgument(0);
+    Value inactiveMask =
+        arith::SelectOp::create(builder, location, mergeBlock->getArgument(1),
+                                constant64(globalMask), constant64(0));
+    nullNestedConstraintMask = arith::OrIOp::create(
+        builder, location, nullNestedConstraintMask, inactiveMask);
+  }
+  if (staticConstraintStorages) {
+    Value context = function.getBody().front().getArgument(0);
+    Type referenceType = sim::RefType::get(function.getContext(), i64);
+    for (auto [index, storage] :
+         llvm::enumerate(staticConstraintStorages.asArrayRef())) {
+      if (storage < 0)
+        continue;
+      uint64_t bit = uint64_t{1} << index;
+      constraintMode = arith::AndIOp::create(builder, location, constraintMode,
+                                             constant64(~bit));
+      Value reference = sim::SimContextStorageOp::create(
+          builder, location, referenceType, context,
+          builder.getI64IntegerAttr(storage));
+      Value staticMode =
+          sim::SimRefLoadOp::create(builder, location, i64, reference);
+      Value disabled =
+          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
+                                staticMode, constant64(0));
+      Value selected = arith::SelectOp::create(builder, location, disabled,
+                                               constant64(bit), constant64(0));
+      constraintMode =
+          arith::OrIOp::create(builder, location, constraintMode, selected);
+    }
+  }
+  return success();
 }
 
 Value RandomizeLowering::constantAssignment(const APInt &value) {
@@ -1235,6 +2760,103 @@ RandomizeLowering::stageElements(semantic::SVCallExpressionOp plan,
     return failure();
   elementWritebacks.push_back(
       {original, staged, count, enabled, classElement, reference, resized});
+  return success();
+}
+
+LogicalResult RandomizeLowering::planElements() {
+  // Static constraint_mode is class-wide, but a null random object member has
+  // no variables or constraints in this randomize call. Apply null gating
+  // after shared static modes so a globally enabled block cannot resurrect a
+  // constraint belonging to an absent child.
+  constraintMode = arith::OrIOp::create(builder, location, constraintMode,
+                                        nullNestedConstraintMask);
+  assignmentWidth = std::max<uint64_t>(64, totalWidth);
+  assignmentType = IntegerType::get(function.getContext(), assignmentWidth);
+  domainMask = APInt::getLowBitsSet(assignmentWidth, totalWidth);
+  mask = arith::ConstantOp::create(
+      builder, location, assignmentType,
+      builder.getIntegerAttr(assignmentType, domainMask));
+  uint64_t propertyModeMask = 0;
+  for (const Property &property : planned)
+    propertyModeMask |= uint64_t{1} << property.modeIndex;
+  for (const ContainerProperty &property : plannedContainers)
+    if (!property.inertClassHandles)
+      propertyModeMask |= uint64_t{1} << property.modeIndex;
+  if (checkerOnly)
+    relevantMode = constant64(propertyModeMask);
+  else if (sim::has<sim::metadata::RandomizeExplicitProperties>(op))
+    relevantMode = constant64(0);
+  else
+    relevantMode = arith::AndIOp::create(builder, location, mode,
+                                         constant64(propertyModeMask));
+  if (!checkerOnly &&
+      !sim::has<sim::metadata::RandomizeExplicitProperties>(op)) {
+    Value context = function.getBody().front().getArgument(0);
+    Type referenceType = sim::RefType::get(function.getContext(), i64);
+    for (const Property &property : planned) {
+      uint64_t bit = uint64_t{1} << property.modeIndex;
+      if (!property.randomModeStorage) {
+        if (property.parentModeMask) {
+          Value parentDisabled = arith::CmpIOp::create(
+              builder, location, arith::CmpIPredicate::ne,
+              arith::AndIOp::create(builder, location, mode,
+                                    constant64(property.parentModeMask)),
+              constant64(0));
+          Value selected =
+              arith::SelectOp::create(builder, location, parentDisabled,
+                                      constant64(bit), constant64(0));
+          relevantMode =
+              arith::OrIOp::create(builder, location, relevantMode, selected);
+        }
+        continue;
+      }
+      relevantMode = arith::AndIOp::create(builder, location, relevantMode,
+                                           constant64(~bit));
+      Value reference = sim::SimContextStorageOp::create(
+          builder, location, referenceType, context,
+          builder.getI64IntegerAttr(*property.randomModeStorage));
+      Value staticMode =
+          sim::SimRefLoadOp::create(builder, location, i64, reference);
+      Value disabled = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::ne,
+          arith::AndIOp::create(builder, location, staticMode,
+                                constant64(property.staticModeMask)),
+          constant64(0));
+      Value selected = arith::SelectOp::create(builder, location, disabled,
+                                               constant64(bit), constant64(0));
+      relevantMode =
+          arith::OrIOp::create(builder, location, relevantMode, selected);
+    }
+  }
+  randomizationEnabled = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::eq, relevantMode, constant64(0));
+  allPropertiesDisabled =
+      arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                            relevantMode, constant64(propertyModeMask));
+  uint64_t constraintModeMask =
+      constraintCount == 64 ? UINT64_MAX : (uint64_t{1} << constraintCount) - 1;
+  relevantConstraintMode = arith::AndIOp::create(
+      builder, location, constraintMode, constant64(constraintModeMask));
+  allConstraintsEnabled =
+      arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                            relevantConstraintMode, constant64(0));
+
+  elementFailure = elementPlans.empty() ? nullptr : unit.addBlock();
+
+  for (auto plan : elementPlans) {
+    if (auto size = sim::get<sim::metadata::RandomElementPlanSize>(plan)) {
+      uint64_t index = size.getValue().getZExtValue();
+      if (index >= planned.size() || !planned[index].isContainerSize ||
+          !stagedSizeProperties.insert(index).second)
+        return emitError(location)
+               << "element plan has an invalid size candidate";
+      resizedPlans.push_back({plan, index});
+    } else if (failed(stageElements(plan, {}))) {
+      return failure();
+    }
+  }
+  if (!elementWritebacks.empty())
+    state = loadRandomState();
   return success();
 }
 
@@ -1593,6 +3215,527 @@ void RandomizeLowering::storeContainerElements(const Property &property,
                         });
 }
 
+LogicalResult RandomizeLowering::planPropertyDomains() {
+  // The shadow reads the container's leading elements; the rest keep the
+  // default value no constraint can observe.
+  auto loadContainerElements = [&](const Property &property, Value container) {
+    auto array = cast<sim::UnpackedArrayType>(property.type);
+    return forEachLeadingElement(
+        property, container,
+        sim::SimAggregateDefaultOp::create(builder, location, array),
+        [&](Value ordinal, Value elements) -> Value {
+          Value element = sim::SimContainerReadOp::create(
+              builder, location, array.getElementType(), container, ordinal);
+          return sim::SimArrayDynInsertOp::create(builder, location, array,
+                                                  elements, element, ordinal);
+        });
+  };
+  zeroAssignment = constantAssignment64(0);
+  currentAssignment = zeroAssignment;
+  mutableMask = zeroAssignment;
+  hasArrayElementModes = llvm::any_of(planned, [](const Property &property) {
+    return property.elementModeReference || property.nestedElementModeField;
+  });
+  uint64_t currentOffset = 0;
+  for (Property &property : planned) {
+    propertyOffsets.push_back(static_cast<uint32_t>(currentOffset));
+    Value nestedEnabled;
+    FailureOr<Value> current = [&]() -> FailureOr<Value> {
+      if (property.nestedObjectReference) {
+        FailureOr<Value> loadedObject =
+            unit.loadReference(property.nestedObjectReference, location);
+        if (failed(loadedObject))
+          return failure();
+        Value isNull = sim::SimManagedIsNullOp::create(
+            builder, location, builder.getI1Type(), *loadedObject);
+        Block *nullBlock = unit.addBlock();
+        Block *objectBlock = unit.addBlock();
+        Block *mergeBlock = unit.addBlock();
+        mergeBlock->addArgument(property.type, location);
+        mergeBlock->addArgument(builder.getI1Type(), location);
+        mergeBlock->addArgument(i64, location);
+        IntegerType modeBitmapType;
+        if (property.nestedElementModeField) {
+          auto layout = getFixedRandomArrayLayout(property.type);
+          modeBitmapType = builder.getIntegerType(layout->elementCount);
+          mergeBlock->addArgument(modeBitmapType, location);
+        }
+        cf::CondBranchOp::create(builder, location, isNull, nullBlock,
+                                 ValueRange{}, objectBlock, ValueRange{});
+
+        unit.setCurrent(nullBlock);
+        SmallVector<Value, 4> noObject{
+            createDefaultValue(builder, location, property.type),
+            arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                      builder.getBoolAttr(false)),
+            constant64(0)};
+        if (modeBitmapType)
+          noObject.push_back(arith::ConstantOp::create(
+              builder, location, modeBitmapType,
+              builder.getIntegerAttr(
+                  modeBitmapType,
+                  APInt::getAllOnes(modeBitmapType.getWidth()))));
+        cf::BranchOp::create(builder, location, mergeBlock, noObject);
+
+        unit.setCurrent(objectBlock);
+        Value object = *loadedObject;
+        if (object.getType() != property.nestedObjectType)
+          object = sim::SimClassCastOp::create(
+              builder, location, property.nestedObjectType, object);
+        auto concreteType =
+            cast<sim::ClassHandleType>(property.nestedObjectType);
+        FlatSymbolRefAttr objectModeField = property.nestedModeField;
+        Value pathEnabled;
+        for (const ObjectPathElement &element : property.nestedObjectPath) {
+          Type modeReferenceType = sim::ManagedRefType::get(
+              function.getContext(), i64, concreteType.getClassName());
+          Value modeReference = sim::SimClassFieldRefOp::create(
+              builder, location, modeReferenceType, object, objectModeField);
+          Value objectMode = sim::SimManagedLoadOp::create(builder, location,
+                                                           i64, modeReference);
+          Value edgeModeBit = arith::AndIOp::create(
+              builder, location, objectMode,
+              constant64(uint64_t{1} << element.modeIndex));
+          Value edgeEnabled =
+              arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                    edgeModeBit, constant64(0));
+          pathEnabled = pathEnabled
+                            ? arith::AndIOp::create(builder, location,
+                                                    pathEnabled, edgeEnabled)
+                                  .getResult()
+                            : edgeEnabled;
+          Type edgeReferenceType = sim::ManagedRefType::get(
+              function.getContext(), element.storageType,
+              concreteType.getClassName());
+          Value edgeReference = sim::SimClassFieldRefOp::create(
+              builder, location, edgeReferenceType, object, element.field);
+          FailureOr<Value> loadedEdge =
+              unit.loadReference(edgeReference, location);
+          if (failed(loadedEdge))
+            return failure();
+          Value edgeNull = sim::SimManagedIsNullOp::create(
+              builder, location, builder.getI1Type(), *loadedEdge);
+          Value edgeNonNull = arith::XOrIOp::create(
+              builder, location, edgeNull,
+              arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                        builder.getBoolAttr(true)));
+          Block *edgeBlock = unit.addBlock();
+          // Frozen links still have an object identity and state values.
+          // Only null links stop the snapshot; modes control mutation below.
+          cf::CondBranchOp::create(builder, location, edgeNonNull, edgeBlock,
+                                   ValueRange{}, nullBlock, ValueRange{});
+          unit.setCurrent(edgeBlock);
+          object = *loadedEdge;
+          if (object.getType() != element.concreteType)
+            object = sim::SimClassCastOp::create(builder, location,
+                                                 element.concreteType, object);
+          concreteType = cast<sim::ClassHandleType>(element.concreteType);
+          objectModeField = element.modeField;
+        }
+        Type nestedFieldType =
+            property.isContainerSize || property.isContainerElements
+                ? property.containerType
+                : property.type;
+        Type fieldReferenceType =
+            sim::ManagedRefType::get(function.getContext(), nestedFieldType,
+                                     concreteType.getClassName());
+        Value fieldReference = sim::SimClassFieldRefOp::create(
+            builder, location, fieldReferenceType, object,
+            property.nestedField);
+        FailureOr<Value> value = unit.loadReference(fieldReference, location);
+        Type modeReferenceType = sim::ManagedRefType::get(
+            function.getContext(), i64, concreteType.getClassName());
+        Value childModeReference = sim::SimClassFieldRefOp::create(
+            builder, location, modeReferenceType, object, objectModeField);
+        Value childMode = sim::SimManagedLoadOp::create(builder, location, i64,
+                                                        childModeReference);
+        Value childModeBit = arith::AndIOp::create(
+            builder, location, childMode,
+            constant64(uint64_t{1} << property.nestedModeIndex));
+        Value childEnabled =
+            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                  childModeBit, constant64(0));
+        if (pathEnabled)
+          childEnabled = arith::AndIOp::create(builder, location, childEnabled,
+                                               pathEnabled);
+        if (failed(value))
+          return failure();
+        if (property.isContainerSize) {
+          Value size =
+              sim::SimContainerSizeOp::create(builder, location, i64, *value);
+          value =
+              arith::TruncIOp::create(builder, location, property.type, size)
+                  .getResult();
+        } else if (property.isContainerElements) {
+          value = loadContainerElements(property, *value);
+        }
+        SmallVector<Value, 4> snapshot{
+            *value, childEnabled,
+            sim::SimClassIdOp::create(builder, location, object)};
+        if (modeBitmapType) {
+          // A selected element's mode belongs to the object whose array
+          // field is being solved (18.8, lrm-2023.txt:36328–36350).
+          Type referenceType =
+              sim::ManagedRefType::get(function.getContext(), modeBitmapType,
+                                       concreteType.getClassName());
+          Value reference = sim::SimClassFieldRefOp::create(
+              builder, location, referenceType, object,
+              property.nestedElementModeField);
+          snapshot.push_back(sim::SimManagedLoadOp::create(
+              builder, location, modeBitmapType, reference));
+        }
+        cf::BranchOp::create(builder, location, mergeBlock, snapshot);
+        unit.setCurrent(mergeBlock);
+        nestedEnabled = mergeBlock->getArgument(1);
+        property.nestedObjectID = mergeBlock->getArgument(2);
+        if (modeBitmapType)
+          property.disabledElements = mergeBlock->getArgument(3);
+        return mergeBlock->getArgument(0);
+      }
+      if (!property.isContainerSize && !property.isContainerElements)
+        return loadProperty(property);
+      FailureOr<Value> container = loadContainerProperty(property);
+      if (failed(container))
+        return failure();
+      if (property.isContainerElements)
+        return loadContainerElements(property, *container);
+      Value size =
+          sim::SimContainerSizeOp::create(builder, location, i64, *container);
+      return arith::TruncIOp::create(builder, location, property.type, size)
+          .getResult();
+    }();
+    if (failed(current))
+      return failure();
+    property.currentValue = *current;
+    FailureOr<Value> scalar = [&]() -> FailureOr<Value> {
+      if (getRandomRealElementType(property.type)) {
+        property.originalScalar = *current;
+        // Sampling coordinates are wider than stored IEEE payloads. Keep
+        // each leaf's original value so disabled elements, including NaNs
+        // and signed zero, never round-trip through a numeric rank.
+        std::function<Value(Value, unsigned)> encode =
+            [&](Value value, unsigned offset) -> Value {
+          Type type = value.getType();
+          unsigned width = *getRandomPropertyWidth(type);
+          Type integer = builder.getIntegerType(width);
+          if (auto floating = dyn_cast<FloatType>(type)) {
+            realPropertyOffsets[offset] = realPropertyLeaves.size();
+            realPropertyLeaves.push_back(
+                {static_cast<unsigned>(propertyOffsets.size() - 1),
+                 offset,
+                 width,
+                 floating,
+                 value,
+                 {}});
+            return sim::SimRandomRealToRankOp::create(
+                       builder, location, integer, builder.getI1Type(), value)
+                .getRank();
+          }
+          auto array = cast<sim::UnpackedArrayType>(type);
+          unsigned count = sim::getAggregateNumElements(array);
+          unsigned elementWidth =
+              *getRandomPropertyWidth(array.getElementType());
+          auto constant = [&](uint64_t bits) -> Value {
+            return arith::ConstantOp::create(
+                builder, location, integer,
+                builder.getIntegerAttr(integer, bits));
+          };
+          Value result = constant(0);
+          for (unsigned ordinal = 0; ordinal != count; ++ordinal) {
+            unsigned low = (count - ordinal - 1) * elementWidth;
+            Value element = sim::SimAggregateExtractOp::create(
+                builder, location, array.getElementType(), value,
+                builder.getI64IntegerAttr(ordinal));
+            Value bits = encode(element, offset + low);
+            if (elementWidth != width)
+              bits = arith::ExtUIOp::create(builder, location, integer, bits);
+            if (low)
+              bits =
+                  arith::ShLIOp::create(builder, location, bits, constant(low));
+            result = arith::OrIOp::create(builder, location, result, bits);
+          }
+          return result;
+        };
+        return encode(*current, currentOffset);
+      }
+      return toRandomScalar(*current, location);
+    }();
+    if (succeeded(scalar) && !getRandomRealElementType(property.type))
+      property.originalScalar = *scalar;
+    FailureOr<Value> extended =
+        succeeded(scalar) ? unit.convert(*scalar, assignmentType,
+                                         property.isSigned, location, false)
+                          : FailureOr<Value>(failure());
+    if (failed(extended))
+      return failure();
+    APInt valueMask = APInt::getLowBitsSet(assignmentWidth, property.width);
+    Value bits = arith::AndIOp::create(builder, location, *extended,
+                                       constantAssignment(valueMask));
+
+    Value propertyMode =
+        arith::AndIOp::create(builder, location, relevantMode,
+                              constant64(uint64_t{1} << property.modeIndex));
+    Value enabled =
+        checkerOnly
+            ? arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                        builder.getBoolAttr(false))
+                  .getResult()
+            : arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                    propertyMode, constant64(0))
+                  .getResult();
+    if (nestedEnabled)
+      enabled =
+          arith::AndIOp::create(builder, location, enabled, nestedEnabled);
+    Value activeElementMask;
+    if (property.elementModeReference) {
+      FailureOr<Value> bitmap =
+          unit.loadReference(property.elementModeReference, location);
+      if (failed(bitmap))
+        return failure();
+      property.disabledElements = *bitmap;
+    }
+    if (Value bitmap = property.disabledElements) {
+      auto bitmapType = cast<IntegerType>(bitmap.getType());
+      auto bitmapConstant = [&](APInt value) -> Value {
+        return arith::ConstantOp::create(
+            builder, location, bitmapType,
+            builder.getIntegerAttr(bitmapType, value));
+      };
+      Value zero = bitmapConstant(APInt(bitmapType.getWidth(), 0));
+      Value allDisabled =
+          bitmapConstant(APInt::getAllOnes(bitmapType.getWidth()));
+      Value anyActive = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::ne, bitmap, allDisabled);
+      enabled = arith::AndIOp::create(builder, location, enabled, anyActive);
+      Value allActive = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq, bitmap, zero);
+      randomizationEnabled = arith::AndIOp::create(
+          builder, location, randomizationEnabled, allActive);
+      // Solver masks describe representation bits, while the persistent
+      // array inventory has one bit per complete integral element. Spread
+      // those bits with logarithmically many shifts, then fill each leaf's
+      // representation. Do not emit an aggregate-width constant per element.
+      Value activeBits =
+          arith::XOrIOp::create(builder, location, bitmap, allDisabled);
+      FailureOr<Value> extendedModes =
+          unit.convert(activeBits, assignmentType, false, location);
+      if (failed(extendedModes))
+        return failure();
+      activeElementMask = *extendedModes;
+      if (property.elementWidth > 1) {
+        uint64_t highestBlock =
+            bitmapType.getWidth() > 1
+                ? uint64_t{1} << llvm::Log2_64(bitmapType.getWidth() - 1)
+                : 0;
+        for (uint64_t block = highestBlock; block; block >>= 1) {
+          uint64_t distance = uint64_t{property.elementWidth - 1} * block;
+          APInt placement(assignmentWidth, 0);
+          for (uint64_t leaf = 0; leaf < bitmapType.getWidth(); ++leaf)
+            placement.setBit(leaf + uint64_t{property.elementWidth - 1} *
+                                        (leaf & ~(block - 1)));
+          Value shifted =
+              arith::ShLIOp::create(builder, location, activeElementMask,
+                                    constantAssignment64(distance));
+          activeElementMask = arith::AndIOp::create(
+              builder, location,
+              arith::OrIOp::create(builder, location, activeElementMask,
+                                   shifted),
+              constantAssignment(placement));
+        }
+        for (uint64_t filled = 1; filled < property.elementWidth;) {
+          uint64_t step =
+              std::min(filled, uint64_t{property.elementWidth} - filled);
+          activeElementMask = arith::OrIOp::create(
+              builder, location, activeElementMask,
+              arith::ShLIOp::create(builder, location, activeElementMask,
+                                    constantAssignment64(step)));
+          filled += step;
+        }
+      }
+      if (currentOffset)
+        activeElementMask =
+            arith::ShLIOp::create(builder, location, activeElementMask,
+                                  constantAssignment64(currentOffset));
+    }
+    if (property.isContainerSize && !property.hasUnconditionalSizeConstraint) {
+      Value disabledSizeConstraints =
+          arith::AndIOp::create(builder, location, relevantConstraintMode,
+                                constant64(property.sizeConstraintMask));
+      Value allSizeConstraintsDisabled = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq, disabledSizeConstraints,
+          constant64(property.sizeConstraintMask));
+      enabled = arith::AndIOp::create(
+          builder, location, enabled,
+          arith::XOrIOp::create(
+              builder, location, allSizeConstraintsDisabled,
+              arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                        builder.getBoolAttr(true))));
+    }
+    propertyEnabled.push_back(enabled);
+    if (property.isRandC &&
+        (useCyclicPlan ||
+         (checkerOnly && isa<sim::UnpackedArrayType>(property.type)))) {
+      auto key = unit.loadReference(property.randcKeyReference, location);
+      auto position =
+          unit.loadReference(property.randcPositionReference, location);
+      auto domain = unit.loadReference(property.randcDomainReference, location);
+      if (failed(key) || failed(position) || failed(domain))
+        return failure();
+      property.nextRandcKey = *key;
+      property.nextRandcPosition = *position;
+      property.nextRandcDomain = *domain;
+    } else if (property.isRandC) {
+      Block *enabledBlock = unit.addBlock();
+      Block *disabledBlock = unit.addBlock();
+      Block *mergeBlock = unit.addBlock();
+      Value mergedState = mergeBlock->addArgument(i64, location);
+      Value mergedBits = mergeBlock->addArgument(assignmentType, location);
+      Value mergedKey = mergeBlock->addArgument(i64, location);
+      Value mergedPosition = mergeBlock->addArgument(i64, location);
+      cf::CondBranchOp::create(builder, location, enabled, enabledBlock,
+                               ValueRange{}, disabledBlock, ValueRange{});
+
+      unit.setCurrent(disabledBlock);
+      cf::BranchOp::create(
+          builder, location, mergeBlock,
+          ValueRange{state, bits, constant64(0), constant64(0)});
+
+      unit.setCurrent(enabledBlock);
+      FailureOr<Value> key =
+          unit.loadReference(property.randcKeyReference, location);
+      FailureOr<Value> position =
+          unit.loadReference(property.randcPositionReference, location);
+      if (failed(key) || failed(position))
+        return failure();
+      uint64_t semanticCardinality = propertyDomainCardinality(property);
+      if (semanticCardinality == 0 ||
+          semanticCardinality > (uint64_t{1} << 32)) {
+        emitError(location)
+            << "randc semantic domains must contain at most 2^32 values";
+        return failure();
+      }
+      if (semanticCardinality == 1) {
+        Value value =
+            property.domains.empty()
+                ? constant64(0)
+                : materializePropertyDomainIndex(property, constant64(0));
+        if (value.getType() != assignmentType)
+          value =
+              arith::ExtUIOp::create(builder, location, assignmentType, value);
+        cf::BranchOp::create(builder, location, mergeBlock,
+                             ValueRange{state, value, *key, *position});
+      } else {
+        unsigned cycleWidth = llvm::Log2_64_Ceil(semanticCardinality);
+        Block *cycleEntry = unit.addBlock();
+        Value cycleState = cycleEntry->addArgument(i64, location);
+        Value cycleKey = cycleEntry->addArgument(i64, location);
+        Value cyclePosition = cycleEntry->addArgument(i64, location);
+        Block *rekeyBlock = unit.addBlock();
+        Block *cycleBlock = unit.addBlock();
+        Value activeState = cycleBlock->addArgument(i64, location);
+        Value activeKey = cycleBlock->addArgument(i64, location);
+        Value activePosition = cycleBlock->addArgument(i64, location);
+        cf::BranchOp::create(builder, location, cycleEntry,
+                             ValueRange{state, *key, *position});
+
+        unit.setCurrent(cycleEntry);
+        Value needsRekey =
+            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                  cyclePosition, constant64(0));
+        cf::CondBranchOp::create(
+            builder, location, needsRekey, rekeyBlock,
+            ValueRange{cycleState, cycleKey, cyclePosition}, cycleBlock,
+            ValueRange{cycleState, cycleKey, cyclePosition});
+
+        Value rekeyState = rekeyBlock->addArgument(i64, location);
+        rekeyBlock->addArgument(i64, location);
+        Value rekeyPosition = rekeyBlock->addArgument(i64, location);
+        unit.setCurrent(rekeyBlock);
+        Value newKey = next64(rekeyState);
+        cf::BranchOp::create(builder, location, cycleBlock,
+                             ValueRange{rekeyState, newKey, rekeyPosition});
+
+        unit.setCurrent(cycleBlock);
+        auto cycle = sim::SimRandomCycleNextOp::create(
+            builder, location, activeKey, activePosition,
+            builder.getI32IntegerAttr(cycleWidth));
+        Value valid = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::ult, cycle.getValue(),
+            constant64(semanticCardinality));
+        Value semanticValue =
+            property.domains.empty()
+                ? cycle.getValue()
+                : materializePropertyDomainIndex(property, cycle.getValue());
+        if (semanticValue.getType() != assignmentType)
+          semanticValue = arith::ExtUIOp::create(builder, location,
+                                                 assignmentType, semanticValue);
+        cf::CondBranchOp::create(
+            builder, location, valid, mergeBlock,
+            ValueRange{activeState, semanticValue, activeKey,
+                       cycle.getNextPosition()},
+            cycleEntry,
+            ValueRange{activeState, activeKey, cycle.getNextPosition()});
+      }
+
+      unit.setCurrent(mergeBlock);
+      state = mergedState;
+      bits = mergedBits;
+      property.nextRandcKey = mergedKey;
+      property.nextRandcPosition = mergedPosition;
+      FailureOr<Value> cyclic =
+          unit.convert(bits, property.type, false, location);
+      if (failed(cyclic))
+        return failure();
+      property.currentValue = arith::SelectOp::create(
+          builder, location, enabled, *cyclic, property.currentValue);
+    }
+    APInt aggregateMask = valueMask;
+    if (currentOffset != 0) {
+      bits = arith::ShLIOp::create(builder, location, bits,
+                                   constantAssignment64(currentOffset));
+      aggregateMask = aggregateMask.shl(currentOffset);
+    }
+    currentAssignment =
+        arith::OrIOp::create(builder, location, currentAssignment, bits);
+
+    Value enabledMask =
+        property.isRandC
+            ? constantAssignment64(0)
+            : arith::SelectOp::create(builder, location, enabled,
+                                      constantAssignment(aggregateMask),
+                                      constantAssignment64(0))
+                  .getResult();
+    if (activeElementMask)
+      enabledMask = arith::AndIOp::create(builder, location, enabledMask,
+                                          activeElementMask);
+    propertyMutableMasks.push_back(enabledMask);
+    mutableMask =
+        arith::OrIOp::create(builder, location, mutableMask, enabledMask);
+    currentOffset += property.width;
+  }
+  if (hasArrayElementModes) {
+    Value anyActive = arith::ConstantOp::create(
+        builder, location, builder.getI1Type(), builder.getBoolAttr(false));
+    for (Value enabled : propertyEnabled)
+      anyActive = arith::OrIOp::create(builder, location, anyActive, enabled);
+    for (const ContainerProperty &property : plannedContainers) {
+      if (property.inertClassHandles)
+        continue;
+      Value active = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq,
+          arith::AndIOp::create(builder, location, relevantMode,
+                                constant64(uint64_t{1} << property.modeIndex)),
+          constant64(0));
+      anyActive = arith::OrIOp::create(builder, location, anyActive, active);
+    }
+    allPropertiesDisabled = arith::XOrIOp::create(
+        builder, location, anyActive,
+        arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                  builder.getBoolAttr(true)));
+  }
+  return success();
+}
+
 bool RandomizeLowering::hasConditionalPaths(const SolveBeforeEdge &edge) {
   if (edge.projectArguments)
     return true;
@@ -1601,6 +3744,823 @@ bool RandomizeLowering::hasConditionalPaths(const SolveBeforeEdge &edge) {
   const auto &paths = priorityPaths.find(edge.source)->second;
   return paths[edge.beforePath].context != 0 ||
          paths[edge.afterPath].context != 0;
+}
+
+LogicalResult RandomizeLowering::planOrdering() {
+  cyclicFieldRanges =
+      SmallVector<std::pair<unsigned, unsigned>>(planned.size());
+  if (useCyclicPlan)
+    for (auto [index, property] : llvm::enumerate(planned)) {
+      if (!property.isRandC)
+        continue;
+      auto layout = getFixedRandomArrayLayout(property.type);
+      unsigned count = layout ? layout->elementCount : 1;
+      unsigned width = layout ? layout->elementWidth : property.width;
+      unsigned first = cyclicFields.size();
+      std::function<void(Type, Value, Value, Value)> visit = [&, &index = index,
+                                                              &property =
+                                                                  property](
+                                                                 Type type,
+                                                                 Value key,
+                                                                 Value position,
+                                                                 Value domain) {
+        if (auto array = dyn_cast<sim::UnpackedArrayType>(type)) {
+          for (unsigned ordinal = 0;
+               ordinal != sim::getAggregateNumElements(array); ++ordinal) {
+            auto extract = [&](Value value) -> Value {
+              return sim::SimAggregateExtractOp::create(
+                  builder, location,
+                  sim::getAggregateElementType(value.getType(), ordinal), value,
+                  builder.getI64IntegerAttr(ordinal));
+            };
+            visit(array.getElementType(), extract(key), extract(position),
+                  extract(domain));
+          }
+          return;
+        }
+        // Logical bit streams place the first declared leaf at the high
+        // end. The persistent mode bitmap follows low-to-high bit offsets.
+        unsigned leaf = count - 1 - (cyclicFields.size() - first);
+        Value enabled = propertyEnabled[index];
+        if (property.disabledElements) {
+          Type bitmapType = property.disabledElements.getType();
+          Value shift = constant64(leaf);
+          unsigned bitmapWidth = cast<IntegerType>(bitmapType).getWidth();
+          if (bitmapWidth < 64)
+            shift =
+                arith::TruncIOp::create(builder, location, bitmapType, shift);
+          else if (bitmapWidth > 64)
+            shift =
+                arith::ExtUIOp::create(builder, location, bitmapType, shift);
+          Value disabled = arith::ShRUIOp::create(
+              builder, location, property.disabledElements, shift);
+          if (!disabled.getType().isInteger(1))
+            disabled = arith::TruncIOp::create(builder, location,
+                                               builder.getI1Type(), disabled);
+          Value active = arith::XOrIOp::create(
+              builder, location, disabled,
+              arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                        builder.getBoolAttr(true)));
+          enabled = arith::AndIOp::create(builder, location, enabled, active);
+        }
+        cyclicFields.push_back({width, propertyOffsets[index] + leaf * width,
+                                enabled, key, position, domain});
+      };
+      visit(property.type, property.nextRandcKey, property.nextRandcPosition,
+            property.nextRandcDomain);
+      cyclicFieldRanges[index] = {first, cyclicFields.size()};
+    }
+  activeGuardBits = mutableMask;
+  auto includeCyclicBits = [&](unsigned width, unsigned fieldOffset,
+                               Value enabled) -> Value {
+    // Each leaf uses bounded-width constants and the shared assignment zero.
+    // Avoid allocating an aggregate-width literal for every array element.
+    Value propertyMask =
+        constant64(APInt::getLowBitsSet(64, width).getZExtValue());
+    if (assignmentType != i64)
+      propertyMask = arith::ExtUIOp::create(builder, location, assignmentType,
+                                            propertyMask);
+    if (fieldOffset) {
+      Value offset = constant64(fieldOffset);
+      if (assignmentType != i64)
+        offset =
+            arith::ExtUIOp::create(builder, location, assignmentType, offset);
+      propertyMask =
+          arith::ShLIOp::create(builder, location, propertyMask, offset);
+    }
+    activeGuardBits = arith::OrIOp::create(
+        builder, location, activeGuardBits,
+        arith::SelectOp::create(builder, location, enabled, propertyMask,
+                                zeroAssignment));
+    return propertyMask;
+  };
+  if (useCyclicPlan)
+    for (CyclicField &field : cyclicFields)
+      field.mask = includeCyclicBits(field.width, field.offset, field.enabled);
+  else
+    for (auto [index, property] : llvm::enumerate(planned))
+      if (property.isRandC && !isa<sim::UnpackedArrayType>(property.type))
+        includeCyclicBits(property.width, propertyOffsets[index],
+                          propertyEnabled[index]);
+  auto sameObjectOccurrence = [](const Property &left, const Property &right) {
+    if (left.nestedObjectRootField != right.nestedObjectRootField ||
+        left.nestedObjectPath.size() != right.nestedObjectPath.size())
+      return false;
+    return llvm::equal(left.nestedObjectPath, right.nestedObjectPath,
+                       [](const ObjectPathElement &leftElement,
+                          const ObjectPathElement &rightElement) {
+                         return leftElement.field == rightElement.field;
+                       });
+  };
+  auto objectOwnerType = [](const Property &property) {
+    return property.nestedObjectPath.empty()
+               ? property.nestedObjectType
+               : property.nestedObjectPath.back().concreteType;
+  };
+  for (auto [leftIndex, left] : llvm::enumerate(planned)) {
+    if (!left.nestedObjectReference)
+      continue;
+    for (auto [relativeRightIndex, right] :
+         llvm::enumerate(ArrayRef(planned).drop_front(leftIndex + 1))) {
+      unsigned rightIndex = leftIndex + 1 + relativeRightIndex;
+      if (!right.nestedObjectReference ||
+          left.nestedField != right.nestedField ||
+          objectOwnerType(left) != objectOwnerType(right) ||
+          sameObjectOccurrence(left, right))
+        continue;
+      if (left.type != right.type || left.width != right.width) {
+        emitError(location)
+            << "aliased random-object field plans have inconsistent types";
+        return failure();
+      }
+      Value bothEnabled =
+          arith::AndIOp::create(builder, location, propertyEnabled[leftIndex],
+                                propertyEnabled[rightIndex]);
+      Value sameID =
+          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                left.nestedObjectID, right.nestedObjectID);
+      aliasEqualities.push_back(
+          {propertyOffsets[leftIndex], propertyOffsets[rightIndex], left.width,
+           arith::AndIOp::create(builder, location, bothEnabled, sameID),
+           sameID, static_cast<unsigned>(leftIndex), rightIndex});
+    }
+  }
+  if (!aliasEqualities.empty()) {
+    // One live path makes the actual field random through every alias.
+    // Keep each physical view's mask in its own range and translate it with
+    // SSA shifts, avoiding an aggregate-width literal for every alias pair.
+    llvm::DenseMap<unsigned, Value> aliasDistances;
+    for (const AliasEquality &alias : aliasEqualities) {
+      unsigned left = alias.leftProperty, right = alias.rightProperty;
+      unsigned distance = alias.rightOffset - alias.leftOffset;
+      Value &shift = aliasDistances[distance];
+      if (!shift) {
+        shift = constant64(distance);
+        if (assignmentType != i64)
+          shift =
+              arith::ExtUIOp::create(builder, location, assignmentType, shift);
+      }
+      Value fromRight = arith::ShRUIOp::create(
+          builder, location, propertyMutableMasks[right], shift);
+      Value fromLeft = arith::ShLIOp::create(builder, location,
+                                             propertyMutableMasks[left], shift);
+      auto transfer = [&](Value original, Value incoming) -> Value {
+        return arith::OrIOp::create(
+            builder, location, original,
+            arith::SelectOp::create(builder, location, alias.sameObject,
+                                    incoming, zeroAssignment));
+      };
+      propertyMutableMasks[left] =
+          transfer(propertyMutableMasks[left], fromRight);
+      propertyMutableMasks[right] =
+          transfer(propertyMutableMasks[right], fromLeft);
+      Value anyEnabled = arith::OrIOp::create(
+          builder, location, propertyEnabled[left], propertyEnabled[right]);
+      for (unsigned index : {left, right})
+        propertyEnabled[index] =
+            arith::SelectOp::create(builder, location, alias.sameObject,
+                                    anyEnabled, propertyEnabled[index]);
+    }
+    // Alias candidates for a field form a complete graph in declaration
+    // order. The first member collects the whole live mask, and the last
+    // member carries that union to every remaining member in the same pass.
+    mutableMask = zeroAssignment;
+    for (Value fieldMask : propertyMutableMasks)
+      mutableMask =
+          arith::OrIOp::create(builder, location, mutableMask, fieldMask);
+    activeGuardBits =
+        arith::OrIOp::create(builder, location, activeGuardBits, mutableMask);
+    for (AliasEquality &alias : aliasEqualities) {
+      Value bothEnabled = arith::AndIOp::create(
+          builder, location, propertyEnabled[alias.leftProperty],
+          propertyEnabled[alias.rightProperty]);
+      alias.active = arith::AndIOp::create(builder, location, bothEnabled,
+                                           alias.sameObject);
+    }
+  }
+  fixedAssignment = arith::AndIOp::create(
+      builder, location, currentAssignment,
+      arith::XOrIOp::create(builder, location, mutableMask, mask));
+  for (RealPropertyLeaf &leaf : realPropertyLeaves) {
+    // Element modes and alias propagation have already formed the complete
+    // mutable mask. A real leaf is enabled as one whole numeric coordinate.
+    Value selected = arith::AndIOp::create(
+        builder, location, propertyMutableMasks[leaf.property],
+        constantAssignment(APInt::getBitsSet(assignmentWidth, leaf.offset,
+                                             leaf.offset + leaf.width)));
+    leaf.enabled = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::ne, selected, zeroAssignment);
+  }
+
+  for (auto [index, child] : llvm::enumerate(children)) {
+    if (isReceiverChild(index))
+      continue;
+    child->walk([&](semantic::SVExpressionConstraintOp expression) {
+      hasSoftConstraint |= expression.getIsSoft();
+    });
+  }
+  if (constraintTemplate)
+    constraintTemplate.getBody().walk(
+        [&](sim::SimRandomSoftConstraintOp) { hasSoftConstraint = true; });
+
+  uint64_t solvePropertyOffset = 0;
+  for (const Property &property : planned) {
+    propertyMasks.push_back(
+        APInt::getLowBitsSet(assignmentWidth, property.width)
+            .shl(solvePropertyOffset));
+    solvePropertyOffset += property.width;
+  }
+  llvm::DenseSet<std::tuple<APInt, APInt, uint32_t, uint8_t, Operation *,
+                            unsigned, unsigned, uint8_t>>
+      solveBeforeEdgeKeys;
+  auto appendSolveBeforeEdge = [&](const SolveBeforeEdge &edge) {
+    if (solveBeforeEdgeKeys
+            .insert({edge.beforeMask, edge.afterMask, edge.constraintBlock,
+                     static_cast<uint8_t>(edge.functionPriority), edge.source,
+                     edge.beforePath, edge.afterPath,
+                     static_cast<uint8_t>(edge.projectArguments)})
+            .second)
+      solveBeforeEdges.push_back(edge);
+  };
+  APInt randomAssignmentMask =
+      APInt::getLowBitsSet(assignmentWidth, totalWidth);
+  auto randomPropertyMask = [&](Operation *expression) -> FailureOr<APInt> {
+    FailureOr<Type> type = getNormalizedSemanticType(expression);
+    auto width = succeeded(type) ? sim::getPackedWidth(*type) : std::nullopt;
+    if (!width || *width == 0) {
+      emitError(getSemanticLocation(expression))
+          << "solve before operands must be integral random values";
+      return failure();
+    }
+    if (auto offset =
+            sim::get<sim::metadata::RandomVariableBitOffset>(expression)) {
+      const APInt &value = offset.getValue();
+      if (value.isNegative() || value.getActiveBits() > 32 ||
+          value.getZExtValue() > totalWidth ||
+          *width > totalWidth - value.getZExtValue()) {
+        emitError(getSemanticLocation(expression))
+            << "solve before selected path is out of range";
+        return failure();
+      }
+      APInt mask = APInt::getLowBitsSet(assignmentWidth, *width)
+                       .shl(value.getZExtValue());
+      for (auto [index, property] : llvm::enumerate(planned))
+        if (property.isRandC && !(mask & propertyMasks[index]).isZero()) {
+          emitError(getSemanticLocation(expression))
+              << "solve before cannot order randc values";
+          return failure();
+        }
+      return mask;
+    }
+    auto indexAttr = sim::get<sim::metadata::RandomVariable>(expression);
+    if (!indexAttr || indexAttr.getValue().isNegative() ||
+        indexAttr.getValue().getActiveBits() > 64 ||
+        indexAttr.getValue().getZExtValue() >= planned.size()) {
+      emitError(getSemanticLocation(expression))
+          << "solve before currently requires direct rand properties";
+      return failure();
+    }
+    unsigned index = indexAttr.getValue().getZExtValue();
+    if (planned[index].isRandC) {
+      emitError(getSemanticLocation(expression))
+          << "solve before cannot order randc values";
+      return failure();
+    }
+    return propertyMasks[index];
+  };
+  priorityContexts = SmallVector<PriorityContext>{{0, nullptr, true}};
+  for (auto [index, root] : llvm::enumerate(children)) {
+    if (isReceiverChild(index))
+      continue;
+    uint32_t solveConstraintBlock = TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1;
+    if (auto block = sim::get<sim::metadata::RandomConstraintBlock>(root)) {
+      APInt value = block.getValue();
+      if (value.isNegative() || value.getActiveBits() > 64 ||
+          value.getZExtValue() >= constraintCount) {
+        emitError(getSemanticLocation(root))
+            << "random constraint block index is malformed";
+        return failure();
+      }
+      solveConstraintBlock = static_cast<uint32_t>(value.getZExtValue());
+    }
+    SmallVector<Operation *> sources;
+    root->walk([&](Operation *node) {
+      if (isa<semantic::SVExpressionConstraintOp,
+              semantic::SVUniquenessConstraintOp,
+              semantic::SVDisableSoftConstraintOp>(node))
+        sources.push_back(node);
+    });
+    SmallVector<unsigned> contextMap{0};
+    if (auto contexts = sim::get<sim::metadata::RandomPriorityContexts>(root)) {
+      llvm::DenseMap<uint64_t, std::pair<Operation *, unsigned>> conditions;
+      llvm::DenseMap<uint64_t, std::pair<int64_t, int64_t>> selectionBounds;
+      root->walk([&](Operation *expression) {
+        auto id = sim::get<sim::metadata::RandomPriorityCondition>(expression);
+        if (!id || id.getValue().isNegative() ||
+            id.getValue().getActiveBits() > 64)
+          return;
+        auto parts = getChildren(expression);
+        if (isa<semantic::SVConditionalExpressionOp>(expression) &&
+            parts.size() == 3)
+          // Retained actual evaluation inputs precede expanded copies.
+          conditions.try_emplace(id.getValue().getZExtValue(), parts.front(),
+                                 0);
+        else if (auto binary =
+                     dyn_cast<semantic::SVBinaryExpressionOp>(expression);
+                 binary && parts.size() == 2 &&
+                 (binary.getOperatorKind() ==
+                      semantic::SVBinaryOperator::LogicalAnd ||
+                  binary.getOperatorKind() ==
+                      semantic::SVBinaryOperator::LogicalOr))
+          conditions.try_emplace(id.getValue().getZExtValue(), expression, 1);
+        else if (auto window = getRandomSelectionWindow(expression)) {
+          auto indexType = getNormalizedSemanticType(parts[1]);
+          if (succeeded(indexType) && sim::getPackedWidth(*indexType)) {
+            conditions.try_emplace(id.getValue().getZExtValue(), parts[1], 2);
+            selectionBounds.try_emplace(id.getValue().getZExtValue(),
+                                        window->first, window->last);
+          }
+        }
+      });
+      for (Attribute attribute : contexts) {
+        auto record = dyn_cast<DictionaryAttr>(attribute);
+        auto parent =
+            record ? record.getAs<IntegerAttr>("parent") : IntegerAttr{};
+        auto condition =
+            record ? record.getAs<IntegerAttr>("condition") : IntegerAttr{};
+        auto positive =
+            record ? record.getAs<BoolAttr>("positive") : BoolAttr{};
+        auto kind = record ? record.getAs<IntegerAttr>("kind") : IntegerAttr{};
+        auto selectedIndex =
+            record ? record.getAs<IntegerAttr>("index") : IntegerAttr{};
+        if (!parent || !condition || !positive ||
+            (record.size() != 3 && record.size() != 4 && record.size() != 5) ||
+            (record.size() >= 4 &&
+             (!kind || kind.getValue().isNegative() ||
+              kind.getValue().getActiveBits() > 2 || kind.getInt() > 2)) ||
+            ((kind && kind.getInt() == 2)
+                 ? (record.size() != 5 || !selectedIndex ||
+                    !selectedIndex.getValue().isSignedIntN(64) ||
+                    !positive.getValue())
+                 : record.size() == 5) ||
+            parent.getValue().isNegative() ||
+            parent.getValue().getActiveBits() > 64 ||
+            parent.getValue().getZExtValue() >= contextMap.size() ||
+            condition.getValue().isNegative() ||
+            condition.getValue().getActiveBits() > 64 ||
+            !conditions.contains(condition.getValue().getZExtValue())) {
+          emitError(getSemanticLocation(root))
+              << "constraint function branch context metadata is malformed";
+          return failure();
+        }
+        auto selected = conditions.lookup(condition.getValue().getZExtValue());
+        if (selected.second != (kind ? kind.getInt() : 0)) {
+          emitError(getSemanticLocation(root))
+              << "constraint function branch context kind is inconsistent";
+          return failure();
+        }
+        if (selectedIndex) {
+          auto bounds =
+              selectionBounds.lookup(condition.getValue().getZExtValue());
+          if (selectedIndex.getInt() < bounds.first ||
+              selectedIndex.getInt() > bounds.second) {
+            emitError(getSemanticLocation(root))
+                << "constraint function selected index context is out of range";
+            return failure();
+          }
+        }
+        contextMap.push_back(priorityContexts.size());
+        priorityContexts.push_back(
+            {contextMap[parent.getValue().getZExtValue()], selected.first,
+             positive.getValue(),
+             selectedIndex ? std::optional(selectedIndex.getInt())
+                           : std::nullopt});
+      }
+    }
+    for (Operation *source : sources)
+      if (auto paths = sim::get<sim::metadata::RandomPriorityPaths>(source)) {
+        auto &decoded = priorityPaths[source];
+        for (Attribute attribute : paths) {
+          auto record = dyn_cast<DictionaryAttr>(attribute);
+          auto mask =
+              record ? record.getAs<IntegerAttr>("mask") : IntegerAttr{};
+          auto argument =
+              record ? record.getAs<BoolAttr>("argument") : BoolAttr{};
+          auto context =
+              record ? record.getAs<IntegerAttr>("context") : IntegerAttr{};
+          auto local = record ? record.getAs<BoolAttr>("local") : BoolAttr{};
+          auto call =
+              record ? record.getAs<IntegerAttr>("call") : IntegerAttr{};
+          if (!mask || !argument || !context ||
+              (record.size() != 3 && record.size() != 4 &&
+               record.size() != 5) ||
+              (record.size() >= 4 && !local) ||
+              (record.size() == 5 &&
+               (!call || !argument.getValue() || call.getValue().isNegative() ||
+                call.getValue().getActiveBits() > 32 || call.getInt() == 0)) ||
+              (record.size() != 5 && call) ||
+              mask.getValue().getActiveBits() > assignmentWidth ||
+              !(mask.getValue().zextOrTrunc(assignmentWidth) &
+                ~randomAssignmentMask)
+                   .isZero() ||
+              context.getValue().isNegative() ||
+              context.getValue().getActiveBits() > 64 ||
+              context.getValue().getZExtValue() >= contextMap.size()) {
+            emitError(getSemanticLocation(source))
+                << "constraint function path inventory metadata is malformed";
+            return failure();
+          }
+          decoded.push_back({mask.getValue().zextOrTrunc(assignmentWidth),
+                             argument.getValue(),
+                             contextMap[context.getValue().getZExtValue()],
+                             local ? local.getValue() : true,
+                             call ? static_cast<unsigned>(call.getInt()) : 0});
+        }
+      }
+    if (Attribute order = sim::get<sim::metadata::RandomFunctionOrder>(root)) {
+      hasSolveBefore = true;
+      hasFunctionPriority = true;
+      SmallVector<Operation *> edgeSources;
+      SmallVector<std::pair<unsigned, unsigned>> edgePaths;
+      SmallVector<uint8_t> edgeProjections;
+      SmallVector<APInt> pairs;
+      if (auto dense = dyn_cast<DenseI64ArrayAttr>(order)) {
+        for (int64_t value : dense.asArrayRef())
+          pairs.emplace_back(assignmentWidth, static_cast<uint64_t>(value));
+      } else if (auto array = dyn_cast<ArrayAttr>(order)) {
+        for (Attribute value : array) {
+          if (auto record = dyn_cast<DictionaryAttr>(value)) {
+            auto before = record.getAs<IntegerAttr>("before");
+            auto after = record.getAs<IntegerAttr>("after");
+            auto source = record.getAs<IntegerAttr>("source");
+            auto projectArguments = record.getAs<BoolAttr>("project_arguments");
+            if (!before || !after || !source ||
+                (record.size() != 3 && record.size() != 5 &&
+                 record.size() != 6) ||
+                (record.size() == 6 &&
+                 (!projectArguments || !projectArguments.getValue())) ||
+                (record.size() != 6 && projectArguments) ||
+                before.getValue().getActiveBits() > assignmentWidth ||
+                after.getValue().getActiveBits() > assignmentWidth ||
+                source.getValue().isNegative() ||
+                source.getValue().getActiveBits() > 64 ||
+                source.getValue().getZExtValue() >= sources.size() ||
+                pairs.size() != edgeSources.size() * 2) {
+              emitError(getSemanticLocation(root))
+                  << "constraint function ordering source metadata is "
+                     "malformed";
+              return failure();
+            }
+            pairs.push_back(before.getValue().zextOrTrunc(assignmentWidth));
+            pairs.push_back(after.getValue().zextOrTrunc(assignmentWidth));
+            Operation *sourceOp = sources[source.getValue().getZExtValue()];
+            edgeSources.push_back(sourceOp);
+            unsigned beforeIndex = UINT_MAX, afterIndex = UINT_MAX;
+            if (record.size() >= 5) {
+              auto beforePath = record.getAs<IntegerAttr>("before_path");
+              auto afterPath = record.getAs<IntegerAttr>("after_path");
+              auto found = priorityPaths.find(sourceOp);
+              if (!beforePath || !afterPath || found == priorityPaths.end() ||
+                  beforePath.getValue().isNegative() ||
+                  afterPath.getValue().isNegative() ||
+                  beforePath.getValue().getActiveBits() > 32 ||
+                  afterPath.getValue().getActiveBits() > 32 ||
+                  beforePath.getValue().getZExtValue() >=
+                      found->second.size() ||
+                  afterPath.getValue().getZExtValue() >= found->second.size()) {
+                emitError(getSemanticLocation(root))
+                    << "constraint function ordering path metadata is "
+                       "malformed";
+                return failure();
+              }
+              beforeIndex = beforePath.getValue().getZExtValue();
+              afterIndex = afterPath.getValue().getZExtValue();
+              const auto &paths = found->second;
+              if (!paths[beforeIndex].argument || paths[afterIndex].argument ||
+                  (projectArguments && paths[beforeIndex].call == 0) ||
+                  paths[beforeIndex].mask != pairs[pairs.size() - 2] ||
+                  paths[afterIndex].mask != pairs.back()) {
+                emitError(getSemanticLocation(root))
+                    << "constraint function ordering path roles are "
+                       "inconsistent";
+                return failure();
+              }
+            }
+            edgePaths.emplace_back(beforeIndex, afterIndex);
+            edgeProjections.push_back(static_cast<bool>(projectArguments));
+            continue;
+          }
+          if (!edgeSources.empty()) {
+            emitError(getSemanticLocation(root))
+                << "constraint function ordering mixes source records and "
+                   "masks";
+            return failure();
+          }
+          auto integer = dyn_cast<IntegerAttr>(value);
+          if (!integer ||
+              integer.getValue().getActiveBits() > assignmentWidth) {
+            emitError(getSemanticLocation(root))
+                << "constraint function ordering metadata is malformed";
+            return failure();
+          }
+          pairs.push_back(integer.getValue().zextOrTrunc(assignmentWidth));
+        }
+      } else {
+        emitError(getSemanticLocation(root))
+            << "constraint function ordering metadata is malformed";
+        return failure();
+      }
+      if (pairs.size() % 2 != 0) {
+        emitError(getSemanticLocation(root))
+            << "constraint function ordering metadata is malformed";
+        return failure();
+      }
+      for (size_t pair = 0; pair != pairs.size(); pair += 2) {
+        APInt beforeMask = pairs[pair];
+        APInt afterMask = pairs[pair + 1];
+        if (beforeMask.isZero() || afterMask.isZero() ||
+            !(beforeMask & ~randomAssignmentMask).isZero() ||
+            !(afterMask & ~randomAssignmentMask).isZero() ||
+            !(beforeMask & afterMask).isZero()) {
+          emitError(getSemanticLocation(root))
+              << "constraint function ordering metadata is out of range";
+          return failure();
+        }
+        hasSolveBefore = true;
+        hasFunctionPriority = true;
+        SolveBeforeEdge edge{beforeMask, afterMask, solveConstraintBlock, true,
+                             edgeSources.empty() ? nullptr
+                                                 : edgeSources[pair / 2]};
+        if (!edgePaths.empty()) {
+          edge.beforePath = edgePaths[pair / 2].first;
+          edge.afterPath = edgePaths[pair / 2].second;
+          edge.projectArguments = edgeProjections[pair / 2];
+        }
+        appendSolveBeforeEdge(edge);
+      }
+    }
+    WalkResult result =
+        root->walk([&](semantic::SVSolveBeforeConstraintOp solve) {
+          hasSolveBefore = true;
+          auto solveCountAttr =
+              solve->getAttrOfType<IntegerAttr>("solve_count");
+          auto afterCountAttr =
+              solve->getAttrOfType<IntegerAttr>("after_count");
+          SmallVector<Operation *> operands = getChildren(solve);
+          if (!solveCountAttr || !afterCountAttr ||
+              solveCountAttr.getValue().isNegative() ||
+              afterCountAttr.getValue().isNegative() ||
+              solveCountAttr.getValue().getActiveBits() > 64 ||
+              afterCountAttr.getValue().getActiveBits() > 64) {
+            emitError(getSemanticLocation(solve))
+                << "solve before has malformed operand counts";
+            return WalkResult::interrupt();
+          }
+          uint64_t solveCount = solveCountAttr.getValue().getZExtValue();
+          uint64_t afterCount = afterCountAttr.getValue().getZExtValue();
+          if (solveCount == 0 || afterCount == 0 ||
+              solveCount > operands.size() ||
+              afterCount != operands.size() - solveCount) {
+            emitError(getSemanticLocation(solve))
+                << "solve before has inconsistent operand counts";
+            return WalkResult::interrupt();
+          }
+          SmallVector<APInt> before;
+          SmallVector<APInt> after;
+          for (auto [operandIndex, operand] : llvm::enumerate(operands)) {
+            FailureOr<APInt> property = randomPropertyMask(operand);
+            if (failed(property))
+              return WalkResult::interrupt();
+            (operandIndex < solveCount ? before : after).push_back(*property);
+          }
+          for (const APInt &lhs : before)
+            for (const APInt &rhs : after) {
+              if (!(lhs & rhs).isZero()) {
+                emitError(getSemanticLocation(solve))
+                    << "solve before cannot order a property before itself";
+                return WalkResult::interrupt();
+              }
+              SolveBeforeEdge edge{lhs, rhs, solveConstraintBlock};
+              appendSolveBeforeEdge(edge);
+            }
+          return WalkResult::advance();
+        });
+    if (result.wasInterrupted())
+      return failure();
+  }
+  // IEEE 1800-2023 18.5.7.1 solves the size of a dynamic array or queue
+  // before the constraints on its elements.
+  for (auto [index, property] : llvm::enumerate(planned))
+    if (property.isContainerElements) {
+      hasSolveBefore = true;
+      appendSolveBeforeEdge({propertyMasks[property.sizePropertyIndex],
+                             propertyMasks[index],
+                             TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1});
+    }
+  // Orders the variables of `orderEdges` into layers, or fails on a cycle.
+  auto computeSolveLayers = [&](ArrayRef<SolveBeforeEdge> orderEdges)
+      -> std::optional<SmallVector<APInt>> {
+    // 18.5.9 defers partially ordered variables to their latest legal layer.
+    // Overlapping selected bit paths cannot be sampled independently: keep
+    // each transitive overlap class together so an edge to one part of a
+    // packed slice cannot move its other bits into an earlier layer.
+    SmallVector<APInt> nodes;
+    llvm::DenseMap<APInt, unsigned> nodeIds;
+    auto addNode = [&](const APInt &mask) {
+      auto [found, inserted] = nodeIds.try_emplace(mask, nodes.size());
+      if (inserted)
+        nodes.push_back(mask);
+      return found->second;
+    };
+    SmallVector<std::pair<unsigned, unsigned>> edges;
+    for (const SolveBeforeEdge &edge : orderEdges) {
+      unsigned before = addNode(edge.beforeMask);
+      unsigned after = addNode(edge.afterMask);
+      edges.emplace_back(before, after);
+    }
+
+    // Connect overlapping views through one owner per bit. A breadth-first
+    // traversal then finds complete overlap classes without pairwise mask
+    // comparisons or repeated merging. Work is linear in the lowered masks.
+    SmallVector<unsigned> bitOwners(totalWidth, UINT_MAX);
+    SmallVector<SmallVector<unsigned>> overlaps(nodes.size());
+    for (auto [id, mask] : llvm::enumerate(nodes)) {
+      for (unsigned word = 0; word != mask.getNumWords(); ++word) {
+        uint64_t bits = mask.getRawData()[word];
+        while (bits != 0) {
+          unsigned bit = word * 64 + llvm::countr_zero(bits);
+          unsigned &owner = bitOwners[bit];
+          if (owner == UINT_MAX)
+            owner = id;
+          else {
+            overlaps[id].push_back(owner);
+            overlaps[owner].push_back(id);
+          }
+          bits &= bits - 1;
+        }
+      }
+    }
+    SmallVector<unsigned> components(nodes.size(), UINT_MAX);
+    SmallVector<APInt> componentMasks;
+    SmallVector<unsigned> worklist;
+    for (unsigned node = 0; node != nodes.size(); ++node) {
+      if (components[node] != UINT_MAX)
+        continue;
+      unsigned component = componentMasks.size();
+      componentMasks.emplace_back(assignmentWidth, 0);
+      components[node] = component;
+      worklist.clear();
+      worklist.push_back(node);
+      for (size_t cursor = 0; cursor != worklist.size(); ++cursor) {
+        unsigned member = worklist[cursor];
+        componentMasks[component] |= nodes[member];
+        for (unsigned adjacent : overlaps[member]) {
+          if (components[adjacent] != UINT_MAX)
+            continue;
+          components[adjacent] = component;
+          worklist.push_back(adjacent);
+        }
+      }
+    }
+
+    SmallVector<SmallVector<unsigned>> predecessors(componentMasks.size());
+    SmallVector<unsigned> successors(componentMasks.size(), 0);
+    SmallVector<unsigned> distance(componentMasks.size(), 0);
+    for (auto [before, after] : edges) {
+      predecessors[components[after]].push_back(components[before]);
+      ++successors[components[before]];
+    }
+    // Peel sinks first so partially ordered fields are deferred to their
+    // latest legal layer. Each edge is visited once, including parallel edges
+    // from distinct constraint blocks and function-priority records.
+    worklist.clear();
+    for (unsigned component = 0; component != componentMasks.size();
+         ++component)
+      if (successors[component] == 0)
+        worklist.push_back(component);
+    unsigned maxDistance = 0;
+    for (size_t cursor = 0; cursor != worklist.size(); ++cursor) {
+      unsigned component = worklist[cursor];
+      for (unsigned predecessor : predecessors[component]) {
+        distance[predecessor] =
+            std::max(distance[predecessor], distance[component] + 1);
+        maxDistance = std::max(maxDistance, distance[predecessor]);
+        if (--successors[predecessor] == 0)
+          worklist.push_back(predecessor);
+      }
+    }
+    if (worklist.size() != componentMasks.size())
+      return std::nullopt;
+    SmallVector<APInt> layers;
+    if (!componentMasks.empty()) {
+      layers.assign(maxDistance + 1, APInt::getZero(assignmentWidth));
+      for (unsigned component = 0; component != componentMasks.size();
+           ++component)
+        layers[maxDistance - distance[component]] |= componentMasks[component];
+    }
+    // Unspecified fields join the final ordered group.
+    if (!layers.empty()) {
+      APInt orderedMask = APInt::getZero(assignmentWidth);
+      for (const APInt &layer : layers)
+        orderedMask |= layer;
+      layers.back() |= randomAssignmentMask & ~orderedMask;
+    }
+    return layers;
+  };
+  if (hasSolveBefore) {
+    std::optional<SmallVector<APInt>> layers =
+        computeSolveLayers(solveBeforeEdges);
+    if (!layers) {
+      // Classify source atoms in one traversal, only for cyclic graphs.
+      // An unrelated guarded call cannot defer an unguarded implicit cycle.
+      llvm::SmallPtrSet<Operation *, 16> guardedSources;
+      if (hasFunctionPriority)
+        for (Operation *root : children) {
+          llvm::DenseMap<Operation *, bool> guarded;
+          root->walk<WalkOrder::PreOrder>([&](Operation *node) {
+            Operation *parent = node->getParentOp();
+            bool inGuard = node != root && guarded.lookup(parent);
+            if (node != root &&
+                isa<semantic::SVConditionalConstraintOp,
+                    semantic::SVImplicationConstraintOp>(parent)) {
+              auto parts = getChildren(parent);
+              inGuard |= !parts.empty() && node != parts.front();
+            }
+            guarded[node] = inGuard;
+            if (inGuard && isa<semantic::SVExpressionConstraintOp,
+                               semantic::SVUniquenessConstraintOp,
+                               semantic::SVDisableSoftConstraintOp>(node))
+              guardedSources.insert(node);
+          });
+        }
+      // IEEE 1800-2023 18.9: randomize() considers only active constraint
+      // blocks, so a cycle is an error only when every edge on it is active.
+      // Guarded function calls also lose their implicit edges when their
+      // constraints are eliminated (18.5.12), even within one block. Defer
+      // those edges to the runtime's captured input inventories. Explicit
+      // cycles within a block, or among permanently enabled blocks and inline
+      // constraints, remain errors here.
+      auto fixedModesAttr =
+          sim::get<sim::metadata::RandomFixedConstraintModes>(op);
+      uint64_t fixedModes =
+          fixedModesAttr ? fixedModesAttr.getValue().getZExtValue() : 0;
+      SmallVector<SolveBeforeEdge> alwaysActiveEdges;
+      llvm::MapVector<uint32_t, SmallVector<SolveBeforeEdge>> blockEdges;
+      for (const SolveBeforeEdge &edge : solveBeforeEdges) {
+        if (edge.functionPriority &&
+            (guardedSources.contains(edge.source) || hasConditionalPaths(edge)))
+          continue;
+        if (edge.constraintBlock == TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1 ||
+            ((fixedModes >> edge.constraintBlock) & 1) != 0)
+          alwaysActiveEdges.push_back(edge);
+        else
+          blockEdges[edge.constraintBlock].push_back(edge);
+      }
+      layers = computeSolveLayers(alwaysActiveEdges);
+      if (!layers || llvm::any_of(blockEdges, [&](const auto &entry) {
+            return !computeSolveLayers(entry.second);
+          })) {
+        emitError(location) << "solve before ordering contains a cycle";
+        return failure();
+      }
+      modeDependentSolveCycle = true;
+    }
+    solveBeforeLayerMasks = std::move(*layers);
+  }
+#ifndef TALOS_ENABLE_Z3
+  if (hasFunctionPriority) {
+    emitError(location) << "constraint function priority subdivision requires "
+                           "compiler Z3 sampling plans";
+    return failure();
+  }
+#endif
+  if (hasFunctionPriority && hasRandC) {
+    emitError(location)
+        << "constraint function priorities with randc require staged cyclic "
+           "histories";
+    return failure();
+  }
+  if (hasFunctionPriority && !aliasEqualities.empty()) {
+    emitError(location)
+        << "constraint function priorities over aliased rand objects require "
+           "identity-aware priority stages";
+    return failure();
+  }
+  if (hasRuntimeForeachConstraint && hasSolveBefore) {
+    emitError(location)
+        << "foreach constraints combined with solve before require dynamic "
+           "ordered residual solving";
+    return failure();
+  }
+
+  for (Operation *root : children)
+    root->walk([&](semantic::SVCallExpressionOp call) {
+      auto inputs = sim::get<sim::metadata::RandomGuardInputs>(call);
+      hasNativeFunctionStages |=
+          sim::has<sim::metadata::RandomNativeFunction>(call) && inputs &&
+          !inputs.getValue().isZero();
+    });
+  return success();
 }
 
 FailureOr<SmallVector<Value>>
@@ -5562,6 +8522,23 @@ LogicalResult RandomizeLowering::emitProgramConstraint(Operation *constraint,
   return failure();
 }
 
+void RandomizeLowering::initializeProgram() {
+  hasRealProgram = hasRealProperties;
+  activeProgramConstraintBlock = TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1;
+
+  // Compiler Z3 receives canonical value bits and independent unknown planes.
+  // The target samples Boolean plans; it never reconstructs SV arithmetic.
+  for (const Property &property : planned)
+    arithmeticPropertyWidths.push_back(property.width);
+  arithmetic.emplace(
+      builder.getContext(),
+      [this](Operation *expression) { return expressionWidth(expression); },
+      [this](Operation *expression) { return dependsOnCandidate(expression); },
+      [this](Operation *expression) { return arithmeticBinding(expression); },
+      /*frozenVariables=*/!scopeRandomize);
+  arithmeticGraph = &*arithmetic;
+}
+
 APInt RandomizeLowering::sourceReferences(Operation *source) {
   if (auto found = referenceInventories.find(source);
       found != referenceInventories.end())
@@ -6023,4517 +9000,7 @@ FailureOr<Value> RandomizeLowering::liveArgumentInputs(Operation *source) {
   return mask;
 }
 
-unsigned RandomizeLowering::buildSolveBeforeTable(ArrayRef<APInt> rows,
-                                                  unsigned layer) {
-  unsigned node = solveBeforeTableNodes.size();
-  solveBeforeTableNodes.emplace_back();
-  if (layer == solveBeforeLayerMasks.size()) {
-    solveBeforeTableNodes[node].assignments.append(rows.begin(), rows.end());
-    return node;
-  }
-  SmallVector<std::pair<APInt, SmallVector<APInt>>> groups;
-  for (const APInt &row : rows) {
-    APInt key = row & solveBeforeLayerMasks[layer];
-    auto group = llvm::find_if(
-        groups, [&](const auto &entry) { return entry.first == key; });
-    if (group == groups.end()) {
-      groups.emplace_back(key, SmallVector<APInt>{});
-      group = std::prev(groups.end());
-    }
-    group->second.push_back(row);
-  }
-  llvm::sort(groups, [](const auto &lhs, const auto &rhs) {
-    return lhs.first.ult(rhs.first);
-  });
-  SmallVector<unsigned> children;
-  for (const auto &group : groups)
-    children.push_back(buildSolveBeforeTable(group.second, layer + 1));
-  solveBeforeTableNodes[node].children = std::move(children);
-  return node;
-}
-
-uint32_t RandomizeLowering::canonicalProposalField(uint32_t offset,
-                                                   unsigned width) {
-  auto alias = llvm::find_if(proposalAliases, [&](const ProposalAlias &item) {
-    return item.targetOffset == offset && item.width == width;
-  });
-  return alias == proposalAliases.end() ? offset : alias->sourceOffset;
-}
-
-bool RandomizeLowering::isDefinitionUnary(uint8_t opcode) {
-  return (opcode >= TALOS_RT_RANDOM_CAST_V1 &&
-          opcode <= TALOS_RT_RANDOM_LOGICAL_NOT_V1) ||
-         opcode == TALOS_RT_RANDOM_COUNT_ONES_V1 ||
-         opcode == TALOS_RT_RANDOM_CLOG2_V1;
-}
-
-bool RandomizeLowering::isDefinitionBinary(uint8_t opcode) {
-  return (opcode >= TALOS_RT_RANDOM_ADD_V1 &&
-          opcode <= TALOS_RT_RANDOM_LOGICAL_EQUIV_V1) ||
-         (opcode >= TALOS_RT_RANDOM_DIV_V1 &&
-          opcode <= TALOS_RT_RANDOM_POWER_V1);
-}
-
-Value RandomizeLowering::selectAssignmentTable(ArrayRef<APInt> assignments,
-                                               Value index) {
-  Value assignment = constantAssignment(assignments.front());
-  for (auto [tableIndex, tableAssignment] :
-       llvm::enumerate(llvm::drop_begin(assignments))) {
-    Value selected =
-        arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                              index, constantLike(index, tableIndex + 1));
-    assignment = arith::SelectOp::create(builder, location, selected,
-                                         constantAssignment(tableAssignment),
-                                         assignment);
-  }
-  return assignment;
-}
-
-FailureOr<Value>
-RandomizeLowering::materializeProposal(Value rawAssignment,
-                                       ArrayRef<Value> sampledDomainIndices) {
-  size_t sampledDomainIndex = 0;
-  if (sampledSolveBeforeAssignment)
-    return sampledSolveBeforeAssignment;
-  if (!proposalAssignments.empty()) {
-    if (proposalAssignments.size() == 1)
-      return constantAssignment(proposalAssignments.front());
-    Value index =
-        powerOfTwoAssignmentTable
-            ? arith::AndIOp::create(
-                  builder, location, rawAssignment,
-                  constantAssignment64(proposalAssignments.size() - 1))
-                  .getResult()
-            : arith::RemUIOp::create(
-                  builder, location, rawAssignment,
-                  constantAssignment64(proposalAssignments.size()))
-                  .getResult();
-    return selectAssignmentTable(proposalAssignments, index);
-  }
-  Value assignment = rawAssignment;
-  if (sampledComponentAssignment)
-    assignment = arith::OrIOp::create(
-        builder, location,
-        arith::AndIOp::create(builder, location, assignment,
-                              constantAssignment(~proposalAssignmentTableMask)),
-        sampledComponentAssignment);
-  for (const ProposalDomain &domain : proposalDomains) {
-    Value fieldBits;
-    if (domain.powerOfTwo) {
-      fieldBits = rawAssignment;
-      if (domain.offset != 0)
-        fieldBits = arith::ShRUIOp::create(builder, location, fieldBits,
-                                           constantAssignment64(domain.offset));
-      fieldBits =
-          arith::AndIOp::create(builder, location, fieldBits,
-                                constantAssignment64(domain.cardinality - 1));
-    } else {
-      fieldBits = sampledDomainIndices[sampledDomainIndex++];
-    }
-    if (domain.lower != 0)
-      fieldBits = arith::AddIOp::create(builder, location, fieldBits,
-                                        constantLike(fieldBits, domain.lower));
-    if (domain.isSigned)
-      fieldBits = arith::XOrIOp::create(
-          builder, location, fieldBits,
-          constantLike(fieldBits, uint64_t{1} << (domain.width - 1)));
-    if (fieldBits.getType() != assignmentType)
-      fieldBits =
-          arith::ExtUIOp::create(builder, location, assignmentType, fieldBits);
-    if (domain.offset != 0)
-      fieldBits = arith::ShLIOp::create(builder, location, fieldBits,
-                                        constantAssignment64(domain.offset));
-    APInt fieldMask =
-        APInt::getLowBitsSet(assignmentWidth, domain.width).shl(domain.offset);
-    assignment = arith::OrIOp::create(
-        builder, location,
-        arith::AndIOp::create(builder, location, assignment,
-                              constantAssignment(~fieldMask)),
-        fieldBits);
-  }
-  for (const ProposalFiniteDomain &domain : proposalFiniteDomains) {
-    Value fieldIndex = sampledDomainIndices[sampledDomainIndex++];
-    Value fieldBits =
-        materializePropertyDomainIndex(*domain.property, fieldIndex);
-    if (fieldBits.getType() != assignmentType)
-      fieldBits =
-          arith::ExtUIOp::create(builder, location, assignmentType, fieldBits);
-    if (domain.offset != 0)
-      fieldBits = arith::ShLIOp::create(builder, location, fieldBits,
-                                        constantAssignment64(domain.offset));
-    APInt fieldMask =
-        APInt::getLowBitsSet(assignmentWidth, domain.property->width)
-            .shl(domain.offset);
-    assignment = arith::OrIOp::create(
-        builder, location,
-        arith::AndIOp::create(builder, location, assignment,
-                              constantAssignment(~fieldMask)),
-        fieldBits);
-  }
-  for (const ProposalCaptureDomain &bound : proposalCaptureDomains) {
-    Value fieldBits = sampledDomainIndices[sampledDomainIndex++];
-    fieldBits =
-        arith::AddIOp::create(builder, location, fieldBits, bound.lower);
-    if (bound.isSigned)
-      fieldBits =
-          arith::XOrIOp::create(builder, location, fieldBits,
-                                constant64(uint64_t{1} << (bound.width - 1)));
-    if (fieldBits.getType() != assignmentType)
-      fieldBits =
-          arith::ExtUIOp::create(builder, location, assignmentType, fieldBits);
-    if (bound.offset != 0)
-      fieldBits = arith::ShLIOp::create(builder, location, fieldBits,
-                                        constantAssignment64(bound.offset));
-    APInt fieldMask =
-        APInt::getLowBitsSet(assignmentWidth, bound.width).shl(bound.offset);
-    assignment = arith::OrIOp::create(
-        builder, location,
-        arith::AndIOp::create(builder, location, assignment,
-                              constantAssignment(~fieldMask)),
-        fieldBits);
-  }
-  assert(sampledDomainIndex == sampledDomainIndices.size() &&
-         "proposal domain sample count must match the materialized domains");
-  struct DefinitionValue {
-    Value bits;
-    unsigned width;
-  };
-  auto maskDefinitionValue = [&](Value bits, unsigned width) {
-    if (assignmentWidth <= 64) {
-      if (width == 64)
-        return bits;
-      return arith::AndIOp::create(builder, location, bits,
-                                   constant64((uint64_t{1} << width) - 1))
-          .getResult();
-    }
-    auto inputType = cast<IntegerType>(bits.getType());
-    if (inputType.getWidth() == width)
-      return bits;
-    auto outputType = IntegerType::get(function.getContext(), width);
-    if (inputType.getWidth() > width)
-      return arith::TruncIOp::create(builder, location, outputType, bits)
-          .getResult();
-    return arith::ExtUIOp::create(builder, location, outputType, bits)
-        .getResult();
-  };
-  auto resizeDefinitionValue = [&](DefinitionValue input, unsigned width,
-                                   bool signExtend) {
-    if (assignmentWidth <= 64) {
-      Value bits = input.bits;
-      if (input.width < width && signExtend) {
-        unsigned shift = 64 - input.width;
-        bits =
-            arith::ShLIOp::create(builder, location, bits, constant64(shift));
-        bits =
-            arith::ShRSIOp::create(builder, location, bits, constant64(shift));
-      }
-      return maskDefinitionValue(bits, width);
-    }
-    if (input.width == width)
-      return input.bits;
-    auto outputType = IntegerType::get(function.getContext(), width);
-    if (input.width > width)
-      return arith::TruncIOp::create(builder, location, outputType, input.bits)
-          .getResult();
-    if (signExtend)
-      return arith::ExtSIOp::create(builder, location, outputType, input.bits)
-          .getResult();
-    return arith::ExtUIOp::create(builder, location, outputType, input.bits)
-        .getResult();
-  };
-  auto definitionTruth = [&](Value bits) {
-    return arith::CmpIOp::create(
-               builder, location, arith::CmpIPredicate::ne, bits,
-               assignmentWidth <= 64 ? constant64(0) : constantLike(bits, 0))
-        .getResult();
-  };
-  auto definitionBooleanBits = [&](Value condition) {
-    if (assignmentWidth <= 64)
-      return arith::ExtUIOp::create(builder, location, i64, condition)
-          .getResult();
-    return condition;
-  };
-  auto definitionConstant = [&](unsigned width, const APInt &value) {
-    if (assignmentWidth <= 64)
-      return constant64(value.zextOrTrunc(64).getZExtValue());
-    auto type = IntegerType::get(function.getContext(), width);
-    return arith::ConstantOp::create(
-               builder, location, type,
-               builder.getIntegerAttr(type, value.zextOrTrunc(width)))
-        .getResult();
-  };
-  for (const ProposalDefinition &definition : proposalDefinitions) {
-    SmallVector<DefinitionValue> stack;
-    for (const EncodedInstruction &encoded :
-         llvm::ArrayRef(programInstructions)
-             .slice(definition.expressionBegin,
-                    definition.expressionEnd - definition.expressionBegin)) {
-      bool signedOperation =
-          (encoded.flags & TALOS_RT_RANDOM_INSTRUCTION_SIGNED) != 0;
-      if (encoded.opcode == TALOS_RT_RANDOM_PUSH_VARIABLE_V1) {
-        uint32_t sourceOffset =
-            canonicalProposalField(encoded.operand, encoded.width);
-        Value bits = assignment;
-        if (sourceOffset != 0)
-          bits = arith::ShRUIOp::create(builder, location, bits,
-                                        constantAssignment64(sourceOffset));
-        stack.push_back(
-            {maskDefinitionValue(bits, encoded.width), encoded.width});
-        continue;
-      }
-      if (encoded.opcode == TALOS_RT_RANDOM_PUSH_CAPTURE_V1) {
-        stack.push_back({maskDefinitionValue(programCaptures[encoded.operand],
-                                             encoded.width),
-                         encoded.width});
-        continue;
-      }
-      if (encoded.opcode == TALOS_RT_RANDOM_PUSH_LITERAL_V1) {
-        APInt literal =
-            encoded.literal.value_or(APInt(encoded.width, encoded.immediate));
-        stack.push_back(
-            {definitionConstant(encoded.width, literal), encoded.width});
-        continue;
-      }
-      if (encoded.opcode == TALOS_RT_RANDOM_SELECT_V1) {
-        if (stack.size() < 3)
-          return failure();
-        DefinitionValue falseValue = stack.pop_back_val();
-        DefinitionValue trueValue = stack.pop_back_val();
-        DefinitionValue condition = stack.pop_back_val();
-        Value bits = arith::SelectOp::create(
-            builder, location, definitionTruth(condition.bits),
-            resizeDefinitionValue(trueValue, encoded.width, signedOperation),
-            resizeDefinitionValue(falseValue, encoded.width, signedOperation));
-        stack.push_back(
-            {maskDefinitionValue(bits, encoded.width), encoded.width});
-        continue;
-      }
-      if (isDefinitionUnary(encoded.opcode)) {
-        if (stack.empty())
-          return failure();
-        DefinitionValue input = stack.pop_back_val();
-        Value bits = input.bits;
-        if (encoded.opcode <= TALOS_RT_RANDOM_BIT_NOT_V1)
-          bits = resizeDefinitionValue(input, encoded.width, signedOperation);
-        if (encoded.opcode == TALOS_RT_RANDOM_NEG_V1)
-          bits = arith::SubIOp::create(builder, location, constantLike(bits, 0),
-                                       bits);
-        else if (encoded.opcode == TALOS_RT_RANDOM_BIT_NOT_V1)
-          bits = arith::XOrIOp::create(
-              builder, location, bits,
-              definitionConstant(encoded.width,
-                                 APInt::getAllOnes(encoded.width)));
-        else if (encoded.opcode == TALOS_RT_RANDOM_REDUCE_AND_V1 ||
-                 encoded.opcode == TALOS_RT_RANDOM_REDUCE_NAND_V1) {
-          Value allOnes =
-              definitionConstant(input.width, APInt::getAllOnes(input.width));
-          arith::CmpIPredicate predicate =
-              encoded.opcode == TALOS_RT_RANDOM_REDUCE_AND_V1
-                  ? arith::CmpIPredicate::eq
-                  : arith::CmpIPredicate::ne;
-          bits = definitionBooleanBits(arith::CmpIOp::create(
-              builder, location, predicate, input.bits, allOnes));
-        } else if (encoded.opcode == TALOS_RT_RANDOM_REDUCE_OR_V1) {
-          bits = definitionBooleanBits(definitionTruth(input.bits));
-        } else if (encoded.opcode == TALOS_RT_RANDOM_REDUCE_XOR_V1 ||
-                   encoded.opcode == TALOS_RT_RANDOM_REDUCE_XNOR_V1) {
-          bits = assignmentWidth <= 64
-                     ? constant64(0)
-                     : arith::ConstantOp::create(builder, location,
-                                                 builder.getI1Type(),
-                                                 builder.getBoolAttr(false))
-                           .getResult();
-          for (unsigned bit = 0; bit != input.width; ++bit) {
-            Value current = input.bits;
-            if (bit != 0)
-              current = arith::ShRUIOp::create(builder, location, current,
-                                               constantLike(current, bit));
-            current = arith::AndIOp::create(builder, location, current,
-                                            constantLike(current, 1));
-            // IEEE 1800-2017 11.4.9: each step applies the operator between
-            // the one-bit result of the prior step and the next bit of the
-            // operand. The accumulator is a value of this program, which
-            // holds every value in an i64 below 65 bits, so the folded bit
-            // joins it in that representation rather than as a bare i1.
-            bits = arith::XOrIOp::create(
-                builder, location, bits,
-                definitionBooleanBits(definitionTruth(current)));
-          }
-          if (encoded.opcode == TALOS_RT_RANDOM_REDUCE_XNOR_V1)
-            bits = arith::XOrIOp::create(
-                builder, location, bits,
-                assignmentWidth <= 64
-                    ? constant64(1)
-                    : arith::ConstantOp::create(builder, location,
-                                                builder.getI1Type(),
-                                                builder.getBoolAttr(true))
-                          .getResult());
-        } else if (encoded.opcode == TALOS_RT_RANDOM_COUNT_ONES_V1 ||
-                   encoded.opcode == TALOS_RT_RANDOM_CLOG2_V1) {
-          // Use the same unsigned bit-vector meaning as the SMT and
-          // residual interpreters. Arithmetic shifts are unnecessary here.
-          bits = definitionConstant(encoded.width, APInt(encoded.width, 0));
-          for (unsigned bit = 0; bit != input.width; ++bit) {
-            Value current = input.bits;
-            if (encoded.opcode == TALOS_RT_RANDOM_COUNT_ONES_V1) {
-              if (bit != 0)
-                current = arith::ShRUIOp::create(builder, location, current,
-                                                 constantLike(current, bit));
-              current = arith::AndIOp::create(builder, location, current,
-                                              constantLike(current, 1));
-              bits = arith::AddIOp::create(
-                  builder, location, bits,
-                  resizeDefinitionValue({maskDefinitionValue(current, 1), 1},
-                                        encoded.width, false));
-            } else {
-              Value threshold = definitionConstant(
-                  input.width, APInt::getOneBitSet(input.width, bit));
-              Value above = arith::CmpIOp::create(builder, location,
-                                                  arith::CmpIPredicate::ugt,
-                                                  current, threshold);
-              bits = arith::SelectOp::create(
-                  builder, location, above,
-                  definitionConstant(encoded.width,
-                                     APInt(encoded.width, bit + 1)),
-                  bits);
-            }
-          }
-        } else if (encoded.opcode == TALOS_RT_RANDOM_REDUCE_NOR_V1 ||
-                   encoded.opcode == TALOS_RT_RANDOM_LOGICAL_NOT_V1) {
-          bits = definitionBooleanBits(
-              arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                    input.bits, constantLike(input.bits, 0)));
-        }
-        stack.push_back(
-            {maskDefinitionValue(bits, encoded.width), encoded.width});
-        continue;
-      }
-      if (!isDefinitionBinary(encoded.opcode) || stack.size() < 2)
-        return failure();
-      DefinitionValue rhs = stack.pop_back_val();
-      DefinitionValue lhs = stack.pop_back_val();
-      if (encoded.opcode == TALOS_RT_RANDOM_SHIFT_LEFT_V1 ||
-          encoded.opcode == TALOS_RT_RANDOM_SHIFT_RIGHT_V1 ||
-          encoded.opcode == TALOS_RT_RANDOM_SHIFT_RIGHT_ARITH_V1) {
-        bool arithmeticRight =
-            encoded.opcode == TALOS_RT_RANDOM_SHIFT_RIGHT_ARITH_V1;
-        unsigned operationWidth = std::max(encoded.width, rhs.width);
-        Value left =
-            resizeDefinitionValue(lhs, operationWidth, arithmeticRight);
-        Value right =
-            resizeDefinitionValue(rhs, operationWidth, /*signExtend=*/false);
-        Value oversized =
-            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::uge,
-                                  right, constantLike(right, encoded.width));
-        Value safeAmount = arith::SelectOp::create(
-            builder, location, oversized, constantLike(right, 0), right);
-        Value shifted;
-        if (encoded.opcode == TALOS_RT_RANDOM_SHIFT_LEFT_V1)
-          shifted = arith::ShLIOp::create(builder, location, left, safeAmount);
-        else if (arithmeticRight)
-          shifted = arith::ShRSIOp::create(builder, location, left, safeAmount);
-        else
-          shifted = arith::ShRUIOp::create(builder, location, left, safeAmount);
-        Value oversizedResult = constantLike(left, 0);
-        if (arithmeticRight) {
-          Value negative = arith::CmpIOp::create(builder, location,
-                                                 arith::CmpIPredicate::slt,
-                                                 left, constantLike(left, 0));
-          oversizedResult = arith::SelectOp::create(
-              builder, location, negative,
-              definitionConstant(operationWidth,
-                                 APInt::getAllOnes(operationWidth)),
-              constantLike(left, 0));
-        }
-        Value bits = arith::SelectOp::create(builder, location, oversized,
-                                             oversizedResult, shifted);
-        stack.push_back(
-            {maskDefinitionValue(bits, encoded.width), encoded.width});
-        continue;
-      }
-      if (encoded.opcode == TALOS_RT_RANDOM_POWER_V1) {
-        Value base = resizeDefinitionValue(lhs, encoded.width, signedOperation);
-        Value bits = definitionConstant(encoded.width, APInt(encoded.width, 1));
-        for (unsigned bit = 0; bit != rhs.width; ++bit) {
-          Value exponentBit = rhs.bits;
-          if (bit != 0)
-            exponentBit = arith::ShRUIOp::create(
-                builder, location, exponentBit, constantLike(exponentBit, bit));
-          exponentBit = arith::AndIOp::create(builder, location, exponentBit,
-                                              constantLike(exponentBit, 1));
-          Value multiplied =
-              arith::MulIOp::create(builder, location, bits, base);
-          multiplied = maskDefinitionValue(multiplied, encoded.width);
-          bits = arith::SelectOp::create(builder, location,
-                                         definitionTruth(exponentBit),
-                                         multiplied, bits);
-          if (bit + 1 != rhs.width)
-            base = maskDefinitionValue(
-                arith::MulIOp::create(builder, location, base, base),
-                encoded.width);
-        }
-        stack.push_back(
-            {maskDefinitionValue(bits, encoded.width), encoded.width});
-        continue;
-      }
-      bool logical = encoded.opcode >= TALOS_RT_RANDOM_LOGICAL_AND_V1 &&
-                     encoded.opcode <= TALOS_RT_RANDOM_LOGICAL_EQUIV_V1;
-      unsigned operandWidth = encoded.opcode >= TALOS_RT_RANDOM_EQ_V1 &&
-                                      encoded.opcode <= TALOS_RT_RANDOM_LT_V1
-                                  ? std::max(lhs.width, rhs.width)
-                                  : encoded.width;
-      Value left =
-          logical ? lhs.bits
-                  : resizeDefinitionValue(lhs, operandWidth, signedOperation);
-      Value right =
-          logical ? rhs.bits
-                  : resizeDefinitionValue(rhs, operandWidth, signedOperation);
-      Value bits;
-      switch (encoded.opcode) {
-      case TALOS_RT_RANDOM_ADD_V1:
-        bits = arith::AddIOp::create(builder, location, left, right);
-        break;
-      case TALOS_RT_RANDOM_SUB_V1:
-        bits = arith::SubIOp::create(builder, location, left, right);
-        break;
-      case TALOS_RT_RANDOM_MUL_V1:
-        bits = arith::MulIOp::create(builder, location, left, right);
-        break;
-      case TALOS_RT_RANDOM_DIV_V1:
-      case TALOS_RT_RANDOM_MOD_V1:
-        if (signedOperation) {
-          Value overflow = arith::AndIOp::create(
-              builder, location,
-              arith::CmpIOp::create(
-                  builder, location, arith::CmpIPredicate::eq, left,
-                  definitionConstant(operandWidth,
-                                     APInt::getSignedMinValue(operandWidth))),
-              arith::CmpIOp::create(
-                  builder, location, arith::CmpIPredicate::eq, right,
-                  definitionConstant(operandWidth,
-                                     APInt::getAllOnes(operandWidth))));
-          Value safeRight = arith::SelectOp::create(
-              builder, location, overflow, constantLike(right, 1), right);
-          if (encoded.opcode == TALOS_RT_RANDOM_DIV_V1) {
-            Value quotient =
-                arith::DivSIOp::create(builder, location, left, safeRight);
-            bits = arith::SelectOp::create(builder, location, overflow, left,
-                                           quotient);
-          } else {
-            Value remainder =
-                arith::RemSIOp::create(builder, location, left, safeRight);
-            bits = arith::SelectOp::create(builder, location, overflow,
-                                           constantLike(left, 0), remainder);
-          }
-        } else if (encoded.opcode == TALOS_RT_RANDOM_DIV_V1) {
-          bits = arith::DivUIOp::create(builder, location, left, right);
-        } else {
-          bits = arith::RemUIOp::create(builder, location, left, right);
-        }
-        break;
-      case TALOS_RT_RANDOM_BIT_AND_V1:
-        bits = arith::AndIOp::create(builder, location, left, right);
-        break;
-      case TALOS_RT_RANDOM_BIT_OR_V1:
-        bits = arith::OrIOp::create(builder, location, left, right);
-        break;
-      case TALOS_RT_RANDOM_BIT_XOR_V1:
-        bits = arith::XOrIOp::create(builder, location, left, right);
-        break;
-      case TALOS_RT_RANDOM_BIT_XNOR_V1:
-        bits = arith::XOrIOp::create(builder, location, left, right);
-        bits = arith::XOrIOp::create(
-            builder, location, bits,
-            definitionConstant(encoded.width,
-                               APInt::getAllOnes(encoded.width)));
-        break;
-      case TALOS_RT_RANDOM_EQ_V1:
-      case TALOS_RT_RANDOM_NE_V1:
-      case TALOS_RT_RANDOM_GE_V1:
-      case TALOS_RT_RANDOM_GT_V1:
-      case TALOS_RT_RANDOM_LE_V1:
-      case TALOS_RT_RANDOM_LT_V1: {
-        arith::CmpIPredicate predicate;
-        switch (encoded.opcode) {
-        case TALOS_RT_RANDOM_EQ_V1:
-          predicate = arith::CmpIPredicate::eq;
-          break;
-        case TALOS_RT_RANDOM_NE_V1:
-          predicate = arith::CmpIPredicate::ne;
-          break;
-        case TALOS_RT_RANDOM_GE_V1:
-          predicate = signedOperation ? arith::CmpIPredicate::sge
-                                      : arith::CmpIPredicate::uge;
-          break;
-        case TALOS_RT_RANDOM_GT_V1:
-          predicate = signedOperation ? arith::CmpIPredicate::sgt
-                                      : arith::CmpIPredicate::ugt;
-          break;
-        case TALOS_RT_RANDOM_LE_V1:
-          predicate = signedOperation ? arith::CmpIPredicate::sle
-                                      : arith::CmpIPredicate::ule;
-          break;
-        case TALOS_RT_RANDOM_LT_V1:
-          predicate = signedOperation ? arith::CmpIPredicate::slt
-                                      : arith::CmpIPredicate::ult;
-          break;
-        default:
-          return failure();
-        }
-        bits = definitionBooleanBits(
-            arith::CmpIOp::create(builder, location, predicate, left, right));
-        break;
-      }
-      case TALOS_RT_RANDOM_LOGICAL_AND_V1:
-      case TALOS_RT_RANDOM_LOGICAL_OR_V1:
-      case TALOS_RT_RANDOM_LOGICAL_IMPLIES_V1:
-      case TALOS_RT_RANDOM_LOGICAL_EQUIV_V1: {
-        Value leftTruth = definitionTruth(lhs.bits);
-        Value rightTruth = definitionTruth(rhs.bits);
-        Value predicate;
-        if (encoded.opcode == TALOS_RT_RANDOM_LOGICAL_AND_V1)
-          predicate =
-              arith::AndIOp::create(builder, location, leftTruth, rightTruth);
-        else if (encoded.opcode == TALOS_RT_RANDOM_LOGICAL_OR_V1)
-          predicate =
-              arith::OrIOp::create(builder, location, leftTruth, rightTruth);
-        else if (encoded.opcode == TALOS_RT_RANDOM_LOGICAL_IMPLIES_V1) {
-          Value leftFalse =
-              arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                    lhs.bits, constantLike(lhs.bits, 0));
-          predicate =
-              arith::OrIOp::create(builder, location, leftFalse, rightTruth);
-        } else {
-          predicate =
-              arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                    leftTruth, rightTruth);
-        }
-        bits = definitionBooleanBits(predicate);
-        break;
-      }
-      default:
-        return failure();
-      }
-      stack.push_back(
-          {maskDefinitionValue(bits, encoded.width), encoded.width});
-    }
-    if (stack.size() != 1 || stack.back().width != definition.width)
-      return failure();
-    Value fieldBits = stack.back().bits;
-    if (fieldBits.getType() != assignmentType)
-      fieldBits =
-          arith::ExtUIOp::create(builder, location, assignmentType, fieldBits);
-    if (definition.targetOffset != 0)
-      fieldBits =
-          arith::ShLIOp::create(builder, location, fieldBits,
-                                constantAssignment64(definition.targetOffset));
-    APInt targetMask = APInt::getLowBitsSet(assignmentWidth, definition.width)
-                           .shl(definition.targetOffset);
-    assignment = arith::OrIOp::create(
-        builder, location,
-        arith::AndIOp::create(builder, location, assignment,
-                              constantAssignment(~targetMask)),
-        fieldBits);
-  }
-  SmallVector<std::tuple<uint32_t, unsigned, Value>> aliasSources;
-  for (const ProposalAlias &alias : proposalAliases) {
-    auto cachedSource = llvm::find_if(aliasSources, [&](const auto &source) {
-      return std::get<0>(source) == alias.sourceOffset &&
-             std::get<1>(source) == alias.width;
-    });
-    Value sourceBits;
-    if (cachedSource != aliasSources.end()) {
-      sourceBits = std::get<2>(*cachedSource);
-    } else {
-      sourceBits = assignment;
-      if (alias.sourceOffset != 0)
-        sourceBits =
-            arith::ShRUIOp::create(builder, location, sourceBits,
-                                   constantAssignment64(alias.sourceOffset));
-      sourceBits = maskDefinitionValue(sourceBits, alias.width);
-      aliasSources.emplace_back(alias.sourceOffset, alias.width, sourceBits);
-    }
-    if (sourceBits.getType() != assignmentType)
-      sourceBits =
-          arith::ExtUIOp::create(builder, location, assignmentType, sourceBits);
-    if (alias.targetOffset != 0)
-      sourceBits =
-          arith::ShLIOp::create(builder, location, sourceBits,
-                                constantAssignment64(alias.targetOffset));
-    APInt targetMask = APInt::getLowBitsSet(assignmentWidth, alias.width)
-                           .shl(alias.targetOffset);
-    assignment = arith::OrIOp::create(
-        builder, location,
-        arith::AndIOp::create(builder, location, assignment,
-                              constantAssignment(~targetMask)),
-        sourceBits);
-  }
-  if (sampledDistAssignment)
-    assignment = arith::OrIOp::create(
-        builder, location,
-        arith::AndIOp::create(builder, location, assignment,
-                              constantAssignment(~sampledDistMask)),
-        sampledDistAssignment);
-  return assignment;
-}
-
-StringAttr RandomizeLowering::getSamplerProgram() {
-  if (!samplerProgram)
-    samplerProgram = builder.getStringAttr(StringRef(
-        reinterpret_cast<const char *>(program.data()), program.size()));
-  return samplerProgram;
-}
-
-Value RandomizeLowering::sampleBoundedIndex(uint64_t cardinality, Value draw,
-                                            Value &streamState) {
-  // Assignment draws may span several words; table cardinalities and the
-  // rejection sampler use one uniformly random 64-bit word.
-  if (draw.getType() != i64)
-    draw = arith::TruncIOp::create(builder, location, i64, draw);
-  if ((cardinality & (cardinality - 1)) == 0)
-    return arith::AndIOp::create(builder, location, draw,
-                                 constant64(cardinality - 1));
-  uint64_t remainder = ((UINT64_MAX % cardinality) + 1) % cardinality;
-  uint64_t limit = UINT64_MAX - (remainder - 1);
-  Block *boundedLoop = unit.addBlock();
-  Block *boundedDone = unit.addBlock();
-  Value boundedState = boundedLoop->addArgument(i64, location);
-  Value boundedDraw = boundedLoop->addArgument(i64, location);
-  Value finalState = boundedDone->addArgument(i64, location);
-  Value boundedIndex = boundedDone->addArgument(i64, location);
-
-  cf::BranchOp::create(builder, location, boundedLoop,
-                       ValueRange{streamState, draw});
-  unit.setCurrent(boundedLoop);
-  Value index = arith::RemUIOp::create(builder, location, boundedDraw,
-                                       constant64(cardinality));
-  Value accepted =
-      arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ult,
-                            boundedDraw, constant64(limit));
-  Value retryState = boundedState;
-  Value retryDraw = next64(retryState);
-  cf::CondBranchOp::create(builder, location, accepted, boundedDone,
-                           ValueRange{boundedState, index}, boundedLoop,
-                           ValueRange{retryState, retryDraw});
-
-  unit.setCurrent(boundedDone);
-  streamState = finalState;
-  return boundedIndex;
-}
-
-Value RandomizeLowering::sampleDynamicBoundedIndex(Value cardinality,
-                                                   Value draw,
-                                                   Value &streamState) {
-  // A zero cardinality represents the full 2^64-element domain. Use one as
-  // a safe modulo divisor in that case, then select the original draw as the
-  // index. Otherwise, rejecting values at or above the unsigned limit
-  // removes the short tail of modulo buckets.
-  Value fullCardinality = arith::CmpIOp::create(
-      builder, location, arith::CmpIPredicate::eq, cardinality, constant64(0));
-  Value safeCardinality = arith::SelectOp::create(
-      builder, location, fullCardinality, constant64(1), cardinality);
-  Value negativeCardinality =
-      arith::SubIOp::create(builder, location, constant64(0), safeCardinality);
-  Value rejectionSize = arith::RemUIOp::create(
-      builder, location, negativeCardinality, safeCardinality);
-  Value limit =
-      arith::SubIOp::create(builder, location, constant64(0), rejectionSize);
-  Value acceptsAll =
-      arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                            rejectionSize, constant64(0));
-  Block *boundedLoop = unit.addBlock();
-  Block *boundedDone = unit.addBlock();
-  Value boundedState = boundedLoop->addArgument(i64, location);
-  Value boundedDraw = boundedLoop->addArgument(i64, location);
-  Value finalState = boundedDone->addArgument(i64, location);
-  Value boundedIndex = boundedDone->addArgument(i64, location);
-
-  cf::BranchOp::create(builder, location, boundedLoop,
-                       ValueRange{streamState, draw});
-  unit.setCurrent(boundedLoop);
-  Value reducedIndex =
-      arith::RemUIOp::create(builder, location, boundedDraw, safeCardinality);
-  Value index = arith::SelectOp::create(builder, location, fullCardinality,
-                                        boundedDraw, reducedIndex);
-  Value belowLimit = arith::CmpIOp::create(
-      builder, location, arith::CmpIPredicate::ult, boundedDraw, limit);
-  Value accepted =
-      arith::OrIOp::create(builder, location, acceptsAll, belowLimit);
-  Value retryState = boundedState;
-  Value retryDraw = next64(retryState);
-  cf::CondBranchOp::create(builder, location, accepted, boundedDone,
-                           ValueRange{boundedState, index}, boundedLoop,
-                           ValueRange{retryState, retryDraw});
-
-  unit.setCurrent(boundedDone);
-  streamState = finalState;
-  return boundedIndex;
-}
-
-SmallVector<Value>
-RandomizeLowering::sampleProposalDomainIndices(Value &streamState) {
-  SmallVector<Value> sampledIndices;
-  for (const ProposalDomain &domain : proposalDomains) {
-    if (domain.powerOfTwo)
-      continue;
-    Value draw = next64(streamState);
-    sampledIndices.push_back(
-        sampleBoundedIndex(domain.cardinality, draw, streamState));
-  }
-  for (const ProposalFiniteDomain &domain : proposalFiniteDomains) {
-    Value draw = next64(streamState);
-    sampledIndices.push_back(
-        domain.cardinality == 0
-            ? draw
-            : sampleBoundedIndex(domain.cardinality, draw, streamState));
-  }
-  for (const ProposalCaptureDomain &bound : proposalCaptureDomains) {
-    Value draw = next64(streamState);
-    sampledIndices.push_back(
-        sampleDynamicBoundedIndex(bound.cardinality, draw, streamState));
-  }
-  return sampledIndices;
-}
-
-FailureOr<RandomizeLowering::ConstraintCheck>
-RandomizeLowering::materializeConstraintCheck(Value assignment) {
-  FailureOr<SmallVector<Value>> candidates = materializeCandidates(assignment);
-  if (failed(candidates))
-    return failure();
-  Value savedThis = thisObject;
-  Value savedEnclosingThis = enclosingThisObject;
-  SmallVector<Value> savedCandidates = std::move(randomizeCandidateValues);
-  llvm::scope_exit restoreBindings([&] {
-    thisObject = savedThis;
-    enclosingThisObject = savedEnclosingThis;
-    randomizeCandidateValues = std::move(savedCandidates);
-  });
-  if (!scopeRandomize) {
-    enclosingThisObject = savedThis;
-    thisObject = receiver;
-  }
-  randomizeCandidateValues = *candidates;
-
-  Value softSatisfied;
-  if (hasSoftConstraint)
-    softSatisfied = arith::ConstantOp::create(
-        builder, location, builder.getI1Type(), builder.getBoolAttr(true));
-
-  auto requireArithmeticValidity = [&](Operation *expression,
-                                       Value predicate) -> FailureOr<Value> {
-    Operation *validity = arithmeticValidity(expression);
-    if (!validity)
-      return predicate;
-    auto value = safeConstraintValue(validity);
-    auto valid = succeeded(value) ? unit.truthValue(value->value, location)
-                                  : FailureOr<Value>(failure());
-    if (failed(valid))
-      return failure();
-    return guardAnd(predicate, *valid);
-  };
-
-  std::function<FailureOr<Value>(Operation *, Operation *)> lowerConstraint =
-      [&](Operation *constraint, Operation *softTarget) -> FailureOr<Value> {
-    SmallVector<Operation *> nested = getChildren(constraint);
-    if (isa<semantic::SVConstraintListOp>(constraint)) {
-      Value result = arith::ConstantOp::create(
-          builder, getSemanticLocation(constraint), builder.getI1Type(),
-          builder.getBoolAttr(true));
-      for (Operation *item : nested) {
-        FailureOr<Value> itemResult = lowerConstraint(item, softTarget);
-        if (failed(itemResult))
-          return failure();
-        result = arith::AndIOp::create(builder, getSemanticLocation(item),
-                                       result, *itemResult);
-      }
-      return result;
-    }
-    if (isa<semantic::SVSolveBeforeConstraintOp,
-            semantic::SVDisableSoftConstraintOp>(constraint))
-      return arith::ConstantOp::create(builder, getSemanticLocation(constraint),
-                                       builder.getI1Type(),
-                                       builder.getBoolAttr(true))
-          .getResult();
-    if (auto expression =
-            dyn_cast<semantic::SVExpressionConstraintOp>(constraint)) {
-      bool selected =
-          softTarget ? softTarget == constraint : !expression.getIsSoft();
-      Operation *arithmeticValid =
-          nested.size() == 1 ? arithmeticValidity(nested.front()) : nullptr;
-      bool safetyOnly =
-          !softTarget && expression.getIsSoft() && arithmeticValid;
-      if (!selected && !safetyOnly)
-        return arith::ConstantOp::create(
-                   builder, getSemanticLocation(constraint),
-                   builder.getI1Type(), builder.getBoolAttr(true))
-            .getResult();
-      if (nested.size() != 1) {
-        emitError(getSemanticLocation(constraint))
-            << "expression constraint does not contain one predicate";
-        return failure();
-      }
-      if (isa<semantic::SVDistExpressionOp>(nested.front())) {
-        if (emptyDistributions.contains(nested.front()))
-          return guardConstant(false);
-        auto plan = llvm::find_if(distPlans, [&](const DistPlan &candidate) {
-          return candidate.source == nested.front();
-        });
-        if (plan == distPlans.end() ||
-            (plan->target.property &&
-             *plan->target.property >= randomizeCandidateValues.size())) {
-          emitError(getSemanticLocation(nested.front()))
-              << "dist constraint has no frozen weighted plan";
-          return failure();
-        }
-        const DistTarget &property = plan->target;
-        FailureOr<Value> candidate;
-        if (property.property) {
-          candidate = randomizeCandidateValues[*property.property];
-        } else {
-          FailureOr<SafeConstraintValue> value =
-              safeConstraintValue(property.value);
-          candidate = succeeded(value) ? FailureOr<Value>(value->value)
-                                       : FailureOr<Value>(failure());
-        }
-        FailureOr<Value> scalar =
-            succeeded(candidate)
-                ? unit.toPackedScalar(*candidate,
-                                      getSemanticLocation(nested.front()))
-                : FailureOr<Value>(failure());
-        FailureOr<Value> extended =
-            succeeded(scalar)
-                ? unit.convert(*scalar, i64, false,
-                               getSemanticLocation(nested.front()), false)
-                : FailureOr<Value>(failure());
-        if (failed(extended))
-          return failure();
-        Value field = *extended;
-        uint64_t valueMask = property.width == 64
-                                 ? UINT64_MAX
-                                 : (uint64_t{1} << property.width) - 1;
-        field = arith::AndIOp::create(builder, location, field,
-                                      constant64(valueMask));
-        if (property.isSigned)
-          field = arith::XOrIOp::create(
-              builder, location, field,
-              constant64(uint64_t{1} << (property.width - 1)));
-        Value supported = arith::ConstantOp::create(
-            builder, location, builder.getI1Type(), builder.getBoolAttr(false));
-        Value mentioned = supported;
-        SmallVector<Value> intervalMatches;
-        for (const DistRangePlan &range : plan->ranges) {
-          Value matches;
-          if (range.intervalFlags & TALOS_RT_RANDOM_DIST_DEFAULT_COMPLEMENT) {
-            intervalMatches.push_back({});
-            continue;
-          } else if (auto found = expressionBounds.find(range.lower);
-                     (range.intervalFlags &
-                      TALOS_RT_RANDOM_DIST_CAPTURED_INTERVAL) &&
-                     found != expressionBounds.end()) {
-            const DistIntervalExpression &interval = found->second.interval;
-            auto first = safeConstraintValue(interval.first);
-            auto last = safeConstraintValue(interval.last);
-            if (failed(first) || failed(last))
-              return failure();
-            Type compareType = builder.getIntegerType(interval.comparisonWidth);
-            Type orderedType =
-                builder.getIntegerType(interval.comparisonWidth + 1);
-            auto ordered = [&](Value input, bool isSigned) -> FailureOr<Value> {
-              auto contextual =
-                  unit.convert(input, compareType, isSigned, location, false);
-              if (failed(contextual))
-                return failure();
-              return unit.convert(*contextual, orderedType, interval.isSigned,
-                                  location, false);
-            };
-            auto firstBound = ordered(
-                first->value, UnitLowering::isSignedNode(interval.first));
-            auto lastBound =
-                ordered(last->value, UnitLowering::isSignedNode(interval.last));
-            auto target = ordered(*scalar, property.isSigned);
-            if (failed(firstBound) || failed(lastBound) || failed(target))
-              return failure();
-            auto orderedMatch = [&](Value low, Value high) {
-              Value above = arith::CmpIOp::create(
-                  builder, location, arith::CmpIPredicate::sge, *target, low);
-              Value below = arith::CmpIOp::create(
-                  builder, location, arith::CmpIPredicate::sle, *target, high);
-              return guardAnd(above, below);
-            };
-            Value endpointsValid = guardAnd(first->valid, last->valid);
-            Value inRange = orderedMatch(*firstBound, *lastBound);
-            matches = guardAnd(endpointsValid, inRange);
-          } else if (range.intervalFlags &
-                     TALOS_RT_RANDOM_DIST_CAPTURED_INTERVAL) {
-            Value atOrAbove = arith::CmpIOp::create(builder, location,
-                                                    arith::CmpIPredicate::uge,
-                                                    field, range.capturedLower);
-            Value atOrBelow = arith::CmpIOp::create(builder, location,
-                                                    arith::CmpIPredicate::ule,
-                                                    field, range.capturedUpper);
-            matches =
-                arith::AndIOp::create(builder, location, atOrAbove, atOrBelow);
-          } else if (range.cardinality == 0) {
-            matches = arith::ConstantOp::create(builder, location,
-                                                builder.getI1Type(),
-                                                builder.getBoolAttr(true));
-          } else {
-            Value atOrAbove = arith::CmpIOp::create(
-                builder, location, arith::CmpIPredicate::uge, field,
-                constant64(range.lower));
-            Value distance = arith::SubIOp::create(builder, location, field,
-                                                   constant64(range.lower));
-            Value belowEnd = arith::CmpIOp::create(
-                builder, location, arith::CmpIPredicate::ult, distance,
-                constant64(range.cardinality));
-            matches =
-                arith::AndIOp::create(builder, location, atOrAbove, belowEnd);
-          }
-          intervalMatches.push_back(matches);
-          mentioned =
-              arith::OrIOp::create(builder, location, mentioned, matches);
-        }
-        for (auto [index, range] : llvm::enumerate(plan->ranges)) {
-          Value matches = intervalMatches[index];
-          if (range.intervalFlags & TALOS_RT_RANDOM_DIST_DEFAULT_COMPLEMENT)
-            matches = arith::XOrIOp::create(
-                builder, location, mentioned,
-                arith::ConstantOp::create(builder, location,
-                                          builder.getI1Type(),
-                                          builder.getBoolAttr(true)));
-          arith::CmpIPredicate positivePredicate =
-              range.weightSigned ? arith::CmpIPredicate::sgt
-                                 : arith::CmpIPredicate::ugt;
-          uint32_t weightCapture = range.weightCapture;
-          if (auto mass = expressionMasses.find(weightCapture);
-              mass != expressionMasses.end())
-            weightCapture = mass->second.weightCapture;
-          Value weight = programCaptures[weightCapture];
-          Value weightValid;
-          if (weightCapture < expressionWeightSources.size() &&
-              expressionWeightSources[weightCapture]) {
-            auto safe =
-                safeConstraintValue(expressionWeightSources[weightCapture]);
-            auto scalar = succeeded(safe)
-                              ? unit.toPackedScalar(safe->value, location)
-                              : FailureOr<Value>(failure());
-            auto converted = succeeded(scalar)
-                                 ? unit.convert(*scalar, weight.getType(),
-                                                false, location, false)
-                                 : FailureOr<Value>(failure());
-            if (failed(converted))
-              return failure();
-            weight = *converted;
-            weightValid = safe->valid;
-            if (Operation *valid = arithmeticValidity(
-                    expressionWeightSources[weightCapture])) {
-              auto known = safeConstraintValue(valid);
-              auto predicate = succeeded(known)
-                                   ? unit.truthValue(known->value, location)
-                                   : FailureOr<Value>(failure());
-              if (failed(predicate))
-                return failure();
-              weightValid = guardAnd(weightValid, *predicate);
-            }
-            if (expressionWeightScales[weightCapture]) {
-              auto scale = unit.convert(
-                  programCaptures[*expressionWeightScales[weightCapture]],
-                  weight.getType(), false, location, false);
-              if (failed(scale))
-                return failure();
-              weight = arith::MulIOp::create(builder, location, weight, *scale);
-            }
-          }
-          Value positive = arith::CmpIOp::create(
-              builder, location, positivePredicate, weight,
-              arith::ConstantOp::create(
-                  builder, location, weight.getType(),
-                  builder.getIntegerAttr(weight.getType(), 0)));
-          if (weightValid)
-            positive = guardAnd(positive, weightValid);
-          Value active =
-              arith::AndIOp::create(builder, location, matches, positive);
-          supported =
-              arith::OrIOp::create(builder, location, supported, active);
-        }
-        return supported;
-      }
-      FailureOr<SafeConstraintValue> value =
-          safeConstraintValue(nested.front());
-      if (failed(value))
-        return failure();
-      FailureOr<Value> predicate =
-          unit.truthValue(value->value, getSemanticLocation(constraint));
-      if (failed(predicate))
-        return failure();
-      Value result = *predicate;
-      if (arithmeticValid) {
-        auto safe = safeConstraintValue(arithmeticValid);
-        auto valid =
-            succeeded(safe)
-                ? unit.truthValue(safe->value, getSemanticLocation(constraint))
-                : FailureOr<Value>(failure());
-        if (failed(valid))
-          return failure();
-        result = safetyOnly ? *valid : guardAnd(result, *valid);
-      }
-      if (softTarget)
-        for (const SoftDisabler &disabler : softDisablers.lookup(softTarget)) {
-          const SoftDisable *disable = disabler.declaration;
-          Value enabled =
-              arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                        builder.getBoolAttr(true));
-          if (disable->block != TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1) {
-            Value selected = arith::AndIOp::create(
-                builder, location, relevantConstraintMode,
-                constant64(uint64_t{1} << disable->block));
-            enabled = arith::CmpIOp::create(builder, location,
-                                            arith::CmpIPredicate::eq, selected,
-                                            constant64(0));
-          }
-          if (disabler.referenceMatch)
-            enabled = guardAnd(enabled, disabler.referenceMatch);
-          for (auto [guard, positive] : disable->guards) {
-            FailureOr<SafeConstraintValue> value = safeConstraintValue(guard);
-            if (failed(value))
-              return failure();
-            FailureOr<Value> condition =
-                unit.truthValue(value->value, getSemanticLocation(guard));
-            if (failed(condition))
-              return failure();
-            Value guardValue = *condition;
-            if (!positive) {
-              Value falseValue = arith::ConstantOp::create(
-                  builder, location, builder.getI1Type(),
-                  builder.getBoolAttr(false));
-              guardValue = arith::CmpIOp::create(builder, location,
-                                                 arith::CmpIPredicate::eq,
-                                                 guardValue, falseValue);
-            }
-            enabled =
-                arith::AndIOp::create(builder, location, enabled, guardValue);
-          }
-          result = arith::OrIOp::create(builder, location, result, enabled);
-        }
-      return result;
-    }
-    if (isa<semantic::SVImplicationConstraintOp>(constraint)) {
-      if (nested.size() != 2) {
-        emitError(getSemanticLocation(constraint))
-            << "implication constraint does not contain a predicate and body";
-        return failure();
-      }
-      FailureOr<SafeConstraintValue> predicateValue =
-          safeConstraintValue(nested.front());
-      FailureOr<Value> body = lowerConstraint(nested.back(), softTarget);
-      if (failed(predicateValue) || failed(body))
-        return failure();
-      FailureOr<Value> predicate = unit.truthValue(
-          predicateValue->value, getSemanticLocation(nested.front()));
-      if (failed(predicate))
-        return failure();
-      Value falseValue = arith::ConstantOp::create(
-          builder, getSemanticLocation(constraint), builder.getI1Type(),
-          builder.getBoolAttr(false));
-      Value notPredicate = arith::CmpIOp::create(
-          builder, getSemanticLocation(constraint), arith::CmpIPredicate::eq,
-          *predicate, falseValue);
-      Value result = arith::OrIOp::create(
-          builder, getSemanticLocation(constraint), notPredicate, *body);
-      return softTarget ? FailureOr<Value>(result)
-                        : requireArithmeticValidity(nested.front(), result);
-    }
-    if (auto conditional =
-            dyn_cast<semantic::SVConditionalConstraintOp>(constraint)) {
-      size_t expected = conditional.getHasElse() ? 3 : 2;
-      if (nested.size() != expected) {
-        emitError(getSemanticLocation(constraint))
-            << "conditional constraint has inconsistent branch inventory";
-        return failure();
-      }
-      FailureOr<SafeConstraintValue> predicateValue =
-          safeConstraintValue(nested[0]);
-      FailureOr<Value> thenValue = lowerConstraint(nested[1], softTarget);
-      if (failed(predicateValue) || failed(thenValue))
-        return failure();
-      FailureOr<Value> predicate = unit.truthValue(
-          predicateValue->value, getSemanticLocation(nested[0]));
-      if (failed(predicate))
-        return failure();
-      Value elseValue;
-      if (conditional.getHasElse()) {
-        FailureOr<Value> loweredElse = lowerConstraint(nested[2], softTarget);
-        if (failed(loweredElse))
-          return failure();
-        elseValue = *loweredElse;
-      } else {
-        elseValue = arith::ConstantOp::create(
-            builder, getSemanticLocation(constraint), builder.getI1Type(),
-            builder.getBoolAttr(true));
-      }
-      Value result =
-          arith::SelectOp::create(builder, getSemanticLocation(constraint),
-                                  *predicate, *thenValue, elseValue);
-      return softTarget ? FailureOr<Value>(result)
-                        : requireArithmeticValidity(nested.front(), result);
-    }
-    if (isa<semantic::SVUniquenessConstraintOp>(constraint)) {
-      if (softTarget)
-        return arith::ConstantOp::create(
-                   builder, getSemanticLocation(constraint),
-                   builder.getI1Type(), builder.getBoolAttr(true))
-            .getResult();
-      SmallVector<Value> values;
-      for (Operation *item : nested) {
-        FailureOr<SafeConstraintValue> value = safeConstraintValue(item);
-        if (failed(value))
-          return failure();
-        values.push_back(value->value);
-      }
-      Value result = arith::ConstantOp::create(
-          builder, getSemanticLocation(constraint), builder.getI1Type(),
-          builder.getBoolAttr(true));
-      for (size_t left = 0; left < values.size(); ++left)
-        for (size_t right = left + 1; right < values.size(); ++right) {
-          if (values[left].getType() != values[right].getType()) {
-            emitError(getSemanticLocation(constraint))
-                << "uniqueness operands do not have one normalized type";
-            return failure();
-          }
-          FailureOr<Value> equal = unit.conditionalEqual(
-              values[left], values[right], values[left].getType(),
-              getSemanticLocation(constraint), true);
-          if (failed(equal))
-            return failure();
-          Value falseValue = arith::ConstantOp::create(
-              builder, getSemanticLocation(constraint), builder.getI1Type(),
-              builder.getBoolAttr(false));
-          Value distinct = arith::CmpIOp::create(
-              builder, getSemanticLocation(constraint),
-              arith::CmpIPredicate::eq, *equal, falseValue);
-          result = arith::AndIOp::create(
-              builder, getSemanticLocation(constraint), result, distinct);
-        }
-      for (Operation *operand : nested) {
-        auto valid = requireArithmeticValidity(operand, result);
-        if (failed(valid))
-          return failure();
-        result = *valid;
-      }
-      return result;
-    }
-    if (auto foreach = dyn_cast<semantic::SVForeachConstraintOp>(constraint)) {
-      if (nested.size() != 2) {
-        emitError(getSemanticLocation(constraint))
-            << "foreach constraint does not contain an array and body";
-        return failure();
-      }
-      ArrayAttr metadata = foreach.getLoopDimensions();
-      if (metadata.size() != 1) {
-        emitError(getSemanticLocation(constraint))
-            << "executable foreach constraints currently require one "
-               "array dimension";
-        return failure();
-      }
-      auto dimension = dyn_cast<DictionaryAttr>(metadata[0]);
-      auto hasIterator =
-          dimension ? dimension.getAs<BoolAttr>(foreach_metadata::hasIterator)
-                    : BoolAttr{};
-      auto hasStaticRange =
-          dimension
-              ? dimension.getAs<BoolAttr>(foreach_metadata::hasStaticRange)
-              : BoolAttr{};
-      auto iteratorPath =
-          dimension
-              ? dimension.getAs<StringAttr>(foreach_metadata::iteratorPath)
-              : StringAttr{};
-      auto semanticIteratorType =
-          dimension ? dimension.getAs<TypeAttr>(foreach_metadata::iteratorType)
-                    : TypeAttr{};
-      if (!dimension || !hasIterator || !hasIterator.getValue() ||
-          !hasStaticRange || hasStaticRange.getValue() || !iteratorPath ||
-          !semanticIteratorType) {
-        emitError(getSemanticLocation(constraint))
-            << "runtime foreach constraint metadata is malformed";
-        return failure();
-      }
-      FailureOr<Type> iteratorType =
-          normalizeSemanticType(semanticIteratorType.getValue(),
-                                getSemanticLocation(constraint), function);
-      FailureOr<Value> collection = unit.lowerExpression(nested.front());
-      if (failed(iteratorType) || failed(collection))
-        return failure();
-      if (!isa<sim::DynamicArrayType, sim::QueueType>(collection->getType())) {
-        emitError(getSemanticLocation(nested.front()))
-            << "runtime foreach constraint requires a dynamic array or "
-               "queue";
-        return failure();
-      }
-
-      Location foreachLocation = getSemanticLocation(constraint);
-      Type indexType = builder.getI64Type();
-      auto indexConstant = [&](uint64_t value) -> Value {
-        return arith::ConstantOp::create(builder, foreachLocation, indexType,
-                                         builder.getI64IntegerAttr(value));
-      };
-      Value trueValue = arith::ConstantOp::create(builder, foreachLocation,
-                                                  builder.getI1Type(),
-                                                  builder.getBoolAttr(true));
-      Value count = sim::SimContainerSizeOp::create(builder, foreachLocation,
-                                                    indexType, *collection);
-      Block *header = unit.addBlock();
-      Value ordinal = header->addArgument(indexType, foreachLocation);
-      Value accumulated =
-          header->addArgument(builder.getI1Type(), foreachLocation);
-      Block *body = unit.addBlock();
-      Block *exit = unit.addBlock();
-      Value result = exit->addArgument(builder.getI1Type(), foreachLocation);
-      cf::BranchOp::create(builder, foreachLocation, header,
-                           ValueRange{indexConstant(0), trueValue});
-      unit.setCurrent(header);
-      Value more = arith::CmpIOp::create(
-          builder, foreachLocation, arith::CmpIPredicate::ult, ordinal, count);
-      cf::CondBranchOp::create(builder, foreachLocation, more, body,
-                               ValueRange{}, exit, ValueRange{accumulated});
-
-      unit.setCurrent(body);
-      auto previous = values.find(iteratorPath.getValue());
-      bool hadPrevious = previous != values.end();
-      Value saved = hadPrevious ? previous->second : Value{};
-      FailureOr<Value> iterator =
-          unit.convert(ordinal, *iteratorType, true, foreachLocation, true);
-      if (failed(iterator))
-        return failure();
-      values[iteratorPath.getValue()] = *iterator;
-      FailureOr<Value> item = lowerConstraint(nested.back(), softTarget);
-      FailureOr<Value> valid = constraintCreationValid(nested.back());
-      if (hadPrevious)
-        values[iteratorPath.getValue()] = saved;
-      else
-        values.erase(iteratorPath.getValue());
-      if (failed(item) || failed(valid))
-        return failure();
-      item = guardAnd(*item, *valid);
-      Value nextResult =
-          arith::AndIOp::create(builder, foreachLocation, accumulated, *item);
-      Value nextOrdinal = arith::AddIOp::create(builder, foreachLocation,
-                                                ordinal, indexConstant(1));
-      cf::BranchOp::create(builder, foreachLocation, header,
-                           ValueRange{nextOrdinal, nextResult});
-      unit.setCurrent(exit);
-      return result;
-    }
-    emitError(getSemanticLocation(constraint))
-        << "unsupported executable constraint node " << constraint->getName();
-    return failure();
-  };
-
-  Value satisfied = arith::ConstantOp::create(
-      builder, location, builder.getI1Type(), builder.getBoolAttr(true));
-  for (const CreationCheck &check : creationChecks) {
-    Value valid = check.valid;
-    if (check.block != TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1) {
-      Value selected =
-          arith::AndIOp::create(builder, location, relevantConstraintMode,
-                                constant64(uint64_t{1} << check.block));
-      Value disabled = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::ne, selected, constant64(0));
-      valid = guardOr(disabled, valid);
-    }
-    satisfied = guardAnd(satisfied, valid);
-  }
-  // The solver program equates the fields of active aliases (18.5.8: one
-  // variable per object); the checker must accept exactly those candidates.
-  // Otherwise both slices of one object are written back and the later one
-  // publishes a value that no constraint, soft or hard, ever checked.
-  for (const AliasEquality &alias : aliasEqualities) {
-    Type fieldType = builder.getIntegerType(alias.width);
-    auto field = [&](uint32_t offset) -> Value {
-      Value bits = assignment;
-      if (offset != 0)
-        bits = arith::ShRUIOp::create(
-            builder, location, bits,
-            constantAssignment(APInt(assignmentWidth, offset)));
-      return bits.getType() == fieldType
-                 ? bits
-                 : arith::TruncIOp::create(builder, location, fieldType, bits)
-                       .getResult();
-    };
-    Value equal = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::eq, field(alias.leftOffset),
-        field(alias.rightOffset));
-    satisfied = guardAnd(satisfied, guardOr(guardNot(alias.active), equal));
-  }
-  uint64_t domainPropertyOffset = 0;
-  for (const Property &property : planned) {
-    for (const PropertyDomain &domain : property.domains) {
-      uint64_t offset = domainPropertyOffset + domain.offset;
-      Type fieldType = builder.getIntegerType(domain.width);
-      Value shift;
-      if (offset != 0) {
-        shift = constant64(offset);
-        if (assignmentType != i64)
-          shift =
-              arith::ExtUIOp::create(builder, location, assignmentType, shift);
-      }
-      auto extractField = [&](Value bits) -> Value {
-        if (shift)
-          bits = arith::ShRUIOp::create(builder, location, bits, shift);
-        if (bits.getType() != fieldType)
-          bits = arith::TruncIOp::create(builder, location, fieldType, bits);
-        return bits;
-      };
-      auto fieldConstant = [&](const APInt &bits) -> Value {
-        return arith::ConstantOp::create(
-            builder, location, fieldType,
-            builder.getIntegerAttr(fieldType, bits));
-      };
-      // Keep each predicate at its domain width, including enum array
-      // leaves, instead of copying parent-width pattern literals.
-      Value field = extractField(assignment);
-      Value member = arith::ConstantOp::create(
-          builder, location, builder.getI1Type(), builder.getBoolAttr(false));
-      for (const DomainPattern &pattern : domain.patterns) {
-        Value masked = arith::AndIOp::create(builder, location, field,
-                                             fieldConstant(pattern.mask));
-        Value matches =
-            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                  masked, fieldConstant(pattern.value));
-        member = arith::OrIOp::create(builder, location, member, matches);
-      }
-      Value mutableField = extractField(mutableMask);
-      Value inactive = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::eq, mutableField,
-          fieldConstant(APInt(domain.width, 0)));
-      Value accepted =
-          arith::OrIOp::create(builder, location, member, inactive);
-      satisfied = arith::AndIOp::create(builder, location, satisfied, accepted);
-    }
-    domainPropertyOffset += property.width;
-  }
-  if (constraintTemplate) {
-    llvm::DenseMap<Value, Value> checkedTemplateValues;
-    std::function<FailureOr<Value>(Value)> materializeTemplateCheckValue;
-    materializeTemplateCheckValue = [&](Value value) -> FailureOr<Value> {
-      if (Value checked = checkedTemplateValues.lookup(value))
-        return checked;
-      FailureOr<bool> dependsOnVariable = templateDependsOnVariable(value);
-      if (failed(dependsOnVariable))
-        return failure();
-      if (!*dependsOnVariable) {
-        // State subgraphs were captured before the sampling CFG was built,
-        // so their materialized SSA values dominate every checker. Constants
-        // that were encoded directly have no such binding and must be cloned
-        // into this checker invocation rather than cached across sibling
-        // blocks.
-        if (Value materialized = materializedTemplateValues.lookup(value)) {
-          checkedTemplateValues[value] = materialized;
-          return materialized;
-        }
-      }
-
-      Operation *operation = value.getDefiningOp();
-      auto result = dyn_cast<OpResult>(value);
-      if (!operation || !result) {
-        emitError(value.getLoc())
-            << "random constraint template checker value is not an operation "
-               "result";
-        return failure();
-      }
-      if (auto valueOp = dyn_cast<sim::SimRandomConstraintValueOp>(operation)) {
-        FailureOr<sim::RandomValueReferenceAttr> reference =
-            lookupTemplateReference(valueOp);
-        if (failed(reference))
-          return failure();
-        FailureOr<std::optional<uint32_t>> variable =
-            templateVariableOffset(*reference, valueOp.getLoc());
-        if (failed(variable))
-          return failure();
-        if (!variable->has_value()) {
-          emitError(valueOp.getLoc())
-              << "random constraint template state escaped checker "
-                 "materialization";
-          return failure();
-        }
-        for (auto [index, property] : llvm::enumerate(planned)) {
-          if (property.field != reference->getTarget())
-            continue;
-          FailureOr<Value> checked = sliceTemplateValue(
-              randomizeCandidateValues[index], reference->getLow(),
-              reference->getWidth(), valueOp.getLoc());
-          if (failed(checked))
-            return failure();
-          checkedTemplateValues[value] = *checked;
-          return *checked;
-        }
-        emitError(valueOp.getLoc())
-            << "random constraint template variable has no checker binding";
-        return failure();
-      }
-
-      IRMapping mapping;
-      for (Value operand : operation->getOperands()) {
-        FailureOr<Value> checked = materializeTemplateCheckValue(operand);
-        if (failed(checked))
-          return failure();
-        mapping.map(operand, *checked);
-      }
-      Operation *cloned = builder.clone(*operation, mapping);
-      for (auto [original, replacement] :
-           llvm::zip_equal(operation->getResults(), cloned->getResults()))
-        checkedTemplateValues[original] = replacement;
-      return checkedTemplateValues.lookup(value);
-    };
-
-    auto applyTemplateConstraintMode = [&](Value predicate,
-                                           uint32_t block) -> FailureOr<Value> {
-      if (block >= constraintCount) {
-        emitError(location)
-            << "random constraint template block index is malformed";
-        return failure();
-      }
-      uint64_t blockBit = uint64_t{1} << block;
-      Value selected = arith::AndIOp::create(
-          builder, location, relevantConstraintMode, constant64(blockBit));
-      Value disabled = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::ne, selected, constant64(0));
-      Value trueValue = arith::ConstantOp::create(
-          builder, location, builder.getI1Type(), builder.getBoolAttr(true));
-      return arith::SelectOp::create(builder, location, disabled, trueValue,
-                                     predicate)
-          .getResult();
-    };
-
-    for (Operation &templateOperation : constraintTemplate.getBody().front()) {
-      if (auto hard =
-              dyn_cast<sim::SimRandomHardConstraintOp>(templateOperation)) {
-        FailureOr<Value> predicate =
-            materializeTemplateCheckValue(hard.getPredicate());
-        if (failed(predicate))
-          return failure();
-        predicate = applyTemplateConstraintMode(*predicate, hard.getBlock());
-        if (failed(predicate))
-          return failure();
-        satisfied =
-            arith::AndIOp::create(builder, location, satisfied, *predicate);
-        continue;
-      }
-      if (auto soft =
-              dyn_cast<sim::SimRandomSoftConstraintOp>(templateOperation)) {
-        FailureOr<Value> predicate =
-            materializeTemplateCheckValue(soft.getPredicate());
-        if (failed(predicate))
-          return failure();
-        predicate = applyTemplateConstraintMode(*predicate, soft.getBlock());
-        if (failed(predicate))
-          return failure();
-        softSatisfied =
-            arith::AndIOp::create(builder, location, softSatisfied, *predicate);
-      }
-    }
-  }
-  for (auto [index, constraint] : llvm::enumerate(children)) {
-    if (isReceiverChild(index))
-      continue;
-    bool hasHard = false;
-    SmallVector<semantic::SVExpressionConstraintOp> softConstraints;
-    constraint->walk([&](Operation *nested) {
-      if (auto expression =
-              dyn_cast<semantic::SVExpressionConstraintOp>(nested)) {
-        if (expression.getIsSoft())
-          softConstraints.push_back(expression);
-        else
-          hasHard = true;
-      } else if (isa<semantic::SVUniquenessConstraintOp>(nested)) {
-        hasHard = true;
-      }
-    });
-    FailureOr<Value> hard =
-        hasHard ? lowerConstraint(constraint, /*softTarget=*/nullptr)
-                : FailureOr<Value>(arith::ConstantOp::create(
-                                       builder, getSemanticLocation(constraint),
-                                       builder.getI1Type(),
-                                       builder.getBoolAttr(true))
-                                       .getResult());
-    if (failed(hard))
-      return failure();
-    SmallVector<Value> softValues;
-    for (semantic::SVExpressionConstraintOp soft : softConstraints) {
-      FailureOr<Value> value = lowerConstraint(constraint, soft);
-      if (failed(value))
-        return failure();
-      softValues.push_back(*value);
-    }
-    if (auto block =
-            sim::get<sim::metadata::RandomConstraintBlock>(constraint)) {
-      APInt blockIndex = block.getValue();
-      if (blockIndex.isNegative() || blockIndex.getActiveBits() > 64 ||
-          blockIndex.getZExtValue() >= constraintCount) {
-        emitError(getSemanticLocation(constraint))
-            << "random constraint block index is malformed";
-        return failure();
-      }
-      uint64_t blockBit = uint64_t{1} << blockIndex.getZExtValue();
-      Value selected = arith::AndIOp::create(
-          builder, location, relevantConstraintMode, constant64(blockBit));
-      Value disabled = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::ne, selected, constant64(0));
-      Value trueValue = arith::ConstantOp::create(
-          builder, location, builder.getI1Type(), builder.getBoolAttr(true));
-      hard =
-          arith::SelectOp::create(builder, location, disabled, trueValue, *hard)
-              .getResult();
-      for (Value &soft : softValues)
-        soft = arith::SelectOp::create(builder, location, disabled, trueValue,
-                                       soft);
-    }
-    satisfied = arith::AndIOp::create(builder, location, satisfied, *hard);
-    for (Value soft : softValues)
-      softSatisfied =
-          arith::AndIOp::create(builder, location, softSatisfied, soft);
-  }
-  thisObject = savedThis;
-  enclosingThisObject = savedEnclosingThis;
-  randomizeCandidateValues = std::move(savedCandidates);
-  restoreBindings.release();
-  Value preferred =
-      hasSoftConstraint
-          ? arith::AndIOp::create(builder, location, satisfied, softSatisfied)
-                .getResult()
-          : satisfied;
-  return ConstraintCheck{satisfied, preferred};
-}
-
-FailureOr<Value> RandomizeLowering::run() {
-  children = getChildren(op);
-  llvm::erase_if(children, [&](Operation *child) {
-    if (!sim::has<sim::metadata::RandomElementPlanContainer>(child) &&
-        !sim::has<sim::metadata::RandomClassElementPlan>(child))
-      return false;
-    elementPlans.push_back(cast<semantic::SVCallExpressionOp>(child));
-    return true;
-  });
-  if (!receiverOverride &&
-      sim::has<sim::metadata::RandomizeHelperReceiver>(op)) {
-    Block &entry = function.getBody().front();
-    if (entry.getNumArguments() < 2 ||
-        !isa<sim::ClassHandleType>(entry.getArgument(1).getType())) {
-      emitError(location)
-          << "shared randomize helper has no class receiver argument";
-      return failure();
-    }
-    receiverOverride = entry.getArgument(1);
-  }
-  auto lowerSharedHelper = [&](semantic::SVCallExpressionOp alternative,
-                               Value receiver,
-                               Type resultType) -> FailureOr<Value> {
-    auto helper = sim::get<sim::metadata::RandomizeHelper>(alternative);
-    auto planClass = sim::get<sim::metadata::RandomizePlanClass>(alternative);
-    if (!helper || !planClass)
-      return failure();
-    llvm::StringSet<> readCaptures;
-    if (auto reads =
-            sim::get<sim::metadata::RandomizeHelperReadCaptures>(alternative))
-      for (Attribute read : reads)
-        readCaptures.insert(cast<StringAttr>(read).getValue());
-    for (const auto &read : readCaptures) {
-      Value capture = values.lookup(read.getKey());
-      if (!capture)
-        capture = lvalues.lookup(read.getKey());
-      if (capture)
-        unit.recordSensitivity(capture);
-    }
-    SmallVector<Value> arguments;
-    if (auto captures =
-            sim::get<sim::metadata::RandomizeHelperCaptures>(alternative))
-      for (Attribute captureAttr : captures) {
-        StringRef path = cast<StringAttr>(captureAttr).getValue();
-        Value capture = values.lookup(path);
-        if (!capture) {
-          emitError(location)
-              << "shared randomize helper capture has no local binding: "
-              << path;
-          return failure();
-        }
-        arguments.push_back(capture);
-      }
-    Type receiverType =
-        sim::ClassHandleType::get(function.getContext(), planClass);
-    if (receiver.getType() != receiverType)
-      receiver = sim::SimClassCastOp::create(builder, location, receiverType,
-                                             receiver);
-    auto invocation = sim::SimClassDirectCallOp::create(
-        builder, location, TypeRange{resultType}, helper, receiver, arguments);
-    if (failed(unit.emitTerminationPoll(location)))
-      return failure();
-    return invocation.getResult(0);
-  };
-  if (sim::has<sim::metadata::RandomizeNestedDispatch>(op)) {
-    auto receiverIndexAttr = sim::get<sim::metadata::RandomReceiverIndex>(op);
-    auto field = sim::get<sim::metadata::RandomizeNestedDispatchField>(op);
-    auto storageTypeAttr =
-        sim::get<sim::metadata::RandomizeNestedDispatchStorageType>(op);
-    auto dispatchPath =
-        sim::get<sim::metadata::RandomizeNestedDispatchPath>(op);
-    auto dispatchSelectionPath =
-        sim::get<sim::metadata::RandomizeNestedDispatchSelectionPath>(op);
-    FailureOr<Type> resultType = getNormalizedSemanticType(op);
-    if (!receiverIndexAttr || !field || !storageTypeAttr ||
-        failed(resultType) || receiverIndexAttr.getValue().isNegative() ||
-        receiverIndexAttr.getValue().getActiveBits() > 64 ||
-        receiverIndexAttr.getValue().getZExtValue() >= children.size() ||
-        !isa<sim::ClassHandleType>(storageTypeAttr.getValue()) ||
-        (static_cast<bool>(dispatchPath) !=
-         static_cast<bool>(dispatchSelectionPath)) ||
-        (dispatchPath &&
-         (dispatchPath.empty() || dispatchSelectionPath.empty()))) {
-      emitError(location) << "nested randomize dispatch has malformed metadata";
-      return failure();
-    }
-    unsigned receiverIndex =
-        static_cast<unsigned>(receiverIndexAttr.getValue().getZExtValue());
-    FailureOr<Value> loweredReceiver =
-        receiverOverride ? FailureOr<Value>(receiverOverride)
-                         : unit.lowerExpression(children[receiverIndex]);
-    if (failed(loweredReceiver) ||
-        !isa<sim::ClassHandleType>((*loweredReceiver).getType())) {
-      emitError(location)
-          << "nested randomize dispatch receiver is not a class object";
-      return failure();
-    }
-    if (auto planClass = sim::get<sim::metadata::RandomizePlanClass>(op)) {
-      Type targetType =
-          sim::ClassHandleType::get(function.getContext(), planClass);
-      if ((*loweredReceiver).getType() != targetType)
-        loweredReceiver = sim::SimClassCastOp::create(
-                              builder, location, targetType, *loweredReceiver)
-                              .getResult();
-    }
-    auto receiverType =
-        dyn_cast<sim::ClassHandleType>((*loweredReceiver).getType());
-    if (!receiverType)
-      return failure();
-
-    SmallVector<semantic::SVCallExpressionOp> alternatives;
-    semantic::SVCallExpressionOp nullAlternative;
-    auto getSelectedPlan = [&](semantic::SVCallExpressionOp alternative) {
-      if (auto selectedPlans =
-              sim::get<sim::metadata::RandomizeNestedPlans>(alternative))
-        for (auto selected :
-             selectedPlans.getAsRange<sim::RandomNestedSelectionAttr>()) {
-          if (dispatchSelectionPath) {
-            if (selected.getPath() == dispatchSelectionPath)
-              return selected;
-          } else if (!selected.getPath() && selected.getField() == field) {
-            return selected;
-          }
-        }
-      return sim::RandomNestedSelectionAttr{};
-    };
-    for (Operation *child : children) {
-      auto alternative = dyn_cast<semantic::SVCallExpressionOp>(child);
-      if (!alternative ||
-          (!sim::has<sim::metadata::Randomize>(alternative) &&
-           !sim::has<sim::metadata::RandomizeNestedDispatch>(alternative)))
-        continue;
-      sim::RandomNestedSelectionAttr selectedPlan =
-          getSelectedPlan(alternative);
-      if (!selectedPlan)
-        continue;
-      if (!selectedPlan.getTarget())
-        nullAlternative = alternative;
-      else
-        alternatives.push_back(alternative);
-    }
-    if (!nullAlternative) {
-      emitError(location)
-          << "nested randomize dispatch has no null alternative";
-      return failure();
-    }
-    Block *done = unit.addBlock();
-    Value doneResult = done->addArgument(*resultType, location);
-    Block *nullBlock = unit.addBlock();
-    Block *nonNullBlock = unit.addBlock();
-    Value object;
-    if (dispatchPath) {
-      Value owner = *loweredReceiver;
-      auto ownerType = receiverType;
-      for (auto [index, step] : llvm::enumerate(
-               dispatchPath.getAsRange<sim::RandomObjectStepAttr>())) {
-        FlatSymbolRefAttr pathField = step.getField();
-        sim::ClassHandleType pathConcreteType = step.getConcrete();
-        bool isTarget = index + 1 == dispatchPath.size();
-        if (static_cast<bool>(pathConcreteType) == isTarget ||
-            (index == 0 && (pathField != field ||
-                            step.getStorage() != storageTypeAttr.getValue()))) {
-          emitError(location) << "nested randomize dispatch path is malformed";
-          return failure();
-        }
-        Type referenceType = sim::ManagedRefType::get(
-            function.getContext(), step.getStorage(), ownerType.getClassName());
-        Value reference = sim::SimClassFieldRefOp::create(
-            builder, location, referenceType, owner, pathField);
-        FailureOr<Value> loaded = unit.loadReference(reference, location);
-        if (failed(loaded))
-          return failure();
-        if (isTarget) {
-          object = *loaded;
-          break;
-        }
-        Value ancestorNull = sim::SimManagedIsNullOp::create(
-            builder, location, builder.getI1Type(), *loaded);
-        Block *pathBlock = unit.addBlock();
-        cf::CondBranchOp::create(builder, location, ancestorNull, nullBlock,
-                                 ValueRange{}, pathBlock, ValueRange{});
-        unit.setCurrent(pathBlock);
-        owner = *loaded;
-        if (owner.getType() != pathConcreteType)
-          owner = sim::SimClassCastOp::create(builder, location,
-                                              pathConcreteType, owner);
-        ownerType = pathConcreteType;
-      }
-    } else {
-      Type referenceType = sim::ManagedRefType::get(
-          function.getContext(), storageTypeAttr.getValue(),
-          receiverType.getClassName());
-      Value reference = sim::SimClassFieldRefOp::create(
-          builder, location, referenceType, *loweredReceiver, field);
-      FailureOr<Value> loaded = unit.loadReference(reference, location);
-      if (failed(loaded))
-        return failure();
-      object = *loaded;
-    }
-    if (!object) {
-      emitError(location) << "nested randomize dispatch path has no target";
-      return failure();
-    }
-    Value isNull = sim::SimManagedIsNullOp::create(builder, location,
-                                                   builder.getI1Type(), object);
-    cf::CondBranchOp::create(builder, location, isNull, nullBlock, ValueRange{},
-                             nonNullBlock, ValueRange{});
-    unit.setCurrent(nullBlock);
-    FailureOr<Value> nullResult =
-        sim::has<sim::metadata::RandomizeHelper>(nullAlternative)
-            ? lowerSharedHelper(nullAlternative, *loweredReceiver, *resultType)
-            : unit.lowerRandomize(nullAlternative, *loweredReceiver);
-    if (failed(nullResult))
-      return failure();
-    cf::BranchOp::create(builder, location, done, ValueRange{*nullResult});
-    unit.setCurrent(nonNullBlock);
-    for (semantic::SVCallExpressionOp alternative : alternatives) {
-      sim::RandomNestedSelectionAttr selectedPlan =
-          getSelectedPlan(alternative);
-      FlatSymbolRefAttr planClass =
-          selectedPlan ? selectedPlan.getTarget() : FlatSymbolRefAttr{};
-      if (!planClass) {
-        emitError(location)
-            << "nested randomize alternative has no target class";
-        return failure();
-      }
-      Value matches = sim::SimClassIsInstanceOp::create(builder, location,
-                                                        object, planClass);
-      Block *selected = unit.addBlock();
-      Block *next = unit.addBlock();
-      cf::CondBranchOp::create(builder, location, matches, selected,
-                               ValueRange{}, next, ValueRange{});
-      unit.setCurrent(selected);
-      FailureOr<Value> result =
-          sim::has<sim::metadata::RandomizeHelper>(alternative)
-              ? lowerSharedHelper(alternative, *loweredReceiver, *resultType)
-              : unit.lowerRandomize(alternative, *loweredReceiver);
-      if (failed(result))
-        return failure();
-      cf::BranchOp::create(builder, location, done, ValueRange{*result});
-      unit.setCurrent(next);
-    }
-    FailureOr<Value> noPlan = unit.convert(
-        arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                  builder.getBoolAttr(false)),
-        *resultType, false, location);
-    if (failed(noPlan))
-      return failure();
-    cf::BranchOp::create(builder, location, done, ValueRange{*noPlan});
-    unit.setCurrent(done);
-    return doneResult;
-  }
-  if (sim::has<sim::metadata::RandomizeDispatch>(op)) {
-    auto receiverIndexAttr = sim::get<sim::metadata::RandomReceiverIndex>(op);
-    FailureOr<Type> resultType = getNormalizedSemanticType(op);
-    if (!receiverIndexAttr || failed(resultType) ||
-        receiverIndexAttr.getValue().isNegative() ||
-        receiverIndexAttr.getValue().getActiveBits() > 64 ||
-        receiverIndexAttr.getValue().getZExtValue() >= children.size()) {
-      emitError(location) << "randomize dispatch has malformed metadata";
-      return failure();
-    }
-    unsigned receiverIndex =
-        static_cast<unsigned>(receiverIndexAttr.getValue().getZExtValue());
-    FailureOr<Value> loweredReceiver =
-        receiverOverride ? FailureOr<Value>(receiverOverride)
-                         : unit.lowerExpression(children[receiverIndex]);
-    if (failed(loweredReceiver) ||
-        !isa<sim::ClassHandleType>((*loweredReceiver).getType())) {
-      emitError(location)
-          << "randomize dispatch receiver is not a class object";
-      return failure();
-    }
-
-    SmallVector<semantic::SVCallExpressionOp> alternatives;
-    for (Operation *child : children)
-      if (auto alternative = dyn_cast<semantic::SVCallExpressionOp>(child);
-          alternative &&
-          sim::has<sim::metadata::RandomizePlanClass>(alternative) &&
-          (sim::has<sim::metadata::Randomize>(alternative) ||
-           sim::has<sim::metadata::RandomizeNestedDispatch>(alternative)))
-        alternatives.push_back(alternative);
-
-    Block *done = unit.addBlock();
-    Value doneResult = done->addArgument(*resultType, location);
-    for (semantic::SVCallExpressionOp alternative : alternatives) {
-      auto planClass = sim::get<sim::metadata::RandomizePlanClass>(alternative);
-      if (!planClass) {
-        emitError(location) << "randomize alternative has no target class";
-        return failure();
-      }
-      Value matches = sim::SimClassIsInstanceOp::create(
-          builder, location, *loweredReceiver, planClass);
-      Block *selected = unit.addBlock();
-      Block *next = unit.addBlock();
-      cf::CondBranchOp::create(builder, location, matches, selected,
-                               ValueRange{}, next, ValueRange{});
-      unit.setCurrent(selected);
-      FailureOr<Value> result =
-          sim::has<sim::metadata::RandomizeHelper>(alternative)
-              ? lowerSharedHelper(alternative, *loweredReceiver, *resultType)
-              : unit.lowerRandomize(alternative, *loweredReceiver);
-      if (failed(result))
-        return failure();
-      cf::BranchOp::create(builder, location, done, ValueRange{*result});
-      unit.setCurrent(next);
-    }
-    FailureOr<Value> noObject = unit.convert(
-        arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                  builder.getBoolAttr(false)),
-        *resultType, false, location);
-    if (failed(noObject))
-      return failure();
-    cf::BranchOp::create(builder, location, done, ValueRange{*noObject});
-    unit.setCurrent(done);
-    return doneResult;
-  }
-
-  properties = sim::get<sim::metadata::RandomProperties>(op);
-  containerProperties = sim::get<sim::metadata::RandomContainerProperties>(op);
-  nestedConstraintModes =
-      sim::get<sim::metadata::RandomNestedConstraintModes>(op);
-  nestedHooks = sim::get<sim::metadata::RandomNestedHooks>(op);
-  recursiveAliasGuards =
-      sim::get<sim::metadata::RandomRecursiveAliasGuards>(op);
-  auto totalWidthAttr = sim::get<sim::metadata::RandomTotalWidth>(op);
-  auto receiverIndexAttr = sim::get<sim::metadata::RandomReceiverIndex>(op);
-  auto constraintCountAttr = sim::get<sim::metadata::RandomConstraintCount>(op);
-  staticConstraintStorages =
-      sim::get<sim::metadata::ConstraintModeStaticStorages>(op);
-  auto constraintTemplateAttr =
-      sim::get<sim::metadata::RandomizeConstraintTemplate>(op);
-  scopeRandomize = sim::has<sim::metadata::RandomizeScope>(op);
-  if ((!scopeRandomize && children.empty()) || !properties ||
-      !containerProperties || !nestedConstraintModes || !nestedHooks ||
-      !recursiveAliasGuards || !totalWidthAttr ||
-      (!scopeRandomize && !receiverIndexAttr) || !constraintCountAttr) {
-    emitError(location) << "randomize call has no frozen constraint plan";
-    return failure();
-  }
-  APInt totalWidthValue = totalWidthAttr.getValue();
-  APInt constraintCountValue = constraintCountAttr.getValue();
-  if (totalWidthValue.isNegative() || totalWidthValue.getActiveBits() > 64 ||
-      constraintCountValue.isNegative() ||
-      constraintCountValue.getActiveBits() > 64) {
-    emitError(location) << "randomize call has malformed constraint metadata";
-    return failure();
-  }
-  receiverIndex = std::numeric_limits<unsigned>::max();
-  if (!scopeRandomize) {
-    APInt receiverIndexValue = receiverIndexAttr.getValue();
-    if (receiverIndexValue.isNegative() ||
-        receiverIndexValue.getActiveBits() > 64 ||
-        receiverIndexValue.getZExtValue() >= children.size()) {
-      emitError(location) << "randomize call has malformed receiver metadata";
-      return failure();
-    }
-    receiverIndex = static_cast<unsigned>(receiverIndexValue.getZExtValue());
-  }
-  totalWidth = totalWidthValue.getZExtValue();
-  constraintCount = constraintCountValue.getZExtValue();
-  checkerOnly = sim::has<sim::metadata::RandomizeCheckerOnly>(op);
-  if (totalWidth > UINT32_MAX || constraintCount > 64 ||
-      (staticConstraintStorages &&
-       static_cast<uint64_t>(staticConstraintStorages.size()) !=
-           constraintCount) ||
-      (staticConstraintStorages &&
-       llvm::any_of(staticConstraintStorages.asArrayRef(),
-                    [](int64_t storage) { return storage < -1; }))) {
-    emitError(location)
-        << "randomize plan exceeds its bit-offset or constraint-mode boundary";
-    return failure();
-  }
-
-  if (scopeRandomize) {
-    if (receiverOverride || constraintTemplateAttr) {
-      emitError(location)
-          << "std::randomize cannot carry an object receiver or class "
-             "constraint template";
-      return failure();
-    }
-  } else {
-    FailureOr<Value> loweredReceiver =
-        receiverOverride ? FailureOr<Value>(receiverOverride)
-                         : unit.lowerExpression(children[receiverIndex]);
-    if (receiverOverride) {
-      auto planClass = sim::get<sim::metadata::RandomizePlanClass>(op);
-      if (!planClass) {
-        emitError(location)
-            << "randomize receiver override has no target class";
-        return failure();
-      }
-      Type targetType =
-          sim::ClassHandleType::get(function.getContext(), planClass);
-      if ((*loweredReceiver).getType() != targetType)
-        loweredReceiver = sim::SimClassCastOp::create(
-                              builder, location, targetType, *loweredReceiver)
-                              .getResult();
-    }
-    objectType =
-        succeeded(loweredReceiver)
-            ? dyn_cast<sim::ClassHandleType>((*loweredReceiver).getType())
-            : sim::ClassHandleType{};
-    if (failed(loweredReceiver) || !objectType)
-      return failure();
-    receiver = *loweredReceiver;
-  }
-
-  if (constraintTemplateAttr) {
-    constraintTemplate =
-        unit.lookupNearestSymbolFrom<sim::SimRandomConstraintTemplateOp>(
-            function, constraintTemplateAttr);
-    auto planClass = sim::get<sim::metadata::RandomizePlanClass>(op);
-    if (!constraintTemplate || !planClass ||
-        constraintTemplate.getOwnerAttr() != planClass ||
-        !staticConstraintStorages) {
-      emitError(location)
-          << "randomize constraint-template metadata is inconsistent";
-      return failure();
-    }
-    ArrayAttr blocks = constraintTemplate.getConstraintBlocks();
-    if (blocks.size() != constraintCount) {
-      emitError(location)
-          << "randomize constraint template has a different block inventory";
-      return failure();
-    }
-    for (auto [index, blockAttr] : llvm::enumerate(blocks)) {
-      auto block = cast<sim::RandomConstraintBlockReferenceAttr>(blockAttr);
-      int64_t expectedStorage = staticConstraintStorages[index];
-      switch (block.getKind()) {
-      case sim::RandomConstraintBlockReferenceKind::ObjectBlock:
-        if (block.getIndex().getValue().getZExtValue() != index ||
-            expectedStorage != -1) {
-          emitError(location)
-              << "randomize constraint template object block is inconsistent";
-          return failure();
-        }
-        break;
-      case sim::RandomConstraintBlockReferenceKind::Storage:
-        if (expectedStorage < 0 ||
-            block.getStorage().getValue().getZExtValue() !=
-                static_cast<uint64_t>(expectedStorage)) {
-          emitError(location)
-              << "randomize constraint template static block is inconsistent";
-          return failure();
-        }
-        break;
-      }
-    }
-  }
-
-  if (failed(callHook(sim::get<sim::metadata::RandomPreHook>(op), receiver)))
-    return failure();
-
-  uint64_t plannedWidth = 0;
-  i64 = builder.getI64Type();
-  for (auto property : properties.getAsRange<sim::RandomPropertyAttr>()) {
-    FlatSymbolRefAttr field = property.getField();
-    StringAttr referencePath = property.getPath();
-    sim::RandomContainerSizeAttr containerSize = property.getContainerSize();
-    bool isContainerSize = static_cast<bool>(containerSize);
-    sim::RandomContainerElementsAttr containerElements =
-        property.getContainerElements();
-    sim::RandomNestedObjectAttr nested = property.getNested();
-    bool isNestedObject = static_cast<bool>(nested);
-    FlatSymbolRefAttr nestedObjectField =
-        nested ? nested.getField() : FlatSymbolRefAttr{};
-    uint64_t width = property.getWidth();
-    if (width > UINT32_MAX - plannedWidth) {
-      emitError(location)
-          << "randomize property plan exceeds its 32-bit bit-offset space";
-      return failure();
-    }
-    Type type = property.getType();
-    std::optional<unsigned> typeWidth = getRandomPropertyWidth(type);
-    if (!typeWidth || *typeWidth != width) {
-      emitError(location) << "randomize property type width is inconsistent";
-      return failure();
-    }
-    sim::RandomMemberStorageAttr member = property.getMember();
-    DenseI64ArrayAttr storagePath =
-        member ? member.getPath() : DenseI64ArrayAttr{};
-    Type storageType = member ? member.getType() : Type{};
-    if (member) {
-      Type selected = storageType;
-      for (int64_t ordinal : storagePath.asArrayRef()) {
-        auto structure = dyn_cast<sim::UnpackedStructType>(selected);
-        if (!structure || ordinal < 0 ||
-            static_cast<uint64_t>(ordinal) >=
-                sim::getAggregateNumElements(selected)) {
-          emitError(location) << "random structure member path is malformed";
-          return failure();
-        }
-        selected = sim::getAggregateElementType(selected, ordinal);
-      }
-      Type selectedTarget = isContainerSize     ? containerSize.getType()
-                            : containerElements ? containerElements.getType()
-                                                : type;
-      if (selected != selectedTarget) {
-        emitError(location)
-            << "random structure member path type is inconsistent";
-        return failure();
-      }
-    }
-    Value reference;
-    Value nestedObjectReference;
-    FlatSymbolRefAttr nestedModeField;
-    if (isNestedObject) {
-      Type objectReferenceType =
-          sim::ManagedRefType::get(function.getContext(), nested.getStorage(),
-                                   objectType.getClassName());
-      nestedObjectReference = sim::SimClassFieldRefOp::create(
-          builder, location, objectReferenceType, receiver, nestedObjectField);
-      auto nestedDeclaration =
-          unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-              function, nested.getConcrete().getClassName());
-      while (nestedDeclaration &&
-             !sim::has<sim::metadata::RandomModeField>(nestedDeclaration)) {
-        if (!nestedDeclaration.getBaseAttr())
-          break;
-        nestedDeclaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-            function, nestedDeclaration.getBaseAttr());
-      }
-      nestedModeField =
-          nestedDeclaration
-              ? sim::get<sim::metadata::RandomModeField>(nestedDeclaration)
-              : FlatSymbolRefAttr{};
-      if (!nestedModeField) {
-        emitError(location) << "nested rand object has no rand_mode field";
-        return failure();
-      }
-    } else if (field) {
-      // Scope randomization keeps the process stream even when one of the
-      // variables is a field of the enclosing this (lrm-2023.txt:36569–36582).
-      Value owner = scopeRandomize ? thisObject : receiver;
-      auto ownerType = owner ? dyn_cast<sim::ClassHandleType>(owner.getType())
-                             : sim::ClassHandleType{};
-      if (!ownerType) {
-        emitError(location) << "randomized class field has no owning object";
-        return failure();
-      }
-      Type referencedType = storagePath         ? storageType
-                            : isContainerSize   ? containerSize.getType()
-                            : containerElements ? containerElements.getType()
-                                                : type;
-      Type referenceType = sim::ManagedRefType::get(
-          function.getContext(), referencedType, ownerType.getClassName());
-      reference = sim::SimClassFieldRefOp::create(builder, location,
-                                                  referenceType, owner, field);
-    } else {
-      reference = elementBindings ? elementBindings->destination
-                                  : lvalues.lookup(referencePath.getValue());
-      Type referencedType = storagePath         ? storageType
-                            : isContainerSize   ? containerSize.getType()
-                            : containerElements ? containerElements.getType()
-                                                : type;
-      if (!reference ||
-          unit.getReferenceElementType(reference) != referencedType) {
-        emitError(location)
-            << "static random property has no typed unit-local reference: "
-            << referencePath.getValue();
-        return failure();
-      }
-    }
-    std::optional<uint64_t> randomModeStorage = property.getModeStorage();
-    if (randomModeStorage && *randomModeStorage > INT64_MAX) {
-      emitError(location) << "static random property mode is malformed";
-      return failure();
-    }
-    FlatSymbolRefAttr elementModeField = property.getElementModeField();
-    std::optional<uint64_t> elementModeStorage =
-        property.getElementModeStorage();
-    std::optional<uint32_t> elementWidth = property.getElementWidth();
-    Value elementModeReference;
-    FlatSymbolRefAttr nestedElementModeField;
-    if (elementWidth) {
-      auto layout = getFixedRandomArrayLayout(type);
-      if (!layout || *elementWidth != layout->elementWidth ||
-          (elementModeStorage && *elementModeStorage > INT64_MAX)) {
-        emitError(location) << "randomize array element modes are malformed";
-        return failure();
-      }
-      if (isNestedObject) {
-        nestedElementModeField = elementModeField;
-      } else if (!sim::has<sim::metadata::RandomizeExplicitProperties>(op)) {
-        Type bitmapType = builder.getIntegerType(layout->elementCount);
-        if (elementModeField)
-          elementModeReference = sim::SimClassFieldRefOp::create(
-              builder, location,
-              sim::ManagedRefType::get(function.getContext(), bitmapType,
-                                       objectType.getClassName()),
-              receiver, elementModeField);
-        else
-          elementModeReference = sim::SimContextStorageOp::create(
-              builder, location,
-              sim::RefType::get(function.getContext(), bitmapType),
-              function.getBody().front().getArgument(0),
-              builder.getI64IntegerAttr(*elementModeStorage));
-      }
-    }
-    if (referencePath && !elementBindings &&
-        !sim::has<sim::metadata::RandomizeExplicitProperties>(op) &&
-        !randomModeStorage) {
-      emitError(location)
-          << "ordinary static random property has no shared rand_mode state";
-      return failure();
-    }
-    Value randcKeyReference;
-    Value randcPositionReference;
-    Value randcDomainReference;
-    if (property.getIsRandC()) {
-      auto cyclicWidth = sim::getPackedWidth(type);
-      if (auto layout = getFixedRandomArrayLayout(type))
-        cyclicWidth = layout->elementWidth;
-      Type wordState = getRandomCyclicStateType(type, i64);
-      Type domainState = getRandomCyclicStateType(
-          type, sim::StringType::get(function.getContext()));
-      sim::RandomCycleStateAttr cycle = property.getCycle();
-      if (!cyclicWidth || *cyclicWidth > 32 || !cycle) {
-        emitError(location) << "randc property plan is malformed";
-        return failure();
-      }
-      if (cycle.isInstanceState()) {
-        auto keyField = cast<FlatSymbolRefAttr>(cycle.getKey());
-        auto positionField = cast<FlatSymbolRefAttr>(cycle.getPosition());
-        auto domainField = cast<FlatSymbolRefAttr>(cycle.getDomain());
-        Type stateReferenceType = sim::ManagedRefType::get(
-            function.getContext(), wordState, objectType.getClassName());
-        randcKeyReference = sim::SimClassFieldRefOp::create(
-            builder, location, stateReferenceType, receiver, keyField);
-        randcPositionReference = sim::SimClassFieldRefOp::create(
-            builder, location, stateReferenceType, receiver, positionField);
-        randcDomainReference = sim::SimClassFieldRefOp::create(
-            builder, location,
-            sim::ManagedRefType::get(function.getContext(), domainState,
-                                     objectType.getClassName()),
-            receiver, domainField);
-      } else {
-        randcKeyReference =
-            lvalues.lookup(cast<StringAttr>(cycle.getKey()).getValue());
-        randcPositionReference =
-            lvalues.lookup(cast<StringAttr>(cycle.getPosition()).getValue());
-        randcDomainReference =
-            lvalues.lookup(cast<StringAttr>(cycle.getDomain()).getValue());
-        if (!randcKeyReference || !randcPositionReference ||
-            !randcDomainReference ||
-            unit.getReferenceElementType(randcKeyReference) != wordState ||
-            unit.getReferenceElementType(randcPositionReference) != wordState ||
-            unit.getReferenceElementType(randcDomainReference) != domainState) {
-          emitError(location)
-              << "static randc state has no typed unit-local references";
-          return failure();
-        }
-      }
-    }
-    SmallVector<PropertyDomain> propertyDomains;
-    if (ArrayAttr domains = property.getDomains()) {
-      llvm::SmallBitVector coveredBits(width);
-      for (auto domain : domains.getAsRange<sim::RandomDomainAttr>()) {
-        uint64_t domainOffset = domain.getOffset();
-        uint64_t domainWidth = domain.getWidth();
-        if (domainOffset > width || domainWidth > width - domainOffset) {
-          emitError(location) << "randomize property domain is out of range";
-          return failure();
-        }
-        // Domain ranges are disjoint. Visit each covered bit once rather than
-        // rebuilding an aggregate-width mask for every array leaf.
-        for (uint64_t bit = domainOffset; bit != domainOffset + domainWidth;
-             ++bit) {
-          if (coveredBits.test(bit)) {
-            emitError(location) << "randomize property domains overlap";
-            return failure();
-          }
-          coveredBits.set(bit);
-        }
-        PropertyDomain propertyDomain{static_cast<uint32_t>(domainOffset),
-                                      static_cast<unsigned>(domainWidth),
-                                      {},
-                                      0};
-        SmallVector<solver::RandomDomainPattern> overlapPatterns;
-        APInt cardinality(domainWidth + 1, 0);
-        for (auto pattern :
-             domain.getPatterns().getAsRange<sim::RandomPatternAttr>()) {
-          IntegerAttr maskAttr = pattern.getMask();
-          IntegerAttr valueAttr = pattern.getValue();
-          if (maskAttr.getValue().getActiveBits() > domainWidth ||
-              valueAttr.getValue().getActiveBits() > domainWidth) {
-            emitError(location)
-                << "randomize property domain pattern is malformed";
-            return failure();
-          }
-          APInt patternMask = maskAttr.getValue().zextOrTrunc(domainWidth);
-          APInt patternValue = valueAttr.getValue().zextOrTrunc(domainWidth);
-          if (!(patternValue & ~patternMask).isZero()) {
-            emitError(location)
-                << "randomize property domain pattern is inconsistent";
-            return failure();
-          }
-          overlapPatterns.push_back({patternMask, patternValue});
-          APInt freeMask = ~patternMask;
-          unsigned freeBits = freeMask.popcount();
-          cardinality += APInt::getOneBitSet(domainWidth + 1, freeBits);
-          uint64_t patternCardinality =
-              freeBits >= 64 ? 0 : uint64_t{1} << freeBits;
-          propertyDomain.patterns.push_back(
-              {patternMask, patternValue, freeMask, patternCardinality});
-        }
-        solver::Satisfiability overlap =
-            solver::checkRandomDomainOverlap(overlapPatterns);
-        if (overlap != solver::Satisfiability::Unsatisfiable) {
-          emitError(location)
-              << (overlap == solver::Satisfiability::Satisfiable
-                      ? "randomize property domain patterns overlap"
-                      : "could not prove disjoint randomize property domain "
-                        "patterns within compiler solver resources");
-          return failure();
-        }
-        if (cardinality == APInt::getOneBitSet(domainWidth + 1, domainWidth))
-          continue;
-        // Generated-code radix paths use a 64-bit count even when the encoded
-        // value is wider. Larger counts use the compiler-generated sampler.
-        propertyDomain.cardinality =
-            cardinality.getActiveBits() <= 64 ? cardinality.getZExtValue() : 0;
-        propertyDomains.push_back(std::move(propertyDomain));
-      }
-    }
-    SmallVector<ObjectPathElement> nestedObjectPath;
-    if (failed(parseNestedObjectPath(nested ? nested.getPath() : ArrayAttr{},
-                                     nestedObjectPath)))
-      return failure();
-    planned.push_back(
-        {field,
-         type,
-         static_cast<unsigned>(width),
-         property.getModeIndex(),
-         isContainerSize,
-         containerSize ? containerSize.getType() : Type{},
-         containerSize ? containerSize.getSizeConstraintMask() : 0,
-         containerSize && containerSize.getUnconditional(),
-         nestedObjectReference,
-         nested ? Type(nested.getConcrete()) : Type{},
-         field,
-         nested ? nested.getOuterModeIndex() : 0,
-         nestedModeField,
-         property.getIsSigned(),
-         reference,
-         property.getIsRandC(),
-         randcKeyReference,
-         randcPositionReference,
-         {},
-         {},
-         randomModeStorage,
-         std::move(propertyDomains),
-         std::move(nestedObjectPath),
-         nestedObjectField,
-         {}});
-    planned.back().elementModeReference = elementModeReference;
-    planned.back().nestedElementModeField = nestedElementModeField;
-    planned.back().randcDomainReference = randcDomainReference;
-    planned.back().storagePath = storagePath;
-    planned.back().storageType = storageType;
-    planned.back().parentModeMask = member ? member.getParentModeMask() : 0;
-    planned.back().staticModeMask =
-        member ? member.getStaticModeMask() : UINT64_MAX;
-    planned.back().elementWidth = elementWidth.value_or(0);
-    if (containerElements) {
-      if (containerElements.getSizeProperty() >= planned.size() - 1 ||
-          !planned[containerElements.getSizeProperty()].isContainerSize ||
-          planned[containerElements.getSizeProperty()].containerType !=
-              containerElements.getType()) {
-        emitError(location)
-            << "random container elements have no preceding size property";
-        return failure();
-      }
-      planned.back().isContainerElements = true;
-      planned.back().sizePropertyIndex = containerElements.getSizeProperty();
-      planned.back().containerType = containerElements.getType();
-    }
-    plannedWidth += width;
-  }
-  if (plannedWidth != totalWidth) {
-    emitError(location) << "randomize property plan width is inconsistent";
-    return failure();
-  }
-  hasRealProperties = llvm::any_of(planned, [](const Property &property) {
-    return static_cast<bool>(getRandomRealElementType(property.type));
-  });
-#ifndef TALOS_ENABLE_Z3
-  if (hasRealProperties) {
-    emitError(location) << "IEEE real randomization requires compiler Z3 plans";
-    return failure();
-  }
-#endif
-  for (auto property :
-       containerProperties.getAsRange<sim::RandomContainerAttr>()) {
-    FlatSymbolRefAttr field = property.getField();
-    sim::RandomNestedObjectAttr nested = property.getNested();
-    FlatSymbolRefAttr nestedObjectField =
-        nested ? nested.getField() : FlatSymbolRefAttr{};
-    bool inertClassHandles = property.getInertClassHandles();
-    bool isNestedObject = static_cast<bool>(nested);
-    Type containerElementType;
-    if (auto array = dyn_cast<sim::DynamicArrayType>(property.getType()))
-      containerElementType = array.getElementType();
-    else if (auto queue = dyn_cast<sim::QueueType>(property.getType()))
-      containerElementType = queue.getElementType();
-    else if (auto assoc = dyn_cast<sim::AssocArrayType>(property.getType()))
-      containerElementType = assoc.getElementType();
-    uint64_t elementWidth = property.getElementWidth();
-    Type elementType = property.getElementType();
-    if (!containerElementType || containerElementType != elementType ||
-        ((!inertClassHandles &&
-          sim::getPackedWidth(elementType) != elementWidth) ||
-         (inertClassHandles && !isa<sim::ClassHandleType>(elementType)))) {
-      emitError(location) << "random dynamic-container type is inconsistent";
-      return failure();
-    }
-    Value reference;
-    Value nestedObjectReference;
-    FlatSymbolRefAttr nestedModeField;
-    if (isNestedObject) {
-      Type objectReferenceType =
-          sim::ManagedRefType::get(function.getContext(), nested.getStorage(),
-                                   objectType.getClassName());
-      nestedObjectReference = sim::SimClassFieldRefOp::create(
-          builder, location, objectReferenceType, receiver, nestedObjectField);
-      auto nestedDeclaration =
-          unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-              function, nested.getConcrete().getClassName());
-      while (nestedDeclaration &&
-             !sim::has<sim::metadata::RandomModeField>(nestedDeclaration)) {
-        if (!nestedDeclaration.getBaseAttr())
-          break;
-        nestedDeclaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-            function, nestedDeclaration.getBaseAttr());
-      }
-      nestedModeField =
-          nestedDeclaration
-              ? sim::get<sim::metadata::RandomModeField>(nestedDeclaration)
-              : FlatSymbolRefAttr{};
-      if (!nestedModeField) {
-        emitError(location) << "nested rand object has no rand_mode field";
-        return failure();
-      }
-    } else {
-      Type referenceType = sim::ManagedRefType::get(
-          function.getContext(), property.getType(), objectType.getClassName());
-      reference = sim::SimClassFieldRefOp::create(
-          builder, location, referenceType, receiver, field);
-    }
-    SmallVector<ObjectPathElement> nestedObjectPath;
-    if (failed(parseNestedObjectPath(nested ? nested.getPath() : ArrayAttr{},
-                                     nestedObjectPath)))
-      return failure();
-    plannedContainers.push_back(
-        {property.getType(), elementType, static_cast<unsigned>(elementWidth),
-         property.getModeIndex(), reference, nestedObjectReference,
-         nested ? Type(nested.getConcrete()) : Type{}, field,
-         nested ? nested.getOuterModeIndex() : 0, nestedModeField,
-         std::move(nestedObjectPath), inertClassHandles, nestedObjectField});
-  }
-  // An unconstrained container member randomizes the elements of its
-  // existing value (18.4, lrm-2023.txt:34401–34405). Its size property is
-  // state when the plan carries no size constraint or element shadow.
-  for (auto [index, property] : llvm::enumerate(planned)) {
-    if (!property.storagePath || !property.isContainerSize ||
-        property.hasUnconditionalSizeConstraint ||
-        property.sizeConstraintMask ||
-        llvm::any_of(planned, [&](const Property &elements) {
-          return elements.isContainerElements &&
-                 elements.sizePropertyIndex == index;
-        }))
-      continue;
-    Type elementType =
-        TypeSwitch<Type, Type>(property.containerType)
-            .Case<sim::DynamicArrayType, sim::QueueType>(
-                [](auto container) { return container.getElementType(); });
-    auto width = sim::getPackedWidth(elementType);
-    if (!width)
-      return emitError(location) << "random dynamic structure member must have "
-                                    "packed integral elements";
-    plannedContainers.push_back({property.containerType,
-                                 elementType,
-                                 *width,
-                                 property.modeIndex,
-                                 property.reference,
-                                 {},
-                                 {},
-                                 {},
-                                 0,
-                                 {},
-                                 {},
-                                 false,
-                                 {},
-                                 static_cast<unsigned>(index)});
-  }
-  containerNeedsIdentity = SmallVector<bool>(plannedContainers.size(), false);
-  auto sameContainerOccurrence = [](const ContainerProperty &left,
-                                    const ContainerProperty &right) {
-    if (left.nestedObjectRootField != right.nestedObjectRootField ||
-        left.nestedObjectPath.size() != right.nestedObjectPath.size())
-      return false;
-    return llvm::equal(left.nestedObjectPath, right.nestedObjectPath,
-                       [](const ObjectPathElement &leftElement,
-                          const ObjectPathElement &rightElement) {
-                         return leftElement.field == rightElement.field;
-                       });
-  };
-  for (auto [leftIndex, left] : llvm::enumerate(plannedContainers)) {
-    if (!left.nestedObjectReference)
-      continue;
-    for (auto [relativeRightIndex, right] : llvm::enumerate(
-             ArrayRef(plannedContainers).drop_front(leftIndex + 1))) {
-      unsigned rightIndex = leftIndex + 1 + relativeRightIndex;
-      if (!right.nestedObjectReference ||
-          left.nestedField != right.nestedField ||
-          containerOwnerType(left) != containerOwnerType(right) ||
-          sameContainerOccurrence(left, right))
-        continue;
-      containerNeedsIdentity[leftIndex] = true;
-      containerNeedsIdentity[rightIndex] = true;
-    }
-  }
-  hasRandC = llvm::any_of(
-      planned, [](const Property &property) { return property.isRandC; });
-  for (auto [index, child] : llvm::enumerate(children))
-    if (!isReceiverChild(index))
-      child->walk([&](semantic::SVForeachConstraintOp) {
-        hasRuntimeForeachConstraint = true;
-      });
-#ifdef TALOS_ENABLE_Z3
-  useCyclicPlan = !checkerOnly && hasRandC && !hasRuntimeForeachConstraint;
-#endif
-  if (!checkerOnly && !useCyclicPlan &&
-      llvm::any_of(planned, [](const Property &property) {
-        return property.isRandC && isa<sim::UnpackedArrayType>(property.type);
-      })) {
-    emitError(location) << "randc arrays require compiler sampling plans "
-                           "without runtime foreach constraints";
-    return failure();
-  }
-
-  if (elementBindings) {
-    stateReference = elementBindings->stateReference;
-    state =
-        sim::SimManagedLoadOp::create(builder, location, i64, stateReference);
-    increment = elementBindings->increment;
-    mode = elementBindings->propertyMode;
-    constraintMode = elementBindings->constraintMode;
-  } else if (scopeRandomize) {
-    // IEEE 1800-2017 18.12 and 18.14: scope randomization belongs to the
-    // calling process's random stream, the same stream used by $urandom and
-    // process random-state methods. Keep the opaque increment unchanged while
-    // the generated solver advances and commits the state word.
-    randomContext = function.getBody().front().getArgument(0);
-    auto randomState =
-        sim::SimRandomStateOp::create(builder, location, randomContext);
-    state = randomState.getState();
-    increment = randomState.getIncrement();
-    mode = arith::ConstantOp::create(builder, location, i64,
-                                     builder.getI64IntegerAttr(0));
-    constraintMode = arith::ConstantOp::create(builder, location, i64,
-                                               builder.getI64IntegerAttr(0));
-  } else {
-    sim::SimClassDeclOp declaration =
-        unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-            function, objectType.getClassName());
-    while (declaration &&
-           !sim::has<sim::metadata::RandomStateField>(declaration)) {
-      if (!declaration.getBaseAttr())
-        break;
-      declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-          function, declaration.getBaseAttr());
-    }
-    auto stateField =
-        declaration ? sim::get<sim::metadata::RandomStateField>(declaration)
-                    : FlatSymbolRefAttr{};
-    auto incrementField =
-        declaration ? sim::get<sim::metadata::RandomIncrementField>(declaration)
-                    : FlatSymbolRefAttr{};
-    auto modeField = declaration
-                         ? sim::get<sim::metadata::RandomModeField>(declaration)
-                         : FlatSymbolRefAttr{};
-    auto constraintModeField =
-        declaration ? sim::get<sim::metadata::ConstraintModeField>(declaration)
-                    : FlatSymbolRefAttr{};
-    if (!declaration || !stateField || !incrementField || !modeField ||
-        !constraintModeField) {
-      emitError(location)
-          << "randomize receiver has no object-local stream or mode state";
-      return failure();
-    }
-    Type randomReferenceType = sim::ManagedRefType::get(
-        function.getContext(), i64, objectType.getClassName());
-    stateReference = sim::SimClassFieldRefOp::create(
-        builder, location, randomReferenceType, receiver, stateField);
-    Value incrementReference = sim::SimClassFieldRefOp::create(
-        builder, location, randomReferenceType, receiver, incrementField);
-    Value modeReference = sim::SimClassFieldRefOp::create(
-        builder, location, randomReferenceType, receiver, modeField);
-    Value constraintModeReference = sim::SimClassFieldRefOp::create(
-        builder, location, randomReferenceType, receiver, constraintModeField);
-    state =
-        sim::SimManagedLoadOp::create(builder, location, i64, stateReference);
-    increment = sim::SimManagedLoadOp::create(builder, location, i64,
-                                              incrementReference);
-    mode = sim::SimManagedLoadOp::create(builder, location, i64, modeReference);
-    constraintMode = sim::SimManagedLoadOp::create(builder, location, i64,
-                                                   constraintModeReference);
-  }
-
-  for (auto guard :
-       recursiveAliasGuards.getAsRange<sim::RandomAliasGuardAttr>()) {
-    sim::RandomNestedObjectAttr nested = guard.getObject();
-    FlatSymbolRefAttr field = nested.getField();
-    sim::ClassHandleType rootConcreteType = nested.getConcrete();
-    SmallVector<ObjectPathElement> path;
-    if (failed(parseNestedObjectPath(nested.getPath(), path)))
-      return failure();
-    auto rootDeclaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-        function, rootConcreteType.getClassName());
-    while (rootDeclaration &&
-           !sim::has<sim::metadata::RandomModeField>(rootDeclaration)) {
-      if (!rootDeclaration.getBaseAttr())
-        break;
-      rootDeclaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-          function, rootDeclaration.getBaseAttr());
-    }
-    auto rootModeField =
-        rootDeclaration
-            ? sim::get<sim::metadata::RandomModeField>(rootDeclaration)
-            : FlatSymbolRefAttr{};
-    if (!rootModeField) {
-      emitError(location)
-          << "recursive random-object root has no rand_mode field";
-      return failure();
-    }
-
-    Type rootReferenceType = sim::ManagedRefType::get(
-        function.getContext(), nested.getStorage(), objectType.getClassName());
-    Value rootReference = sim::SimClassFieldRefOp::create(
-        builder, location, rootReferenceType, receiver, field);
-    FailureOr<Value> loadedRoot = unit.loadReference(rootReference, location);
-    if (failed(loadedRoot))
-      return failure();
-    Value rootNull = sim::SimManagedIsNullOp::create(
-        builder, location, builder.getI1Type(), *loadedRoot);
-    uint64_t outerModeIndex = nested.getOuterModeIndex();
-    Value outerModeBit = arith::AndIOp::create(
-        builder, location, mode, constant64(uint64_t{1} << outerModeIndex));
-    Value outerEnabled =
-        arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                              outerModeBit, constant64(0));
-    Value rootNonNull = arith::XOrIOp::create(
-        builder, location, rootNull,
-        arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                  builder.getBoolAttr(true)));
-    Value rootActive =
-        arith::AndIOp::create(builder, location, outerEnabled, rootNonNull);
-    Block *continueBlock = unit.addBlock();
-    Block *rootPresentBlock = unit.addBlock();
-    cf::CondBranchOp::create(builder, location, rootActive, rootPresentBlock,
-                             ValueRange{}, continueBlock, ValueRange{});
-    unit.setCurrent(rootPresentBlock);
-
-    Value currentObject = *loadedRoot;
-    if (currentObject.getType() != rootConcreteType)
-      currentObject = sim::SimClassCastOp::create(
-          builder, location, rootConcreteType, currentObject);
-    auto currentType = rootConcreteType;
-    FlatSymbolRefAttr currentModeField = rootModeField;
-    SmallVector<Value> activeObjects{currentObject};
-    for (const ObjectPathElement &element : path) {
-      Type modeReferenceType = sim::ManagedRefType::get(
-          function.getContext(), i64, currentType.getClassName());
-      Value currentModeReference =
-          sim::SimClassFieldRefOp::create(builder, location, modeReferenceType,
-                                          currentObject, currentModeField);
-      Value currentMode = sim::SimManagedLoadOp::create(builder, location, i64,
-                                                        currentModeReference);
-      Value edgeModeBit =
-          arith::AndIOp::create(builder, location, currentMode,
-                                constant64(uint64_t{1} << element.modeIndex));
-      Value edgeEnabled =
-          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                edgeModeBit, constant64(0));
-      Type edgeReferenceType =
-          sim::ManagedRefType::get(function.getContext(), element.storageType,
-                                   currentType.getClassName());
-      Value edgeReference = sim::SimClassFieldRefOp::create(
-          builder, location, edgeReferenceType, currentObject, element.field);
-      FailureOr<Value> loadedEdge = unit.loadReference(edgeReference, location);
-      if (failed(loadedEdge))
-        return failure();
-      Value edgeNull = sim::SimManagedIsNullOp::create(
-          builder, location, builder.getI1Type(), *loadedEdge);
-      Value edgeNonNull = arith::XOrIOp::create(
-          builder, location, edgeNull,
-          arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                    builder.getBoolAttr(true)));
-      Value edgeActive =
-          arith::AndIOp::create(builder, location, edgeEnabled, edgeNonNull);
-      Block *edgePresentBlock = unit.addBlock();
-      cf::CondBranchOp::create(builder, location, edgeActive, edgePresentBlock,
-                               ValueRange{}, continueBlock, ValueRange{});
-      unit.setCurrent(edgePresentBlock);
-      currentObject = *loadedEdge;
-      if (currentObject.getType() != element.concreteType)
-        currentObject = sim::SimClassCastOp::create(
-            builder, location, element.concreteType, currentObject);
-      activeObjects.push_back(currentObject);
-      currentType = cast<sim::ClassHandleType>(element.concreteType);
-      currentModeField = element.modeField;
-    }
-
-    unsigned aliasDepth = guard.getAliasDepth();
-    Value targetID =
-        sim::SimClassIdOp::create(builder, location, activeObjects.back());
-    Value ancestorID =
-        sim::SimClassIdOp::create(builder, location, activeObjects[aliasDepth]);
-    Value closesCycle = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::eq, targetID, ancestorID);
-    Block *unsupportedBlock = unit.addBlock();
-    cf::CondBranchOp::create(builder, location, closesCycle, continueBlock,
-                             ValueRange{}, unsupportedBlock, ValueRange{});
-    unit.setCurrent(unsupportedBlock);
-    if (failed(unit.emitRuntimeFatal(
-            location,
-            "randomize encountered a distinct object beyond the static "
-            "recursive graph plan")))
-      return failure();
-    unit.setCurrent(continueBlock);
-  }
-  for (auto hooks : nestedHooks.getAsRange<sim::RandomNestedHooksAttr>()) {
-    sim::RandomNestedObjectAttr nested = hooks.getObject();
-    FlatSymbolRefAttr field = nested.getField();
-    ArrayAttr pathAttr = nested.getPath();
-    SmallVector<ObjectPathElement> path;
-    if (failed(parseNestedObjectPath(pathAttr, path)))
-      return failure();
-    Type objectReferenceType = sim::ManagedRefType::get(
-        function.getContext(), nested.getStorage(), objectType.getClassName());
-    Value objectReference = sim::SimClassFieldRefOp::create(
-        builder, location, objectReferenceType, receiver, field);
-    FailureOr<Value> loadedObject =
-        unit.loadReference(objectReference, location);
-    if (failed(loadedObject))
-      return failure();
-    Value object = *loadedObject;
-    Value isNull = sim::SimManagedIsNullOp::create(builder, location,
-                                                   builder.getI1Type(), object);
-    uint64_t outerModeIndex = nested.getOuterModeIndex();
-    Value outerModeBit = arith::AndIOp::create(
-        builder, location, mode, constant64(uint64_t{1} << outerModeIndex));
-    Value outerEnabled =
-        arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                              outerModeBit, constant64(0));
-    Value nonNull = arith::XOrIOp::create(
-        builder, location, isNull,
-        arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                  builder.getBoolAttr(true)));
-    Value enabled =
-        arith::AndIOp::create(builder, location, outerEnabled, nonNull);
-    if (object.getType() != nested.getConcrete())
-      object = sim::SimClassCastOp::create(builder, location,
-                                           nested.getConcrete(), object);
-    if (!path.empty()) {
-      Type targetType = path.back().concreteType;
-      Block *missingBlock = unit.addBlock();
-      Block *rootPresentBlock = unit.addBlock();
-      Block *pathMergeBlock = unit.addBlock();
-      pathMergeBlock->addArgument(targetType, location);
-      pathMergeBlock->addArgument(builder.getI1Type(), location);
-      cf::CondBranchOp::create(builder, location, enabled, rootPresentBlock,
-                               ValueRange{}, missingBlock, ValueRange{});
-
-      unit.setCurrent(missingBlock);
-      Value missingObject = createDefaultValue(builder, location, targetType);
-      if (!missingObject)
-        return failure();
-      Value falseValue = arith::ConstantOp::create(
-          builder, location, builder.getI1Type(), builder.getBoolAttr(false));
-      cf::BranchOp::create(builder, location, pathMergeBlock,
-                           ValueRange{missingObject, falseValue});
-
-      unit.setCurrent(rootPresentBlock);
-      auto currentType = nested.getConcrete();
-      for (const ObjectPathElement &element : path) {
-        sim::SimClassDeclOp currentDeclaration =
-            unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-                function, currentType.getClassName());
-        while (currentDeclaration &&
-               !sim::has<sim::metadata::RandomModeField>(currentDeclaration)) {
-          if (!currentDeclaration.getBaseAttr())
-            break;
-          currentDeclaration =
-              unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-                  function, currentDeclaration.getBaseAttr());
-        }
-        auto currentModeField =
-            currentDeclaration
-                ? sim::get<sim::metadata::RandomModeField>(currentDeclaration)
-                : FlatSymbolRefAttr{};
-        if (!currentModeField) {
-          emitError(location) << "nested hook path has no rand_mode field";
-          return failure();
-        }
-        Type modeReferenceType = sim::ManagedRefType::get(
-            function.getContext(), i64, currentType.getClassName());
-        Value currentModeReference = sim::SimClassFieldRefOp::create(
-            builder, location, modeReferenceType, object, currentModeField);
-        Value currentMode = sim::SimManagedLoadOp::create(
-            builder, location, i64, currentModeReference);
-        Value edgeModeBit =
-            arith::AndIOp::create(builder, location, currentMode,
-                                  constant64(uint64_t{1} << element.modeIndex));
-        Value edgeEnabled =
-            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                  edgeModeBit, constant64(0));
-        Type edgeReferenceType =
-            sim::ManagedRefType::get(function.getContext(), element.storageType,
-                                     currentType.getClassName());
-        Value edgeReference = sim::SimClassFieldRefOp::create(
-            builder, location, edgeReferenceType, object, element.field);
-        FailureOr<Value> loadedEdge =
-            unit.loadReference(edgeReference, location);
-        if (failed(loadedEdge))
-          return failure();
-        Value edgeNull = sim::SimManagedIsNullOp::create(
-            builder, location, builder.getI1Type(), *loadedEdge);
-        Value edgeNonNull = arith::XOrIOp::create(
-            builder, location, edgeNull,
-            arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                      builder.getBoolAttr(true)));
-        Value edgeActive =
-            arith::AndIOp::create(builder, location, edgeEnabled, edgeNonNull);
-        Block *edgePresentBlock = unit.addBlock();
-        cf::CondBranchOp::create(builder, location, edgeActive,
-                                 edgePresentBlock, ValueRange{}, missingBlock,
-                                 ValueRange{});
-        unit.setCurrent(edgePresentBlock);
-        object = *loadedEdge;
-        if (object.getType() != element.concreteType)
-          object = sim::SimClassCastOp::create(builder, location,
-                                               element.concreteType, object);
-        currentType = cast<sim::ClassHandleType>(element.concreteType);
-      }
-      Value trueValue = arith::ConstantOp::create(
-          builder, location, builder.getI1Type(), builder.getBoolAttr(true));
-      cf::BranchOp::create(builder, location, pathMergeBlock,
-                           ValueRange{object, trueValue});
-      unit.setCurrent(pathMergeBlock);
-      object = pathMergeBlock->getArgument(0);
-      enabled = pathMergeBlock->getArgument(1);
-    }
-    Value objectID = sim::SimClassIdOp::create(builder, location, object);
-    Value alreadyVisited = arith::ConstantOp::create(
-        builder, location, builder.getI1Type(), builder.getBoolAttr(false));
-    for (const NestedHookRuntime &previous : nestedHookRuntimes) {
-      Value sameID =
-          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                objectID, previous.objectID);
-      Value previousMatch =
-          arith::AndIOp::create(builder, location, previous.enabled, sameID);
-      alreadyVisited = arith::OrIOp::create(builder, location, alreadyVisited,
-                                            previousMatch);
-    }
-    Value firstVisit = arith::XOrIOp::create(
-        builder, location, alreadyVisited,
-        arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                  builder.getBoolAttr(true)));
-    Value callEnabled =
-        arith::AndIOp::create(builder, location, enabled, firstVisit);
-    Block *callBlock = unit.addBlock();
-    Block *mergeBlock = unit.addBlock();
-    cf::CondBranchOp::create(builder, location, callEnabled, callBlock,
-                             ValueRange{}, mergeBlock, ValueRange{});
-    unit.setCurrent(callBlock);
-    if (failed(callHook(hooks.getPre(), object)))
-      return failure();
-    cf::BranchOp::create(builder, location, mergeBlock);
-    unit.setCurrent(mergeBlock);
-    nestedHookRuntimes.push_back({hooks, object, callEnabled, objectID});
-  }
-  nullNestedConstraintMask = constant64(0);
-  for (auto constraints :
-       nestedConstraintModes.getAsRange<sim::RandomNestedConstraintsAttr>()) {
-    sim::RandomNestedObjectAttr nested = constraints.getObject();
-    FlatSymbolRefAttr field = nested.getField();
-    DenseI64ArrayAttr globalIndices = constraints.getGlobalIndices();
-    ArrayAttr pathAttr = nested.getPath();
-    if (globalIndices.empty() || globalIndices.size() > 64) {
-      emitError(location) << "nested constraint-mode plan is malformed";
-      return failure();
-    }
-    uint64_t globalMask = 0;
-    for (int64_t index : globalIndices.asArrayRef()) {
-      if (index < 0 || static_cast<uint64_t>(index) >= constraintCount ||
-          (globalMask & (uint64_t{1} << index)) != 0) {
-        emitError(location) << "nested constraint-mode index is malformed";
-        return failure();
-      }
-      globalMask |= uint64_t{1} << index;
-    }
-    SmallVector<ObjectPathElement> path;
-    if (failed(parseNestedObjectPath(pathAttr, path)))
-      return failure();
-    Type objectReferenceType = sim::ManagedRefType::get(
-        function.getContext(), nested.getStorage(), objectType.getClassName());
-    Value objectReference = sim::SimClassFieldRefOp::create(
-        builder, location, objectReferenceType, receiver, field);
-    FailureOr<Value> loadedObject =
-        unit.loadReference(objectReference, location);
-    if (failed(loadedObject))
-      return failure();
-    Value isNull = sim::SimManagedIsNullOp::create(
-        builder, location, builder.getI1Type(), *loadedObject);
-    uint64_t outerModeIndex = nested.getOuterModeIndex();
-    Value outerModeBit = arith::AndIOp::create(
-        builder, location, mode, constant64(uint64_t{1} << outerModeIndex));
-    Value outerDisabled =
-        arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
-                              outerModeBit, constant64(0));
-    Value rootInactive =
-        arith::OrIOp::create(builder, location, isNull, outerDisabled);
-    Block *disabledBlock = unit.addBlock();
-    Block *objectBlock = unit.addBlock();
-    Block *mergeBlock = unit.addBlock();
-    mergeBlock->addArgument(i64, location);
-    mergeBlock->addArgument(builder.getI1Type(), location);
-    cf::CondBranchOp::create(builder, location, rootInactive, disabledBlock,
-                             ValueRange{}, objectBlock, ValueRange{});
-
-    unit.setCurrent(disabledBlock);
-    Value disabledMode = arith::OrIOp::create(builder, location, constraintMode,
-                                              constant64(globalMask));
-    Value trueValue = arith::ConstantOp::create(
-        builder, location, builder.getI1Type(), builder.getBoolAttr(true));
-    cf::BranchOp::create(builder, location, mergeBlock,
-                         ValueRange{disabledMode, trueValue});
-
-    unit.setCurrent(objectBlock);
-    Value object = *loadedObject;
-    if (object.getType() != nested.getConcrete())
-      object = sim::SimClassCastOp::create(builder, location,
-                                           nested.getConcrete(), object);
-    auto concreteType = nested.getConcrete();
-    for (const ObjectPathElement &element : path) {
-      sim::SimClassDeclOp currentDeclaration =
-          unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-              function, concreteType.getClassName());
-      while (currentDeclaration &&
-             !sim::has<sim::metadata::RandomModeField>(currentDeclaration)) {
-        if (!currentDeclaration.getBaseAttr())
-          break;
-        currentDeclaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-            function, currentDeclaration.getBaseAttr());
-      }
-      auto currentModeField =
-          currentDeclaration
-              ? sim::get<sim::metadata::RandomModeField>(currentDeclaration)
-              : FlatSymbolRefAttr{};
-      if (!currentModeField) {
-        emitError(location) << "nested constraint path has no rand_mode field";
-        return failure();
-      }
-      Type modeReferenceType = sim::ManagedRefType::get(
-          function.getContext(), i64, concreteType.getClassName());
-      Value modeReference = sim::SimClassFieldRefOp::create(
-          builder, location, modeReferenceType, object, currentModeField);
-      Value objectMode =
-          sim::SimManagedLoadOp::create(builder, location, i64, modeReference);
-      Value edgeModeBit =
-          arith::AndIOp::create(builder, location, objectMode,
-                                constant64(uint64_t{1} << element.modeIndex));
-      Value edgeDisabled =
-          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
-                                edgeModeBit, constant64(0));
-      Type edgeReferenceType =
-          sim::ManagedRefType::get(function.getContext(), element.storageType,
-                                   concreteType.getClassName());
-      Value edgeReference = sim::SimClassFieldRefOp::create(
-          builder, location, edgeReferenceType, object, element.field);
-      FailureOr<Value> loadedEdge = unit.loadReference(edgeReference, location);
-      if (failed(loadedEdge))
-        return failure();
-      Value edgeNull = sim::SimManagedIsNullOp::create(
-          builder, location, builder.getI1Type(), *loadedEdge);
-      Value edgeInactive =
-          arith::OrIOp::create(builder, location, edgeDisabled, edgeNull);
-      Block *nextObjectBlock = unit.addBlock();
-      cf::CondBranchOp::create(builder, location, edgeInactive, disabledBlock,
-                               ValueRange{}, nextObjectBlock, ValueRange{});
-      unit.setCurrent(nextObjectBlock);
-      object = *loadedEdge;
-      if (object.getType() != element.concreteType)
-        object = sim::SimClassCastOp::create(builder, location,
-                                             element.concreteType, object);
-      concreteType = cast<sim::ClassHandleType>(element.concreteType);
-    }
-    sim::SimClassDeclOp nestedDeclaration =
-        unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-            function, concreteType.getClassName());
-    while (nestedDeclaration &&
-           !sim::has<sim::metadata::ConstraintModeField>(nestedDeclaration)) {
-      if (!nestedDeclaration.getBaseAttr())
-        break;
-      nestedDeclaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-          function, nestedDeclaration.getBaseAttr());
-    }
-    auto nestedModeField =
-        nestedDeclaration
-            ? sim::get<sim::metadata::ConstraintModeField>(nestedDeclaration)
-            : FlatSymbolRefAttr{};
-    if (!nestedModeField) {
-      emitError(location) << "nested rand object has no constraint_mode field";
-      return failure();
-    }
-    Type nestedModeReferenceType = sim::ManagedRefType::get(
-        function.getContext(), i64, concreteType.getClassName());
-    Value nestedModeReference = sim::SimClassFieldRefOp::create(
-        builder, location, nestedModeReferenceType, object, nestedModeField);
-    Value nestedMode = sim::SimManagedLoadOp::create(builder, location, i64,
-                                                     nestedModeReference);
-    Value mappedMode = arith::AndIOp::create(builder, location, constraintMode,
-                                             constant64(~globalMask));
-    for (auto [localIndex, globalIndex] :
-         llvm::enumerate(globalIndices.asArrayRef())) {
-      Value localBit = arith::AndIOp::create(
-          builder, location, nestedMode, constant64(uint64_t{1} << localIndex));
-      if (static_cast<uint64_t>(globalIndex) > localIndex)
-        localBit = arith::ShLIOp::create(
-            builder, location, localBit,
-            constant64(static_cast<uint64_t>(globalIndex) - localIndex));
-      else if (static_cast<uint64_t>(globalIndex) < localIndex)
-        localBit = arith::ShRUIOp::create(
-            builder, location, localBit,
-            constant64(localIndex - static_cast<uint64_t>(globalIndex)));
-      mappedMode =
-          arith::OrIOp::create(builder, location, mappedMode, localBit);
-    }
-    Value falseValue = arith::ConstantOp::create(
-        builder, location, builder.getI1Type(), builder.getBoolAttr(false));
-    cf::BranchOp::create(builder, location, mergeBlock,
-                         ValueRange{mappedMode, falseValue});
-    unit.setCurrent(mergeBlock);
-    constraintMode = mergeBlock->getArgument(0);
-    Value inactiveMask =
-        arith::SelectOp::create(builder, location, mergeBlock->getArgument(1),
-                                constant64(globalMask), constant64(0));
-    nullNestedConstraintMask = arith::OrIOp::create(
-        builder, location, nullNestedConstraintMask, inactiveMask);
-  }
-  if (staticConstraintStorages) {
-    Value context = function.getBody().front().getArgument(0);
-    Type referenceType = sim::RefType::get(function.getContext(), i64);
-    for (auto [index, storage] :
-         llvm::enumerate(staticConstraintStorages.asArrayRef())) {
-      if (storage < 0)
-        continue;
-      uint64_t bit = uint64_t{1} << index;
-      constraintMode = arith::AndIOp::create(builder, location, constraintMode,
-                                             constant64(~bit));
-      Value reference = sim::SimContextStorageOp::create(
-          builder, location, referenceType, context,
-          builder.getI64IntegerAttr(storage));
-      Value staticMode =
-          sim::SimRefLoadOp::create(builder, location, i64, reference);
-      Value disabled =
-          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
-                                staticMode, constant64(0));
-      Value selected = arith::SelectOp::create(builder, location, disabled,
-                                               constant64(bit), constant64(0));
-      constraintMode =
-          arith::OrIOp::create(builder, location, constraintMode, selected);
-    }
-  }
-  // Static constraint_mode is class-wide, but a null random object member has
-  // no variables or constraints in this randomize call. Apply null gating
-  // after shared static modes so a globally enabled block cannot resurrect a
-  // constraint belonging to an absent child.
-  constraintMode = arith::OrIOp::create(builder, location, constraintMode,
-                                        nullNestedConstraintMask);
-  assignmentWidth = std::max<uint64_t>(64, totalWidth);
-  assignmentType = IntegerType::get(function.getContext(), assignmentWidth);
-  domainMask = APInt::getLowBitsSet(assignmentWidth, totalWidth);
-  mask = arith::ConstantOp::create(
-      builder, location, assignmentType,
-      builder.getIntegerAttr(assignmentType, domainMask));
-  uint64_t propertyModeMask = 0;
-  for (const Property &property : planned)
-    propertyModeMask |= uint64_t{1} << property.modeIndex;
-  for (const ContainerProperty &property : plannedContainers)
-    if (!property.inertClassHandles)
-      propertyModeMask |= uint64_t{1} << property.modeIndex;
-  if (checkerOnly)
-    relevantMode = constant64(propertyModeMask);
-  else if (sim::has<sim::metadata::RandomizeExplicitProperties>(op))
-    relevantMode = constant64(0);
-  else
-    relevantMode = arith::AndIOp::create(builder, location, mode,
-                                         constant64(propertyModeMask));
-  if (!checkerOnly &&
-      !sim::has<sim::metadata::RandomizeExplicitProperties>(op)) {
-    Value context = function.getBody().front().getArgument(0);
-    Type referenceType = sim::RefType::get(function.getContext(), i64);
-    for (const Property &property : planned) {
-      uint64_t bit = uint64_t{1} << property.modeIndex;
-      if (!property.randomModeStorage) {
-        if (property.parentModeMask) {
-          Value parentDisabled = arith::CmpIOp::create(
-              builder, location, arith::CmpIPredicate::ne,
-              arith::AndIOp::create(builder, location, mode,
-                                    constant64(property.parentModeMask)),
-              constant64(0));
-          Value selected =
-              arith::SelectOp::create(builder, location, parentDisabled,
-                                      constant64(bit), constant64(0));
-          relevantMode =
-              arith::OrIOp::create(builder, location, relevantMode, selected);
-        }
-        continue;
-      }
-      relevantMode = arith::AndIOp::create(builder, location, relevantMode,
-                                           constant64(~bit));
-      Value reference = sim::SimContextStorageOp::create(
-          builder, location, referenceType, context,
-          builder.getI64IntegerAttr(*property.randomModeStorage));
-      Value staticMode =
-          sim::SimRefLoadOp::create(builder, location, i64, reference);
-      Value disabled = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::ne,
-          arith::AndIOp::create(builder, location, staticMode,
-                                constant64(property.staticModeMask)),
-          constant64(0));
-      Value selected = arith::SelectOp::create(builder, location, disabled,
-                                               constant64(bit), constant64(0));
-      relevantMode =
-          arith::OrIOp::create(builder, location, relevantMode, selected);
-    }
-  }
-  randomizationEnabled = arith::CmpIOp::create(
-      builder, location, arith::CmpIPredicate::eq, relevantMode, constant64(0));
-  allPropertiesDisabled =
-      arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                            relevantMode, constant64(propertyModeMask));
-  uint64_t constraintModeMask =
-      constraintCount == 64 ? UINT64_MAX : (uint64_t{1} << constraintCount) - 1;
-  relevantConstraintMode = arith::AndIOp::create(
-      builder, location, constraintMode, constant64(constraintModeMask));
-  allConstraintsEnabled =
-      arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                            relevantConstraintMode, constant64(0));
-
-  elementFailure = elementPlans.empty() ? nullptr : unit.addBlock();
-
-  for (auto plan : elementPlans) {
-    if (auto size = sim::get<sim::metadata::RandomElementPlanSize>(plan)) {
-      uint64_t index = size.getValue().getZExtValue();
-      if (index >= planned.size() || !planned[index].isContainerSize ||
-          !stagedSizeProperties.insert(index).second)
-        return emitError(location)
-               << "element plan has an invalid size candidate";
-      resizedPlans.push_back({plan, index});
-    } else if (failed(stageElements(plan, {}))) {
-      return failure();
-    }
-  }
-  if (!elementWritebacks.empty())
-    state = loadRandomState();
-
-  // The shadow reads the container's leading elements; the rest keep the
-  // default value no constraint can observe.
-  auto loadContainerElements = [&](const Property &property, Value container) {
-    auto array = cast<sim::UnpackedArrayType>(property.type);
-    return forEachLeadingElement(
-        property, container,
-        sim::SimAggregateDefaultOp::create(builder, location, array),
-        [&](Value ordinal, Value elements) -> Value {
-          Value element = sim::SimContainerReadOp::create(
-              builder, location, array.getElementType(), container, ordinal);
-          return sim::SimArrayDynInsertOp::create(builder, location, array,
-                                                  elements, element, ordinal);
-        });
-  };
-  zeroAssignment = constantAssignment64(0);
-  currentAssignment = zeroAssignment;
-  mutableMask = zeroAssignment;
-  hasArrayElementModes = llvm::any_of(planned, [](const Property &property) {
-    return property.elementModeReference || property.nestedElementModeField;
-  });
-  uint64_t currentOffset = 0;
-  for (Property &property : planned) {
-    propertyOffsets.push_back(static_cast<uint32_t>(currentOffset));
-    Value nestedEnabled;
-    FailureOr<Value> current = [&]() -> FailureOr<Value> {
-      if (property.nestedObjectReference) {
-        FailureOr<Value> loadedObject =
-            unit.loadReference(property.nestedObjectReference, location);
-        if (failed(loadedObject))
-          return failure();
-        Value isNull = sim::SimManagedIsNullOp::create(
-            builder, location, builder.getI1Type(), *loadedObject);
-        Block *nullBlock = unit.addBlock();
-        Block *objectBlock = unit.addBlock();
-        Block *mergeBlock = unit.addBlock();
-        mergeBlock->addArgument(property.type, location);
-        mergeBlock->addArgument(builder.getI1Type(), location);
-        mergeBlock->addArgument(i64, location);
-        IntegerType modeBitmapType;
-        if (property.nestedElementModeField) {
-          auto layout = getFixedRandomArrayLayout(property.type);
-          modeBitmapType = builder.getIntegerType(layout->elementCount);
-          mergeBlock->addArgument(modeBitmapType, location);
-        }
-        cf::CondBranchOp::create(builder, location, isNull, nullBlock,
-                                 ValueRange{}, objectBlock, ValueRange{});
-
-        unit.setCurrent(nullBlock);
-        SmallVector<Value, 4> noObject{
-            createDefaultValue(builder, location, property.type),
-            arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                      builder.getBoolAttr(false)),
-            constant64(0)};
-        if (modeBitmapType)
-          noObject.push_back(arith::ConstantOp::create(
-              builder, location, modeBitmapType,
-              builder.getIntegerAttr(
-                  modeBitmapType,
-                  APInt::getAllOnes(modeBitmapType.getWidth()))));
-        cf::BranchOp::create(builder, location, mergeBlock, noObject);
-
-        unit.setCurrent(objectBlock);
-        Value object = *loadedObject;
-        if (object.getType() != property.nestedObjectType)
-          object = sim::SimClassCastOp::create(
-              builder, location, property.nestedObjectType, object);
-        auto concreteType =
-            cast<sim::ClassHandleType>(property.nestedObjectType);
-        FlatSymbolRefAttr objectModeField = property.nestedModeField;
-        Value pathEnabled;
-        for (const ObjectPathElement &element : property.nestedObjectPath) {
-          Type modeReferenceType = sim::ManagedRefType::get(
-              function.getContext(), i64, concreteType.getClassName());
-          Value modeReference = sim::SimClassFieldRefOp::create(
-              builder, location, modeReferenceType, object, objectModeField);
-          Value objectMode = sim::SimManagedLoadOp::create(builder, location,
-                                                           i64, modeReference);
-          Value edgeModeBit = arith::AndIOp::create(
-              builder, location, objectMode,
-              constant64(uint64_t{1} << element.modeIndex));
-          Value edgeEnabled =
-              arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                    edgeModeBit, constant64(0));
-          pathEnabled = pathEnabled
-                            ? arith::AndIOp::create(builder, location,
-                                                    pathEnabled, edgeEnabled)
-                                  .getResult()
-                            : edgeEnabled;
-          Type edgeReferenceType = sim::ManagedRefType::get(
-              function.getContext(), element.storageType,
-              concreteType.getClassName());
-          Value edgeReference = sim::SimClassFieldRefOp::create(
-              builder, location, edgeReferenceType, object, element.field);
-          FailureOr<Value> loadedEdge =
-              unit.loadReference(edgeReference, location);
-          if (failed(loadedEdge))
-            return failure();
-          Value edgeNull = sim::SimManagedIsNullOp::create(
-              builder, location, builder.getI1Type(), *loadedEdge);
-          Value edgeNonNull = arith::XOrIOp::create(
-              builder, location, edgeNull,
-              arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                        builder.getBoolAttr(true)));
-          Block *edgeBlock = unit.addBlock();
-          // Frozen links still have an object identity and state values.
-          // Only null links stop the snapshot; modes control mutation below.
-          cf::CondBranchOp::create(builder, location, edgeNonNull, edgeBlock,
-                                   ValueRange{}, nullBlock, ValueRange{});
-          unit.setCurrent(edgeBlock);
-          object = *loadedEdge;
-          if (object.getType() != element.concreteType)
-            object = sim::SimClassCastOp::create(builder, location,
-                                                 element.concreteType, object);
-          concreteType = cast<sim::ClassHandleType>(element.concreteType);
-          objectModeField = element.modeField;
-        }
-        Type nestedFieldType =
-            property.isContainerSize || property.isContainerElements
-                ? property.containerType
-                : property.type;
-        Type fieldReferenceType =
-            sim::ManagedRefType::get(function.getContext(), nestedFieldType,
-                                     concreteType.getClassName());
-        Value fieldReference = sim::SimClassFieldRefOp::create(
-            builder, location, fieldReferenceType, object,
-            property.nestedField);
-        FailureOr<Value> value = unit.loadReference(fieldReference, location);
-        Type modeReferenceType = sim::ManagedRefType::get(
-            function.getContext(), i64, concreteType.getClassName());
-        Value childModeReference = sim::SimClassFieldRefOp::create(
-            builder, location, modeReferenceType, object, objectModeField);
-        Value childMode = sim::SimManagedLoadOp::create(builder, location, i64,
-                                                        childModeReference);
-        Value childModeBit = arith::AndIOp::create(
-            builder, location, childMode,
-            constant64(uint64_t{1} << property.nestedModeIndex));
-        Value childEnabled =
-            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                  childModeBit, constant64(0));
-        if (pathEnabled)
-          childEnabled = arith::AndIOp::create(builder, location, childEnabled,
-                                               pathEnabled);
-        if (failed(value))
-          return failure();
-        if (property.isContainerSize) {
-          Value size =
-              sim::SimContainerSizeOp::create(builder, location, i64, *value);
-          value =
-              arith::TruncIOp::create(builder, location, property.type, size)
-                  .getResult();
-        } else if (property.isContainerElements) {
-          value = loadContainerElements(property, *value);
-        }
-        SmallVector<Value, 4> snapshot{
-            *value, childEnabled,
-            sim::SimClassIdOp::create(builder, location, object)};
-        if (modeBitmapType) {
-          // A selected element's mode belongs to the object whose array
-          // field is being solved (18.8, lrm-2023.txt:36328–36350).
-          Type referenceType =
-              sim::ManagedRefType::get(function.getContext(), modeBitmapType,
-                                       concreteType.getClassName());
-          Value reference = sim::SimClassFieldRefOp::create(
-              builder, location, referenceType, object,
-              property.nestedElementModeField);
-          snapshot.push_back(sim::SimManagedLoadOp::create(
-              builder, location, modeBitmapType, reference));
-        }
-        cf::BranchOp::create(builder, location, mergeBlock, snapshot);
-        unit.setCurrent(mergeBlock);
-        nestedEnabled = mergeBlock->getArgument(1);
-        property.nestedObjectID = mergeBlock->getArgument(2);
-        if (modeBitmapType)
-          property.disabledElements = mergeBlock->getArgument(3);
-        return mergeBlock->getArgument(0);
-      }
-      if (!property.isContainerSize && !property.isContainerElements)
-        return loadProperty(property);
-      FailureOr<Value> container = loadContainerProperty(property);
-      if (failed(container))
-        return failure();
-      if (property.isContainerElements)
-        return loadContainerElements(property, *container);
-      Value size =
-          sim::SimContainerSizeOp::create(builder, location, i64, *container);
-      return arith::TruncIOp::create(builder, location, property.type, size)
-          .getResult();
-    }();
-    if (failed(current))
-      return failure();
-    property.currentValue = *current;
-    FailureOr<Value> scalar = [&]() -> FailureOr<Value> {
-      if (getRandomRealElementType(property.type)) {
-        property.originalScalar = *current;
-        // Sampling coordinates are wider than stored IEEE payloads. Keep
-        // each leaf's original value so disabled elements, including NaNs
-        // and signed zero, never round-trip through a numeric rank.
-        std::function<Value(Value, unsigned)> encode =
-            [&](Value value, unsigned offset) -> Value {
-          Type type = value.getType();
-          unsigned width = *getRandomPropertyWidth(type);
-          Type integer = builder.getIntegerType(width);
-          if (auto floating = dyn_cast<FloatType>(type)) {
-            realPropertyOffsets[offset] = realPropertyLeaves.size();
-            realPropertyLeaves.push_back(
-                {static_cast<unsigned>(propertyOffsets.size() - 1),
-                 offset,
-                 width,
-                 floating,
-                 value,
-                 {}});
-            return sim::SimRandomRealToRankOp::create(
-                       builder, location, integer, builder.getI1Type(), value)
-                .getRank();
-          }
-          auto array = cast<sim::UnpackedArrayType>(type);
-          unsigned count = sim::getAggregateNumElements(array);
-          unsigned elementWidth =
-              *getRandomPropertyWidth(array.getElementType());
-          auto constant = [&](uint64_t bits) -> Value {
-            return arith::ConstantOp::create(
-                builder, location, integer,
-                builder.getIntegerAttr(integer, bits));
-          };
-          Value result = constant(0);
-          for (unsigned ordinal = 0; ordinal != count; ++ordinal) {
-            unsigned low = (count - ordinal - 1) * elementWidth;
-            Value element = sim::SimAggregateExtractOp::create(
-                builder, location, array.getElementType(), value,
-                builder.getI64IntegerAttr(ordinal));
-            Value bits = encode(element, offset + low);
-            if (elementWidth != width)
-              bits = arith::ExtUIOp::create(builder, location, integer, bits);
-            if (low)
-              bits =
-                  arith::ShLIOp::create(builder, location, bits, constant(low));
-            result = arith::OrIOp::create(builder, location, result, bits);
-          }
-          return result;
-        };
-        return encode(*current, currentOffset);
-      }
-      return toRandomScalar(*current, location);
-    }();
-    if (succeeded(scalar) && !getRandomRealElementType(property.type))
-      property.originalScalar = *scalar;
-    FailureOr<Value> extended =
-        succeeded(scalar) ? unit.convert(*scalar, assignmentType,
-                                         property.isSigned, location, false)
-                          : FailureOr<Value>(failure());
-    if (failed(extended))
-      return failure();
-    APInt valueMask = APInt::getLowBitsSet(assignmentWidth, property.width);
-    Value bits = arith::AndIOp::create(builder, location, *extended,
-                                       constantAssignment(valueMask));
-
-    Value propertyMode =
-        arith::AndIOp::create(builder, location, relevantMode,
-                              constant64(uint64_t{1} << property.modeIndex));
-    Value enabled =
-        checkerOnly
-            ? arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                        builder.getBoolAttr(false))
-                  .getResult()
-            : arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                    propertyMode, constant64(0))
-                  .getResult();
-    if (nestedEnabled)
-      enabled =
-          arith::AndIOp::create(builder, location, enabled, nestedEnabled);
-    Value activeElementMask;
-    if (property.elementModeReference) {
-      FailureOr<Value> bitmap =
-          unit.loadReference(property.elementModeReference, location);
-      if (failed(bitmap))
-        return failure();
-      property.disabledElements = *bitmap;
-    }
-    if (Value bitmap = property.disabledElements) {
-      auto bitmapType = cast<IntegerType>(bitmap.getType());
-      auto bitmapConstant = [&](APInt value) -> Value {
-        return arith::ConstantOp::create(
-            builder, location, bitmapType,
-            builder.getIntegerAttr(bitmapType, value));
-      };
-      Value zero = bitmapConstant(APInt(bitmapType.getWidth(), 0));
-      Value allDisabled =
-          bitmapConstant(APInt::getAllOnes(bitmapType.getWidth()));
-      Value anyActive = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::ne, bitmap, allDisabled);
-      enabled = arith::AndIOp::create(builder, location, enabled, anyActive);
-      Value allActive = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::eq, bitmap, zero);
-      randomizationEnabled = arith::AndIOp::create(
-          builder, location, randomizationEnabled, allActive);
-      // Solver masks describe representation bits, while the persistent
-      // array inventory has one bit per complete integral element. Spread
-      // those bits with logarithmically many shifts, then fill each leaf's
-      // representation. Do not emit an aggregate-width constant per element.
-      Value activeBits =
-          arith::XOrIOp::create(builder, location, bitmap, allDisabled);
-      FailureOr<Value> extendedModes =
-          unit.convert(activeBits, assignmentType, false, location);
-      if (failed(extendedModes))
-        return failure();
-      activeElementMask = *extendedModes;
-      if (property.elementWidth > 1) {
-        uint64_t highestBlock =
-            bitmapType.getWidth() > 1
-                ? uint64_t{1} << llvm::Log2_64(bitmapType.getWidth() - 1)
-                : 0;
-        for (uint64_t block = highestBlock; block; block >>= 1) {
-          uint64_t distance = uint64_t{property.elementWidth - 1} * block;
-          APInt placement(assignmentWidth, 0);
-          for (uint64_t leaf = 0; leaf < bitmapType.getWidth(); ++leaf)
-            placement.setBit(leaf + uint64_t{property.elementWidth - 1} *
-                                        (leaf & ~(block - 1)));
-          Value shifted =
-              arith::ShLIOp::create(builder, location, activeElementMask,
-                                    constantAssignment64(distance));
-          activeElementMask = arith::AndIOp::create(
-              builder, location,
-              arith::OrIOp::create(builder, location, activeElementMask,
-                                   shifted),
-              constantAssignment(placement));
-        }
-        for (uint64_t filled = 1; filled < property.elementWidth;) {
-          uint64_t step =
-              std::min(filled, uint64_t{property.elementWidth} - filled);
-          activeElementMask = arith::OrIOp::create(
-              builder, location, activeElementMask,
-              arith::ShLIOp::create(builder, location, activeElementMask,
-                                    constantAssignment64(step)));
-          filled += step;
-        }
-      }
-      if (currentOffset)
-        activeElementMask =
-            arith::ShLIOp::create(builder, location, activeElementMask,
-                                  constantAssignment64(currentOffset));
-    }
-    if (property.isContainerSize && !property.hasUnconditionalSizeConstraint) {
-      Value disabledSizeConstraints =
-          arith::AndIOp::create(builder, location, relevantConstraintMode,
-                                constant64(property.sizeConstraintMask));
-      Value allSizeConstraintsDisabled = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::eq, disabledSizeConstraints,
-          constant64(property.sizeConstraintMask));
-      enabled = arith::AndIOp::create(
-          builder, location, enabled,
-          arith::XOrIOp::create(
-              builder, location, allSizeConstraintsDisabled,
-              arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                        builder.getBoolAttr(true))));
-    }
-    propertyEnabled.push_back(enabled);
-    if (property.isRandC &&
-        (useCyclicPlan ||
-         (checkerOnly && isa<sim::UnpackedArrayType>(property.type)))) {
-      auto key = unit.loadReference(property.randcKeyReference, location);
-      auto position =
-          unit.loadReference(property.randcPositionReference, location);
-      auto domain = unit.loadReference(property.randcDomainReference, location);
-      if (failed(key) || failed(position) || failed(domain))
-        return failure();
-      property.nextRandcKey = *key;
-      property.nextRandcPosition = *position;
-      property.nextRandcDomain = *domain;
-    } else if (property.isRandC) {
-      Block *enabledBlock = unit.addBlock();
-      Block *disabledBlock = unit.addBlock();
-      Block *mergeBlock = unit.addBlock();
-      Value mergedState = mergeBlock->addArgument(i64, location);
-      Value mergedBits = mergeBlock->addArgument(assignmentType, location);
-      Value mergedKey = mergeBlock->addArgument(i64, location);
-      Value mergedPosition = mergeBlock->addArgument(i64, location);
-      cf::CondBranchOp::create(builder, location, enabled, enabledBlock,
-                               ValueRange{}, disabledBlock, ValueRange{});
-
-      unit.setCurrent(disabledBlock);
-      cf::BranchOp::create(
-          builder, location, mergeBlock,
-          ValueRange{state, bits, constant64(0), constant64(0)});
-
-      unit.setCurrent(enabledBlock);
-      FailureOr<Value> key =
-          unit.loadReference(property.randcKeyReference, location);
-      FailureOr<Value> position =
-          unit.loadReference(property.randcPositionReference, location);
-      if (failed(key) || failed(position))
-        return failure();
-      uint64_t semanticCardinality = propertyDomainCardinality(property);
-      if (semanticCardinality == 0 ||
-          semanticCardinality > (uint64_t{1} << 32)) {
-        emitError(location)
-            << "randc semantic domains must contain at most 2^32 values";
-        return failure();
-      }
-      if (semanticCardinality == 1) {
-        Value value =
-            property.domains.empty()
-                ? constant64(0)
-                : materializePropertyDomainIndex(property, constant64(0));
-        if (value.getType() != assignmentType)
-          value =
-              arith::ExtUIOp::create(builder, location, assignmentType, value);
-        cf::BranchOp::create(builder, location, mergeBlock,
-                             ValueRange{state, value, *key, *position});
-      } else {
-        unsigned cycleWidth = llvm::Log2_64_Ceil(semanticCardinality);
-        Block *cycleEntry = unit.addBlock();
-        Value cycleState = cycleEntry->addArgument(i64, location);
-        Value cycleKey = cycleEntry->addArgument(i64, location);
-        Value cyclePosition = cycleEntry->addArgument(i64, location);
-        Block *rekeyBlock = unit.addBlock();
-        Block *cycleBlock = unit.addBlock();
-        Value activeState = cycleBlock->addArgument(i64, location);
-        Value activeKey = cycleBlock->addArgument(i64, location);
-        Value activePosition = cycleBlock->addArgument(i64, location);
-        cf::BranchOp::create(builder, location, cycleEntry,
-                             ValueRange{state, *key, *position});
-
-        unit.setCurrent(cycleEntry);
-        Value needsRekey =
-            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                  cyclePosition, constant64(0));
-        cf::CondBranchOp::create(
-            builder, location, needsRekey, rekeyBlock,
-            ValueRange{cycleState, cycleKey, cyclePosition}, cycleBlock,
-            ValueRange{cycleState, cycleKey, cyclePosition});
-
-        Value rekeyState = rekeyBlock->addArgument(i64, location);
-        rekeyBlock->addArgument(i64, location);
-        Value rekeyPosition = rekeyBlock->addArgument(i64, location);
-        unit.setCurrent(rekeyBlock);
-        Value newKey = next64(rekeyState);
-        cf::BranchOp::create(builder, location, cycleBlock,
-                             ValueRange{rekeyState, newKey, rekeyPosition});
-
-        unit.setCurrent(cycleBlock);
-        auto cycle = sim::SimRandomCycleNextOp::create(
-            builder, location, activeKey, activePosition,
-            builder.getI32IntegerAttr(cycleWidth));
-        Value valid = arith::CmpIOp::create(
-            builder, location, arith::CmpIPredicate::ult, cycle.getValue(),
-            constant64(semanticCardinality));
-        Value semanticValue =
-            property.domains.empty()
-                ? cycle.getValue()
-                : materializePropertyDomainIndex(property, cycle.getValue());
-        if (semanticValue.getType() != assignmentType)
-          semanticValue = arith::ExtUIOp::create(builder, location,
-                                                 assignmentType, semanticValue);
-        cf::CondBranchOp::create(
-            builder, location, valid, mergeBlock,
-            ValueRange{activeState, semanticValue, activeKey,
-                       cycle.getNextPosition()},
-            cycleEntry,
-            ValueRange{activeState, activeKey, cycle.getNextPosition()});
-      }
-
-      unit.setCurrent(mergeBlock);
-      state = mergedState;
-      bits = mergedBits;
-      property.nextRandcKey = mergedKey;
-      property.nextRandcPosition = mergedPosition;
-      FailureOr<Value> cyclic =
-          unit.convert(bits, property.type, false, location);
-      if (failed(cyclic))
-        return failure();
-      property.currentValue = arith::SelectOp::create(
-          builder, location, enabled, *cyclic, property.currentValue);
-    }
-    APInt aggregateMask = valueMask;
-    if (currentOffset != 0) {
-      bits = arith::ShLIOp::create(builder, location, bits,
-                                   constantAssignment64(currentOffset));
-      aggregateMask = aggregateMask.shl(currentOffset);
-    }
-    currentAssignment =
-        arith::OrIOp::create(builder, location, currentAssignment, bits);
-
-    Value enabledMask =
-        property.isRandC
-            ? constantAssignment64(0)
-            : arith::SelectOp::create(builder, location, enabled,
-                                      constantAssignment(aggregateMask),
-                                      constantAssignment64(0))
-                  .getResult();
-    if (activeElementMask)
-      enabledMask = arith::AndIOp::create(builder, location, enabledMask,
-                                          activeElementMask);
-    propertyMutableMasks.push_back(enabledMask);
-    mutableMask =
-        arith::OrIOp::create(builder, location, mutableMask, enabledMask);
-    currentOffset += property.width;
-  }
-  if (hasArrayElementModes) {
-    Value anyActive = arith::ConstantOp::create(
-        builder, location, builder.getI1Type(), builder.getBoolAttr(false));
-    for (Value enabled : propertyEnabled)
-      anyActive = arith::OrIOp::create(builder, location, anyActive, enabled);
-    for (const ContainerProperty &property : plannedContainers) {
-      if (property.inertClassHandles)
-        continue;
-      Value active = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::eq,
-          arith::AndIOp::create(builder, location, relevantMode,
-                                constant64(uint64_t{1} << property.modeIndex)),
-          constant64(0));
-      anyActive = arith::OrIOp::create(builder, location, anyActive, active);
-    }
-    allPropertiesDisabled = arith::XOrIOp::create(
-        builder, location, anyActive,
-        arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                  builder.getBoolAttr(true)));
-  }
-  cyclicFieldRanges =
-      SmallVector<std::pair<unsigned, unsigned>>(planned.size());
-  if (useCyclicPlan)
-    for (auto [index, property] : llvm::enumerate(planned)) {
-      if (!property.isRandC)
-        continue;
-      auto layout = getFixedRandomArrayLayout(property.type);
-      unsigned count = layout ? layout->elementCount : 1;
-      unsigned width = layout ? layout->elementWidth : property.width;
-      unsigned first = cyclicFields.size();
-      std::function<void(Type, Value, Value, Value)> visit = [&, &index = index,
-                                                              &property =
-                                                                  property](
-                                                                 Type type,
-                                                                 Value key,
-                                                                 Value position,
-                                                                 Value domain) {
-        if (auto array = dyn_cast<sim::UnpackedArrayType>(type)) {
-          for (unsigned ordinal = 0;
-               ordinal != sim::getAggregateNumElements(array); ++ordinal) {
-            auto extract = [&](Value value) -> Value {
-              return sim::SimAggregateExtractOp::create(
-                  builder, location,
-                  sim::getAggregateElementType(value.getType(), ordinal), value,
-                  builder.getI64IntegerAttr(ordinal));
-            };
-            visit(array.getElementType(), extract(key), extract(position),
-                  extract(domain));
-          }
-          return;
-        }
-        // Logical bit streams place the first declared leaf at the high
-        // end. The persistent mode bitmap follows low-to-high bit offsets.
-        unsigned leaf = count - 1 - (cyclicFields.size() - first);
-        Value enabled = propertyEnabled[index];
-        if (property.disabledElements) {
-          Type bitmapType = property.disabledElements.getType();
-          Value shift = constant64(leaf);
-          unsigned bitmapWidth = cast<IntegerType>(bitmapType).getWidth();
-          if (bitmapWidth < 64)
-            shift =
-                arith::TruncIOp::create(builder, location, bitmapType, shift);
-          else if (bitmapWidth > 64)
-            shift =
-                arith::ExtUIOp::create(builder, location, bitmapType, shift);
-          Value disabled = arith::ShRUIOp::create(
-              builder, location, property.disabledElements, shift);
-          if (!disabled.getType().isInteger(1))
-            disabled = arith::TruncIOp::create(builder, location,
-                                               builder.getI1Type(), disabled);
-          Value active = arith::XOrIOp::create(
-              builder, location, disabled,
-              arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                        builder.getBoolAttr(true)));
-          enabled = arith::AndIOp::create(builder, location, enabled, active);
-        }
-        cyclicFields.push_back({width, propertyOffsets[index] + leaf * width,
-                                enabled, key, position, domain});
-      };
-      visit(property.type, property.nextRandcKey, property.nextRandcPosition,
-            property.nextRandcDomain);
-      cyclicFieldRanges[index] = {first, cyclicFields.size()};
-    }
-  activeGuardBits = mutableMask;
-  auto includeCyclicBits = [&](unsigned width, unsigned fieldOffset,
-                               Value enabled) -> Value {
-    // Each leaf uses bounded-width constants and the shared assignment zero.
-    // Avoid allocating an aggregate-width literal for every array element.
-    Value propertyMask =
-        constant64(APInt::getLowBitsSet(64, width).getZExtValue());
-    if (assignmentType != i64)
-      propertyMask = arith::ExtUIOp::create(builder, location, assignmentType,
-                                            propertyMask);
-    if (fieldOffset) {
-      Value offset = constant64(fieldOffset);
-      if (assignmentType != i64)
-        offset =
-            arith::ExtUIOp::create(builder, location, assignmentType, offset);
-      propertyMask =
-          arith::ShLIOp::create(builder, location, propertyMask, offset);
-    }
-    activeGuardBits = arith::OrIOp::create(
-        builder, location, activeGuardBits,
-        arith::SelectOp::create(builder, location, enabled, propertyMask,
-                                zeroAssignment));
-    return propertyMask;
-  };
-  if (useCyclicPlan)
-    for (CyclicField &field : cyclicFields)
-      field.mask = includeCyclicBits(field.width, field.offset, field.enabled);
-  else
-    for (auto [index, property] : llvm::enumerate(planned))
-      if (property.isRandC && !isa<sim::UnpackedArrayType>(property.type))
-        includeCyclicBits(property.width, propertyOffsets[index],
-                          propertyEnabled[index]);
-  auto sameObjectOccurrence = [](const Property &left, const Property &right) {
-    if (left.nestedObjectRootField != right.nestedObjectRootField ||
-        left.nestedObjectPath.size() != right.nestedObjectPath.size())
-      return false;
-    return llvm::equal(left.nestedObjectPath, right.nestedObjectPath,
-                       [](const ObjectPathElement &leftElement,
-                          const ObjectPathElement &rightElement) {
-                         return leftElement.field == rightElement.field;
-                       });
-  };
-  auto objectOwnerType = [](const Property &property) {
-    return property.nestedObjectPath.empty()
-               ? property.nestedObjectType
-               : property.nestedObjectPath.back().concreteType;
-  };
-  for (auto [leftIndex, left] : llvm::enumerate(planned)) {
-    if (!left.nestedObjectReference)
-      continue;
-    for (auto [relativeRightIndex, right] :
-         llvm::enumerate(ArrayRef(planned).drop_front(leftIndex + 1))) {
-      unsigned rightIndex = leftIndex + 1 + relativeRightIndex;
-      if (!right.nestedObjectReference ||
-          left.nestedField != right.nestedField ||
-          objectOwnerType(left) != objectOwnerType(right) ||
-          sameObjectOccurrence(left, right))
-        continue;
-      if (left.type != right.type || left.width != right.width) {
-        emitError(location)
-            << "aliased random-object field plans have inconsistent types";
-        return failure();
-      }
-      Value bothEnabled =
-          arith::AndIOp::create(builder, location, propertyEnabled[leftIndex],
-                                propertyEnabled[rightIndex]);
-      Value sameID =
-          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                left.nestedObjectID, right.nestedObjectID);
-      aliasEqualities.push_back(
-          {propertyOffsets[leftIndex], propertyOffsets[rightIndex], left.width,
-           arith::AndIOp::create(builder, location, bothEnabled, sameID),
-           sameID, static_cast<unsigned>(leftIndex), rightIndex});
-    }
-  }
-  if (!aliasEqualities.empty()) {
-    // One live path makes the actual field random through every alias.
-    // Keep each physical view's mask in its own range and translate it with
-    // SSA shifts, avoiding an aggregate-width literal for every alias pair.
-    llvm::DenseMap<unsigned, Value> aliasDistances;
-    for (const AliasEquality &alias : aliasEqualities) {
-      unsigned left = alias.leftProperty, right = alias.rightProperty;
-      unsigned distance = alias.rightOffset - alias.leftOffset;
-      Value &shift = aliasDistances[distance];
-      if (!shift) {
-        shift = constant64(distance);
-        if (assignmentType != i64)
-          shift =
-              arith::ExtUIOp::create(builder, location, assignmentType, shift);
-      }
-      Value fromRight = arith::ShRUIOp::create(
-          builder, location, propertyMutableMasks[right], shift);
-      Value fromLeft = arith::ShLIOp::create(builder, location,
-                                             propertyMutableMasks[left], shift);
-      auto transfer = [&](Value original, Value incoming) -> Value {
-        return arith::OrIOp::create(
-            builder, location, original,
-            arith::SelectOp::create(builder, location, alias.sameObject,
-                                    incoming, zeroAssignment));
-      };
-      propertyMutableMasks[left] =
-          transfer(propertyMutableMasks[left], fromRight);
-      propertyMutableMasks[right] =
-          transfer(propertyMutableMasks[right], fromLeft);
-      Value anyEnabled = arith::OrIOp::create(
-          builder, location, propertyEnabled[left], propertyEnabled[right]);
-      for (unsigned index : {left, right})
-        propertyEnabled[index] =
-            arith::SelectOp::create(builder, location, alias.sameObject,
-                                    anyEnabled, propertyEnabled[index]);
-    }
-    // Alias candidates for a field form a complete graph in declaration
-    // order. The first member collects the whole live mask, and the last
-    // member carries that union to every remaining member in the same pass.
-    mutableMask = zeroAssignment;
-    for (Value fieldMask : propertyMutableMasks)
-      mutableMask =
-          arith::OrIOp::create(builder, location, mutableMask, fieldMask);
-    activeGuardBits =
-        arith::OrIOp::create(builder, location, activeGuardBits, mutableMask);
-    for (AliasEquality &alias : aliasEqualities) {
-      Value bothEnabled = arith::AndIOp::create(
-          builder, location, propertyEnabled[alias.leftProperty],
-          propertyEnabled[alias.rightProperty]);
-      alias.active = arith::AndIOp::create(builder, location, bothEnabled,
-                                           alias.sameObject);
-    }
-  }
-  fixedAssignment = arith::AndIOp::create(
-      builder, location, currentAssignment,
-      arith::XOrIOp::create(builder, location, mutableMask, mask));
-  for (RealPropertyLeaf &leaf : realPropertyLeaves) {
-    // Element modes and alias propagation have already formed the complete
-    // mutable mask. A real leaf is enabled as one whole numeric coordinate.
-    Value selected = arith::AndIOp::create(
-        builder, location, propertyMutableMasks[leaf.property],
-        constantAssignment(APInt::getBitsSet(assignmentWidth, leaf.offset,
-                                             leaf.offset + leaf.width)));
-    leaf.enabled = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::ne, selected, zeroAssignment);
-  }
-
-  for (auto [index, child] : llvm::enumerate(children)) {
-    if (isReceiverChild(index))
-      continue;
-    child->walk([&](semantic::SVExpressionConstraintOp expression) {
-      hasSoftConstraint |= expression.getIsSoft();
-    });
-  }
-  if (constraintTemplate)
-    constraintTemplate.getBody().walk(
-        [&](sim::SimRandomSoftConstraintOp) { hasSoftConstraint = true; });
-
-  uint64_t solvePropertyOffset = 0;
-  for (const Property &property : planned) {
-    propertyMasks.push_back(
-        APInt::getLowBitsSet(assignmentWidth, property.width)
-            .shl(solvePropertyOffset));
-    solvePropertyOffset += property.width;
-  }
-  llvm::DenseSet<std::tuple<APInt, APInt, uint32_t, uint8_t, Operation *,
-                            unsigned, unsigned, uint8_t>>
-      solveBeforeEdgeKeys;
-  auto appendSolveBeforeEdge = [&](const SolveBeforeEdge &edge) {
-    if (solveBeforeEdgeKeys
-            .insert({edge.beforeMask, edge.afterMask, edge.constraintBlock,
-                     static_cast<uint8_t>(edge.functionPriority), edge.source,
-                     edge.beforePath, edge.afterPath,
-                     static_cast<uint8_t>(edge.projectArguments)})
-            .second)
-      solveBeforeEdges.push_back(edge);
-  };
-  APInt randomAssignmentMask =
-      APInt::getLowBitsSet(assignmentWidth, totalWidth);
-  auto randomPropertyMask = [&](Operation *expression) -> FailureOr<APInt> {
-    FailureOr<Type> type = getNormalizedSemanticType(expression);
-    auto width = succeeded(type) ? sim::getPackedWidth(*type) : std::nullopt;
-    if (!width || *width == 0) {
-      emitError(getSemanticLocation(expression))
-          << "solve before operands must be integral random values";
-      return failure();
-    }
-    if (auto offset =
-            sim::get<sim::metadata::RandomVariableBitOffset>(expression)) {
-      const APInt &value = offset.getValue();
-      if (value.isNegative() || value.getActiveBits() > 32 ||
-          value.getZExtValue() > totalWidth ||
-          *width > totalWidth - value.getZExtValue()) {
-        emitError(getSemanticLocation(expression))
-            << "solve before selected path is out of range";
-        return failure();
-      }
-      APInt mask = APInt::getLowBitsSet(assignmentWidth, *width)
-                       .shl(value.getZExtValue());
-      for (auto [index, property] : llvm::enumerate(planned))
-        if (property.isRandC && !(mask & propertyMasks[index]).isZero()) {
-          emitError(getSemanticLocation(expression))
-              << "solve before cannot order randc values";
-          return failure();
-        }
-      return mask;
-    }
-    auto indexAttr = sim::get<sim::metadata::RandomVariable>(expression);
-    if (!indexAttr || indexAttr.getValue().isNegative() ||
-        indexAttr.getValue().getActiveBits() > 64 ||
-        indexAttr.getValue().getZExtValue() >= planned.size()) {
-      emitError(getSemanticLocation(expression))
-          << "solve before currently requires direct rand properties";
-      return failure();
-    }
-    unsigned index = indexAttr.getValue().getZExtValue();
-    if (planned[index].isRandC) {
-      emitError(getSemanticLocation(expression))
-          << "solve before cannot order randc values";
-      return failure();
-    }
-    return propertyMasks[index];
-  };
-  priorityContexts = SmallVector<PriorityContext>{{0, nullptr, true}};
-  for (auto [index, root] : llvm::enumerate(children)) {
-    if (isReceiverChild(index))
-      continue;
-    uint32_t solveConstraintBlock = TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1;
-    if (auto block = sim::get<sim::metadata::RandomConstraintBlock>(root)) {
-      APInt value = block.getValue();
-      if (value.isNegative() || value.getActiveBits() > 64 ||
-          value.getZExtValue() >= constraintCount) {
-        emitError(getSemanticLocation(root))
-            << "random constraint block index is malformed";
-        return failure();
-      }
-      solveConstraintBlock = static_cast<uint32_t>(value.getZExtValue());
-    }
-    SmallVector<Operation *> sources;
-    root->walk([&](Operation *node) {
-      if (isa<semantic::SVExpressionConstraintOp,
-              semantic::SVUniquenessConstraintOp,
-              semantic::SVDisableSoftConstraintOp>(node))
-        sources.push_back(node);
-    });
-    SmallVector<unsigned> contextMap{0};
-    if (auto contexts = sim::get<sim::metadata::RandomPriorityContexts>(root)) {
-      llvm::DenseMap<uint64_t, std::pair<Operation *, unsigned>> conditions;
-      llvm::DenseMap<uint64_t, std::pair<int64_t, int64_t>> selectionBounds;
-      root->walk([&](Operation *expression) {
-        auto id = sim::get<sim::metadata::RandomPriorityCondition>(expression);
-        if (!id || id.getValue().isNegative() ||
-            id.getValue().getActiveBits() > 64)
-          return;
-        auto parts = getChildren(expression);
-        if (isa<semantic::SVConditionalExpressionOp>(expression) &&
-            parts.size() == 3)
-          // Retained actual evaluation inputs precede expanded copies.
-          conditions.try_emplace(id.getValue().getZExtValue(), parts.front(),
-                                 0);
-        else if (auto binary =
-                     dyn_cast<semantic::SVBinaryExpressionOp>(expression);
-                 binary && parts.size() == 2 &&
-                 (binary.getOperatorKind() ==
-                      semantic::SVBinaryOperator::LogicalAnd ||
-                  binary.getOperatorKind() ==
-                      semantic::SVBinaryOperator::LogicalOr))
-          conditions.try_emplace(id.getValue().getZExtValue(), expression, 1);
-        else if (auto window = getRandomSelectionWindow(expression)) {
-          auto indexType = getNormalizedSemanticType(parts[1]);
-          if (succeeded(indexType) && sim::getPackedWidth(*indexType)) {
-            conditions.try_emplace(id.getValue().getZExtValue(), parts[1], 2);
-            selectionBounds.try_emplace(id.getValue().getZExtValue(),
-                                        window->first, window->last);
-          }
-        }
-      });
-      for (Attribute attribute : contexts) {
-        auto record = dyn_cast<DictionaryAttr>(attribute);
-        auto parent =
-            record ? record.getAs<IntegerAttr>("parent") : IntegerAttr{};
-        auto condition =
-            record ? record.getAs<IntegerAttr>("condition") : IntegerAttr{};
-        auto positive =
-            record ? record.getAs<BoolAttr>("positive") : BoolAttr{};
-        auto kind = record ? record.getAs<IntegerAttr>("kind") : IntegerAttr{};
-        auto selectedIndex =
-            record ? record.getAs<IntegerAttr>("index") : IntegerAttr{};
-        if (!parent || !condition || !positive ||
-            (record.size() != 3 && record.size() != 4 && record.size() != 5) ||
-            (record.size() >= 4 &&
-             (!kind || kind.getValue().isNegative() ||
-              kind.getValue().getActiveBits() > 2 || kind.getInt() > 2)) ||
-            ((kind && kind.getInt() == 2)
-                 ? (record.size() != 5 || !selectedIndex ||
-                    !selectedIndex.getValue().isSignedIntN(64) ||
-                    !positive.getValue())
-                 : record.size() == 5) ||
-            parent.getValue().isNegative() ||
-            parent.getValue().getActiveBits() > 64 ||
-            parent.getValue().getZExtValue() >= contextMap.size() ||
-            condition.getValue().isNegative() ||
-            condition.getValue().getActiveBits() > 64 ||
-            !conditions.contains(condition.getValue().getZExtValue())) {
-          emitError(getSemanticLocation(root))
-              << "constraint function branch context metadata is malformed";
-          return failure();
-        }
-        auto selected = conditions.lookup(condition.getValue().getZExtValue());
-        if (selected.second != (kind ? kind.getInt() : 0)) {
-          emitError(getSemanticLocation(root))
-              << "constraint function branch context kind is inconsistent";
-          return failure();
-        }
-        if (selectedIndex) {
-          auto bounds =
-              selectionBounds.lookup(condition.getValue().getZExtValue());
-          if (selectedIndex.getInt() < bounds.first ||
-              selectedIndex.getInt() > bounds.second) {
-            emitError(getSemanticLocation(root))
-                << "constraint function selected index context is out of range";
-            return failure();
-          }
-        }
-        contextMap.push_back(priorityContexts.size());
-        priorityContexts.push_back(
-            {contextMap[parent.getValue().getZExtValue()], selected.first,
-             positive.getValue(),
-             selectedIndex ? std::optional(selectedIndex.getInt())
-                           : std::nullopt});
-      }
-    }
-    for (Operation *source : sources)
-      if (auto paths = sim::get<sim::metadata::RandomPriorityPaths>(source)) {
-        auto &decoded = priorityPaths[source];
-        for (Attribute attribute : paths) {
-          auto record = dyn_cast<DictionaryAttr>(attribute);
-          auto mask =
-              record ? record.getAs<IntegerAttr>("mask") : IntegerAttr{};
-          auto argument =
-              record ? record.getAs<BoolAttr>("argument") : BoolAttr{};
-          auto context =
-              record ? record.getAs<IntegerAttr>("context") : IntegerAttr{};
-          auto local = record ? record.getAs<BoolAttr>("local") : BoolAttr{};
-          auto call =
-              record ? record.getAs<IntegerAttr>("call") : IntegerAttr{};
-          if (!mask || !argument || !context ||
-              (record.size() != 3 && record.size() != 4 &&
-               record.size() != 5) ||
-              (record.size() >= 4 && !local) ||
-              (record.size() == 5 &&
-               (!call || !argument.getValue() || call.getValue().isNegative() ||
-                call.getValue().getActiveBits() > 32 || call.getInt() == 0)) ||
-              (record.size() != 5 && call) ||
-              mask.getValue().getActiveBits() > assignmentWidth ||
-              !(mask.getValue().zextOrTrunc(assignmentWidth) &
-                ~randomAssignmentMask)
-                   .isZero() ||
-              context.getValue().isNegative() ||
-              context.getValue().getActiveBits() > 64 ||
-              context.getValue().getZExtValue() >= contextMap.size()) {
-            emitError(getSemanticLocation(source))
-                << "constraint function path inventory metadata is malformed";
-            return failure();
-          }
-          decoded.push_back({mask.getValue().zextOrTrunc(assignmentWidth),
-                             argument.getValue(),
-                             contextMap[context.getValue().getZExtValue()],
-                             local ? local.getValue() : true,
-                             call ? static_cast<unsigned>(call.getInt()) : 0});
-        }
-      }
-    if (Attribute order = sim::get<sim::metadata::RandomFunctionOrder>(root)) {
-      hasSolveBefore = true;
-      hasFunctionPriority = true;
-      SmallVector<Operation *> edgeSources;
-      SmallVector<std::pair<unsigned, unsigned>> edgePaths;
-      SmallVector<uint8_t> edgeProjections;
-      SmallVector<APInt> pairs;
-      if (auto dense = dyn_cast<DenseI64ArrayAttr>(order)) {
-        for (int64_t value : dense.asArrayRef())
-          pairs.emplace_back(assignmentWidth, static_cast<uint64_t>(value));
-      } else if (auto array = dyn_cast<ArrayAttr>(order)) {
-        for (Attribute value : array) {
-          if (auto record = dyn_cast<DictionaryAttr>(value)) {
-            auto before = record.getAs<IntegerAttr>("before");
-            auto after = record.getAs<IntegerAttr>("after");
-            auto source = record.getAs<IntegerAttr>("source");
-            auto projectArguments = record.getAs<BoolAttr>("project_arguments");
-            if (!before || !after || !source ||
-                (record.size() != 3 && record.size() != 5 &&
-                 record.size() != 6) ||
-                (record.size() == 6 &&
-                 (!projectArguments || !projectArguments.getValue())) ||
-                (record.size() != 6 && projectArguments) ||
-                before.getValue().getActiveBits() > assignmentWidth ||
-                after.getValue().getActiveBits() > assignmentWidth ||
-                source.getValue().isNegative() ||
-                source.getValue().getActiveBits() > 64 ||
-                source.getValue().getZExtValue() >= sources.size() ||
-                pairs.size() != edgeSources.size() * 2) {
-              emitError(getSemanticLocation(root))
-                  << "constraint function ordering source metadata is "
-                     "malformed";
-              return failure();
-            }
-            pairs.push_back(before.getValue().zextOrTrunc(assignmentWidth));
-            pairs.push_back(after.getValue().zextOrTrunc(assignmentWidth));
-            Operation *sourceOp = sources[source.getValue().getZExtValue()];
-            edgeSources.push_back(sourceOp);
-            unsigned beforeIndex = UINT_MAX, afterIndex = UINT_MAX;
-            if (record.size() >= 5) {
-              auto beforePath = record.getAs<IntegerAttr>("before_path");
-              auto afterPath = record.getAs<IntegerAttr>("after_path");
-              auto found = priorityPaths.find(sourceOp);
-              if (!beforePath || !afterPath || found == priorityPaths.end() ||
-                  beforePath.getValue().isNegative() ||
-                  afterPath.getValue().isNegative() ||
-                  beforePath.getValue().getActiveBits() > 32 ||
-                  afterPath.getValue().getActiveBits() > 32 ||
-                  beforePath.getValue().getZExtValue() >=
-                      found->second.size() ||
-                  afterPath.getValue().getZExtValue() >= found->second.size()) {
-                emitError(getSemanticLocation(root))
-                    << "constraint function ordering path metadata is "
-                       "malformed";
-                return failure();
-              }
-              beforeIndex = beforePath.getValue().getZExtValue();
-              afterIndex = afterPath.getValue().getZExtValue();
-              const auto &paths = found->second;
-              if (!paths[beforeIndex].argument || paths[afterIndex].argument ||
-                  (projectArguments && paths[beforeIndex].call == 0) ||
-                  paths[beforeIndex].mask != pairs[pairs.size() - 2] ||
-                  paths[afterIndex].mask != pairs.back()) {
-                emitError(getSemanticLocation(root))
-                    << "constraint function ordering path roles are "
-                       "inconsistent";
-                return failure();
-              }
-            }
-            edgePaths.emplace_back(beforeIndex, afterIndex);
-            edgeProjections.push_back(static_cast<bool>(projectArguments));
-            continue;
-          }
-          if (!edgeSources.empty()) {
-            emitError(getSemanticLocation(root))
-                << "constraint function ordering mixes source records and "
-                   "masks";
-            return failure();
-          }
-          auto integer = dyn_cast<IntegerAttr>(value);
-          if (!integer ||
-              integer.getValue().getActiveBits() > assignmentWidth) {
-            emitError(getSemanticLocation(root))
-                << "constraint function ordering metadata is malformed";
-            return failure();
-          }
-          pairs.push_back(integer.getValue().zextOrTrunc(assignmentWidth));
-        }
-      } else {
-        emitError(getSemanticLocation(root))
-            << "constraint function ordering metadata is malformed";
-        return failure();
-      }
-      if (pairs.size() % 2 != 0) {
-        emitError(getSemanticLocation(root))
-            << "constraint function ordering metadata is malformed";
-        return failure();
-      }
-      for (size_t pair = 0; pair != pairs.size(); pair += 2) {
-        APInt beforeMask = pairs[pair];
-        APInt afterMask = pairs[pair + 1];
-        if (beforeMask.isZero() || afterMask.isZero() ||
-            !(beforeMask & ~randomAssignmentMask).isZero() ||
-            !(afterMask & ~randomAssignmentMask).isZero() ||
-            !(beforeMask & afterMask).isZero()) {
-          emitError(getSemanticLocation(root))
-              << "constraint function ordering metadata is out of range";
-          return failure();
-        }
-        hasSolveBefore = true;
-        hasFunctionPriority = true;
-        SolveBeforeEdge edge{beforeMask, afterMask, solveConstraintBlock, true,
-                             edgeSources.empty() ? nullptr
-                                                 : edgeSources[pair / 2]};
-        if (!edgePaths.empty()) {
-          edge.beforePath = edgePaths[pair / 2].first;
-          edge.afterPath = edgePaths[pair / 2].second;
-          edge.projectArguments = edgeProjections[pair / 2];
-        }
-        appendSolveBeforeEdge(edge);
-      }
-    }
-    WalkResult result =
-        root->walk([&](semantic::SVSolveBeforeConstraintOp solve) {
-          hasSolveBefore = true;
-          auto solveCountAttr =
-              solve->getAttrOfType<IntegerAttr>("solve_count");
-          auto afterCountAttr =
-              solve->getAttrOfType<IntegerAttr>("after_count");
-          SmallVector<Operation *> operands = getChildren(solve);
-          if (!solveCountAttr || !afterCountAttr ||
-              solveCountAttr.getValue().isNegative() ||
-              afterCountAttr.getValue().isNegative() ||
-              solveCountAttr.getValue().getActiveBits() > 64 ||
-              afterCountAttr.getValue().getActiveBits() > 64) {
-            emitError(getSemanticLocation(solve))
-                << "solve before has malformed operand counts";
-            return WalkResult::interrupt();
-          }
-          uint64_t solveCount = solveCountAttr.getValue().getZExtValue();
-          uint64_t afterCount = afterCountAttr.getValue().getZExtValue();
-          if (solveCount == 0 || afterCount == 0 ||
-              solveCount > operands.size() ||
-              afterCount != operands.size() - solveCount) {
-            emitError(getSemanticLocation(solve))
-                << "solve before has inconsistent operand counts";
-            return WalkResult::interrupt();
-          }
-          SmallVector<APInt> before;
-          SmallVector<APInt> after;
-          for (auto [operandIndex, operand] : llvm::enumerate(operands)) {
-            FailureOr<APInt> property = randomPropertyMask(operand);
-            if (failed(property))
-              return WalkResult::interrupt();
-            (operandIndex < solveCount ? before : after).push_back(*property);
-          }
-          for (const APInt &lhs : before)
-            for (const APInt &rhs : after) {
-              if (!(lhs & rhs).isZero()) {
-                emitError(getSemanticLocation(solve))
-                    << "solve before cannot order a property before itself";
-                return WalkResult::interrupt();
-              }
-              SolveBeforeEdge edge{lhs, rhs, solveConstraintBlock};
-              appendSolveBeforeEdge(edge);
-            }
-          return WalkResult::advance();
-        });
-    if (result.wasInterrupted())
-      return failure();
-  }
-  // IEEE 1800-2023 18.5.7.1 solves the size of a dynamic array or queue
-  // before the constraints on its elements.
-  for (auto [index, property] : llvm::enumerate(planned))
-    if (property.isContainerElements) {
-      hasSolveBefore = true;
-      appendSolveBeforeEdge({propertyMasks[property.sizePropertyIndex],
-                             propertyMasks[index],
-                             TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1});
-    }
-  // Orders the variables of `orderEdges` into layers, or fails on a cycle.
-  auto computeSolveLayers = [&](ArrayRef<SolveBeforeEdge> orderEdges)
-      -> std::optional<SmallVector<APInt>> {
-    // 18.5.9 defers partially ordered variables to their latest legal layer.
-    // Overlapping selected bit paths cannot be sampled independently: keep
-    // each transitive overlap class together so an edge to one part of a
-    // packed slice cannot move its other bits into an earlier layer.
-    SmallVector<APInt> nodes;
-    llvm::DenseMap<APInt, unsigned> nodeIds;
-    auto addNode = [&](const APInt &mask) {
-      auto [found, inserted] = nodeIds.try_emplace(mask, nodes.size());
-      if (inserted)
-        nodes.push_back(mask);
-      return found->second;
-    };
-    SmallVector<std::pair<unsigned, unsigned>> edges;
-    for (const SolveBeforeEdge &edge : orderEdges) {
-      unsigned before = addNode(edge.beforeMask);
-      unsigned after = addNode(edge.afterMask);
-      edges.emplace_back(before, after);
-    }
-
-    // Connect overlapping views through one owner per bit. A breadth-first
-    // traversal then finds complete overlap classes without pairwise mask
-    // comparisons or repeated merging. Work is linear in the lowered masks.
-    SmallVector<unsigned> bitOwners(totalWidth, UINT_MAX);
-    SmallVector<SmallVector<unsigned>> overlaps(nodes.size());
-    for (auto [id, mask] : llvm::enumerate(nodes)) {
-      for (unsigned word = 0; word != mask.getNumWords(); ++word) {
-        uint64_t bits = mask.getRawData()[word];
-        while (bits != 0) {
-          unsigned bit = word * 64 + llvm::countr_zero(bits);
-          unsigned &owner = bitOwners[bit];
-          if (owner == UINT_MAX)
-            owner = id;
-          else {
-            overlaps[id].push_back(owner);
-            overlaps[owner].push_back(id);
-          }
-          bits &= bits - 1;
-        }
-      }
-    }
-    SmallVector<unsigned> components(nodes.size(), UINT_MAX);
-    SmallVector<APInt> componentMasks;
-    SmallVector<unsigned> worklist;
-    for (unsigned node = 0; node != nodes.size(); ++node) {
-      if (components[node] != UINT_MAX)
-        continue;
-      unsigned component = componentMasks.size();
-      componentMasks.emplace_back(assignmentWidth, 0);
-      components[node] = component;
-      worklist.clear();
-      worklist.push_back(node);
-      for (size_t cursor = 0; cursor != worklist.size(); ++cursor) {
-        unsigned member = worklist[cursor];
-        componentMasks[component] |= nodes[member];
-        for (unsigned adjacent : overlaps[member]) {
-          if (components[adjacent] != UINT_MAX)
-            continue;
-          components[adjacent] = component;
-          worklist.push_back(adjacent);
-        }
-      }
-    }
-
-    SmallVector<SmallVector<unsigned>> predecessors(componentMasks.size());
-    SmallVector<unsigned> successors(componentMasks.size(), 0);
-    SmallVector<unsigned> distance(componentMasks.size(), 0);
-    for (auto [before, after] : edges) {
-      predecessors[components[after]].push_back(components[before]);
-      ++successors[components[before]];
-    }
-    // Peel sinks first so partially ordered fields are deferred to their
-    // latest legal layer. Each edge is visited once, including parallel edges
-    // from distinct constraint blocks and function-priority records.
-    worklist.clear();
-    for (unsigned component = 0; component != componentMasks.size();
-         ++component)
-      if (successors[component] == 0)
-        worklist.push_back(component);
-    unsigned maxDistance = 0;
-    for (size_t cursor = 0; cursor != worklist.size(); ++cursor) {
-      unsigned component = worklist[cursor];
-      for (unsigned predecessor : predecessors[component]) {
-        distance[predecessor] =
-            std::max(distance[predecessor], distance[component] + 1);
-        maxDistance = std::max(maxDistance, distance[predecessor]);
-        if (--successors[predecessor] == 0)
-          worklist.push_back(predecessor);
-      }
-    }
-    if (worklist.size() != componentMasks.size())
-      return std::nullopt;
-    SmallVector<APInt> layers;
-    if (!componentMasks.empty()) {
-      layers.assign(maxDistance + 1, APInt::getZero(assignmentWidth));
-      for (unsigned component = 0; component != componentMasks.size();
-           ++component)
-        layers[maxDistance - distance[component]] |= componentMasks[component];
-    }
-    // Unspecified fields join the final ordered group.
-    if (!layers.empty()) {
-      APInt orderedMask = APInt::getZero(assignmentWidth);
-      for (const APInt &layer : layers)
-        orderedMask |= layer;
-      layers.back() |= randomAssignmentMask & ~orderedMask;
-    }
-    return layers;
-  };
-  if (hasSolveBefore) {
-    std::optional<SmallVector<APInt>> layers =
-        computeSolveLayers(solveBeforeEdges);
-    if (!layers) {
-      // Classify source atoms in one traversal, only for cyclic graphs.
-      // An unrelated guarded call cannot defer an unguarded implicit cycle.
-      llvm::SmallPtrSet<Operation *, 16> guardedSources;
-      if (hasFunctionPriority)
-        for (Operation *root : children) {
-          llvm::DenseMap<Operation *, bool> guarded;
-          root->walk<WalkOrder::PreOrder>([&](Operation *node) {
-            Operation *parent = node->getParentOp();
-            bool inGuard = node != root && guarded.lookup(parent);
-            if (node != root &&
-                isa<semantic::SVConditionalConstraintOp,
-                    semantic::SVImplicationConstraintOp>(parent)) {
-              auto parts = getChildren(parent);
-              inGuard |= !parts.empty() && node != parts.front();
-            }
-            guarded[node] = inGuard;
-            if (inGuard && isa<semantic::SVExpressionConstraintOp,
-                               semantic::SVUniquenessConstraintOp,
-                               semantic::SVDisableSoftConstraintOp>(node))
-              guardedSources.insert(node);
-          });
-        }
-      // IEEE 1800-2023 18.9: randomize() considers only active constraint
-      // blocks, so a cycle is an error only when every edge on it is active.
-      // Guarded function calls also lose their implicit edges when their
-      // constraints are eliminated (18.5.12), even within one block. Defer
-      // those edges to the runtime's captured input inventories. Explicit
-      // cycles within a block, or among permanently enabled blocks and inline
-      // constraints, remain errors here.
-      auto fixedModesAttr =
-          sim::get<sim::metadata::RandomFixedConstraintModes>(op);
-      uint64_t fixedModes =
-          fixedModesAttr ? fixedModesAttr.getValue().getZExtValue() : 0;
-      SmallVector<SolveBeforeEdge> alwaysActiveEdges;
-      llvm::MapVector<uint32_t, SmallVector<SolveBeforeEdge>> blockEdges;
-      for (const SolveBeforeEdge &edge : solveBeforeEdges) {
-        if (edge.functionPriority &&
-            (guardedSources.contains(edge.source) || hasConditionalPaths(edge)))
-          continue;
-        if (edge.constraintBlock == TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1 ||
-            ((fixedModes >> edge.constraintBlock) & 1) != 0)
-          alwaysActiveEdges.push_back(edge);
-        else
-          blockEdges[edge.constraintBlock].push_back(edge);
-      }
-      layers = computeSolveLayers(alwaysActiveEdges);
-      if (!layers || llvm::any_of(blockEdges, [&](const auto &entry) {
-            return !computeSolveLayers(entry.second);
-          })) {
-        emitError(location) << "solve before ordering contains a cycle";
-        return failure();
-      }
-      modeDependentSolveCycle = true;
-    }
-    solveBeforeLayerMasks = std::move(*layers);
-  }
-#ifndef TALOS_ENABLE_Z3
-  if (hasFunctionPriority) {
-    emitError(location) << "constraint function priority subdivision requires "
-                           "compiler Z3 sampling plans";
-    return failure();
-  }
-#endif
-  if (hasFunctionPriority && hasRandC) {
-    emitError(location)
-        << "constraint function priorities with randc require staged cyclic "
-           "histories";
-    return failure();
-  }
-  if (hasFunctionPriority && !aliasEqualities.empty()) {
-    emitError(location)
-        << "constraint function priorities over aliased rand objects require "
-           "identity-aware priority stages";
-    return failure();
-  }
-  if (hasRuntimeForeachConstraint && hasSolveBefore) {
-    emitError(location)
-        << "foreach constraints combined with solve before require dynamic "
-           "ordered residual solving";
-    return failure();
-  }
-
-  for (Operation *root : children)
-    root->walk([&](semantic::SVCallExpressionOp call) {
-      auto inputs = sim::get<sim::metadata::RandomGuardInputs>(call);
-      hasNativeFunctionStages |=
-          sim::has<sim::metadata::RandomNativeFunction>(call) && inputs &&
-          !inputs.getValue().isZero();
-    });
-
-  hasRealProgram = hasRealProperties;
-  activeProgramConstraintBlock = TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1;
-
-  // Compiler Z3 receives canonical value bits and independent unknown planes.
-  // The target samples Boolean plans; it never reconstructs SV arithmetic.
-  for (const Property &property : planned)
-    arithmeticPropertyWidths.push_back(property.width);
-  arithmetic.emplace(
-      builder.getContext(),
-      [this](Operation *expression) { return expressionWidth(expression); },
-      [this](Operation *expression) { return dependsOnCandidate(expression); },
-      [this](Operation *expression) { return arithmeticBinding(expression); },
-      /*frozenVariables=*/!scopeRandomize);
-  arithmeticGraph = &*arithmetic;
-
-  // Encode and analyze the fallback program before synthesizing the tier-0
-  // CFG. Candidate-independent captures are materialized once in the dispatch
-  // block and shared with the runtime fallback. Keeping the analysis here also
-  // lets the generated proposal consume conservative compiler-side domains.
-  programSavedThis = thisObject;
-  Value programSavedEnclosingThis = enclosingThisObject;
-  SmallVector<Value> programSavedCandidates =
-      std::move(randomizeCandidateValues);
-  llvm::scope_exit restoreProgramBindings([&] {
-    thisObject = programSavedThis;
-    enclosingThisObject = programSavedEnclosingThis;
-    randomizeCandidateValues = std::move(programSavedCandidates);
-  });
+LogicalResult RandomizeLowering::prepareGuards() {
   // IEEE 1800-2017 18.7: a name an inline constraint does not resolve in the
   // randomize() with object class resolves in the scope containing the call,
   // so that scope's object stays reachable alongside the receiver.
@@ -10615,6 +9082,10 @@ FailureOr<Value> RandomizeLowering::run() {
     object = cast ? cast.getObject() : Value{};
   }
   remainingStorageMaskOperations = uint64_t{1} << 20;
+  return success();
+}
+
+LogicalResult RandomizeLowering::emitConstraintProgram() {
   SmallVector<Value> priorityContextValues(priorityContexts.size());
   priorityContextValues[0] = guardConstant(true);
   llvm::DenseMap<Operation *, SafeConstraintValue> priorityConditionValues;
@@ -11776,9 +10247,39 @@ FailureOr<Value> RandomizeLowering::run() {
                     capture, bit);
     }
   }
-  thisObject = programSavedThis;
-  randomizeCandidateValues = std::move(programSavedCandidates);
-  restoreProgramBindings.release();
+  return success();
+}
+
+unsigned RandomizeLowering::buildSolveBeforeTable(ArrayRef<APInt> rows,
+                                                  unsigned layer) {
+  unsigned node = solveBeforeTableNodes.size();
+  solveBeforeTableNodes.emplace_back();
+  if (layer == solveBeforeLayerMasks.size()) {
+    solveBeforeTableNodes[node].assignments.append(rows.begin(), rows.end());
+    return node;
+  }
+  SmallVector<std::pair<APInt, SmallVector<APInt>>> groups;
+  for (const APInt &row : rows) {
+    APInt key = row & solveBeforeLayerMasks[layer];
+    auto group = llvm::find_if(
+        groups, [&](const auto &entry) { return entry.first == key; });
+    if (group == groups.end()) {
+      groups.emplace_back(key, SmallVector<APInt>{});
+      group = std::prev(groups.end());
+    }
+    group->second.push_back(row);
+  }
+  llvm::sort(groups, [](const auto &lhs, const auto &rhs) {
+    return lhs.first.ult(rhs.first);
+  });
+  SmallVector<unsigned> children;
+  for (const auto &group : groups)
+    children.push_back(buildSolveBeforeTable(group.second, layer + 1));
+  solveBeforeTableNodes[node].children = std::move(children);
+  return node;
+}
+
+LogicalResult RandomizeLowering::serializeProgram() {
   if (hasNativeFunctionStages) {
     nativeSample = unit.addBlock();
     Block *legacy = unit.addBlock();
@@ -12046,7 +10547,6 @@ FailureOr<Value> RandomizeLowering::run() {
     }
   }
   constexpr uint64_t maxFallbackAttempts = uint64_t{1} << 20;
-  bool completeFallbackDomain = true;
   for (const Property &property : planned) {
     if (property.isRandC)
       continue;
@@ -12105,7 +10605,635 @@ FailureOr<Value> RandomizeLowering::run() {
     if (validAssignmentTable && softProposalExact)
       solveBeforeTableRoot = buildSolveBeforeTable(proposalAssignments, 0);
   }
+  return success();
+}
 
+uint32_t RandomizeLowering::canonicalProposalField(uint32_t offset,
+                                                   unsigned width) {
+  auto alias = llvm::find_if(proposalAliases, [&](const ProposalAlias &item) {
+    return item.targetOffset == offset && item.width == width;
+  });
+  return alias == proposalAliases.end() ? offset : alias->sourceOffset;
+}
+
+bool RandomizeLowering::isDefinitionUnary(uint8_t opcode) {
+  return (opcode >= TALOS_RT_RANDOM_CAST_V1 &&
+          opcode <= TALOS_RT_RANDOM_LOGICAL_NOT_V1) ||
+         opcode == TALOS_RT_RANDOM_COUNT_ONES_V1 ||
+         opcode == TALOS_RT_RANDOM_CLOG2_V1;
+}
+
+bool RandomizeLowering::isDefinitionBinary(uint8_t opcode) {
+  return (opcode >= TALOS_RT_RANDOM_ADD_V1 &&
+          opcode <= TALOS_RT_RANDOM_LOGICAL_EQUIV_V1) ||
+         (opcode >= TALOS_RT_RANDOM_DIV_V1 &&
+          opcode <= TALOS_RT_RANDOM_POWER_V1);
+}
+
+Value RandomizeLowering::selectAssignmentTable(ArrayRef<APInt> assignments,
+                                               Value index) {
+  Value assignment = constantAssignment(assignments.front());
+  for (auto [tableIndex, tableAssignment] :
+       llvm::enumerate(llvm::drop_begin(assignments))) {
+    Value selected =
+        arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                              index, constantLike(index, tableIndex + 1));
+    assignment = arith::SelectOp::create(builder, location, selected,
+                                         constantAssignment(tableAssignment),
+                                         assignment);
+  }
+  return assignment;
+}
+
+FailureOr<Value>
+RandomizeLowering::materializeProposal(Value rawAssignment,
+                                       ArrayRef<Value> sampledDomainIndices) {
+  size_t sampledDomainIndex = 0;
+  if (sampledSolveBeforeAssignment)
+    return sampledSolveBeforeAssignment;
+  if (!proposalAssignments.empty()) {
+    if (proposalAssignments.size() == 1)
+      return constantAssignment(proposalAssignments.front());
+    Value index =
+        powerOfTwoAssignmentTable
+            ? arith::AndIOp::create(
+                  builder, location, rawAssignment,
+                  constantAssignment64(proposalAssignments.size() - 1))
+                  .getResult()
+            : arith::RemUIOp::create(
+                  builder, location, rawAssignment,
+                  constantAssignment64(proposalAssignments.size()))
+                  .getResult();
+    return selectAssignmentTable(proposalAssignments, index);
+  }
+  Value assignment = rawAssignment;
+  if (sampledComponentAssignment)
+    assignment = arith::OrIOp::create(
+        builder, location,
+        arith::AndIOp::create(builder, location, assignment,
+                              constantAssignment(~proposalAssignmentTableMask)),
+        sampledComponentAssignment);
+  for (const ProposalDomain &domain : proposalDomains) {
+    Value fieldBits;
+    if (domain.powerOfTwo) {
+      fieldBits = rawAssignment;
+      if (domain.offset != 0)
+        fieldBits = arith::ShRUIOp::create(builder, location, fieldBits,
+                                           constantAssignment64(domain.offset));
+      fieldBits =
+          arith::AndIOp::create(builder, location, fieldBits,
+                                constantAssignment64(domain.cardinality - 1));
+    } else {
+      fieldBits = sampledDomainIndices[sampledDomainIndex++];
+    }
+    if (domain.lower != 0)
+      fieldBits = arith::AddIOp::create(builder, location, fieldBits,
+                                        constantLike(fieldBits, domain.lower));
+    if (domain.isSigned)
+      fieldBits = arith::XOrIOp::create(
+          builder, location, fieldBits,
+          constantLike(fieldBits, uint64_t{1} << (domain.width - 1)));
+    if (fieldBits.getType() != assignmentType)
+      fieldBits =
+          arith::ExtUIOp::create(builder, location, assignmentType, fieldBits);
+    if (domain.offset != 0)
+      fieldBits = arith::ShLIOp::create(builder, location, fieldBits,
+                                        constantAssignment64(domain.offset));
+    APInt fieldMask =
+        APInt::getLowBitsSet(assignmentWidth, domain.width).shl(domain.offset);
+    assignment = arith::OrIOp::create(
+        builder, location,
+        arith::AndIOp::create(builder, location, assignment,
+                              constantAssignment(~fieldMask)),
+        fieldBits);
+  }
+  for (const ProposalFiniteDomain &domain : proposalFiniteDomains) {
+    Value fieldIndex = sampledDomainIndices[sampledDomainIndex++];
+    Value fieldBits =
+        materializePropertyDomainIndex(*domain.property, fieldIndex);
+    if (fieldBits.getType() != assignmentType)
+      fieldBits =
+          arith::ExtUIOp::create(builder, location, assignmentType, fieldBits);
+    if (domain.offset != 0)
+      fieldBits = arith::ShLIOp::create(builder, location, fieldBits,
+                                        constantAssignment64(domain.offset));
+    APInt fieldMask =
+        APInt::getLowBitsSet(assignmentWidth, domain.property->width)
+            .shl(domain.offset);
+    assignment = arith::OrIOp::create(
+        builder, location,
+        arith::AndIOp::create(builder, location, assignment,
+                              constantAssignment(~fieldMask)),
+        fieldBits);
+  }
+  for (const ProposalCaptureDomain &bound : proposalCaptureDomains) {
+    Value fieldBits = sampledDomainIndices[sampledDomainIndex++];
+    fieldBits =
+        arith::AddIOp::create(builder, location, fieldBits, bound.lower);
+    if (bound.isSigned)
+      fieldBits =
+          arith::XOrIOp::create(builder, location, fieldBits,
+                                constant64(uint64_t{1} << (bound.width - 1)));
+    if (fieldBits.getType() != assignmentType)
+      fieldBits =
+          arith::ExtUIOp::create(builder, location, assignmentType, fieldBits);
+    if (bound.offset != 0)
+      fieldBits = arith::ShLIOp::create(builder, location, fieldBits,
+                                        constantAssignment64(bound.offset));
+    APInt fieldMask =
+        APInt::getLowBitsSet(assignmentWidth, bound.width).shl(bound.offset);
+    assignment = arith::OrIOp::create(
+        builder, location,
+        arith::AndIOp::create(builder, location, assignment,
+                              constantAssignment(~fieldMask)),
+        fieldBits);
+  }
+  assert(sampledDomainIndex == sampledDomainIndices.size() &&
+         "proposal domain sample count must match the materialized domains");
+  struct DefinitionValue {
+    Value bits;
+    unsigned width;
+  };
+  auto maskDefinitionValue = [&](Value bits, unsigned width) {
+    if (assignmentWidth <= 64) {
+      if (width == 64)
+        return bits;
+      return arith::AndIOp::create(builder, location, bits,
+                                   constant64((uint64_t{1} << width) - 1))
+          .getResult();
+    }
+    auto inputType = cast<IntegerType>(bits.getType());
+    if (inputType.getWidth() == width)
+      return bits;
+    auto outputType = IntegerType::get(function.getContext(), width);
+    if (inputType.getWidth() > width)
+      return arith::TruncIOp::create(builder, location, outputType, bits)
+          .getResult();
+    return arith::ExtUIOp::create(builder, location, outputType, bits)
+        .getResult();
+  };
+  auto resizeDefinitionValue = [&](DefinitionValue input, unsigned width,
+                                   bool signExtend) {
+    if (assignmentWidth <= 64) {
+      Value bits = input.bits;
+      if (input.width < width && signExtend) {
+        unsigned shift = 64 - input.width;
+        bits =
+            arith::ShLIOp::create(builder, location, bits, constant64(shift));
+        bits =
+            arith::ShRSIOp::create(builder, location, bits, constant64(shift));
+      }
+      return maskDefinitionValue(bits, width);
+    }
+    if (input.width == width)
+      return input.bits;
+    auto outputType = IntegerType::get(function.getContext(), width);
+    if (input.width > width)
+      return arith::TruncIOp::create(builder, location, outputType, input.bits)
+          .getResult();
+    if (signExtend)
+      return arith::ExtSIOp::create(builder, location, outputType, input.bits)
+          .getResult();
+    return arith::ExtUIOp::create(builder, location, outputType, input.bits)
+        .getResult();
+  };
+  auto definitionTruth = [&](Value bits) {
+    return arith::CmpIOp::create(
+               builder, location, arith::CmpIPredicate::ne, bits,
+               assignmentWidth <= 64 ? constant64(0) : constantLike(bits, 0))
+        .getResult();
+  };
+  auto definitionBooleanBits = [&](Value condition) {
+    if (assignmentWidth <= 64)
+      return arith::ExtUIOp::create(builder, location, i64, condition)
+          .getResult();
+    return condition;
+  };
+  auto definitionConstant = [&](unsigned width, const APInt &value) {
+    if (assignmentWidth <= 64)
+      return constant64(value.zextOrTrunc(64).getZExtValue());
+    auto type = IntegerType::get(function.getContext(), width);
+    return arith::ConstantOp::create(
+               builder, location, type,
+               builder.getIntegerAttr(type, value.zextOrTrunc(width)))
+        .getResult();
+  };
+  for (const ProposalDefinition &definition : proposalDefinitions) {
+    SmallVector<DefinitionValue> stack;
+    for (const EncodedInstruction &encoded :
+         llvm::ArrayRef(programInstructions)
+             .slice(definition.expressionBegin,
+                    definition.expressionEnd - definition.expressionBegin)) {
+      bool signedOperation =
+          (encoded.flags & TALOS_RT_RANDOM_INSTRUCTION_SIGNED) != 0;
+      if (encoded.opcode == TALOS_RT_RANDOM_PUSH_VARIABLE_V1) {
+        uint32_t sourceOffset =
+            canonicalProposalField(encoded.operand, encoded.width);
+        Value bits = assignment;
+        if (sourceOffset != 0)
+          bits = arith::ShRUIOp::create(builder, location, bits,
+                                        constantAssignment64(sourceOffset));
+        stack.push_back(
+            {maskDefinitionValue(bits, encoded.width), encoded.width});
+        continue;
+      }
+      if (encoded.opcode == TALOS_RT_RANDOM_PUSH_CAPTURE_V1) {
+        stack.push_back({maskDefinitionValue(programCaptures[encoded.operand],
+                                             encoded.width),
+                         encoded.width});
+        continue;
+      }
+      if (encoded.opcode == TALOS_RT_RANDOM_PUSH_LITERAL_V1) {
+        APInt literal =
+            encoded.literal.value_or(APInt(encoded.width, encoded.immediate));
+        stack.push_back(
+            {definitionConstant(encoded.width, literal), encoded.width});
+        continue;
+      }
+      if (encoded.opcode == TALOS_RT_RANDOM_SELECT_V1) {
+        if (stack.size() < 3)
+          return failure();
+        DefinitionValue falseValue = stack.pop_back_val();
+        DefinitionValue trueValue = stack.pop_back_val();
+        DefinitionValue condition = stack.pop_back_val();
+        Value bits = arith::SelectOp::create(
+            builder, location, definitionTruth(condition.bits),
+            resizeDefinitionValue(trueValue, encoded.width, signedOperation),
+            resizeDefinitionValue(falseValue, encoded.width, signedOperation));
+        stack.push_back(
+            {maskDefinitionValue(bits, encoded.width), encoded.width});
+        continue;
+      }
+      if (isDefinitionUnary(encoded.opcode)) {
+        if (stack.empty())
+          return failure();
+        DefinitionValue input = stack.pop_back_val();
+        Value bits = input.bits;
+        if (encoded.opcode <= TALOS_RT_RANDOM_BIT_NOT_V1)
+          bits = resizeDefinitionValue(input, encoded.width, signedOperation);
+        if (encoded.opcode == TALOS_RT_RANDOM_NEG_V1)
+          bits = arith::SubIOp::create(builder, location, constantLike(bits, 0),
+                                       bits);
+        else if (encoded.opcode == TALOS_RT_RANDOM_BIT_NOT_V1)
+          bits = arith::XOrIOp::create(
+              builder, location, bits,
+              definitionConstant(encoded.width,
+                                 APInt::getAllOnes(encoded.width)));
+        else if (encoded.opcode == TALOS_RT_RANDOM_REDUCE_AND_V1 ||
+                 encoded.opcode == TALOS_RT_RANDOM_REDUCE_NAND_V1) {
+          Value allOnes =
+              definitionConstant(input.width, APInt::getAllOnes(input.width));
+          arith::CmpIPredicate predicate =
+              encoded.opcode == TALOS_RT_RANDOM_REDUCE_AND_V1
+                  ? arith::CmpIPredicate::eq
+                  : arith::CmpIPredicate::ne;
+          bits = definitionBooleanBits(arith::CmpIOp::create(
+              builder, location, predicate, input.bits, allOnes));
+        } else if (encoded.opcode == TALOS_RT_RANDOM_REDUCE_OR_V1) {
+          bits = definitionBooleanBits(definitionTruth(input.bits));
+        } else if (encoded.opcode == TALOS_RT_RANDOM_REDUCE_XOR_V1 ||
+                   encoded.opcode == TALOS_RT_RANDOM_REDUCE_XNOR_V1) {
+          bits = assignmentWidth <= 64
+                     ? constant64(0)
+                     : arith::ConstantOp::create(builder, location,
+                                                 builder.getI1Type(),
+                                                 builder.getBoolAttr(false))
+                           .getResult();
+          for (unsigned bit = 0; bit != input.width; ++bit) {
+            Value current = input.bits;
+            if (bit != 0)
+              current = arith::ShRUIOp::create(builder, location, current,
+                                               constantLike(current, bit));
+            current = arith::AndIOp::create(builder, location, current,
+                                            constantLike(current, 1));
+            // IEEE 1800-2017 11.4.9: each step applies the operator between
+            // the one-bit result of the prior step and the next bit of the
+            // operand. The accumulator is a value of this program, which
+            // holds every value in an i64 below 65 bits, so the folded bit
+            // joins it in that representation rather than as a bare i1.
+            bits = arith::XOrIOp::create(
+                builder, location, bits,
+                definitionBooleanBits(definitionTruth(current)));
+          }
+          if (encoded.opcode == TALOS_RT_RANDOM_REDUCE_XNOR_V1)
+            bits = arith::XOrIOp::create(
+                builder, location, bits,
+                assignmentWidth <= 64
+                    ? constant64(1)
+                    : arith::ConstantOp::create(builder, location,
+                                                builder.getI1Type(),
+                                                builder.getBoolAttr(true))
+                          .getResult());
+        } else if (encoded.opcode == TALOS_RT_RANDOM_COUNT_ONES_V1 ||
+                   encoded.opcode == TALOS_RT_RANDOM_CLOG2_V1) {
+          // Use the same unsigned bit-vector meaning as the SMT and
+          // residual interpreters. Arithmetic shifts are unnecessary here.
+          bits = definitionConstant(encoded.width, APInt(encoded.width, 0));
+          for (unsigned bit = 0; bit != input.width; ++bit) {
+            Value current = input.bits;
+            if (encoded.opcode == TALOS_RT_RANDOM_COUNT_ONES_V1) {
+              if (bit != 0)
+                current = arith::ShRUIOp::create(builder, location, current,
+                                                 constantLike(current, bit));
+              current = arith::AndIOp::create(builder, location, current,
+                                              constantLike(current, 1));
+              bits = arith::AddIOp::create(
+                  builder, location, bits,
+                  resizeDefinitionValue({maskDefinitionValue(current, 1), 1},
+                                        encoded.width, false));
+            } else {
+              Value threshold = definitionConstant(
+                  input.width, APInt::getOneBitSet(input.width, bit));
+              Value above = arith::CmpIOp::create(builder, location,
+                                                  arith::CmpIPredicate::ugt,
+                                                  current, threshold);
+              bits = arith::SelectOp::create(
+                  builder, location, above,
+                  definitionConstant(encoded.width,
+                                     APInt(encoded.width, bit + 1)),
+                  bits);
+            }
+          }
+        } else if (encoded.opcode == TALOS_RT_RANDOM_REDUCE_NOR_V1 ||
+                   encoded.opcode == TALOS_RT_RANDOM_LOGICAL_NOT_V1) {
+          bits = definitionBooleanBits(
+              arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                    input.bits, constantLike(input.bits, 0)));
+        }
+        stack.push_back(
+            {maskDefinitionValue(bits, encoded.width), encoded.width});
+        continue;
+      }
+      if (!isDefinitionBinary(encoded.opcode) || stack.size() < 2)
+        return failure();
+      DefinitionValue rhs = stack.pop_back_val();
+      DefinitionValue lhs = stack.pop_back_val();
+      if (encoded.opcode == TALOS_RT_RANDOM_SHIFT_LEFT_V1 ||
+          encoded.opcode == TALOS_RT_RANDOM_SHIFT_RIGHT_V1 ||
+          encoded.opcode == TALOS_RT_RANDOM_SHIFT_RIGHT_ARITH_V1) {
+        bool arithmeticRight =
+            encoded.opcode == TALOS_RT_RANDOM_SHIFT_RIGHT_ARITH_V1;
+        unsigned operationWidth = std::max(encoded.width, rhs.width);
+        Value left =
+            resizeDefinitionValue(lhs, operationWidth, arithmeticRight);
+        Value right =
+            resizeDefinitionValue(rhs, operationWidth, /*signExtend=*/false);
+        Value oversized =
+            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::uge,
+                                  right, constantLike(right, encoded.width));
+        Value safeAmount = arith::SelectOp::create(
+            builder, location, oversized, constantLike(right, 0), right);
+        Value shifted;
+        if (encoded.opcode == TALOS_RT_RANDOM_SHIFT_LEFT_V1)
+          shifted = arith::ShLIOp::create(builder, location, left, safeAmount);
+        else if (arithmeticRight)
+          shifted = arith::ShRSIOp::create(builder, location, left, safeAmount);
+        else
+          shifted = arith::ShRUIOp::create(builder, location, left, safeAmount);
+        Value oversizedResult = constantLike(left, 0);
+        if (arithmeticRight) {
+          Value negative = arith::CmpIOp::create(builder, location,
+                                                 arith::CmpIPredicate::slt,
+                                                 left, constantLike(left, 0));
+          oversizedResult = arith::SelectOp::create(
+              builder, location, negative,
+              definitionConstant(operationWidth,
+                                 APInt::getAllOnes(operationWidth)),
+              constantLike(left, 0));
+        }
+        Value bits = arith::SelectOp::create(builder, location, oversized,
+                                             oversizedResult, shifted);
+        stack.push_back(
+            {maskDefinitionValue(bits, encoded.width), encoded.width});
+        continue;
+      }
+      if (encoded.opcode == TALOS_RT_RANDOM_POWER_V1) {
+        Value base = resizeDefinitionValue(lhs, encoded.width, signedOperation);
+        Value bits = definitionConstant(encoded.width, APInt(encoded.width, 1));
+        for (unsigned bit = 0; bit != rhs.width; ++bit) {
+          Value exponentBit = rhs.bits;
+          if (bit != 0)
+            exponentBit = arith::ShRUIOp::create(
+                builder, location, exponentBit, constantLike(exponentBit, bit));
+          exponentBit = arith::AndIOp::create(builder, location, exponentBit,
+                                              constantLike(exponentBit, 1));
+          Value multiplied =
+              arith::MulIOp::create(builder, location, bits, base);
+          multiplied = maskDefinitionValue(multiplied, encoded.width);
+          bits = arith::SelectOp::create(builder, location,
+                                         definitionTruth(exponentBit),
+                                         multiplied, bits);
+          if (bit + 1 != rhs.width)
+            base = maskDefinitionValue(
+                arith::MulIOp::create(builder, location, base, base),
+                encoded.width);
+        }
+        stack.push_back(
+            {maskDefinitionValue(bits, encoded.width), encoded.width});
+        continue;
+      }
+      bool logical = encoded.opcode >= TALOS_RT_RANDOM_LOGICAL_AND_V1 &&
+                     encoded.opcode <= TALOS_RT_RANDOM_LOGICAL_EQUIV_V1;
+      unsigned operandWidth = encoded.opcode >= TALOS_RT_RANDOM_EQ_V1 &&
+                                      encoded.opcode <= TALOS_RT_RANDOM_LT_V1
+                                  ? std::max(lhs.width, rhs.width)
+                                  : encoded.width;
+      Value left =
+          logical ? lhs.bits
+                  : resizeDefinitionValue(lhs, operandWidth, signedOperation);
+      Value right =
+          logical ? rhs.bits
+                  : resizeDefinitionValue(rhs, operandWidth, signedOperation);
+      Value bits;
+      switch (encoded.opcode) {
+      case TALOS_RT_RANDOM_ADD_V1:
+        bits = arith::AddIOp::create(builder, location, left, right);
+        break;
+      case TALOS_RT_RANDOM_SUB_V1:
+        bits = arith::SubIOp::create(builder, location, left, right);
+        break;
+      case TALOS_RT_RANDOM_MUL_V1:
+        bits = arith::MulIOp::create(builder, location, left, right);
+        break;
+      case TALOS_RT_RANDOM_DIV_V1:
+      case TALOS_RT_RANDOM_MOD_V1:
+        if (signedOperation) {
+          Value overflow = arith::AndIOp::create(
+              builder, location,
+              arith::CmpIOp::create(
+                  builder, location, arith::CmpIPredicate::eq, left,
+                  definitionConstant(operandWidth,
+                                     APInt::getSignedMinValue(operandWidth))),
+              arith::CmpIOp::create(
+                  builder, location, arith::CmpIPredicate::eq, right,
+                  definitionConstant(operandWidth,
+                                     APInt::getAllOnes(operandWidth))));
+          Value safeRight = arith::SelectOp::create(
+              builder, location, overflow, constantLike(right, 1), right);
+          if (encoded.opcode == TALOS_RT_RANDOM_DIV_V1) {
+            Value quotient =
+                arith::DivSIOp::create(builder, location, left, safeRight);
+            bits = arith::SelectOp::create(builder, location, overflow, left,
+                                           quotient);
+          } else {
+            Value remainder =
+                arith::RemSIOp::create(builder, location, left, safeRight);
+            bits = arith::SelectOp::create(builder, location, overflow,
+                                           constantLike(left, 0), remainder);
+          }
+        } else if (encoded.opcode == TALOS_RT_RANDOM_DIV_V1) {
+          bits = arith::DivUIOp::create(builder, location, left, right);
+        } else {
+          bits = arith::RemUIOp::create(builder, location, left, right);
+        }
+        break;
+      case TALOS_RT_RANDOM_BIT_AND_V1:
+        bits = arith::AndIOp::create(builder, location, left, right);
+        break;
+      case TALOS_RT_RANDOM_BIT_OR_V1:
+        bits = arith::OrIOp::create(builder, location, left, right);
+        break;
+      case TALOS_RT_RANDOM_BIT_XOR_V1:
+        bits = arith::XOrIOp::create(builder, location, left, right);
+        break;
+      case TALOS_RT_RANDOM_BIT_XNOR_V1:
+        bits = arith::XOrIOp::create(builder, location, left, right);
+        bits = arith::XOrIOp::create(
+            builder, location, bits,
+            definitionConstant(encoded.width,
+                               APInt::getAllOnes(encoded.width)));
+        break;
+      case TALOS_RT_RANDOM_EQ_V1:
+      case TALOS_RT_RANDOM_NE_V1:
+      case TALOS_RT_RANDOM_GE_V1:
+      case TALOS_RT_RANDOM_GT_V1:
+      case TALOS_RT_RANDOM_LE_V1:
+      case TALOS_RT_RANDOM_LT_V1: {
+        arith::CmpIPredicate predicate;
+        switch (encoded.opcode) {
+        case TALOS_RT_RANDOM_EQ_V1:
+          predicate = arith::CmpIPredicate::eq;
+          break;
+        case TALOS_RT_RANDOM_NE_V1:
+          predicate = arith::CmpIPredicate::ne;
+          break;
+        case TALOS_RT_RANDOM_GE_V1:
+          predicate = signedOperation ? arith::CmpIPredicate::sge
+                                      : arith::CmpIPredicate::uge;
+          break;
+        case TALOS_RT_RANDOM_GT_V1:
+          predicate = signedOperation ? arith::CmpIPredicate::sgt
+                                      : arith::CmpIPredicate::ugt;
+          break;
+        case TALOS_RT_RANDOM_LE_V1:
+          predicate = signedOperation ? arith::CmpIPredicate::sle
+                                      : arith::CmpIPredicate::ule;
+          break;
+        case TALOS_RT_RANDOM_LT_V1:
+          predicate = signedOperation ? arith::CmpIPredicate::slt
+                                      : arith::CmpIPredicate::ult;
+          break;
+        default:
+          return failure();
+        }
+        bits = definitionBooleanBits(
+            arith::CmpIOp::create(builder, location, predicate, left, right));
+        break;
+      }
+      case TALOS_RT_RANDOM_LOGICAL_AND_V1:
+      case TALOS_RT_RANDOM_LOGICAL_OR_V1:
+      case TALOS_RT_RANDOM_LOGICAL_IMPLIES_V1:
+      case TALOS_RT_RANDOM_LOGICAL_EQUIV_V1: {
+        Value leftTruth = definitionTruth(lhs.bits);
+        Value rightTruth = definitionTruth(rhs.bits);
+        Value predicate;
+        if (encoded.opcode == TALOS_RT_RANDOM_LOGICAL_AND_V1)
+          predicate =
+              arith::AndIOp::create(builder, location, leftTruth, rightTruth);
+        else if (encoded.opcode == TALOS_RT_RANDOM_LOGICAL_OR_V1)
+          predicate =
+              arith::OrIOp::create(builder, location, leftTruth, rightTruth);
+        else if (encoded.opcode == TALOS_RT_RANDOM_LOGICAL_IMPLIES_V1) {
+          Value leftFalse =
+              arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                    lhs.bits, constantLike(lhs.bits, 0));
+          predicate =
+              arith::OrIOp::create(builder, location, leftFalse, rightTruth);
+        } else {
+          predicate =
+              arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                    leftTruth, rightTruth);
+        }
+        bits = definitionBooleanBits(predicate);
+        break;
+      }
+      default:
+        return failure();
+      }
+      stack.push_back(
+          {maskDefinitionValue(bits, encoded.width), encoded.width});
+    }
+    if (stack.size() != 1 || stack.back().width != definition.width)
+      return failure();
+    Value fieldBits = stack.back().bits;
+    if (fieldBits.getType() != assignmentType)
+      fieldBits =
+          arith::ExtUIOp::create(builder, location, assignmentType, fieldBits);
+    if (definition.targetOffset != 0)
+      fieldBits =
+          arith::ShLIOp::create(builder, location, fieldBits,
+                                constantAssignment64(definition.targetOffset));
+    APInt targetMask = APInt::getLowBitsSet(assignmentWidth, definition.width)
+                           .shl(definition.targetOffset);
+    assignment = arith::OrIOp::create(
+        builder, location,
+        arith::AndIOp::create(builder, location, assignment,
+                              constantAssignment(~targetMask)),
+        fieldBits);
+  }
+  SmallVector<std::tuple<uint32_t, unsigned, Value>> aliasSources;
+  for (const ProposalAlias &alias : proposalAliases) {
+    auto cachedSource = llvm::find_if(aliasSources, [&](const auto &source) {
+      return std::get<0>(source) == alias.sourceOffset &&
+             std::get<1>(source) == alias.width;
+    });
+    Value sourceBits;
+    if (cachedSource != aliasSources.end()) {
+      sourceBits = std::get<2>(*cachedSource);
+    } else {
+      sourceBits = assignment;
+      if (alias.sourceOffset != 0)
+        sourceBits =
+            arith::ShRUIOp::create(builder, location, sourceBits,
+                                   constantAssignment64(alias.sourceOffset));
+      sourceBits = maskDefinitionValue(sourceBits, alias.width);
+      aliasSources.emplace_back(alias.sourceOffset, alias.width, sourceBits);
+    }
+    if (sourceBits.getType() != assignmentType)
+      sourceBits =
+          arith::ExtUIOp::create(builder, location, assignmentType, sourceBits);
+    if (alias.targetOffset != 0)
+      sourceBits =
+          arith::ShLIOp::create(builder, location, sourceBits,
+                                constantAssignment64(alias.targetOffset));
+    APInt targetMask = APInt::getLowBitsSet(assignmentWidth, alias.width)
+                           .shl(alias.targetOffset);
+    assignment = arith::OrIOp::create(
+        builder, location,
+        arith::AndIOp::create(builder, location, assignment,
+                              constantAssignment(~targetMask)),
+        sourceBits);
+  }
+  if (sampledDistAssignment)
+    assignment = arith::OrIOp::create(
+        builder, location,
+        arith::AndIOp::create(builder, location, assignment,
+                              constantAssignment(~sampledDistMask)),
+        sampledDistAssignment);
+  return assignment;
+}
+
+LogicalResult RandomizeLowering::planProposals() {
   proposalAssignmentTableMask = APInt::getZero(assignmentWidth);
   auto coversWholeProperties = [&](const APInt &tableMask) {
     unsigned offset = 0;
@@ -12674,7 +11802,128 @@ FailureOr<Value> RandomizeLowering::run() {
     return failure();
   }
 #endif
+  return success();
+}
 
+StringAttr RandomizeLowering::getSamplerProgram() {
+  if (!samplerProgram)
+    samplerProgram = builder.getStringAttr(StringRef(
+        reinterpret_cast<const char *>(program.data()), program.size()));
+  return samplerProgram;
+}
+
+Value RandomizeLowering::sampleBoundedIndex(uint64_t cardinality, Value draw,
+                                            Value &streamState) {
+  // Assignment draws may span several words; table cardinalities and the
+  // rejection sampler use one uniformly random 64-bit word.
+  if (draw.getType() != i64)
+    draw = arith::TruncIOp::create(builder, location, i64, draw);
+  if ((cardinality & (cardinality - 1)) == 0)
+    return arith::AndIOp::create(builder, location, draw,
+                                 constant64(cardinality - 1));
+  uint64_t remainder = ((UINT64_MAX % cardinality) + 1) % cardinality;
+  uint64_t limit = UINT64_MAX - (remainder - 1);
+  Block *boundedLoop = unit.addBlock();
+  Block *boundedDone = unit.addBlock();
+  Value boundedState = boundedLoop->addArgument(i64, location);
+  Value boundedDraw = boundedLoop->addArgument(i64, location);
+  Value finalState = boundedDone->addArgument(i64, location);
+  Value boundedIndex = boundedDone->addArgument(i64, location);
+
+  cf::BranchOp::create(builder, location, boundedLoop,
+                       ValueRange{streamState, draw});
+  unit.setCurrent(boundedLoop);
+  Value index = arith::RemUIOp::create(builder, location, boundedDraw,
+                                       constant64(cardinality));
+  Value accepted =
+      arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ult,
+                            boundedDraw, constant64(limit));
+  Value retryState = boundedState;
+  Value retryDraw = next64(retryState);
+  cf::CondBranchOp::create(builder, location, accepted, boundedDone,
+                           ValueRange{boundedState, index}, boundedLoop,
+                           ValueRange{retryState, retryDraw});
+
+  unit.setCurrent(boundedDone);
+  streamState = finalState;
+  return boundedIndex;
+}
+
+Value RandomizeLowering::sampleDynamicBoundedIndex(Value cardinality,
+                                                   Value draw,
+                                                   Value &streamState) {
+  // A zero cardinality represents the full 2^64-element domain. Use one as
+  // a safe modulo divisor in that case, then select the original draw as the
+  // index. Otherwise, rejecting values at or above the unsigned limit
+  // removes the short tail of modulo buckets.
+  Value fullCardinality = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::eq, cardinality, constant64(0));
+  Value safeCardinality = arith::SelectOp::create(
+      builder, location, fullCardinality, constant64(1), cardinality);
+  Value negativeCardinality =
+      arith::SubIOp::create(builder, location, constant64(0), safeCardinality);
+  Value rejectionSize = arith::RemUIOp::create(
+      builder, location, negativeCardinality, safeCardinality);
+  Value limit =
+      arith::SubIOp::create(builder, location, constant64(0), rejectionSize);
+  Value acceptsAll =
+      arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                            rejectionSize, constant64(0));
+  Block *boundedLoop = unit.addBlock();
+  Block *boundedDone = unit.addBlock();
+  Value boundedState = boundedLoop->addArgument(i64, location);
+  Value boundedDraw = boundedLoop->addArgument(i64, location);
+  Value finalState = boundedDone->addArgument(i64, location);
+  Value boundedIndex = boundedDone->addArgument(i64, location);
+
+  cf::BranchOp::create(builder, location, boundedLoop,
+                       ValueRange{streamState, draw});
+  unit.setCurrent(boundedLoop);
+  Value reducedIndex =
+      arith::RemUIOp::create(builder, location, boundedDraw, safeCardinality);
+  Value index = arith::SelectOp::create(builder, location, fullCardinality,
+                                        boundedDraw, reducedIndex);
+  Value belowLimit = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::ult, boundedDraw, limit);
+  Value accepted =
+      arith::OrIOp::create(builder, location, acceptsAll, belowLimit);
+  Value retryState = boundedState;
+  Value retryDraw = next64(retryState);
+  cf::CondBranchOp::create(builder, location, accepted, boundedDone,
+                           ValueRange{boundedState, index}, boundedLoop,
+                           ValueRange{retryState, retryDraw});
+
+  unit.setCurrent(boundedDone);
+  streamState = finalState;
+  return boundedIndex;
+}
+
+SmallVector<Value>
+RandomizeLowering::sampleProposalDomainIndices(Value &streamState) {
+  SmallVector<Value> sampledIndices;
+  for (const ProposalDomain &domain : proposalDomains) {
+    if (domain.powerOfTwo)
+      continue;
+    Value draw = next64(streamState);
+    sampledIndices.push_back(
+        sampleBoundedIndex(domain.cardinality, draw, streamState));
+  }
+  for (const ProposalFiniteDomain &domain : proposalFiniteDomains) {
+    Value draw = next64(streamState);
+    sampledIndices.push_back(
+        domain.cardinality == 0
+            ? draw
+            : sampleBoundedIndex(domain.cardinality, draw, streamState));
+  }
+  for (const ProposalCaptureDomain &bound : proposalCaptureDomains) {
+    Value draw = next64(streamState);
+    sampledIndices.push_back(
+        sampleDynamicBoundedIndex(bound.cardinality, draw, streamState));
+  }
+  return sampledIndices;
+}
+
+void RandomizeLowering::emitSampler() {
   // An ordered residual solve must start from the single aggregate draw and
   // evaluate the original formula. Do not speculatively consume draws for a
   // compile-time proposal that this path cannot use, or reject a dynamic
@@ -13088,7 +12337,818 @@ FailureOr<Value> RandomizeLowering::run() {
     storeRandomState(invalidDistWeightsState);
     cf::BranchOp::create(builder, location, failedBlock, ValueRange{});
   }
+}
 
+FailureOr<RandomizeLowering::ConstraintCheck>
+RandomizeLowering::materializeConstraintCheck(Value assignment) {
+  FailureOr<SmallVector<Value>> candidates = materializeCandidates(assignment);
+  if (failed(candidates))
+    return failure();
+  Value savedThis = thisObject;
+  Value savedEnclosingThis = enclosingThisObject;
+  SmallVector<Value> savedCandidates = std::move(randomizeCandidateValues);
+  llvm::scope_exit restoreBindings([&] {
+    thisObject = savedThis;
+    enclosingThisObject = savedEnclosingThis;
+    randomizeCandidateValues = std::move(savedCandidates);
+  });
+  if (!scopeRandomize) {
+    enclosingThisObject = savedThis;
+    thisObject = receiver;
+  }
+  randomizeCandidateValues = *candidates;
+
+  Value softSatisfied;
+  if (hasSoftConstraint)
+    softSatisfied = arith::ConstantOp::create(
+        builder, location, builder.getI1Type(), builder.getBoolAttr(true));
+
+  auto requireArithmeticValidity = [&](Operation *expression,
+                                       Value predicate) -> FailureOr<Value> {
+    Operation *validity = arithmeticValidity(expression);
+    if (!validity)
+      return predicate;
+    auto value = safeConstraintValue(validity);
+    auto valid = succeeded(value) ? unit.truthValue(value->value, location)
+                                  : FailureOr<Value>(failure());
+    if (failed(valid))
+      return failure();
+    return guardAnd(predicate, *valid);
+  };
+
+  std::function<FailureOr<Value>(Operation *, Operation *)> lowerConstraint =
+      [&](Operation *constraint, Operation *softTarget) -> FailureOr<Value> {
+    SmallVector<Operation *> nested = getChildren(constraint);
+    if (isa<semantic::SVConstraintListOp>(constraint)) {
+      Value result = arith::ConstantOp::create(
+          builder, getSemanticLocation(constraint), builder.getI1Type(),
+          builder.getBoolAttr(true));
+      for (Operation *item : nested) {
+        FailureOr<Value> itemResult = lowerConstraint(item, softTarget);
+        if (failed(itemResult))
+          return failure();
+        result = arith::AndIOp::create(builder, getSemanticLocation(item),
+                                       result, *itemResult);
+      }
+      return result;
+    }
+    if (isa<semantic::SVSolveBeforeConstraintOp,
+            semantic::SVDisableSoftConstraintOp>(constraint))
+      return arith::ConstantOp::create(builder, getSemanticLocation(constraint),
+                                       builder.getI1Type(),
+                                       builder.getBoolAttr(true))
+          .getResult();
+    if (auto expression =
+            dyn_cast<semantic::SVExpressionConstraintOp>(constraint)) {
+      bool selected =
+          softTarget ? softTarget == constraint : !expression.getIsSoft();
+      Operation *arithmeticValid =
+          nested.size() == 1 ? arithmeticValidity(nested.front()) : nullptr;
+      bool safetyOnly =
+          !softTarget && expression.getIsSoft() && arithmeticValid;
+      if (!selected && !safetyOnly)
+        return arith::ConstantOp::create(
+                   builder, getSemanticLocation(constraint),
+                   builder.getI1Type(), builder.getBoolAttr(true))
+            .getResult();
+      if (nested.size() != 1) {
+        emitError(getSemanticLocation(constraint))
+            << "expression constraint does not contain one predicate";
+        return failure();
+      }
+      if (isa<semantic::SVDistExpressionOp>(nested.front())) {
+        if (emptyDistributions.contains(nested.front()))
+          return guardConstant(false);
+        auto plan = llvm::find_if(distPlans, [&](const DistPlan &candidate) {
+          return candidate.source == nested.front();
+        });
+        if (plan == distPlans.end() ||
+            (plan->target.property &&
+             *plan->target.property >= randomizeCandidateValues.size())) {
+          emitError(getSemanticLocation(nested.front()))
+              << "dist constraint has no frozen weighted plan";
+          return failure();
+        }
+        const DistTarget &property = plan->target;
+        FailureOr<Value> candidate;
+        if (property.property) {
+          candidate = randomizeCandidateValues[*property.property];
+        } else {
+          FailureOr<SafeConstraintValue> value =
+              safeConstraintValue(property.value);
+          candidate = succeeded(value) ? FailureOr<Value>(value->value)
+                                       : FailureOr<Value>(failure());
+        }
+        FailureOr<Value> scalar =
+            succeeded(candidate)
+                ? unit.toPackedScalar(*candidate,
+                                      getSemanticLocation(nested.front()))
+                : FailureOr<Value>(failure());
+        FailureOr<Value> extended =
+            succeeded(scalar)
+                ? unit.convert(*scalar, i64, false,
+                               getSemanticLocation(nested.front()), false)
+                : FailureOr<Value>(failure());
+        if (failed(extended))
+          return failure();
+        Value field = *extended;
+        uint64_t valueMask = property.width == 64
+                                 ? UINT64_MAX
+                                 : (uint64_t{1} << property.width) - 1;
+        field = arith::AndIOp::create(builder, location, field,
+                                      constant64(valueMask));
+        if (property.isSigned)
+          field = arith::XOrIOp::create(
+              builder, location, field,
+              constant64(uint64_t{1} << (property.width - 1)));
+        Value supported = arith::ConstantOp::create(
+            builder, location, builder.getI1Type(), builder.getBoolAttr(false));
+        Value mentioned = supported;
+        SmallVector<Value> intervalMatches;
+        for (const DistRangePlan &range : plan->ranges) {
+          Value matches;
+          if (range.intervalFlags & TALOS_RT_RANDOM_DIST_DEFAULT_COMPLEMENT) {
+            intervalMatches.push_back({});
+            continue;
+          } else if (auto found = expressionBounds.find(range.lower);
+                     (range.intervalFlags &
+                      TALOS_RT_RANDOM_DIST_CAPTURED_INTERVAL) &&
+                     found != expressionBounds.end()) {
+            const DistIntervalExpression &interval = found->second.interval;
+            auto first = safeConstraintValue(interval.first);
+            auto last = safeConstraintValue(interval.last);
+            if (failed(first) || failed(last))
+              return failure();
+            Type compareType = builder.getIntegerType(interval.comparisonWidth);
+            Type orderedType =
+                builder.getIntegerType(interval.comparisonWidth + 1);
+            auto ordered = [&](Value input, bool isSigned) -> FailureOr<Value> {
+              auto contextual =
+                  unit.convert(input, compareType, isSigned, location, false);
+              if (failed(contextual))
+                return failure();
+              return unit.convert(*contextual, orderedType, interval.isSigned,
+                                  location, false);
+            };
+            auto firstBound = ordered(
+                first->value, UnitLowering::isSignedNode(interval.first));
+            auto lastBound =
+                ordered(last->value, UnitLowering::isSignedNode(interval.last));
+            auto target = ordered(*scalar, property.isSigned);
+            if (failed(firstBound) || failed(lastBound) || failed(target))
+              return failure();
+            auto orderedMatch = [&](Value low, Value high) {
+              Value above = arith::CmpIOp::create(
+                  builder, location, arith::CmpIPredicate::sge, *target, low);
+              Value below = arith::CmpIOp::create(
+                  builder, location, arith::CmpIPredicate::sle, *target, high);
+              return guardAnd(above, below);
+            };
+            Value endpointsValid = guardAnd(first->valid, last->valid);
+            Value inRange = orderedMatch(*firstBound, *lastBound);
+            matches = guardAnd(endpointsValid, inRange);
+          } else if (range.intervalFlags &
+                     TALOS_RT_RANDOM_DIST_CAPTURED_INTERVAL) {
+            Value atOrAbove = arith::CmpIOp::create(builder, location,
+                                                    arith::CmpIPredicate::uge,
+                                                    field, range.capturedLower);
+            Value atOrBelow = arith::CmpIOp::create(builder, location,
+                                                    arith::CmpIPredicate::ule,
+                                                    field, range.capturedUpper);
+            matches =
+                arith::AndIOp::create(builder, location, atOrAbove, atOrBelow);
+          } else if (range.cardinality == 0) {
+            matches = arith::ConstantOp::create(builder, location,
+                                                builder.getI1Type(),
+                                                builder.getBoolAttr(true));
+          } else {
+            Value atOrAbove = arith::CmpIOp::create(
+                builder, location, arith::CmpIPredicate::uge, field,
+                constant64(range.lower));
+            Value distance = arith::SubIOp::create(builder, location, field,
+                                                   constant64(range.lower));
+            Value belowEnd = arith::CmpIOp::create(
+                builder, location, arith::CmpIPredicate::ult, distance,
+                constant64(range.cardinality));
+            matches =
+                arith::AndIOp::create(builder, location, atOrAbove, belowEnd);
+          }
+          intervalMatches.push_back(matches);
+          mentioned =
+              arith::OrIOp::create(builder, location, mentioned, matches);
+        }
+        for (auto [index, range] : llvm::enumerate(plan->ranges)) {
+          Value matches = intervalMatches[index];
+          if (range.intervalFlags & TALOS_RT_RANDOM_DIST_DEFAULT_COMPLEMENT)
+            matches = arith::XOrIOp::create(
+                builder, location, mentioned,
+                arith::ConstantOp::create(builder, location,
+                                          builder.getI1Type(),
+                                          builder.getBoolAttr(true)));
+          arith::CmpIPredicate positivePredicate =
+              range.weightSigned ? arith::CmpIPredicate::sgt
+                                 : arith::CmpIPredicate::ugt;
+          uint32_t weightCapture = range.weightCapture;
+          if (auto mass = expressionMasses.find(weightCapture);
+              mass != expressionMasses.end())
+            weightCapture = mass->second.weightCapture;
+          Value weight = programCaptures[weightCapture];
+          Value weightValid;
+          if (weightCapture < expressionWeightSources.size() &&
+              expressionWeightSources[weightCapture]) {
+            auto safe =
+                safeConstraintValue(expressionWeightSources[weightCapture]);
+            auto scalar = succeeded(safe)
+                              ? unit.toPackedScalar(safe->value, location)
+                              : FailureOr<Value>(failure());
+            auto converted = succeeded(scalar)
+                                 ? unit.convert(*scalar, weight.getType(),
+                                                false, location, false)
+                                 : FailureOr<Value>(failure());
+            if (failed(converted))
+              return failure();
+            weight = *converted;
+            weightValid = safe->valid;
+            if (Operation *valid = arithmeticValidity(
+                    expressionWeightSources[weightCapture])) {
+              auto known = safeConstraintValue(valid);
+              auto predicate = succeeded(known)
+                                   ? unit.truthValue(known->value, location)
+                                   : FailureOr<Value>(failure());
+              if (failed(predicate))
+                return failure();
+              weightValid = guardAnd(weightValid, *predicate);
+            }
+            if (expressionWeightScales[weightCapture]) {
+              auto scale = unit.convert(
+                  programCaptures[*expressionWeightScales[weightCapture]],
+                  weight.getType(), false, location, false);
+              if (failed(scale))
+                return failure();
+              weight = arith::MulIOp::create(builder, location, weight, *scale);
+            }
+          }
+          Value positive = arith::CmpIOp::create(
+              builder, location, positivePredicate, weight,
+              arith::ConstantOp::create(
+                  builder, location, weight.getType(),
+                  builder.getIntegerAttr(weight.getType(), 0)));
+          if (weightValid)
+            positive = guardAnd(positive, weightValid);
+          Value active =
+              arith::AndIOp::create(builder, location, matches, positive);
+          supported =
+              arith::OrIOp::create(builder, location, supported, active);
+        }
+        return supported;
+      }
+      FailureOr<SafeConstraintValue> value =
+          safeConstraintValue(nested.front());
+      if (failed(value))
+        return failure();
+      FailureOr<Value> predicate =
+          unit.truthValue(value->value, getSemanticLocation(constraint));
+      if (failed(predicate))
+        return failure();
+      Value result = *predicate;
+      if (arithmeticValid) {
+        auto safe = safeConstraintValue(arithmeticValid);
+        auto valid =
+            succeeded(safe)
+                ? unit.truthValue(safe->value, getSemanticLocation(constraint))
+                : FailureOr<Value>(failure());
+        if (failed(valid))
+          return failure();
+        result = safetyOnly ? *valid : guardAnd(result, *valid);
+      }
+      if (softTarget)
+        for (const SoftDisabler &disabler : softDisablers.lookup(softTarget)) {
+          const SoftDisable *disable = disabler.declaration;
+          Value enabled =
+              arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                        builder.getBoolAttr(true));
+          if (disable->block != TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1) {
+            Value selected = arith::AndIOp::create(
+                builder, location, relevantConstraintMode,
+                constant64(uint64_t{1} << disable->block));
+            enabled = arith::CmpIOp::create(builder, location,
+                                            arith::CmpIPredicate::eq, selected,
+                                            constant64(0));
+          }
+          if (disabler.referenceMatch)
+            enabled = guardAnd(enabled, disabler.referenceMatch);
+          for (auto [guard, positive] : disable->guards) {
+            FailureOr<SafeConstraintValue> value = safeConstraintValue(guard);
+            if (failed(value))
+              return failure();
+            FailureOr<Value> condition =
+                unit.truthValue(value->value, getSemanticLocation(guard));
+            if (failed(condition))
+              return failure();
+            Value guardValue = *condition;
+            if (!positive) {
+              Value falseValue = arith::ConstantOp::create(
+                  builder, location, builder.getI1Type(),
+                  builder.getBoolAttr(false));
+              guardValue = arith::CmpIOp::create(builder, location,
+                                                 arith::CmpIPredicate::eq,
+                                                 guardValue, falseValue);
+            }
+            enabled =
+                arith::AndIOp::create(builder, location, enabled, guardValue);
+          }
+          result = arith::OrIOp::create(builder, location, result, enabled);
+        }
+      return result;
+    }
+    if (isa<semantic::SVImplicationConstraintOp>(constraint)) {
+      if (nested.size() != 2) {
+        emitError(getSemanticLocation(constraint))
+            << "implication constraint does not contain a predicate and body";
+        return failure();
+      }
+      FailureOr<SafeConstraintValue> predicateValue =
+          safeConstraintValue(nested.front());
+      FailureOr<Value> body = lowerConstraint(nested.back(), softTarget);
+      if (failed(predicateValue) || failed(body))
+        return failure();
+      FailureOr<Value> predicate = unit.truthValue(
+          predicateValue->value, getSemanticLocation(nested.front()));
+      if (failed(predicate))
+        return failure();
+      Value falseValue = arith::ConstantOp::create(
+          builder, getSemanticLocation(constraint), builder.getI1Type(),
+          builder.getBoolAttr(false));
+      Value notPredicate = arith::CmpIOp::create(
+          builder, getSemanticLocation(constraint), arith::CmpIPredicate::eq,
+          *predicate, falseValue);
+      Value result = arith::OrIOp::create(
+          builder, getSemanticLocation(constraint), notPredicate, *body);
+      return softTarget ? FailureOr<Value>(result)
+                        : requireArithmeticValidity(nested.front(), result);
+    }
+    if (auto conditional =
+            dyn_cast<semantic::SVConditionalConstraintOp>(constraint)) {
+      size_t expected = conditional.getHasElse() ? 3 : 2;
+      if (nested.size() != expected) {
+        emitError(getSemanticLocation(constraint))
+            << "conditional constraint has inconsistent branch inventory";
+        return failure();
+      }
+      FailureOr<SafeConstraintValue> predicateValue =
+          safeConstraintValue(nested[0]);
+      FailureOr<Value> thenValue = lowerConstraint(nested[1], softTarget);
+      if (failed(predicateValue) || failed(thenValue))
+        return failure();
+      FailureOr<Value> predicate = unit.truthValue(
+          predicateValue->value, getSemanticLocation(nested[0]));
+      if (failed(predicate))
+        return failure();
+      Value elseValue;
+      if (conditional.getHasElse()) {
+        FailureOr<Value> loweredElse = lowerConstraint(nested[2], softTarget);
+        if (failed(loweredElse))
+          return failure();
+        elseValue = *loweredElse;
+      } else {
+        elseValue = arith::ConstantOp::create(
+            builder, getSemanticLocation(constraint), builder.getI1Type(),
+            builder.getBoolAttr(true));
+      }
+      Value result =
+          arith::SelectOp::create(builder, getSemanticLocation(constraint),
+                                  *predicate, *thenValue, elseValue);
+      return softTarget ? FailureOr<Value>(result)
+                        : requireArithmeticValidity(nested.front(), result);
+    }
+    if (isa<semantic::SVUniquenessConstraintOp>(constraint)) {
+      if (softTarget)
+        return arith::ConstantOp::create(
+                   builder, getSemanticLocation(constraint),
+                   builder.getI1Type(), builder.getBoolAttr(true))
+            .getResult();
+      SmallVector<Value> values;
+      for (Operation *item : nested) {
+        FailureOr<SafeConstraintValue> value = safeConstraintValue(item);
+        if (failed(value))
+          return failure();
+        values.push_back(value->value);
+      }
+      Value result = arith::ConstantOp::create(
+          builder, getSemanticLocation(constraint), builder.getI1Type(),
+          builder.getBoolAttr(true));
+      for (size_t left = 0; left < values.size(); ++left)
+        for (size_t right = left + 1; right < values.size(); ++right) {
+          if (values[left].getType() != values[right].getType()) {
+            emitError(getSemanticLocation(constraint))
+                << "uniqueness operands do not have one normalized type";
+            return failure();
+          }
+          FailureOr<Value> equal = unit.conditionalEqual(
+              values[left], values[right], values[left].getType(),
+              getSemanticLocation(constraint), true);
+          if (failed(equal))
+            return failure();
+          Value falseValue = arith::ConstantOp::create(
+              builder, getSemanticLocation(constraint), builder.getI1Type(),
+              builder.getBoolAttr(false));
+          Value distinct = arith::CmpIOp::create(
+              builder, getSemanticLocation(constraint),
+              arith::CmpIPredicate::eq, *equal, falseValue);
+          result = arith::AndIOp::create(
+              builder, getSemanticLocation(constraint), result, distinct);
+        }
+      for (Operation *operand : nested) {
+        auto valid = requireArithmeticValidity(operand, result);
+        if (failed(valid))
+          return failure();
+        result = *valid;
+      }
+      return result;
+    }
+    if (auto foreach = dyn_cast<semantic::SVForeachConstraintOp>(constraint)) {
+      if (nested.size() != 2) {
+        emitError(getSemanticLocation(constraint))
+            << "foreach constraint does not contain an array and body";
+        return failure();
+      }
+      ArrayAttr metadata = foreach.getLoopDimensions();
+      if (metadata.size() != 1) {
+        emitError(getSemanticLocation(constraint))
+            << "executable foreach constraints currently require one "
+               "array dimension";
+        return failure();
+      }
+      auto dimension = dyn_cast<DictionaryAttr>(metadata[0]);
+      auto hasIterator =
+          dimension ? dimension.getAs<BoolAttr>(foreach_metadata::hasIterator)
+                    : BoolAttr{};
+      auto hasStaticRange =
+          dimension
+              ? dimension.getAs<BoolAttr>(foreach_metadata::hasStaticRange)
+              : BoolAttr{};
+      auto iteratorPath =
+          dimension
+              ? dimension.getAs<StringAttr>(foreach_metadata::iteratorPath)
+              : StringAttr{};
+      auto semanticIteratorType =
+          dimension ? dimension.getAs<TypeAttr>(foreach_metadata::iteratorType)
+                    : TypeAttr{};
+      if (!dimension || !hasIterator || !hasIterator.getValue() ||
+          !hasStaticRange || hasStaticRange.getValue() || !iteratorPath ||
+          !semanticIteratorType) {
+        emitError(getSemanticLocation(constraint))
+            << "runtime foreach constraint metadata is malformed";
+        return failure();
+      }
+      FailureOr<Type> iteratorType =
+          normalizeSemanticType(semanticIteratorType.getValue(),
+                                getSemanticLocation(constraint), function);
+      FailureOr<Value> collection = unit.lowerExpression(nested.front());
+      if (failed(iteratorType) || failed(collection))
+        return failure();
+      if (!isa<sim::DynamicArrayType, sim::QueueType>(collection->getType())) {
+        emitError(getSemanticLocation(nested.front()))
+            << "runtime foreach constraint requires a dynamic array or "
+               "queue";
+        return failure();
+      }
+
+      Location foreachLocation = getSemanticLocation(constraint);
+      Type indexType = builder.getI64Type();
+      auto indexConstant = [&](uint64_t value) -> Value {
+        return arith::ConstantOp::create(builder, foreachLocation, indexType,
+                                         builder.getI64IntegerAttr(value));
+      };
+      Value trueValue = arith::ConstantOp::create(builder, foreachLocation,
+                                                  builder.getI1Type(),
+                                                  builder.getBoolAttr(true));
+      Value count = sim::SimContainerSizeOp::create(builder, foreachLocation,
+                                                    indexType, *collection);
+      Block *header = unit.addBlock();
+      Value ordinal = header->addArgument(indexType, foreachLocation);
+      Value accumulated =
+          header->addArgument(builder.getI1Type(), foreachLocation);
+      Block *body = unit.addBlock();
+      Block *exit = unit.addBlock();
+      Value result = exit->addArgument(builder.getI1Type(), foreachLocation);
+      cf::BranchOp::create(builder, foreachLocation, header,
+                           ValueRange{indexConstant(0), trueValue});
+      unit.setCurrent(header);
+      Value more = arith::CmpIOp::create(
+          builder, foreachLocation, arith::CmpIPredicate::ult, ordinal, count);
+      cf::CondBranchOp::create(builder, foreachLocation, more, body,
+                               ValueRange{}, exit, ValueRange{accumulated});
+
+      unit.setCurrent(body);
+      auto previous = values.find(iteratorPath.getValue());
+      bool hadPrevious = previous != values.end();
+      Value saved = hadPrevious ? previous->second : Value{};
+      FailureOr<Value> iterator =
+          unit.convert(ordinal, *iteratorType, true, foreachLocation, true);
+      if (failed(iterator))
+        return failure();
+      values[iteratorPath.getValue()] = *iterator;
+      FailureOr<Value> item = lowerConstraint(nested.back(), softTarget);
+      FailureOr<Value> valid = constraintCreationValid(nested.back());
+      if (hadPrevious)
+        values[iteratorPath.getValue()] = saved;
+      else
+        values.erase(iteratorPath.getValue());
+      if (failed(item) || failed(valid))
+        return failure();
+      item = guardAnd(*item, *valid);
+      Value nextResult =
+          arith::AndIOp::create(builder, foreachLocation, accumulated, *item);
+      Value nextOrdinal = arith::AddIOp::create(builder, foreachLocation,
+                                                ordinal, indexConstant(1));
+      cf::BranchOp::create(builder, foreachLocation, header,
+                           ValueRange{nextOrdinal, nextResult});
+      unit.setCurrent(exit);
+      return result;
+    }
+    emitError(getSemanticLocation(constraint))
+        << "unsupported executable constraint node " << constraint->getName();
+    return failure();
+  };
+
+  Value satisfied = arith::ConstantOp::create(
+      builder, location, builder.getI1Type(), builder.getBoolAttr(true));
+  for (const CreationCheck &check : creationChecks) {
+    Value valid = check.valid;
+    if (check.block != TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1) {
+      Value selected =
+          arith::AndIOp::create(builder, location, relevantConstraintMode,
+                                constant64(uint64_t{1} << check.block));
+      Value disabled = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::ne, selected, constant64(0));
+      valid = guardOr(disabled, valid);
+    }
+    satisfied = guardAnd(satisfied, valid);
+  }
+  // The solver program equates the fields of active aliases (18.5.8: one
+  // variable per object); the checker must accept exactly those candidates.
+  // Otherwise both slices of one object are written back and the later one
+  // publishes a value that no constraint, soft or hard, ever checked.
+  for (const AliasEquality &alias : aliasEqualities) {
+    Type fieldType = builder.getIntegerType(alias.width);
+    auto field = [&](uint32_t offset) -> Value {
+      Value bits = assignment;
+      if (offset != 0)
+        bits = arith::ShRUIOp::create(
+            builder, location, bits,
+            constantAssignment(APInt(assignmentWidth, offset)));
+      return bits.getType() == fieldType
+                 ? bits
+                 : arith::TruncIOp::create(builder, location, fieldType, bits)
+                       .getResult();
+    };
+    Value equal = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::eq, field(alias.leftOffset),
+        field(alias.rightOffset));
+    satisfied = guardAnd(satisfied, guardOr(guardNot(alias.active), equal));
+  }
+  uint64_t domainPropertyOffset = 0;
+  for (const Property &property : planned) {
+    for (const PropertyDomain &domain : property.domains) {
+      uint64_t offset = domainPropertyOffset + domain.offset;
+      Type fieldType = builder.getIntegerType(domain.width);
+      Value shift;
+      if (offset != 0) {
+        shift = constant64(offset);
+        if (assignmentType != i64)
+          shift =
+              arith::ExtUIOp::create(builder, location, assignmentType, shift);
+      }
+      auto extractField = [&](Value bits) -> Value {
+        if (shift)
+          bits = arith::ShRUIOp::create(builder, location, bits, shift);
+        if (bits.getType() != fieldType)
+          bits = arith::TruncIOp::create(builder, location, fieldType, bits);
+        return bits;
+      };
+      auto fieldConstant = [&](const APInt &bits) -> Value {
+        return arith::ConstantOp::create(
+            builder, location, fieldType,
+            builder.getIntegerAttr(fieldType, bits));
+      };
+      // Keep each predicate at its domain width, including enum array
+      // leaves, instead of copying parent-width pattern literals.
+      Value field = extractField(assignment);
+      Value member = arith::ConstantOp::create(
+          builder, location, builder.getI1Type(), builder.getBoolAttr(false));
+      for (const DomainPattern &pattern : domain.patterns) {
+        Value masked = arith::AndIOp::create(builder, location, field,
+                                             fieldConstant(pattern.mask));
+        Value matches =
+            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                  masked, fieldConstant(pattern.value));
+        member = arith::OrIOp::create(builder, location, member, matches);
+      }
+      Value mutableField = extractField(mutableMask);
+      Value inactive = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq, mutableField,
+          fieldConstant(APInt(domain.width, 0)));
+      Value accepted =
+          arith::OrIOp::create(builder, location, member, inactive);
+      satisfied = arith::AndIOp::create(builder, location, satisfied, accepted);
+    }
+    domainPropertyOffset += property.width;
+  }
+  if (constraintTemplate) {
+    llvm::DenseMap<Value, Value> checkedTemplateValues;
+    std::function<FailureOr<Value>(Value)> materializeTemplateCheckValue;
+    materializeTemplateCheckValue = [&](Value value) -> FailureOr<Value> {
+      if (Value checked = checkedTemplateValues.lookup(value))
+        return checked;
+      FailureOr<bool> dependsOnVariable = templateDependsOnVariable(value);
+      if (failed(dependsOnVariable))
+        return failure();
+      if (!*dependsOnVariable) {
+        // State subgraphs were captured before the sampling CFG was built,
+        // so their materialized SSA values dominate every checker. Constants
+        // that were encoded directly have no such binding and must be cloned
+        // into this checker invocation rather than cached across sibling
+        // blocks.
+        if (Value materialized = materializedTemplateValues.lookup(value)) {
+          checkedTemplateValues[value] = materialized;
+          return materialized;
+        }
+      }
+
+      Operation *operation = value.getDefiningOp();
+      auto result = dyn_cast<OpResult>(value);
+      if (!operation || !result) {
+        emitError(value.getLoc())
+            << "random constraint template checker value is not an operation "
+               "result";
+        return failure();
+      }
+      if (auto valueOp = dyn_cast<sim::SimRandomConstraintValueOp>(operation)) {
+        FailureOr<sim::RandomValueReferenceAttr> reference =
+            lookupTemplateReference(valueOp);
+        if (failed(reference))
+          return failure();
+        FailureOr<std::optional<uint32_t>> variable =
+            templateVariableOffset(*reference, valueOp.getLoc());
+        if (failed(variable))
+          return failure();
+        if (!variable->has_value()) {
+          emitError(valueOp.getLoc())
+              << "random constraint template state escaped checker "
+                 "materialization";
+          return failure();
+        }
+        for (auto [index, property] : llvm::enumerate(planned)) {
+          if (property.field != reference->getTarget())
+            continue;
+          FailureOr<Value> checked = sliceTemplateValue(
+              randomizeCandidateValues[index], reference->getLow(),
+              reference->getWidth(), valueOp.getLoc());
+          if (failed(checked))
+            return failure();
+          checkedTemplateValues[value] = *checked;
+          return *checked;
+        }
+        emitError(valueOp.getLoc())
+            << "random constraint template variable has no checker binding";
+        return failure();
+      }
+
+      IRMapping mapping;
+      for (Value operand : operation->getOperands()) {
+        FailureOr<Value> checked = materializeTemplateCheckValue(operand);
+        if (failed(checked))
+          return failure();
+        mapping.map(operand, *checked);
+      }
+      Operation *cloned = builder.clone(*operation, mapping);
+      for (auto [original, replacement] :
+           llvm::zip_equal(operation->getResults(), cloned->getResults()))
+        checkedTemplateValues[original] = replacement;
+      return checkedTemplateValues.lookup(value);
+    };
+
+    auto applyTemplateConstraintMode = [&](Value predicate,
+                                           uint32_t block) -> FailureOr<Value> {
+      if (block >= constraintCount) {
+        emitError(location)
+            << "random constraint template block index is malformed";
+        return failure();
+      }
+      uint64_t blockBit = uint64_t{1} << block;
+      Value selected = arith::AndIOp::create(
+          builder, location, relevantConstraintMode, constant64(blockBit));
+      Value disabled = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::ne, selected, constant64(0));
+      Value trueValue = arith::ConstantOp::create(
+          builder, location, builder.getI1Type(), builder.getBoolAttr(true));
+      return arith::SelectOp::create(builder, location, disabled, trueValue,
+                                     predicate)
+          .getResult();
+    };
+
+    for (Operation &templateOperation : constraintTemplate.getBody().front()) {
+      if (auto hard =
+              dyn_cast<sim::SimRandomHardConstraintOp>(templateOperation)) {
+        FailureOr<Value> predicate =
+            materializeTemplateCheckValue(hard.getPredicate());
+        if (failed(predicate))
+          return failure();
+        predicate = applyTemplateConstraintMode(*predicate, hard.getBlock());
+        if (failed(predicate))
+          return failure();
+        satisfied =
+            arith::AndIOp::create(builder, location, satisfied, *predicate);
+        continue;
+      }
+      if (auto soft =
+              dyn_cast<sim::SimRandomSoftConstraintOp>(templateOperation)) {
+        FailureOr<Value> predicate =
+            materializeTemplateCheckValue(soft.getPredicate());
+        if (failed(predicate))
+          return failure();
+        predicate = applyTemplateConstraintMode(*predicate, soft.getBlock());
+        if (failed(predicate))
+          return failure();
+        softSatisfied =
+            arith::AndIOp::create(builder, location, softSatisfied, *predicate);
+      }
+    }
+  }
+  for (auto [index, constraint] : llvm::enumerate(children)) {
+    if (isReceiverChild(index))
+      continue;
+    bool hasHard = false;
+    SmallVector<semantic::SVExpressionConstraintOp> softConstraints;
+    constraint->walk([&](Operation *nested) {
+      if (auto expression =
+              dyn_cast<semantic::SVExpressionConstraintOp>(nested)) {
+        if (expression.getIsSoft())
+          softConstraints.push_back(expression);
+        else
+          hasHard = true;
+      } else if (isa<semantic::SVUniquenessConstraintOp>(nested)) {
+        hasHard = true;
+      }
+    });
+    FailureOr<Value> hard =
+        hasHard ? lowerConstraint(constraint, /*softTarget=*/nullptr)
+                : FailureOr<Value>(arith::ConstantOp::create(
+                                       builder, getSemanticLocation(constraint),
+                                       builder.getI1Type(),
+                                       builder.getBoolAttr(true))
+                                       .getResult());
+    if (failed(hard))
+      return failure();
+    SmallVector<Value> softValues;
+    for (semantic::SVExpressionConstraintOp soft : softConstraints) {
+      FailureOr<Value> value = lowerConstraint(constraint, soft);
+      if (failed(value))
+        return failure();
+      softValues.push_back(*value);
+    }
+    if (auto block =
+            sim::get<sim::metadata::RandomConstraintBlock>(constraint)) {
+      APInt blockIndex = block.getValue();
+      if (blockIndex.isNegative() || blockIndex.getActiveBits() > 64 ||
+          blockIndex.getZExtValue() >= constraintCount) {
+        emitError(getSemanticLocation(constraint))
+            << "random constraint block index is malformed";
+        return failure();
+      }
+      uint64_t blockBit = uint64_t{1} << blockIndex.getZExtValue();
+      Value selected = arith::AndIOp::create(
+          builder, location, relevantConstraintMode, constant64(blockBit));
+      Value disabled = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::ne, selected, constant64(0));
+      Value trueValue = arith::ConstantOp::create(
+          builder, location, builder.getI1Type(), builder.getBoolAttr(true));
+      hard =
+          arith::SelectOp::create(builder, location, disabled, trueValue, *hard)
+              .getResult();
+      for (Value &soft : softValues)
+        soft = arith::SelectOp::create(builder, location, disabled, trueValue,
+                                       soft);
+    }
+    satisfied = arith::AndIOp::create(builder, location, satisfied, *hard);
+    for (Value soft : softValues)
+      softSatisfied =
+          arith::AndIOp::create(builder, location, softSatisfied, soft);
+  }
+  thisObject = savedThis;
+  enclosingThisObject = savedEnclosingThis;
+  randomizeCandidateValues = std::move(savedCandidates);
+  restoreBindings.release();
+  Value preferred =
+      hasSoftConstraint
+          ? arith::AndIOp::create(builder, location, satisfied, softSatisfied)
+                .getResult()
+          : satisfied;
+  return ConstraintCheck{satisfied, preferred};
+}
+
+FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
   // The captures above dominate every candidate checker. State values first
   // encountered inside a runtime foreach must remain local to that checker.
   freezeSafeStateValues = false;
@@ -14320,6 +14380,56 @@ FailureOr<Value> RandomizeLowering::run() {
   if (failed(resultType))
     return failure();
   return unit.convert(doneResult, *resultType, false, location);
+}
+
+FailureOr<Value> RandomizeLowering::run() {
+  if (failed(prepareCall()))
+    return failure();
+  if (sim::has<sim::metadata::RandomizeNestedDispatch>(op))
+    return lowerNestedDispatch();
+  if (sim::has<sim::metadata::RandomizeDispatch>(op))
+    return lowerDispatch();
+  if (failed(readCallMetadata()))
+    return failure();
+  if (failed(planProperties()))
+    return failure();
+  if (failed(planNestedObjects()))
+    return failure();
+  if (failed(planElements()))
+    return failure();
+  if (failed(planPropertyDomains()))
+    return failure();
+  if (failed(planOrdering()))
+    return failure();
+  initializeProgram();
+
+  // Encode and analyze the fallback program before synthesizing the tier-0
+  // CFG. Candidate-independent captures are materialized once in the dispatch
+  // block and shared with the runtime fallback. Keeping the analysis here also
+  // lets the generated proposal consume conservative compiler-side domains.
+  programSavedThis = thisObject;
+  Value programSavedEnclosingThis = enclosingThisObject;
+  SmallVector<Value> programSavedCandidates =
+      std::move(randomizeCandidateValues);
+  llvm::scope_exit restoreProgramBindings([&] {
+    thisObject = programSavedThis;
+    enclosingThisObject = programSavedEnclosingThis;
+    randomizeCandidateValues = std::move(programSavedCandidates);
+  });
+  if (failed(prepareGuards()))
+    return failure();
+  if (failed(emitConstraintProgram()))
+    return failure();
+  thisObject = programSavedThis;
+  randomizeCandidateValues = std::move(programSavedCandidates);
+  restoreProgramBindings.release();
+
+  if (failed(serializeProgram()))
+    return failure();
+  if (failed(planProposals()))
+    return failure();
+  emitSampler();
+  return emitStagesAndWriteback();
 }
 
 FailureOr<Value>
