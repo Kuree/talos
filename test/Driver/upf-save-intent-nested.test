@@ -1,5 +1,5 @@
 # REQUIRES: upf
-# RUN: %split-file %s %t
+# RUN: rm -rf %t && %split-file %s %t
 # RUN: cd %t && %talos --top=top --upf export.upf -emit-slang design.sv -o model.mlir
 # RUN: diff -u %t/left/saved.upf %t/scope-current.upf
 # RUN: FileCheck %s --check-prefix=SUBTREE --implicit-check-not=RIGHT_POWER --input-file=%t/left/saved.upf
