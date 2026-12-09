@@ -366,7 +366,7 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
   SmallVector<semantic::SVSystemTimingCheckSymbolOp> delayedSignalCopies;
   negativeChecksEnabled =
       !sim::has<sim::metadata::NoNegativeTimingChecks>(module);
-  if (rareFeatures.timingChecks)
+  if (hasTimingChecks)
     semanticRoot->walk([&](semantic::SVSystemTimingCheckSymbolOp check) {
       bool negative = check->hasAttr("talos.negative_timing_check");
       if (negative && !negativeChecksEnabled) {
@@ -1453,7 +1453,7 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
     }
   }
 
-  if (!invalid && rareFeatures.timingChecks && negativeChecksEnabled &&
+  if (!invalid && hasTimingChecks && negativeChecksEnabled &&
       preserveVPIMethodBindings) {
     using Check = semantic::SVSystemTimingCheckSymbolOp;
     auto visitEventPaths = [&](Check check,

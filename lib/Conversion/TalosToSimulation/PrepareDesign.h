@@ -134,12 +134,18 @@ private:
   /// matched-tracker and delayed-driver semantics; then inventories rare
   /// features, instance constants, $getpattern and $stacktrace uses, frontend
   /// folds and call-specific facts, $dumpports selections, sequence events,
-  /// assertion locals, port defaults, source units, enum formats, methods and
-  /// domains, assignment patterns, stable IDs, disable targets, `@@` sampling,
-  /// the assertion inventory with its UPF and $assertcontrol targets, and the
-  /// design precision, freezing what later phases need on the semantic
-  /// operations.
+  /// assertion locals, port defaults, enum formats, methods and domains,
+  /// assignment patterns, stable IDs, disable targets, `@@` sampling, and the
+  /// assertion inventory with its UPF and $assertcontrol targets, freezing
+  /// what later phases need on the semantic operations.
   void inventorySemanticDesign();
+
+  /// Indexes the semantic design for the phases after it, in one walk: the
+  /// semantic root, the symbol map, the enum declarations, whether there are
+  /// timing checks, the source units and the mailbox type index. Then checks
+  /// the delays, user-defined primitive declarations and time scales of the
+  /// source units and computes the design precision.
+  void indexSemanticDesign();
 
   /// Creates the design and points the builder into it, then the design's
   /// declarations: authored reflection names, covergroups, classes and the
@@ -311,13 +317,18 @@ private:
 
   /// Assertion declaration bodies, kept out of the module.
   mlir::Block assertionMetadata;
+  /// The mailbox type index. Phase A builds one for itself, and
+  /// indexSemanticDesign one for the phases after it.
   std::optional<simlowering::SemanticTypeIndex> semanticTypes;
   /// Makes semanticTypes the current type index while this object lives.
   std::optional<simlowering::ScopedSemanticTypeIndex> semanticTypeScope;
   mlir::MLIRContext *context = module.getContext();
+  /// Phase A's validated design. Its symbol map is A's own; the phases after
+  /// indexSemanticDesign use semanticSymbols.
   ValidatedSemanticDesign validated;
   semantic::SVRootSymbolOp semanticRoot;
-  llvm::StringMap<mlir::Operation *> &semanticSymbols = validated.symbols;
+  /// The semantic symbols by name, for the phases after indexSemanticDesign.
+  llvm::StringMap<mlir::Operation *> semanticSymbols;
   llvm::DenseMap<std::pair<mlir::Type, unsigned>, mlir::Operation *>
       randomStructureFields;
   bool indexedRandomStructureFields = false;
@@ -330,8 +341,10 @@ private:
   unsigned matchedTrackers = 0;
   llvm::StringSet<> explicitDelayedSources;
   bool invalid = false;
+  // From indexSemanticDesign.
   mlir::SmallVector<mlir::Operation *> sourceUnits;
   llvm::DenseMap<mlir::Type, semantic::SVEnumTypeOp> enumDeclarations;
+  bool hasTimingChecks = false;
   uint64_t designPrecisionFs = std::numeric_limits<uint64_t>::max();
 
   // The design shell and its declarations.

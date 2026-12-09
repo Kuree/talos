@@ -247,6 +247,12 @@ bool isCodeUnit(::mlir::Operation *op);
 /// nested in an actual runtime type (for example a class) remain executable.
 bool isCompileTimeOnlyInstanceMember(::mlir::Operation *op);
 
+/// What `op` itself decides for isCompileTimeOnlyInstanceMember, for `op` and
+/// the operations under it: false for a class or covergroup type, true for a
+/// virtual-interface type instance or its body, and nothing for any other
+/// operation, which takes its parent's answer.
+std::optional<bool> getCompileTimeOnlyDecision(::mlir::Operation *op);
+
 /// Source location of a semantic node, falling back to its MLIR location.
 ::mlir::Location getSemanticLocation(::mlir::Operation *op);
 

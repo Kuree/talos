@@ -152,6 +152,10 @@ void DesignPreparation::run() {
   if (hasFailed())
     return;
 
+  indexSemanticDesign();
+  if (hasFailed())
+    return;
+
   buildDesignShell();
   if (hasFailed())
     return;

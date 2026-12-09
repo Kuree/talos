@@ -6,6 +6,7 @@
 #include "talos/Runtime/StableHash.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 
@@ -250,20 +251,24 @@ bool isCodeUnit(Operation *op) {
       op);
 }
 
-bool isCompileTimeOnlyInstanceMember(Operation *op) {
-  for (Operation *cursor = op; cursor; cursor = cursor->getParentOp()) {
-    if (isa<semantic::SVClassTypeOp, semantic::SVCovergroupTypeOp>(cursor))
-      return false;
-    auto instance = dyn_cast<semantic::SVInstanceSymbolOp>(cursor);
-    if (instance &&
-        instance.getIsVirtualInterfaceTypeInstance().value_or(false))
+std::optional<bool> getCompileTimeOnlyDecision(Operation *op) {
+  if (isa<semantic::SVClassTypeOp, semantic::SVCovergroupTypeOp>(op))
+    return false;
+  auto instance = dyn_cast<semantic::SVInstanceSymbolOp>(op);
+  if (instance && instance.getIsVirtualInterfaceTypeInstance().value_or(false))
+    return true;
+  if (auto body = dyn_cast<semantic::SVInstanceBodySymbolOp>(op))
+    if (auto marker =
+            body->getAttrOfType<BoolAttr>("is_virtual_interface_type_instance");
+        marker && marker.getValue())
       return true;
-    if (auto body = dyn_cast<semantic::SVInstanceBodySymbolOp>(cursor))
-      if (auto marker = body->getAttrOfType<BoolAttr>(
-              "is_virtual_interface_type_instance");
-          marker && marker.getValue())
-        return true;
-  }
+  return std::nullopt;
+}
+
+bool isCompileTimeOnlyInstanceMember(Operation *op) {
+  for (Operation *cursor = op; cursor; cursor = cursor->getParentOp())
+    if (std::optional<bool> decided = getCompileTimeOnlyDecision(cursor))
+      return *decided;
   return false;
 }
 
@@ -1349,26 +1354,45 @@ SemanticTypeIndex::lookupMailbox(Type type) const {
   return found == mailboxes.end() ? nullptr : &found->second;
 }
 SemanticTypeIndex::SemanticTypeIndex(Operation *module) {
-  module->walk([&](semantic::SVClassTypeOp candidate) {
-    auto handle =
-        dyn_cast<semantic::ClassHandleType>(candidate.getSemanticType());
-    if (!handle || !isStandardClassHandle(handle, "mailbox"))
-      return;
-    Type element;
-    for (Operation *child : getChildren(candidate)) {
-      if (auto parameter = dyn_cast<semantic::SVTypeParameterSymbolOp>(child)) {
-        if (element)
-          return;
-        element = parameter.getSemanticType().value_or(Type{});
-      }
+  module->walk(
+      [&](semantic::SVClassTypeOp candidate) { addMailbox(candidate); });
+  prepareMailboxes(module);
+}
+
+SemanticTypeIndex::SemanticTypeIndex(
+    Operation *module, ArrayRef<semantic::SVClassTypeOp> classTypes) {
+  for (semantic::SVClassTypeOp candidate : classTypes)
+    addMailbox(candidate);
+  prepareMailboxes(module);
+}
+
+void SemanticTypeIndex::addMailbox(semantic::SVClassTypeOp candidate) {
+  auto handle =
+      dyn_cast<semantic::ClassHandleType>(candidate.getSemanticType());
+  if (!handle || !isStandardClassHandle(handle, "mailbox"))
+    return;
+  Type element;
+  for (Operation *child : getChildren(candidate)) {
+    if (auto parameter = dyn_cast<semantic::SVTypeParameterSymbolOp>(child)) {
+      if (element)
+        return;
+      element = parameter.getSemanticType().value_or(Type{});
     }
-    if (!element)
-      return;
-    StringRef name = getHierarchyName(candidate);
-    uint64_t specialization = stableCodeUnitID(name);
-    mailboxes.try_emplace(
-        handle,
-        Mailbox{element, {}, getSemanticLocation(candidate), specialization});
+  }
+  if (!element)
+    return;
+  StringRef name = getHierarchyName(candidate);
+  uint64_t specialization = stableCodeUnitID(name);
+  mailboxes.try_emplace(
+      handle,
+      Mailbox{element, {}, getSemanticLocation(candidate), specialization});
+}
+
+void SemanticTypeIndex::prepareMailboxes(Operation *module) {
+  // Notes whether preparing reports an error, and passes every diagnostic on.
+  ScopedDiagnosticHandler errors(module->getContext(), [&](Diagnostic &report) {
+    reportedError |= report.getSeverity() == DiagnosticSeverity::Error;
+    return failure();
   });
   ScopedSemanticTypeIndex scope(*this);
   llvm::SaveAndRestore<TypeNormalizationCache *> cacheScope(

@@ -644,15 +644,23 @@ materializeInheritedCovergroupPlans(semantic::SVRootSymbolOp semanticRoot,
     for (Operation *child : getChildren(derived))
       if (auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(child))
         directFormals.insert(getDebugName(formal));
+    // IEEE 1800-2023 19.4.1: the base's components also belong to the derived
+    // covergroup. Each copy is marked as one, so its symbols, which keep the
+    // base's names, are not taken for new declarations.
+    auto copy = [&](Operation &component) {
+      Operation *clone = builder.clone(component);
+      cov::mark<cov::InheritedCopy>(clone);
+      return clone;
+    };
     builder.setInsertionPoint(derivedBody);
     for (Operation *child : getChildren(base))
       if (auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(child))
         if (!directFormals.contains(getDebugName(formal)))
-          builder.clone(*formal);
+          copy(*formal);
     for (Operation *child : getChildren(base))
       if (isa<semantic::SVSignalEventControlOp, semantic::SVEventListControlOp>(
               child))
-        builder.clone(*child);
+        copy(*child);
 
     llvm::StringSet<> directPoints;
     llvm::StringSet<> directPointSymbols;
@@ -686,7 +694,7 @@ materializeInheritedCovergroupPlans(semantic::SVRootSymbolOp semanticRoot,
             (uint64_t{static_cast<uint32_t>(option.getScopeKind())} << 32) |
             static_cast<uint32_t>(option.getOptionKind());
         if (!directOptions.contains(key)) {
-          Operation *clone = builder.clone(*member);
+          Operation *clone = copy(*member);
           clone->setAttr("owner_symbol", getSymbolReference(derived));
           ++inheritedOptions;
         }
@@ -695,7 +703,7 @@ materializeInheritedCovergroupPlans(semantic::SVRootSymbolOp semanticRoot,
       auto point = dyn_cast<semantic::SVCoverpointSymbolOp>(member);
       if (!point)
         continue;
-      Operation *clone = builder.clone(*member);
+      Operation *clone = copy(*member);
       auto clonedPoint = cast<semantic::SVCoverpointSymbolOp>(clone);
       if (directPoints.contains(getDebugName(point))) {
         cov::mark<cov::InheritedOverridden>(clone);
@@ -722,7 +730,7 @@ materializeInheritedCovergroupPlans(semantic::SVRootSymbolOp semanticRoot,
       auto cross = dyn_cast<semantic::SVCoverCrossSymbolOp>(member);
       if (!cross || directCrosses.contains(getDebugName(cross)))
         continue;
-      Operation *clone = builder.clone(*member);
+      Operation *clone = copy(*member);
       auto clonedCross = cast<semantic::SVCoverCrossSymbolOp>(clone);
       SymbolRefAttr clonedCrossReference = getSymbolReference(clonedCross);
       clonedCross->walk([&](Operation *nested) {

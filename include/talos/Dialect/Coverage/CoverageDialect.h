@@ -51,6 +51,7 @@ using RetainedSymbols = CoverageDialect::RetainedSymbolsAttrHelper;
 using BaseGroup = CoverageDialect::BaseGroupAttrHelper;
 using InheritedOriginType = CoverageDialect::InheritedOriginTypeAttrHelper;
 using InheritedOverridden = CoverageDialect::InheritedOverriddenAttrHelper;
+using InheritedCopy = CoverageDialect::InheritedCopyAttrHelper;
 using EffectiveTargetSymbol = CoverageDialect::EffectiveTargetSymbolAttrHelper;
 using EffectiveTargetSymbols =
     CoverageDialect::EffectiveTargetSymbolsAttrHelper;

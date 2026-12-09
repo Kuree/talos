@@ -75,6 +75,10 @@ def CoverageDialect : Dialect {
     "::mlir::TypeAttr":$base_group,
     "::mlir::IntegerAttr":$inherited_origin_type,
     "::mlir::UnitAttr":$inherited_overridden,
+    // A component copied from the base covergroup into a derived one (IEEE
+    // 1800-2023 19.4.1). Its symbols keep the base's names, which still name
+    // the base's components.
+    "::mlir::UnitAttr":$inherited_copy,
     "::mlir::StringAttr":$effective_target_symbol,
     "::mlir::ArrayAttr":$effective_target_symbols,
     // A design-lifetime declaration that directly represents a source object;

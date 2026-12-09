@@ -8,10 +8,9 @@
 // $getpattern uses, records $stacktrace frames, freezes on the semantic
 // operations the facts later phases take from the frontend (call-specific
 // folds, $dumpports selections, sequence events, assertion locals, port
-// defaults, enum formats, methods and domains, assignment patterns), collects
-// the source units, assigns stable IDs, resolves disable targets and `@@`
-// sampling, and builds the assertion inventory (with UPF and $assertcontrol
-// targets) and the design precision.
+// defaults, enum formats, methods and domains, assignment patterns), assigns
+// stable IDs, resolves disable targets and `@@` sampling, and builds the
+// assertion inventory (with UPF and $assertcontrol targets).
 //
 //===----------------------------------------------------------------------===//
 
@@ -232,6 +231,10 @@ void DesignPreparation::inventorySemanticDesign() {
   }
   semanticTypes.emplace(module);
   semanticTypeScope.emplace(*semanticTypes);
+  if (semanticTypes->hasFailed()) {
+    signalPassFailure();
+    return;
+  }
   if (failed(expandModportExpressions(module))) {
     signalPassFailure();
     return;
@@ -332,13 +335,13 @@ void DesignPreparation::inventorySemanticDesign() {
     rewriteTriggeredLocalOutputs(semanticRoot, coveragePlanBuilder);
   if (failed(
           resolveInferredAssertionQueries(semanticRoot, coveragePlanBuilder)) ||
-      failed(rebindVirtualInterfaceCallDefaults(semanticRoot, semanticSymbols,
+      failed(rebindVirtualInterfaceCallDefaults(semanticRoot, validated.symbols,
                                                 coveragePlanBuilder))) {
     signalPassFailure();
     return;
   }
   if (rareFeatures.checkers &&
-      failed(synthesizeCheckerOutputs(semanticRoot, semanticSymbols,
+      failed(synthesizeCheckerOutputs(semanticRoot, validated.symbols,
                                       coveragePlanBuilder))) {
     signalPassFailure();
     return;
@@ -349,7 +352,7 @@ void DesignPreparation::inventorySemanticDesign() {
     return;
   }
   if (rareFeatures.proceduralCheckers)
-    synthesizeProceduralCheckers(semanticRoot, semanticSymbols,
+    synthesizeProceduralCheckers(semanticRoot, validated.symbols,
                                  coveragePlanBuilder);
   if (rareFeatures.matched &&
       failed(synthesizeMatchedTrackers(semanticRoot, coveragePlanBuilder,
@@ -410,9 +413,9 @@ void DesignPreparation::inventorySemanticDesign() {
             operand->getAttrOfType<SymbolRefAttr>("referenced_symbol");
         auto type = operand->getAttrOfType<TypeAttr>("semantic_type");
         auto symbol = reference
-                          ? semanticSymbols.find(reference.getLeafReference())
-                          : semanticSymbols.end();
-        return symbol != semanticSymbols.end() &&
+                          ? validated.symbols.find(reference.getLeafReference())
+                          : validated.symbols.end();
+        return symbol != validated.symbols.end() &&
                isa<semantic::SVNetSymbolOp>(symbol->second) && type &&
                getSemanticPackedWidth(type.getValue()) == 1;
       };
@@ -595,16 +598,16 @@ void DesignPreparation::inventorySemanticDesign() {
       auto selection = dyn_cast<semantic::SVArbitrarySymbolExpressionOp>(child);
       if (!selection)
         continue;
-      auto found = semanticSymbols.find(
+      auto found = validated.symbols.find(
           selection.getReferencedSymbol().getLeafReference());
       Operation *target =
-          found == semanticSymbols.end() ? nullptr : found->second;
+          found == validated.symbols.end() ? nullptr : found->second;
       semantic::SVDefinitionSymbolOp definition;
       if (auto instance =
               dyn_cast_or_null<semantic::SVInstanceSymbolOp>(target)) {
         if (auto reference = instance.getReferencedSymbolAttr()) {
-          auto source = semanticSymbols.find(reference.getLeafReference());
-          if (source != semanticSymbols.end())
+          auto source = validated.symbols.find(reference.getLeafReference());
+          if (source != validated.symbols.end())
             definition =
                 dyn_cast<semantic::SVDefinitionSymbolOp>(source->second);
         }
@@ -650,10 +653,10 @@ void DesignPreparation::inventorySemanticDesign() {
       invalid = true;
       continue;
     }
-    auto symbol =
-        semanticSymbols.find(instance.getReferencedSymbol().getLeafReference());
+    auto symbol = validated.symbols.find(
+        instance.getReferencedSymbol().getLeafReference());
     auto sequence =
-        symbol == semanticSymbols.end()
+        symbol == validated.symbols.end()
             ? semantic::SVSequenceSymbolOp{}
             : dyn_cast<semantic::SVSequenceSymbolOp>(symbol->second);
     if (!sequence) {
@@ -668,9 +671,9 @@ void DesignPreparation::inventorySemanticDesign() {
         auto reference =
             nested->getAttrOfType<SymbolRefAttr>("referenced_symbol");
         auto found = reference
-                         ? semanticSymbols.find(reference.getLeafReference())
-                         : semanticSymbols.end();
-        automaticArgument |= found != semanticSymbols.end() &&
+                         ? validated.symbols.find(reference.getLeafReference())
+                         : validated.symbols.end();
+        automaticArgument |= found != validated.symbols.end() &&
                              isAutomaticLocalSymbol(found->second);
       });
       if (automaticArgument) {
@@ -736,9 +739,9 @@ void DesignPreparation::inventorySemanticDesign() {
     auto defaultClock =
         sequence->getAttrOfType<SymbolRefAttr>("default_clocking_symbol");
     auto clockingSymbol =
-        defaultClock ? semanticSymbols.find(defaultClock.getLeafReference())
-                     : semanticSymbols.end();
-    auto clocking = clockingSymbol == semanticSymbols.end()
+        defaultClock ? validated.symbols.find(defaultClock.getLeafReference())
+                     : validated.symbols.end();
+    auto clocking = clockingSymbol == validated.symbols.end()
                         ? semantic::SVClockingBlockSymbolOp{}
                         : dyn_cast<semantic::SVClockingBlockSymbolOp>(
                               clockingSymbol->second);
@@ -771,9 +774,9 @@ void DesignPreparation::inventorySemanticDesign() {
         invalid = true;
         return;
       }
-      auto symbol = semanticSymbols.find(reference.getLeafReference());
+      auto symbol = validated.symbols.find(reference.getLeafReference());
       auto local =
-          symbol == semanticSymbols.end()
+          symbol == validated.symbols.end()
               ? semantic::SVLocalAssertionVarSymbolOp{}
               : dyn_cast<semantic::SVLocalAssertionVarSymbolOp>(symbol->second);
       FailureOr<Type> type =
@@ -797,10 +800,10 @@ void DesignPreparation::inventorySemanticDesign() {
     for (auto [formal, path] :
          llvm::zip_equal(instance.getArgumentFormalSymbols(),
                          instance.getArgumentFormalPaths())) {
-      auto symbol =
-          semanticSymbols.find(cast<SymbolRefAttr>(formal).getLeafReference());
+      auto symbol = validated.symbols.find(
+          cast<SymbolRefAttr>(formal).getLeafReference());
       auto port =
-          symbol == semanticSymbols.end()
+          symbol == validated.symbols.end()
               ? semantic::SVAssertionPortSymbolOp{}
               : dyn_cast<semantic::SVAssertionPortSymbolOp>(symbol->second);
       if (!port || !port.getIsLocalVariable() ||
@@ -856,38 +859,6 @@ void DesignPreparation::inventorySemanticDesign() {
     }
   });
 
-  semanticRoot->walk<WalkOrder::PreOrder>([&](Operation *op) {
-    if (isCompileTimeOnlyInstanceMember(op))
-      return;
-    if (auto subroutine = dyn_cast<semantic::SVSubroutineSymbolOp>(op);
-        subroutine && subroutine.getIsBuiltin().value_or(false))
-      return;
-    auto property = dyn_cast<semantic::SVClassPropertySymbolOp>(op);
-    bool staticInitializer =
-        property &&
-        property.getLifetime() == semantic::SVVariableLifetime::Static &&
-        !getChildren(property).empty();
-    auto variable = dyn_cast<semantic::SVVariableSymbolOp>(op);
-    bool initializedStaticLocal =
-        variable &&
-        variable.getLifetime() == semantic::SVVariableLifetime::Static &&
-        isNestedInCodeUnit(variable) && !getChildren(variable).empty();
-    bool designInitializer = variable && !isNestedInCodeUnit(variable) &&
-                             !isAutomaticLocalSymbol(variable) &&
-                             !getChildren(variable).empty();
-    auto net = dyn_cast<semantic::SVNetSymbolOp>(op);
-    bool netInitializer = net && !getNetInitializerExpressions(net).empty();
-    if (isCodeUnit(op) ||
-        (isa<semantic::SVSystemTimingCheckSymbolOp>(op) &&
-         sim::has<sim::metadata::BasicTimingCheck>(op)) ||
-        staticInitializer || initializedStaticLocal || designInitializer ||
-        netInitializer || sim::has<sim::metadata::SequenceEndpointEvent>(op) ||
-        (isa<semantic::SVClockingBlockSymbolOp>(op) &&
-         (op->hasAttr(clockingEventMonitorRequiredAttrName) ||
-          op->hasAttr(clockingEventListAttrName))))
-      sourceUnits.push_back(op);
-  });
-
   // Enum identity is intentionally erased when semantic values are normalized
   // to executable packed types. Freeze the frontend's exact enumerator
   // inventory on enum operations before code units are cloned so lowering can
@@ -900,9 +871,10 @@ void DesignPreparation::inventorySemanticDesign() {
   };
   llvm::DenseMap<Type, EnumMethodInventory> enumMethodInventories;
   llvm::DenseSet<Type> ambiguousEnumMethodInventories;
+  llvm::DenseMap<Type, semantic::SVEnumTypeOp> declaredEnumTypes;
   semanticRoot.walk([&](Operation *operation) {
     if (auto enumeration = dyn_cast<semantic::SVEnumTypeOp>(operation)) {
-      enumDeclarations.try_emplace(enumeration.getSemanticType(), enumeration);
+      declaredEnumTypes.try_emplace(enumeration.getSemanticType(), enumeration);
       return;
     }
     auto call = dyn_cast<semantic::SVCallExpressionOp>(operation);
@@ -1005,8 +977,8 @@ void DesignPreparation::inventorySemanticDesign() {
   // Enumerator values and names of `type` in declaration order.
   auto lookupEnumInventory =
       [&](Type type) -> FailureOr<std::optional<EnumMethodInventory>> {
-    if (auto declaration = enumDeclarations.find(type);
-        declaration != enumDeclarations.end()) {
+    if (auto declaration = declaredEnumTypes.find(type);
+        declaration != declaredEnumTypes.end()) {
       SmallVector<Attribute> values;
       SmallVector<Attribute> names;
       for (Operation *member : getChildren(declaration->second)) {
@@ -1417,9 +1389,9 @@ void DesignPreparation::inventorySemanticDesign() {
           expression->getAttrOfType<SymbolRefAttr>("referenced_symbol");
       auto path = expression->getAttrOfType<StringAttr>("referenced_path");
       auto found = reference
-                       ? semanticSymbols.find(reference.getLeafReference())
-                       : semanticSymbols.end();
-      if (!reference || !path || found == semanticSymbols.end()) {
+                       ? validated.symbols.find(reference.getLeafReference())
+                       : validated.symbols.end();
+      if (!reference || !path || found == validated.symbols.end()) {
         emitError(getSemanticLocation(expression))
             << "block-event target has no resolved semantic symbol and path";
         invalid = true;
@@ -2066,113 +2038,6 @@ void DesignPreparation::inventorySemanticDesign() {
     }
   });
 
-  auto accumulateTimeScale = [&](Operation *source, StringRef kind) {
-    auto timeUnit = source->getAttrOfType<IntegerAttr>("time_unit_fs");
-    auto timePrecision =
-        source->getAttrOfType<IntegerAttr>("time_precision_fs");
-    if (static_cast<bool>(timeUnit) != static_cast<bool>(timePrecision)) {
-      emitError(getSemanticLocation(source))
-          << kind << " has an incomplete elaborated time scale";
-      invalid = true;
-      return;
-    }
-    if (!timeUnit)
-      return;
-    std::optional<uint64_t> unitFsValue = getUnsigned64(timeUnit);
-    std::optional<uint64_t> precisionFsValue = getUnsigned64(timePrecision);
-    if (!unitFsValue || !precisionFsValue) {
-      emitError(getSemanticLocation(source))
-          << "elaborated time scale does not fit an unsigned 64-bit value";
-      invalid = true;
-      return;
-    }
-    uint64_t unitFs = *unitFsValue;
-    uint64_t precisionFs = *precisionFsValue;
-    if (unitFs == 0 || precisionFs == 0 || unitFs < precisionFs ||
-        unitFs % precisionFs != 0) {
-      emitError(getSemanticLocation(source))
-          << "invalid elaborated time scale " << unitFs << "fs/" << precisionFs
-          << "fs";
-      invalid = true;
-      return;
-    }
-    designPrecisionFs = std::min(designPrecisionFs, precisionFs);
-  };
-  for (Operation *unit : sourceUnits) {
-    if (auto assignment =
-            dyn_cast<semantic::SVContinuousAssignSymbolOp>(unit)) {
-      if (assignment.getUnsupportedDelay()) {
-        emitError(getSemanticLocation(unit))
-            << "continuous-assignment delays are not supported: "
-            << *assignment.getUnsupportedDelay();
-        invalid = true;
-      }
-    }
-    if (auto primitive =
-            dyn_cast<semantic::SVPrimitiveInstanceSymbolOp>(unit)) {
-      if (primitive.getUnsupportedDelay()) {
-        emitError(getSemanticLocation(unit))
-            << "primitive delays are not supported: "
-            << *primitive.getUnsupportedDelay();
-        invalid = true;
-      }
-      if (auto udp = primitive->getAttrOfType<DictionaryAttr>(
-              udpSemanticMetadataAttrName)) {
-        auto sequential = udp.getAs<BoolAttr>("is_sequential");
-        auto edgeSensitive = udp.getAs<BoolAttr>("is_edge_sensitive");
-        if (!sequential || !edgeSensitive) {
-          emitError(getSemanticLocation(unit))
-              << "user-defined primitive is missing validated declaration "
-                 "metadata";
-          invalid = true;
-        }
-        if (auto delays = primitive.getDelayFs();
-            delays && delays->size() > 2) {
-          emitError(getSemanticLocation(unit))
-              << "user-defined primitive delay must contain one or two values";
-          invalid = true;
-        }
-        if (Operation *delay = getRuntimePropagationDelay(primitive))
-          if (getChildren(delay).size() > 2) {
-            emitError(getSemanticLocation(delay))
-                << "user-defined primitive delay must contain one or two "
-                   "values";
-            invalid = true;
-          }
-      }
-    }
-    // Synthetic code units do not carry an elaborated time scale. They must
-    // not introduce a 1ns precision into a design whose actual declarations
-    // use a different precision.
-    accumulateTimeScale(unit, "code unit");
-  }
-  semanticRoot->walk<WalkOrder::PreOrder>(
-      [&](semantic::SVInstanceBodySymbolOp body) {
-        if (isCompileTimeOnlyInstanceMember(body))
-          return;
-        accumulateTimeScale(body, "simulation scope");
-      });
-  // IEEE 1800-2023 3.14.3: a precision declared where no elaborated scope
-  // uses it, such as in the compilation unit or a package, still refines the
-  // global precision that 1step and $root report.
-  if (auto declared = semanticRoot->getAttrOfType<IntegerAttr>(
-          declaredTimePrecisionAttrName)) {
-    std::optional<uint64_t> precisionFs = getUnsigned64(declared);
-    if (!precisionFs || *precisionFs == 0) {
-      semanticRoot.emitError("invalid declared time precision");
-      invalid = true;
-    } else {
-      designPrecisionFs = std::min(designPrecisionFs, *precisionFs);
-    }
-  }
-  if (designPrecisionFs == std::numeric_limits<uint64_t>::max())
-    designPrecisionFs = 1'000'000;
-  if (designPrecisionFs >
-      static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
-    module.emitError("design time precision exceeds the simulation time ABI");
-    signalPassFailure();
-    return;
-  }
   if (invalid) {
     signalPassFailure();
     return;
