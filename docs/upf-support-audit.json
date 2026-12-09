@@ -470,7 +470,7 @@
         "lib/UPF/DesignQuery.cpp",
         "lib/UPF/DomainExtent.cpp",
         "lib/UPF/RetentionSelection.cpp",
-        "lib/Frontend/Frontend.cpp",
+        "lib/Frontend/FrontendNodes.cpp",
         "include/talos/Dialect/UPF/UPFOps.td",
         "lib/Dialect/UPF/UPFDialect.cpp",
         "lib/UPF/PortAttributes.cpp",
@@ -696,7 +696,7 @@
         "lib/UPF/Retention.cpp",
         "lib/UPF/Elaborate.cpp",
         "lib/UPF/PublicationBarriers.cpp",
-        "lib/Frontend/Frontend.cpp",
+        "lib/Frontend/FrontendNodes.cpp",
         "include/talos/Dialect/UPF/UPFOps.td"
       ]
     },
@@ -1920,7 +1920,7 @@
             "lib/UPF/DesignQuery.cpp",
             "lib/UPF/DomainExtent.cpp",
             "lib/UPF/RetentionSelection.cpp",
-            "lib/Frontend/Frontend.cpp",
+            "lib/Frontend/FrontendNodes.cpp",
             "include/talos/Dialect/UPF/UPFOps.td",
             "lib/Dialect/UPF/UPFDialect.cpp"
           ],
