@@ -4563,6 +4563,13 @@ public:
   LogicalResult run();
 
 private:
+  /// Verifies the declarations `semantic` and its children reference: a typedef
+  /// alias names a typedef typespec, a virtual interface the typespec of its
+  /// interface and modport, and a class a class-definition identity anchor.
+  /// Errors are emitted on `owner`.
+  LogicalResult verifyTypeReferences(Operation *owner,
+                                     VPITypeSemanticsAttr semantic);
+
   SimDesignOp design;
 
   // One cached table for the whole verification. The uncached lookups
@@ -4673,6 +4680,57 @@ private:
   llvm::DenseMap<uint64_t, GeneralRelation *> identitySimNets;
 };
 } // namespace
+
+LogicalResult
+DesignVerifier::verifyTypeReferences(Operation *owner,
+                                     VPITypeSemanticsAttr semantic) {
+  if (ArrayAttr aliases = semantic.getTypedefAliases()) {
+    for (Attribute alias : aliases) {
+      auto reference = cast<SymbolRefAttr>(alias);
+      SimVPITypespecDeclOp target =
+          symbolTable.lookupNearestSymbolFrom<SimVPITypespecDeclOp>(owner,
+                                                                    reference);
+      if (!target || target.getOrigin() != VPITypespecOrigin::Typedef)
+        return owner->emitError()
+               << "VPI typedef alias " << reference
+               << " does not reference a typedef typespec declaration";
+    }
+  }
+  if (semantic.getKind() == VPITypeKind::VirtualInterface &&
+      !semantic.getSymbol())
+    return owner->emitError(
+        "VPI virtual-interface semantics require an exact typespec identity");
+  if (semantic.getKind() == VPITypeKind::VirtualInterface) {
+    SimVPITypespecDeclOp target =
+        symbolTable.lookupNearestSymbolFrom<SimVPITypespecDeclOp>(
+            owner, semantic.getSymbol());
+    if (!target)
+      return owner->emitError()
+             << "VPI virtual-interface identity " << semantic.getSymbol()
+             << " does not reference a typespec declaration";
+    VPITypeSemanticsAttr targetType = target.getTargetType();
+    if (target.getOrigin() != VPITypespecOrigin::Interface ||
+        targetType.getKind() != VPITypeKind::VirtualInterface ||
+        targetType.getName() != semantic.getName() ||
+        targetType.getModport() != semantic.getModport())
+      return owner->emitError()
+             << "VPI virtual-interface identity " << semantic.getSymbol()
+             << " references a different interface specialization";
+  }
+  if (semantic.getKind() == VPITypeKind::Class &&
+      (!semantic.getSymbol() ||
+       !classVPIIdentities.contains(FlatSymbolRefAttr::get(
+           design.getContext(),
+           semantic.getSymbol().getRootReference().getValue()))))
+    return owner->emitError()
+           << "VPI class semantics require a class-definition identity "
+              "anchor for "
+           << semantic.getSymbol();
+  for (Attribute child : semantic.getChildren())
+    if (failed(verifyTypeReferences(owner, cast<VPITypeSemanticsAttr>(child))))
+      return failure();
+  return success();
+}
 
 LogicalResult DesignVerifier::run() {
   if (failed(verifyVPIExpressionInventory(design)))
@@ -5549,58 +5607,6 @@ LogicalResult DesignVerifier::run() {
           "class specialization owner disagrees with the class-backed anchor");
   }
 
-  std::function<LogicalResult(Operation *, VPITypeSemanticsAttr)>
-      verifyTypeReferences =
-          [&](Operation *owner,
-              VPITypeSemanticsAttr semantic) -> LogicalResult {
-    if (ArrayAttr aliases = semantic.getTypedefAliases()) {
-      for (Attribute alias : aliases) {
-        auto reference = cast<SymbolRefAttr>(alias);
-        SimVPITypespecDeclOp target =
-            symbolTable.lookupNearestSymbolFrom<SimVPITypespecDeclOp>(
-                owner, reference);
-        if (!target || target.getOrigin() != VPITypespecOrigin::Typedef)
-          return owner->emitError()
-                 << "VPI typedef alias " << reference
-                 << " does not reference a typedef typespec declaration";
-      }
-    }
-    if (semantic.getKind() == VPITypeKind::VirtualInterface &&
-        !semantic.getSymbol())
-      return owner->emitError(
-          "VPI virtual-interface semantics require an exact typespec identity");
-    if (semantic.getKind() == VPITypeKind::VirtualInterface) {
-      SimVPITypespecDeclOp target =
-          symbolTable.lookupNearestSymbolFrom<SimVPITypespecDeclOp>(
-              owner, semantic.getSymbol());
-      if (!target)
-        return owner->emitError()
-               << "VPI virtual-interface identity " << semantic.getSymbol()
-               << " does not reference a typespec declaration";
-      VPITypeSemanticsAttr targetType = target.getTargetType();
-      if (target.getOrigin() != VPITypespecOrigin::Interface ||
-          targetType.getKind() != VPITypeKind::VirtualInterface ||
-          targetType.getName() != semantic.getName() ||
-          targetType.getModport() != semantic.getModport())
-        return owner->emitError()
-               << "VPI virtual-interface identity " << semantic.getSymbol()
-               << " references a different interface specialization";
-    }
-    if (semantic.getKind() == VPITypeKind::Class &&
-        (!semantic.getSymbol() ||
-         !classVPIIdentities.contains(FlatSymbolRefAttr::get(
-             design.getContext(),
-             semantic.getSymbol().getRootReference().getValue()))))
-      return owner->emitError()
-             << "VPI class semantics require a class-definition identity "
-                "anchor for "
-             << semantic.getSymbol();
-    for (Attribute child : semantic.getChildren())
-      if (failed(
-              verifyTypeReferences(owner, cast<VPITypeSemanticsAttr>(child))))
-        return failure();
-    return success();
-  };
   for (SimVPITypespecDeclOp typespec : typespecs)
     if (failed(verifyTypeReferences(typespec, typespec.getTargetType())))
       return failure();
