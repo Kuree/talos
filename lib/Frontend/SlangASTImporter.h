@@ -694,6 +694,80 @@ private:
   template <typename Op, typename Node>
   void addSpecificAttributes(const Node &node, mlir::NamedAttrList &attrs);
 
+  // Parts of addSpecificAttributes, one per node kind with the most to record:
+
+  /// The attributes of a module path.
+  void addTimingPathAttributes(const slang::ast::TimingPathSymbol &node,
+                               mlir::NamedAttrList &attrs);
+
+  /// The attributes of a system timing check.
+  void addSystemTimingCheckAttributes(
+      const slang::ast::SystemTimingCheckSymbol &node,
+      mlir::NamedAttrList &attrs);
+
+  /// The attributes of a pulse style declaration.
+  void addPulseStyleAttributes(const slang::ast::PulseStyleSymbol &node,
+                               mlir::NamedAttrList &attrs);
+
+  /// The attributes of an instance body.
+  void addInstanceBodyAttributes(const slang::ast::InstanceBodySymbol &node,
+                                 mlir::NamedAttrList &attrs);
+
+  /// The attributes of a parameter.
+  void addParameterAttributes(const slang::ast::ParameterSymbol &node,
+                              mlir::NamedAttrList &attrs,
+                              mlir::OperationName operationName);
+
+  /// The attributes of a member access expression.
+  void addMemberAccessAttributes(const slang::ast::MemberAccessExpression &node,
+                                 mlir::NamedAttrList &attrs);
+
+  /// The attributes of a call expression.
+  void addCallAttributes(const slang::ast::CallExpression &node,
+                         mlir::NamedAttrList &attrs,
+                         mlir::OperationName operationName);
+
+  /// The attributes of an instance.
+  void addInstanceAttributes(const slang::ast::InstanceSymbol &node,
+                             mlir::NamedAttrList &attrs,
+                             mlir::OperationName operationName);
+
+  /// The attributes of a net.
+  void addNetAttributes(const slang::ast::NetSymbol &node,
+                        mlir::NamedAttrList &attrs,
+                        mlir::OperationName operationName);
+
+  /// The attributes of a disable statement.
+  void addDisableAttributes(const slang::ast::DisableStatement &node,
+                            mlir::NamedAttrList &attrs,
+                            mlir::OperationName operationName);
+
+  /// The attributes of a checker instance.
+  void
+  addCheckerInstanceAttributes(const slang::ast::CheckerInstanceSymbol &node,
+                               mlir::NamedAttrList &attrs,
+                               mlir::OperationName operationName);
+
+  /// The attributes of a class type.
+  void addClassTypeAttributes(const slang::ast::ClassType &node,
+                              mlir::NamedAttrList &attrs,
+                              mlir::OperationName operationName);
+
+  /// The attributes of a covergroup type.
+  void addCovergroupTypeAttributes(const slang::ast::CovergroupType &node,
+                                   mlir::NamedAttrList &attrs,
+                                   mlir::OperationName operationName);
+
+  /// The attributes of a coverage bin.
+  void addCoverageBinAttributes(const slang::ast::CoverageBinSymbol &node,
+                                mlir::NamedAttrList &attrs,
+                                mlir::OperationName operationName);
+
+  /// The attributes of an assertion instance expression.
+  void addAssertionInstanceAttributes(
+      const slang::ast::AssertionInstanceExpression &node,
+      mlir::NamedAttrList &attrs, mlir::OperationName operationName);
+
   const slang::ast::CoverCrossSymbol *getCurrentCoverCross() const;
 
   void importCoverageOption(const slang::ast::CoverageOptionSetter &setter,

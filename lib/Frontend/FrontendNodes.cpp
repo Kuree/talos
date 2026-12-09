@@ -2,9 +2,10 @@
 //
 // The visitor: handle() for every AST node kind, importNode(), which builds a
 // node's operation and visits its children, and addSpecificAttributes(), the
-// attributes of each node kind; plus coverage options, VPI attributes, modport
-// prototype defaults, the untagged-union string check, and the text of
-// constants (formatConstant, formatDataConstant, getFoldedIntegerString).
+// attributes of each node kind, with the add*Attributes functions it calls for
+// the larger ones; plus coverage options, VPI attributes, modport prototype
+// defaults, the untagged-union string check, and the text of constants
+// (formatConstant, formatDataConstant, getFoldedIntegerString).
 //
 //===----------------------------------------------------------------------===//
 
@@ -578,6 +579,1120 @@ void SlangASTImporter::diagnoseUntaggedUnionStrings(
   }
 }
 
+// As in addSpecificAttributes: sets the attribute Name of the node's operation.
+#define SET_OP_ATTR(Name, Value)                                               \
+  attrs.set(Op::get##Name##AttrName(operationName), (Value))
+
+void SlangASTImporter::addInstanceBodyAttributes(
+    const slang::ast::InstanceBodySymbol &node, NamedAttrList &attrs) {
+  slang::TimeScale scale = node.getTimeScale().value_or(slang::TimeScale{});
+  attrs.set("time_unit_fs",
+            builder.getI64IntegerAttr(getFemtoseconds(scale.base)));
+  attrs.set("time_precision_fs",
+            builder.getI64IntegerAttr(getFemtoseconds(scale.precision)));
+  if (node.parentInstance && node.parentInstance->isInterface())
+    attrs.set(
+        "virtual_interface_identity",
+        typeConverter.getVirtualInterfaceIdentity(node, *node.parentInstance));
+  if (node.parentInstance) {
+    const slang::ast::DefinitionSymbol &definition = node.getDefinition();
+    attrs.set(sim::metadata::VpiDefinitionName::getNameStr(),
+              builder.getStringAttr(definition.name));
+    attrs.set(sim::metadata::VpiTop::getNameStr(),
+              builder.getBoolAttr(node.parentInstance->isTopLevel()));
+    attrs.set(sim::metadata::VpiAutomatic::getNameStr(),
+              builder.getBoolAttr(definition.defaultLifetime ==
+                                  slang::ast::VariableLifetime::Automatic));
+    attrs.set(sim::metadata::VpiCellInstance::getNameStr(),
+              builder.getBoolAttr(definition.cellDefine));
+    if (const slang::syntax::SyntaxNode *declaration = definition.getSyntax()) {
+      auto directives = optionalDirectives.find(declaration);
+      if (directives != optionalDirectives.end()) {
+        const OptionalDirectiveState &state = directives->second;
+        // The runtime reports vpiDelayModeNone without a record (E.4 to
+        // E.7).
+        if (state.delayMode != 1)
+          attrs.set(sim::metadata::VpiDefDelayMode::getNameStr(),
+                    builder.getI32IntegerAttr(state.delayMode));
+        if (state.decayTime)
+          attrs.set(sim::metadata::DefaultDecayTime::getNameStr(),
+                    builder.getF64FloatAttr(*state.decayTime));
+        if (state.triregStrength)
+          attrs.set(sim::metadata::DefaultTriregStrength::getNameStr(),
+                    builder.getI32IntegerAttr(*state.triregStrength));
+      }
+    }
+    using VPIKind = reflection::VPIObjectKind;
+    VPIKind scopeKind = VPIKind::Module;
+    switch (node.parentInstance->getDefinition().definitionKind) {
+    case slang::ast::DefinitionKind::Module:
+      scopeKind = VPIKind::Module;
+      break;
+    case slang::ast::DefinitionKind::Interface:
+      scopeKind = VPIKind::Interface;
+      break;
+    case slang::ast::DefinitionKind::Program:
+      scopeKind = VPIKind::Program;
+      break;
+    }
+    attrs.set("vpi_scope_kind",
+              builder.getI32IntegerAttr(static_cast<uint16_t>(scopeKind)));
+    bool isScopeMember = false;
+    if (const slang::ast::Scope *parent = node.parentInstance->getParentScope())
+      for (const slang::ast::Symbol &member : parent->members())
+        isScopeMember |= &member == node.parentInstance;
+    if (!isScopeMember)
+      attrs.set("is_virtual_interface_type_instance",
+                builder.getBoolAttr(true));
+  }
+}
+
+void SlangASTImporter::addParameterAttributes(
+    const slang::ast::ParameterSymbol &node, NamedAttrList &attrs,
+    OperationName operationName) {
+  using Op = slangir::ParameterSymbolOp;
+  // IEEE 1800-2023 37.28 distinguishes a directly declared packed range
+  // from the resolved range of a built-in or typedef type. Inspect only
+  // dimensions written on this declaration; resolved dimensions would
+  // incorrectly make `parameter int p` and typedef-provided ranges look
+  // explicit.
+  const slang::syntax::DataTypeSyntax *typeSyntax =
+      node.getDeclaredType()->getTypeSyntax();
+  bool hasExplicitRange = false;
+  if (typeSyntax) {
+    if (slang::syntax::IntegerTypeSyntax::isKind(typeSyntax->kind))
+      hasExplicitRange = !typeSyntax->as<slang::syntax::IntegerTypeSyntax>()
+                              .dimensions.empty();
+    else if (typeSyntax->kind == slang::syntax::SyntaxKind::StructType ||
+             typeSyntax->kind == slang::syntax::SyntaxKind::UnionType)
+      hasExplicitRange = !typeSyntax->as<slang::syntax::StructUnionTypeSyntax>()
+                              .dimensions.empty();
+    else if (typeSyntax->kind == slang::syntax::SyntaxKind::EnumType)
+      hasExplicitRange =
+          !typeSyntax->as<slang::syntax::EnumTypeSyntax>().dimensions.empty();
+    else if (typeSyntax->kind == slang::syntax::SyntaxKind::ImplicitType)
+      hasExplicitRange = !typeSyntax->as<slang::syntax::ImplicitTypeSyntax>()
+                              .dimensions.empty();
+    else if (typeSyntax->kind == slang::syntax::SyntaxKind::NamedType) {
+      // Slang represents dimensions written after a named type as
+      // selectors on the terminal name (`T [7:0]` and `pkg::T [7:0]`).
+      // They are declaration-local even though the element type is an
+      // alias, so retain the outer range provenance.
+      const slang::syntax::NameSyntax *name =
+          typeSyntax->as<slang::syntax::NamedTypeSyntax>().name;
+      while (name->kind == slang::syntax::SyntaxKind::ScopedName)
+        name = name->as<slang::syntax::ScopedNameSyntax>().right;
+      if (name->kind == slang::syntax::SyntaxKind::IdentifierSelectName)
+        hasExplicitRange =
+            !name->as<slang::syntax::IdentifierSelectNameSyntax>()
+                 .selectors.empty();
+    }
+  }
+  if (hasExplicitRange)
+    SET_OP_ATTR(HasExplicitRange, builder.getUnitAttr());
+}
+
+void SlangASTImporter::addMemberAccessAttributes(
+    const slang::ast::MemberAccessExpression &node, NamedAttrList &attrs) {
+  using Op = slangir::MemberAccessExpressionOp;
+  setReferencedSymbol<Op>(attrs, node.member);
+  attrs.set("member_name", builder.getStringAttr(node.member.name));
+  if (node.member.kind == slang::ast::SymbolKind::ModportPort) {
+    const auto &port = node.member.template as<slang::ast::ModportPortSymbol>();
+    attrs.set("virtual_interface_access_direction",
+              slangir::ArgumentDirectionAttr::get(builder.getContext(),
+                                                  convertEnum(port.direction)));
+    if (const slang::ast::Scope *scope = port.getParentScope())
+      attrs.set("virtual_interface_modport",
+                builder.getStringAttr(scope->asSymbol().name));
+  } else if (node.member.kind == slang::ast::SymbolKind::ClockVar) {
+    const auto &clockVar =
+        node.member.template as<slang::ast::ClockVarSymbol>();
+    if (const slang::ast::Expression *source = clockVar.getInitializer()) {
+      const slang::ast::Symbol *sourceSymbol = nullptr;
+      if (auto *named = source->as_if<slang::ast::NamedValueExpression>())
+        sourceSymbol = &named->symbol;
+      else if (auto *hierarchical =
+                   source->as_if<slang::ast::HierarchicalValueExpression>())
+        sourceSymbol = &hierarchical->symbol;
+      if (sourceSymbol)
+        attrs.set("virtual_interface_clocking_signal_member",
+                  builder.getStringAttr(sourceSymbol->name));
+      else if (clockVar.direction != slang::ast::ArgumentDirection::Out)
+        attrs.set("virtual_interface_clocking_source_expression",
+                  builder.getUnitAttr());
+    }
+    attrs.set("virtual_interface_access_direction",
+              slangir::ArgumentDirectionAttr::get(
+                  builder.getContext(), convertEnum(clockVar.direction)));
+    attrs.set("virtual_interface_clocking", builder.getUnitAttr());
+    const slang::ast::Type &receiverType =
+        unwrapTypeAliases(node.value().type->getCanonicalType());
+    if (receiverType.kind == slang::ast::SymbolKind::VirtualInterfaceType) {
+      const auto &virtualType =
+          receiverType.as<slang::ast::VirtualInterfaceType>();
+      if (virtualType.modport)
+        attrs.set("virtual_interface_modport",
+                  builder.getStringAttr(virtualType.modport->name));
+    }
+    if (const slang::ast::Scope *scope = clockVar.getParentScope()) {
+      attrs.set("virtual_interface_clocking_block",
+                builder.getStringAttr(scope->asSymbol().name));
+      const auto &clocking =
+          scope->asSymbol().as<slang::ast::ClockingBlockSymbol>();
+      addVirtualClockingEventDescriptor(attrs, clocking);
+
+      slang::TimeScale scale =
+          scope->getTimeScale().value_or(slang::TimeScale{});
+      attrs.set("virtual_interface_clock_time_unit_fs",
+                builder.getI64IntegerAttr(getFemtoseconds(scale.base)));
+      attrs.set("virtual_interface_clock_time_precision_fs",
+                builder.getI64IntegerAttr(getFemtoseconds(scale.precision)));
+    }
+    auto addSkew = [&](StringRef prefix, const slang::ast::ClockingSkew &skew,
+                       bool defaultOneStep) {
+      attrs.set((prefix + "_edge").str(),
+                slangir::EdgeKindAttr::get(builder.getContext(),
+                                           convertEnum(skew.edge)));
+      if (!skew.delay) {
+        if (!skew.hasValue() && defaultOneStep)
+          attrs.set((prefix + "_one_step").str(), builder.getUnitAttr());
+        else if (!skew.hasValue())
+          attrs.set((prefix + "_delay").str(), builder.getStringAttr("0"));
+        else
+          attrs.set((prefix + "_edge_only").str(), builder.getUnitAttr());
+        return;
+      }
+      if (skew.delay->kind == slang::ast::TimingControlKind::OneStepDelay) {
+        attrs.set((prefix + "_one_step").str(), builder.getUnitAttr());
+        return;
+      }
+      if (const auto *delay = skew.delay->as_if<slang::ast::DelayControl>()) {
+        slang::ast::EvalContext evalContext(clockVar);
+        slang::ConstantValue value = delay->expr.eval(evalContext);
+        if (value) {
+          attrs.set((prefix + "_delay").str(),
+                    builder.getStringAttr(formatConstant(value)));
+          attrs.set((prefix + "_delay_is_real").str(),
+                    builder.getBoolAttr(value.isReal() || value.isShortReal()));
+        }
+      }
+    };
+    const auto &clocking = clockVar.getParentScope()
+                               ->asSymbol()
+                               .template as<slang::ast::ClockingBlockSymbol>();
+    slang::ast::ClockingSkew inputSkew = clockVar.inputSkew.hasValue()
+                                             ? clockVar.inputSkew
+                                             : clocking.getDefaultInputSkew();
+    slang::ast::ClockingSkew outputSkew = clockVar.outputSkew.hasValue()
+                                              ? clockVar.outputSkew
+                                              : clocking.getDefaultOutputSkew();
+    addSkew("virtual_interface_clock_input_skew", inputSkew,
+            /*defaultOneStep=*/true);
+    addSkew("virtual_interface_clock_output_skew", outputSkew,
+            /*defaultOneStep=*/false);
+  } else if (node.member.kind == slang::ast::SymbolKind::ClockingBlock) {
+    const auto &clocking =
+        node.member.template as<slang::ast::ClockingBlockSymbol>();
+    attrs.set("virtual_interface_clocking_block_event", builder.getUnitAttr());
+    const slang::ast::Type &receiverType =
+        unwrapTypeAliases(node.value().type->getCanonicalType());
+    if (receiverType.kind == slang::ast::SymbolKind::VirtualInterfaceType) {
+      const auto &virtualType =
+          receiverType.as<slang::ast::VirtualInterfaceType>();
+      if (virtualType.modport)
+        attrs.set("virtual_interface_modport",
+                  builder.getStringAttr(virtualType.modport->name));
+    }
+    addVirtualClockingEventDescriptor(attrs, clocking);
+  }
+  if (node.member.kind == slang::ast::SymbolKind::Field) {
+    const auto &field = node.member.template as<slang::ast::FieldSymbol>();
+    attrs.set("field_ordinal", builder.getI64IntegerAttr(field.fieldIndex));
+    attrs.set("packed_offset", builder.getI64IntegerAttr(field.bitOffset));
+  }
+}
+
+void SlangASTImporter::addCallAttributes(const slang::ast::CallExpression &node,
+                                         NamedAttrList &attrs,
+                                         OperationName operationName) {
+  using Op = slangir::CallExpressionOp;
+  SET_OP_ATTR(CalleeName, builder.getStringAttr(node.getSubroutineName()));
+  SET_OP_ATTR(IsSystemCall, builder.getBoolAttr(node.isSystemCall()));
+  if (const auto *system =
+          std::get_if<slang::ast::CallExpression::SystemCallInfo>(
+              &node.subroutine)) {
+    const auto *bound = system->subroutine.get();
+    if (userSystemTasks.contains(bound))
+      SET_OP_ATTR(IsUserSystemTask, builder.getUnitAttr());
+    auto [entry, inserted] = builtinMethodCache.try_emplace(bound, false);
+    if (inserted) {
+      // Slang represents builtin methods as system calls and places the
+      // receiver in arguments(), not thisClass(). Compare the bound object
+      // with the method registry, including special symbol-based methods
+      // and implicit class randomize, rather than inferring from spelling.
+      for (auto kind : slang::ast::SymbolKind_traits::values)
+        if (compilation.getSystemMethod(kind, node.getSubroutineName()) ==
+            bound) {
+          entry->second = true;
+          break;
+        }
+    }
+    if (entry->second)
+      SET_OP_ATTR(IsBuiltinMethod, builder.getUnitAttr());
+  }
+  SET_OP_ATTR(SubroutineKind,
+              slangir::SubroutineKindAttr::get(
+                  builder.getContext(), convertEnum(node.getSubroutineKind())));
+  SET_OP_ATTR(ArgumentCount,
+              builder.getI64IntegerAttr(node.arguments().size()));
+  SET_OP_ATTR(HasThisClass, builder.getBoolAttr(node.thisClass() != nullptr));
+  // Inside a class method, randomize() without a receiver binds to the
+  // class's randomize method rather than std::randomize (IEEE 1800-2023
+  // 18.6.1), and slang omits the implicit `this` from its arguments.
+  if (const auto *system =
+          std::get_if<slang::ast::CallExpression::SystemCallInfo>(
+              &node.subroutine);
+      system && node.arguments().empty() &&
+      system->subroutine.get() ==
+          compilation.getSystemMethod(slang::ast::SymbolKind::ClassType,
+                                      "randomize"))
+    attrs.set("talos.implicit_this_randomize", builder.getUnitAttr());
+  if (const auto *runtimeSDF = sdfAnnotations.getRuntimeCall(node))
+    SET_OP_ATTR(
+        SdfRuntime,
+        builder.getDictionaryAttr({
+            builder.getNamedAttr("scope", builder.getStringAttr(getSymbolPath(
+                                              *runtimeSDF->scope))),
+            builder.getNamedAttr("corner",
+                                 builder.getI64IntegerAttr(runtimeSDF->corner)),
+            builder.getNamedAttr(
+                "source_corner",
+                builder.getI64IntegerAttr(runtimeSDF->sourceCorner)),
+            builder.getNamedAttr("factor",
+                                 builder.getStringAttr(runtimeSDF->factor)),
+            builder.getNamedAttr(
+                "log", builder.getStringAttr(
+                           runtimeSDF->logPath.value_or(std::string()))),
+        }));
+  if (sdfAnnotations.isAppliedCall(node))
+    attrs.set("talos.sdf_compile_time_applied", builder.getUnitAttr());
+  if (const auto *log = sdfAnnotations.getLog(node))
+    SET_OP_ATTR(
+        SdfLog,
+        builder.getDictionaryAttr(
+            {builder.getNamedAttr("path", builder.getStringAttr(log->path)),
+             builder.getNamedAttr("entries",
+                                  builder.getStringAttr(log->entries))}));
+  bool isSuperClass = false;
+  slang::SourceRange callRange = getSourceRange(node);
+  if (callRange.start().valid() && callRange.end().valid() &&
+      callRange.start().buffer() == callRange.end().buffer()) {
+    std::string_view source =
+        sourceManager.getSourceText(callRange.start().buffer());
+    size_t begin = callRange.start().offset();
+    size_t end = callRange.end().offset();
+    if (begin <= end && end < source.size()) {
+      std::string_view spelling = source.substr(begin, end - begin + 1);
+      while (!spelling.empty() &&
+             std::isspace(static_cast<unsigned char>(spelling.front())))
+        spelling.remove_prefix(1);
+      isSuperClass = spelling.size() >= 6 && spelling.substr(0, 6) == "super.";
+    }
+  }
+  SET_OP_ATTR(IsSuperClass, builder.getBoolAttr(isSuperClass));
+  SET_OP_ATTR(HasOutputArguments, builder.getBoolAttr(node.hasOutputArgs()));
+  SET_OP_ATTR(HasIteratorExpression, builder.getBoolAttr(false));
+  SET_OP_ATTR(HasInlineConstraints, builder.getBoolAttr(false));
+  SET_OP_ATTR(ConstraintRestrictions, builder.getArrayAttr({}));
+  bool isArrayQuery =
+      node.isSystemCall() &&
+      llvm::StringSwitch<bool>(node.getSubroutineName())
+          .Cases({"$dimensions", "$unpacked_dimensions", "$left", "$right",
+                  "$low", "$high", "$increment", "$size"},
+                 true)
+          .Default(false);
+  if (isArrayQuery && !node.arguments().empty() && node.arguments().front())
+    if (ArrayAttr dimensions =
+            getArrayQueryDimensions(*node.arguments().front()->type))
+      attrs.set(arrayQueryDimensionsAttrName, dimensions);
+  if (const slang::ast::ClockingBlockSymbol *clocking = getGlobalClocking(node))
+    addStaticClockingEvent(attrs, *clocking);
+  SmallVector<int64_t> defaultedArguments;
+  defaultedArguments.reserve(node.arguments().size());
+  const slang::ast::SubroutineSymbol *calledSubroutine = nullptr;
+  if (const auto *subroutine =
+          std::get_if<const slang::ast::SubroutineSymbol *>(&node.subroutine))
+    calledSubroutine = *subroutine;
+  if (node.thisClass()) {
+    const slang::ast::Type &receiverType = *node.thisClass()->type;
+    if (receiverType.isVirtualInterface()) {
+      const auto &virtualType =
+          receiverType.as<slang::ast::VirtualInterfaceType>();
+      if (virtualType.modport) {
+        attrs.set("virtual_interface_call_modport",
+                  builder.getStringAttr(virtualType.modport->name));
+        for (const auto &prototype :
+             virtualType.modport
+                 ->membersOfType<slang::ast::MethodPrototypeSymbol>()) {
+          if (prototype.name != node.getSubroutineName())
+            continue;
+          if (prototype.flags.has(slang::ast::MethodFlags::ModportImport))
+            attrs.set("virtual_interface_call_import", builder.getUnitAttr());
+          if (prototype.flags.has(slang::ast::MethodFlags::ModportExport))
+            attrs.set("virtual_interface_call_export", builder.getUnitAttr());
+        }
+      }
+    }
+  }
+  auto formalArguments =
+      calledSubroutine
+          ? calledSubroutine->getArguments()
+          : std::span<const slang::ast::FormalArgumentSymbol *const>();
+  for (auto [index, argument] : llvm::enumerate(node.arguments())) {
+    bool isDefaulted =
+        (index < formalArguments.size() &&
+         formalArguments[index]->getDefaultValue() == argument) ||
+        modportDefaultArguments.contains(argument);
+    defaultedArguments.push_back(isDefaulted);
+  }
+  SET_OP_ATTR(DefaultedArguments,
+              builder.getDenseI64ArrayAttr(defaultedArguments));
+  if (node.isSystemCall() && node.getSubroutineName() == "$typename" &&
+      node.arguments().size() == 1) {
+    slang::ast::TypePrinter printer;
+    printer.append(*node.arguments().front()->type);
+    SET_OP_ATTR(TypenameSpelling, builder.getStringAttr(printer.toString()));
+  }
+  bool enumMethod =
+      node.isSystemCall() &&
+      llvm::StringSwitch<bool>(node.getSubroutineName())
+          .Cases({"first", "last", "next", "prev", "num", "name"}, true)
+          .Default(false);
+  if (enumMethod && !node.arguments().empty()) {
+    const slang::ast::Type &receiverType =
+        node.arguments().front()->type->getCanonicalType();
+    if (receiverType.isEnum()) {
+      SmallVector<Attribute> values;
+      SmallVector<Attribute> names;
+      for (const slang::ast::EnumValueSymbol &value :
+           receiverType.as<slang::ast::EnumType>()
+               .membersOfType<slang::ast::EnumValueSymbol>()) {
+        values.push_back(builder.getStringAttr(
+            formatDataConstant(value.getValue(), twoState)));
+        names.push_back(builder.getStringAttr(value.name));
+      }
+      SET_OP_ATTR(EnumMethodValues, builder.getArrayAttr(values));
+      SET_OP_ATTR(EnumMethodNames, builder.getArrayAttr(names));
+    }
+  }
+  if (node.isSystemCall() && node.getSubroutineName() == "$cast" &&
+      node.arguments().size() == 2) {
+    const slang::ast::Type &destinationType =
+        node.arguments().front()->type->getCanonicalType();
+    const slang::ast::Type &sourceType =
+        node.arguments()[1]->type->getCanonicalType();
+    slangir::DynamicCastKind kind;
+    if (!destinationType.isClass()) {
+      if (destinationType.isEnum() && sourceType.isIntegral())
+        kind = slangir::DynamicCastKind::EnumMembership;
+      else if ((destinationType.isSingular() && sourceType.isSingular()
+                    ? destinationType.isCastCompatible(sourceType)
+                    : destinationType.isAssignmentCompatible(sourceType)))
+        kind = slangir::DynamicCastKind::AlwaysSuccess;
+      else
+        kind = slangir::DynamicCastKind::AlwaysFail;
+    } else if (destinationType.isAssignmentCompatible(sourceType)) {
+      kind = slangir::DynamicCastKind::AlwaysSuccess;
+    } else if (!sourceType.isClass()) {
+      kind = slangir::DynamicCastKind::AlwaysFail;
+    } else {
+      // IEEE 1800-2023 8.16, 8.26.5: a downcast, or a cast to or from an
+      // interface class, succeeds when the referenced object's class is
+      // valid for the destination. Otherwise no object can satisfy both
+      // types: classes unrelated by inheritance share no objects, and a
+      // final class has no subclass that could add an interface.
+      const auto &source = sourceType.as<slang::ast::ClassType>();
+      const auto &destination = destinationType.as<slang::ast::ClassType>();
+      bool interfaceCast = (source.isInterface || destination.isInterface) &&
+                           !source.isFinal && !destination.isFinal;
+      kind = sourceType.isAssignmentCompatible(destinationType) || interfaceCast
+                 ? slangir::DynamicCastKind::ClassRuntime
+                 : slangir::DynamicCastKind::AlwaysFail;
+    }
+    SET_OP_ATTR(DynamicCastKind,
+                slangir::DynamicCastKindAttr::get(builder.getContext(), kind));
+    if (kind == slangir::DynamicCastKind::EnumMembership) {
+      SmallVector<Attribute> values;
+      for (const slang::ast::EnumValueSymbol &value :
+           destinationType.as<slang::ast::EnumType>()
+               .membersOfType<slang::ast::EnumValueSymbol>())
+        values.push_back(builder.getStringAttr(
+            formatDataConstant(value.getValue(), twoState)));
+      SET_OP_ATTR(DynamicCastEnumValues, builder.getArrayAttr(values));
+    }
+  }
+  // IEEE 1800-2017 13.4.1: `void'(some_function())` uses a call as a
+  // statement and discards its return value, so the call keeps its
+  // function semantics. slang drops the void conversion, leaving the
+  // syntax as the only record of the spelling, and 6.24.2 makes the
+  // difference observable: only the task form of $cast reports a failed
+  // cast as a run-time error.
+  if (node.syntax && node.syntax->parent &&
+      node.syntax->parent->kind ==
+          slang::syntax::SyntaxKind::VoidCastedCallStatement)
+    SET_OP_ATTR(IsVoidCasted, builder.getUnitAttr());
+  if (node.isSystemCall() && node.getSubroutineName() == "$list")
+    attrs.set("list_source", listSource(node));
+  if (node.isSystemCall() && node.getSubroutineName() == "$showscopes")
+    attrs.set("list_source", showScopesSource());
+  if (node.isSystemCall() &&
+      (node.getSubroutineName() == "$readmemb" ||
+       node.getSubroutineName() == "$readmemh" ||
+       node.getSubroutineName() == "$sreadmemb" ||
+       node.getSubroutineName() == "$sreadmemh") &&
+      node.arguments().size() >= 2) {
+    auto enumValues = [&](const slang::ast::Type &type) {
+      SmallVector<Attribute> values;
+      for (const slang::ast::EnumValueSymbol &value :
+           type.getCanonicalType()
+               .as<slang::ast::EnumType>()
+               .membersOfType<slang::ast::EnumValueSymbol>())
+        values.push_back(builder.getStringAttr(
+            formatDataConstant(value.getValue(), twoState)));
+      return builder.getArrayAttr(values);
+    };
+    // IEEE 1800-2023 D.14: $sreadmem* name the memory first.
+    const slang::ast::Type *memory =
+        &node.arguments()[node.getSubroutineName().starts_with("$s") ? 0 : 1]
+             ->type->getCanonicalType();
+    while (memory->isUnpackedArray()) {
+      if (memory->isAssociativeArray()) {
+        const slang::ast::Type *index = memory->getAssociativeIndexType();
+        if (index && index->getCanonicalType().isEnum())
+          SET_OP_ATTR(ReadmemEnumKeyValues,
+                      enumValues(index->getCanonicalType()));
+      }
+      memory = memory->getArrayElementType();
+    }
+    if (memory->getCanonicalType().isEnum())
+      SET_OP_ATTR(ReadmemEnumElementValues,
+                  enumValues(memory->getCanonicalType()));
+  }
+  if (const auto *subroutine =
+          std::get_if<const slang::ast::SubroutineSymbol *>(&node.subroutine);
+      subroutine && *subroutine)
+    setReferencedSymbol<Op>(attrs, **subroutine);
+  if (const auto *system =
+          std::get_if<slang::ast::CallExpression::SystemCallInfo>(
+              &node.subroutine)) {
+    const slang::ast::Symbol &scope = system->scope->asSymbol();
+    setSymbolReference(attrs, scope,
+                       Op::getSystemScopeSymbolAttrName(operationName),
+                       Op::getSystemScopePathAttrName(operationName),
+                       Op::getSystemScopeDisplayPathAttrName(operationName));
+    StringRef systemName = node.getSubroutineName();
+    if (systemName == "$printtimescale" || systemName == "$timeunit" ||
+        systemName == "$timeprecision") {
+      if (std::optional<slang::TimeScale> scale =
+              system->scope->getTimeScale()) {
+        attrs.set("system_scope_time_unit_fs",
+                  builder.getI64IntegerAttr(getFemtoseconds(scale->base)));
+        attrs.set("system_scope_time_precision_fs",
+                  builder.getI64IntegerAttr(getFemtoseconds(scale->precision)));
+      }
+      // IEEE 1800-2023 20.4.1, 20.4.2: an explicit $unit names the
+      // compilation unit, which elaborates to no instance scope.
+      if (!node.arguments().empty())
+        if (const auto *target =
+                node.arguments()[0]
+                    ->template as_if<slang::ast::ArbitrarySymbolExpression>();
+            target && target->symbol &&
+            target->symbol->kind == slang::ast::SymbolKind::CompilationUnit) {
+          slang::TimeScale scale =
+              target->symbol->template as<slang::ast::CompilationUnitSymbol>()
+                  .timeScale.value_or(slang::TimeScale{});
+          attrs.set("target_time_unit_fs",
+                    builder.getI64IntegerAttr(getFemtoseconds(scale.base)));
+          attrs.set(
+              "target_time_precision_fs",
+              builder.getI64IntegerAttr(getFemtoseconds(scale.precision)));
+        }
+      const slang::ast::Scope *timeScope = system->scope;
+      while (timeScope) {
+        const slang::ast::Symbol &timeScopeSymbol = timeScope->asSymbol();
+        if (timeScopeSymbol.kind == slang::ast::SymbolKind::InstanceBody ||
+            timeScopeSymbol.kind == slang::ast::SymbolKind::Package ||
+            timeScopeSymbol.kind == slang::ast::SymbolKind::CompilationUnit) {
+          std::string path = getSymbolPath(timeScopeSymbol);
+          if (timeScopeSymbol.kind != slang::ast::SymbolKind::InstanceBody)
+            path += "::";
+          attrs.set("system_time_scope_path", builder.getStringAttr(path));
+          break;
+        }
+        timeScope = timeScopeSymbol.getParentScope();
+      }
+    }
+    std::string libraryCell;
+    if (const auto *library = scope.getSourceLibrary()) {
+      libraryCell += library->name;
+      libraryCell.push_back('.');
+    }
+    if (const auto *definition = scope.getDeclaringDefinition())
+      libraryCell += definition->name;
+    else
+      libraryCell += "$unit";
+    attrs.set(Op::getSystemLibraryCellAttrName(operationName),
+              builder.getStringAttr(libraryCell));
+    if (const auto *iterator =
+            std::get_if<slang::ast::CallExpression::IteratorCallInfo>(
+                &system->extraInfo)) {
+      SET_OP_ATTR(HasIteratorExpression,
+                  builder.getBoolAttr(iterator->iterExpr != nullptr));
+      if (iterator->iterVar)
+        setSymbolReference(attrs, *iterator->iterVar,
+                           Op::getIteratorVariableSymbolAttrName(operationName),
+                           Op::getIteratorVariablePathAttrName(operationName));
+    } else if (const auto *randomize =
+                   std::get_if<slang::ast::CallExpression::RandomizeCallInfo>(
+                       &system->extraInfo)) {
+      SET_OP_ATTR(HasInlineConstraints,
+                  builder.getBoolAttr(randomize->inlineConstraints != nullptr));
+      SmallVector<Attribute> restrictions;
+      for (StringRef restriction : randomize->constraintRestrictions)
+        restrictions.push_back(builder.getStringAttr(restriction));
+      SET_OP_ATTR(ConstraintRestrictions, builder.getArrayAttr(restrictions));
+    }
+  }
+}
+
+void SlangASTImporter::addInstanceAttributes(
+    const slang::ast::InstanceSymbol &node, NamedAttrList &attrs,
+    OperationName operationName) {
+  using Op = slangir::InstanceSymbolOp;
+  setReferencedSymbol<Op>(attrs, node.getDefinition());
+  SET_OP_ATTR(IsUninstantiated,
+              builder.getBoolAttr(node.body.flags.has(
+                  slang::ast::InstanceFlags::Uninstantiated)));
+  // Slang materializes parameterized virtual-interface types as synthetic
+  // InstanceSymbols so their member types can be resolved. Unlike an
+  // elaborated design instance, such a symbol is parented for lookup but
+  // is deliberately not inserted into its parent's member list.
+  bool isScopeMember = false;
+  if (const slang::ast::Scope *parent = node.getParentScope())
+    for (const slang::ast::Symbol &member : parent->members())
+      isScopeMember |= &member == &node;
+  if (!isScopeMember)
+    SET_OP_ATTR(IsVirtualInterfaceTypeInstance, builder.getBoolAttr(true));
+
+  const auto flags = node.body.flags;
+  bool fromBind = flags.has(slang::ast::InstanceFlags::FromBind);
+  // Slang carries ParentFromBind on the directly inserted instance too,
+  // and propagates TargetedByBind through that inserted subtree. Normalize
+  // those implementation flags into the three disjoint provenance facts
+  // that the semantic tree and user-facing report promise.
+  bool belowBind =
+      !fromBind && flags.has(slang::ast::InstanceFlags::ParentFromBind);
+  bool bindTarget =
+      flags.has(slang::ast::InstanceFlags::TargetedByBind) &&
+      llvm::any_of(node.body.members(), [](const slang::ast::Symbol &member) {
+        return containsDirectBoundInstance(member);
+      });
+  if (fromBind)
+    attrs.set("is_from_bind", builder.getBoolAttr(true));
+  if (belowBind)
+    attrs.set("is_below_bind", builder.getBoolAttr(true));
+  if (bindTarget)
+    attrs.set("is_bind_target", builder.getBoolAttr(true));
+
+  // Slang has already applied every configuration and bind rule by this
+  // point. Freeze the effective result rather than rebuilding the source
+  // rule tree downstream; configuration declarations are intentionally
+  // not part of Slang's semantic AST visitation surface.
+  if (node.resolvedConfig || fromBind || belowBind || bindTarget)
+    attrs.set("selected_cell",
+              builder.getStringAttr(getQualifiedLibraryCell(
+                  node.getDefinition(), node.getDefinition().name)));
+  if (const slang::ast::ResolvedConfig *config = node.resolvedConfig) {
+    attrs.set("configuration", builder.getStringAttr(getQualifiedLibraryCell(
+                                   config->useConfig, config->useConfig.name)));
+    attrs.set("configuration_root",
+              builder.getStringAttr(getSymbolPath(config->rootInstance)));
+    SmallVector<Attribute> liblist;
+    liblist.reserve(config->liblist.size());
+    for (const slang::SourceLibrary *library : config->liblist)
+      liblist.push_back(builder.getStringAttr(library->name));
+    attrs.set("configuration_liblist", builder.getArrayAttr(liblist));
+    if (const slang::ast::ConfigRule *rule = config->configRule) {
+      attrs.set("configuration_rule_kind",
+                builder.getStringAttr(getConfigurationRuleKind(*rule)));
+      if (std::optional<TypeAttr> range =
+              sourceRangeAttr(rule->syntax->sourceRange()))
+        attrs.set("configuration_rule_source_range", *range);
+    }
+  }
+}
+
+void SlangASTImporter::addNetAttributes(const slang::ast::NetSymbol &node,
+                                        NamedAttrList &attrs,
+                                        OperationName operationName) {
+  using Op = slangir::NetSymbolOp;
+  // IEEE 1800-2023 3.12.1 and 26.2. A net declaration assignment is
+  // a continuous process and is prohibited at compilation-unit scope.
+  if (const auto *scope = node.getParentScope();
+      scope &&
+      scope->asSymbol().kind == slang::ast::SymbolKind::CompilationUnit) {
+    if (const auto *initializer = node.getInitializer();
+        initializer && !initializer->bad()) {
+      emitError(sourceLocation(getSourceRange(*initializer).start()))
+          << "net declarations in compilation-unit scope cannot have "
+             "assignments";
+      sawInvalidNode = true;
+    }
+  }
+  SET_OP_ATTR(NetKind,
+              slangir::NetKindAttr::get(builder.getContext(),
+                                        convertEnum(node.netType.netKind)));
+  SET_OP_ATTR(IsImplicit, builder.getBoolAttr(node.isImplicit));
+  if (node.getDeclaredType()->getFlags().has(
+          slang::ast::DeclaredTypeFlags::ImplicitInputNet))
+    attrs.set("inferred_input_net", builder.getUnitAttr());
+  if (node.expansionHint != slang::ast::NetSymbol::None)
+    SET_OP_ATTR(ExpansionHint,
+                slangir::NetExpansionHintAttr::get(
+                    builder.getContext(), convertEnum(node.expansionHint)));
+  if (node.netType.netKind == slang::ast::NetType::UserDefined)
+    setSymbolReference(attrs, node.netType,
+                       Op::getNettypeSymbolAttrName(operationName),
+                       Op::getNettypePathAttrName(operationName));
+  if (const auto *resolutionFunction =
+          getEffectiveResolutionFunction(node.netType))
+    setSymbolReference(attrs, *resolutionFunction,
+                       Op::getResolutionFunctionSymbolAttrName(operationName),
+                       Op::getResolutionFunctionPathAttrName(operationName));
+  auto [strength0, strength1] = node.getDriveStrength();
+  if (std::optional<slang::ast::ChargeStrength> charge =
+          node.getChargeStrength()) {
+    SET_OP_ATTR(ChargeStrength,
+                slangir::ChargeStrengthAttr::get(builder.getContext(),
+                                                 convertEnum(*charge)));
+  } else {
+    if (strength0)
+      SET_OP_ATTR(DriveStrength0,
+                  slangir::DriveStrengthAttr::get(builder.getContext(),
+                                                  convertEnum(*strength0)));
+    if (strength1)
+      SET_OP_ATTR(DriveStrength1,
+                  slangir::DriveStrengthAttr::get(builder.getContext(),
+                                                  convertEnum(*strength1)));
+  }
+  if (const slang::ast::TimingControl *delay = node.getDelay();
+      delay && !addPropagationDelay(attrs, delay, node)) {
+    slang::SourceRange range = getSourceRange(*delay);
+    if (range.start().valid() && range.end().valid() &&
+        range.start().buffer() == range.end().buffer()) {
+      std::string_view buffer =
+          sourceManager.getSourceText(range.start().buffer());
+      size_t begin = range.start().offset();
+      size_t end = range.end().offset();
+      if (begin <= end && end < buffer.size())
+        SET_OP_ATTR(UnsupportedDelay, builder.getStringAttr(buffer.substr(
+                                          begin, end - begin + 1)));
+    }
+  }
+  if (const auto *annotations = sdfAnnotations.getInterconnectAnnotations(node))
+    addInterconnectDelay(attrs, *annotations, node);
+}
+
+void SlangASTImporter::addDisableAttributes(
+    const slang::ast::DisableStatement &node, NamedAttrList &attrs,
+    OperationName operationName) {
+  using Op = slangir::DisableStatementOp;
+  const slang::ast::Symbol *targetSymbol = node.target.getSymbolReference();
+  if (targetSymbol)
+    setSymbolReference(attrs, *targetSymbol,
+                       Op::getTargetSymbolAttrName(operationName),
+                       Op::getTargetPathAttrName(operationName));
+  const auto &targetExpression =
+      node.target.template as<slang::ast::ArbitrarySymbolExpression>();
+  SET_OP_ATTR(IsHierarchical,
+              builder.getBoolAttr(targetExpression.hierRef.target != nullptr));
+  // Slang resolves `module_instance.interface_port.extern_task` to the
+  // interface stub symbol. For a fork/join extern, however, IEEE 25.7.4
+  // defines that spelling as the one provider activation owned by the
+  // module instance. Preserve the resolved symbol dependency but freeze
+  // the provider task's elaborated path for control-target assignment.
+  const auto *targetSubroutine =
+      targetSymbol && targetSymbol->kind == slang::ast::SymbolKind::Subroutine
+          ? &targetSymbol->as<slang::ast::SubroutineSymbol>()
+          : nullptr;
+  const auto *targetPrototype =
+      targetSubroutine && targetSubroutine->flags.has(
+                              slang::ast::MethodFlags::InterfaceExtern)
+          ? targetSubroutine->getPrototype()
+          : nullptr;
+  const slang::ast::InterfacePortSymbol *interfacePort = nullptr;
+  if (targetPrototype &&
+      targetPrototype->flags.has(slang::ast::MethodFlags::ForkJoin))
+    for (const auto &element : targetExpression.hierRef.path) {
+      if (element.symbol->kind != slang::ast::SymbolKind::InterfacePort)
+        continue;
+      interfacePort =
+          &element.symbol->template as<slang::ast::InterfacePortSymbol>();
+    }
+  if (interfacePort) {
+    if (const slang::ast::Scope *scope = interfacePort->getParentScope()) {
+      std::string providerPath = getSymbolPath(scope->asSymbol());
+      if (!providerPath.empty())
+        providerPath += '.';
+      providerPath += targetSymbol->name;
+      attrs.set(Op::getTargetPathAttrName(operationName),
+                builder.getStringAttr(providerPath));
+    }
+  }
+}
+
+void SlangASTImporter::addCheckerInstanceAttributes(
+    const slang::ast::CheckerInstanceSymbol &node, NamedAttrList &attrs,
+    OperationName operationName) {
+  using Op = slangir::CheckerInstanceSymbolOp;
+  setSymbolReference(attrs, node.body.checker,
+                     Op::getReferencedCheckerSymbolAttrName(operationName),
+                     Op::getReferencedCheckerPathAttrName(operationName));
+
+  const auto flags = node.body.flags;
+  bool fromBind = flags.has(slang::ast::InstanceFlags::FromBind);
+  bool belowBind =
+      !fromBind && flags.has(slang::ast::InstanceFlags::ParentFromBind);
+  bool bindTarget =
+      flags.has(slang::ast::InstanceFlags::TargetedByBind) &&
+      llvm::any_of(node.body.members(), [](const slang::ast::Symbol &member) {
+        return containsDirectBoundInstance(member);
+      });
+  if (fromBind)
+    attrs.set("is_from_bind", builder.getBoolAttr(true));
+  if (belowBind)
+    attrs.set("is_below_bind", builder.getBoolAttr(true));
+  if (bindTarget)
+    attrs.set("is_bind_target", builder.getBoolAttr(true));
+  if (fromBind || belowBind || bindTarget)
+    attrs.set("selected_cell", builder.getStringAttr(getQualifiedLibraryCell(
+                                   node.body.checker, node.body.checker.name)));
+
+  SmallVector<Attribute> formalSymbols;
+  SmallVector<Attribute> formalPaths;
+  SmallVector<int64_t> actualKinds;
+  SmallVector<int64_t> hasActual;
+  SmallVector<int64_t> hasOutputInitial;
+  SmallVector<int64_t> attributeCounts;
+  SmallVector<const slang::ast::Symbol *> formals;
+  auto connections = node.getPortConnections();
+  formalSymbols.reserve(connections.size());
+  formalPaths.reserve(connections.size());
+  actualKinds.reserve(connections.size());
+  hasActual.reserve(connections.size());
+  hasOutputInitial.reserve(connections.size());
+  attributeCounts.reserve(connections.size());
+  formals.reserve(connections.size());
+  for (const slang::ast::CheckerInstanceSymbol::Connection &connection :
+       connections) {
+    formalSymbols.push_back(getSemanticSymbolReference(connection.formal));
+    formalPaths.push_back(
+        builder.getStringAttr(getSymbolPath(connection.formal)));
+    formals.push_back(&connection.formal);
+    int64_t actualKind = 2;
+    if (std::holds_alternative<const slang::ast::Expression *>(
+            connection.actual))
+      actualKind = 0;
+    else if (std::holds_alternative<const slang::ast::AssertionExpr *>(
+                 connection.actual))
+      actualKind = 1;
+    actualKinds.push_back(actualKind);
+    hasActual.push_back(
+        std::visit([](const auto *actual) { return actual != nullptr; },
+                   connection.actual));
+    hasOutputInitial.push_back(connection.getOutputInitialExpr() != nullptr);
+    attributeCounts.push_back(connection.attributes.size());
+  }
+  SET_OP_ATTR(ConnectionCount, builder.getI64IntegerAttr(connections.size()));
+  SET_OP_ATTR(ConnectionFormalSymbols, builder.getArrayAttr(formalSymbols));
+  SET_OP_ATTR(ConnectionFormalPaths, builder.getArrayAttr(formalPaths));
+  SET_OP_ATTR(ConnectionActualKinds, builder.getDenseI64ArrayAttr(actualKinds));
+  SET_OP_ATTR(ConnectionHasActual, builder.getDenseI64ArrayAttr(hasActual));
+  SET_OP_ATTR(ConnectionHasOutputInitial,
+              builder.getDenseI64ArrayAttr(hasOutputInitial));
+  SET_OP_ATTR(ConnectionAttributeCounts,
+              builder.getDenseI64ArrayAttr(attributeCounts));
+  SET_OP_ATTR(IsProcedural, builder.getBoolAttr(node.body.isProcedural));
+  currentPendingReferenceArrays.push_back(
+      {std::move(formals),
+       Op::getConnectionFormalSymbolsAttrName(operationName)});
+}
+
+void SlangASTImporter::addClassTypeAttributes(const slang::ast::ClassType &node,
+                                              NamedAttrList &attrs,
+                                              OperationName operationName) {
+  using Op = slangir::ClassTypeOp;
+  addClassSpecializationName(attrs, node);
+  SET_OP_ATTR(IsAbstract, builder.getBoolAttr(node.isAbstract));
+  SET_OP_ATTR(IsInterface, builder.getBoolAttr(node.isInterface));
+  SET_OP_ATTR(IsFinal, builder.getBoolAttr(node.isFinal));
+  SET_OP_ATTR(IsUninstantiated, builder.getBoolAttr(node.isUninstantiated));
+  if (const slang::ast::Type *base = node.getBaseClass())
+    SET_OP_ATTR(BaseClass, TypeAttr::get(typeConverter.convert(*base)));
+
+  SmallVector<Attribute> interfaces;
+  for (const slang::ast::Type *interface : node.getImplementedInterfaces())
+    interfaces.push_back(TypeAttr::get(typeConverter.convert(*interface)));
+  SET_OP_ATTR(ImplementedInterfaces, builder.getArrayAttr(interfaces));
+
+  SmallVector<Attribute> declaredInterfaces;
+  for (const slang::ast::Type *interface : node.getDeclaredInterfaces())
+    declaredInterfaces.push_back(
+        TypeAttr::get(typeConverter.convert(*interface)));
+  SET_OP_ATTR(DeclaredInterfaces, builder.getArrayAttr(declaredInterfaces));
+
+  if (node.genericClass)
+    setSymbolReference(attrs, *node.genericClass,
+                       Op::getGenericClassSymbolAttrName(operationName),
+                       Op::getGenericClassPathAttrName(operationName));
+  SmallVector<Attribute> parameterSymbols;
+  SmallVector<Attribute> parameterPaths;
+  for (const slang::ast::Symbol *parameter : node.genericParameters) {
+    parameterSymbols.push_back(getSemanticSymbolReference(*parameter));
+    parameterPaths.push_back(builder.getStringAttr(getSymbolPath(*parameter)));
+  }
+  SET_OP_ATTR(GenericParameterSymbols, builder.getArrayAttr(parameterSymbols));
+  SET_OP_ATTR(GenericParameterPaths, builder.getArrayAttr(parameterPaths));
+
+  if (node.thisVar)
+    setSymbolReference(attrs, *node.thisVar,
+                       Op::getThisVariableSymbolAttrName(operationName),
+                       Op::getThisVariablePathAttrName(operationName));
+  if (const auto *constructor = node.getConstructor())
+    setSymbolReference(attrs, *constructor,
+                       Op::getConstructorSymbolAttrName(operationName),
+                       Op::getConstructorPathAttrName(operationName));
+  SET_OP_ATTR(HasBaseConstructorCall,
+              builder.getBoolAttr(node.getBaseConstructorCall() != nullptr));
+  SET_OP_ATTR(BitstreamWidth,
+              builder.getI64IntegerAttr(node.getBitstreamWidth()));
+  SET_OP_ATTR(HasCycles, builder.getBoolAttr(node.hasCycles()));
+}
+
+void SlangASTImporter::addCovergroupTypeAttributes(
+    const slang::ast::CovergroupType &node, NamedAttrList &attrs,
+    OperationName operationName) {
+  using Op = slangir::CovergroupTypeOp;
+  if (const slang::ast::Type *base = node.getBaseGroup())
+    SET_OP_ATTR(BaseGroup, TypeAttr::get(typeConverter.convert(*base)));
+  SET_OP_ATTR(ConstructorArgumentCount,
+              builder.getI64IntegerAttr(node.getArguments().size()));
+  SmallVector<const slang::ast::Symbol *> constructorFormals;
+  for (const slang::ast::FormalArgumentSymbol *formal : node.getArguments())
+    constructorFormals.push_back(formal);
+  SET_OP_ATTR(ConstructorFormals, builder.getArrayAttr({}));
+  currentPendingReferenceArrays.push_back(
+      {std::move(constructorFormals),
+       Op::getConstructorFormalsAttrName(operationName)});
+
+  SmallVector<const slang::ast::Symbol *> sampleFormals;
+  for (const slang::ast::Symbol &member : node.members()) {
+    const slang::ast::Symbol *candidate = &member;
+    if (const auto *transparent =
+            member.as_if<slang::ast::TransparentMemberSymbol>())
+      candidate = &transparent->wrapped;
+    if (const auto *formal =
+            candidate->as_if<slang::ast::FormalArgumentSymbol>();
+        formal &&
+        formal->flags.has(slang::ast::VariableFlags::CoverageSampleFormal))
+      sampleFormals.push_back(formal);
+  }
+  SET_OP_ATTR(SampleFormalCount,
+              builder.getI64IntegerAttr(sampleFormals.size()));
+  SET_OP_ATTR(SampleFormals, builder.getArrayAttr({}));
+  currentPendingReferenceArrays.push_back(
+      {std::move(sampleFormals), Op::getSampleFormalsAttrName(operationName)});
+
+  slangir::CoverageEventKind eventKind = slangir::CoverageEventKind::None;
+  if (const auto *syntax =
+          node.getSyntax()
+              ? node.getSyntax()
+                    ->template as_if<
+                        slang::syntax::CovergroupDeclarationSyntax>()
+              : nullptr) {
+    if (syntax->extends)
+      eventKind = slangir::CoverageEventKind::Inherited;
+    else if (syntax->event && syntax->event->kind ==
+                                  slang::syntax::SyntaxKind::WithFunctionSample)
+      eventKind = slangir::CoverageEventKind::CustomSample;
+    else if (syntax->event && syntax->event->kind ==
+                                  slang::syntax::SyntaxKind::BlockCoverageEvent)
+      eventKind = slangir::CoverageEventKind::Block;
+    else if (syntax->event)
+      eventKind = slangir::CoverageEventKind::Clocking;
+  }
+  SET_OP_ATTR(CoverageEventKind, slangir::CoverageEventKindAttr::get(
+                                     builder.getContext(), eventKind));
+  SET_OP_ATTR(HasCoverageEvent,
+              builder.getBoolAttr(node.getCoverageEvent() != nullptr));
+}
+
+void SlangASTImporter::addCoverageBinAttributes(
+    const slang::ast::CoverageBinSymbol &node, NamedAttrList &attrs,
+    OperationName operationName) {
+  using Op = slangir::CoverageBinSymbolOp;
+  SET_OP_ATTR(BinsKind, slangir::CoverageBinKindAttr::get(
+                            builder.getContext(), convertEnum(node.binsKind)));
+  SET_OP_ATTR(IsArray, builder.getBoolAttr(node.isArray));
+  SET_OP_ATTR(IsWildcard, builder.getBoolAttr(node.isWildcard));
+  SET_OP_ATTR(IsDefault, builder.getBoolAttr(node.isDefault));
+  SET_OP_ATTR(IsDefaultSequence, builder.getBoolAttr(node.isDefaultSequence));
+  SET_OP_ATTR(HasIff, builder.getBoolAttr(node.getIffExpr() != nullptr));
+  SET_OP_ATTR(HasNumberOfBins,
+              builder.getBoolAttr(node.getNumberOfBinsExpr() != nullptr));
+  SET_OP_ATTR(HasSetCoverage,
+              builder.getBoolAttr(node.getSetCoverageExpr() != nullptr));
+  SET_OP_ATTR(HasWith, builder.getBoolAttr(node.getWithExpr() != nullptr));
+  SET_OP_ATTR(ValueCount, builder.getI64IntegerAttr(node.getValues().size()));
+  SET_OP_ATTR(TransitionSetCount,
+              builder.getI64IntegerAttr(node.getTransList().size()));
+
+  // CoverageBinSymbol::visitExprs visits a flat stream of optional
+  // expressions, state values, and transition atoms.  Record every
+  // direct child's source role, plus the transition grouping that the
+  // flat AST region cannot otherwise express.  Consumers must validate
+  // this inventory rather than depending on Slang's visitation order.
+  SmallVector<int64_t> childRoles;
+  auto addRole = [&](slangir::CoverageBinChildRole role) {
+    childRoles.push_back(static_cast<int64_t>(role));
+  };
+  if (node.getIffExpr())
+    addRole(slangir::CoverageBinChildRole::Iff);
+  if (node.getNumberOfBinsExpr())
+    addRole(slangir::CoverageBinChildRole::NumberOfBins);
+  if (node.getSetCoverageExpr())
+    addRole(slangir::CoverageBinChildRole::SetCoverage);
+  if (node.getWithExpr())
+    addRole(slangir::CoverageBinChildRole::With);
+  if (node.getCrossSelectExpr())
+    addRole(slangir::CoverageBinChildRole::CrossSelect);
+  for ([[maybe_unused]] const slang::ast::Expression *value : node.getValues())
+    addRole(slangir::CoverageBinChildRole::Value);
+
+  SmallVector<int64_t> transitionSetRangeCounts;
+  SmallVector<int64_t> transitionRangeItemCounts;
+  SmallVector<int64_t> transitionRangeRepeatKinds;
+  SmallVector<int64_t> transitionRangeHasRepeatFrom;
+  SmallVector<int64_t> transitionRangeHasRepeatTo;
+  // IEEE 1800-2023 19.5.2: a transition of length 0, one value range that
+  // is not repeated or can be repeated exactly once, is illegal. A count
+  // that depends on a covergroup argument is checked when the bin is
+  // built.
+  slang::ast::EvalContext transitionEvalContext(node);
+  auto evaluatesToOne = [&](const slang::ast::Expression *expression) {
+    slang::ConstantValue value = expression->eval(transitionEvalContext);
+    return value.isInteger() && !value.integer().hasUnknown() &&
+           value.integer().as<int64_t>() == 1;
+  };
+  for (const auto &set : node.getTransList()) {
+    using RepeatKind = slang::ast::CoverageBinSymbol::TransRangeList;
+    if (set.size() != 1)
+      continue;
+    const auto &range = set.front();
+    if (range.repeatKind == RepeatKind::None ||
+        (range.repeatKind == RepeatKind::Consecutive && range.repeatFrom &&
+         evaluatesToOne(range.repeatFrom))) {
+      emitError(sourceLocation(node.location))
+          << "transition bin '" << node.name
+          << "' has a transition of length 0";
+      sawInvalidNode = true;
+    }
+  }
+  for (const auto &set : node.getTransList()) {
+    transitionSetRangeCounts.push_back(set.size());
+    for (const auto &range : set) {
+      transitionRangeItemCounts.push_back(range.items.size());
+      transitionRangeRepeatKinds.push_back(
+          static_cast<int64_t>(convertEnum(range.repeatKind)));
+      transitionRangeHasRepeatFrom.push_back(range.repeatFrom != nullptr);
+      transitionRangeHasRepeatTo.push_back(range.repeatTo != nullptr);
+      for ([[maybe_unused]] const slang::ast::Expression *item : range.items)
+        addRole(slangir::CoverageBinChildRole::TransitionItem);
+      if (range.repeatFrom)
+        addRole(slangir::CoverageBinChildRole::TransitionRepeatFrom);
+      if (range.repeatTo)
+        addRole(slangir::CoverageBinChildRole::TransitionRepeatTo);
+    }
+  }
+  SET_OP_ATTR(ChildRoles, builder.getDenseI64ArrayAttr(childRoles));
+  SET_OP_ATTR(TransitionSetRangeCounts,
+              builder.getDenseI64ArrayAttr(transitionSetRangeCounts));
+  SET_OP_ATTR(TransitionRangeItemCounts,
+              builder.getDenseI64ArrayAttr(transitionRangeItemCounts));
+  SET_OP_ATTR(TransitionRangeRepeatKinds,
+              builder.getDenseI64ArrayAttr(transitionRangeRepeatKinds));
+  SET_OP_ATTR(TransitionRangeHasRepeatFrom,
+              builder.getDenseI64ArrayAttr(transitionRangeHasRepeatFrom));
+  SET_OP_ATTR(TransitionRangeHasRepeatTo,
+              builder.getDenseI64ArrayAttr(transitionRangeHasRepeatTo));
+}
+
+void SlangASTImporter::addAssertionInstanceAttributes(
+    const slang::ast::AssertionInstanceExpression &node, NamedAttrList &attrs,
+    OperationName operationName) {
+  using Op = slangir::AssertionInstanceExpressionOp;
+  setReferencedSymbol<Op>(attrs, node.symbol);
+  SmallVector<Attribute> formalSymbols;
+  SmallVector<Attribute> formalPaths;
+  SmallVector<int64_t> argumentKinds;
+  for (const auto &[formal, actual] : node.arguments) {
+    formalSymbols.push_back(getSemanticSymbolReference(*formal));
+    formalPaths.push_back(builder.getStringAttr(getSymbolPath(*formal)));
+    argumentKinds.push_back(
+        std::holds_alternative<const slang::ast::Expression *>(actual) ? 0
+        : std::holds_alternative<const slang::ast::AssertionExpr *>(actual)
+            ? 1
+            : 2);
+  }
+  SmallVector<Attribute> localSymbols;
+  SmallVector<Attribute> localPaths;
+  SmallVector<int64_t> localHasInitializer;
+  for (const slang::ast::LocalAssertionVarSymbol *local : node.localVars) {
+    localSymbols.push_back(getSemanticSymbolReference(*local));
+    localPaths.push_back(builder.getStringAttr(getSymbolPath(*local)));
+    localHasInitializer.push_back(local->getInitializer() != nullptr);
+  }
+  SET_OP_ATTR(ArgumentCount, builder.getI64IntegerAttr(node.arguments.size()));
+  SET_OP_ATTR(ArgumentFormalSymbols, builder.getArrayAttr(formalSymbols));
+  SET_OP_ATTR(ArgumentFormalPaths, builder.getArrayAttr(formalPaths));
+  SET_OP_ATTR(ArgumentKinds, builder.getDenseI64ArrayAttr(argumentKinds));
+  SET_OP_ATTR(LocalVariableCount,
+              builder.getI64IntegerAttr(node.localVars.size()));
+  SET_OP_ATTR(LocalVariableSymbols, builder.getArrayAttr(localSymbols));
+  SET_OP_ATTR(LocalVariablePaths, builder.getArrayAttr(localPaths));
+  SET_OP_ATTR(LocalVariableHasInitializer,
+              builder.getDenseI64ArrayAttr(localHasInitializer));
+  SET_OP_ATTR(IsRecursiveProperty,
+              builder.getBoolAttr(node.isRecursiveProperty));
+  SET_OP_ATTR(HasExpandedBody, builder.getBoolAttr(!node.isRecursiveProperty));
+  SmallVector<const slang::ast::Symbol *> formals;
+  formals.reserve(node.arguments.size());
+  for (const auto &[formal, actual] : node.arguments) {
+    (void)actual;
+    formals.push_back(formal);
+  }
+  currentPendingReferenceArrays.push_back(
+      {std::move(formals),
+       Op::getArgumentFormalSymbolsAttrName(operationName)});
+  SmallVector<const slang::ast::Symbol *> locals(node.localVars.begin(),
+                                                 node.localVars.end());
+  currentPendingReferenceArrays.push_back(
+      {std::move(locals), Op::getLocalVariableSymbolsAttrName(operationName)});
+}
+
+#undef SET_OP_ATTR
+
 template <typename Op, typename Node>
 void SlangASTImporter::addSpecificAttributes(const Node &node,
                                              NamedAttrList &attrs) {
@@ -600,890 +1715,15 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
   }
 
   if constexpr (std::same_as<T, slang::ast::TimingPathSymbol>) {
-    using TimingPath = slang::ast::TimingPathSymbol;
-    attrs.set("timing_connection_full",
-              builder.getBoolAttr(node.connectionKind ==
-                                  TimingPath::ConnectionKind::Full));
-    attrs.set("timing_polarity",
-              builder.getI32IntegerAttr(static_cast<int32_t>(node.polarity)));
-    attrs.set(
-        "timing_edge_polarity",
-        builder.getI32IntegerAttr(static_cast<int32_t>(node.edgePolarity)));
-    attrs.set(
-        "timing_edge_identifier",
-        builder.getI32IntegerAttr(static_cast<int32_t>(node.edgeIdentifier)));
-    const slang::ast::Expression *edgeSource = node.getEdgeSourceExpr();
-    if (edgeSource)
-      attrs.set("timing_edge_sensitive", builder.getUnitAttr());
-    attrs.set("timing_state_dependent",
-              builder.getBoolAttr(node.isStateDependent));
-    if (node.getConditionExpr())
-      attrs.set("timing_condition", builder.getUnitAttr());
-    else if (node.isStateDependent)
-      attrs.set("timing_ifnone", builder.getUnitAttr());
-
-    struct DirectTimingTerminal {
-      std::string path;
-      uint64_t rootWidth;
-      uint64_t low;
-      uint64_t width;
-      uint64_t lsb;
-    };
-    slang::ast::EvalContext terminalEvalContext(node);
-    auto directStaticTerminal = [&](const slang::ast::Expression *expression)
-        -> std::optional<DirectTimingTerminal> {
-      if (!expression || !expression->type)
-        return std::nullopt;
-      const slang::ast::Symbol *symbol = expression->getSymbolReference();
-      if (!symbol)
-        return std::nullopt;
-      const auto *value = symbol->template as_if<slang::ast::ValueSymbol>();
-      if (!value)
-        return std::nullopt;
-      uint64_t width = expression->type->getBitWidth();
-      uint64_t rootWidth = value->getType().getBitWidth();
-      if (width == 0 || rootWidth == 0 || width > rootWidth ||
-          !value->getType().hasFixedRange())
-        return std::nullopt;
-      uint64_t low = 0;
-      uint64_t lsb = 0;
-      if (expression->kind == slang::ast::ExpressionKind::ElementSelect ||
-          expression->kind == slang::ast::ExpressionKind::RangeSelect) {
-        // Slang normalizes a packed selector into physical offsets from the
-        // right-hand end of the declared root range. Preserve the normalized
-        // right bound separately: Clause 30.4.3 samples that semantic LSB,
-        // which is not necessarily the low storage offset for an ascending
-        // or reversed selected descriptor.
-        std::optional<slang::ConstantRange> selected =
-            expression->evalSelector(terminalEvalContext,
-                                     /*enforceBounds=*/false);
-        if (!selected || selected->left < 0 || selected->right < 0 ||
-            selected->fullWidth() != width)
-          return std::nullopt;
-        low = static_cast<uint64_t>(selected->lower());
-        lsb = static_cast<uint64_t>(selected->right);
-        if (low > rootWidth || width > rootWidth - low)
-          return std::nullopt;
-      } else if (width != rootWidth) {
-        return std::nullopt;
-      }
-      return DirectTimingTerminal{getSymbolPath(*symbol), rootWidth, low, width,
-                                  lsb};
-    };
-
-    auto inputs = node.getInputs();
-    auto outputs = node.getOutputs();
-    attrs.set("timing_input_count", builder.getI64IntegerAttr(inputs.size()));
-    attrs.set("timing_output_count", builder.getI64IntegerAttr(outputs.size()));
-    if (collectVPIReflection) {
-      attrs.set("timing_source_terminals", builder.getUnitAttr());
-      attrs.set("timing_source_delay_count",
-                builder.getI64IntegerAttr(node.getDelays().size()));
-    }
-    SmallVector<Attribute> inputPaths;
-    SmallVector<int64_t> inputWidths;
-    SmallVector<Attribute> inputTerminals;
-    for (const slang::ast::Expression *input : inputs) {
-      std::optional<DirectTimingTerminal> terminal =
-          directStaticTerminal(input);
-      if (!terminal) {
-        inputPaths.clear();
-        inputWidths.clear();
-        inputTerminals.clear();
-        break;
-      }
-      inputPaths.push_back(builder.getStringAttr(terminal->path));
-      inputWidths.push_back(terminal->width);
-      inputTerminals.push_back(builder.getDictionaryAttr({
-          builder.getNamedAttr("path", builder.getStringAttr(terminal->path)),
-          builder.getNamedAttr("root_width",
-                               builder.getI64IntegerAttr(terminal->rootWidth)),
-          builder.getNamedAttr("low", builder.getI64IntegerAttr(terminal->low)),
-          builder.getNamedAttr("width",
-                               builder.getI64IntegerAttr(terminal->width)),
-          builder.getNamedAttr("lsb", builder.getI64IntegerAttr(terminal->lsb)),
-      }));
-    }
-    if (inputPaths.size() == inputs.size()) {
-      attrs.set("timing_input_paths", builder.getArrayAttr(inputPaths));
-      attrs.set("timing_input_widths",
-                builder.getDenseI64ArrayAttr(inputWidths));
-      attrs.set("timing_input_terminals", builder.getArrayAttr(inputTerminals));
-      if (inputs.size() == 1)
-        attrs.set("timing_input_path", cast<StringAttr>(inputPaths.front()));
-    }
-    std::optional<DirectTimingTerminal> output;
-    if (outputs.size() == 1)
-      output = directStaticTerminal(outputs.front());
-    if (output) {
-      attrs.set("timing_output_path", builder.getStringAttr(output->path));
-      attrs.set("timing_output_width",
-                builder.getI64IntegerAttr(output->width));
-      attrs.set(
-          "timing_output_terminal",
-          builder.getDictionaryAttr({
-              builder.getNamedAttr("path", builder.getStringAttr(output->path)),
-              builder.getNamedAttr(
-                  "root_width", builder.getI64IntegerAttr(output->rootWidth)),
-              builder.getNamedAttr("low",
-                                   builder.getI64IntegerAttr(output->low)),
-              builder.getNamedAttr("width",
-                                   builder.getI64IntegerAttr(output->width)),
-              builder.getNamedAttr("lsb",
-                                   builder.getI64IntegerAttr(output->lsb)),
-          }));
-    }
-
-    slang::TimeScale scale;
-    if (const slang::ast::Scope *scope = node.getParentScope())
-      scale = scope->getTimeScale().value_or(slang::TimeScale{});
-    uint64_t unitFs = getFemtoseconds(scale.base);
-    uint64_t precisionFs = getFemtoseconds(scale.precision);
-    auto authored = node.getDelays();
-    ArrayRef<const slang::ast::Expression *> expressions(authored.data(),
-                                                         authored.size());
-    const auto *annotations = sdfAnnotations.getTimingPathAnnotations(node);
-    const auto *pulses = sdfAnnotations.getPathPulseAnnotations(node);
-    SmallVector<PathAnnotationEvent, 4> sdfEvents;
-    if (annotations)
-      for (const auto &annotation : *annotations)
-        sdfEvents.push_back({&annotation, PathAnnotationEvent::Delay, {}});
-    if (pulses)
-      for (const auto &pulse : *pulses)
-        sdfEvents.push_back({&pulse, PathAnnotationEvent::Pulse, {}});
-    llvm::stable_sort(sdfEvents, [](const auto &left, const auto &right) {
-      return left.annotation->precedes(*right.annotation);
-    });
-    const slang::ast::SpecparamSymbol *authoredPulse = nullptr;
-    if (sdfAnnotations.hasSpecparamAnnotations() && output &&
-        !inputPaths.empty())
-      authoredPulse = findPathPulse(
-          node, cast<StringAttr>(inputPaths.front()).getValue(), output->path);
-
-    const unsigned activeCorner = minTypMaxPhase();
-    auto selected =
-        prepareOrderedPathTiming(node, expressions, authoredPulse, activeCorner,
-                                 unitFs, precisionFs, sdfEvents);
-    bool hasDelayUpdates = llvm::any_of(selected.events, [](const auto &event) {
-      return event.kind == PathAnnotationEvent::Delay ||
-             (event.label && (event.label.asArrayRef().front() & 0xfff));
-    });
-    const PathAnnotation *overflow = nullptr;
-    auto active = applySDFPathDelays(selected.source, selected.events,
-                                     activeCorner, activeCorner, &overflow);
-    bool staticDelays = bool(active);
-    SmallVector<int64_t, 12> delays;
-    if (active) {
-      delays = std::move(*active);
-    } else if (hasDelayUpdates) {
-      if (overflow)
-        llvm::errs() << *overflow->filename << ':' << overflow->line << ':'
-                     << overflow->column
-                     << ": error: SDF INCREMENT produces a negative "
-                        "or overflowing path delay\n";
-      else
-        emitError(sourceLocation(node.location))
-            << "static SDF sparse or incremental delay fields require "
-               "constant current path delays";
-      sawInvalidNode = true;
-    }
-    attrs.set("timing_delay_count",
-              builder.getI64IntegerAttr(
-                  hasDelayUpdates ? delays.size() : node.getDelays().size()));
-    // Only path mode and the default use the delays of module paths (see
-    // addStaticPropagationDelay). A zero path delay leaves the distributed
-    // delay in force (30.6).
-    int32_t delayMode = delayModeOf(node);
-    bool disabled = delayMode == 3 || delayMode == 4 || delayMode == 5;
-    if (staticDelays && disabled)
-      llvm::fill(delays, int64_t{0});
-    if (staticDelays)
-      attrs.set("timing_delay_fs", builder.getDenseI64ArrayAttr(delays));
-
-    bool literalDelays = llvm::all_of(expressions, [](const auto *expression) {
-      using Kind = slang::ast::ExpressionKind;
-      return expression->kind == Kind::IntegerLiteral ||
-             expression->kind == Kind::RealLiteral ||
-             expression->kind == Kind::TimeLiteral;
-    });
-    ArrayAttr plan;
-    if (staticDelays && !disabled && !selected.events.empty())
-      plan = buildSDFPulsePlan(builder, selected.source, selected.events,
-                               activeCorner, activeCorner);
-    if (staticDelays && (disabled || (literalDelays && !hasDelayUpdates)))
-      attrs.set("timing_delay_invariant", builder.getUnitAttr());
-
-    if (staticDelays && !disabled && collectVPIReflection &&
-        (plan || hasDelayUpdates || !literalDelays || authoredPulse)) {
-      std::array<SmallVector<int64_t, 12>, 3> banks;
-      std::array<ArrayAttr, 3> candidates;
-      bool exact = true, sameArity = true;
-      bool needsPlan = bool(plan);
-      banks[activeCorner] = delays;
-      for (unsigned corner = 0; corner != 3; ++corner) {
-        if (corner == activeCorner)
-          continue;
-        auto alternate =
-            prepareOrderedPathTiming(node, expressions, authoredPulse, corner,
-                                     unitFs, precisionFs, sdfEvents);
-        auto bank = applySDFPathDelays(alternate.source, alternate.events,
-                                       corner, activeCorner);
-        if (!bank) {
-          exact = false;
-          break;
-        }
-        sameArity &= bank->size() == delays.size();
-        banks[corner] = std::move(*bank);
-        needsPlan |= !alternate.events.empty();
-        candidates[corner] = buildSDFPulsePlan(
-            builder, alternate.source, alternate.events, corner, activeCorner);
-      }
-      if (exact) {
-        if (!sameArity)
-          for (auto &bank : banks) {
-            auto expanded = timing::expandPathDelays(bank.data(), bank.size());
-            bank.assign(expanded.begin(), expanded.end());
-          }
-        if (llvm::all_of(banks, [&](const auto &bank) {
-              return bank == banks[activeCorner];
-            })) {
-          attrs.set("timing_delay_invariant", builder.getUnitAttr());
-        } else {
-          SmallVector<int64_t, 36> corners;
-          for (const auto &bank : banks)
-            llvm::append_range(corners, bank);
-          attrs.set("timing_delay_corners_fs",
-                    builder.getDenseI64ArrayAttr(corners));
-        }
-        if (needsPlan) {
-          if (!plan)
-            plan = buildSDFPulsePlan(builder, selected.source, selected.events,
-                                     activeCorner, activeCorner);
-          candidates[activeCorner] = plan;
-          if (llvm::all_of(candidates, [](ArrayAttr candidate) {
-                return bool(candidate);
-              })) {
-            SmallVector<Attribute, 4> plans{
-                builder.getI32IntegerAttr(activeCorner)};
-            for (ArrayAttr candidate : candidates)
-              plans.push_back(candidate == plan
-                                  ? Attribute(builder.getUnitAttr())
-                                  : Attribute(candidate));
-            attrs.set("sdf_pulse_corner_plans", builder.getArrayAttr(plans));
-          }
-        }
-      }
-    }
-    if (plan) {
-      attrs.set("sdf_pulse_plan", plan);
-    } else if (pulses) {
-      // IEEE 1800-2023 30.7.3 gives SDF PATHPULSE the final precedence over
-      // the specparam and default limits; an empty SDF field keeps the
-      // value from earlier annotations.
-      std::optional<int64_t> reject, error;
-      for (const auto &pulse : *pulses) {
-        if (pulse.inactive)
-          attrs.set("sdf_unselected_pulse_limits", builder.getUnitAttr());
-        if (pulse.percentLimits) {
-          // The disabled path has zero delay at every transition.
-          if ((*pulse.percentLimits)[activeCorner][0])
-            reject = 0;
-          if ((*pulse.percentLimits)[activeCorner][1])
-            error = 0;
-          continue;
-        }
-        if (pulse.delays[0])
-          reject = pulse.delays[0];
-        if (pulse.delays[1])
-          error = pulse.delays[1];
-      }
-      if (reject)
-        attrs.set("sdf_pulse_reject_fs", builder.getI64IntegerAttr(*reject));
-      if (error)
-        attrs.set("sdf_pulse_error_fs", builder.getI64IntegerAttr(*error));
-    }
-
-    bool shapeSupported = false;
-    if (inputTerminals.size() == inputs.size() && output) {
-      if (node.connectionKind == TimingPath::ConnectionKind::Parallel)
-        shapeSupported =
-            inputs.size() == 1 &&
-            static_cast<uint64_t>(inputWidths.front()) == output->width;
-      else
-        shapeSupported = !inputs.empty();
-    }
-    // IEEE 1800-2017 30.4.7 makes path polarity a declaration of the
-    // expected relationship between source and destination transitions; it
-    // does not invert data or alter which destination transition-delay bank
-    // is selected. All three legal simple-path polarities can therefore use
-    // the same frozen driver-delay representation.
-    bool supportedCandidate =
-        shapeSupported && outputs.size() == 1 && staticDelays &&
-        (!edgeSource || !node.isStateDependent || node.getConditionExpr()) &&
-        (edgeSource || (node.edgePolarity == TimingPath::Polarity::Unknown &&
-                        node.edgeIdentifier == slang::ast::EdgeKind::None)) &&
-        (hasDelayUpdates || delays.size() == node.getDelays().size()) &&
-        (delays.size() == 1 || delays.size() == 2 || delays.size() == 3 ||
-         delays.size() == 6 || delays.size() == 12);
-    if (supportedCandidate)
-      attrs.set("talos.simple_timing_path", builder.getUnitAttr());
+    addTimingPathAttributes(node, attrs);
   }
 
   if constexpr (std::same_as<T, slang::ast::SystemTimingCheckSymbol>) {
-    auto arguments = node.getArguments();
-    attrs.set(
-        "timing_check_kind",
-        builder.getI32IntegerAttr(static_cast<int32_t>(node.timingCheckKind)));
-    attrs.set("timing_check_arg_count",
-              builder.getI64IntegerAttr(arguments.size()));
-    SmallVector<int64_t> hasExpression;
-    SmallVector<int64_t> hasCondition;
-    SmallVector<int64_t> expressionChildren;
-    SmallVector<int64_t> conditionChildren;
-    SmallVector<Attribute> edges;
-    SmallVector<Attribute> descriptors;
-    SmallVector<int32_t> effectiveEdges;
-    SmallVector<int32_t> conditionPredicates;
-    SmallVector<int64_t> isTime;
-    hasExpression.reserve(arguments.size());
-    hasCondition.reserve(arguments.size());
-    expressionChildren.reserve(arguments.size());
-    conditionChildren.reserve(arguments.size());
-    edges.reserve(arguments.size());
-    descriptors.reserve(arguments.size());
-    effectiveEdges.reserve(arguments.size());
-    conditionPredicates.reserve(arguments.size());
-    isTime.reserve(arguments.size());
-    slang::TimeScale scale;
-    if (const slang::ast::Scope *scope = node.getParentScope())
-      scale = scope->getTimeScale().value_or(slang::TimeScale{});
-    uint64_t unitFs = getFemtoseconds(scale.base);
-    uint64_t precisionFs = getFemtoseconds(scale.precision);
-    slang::ast::EvalContext evalContext(node);
-    int64_t nextChild = 0;
-    const bool knownScale = unitFs != 0 && precisionFs != 0 &&
-                            unitFs >= precisionFs && unitFs % precisionFs == 0;
-    // Only the first four syntax slots can carry times. Keep each value
-    // independently, so a known SDF replacement can cover an unavailable
-    // authored value without discarding other slots.
-    using TimeFields = std::array<std::optional<int64_t>, 4>;
-    TimeFields selectedTimes{};
-    std::array<const slang::ast::Expression *, 4> timeExpressions{};
-    auto isTimeSlot = [&](size_t index) {
-      using Kind = slang::ast::SystemTimingCheckKind;
-      switch (node.timingCheckKind) {
-      case Kind::Setup:
-      case Kind::Hold:
-      case Kind::Recovery:
-      case Kind::Removal:
-      case Kind::Skew:
-      case Kind::TimeSkew:
-        return index == 2;
-      case Kind::SetupHold:
-      case Kind::RecRem:
-      case Kind::FullSkew:
-        return index == 2 || index == 3;
-      case Kind::Period:
-        return index == 1;
-      case Kind::Width:
-        return index == 1 || index == 2;
-      case Kind::NoChange:
-        return index == 2 || index == 3;
-      default:
-        return false;
-      }
-    };
-    auto roundLimit =
-        [&](const slang::ConstantValue &value) -> std::optional<int64_t> {
-      long double amount = 0;
-      if (value.isInteger()) {
-        const slang::SVInt &integer = value.integer();
-        if (integer.hasUnknown())
-          return std::nullopt;
-        std::optional<int64_t> converted = integer.as<int64_t>();
-        if (!converted)
-          return std::nullopt;
-        amount = static_cast<long double>(*converted);
-      } else if (value.isReal()) {
-        amount = static_cast<long double>(value.real());
-      } else if (value.isShortReal()) {
-        amount = static_cast<long double>(value.shortReal());
-      } else {
-        return std::nullopt;
-      }
-      // IEEE 1800-2017 3.14.1 rounds delay/time values to the declaring
-      // design element's time precision before simulation; freeze this
-      // Clause 31 limit in that precision here.
-      long double steps =
-          amount * static_cast<long double>(unitFs / precisionFs);
-      long double femtoseconds = std::round(steps) * precisionFs;
-      if (!std::isfinite(femtoseconds) ||
-          femtoseconds <
-              static_cast<long double>(std::numeric_limits<int64_t>::min()) ||
-          femtoseconds >= 0x1p63L)
-        return std::nullopt;
-      return static_cast<int64_t>(femtoseconds);
-    };
-    using CheckKind = slang::ast::SystemTimingCheckKind;
-    auto unwrapImplicitConversions = [](const slang::ast::Expression *expr) {
-      while (const auto *conversion =
-                 expr ? expr->as_if<slang::ast::ConversionExpression>()
-                      : nullptr) {
-        if (!conversion->isImplicit())
-          break;
-        expr = &conversion->operand();
-      }
-      return expr;
-    };
-    auto classifyCondition = [&](const slang::ast::Expression *condition) {
-      if (!condition)
-        return int32_t{-1};
-      const slang::ast::Expression *expression =
-          unwrapImplicitConversions(condition);
-      if (const auto *unary =
-              expression->as_if<slang::ast::UnaryExpression>()) {
-        // IEEE 1800-2017 31.7 applies this outer operator after reducing
-        // the conditioning expression to its LSB. Freeze the operator even
-        // when its operand needs a compiled observer later.
-        if (unary->op == slang::ast::UnaryOperator::BitwiseNot)
-          return int32_t{1}; // known zero
-        return int32_t{0};
-      }
-      const auto *binary = expression->as_if<slang::ast::BinaryExpression>();
-      if (!binary)
-        return int32_t{0};
-      slang::ConstantValue constant = binary->right().eval(evalContext);
-      if (!constant.isInteger() || constant.integer().hasUnknown())
-        return int32_t{0};
-      std::optional<uint64_t> value = constant.integer().as<uint64_t>();
-      if (!value || *value > 1)
-        return int32_t{0};
-      int32_t base = -1;
-      switch (binary->op) {
-      case slang::ast::BinaryOperator::Equality:
-        base = 2;
-        break;
-      case slang::ast::BinaryOperator::Inequality:
-        base = 4;
-        break;
-      case slang::ast::BinaryOperator::CaseEquality:
-        base = 6;
-        break;
-      case slang::ast::BinaryOperator::CaseInequality:
-        base = 8;
-        break;
-      default:
-        return int32_t{0};
-      }
-      return base + static_cast<int32_t>(*value);
-    };
-    for (auto [index, argument] : llvm::enumerate(arguments)) {
-      hasExpression.push_back(argument.expr != nullptr);
-      hasCondition.push_back(argument.condition != nullptr);
-      expressionChildren.push_back(argument.expr ? nextChild++ : -1);
-      conditionChildren.push_back(argument.condition ? nextChild++ : -1);
-      edges.push_back(slangir::EdgeKindAttr::get(builder.getContext(),
-                                                 convertEnum(argument.edge)));
-      SmallVector<Attribute> encoded;
-      encoded.reserve(argument.edgeDescriptors.size());
-      uint32_t descriptorMask = 0;
-      for (const auto &descriptor : argument.edgeDescriptors) {
-        encoded.push_back(builder.getStringAttr(
-            StringRef(descriptor.data(), descriptor.size())));
-        auto lowerDescriptor = [](char value) {
-          return value == 'X' || value == 'Z' ? value + ('a' - 'A') : value;
-        };
-        char from = lowerDescriptor(descriptor[0]);
-        char to = lowerDescriptor(descriptor[1]);
-        if (from == '0' && to == '1')
-          descriptorMask |= 1u << 0;
-        else if (from == '0' && (to == 'x' || to == 'z'))
-          descriptorMask |= 1u << 1;
-        else if (from == '1' && to == '0')
-          descriptorMask |= 1u << 2;
-        else if (from == '1' && (to == 'x' || to == 'z'))
-          descriptorMask |= 1u << 3;
-        else if ((from == 'x' || from == 'z') && to == '0')
-          descriptorMask |= 1u << 4;
-        else if ((from == 'x' || from == 'z') && to == '1')
-          descriptorMask |= 1u << 5;
-      }
-      descriptors.push_back(builder.getArrayAttr(encoded));
-      int32_t effectiveEdge = static_cast<int32_t>(convertEnum(argument.edge));
-      if (!argument.edgeDescriptors.empty()) {
-        // IEEE 1800-2017 31.5 treats Z as X in transition descriptors.
-        // Canonical sets keep their standard-edge spelling; proper subsets
-        // freeze their six classes into the existing clock-entry edge word.
-        effectiveEdge = descriptorMask == 0x23
-                            ? static_cast<int32_t>(slangir::EdgeKind::PosEdge)
-                        : descriptorMask == 0x1c
-                            ? static_cast<int32_t>(slangir::EdgeKind::NegEdge)
-                        : descriptorMask == 0x3f
-                            ? static_cast<int32_t>(slangir::EdgeKind::BothEdges)
-                            : static_cast<int32_t>(0x100 | descriptorMask);
-      }
-      effectiveEdges.push_back(effectiveEdge);
-      conditionPredicates.push_back(classifyCondition(argument.condition));
-      bool time = isTimeSlot(index);
-      isTime.push_back(time);
-      if (!time)
-        continue;
-      timeExpressions[index] = argument.expr;
-      bool omittedThreshold = node.timingCheckKind == CheckKind::Width &&
-                              index == 2 && !argument.expr &&
-                              (arguments.size() <= 3 || !arguments[3].expr);
-      if (omittedThreshold)
-        selectedTimes[index] = 0;
-      else if (argument.expr && knownScale)
-        selectedTimes[index] = roundLimit(argument.expr->eval(evalContext));
-    }
-
-    const unsigned active = minTypMaxPhase();
-    const auto *annotations = sdfAnnotations.getTimingCheckAnnotations(node);
-    ArrayRef<PathAnnotation> timingUpdates =
-        annotations ? ArrayRef(*annotations) : ArrayRef<PathAnnotation>();
-    bool activeLabel = false;
-    auto replay = [&](unsigned corner, TimeFields &times) {
-      auto labels = collectLabelDependencies(timeExpressions, corner);
-      if (corner == active)
-        activeLabel = !labels.updates.empty();
-      LabeledSpecparams values;
-      auto timing = timingUpdates.begin();
-      auto label = labels.updates.begin();
-      // Clause 32.5 orders constructs even when their kinds differ. A
-      // LABEL changes just the expressions that depend on it. An empty
-      // TIMINGCHECK field leaves the value established by earlier updates.
-      while (timing != timingUpdates.end() || label != labels.updates.end()) {
-        if (label != labels.updates.end() &&
-            (timing == timingUpdates.end() ||
-             label->annotation->precedes(*timing))) {
-          uint16_t affected =
-              applyOrderedLabel(*label++, labels, corner, values);
-          for (auto [slot, expression] : llvm::enumerate(timeExpressions))
-            if (affected & (1u << slot))
-              times[slot] = roundLimit(
-                  evaluateOrderedTiming(*expression, node, corner, values,
-                                        /*selfDetermined=*/true));
-        } else {
-          auto fields = timing++->fieldsForCorner(corner, active);
-          if (!fields)
-            return false; // A present field could not be rounded.
-          for (auto [slot, value] : llvm::enumerate(*fields))
-            if (value)
-              times[slot] = value;
-        }
-      }
-      return true;
-    };
-    auto completeTimes = [&](const TimeFields &times) {
-      for (size_t slot = 0; slot != std::min(arguments.size(), times.size());
-           ++slot)
-        if (isTime[slot] && !times[slot])
-          return false;
-      return true;
-    };
-    bool staticTimes = knownScale && replay(active, selectedTimes) &&
-                       completeTimes(selectedTimes);
-    if (!staticTimes && (annotations || activeLabel)) {
-      emitError(sourceLocation(node.location))
-          << "SDF annotation of a timing check requires constant effective "
-             "limits";
-      sawInvalidNode = true;
-    }
-    SmallVector<int64_t> timeFs(arguments.size(), 0);
-    for (size_t slot = 0; slot != std::min(timeFs.size(), selectedTimes.size());
-         ++slot)
-      timeFs[slot] = selectedTimes[slot].value_or(0);
-
-    if (collectVPIReflection) {
-      // Role-based conditions can change the executable event ABI below.
-      // VPI represents each authored &&& expression on its original term.
-      attrs.set("vpi_timing_check_conditions",
-                builder.getDenseI64ArrayAttr(conditionChildren));
-      attrs.set("vpi_timing_check_selected_phase",
-                builder.getI32IntegerAttr(active));
-      if (staticTimes) {
-        const LabeledSpecparams original;
-        SmallVector<int64_t, 7> corners{static_cast<int64_t>(active)};
-        bool exact = true;
-        for (unsigned corner = 0; corner != 3 && exact; ++corner) {
-          TimeFields values = selectedTimes;
-          if (corner != active) {
-            for (auto [slot, expression] : llvm::enumerate(timeExpressions))
-              if (expression)
-                values[slot] = roundLimit(
-                    evaluateOrderedTiming(*expression, node, corner, original,
-                                          /*selfDetermined=*/true));
-            exact = replay(corner, values) && completeTimes(values);
-            // A width threshold is an authored argument rather than a VPI
-            // limit. A negative threshold still invalidates this corner.
-            if (node.timingCheckKind == CheckKind::Width && values[2] &&
-                *values[2] < 0)
-              exact = false;
-          }
-          if (!exact)
-            break;
-          for (auto [slot, expression] : llvm::enumerate(timeExpressions))
-            if (expression &&
-                (node.timingCheckKind != CheckKind::Width || slot != 2))
-              corners.push_back(*values[slot]);
-        }
-        if (exact)
-          attrs.set("vpi_timing_check_limit_corners_fs",
-                    builder.getDenseI64ArrayAttr(corners));
-      }
-    }
-    // IEEE 1800-2023 31.9.2: slots 5 and 6 of $setuphold and $recrem are the
-    // timestamp and timecheck conditions, for the event that transitions first
-    // and second. `&&&` on the events has no defined combination with them.
-    bool combinedCheck =
-        node.timingCheckKind == slang::ast::SystemTimingCheckKind::SetupHold ||
-        node.timingCheckKind == slang::ast::SystemTimingCheckKind::RecRem;
-    bool roleConditionsRepresentable =
-        combinedCheck && timeFs.size() > 3 && !arguments[0].condition &&
-        !arguments[1].condition && (timeFs[2] >= 0 || timeFs[3] >= 0);
-    bool hasRoleConditions = false;
-    if (roleConditionsRepresentable)
-      for (size_t slot : {size_t{5}, size_t{6}})
-        hasRoleConditions |= slot < arguments.size() && arguments[slot].expr;
-    if (hasRoleConditions && timeFs[2] >= 0 && timeFs[3] >= 0) {
-      // Either event can come first, so lowering keeps both roles.
-      attrs.set("timing_check_role_conditions", builder.getUnitAttr());
-      for (size_t slot : {size_t{5}, size_t{6}}) {
-        if (slot >= arguments.size() || !arguments[slot].expr)
-          continue;
-        conditionChildren[slot] = expressionChildren[slot];
-        conditionPredicates[slot] = classifyCondition(arguments[slot].expr);
-      }
-    } else if (hasRoleConditions) {
-      // One negative limit fixes the order. The event whose limit is negative
-      // in Table 31-3 or 31-6 is only a timestamp event: the reference event
-      // for a negative setup or removal limit, the data event otherwise.
-      bool setupHold =
-          node.timingCheckKind == slang::ast::SystemTimingCheckKind::SetupHold;
-      bool dataSecond = setupHold ? timeFs[2] < 0 : timeFs[3] < 0;
-      for (size_t slot : {size_t{5}, size_t{6}}) {
-        if (slot >= arguments.size() || !arguments[slot].expr)
-          continue;
-        size_t event = ((slot == 6) == dataSecond) ? 1 : 0;
-        hasCondition[event] = 1;
-        conditionChildren[event] = expressionChildren[slot];
-        conditionPredicates[event] = classifyCondition(arguments[slot].expr);
-      }
-    }
-    // IEEE 1800-2017 31.2 gives every check an ordered formal argument
-    // ABI, including explicit optional holes, event-local conditions, and
-    // transition descriptors. Preserve dense aligned metadata so later
-    // lowering never reparses source text or builds a runtime check table.
-    attrs.set("timing_check_arg_has_expression",
-              builder.getDenseI64ArrayAttr(hasExpression));
-    attrs.set("timing_check_arg_has_condition",
-              builder.getDenseI64ArrayAttr(hasCondition));
-    attrs.set("timing_check_arg_expression_children",
-              builder.getDenseI64ArrayAttr(expressionChildren));
-    attrs.set("timing_check_arg_condition_children",
-              builder.getDenseI64ArrayAttr(conditionChildren));
-    attrs.set("timing_check_arg_edges", builder.getArrayAttr(edges));
-    attrs.set("timing_check_arg_edge_descriptors",
-              builder.getArrayAttr(descriptors));
-    attrs.set("timing_check_arg_effective_edges",
-              builder.getDenseI32ArrayAttr(effectiveEdges));
-    // IEEE 1800-2017 31.7 samples the conditioned expression at the timing
-    // event. Freeze only its small deterministic/nondeterministic predicate;
-    // the existing direct handle remains the publication-time operand.
-    if (llvm::any_of(conditionPredicates,
-                     [](int32_t predicate) { return predicate > 0; }))
-      attrs.set("timing_check_arg_condition_predicates",
-                builder.getDenseI32ArrayAttr(conditionPredicates));
-    attrs.set("timing_check_arg_is_time", builder.getDenseI64ArrayAttr(isTime));
-    if (staticTimes)
-      attrs.set("timing_check_arg_time_fs",
-                builder.getDenseI64ArrayAttr(timeFs));
-    attrs.set("time_unit_fs", builder.getI64IntegerAttr(unitFs));
-    attrs.set("time_precision_fs", builder.getI64IntegerAttr(precisionFs));
-
-    using Kind = slang::ast::SystemTimingCheckKind;
-    bool singleLimit = node.timingCheckKind == Kind::Setup ||
-                       node.timingCheckKind == Kind::Hold ||
-                       node.timingCheckKind == Kind::Recovery ||
-                       node.timingCheckKind == Kind::Removal;
-    bool combined = node.timingCheckKind == Kind::SetupHold ||
-                    node.timingCheckKind == Kind::RecRem;
-    bool skew = node.timingCheckKind == Kind::Skew;
-    bool timeSkew = node.timingCheckKind == Kind::TimeSkew;
-    bool fullSkew = node.timingCheckKind == Kind::FullSkew;
-    bool period = node.timingCheckKind == Kind::Period;
-    bool width = node.timingCheckKind == Kind::Width;
-    bool noChange = node.timingCheckKind == Kind::NoChange;
-    size_t requiredArguments = combined || fullSkew || noChange ? 4
-                               : period || width                ? 2
-                                                                : 3;
-    bool unsupportedCombinedOption = false;
-    if (combined) {
-      // IEEE 1800-2017 31.3.3/.6 assign slots 5--8 to negative-check
-      // conditions and delayed signals. Keep the positive, unconditioned
-      // actor pay-for-play: retain those forms semantically for the later
-      // Clause 31.9 tranche instead of silently ignoring them here.
-      for (size_t index = 5; index < arguments.size(); ++index) {
-        // IEEE 1800-2023 31.3.3/.6, 31.9.1: slots 7 and 8 name the delayed
-        // reference and data signals. Their executable form is decided in
-        // simulation preparation, once the delayed-signal delays are known.
-        if (index >= 7 && index <= 8 && arguments[index].expr &&
-            !arguments[index].condition) {
-          attrs.set("talos.delayed_signal_args", builder.getUnitAttr());
-          continue;
-        }
-        // IEEE 1800-2023 31.9.2: the timestamp and timecheck conditions were
-        // assigned to their events or roles above.
-        if (index >= 5 && index <= 6 && arguments[index].expr &&
-            !arguments[index].condition && roleConditionsRepresentable)
-          continue;
-        unsupportedCombinedOption |= arguments[index].expr != nullptr ||
-                                     arguments[index].condition != nullptr;
-      }
-    }
-    bool hasRequiredArguments = arguments.size() >= requiredArguments;
-    bool representableConditions = hasRequiredArguments;
-    bool representableEvents = hasRequiredArguments && effectiveEdges[0] >= 0 &&
-                               (period || width || effectiveEdges[1] >= 0);
-    bool customControlledEdge = hasRequiredArguments &&
-                                (effectiveEdges[0] & ~0x3f) == 0x100 &&
-                                (effectiveEdges[0] & 0x3f) != 0;
-    // IEEE 1800-2023 31.4.4: the $width data event is the reference signal
-    // with the opposite edge, which a descriptor set defines only when none
-    // of its transitions is also the opposite of another.
-    bool oppositeEdgeDefined = false;
-    if (width && customControlledEdge) {
-      uint32_t mask = effectiveEdges[0] & 0x3f;
-      uint32_t opposite = (mask & 0x3) << 2 | (mask & 0xc) >> 2 |
-                          (mask & 0x10) << 1 | (mask & 0x20) >> 1;
-      oppositeEdgeDefined = (mask & opposite) == 0;
-    }
-    bool controlledEdge =
-        hasRequiredArguments &&
-        (effectiveEdges[0] ==
-             static_cast<int32_t>(slangir::EdgeKind::PosEdge) ||
-         effectiveEdges[0] ==
-             static_cast<int32_t>(slangir::EdgeKind::NegEdge) ||
-         oppositeEdgeDefined ||
-         (period && (effectiveEdges[0] ==
-                         static_cast<int32_t>(slangir::EdgeKind::BothEdges) ||
-                     customControlledEdge)));
-    bool nonnegativeTimes =
-        llvm::all_of(llvm::zip_equal(timeFs, isTime), [](auto valueAndTime) {
-          auto [value, time] = valueAndTime;
-          return !time || value >= 0;
-        });
-    bool negativeCombined =
-        combined && timeFs.size() > 3 && (timeFs[2] < 0 || timeFs[3] < 0);
-    __int128 combinedWindow =
-        negativeCombined ? static_cast<__int128>(timeFs[2]) + timeFs[3] : 0;
-    bool validNegativeWindow =
-        negativeCombined && combinedWindow > static_cast<__int128>(precisionFs);
-    if (negativeCombined)
-      attrs.set("talos.negative_timing_check", builder.getUnitAttr());
-    if (negativeCombined && !validNegativeWindow)
-      attrs.set("talos.invalid_negative_timing_window", builder.getUnitAttr());
-    auto freezeFlag = [&](size_t index) -> std::optional<bool> {
-      if (index >= arguments.size() || !arguments[index].expr)
-        return false;
-      slang::ConstantValue value = arguments[index].expr->eval(evalContext);
-      if (!value)
-        return std::nullopt;
-      if (value.isInteger()) {
-        if (value.integer().hasUnknown())
-          return std::nullopt;
-      } else if (!value.isReal() && !value.isShortReal()) {
-        return std::nullopt;
-      }
-      return value.isTrue();
-    };
-    std::optional<bool> eventBased;
-    std::optional<bool> remainActive;
-    if (timeSkew || fullSkew) {
-      eventBased = freezeFlag(fullSkew ? 5 : 4);
-      remainActive = freezeFlag(fullSkew ? 6 : 5);
-    }
-    // IEEE 1800-2017 31.4.1, 31.4.4, and 31.4.5 make these
-    // clock/control checks static event-distance comparisons. Canonical
-    // $skew events reuse every existing standard-edge subscription;
-    // $period requires a controlled edge, while $width additionally needs
-    // a unique posedge/negedge inverse for its implicit timecheck event.
-    bool noChangeReference =
-        !noChange || (arguments[0].edgeDescriptors.empty() && controlledEdge);
-    // IEEE 1800-2017 31.4.6 uniquely permits signed start/end offsets and
-    // requires the reference to name only posedge or negedge, without an
-    // edge-control descriptor. Its data event retains the ordinary direct
-    // canonical edge/change forms and Clause 31.7 condition sampling.
-    if ((singleLimit || combined || skew || timeSkew || fullSkew || period ||
-         width || noChange) &&
-        staticTimes && (noChange || nonnegativeTimes || validNegativeWindow) &&
-        hasRequiredArguments && arguments[0].expr &&
-        ((period || width) || arguments[1].expr) && representableConditions &&
-        representableEvents && noChangeReference &&
-        (!(period || width) || controlledEdge) &&
-        (!width || effectiveEdges[0] !=
-                       static_cast<int32_t>(slangir::EdgeKind::BothEdges)) &&
-        (!(timeSkew || fullSkew) || (eventBased && remainActive)) &&
-        !unsupportedCombinedOption) {
-      attrs.set(sim::metadata::BasicTimingCheck::getNameStr(),
-                builder.getUnitAttr());
-      if (timeSkew || fullSkew) {
-        // IEEE 1800-2017 31.4.2/.3 default to timer mode when the optional
-        // event_based_flag is absent or zero. Freeze both mode flags here:
-        // lowering must never select timer/event behavior at run time.
-        attrs.set("timing_check_event_based", builder.getBoolAttr(*eventBased));
-        attrs.set("timing_check_remain_active",
-                  builder.getBoolAttr(*remainActive));
-      }
-    }
+    addSystemTimingCheckAttributes(node, attrs);
   }
 
   if constexpr (std::same_as<T, slang::ast::PulseStyleSymbol>) {
-    attrs.set(
-        "pulse_style_kind",
-        builder.getI32IntegerAttr(static_cast<int32_t>(node.pulseStyleKind)));
-    SmallVector<Attribute> terminals;
-    slang::ast::EvalContext evalContext(node);
-    for (const slang::ast::Expression *expression : node.getTerminals()) {
-      if (!expression || !expression->type)
-        continue;
-      const slang::ast::Symbol *symbol = expression->getSymbolReference();
-      const auto *value =
-          symbol ? symbol->template as_if<slang::ast::ValueSymbol>() : nullptr;
-      if (!value || !value->getType().hasFixedRange())
-        continue;
-      uint64_t rootWidth = value->getType().getBitWidth();
-      uint64_t width = expression->type->getBitWidth();
-      uint64_t low = 0;
-      if (rootWidth == 0 || width == 0 || width > rootWidth)
-        continue;
-      if (expression->kind == slang::ast::ExpressionKind::ElementSelect ||
-          expression->kind == slang::ast::ExpressionKind::RangeSelect) {
-        std::optional<slang::ConstantRange> selected =
-            expression->evalSelector(evalContext, /*enforceBounds=*/false);
-        if (!selected || selected->left < 0 || selected->right < 0 ||
-            selected->fullWidth() != width)
-          continue;
-        low = static_cast<uint64_t>(selected->lower());
-        if (low > rootWidth || width > rootWidth - low)
-          continue;
-      } else if (width != rootWidth) {
-        continue;
-      }
-      terminals.push_back(builder.getDictionaryAttr({
-          builder.getNamedAttr("path",
-                               builder.getStringAttr(getSymbolPath(*symbol))),
-          builder.getNamedAttr("root_width",
-                               builder.getI64IntegerAttr(rootWidth)),
-          builder.getNamedAttr("low", builder.getI64IntegerAttr(low)),
-          builder.getNamedAttr("width", builder.getI64IntegerAttr(width)),
-      }));
-    }
-    attrs.set("pulse_style_terminal_count",
-              builder.getI64IntegerAttr(node.getTerminals().size()));
-    if (terminals.size() == node.getTerminals().size())
-      attrs.set("pulse_style_terminals", builder.getArrayAttr(terminals));
+    addPulseStyleAttributes(node, attrs);
   }
 
   if constexpr (std::same_as<T, slang::ast::SpecparamSymbol>)
@@ -1511,68 +1751,7 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
   }
 
   if constexpr (std::same_as<T, slang::ast::InstanceBodySymbol>) {
-    slang::TimeScale scale = node.getTimeScale().value_or(slang::TimeScale{});
-    attrs.set("time_unit_fs",
-              builder.getI64IntegerAttr(getFemtoseconds(scale.base)));
-    attrs.set("time_precision_fs",
-              builder.getI64IntegerAttr(getFemtoseconds(scale.precision)));
-    if (node.parentInstance && node.parentInstance->isInterface())
-      attrs.set("virtual_interface_identity",
-                typeConverter.getVirtualInterfaceIdentity(
-                    node, *node.parentInstance));
-    if (node.parentInstance) {
-      const slang::ast::DefinitionSymbol &definition = node.getDefinition();
-      attrs.set(sim::metadata::VpiDefinitionName::getNameStr(),
-                builder.getStringAttr(definition.name));
-      attrs.set(sim::metadata::VpiTop::getNameStr(),
-                builder.getBoolAttr(node.parentInstance->isTopLevel()));
-      attrs.set(sim::metadata::VpiAutomatic::getNameStr(),
-                builder.getBoolAttr(definition.defaultLifetime ==
-                                    slang::ast::VariableLifetime::Automatic));
-      attrs.set(sim::metadata::VpiCellInstance::getNameStr(),
-                builder.getBoolAttr(definition.cellDefine));
-      if (const slang::syntax::SyntaxNode *declaration =
-              definition.getSyntax()) {
-        auto directives = optionalDirectives.find(declaration);
-        if (directives != optionalDirectives.end()) {
-          const OptionalDirectiveState &state = directives->second;
-          // The runtime reports vpiDelayModeNone without a record (E.4 to
-          // E.7).
-          if (state.delayMode != 1)
-            attrs.set(sim::metadata::VpiDefDelayMode::getNameStr(),
-                      builder.getI32IntegerAttr(state.delayMode));
-          if (state.decayTime)
-            attrs.set(sim::metadata::DefaultDecayTime::getNameStr(),
-                      builder.getF64FloatAttr(*state.decayTime));
-          if (state.triregStrength)
-            attrs.set(sim::metadata::DefaultTriregStrength::getNameStr(),
-                      builder.getI32IntegerAttr(*state.triregStrength));
-        }
-      }
-      using VPIKind = reflection::VPIObjectKind;
-      VPIKind scopeKind = VPIKind::Module;
-      switch (node.parentInstance->getDefinition().definitionKind) {
-      case slang::ast::DefinitionKind::Module:
-        scopeKind = VPIKind::Module;
-        break;
-      case slang::ast::DefinitionKind::Interface:
-        scopeKind = VPIKind::Interface;
-        break;
-      case slang::ast::DefinitionKind::Program:
-        scopeKind = VPIKind::Program;
-        break;
-      }
-      attrs.set("vpi_scope_kind",
-                builder.getI32IntegerAttr(static_cast<uint16_t>(scopeKind)));
-      bool isScopeMember = false;
-      if (const slang::ast::Scope *parent =
-              node.parentInstance->getParentScope())
-        for (const slang::ast::Symbol &member : parent->members())
-          isScopeMember |= &member == node.parentInstance;
-      if (!isScopeMember)
-        attrs.set("is_virtual_interface_type_instance",
-                  builder.getBoolAttr(true));
-    }
+    addInstanceBodyAttributes(node, attrs);
   }
 
   if constexpr (std::same_as<T, slang::ast::PackageSymbol> ||
@@ -1881,46 +2060,7 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
   }
 
   if constexpr (std::same_as<T, slang::ast::ParameterSymbol>) {
-    // IEEE 1800-2023 37.28 distinguishes a directly declared packed range
-    // from the resolved range of a built-in or typedef type. Inspect only
-    // dimensions written on this declaration; resolved dimensions would
-    // incorrectly make `parameter int p` and typedef-provided ranges look
-    // explicit.
-    const slang::syntax::DataTypeSyntax *typeSyntax =
-        node.getDeclaredType()->getTypeSyntax();
-    bool hasExplicitRange = false;
-    if (typeSyntax) {
-      if (slang::syntax::IntegerTypeSyntax::isKind(typeSyntax->kind))
-        hasExplicitRange = !typeSyntax->as<slang::syntax::IntegerTypeSyntax>()
-                                .dimensions.empty();
-      else if (typeSyntax->kind == slang::syntax::SyntaxKind::StructType ||
-               typeSyntax->kind == slang::syntax::SyntaxKind::UnionType)
-        hasExplicitRange =
-            !typeSyntax->as<slang::syntax::StructUnionTypeSyntax>()
-                 .dimensions.empty();
-      else if (typeSyntax->kind == slang::syntax::SyntaxKind::EnumType)
-        hasExplicitRange =
-            !typeSyntax->as<slang::syntax::EnumTypeSyntax>().dimensions.empty();
-      else if (typeSyntax->kind == slang::syntax::SyntaxKind::ImplicitType)
-        hasExplicitRange = !typeSyntax->as<slang::syntax::ImplicitTypeSyntax>()
-                                .dimensions.empty();
-      else if (typeSyntax->kind == slang::syntax::SyntaxKind::NamedType) {
-        // Slang represents dimensions written after a named type as
-        // selectors on the terminal name (`T [7:0]` and `pkg::T [7:0]`).
-        // They are declaration-local even though the element type is an
-        // alias, so retain the outer range provenance.
-        const slang::syntax::NameSyntax *name =
-            typeSyntax->as<slang::syntax::NamedTypeSyntax>().name;
-        while (name->kind == slang::syntax::SyntaxKind::ScopedName)
-          name = name->as<slang::syntax::ScopedNameSyntax>().right;
-        if (name->kind == slang::syntax::SyntaxKind::IdentifierSelectName)
-          hasExplicitRange =
-              !name->as<slang::syntax::IdentifierSelectNameSyntax>()
-                   .selectors.empty();
-      }
-    }
-    if (hasExplicitRange)
-      SET_OP_ATTR(HasExplicitRange, builder.getUnitAttr());
+    addParameterAttributes(node, attrs, operationName);
   }
 
   if constexpr (std::same_as<T, slang::ast::IntegerLiteral> ||
@@ -2045,126 +2185,7 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
       addStaticClockingEvent(
           attrs, node.symbol->template as<slang::ast::ClockingBlockSymbol>());
   } else if constexpr (std::same_as<T, slang::ast::MemberAccessExpression>) {
-    setReferencedSymbol<Op>(attrs, node.member);
-    attrs.set("member_name", builder.getStringAttr(node.member.name));
-    if (node.member.kind == slang::ast::SymbolKind::ModportPort) {
-      const auto &port =
-          node.member.template as<slang::ast::ModportPortSymbol>();
-      attrs.set("virtual_interface_access_direction",
-                slangir::ArgumentDirectionAttr::get(
-                    builder.getContext(), convertEnum(port.direction)));
-      if (const slang::ast::Scope *scope = port.getParentScope())
-        attrs.set("virtual_interface_modport",
-                  builder.getStringAttr(scope->asSymbol().name));
-    } else if (node.member.kind == slang::ast::SymbolKind::ClockVar) {
-      const auto &clockVar =
-          node.member.template as<slang::ast::ClockVarSymbol>();
-      if (const slang::ast::Expression *source = clockVar.getInitializer()) {
-        const slang::ast::Symbol *sourceSymbol = nullptr;
-        if (auto *named = source->as_if<slang::ast::NamedValueExpression>())
-          sourceSymbol = &named->symbol;
-        else if (auto *hierarchical =
-                     source->as_if<slang::ast::HierarchicalValueExpression>())
-          sourceSymbol = &hierarchical->symbol;
-        if (sourceSymbol)
-          attrs.set("virtual_interface_clocking_signal_member",
-                    builder.getStringAttr(sourceSymbol->name));
-        else if (clockVar.direction != slang::ast::ArgumentDirection::Out)
-          attrs.set("virtual_interface_clocking_source_expression",
-                    builder.getUnitAttr());
-      }
-      attrs.set("virtual_interface_access_direction",
-                slangir::ArgumentDirectionAttr::get(
-                    builder.getContext(), convertEnum(clockVar.direction)));
-      attrs.set("virtual_interface_clocking", builder.getUnitAttr());
-      const slang::ast::Type &receiverType =
-          unwrapTypeAliases(node.value().type->getCanonicalType());
-      if (receiverType.kind == slang::ast::SymbolKind::VirtualInterfaceType) {
-        const auto &virtualType =
-            receiverType.as<slang::ast::VirtualInterfaceType>();
-        if (virtualType.modport)
-          attrs.set("virtual_interface_modport",
-                    builder.getStringAttr(virtualType.modport->name));
-      }
-      if (const slang::ast::Scope *scope = clockVar.getParentScope()) {
-        attrs.set("virtual_interface_clocking_block",
-                  builder.getStringAttr(scope->asSymbol().name));
-        const auto &clocking =
-            scope->asSymbol().as<slang::ast::ClockingBlockSymbol>();
-        addVirtualClockingEventDescriptor(attrs, clocking);
-
-        slang::TimeScale scale =
-            scope->getTimeScale().value_or(slang::TimeScale{});
-        attrs.set("virtual_interface_clock_time_unit_fs",
-                  builder.getI64IntegerAttr(getFemtoseconds(scale.base)));
-        attrs.set("virtual_interface_clock_time_precision_fs",
-                  builder.getI64IntegerAttr(getFemtoseconds(scale.precision)));
-      }
-      auto addSkew = [&](StringRef prefix, const slang::ast::ClockingSkew &skew,
-                         bool defaultOneStep) {
-        attrs.set((prefix + "_edge").str(),
-                  slangir::EdgeKindAttr::get(builder.getContext(),
-                                             convertEnum(skew.edge)));
-        if (!skew.delay) {
-          if (!skew.hasValue() && defaultOneStep)
-            attrs.set((prefix + "_one_step").str(), builder.getUnitAttr());
-          else if (!skew.hasValue())
-            attrs.set((prefix + "_delay").str(), builder.getStringAttr("0"));
-          else
-            attrs.set((prefix + "_edge_only").str(), builder.getUnitAttr());
-          return;
-        }
-        if (skew.delay->kind == slang::ast::TimingControlKind::OneStepDelay) {
-          attrs.set((prefix + "_one_step").str(), builder.getUnitAttr());
-          return;
-        }
-        if (const auto *delay = skew.delay->as_if<slang::ast::DelayControl>()) {
-          slang::ast::EvalContext evalContext(clockVar);
-          slang::ConstantValue value = delay->expr.eval(evalContext);
-          if (value) {
-            attrs.set((prefix + "_delay").str(),
-                      builder.getStringAttr(formatConstant(value)));
-            attrs.set(
-                (prefix + "_delay_is_real").str(),
-                builder.getBoolAttr(value.isReal() || value.isShortReal()));
-          }
-        }
-      };
-      const auto &clocking =
-          clockVar.getParentScope()
-              ->asSymbol()
-              .template as<slang::ast::ClockingBlockSymbol>();
-      slang::ast::ClockingSkew inputSkew = clockVar.inputSkew.hasValue()
-                                               ? clockVar.inputSkew
-                                               : clocking.getDefaultInputSkew();
-      slang::ast::ClockingSkew outputSkew =
-          clockVar.outputSkew.hasValue() ? clockVar.outputSkew
-                                         : clocking.getDefaultOutputSkew();
-      addSkew("virtual_interface_clock_input_skew", inputSkew,
-              /*defaultOneStep=*/true);
-      addSkew("virtual_interface_clock_output_skew", outputSkew,
-              /*defaultOneStep=*/false);
-    } else if (node.member.kind == slang::ast::SymbolKind::ClockingBlock) {
-      const auto &clocking =
-          node.member.template as<slang::ast::ClockingBlockSymbol>();
-      attrs.set("virtual_interface_clocking_block_event",
-                builder.getUnitAttr());
-      const slang::ast::Type &receiverType =
-          unwrapTypeAliases(node.value().type->getCanonicalType());
-      if (receiverType.kind == slang::ast::SymbolKind::VirtualInterfaceType) {
-        const auto &virtualType =
-            receiverType.as<slang::ast::VirtualInterfaceType>();
-        if (virtualType.modport)
-          attrs.set("virtual_interface_modport",
-                    builder.getStringAttr(virtualType.modport->name));
-      }
-      addVirtualClockingEventDescriptor(attrs, clocking);
-    }
-    if (node.member.kind == slang::ast::SymbolKind::Field) {
-      const auto &field = node.member.template as<slang::ast::FieldSymbol>();
-      attrs.set("field_ordinal", builder.getI64IntegerAttr(field.fieldIndex));
-      attrs.set("packed_offset", builder.getI64IntegerAttr(field.bitOffset));
-    }
+    addMemberAccessAttributes(node, attrs);
   } else if constexpr (std::same_as<T, slang::ast::TaggedPattern>) {
     setReferencedSymbol<Op>(attrs, node.member);
     const auto &field = node.member.template as<slang::ast::FieldSymbol>();
@@ -2179,359 +2200,7 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
   } else if constexpr (std::same_as<T, slang::ast::VariableDeclStatement>) {
     setReferencedSymbol<Op>(attrs, node.symbol);
   } else if constexpr (std::same_as<T, slang::ast::CallExpression>) {
-    SET_OP_ATTR(CalleeName, builder.getStringAttr(node.getSubroutineName()));
-    SET_OP_ATTR(IsSystemCall, builder.getBoolAttr(node.isSystemCall()));
-    if (const auto *system =
-            std::get_if<slang::ast::CallExpression::SystemCallInfo>(
-                &node.subroutine)) {
-      const auto *bound = system->subroutine.get();
-      if (userSystemTasks.contains(bound))
-        SET_OP_ATTR(IsUserSystemTask, builder.getUnitAttr());
-      auto [entry, inserted] = builtinMethodCache.try_emplace(bound, false);
-      if (inserted) {
-        // Slang represents builtin methods as system calls and places the
-        // receiver in arguments(), not thisClass(). Compare the bound object
-        // with the method registry, including special symbol-based methods
-        // and implicit class randomize, rather than inferring from spelling.
-        for (auto kind : slang::ast::SymbolKind_traits::values)
-          if (compilation.getSystemMethod(kind, node.getSubroutineName()) ==
-              bound) {
-            entry->second = true;
-            break;
-          }
-      }
-      if (entry->second)
-        SET_OP_ATTR(IsBuiltinMethod, builder.getUnitAttr());
-    }
-    SET_OP_ATTR(SubroutineKind, slangir::SubroutineKindAttr::get(
-                                    builder.getContext(),
-                                    convertEnum(node.getSubroutineKind())));
-    SET_OP_ATTR(ArgumentCount,
-                builder.getI64IntegerAttr(node.arguments().size()));
-    SET_OP_ATTR(HasThisClass, builder.getBoolAttr(node.thisClass() != nullptr));
-    // Inside a class method, randomize() without a receiver binds to the
-    // class's randomize method rather than std::randomize (IEEE 1800-2023
-    // 18.6.1), and slang omits the implicit `this` from its arguments.
-    if (const auto *system =
-            std::get_if<slang::ast::CallExpression::SystemCallInfo>(
-                &node.subroutine);
-        system && node.arguments().empty() &&
-        system->subroutine.get() ==
-            compilation.getSystemMethod(slang::ast::SymbolKind::ClassType,
-                                        "randomize"))
-      attrs.set("talos.implicit_this_randomize", builder.getUnitAttr());
-    if (const auto *runtimeSDF = sdfAnnotations.getRuntimeCall(node))
-      SET_OP_ATTR(
-          SdfRuntime,
-          builder.getDictionaryAttr({
-              builder.getNamedAttr("scope", builder.getStringAttr(getSymbolPath(
-                                                *runtimeSDF->scope))),
-              builder.getNamedAttr(
-                  "corner", builder.getI64IntegerAttr(runtimeSDF->corner)),
-              builder.getNamedAttr(
-                  "source_corner",
-                  builder.getI64IntegerAttr(runtimeSDF->sourceCorner)),
-              builder.getNamedAttr("factor",
-                                   builder.getStringAttr(runtimeSDF->factor)),
-              builder.getNamedAttr(
-                  "log", builder.getStringAttr(
-                             runtimeSDF->logPath.value_or(std::string()))),
-          }));
-    if (sdfAnnotations.isAppliedCall(node))
-      attrs.set("talos.sdf_compile_time_applied", builder.getUnitAttr());
-    if (const auto *log = sdfAnnotations.getLog(node))
-      SET_OP_ATTR(
-          SdfLog,
-          builder.getDictionaryAttr(
-              {builder.getNamedAttr("path", builder.getStringAttr(log->path)),
-               builder.getNamedAttr("entries",
-                                    builder.getStringAttr(log->entries))}));
-    bool isSuperClass = false;
-    slang::SourceRange callRange = getSourceRange(node);
-    if (callRange.start().valid() && callRange.end().valid() &&
-        callRange.start().buffer() == callRange.end().buffer()) {
-      std::string_view source =
-          sourceManager.getSourceText(callRange.start().buffer());
-      size_t begin = callRange.start().offset();
-      size_t end = callRange.end().offset();
-      if (begin <= end && end < source.size()) {
-        std::string_view spelling = source.substr(begin, end - begin + 1);
-        while (!spelling.empty() &&
-               std::isspace(static_cast<unsigned char>(spelling.front())))
-          spelling.remove_prefix(1);
-        isSuperClass =
-            spelling.size() >= 6 && spelling.substr(0, 6) == "super.";
-      }
-    }
-    SET_OP_ATTR(IsSuperClass, builder.getBoolAttr(isSuperClass));
-    SET_OP_ATTR(HasOutputArguments, builder.getBoolAttr(node.hasOutputArgs()));
-    SET_OP_ATTR(HasIteratorExpression, builder.getBoolAttr(false));
-    SET_OP_ATTR(HasInlineConstraints, builder.getBoolAttr(false));
-    SET_OP_ATTR(ConstraintRestrictions, builder.getArrayAttr({}));
-    bool isArrayQuery =
-        node.isSystemCall() &&
-        llvm::StringSwitch<bool>(node.getSubroutineName())
-            .Cases({"$dimensions", "$unpacked_dimensions", "$left", "$right",
-                    "$low", "$high", "$increment", "$size"},
-                   true)
-            .Default(false);
-    if (isArrayQuery && !node.arguments().empty() && node.arguments().front())
-      if (ArrayAttr dimensions =
-              getArrayQueryDimensions(*node.arguments().front()->type))
-        attrs.set(arrayQueryDimensionsAttrName, dimensions);
-    if (const slang::ast::ClockingBlockSymbol *clocking =
-            getGlobalClocking(node))
-      addStaticClockingEvent(attrs, *clocking);
-    SmallVector<int64_t> defaultedArguments;
-    defaultedArguments.reserve(node.arguments().size());
-    const slang::ast::SubroutineSymbol *calledSubroutine = nullptr;
-    if (const auto *subroutine =
-            std::get_if<const slang::ast::SubroutineSymbol *>(&node.subroutine))
-      calledSubroutine = *subroutine;
-    if (node.thisClass()) {
-      const slang::ast::Type &receiverType = *node.thisClass()->type;
-      if (receiverType.isVirtualInterface()) {
-        const auto &virtualType =
-            receiverType.as<slang::ast::VirtualInterfaceType>();
-        if (virtualType.modport) {
-          attrs.set("virtual_interface_call_modport",
-                    builder.getStringAttr(virtualType.modport->name));
-          for (const auto &prototype :
-               virtualType.modport
-                   ->membersOfType<slang::ast::MethodPrototypeSymbol>()) {
-            if (prototype.name != node.getSubroutineName())
-              continue;
-            if (prototype.flags.has(slang::ast::MethodFlags::ModportImport))
-              attrs.set("virtual_interface_call_import", builder.getUnitAttr());
-            if (prototype.flags.has(slang::ast::MethodFlags::ModportExport))
-              attrs.set("virtual_interface_call_export", builder.getUnitAttr());
-          }
-        }
-      }
-    }
-    auto formalArguments =
-        calledSubroutine
-            ? calledSubroutine->getArguments()
-            : std::span<const slang::ast::FormalArgumentSymbol *const>();
-    for (auto [index, argument] : llvm::enumerate(node.arguments())) {
-      bool isDefaulted =
-          (index < formalArguments.size() &&
-           formalArguments[index]->getDefaultValue() == argument) ||
-          modportDefaultArguments.contains(argument);
-      defaultedArguments.push_back(isDefaulted);
-    }
-    SET_OP_ATTR(DefaultedArguments,
-                builder.getDenseI64ArrayAttr(defaultedArguments));
-    if (node.isSystemCall() && node.getSubroutineName() == "$typename" &&
-        node.arguments().size() == 1) {
-      slang::ast::TypePrinter printer;
-      printer.append(*node.arguments().front()->type);
-      SET_OP_ATTR(TypenameSpelling, builder.getStringAttr(printer.toString()));
-    }
-    bool enumMethod =
-        node.isSystemCall() &&
-        llvm::StringSwitch<bool>(node.getSubroutineName())
-            .Cases({"first", "last", "next", "prev", "num", "name"}, true)
-            .Default(false);
-    if (enumMethod && !node.arguments().empty()) {
-      const slang::ast::Type &receiverType =
-          node.arguments().front()->type->getCanonicalType();
-      if (receiverType.isEnum()) {
-        SmallVector<Attribute> values;
-        SmallVector<Attribute> names;
-        for (const slang::ast::EnumValueSymbol &value :
-             receiverType.as<slang::ast::EnumType>()
-                 .membersOfType<slang::ast::EnumValueSymbol>()) {
-          values.push_back(builder.getStringAttr(
-              formatDataConstant(value.getValue(), twoState)));
-          names.push_back(builder.getStringAttr(value.name));
-        }
-        SET_OP_ATTR(EnumMethodValues, builder.getArrayAttr(values));
-        SET_OP_ATTR(EnumMethodNames, builder.getArrayAttr(names));
-      }
-    }
-    if (node.isSystemCall() && node.getSubroutineName() == "$cast" &&
-        node.arguments().size() == 2) {
-      const slang::ast::Type &destinationType =
-          node.arguments().front()->type->getCanonicalType();
-      const slang::ast::Type &sourceType =
-          node.arguments()[1]->type->getCanonicalType();
-      slangir::DynamicCastKind kind;
-      if (!destinationType.isClass()) {
-        if (destinationType.isEnum() && sourceType.isIntegral())
-          kind = slangir::DynamicCastKind::EnumMembership;
-        else if ((destinationType.isSingular() && sourceType.isSingular()
-                      ? destinationType.isCastCompatible(sourceType)
-                      : destinationType.isAssignmentCompatible(sourceType)))
-          kind = slangir::DynamicCastKind::AlwaysSuccess;
-        else
-          kind = slangir::DynamicCastKind::AlwaysFail;
-      } else if (destinationType.isAssignmentCompatible(sourceType)) {
-        kind = slangir::DynamicCastKind::AlwaysSuccess;
-      } else if (!sourceType.isClass()) {
-        kind = slangir::DynamicCastKind::AlwaysFail;
-      } else {
-        // IEEE 1800-2023 8.16, 8.26.5: a downcast, or a cast to or from an
-        // interface class, succeeds when the referenced object's class is
-        // valid for the destination. Otherwise no object can satisfy both
-        // types: classes unrelated by inheritance share no objects, and a
-        // final class has no subclass that could add an interface.
-        const auto &source = sourceType.as<slang::ast::ClassType>();
-        const auto &destination = destinationType.as<slang::ast::ClassType>();
-        bool interfaceCast = (source.isInterface || destination.isInterface) &&
-                             !source.isFinal && !destination.isFinal;
-        kind =
-            sourceType.isAssignmentCompatible(destinationType) || interfaceCast
-                ? slangir::DynamicCastKind::ClassRuntime
-                : slangir::DynamicCastKind::AlwaysFail;
-      }
-      SET_OP_ATTR(DynamicCastKind, slangir::DynamicCastKindAttr::get(
-                                       builder.getContext(), kind));
-      if (kind == slangir::DynamicCastKind::EnumMembership) {
-        SmallVector<Attribute> values;
-        for (const slang::ast::EnumValueSymbol &value :
-             destinationType.as<slang::ast::EnumType>()
-                 .membersOfType<slang::ast::EnumValueSymbol>())
-          values.push_back(builder.getStringAttr(
-              formatDataConstant(value.getValue(), twoState)));
-        SET_OP_ATTR(DynamicCastEnumValues, builder.getArrayAttr(values));
-      }
-    }
-    // IEEE 1800-2017 13.4.1: `void'(some_function())` uses a call as a
-    // statement and discards its return value, so the call keeps its
-    // function semantics. slang drops the void conversion, leaving the
-    // syntax as the only record of the spelling, and 6.24.2 makes the
-    // difference observable: only the task form of $cast reports a failed
-    // cast as a run-time error.
-    if (node.syntax && node.syntax->parent &&
-        node.syntax->parent->kind ==
-            slang::syntax::SyntaxKind::VoidCastedCallStatement)
-      SET_OP_ATTR(IsVoidCasted, builder.getUnitAttr());
-    if (node.isSystemCall() && node.getSubroutineName() == "$list")
-      attrs.set("list_source", listSource(node));
-    if (node.isSystemCall() && node.getSubroutineName() == "$showscopes")
-      attrs.set("list_source", showScopesSource());
-    if (node.isSystemCall() &&
-        (node.getSubroutineName() == "$readmemb" ||
-         node.getSubroutineName() == "$readmemh" ||
-         node.getSubroutineName() == "$sreadmemb" ||
-         node.getSubroutineName() == "$sreadmemh") &&
-        node.arguments().size() >= 2) {
-      auto enumValues = [&](const slang::ast::Type &type) {
-        SmallVector<Attribute> values;
-        for (const slang::ast::EnumValueSymbol &value :
-             type.getCanonicalType()
-                 .as<slang::ast::EnumType>()
-                 .membersOfType<slang::ast::EnumValueSymbol>())
-          values.push_back(builder.getStringAttr(
-              formatDataConstant(value.getValue(), twoState)));
-        return builder.getArrayAttr(values);
-      };
-      // IEEE 1800-2023 D.14: $sreadmem* name the memory first.
-      const slang::ast::Type *memory =
-          &node.arguments()[node.getSubroutineName().starts_with("$s") ? 0 : 1]
-               ->type->getCanonicalType();
-      while (memory->isUnpackedArray()) {
-        if (memory->isAssociativeArray()) {
-          const slang::ast::Type *index = memory->getAssociativeIndexType();
-          if (index && index->getCanonicalType().isEnum())
-            SET_OP_ATTR(ReadmemEnumKeyValues,
-                        enumValues(index->getCanonicalType()));
-        }
-        memory = memory->getArrayElementType();
-      }
-      if (memory->getCanonicalType().isEnum())
-        SET_OP_ATTR(ReadmemEnumElementValues,
-                    enumValues(memory->getCanonicalType()));
-    }
-    if (const auto *subroutine =
-            std::get_if<const slang::ast::SubroutineSymbol *>(&node.subroutine);
-        subroutine && *subroutine)
-      setReferencedSymbol<Op>(attrs, **subroutine);
-    if (const auto *system =
-            std::get_if<slang::ast::CallExpression::SystemCallInfo>(
-                &node.subroutine)) {
-      const slang::ast::Symbol &scope = system->scope->asSymbol();
-      setSymbolReference(attrs, scope,
-                         Op::getSystemScopeSymbolAttrName(operationName),
-                         Op::getSystemScopePathAttrName(operationName),
-                         Op::getSystemScopeDisplayPathAttrName(operationName));
-      StringRef systemName = node.getSubroutineName();
-      if (systemName == "$printtimescale" || systemName == "$timeunit" ||
-          systemName == "$timeprecision") {
-        if (std::optional<slang::TimeScale> scale =
-                system->scope->getTimeScale()) {
-          attrs.set("system_scope_time_unit_fs",
-                    builder.getI64IntegerAttr(getFemtoseconds(scale->base)));
-          attrs.set(
-              "system_scope_time_precision_fs",
-              builder.getI64IntegerAttr(getFemtoseconds(scale->precision)));
-        }
-        // IEEE 1800-2023 20.4.1, 20.4.2: an explicit $unit names the
-        // compilation unit, which elaborates to no instance scope.
-        if (!node.arguments().empty())
-          if (const auto *target =
-                  node.arguments()[0]
-                      ->template as_if<slang::ast::ArbitrarySymbolExpression>();
-              target && target->symbol &&
-              target->symbol->kind == slang::ast::SymbolKind::CompilationUnit) {
-            slang::TimeScale scale =
-                target->symbol->template as<slang::ast::CompilationUnitSymbol>()
-                    .timeScale.value_or(slang::TimeScale{});
-            attrs.set("target_time_unit_fs",
-                      builder.getI64IntegerAttr(getFemtoseconds(scale.base)));
-            attrs.set(
-                "target_time_precision_fs",
-                builder.getI64IntegerAttr(getFemtoseconds(scale.precision)));
-          }
-        const slang::ast::Scope *timeScope = system->scope;
-        while (timeScope) {
-          const slang::ast::Symbol &timeScopeSymbol = timeScope->asSymbol();
-          if (timeScopeSymbol.kind == slang::ast::SymbolKind::InstanceBody ||
-              timeScopeSymbol.kind == slang::ast::SymbolKind::Package ||
-              timeScopeSymbol.kind == slang::ast::SymbolKind::CompilationUnit) {
-            std::string path = getSymbolPath(timeScopeSymbol);
-            if (timeScopeSymbol.kind != slang::ast::SymbolKind::InstanceBody)
-              path += "::";
-            attrs.set("system_time_scope_path", builder.getStringAttr(path));
-            break;
-          }
-          timeScope = timeScopeSymbol.getParentScope();
-        }
-      }
-      std::string libraryCell;
-      if (const auto *library = scope.getSourceLibrary()) {
-        libraryCell += library->name;
-        libraryCell.push_back('.');
-      }
-      if (const auto *definition = scope.getDeclaringDefinition())
-        libraryCell += definition->name;
-      else
-        libraryCell += "$unit";
-      attrs.set(Op::getSystemLibraryCellAttrName(operationName),
-                builder.getStringAttr(libraryCell));
-      if (const auto *iterator =
-              std::get_if<slang::ast::CallExpression::IteratorCallInfo>(
-                  &system->extraInfo)) {
-        SET_OP_ATTR(HasIteratorExpression,
-                    builder.getBoolAttr(iterator->iterExpr != nullptr));
-        if (iterator->iterVar)
-          setSymbolReference(
-              attrs, *iterator->iterVar,
-              Op::getIteratorVariableSymbolAttrName(operationName),
-              Op::getIteratorVariablePathAttrName(operationName));
-      } else if (const auto *randomize =
-                     std::get_if<slang::ast::CallExpression::RandomizeCallInfo>(
-                         &system->extraInfo)) {
-        SET_OP_ATTR(
-            HasInlineConstraints,
-            builder.getBoolAttr(randomize->inlineConstraints != nullptr));
-        SmallVector<Attribute> restrictions;
-        for (StringRef restriction : randomize->constraintRestrictions)
-          restrictions.push_back(builder.getStringAttr(restriction));
-        SET_OP_ATTR(ConstraintRestrictions, builder.getArrayAttr(restrictions));
-      }
-    }
+    addCallAttributes(node, attrs, operationName);
   } else if constexpr (std::same_as<T, slang::ast::InstanceBodySymbol>) {
     // IEEE 1800-2023 14.12. Separate default clocking directives do not
     // mark the selected block. Inheritance follows the lexical definition
@@ -2554,68 +2223,7 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
       attrs.set(sim::metadata::VpiImplicitGenerate::getNameStr(),
                 builder.getUnitAttr());
   } else if constexpr (std::same_as<T, slang::ast::InstanceSymbol>) {
-    setReferencedSymbol<Op>(attrs, node.getDefinition());
-    SET_OP_ATTR(IsUninstantiated,
-                builder.getBoolAttr(node.body.flags.has(
-                    slang::ast::InstanceFlags::Uninstantiated)));
-    // Slang materializes parameterized virtual-interface types as synthetic
-    // InstanceSymbols so their member types can be resolved. Unlike an
-    // elaborated design instance, such a symbol is parented for lookup but
-    // is deliberately not inserted into its parent's member list.
-    bool isScopeMember = false;
-    if (const slang::ast::Scope *parent = node.getParentScope())
-      for (const slang::ast::Symbol &member : parent->members())
-        isScopeMember |= &member == &node;
-    if (!isScopeMember)
-      SET_OP_ATTR(IsVirtualInterfaceTypeInstance, builder.getBoolAttr(true));
-
-    const auto flags = node.body.flags;
-    bool fromBind = flags.has(slang::ast::InstanceFlags::FromBind);
-    // Slang carries ParentFromBind on the directly inserted instance too,
-    // and propagates TargetedByBind through that inserted subtree. Normalize
-    // those implementation flags into the three disjoint provenance facts
-    // that the semantic tree and user-facing report promise.
-    bool belowBind =
-        !fromBind && flags.has(slang::ast::InstanceFlags::ParentFromBind);
-    bool bindTarget =
-        flags.has(slang::ast::InstanceFlags::TargetedByBind) &&
-        llvm::any_of(node.body.members(), [](const slang::ast::Symbol &member) {
-          return containsDirectBoundInstance(member);
-        });
-    if (fromBind)
-      attrs.set("is_from_bind", builder.getBoolAttr(true));
-    if (belowBind)
-      attrs.set("is_below_bind", builder.getBoolAttr(true));
-    if (bindTarget)
-      attrs.set("is_bind_target", builder.getBoolAttr(true));
-
-    // Slang has already applied every configuration and bind rule by this
-    // point. Freeze the effective result rather than rebuilding the source
-    // rule tree downstream; configuration declarations are intentionally
-    // not part of Slang's semantic AST visitation surface.
-    if (node.resolvedConfig || fromBind || belowBind || bindTarget)
-      attrs.set("selected_cell",
-                builder.getStringAttr(getQualifiedLibraryCell(
-                    node.getDefinition(), node.getDefinition().name)));
-    if (const slang::ast::ResolvedConfig *config = node.resolvedConfig) {
-      attrs.set("configuration",
-                builder.getStringAttr(getQualifiedLibraryCell(
-                    config->useConfig, config->useConfig.name)));
-      attrs.set("configuration_root",
-                builder.getStringAttr(getSymbolPath(config->rootInstance)));
-      SmallVector<Attribute> liblist;
-      liblist.reserve(config->liblist.size());
-      for (const slang::SourceLibrary *library : config->liblist)
-        liblist.push_back(builder.getStringAttr(library->name));
-      attrs.set("configuration_liblist", builder.getArrayAttr(liblist));
-      if (const slang::ast::ConfigRule *rule = config->configRule) {
-        attrs.set("configuration_rule_kind",
-                  builder.getStringAttr(getConfigurationRuleKind(*rule)));
-        if (std::optional<TypeAttr> range =
-                sourceRangeAttr(rule->syntax->sourceRange()))
-          attrs.set("configuration_rule_source_range", *range);
-      }
-    }
+    addInstanceAttributes(node, attrs, operationName);
   } else if constexpr (std::same_as<T, slang::ast::ContinuousAssignSymbol>) {
     auto [strength0, strength1] = node.getDriveStrength();
     if (strength0)
@@ -2641,72 +2249,7 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
       }
     }
   } else if constexpr (std::same_as<T, slang::ast::NetSymbol>) {
-    // IEEE 1800-2023 3.12.1 and 26.2. A net declaration assignment is
-    // a continuous process and is prohibited at compilation-unit scope.
-    if (const auto *scope = node.getParentScope();
-        scope &&
-        scope->asSymbol().kind == slang::ast::SymbolKind::CompilationUnit) {
-      if (const auto *initializer = node.getInitializer();
-          initializer && !initializer->bad()) {
-        emitError(sourceLocation(getSourceRange(*initializer).start()))
-            << "net declarations in compilation-unit scope cannot have "
-               "assignments";
-        sawInvalidNode = true;
-      }
-    }
-    SET_OP_ATTR(NetKind,
-                slangir::NetKindAttr::get(builder.getContext(),
-                                          convertEnum(node.netType.netKind)));
-    SET_OP_ATTR(IsImplicit, builder.getBoolAttr(node.isImplicit));
-    if (node.getDeclaredType()->getFlags().has(
-            slang::ast::DeclaredTypeFlags::ImplicitInputNet))
-      attrs.set("inferred_input_net", builder.getUnitAttr());
-    if (node.expansionHint != slang::ast::NetSymbol::None)
-      SET_OP_ATTR(ExpansionHint,
-                  slangir::NetExpansionHintAttr::get(
-                      builder.getContext(), convertEnum(node.expansionHint)));
-    if (node.netType.netKind == slang::ast::NetType::UserDefined)
-      setSymbolReference(attrs, node.netType,
-                         Op::getNettypeSymbolAttrName(operationName),
-                         Op::getNettypePathAttrName(operationName));
-    if (const auto *resolutionFunction =
-            getEffectiveResolutionFunction(node.netType))
-      setSymbolReference(attrs, *resolutionFunction,
-                         Op::getResolutionFunctionSymbolAttrName(operationName),
-                         Op::getResolutionFunctionPathAttrName(operationName));
-    auto [strength0, strength1] = node.getDriveStrength();
-    if (std::optional<slang::ast::ChargeStrength> charge =
-            node.getChargeStrength()) {
-      SET_OP_ATTR(ChargeStrength,
-                  slangir::ChargeStrengthAttr::get(builder.getContext(),
-                                                   convertEnum(*charge)));
-    } else {
-      if (strength0)
-        SET_OP_ATTR(DriveStrength0,
-                    slangir::DriveStrengthAttr::get(builder.getContext(),
-                                                    convertEnum(*strength0)));
-      if (strength1)
-        SET_OP_ATTR(DriveStrength1,
-                    slangir::DriveStrengthAttr::get(builder.getContext(),
-                                                    convertEnum(*strength1)));
-    }
-    if (const slang::ast::TimingControl *delay = node.getDelay();
-        delay && !addPropagationDelay(attrs, delay, node)) {
-      slang::SourceRange range = getSourceRange(*delay);
-      if (range.start().valid() && range.end().valid() &&
-          range.start().buffer() == range.end().buffer()) {
-        std::string_view buffer =
-            sourceManager.getSourceText(range.start().buffer());
-        size_t begin = range.start().offset();
-        size_t end = range.end().offset();
-        if (begin <= end && end < buffer.size())
-          SET_OP_ATTR(UnsupportedDelay, builder.getStringAttr(buffer.substr(
-                                            begin, end - begin + 1)));
-      }
-    }
-    if (const auto *annotations =
-            sdfAnnotations.getInterconnectAnnotations(node))
-      addInterconnectDelay(attrs, *annotations, node);
+    addNetAttributes(node, attrs, operationName);
   }
 
   if constexpr (std::same_as<T, slang::ast::UnaryExpression>) {
@@ -2776,49 +2319,7 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
       }
     }
   } else if constexpr (std::same_as<T, slang::ast::DisableStatement>) {
-    const slang::ast::Symbol *targetSymbol = node.target.getSymbolReference();
-    if (targetSymbol)
-      setSymbolReference(attrs, *targetSymbol,
-                         Op::getTargetSymbolAttrName(operationName),
-                         Op::getTargetPathAttrName(operationName));
-    const auto &targetExpression =
-        node.target.template as<slang::ast::ArbitrarySymbolExpression>();
-    SET_OP_ATTR(
-        IsHierarchical,
-        builder.getBoolAttr(targetExpression.hierRef.target != nullptr));
-    // Slang resolves `module_instance.interface_port.extern_task` to the
-    // interface stub symbol. For a fork/join extern, however, IEEE 25.7.4
-    // defines that spelling as the one provider activation owned by the
-    // module instance. Preserve the resolved symbol dependency but freeze
-    // the provider task's elaborated path for control-target assignment.
-    const auto *targetSubroutine =
-        targetSymbol && targetSymbol->kind == slang::ast::SymbolKind::Subroutine
-            ? &targetSymbol->as<slang::ast::SubroutineSymbol>()
-            : nullptr;
-    const auto *targetPrototype =
-        targetSubroutine && targetSubroutine->flags.has(
-                                slang::ast::MethodFlags::InterfaceExtern)
-            ? targetSubroutine->getPrototype()
-            : nullptr;
-    const slang::ast::InterfacePortSymbol *interfacePort = nullptr;
-    if (targetPrototype &&
-        targetPrototype->flags.has(slang::ast::MethodFlags::ForkJoin))
-      for (const auto &element : targetExpression.hierRef.path) {
-        if (element.symbol->kind != slang::ast::SymbolKind::InterfacePort)
-          continue;
-        interfacePort =
-            &element.symbol->template as<slang::ast::InterfacePortSymbol>();
-      }
-    if (interfacePort) {
-      if (const slang::ast::Scope *scope = interfacePort->getParentScope()) {
-        std::string providerPath = getSymbolPath(scope->asSymbol());
-        if (!providerPath.empty())
-          providerPath += '.';
-        providerPath += targetSymbol->name;
-        attrs.set(Op::getTargetPathAttrName(operationName),
-                  builder.getStringAttr(providerPath));
-      }
-    }
+    addDisableAttributes(node, attrs, operationName);
   } else if constexpr (std::same_as<T, slang::ast::WaitOrderStatement>) {
     SET_OP_ATTR(EventCount, builder.getI64IntegerAttr(node.events.size()));
     SET_OP_ATTR(HasSuccessAction, builder.getBoolAttr(node.ifTrue != nullptr));
@@ -3144,79 +2645,7 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
     currentPendingReferenceArrays.push_back(
         {std::move(ports), Op::getPortSymbolsAttrName(operationName)});
   } else if constexpr (std::same_as<T, slang::ast::CheckerInstanceSymbol>) {
-    setSymbolReference(attrs, node.body.checker,
-                       Op::getReferencedCheckerSymbolAttrName(operationName),
-                       Op::getReferencedCheckerPathAttrName(operationName));
-
-    const auto flags = node.body.flags;
-    bool fromBind = flags.has(slang::ast::InstanceFlags::FromBind);
-    bool belowBind =
-        !fromBind && flags.has(slang::ast::InstanceFlags::ParentFromBind);
-    bool bindTarget =
-        flags.has(slang::ast::InstanceFlags::TargetedByBind) &&
-        llvm::any_of(node.body.members(), [](const slang::ast::Symbol &member) {
-          return containsDirectBoundInstance(member);
-        });
-    if (fromBind)
-      attrs.set("is_from_bind", builder.getBoolAttr(true));
-    if (belowBind)
-      attrs.set("is_below_bind", builder.getBoolAttr(true));
-    if (bindTarget)
-      attrs.set("is_bind_target", builder.getBoolAttr(true));
-    if (fromBind || belowBind || bindTarget)
-      attrs.set("selected_cell",
-                builder.getStringAttr(getQualifiedLibraryCell(
-                    node.body.checker, node.body.checker.name)));
-
-    SmallVector<Attribute> formalSymbols;
-    SmallVector<Attribute> formalPaths;
-    SmallVector<int64_t> actualKinds;
-    SmallVector<int64_t> hasActual;
-    SmallVector<int64_t> hasOutputInitial;
-    SmallVector<int64_t> attributeCounts;
-    SmallVector<const slang::ast::Symbol *> formals;
-    auto connections = node.getPortConnections();
-    formalSymbols.reserve(connections.size());
-    formalPaths.reserve(connections.size());
-    actualKinds.reserve(connections.size());
-    hasActual.reserve(connections.size());
-    hasOutputInitial.reserve(connections.size());
-    attributeCounts.reserve(connections.size());
-    formals.reserve(connections.size());
-    for (const slang::ast::CheckerInstanceSymbol::Connection &connection :
-         connections) {
-      formalSymbols.push_back(getSemanticSymbolReference(connection.formal));
-      formalPaths.push_back(
-          builder.getStringAttr(getSymbolPath(connection.formal)));
-      formals.push_back(&connection.formal);
-      int64_t actualKind = 2;
-      if (std::holds_alternative<const slang::ast::Expression *>(
-              connection.actual))
-        actualKind = 0;
-      else if (std::holds_alternative<const slang::ast::AssertionExpr *>(
-                   connection.actual))
-        actualKind = 1;
-      actualKinds.push_back(actualKind);
-      hasActual.push_back(
-          std::visit([](const auto *actual) { return actual != nullptr; },
-                     connection.actual));
-      hasOutputInitial.push_back(connection.getOutputInitialExpr() != nullptr);
-      attributeCounts.push_back(connection.attributes.size());
-    }
-    SET_OP_ATTR(ConnectionCount, builder.getI64IntegerAttr(connections.size()));
-    SET_OP_ATTR(ConnectionFormalSymbols, builder.getArrayAttr(formalSymbols));
-    SET_OP_ATTR(ConnectionFormalPaths, builder.getArrayAttr(formalPaths));
-    SET_OP_ATTR(ConnectionActualKinds,
-                builder.getDenseI64ArrayAttr(actualKinds));
-    SET_OP_ATTR(ConnectionHasActual, builder.getDenseI64ArrayAttr(hasActual));
-    SET_OP_ATTR(ConnectionHasOutputInitial,
-                builder.getDenseI64ArrayAttr(hasOutputInitial));
-    SET_OP_ATTR(ConnectionAttributeCounts,
-                builder.getDenseI64ArrayAttr(attributeCounts));
-    SET_OP_ATTR(IsProcedural, builder.getBoolAttr(node.body.isProcedural));
-    currentPendingReferenceArrays.push_back(
-        {std::move(formals),
-         Op::getConnectionFormalSymbolsAttrName(operationName)});
+    addCheckerInstanceAttributes(node, attrs, operationName);
   } else if constexpr (std::same_as<T, slang::ast::CheckerInstanceBodySymbol>) {
     setSymbolReference(attrs, node.checker,
                        Op::getReferencedCheckerSymbolAttrName(operationName),
@@ -3272,53 +2701,7 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
   }
 
   if constexpr (std::same_as<T, slang::ast::ClassType>) {
-    addClassSpecializationName(attrs, node);
-    SET_OP_ATTR(IsAbstract, builder.getBoolAttr(node.isAbstract));
-    SET_OP_ATTR(IsInterface, builder.getBoolAttr(node.isInterface));
-    SET_OP_ATTR(IsFinal, builder.getBoolAttr(node.isFinal));
-    SET_OP_ATTR(IsUninstantiated, builder.getBoolAttr(node.isUninstantiated));
-    if (const slang::ast::Type *base = node.getBaseClass())
-      SET_OP_ATTR(BaseClass, TypeAttr::get(typeConverter.convert(*base)));
-
-    SmallVector<Attribute> interfaces;
-    for (const slang::ast::Type *interface : node.getImplementedInterfaces())
-      interfaces.push_back(TypeAttr::get(typeConverter.convert(*interface)));
-    SET_OP_ATTR(ImplementedInterfaces, builder.getArrayAttr(interfaces));
-
-    SmallVector<Attribute> declaredInterfaces;
-    for (const slang::ast::Type *interface : node.getDeclaredInterfaces())
-      declaredInterfaces.push_back(
-          TypeAttr::get(typeConverter.convert(*interface)));
-    SET_OP_ATTR(DeclaredInterfaces, builder.getArrayAttr(declaredInterfaces));
-
-    if (node.genericClass)
-      setSymbolReference(attrs, *node.genericClass,
-                         Op::getGenericClassSymbolAttrName(operationName),
-                         Op::getGenericClassPathAttrName(operationName));
-    SmallVector<Attribute> parameterSymbols;
-    SmallVector<Attribute> parameterPaths;
-    for (const slang::ast::Symbol *parameter : node.genericParameters) {
-      parameterSymbols.push_back(getSemanticSymbolReference(*parameter));
-      parameterPaths.push_back(
-          builder.getStringAttr(getSymbolPath(*parameter)));
-    }
-    SET_OP_ATTR(GenericParameterSymbols,
-                builder.getArrayAttr(parameterSymbols));
-    SET_OP_ATTR(GenericParameterPaths, builder.getArrayAttr(parameterPaths));
-
-    if (node.thisVar)
-      setSymbolReference(attrs, *node.thisVar,
-                         Op::getThisVariableSymbolAttrName(operationName),
-                         Op::getThisVariablePathAttrName(operationName));
-    if (const auto *constructor = node.getConstructor())
-      setSymbolReference(attrs, *constructor,
-                         Op::getConstructorSymbolAttrName(operationName),
-                         Op::getConstructorPathAttrName(operationName));
-    SET_OP_ATTR(HasBaseConstructorCall,
-                builder.getBoolAttr(node.getBaseConstructorCall() != nullptr));
-    SET_OP_ATTR(BitstreamWidth,
-                builder.getI64IntegerAttr(node.getBitstreamWidth()));
-    SET_OP_ATTR(HasCycles, builder.getBoolAttr(node.hasCycles()));
+    addClassTypeAttributes(node, attrs, operationName);
   } else if constexpr (std::same_as<T, slang::ast::NetType>) {
     SET_OP_ATTR(NetKind, slangir::NetKindAttr::get(builder.getContext(),
                                                    convertEnum(node.netKind)));
@@ -3334,61 +2717,7 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
                          Op::getResolutionFunctionSymbolAttrName(operationName),
                          Op::getResolutionFunctionPathAttrName(operationName));
   } else if constexpr (std::same_as<T, slang::ast::CovergroupType>) {
-    if (const slang::ast::Type *base = node.getBaseGroup())
-      SET_OP_ATTR(BaseGroup, TypeAttr::get(typeConverter.convert(*base)));
-    SET_OP_ATTR(ConstructorArgumentCount,
-                builder.getI64IntegerAttr(node.getArguments().size()));
-    SmallVector<const slang::ast::Symbol *> constructorFormals;
-    for (const slang::ast::FormalArgumentSymbol *formal : node.getArguments())
-      constructorFormals.push_back(formal);
-    SET_OP_ATTR(ConstructorFormals, builder.getArrayAttr({}));
-    currentPendingReferenceArrays.push_back(
-        {std::move(constructorFormals),
-         Op::getConstructorFormalsAttrName(operationName)});
-
-    SmallVector<const slang::ast::Symbol *> sampleFormals;
-    for (const slang::ast::Symbol &member : node.members()) {
-      const slang::ast::Symbol *candidate = &member;
-      if (const auto *transparent =
-              member.as_if<slang::ast::TransparentMemberSymbol>())
-        candidate = &transparent->wrapped;
-      if (const auto *formal =
-              candidate->as_if<slang::ast::FormalArgumentSymbol>();
-          formal &&
-          formal->flags.has(slang::ast::VariableFlags::CoverageSampleFormal))
-        sampleFormals.push_back(formal);
-    }
-    SET_OP_ATTR(SampleFormalCount,
-                builder.getI64IntegerAttr(sampleFormals.size()));
-    SET_OP_ATTR(SampleFormals, builder.getArrayAttr({}));
-    currentPendingReferenceArrays.push_back(
-        {std::move(sampleFormals),
-         Op::getSampleFormalsAttrName(operationName)});
-
-    slangir::CoverageEventKind eventKind = slangir::CoverageEventKind::None;
-    if (const auto *syntax =
-            node.getSyntax()
-                ? node.getSyntax()
-                      ->template as_if<
-                          slang::syntax::CovergroupDeclarationSyntax>()
-                : nullptr) {
-      if (syntax->extends)
-        eventKind = slangir::CoverageEventKind::Inherited;
-      else if (syntax->event &&
-               syntax->event->kind ==
-                   slang::syntax::SyntaxKind::WithFunctionSample)
-        eventKind = slangir::CoverageEventKind::CustomSample;
-      else if (syntax->event &&
-               syntax->event->kind ==
-                   slang::syntax::SyntaxKind::BlockCoverageEvent)
-        eventKind = slangir::CoverageEventKind::Block;
-      else if (syntax->event)
-        eventKind = slangir::CoverageEventKind::Clocking;
-    }
-    SET_OP_ATTR(CoverageEventKind, slangir::CoverageEventKindAttr::get(
-                                       builder.getContext(), eventKind));
-    SET_OP_ATTR(HasCoverageEvent,
-                builder.getBoolAttr(node.getCoverageEvent() != nullptr));
+    addCovergroupTypeAttributes(node, attrs, operationName);
   } else if constexpr (std::same_as<T, slang::ast::CovergroupBodySymbol>) {
     SET_OP_ATTR(OptionCount, builder.getI64IntegerAttr(node.options.size()));
   } else if constexpr (std::same_as<T, slang::ast::CoverpointSymbol>) {
@@ -3428,102 +2757,7 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
           builder.getContext(), slangir::CoverageExpressionRole::Iff));
     SET_OP_ATTR(ExpressionRoles, builder.getArrayAttr(roles));
   } else if constexpr (std::same_as<T, slang::ast::CoverageBinSymbol>) {
-    SET_OP_ATTR(BinsKind,
-                slangir::CoverageBinKindAttr::get(builder.getContext(),
-                                                  convertEnum(node.binsKind)));
-    SET_OP_ATTR(IsArray, builder.getBoolAttr(node.isArray));
-    SET_OP_ATTR(IsWildcard, builder.getBoolAttr(node.isWildcard));
-    SET_OP_ATTR(IsDefault, builder.getBoolAttr(node.isDefault));
-    SET_OP_ATTR(IsDefaultSequence, builder.getBoolAttr(node.isDefaultSequence));
-    SET_OP_ATTR(HasIff, builder.getBoolAttr(node.getIffExpr() != nullptr));
-    SET_OP_ATTR(HasNumberOfBins,
-                builder.getBoolAttr(node.getNumberOfBinsExpr() != nullptr));
-    SET_OP_ATTR(HasSetCoverage,
-                builder.getBoolAttr(node.getSetCoverageExpr() != nullptr));
-    SET_OP_ATTR(HasWith, builder.getBoolAttr(node.getWithExpr() != nullptr));
-    SET_OP_ATTR(ValueCount, builder.getI64IntegerAttr(node.getValues().size()));
-    SET_OP_ATTR(TransitionSetCount,
-                builder.getI64IntegerAttr(node.getTransList().size()));
-
-    // CoverageBinSymbol::visitExprs visits a flat stream of optional
-    // expressions, state values, and transition atoms.  Record every
-    // direct child's source role, plus the transition grouping that the
-    // flat AST region cannot otherwise express.  Consumers must validate
-    // this inventory rather than depending on Slang's visitation order.
-    SmallVector<int64_t> childRoles;
-    auto addRole = [&](slangir::CoverageBinChildRole role) {
-      childRoles.push_back(static_cast<int64_t>(role));
-    };
-    if (node.getIffExpr())
-      addRole(slangir::CoverageBinChildRole::Iff);
-    if (node.getNumberOfBinsExpr())
-      addRole(slangir::CoverageBinChildRole::NumberOfBins);
-    if (node.getSetCoverageExpr())
-      addRole(slangir::CoverageBinChildRole::SetCoverage);
-    if (node.getWithExpr())
-      addRole(slangir::CoverageBinChildRole::With);
-    if (node.getCrossSelectExpr())
-      addRole(slangir::CoverageBinChildRole::CrossSelect);
-    for ([[maybe_unused]] const slang::ast::Expression *value :
-         node.getValues())
-      addRole(slangir::CoverageBinChildRole::Value);
-
-    SmallVector<int64_t> transitionSetRangeCounts;
-    SmallVector<int64_t> transitionRangeItemCounts;
-    SmallVector<int64_t> transitionRangeRepeatKinds;
-    SmallVector<int64_t> transitionRangeHasRepeatFrom;
-    SmallVector<int64_t> transitionRangeHasRepeatTo;
-    // IEEE 1800-2023 19.5.2: a transition of length 0, one value range that
-    // is not repeated or can be repeated exactly once, is illegal. A count
-    // that depends on a covergroup argument is checked when the bin is
-    // built.
-    slang::ast::EvalContext transitionEvalContext(node);
-    auto evaluatesToOne = [&](const slang::ast::Expression *expression) {
-      slang::ConstantValue value = expression->eval(transitionEvalContext);
-      return value.isInteger() && !value.integer().hasUnknown() &&
-             value.integer().as<int64_t>() == 1;
-    };
-    for (const auto &set : node.getTransList()) {
-      using RepeatKind = slang::ast::CoverageBinSymbol::TransRangeList;
-      if (set.size() != 1)
-        continue;
-      const auto &range = set.front();
-      if (range.repeatKind == RepeatKind::None ||
-          (range.repeatKind == RepeatKind::Consecutive && range.repeatFrom &&
-           evaluatesToOne(range.repeatFrom))) {
-        emitError(sourceLocation(node.location))
-            << "transition bin '" << node.name
-            << "' has a transition of length 0";
-        sawInvalidNode = true;
-      }
-    }
-    for (const auto &set : node.getTransList()) {
-      transitionSetRangeCounts.push_back(set.size());
-      for (const auto &range : set) {
-        transitionRangeItemCounts.push_back(range.items.size());
-        transitionRangeRepeatKinds.push_back(
-            static_cast<int64_t>(convertEnum(range.repeatKind)));
-        transitionRangeHasRepeatFrom.push_back(range.repeatFrom != nullptr);
-        transitionRangeHasRepeatTo.push_back(range.repeatTo != nullptr);
-        for ([[maybe_unused]] const slang::ast::Expression *item : range.items)
-          addRole(slangir::CoverageBinChildRole::TransitionItem);
-        if (range.repeatFrom)
-          addRole(slangir::CoverageBinChildRole::TransitionRepeatFrom);
-        if (range.repeatTo)
-          addRole(slangir::CoverageBinChildRole::TransitionRepeatTo);
-      }
-    }
-    SET_OP_ATTR(ChildRoles, builder.getDenseI64ArrayAttr(childRoles));
-    SET_OP_ATTR(TransitionSetRangeCounts,
-                builder.getDenseI64ArrayAttr(transitionSetRangeCounts));
-    SET_OP_ATTR(TransitionRangeItemCounts,
-                builder.getDenseI64ArrayAttr(transitionRangeItemCounts));
-    SET_OP_ATTR(TransitionRangeRepeatKinds,
-                builder.getDenseI64ArrayAttr(transitionRangeRepeatKinds));
-    SET_OP_ATTR(TransitionRangeHasRepeatFrom,
-                builder.getDenseI64ArrayAttr(transitionRangeHasRepeatFrom));
-    SET_OP_ATTR(TransitionRangeHasRepeatTo,
-                builder.getDenseI64ArrayAttr(transitionRangeHasRepeatTo));
+    addCoverageBinAttributes(node, attrs, operationName);
   } else if constexpr (std::same_as<T, slang::ast::NewCovergroupExpression>) {
     SET_OP_ATTR(ArgumentCount,
                 builder.getI64IntegerAttr(node.arguments.size()));
@@ -3882,56 +3116,7 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
   }
 
   if constexpr (std::same_as<T, slang::ast::AssertionInstanceExpression>) {
-    setReferencedSymbol<Op>(attrs, node.symbol);
-    SmallVector<Attribute> formalSymbols;
-    SmallVector<Attribute> formalPaths;
-    SmallVector<int64_t> argumentKinds;
-    for (const auto &[formal, actual] : node.arguments) {
-      formalSymbols.push_back(getSemanticSymbolReference(*formal));
-      formalPaths.push_back(builder.getStringAttr(getSymbolPath(*formal)));
-      argumentKinds.push_back(
-          std::holds_alternative<const slang::ast::Expression *>(actual) ? 0
-          : std::holds_alternative<const slang::ast::AssertionExpr *>(actual)
-              ? 1
-              : 2);
-    }
-    SmallVector<Attribute> localSymbols;
-    SmallVector<Attribute> localPaths;
-    SmallVector<int64_t> localHasInitializer;
-    for (const slang::ast::LocalAssertionVarSymbol *local : node.localVars) {
-      localSymbols.push_back(getSemanticSymbolReference(*local));
-      localPaths.push_back(builder.getStringAttr(getSymbolPath(*local)));
-      localHasInitializer.push_back(local->getInitializer() != nullptr);
-    }
-    SET_OP_ATTR(ArgumentCount,
-                builder.getI64IntegerAttr(node.arguments.size()));
-    SET_OP_ATTR(ArgumentFormalSymbols, builder.getArrayAttr(formalSymbols));
-    SET_OP_ATTR(ArgumentFormalPaths, builder.getArrayAttr(formalPaths));
-    SET_OP_ATTR(ArgumentKinds, builder.getDenseI64ArrayAttr(argumentKinds));
-    SET_OP_ATTR(LocalVariableCount,
-                builder.getI64IntegerAttr(node.localVars.size()));
-    SET_OP_ATTR(LocalVariableSymbols, builder.getArrayAttr(localSymbols));
-    SET_OP_ATTR(LocalVariablePaths, builder.getArrayAttr(localPaths));
-    SET_OP_ATTR(LocalVariableHasInitializer,
-                builder.getDenseI64ArrayAttr(localHasInitializer));
-    SET_OP_ATTR(IsRecursiveProperty,
-                builder.getBoolAttr(node.isRecursiveProperty));
-    SET_OP_ATTR(HasExpandedBody,
-                builder.getBoolAttr(!node.isRecursiveProperty));
-    SmallVector<const slang::ast::Symbol *> formals;
-    formals.reserve(node.arguments.size());
-    for (const auto &[formal, actual] : node.arguments) {
-      (void)actual;
-      formals.push_back(formal);
-    }
-    currentPendingReferenceArrays.push_back(
-        {std::move(formals),
-         Op::getArgumentFormalSymbolsAttrName(operationName)});
-    SmallVector<const slang::ast::Symbol *> locals(node.localVars.begin(),
-                                                   node.localVars.end());
-    currentPendingReferenceArrays.push_back(
-        {std::move(locals),
-         Op::getLocalVariableSymbolsAttrName(operationName)});
+    addAssertionInstanceAttributes(node, attrs, operationName);
   } else if constexpr (std::same_as<T, slang::ast::SimpleAssertionExpr>) {
     SET_OP_ATTR(IsNull, builder.getBoolAttr(node.isNullExpr));
     addRepetition<Op>(attrs, node.repetition,

@@ -2,7 +2,9 @@
 //
 // Specify timing: the min:typ:max phase, the delay mode, specparam annotation,
 // delays at each corner, ordered path labels, path pulse limits, interconnect,
-// primitive and propagation delays, and the SDF path-delay application.
+// primitive and propagation delays, the SDF path-delay application, and the
+// attributes of module paths, system timing checks and pulse style
+// declarations.
 //
 //===----------------------------------------------------------------------===//
 
@@ -1292,6 +1294,879 @@ bool SlangASTImporter::addStaticPropagationDelay(
   attrs.set("vpi_primitive_delay_banks_fs",
             builder.getDenseI64ArrayAttr(banks));
   return true;
+}
+
+void SlangASTImporter::addTimingPathAttributes(
+    const slang::ast::TimingPathSymbol &node, NamedAttrList &attrs) {
+  using TimingPath = slang::ast::TimingPathSymbol;
+  attrs.set("timing_connection_full",
+            builder.getBoolAttr(node.connectionKind ==
+                                TimingPath::ConnectionKind::Full));
+  attrs.set("timing_polarity",
+            builder.getI32IntegerAttr(static_cast<int32_t>(node.polarity)));
+  attrs.set("timing_edge_polarity",
+            builder.getI32IntegerAttr(static_cast<int32_t>(node.edgePolarity)));
+  attrs.set(
+      "timing_edge_identifier",
+      builder.getI32IntegerAttr(static_cast<int32_t>(node.edgeIdentifier)));
+  const slang::ast::Expression *edgeSource = node.getEdgeSourceExpr();
+  if (edgeSource)
+    attrs.set("timing_edge_sensitive", builder.getUnitAttr());
+  attrs.set("timing_state_dependent",
+            builder.getBoolAttr(node.isStateDependent));
+  if (node.getConditionExpr())
+    attrs.set("timing_condition", builder.getUnitAttr());
+  else if (node.isStateDependent)
+    attrs.set("timing_ifnone", builder.getUnitAttr());
+
+  struct DirectTimingTerminal {
+    std::string path;
+    uint64_t rootWidth;
+    uint64_t low;
+    uint64_t width;
+    uint64_t lsb;
+  };
+  slang::ast::EvalContext terminalEvalContext(node);
+  auto directStaticTerminal = [&](const slang::ast::Expression *expression)
+      -> std::optional<DirectTimingTerminal> {
+    if (!expression || !expression->type)
+      return std::nullopt;
+    const slang::ast::Symbol *symbol = expression->getSymbolReference();
+    if (!symbol)
+      return std::nullopt;
+    const auto *value = symbol->template as_if<slang::ast::ValueSymbol>();
+    if (!value)
+      return std::nullopt;
+    uint64_t width = expression->type->getBitWidth();
+    uint64_t rootWidth = value->getType().getBitWidth();
+    if (width == 0 || rootWidth == 0 || width > rootWidth ||
+        !value->getType().hasFixedRange())
+      return std::nullopt;
+    uint64_t low = 0;
+    uint64_t lsb = 0;
+    if (expression->kind == slang::ast::ExpressionKind::ElementSelect ||
+        expression->kind == slang::ast::ExpressionKind::RangeSelect) {
+      // Slang normalizes a packed selector into physical offsets from the
+      // right-hand end of the declared root range. Preserve the normalized
+      // right bound separately: Clause 30.4.3 samples that semantic LSB,
+      // which is not necessarily the low storage offset for an ascending
+      // or reversed selected descriptor.
+      std::optional<slang::ConstantRange> selected =
+          expression->evalSelector(terminalEvalContext,
+                                   /*enforceBounds=*/false);
+      if (!selected || selected->left < 0 || selected->right < 0 ||
+          selected->fullWidth() != width)
+        return std::nullopt;
+      low = static_cast<uint64_t>(selected->lower());
+      lsb = static_cast<uint64_t>(selected->right);
+      if (low > rootWidth || width > rootWidth - low)
+        return std::nullopt;
+    } else if (width != rootWidth) {
+      return std::nullopt;
+    }
+    return DirectTimingTerminal{getSymbolPath(*symbol), rootWidth, low, width,
+                                lsb};
+  };
+
+  auto inputs = node.getInputs();
+  auto outputs = node.getOutputs();
+  attrs.set("timing_input_count", builder.getI64IntegerAttr(inputs.size()));
+  attrs.set("timing_output_count", builder.getI64IntegerAttr(outputs.size()));
+  if (collectVPIReflection) {
+    attrs.set("timing_source_terminals", builder.getUnitAttr());
+    attrs.set("timing_source_delay_count",
+              builder.getI64IntegerAttr(node.getDelays().size()));
+  }
+  SmallVector<Attribute> inputPaths;
+  SmallVector<int64_t> inputWidths;
+  SmallVector<Attribute> inputTerminals;
+  for (const slang::ast::Expression *input : inputs) {
+    std::optional<DirectTimingTerminal> terminal = directStaticTerminal(input);
+    if (!terminal) {
+      inputPaths.clear();
+      inputWidths.clear();
+      inputTerminals.clear();
+      break;
+    }
+    inputPaths.push_back(builder.getStringAttr(terminal->path));
+    inputWidths.push_back(terminal->width);
+    inputTerminals.push_back(builder.getDictionaryAttr({
+        builder.getNamedAttr("path", builder.getStringAttr(terminal->path)),
+        builder.getNamedAttr("root_width",
+                             builder.getI64IntegerAttr(terminal->rootWidth)),
+        builder.getNamedAttr("low", builder.getI64IntegerAttr(terminal->low)),
+        builder.getNamedAttr("width",
+                             builder.getI64IntegerAttr(terminal->width)),
+        builder.getNamedAttr("lsb", builder.getI64IntegerAttr(terminal->lsb)),
+    }));
+  }
+  if (inputPaths.size() == inputs.size()) {
+    attrs.set("timing_input_paths", builder.getArrayAttr(inputPaths));
+    attrs.set("timing_input_widths", builder.getDenseI64ArrayAttr(inputWidths));
+    attrs.set("timing_input_terminals", builder.getArrayAttr(inputTerminals));
+    if (inputs.size() == 1)
+      attrs.set("timing_input_path", cast<StringAttr>(inputPaths.front()));
+  }
+  std::optional<DirectTimingTerminal> output;
+  if (outputs.size() == 1)
+    output = directStaticTerminal(outputs.front());
+  if (output) {
+    attrs.set("timing_output_path", builder.getStringAttr(output->path));
+    attrs.set("timing_output_width", builder.getI64IntegerAttr(output->width));
+    attrs.set(
+        "timing_output_terminal",
+        builder.getDictionaryAttr({
+            builder.getNamedAttr("path", builder.getStringAttr(output->path)),
+            builder.getNamedAttr("root_width",
+                                 builder.getI64IntegerAttr(output->rootWidth)),
+            builder.getNamedAttr("low", builder.getI64IntegerAttr(output->low)),
+            builder.getNamedAttr("width",
+                                 builder.getI64IntegerAttr(output->width)),
+            builder.getNamedAttr("lsb", builder.getI64IntegerAttr(output->lsb)),
+        }));
+  }
+
+  slang::TimeScale scale;
+  if (const slang::ast::Scope *scope = node.getParentScope())
+    scale = scope->getTimeScale().value_or(slang::TimeScale{});
+  uint64_t unitFs = getFemtoseconds(scale.base);
+  uint64_t precisionFs = getFemtoseconds(scale.precision);
+  auto authored = node.getDelays();
+  ArrayRef<const slang::ast::Expression *> expressions(authored.data(),
+                                                       authored.size());
+  const auto *annotations = sdfAnnotations.getTimingPathAnnotations(node);
+  const auto *pulses = sdfAnnotations.getPathPulseAnnotations(node);
+  SmallVector<PathAnnotationEvent, 4> sdfEvents;
+  if (annotations)
+    for (const auto &annotation : *annotations)
+      sdfEvents.push_back({&annotation, PathAnnotationEvent::Delay, {}});
+  if (pulses)
+    for (const auto &pulse : *pulses)
+      sdfEvents.push_back({&pulse, PathAnnotationEvent::Pulse, {}});
+  llvm::stable_sort(sdfEvents, [](const auto &left, const auto &right) {
+    return left.annotation->precedes(*right.annotation);
+  });
+  const slang::ast::SpecparamSymbol *authoredPulse = nullptr;
+  if (sdfAnnotations.hasSpecparamAnnotations() && output && !inputPaths.empty())
+    authoredPulse = findPathPulse(
+        node, cast<StringAttr>(inputPaths.front()).getValue(), output->path);
+
+  const unsigned activeCorner = minTypMaxPhase();
+  auto selected =
+      prepareOrderedPathTiming(node, expressions, authoredPulse, activeCorner,
+                               unitFs, precisionFs, sdfEvents);
+  bool hasDelayUpdates = llvm::any_of(selected.events, [](const auto &event) {
+    return event.kind == PathAnnotationEvent::Delay ||
+           (event.label && (event.label.asArrayRef().front() & 0xfff));
+  });
+  const PathAnnotation *overflow = nullptr;
+  auto active = applySDFPathDelays(selected.source, selected.events,
+                                   activeCorner, activeCorner, &overflow);
+  bool staticDelays = bool(active);
+  SmallVector<int64_t, 12> delays;
+  if (active) {
+    delays = std::move(*active);
+  } else if (hasDelayUpdates) {
+    if (overflow)
+      llvm::errs() << *overflow->filename << ':' << overflow->line << ':'
+                   << overflow->column
+                   << ": error: SDF INCREMENT produces a negative "
+                      "or overflowing path delay\n";
+    else
+      emitError(sourceLocation(node.location))
+          << "static SDF sparse or incremental delay fields require "
+             "constant current path delays";
+    sawInvalidNode = true;
+  }
+  attrs.set("timing_delay_count",
+            builder.getI64IntegerAttr(
+                hasDelayUpdates ? delays.size() : node.getDelays().size()));
+  // Only path mode and the default use the delays of module paths (see
+  // addStaticPropagationDelay). A zero path delay leaves the distributed
+  // delay in force (30.6).
+  int32_t delayMode = delayModeOf(node);
+  bool disabled = delayMode == 3 || delayMode == 4 || delayMode == 5;
+  if (staticDelays && disabled)
+    llvm::fill(delays, int64_t{0});
+  if (staticDelays)
+    attrs.set("timing_delay_fs", builder.getDenseI64ArrayAttr(delays));
+
+  bool literalDelays = llvm::all_of(expressions, [](const auto *expression) {
+    using Kind = slang::ast::ExpressionKind;
+    return expression->kind == Kind::IntegerLiteral ||
+           expression->kind == Kind::RealLiteral ||
+           expression->kind == Kind::TimeLiteral;
+  });
+  ArrayAttr plan;
+  if (staticDelays && !disabled && !selected.events.empty())
+    plan = buildSDFPulsePlan(builder, selected.source, selected.events,
+                             activeCorner, activeCorner);
+  if (staticDelays && (disabled || (literalDelays && !hasDelayUpdates)))
+    attrs.set("timing_delay_invariant", builder.getUnitAttr());
+
+  if (staticDelays && !disabled && collectVPIReflection &&
+      (plan || hasDelayUpdates || !literalDelays || authoredPulse)) {
+    std::array<SmallVector<int64_t, 12>, 3> banks;
+    std::array<ArrayAttr, 3> candidates;
+    bool exact = true, sameArity = true;
+    bool needsPlan = bool(plan);
+    banks[activeCorner] = delays;
+    for (unsigned corner = 0; corner != 3; ++corner) {
+      if (corner == activeCorner)
+        continue;
+      auto alternate =
+          prepareOrderedPathTiming(node, expressions, authoredPulse, corner,
+                                   unitFs, precisionFs, sdfEvents);
+      auto bank = applySDFPathDelays(alternate.source, alternate.events, corner,
+                                     activeCorner);
+      if (!bank) {
+        exact = false;
+        break;
+      }
+      sameArity &= bank->size() == delays.size();
+      banks[corner] = std::move(*bank);
+      needsPlan |= !alternate.events.empty();
+      candidates[corner] = buildSDFPulsePlan(
+          builder, alternate.source, alternate.events, corner, activeCorner);
+    }
+    if (exact) {
+      if (!sameArity)
+        for (auto &bank : banks) {
+          auto expanded = timing::expandPathDelays(bank.data(), bank.size());
+          bank.assign(expanded.begin(), expanded.end());
+        }
+      if (llvm::all_of(banks, [&](const auto &bank) {
+            return bank == banks[activeCorner];
+          })) {
+        attrs.set("timing_delay_invariant", builder.getUnitAttr());
+      } else {
+        SmallVector<int64_t, 36> corners;
+        for (const auto &bank : banks)
+          llvm::append_range(corners, bank);
+        attrs.set("timing_delay_corners_fs",
+                  builder.getDenseI64ArrayAttr(corners));
+      }
+      if (needsPlan) {
+        if (!plan)
+          plan = buildSDFPulsePlan(builder, selected.source, selected.events,
+                                   activeCorner, activeCorner);
+        candidates[activeCorner] = plan;
+        if (llvm::all_of(candidates,
+                         [](ArrayAttr candidate) { return bool(candidate); })) {
+          SmallVector<Attribute, 4> plans{
+              builder.getI32IntegerAttr(activeCorner)};
+          for (ArrayAttr candidate : candidates)
+            plans.push_back(candidate == plan ? Attribute(builder.getUnitAttr())
+                                              : Attribute(candidate));
+          attrs.set("sdf_pulse_corner_plans", builder.getArrayAttr(plans));
+        }
+      }
+    }
+  }
+  if (plan) {
+    attrs.set("sdf_pulse_plan", plan);
+  } else if (pulses) {
+    // IEEE 1800-2023 30.7.3 gives SDF PATHPULSE the final precedence over
+    // the specparam and default limits; an empty SDF field keeps the
+    // value from earlier annotations.
+    std::optional<int64_t> reject, error;
+    for (const auto &pulse : *pulses) {
+      if (pulse.inactive)
+        attrs.set("sdf_unselected_pulse_limits", builder.getUnitAttr());
+      if (pulse.percentLimits) {
+        // The disabled path has zero delay at every transition.
+        if ((*pulse.percentLimits)[activeCorner][0])
+          reject = 0;
+        if ((*pulse.percentLimits)[activeCorner][1])
+          error = 0;
+        continue;
+      }
+      if (pulse.delays[0])
+        reject = pulse.delays[0];
+      if (pulse.delays[1])
+        error = pulse.delays[1];
+    }
+    if (reject)
+      attrs.set("sdf_pulse_reject_fs", builder.getI64IntegerAttr(*reject));
+    if (error)
+      attrs.set("sdf_pulse_error_fs", builder.getI64IntegerAttr(*error));
+  }
+
+  bool shapeSupported = false;
+  if (inputTerminals.size() == inputs.size() && output) {
+    if (node.connectionKind == TimingPath::ConnectionKind::Parallel)
+      shapeSupported =
+          inputs.size() == 1 &&
+          static_cast<uint64_t>(inputWidths.front()) == output->width;
+    else
+      shapeSupported = !inputs.empty();
+  }
+  // IEEE 1800-2017 30.4.7 makes path polarity a declaration of the
+  // expected relationship between source and destination transitions; it
+  // does not invert data or alter which destination transition-delay bank
+  // is selected. All three legal simple-path polarities can therefore use
+  // the same frozen driver-delay representation.
+  bool supportedCandidate =
+      shapeSupported && outputs.size() == 1 && staticDelays &&
+      (!edgeSource || !node.isStateDependent || node.getConditionExpr()) &&
+      (edgeSource || (node.edgePolarity == TimingPath::Polarity::Unknown &&
+                      node.edgeIdentifier == slang::ast::EdgeKind::None)) &&
+      (hasDelayUpdates || delays.size() == node.getDelays().size()) &&
+      (delays.size() == 1 || delays.size() == 2 || delays.size() == 3 ||
+       delays.size() == 6 || delays.size() == 12);
+  if (supportedCandidate)
+    attrs.set("talos.simple_timing_path", builder.getUnitAttr());
+}
+
+void SlangASTImporter::addSystemTimingCheckAttributes(
+    const slang::ast::SystemTimingCheckSymbol &node, NamedAttrList &attrs) {
+  auto arguments = node.getArguments();
+  attrs.set("timing_check_kind", builder.getI32IntegerAttr(static_cast<int32_t>(
+                                     node.timingCheckKind)));
+  attrs.set("timing_check_arg_count",
+            builder.getI64IntegerAttr(arguments.size()));
+  SmallVector<int64_t> hasExpression;
+  SmallVector<int64_t> hasCondition;
+  SmallVector<int64_t> expressionChildren;
+  SmallVector<int64_t> conditionChildren;
+  SmallVector<Attribute> edges;
+  SmallVector<Attribute> descriptors;
+  SmallVector<int32_t> effectiveEdges;
+  SmallVector<int32_t> conditionPredicates;
+  SmallVector<int64_t> isTime;
+  hasExpression.reserve(arguments.size());
+  hasCondition.reserve(arguments.size());
+  expressionChildren.reserve(arguments.size());
+  conditionChildren.reserve(arguments.size());
+  edges.reserve(arguments.size());
+  descriptors.reserve(arguments.size());
+  effectiveEdges.reserve(arguments.size());
+  conditionPredicates.reserve(arguments.size());
+  isTime.reserve(arguments.size());
+  slang::TimeScale scale;
+  if (const slang::ast::Scope *scope = node.getParentScope())
+    scale = scope->getTimeScale().value_or(slang::TimeScale{});
+  uint64_t unitFs = getFemtoseconds(scale.base);
+  uint64_t precisionFs = getFemtoseconds(scale.precision);
+  slang::ast::EvalContext evalContext(node);
+  int64_t nextChild = 0;
+  const bool knownScale = unitFs != 0 && precisionFs != 0 &&
+                          unitFs >= precisionFs && unitFs % precisionFs == 0;
+  // Only the first four syntax slots can carry times. Keep each value
+  // independently, so a known SDF replacement can cover an unavailable
+  // authored value without discarding other slots.
+  using TimeFields = std::array<std::optional<int64_t>, 4>;
+  TimeFields selectedTimes{};
+  std::array<const slang::ast::Expression *, 4> timeExpressions{};
+  auto isTimeSlot = [&](size_t index) {
+    using Kind = slang::ast::SystemTimingCheckKind;
+    switch (node.timingCheckKind) {
+    case Kind::Setup:
+    case Kind::Hold:
+    case Kind::Recovery:
+    case Kind::Removal:
+    case Kind::Skew:
+    case Kind::TimeSkew:
+      return index == 2;
+    case Kind::SetupHold:
+    case Kind::RecRem:
+    case Kind::FullSkew:
+      return index == 2 || index == 3;
+    case Kind::Period:
+      return index == 1;
+    case Kind::Width:
+      return index == 1 || index == 2;
+    case Kind::NoChange:
+      return index == 2 || index == 3;
+    default:
+      return false;
+    }
+  };
+  auto roundLimit =
+      [&](const slang::ConstantValue &value) -> std::optional<int64_t> {
+    long double amount = 0;
+    if (value.isInteger()) {
+      const slang::SVInt &integer = value.integer();
+      if (integer.hasUnknown())
+        return std::nullopt;
+      std::optional<int64_t> converted = integer.as<int64_t>();
+      if (!converted)
+        return std::nullopt;
+      amount = static_cast<long double>(*converted);
+    } else if (value.isReal()) {
+      amount = static_cast<long double>(value.real());
+    } else if (value.isShortReal()) {
+      amount = static_cast<long double>(value.shortReal());
+    } else {
+      return std::nullopt;
+    }
+    // IEEE 1800-2017 3.14.1 rounds delay/time values to the declaring
+    // design element's time precision before simulation; freeze this
+    // Clause 31 limit in that precision here.
+    long double steps = amount * static_cast<long double>(unitFs / precisionFs);
+    long double femtoseconds = std::round(steps) * precisionFs;
+    if (!std::isfinite(femtoseconds) ||
+        femtoseconds <
+            static_cast<long double>(std::numeric_limits<int64_t>::min()) ||
+        femtoseconds >= 0x1p63L)
+      return std::nullopt;
+    return static_cast<int64_t>(femtoseconds);
+  };
+  using CheckKind = slang::ast::SystemTimingCheckKind;
+  auto unwrapImplicitConversions = [](const slang::ast::Expression *expr) {
+    while (const auto *conversion =
+               expr ? expr->as_if<slang::ast::ConversionExpression>()
+                    : nullptr) {
+      if (!conversion->isImplicit())
+        break;
+      expr = &conversion->operand();
+    }
+    return expr;
+  };
+  auto classifyCondition = [&](const slang::ast::Expression *condition) {
+    if (!condition)
+      return int32_t{-1};
+    const slang::ast::Expression *expression =
+        unwrapImplicitConversions(condition);
+    if (const auto *unary = expression->as_if<slang::ast::UnaryExpression>()) {
+      // IEEE 1800-2017 31.7 applies this outer operator after reducing
+      // the conditioning expression to its LSB. Freeze the operator even
+      // when its operand needs a compiled observer later.
+      if (unary->op == slang::ast::UnaryOperator::BitwiseNot)
+        return int32_t{1}; // known zero
+      return int32_t{0};
+    }
+    const auto *binary = expression->as_if<slang::ast::BinaryExpression>();
+    if (!binary)
+      return int32_t{0};
+    slang::ConstantValue constant = binary->right().eval(evalContext);
+    if (!constant.isInteger() || constant.integer().hasUnknown())
+      return int32_t{0};
+    std::optional<uint64_t> value = constant.integer().as<uint64_t>();
+    if (!value || *value > 1)
+      return int32_t{0};
+    int32_t base = -1;
+    switch (binary->op) {
+    case slang::ast::BinaryOperator::Equality:
+      base = 2;
+      break;
+    case slang::ast::BinaryOperator::Inequality:
+      base = 4;
+      break;
+    case slang::ast::BinaryOperator::CaseEquality:
+      base = 6;
+      break;
+    case slang::ast::BinaryOperator::CaseInequality:
+      base = 8;
+      break;
+    default:
+      return int32_t{0};
+    }
+    return base + static_cast<int32_t>(*value);
+  };
+  for (auto [index, argument] : llvm::enumerate(arguments)) {
+    hasExpression.push_back(argument.expr != nullptr);
+    hasCondition.push_back(argument.condition != nullptr);
+    expressionChildren.push_back(argument.expr ? nextChild++ : -1);
+    conditionChildren.push_back(argument.condition ? nextChild++ : -1);
+    edges.push_back(slangir::EdgeKindAttr::get(builder.getContext(),
+                                               convertEnum(argument.edge)));
+    SmallVector<Attribute> encoded;
+    encoded.reserve(argument.edgeDescriptors.size());
+    uint32_t descriptorMask = 0;
+    for (const auto &descriptor : argument.edgeDescriptors) {
+      encoded.push_back(builder.getStringAttr(
+          StringRef(descriptor.data(), descriptor.size())));
+      auto lowerDescriptor = [](char value) {
+        return value == 'X' || value == 'Z' ? value + ('a' - 'A') : value;
+      };
+      char from = lowerDescriptor(descriptor[0]);
+      char to = lowerDescriptor(descriptor[1]);
+      if (from == '0' && to == '1')
+        descriptorMask |= 1u << 0;
+      else if (from == '0' && (to == 'x' || to == 'z'))
+        descriptorMask |= 1u << 1;
+      else if (from == '1' && to == '0')
+        descriptorMask |= 1u << 2;
+      else if (from == '1' && (to == 'x' || to == 'z'))
+        descriptorMask |= 1u << 3;
+      else if ((from == 'x' || from == 'z') && to == '0')
+        descriptorMask |= 1u << 4;
+      else if ((from == 'x' || from == 'z') && to == '1')
+        descriptorMask |= 1u << 5;
+    }
+    descriptors.push_back(builder.getArrayAttr(encoded));
+    int32_t effectiveEdge = static_cast<int32_t>(convertEnum(argument.edge));
+    if (!argument.edgeDescriptors.empty()) {
+      // IEEE 1800-2017 31.5 treats Z as X in transition descriptors.
+      // Canonical sets keep their standard-edge spelling; proper subsets
+      // freeze their six classes into the existing clock-entry edge word.
+      effectiveEdge = descriptorMask == 0x23
+                          ? static_cast<int32_t>(slangir::EdgeKind::PosEdge)
+                      : descriptorMask == 0x1c
+                          ? static_cast<int32_t>(slangir::EdgeKind::NegEdge)
+                      : descriptorMask == 0x3f
+                          ? static_cast<int32_t>(slangir::EdgeKind::BothEdges)
+                          : static_cast<int32_t>(0x100 | descriptorMask);
+    }
+    effectiveEdges.push_back(effectiveEdge);
+    conditionPredicates.push_back(classifyCondition(argument.condition));
+    bool time = isTimeSlot(index);
+    isTime.push_back(time);
+    if (!time)
+      continue;
+    timeExpressions[index] = argument.expr;
+    bool omittedThreshold = node.timingCheckKind == CheckKind::Width &&
+                            index == 2 && !argument.expr &&
+                            (arguments.size() <= 3 || !arguments[3].expr);
+    if (omittedThreshold)
+      selectedTimes[index] = 0;
+    else if (argument.expr && knownScale)
+      selectedTimes[index] = roundLimit(argument.expr->eval(evalContext));
+  }
+
+  const unsigned active = minTypMaxPhase();
+  const auto *annotations = sdfAnnotations.getTimingCheckAnnotations(node);
+  ArrayRef<PathAnnotation> timingUpdates =
+      annotations ? ArrayRef(*annotations) : ArrayRef<PathAnnotation>();
+  bool activeLabel = false;
+  auto replay = [&](unsigned corner, TimeFields &times) {
+    auto labels = collectLabelDependencies(timeExpressions, corner);
+    if (corner == active)
+      activeLabel = !labels.updates.empty();
+    LabeledSpecparams values;
+    auto timing = timingUpdates.begin();
+    auto label = labels.updates.begin();
+    // Clause 32.5 orders constructs even when their kinds differ. A
+    // LABEL changes just the expressions that depend on it. An empty
+    // TIMINGCHECK field leaves the value established by earlier updates.
+    while (timing != timingUpdates.end() || label != labels.updates.end()) {
+      if (label != labels.updates.end() &&
+          (timing == timingUpdates.end() ||
+           label->annotation->precedes(*timing))) {
+        uint16_t affected = applyOrderedLabel(*label++, labels, corner, values);
+        for (auto [slot, expression] : llvm::enumerate(timeExpressions))
+          if (affected & (1u << slot))
+            times[slot] = roundLimit(
+                evaluateOrderedTiming(*expression, node, corner, values,
+                                      /*selfDetermined=*/true));
+      } else {
+        auto fields = timing++->fieldsForCorner(corner, active);
+        if (!fields)
+          return false; // A present field could not be rounded.
+        for (auto [slot, value] : llvm::enumerate(*fields))
+          if (value)
+            times[slot] = value;
+      }
+    }
+    return true;
+  };
+  auto completeTimes = [&](const TimeFields &times) {
+    for (size_t slot = 0; slot != std::min(arguments.size(), times.size());
+         ++slot)
+      if (isTime[slot] && !times[slot])
+        return false;
+    return true;
+  };
+  bool staticTimes = knownScale && replay(active, selectedTimes) &&
+                     completeTimes(selectedTimes);
+  if (!staticTimes && (annotations || activeLabel)) {
+    emitError(sourceLocation(node.location))
+        << "SDF annotation of a timing check requires constant effective "
+           "limits";
+    sawInvalidNode = true;
+  }
+  SmallVector<int64_t> timeFs(arguments.size(), 0);
+  for (size_t slot = 0; slot != std::min(timeFs.size(), selectedTimes.size());
+       ++slot)
+    timeFs[slot] = selectedTimes[slot].value_or(0);
+
+  if (collectVPIReflection) {
+    // Role-based conditions can change the executable event ABI below.
+    // VPI represents each authored &&& expression on its original term.
+    attrs.set("vpi_timing_check_conditions",
+              builder.getDenseI64ArrayAttr(conditionChildren));
+    attrs.set("vpi_timing_check_selected_phase",
+              builder.getI32IntegerAttr(active));
+    if (staticTimes) {
+      const LabeledSpecparams original;
+      SmallVector<int64_t, 7> corners{static_cast<int64_t>(active)};
+      bool exact = true;
+      for (unsigned corner = 0; corner != 3 && exact; ++corner) {
+        TimeFields values = selectedTimes;
+        if (corner != active) {
+          for (auto [slot, expression] : llvm::enumerate(timeExpressions))
+            if (expression)
+              values[slot] = roundLimit(
+                  evaluateOrderedTiming(*expression, node, corner, original,
+                                        /*selfDetermined=*/true));
+          exact = replay(corner, values) && completeTimes(values);
+          // A width threshold is an authored argument rather than a VPI
+          // limit. A negative threshold still invalidates this corner.
+          if (node.timingCheckKind == CheckKind::Width && values[2] &&
+              *values[2] < 0)
+            exact = false;
+        }
+        if (!exact)
+          break;
+        for (auto [slot, expression] : llvm::enumerate(timeExpressions))
+          if (expression &&
+              (node.timingCheckKind != CheckKind::Width || slot != 2))
+            corners.push_back(*values[slot]);
+      }
+      if (exact)
+        attrs.set("vpi_timing_check_limit_corners_fs",
+                  builder.getDenseI64ArrayAttr(corners));
+    }
+  }
+  // IEEE 1800-2023 31.9.2: slots 5 and 6 of $setuphold and $recrem are the
+  // timestamp and timecheck conditions, for the event that transitions first
+  // and second. `&&&` on the events has no defined combination with them.
+  bool combinedCheck =
+      node.timingCheckKind == slang::ast::SystemTimingCheckKind::SetupHold ||
+      node.timingCheckKind == slang::ast::SystemTimingCheckKind::RecRem;
+  bool roleConditionsRepresentable =
+      combinedCheck && timeFs.size() > 3 && !arguments[0].condition &&
+      !arguments[1].condition && (timeFs[2] >= 0 || timeFs[3] >= 0);
+  bool hasRoleConditions = false;
+  if (roleConditionsRepresentable)
+    for (size_t slot : {size_t{5}, size_t{6}})
+      hasRoleConditions |= slot < arguments.size() && arguments[slot].expr;
+  if (hasRoleConditions && timeFs[2] >= 0 && timeFs[3] >= 0) {
+    // Either event can come first, so lowering keeps both roles.
+    attrs.set("timing_check_role_conditions", builder.getUnitAttr());
+    for (size_t slot : {size_t{5}, size_t{6}}) {
+      if (slot >= arguments.size() || !arguments[slot].expr)
+        continue;
+      conditionChildren[slot] = expressionChildren[slot];
+      conditionPredicates[slot] = classifyCondition(arguments[slot].expr);
+    }
+  } else if (hasRoleConditions) {
+    // One negative limit fixes the order. The event whose limit is negative
+    // in Table 31-3 or 31-6 is only a timestamp event: the reference event
+    // for a negative setup or removal limit, the data event otherwise.
+    bool setupHold =
+        node.timingCheckKind == slang::ast::SystemTimingCheckKind::SetupHold;
+    bool dataSecond = setupHold ? timeFs[2] < 0 : timeFs[3] < 0;
+    for (size_t slot : {size_t{5}, size_t{6}}) {
+      if (slot >= arguments.size() || !arguments[slot].expr)
+        continue;
+      size_t event = ((slot == 6) == dataSecond) ? 1 : 0;
+      hasCondition[event] = 1;
+      conditionChildren[event] = expressionChildren[slot];
+      conditionPredicates[event] = classifyCondition(arguments[slot].expr);
+    }
+  }
+  // IEEE 1800-2017 31.2 gives every check an ordered formal argument
+  // ABI, including explicit optional holes, event-local conditions, and
+  // transition descriptors. Preserve dense aligned metadata so later
+  // lowering never reparses source text or builds a runtime check table.
+  attrs.set("timing_check_arg_has_expression",
+            builder.getDenseI64ArrayAttr(hasExpression));
+  attrs.set("timing_check_arg_has_condition",
+            builder.getDenseI64ArrayAttr(hasCondition));
+  attrs.set("timing_check_arg_expression_children",
+            builder.getDenseI64ArrayAttr(expressionChildren));
+  attrs.set("timing_check_arg_condition_children",
+            builder.getDenseI64ArrayAttr(conditionChildren));
+  attrs.set("timing_check_arg_edges", builder.getArrayAttr(edges));
+  attrs.set("timing_check_arg_edge_descriptors",
+            builder.getArrayAttr(descriptors));
+  attrs.set("timing_check_arg_effective_edges",
+            builder.getDenseI32ArrayAttr(effectiveEdges));
+  // IEEE 1800-2017 31.7 samples the conditioned expression at the timing
+  // event. Freeze only its small deterministic/nondeterministic predicate;
+  // the existing direct handle remains the publication-time operand.
+  if (llvm::any_of(conditionPredicates,
+                   [](int32_t predicate) { return predicate > 0; }))
+    attrs.set("timing_check_arg_condition_predicates",
+              builder.getDenseI32ArrayAttr(conditionPredicates));
+  attrs.set("timing_check_arg_is_time", builder.getDenseI64ArrayAttr(isTime));
+  if (staticTimes)
+    attrs.set("timing_check_arg_time_fs", builder.getDenseI64ArrayAttr(timeFs));
+  attrs.set("time_unit_fs", builder.getI64IntegerAttr(unitFs));
+  attrs.set("time_precision_fs", builder.getI64IntegerAttr(precisionFs));
+
+  using Kind = slang::ast::SystemTimingCheckKind;
+  bool singleLimit = node.timingCheckKind == Kind::Setup ||
+                     node.timingCheckKind == Kind::Hold ||
+                     node.timingCheckKind == Kind::Recovery ||
+                     node.timingCheckKind == Kind::Removal;
+  bool combined = node.timingCheckKind == Kind::SetupHold ||
+                  node.timingCheckKind == Kind::RecRem;
+  bool skew = node.timingCheckKind == Kind::Skew;
+  bool timeSkew = node.timingCheckKind == Kind::TimeSkew;
+  bool fullSkew = node.timingCheckKind == Kind::FullSkew;
+  bool period = node.timingCheckKind == Kind::Period;
+  bool width = node.timingCheckKind == Kind::Width;
+  bool noChange = node.timingCheckKind == Kind::NoChange;
+  size_t requiredArguments = combined || fullSkew || noChange ? 4
+                             : period || width                ? 2
+                                                              : 3;
+  bool unsupportedCombinedOption = false;
+  if (combined) {
+    // IEEE 1800-2017 31.3.3/.6 assign slots 5--8 to negative-check
+    // conditions and delayed signals. Keep the positive, unconditioned
+    // actor pay-for-play: retain those forms semantically for the later
+    // Clause 31.9 tranche instead of silently ignoring them here.
+    for (size_t index = 5; index < arguments.size(); ++index) {
+      // IEEE 1800-2023 31.3.3/.6, 31.9.1: slots 7 and 8 name the delayed
+      // reference and data signals. Their executable form is decided in
+      // simulation preparation, once the delayed-signal delays are known.
+      if (index >= 7 && index <= 8 && arguments[index].expr &&
+          !arguments[index].condition) {
+        attrs.set("talos.delayed_signal_args", builder.getUnitAttr());
+        continue;
+      }
+      // IEEE 1800-2023 31.9.2: the timestamp and timecheck conditions were
+      // assigned to their events or roles above.
+      if (index >= 5 && index <= 6 && arguments[index].expr &&
+          !arguments[index].condition && roleConditionsRepresentable)
+        continue;
+      unsupportedCombinedOption |= arguments[index].expr != nullptr ||
+                                   arguments[index].condition != nullptr;
+    }
+  }
+  bool hasRequiredArguments = arguments.size() >= requiredArguments;
+  bool representableConditions = hasRequiredArguments;
+  bool representableEvents = hasRequiredArguments && effectiveEdges[0] >= 0 &&
+                             (period || width || effectiveEdges[1] >= 0);
+  bool customControlledEdge = hasRequiredArguments &&
+                              (effectiveEdges[0] & ~0x3f) == 0x100 &&
+                              (effectiveEdges[0] & 0x3f) != 0;
+  // IEEE 1800-2023 31.4.4: the $width data event is the reference signal
+  // with the opposite edge, which a descriptor set defines only when none
+  // of its transitions is also the opposite of another.
+  bool oppositeEdgeDefined = false;
+  if (width && customControlledEdge) {
+    uint32_t mask = effectiveEdges[0] & 0x3f;
+    uint32_t opposite = (mask & 0x3) << 2 | (mask & 0xc) >> 2 |
+                        (mask & 0x10) << 1 | (mask & 0x20) >> 1;
+    oppositeEdgeDefined = (mask & opposite) == 0;
+  }
+  bool controlledEdge =
+      hasRequiredArguments &&
+      (effectiveEdges[0] == static_cast<int32_t>(slangir::EdgeKind::PosEdge) ||
+       effectiveEdges[0] == static_cast<int32_t>(slangir::EdgeKind::NegEdge) ||
+       oppositeEdgeDefined ||
+       (period && (effectiveEdges[0] ==
+                       static_cast<int32_t>(slangir::EdgeKind::BothEdges) ||
+                   customControlledEdge)));
+  bool nonnegativeTimes =
+      llvm::all_of(llvm::zip_equal(timeFs, isTime), [](auto valueAndTime) {
+        auto [value, time] = valueAndTime;
+        return !time || value >= 0;
+      });
+  bool negativeCombined =
+      combined && timeFs.size() > 3 && (timeFs[2] < 0 || timeFs[3] < 0);
+  __int128 combinedWindow =
+      negativeCombined ? static_cast<__int128>(timeFs[2]) + timeFs[3] : 0;
+  bool validNegativeWindow =
+      negativeCombined && combinedWindow > static_cast<__int128>(precisionFs);
+  if (negativeCombined)
+    attrs.set("talos.negative_timing_check", builder.getUnitAttr());
+  if (negativeCombined && !validNegativeWindow)
+    attrs.set("talos.invalid_negative_timing_window", builder.getUnitAttr());
+  auto freezeFlag = [&](size_t index) -> std::optional<bool> {
+    if (index >= arguments.size() || !arguments[index].expr)
+      return false;
+    slang::ConstantValue value = arguments[index].expr->eval(evalContext);
+    if (!value)
+      return std::nullopt;
+    if (value.isInteger()) {
+      if (value.integer().hasUnknown())
+        return std::nullopt;
+    } else if (!value.isReal() && !value.isShortReal()) {
+      return std::nullopt;
+    }
+    return value.isTrue();
+  };
+  std::optional<bool> eventBased;
+  std::optional<bool> remainActive;
+  if (timeSkew || fullSkew) {
+    eventBased = freezeFlag(fullSkew ? 5 : 4);
+    remainActive = freezeFlag(fullSkew ? 6 : 5);
+  }
+  // IEEE 1800-2017 31.4.1, 31.4.4, and 31.4.5 make these
+  // clock/control checks static event-distance comparisons. Canonical
+  // $skew events reuse every existing standard-edge subscription;
+  // $period requires a controlled edge, while $width additionally needs
+  // a unique posedge/negedge inverse for its implicit timecheck event.
+  bool noChangeReference =
+      !noChange || (arguments[0].edgeDescriptors.empty() && controlledEdge);
+  // IEEE 1800-2017 31.4.6 uniquely permits signed start/end offsets and
+  // requires the reference to name only posedge or negedge, without an
+  // edge-control descriptor. Its data event retains the ordinary direct
+  // canonical edge/change forms and Clause 31.7 condition sampling.
+  if ((singleLimit || combined || skew || timeSkew || fullSkew || period ||
+       width || noChange) &&
+      staticTimes && (noChange || nonnegativeTimes || validNegativeWindow) &&
+      hasRequiredArguments && arguments[0].expr &&
+      ((period || width) || arguments[1].expr) && representableConditions &&
+      representableEvents && noChangeReference &&
+      (!(period || width) || controlledEdge) &&
+      (!width || effectiveEdges[0] !=
+                     static_cast<int32_t>(slangir::EdgeKind::BothEdges)) &&
+      (!(timeSkew || fullSkew) || (eventBased && remainActive)) &&
+      !unsupportedCombinedOption) {
+    attrs.set(sim::metadata::BasicTimingCheck::getNameStr(),
+              builder.getUnitAttr());
+    if (timeSkew || fullSkew) {
+      // IEEE 1800-2017 31.4.2/.3 default to timer mode when the optional
+      // event_based_flag is absent or zero. Freeze both mode flags here:
+      // lowering must never select timer/event behavior at run time.
+      attrs.set("timing_check_event_based", builder.getBoolAttr(*eventBased));
+      attrs.set("timing_check_remain_active",
+                builder.getBoolAttr(*remainActive));
+    }
+  }
+}
+
+void SlangASTImporter::addPulseStyleAttributes(
+    const slang::ast::PulseStyleSymbol &node, NamedAttrList &attrs) {
+  attrs.set("pulse_style_kind", builder.getI32IntegerAttr(
+                                    static_cast<int32_t>(node.pulseStyleKind)));
+  SmallVector<Attribute> terminals;
+  slang::ast::EvalContext evalContext(node);
+  for (const slang::ast::Expression *expression : node.getTerminals()) {
+    if (!expression || !expression->type)
+      continue;
+    const slang::ast::Symbol *symbol = expression->getSymbolReference();
+    const auto *value =
+        symbol ? symbol->template as_if<slang::ast::ValueSymbol>() : nullptr;
+    if (!value || !value->getType().hasFixedRange())
+      continue;
+    uint64_t rootWidth = value->getType().getBitWidth();
+    uint64_t width = expression->type->getBitWidth();
+    uint64_t low = 0;
+    if (rootWidth == 0 || width == 0 || width > rootWidth)
+      continue;
+    if (expression->kind == slang::ast::ExpressionKind::ElementSelect ||
+        expression->kind == slang::ast::ExpressionKind::RangeSelect) {
+      std::optional<slang::ConstantRange> selected =
+          expression->evalSelector(evalContext, /*enforceBounds=*/false);
+      if (!selected || selected->left < 0 || selected->right < 0 ||
+          selected->fullWidth() != width)
+        continue;
+      low = static_cast<uint64_t>(selected->lower());
+      if (low > rootWidth || width > rootWidth - low)
+        continue;
+    } else if (width != rootWidth) {
+      continue;
+    }
+    terminals.push_back(builder.getDictionaryAttr({
+        builder.getNamedAttr("path",
+                             builder.getStringAttr(getSymbolPath(*symbol))),
+        builder.getNamedAttr("root_width",
+                             builder.getI64IntegerAttr(rootWidth)),
+        builder.getNamedAttr("low", builder.getI64IntegerAttr(low)),
+        builder.getNamedAttr("width", builder.getI64IntegerAttr(width)),
+    }));
+  }
+  attrs.set("pulse_style_terminal_count",
+            builder.getI64IntegerAttr(node.getTerminals().size()));
+  if (terminals.size() == node.getTerminals().size())
+    attrs.set("pulse_style_terminals", builder.getArrayAttr(terminals));
 }
 
 } // namespace talos::frontend
