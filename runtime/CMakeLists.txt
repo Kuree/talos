@@ -11,6 +11,16 @@ set(_talos_runtime_common_sources
   lib/DesignBytecodeObservers.cpp
   lib/DesignBytecodeRoots.cpp
   lib/DesignDatabase.cpp
+  lib/DesignDatabaseBindings.cpp
+  lib/DesignDatabaseCalls.cpp
+  lib/DesignDatabaseExpressions.cpp
+  lib/DesignDatabaseHeader.cpp
+  lib/DesignDatabaseQueries.cpp
+  lib/DesignDatabaseRelations.cpp
+  lib/DesignDatabaseState.cpp
+  lib/DesignDatabaseVPIObjects.cpp
+  lib/DesignDatabaseVPIRelations.cpp
+  lib/DesignDatabaseValidation.cpp
   lib/DesignReflectionABI.cpp
   lib/DPI.cpp
   lib/FileIO.cpp

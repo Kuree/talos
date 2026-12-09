@@ -96,6 +96,13 @@ set(_talos_wasm_flags
   -I "${_talos_runtime_source_dir}/lib"
   -I "${_talos_vpi_include_dir}")
 
+# DesignDatabase.cpp and its topic files: each includes DesignDatabaseShared.h,
+# which includes the generated reflection headers.
+set(_talos_target_runtime_design_database_sources
+    DesignDatabase DesignDatabaseBindings DesignDatabaseCalls
+    DesignDatabaseExpressions DesignDatabaseHeader DesignDatabaseQueries
+    DesignDatabaseRelations DesignDatabaseState DesignDatabaseVPIObjects
+    DesignDatabaseVPIRelations DesignDatabaseValidation)
 # VPI.cpp and its topic files: each includes VPIShared.h, which includes the
 # generated reflection headers.
 set(_talos_target_runtime_vpi_sources
@@ -104,7 +111,8 @@ set(_talos_target_runtime_vpi_sources
 set(_talos_target_runtime_common_sources
     ABI Bytecode Containers Coverage CoverageBlockEvents CoverageDatabase SAIF SAIFLibrary SAIFEvents SAIFReference DesignBytecode DesignBytecodeImage
     DesignBytecodeIntrinsics DesignBytecodeLogic DesignBytecodeNets
-    DesignBytecodeObservers DesignBytecodeRoots DesignDatabase DPI FileIO
+    DesignBytecodeObservers DesignBytecodeRoots
+    ${_talos_target_runtime_design_database_sources} DPI FileIO
     Format ManagedHeap Plusargs Process ProcessAllocation ProcessAOT
     NativeRangeSync ProcessNativeState ProcessNBA ProcessObservers ProcessSignals ProcessState
     ProcessTable ProcessTransitions ProcessValidation Random RandSolve RandSamplePlan RandReal RandSolveWide Runtime
@@ -142,7 +150,7 @@ foreach(source IN LISTS _talos_target_runtime_common_sources
     list(APPEND source_dependencies
       "${_talos_runtime_source_dir}/lib/ContainerBitstream.cpp")
   endif()
-  if(source STREQUAL "DesignDatabase" OR
+  if(source IN_LIST _talos_target_runtime_design_database_sources OR
      source IN_LIST _talos_target_runtime_vpi_sources OR
      source IN_LIST _talos_target_runtime_check_sources)
     list(APPEND source_dependencies ${_talos_target_reflection_headers})

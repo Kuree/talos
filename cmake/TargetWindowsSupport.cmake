@@ -10,7 +10,10 @@ set(TALOS_NATIVE_SUPPORT_DIR
 set(_talos_windows_runtime_sources
   ABI Bytecode Containers Coverage CoverageBlockEvents CoverageDatabase SAIF SAIFLibrary SAIFEvents SAIFReference
   DesignBytecode DesignBytecodeImage DesignBytecodeIntrinsics DesignBytecodeLogic
-  DesignBytecodeNets DesignBytecodeObservers DesignBytecodeRoots DesignDatabase
+  DesignBytecodeNets DesignBytecodeObservers DesignBytecodeRoots
+  DesignDatabase DesignDatabaseBindings DesignDatabaseCalls DesignDatabaseExpressions
+  DesignDatabaseHeader DesignDatabaseQueries DesignDatabaseRelations DesignDatabaseState
+  DesignDatabaseVPIObjects DesignDatabaseVPIRelations DesignDatabaseValidation
   DPI FileIO Format ManagedHeap Plusargs Process ProcessAllocation ProcessAOT
   NativeRangeSync ProcessNativeState ProcessNBA ProcessObservers ProcessSignals ProcessState
   ProcessTable ProcessTransitions ProcessValidation Random RandSolve RandSamplePlan
