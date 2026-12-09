@@ -1958,6 +1958,19 @@ private:
 
   ModuleOp module;
   bool passFailed = false;
+
+  // The coverage directives of each source file, the coverage configuration,
+  // and the source path prefix maps.
+  llvm::StringMap<CoverageDirectiveFile> directiveFiles;
+  FailureOr<CoverageConfiguration> coverageConfiguration;
+  SmallVector<PrefixMap> prefixMaps;
+
+  // The schema, the scope inventory of each design, and the source files' ids
+  // by stored path and stored paths by id.
+  coverage::Database schema;
+  llvm::DenseMap<Operation *, ScopeInventory> scopeInventories;
+  llvm::StringMap<uint64_t> fileIDs;
+  llvm::DenseMap<uint64_t, std::string> filePaths;
 };
 } // namespace
 
@@ -1988,7 +2001,6 @@ void CoveragePreparation::run() {
       !hasCoverageSystemCall)
     return;
 
-  llvm::StringMap<CoverageDirectiveFile> directiveFiles;
   auto parseDirectiveFile = [&](StringRef path) -> LogicalResult {
     std::string key = normalizeSeparators(path);
     auto [entry, inserted] = directiveFiles.try_emplace(key);
@@ -2053,14 +2065,12 @@ void CoveragePreparation::run() {
     return;
   }
 
-  FailureOr<CoverageConfiguration> coverageConfiguration =
-      parseCoverageConfiguration(module);
+  coverageConfiguration = parseCoverageConfiguration(module);
   if (failed(coverageConfiguration)) {
     signalPassFailure();
     return;
   }
 
-  SmallVector<PrefixMap> prefixMaps;
   if (auto maps = cov::get<cov::PrefixMaps>(module)) {
     for (Attribute attribute : maps) {
       auto value = dyn_cast<StringAttr>(attribute);
@@ -2072,9 +2082,7 @@ void CoveragePreparation::run() {
     }
   }
 
-  coverage::Database schema;
   schema.producer = "talos prototype";
-  llvm::DenseMap<Operation *, ScopeInventory> scopeInventories;
   llvm::DenseMap<uint64_t, Operation *> scopeOwners;
   for (sim::SimDesignOp design : module.getOps<sim::SimDesignOp>()) {
     ScopeInventory inventory;
@@ -2124,8 +2132,6 @@ void CoveragePreparation::run() {
     scopeInventories.try_emplace(design.getOperation(), std::move(inventory));
   }
 
-  llvm::StringMap<uint64_t> fileIDs;
-  llvm::DenseMap<uint64_t, std::string> filePaths;
   auto internFile = [&](StringRef originalPath) -> FailureOr<uint64_t> {
     std::string storedPath = applyPrefixMaps(originalPath, prefixMaps);
     if (auto found = fileIDs.find(storedPath); found != fileIDs.end())
