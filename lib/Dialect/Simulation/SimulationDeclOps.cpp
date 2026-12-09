@@ -4551,18 +4551,35 @@ SimVPIClassCallDispatchOp::verifySymbolUses(SymbolTableCollection &symbols) {
   return success();
 }
 
-LogicalResult SimDesignOp::verifyRegions() {
-  if (failed(verifyVPIExpressionInventory(*this)))
+namespace {
+/// The verification of a design's regions as a whole (SimDesignOp::
+/// verifyRegions): its declarations' inventories, identities, relations and
+/// the contracts between them.
+class DesignVerifier {
+public:
+  explicit DesignVerifier(SimDesignOp design) : design(design) {}
+
+  /// Verifies the design; emits the first violation found as an error on it.
+  LogicalResult run();
+
+private:
+  SimDesignOp design;
+};
+} // namespace
+
+LogicalResult DesignVerifier::run() {
+  if (failed(verifyVPIExpressionInventory(design)))
     return failure();
-  if (failed(verifyVPIInterfaceDispatch(*this)))
+  if (failed(verifyVPIInterfaceDispatch(design)))
     return failure();
   // One cached table for the whole design walk below. The uncached lookups
   // rescan this design's block per call, which is quadratic across classes.
   SymbolTableCollection symbolTable;
-  if (auto precision = getTimePrecisionFsAttr();
+  if (auto precision = design.getTimePrecisionFsAttr();
       precision &&
       (precision.getValue().isNegative() || precision.getValue().isZero()))
-    return emitOpError("time precision must be a positive femtosecond value");
+    return design.emitOpError(
+        "time precision must be a positive femtosecond value");
   llvm::DenseSet<uint64_t> scopeIds, coverageScopeIds, codeUnitIds,
       statementIds, statementSiteIds, storageIds, netIds, driverIds, portIds,
       connectionIds, covergroupIds, classIds, vpiAnchorIds, vpiNetIdentityIds,
@@ -4618,7 +4635,7 @@ LogicalResult SimDesignOp::verifyRegions() {
   llvm::StringMap<SimClassDeclOp> classes;
   SmallVector<SimFuncOp> functions;
   bool sawRoot = false;
-  for (Operation &op : getBody().front()) {
+  for (Operation &op : design.getBody().front()) {
     auto addId = [&](IntegerAttr id, llvm::DenseSet<uint64_t> &ids,
                      StringRef kind) -> LogicalResult {
       uint64_t value = id.getValue().getZExtValue();
@@ -4815,7 +4832,7 @@ LogicalResult SimDesignOp::verifyRegions() {
     const auto &ordinals = definitionMemberOrdinals.find(definition)->second;
     for (uint64_t ordinal = 0; ordinal != ordinals.size(); ++ordinal)
       if (!ordinals.contains(ordinal))
-        return emitOpError()
+        return design.emitOpError()
                << "VPI definition " << definition
                << " member ordinals must be dense declaration order";
   }
@@ -4884,7 +4901,7 @@ LogicalResult SimDesignOp::verifyRegions() {
              << "must bind every member in its VPI definition (expected "
              << expectedMemberCount << ", got " << actualMemberCount << ")";
   }
-  for (Operation &op : getBody().front()) {
+  for (Operation &op : design.getBody().front()) {
     auto scope = dyn_cast<SimScopeDeclOp>(op);
     if (!scope || !scope.getVpiDefinitionAttr() ||
         scope.getVpiSpecializationAttr())
@@ -5195,7 +5212,7 @@ LogicalResult SimDesignOp::verifyRegions() {
     const auto &ordinals = entry.second;
     for (uint64_t ordinal = 0; ordinal != ordinals.size(); ++ordinal)
       if (!ordinals.contains(ordinal))
-        return emitOpError(
+        return design.emitOpError(
             "VPI definition-member relation ordinals must be dense");
   }
 
@@ -5350,7 +5367,7 @@ LogicalResult SimDesignOp::verifyRegions() {
     if (typespec.getOrigin() == VPITypespecOrigin::Interface &&
         target.getKind() == VPITypeKind::VirtualInterface) {
       Attribute specializationOwner = ArrayAttr::get(
-          getContext(), {typespec.getOwnerAttr(), target.getName()});
+          design.getContext(), {typespec.getOwnerAttr(), target.getName()});
       interfaceTypespecs[specializationOwner].push_back(typespec);
     }
     if (typespec.getOrigin() == VPITypespecOrigin::AnonymousEnum) {
@@ -5532,7 +5549,7 @@ LogicalResult SimDesignOp::verifyRegions() {
     if (semantic.getKind() == VPITypeKind::Class &&
         (!semantic.getSymbol() ||
          !classVPIIdentities.contains(FlatSymbolRefAttr::get(
-             getContext(),
+             design.getContext(),
              semantic.getSymbol().getRootReference().getValue()))))
       return owner->emitError()
              << "VPI class semantics require a class-definition identity "
@@ -5639,7 +5656,7 @@ LogicalResult SimDesignOp::verifyRegions() {
   for (SimVPINettypeDeclOp nettype : nettypes)
     if (failed(verifyNettypeAlias(nettype)))
       return failure();
-  for (Operation &op : getBody().front()) {
+  for (Operation &op : design.getBody().front()) {
     VPITypeSemanticsAttr semantic;
     if (auto descriptor = dyn_cast<SimVPIBoxTypeDeclOp>(op)) {
       if (!boxTypeIDs.insert(descriptor.getId()).second)
@@ -5689,7 +5706,7 @@ LogicalResult SimDesignOp::verifyRegions() {
   for (const auto &entry : enumOrdinals)
     for (uint64_t ordinal = 0; ordinal != entry.second.size(); ++ordinal)
       if (!entry.second.contains(ordinal))
-        return emitOpError(
+        return design.emitOpError(
             "VPI enum-constant ordinals must be dense declaration order");
 
   llvm::DenseSet<uint64_t> threadOriginCodeUnits;
@@ -5845,7 +5862,7 @@ LogicalResult SimDesignOp::verifyRegions() {
     llvm::sort(entry.second);
     for (auto [index, ordinal] : llvm::enumerate(entry.second))
       if (index != ordinal)
-        return emitOpError(
+        return design.emitOpError(
             "procedural source declaration ordinals must be dense "
             "and unique within each scope");
   }
@@ -5853,11 +5870,12 @@ LogicalResult SimDesignOp::verifyRegions() {
     llvm::sort(entry.second);
     for (auto [index, ordinal] : llvm::enumerate(entry.second))
       if (index != ordinal)
-        return emitOpError("VPI local declaration ordinals must be dense and "
-                           "unique within each scope");
+        return design.emitOpError(
+            "VPI local declaration ordinals must be dense and "
+            "unique within each scope");
   }
 
-  if (getOperation()
+  if (design.getOperation()
           ->walk([&](Operation *operation) -> WalkResult {
             auto source = get<metadata::VpiCallSite>(operation);
             if (!source)
@@ -5983,13 +6001,15 @@ LogicalResult SimDesignOp::verifyRegions() {
   // The runtime binds slots densely, in call-site order (36.9.1).
   for (uint32_t slot : userTaskSlots)
     if (slot >= userTaskSlots.size())
-      return emitOpError("user system task slots must be dense");
-  if (walk([&](SimVPIUserSystemTaskOp task) {
-        if (userTaskSlots.contains(task.getSlot()))
-          return WalkResult::advance();
-        task.emitOpError("requires a user system task call site");
-        return WalkResult::interrupt();
-      }).wasInterrupted())
+      return design.emitOpError("user system task slots must be dense");
+  if (design
+          .walk([&](SimVPIUserSystemTaskOp task) {
+            if (userTaskSlots.contains(task.getSlot()))
+              return WalkResult::advance();
+            task.emitOpError("requires a user system task call site");
+            return WalkResult::interrupt();
+          })
+          .wasInterrupted())
     return failure();
 
   for (SimVPIThreadOriginBindingOp binding : threadOrigins) {
@@ -6434,7 +6454,7 @@ LogicalResult SimDesignOp::verifyRegions() {
       anchoredNetKinds[backing.getId().getValue().getZExtValue()] =
           anchor.getVpiKind();
   DenseMap<Operation *, uint64_t> declarationIds;
-  for (auto [index, operation] : llvm::enumerate(getBody().front()))
+  for (auto [index, operation] : llvm::enumerate(design.getBody().front()))
     declarationIds[&operation] = index;
   auto canonicalDeclaration = [&](Operation *operation) -> Operation * {
     if (auto call = dyn_cast<SimVPICallDeclOp>(operation))
@@ -6764,9 +6784,9 @@ LogicalResult SimDesignOp::verifyRegions() {
         auto declaration = source;
         bool defaulted = source.getVpiKind() == uint32_t(Kind::SeqFormalDecl);
         if (defaulted && source.getParentAttr())
-          declaration =
-              dyn_cast_if_present<SimVPIObjectAnchorOp>(symbolDeclaration(
-                  VPIObjectRefAttr::get(getContext(), source.getParentAttr())));
+          declaration = dyn_cast_if_present<SimVPIObjectAnchorOp>(
+              symbolDeclaration(VPIObjectRefAttr::get(design.getContext(),
+                                                      source.getParentAttr())));
         letFormalSlot =
             declaration && target &&
             declaration.getVpiKind() == uint32_t(Kind::LetDecl) &&
@@ -6796,11 +6816,12 @@ LogicalResult SimDesignOp::verifyRegions() {
         auto declaration = anchor;
         auto formal = dyn_cast_if_present<SimVPIObjectAnchorOp>(target);
         if (anchor.getVpiKind() == uint32_t(Kind::PropertySpec))
-          declaration = anchor.getParentAttr()
-                            ? dyn_cast_if_present<SimVPIObjectAnchorOp>(
-                                  symbolDeclaration(VPIObjectRefAttr::get(
-                                      getContext(), anchor.getParentAttr())))
-                            : SimVPIObjectAnchorOp{};
+          declaration =
+              anchor.getParentAttr()
+                  ? dyn_cast_if_present<SimVPIObjectAnchorOp>(
+                        symbolDeclaration(VPIObjectRefAttr::get(
+                            design.getContext(), anchor.getParentAttr())))
+                  : SimVPIObjectAnchorOp{};
         assertionFormalSlot =
             declaration && formal &&
             (declaration.getVpiKind() == uint32_t(Kind::PropertyDecl) ||
@@ -7266,7 +7287,7 @@ LogicalResult SimDesignOp::verifyRegions() {
     Kind kind = static_cast<Kind>(anchor.getVpiKind());
     bool expression = kind == Kind::Constant || kind == Kind::Operation;
     if ((!expression && kind != Kind::Parameter) ||
-        has<metadata::VpiInventoryPruned>(*this))
+        has<metadata::VpiInventoryPruned>(design))
       continue;
     uint64_t identity = declarationIds.lookup(anchor);
     Operation *root = expressionRoot(anchor);
@@ -7441,7 +7462,7 @@ LogicalResult SimDesignOp::verifyRegions() {
     }
     return WalkResult::advance();
   };
-  WalkResult descriptors = walk([&](Operation *operation) {
+  WalkResult descriptors = design.walk([&](Operation *operation) {
     if (auto bind = dyn_cast<SimVirtualInterfaceBindOp>(operation)) {
       auto found = scopes.find(bind.getScopeId());
       if (found == scopes.end()) {
@@ -7481,12 +7502,12 @@ LogicalResult SimDesignOp::verifyRegions() {
   if (descriptors.wasInterrupted())
     return failure();
   if (!sawRoot)
-    return emitOpError("design must contain a root scope descriptor");
+    return design.emitOpError("design must contain a root scope descriptor");
   auto verifyDense = [&](const llvm::DenseSet<uint64_t> &ids,
                          StringRef kind) -> LogicalResult {
     for (uint64_t id = 0; id < ids.size(); ++id)
       if (!ids.count(id))
-        return emitOpError()
+        return design.emitOpError()
                << kind << " IDs must be dense from zero; missing " << id;
     return success();
   };
@@ -7539,7 +7560,7 @@ LogicalResult SimDesignOp::verifyRegions() {
       parent = id;
     }
     if (!parent)
-      parent = UnitAttr::get(getContext());
+      parent = UnitAttr::get(design.getContext());
     if (!anchorOrdinals[parent].insert(anchor.getOwnerOrdinal()).second)
       return anchor.emitOpError(
           "duplicates an ordinal under the same lexical parent");
@@ -7553,8 +7574,8 @@ LogicalResult SimDesignOp::verifyRegions() {
     if (!backing)
       continue;
     Attribute key = ArrayAttr::get(
-        getContext(),
-        {IntegerAttr::get(IntegerType::get(getContext(), 32),
+        design.getContext(),
+        {IntegerAttr::get(IntegerType::get(design.getContext(), 32),
                           static_cast<uint32_t>(backing.getKind())),
          backing.getId() ? Attribute(backing.getId())
                          : Attribute(backing.getSymbol())});
@@ -7671,7 +7692,7 @@ LogicalResult SimDesignOp::verifyRegions() {
     if (has<metadata::VpiPrimitiveDelaySource>(unit) &&
         !writablePrimitiveActors.contains(id))
       return unit.emitOpError("primitive delay source has no matching gate");
-  if (failed(verifyVPIDelayCells(*this)))
+  if (failed(verifyVPIDelayCells(design)))
     return failure();
   for (auto terminal : vpiAnchors) {
     if (terminal.getVpiKind() !=
@@ -7699,7 +7720,7 @@ LogicalResult SimDesignOp::verifyRegions() {
   for (const auto &entry : anchorOrdinals) {
     for (uint64_t ordinal = 0; ordinal != entry.second.size(); ++ordinal)
       if (!entry.second.contains(ordinal))
-        return emitOpError(
+        return design.emitOpError(
             "VPI anchor ordinals must be dense under each lexical parent");
   }
 
@@ -7722,15 +7743,15 @@ LogicalResult SimDesignOp::verifyRegions() {
   }
   for (uint64_t id = 1; id <= classIds.size(); ++id)
     if (!classIds.count(id))
-      return emitOpError() << "class IDs must be dense from one; missing "
-                           << id;
+      return design.emitOpError()
+             << "class IDs must be dense from one; missing " << id;
 
   llvm::StringMap<SimFuncOp> functionsByName;
   for (SimFuncOp function : functions)
     functionsByName[function.getSymName()] = function;
   llvm::StringMap<llvm::DenseSet<uint64_t>> fieldOrdinals, methodSlots,
       interfaceMethodOrdinals;
-  for (Operation &op : getBody().front()) {
+  for (Operation &op : design.getBody().front()) {
     if (auto classDecl = dyn_cast<SimClassDeclOp>(op)) {
       if (auto base = classDecl.getBase()) {
         auto found = classes.find(*base);
@@ -7783,7 +7804,7 @@ LogicalResult SimDesignOp::verifyRegions() {
   // shared interface diamond at each declaration. Both checks are iterative
   // and visit each vertex and direct inheritance edge once.
   llvm::DenseMap<Operation *, uint8_t> baseState, interfaceState;
-  for (Operation &op : getBody().front()) {
+  for (Operation &op : design.getBody().front()) {
     auto root = dyn_cast<SimClassDeclOp>(op);
     if (!root || baseState.lookup(root) == 2)
       continue;
@@ -7805,7 +7826,7 @@ LogicalResult SimDesignOp::verifyRegions() {
     ArrayAttr parents;
     size_t next = 0;
   };
-  for (Operation &op : getBody().front()) {
+  for (Operation &op : design.getBody().front()) {
     auto root = dyn_cast<SimClassDeclOp>(op);
     if (!root || !root.getIsInterface() || interfaceState.lookup(root) == 2)
       continue;
@@ -7832,8 +7853,9 @@ LogicalResult SimDesignOp::verifyRegions() {
   for (auto &entry : interfaceMethodOrdinals)
     for (uint64_t ordinal = 0; ordinal != entry.second.size(); ++ordinal)
       if (!entry.second.count(ordinal))
-        return emitOpError() << "interface " << entry.first()
-                             << " contains a non-dense method ordinal set";
+        return design.emitOpError()
+               << "interface " << entry.first()
+               << " contains a non-dense method ordinal set";
   if (auto root = scopes.lookup(0)) {
     if (auto lexical = dpi::get<dpi::LexicalScopes>(root)) {
       llvm::StringSet<> names;
@@ -7851,13 +7873,14 @@ LogicalResult SimDesignOp::verifyRegions() {
         if (!names.insert(scope.getName().getValue()).second)
           return root.emitOpError("duplicate DPI scope name ")
                  << scope.getName();
-        if (scope.getPrecisionFs() < getTimePrecisionFs().value_or(1'000'000))
+        if (scope.getPrecisionFs() <
+            design.getTimePrecisionFs().value_or(1'000'000))
           return root.emitOpError(
               "DPI scope precision is finer than the design precision");
       }
     }
   }
-  for (Operation &op : getBody().front()) {
+  for (Operation &op : design.getBody().front()) {
     if (auto scope = dyn_cast<SimScopeDeclOp>(op)) {
       if (scope.getParentAttr() && !scopeIds.count(*scope.getParent()))
         return scope.emitOpError("references an unknown parent scope ID");
@@ -8341,7 +8364,7 @@ LogicalResult SimDesignOp::verifyRegions() {
                 function.getArgAttr(
                     index, sim::metadata::DescriptorPackedLow::getNameStr()))
               break;
-            expected = RefType::get(getContext(), storageType);
+            expected = RefType::get(design.getContext(), storageType);
             break;
           }
           auto reference = dyn_cast<RefType>(argument);
@@ -8420,12 +8443,13 @@ LogicalResult SimDesignOp::verifyRegions() {
         break;
       case CaptureKind::Net:
         if (descriptorId && netTypes.count(*descriptorId))
-          expected = NetType::get(getContext(), netTypes.lookup(*descriptorId));
+          expected =
+              NetType::get(design.getContext(), netTypes.lookup(*descriptorId));
         break;
       case CaptureKind::Driver:
         if (descriptorId && driverTypes.count(*descriptorId))
-          expected =
-              DriverType::get(getContext(), driverTypes.lookup(*descriptorId));
+          expected = DriverType::get(design.getContext(),
+                                     driverTypes.lookup(*descriptorId));
         break;
       case CaptureKind::Event:
         if (isa<EventType>(argument))
@@ -8443,6 +8467,10 @@ LogicalResult SimDesignOp::verifyRegions() {
     }
   }
   return success();
+}
+
+LogicalResult SimDesignOp::verifyRegions() {
+  return DesignVerifier(*this).run();
 }
 
 } // namespace talos::sim
