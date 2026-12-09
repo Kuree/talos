@@ -4115,13 +4115,41 @@ talos_rt_status indexFunctionalConfigurations(CoverageState &coverage) {
   return TALOS_RT_OK;
 }
 
-talos_rt_status resolveStaticFunctionalType(
-    talos_rt_context *context, talos::coverage::Database &destination,
-    uint64_t typeID, const talos_rt_functional_value_v1 *expressions,
-    uint64_t expressionCount, talos::coverage::Digest &resolvedConfiguration,
-    const FunctionalCoverageConstructionSchemas &templates,
-    PreparedFunctionalConstruction *prepared = nullptr,
-    const talos::coverage::Database *sourceSchema = nullptr) {
+// Resolves one static functional coverage type for the construction
+// expressions of an instance: run() builds the resolved item, bin, value-set,
+// transition, cross and tuple rows, fingerprints the configuration, and
+// publishes the rows into `destination` unless that configuration is already
+// there. With `prepared`, it records the selection index instead.
+class FunctionalTypeResolver {
+public:
+  FunctionalTypeResolver(talos_rt_context *context,
+                         talos::coverage::Database &destination,
+                         uint64_t typeID,
+                         const talos_rt_functional_value_v1 *expressions,
+                         uint64_t expressionCount,
+                         talos::coverage::Digest &resolvedConfiguration,
+                         const FunctionalCoverageConstructionSchemas &templates,
+                         PreparedFunctionalConstruction *prepared,
+                         const talos::coverage::Database *sourceSchema)
+      : context(context), destination(destination), typeID(typeID),
+        expressions(expressions), expressionCount(expressionCount),
+        resolvedConfiguration(resolvedConfiguration), templates(templates),
+        prepared(prepared), sourceSchema(sourceSchema) {}
+  talos_rt_status run();
+
+private:
+  talos_rt_context *context;
+  talos::coverage::Database &destination;
+  uint64_t typeID;
+  const talos_rt_functional_value_v1 *expressions;
+  uint64_t expressionCount;
+  talos::coverage::Digest &resolvedConfiguration;
+  const FunctionalCoverageConstructionSchemas &templates;
+  PreparedFunctionalConstruction *prepared;
+  const talos::coverage::Database *sourceSchema;
+};
+
+talos_rt_status FunctionalTypeResolver::run() {
   using namespace talos::coverage;
   const Database &schema = sourceSchema ? *sourceSchema : destination;
   FunctionalIdentityReservations itemIDs{templates.itemIDs, {}},
@@ -9037,6 +9065,19 @@ talos_rt_status resolveStaticFunctionalType(
       std::move(resolvedTupleComponentRows);
 
   return TALOS_RT_OK;
+}
+
+talos_rt_status resolveStaticFunctionalType(
+    talos_rt_context *context, talos::coverage::Database &destination,
+    uint64_t typeID, const talos_rt_functional_value_v1 *expressions,
+    uint64_t expressionCount, talos::coverage::Digest &resolvedConfiguration,
+    const FunctionalCoverageConstructionSchemas &templates,
+    PreparedFunctionalConstruction *prepared = nullptr,
+    const talos::coverage::Database *sourceSchema = nullptr) {
+  return FunctionalTypeResolver(context, destination, typeID, expressions,
+                                expressionCount, resolvedConfiguration,
+                                templates, prepared, sourceSchema)
+      .run();
 }
 
 talos_rt_status validateFunctionalTypeOptionOwner(CoverageState &coverage,
