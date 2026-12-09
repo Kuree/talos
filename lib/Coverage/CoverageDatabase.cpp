@@ -3053,8 +3053,8 @@ Status canonicalizeFunctionalConfigurations(Database &database,
 
 namespace {
 
-// Validates one database: run() is validate()'s checks, in order; the members
-// are validate()'s parameters.
+// Validates one database: run() is validate()'s checks, in order. The members
+// are validate()'s parameters and the indexes and tables the checks share.
 class DatabaseValidator {
 public:
   DatabaseValidator(const Database &db, Diagnostic *diagnostic)
@@ -3064,6 +3064,185 @@ public:
 private:
   const Database &db;
   Diagnostic *diagnostic;
+
+  // The configuration views, the reference indexes, and each template item's
+  // bin kinds: whether it has explicit state or transition bins (not ignore or
+  // illegal) and whether it has automatic bins.
+  const ConfigurationIndex configurationIndex{db};
+  // Reference indexes are built once for this immutable validation.
+  const IndexMap<uint64_t, const SourceFile *> sourceFilesByID =
+      indexRecords(db.sourceFiles);
+  const IndexMap<uint64_t, const Scope *> scopesByID = indexRecords(db.scopes);
+  const IndexMap<uint64_t, const LinePoint *> linePointsByID =
+      indexRecords(db.linePoints);
+  const IndexMap<uint64_t, const AssertionPoint *> assertionPointsByID =
+      indexRecords(db.assertionPoints);
+  const IndexMap<uint64_t, const FSMState *> fsmStatesByID =
+      indexRecords(db.fsmStates);
+  const IndexMap<uint64_t, const ToggleObject *> toggleObjectsByID =
+      indexRecords(db.toggleObjects);
+  const IndexMap<uint64_t, const FunctionalType *> functionalTypesByID =
+      indexRecords(db.functionalTypes);
+  const IndexMap<uint64_t, const FunctionalItem *> functionalItemsByID =
+      indexRecords(db.functionalItems);
+  const IndexMap<uint64_t, const FunctionalBin *> functionalBinsByID =
+      indexRecords(db.functionalBins);
+  const IndexMap<uint64_t, const FunctionalValueSet *> functionalValueSetsByID =
+      indexRecords(db.functionalValueSets);
+  const IndexMap<uint64_t, const FunctionalExpression *>
+      functionalExpressionsByID = indexRecords(db.functionalExpressions);
+  const IndexMap<uint64_t, const CrossSelectorNode *> selectorsByID =
+      indexRecords(db.crossSelectorNodes);
+  const IndexMap<uint64_t, const TransitionProgram *> transitionProgramsByBin =
+      indexRecords(db.transitionPrograms,
+                   [](const auto &row) { return row.bin; });
+  const IndexMap<std::tuple<uint64_t, Digest, uint64_t>,
+                 const ResolvedFunctionalItem *>
+      resolvedItemsByTemplate =
+          indexRecords(db.resolvedFunctionalItems, [](const auto &row) {
+            return std::tie(row.type, row.configuration, row.templateItem);
+          });
+  const IndexMap<std::tuple<uint64_t, Digest, uint64_t>,
+                 const ResolvedCrossPlan *>
+      crossPlansByKey =
+          indexRecords(db.resolvedCrossPlans, [](const auto &row) {
+            return std::tie(row.type, row.configuration, row.cross);
+          });
+  const IndexMap<std::tuple<FunctionalExpressionOwnerKind, uint64_t,
+                            FunctionalExpressionRole>,
+                 RecordRange<FunctionalExpression>>
+      expressionsByOwner =
+          groupRecords(db.functionalExpressions, [](const auto &row) {
+            return std::tie(row.ownerKind, row.owner, row.role);
+          });
+  const IndexMap<uint64_t, RecordRange<FunctionalBin>> binsByType =
+      groupRecords(db.functionalBins, [&](const auto &row) {
+        const auto *item = lookupRecord(functionalItemsByID, row.item);
+        return item ? item->type : uint64_t{0};
+      });
+  IndexMap<uint64_t, std::pair<bool, bool>> templateBinKinds;
+  const IndexMap<uint64_t, RecordRange<TransitionProgram>> programsByType =
+      groupRecords(db.transitionPrograms, [&](const auto &row) {
+        const auto *item = lookupRecord(functionalItemsByID, row.item);
+        return item ? item->type : uint64_t{0};
+      });
+  const IndexMap<uint64_t, RecordRange<FunctionalOptionPlan>>
+      optionPlansByType =
+          groupRecords(db.functionalOptionPlans, [&](const auto &row) {
+            const auto *item =
+                row.ownerKind == FunctionalConfigurationOptionOwnerKind::Item
+                    ? lookupRecord(functionalItemsByID, row.owner)
+                    : nullptr;
+            return item ? item->type : row.owner;
+          });
+  const IndexMap<uint64_t, RecordRange<CrossSelectorNode>> nodesByCross =
+      groupRecords(db.crossSelectorNodes,
+                   [](const auto &row) { return row.cross; });
+  const IndexMap<std::tuple<uint64_t, Digest, uint64_t>,
+                 RecordRange<ResolvedFunctionalBin>>
+      resolvedBinsByItem =
+          groupRecords(db.resolvedFunctionalBins, [](const auto &row) {
+            return std::tie(row.type, row.configuration, row.item);
+          });
+  const IndexMap<std::tuple<uint64_t, Digest, uint64_t>,
+                 RecordRange<ResolvedFunctionalBin>>
+      resolvedBinsByTemplate =
+          groupRecords(db.resolvedFunctionalBins, [](const auto &row) {
+            return std::tie(row.type, row.configuration, row.templateBin);
+          });
+  const IndexMap<std::tuple<uint64_t, Digest, uint64_t>,
+                 RecordRange<ResolvedTransitionAlternative>>
+      alternativesByResolvedBin =
+          groupRecords(db.resolvedTransitionAlternatives, [](const auto &row) {
+            return std::tie(row.type, row.configuration, row.bin);
+          });
+  const IndexMap<
+      std::tuple<uint64_t, Digest, FunctionalConfigurationOptionOwnerKind,
+                 uint64_t, FunctionalOptionScopeKind,
+                 FunctionalConfigurationOptionKind>,
+      const FunctionalConfigurationOption *>
+      configurationOptionsByKey =
+          indexRecords(db.functionalConfigurationOptions, [](const auto &row) {
+            return std::tie(row.type, row.configuration, row.ownerKind,
+                            row.owner, row.scope, row.option);
+          });
+
+  // The value sets with a wildcard limb.
+  IndexSet<uint64_t> wildcardValueSets;
+
+  // The container, aggregate, class and virtual interface types by id.
+  IndexMap<uint64_t, const FunctionalContainerType *> containerTypesByID;
+  IndexMap<uint64_t, const FunctionalAggregateType *> aggregateTypesByID;
+  IndexMap<uint64_t, const FunctionalClassType *> classTypesByID;
+  IndexMap<uint64_t, const FunctionalVirtualInterfaceType *> virtualTypesByID;
+
+  // The bin plans by bin.
+  IndexMap<uint64_t, const FunctionalBinPlan *> binPlans;
+
+  // Each cross's target items.
+  IndexMap<uint64_t, std::vector<uint64_t>> targetsByCross;
+
+  // The cross selector nodes by id, and the value predicate nodes by selector
+  // and ordinal and by selector.
+  IndexMap<uint64_t, const CrossSelectorNode *> nodesByID;
+  IndexMap<std::pair<uint64_t, uint32_t>, const CrossPredicateNode *>
+      predicateValues;
+  IndexMap<uint64_t, std::vector<const CrossPredicateNode *>> predicateLeaves;
+
+  // The tuple sets by id.
+  IndexMap<uint64_t, const FunctionalTupleSet *> tupleSetsByID;
+
+  // The runs and their flags, the resolved instances by run and id, and the
+  // configurations.
+  IndexSet<UUID> runs;
+  IndexMap<UUID, uint64_t> runFlags;
+  IndexMap<std::pair<UUID, uint64_t>, const ResolvedInstance *> instances;
+  IndexSet<ConfigurationKey> configurations;
+
+  // The resolved items and bins by type, configuration and id.
+  IndexMap<std::tuple<uint64_t, Digest, uint64_t>,
+           const ResolvedFunctionalItem *>
+      resolvedItems;
+  IndexMap<std::tuple<uint64_t, Digest, uint64_t>,
+           const ResolvedFunctionalBin *>
+      resolvedBins;
+
+  // The resolved value sets by type, configuration and id; how many bin plans,
+  // transition steps, tuple components and cross selector bindings use each;
+  // the predicate value sets by type, configuration, selector and ordinal, and
+  // the matches value sets by type, configuration and selector; and the
+  // wildcard value sets.
+  IndexMap<std::tuple<uint64_t, Digest, uint64_t>,
+           const ResolvedFunctionalValueSet *>
+      resolvedValueSets;
+  IndexMap<std::tuple<uint64_t, Digest, uint64_t>, uint32_t>
+      resolvedValueSetConsumers;
+  IndexMap<std::tuple<uint64_t, Digest, uint64_t, uint32_t>,
+           const ResolvedFunctionalValueSet *>
+      resolvedPredicateValues;
+  IndexMap<std::tuple<uint64_t, Digest, uint64_t>,
+           const ResolvedFunctionalValueSet *>
+      resolvedMatchesValues;
+  IndexSet<std::tuple<uint64_t, Digest, uint64_t>> resolvedWildcardValueSets;
+
+  // The resolved bin plans by type, configuration and bin.
+  IndexMap<std::tuple<uint64_t, Digest, uint64_t>,
+           const ResolvedFunctionalBinPlan *>
+      resolvedBinPlans;
+
+  // The resolved bin groups by type, configuration, item and template bin.
+  using ResolvedBinGroupKey = std::tuple<uint64_t, Digest, uint64_t, uint64_t>;
+  IndexMap<ResolvedBinGroupKey, const ResolvedFunctionalBinGroup *> binGroups;
+
+  // The automatic cross nodes by type, configuration, cross and id, and their
+  // edges by node and bin.
+  using ResolvedCrossNodeKey = std::tuple<uint64_t, Digest, uint64_t, uint64_t>;
+  IndexMap<ResolvedCrossNodeKey, const ResolvedCrossAutomaticNode *>
+      automaticNodesByID;
+  using AutomaticEdgeKey =
+      std::tuple<uint64_t, Digest, uint64_t, uint64_t, uint64_t>;
+  IndexMap<AutomaticEdgeKey, const ResolvedCrossAutomaticEdge *>
+      automaticEdgesByKey;
 };
 
 Status DatabaseValidator::run() {
@@ -3073,34 +3252,6 @@ Status DatabaseValidator::run() {
     return s;
   };
   auto text = [&](const std::string &s) { return validUtf8(s); };
-  const ConfigurationIndex configurationIndex(db);
-  // Reference indexes are built once for this immutable validation.
-  const auto sourceFilesByID = indexRecords(db.sourceFiles);
-  const auto scopesByID = indexRecords(db.scopes);
-  const auto linePointsByID = indexRecords(db.linePoints);
-  const auto assertionPointsByID = indexRecords(db.assertionPoints);
-  const auto fsmStatesByID = indexRecords(db.fsmStates);
-  const auto toggleObjectsByID = indexRecords(db.toggleObjects);
-  const auto functionalTypesByID = indexRecords(db.functionalTypes);
-  const auto functionalItemsByID = indexRecords(db.functionalItems);
-  const auto functionalBinsByID = indexRecords(db.functionalBins);
-  const auto functionalValueSetsByID = indexRecords(db.functionalValueSets);
-  const auto functionalExpressionsByID = indexRecords(db.functionalExpressions);
-  const auto selectorsByID = indexRecords(db.crossSelectorNodes);
-  const auto transitionProgramsByBin = indexRecords(
-      db.transitionPrograms, [](const auto &row) { return row.bin; });
-  const auto resolvedItemsByTemplate =
-      indexRecords(db.resolvedFunctionalItems, [](const auto &row) {
-        return std::tie(row.type, row.configuration, row.templateItem);
-      });
-  const auto crossPlansByKey =
-      indexRecords(db.resolvedCrossPlans, [](const auto &row) {
-        return std::tie(row.type, row.configuration, row.cross);
-      });
-  const auto expressionsByOwner =
-      groupRecords(db.functionalExpressions, [](const auto &row) {
-        return std::tie(row.ownerKind, row.owner, row.role);
-      });
   auto sampleExpressionFor =
       [&](uint64_t item) -> const FunctionalExpression * {
     const auto &rows =
@@ -3109,11 +3260,6 @@ Status DatabaseValidator::run() {
                                    FunctionalExpressionRole::CoverpointSample));
     return rows.empty() ? nullptr : &rows.front();
   };
-  const auto binsByType = groupRecords(db.functionalBins, [&](const auto &row) {
-    const auto *item = lookupRecord(functionalItemsByID, row.item);
-    return item ? item->type : uint64_t{0};
-  });
-  IndexMap<uint64_t, std::pair<bool, bool>> templateBinKinds;
   for (const auto &bin : db.functionalBins) {
     auto &kinds = templateBinKinds[bin.item];
     kinds.first |= (bin.kind == FunctionalBinKind::State ||
@@ -3122,38 +3268,6 @@ Status DatabaseValidator::run() {
                                   FunctionalBinAutomatic));
     kinds.second |= (bin.flags & FunctionalBinAutomatic) != 0;
   }
-  const auto programsByType =
-      groupRecords(db.transitionPrograms, [&](const auto &row) {
-        const auto *item = lookupRecord(functionalItemsByID, row.item);
-        return item ? item->type : uint64_t{0};
-      });
-  const auto optionPlansByType =
-      groupRecords(db.functionalOptionPlans, [&](const auto &row) {
-        const auto *item =
-            row.ownerKind == FunctionalConfigurationOptionOwnerKind::Item
-                ? lookupRecord(functionalItemsByID, row.owner)
-                : nullptr;
-        return item ? item->type : row.owner;
-      });
-  const auto nodesByCross = groupRecords(
-      db.crossSelectorNodes, [](const auto &row) { return row.cross; });
-  const auto resolvedBinsByItem =
-      groupRecords(db.resolvedFunctionalBins, [](const auto &row) {
-        return std::tie(row.type, row.configuration, row.item);
-      });
-  const auto resolvedBinsByTemplate =
-      groupRecords(db.resolvedFunctionalBins, [](const auto &row) {
-        return std::tie(row.type, row.configuration, row.templateBin);
-      });
-  const auto alternativesByResolvedBin =
-      groupRecords(db.resolvedTransitionAlternatives, [](const auto &row) {
-        return std::tie(row.type, row.configuration, row.bin);
-      });
-  const auto configurationOptionsByKey =
-      indexRecords(db.functionalConfigurationOptions, [](const auto &row) {
-        return std::tie(row.type, row.configuration, row.ownerKind, row.owner,
-                        row.scope, row.option);
-      });
   if ((db.flags & ~KnownHeaderFlags) != 0)
     return fail(Status::InvalidEnum, "header.flags");
   if (!text(db.producer))
@@ -3478,7 +3592,6 @@ Status DatabaseValidator::run() {
   };
   size_t atomCursor = 0;
   size_t limbCursor = 0;
-  IndexSet<uint64_t> wildcardValueSets;
   for (const auto &set : db.functionalValueSets) {
     const FunctionalItem *item = findItem(set.item);
     const FunctionalType *ownerType =
@@ -3656,7 +3769,6 @@ Status DatabaseValidator::run() {
     return true;
   };
 
-  IndexMap<uint64_t, const FunctionalContainerType *> containerTypesByID;
   uint64_t previousContainerType = 0;
   for (const auto &type : db.functionalContainerTypes) {
     if (!type.id || type.id <= previousContainerType)
@@ -3683,7 +3795,6 @@ Status DatabaseValidator::run() {
     containerTypesByID.emplace(type.id, &type);
   }
 
-  IndexMap<uint64_t, const FunctionalAggregateType *> aggregateTypesByID;
   uint64_t previousAggregateType = 0;
   for (const auto &type : db.functionalAggregateTypes) {
     if (!type.id || type.id <= previousAggregateType)
@@ -3698,7 +3809,6 @@ Status DatabaseValidator::run() {
     aggregateTypesByID.emplace(type.id, &type);
   }
 
-  IndexMap<uint64_t, const FunctionalClassType *> classTypesByID;
   uint64_t previousClassType = 0;
   for (const auto &type : db.functionalClassTypes) {
     if (!type.id || type.id <= previousClassType)
@@ -3709,7 +3819,6 @@ Status DatabaseValidator::run() {
     classTypesByID.emplace(type.id, &type);
   }
 
-  IndexMap<uint64_t, const FunctionalVirtualInterfaceType *> virtualTypesByID;
   IndexSet<uint64_t> interfaceTypes;
   uint64_t previousVirtualType = 0;
   for (const auto &type : db.functionalVirtualInterfaceTypes) {
@@ -4167,7 +4276,6 @@ Status DatabaseValidator::run() {
     }
   }
 
-  IndexMap<uint64_t, const FunctionalBinPlan *> binPlans;
   for (const auto &plan : db.functionalBinPlans) {
     const FunctionalBin *bin = findBin(plan.bin);
     const FunctionalValueSet *set =
@@ -4458,7 +4566,6 @@ Status DatabaseValidator::run() {
   size_t targetCursor = 0;
   size_t crossBinCursor = 0;
   uint64_t previousCross = 0;
-  IndexMap<uint64_t, std::vector<uint64_t>> targetsByCross;
   for (const auto &plan : db.crossPlans) {
     const FunctionalItem *cross = findItem(plan.item);
     uint32_t retain = static_cast<uint32_t>(plan.retainAutoPolicy);
@@ -4543,7 +4650,6 @@ Status DatabaseValidator::run() {
                              &target);
   if (!uniqueNonzero(db.crossSelectorNodes, [](const auto &v) { return v.id; }))
     return fail(Status::UnsortedOrDuplicate, "cross_selector_node.id");
-  IndexMap<uint64_t, const CrossSelectorNode *> nodesByID;
   size_t operandCursor = 0;
   uint64_t nodeCross = 0;
   uint32_t expectedNodeOrdinal = 0;
@@ -4685,10 +4791,7 @@ Status DatabaseValidator::run() {
                       }))
     return fail(Status::UnsortedOrDuplicate, "cross_predicate_node_order");
   IndexMap<uint64_t, uint32_t> predicateOrdinals;
-  IndexMap<std::pair<uint64_t, uint32_t>, const CrossPredicateNode *>
-      predicateValues;
   IndexSet<uint64_t> predicateExpressions;
-  IndexMap<uint64_t, std::vector<const CrossPredicateNode *>> predicateLeaves;
   size_t predicateOperandCursor = 0;
   for (const auto &node : db.crossPredicateNodes) {
     if (node.firstOperand != predicateOperandCursor ||
@@ -4905,7 +5008,6 @@ Status DatabaseValidator::run() {
                       db.functionalTupleSets.end(),
                       [](const auto &a, const auto &b) { return a.id < b.id; }))
     return fail(Status::UnsortedOrDuplicate, "functional_tuple_set_order");
-  IndexMap<uint64_t, const FunctionalTupleSet *> tupleSetsByID;
   IndexMap<uint64_t, const FunctionalTuple *> tuplesByID;
   size_t tupleCursor = 0;
   size_t tupleComponentCursor = 0;
@@ -5024,8 +5126,6 @@ Status DatabaseValidator::run() {
                                std::tie(b.metric, b.entity);
                       }))
     return fail(Status::UnsortedOrDuplicate, "exclusion_order");
-  IndexSet<UUID> runs;
-  IndexMap<UUID, uint64_t> runFlags;
   for (const auto &v : db.runs) {
     if ((v.flags & ~RunContainsCoverageMask) != 0)
       return fail(Status::InvalidDatabase, "run.flags");
@@ -5044,7 +5144,6 @@ Status DatabaseValidator::run() {
           db.runs.begin(), db.runs.end(),
           [](const auto &a, const auto &b) { return a.uuid < b.uuid; }))
     return fail(Status::UnsortedOrDuplicate, "run_order");
-  IndexMap<std::pair<UUID, uint64_t>, const ResolvedInstance *> instances;
   for (const auto &v : db.resolvedInstances)
     if (!runs.count(v.run) || !(runFlags.at(v.run) & RunContainsFunctional) ||
         !functionalTypesByID.count(v.type) || !v.id || !text(v.name) ||
@@ -5058,7 +5157,6 @@ Status DatabaseValidator::run() {
                       }))
     return fail(Status::UnsortedOrDuplicate, "resolved_instance_order");
 
-  IndexSet<ConfigurationKey> configurations;
   for (const auto &configuration : db.functionalConfigurations)
     if (!functionalTypesByID.count(configuration.type) ||
         configuration.flags != 0 ||
@@ -5148,9 +5246,6 @@ Status DatabaseValidator::run() {
                   "resolved_instance_option_duplicate");
   }
 
-  IndexMap<std::tuple<uint64_t, Digest, uint64_t>,
-           const ResolvedFunctionalItem *>
-      resolvedItems;
   IndexSet<std::tuple<uint64_t, Digest, uint64_t>> resolvedItemLogicalKeys;
   for (const auto &item : db.resolvedFunctionalItems) {
     const FunctionalItem *templateItem = findItem(item.templateItem);
@@ -5187,9 +5282,6 @@ Status DatabaseValidator::run() {
         return fail(Status::InvalidReference,
                     "resolved_functional_item.completeness");
 
-  IndexMap<std::tuple<uint64_t, Digest, uint64_t>,
-           const ResolvedFunctionalBin *>
-      resolvedBins;
   IndexSet<std::tuple<uint64_t, Digest, uint64_t, uint64_t, uint32_t>>
       resolvedBinLogicalKeys;
   for (const auto &bin : db.resolvedFunctionalBins) {
@@ -5543,24 +5635,12 @@ Status DatabaseValidator::run() {
       return fail(Status::InvalidReference,
                   "functional_configuration_option.bin_effective");
 
-  IndexMap<std::tuple<uint64_t, Digest, uint64_t>,
-           const ResolvedFunctionalValueSet *>
-      resolvedValueSets;
   IndexSet<std::tuple<uint64_t, Digest, uint32_t, uint64_t, uint32_t, uint32_t,
                       uint64_t>>
       resolvedValueSetLogicalKeys;
-  IndexMap<std::tuple<uint64_t, Digest, uint64_t>, uint32_t>
-      resolvedValueSetConsumers;
-  IndexMap<std::tuple<uint64_t, Digest, uint64_t, uint32_t>,
-           const ResolvedFunctionalValueSet *>
-      resolvedPredicateValues;
-  IndexMap<std::tuple<uint64_t, Digest, uint64_t>,
-           const ResolvedFunctionalValueSet *>
-      resolvedMatchesValues;
 
   size_t resolvedAtomCursor = 0;
   size_t resolvedLimbCursor = 0;
-  IndexSet<std::tuple<uint64_t, Digest, uint64_t>> resolvedWildcardValueSets;
   for (const auto &set : db.resolvedFunctionalValueSets) {
     auto owner = resolvedItems.find({set.type, set.configuration, set.item});
     const FunctionalType *resolvedType = findFunctionalType(set.type);
@@ -5828,9 +5908,6 @@ Status DatabaseValidator::run() {
       return fail(Status::InvalidReference,
                   "resolved_functional_value_set.id_namespace");
 
-  IndexMap<std::tuple<uint64_t, Digest, uint64_t>,
-           const ResolvedFunctionalBinPlan *>
-      resolvedBinPlans;
   for (const auto &plan : db.resolvedFunctionalBinPlans) {
     auto bin = resolvedBins.find({plan.type, plan.configuration, plan.bin});
     const FunctionalBinPlan *templatePlan = nullptr;
@@ -5921,8 +5998,6 @@ Status DatabaseValidator::run() {
         (resolvedBinPlans.count(key) != 0))
       return fail(Status::InvalidReference,
                   "resolved_functional_bin_plan.completeness");
-  using ResolvedBinGroupKey = std::tuple<uint64_t, Digest, uint64_t, uint64_t>;
-  IndexMap<ResolvedBinGroupKey, const ResolvedFunctionalBinGroup *> binGroups;
   IndexSet<std::tuple<uint64_t, Digest, uint64_t>> groupedBins;
   IndexMap<std::pair<uint64_t, Digest>, uint32_t> groupBinCursors;
   IndexMap<std::pair<uint64_t, Digest>, uint32_t> nonCrossBinEnds;
@@ -6619,13 +6694,10 @@ Status DatabaseValidator::run() {
   }
 
   using ResolvedCrossKey = std::tuple<uint64_t, Digest, uint64_t>;
-  using ResolvedCrossNodeKey = std::tuple<uint64_t, Digest, uint64_t, uint64_t>;
   IndexMap<ResolvedCrossKey, const ResolvedCrossPlan *> resolvedCrossPlanMap;
   for (const auto &plan : db.resolvedCrossPlans)
     resolvedCrossPlanMap.emplace(
         std::make_tuple(plan.type, plan.configuration, plan.cross), &plan);
-  IndexMap<ResolvedCrossNodeKey, const ResolvedCrossAutomaticNode *>
-      automaticNodesByID;
   for (const auto &node : db.resolvedCrossAutomaticNodes)
     if (!node.id ||
         !automaticNodesByID
@@ -6644,10 +6716,6 @@ Status DatabaseValidator::run() {
                       }))
     return fail(Status::UnsortedOrDuplicate,
                 "resolved_cross_automatic_node.order");
-  using AutomaticEdgeKey =
-      std::tuple<uint64_t, Digest, uint64_t, uint64_t, uint64_t>;
-  IndexMap<AutomaticEdgeKey, const ResolvedCrossAutomaticEdge *>
-      automaticEdgesByKey;
   size_t automaticEdgeCursor = 0;
   IndexMap<ResolvedCrossKey, std::vector<const ResolvedCrossAutomaticNode *>>
       automaticNodesByCross;
