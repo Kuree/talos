@@ -1297,26 +1297,77 @@ struct DynamicPlaneLoad {
     access->erase();
   }
 };
+
+/// The state of making one module's native eval plan: makeNativeEvalPlan's
+/// parameters but the unused evalOwnership; build() is its body.
+class NativeEvalPlanBuilder {
+public:
+  NativeEvalPlanBuilder(ModuleOp module, const llvm::DataLayout &dataLayout,
+                        uint32_t actorCount,
+                        ArrayRef<talos_rt_native_schedule_node> executableNodes,
+                        const ResolvedNativeEvalPlan &resolvedPlan,
+                        const NativeStateLayout &stateLayout,
+                        const NativeStaticNBAPlan &staticNBAPlan,
+                        const NativeStaticFanoutPlan &staticFanoutPlan,
+                        ArrayRef<talos_rt_static_actor_root> actorRoots,
+                        ArrayRef<uint32_t> writableVPIUnscopedActors,
+                        ArrayRef<NativeDirectFragment> directFragments,
+                        schedule::ComputeGraphAttr computeGraph,
+                        ArrayRef<NativePeriodicClock> periodicClocks,
+                        ArrayRef<NativePeriodicAlias> periodicAliases,
+                        bool enableDirectState, bool enableStaticNBA,
+                        bool enableStaticControl, bool enableStaticFanout,
+                        bool enableCleanSuperstep, bool fullyStatic,
+                        bool staticEvalIsland, bool rootSlotZero,
+                        bool constantDPIQueryExports,
+                        const analysis::SimulationVPIAnalysis &vpi)
+      : module(module), dataLayout(dataLayout), actorCount(actorCount),
+        executableNodes(executableNodes), resolvedPlan(resolvedPlan),
+        stateLayout(stateLayout), staticNBAPlan(staticNBAPlan),
+        staticFanoutPlan(staticFanoutPlan), actorRoots(actorRoots),
+        writableVPIUnscopedActors(writableVPIUnscopedActors),
+        directFragments(directFragments), computeGraph(computeGraph),
+        periodicClocks(periodicClocks), periodicAliases(periodicAliases),
+        enableDirectState(enableDirectState), enableStaticNBA(enableStaticNBA),
+        enableStaticControl(enableStaticControl),
+        enableStaticFanout(enableStaticFanout),
+        enableCleanSuperstep(enableCleanSuperstep), fullyStatic(fullyStatic),
+        staticEvalIsland(staticEvalIsland), rootSlotZero(rootSlotZero),
+        constantDPIQueryExports(constantDPIQueryExports), vpi(vpi) {}
+
+  /// True once the plan is made, false when the LLVM-level eligibility proof
+  /// declines generated eval, failure() on an error.
+  FailureOr<bool> build();
+
+private:
+  ModuleOp module;
+  const llvm::DataLayout &dataLayout;
+  uint32_t actorCount;
+  ArrayRef<talos_rt_native_schedule_node> executableNodes;
+  const ResolvedNativeEvalPlan &resolvedPlan;
+  const NativeStateLayout &stateLayout;
+  const NativeStaticNBAPlan &staticNBAPlan;
+  const NativeStaticFanoutPlan &staticFanoutPlan;
+  ArrayRef<talos_rt_static_actor_root> actorRoots;
+  ArrayRef<uint32_t> writableVPIUnscopedActors;
+  ArrayRef<NativeDirectFragment> directFragments;
+  schedule::ComputeGraphAttr computeGraph;
+  ArrayRef<NativePeriodicClock> periodicClocks;
+  ArrayRef<NativePeriodicAlias> periodicAliases;
+  bool enableDirectState;
+  bool enableStaticNBA;
+  bool enableStaticControl;
+  bool enableStaticFanout;
+  bool enableCleanSuperstep;
+  bool fullyStatic;
+  bool staticEvalIsland;
+  bool rootSlotZero;
+  bool constantDPIQueryExports;
+  const analysis::SimulationVPIAnalysis &vpi;
+};
 } // namespace
 
-FailureOr<bool> makeNativeEvalPlan(
-    ModuleOp module, const llvm::DataLayout &dataLayout, uint32_t actorCount,
-    ArrayRef<talos_rt_native_schedule_node> executableNodes,
-    const ResolvedNativeEvalPlan &resolvedPlan,
-    const NativeStateLayout &stateLayout,
-    const NativeStaticNBAPlan &staticNBAPlan,
-    const NativeStaticFanoutPlan &staticFanoutPlan,
-    ArrayRef<talos_rt_static_actor_root> actorRoots,
-    ArrayRef<uint32_t> writableVPIUnscopedActors,
-    ArrayRef<NativeDirectFragment> directFragments,
-    const NativeEvalOwnershipPlan &evalOwnership,
-    schedule::ComputeGraphAttr computeGraph,
-    ArrayRef<NativePeriodicClock> periodicClocks,
-    ArrayRef<NativePeriodicAlias> periodicAliases, bool enableDirectState,
-    bool enableStaticNBA, bool enableStaticControl, bool enableStaticFanout,
-    bool enableCleanSuperstep, bool fullyStatic, bool staticEvalIsland,
-    bool rootSlotZero, bool constantDPIQueryExports,
-    const analysis::SimulationVPIAnalysis &vpi) {
+FailureOr<bool> NativeEvalPlanBuilder::build() {
   if (actorCount == 0 || executableNodes.empty())
     return module.emitError("AOT schedule has no executable actor nodes"),
            failure();
@@ -9367,6 +9418,35 @@ FailureOr<bool> makeNativeEvalPlan(
                          NativeRuntimeEntry::SchedulerQueueAotCheckpoint});
   materializeNativeNBAMetadataExport(module, staticNBAPlan, scalarRootsByWord);
   return true;
+}
+
+FailureOr<bool> makeNativeEvalPlan(
+    ModuleOp module, const llvm::DataLayout &dataLayout, uint32_t actorCount,
+    ArrayRef<talos_rt_native_schedule_node> executableNodes,
+    const ResolvedNativeEvalPlan &resolvedPlan,
+    const NativeStateLayout &stateLayout,
+    const NativeStaticNBAPlan &staticNBAPlan,
+    const NativeStaticFanoutPlan &staticFanoutPlan,
+    ArrayRef<talos_rt_static_actor_root> actorRoots,
+    ArrayRef<uint32_t> writableVPIUnscopedActors,
+    ArrayRef<NativeDirectFragment> directFragments,
+    const NativeEvalOwnershipPlan &evalOwnership,
+    schedule::ComputeGraphAttr computeGraph,
+    ArrayRef<NativePeriodicClock> periodicClocks,
+    ArrayRef<NativePeriodicAlias> periodicAliases, bool enableDirectState,
+    bool enableStaticNBA, bool enableStaticControl, bool enableStaticFanout,
+    bool enableCleanSuperstep, bool fullyStatic, bool staticEvalIsland,
+    bool rootSlotZero, bool constantDPIQueryExports,
+    const analysis::SimulationVPIAnalysis &vpi) {
+  return NativeEvalPlanBuilder(
+             module, dataLayout, actorCount, executableNodes, resolvedPlan,
+             stateLayout, staticNBAPlan, staticFanoutPlan, actorRoots,
+             writableVPIUnscopedActors, directFragments, computeGraph,
+             periodicClocks, periodicAliases, enableDirectState,
+             enableStaticNBA, enableStaticControl, enableStaticFanout,
+             enableCleanSuperstep, fullyStatic, staticEvalIsland, rootSlotZero,
+             constantDPIQueryExports, vpi)
+      .build();
 }
 
 } // namespace talos::detail
