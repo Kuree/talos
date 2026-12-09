@@ -4140,6 +4140,39 @@ public:
   talos_rt_status run();
 
 private:
+  // The sections of run(), in order.
+
+  // The type's template items and bins, the construction expression values, and
+  // the schema rows by ID.
+  talos_rt_status indexTemplates();
+  // The type and item options, with procedural option overrides.
+  talos_rt_status resolveOptions();
+  // The template bins: their expansions, value sets, transition programs and
+  // array plans.
+  talos_rt_status resolveBins();
+  // Default bin arrays, over their owners' value-set domains.
+  talos_rt_status resolveDefaultArrays();
+  // Automatic bins of the coverpoints without user-defined bins.
+  talos_rt_status addAutomaticBins();
+  // Point bins packed by group in item and declaration order; cross bins after
+  // them.
+  talos_rt_status packBinGroups();
+  // Cross selector bindings and tuple sets.
+  talos_rt_status resolveCrossSelectors();
+  // Value sets with their atoms and limbs, in canonical order.
+  talos_rt_status packValueSets();
+  // The zero-key bundle: the resolved rows over the schema, its set queries,
+  // and the statically empty bins.
+  talos_rt_status fingerprintRows();
+  // With `prepared`: hands it the bundle and its set queries, with the bins by
+  // item and the match counts a selection needs.
+  talos_rt_status recordPreparedConstruction();
+  // Cross bins over the point bins, cross plans and automatic cross nodes.
+  talos_rt_status resolveCrosses();
+  // The configuration fingerprint; the rows go into `destination` unless it has
+  // that configuration.
+  talos_rt_status publish();
+
   talos_rt_context *context;
   talos::coverage::Database &destination;
   uint64_t typeID;
@@ -4368,6 +4401,32 @@ FunctionalTypeResolver::PendingSet FunctionalTypeResolver::packPendingSet(
 }
 
 talos_rt_status FunctionalTypeResolver::run() {
+  if (talos_rt_status status = indexTemplates(); status != TALOS_RT_OK)
+    return status;
+  if (talos_rt_status status = resolveOptions(); status != TALOS_RT_OK)
+    return status;
+  if (talos_rt_status status = resolveBins(); status != TALOS_RT_OK)
+    return status;
+  if (talos_rt_status status = resolveDefaultArrays(); status != TALOS_RT_OK)
+    return status;
+  if (talos_rt_status status = addAutomaticBins(); status != TALOS_RT_OK)
+    return status;
+  if (talos_rt_status status = packBinGroups(); status != TALOS_RT_OK)
+    return status;
+  if (talos_rt_status status = resolveCrossSelectors(); status != TALOS_RT_OK)
+    return status;
+  if (talos_rt_status status = packValueSets(); status != TALOS_RT_OK)
+    return status;
+  if (talos_rt_status status = fingerprintRows(); status != TALOS_RT_OK)
+    return status;
+  if (prepared)
+    return recordPreparedConstruction();
+  if (talos_rt_status status = resolveCrosses(); status != TALOS_RT_OK)
+    return status;
+  return publish();
+}
+
+talos_rt_status FunctionalTypeResolver::indexTemplates() {
   using namespace talos::coverage;
 
   std::vector<const FunctionalItem *> templateItems;
@@ -4438,6 +4497,11 @@ talos_rt_status FunctionalTypeResolver::run() {
           bin->kind == FunctionalBinKind::Transition) &&
          !(bin->flags & (FunctionalBinIgnore | FunctionalBinIllegal))))
       suppressAutomaticBins.insert(bin->item);
+  return TALOS_RT_OK;
+}
+
+talos_rt_status FunctionalTypeResolver::resolveOptions() {
+  using namespace talos::coverage;
   std::optional<size_t> distributeFirstRow;
   for (const FunctionalOptionPlan &plan : schema.functionalOptionPlans) {
     const bool group =
@@ -4678,6 +4742,11 @@ talos_rt_status FunctionalTypeResolver::run() {
          0,
          groupDistributeFirst,
          {}});
+  return TALOS_RT_OK;
+}
+
+talos_rt_status FunctionalTypeResolver::resolveBins() {
+  using namespace talos::coverage;
   auto unpackPendingAtoms = [](const PendingSet &pending) {
     std::vector<PendingAtom> result;
     result.reserve(pending.atoms.size());
@@ -6943,7 +7012,11 @@ talos_rt_status FunctionalTypeResolver::run() {
                                  plan->flags,
                                  bin->kind});
   }
+  return TALOS_RT_OK;
+}
 
+talos_rt_status FunctionalTypeResolver::resolveDefaultArrays() {
+  using namespace talos::coverage;
   // Resolve each default-array domain from its owner's sets, without scanning
   // unrelated bins or sets. Numeric positions survive appending more rows.
   IndexMap<uint64_t, uint32_t> resolvedBinFlags;
@@ -7210,7 +7283,11 @@ talos_rt_status FunctionalTypeResolver::run() {
                                   pendingDefault.plan->flags});
     }
   }
+  return TALOS_RT_OK;
+}
 
+talos_rt_status FunctionalTypeResolver::addAutomaticBins() {
+  using namespace talos::coverage;
   // A coverpoint with no user-defined ordinary bin receives the default set
   // of automatic integral bins (IEEE 1800-2023 19.5.3). Ignore and illegal
   // bins do not suppress creation; they are applied to the uniformly
@@ -7375,7 +7452,11 @@ talos_rt_status FunctionalTypeResolver::run() {
                                  0,
                                  FunctionalBinKind::State});
   }
+  return TALOS_RT_OK;
+}
 
+talos_rt_status FunctionalTypeResolver::packBinGroups() {
+  using namespace talos::coverage;
   // Every point bin belongs to exactly one group. Pack the append-only spans
   // once, preserving item and declaration order, including empty groups.
   // Late default arrays therefore never shift subsequent rows or ordinals.
@@ -7421,7 +7502,11 @@ talos_rt_status FunctionalTypeResolver::run() {
     return TALOS_RT_OUT_OF_RESOURCES;
   resolvedBinRows.insert(resolvedBinRows.end(), resolvedCrossBinRows.begin(),
                          resolvedCrossBinRows.end());
+  return TALOS_RT_OK;
+}
 
+talos_rt_status FunctionalTypeResolver::resolveCrossSelectors() {
+  using namespace talos::coverage;
   struct PendingTupleSet {
     ResolvedFunctionalTupleSet set;
     std::vector<ResolvedFunctionalTuple> tuples;
@@ -8080,6 +8165,11 @@ talos_rt_status FunctionalTypeResolver::run() {
   sortByKey(resolvedSelectorBindingRows.begin(),
             resolvedSelectorBindingRows.end(),
             [](const auto &row) { return std::tie(row.cross, row.node); });
+  return TALOS_RT_OK;
+}
+
+talos_rt_status FunctionalTypeResolver::packValueSets() {
+  using namespace talos::coverage;
   IndexMap<uint64_t, const ResolvedFunctionalItem *> pendingItems;
   for (const auto &row : resolvedItemRows)
     pendingItems.emplace(row.id, &row);
@@ -8118,7 +8208,11 @@ talos_rt_status FunctionalTypeResolver::run() {
                             pending.limbs.end());
     resolvedSetRows.push_back(pending.set);
   }
+  return TALOS_RT_OK;
+}
 
+talos_rt_status FunctionalTypeResolver::fingerprintRows() {
+  using namespace talos::coverage;
   // Derive configuration identity over a temporary zero-key bundle.  The
   // digest deliberately excludes resolved IDs but includes resolved semantics.
   if (prepared)
@@ -8222,68 +8316,71 @@ talos_rt_status FunctionalTypeResolver::run() {
       return TALOS_RT_INVALID_DESIGN;
     row.flags = resolved.flags;
   }
+  return TALOS_RT_OK;
+}
 
-  if (prepared) {
-    prepared->schema = std::move(fingerprintOwned);
-    prepared->queries = std::move(queryStorage);
-    prepared->suppressedTransitions =
-        std::move(suppressedTransitionAlternatives);
-    constexpr uint32_t omitted =
-        FunctionalBinDefault | FunctionalBinDefaultSequence |
-        FunctionalBinIgnore | FunctionalBinIllegal | FunctionalBinEmpty;
-    for (const auto &bin : prepared->schema->resolvedFunctionalBins)
-      if (bin.type == typeID && bin.configuration == Digest{} &&
-          (bin.kind == FunctionalBinKind::State ||
-           bin.kind == FunctionalBinKind::Transition) &&
-          !(bin.flags & omitted))
-        prepared->binsByItem[bin.item].push_back(bin.id);
-    for (auto &[item, bins] : prepared->binsByItem) {
-      (void)item;
-      sortByKey(bins.begin(), bins.end(), [](uint64_t id) { return id; });
-    }
-    for (const auto &binding :
-         prepared->schema->resolvedCrossSelectorBindings) {
-      auto count = setQueries->matchCount(binding);
-      if (detail::DecisionCountProjectionIndex::compareMagnitudes(
-              count, prepared->maximumMatchCount) > 0)
-        prepared->maximumMatchCount = std::move(count);
-    }
-    for (const auto &node : prepared->schema->crossSelectorNodes) {
-      if (!node.withExpression || (node.flags & CrossSelectorScalarWith))
-        continue;
-      uint64_t count = node.matchesCount;
-      if (node.matchesPolicy == CrossMatchesPolicy::Count) {
-        constexpr uint64_t cap = uint64_t{MaxFunctionalCrossWithCandidates} + 1;
-        if (node.matchesExpression) {
-          const auto *descriptor = expressionSchema(node.matchesExpression);
-          const auto *value = expressionValue(node.matchesExpression);
-          FunctionalInteger integer;
-          bool unknown = false;
-          if (!descriptor || !value ||
-              !decodeFunctionalInteger(*value, descriptor->signedness, integer,
-                                       unknown) ||
-              unknown || integer.negative)
-            return TALOS_RT_INVALID_DESIGN;
-          count = integer.magnitude.empty() ? 0
-                  : integer.magnitude.size() > 1
-                      ? cap
-                      : std::min(integer.magnitude.front(), cap);
-        } else
-          count = std::min(count, cap);
-        if (!count)
-          return TALOS_RT_INVALID_DESIGN;
-      } else if (node.matchesPolicy != CrossMatchesPolicy::All)
-        return TALOS_RT_INVALID_DESIGN;
-      prepared->withMatches.emplace(node.id, count);
-      FunctionalMagnitude magnitude =
-          count ? FunctionalMagnitude{count} : FunctionalMagnitude{};
-      if (detail::DecisionCountProjectionIndex::compareMagnitudes(
-              magnitude, prepared->maximumMatchCount) > 0)
-        prepared->maximumMatchCount = std::move(magnitude);
-    }
-    return TALOS_RT_OK;
+talos_rt_status FunctionalTypeResolver::recordPreparedConstruction() {
+  using namespace talos::coverage;
+  prepared->schema = std::move(fingerprintOwned);
+  prepared->queries = std::move(queryStorage);
+  prepared->suppressedTransitions = std::move(suppressedTransitionAlternatives);
+  constexpr uint32_t omitted =
+      FunctionalBinDefault | FunctionalBinDefaultSequence |
+      FunctionalBinIgnore | FunctionalBinIllegal | FunctionalBinEmpty;
+  for (const auto &bin : prepared->schema->resolvedFunctionalBins)
+    if (bin.type == typeID && bin.configuration == Digest{} &&
+        (bin.kind == FunctionalBinKind::State ||
+         bin.kind == FunctionalBinKind::Transition) &&
+        !(bin.flags & omitted))
+      prepared->binsByItem[bin.item].push_back(bin.id);
+  for (auto &[item, bins] : prepared->binsByItem) {
+    (void)item;
+    sortByKey(bins.begin(), bins.end(), [](uint64_t id) { return id; });
   }
+  for (const auto &binding : prepared->schema->resolvedCrossSelectorBindings) {
+    auto count = setQueries->matchCount(binding);
+    if (detail::DecisionCountProjectionIndex::compareMagnitudes(
+            count, prepared->maximumMatchCount) > 0)
+      prepared->maximumMatchCount = std::move(count);
+  }
+  for (const auto &node : prepared->schema->crossSelectorNodes) {
+    if (!node.withExpression || (node.flags & CrossSelectorScalarWith))
+      continue;
+    uint64_t count = node.matchesCount;
+    if (node.matchesPolicy == CrossMatchesPolicy::Count) {
+      constexpr uint64_t cap = uint64_t{MaxFunctionalCrossWithCandidates} + 1;
+      if (node.matchesExpression) {
+        const auto *descriptor = expressionSchema(node.matchesExpression);
+        const auto *value = expressionValue(node.matchesExpression);
+        FunctionalInteger integer;
+        bool unknown = false;
+        if (!descriptor || !value ||
+            !decodeFunctionalInteger(*value, descriptor->signedness, integer,
+                                     unknown) ||
+            unknown || integer.negative)
+          return TALOS_RT_INVALID_DESIGN;
+        count = integer.magnitude.empty() ? 0
+                : integer.magnitude.size() > 1
+                    ? cap
+                    : std::min(integer.magnitude.front(), cap);
+      } else
+        count = std::min(count, cap);
+      if (!count)
+        return TALOS_RT_INVALID_DESIGN;
+    } else if (node.matchesPolicy != CrossMatchesPolicy::All)
+      return TALOS_RT_INVALID_DESIGN;
+    prepared->withMatches.emplace(node.id, count);
+    FunctionalMagnitude magnitude =
+        count ? FunctionalMagnitude{count} : FunctionalMagnitude{};
+    if (detail::DecisionCountProjectionIndex::compareMagnitudes(
+            magnitude, prepared->maximumMatchCount) > 0)
+      prepared->maximumMatchCount = std::move(magnitude);
+  }
+  return TALOS_RT_OK;
+}
 
+talos_rt_status FunctionalTypeResolver::resolveCrosses() {
+  using namespace talos::coverage;
   PreparedFunctionalConstruction selectionIndex;
   initializeSelectionIndex(selectionIndex, *fingerprintInput, *setQueries,
                            typeID, Digest{}, suppressedTransitionAlternatives);
@@ -9037,6 +9134,11 @@ talos_rt_status FunctionalTypeResolver::run() {
   fingerprintInput->resolvedCrossAutomaticEdges.insert(
       fingerprintInput->resolvedCrossAutomaticEdges.end(),
       resolvedCrossEdgeRows.begin(), resolvedCrossEdgeRows.end());
+  return TALOS_RT_OK;
+}
+
+talos_rt_status FunctionalTypeResolver::publish() {
+  using namespace talos::coverage;
   Digest configuration = computeFunctionalConfigurationFingerprint(
       *fingerprintInput, typeID, Digest{});
   resolvedConfiguration = configuration;
