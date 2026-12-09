@@ -1939,10 +1939,42 @@ static FailureOr<FSMPragmaFile> parseFSMPragmas(ModuleOp module,
 }
 
 namespace {
+/// The state of preparing one covergroup declaration, which the phases of
+/// CoveragePreparation::prepareCovergroup() share; it starts each declaration
+/// with a fresh one.
+struct CovergroupState {
+  struct CoverpointBinTarget {
+    uint64_t item = 0;
+    uint64_t bin = 0;
+    Operation *coverpoint = nullptr;
+  };
+
+  /// The covergroup declaration being prepared.
+  sim::SimCovergroupDeclOp declaration;
+
+  // Its schema type, semantic covergroup and hierarchy; the next item ordinal,
+  // the items' ids and hierarchies, the coverpoints' item ids, operations and
+  // bin targets by name; the next expression result ordinal of each evaluation
+  // phase.
+  uint64_t typeID = 0;
+  ir::SVCovergroupTypeOp semanticCovergroup;
+  std::string typeHierarchy;
+  uint32_t itemOrdinal = 0;
+  llvm::DenseMap<Operation *, uint64_t> functionalItemIDs;
+  llvm::DenseMap<Operation *, std::string> functionalItemHierarchies;
+  llvm::StringMap<uint64_t> coverpointItemIDs;
+  llvm::StringMap<Operation *> coverpointOperations;
+  llvm::StringMap<CoverpointBinTarget> coverpointBinTargets;
+  uint32_t sampleResultOrdinal = 0;
+  uint32_t constructorResultOrdinal = 0;
+  uint32_t eventResultOrdinal = 0;
+  uint32_t optionResultOrdinal = 0;
+};
+
 /// The work of talos-sim-prepare-coverage on one module: inventories its
 /// coverage obligations and emits the native schema. The pass builds one and
 /// runs it.
-class CoveragePreparation {
+class CoveragePreparation : private CovergroupState {
 public:
   explicit CoveragePreparation(ModuleOp module) : module(module) {}
 
@@ -2038,9 +2070,10 @@ private:
   /// collecting the pending value sets, cross plans and transition programs.
   void prepareCovergroups();
 
-  /// Prepares one covergroup declaration of a design; resolveScope gives the
-  /// coverage scope of a hierarchical name in that design.
-  void prepareCovergroup(sim::SimCovergroupDeclOp declaration,
+  /// Prepares the covergroup declaration `covergroup` of a design, with a fresh
+  /// CovergroupState; resolveScope gives the coverage scope of a hierarchical
+  /// name in that design.
+  void prepareCovergroup(sim::SimCovergroupDeclOp covergroup,
                          llvm::function_ref<uint64_t(StringRef)> resolveScope);
 
   /// Appends the pending cross plans in item order, rebasing their pooled
@@ -3276,9 +3309,12 @@ void CoveragePreparation::indexFunctionalSources() {
 }
 
 void CoveragePreparation::prepareCovergroup(
-    sim::SimCovergroupDeclOp declaration,
+    sim::SimCovergroupDeclOp covergroup,
     llvm::function_ref<uint64_t(StringRef)> resolveScope) {
-  const uint64_t typeID = declaration.getSchemaType();
+  // Each declaration starts from a fresh state.
+  static_cast<CovergroupState &>(*this) = CovergroupState();
+  declaration = covergroup;
+  typeID = declaration.getSchemaType();
   auto [typeOwner, insertedType] =
       typeOwners.try_emplace(typeID, declaration.getOperation());
   if (!insertedType) {
@@ -3294,14 +3330,14 @@ void CoveragePreparation::prepareCovergroup(
     signalPassFailure();
     return;
   }
-  ir::SVCovergroupTypeOp semanticCovergroup = source->second;
+  semanticCovergroup = source->second;
   if (typeID != simlowering::stableFunctionalTypeID(semanticCovergroup)) {
     declaration.emitError(
         "schema type ID does not match its semantic covergroup");
     signalPassFailure();
     return;
   }
-  std::string typeHierarchy =
+  typeHierarchy =
       simlowering::getDisplayHierarchyName(semanticCovergroup).str();
   if (typeHierarchy.empty())
     typeHierarchy = semanticCovergroup.getSymName().str();
@@ -3342,21 +3378,6 @@ void CoveragePreparation::prepareCovergroup(
     }
   }
 
-  uint32_t itemOrdinal = 0;
-  llvm::DenseMap<Operation *, uint64_t> functionalItemIDs;
-  llvm::DenseMap<Operation *, std::string> functionalItemHierarchies;
-  llvm::StringMap<uint64_t> coverpointItemIDs;
-  llvm::StringMap<Operation *> coverpointOperations;
-  struct CoverpointBinTarget {
-    uint64_t item = 0;
-    uint64_t bin = 0;
-    Operation *coverpoint = nullptr;
-  };
-  llvm::StringMap<CoverpointBinTarget> coverpointBinTargets;
-  uint32_t sampleResultOrdinal = 0;
-  uint32_t constructorResultOrdinal = 0;
-  uint32_t eventResultOrdinal = 0;
-  uint32_t optionResultOrdinal = 0;
   auto addFunctionalExpression =
       [&](Operation *expression, uint64_t owner,
           coverage::FunctionalExpressionOwnerKind ownerKind,
