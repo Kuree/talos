@@ -40,10 +40,49 @@ FailureOr<Value> UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   return lowerRandomize(op, receiverOverride, nullptr);
 }
 
-FailureOr<Value>
-UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
-                             Value receiverOverride,
-                             const RandomElementBindings *elementBindings) {
+/// The lowering of one randomize() call, over the UnitLowering that emits the
+/// code. lowerRandomize makes one per call and runs it once; lowering an
+/// element plan recurses into lowerRandomize, so the state of one call cannot
+/// live in UnitLowering itself.
+class RandomizeLowering {
+public:
+  using CapturedLValue = UnitLowering::CapturedLValue;
+  using RandomElementBindings = UnitLowering::RandomElementBindings;
+
+  RandomizeLowering(UnitLowering &unit, semantic::SVCallExpressionOp op,
+                    Value receiverOverride,
+                    const RandomElementBindings *elementBindings)
+      : unit(unit), builder(unit.builder), function(unit.function),
+        current(unit.current), values(unit.values), lvalues(unit.lvalues),
+        thisObject(unit.thisObject),
+        enclosingThisObject(unit.enclosingThisObject),
+        randomizeCandidateValues(unit.randomizeCandidateValues),
+        expressionCaptures(unit.expressionCaptures),
+        lvalueExpressionCaptures(unit.lvalueExpressionCaptures), op(op),
+        receiverOverride(receiverOverride), elementBindings(elementBindings) {}
+
+  FailureOr<Value> run();
+
+private:
+  UnitLowering &unit;
+  // The UnitLowering state the lowering reads and writes, by its own names.
+  OpBuilder &builder;
+  sim::SimFuncOp &function;
+  Block *&current;
+  llvm::StringMap<Value> &values;
+  llvm::StringMap<Value> &lvalues;
+  Value &thisObject;
+  Value &enclosingThisObject;
+  SmallVector<Value> &randomizeCandidateValues;
+  llvm::DenseMap<Operation *, Value> &expressionCaptures;
+  llvm::DenseMap<Operation *, Value> &lvalueExpressionCaptures;
+  // The call being lowered.
+  semantic::SVCallExpressionOp op;
+  Value receiverOverride;
+  const RandomElementBindings *elementBindings;
+};
+
+FailureOr<Value> RandomizeLowering::run() {
   Location location = getSemanticLocation(op);
   SmallVector<Operation *> children = getChildren(op);
   SmallVector<semantic::SVCallExpressionOp> elementPlans;
@@ -82,7 +121,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       if (!capture)
         capture = lvalues.lookup(read.getKey());
       if (capture)
-        recordSensitivity(capture);
+        unit.recordSensitivity(capture);
     }
     SmallVector<Value> arguments;
     if (auto captures =
@@ -105,7 +144,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                              receiver);
     auto invocation = sim::SimClassDirectCallOp::create(
         builder, location, TypeRange{resultType}, helper, receiver, arguments);
-    if (failed(emitTerminationPoll(location)))
+    if (failed(unit.emitTerminationPoll(location)))
       return failure();
     return invocation.getResult(0);
   };
@@ -135,7 +174,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         static_cast<unsigned>(receiverIndexAttr.getValue().getZExtValue());
     FailureOr<Value> loweredReceiver =
         receiverOverride ? FailureOr<Value>(receiverOverride)
-                         : lowerExpression(children[receiverIndex]);
+                         : unit.lowerExpression(children[receiverIndex]);
     if (failed(loweredReceiver) ||
         !isa<sim::ClassHandleType>((*loweredReceiver).getType())) {
       emitError(location)
@@ -191,10 +230,10 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           << "nested randomize dispatch has no null alternative";
       return failure();
     }
-    Block *done = addBlock();
+    Block *done = unit.addBlock();
     Value doneResult = done->addArgument(*resultType, location);
-    Block *nullBlock = addBlock();
-    Block *nonNullBlock = addBlock();
+    Block *nullBlock = unit.addBlock();
+    Block *nonNullBlock = unit.addBlock();
     Value object;
     if (dispatchPath) {
       Value owner = *loweredReceiver;
@@ -214,7 +253,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
             function.getContext(), step.getStorage(), ownerType.getClassName());
         Value reference = sim::SimClassFieldRefOp::create(
             builder, location, referenceType, owner, pathField);
-        FailureOr<Value> loaded = loadReference(reference, location);
+        FailureOr<Value> loaded = unit.loadReference(reference, location);
         if (failed(loaded))
           return failure();
         if (isTarget) {
@@ -223,10 +262,10 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         }
         Value ancestorNull = sim::SimManagedIsNullOp::create(
             builder, location, builder.getI1Type(), *loaded);
-        Block *pathBlock = addBlock();
+        Block *pathBlock = unit.addBlock();
         cf::CondBranchOp::create(builder, location, ancestorNull, nullBlock,
                                  ValueRange{}, pathBlock, ValueRange{});
-        setCurrent(pathBlock);
+        unit.setCurrent(pathBlock);
         owner = *loaded;
         if (owner.getType() != pathConcreteType)
           owner = sim::SimClassCastOp::create(builder, location,
@@ -239,7 +278,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           receiverType.getClassName());
       Value reference = sim::SimClassFieldRefOp::create(
           builder, location, referenceType, *loweredReceiver, field);
-      FailureOr<Value> loaded = loadReference(reference, location);
+      FailureOr<Value> loaded = unit.loadReference(reference, location);
       if (failed(loaded))
         return failure();
       object = *loaded;
@@ -252,15 +291,15 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                                    builder.getI1Type(), object);
     cf::CondBranchOp::create(builder, location, isNull, nullBlock, ValueRange{},
                              nonNullBlock, ValueRange{});
-    setCurrent(nullBlock);
+    unit.setCurrent(nullBlock);
     FailureOr<Value> nullResult =
         sim::has<sim::metadata::RandomizeHelper>(nullAlternative)
             ? lowerSharedHelper(nullAlternative, *loweredReceiver, *resultType)
-            : lowerRandomize(nullAlternative, *loweredReceiver);
+            : unit.lowerRandomize(nullAlternative, *loweredReceiver);
     if (failed(nullResult))
       return failure();
     cf::BranchOp::create(builder, location, done, ValueRange{*nullResult});
-    setCurrent(nonNullBlock);
+    unit.setCurrent(nonNullBlock);
     for (semantic::SVCallExpressionOp alternative : alternatives) {
       sim::RandomNestedSelectionAttr selectedPlan =
           getSelectedPlan(alternative);
@@ -273,28 +312,28 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       }
       Value matches = sim::SimClassIsInstanceOp::create(builder, location,
                                                         object, planClass);
-      Block *selected = addBlock();
-      Block *next = addBlock();
+      Block *selected = unit.addBlock();
+      Block *next = unit.addBlock();
       cf::CondBranchOp::create(builder, location, matches, selected,
                                ValueRange{}, next, ValueRange{});
-      setCurrent(selected);
+      unit.setCurrent(selected);
       FailureOr<Value> result =
           sim::has<sim::metadata::RandomizeHelper>(alternative)
               ? lowerSharedHelper(alternative, *loweredReceiver, *resultType)
-              : lowerRandomize(alternative, *loweredReceiver);
+              : unit.lowerRandomize(alternative, *loweredReceiver);
       if (failed(result))
         return failure();
       cf::BranchOp::create(builder, location, done, ValueRange{*result});
-      setCurrent(next);
+      unit.setCurrent(next);
     }
-    FailureOr<Value> noPlan = convert(
+    FailureOr<Value> noPlan = unit.convert(
         arith::ConstantOp::create(builder, location, builder.getI1Type(),
                                   builder.getBoolAttr(false)),
         *resultType, false, location);
     if (failed(noPlan))
       return failure();
     cf::BranchOp::create(builder, location, done, ValueRange{*noPlan});
-    setCurrent(done);
+    unit.setCurrent(done);
     return doneResult;
   }
   if (sim::has<sim::metadata::RandomizeDispatch>(op)) {
@@ -311,7 +350,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         static_cast<unsigned>(receiverIndexAttr.getValue().getZExtValue());
     FailureOr<Value> loweredReceiver =
         receiverOverride ? FailureOr<Value>(receiverOverride)
-                         : lowerExpression(children[receiverIndex]);
+                         : unit.lowerExpression(children[receiverIndex]);
     if (failed(loweredReceiver) ||
         !isa<sim::ClassHandleType>((*loweredReceiver).getType())) {
       emitError(location)
@@ -328,7 +367,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
            sim::has<sim::metadata::RandomizeNestedDispatch>(alternative)))
         alternatives.push_back(alternative);
 
-    Block *done = addBlock();
+    Block *done = unit.addBlock();
     Value doneResult = done->addArgument(*resultType, location);
     for (semantic::SVCallExpressionOp alternative : alternatives) {
       auto planClass = sim::get<sim::metadata::RandomizePlanClass>(alternative);
@@ -338,28 +377,28 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       }
       Value matches = sim::SimClassIsInstanceOp::create(
           builder, location, *loweredReceiver, planClass);
-      Block *selected = addBlock();
-      Block *next = addBlock();
+      Block *selected = unit.addBlock();
+      Block *next = unit.addBlock();
       cf::CondBranchOp::create(builder, location, matches, selected,
                                ValueRange{}, next, ValueRange{});
-      setCurrent(selected);
+      unit.setCurrent(selected);
       FailureOr<Value> result =
           sim::has<sim::metadata::RandomizeHelper>(alternative)
               ? lowerSharedHelper(alternative, *loweredReceiver, *resultType)
-              : lowerRandomize(alternative, *loweredReceiver);
+              : unit.lowerRandomize(alternative, *loweredReceiver);
       if (failed(result))
         return failure();
       cf::BranchOp::create(builder, location, done, ValueRange{*result});
-      setCurrent(next);
+      unit.setCurrent(next);
     }
-    FailureOr<Value> noObject = convert(
+    FailureOr<Value> noObject = unit.convert(
         arith::ConstantOp::create(builder, location, builder.getI1Type(),
                                   builder.getBoolAttr(false)),
         *resultType, false, location);
     if (failed(noObject))
       return failure();
     cf::BranchOp::create(builder, location, done, ValueRange{*noObject});
-    setCurrent(done);
+    unit.setCurrent(done);
     return doneResult;
   }
 
@@ -435,7 +474,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   } else {
     FailureOr<Value> loweredReceiver =
         receiverOverride ? FailureOr<Value>(receiverOverride)
-                         : lowerExpression(children[receiverIndex]);
+                         : unit.lowerExpression(children[receiverIndex]);
     if (receiverOverride) {
       auto planClass = sim::get<sim::metadata::RandomizePlanClass>(op);
       if (!planClass) {
@@ -462,7 +501,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   sim::SimRandomConstraintTemplateOp constraintTemplate;
   if (constraintTemplateAttr) {
     constraintTemplate =
-        lookupNearestSymbolFrom<sim::SimRandomConstraintTemplateOp>(
+        unit.lookupNearestSymbolFrom<sim::SimRandomConstraintTemplateOp>(
             function, constraintTemplateAttr);
     auto planClass = sim::get<sim::metadata::RandomizePlanClass>(op);
     if (!constraintTemplate || !planClass ||
@@ -523,7 +562,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       if (!capture)
         capture = lvalues.lookup(read.getKey());
       if (capture)
-        recordSensitivity(capture);
+        unit.recordSensitivity(capture);
     }
     SmallVector<Value> arguments;
     if (ArrayAttr captures = hook.getCaptures())
@@ -540,7 +579,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     sim::SimClassDirectCallOp::create(builder, location, TypeRange{},
                                       hook.getCallee(), hookReceiver,
                                       arguments);
-    return emitTerminationPoll(location);
+    return unit.emitTerminationPoll(location);
   };
   if (failed(callHook(sim::get<sim::metadata::RandomPreHook>(op), receiver)))
     return failure();
@@ -629,17 +668,18 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     return destination;
   };
   auto loadProperty = [&](const Property &property) -> FailureOr<Value> {
-    return loadCapturedLValue(captureProperty(property), location);
+    return unit.loadCapturedLValue(captureProperty(property), location);
   };
   auto loadContainerProperty = [&](const Property &property) {
-    return property.storagePath ? loadProperty(property)
-                                : loadReference(property.reference, location);
+    return property.storagePath
+               ? loadProperty(property)
+               : unit.loadReference(property.reference, location);
   };
   auto storeProperty = [&](const Property &property,
                            Value value) -> LogicalResult {
     auto destination = captureProperty(property);
-    return writeCapturedLValue(destination, value, property.isSigned, false,
-                               location);
+    return unit.writeCapturedLValue(destination, value, property.isSigned,
+                                    false, location);
   };
   auto parseNestedObjectPath =
       [&](ArrayAttr pathAttr,
@@ -653,13 +693,13 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         emitError(location) << "nested random-object path is malformed";
         return failure();
       }
-      auto declaration = lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+      auto declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
           function, concreteType.getClassName());
       while (declaration &&
              !sim::has<sim::metadata::RandomModeField>(declaration)) {
         if (!declaration.getBaseAttr())
           break;
-        declaration = lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+        declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
             function, declaration.getBaseAttr());
       }
       auto modeField =
@@ -732,13 +772,14 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                    objectType.getClassName());
       nestedObjectReference = sim::SimClassFieldRefOp::create(
           builder, location, objectReferenceType, receiver, nestedObjectField);
-      auto nestedDeclaration = lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-          function, nested.getConcrete().getClassName());
+      auto nestedDeclaration =
+          unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+              function, nested.getConcrete().getClassName());
       while (nestedDeclaration &&
              !sim::has<sim::metadata::RandomModeField>(nestedDeclaration)) {
         if (!nestedDeclaration.getBaseAttr())
           break;
-        nestedDeclaration = lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+        nestedDeclaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
             function, nestedDeclaration.getBaseAttr());
       }
       nestedModeField =
@@ -774,7 +815,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                             : isContainerSize   ? containerSize.getType()
                             : containerElements ? containerElements.getType()
                                                 : type;
-      if (!reference || getReferenceElementType(reference) != referencedType) {
+      if (!reference ||
+          unit.getReferenceElementType(reference) != referencedType) {
         emitError(location)
             << "static random property has no typed unit-local reference: "
             << referencePath.getValue();
@@ -863,9 +905,9 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
             lvalues.lookup(cast<StringAttr>(cycle.getDomain()).getValue());
         if (!randcKeyReference || !randcPositionReference ||
             !randcDomainReference ||
-            getReferenceElementType(randcKeyReference) != wordState ||
-            getReferenceElementType(randcPositionReference) != wordState ||
-            getReferenceElementType(randcDomainReference) != domainState) {
+            unit.getReferenceElementType(randcKeyReference) != wordState ||
+            unit.getReferenceElementType(randcPositionReference) != wordState ||
+            unit.getReferenceElementType(randcDomainReference) != domainState) {
           emitError(location)
               << "static randc state has no typed unit-local references";
           return failure();
@@ -1060,13 +1102,14 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                    objectType.getClassName());
       nestedObjectReference = sim::SimClassFieldRefOp::create(
           builder, location, objectReferenceType, receiver, nestedObjectField);
-      auto nestedDeclaration = lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-          function, nested.getConcrete().getClassName());
+      auto nestedDeclaration =
+          unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+              function, nested.getConcrete().getClassName());
       while (nestedDeclaration &&
              !sim::has<sim::metadata::RandomModeField>(nestedDeclaration)) {
         if (!nestedDeclaration.getBaseAttr())
           break;
-        nestedDeclaration = lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+        nestedDeclaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
             function, nestedDeclaration.getBaseAttr());
       }
       nestedModeField =
@@ -1211,13 +1254,13 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                                builder.getI64IntegerAttr(0));
   } else {
     sim::SimClassDeclOp declaration =
-        lookupNearestSymbolFrom<sim::SimClassDeclOp>(function,
-                                                     objectType.getClassName());
+        unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+            function, objectType.getClassName());
     while (declaration &&
            !sim::has<sim::metadata::RandomStateField>(declaration)) {
       if (!declaration.getBaseAttr())
         break;
-      declaration = lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+      declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
           function, declaration.getBaseAttr());
     }
     auto stateField =
@@ -1292,13 +1335,13 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     SmallVector<ObjectPathElement> path;
     if (failed(parseNestedObjectPath(nested.getPath(), path)))
       return failure();
-    auto rootDeclaration = lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+    auto rootDeclaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
         function, rootConcreteType.getClassName());
     while (rootDeclaration &&
            !sim::has<sim::metadata::RandomModeField>(rootDeclaration)) {
       if (!rootDeclaration.getBaseAttr())
         break;
-      rootDeclaration = lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+      rootDeclaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
           function, rootDeclaration.getBaseAttr());
     }
     auto rootModeField =
@@ -1315,7 +1358,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         function.getContext(), nested.getStorage(), objectType.getClassName());
     Value rootReference = sim::SimClassFieldRefOp::create(
         builder, location, rootReferenceType, receiver, field);
-    FailureOr<Value> loadedRoot = loadReference(rootReference, location);
+    FailureOr<Value> loadedRoot = unit.loadReference(rootReference, location);
     if (failed(loadedRoot))
       return failure();
     Value rootNull = sim::SimManagedIsNullOp::create(
@@ -1332,11 +1375,11 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                   builder.getBoolAttr(true)));
     Value rootActive =
         arith::AndIOp::create(builder, location, outerEnabled, rootNonNull);
-    Block *continueBlock = addBlock();
-    Block *rootPresentBlock = addBlock();
+    Block *continueBlock = unit.addBlock();
+    Block *rootPresentBlock = unit.addBlock();
     cf::CondBranchOp::create(builder, location, rootActive, rootPresentBlock,
                              ValueRange{}, continueBlock, ValueRange{});
-    setCurrent(rootPresentBlock);
+    unit.setCurrent(rootPresentBlock);
 
     Value currentObject = *loadedRoot;
     if (currentObject.getType() != rootConcreteType)
@@ -1364,7 +1407,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                    currentType.getClassName());
       Value edgeReference = sim::SimClassFieldRefOp::create(
           builder, location, edgeReferenceType, currentObject, element.field);
-      FailureOr<Value> loadedEdge = loadReference(edgeReference, location);
+      FailureOr<Value> loadedEdge = unit.loadReference(edgeReference, location);
       if (failed(loadedEdge))
         return failure();
       Value edgeNull = sim::SimManagedIsNullOp::create(
@@ -1375,10 +1418,10 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                     builder.getBoolAttr(true)));
       Value edgeActive =
           arith::AndIOp::create(builder, location, edgeEnabled, edgeNonNull);
-      Block *edgePresentBlock = addBlock();
+      Block *edgePresentBlock = unit.addBlock();
       cf::CondBranchOp::create(builder, location, edgeActive, edgePresentBlock,
                                ValueRange{}, continueBlock, ValueRange{});
-      setCurrent(edgePresentBlock);
+      unit.setCurrent(edgePresentBlock);
       currentObject = *loadedEdge;
       if (currentObject.getType() != element.concreteType)
         currentObject = sim::SimClassCastOp::create(
@@ -1395,16 +1438,16 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         sim::SimClassIdOp::create(builder, location, activeObjects[aliasDepth]);
     Value closesCycle = arith::CmpIOp::create(
         builder, location, arith::CmpIPredicate::eq, targetID, ancestorID);
-    Block *unsupportedBlock = addBlock();
+    Block *unsupportedBlock = unit.addBlock();
     cf::CondBranchOp::create(builder, location, closesCycle, continueBlock,
                              ValueRange{}, unsupportedBlock, ValueRange{});
-    setCurrent(unsupportedBlock);
-    if (failed(emitRuntimeFatal(
+    unit.setCurrent(unsupportedBlock);
+    if (failed(unit.emitRuntimeFatal(
             location,
             "randomize encountered a distinct object beyond the static "
             "recursive graph plan")))
       return failure();
-    setCurrent(continueBlock);
+    unit.setCurrent(continueBlock);
   }
   struct NestedHookRuntime {
     sim::RandomNestedHooksAttr hooks;
@@ -1424,7 +1467,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         function.getContext(), nested.getStorage(), objectType.getClassName());
     Value objectReference = sim::SimClassFieldRefOp::create(
         builder, location, objectReferenceType, receiver, field);
-    FailureOr<Value> loadedObject = loadReference(objectReference, location);
+    FailureOr<Value> loadedObject =
+        unit.loadReference(objectReference, location);
     if (failed(loadedObject))
       return failure();
     Value object = *loadedObject;
@@ -1447,15 +1491,15 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                            nested.getConcrete(), object);
     if (!path.empty()) {
       Type targetType = path.back().concreteType;
-      Block *missingBlock = addBlock();
-      Block *rootPresentBlock = addBlock();
-      Block *pathMergeBlock = addBlock();
+      Block *missingBlock = unit.addBlock();
+      Block *rootPresentBlock = unit.addBlock();
+      Block *pathMergeBlock = unit.addBlock();
       pathMergeBlock->addArgument(targetType, location);
       pathMergeBlock->addArgument(builder.getI1Type(), location);
       cf::CondBranchOp::create(builder, location, enabled, rootPresentBlock,
                                ValueRange{}, missingBlock, ValueRange{});
 
-      setCurrent(missingBlock);
+      unit.setCurrent(missingBlock);
       Value missingObject = createDefaultValue(builder, location, targetType);
       if (!missingObject)
         return failure();
@@ -1464,18 +1508,19 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       cf::BranchOp::create(builder, location, pathMergeBlock,
                            ValueRange{missingObject, falseValue});
 
-      setCurrent(rootPresentBlock);
+      unit.setCurrent(rootPresentBlock);
       auto currentType = nested.getConcrete();
       for (const ObjectPathElement &element : path) {
         sim::SimClassDeclOp currentDeclaration =
-            lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+            unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
                 function, currentType.getClassName());
         while (currentDeclaration &&
                !sim::has<sim::metadata::RandomModeField>(currentDeclaration)) {
           if (!currentDeclaration.getBaseAttr())
             break;
-          currentDeclaration = lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-              function, currentDeclaration.getBaseAttr());
+          currentDeclaration =
+              unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+                  function, currentDeclaration.getBaseAttr());
         }
         auto currentModeField =
             currentDeclaration
@@ -1502,7 +1547,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                      currentType.getClassName());
         Value edgeReference = sim::SimClassFieldRefOp::create(
             builder, location, edgeReferenceType, object, element.field);
-        FailureOr<Value> loadedEdge = loadReference(edgeReference, location);
+        FailureOr<Value> loadedEdge =
+            unit.loadReference(edgeReference, location);
         if (failed(loadedEdge))
           return failure();
         Value edgeNull = sim::SimManagedIsNullOp::create(
@@ -1513,11 +1559,11 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                       builder.getBoolAttr(true)));
         Value edgeActive =
             arith::AndIOp::create(builder, location, edgeEnabled, edgeNonNull);
-        Block *edgePresentBlock = addBlock();
+        Block *edgePresentBlock = unit.addBlock();
         cf::CondBranchOp::create(builder, location, edgeActive,
                                  edgePresentBlock, ValueRange{}, missingBlock,
                                  ValueRange{});
-        setCurrent(edgePresentBlock);
+        unit.setCurrent(edgePresentBlock);
         object = *loadedEdge;
         if (object.getType() != element.concreteType)
           object = sim::SimClassCastOp::create(builder, location,
@@ -1528,7 +1574,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           builder, location, builder.getI1Type(), builder.getBoolAttr(true));
       cf::BranchOp::create(builder, location, pathMergeBlock,
                            ValueRange{object, trueValue});
-      setCurrent(pathMergeBlock);
+      unit.setCurrent(pathMergeBlock);
       object = pathMergeBlock->getArgument(0);
       enabled = pathMergeBlock->getArgument(1);
     }
@@ -1550,15 +1596,15 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                   builder.getBoolAttr(true)));
     Value callEnabled =
         arith::AndIOp::create(builder, location, enabled, firstVisit);
-    Block *callBlock = addBlock();
-    Block *mergeBlock = addBlock();
+    Block *callBlock = unit.addBlock();
+    Block *mergeBlock = unit.addBlock();
     cf::CondBranchOp::create(builder, location, callEnabled, callBlock,
                              ValueRange{}, mergeBlock, ValueRange{});
-    setCurrent(callBlock);
+    unit.setCurrent(callBlock);
     if (failed(callHook(hooks.getPre(), object)))
       return failure();
     cf::BranchOp::create(builder, location, mergeBlock);
-    setCurrent(mergeBlock);
+    unit.setCurrent(mergeBlock);
     nestedHookRuntimes.push_back({hooks, object, callEnabled, objectID});
   }
   Value nullNestedConstraintMask = constant64(0);
@@ -1588,7 +1634,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         function.getContext(), nested.getStorage(), objectType.getClassName());
     Value objectReference = sim::SimClassFieldRefOp::create(
         builder, location, objectReferenceType, receiver, field);
-    FailureOr<Value> loadedObject = loadReference(objectReference, location);
+    FailureOr<Value> loadedObject =
+        unit.loadReference(objectReference, location);
     if (failed(loadedObject))
       return failure();
     Value isNull = sim::SimManagedIsNullOp::create(
@@ -1601,15 +1648,15 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                               outerModeBit, constant64(0));
     Value rootInactive =
         arith::OrIOp::create(builder, location, isNull, outerDisabled);
-    Block *disabledBlock = addBlock();
-    Block *objectBlock = addBlock();
-    Block *mergeBlock = addBlock();
+    Block *disabledBlock = unit.addBlock();
+    Block *objectBlock = unit.addBlock();
+    Block *mergeBlock = unit.addBlock();
     mergeBlock->addArgument(i64, location);
     mergeBlock->addArgument(builder.getI1Type(), location);
     cf::CondBranchOp::create(builder, location, rootInactive, disabledBlock,
                              ValueRange{}, objectBlock, ValueRange{});
 
-    setCurrent(disabledBlock);
+    unit.setCurrent(disabledBlock);
     Value disabledMode = arith::OrIOp::create(builder, location, constraintMode,
                                               constant64(globalMask));
     Value trueValue = arith::ConstantOp::create(
@@ -1617,7 +1664,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     cf::BranchOp::create(builder, location, mergeBlock,
                          ValueRange{disabledMode, trueValue});
 
-    setCurrent(objectBlock);
+    unit.setCurrent(objectBlock);
     Value object = *loadedObject;
     if (object.getType() != nested.getConcrete())
       object = sim::SimClassCastOp::create(builder, location,
@@ -1625,13 +1672,13 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     auto concreteType = nested.getConcrete();
     for (const ObjectPathElement &element : path) {
       sim::SimClassDeclOp currentDeclaration =
-          lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+          unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
               function, concreteType.getClassName());
       while (currentDeclaration &&
              !sim::has<sim::metadata::RandomModeField>(currentDeclaration)) {
         if (!currentDeclaration.getBaseAttr())
           break;
-        currentDeclaration = lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+        currentDeclaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
             function, currentDeclaration.getBaseAttr());
       }
       auto currentModeField =
@@ -1659,17 +1706,17 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                    concreteType.getClassName());
       Value edgeReference = sim::SimClassFieldRefOp::create(
           builder, location, edgeReferenceType, object, element.field);
-      FailureOr<Value> loadedEdge = loadReference(edgeReference, location);
+      FailureOr<Value> loadedEdge = unit.loadReference(edgeReference, location);
       if (failed(loadedEdge))
         return failure();
       Value edgeNull = sim::SimManagedIsNullOp::create(
           builder, location, builder.getI1Type(), *loadedEdge);
       Value edgeInactive =
           arith::OrIOp::create(builder, location, edgeDisabled, edgeNull);
-      Block *nextObjectBlock = addBlock();
+      Block *nextObjectBlock = unit.addBlock();
       cf::CondBranchOp::create(builder, location, edgeInactive, disabledBlock,
                                ValueRange{}, nextObjectBlock, ValueRange{});
-      setCurrent(nextObjectBlock);
+      unit.setCurrent(nextObjectBlock);
       object = *loadedEdge;
       if (object.getType() != element.concreteType)
         object = sim::SimClassCastOp::create(builder, location,
@@ -1677,13 +1724,13 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       concreteType = cast<sim::ClassHandleType>(element.concreteType);
     }
     sim::SimClassDeclOp nestedDeclaration =
-        lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+        unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
             function, concreteType.getClassName());
     while (nestedDeclaration &&
            !sim::has<sim::metadata::ConstraintModeField>(nestedDeclaration)) {
       if (!nestedDeclaration.getBaseAttr())
         break;
-      nestedDeclaration = lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+      nestedDeclaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
           function, nestedDeclaration.getBaseAttr());
     }
     auto nestedModeField =
@@ -1721,7 +1768,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         builder, location, builder.getI1Type(), builder.getBoolAttr(false));
     cf::BranchOp::create(builder, location, mergeBlock,
                          ValueRange{mappedMode, falseValue});
-    setCurrent(mergeBlock);
+    unit.setCurrent(mergeBlock);
     constraintMode = mergeBlock->getArgument(0);
     Value inactiveMask =
         arith::SelectOp::create(builder, location, mergeBlock->getArgument(1),
@@ -1851,7 +1898,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     Value resized;
   };
   SmallVector<RuntimeElementWriteback> elementWritebacks;
-  Block *elementFailure = elementPlans.empty() ? nullptr : addBlock();
+  Block *elementFailure = elementPlans.empty() ? nullptr : unit.addBlock();
 
   // These loops run a single, statically compiled element plan over the live
   // indices. A separate unpublished container holds every selected element
@@ -1859,22 +1906,22 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   auto forEachRuntimeIndex =
       [&](Value count,
           function_ref<LogicalResult(Value)> visit) -> LogicalResult {
-    Block *header = addBlock();
-    Block *body = addBlock();
-    Block *exit = addBlock();
+    Block *header = unit.addBlock();
+    Block *body = unit.addBlock();
+    Block *exit = unit.addBlock();
     Value index = header->addArgument(i64, location);
     cf::BranchOp::create(builder, location, header, ValueRange{constant64(0)});
-    setCurrent(header);
+    unit.setCurrent(header);
     Value more = arith::CmpIOp::create(builder, location,
                                        arith::CmpIPredicate::ult, index, count);
     cf::CondBranchOp::create(builder, location, more, body, ValueRange{}, exit,
                              ValueRange{});
-    setCurrent(body);
+    unit.setCurrent(body);
     if (failed(visit(index)))
       return failure();
     Value next = arith::AddIOp::create(builder, location, index, constant64(1));
     cf::BranchOp::create(builder, location, header, ValueRange{next});
-    setCurrent(exit);
+    unit.setCurrent(exit);
     return success();
   };
   auto forEachRuntimeElement =
@@ -1889,30 +1936,30 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     Value noKey = createDefaultValue(builder, location, keyType);
     if (!noKey)
       return failure();
-    auto first = traverseAssoc(container, noKey, /*direction=*/1,
-                               /*endpoint=*/true, location);
+    auto first = unit.traverseAssoc(container, noKey, /*direction=*/1,
+                                    /*endpoint=*/true, location);
     if (failed(first))
       return failure();
-    Block *header = addBlock();
-    Block *body = addBlock();
-    Block *exit = addBlock();
+    Block *header = unit.addBlock();
+    Block *body = unit.addBlock();
+    Block *exit = unit.addBlock();
     Value key = header->addArgument(keyType, location);
     Value exists = header->addArgument(builder.getI1Type(), location);
     cf::BranchOp::create(builder, location, header,
                          ValueRange{first->first, first->second});
-    setCurrent(header);
+    unit.setCurrent(header);
     cf::CondBranchOp::create(builder, location, exists, body, ValueRange{},
                              exit, ValueRange{});
-    setCurrent(body);
+    unit.setCurrent(body);
     if (failed(visit(key)))
       return failure();
-    auto next = traverseAssoc(container, key, /*direction=*/1,
-                              /*endpoint=*/false, location);
+    auto next = unit.traverseAssoc(container, key, /*direction=*/1,
+                                   /*endpoint=*/false, location);
     if (failed(next))
       return failure();
     cf::BranchOp::create(builder, location, header,
                          ValueRange{next->first, next->second});
-    setCurrent(exit);
+    unit.setCurrent(exit);
     return success();
   };
   auto readRuntimeElement = [&](Type type, Value container,
@@ -1962,12 +2009,12 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     FlatSymbolRefAttr elementModeField;
     if (classElement) {
       auto handle = cast<sim::ClassHandleType>(handleType);
-      auto declaration = lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+      auto declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
           function, handle.getClassName());
       while (declaration &&
              !sim::has<sim::metadata::RandomModeField>(declaration) &&
              declaration.getBaseAttr())
-        declaration = lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+        declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
             function, declaration.getBaseAttr());
       if (declaration)
         elementModeField =
@@ -1990,7 +2037,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           !isa<sim::DynamicArrayType, sim::QueueType>(containerType))
         return emitError(location)
                << "size stage requires a sequential integral container";
-      auto source = ensureSequentialContainer(original, location);
+      auto source = unit.ensureSequentialContainer(original, location);
       if (failed(source))
         return failure();
       staged = sim::SimContainerCreateLikeOp::create(
@@ -2003,12 +2050,12 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       Value empty = createDefaultValue(builder, location, inventory);
       if (!empty)
         return failure();
-      auto allocated = ensureAssocArray(empty, location);
+      auto allocated = unit.ensureAssocArray(empty, location);
       if (failed(allocated))
         return failure();
       staged = *allocated;
     } else {
-      staged = cloneSequentialValue(original, location);
+      staged = unit.cloneSequentialValue(original, location);
     }
     Value disabled = arith::AndIOp::create(
         builder, location, mode, constant64(uint64_t{1} << modeIndex));
@@ -2036,25 +2083,25 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
               Value elementMode = rowMode;
               Value old;
               Value existed;
-              Block *next = classElement ? addBlock() : nullptr;
+              Block *next = classElement ? unit.addBlock() : nullptr;
               if (classElement) {
                 Value object = readRuntimeElement(handleType, original, index);
                 Value null = sim::SimManagedIsNullOp::create(
                     builder, location, builder.getI1Type(), object);
-                Block *present = addBlock();
+                Block *present = unit.addBlock();
                 cf::CondBranchOp::create(
                     builder, location, null,
                     classElement.getHasDefinition() ? elementFailure : next,
                     ValueRange{}, present, ValueRange{});
-                setCurrent(present);
+                unit.setCurrent(present);
                 key = sim::SimClassIdOp::create(builder, location, object);
                 existed = sim::SimAssocExistsOp::create(
                     builder, location, builder.getI1Type(), staged, key);
                 if (!classElement.getHasDefinition()) {
-                  Block *first = addBlock();
+                  Block *first = unit.addBlock();
                   cf::CondBranchOp::create(builder, location, existed, next,
                                            ValueRange{}, first, ValueRange{});
-                  setCurrent(first);
+                  unit.setCurrent(first);
                 }
                 Value slot = elementFieldReference(
                     object, elementType, classElement.getElementField());
@@ -2102,7 +2149,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                 if (failed(normalized))
                   return failure();
                 FailureOr<Value> key =
-                    convert(index, *normalized, true, location, true);
+                    unit.convert(index, *normalized, true, location, true);
                 if (failed(key))
                   return failure();
                 saved.push_back(
@@ -2113,31 +2160,32 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
               auto restoreReceiver =
                   llvm::scope_exit([&] { thisObject = savedThis; });
               thisObject = receiver;
-              FailureOr<Value> result = lowerRandomize(plan, {}, &bindings);
+              FailureOr<Value> result =
+                  unit.lowerRandomize(plan, {}, &bindings);
               FailureOr<Value> valid = succeeded(result)
-                                           ? truthValue(*result, location)
+                                           ? unit.truthValue(*result, location)
                                            : FailureOr<Value>(failure());
               if (failed(valid))
                 return failure();
-              Block *stage = addBlock();
+              Block *stage = unit.addBlock();
               cf::CondBranchOp::create(builder, location, *valid, stage,
                                        ValueRange{}, elementFailure,
                                        ValueRange{});
-              setCurrent(stage);
+              unit.setCurrent(stage);
               Value selected = sim::SimRefLoadOp::create(
                   builder, location, elementType, destination);
               if (classElement) {
                 // Every constrained row has at most one legal value. All
                 // occurrences of one object identity must agree on it.
-                Block *store = addBlock();
+                Block *store = unit.addBlock();
                 if (classElement.getHasDefinition()) {
-                  Block *compare = addBlock();
+                  Block *compare = unit.addBlock();
                   cf::CondBranchOp::create(builder, location, existed, compare,
                                            ValueRange{}, store, ValueRange{});
-                  setCurrent(compare);
+                  unit.setCurrent(compare);
                   Value previous = readRuntimeElement(elementType, staged, key);
-                  auto matches = conditionalEqual(previous, selected,
-                                                  elementType, location, true);
+                  auto matches = unit.conditionalEqual(
+                      previous, selected, elementType, location, true);
                   if (failed(matches))
                     return failure();
                   cf::CondBranchOp::create(builder, location, *matches, next,
@@ -2146,10 +2194,10 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                 } else {
                   cf::BranchOp::create(builder, location, store);
                 }
-                setCurrent(store);
+                unit.setCurrent(store);
                 writeRuntimeElement(staged, key, selected);
                 cf::BranchOp::create(builder, location, next);
-                setCurrent(next);
+                unit.setCurrent(next);
               } else {
                 writeRuntimeElement(staged, key, selected);
               }
@@ -2463,14 +2511,15 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   auto toRandomScalar = [&](Value value,
                             Location valueLocation) -> FailureOr<Value> {
     if (!isa<sim::UnpackedArrayType>(value.getType()))
-      return toPackedScalar(value, valueLocation);
+      return unit.toPackedScalar(value, valueLocation);
     auto width = getIntegralRandomWidth(value.getType());
     if (!width || *width == 0)
       return failure();
-    Type scalar = streamContainsFourState(value.getType())
+    Type scalar = unit.streamContainsFourState(value.getType())
                       ? Type(sim::LogicType::get(function.getContext(), *width))
                       : Type(builder.getIntegerType(*width));
-    return convertFixedAggregateBitstream(value, scalar, scalar, valueLocation);
+    return unit.convertFixedAggregateBitstream(value, scalar, scalar,
+                                               valueLocation);
   };
   // Visit the leading elements of a container that its fixed shadow holds,
   // carrying `initial` through `visit`.
@@ -2482,28 +2531,28 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
             sim::SimContainerSizeOp::create(builder, location, i64, container);
         Value limit =
             arith::MinUIOp::create(builder, location, size, constant64(count));
-        Block *header = addBlock();
+        Block *header = unit.addBlock();
         header->addArgument(i64, location);
         header->addArgument(initial.getType(), location);
-        Block *body = addBlock();
-        Block *done = addBlock();
+        Block *body = unit.addBlock();
+        Block *done = unit.addBlock();
         done->addArgument(initial.getType(), location);
         cf::BranchOp::create(builder, location, header,
                              ValueRange{constant64(0), initial});
-        setCurrent(header);
+        unit.setCurrent(header);
         Value ordinal = header->getArgument(0);
         Value more = arith::CmpIOp::create(
             builder, location, arith::CmpIPredicate::ult, ordinal, limit);
         cf::CondBranchOp::create(builder, location, more, body, ValueRange{},
                                  done, ValueRange{header->getArgument(1)});
-        setCurrent(body);
+        unit.setCurrent(body);
         Value carried = visit(ordinal, header->getArgument(1));
         cf::BranchOp::create(
             builder, location, header,
             ValueRange{arith::AddIOp::create(builder, location, ordinal,
                                              constant64(1)),
                        carried});
-        setCurrent(done);
+        unit.setCurrent(done);
         return done->getArgument(0);
       };
   // The shadow reads the container's leading elements; the rest keep the
@@ -2558,14 +2607,14 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     FailureOr<Value> current = [&]() -> FailureOr<Value> {
       if (property.nestedObjectReference) {
         FailureOr<Value> loadedObject =
-            loadReference(property.nestedObjectReference, location);
+            unit.loadReference(property.nestedObjectReference, location);
         if (failed(loadedObject))
           return failure();
         Value isNull = sim::SimManagedIsNullOp::create(
             builder, location, builder.getI1Type(), *loadedObject);
-        Block *nullBlock = addBlock();
-        Block *objectBlock = addBlock();
-        Block *mergeBlock = addBlock();
+        Block *nullBlock = unit.addBlock();
+        Block *objectBlock = unit.addBlock();
+        Block *mergeBlock = unit.addBlock();
         mergeBlock->addArgument(property.type, location);
         mergeBlock->addArgument(builder.getI1Type(), location);
         mergeBlock->addArgument(i64, location);
@@ -2578,7 +2627,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         cf::CondBranchOp::create(builder, location, isNull, nullBlock,
                                  ValueRange{}, objectBlock, ValueRange{});
 
-        setCurrent(nullBlock);
+        unit.setCurrent(nullBlock);
         SmallVector<Value, 4> noObject{
             createDefaultValue(builder, location, property.type),
             arith::ConstantOp::create(builder, location, builder.getI1Type(),
@@ -2592,7 +2641,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                   APInt::getAllOnes(modeBitmapType.getWidth()))));
         cf::BranchOp::create(builder, location, mergeBlock, noObject);
 
-        setCurrent(objectBlock);
+        unit.setCurrent(objectBlock);
         Value object = *loadedObject;
         if (object.getType() != property.nestedObjectType)
           object = sim::SimClassCastOp::create(
@@ -2624,7 +2673,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
               concreteType.getClassName());
           Value edgeReference = sim::SimClassFieldRefOp::create(
               builder, location, edgeReferenceType, object, element.field);
-          FailureOr<Value> loadedEdge = loadReference(edgeReference, location);
+          FailureOr<Value> loadedEdge =
+              unit.loadReference(edgeReference, location);
           if (failed(loadedEdge))
             return failure();
           Value edgeNull = sim::SimManagedIsNullOp::create(
@@ -2633,12 +2683,12 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
               builder, location, edgeNull,
               arith::ConstantOp::create(builder, location, builder.getI1Type(),
                                         builder.getBoolAttr(true)));
-          Block *edgeBlock = addBlock();
+          Block *edgeBlock = unit.addBlock();
           // Frozen links still have an object identity and state values.
           // Only null links stop the snapshot; modes control mutation below.
           cf::CondBranchOp::create(builder, location, edgeNonNull, edgeBlock,
                                    ValueRange{}, nullBlock, ValueRange{});
-          setCurrent(edgeBlock);
+          unit.setCurrent(edgeBlock);
           object = *loadedEdge;
           if (object.getType() != element.concreteType)
             object = sim::SimClassCastOp::create(builder, location,
@@ -2656,7 +2706,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         Value fieldReference = sim::SimClassFieldRefOp::create(
             builder, location, fieldReferenceType, object,
             property.nestedField);
-        FailureOr<Value> value = loadReference(fieldReference, location);
+        FailureOr<Value> value = unit.loadReference(fieldReference, location);
         Type modeReferenceType = sim::ManagedRefType::get(
             function.getContext(), i64, concreteType.getClassName());
         Value childModeReference = sim::SimClassFieldRefOp::create(
@@ -2699,7 +2749,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
               builder, location, modeBitmapType, reference));
         }
         cf::BranchOp::create(builder, location, mergeBlock, snapshot);
-        setCurrent(mergeBlock);
+        unit.setCurrent(mergeBlock);
         nestedEnabled = mergeBlock->getArgument(1);
         property.nestedObjectID = mergeBlock->getArgument(2);
         if (modeBitmapType)
@@ -2777,8 +2827,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     if (succeeded(scalar) && !getRandomRealElementType(property.type))
       property.originalScalar = *scalar;
     FailureOr<Value> extended =
-        succeeded(scalar) ? convert(*scalar, assignmentType, property.isSigned,
-                                    location, false)
+        succeeded(scalar) ? unit.convert(*scalar, assignmentType,
+                                         property.isSigned, location, false)
                           : FailureOr<Value>(failure());
     if (failed(extended))
       return failure();
@@ -2803,7 +2853,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     Value activeElementMask;
     if (property.elementModeReference) {
       FailureOr<Value> bitmap =
-          loadReference(property.elementModeReference, location);
+          unit.loadReference(property.elementModeReference, location);
       if (failed(bitmap))
         return failure();
       property.disabledElements = *bitmap;
@@ -2832,7 +2882,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       Value activeBits =
           arith::XOrIOp::create(builder, location, bitmap, allDisabled);
       FailureOr<Value> extendedModes =
-          convert(activeBits, assignmentType, false, location);
+          unit.convert(activeBits, assignmentType, false, location);
       if (failed(extendedModes))
         return failure();
       activeElementMask = *extendedModes;
@@ -2889,18 +2939,19 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     if (property.isRandC &&
         (useCyclicPlan ||
          (checkerOnly && isa<sim::UnpackedArrayType>(property.type)))) {
-      auto key = loadReference(property.randcKeyReference, location);
-      auto position = loadReference(property.randcPositionReference, location);
-      auto domain = loadReference(property.randcDomainReference, location);
+      auto key = unit.loadReference(property.randcKeyReference, location);
+      auto position =
+          unit.loadReference(property.randcPositionReference, location);
+      auto domain = unit.loadReference(property.randcDomainReference, location);
       if (failed(key) || failed(position) || failed(domain))
         return failure();
       property.nextRandcKey = *key;
       property.nextRandcPosition = *position;
       property.nextRandcDomain = *domain;
     } else if (property.isRandC) {
-      Block *enabledBlock = addBlock();
-      Block *disabledBlock = addBlock();
-      Block *mergeBlock = addBlock();
+      Block *enabledBlock = unit.addBlock();
+      Block *disabledBlock = unit.addBlock();
+      Block *mergeBlock = unit.addBlock();
       Value mergedState = mergeBlock->addArgument(i64, location);
       Value mergedBits = mergeBlock->addArgument(assignmentType, location);
       Value mergedKey = mergeBlock->addArgument(i64, location);
@@ -2908,16 +2959,16 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       cf::CondBranchOp::create(builder, location, enabled, enabledBlock,
                                ValueRange{}, disabledBlock, ValueRange{});
 
-      setCurrent(disabledBlock);
+      unit.setCurrent(disabledBlock);
       cf::BranchOp::create(
           builder, location, mergeBlock,
           ValueRange{state, bits, constant64(0), constant64(0)});
 
-      setCurrent(enabledBlock);
+      unit.setCurrent(enabledBlock);
       FailureOr<Value> key =
-          loadReference(property.randcKeyReference, location);
+          unit.loadReference(property.randcKeyReference, location);
       FailureOr<Value> position =
-          loadReference(property.randcPositionReference, location);
+          unit.loadReference(property.randcPositionReference, location);
       if (failed(key) || failed(position))
         return failure();
       uint64_t semanticCardinality = propertyDomainCardinality(property);
@@ -2939,19 +2990,19 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                              ValueRange{state, value, *key, *position});
       } else {
         unsigned cycleWidth = llvm::Log2_64_Ceil(semanticCardinality);
-        Block *cycleEntry = addBlock();
+        Block *cycleEntry = unit.addBlock();
         Value cycleState = cycleEntry->addArgument(i64, location);
         Value cycleKey = cycleEntry->addArgument(i64, location);
         Value cyclePosition = cycleEntry->addArgument(i64, location);
-        Block *rekeyBlock = addBlock();
-        Block *cycleBlock = addBlock();
+        Block *rekeyBlock = unit.addBlock();
+        Block *cycleBlock = unit.addBlock();
         Value activeState = cycleBlock->addArgument(i64, location);
         Value activeKey = cycleBlock->addArgument(i64, location);
         Value activePosition = cycleBlock->addArgument(i64, location);
         cf::BranchOp::create(builder, location, cycleEntry,
                              ValueRange{state, *key, *position});
 
-        setCurrent(cycleEntry);
+        unit.setCurrent(cycleEntry);
         Value needsRekey =
             arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
                                   cyclePosition, constant64(0));
@@ -2963,12 +3014,12 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         Value rekeyState = rekeyBlock->addArgument(i64, location);
         rekeyBlock->addArgument(i64, location);
         Value rekeyPosition = rekeyBlock->addArgument(i64, location);
-        setCurrent(rekeyBlock);
+        unit.setCurrent(rekeyBlock);
         Value newKey = next64(rekeyState);
         cf::BranchOp::create(builder, location, cycleBlock,
                              ValueRange{rekeyState, newKey, rekeyPosition});
 
-        setCurrent(cycleBlock);
+        unit.setCurrent(cycleBlock);
         auto cycle = sim::SimRandomCycleNextOp::create(
             builder, location, activeKey, activePosition,
             builder.getI32IntegerAttr(cycleWidth));
@@ -2990,12 +3041,13 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
             ValueRange{activeState, activeKey, cycle.getNextPosition()});
       }
 
-      setCurrent(mergeBlock);
+      unit.setCurrent(mergeBlock);
       state = mergedState;
       bits = mergedBits;
       property.nextRandcKey = mergedKey;
       property.nextRandcPosition = mergedPosition;
-      FailureOr<Value> cyclic = convert(bits, property.type, false, location);
+      FailureOr<Value> cyclic =
+          unit.convert(bits, property.type, false, location);
       if (failed(cyclic))
         return failure();
       property.currentValue = arith::SelectOp::create(
@@ -3987,9 +4039,10 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           return decode(property.type, bits, offset);
         }
         return isa<sim::UnpackedArrayType>(property.type)
-                   ? convertFixedBitstreamTarget(bits, property.type, location)
-                   : convert(bits, property.type, false, location,
-                             property.isSigned);
+                   ? unit.convertFixedBitstreamTarget(bits, property.type,
+                                                      location)
+                   : unit.convert(bits, property.type, false, location,
+                                  property.isSigned);
       }();
       if (failed(converted))
         return failure();
@@ -4013,10 +4066,10 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
             builder, location, property.originalScalar.getType(), enabled);
         Value merged = sim::SimLogicBitwiseMuxOp::create(
             builder, location, condition, *scalar, property.originalScalar);
-        converted =
-            isa<sim::UnpackedArrayType>(property.type)
-                ? convertFixedBitstreamTarget(merged, property.type, location)
-                : FailureOr<Value>(merged);
+        converted = isa<sim::UnpackedArrayType>(property.type)
+                        ? unit.convertFixedBitstreamTarget(
+                              merged, property.type, location)
+                        : FailureOr<Value>(merged);
         if (failed(converted))
           return failure();
       }
@@ -4223,7 +4276,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
 
   auto sliceTemplateValue = [&](Value value, uint64_t low, uint64_t width,
                                 Location captureLocation) -> FailureOr<Value> {
-    FailureOr<Value> scalar = toPackedScalar(value, captureLocation);
+    FailureOr<Value> scalar = unit.toPackedScalar(value, captureLocation);
     auto scalarType = succeeded(scalar)
                           ? dyn_cast<IntegerType>((*scalar).getType())
                           : IntegerType{};
@@ -4259,7 +4312,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         width <= 64 ? Type(i64)
                     : Type(IntegerType::get(function.getContext(), width));
     FailureOr<Value> captured =
-        convert(*sliced, captureType, false, captureLocation, false);
+        unit.convert(*sliced, captureType, false, captureLocation, false);
     if (failed(captured))
       return failure();
     uint32_t index = static_cast<uint32_t>(programCaptures.size());
@@ -4322,7 +4375,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
             << "active random variable cannot be materialized as state";
         return failure();
       }
-      auto field = lookupNearestSymbolFrom<sim::SimClassFieldDeclOp>(
+      auto field = unit.lookupNearestSymbolFrom<sim::SimClassFieldDeclOp>(
           function, reference.getTarget());
       if (!field || field.getIsStatic()) {
         emitError(valueOp.getLoc())
@@ -4334,7 +4387,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       Value fieldReference = sim::SimClassFieldRefOp::create(
           builder, valueOp.getLoc(), referenceType, receiver,
           reference.getTarget());
-      FailureOr<Value> loaded = loadReference(fieldReference, valueOp.getLoc());
+      FailureOr<Value> loaded =
+          unit.loadReference(fieldReference, valueOp.getLoc());
       if (failed(loaded))
         return failure();
       return sliceTemplateValue(*loaded, reference.getLow(),
@@ -4718,7 +4772,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     if (failed(emitProgramExpression(endpoint)))
       return failure();
     instruction(TALOS_RT_RANDOM_CAST_V1, interval.comparisonWidth,
-                isSignedNode(endpoint));
+                UnitLowering::isSignedNode(endpoint));
     instruction(TALOS_RT_RANDOM_CAST_V1, interval.comparisonWidth + 1,
                 interval.isSigned);
     return success();
@@ -4883,7 +4937,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       FailureOr<unsigned> width = expressionWidth(expression);
       if (failed(width) || failed(emitProgramExpression(nested.back())))
         return failure();
-      instruction(TALOS_RT_RANDOM_CAST_V1, *width, isSignedNode(nested.back()));
+      instruction(TALOS_RT_RANDOM_CAST_V1, *width,
+                  UnitLowering::isSignedNode(nested.back()));
       return success();
     }
     if (auto dist = dyn_cast<semantic::SVDistExpressionOp>(expression)) {
@@ -4957,7 +5012,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         if (failed(width))
           return failure();
         selection.width = *width;
-        selection.isSigned = isSignedNode(target);
+        selection.isSigned = UnitLowering::isSignedNode(target);
         if (auto offset =
                 sim::get<sim::metadata::RandomVariableBitOffset>(target)) {
           distTarget.offset =
@@ -4991,7 +5046,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         return failure();
       }
       if (failed(comparisonWidth) || *comparisonWidth < property.width ||
-          isSignedNode(nested.front()) != property.isSigned) {
+          UnitLowering::isSignedNode(nested.front()) != property.isSigned) {
         emitError(getSemanticLocation(expression))
             << "dist requires a widening conversion that preserves the "
                "signedness of its expression";
@@ -5047,7 +5102,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           FailureOr<unsigned> width = expressionWidth(constant);
           if (failed(value) || failed(width))
             return failure();
-          bool sign = isSignedNode(converted.front());
+          bool sign = UnitLowering::isSignedNode(converted.front());
           value->value = sign ? value->value.sextOrTrunc(*width)
                               : value->value.zextOrTrunc(*width);
           value->unknown = sign ? value->unknown.sextOrTrunc(*width)
@@ -5062,7 +5117,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           FailureOr<unsigned> width = expressionWidth(constant);
           if (failed(value) || failed(width))
             return failure();
-          bool sign = isSignedNode(operand.front());
+          bool sign = UnitLowering::isSignedNode(operand.front());
           value->value = sign ? value->value.sextOrTrunc(*width)
                               : value->value.zextOrTrunc(*width);
           value->unknown = sign ? value->unknown.sextOrTrunc(*width)
@@ -5093,7 +5148,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         FailureOr<ParsedConstant> value = constantValue(endpoint);
         if (failed(value))
           return failure();
-        bool sign = isSignedNode(endpoint);
+        bool sign = UnitLowering::isSignedNode(endpoint);
         value->value = sign ? value->value.sextOrTrunc(*comparisonWidth)
                             : value->value.zextOrTrunc(*comparisonWidth);
         value->unknown = sign ? value->unknown.sextOrTrunc(*comparisonWidth)
@@ -5142,7 +5197,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                          : FailureOr<Value>(failure());
           FailureOr<Value> scalar =
               succeeded(lowered)
-                  ? toPackedScalar(*lowered, getSemanticLocation(weight))
+                  ? unit.toPackedScalar(*lowered, getSemanticLocation(weight))
                   : FailureOr<Value>(failure());
           if (failed(scalar) || !isa<IntegerType>((*scalar).getType())) {
             emitError(getSemanticLocation(weight))
@@ -5164,8 +5219,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                         64, cast<IntegerType>((*scalar).getType()).getWidth()))
                   : i64;
           FailureOr<Value> extended =
-              convert(*scalar, weightType, isSigned,
-                      getSemanticLocation(weight), false);
+              unit.convert(*scalar, weightType, isSigned,
+                           getSemanticLocation(weight), false);
           if (failed(extended))
             return failure();
           uint32_t capture = static_cast<uint32_t>(programCaptures.size());
@@ -5280,12 +5335,13 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                 << "dynamic dist endpoints must be two-state integral values";
             return failure();
           }
-          FailureOr<Value> contextual = convert(
-              *scalar, builder.getIntegerType(*comparisonWidth),
-              isSignedNode(endpoint), getSemanticLocation(endpoint), false);
+          FailureOr<Value> contextual =
+              unit.convert(*scalar, builder.getIntegerType(*comparisonWidth),
+                           UnitLowering::isSignedNode(endpoint),
+                           getSemanticLocation(endpoint), false);
           return succeeded(contextual)
-                     ? convert(*contextual, orderedType, property.isSigned,
-                               getSemanticLocation(endpoint), false)
+                     ? unit.convert(*contextual, orderedType, property.isSigned,
+                                    getSemanticLocation(endpoint), false)
                      : FailureOr<Value>(failure());
         };
         auto capture = [&](Value value) {
@@ -5379,9 +5435,9 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
               builder, location, nonempty, biasedUpper,
               orderedConstant(APInt(orderedType.getWidth(), 0)));
           FailureOr<Value> lower64 =
-              convert(biasedLower, i64, false, location, false);
+              unit.convert(biasedLower, i64, false, location, false);
           FailureOr<Value> upper64 =
-              convert(biasedUpper, i64, false, location, false);
+              unit.convert(biasedUpper, i64, false, location, false);
           if (failed(lower64) || failed(upper64))
             return failure();
           uint32_t lowerCapture = capture(*lower64);
@@ -5399,9 +5455,9 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                 cast<IntegerType>(mass.getType()).getWidth() +
                 orderedType.getWidth());
             FailureOr<Value> extendedWeight =
-                convert(mass, massType, false, location, false);
+                unit.convert(mass, massType, false, location, false);
             FailureOr<Value> extendedCardinality =
-                convert(cardinality, massType, false, location, false);
+                unit.convert(cardinality, massType, false, location, false);
             if (failed(extendedWeight) || failed(extendedCardinality))
               return failure();
             mass = arith::MulIOp::create(builder, location, *extendedWeight,
@@ -5810,18 +5866,21 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           if (failed(emitProgramExpression(nested.front())) ||
               failed(emitProgramExpression(endpoints[0])))
             return failure();
-          instruction(TALOS_RT_RANDOM_GE_V1, 1, isSignedNode(nested.front()));
+          instruction(TALOS_RT_RANDOM_GE_V1, 1,
+                      UnitLowering::isSignedNode(nested.front()));
           if (failed(emitProgramExpression(nested.front())) ||
               failed(emitProgramExpression(endpoints[1])))
             return failure();
-          instruction(TALOS_RT_RANDOM_LE_V1, 1, isSignedNode(nested.front()));
+          instruction(TALOS_RT_RANDOM_LE_V1, 1,
+                      UnitLowering::isSignedNode(nested.front()));
           instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
           return success();
         }
         if (failed(emitProgramExpression(nested.front())) ||
             failed(emitProgramExpression(value)))
           return failure();
-        instruction(TALOS_RT_RANDOM_EQ_V1, 1, isSignedNode(nested.front()));
+        instruction(TALOS_RT_RANDOM_EQ_V1, 1,
+                    UnitLowering::isSignedNode(nested.front()));
         return success();
       };
 
@@ -5922,7 +5981,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                    : emitRealProperty(found->second);
       }
       instruction(TALOS_RT_RANDOM_PUSH_VARIABLE_V1, *width,
-                  isSignedNode(expression),
+                  UnitLowering::isSignedNode(expression),
                   static_cast<uint32_t>(offsetValue.getZExtValue()));
       return success();
     }
@@ -5968,7 +6027,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                "random solver";
         return failure();
       }
-      literalInstruction(*width, isSignedNode(expression), parsed->value);
+      literalInstruction(*width, UnitLowering::isSignedNode(expression),
+                         parsed->value);
       return success();
     }
     SmallVector<Operation *> nested = arithmetic.operands(expression);
@@ -5991,7 +6051,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       if (auto found = programExpressionCaptures.find(key);
           found != programExpressionCaptures.end()) {
         instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, *width,
-                    isSignedNode(expression), found->second);
+                    UnitLowering::isSignedNode(expression), found->second);
         if (floating)
           instruction(*width == 32 ? TALOS_RT_RANDOM_REAL32_BITS_V1
                                    : TALOS_RT_RANDOM_REAL64_BITS_V1,
@@ -6013,7 +6073,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
               : FailureOr<Value>(failure());
       if (succeeded(scalar) && isa<sim::LogicType>((*scalar).getType()) &&
           *width == 1)
-        scalar = truthValue(*scalar, getSemanticLocation(expression));
+        scalar = unit.truthValue(*scalar, getSemanticLocation(expression));
       if (failed(scalar) || !isa<IntegerType>((*scalar).getType())) {
         emitError(getSemanticLocation(expression))
             << "four-state and non-integral runtime constraint captures are "
@@ -6030,7 +6090,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       Type captureType =
           *width <= 64 ? Type(i64)
                        : Type(IntegerType::get(function.getContext(), *width));
-      FailureOr<Value> extended = convert(
+      FailureOr<Value> extended = unit.convert(
           *scalar, captureType, false, getSemanticLocation(expression), false);
       if (failed(extended))
         return failure();
@@ -6038,7 +6098,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       programCaptures.push_back(*extended);
       programExpressionCaptures[key] = capture;
       instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, *width,
-                  isSignedNode(expression), capture);
+                  UnitLowering::isSignedNode(expression), capture);
       if (floating)
         instruction(*width == 32 ? TALOS_RT_RANDOM_REAL32_BITS_V1
                                  : TALOS_RT_RANDOM_REAL64_BITS_V1,
@@ -6075,7 +6135,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       }
       instruction(floating ? TALOS_RT_RANDOM_REAL_CAST_V1
                            : TALOS_RT_RANDOM_CAST_V1,
-                  *width, isSignedNode(nested.front()));
+                  *width, UnitLowering::isSignedNode(nested.front()));
       return success();
     }
     if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
@@ -6116,11 +6176,11 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         if (realInput)
           instruction(TALOS_RT_RANDOM_REAL_TO_INTEGER_V1, 32);
         instruction(TALOS_RT_RANDOM_REAL_CAST_V1, 64,
-                    realInput || isSignedNode(nested.front()));
+                    realInput || UnitLowering::isSignedNode(nested.front()));
       } else if (name == "$rtoi") {
         if (!realInput)
           instruction(TALOS_RT_RANDOM_REAL_CAST_V1, 64,
-                      isSignedNode(nested.front()));
+                      UnitLowering::isSignedNode(nested.front()));
         instruction(TALOS_RT_RANDOM_REAL_TRUNCATE_INTEGER_V1, *width);
       } else if (name == "$bitstoreal" || name == "$bitstoshortreal") {
         unsigned precision = name == "$bitstoreal" ? 64 : 32;
@@ -6128,7 +6188,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           instruction(TALOS_RT_RANDOM_REAL_TO_INTEGER_V1, precision);
         else
           instruction(TALOS_RT_RANDOM_CAST_V1, precision,
-                      isSignedNode(nested.front()));
+                      UnitLowering::isSignedNode(nested.front()));
         instruction(precision == 64 ? TALOS_RT_RANDOM_REAL64_BITS_V1
                                     : TALOS_RT_RANDOM_REAL32_BITS_V1,
                     precision);
@@ -6136,7 +6196,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         unsigned precision = name == "$realtobits" ? 64 : 32;
         if (!realInput || cast<FloatType>(*inputType).getWidth() != precision)
           instruction(TALOS_RT_RANDOM_REAL_CAST_V1, precision,
-                      isSignedNode(nested.front()));
+                      UnitLowering::isSignedNode(nested.front()));
         instruction(TALOS_RT_RANDOM_REAL_TO_BITS_V1, precision);
         if (*width != precision)
           instruction(TALOS_RT_RANDOM_CAST_V1, *width);
@@ -6312,14 +6372,14 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       default:
         return failure();
       }
-      instruction(opcode, *width, isSignedNode(expression));
+      instruction(opcode, *width, UnitLowering::isSignedNode(expression));
       return success();
     }
     if (auto binary = dyn_cast<semantic::SVBinaryExpressionOp>(expression)) {
       using Binary = semantic::SVBinaryOperator;
       if (nested.size() != 2)
         return failure();
-      bool signedBase = isSignedNode(nested[0]);
+      bool signedBase = UnitLowering::isSignedNode(nested[0]);
       if (binary.getOperatorKind() == Binary::Divide ||
           binary.getOperatorKind() == Binary::Mod) {
         // Undefined arithmetic was normalized above. Its value plane already
@@ -6334,7 +6394,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         return success();
       }
       if (binary.getOperatorKind() == Binary::Power &&
-          isSignedNode(nested[1])) {
+          UnitLowering::isSignedNode(nested[1])) {
         auto exponentWidth = expressionWidth(nested[1]);
         if (failed(exponentWidth))
           return failure();
@@ -6385,7 +6445,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           failed(emitProgramExpression(nested[1])))
         return failure();
       uint8_t opcode = 0;
-      bool signedOperation = isSignedNode(nested.front());
+      bool signedOperation = UnitLowering::isSignedNode(nested.front());
       switch (binary.getOperatorKind()) {
       case Binary::Add:
         opcode = TALOS_RT_RANDOM_ADD_V1;
@@ -6450,8 +6510,9 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         opcode = TALOS_RT_RANDOM_SHIFT_RIGHT_V1;
         break;
       case Binary::ArithmeticShiftRight:
-        opcode = isSignedNode(nested[0]) ? TALOS_RT_RANDOM_SHIFT_RIGHT_ARITH_V1
-                                         : TALOS_RT_RANDOM_SHIFT_RIGHT_V1;
+        opcode = UnitLowering::isSignedNode(nested[0])
+                     ? TALOS_RT_RANDOM_SHIFT_RIGHT_ARITH_V1
+                     : TALOS_RT_RANDOM_SHIFT_RIGHT_V1;
         break;
       case Binary::Power:
         opcode = TALOS_RT_RANDOM_POWER_V1;
@@ -6567,7 +6628,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       if (failed(emitProgramExpression(nested[conditionCount])) ||
           failed(emitProgramExpression(nested[conditionCount + 1])))
         return failure();
-      instruction(TALOS_RT_RANDOM_SELECT_V1, *width, isSignedNode(expression));
+      instruction(TALOS_RT_RANDOM_SELECT_V1, *width,
+                  UnitLowering::isSignedNode(expression));
       return success();
     }
     if (isa<semantic::SVInsideExpressionOp>(expression)) {
@@ -6592,13 +6654,15 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
             if (failed(emitProgramExpression(nested.front())) ||
                 failed(emitProgramExpression(endpoints[0])))
               return failure();
-            instruction(TALOS_RT_RANDOM_GE_V1, 1, isSignedNode(nested.front()));
+            instruction(TALOS_RT_RANDOM_GE_V1, 1,
+                        UnitLowering::isSignedNode(nested.front()));
           }
           if (!unboundedHigh) {
             if (failed(emitProgramExpression(nested.front())) ||
                 failed(emitProgramExpression(endpoints[1])))
               return failure();
-            instruction(TALOS_RT_RANDOM_LE_V1, 1, isSignedNode(nested.front()));
+            instruction(TALOS_RT_RANDOM_LE_V1, 1,
+                        UnitLowering::isSignedNode(nested.front()));
           }
           if (!unboundedLow && !unboundedHigh)
             instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
@@ -6637,7 +6701,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                      "random variable and integral sequence elements";
               return failure();
             }
-            auto sequence = lowerExpression(item);
+            auto sequence = unit.lowerExpression(item);
             if (failed(sequence))
               return failure();
             uint32_t capture = programCaptures.size();
@@ -6660,7 +6724,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
             if (isa<sim::LogicType>(sim::getPackedScalarType(element)))
               programInstructions.back().flags |=
                   TALOS_RT_RANDOM_SEQUENCE_FOUR_STATE;
-            if (isSignedNode(nested.front()) && semanticElement &&
+            if (UnitLowering::isSignedNode(nested.front()) && semanticElement &&
                 isSignedSemanticType(semanticElement))
               programInstructions.back().flags |=
                   TALOS_RT_RANDOM_SEQUENCE_SIGN_EXTEND;
@@ -6670,7 +6734,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                 failed(emitProgramExpression(item)))
               return failure();
             instruction(TALOS_RT_RANDOM_EQ_V1, 1,
-                        isSignedNode(nested.front()));
+                        UnitLowering::isSignedNode(nested.front()));
           }
         }
         if (!first)
@@ -6746,7 +6810,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
             failed(emitProgramExpression(left->value)) ||
             failed(emitProgramExpression(right->value)))
           return failure();
-        instruction(TALOS_RT_RANDOM_EQ_V1, 1, isSignedNode(operands[0]));
+        instruction(TALOS_RT_RANDOM_EQ_V1, 1,
+                    UnitLowering::isSignedNode(operands[0]));
       } else if (failed(emitProgramExpression(nested.front())))
         return failure();
       if (valid) {
@@ -6804,7 +6869,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           if (failed(emitProgramExpression(nested[left])) ||
               failed(emitProgramExpression(nested[right])))
             return failure();
-          instruction(TALOS_RT_RANDOM_NE_V1, 1, isSignedNode(nested[left]));
+          instruction(TALOS_RT_RANDOM_NE_V1, 1,
+                      UnitLowering::isSignedNode(nested[left]));
           if (!first)
             instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
           first = false;
@@ -6854,7 +6920,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     thisObject = receiver;
   }
   if (hasNativeFunctionStages) {
-    nativeCaptureEntry = addBlock();
+    nativeCaptureEntry = unit.addBlock();
     nativeCandidate = nativeCaptureEntry->addArgument(assignmentType, location);
     nativeRemaining = nativeCaptureEntry->addArgument(assignmentType, location);
     nativeState = nativeCaptureEntry->addArgument(i64, location);
@@ -6862,7 +6928,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     // Its CFG may consume an aggregate draw only for integral programs.
     nativeDispatch = current;
     nativeInitialState = state;
-    setCurrent(nativeCaptureEntry);
+    unit.setCurrent(nativeCaptureEntry);
     state = nativeState;
     auto candidates = materializeCandidates(nativeCandidate, true);
     if (failed(candidates))
@@ -7069,7 +7135,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   };
   auto stateGuard = [&](const SafeConstraintValue &value,
                         bool positive) -> FailureOr<Value> {
-    FailureOr<Value> predicate = truthValue(value.value, location);
+    FailureOr<Value> predicate = unit.truthValue(value.value, location);
     if (failed(predicate))
       return failure();
     return guardAnd(guardAnd(value.valid, guardNot(value.random)),
@@ -7310,10 +7376,11 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           return failure();
         }
         auto index = safeConstraintValue(parts[1]);
-        auto address =
-            succeeded(index)
-                ? toArrayIndex(index->value, isSignedNode(parts[1]), location)
-                : FailureOr<Value>(failure());
+        auto address = succeeded(index)
+                           ? unit.toArrayIndex(
+                                 index->value,
+                                 UnitLowering::isSignedNode(parts[1]), location)
+                           : FailureOr<Value>(failure());
         if (failed(address))
           return failure();
         if (auto logic = dyn_cast<sim::LogicType>((*address).getType()))
@@ -7464,7 +7531,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     if (failed(resultType))
       return failure();
     if (!candidate && isa<sim::DynamicArrayType, sim::QueueType>(*resultType)) {
-      auto value = lowerExpression(expression);
+      auto value = unit.lowerExpression(expression);
       if (failed(value))
         return failure();
       Value valid = guardConstant(true);
@@ -7497,21 +7564,21 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       Value ready =
           arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
                                 unresolved, constantAssignment64(0));
-      Block *evaluate = addBlock();
-      Block *defer = addBlock();
-      Block *merge = addBlock();
+      Block *evaluate = unit.addBlock();
+      Block *defer = unit.addBlock();
+      Block *merge = unit.addBlock();
       Type mergeTypes[] = {*resultType, builder.getI1Type(),
                            builder.getI1Type()};
       for (Type type : mergeTypes)
         merge->addArgument(type, location);
       cf::CondBranchOp::create(builder, location, ready, evaluate, ValueRange{},
                                defer, ValueRange{});
-      setCurrent(defer);
+      unit.setCurrent(defer);
       Value dummy = createDefaultValue(builder, location, *resultType);
       Value valid = guardConstant(true);
       cf::BranchOp::create(builder, location, merge,
                            ValueRange{dummy, valid, valid});
-      setCurrent(evaluate);
+      unit.setCurrent(evaluate);
       FailureOr<SafeConstraintValue> evaluated = failure();
       {
         // Branch-local reads cannot escape through a shared expression bank.
@@ -7542,7 +7609,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       cf::BranchOp::create(
           builder, location, merge,
           ValueRange{evaluated->value, evaluated->valid, evaluated->errors});
-      setCurrent(merge);
+      unit.setCurrent(merge);
       // Source function arguments establish ordering even if the body ignores
       // their values. Preserve that inventory while the call is deferred;
       // once ready, its result is a state value with ordinary symbols.
@@ -7657,7 +7724,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
               builder, location, bitsType, *scalar, known);
         }
       } else {
-        auto converted = convert(*scalar, bitsType, false, location);
+        auto converted = unit.convert(*scalar, bitsType, false, location);
         if (failed(converted))
           return failure();
         value =
@@ -7673,7 +7740,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         if (offset)
           active = arith::ShRUIOp::create(builder, location, active,
                                           constantAssignment64(offset));
-        auto selected = convert(active, bitsType, false, location);
+        auto selected = unit.convert(active, bitsType, false, location);
         if (failed(selected))
           return failure();
         Value inactive = arith::XOrIOp::create(
@@ -7903,8 +7970,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           count.getValue().getZExtValue() + 1 != values.size())
         return failure();
       FailureOr<Value> converted =
-          convert(values.back().value, *resultType, isSignedNode(inputs.back()),
-                  location);
+          unit.convert(values.back().value, *resultType,
+                       UnitLowering::isSignedNode(inputs.back()), location);
       if (failed(converted))
         return failure();
       result = *converted;
@@ -7944,8 +8011,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           binary.getOperatorKind() == semantic::SVBinaryOperator::LogicalAnd;
       FailureOr<Value> lhsAbsorbs = stateGuard(values[0], !conjunction);
       FailureOr<Value> rhsAbsorbs = stateGuard(values[1], !conjunction);
-      FailureOr<Value> lhs = truthValue(values[0].value, location);
-      FailureOr<Value> rhs = truthValue(values[1].value, location);
+      FailureOr<Value> lhs = unit.truthValue(values[0].value, location);
+      FailureOr<Value> rhs = unit.truthValue(values[1].value, location);
       if (failed(lhsAbsorbs) || failed(rhsAbsorbs) || failed(lhs) ||
           failed(rhs))
         return failure();
@@ -7964,9 +8031,10 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       Value predicate =
           conjunction ? guardAnd(*lhs, *rhs) : guardOr(*lhs, *rhs);
       if (isa<sim::LogicType>(*resultType)) {
-        FailureOr<Value> left = conditionalPredicate(values[0].value, location);
+        FailureOr<Value> left =
+            unit.conditionalPredicate(values[0].value, location);
         FailureOr<Value> right =
-            conditionalPredicate(values[1].value, location);
+            unit.conditionalPredicate(values[1].value, location);
         if (failed(left) || failed(right))
           return failure();
         predicate = sim::SimLogicLogicalOp::create(
@@ -7975,7 +8043,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
             *right);
       }
       FailureOr<Value> converted =
-          convert(predicate, *resultType, false, location);
+          unit.convert(predicate, *resultType, false, location);
       if (failed(converted))
         return failure();
       result = *converted;
@@ -7983,7 +8051,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                             semantic::SVUnaryOperator::LogicalNot) {
       if (values.size() != 1)
         return failure();
-      FailureOr<Value> predicate = truthValue(values[0].value, location);
+      FailureOr<Value> predicate = unit.truthValue(values[0].value, location);
       if (failed(predicate))
         return failure();
       random = values[0].random;
@@ -7992,7 +8060,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       Value negated = guardNot(*predicate);
       if (isa<sim::LogicType>(*resultType)) {
         FailureOr<Value> logical =
-            conditionalPredicate(values[0].value, location);
+            unit.conditionalPredicate(values[0].value, location);
         if (failed(logical))
           return failure();
         negated = sim::SimLogicUnaryOp::create(
@@ -8000,7 +8068,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
             sim::UnaryKind::LogicalNot, *logical);
       }
       FailureOr<Value> converted =
-          convert(negated, *resultType, false, location);
+          unit.convert(negated, *resultType, false, location);
       if (failed(converted))
         return failure();
       result = *converted;
@@ -8105,7 +8173,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
               guardConstant(address && *address >= low && *address <= high));
         } else if (left && right) {
           FailureOr<Value> index =
-              toArrayIndex(values[1].value, signedIndex, location);
+              unit.toArrayIndex(values[1].value, signedIndex, location);
           if (failed(index))
             return failure();
           Value known = guardConstant(true);
@@ -8121,9 +8189,9 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
             index = bits;
           }
           FailureOr<Value> lower =
-              convert(left, (*index).getType(), true, location);
+              unit.convert(left, (*index).getType(), true, location);
           FailureOr<Value> upper =
-              convert(right, (*index).getType(), true, location);
+              unit.convert(right, (*index).getType(), true, location);
           if (failed(lower) || failed(upper))
             return failure();
           Value ascending = arith::CmpIOp::create(
@@ -8150,8 +8218,9 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           !sim::has<sim::metadata::RandomEvaluationError>(expression)) {
         auto requireFixedIndex = [&](unsigned operand, int64_t first,
                                      int64_t last) -> LogicalResult {
-          auto index = toArrayIndex(values[operand].value,
-                                    isSignedNode(inputs[operand]), location);
+          auto index = unit.toArrayIndex(
+              values[operand].value,
+              UnitLowering::isSignedNode(inputs[operand]), location);
           if (failed(index))
             return failure();
           Value known = guardConstant(true);
@@ -8224,7 +8293,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                     expressionCaptures.erase(input);
                 }
               });
-              auto address = lowerPackedSelectionAddress(
+              auto address = unit.lowerPackedSelectionAddress(
                   expression, values[0].value.getType(), *resultType);
               if (failed(address))
                 return failure();
@@ -8258,9 +8327,10 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       if (binary && values.size() == 2 && !isa<FloatType>(*resultType) &&
           (binary.getOperatorKind() == semantic::SVBinaryOperator::Divide ||
            binary.getOperatorKind() == semantic::SVBinaryOperator::Mod)) {
-        auto right = convert(values[1].value, *resultType,
-                             isSignedNode(inputs[1]), location);
-        auto nonzero = succeeded(right) ? truthValue(*right, location)
+        auto right =
+            unit.convert(values[1].value, *resultType,
+                         UnitLowering::isSignedNode(inputs[1]), location);
+        auto nonzero = succeeded(right) ? unit.truthValue(*right, location)
                                         : FailureOr<Value>(failure());
         if (failed(nonzero))
           return failure();
@@ -8268,17 +8338,19 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       }
       if (binary && values.size() == 2 &&
           binary.getOperatorKind() == semantic::SVBinaryOperator::Power &&
-          isSignedNode(inputs[1])) {
-        auto base = convert(values[0].value, *resultType,
-                            isSignedNode(inputs[0]), location);
-        auto baseNonzero = succeeded(base) ? truthValue(*base, location)
+          UnitLowering::isSignedNode(inputs[1])) {
+        auto base =
+            unit.convert(values[0].value, *resultType,
+                         UnitLowering::isSignedNode(inputs[0]), location);
+        auto baseNonzero = succeeded(base) ? unit.truthValue(*base, location)
                                            : FailureOr<Value>(failure());
-        auto exponent = toPackedScalar(values[1].value, location);
+        auto exponent = unit.toPackedScalar(values[1].value, location);
         if (failed(baseNonzero) || failed(exponent))
           return failure();
         auto exponentWidth = sim::getPackedWidth(exponent->getType());
         auto signedType = builder.getIntegerType(*exponentWidth);
-        auto signedExponent = convert(*exponent, signedType, false, location);
+        auto signedExponent =
+            unit.convert(*exponent, signedType, false, location);
         if (failed(signedExponent))
           return failure();
         Value negative = arith::CmpIOp::create(
@@ -8331,12 +8403,12 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
             Value value = expressionCaptures.lookup(source);
             if (!value)
               return failure();
-            auto converted =
-                convert(value, formal.getType(), isSignedNode(source), location,
-                        formal.getIsSigned());
+            auto converted = unit.convert(value, formal.getType(),
+                                          UnitLowering::isSignedNode(source),
+                                          location, formal.getIsSigned());
             if (failed(converted))
               return failure();
-            Operation *actual = getCopyOutActual(source);
+            Operation *actual = unit.getCopyOutActual(source);
             references.push_back(
                 {actual, lvalueExpressionCaptures.lookup(actual)});
             lvalueExpressionCaptures[actual] = sim::SimRefAllocOp::create(
@@ -8345,7 +8417,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                 *converted);
           }
         }
-        return lowerExpression(expression);
+        return unit.lowerExpression(expression);
       };
       auto lowerEvaluatedExpression = [&]() -> FailureOr<Value> {
         if (!hasNativeFunctionStages ||
@@ -8357,7 +8429,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           {
             OpBuilder::InsertionGuard insertion(builder);
             Block *savedCurrent = current;
-            setCurrent(nativeDispatch);
+            unit.setCurrent(nativeDispatch);
             // Reset per source occurrence and randomize request, including
             // after a failed solve. These private automatic cells promote to
             // loop-carried SSA; no object or RNG state is published here.
@@ -8376,17 +8448,17 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         NativeResultCache cache = found->second;
         Value cached =
             sim::SimRefLoadOp::create(builder, location, cache.ready);
-        Block *reuse = addBlock();
-        Block *invoke = addBlock();
-        Block *done = addBlock();
+        Block *reuse = unit.addBlock();
+        Block *invoke = unit.addBlock();
+        Block *done = unit.addBlock();
         Value result = done->addArgument(*resultType, location);
         cf::CondBranchOp::create(builder, location, cached, reuse, ValueRange{},
                                  invoke, ValueRange{});
-        setCurrent(reuse);
+        unit.setCurrent(reuse);
         Value previous =
             sim::SimRefLoadOp::create(builder, location, cache.value);
         cf::BranchOp::create(builder, location, done, ValueRange{previous});
-        setCurrent(invoke);
+        unit.setCurrent(invoke);
         auto value = lowerUncachedExpression();
         if (failed(value))
           return failure();
@@ -8398,7 +8470,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         sim::SimRefStoreOp::create(builder, location, guardConstant(true),
                                    cache.ready);
         cf::BranchOp::create(builder, location, done, ValueRange{*value});
-        setCurrent(done);
+        unit.setCurrent(done);
         return result;
       };
       // Deferred tagged data is semantically RANDOM, but reading an inactive
@@ -8416,21 +8488,21 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           return failure();
         result = *lowered;
       } else {
-        Block *read = addBlock();
-        Block *invalid = addBlock();
-        Block *done = addBlock();
+        Block *read = unit.addBlock();
+        Block *invalid = unit.addBlock();
+        Block *done = unit.addBlock();
         result = done->addArgument(*resultType, location);
         cf::CondBranchOp::create(builder, location, evaluate, read,
                                  ValueRange{}, invalid, ValueRange{});
-        setCurrent(invalid);
+        unit.setCurrent(invalid);
         Value dummy = createDefaultValue(builder, location, *resultType);
         cf::BranchOp::create(builder, location, done, ValueRange{dummy});
-        setCurrent(read);
+        unit.setCurrent(read);
         FailureOr<Value> lowered = lowerEvaluatedExpression();
         if (failed(lowered))
           return failure();
         cf::BranchOp::create(builder, location, done, ValueRange{*lowered});
-        setCurrent(done);
+        unit.setCurrent(done);
       }
     }
     // IEEE conversions consume integral X/Z bits as zero. Retain structural
@@ -8488,8 +8560,9 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       auto value = safeConstraintValue(planes->value);
       if (failed(value))
         return failure();
-      auto converted = convert(value->value, *resultType,
-                               isSignedNode(expression), location);
+      auto converted =
+          unit.convert(value->value, *resultType,
+                       UnitLowering::isSignedNode(expression), location);
       if (failed(converted))
         return failure();
       result = *converted;
@@ -8509,8 +8582,9 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         valid = errors;
       else {
         auto known = safeConstraintValue(knownExpression);
-        auto predicate = succeeded(known) ? truthValue(known->value, location)
-                                          : FailureOr<Value>(failure());
+        auto predicate = succeeded(known)
+                             ? unit.truthValue(known->value, location)
+                             : FailureOr<Value>(failure());
         if (failed(predicate))
           return failure();
         if (!candidate)
@@ -8631,8 +8705,9 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                     .first;
       }
       if (entry.index) {
-        auto address = toArrayIndex(found->second.value,
-                                    isSignedNode(entry.condition), location);
+        auto address = unit.toArrayIndex(
+            found->second.value, UnitLowering::isSignedNode(entry.condition),
+            location);
         if (failed(address))
           return failure();
         if (auto logic = dyn_cast<sim::LogicType>((*address).getType()))
@@ -9799,12 +9874,12 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   randomizeCandidateValues = std::move(programSavedCandidates);
   restoreProgramBindings.release();
   if (hasNativeFunctionStages) {
-    nativeSample = addBlock();
-    Block *legacy = addBlock();
+    nativeSample = unit.addBlock();
+    Block *legacy = unit.addBlock();
     Value staged = guardConstant(true);
     cf::CondBranchOp::create(builder, location, staged, nativeSample,
                              ValueRange{}, legacy, ValueRange{});
-    setCurrent(legacy);
+    unit.setCurrent(legacy);
   }
 
   SmallVector<uint8_t> program;
@@ -11445,7 +11520,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   SmallVector<Value> cyclicKeys;
   SmallVector<Value> cyclicPositions;
   SmallVector<Value> cyclicDomains;
-  Block *cyclicPlanEntry = useCyclicPlan ? addBlock() : nullptr;
+  Block *cyclicPlanEntry = useCyclicPlan ? unit.addBlock() : nullptr;
   if (useCyclicPlan) {
     cyclicKeys.resize(cyclicFields.size());
     cyclicPositions.resize(cyclicFields.size());
@@ -11478,12 +11553,12 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   // extra draws; start a plain masked-domain search from the one object-stream
   // draw already consumed above. This avoids accidentally retaining the
   // distribution or failure conditions of a disabled constraint.
-  Block *disabledCheckBlock = addBlock();
-  Block *enabledSamplingBlock = addBlock();
+  Block *disabledCheckBlock = unit.addBlock();
+  Block *enabledSamplingBlock = unit.addBlock();
   cf::CondBranchOp::create(builder, location, allPropertiesDisabled,
                            disabledCheckBlock, ValueRange{},
                            enabledSamplingBlock, ValueRange{});
-  setCurrent(enabledSamplingBlock);
+  unit.setCurrent(enabledSamplingBlock);
   Value randomDraw = (hasRealProgram || useCyclicPlan) ? currentAssignment
                                                        : nextAssignment(state);
   Value start = arith::OrIOp::create(
@@ -11492,8 +11567,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       fixedAssignment);
   Value modeStart = start;
   Value modeState = state;
-  Block *modeSamplingDispatchBlock = addBlock();
-  Block *plannedSamplingBlock = addBlock();
+  Block *modeSamplingDispatchBlock = unit.addBlock();
+  Block *plannedSamplingBlock = unit.addBlock();
   Value usePlannedSampling = allConstraintsEnabled;
   if (weightedRequiresRuntime || (hasFiniteDomains && !distPlans.empty())) {
     usePlannedSampling = arith::ConstantOp::create(
@@ -11519,7 +11594,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     cf::CondBranchOp::create(builder, location, usePlannedSampling,
                              plannedSamplingBlock, ValueRange{},
                              modeSamplingDispatchBlock, ValueRange{});
-  setCurrent(plannedSamplingBlock);
+  unit.setCurrent(plannedSamplingBlock);
 
   auto sampleBoundedIndex = [&](uint64_t cardinality, Value draw,
                                 Value &streamState) -> Value {
@@ -11532,8 +11607,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                    constant64(cardinality - 1));
     uint64_t remainder = ((UINT64_MAX % cardinality) + 1) % cardinality;
     uint64_t limit = UINT64_MAX - (remainder - 1);
-    Block *boundedLoop = addBlock();
-    Block *boundedDone = addBlock();
+    Block *boundedLoop = unit.addBlock();
+    Block *boundedDone = unit.addBlock();
     Value boundedState = boundedLoop->addArgument(i64, location);
     Value boundedDraw = boundedLoop->addArgument(i64, location);
     Value finalState = boundedDone->addArgument(i64, location);
@@ -11541,7 +11616,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
 
     cf::BranchOp::create(builder, location, boundedLoop,
                          ValueRange{streamState, draw});
-    setCurrent(boundedLoop);
+    unit.setCurrent(boundedLoop);
     Value index = arith::RemUIOp::create(builder, location, boundedDraw,
                                          constant64(cardinality));
     Value accepted =
@@ -11553,7 +11628,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                              ValueRange{boundedState, index}, boundedLoop,
                              ValueRange{retryState, retryDraw});
 
-    setCurrent(boundedDone);
+    unit.setCurrent(boundedDone);
     streamState = finalState;
     return boundedIndex;
   };
@@ -11578,8 +11653,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     Value acceptsAll =
         arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
                               rejectionSize, constant64(0));
-    Block *boundedLoop = addBlock();
-    Block *boundedDone = addBlock();
+    Block *boundedLoop = unit.addBlock();
+    Block *boundedDone = unit.addBlock();
     Value boundedState = boundedLoop->addArgument(i64, location);
     Value boundedDraw = boundedLoop->addArgument(i64, location);
     Value finalState = boundedDone->addArgument(i64, location);
@@ -11587,7 +11662,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
 
     cf::BranchOp::create(builder, location, boundedLoop,
                          ValueRange{streamState, draw});
-    setCurrent(boundedLoop);
+    unit.setCurrent(boundedLoop);
     Value reducedIndex =
         arith::RemUIOp::create(builder, location, boundedDraw, safeCardinality);
     Value index = arith::SelectOp::create(builder, location, fullCardinality,
@@ -11602,7 +11677,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                              ValueRange{boundedState, index}, boundedLoop,
                              ValueRange{retryState, retryDraw});
 
-    setCurrent(boundedDone);
+    unit.setCurrent(boundedDone);
     streamState = finalState;
     return boundedIndex;
   };
@@ -11665,12 +11740,12 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   Value invalidDistWeightsState;
   if (distWeightsValid) {
     invalidDistWeightsState = state;
-    Block *validDistWeightsBlock = addBlock();
-    invalidDistWeightsBlock = addBlock();
+    Block *validDistWeightsBlock = unit.addBlock();
+    invalidDistWeightsBlock = unit.addBlock();
     cf::CondBranchOp::create(builder, location, distWeightsValid,
                              validDistWeightsBlock, ValueRange{},
                              invalidDistWeightsBlock, ValueRange{});
-    setCurrent(validDistWeightsBlock);
+    unit.setCurrent(validDistWeightsBlock);
   }
 
   if (!materializedDistPlans.empty()) {
@@ -11789,12 +11864,12 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   Value invalidCaptureBoundsState;
   if (captureBoundsValid) {
     invalidCaptureBoundsState = state;
-    Block *validCaptureBoundsBlock = addBlock();
-    invalidCaptureBoundsBlock = addBlock();
+    Block *validCaptureBoundsBlock = unit.addBlock();
+    invalidCaptureBoundsBlock = unit.addBlock();
     cf::CondBranchOp::create(builder, location, captureBoundsValid,
                              validCaptureBoundsBlock, ValueRange{},
                              invalidCaptureBoundsBlock, ValueRange{});
-    setCurrent(validCaptureBoundsBlock);
+    unit.setCurrent(validCaptureBoundsBlock);
   }
 
   std::function<Value(unsigned, std::optional<Value>)> sampleSolveTable;
@@ -11815,32 +11890,32 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       Value draw = availableDraw ? *availableDraw : next64(state);
       Value index = sampleBoundedIndex(node.children.size(), draw, state);
       Value branchState = state;
-      Block *merge = addBlock();
+      Block *merge = unit.addBlock();
       Value mergedState = merge->addArgument(i64, location);
       Value mergedAssignment = merge->addArgument(assignmentType, location);
       SmallVector<Block *> branches;
       for (size_t child = 0; child != node.children.size(); ++child)
-        branches.push_back(addBlock());
+        branches.push_back(unit.addBlock());
 
       for (size_t child = 0; child + 1 != node.children.size(); ++child) {
-        Block *nextDispatch = addBlock();
+        Block *nextDispatch = unit.addBlock();
         Value selected =
             arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
                                   index, constant64(child));
         cf::CondBranchOp::create(builder, location, selected, branches[child],
                                  ValueRange{}, nextDispatch, ValueRange{});
-        setCurrent(nextDispatch);
+        unit.setCurrent(nextDispatch);
       }
       cf::BranchOp::create(builder, location, branches.back(), ValueRange{});
 
       for (auto [child, branch] : llvm::enumerate(branches)) {
-        setCurrent(branch);
+        unit.setCurrent(branch);
         state = branchState;
         Value assignment = sampleSolveTable(node.children[child], std::nullopt);
         cf::BranchOp::create(builder, location, merge,
                              ValueRange{state, assignment});
       }
-      setCurrent(merge);
+      unit.setCurrent(merge);
       state = mergedState;
       return mergedAssignment;
     };
@@ -11914,26 +11989,26 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   storeRandomState(state);
 
   Block *dispatchBlock = current;
-  Block *loop = addBlock();
-  Block *advance = addBlock();
-  Block *fallbackBlock = addBlock();
-  Block *modeLoop = addBlock();
-  Block *modeAdvance = addBlock();
-  Block *modeFallbackBlock = addBlock();
-  Block *commit = addBlock();
-  Block *postBlock = addBlock();
-  Block *failedBlock = elementFailure ? elementFailure : addBlock();
-  Block *done = addBlock();
+  Block *loop = unit.addBlock();
+  Block *advance = unit.addBlock();
+  Block *fallbackBlock = unit.addBlock();
+  Block *modeLoop = unit.addBlock();
+  Block *modeAdvance = unit.addBlock();
+  Block *modeFallbackBlock = unit.addBlock();
+  Block *commit = unit.addBlock();
+  Block *postBlock = unit.addBlock();
+  Block *failedBlock = elementFailure ? elementFailure : unit.addBlock();
+  Block *done = unit.addBlock();
   Block *foreachRankEntry =
-      useForeachRankSampler && !checkerOnly ? addBlock() : nullptr;
+      useForeachRankSampler && !checkerOnly ? unit.addBlock() : nullptr;
   Block *singleRandCLoop = nullptr;
   Block *singleRandCAdvance = nullptr;
   Block *singleRandCCommit = nullptr;
   if (!useCyclicPlan && !checkerOnly && planned.size() == 1 &&
       planned.front().isRandC) {
-    singleRandCLoop = addBlock();
-    singleRandCAdvance = addBlock();
-    singleRandCCommit = addBlock();
+    singleRandCLoop = unit.addBlock();
+    singleRandCAdvance = unit.addBlock();
+    singleRandCCommit = unit.addBlock();
   }
   Value counter = loop->addArgument(assignmentType, location);
   Value attempt = loop->addArgument(i64, location);
@@ -11950,12 +12025,12 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   Value doneResult = done->addArgument(builder.getI1Type(), location);
 
   if (invalidCaptureBoundsBlock) {
-    setCurrent(invalidCaptureBoundsBlock);
+    unit.setCurrent(invalidCaptureBoundsBlock);
     storeRandomState(invalidCaptureBoundsState);
     cf::BranchOp::create(builder, location, failedBlock, ValueRange{});
   }
   if (invalidDistWeightsBlock) {
-    setCurrent(invalidDistWeightsBlock);
+    unit.setCurrent(invalidDistWeightsBlock);
     storeRandomState(invalidDistWeightsState);
     cf::BranchOp::create(builder, location, failedBlock, ValueRange{});
   }
@@ -11998,7 +12073,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       if (!validity)
         return predicate;
       auto value = safeConstraintValue(validity);
-      auto valid = succeeded(value) ? truthValue(value->value, location)
+      auto valid = succeeded(value) ? unit.truthValue(value->value, location)
                                     : FailureOr<Value>(failure());
       if (failed(valid))
         return failure();
@@ -12070,13 +12145,13 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           }
           FailureOr<Value> scalar =
               succeeded(candidate)
-                  ? toPackedScalar(*candidate,
-                                   getSemanticLocation(nested.front()))
+                  ? unit.toPackedScalar(*candidate,
+                                        getSemanticLocation(nested.front()))
                   : FailureOr<Value>(failure());
           FailureOr<Value> extended =
               succeeded(scalar)
-                  ? convert(*scalar, i64, false,
-                            getSemanticLocation(nested.front()), false)
+                  ? unit.convert(*scalar, i64, false,
+                                 getSemanticLocation(nested.front()), false)
                   : FailureOr<Value>(failure());
           if (failed(extended))
             return failure();
@@ -12116,16 +12191,16 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
               auto ordered = [&](Value input,
                                  bool isSigned) -> FailureOr<Value> {
                 auto contextual =
-                    convert(input, compareType, isSigned, location, false);
+                    unit.convert(input, compareType, isSigned, location, false);
                 if (failed(contextual))
                   return failure();
-                return convert(*contextual, orderedType, interval.isSigned,
-                               location, false);
+                return unit.convert(*contextual, orderedType, interval.isSigned,
+                                    location, false);
               };
-              auto firstBound =
-                  ordered(first->value, isSignedNode(interval.first));
-              auto lastBound =
-                  ordered(last->value, isSignedNode(interval.last));
+              auto firstBound = ordered(
+                  first->value, UnitLowering::isSignedNode(interval.first));
+              auto lastBound = ordered(
+                  last->value, UnitLowering::isSignedNode(interval.last));
               auto target = ordered(*scalar, property.isSigned);
               if (failed(firstBound) || failed(lastBound) || failed(target))
                 return failure();
@@ -12192,11 +12267,11 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
               auto safe =
                   safeConstraintValue(expressionWeightSources[weightCapture]);
               auto scalar = succeeded(safe)
-                                ? toPackedScalar(safe->value, location)
+                                ? unit.toPackedScalar(safe->value, location)
                                 : FailureOr<Value>(failure());
               auto converted = succeeded(scalar)
-                                   ? convert(*scalar, weight.getType(), false,
-                                             location, false)
+                                   ? unit.convert(*scalar, weight.getType(),
+                                                  false, location, false)
                                    : FailureOr<Value>(failure());
               if (failed(converted))
                 return failure();
@@ -12206,14 +12281,14 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                       expressionWeightSources[weightCapture])) {
                 auto known = safeConstraintValue(valid);
                 auto predicate = succeeded(known)
-                                     ? truthValue(known->value, location)
+                                     ? unit.truthValue(known->value, location)
                                      : FailureOr<Value>(failure());
                 if (failed(predicate))
                   return failure();
                 weightValid = guardAnd(weightValid, *predicate);
               }
               if (expressionWeightScales[weightCapture]) {
-                auto scale = convert(
+                auto scale = unit.convert(
                     programCaptures[*expressionWeightScales[weightCapture]],
                     weight.getType(), false, location, false);
                 if (failed(scale))
@@ -12241,16 +12316,16 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         if (failed(value))
           return failure();
         FailureOr<Value> predicate =
-            truthValue(value->value, getSemanticLocation(constraint));
+            unit.truthValue(value->value, getSemanticLocation(constraint));
         if (failed(predicate))
           return failure();
         Value result = *predicate;
         if (arithmeticValid) {
           auto safe = safeConstraintValue(arithmeticValid);
-          auto valid =
-              succeeded(safe)
-                  ? truthValue(safe->value, getSemanticLocation(constraint))
-                  : FailureOr<Value>(failure());
+          auto valid = succeeded(safe)
+                           ? unit.truthValue(safe->value,
+                                             getSemanticLocation(constraint))
+                           : FailureOr<Value>(failure());
           if (failed(valid))
             return failure();
           result = safetyOnly ? *valid : guardAnd(result, *valid);
@@ -12277,7 +12352,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
               if (failed(value))
                 return failure();
               FailureOr<Value> condition =
-                  truthValue(value->value, getSemanticLocation(guard));
+                  unit.truthValue(value->value, getSemanticLocation(guard));
               if (failed(condition))
                 return failure();
               Value guardValue = *condition;
@@ -12307,7 +12382,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         FailureOr<Value> body = lowerConstraint(nested.back(), softTarget);
         if (failed(predicateValue) || failed(body))
           return failure();
-        FailureOr<Value> predicate = truthValue(
+        FailureOr<Value> predicate = unit.truthValue(
             predicateValue->value, getSemanticLocation(nested.front()));
         if (failed(predicate))
           return failure();
@@ -12335,8 +12410,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         FailureOr<Value> thenValue = lowerConstraint(nested[1], softTarget);
         if (failed(predicateValue) || failed(thenValue))
           return failure();
-        FailureOr<Value> predicate =
-            truthValue(predicateValue->value, getSemanticLocation(nested[0]));
+        FailureOr<Value> predicate = unit.truthValue(
+            predicateValue->value, getSemanticLocation(nested[0]));
         if (failed(predicate))
           return failure();
         Value elseValue;
@@ -12379,7 +12454,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                   << "uniqueness operands do not have one normalized type";
               return failure();
             }
-            FailureOr<Value> equal = conditionalEqual(
+            FailureOr<Value> equal = unit.conditionalEqual(
                 values[left], values[right], values[left].getType(),
                 getSemanticLocation(constraint), true);
             if (failed(equal))
@@ -12441,7 +12516,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         FailureOr<Type> iteratorType =
             normalizeSemanticType(semanticIteratorType.getValue(),
                                   getSemanticLocation(constraint), function);
-        FailureOr<Value> collection = lowerExpression(nested.front());
+        FailureOr<Value> collection = unit.lowerExpression(nested.front());
         if (failed(iteratorType) || failed(collection))
           return failure();
         if (!isa<sim::DynamicArrayType, sim::QueueType>(
@@ -12463,28 +12538,28 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                                     builder.getBoolAttr(true));
         Value count = sim::SimContainerSizeOp::create(builder, foreachLocation,
                                                       indexType, *collection);
-        Block *header = addBlock();
+        Block *header = unit.addBlock();
         Value ordinal = header->addArgument(indexType, foreachLocation);
         Value accumulated =
             header->addArgument(builder.getI1Type(), foreachLocation);
-        Block *body = addBlock();
-        Block *exit = addBlock();
+        Block *body = unit.addBlock();
+        Block *exit = unit.addBlock();
         Value result = exit->addArgument(builder.getI1Type(), foreachLocation);
         cf::BranchOp::create(builder, foreachLocation, header,
                              ValueRange{indexConstant(0), trueValue});
-        setCurrent(header);
+        unit.setCurrent(header);
         Value more =
             arith::CmpIOp::create(builder, foreachLocation,
                                   arith::CmpIPredicate::ult, ordinal, count);
         cf::CondBranchOp::create(builder, foreachLocation, more, body,
                                  ValueRange{}, exit, ValueRange{accumulated});
 
-        setCurrent(body);
+        unit.setCurrent(body);
         auto previous = values.find(iteratorPath.getValue());
         bool hadPrevious = previous != values.end();
         Value saved = hadPrevious ? previous->second : Value{};
         FailureOr<Value> iterator =
-            convert(ordinal, *iteratorType, true, foreachLocation, true);
+            unit.convert(ordinal, *iteratorType, true, foreachLocation, true);
         if (failed(iterator))
           return failure();
         values[iteratorPath.getValue()] = *iterator;
@@ -12503,7 +12578,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                                   ordinal, indexConstant(1));
         cf::BranchOp::create(builder, foreachLocation, header,
                              ValueRange{nextOrdinal, nextResult});
-        setCurrent(exit);
+        unit.setCurrent(exit);
         return result;
       }
       emitError(getSemanticLocation(constraint))
@@ -12796,7 +12871,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   if (hasNativeFunctionStages) {
     OpBuilder::InsertionGuard insertion(builder);
     Block *savedCurrent = current;
-    setCurrent(nativeDispatch);
+    unit.setCurrent(nativeDispatch);
     // Match the ordinary function-priority entry's aggregate draw. Checkers
     // and real programs consume no initial draw; real coordinates must also
     // start at valid ranks rather than arbitrary bit patterns. All subsequent
@@ -12806,12 +12881,12 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           builder, location, nativeCaptureEntry,
           ValueRange{currentAssignment, mutableMask, nativeInitialState});
     } else {
-      Block *draw = addBlock();
+      Block *draw = unit.addBlock();
       cf::CondBranchOp::create(
           builder, location, allPropertiesDisabled, nativeCaptureEntry,
           ValueRange{currentAssignment, mutableMask, nativeInitialState}, draw,
           ValueRange{});
-      setCurrent(draw);
+      unit.setCurrent(draw);
       Value drawState = nativeInitialState;
       Value tentative = nextAssignment(drawState);
       tentative = arith::OrIOp::create(
@@ -12822,23 +12897,23 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       cf::BranchOp::create(builder, location, nativeCaptureEntry,
                            ValueRange{tentative, mutableMask, drawState});
     }
-    setCurrent(nativeSample);
+    unit.setCurrent(nativeSample);
     auto stage = sim::SimRandomFunctionStageOp::create(
         builder, location, function.getBody().front().getArgument(0),
         nativeCandidate, nativeRemaining, relevantConstraintMode,
         constant64(fallbackAttempts), nativeState, increment, programCaptures,
         getSamplerProgram());
-    Block *accepted = addBlock();
-    Block *complete = addBlock();
+    Block *accepted = unit.addBlock();
+    Block *complete = unit.addBlock();
     cf::CondBranchOp::create(builder, location, stage.getSuccess(), accepted,
                              ValueRange{}, failedBlock, ValueRange{});
-    setCurrent(accepted);
+    unit.setCurrent(accepted);
     cf::CondBranchOp::create(builder, location, stage.getComplete(), complete,
                              ValueRange{}, nativeCaptureEntry,
                              ValueRange{stage.getAssignment(),
                                         stage.getRemainingMask(),
                                         stage.getNextRngState()});
-    setCurrent(complete);
+    unit.setCurrent(complete);
     storeRandomState(stage.getNextRngState());
     cf::BranchOp::create(builder, location, commit,
                          ValueRange{stage.getAssignment()});
@@ -12858,11 +12933,11 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     SmallVector<Block *> entries, accepted;
     SmallVector<int32_t> stages;
     for (unsigned stage = 0; stage != cyclicFields.size(); ++stage) {
-      entries.push_back(addBlock());
-      accepted.push_back(addBlock());
+      entries.push_back(unit.addBlock());
+      accepted.push_back(unit.addBlock());
       stages.push_back(stage);
     }
-    Block *probe = addBlock();
+    Block *probe = unit.addBlock();
     Value probeAssignment = probe->addArgument(assignmentType, location);
     Value probeMask = probe->addArgument(assignmentType, location);
     Value probeState = probe->addArgument(i64, location);
@@ -12872,16 +12947,16 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     Value probeOffset = probe->addArgument(i32, location);
     Value probeWidth = probe->addArgument(i32, location);
     Value probeStage = probe->addArgument(i32, location);
-    Block *probeAccepted = addBlock();
-    Block *finalEntry = addBlock();
+    Block *probeAccepted = unit.addBlock();
+    Block *finalEntry = unit.addBlock();
     Value finalCandidate = finalEntry->addArgument(assignmentType, location);
     Value finalInputState = finalEntry->addArgument(i64, location);
-    Block *finalAccepted = addBlock();
+    Block *finalAccepted = unit.addBlock();
     Value finalAssignment =
         finalAccepted->addArgument(assignmentType, location);
     Value finalState = finalAccepted->addArgument(i64, location);
 
-    setCurrent(cyclicPlanEntry);
+    unit.setCurrent(cyclicPlanEntry);
     if (analysis.satisfiability == solver::Satisfiability::Unsatisfiable)
       cf::CondBranchOp::create(builder, location, allConstraintsEnabled,
                                failedBlock, ValueRange{}, entries.front(),
@@ -12902,7 +12977,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       Value acceptedDomain = accepted[stage]->addArgument(stringType, location);
       Block *next =
           stage + 1 == entries.size() ? finalEntry : entries[stage + 1];
-      setCurrent(entries[stage]);
+      unit.setCurrent(entries[stage]);
       // Inactive cyclic fields are frozen state and retain their histories.
       cf::CondBranchOp::create(
           builder, location, field.enabled, probe,
@@ -12911,7 +12986,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                      constant32(field.width), constant32(stage)},
           next, ValueRange{entryAssignment, entryState});
 
-      setCurrent(accepted[stage]);
+      unit.setCurrent(accepted[stage]);
       sim::SimRefStoreOp::create(builder, location, acceptedKey,
                                  cyclicKeys[stage]);
       sim::SimRefStoreOp::create(builder, location, acceptedPosition,
@@ -12922,7 +12997,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                            ValueRange{acceptedAssignment, acceptedState});
     }
 
-    setCurrent(probe);
+    unit.setCurrent(probe);
     auto cycle = sim::SimRandomCycleSampleOp::create(
         builder, location, function.getBody().front().getArgument(0),
         probeAssignment, probeMask, relevantConstraintMode, probeState,
@@ -12932,7 +13007,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                              probeAccepted, ValueRange{}, failedBlock,
                              ValueRange{});
 
-    setCurrent(probeAccepted);
+    unit.setCurrent(probeAccepted);
     auto caseType = RankedTensorType::get({static_cast<int64_t>(stages.size())},
                                           builder.getI32Type());
     auto caseValues = DenseIntElementsAttr::get(caseType, ArrayRef(stages));
@@ -12944,7 +13019,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     cf::SwitchOp::create(builder, location, probeStage, failedBlock,
                          ValueRange{}, caseValues, accepted, acceptedOperands);
 
-    setCurrent(finalEntry);
+    unit.setCurrent(finalEntry);
     auto solve = sim::SimRandomSolveWideOp::create(
         builder, location, function.getBody().front().getArgument(0),
         finalCandidate, mutableMask, relevantConstraintMode,
@@ -12955,7 +13030,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         ValueRange{solve.getAssignment(), solve.getNextRngState()}, failedBlock,
         ValueRange{});
 
-    setCurrent(finalAccepted);
+    unit.setCurrent(finalAccepted);
     storeRandomState(finalState);
     cf::BranchOp::create(builder, location, commit,
                          ValueRange{finalAssignment});
@@ -12992,7 +13067,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     Value commitKey = singleRandCCommit->addArgument(i64, location);
     Value commitPosition = singleRandCCommit->addArgument(i64, location);
 
-    setCurrent(singleRandCLoop);
+    unit.setCurrent(singleRandCLoop);
     FailureOr<ConstraintCheck> randcCheck =
         materializeConstraintCheck(randcCandidate);
     if (failed(randcCheck))
@@ -13002,7 +13077,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         ValueRange{randcCandidate, randcKey, randcPosition}, singleRandCAdvance,
         ValueRange{randcKey, randcPosition, randcRemaining, randcFreshCycle});
 
-    setCurrent(singleRandCAdvance);
+    unit.setCurrent(singleRandCAdvance);
     Value nextRemaining = arith::SubIOp::create(
         builder, location, advanceRemaining, constant64(1));
     if (semanticCardinality == 1) {
@@ -13013,9 +13088,9 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                 nextRemaining, constant64(0));
       exhausted = arith::AndIOp::create(builder, location, exhausted,
                                         advanceFreshCycle);
-      Block *candidateEntry = addBlock();
-      Block *rekeyBlock = addBlock();
-      Block *cycleBlock = addBlock();
+      Block *candidateEntry = unit.addBlock();
+      Block *rekeyBlock = unit.addBlock();
+      Block *cycleBlock = unit.addBlock();
       Value entryKey = candidateEntry->addArgument(i64, location);
       Value entryPosition = candidateEntry->addArgument(i64, location);
       Value entryRemaining = candidateEntry->addArgument(i64, location);
@@ -13031,7 +13106,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                ValueRange{advanceKey, advancePosition,
                                           nextRemaining, advanceFreshCycle});
 
-      setCurrent(candidateEntry);
+      unit.setCurrent(candidateEntry);
       Value needsRekey =
           arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
                                 entryPosition, constant64(0));
@@ -13039,7 +13114,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           builder, location, needsRekey, rekeyBlock, ValueRange{}, cycleBlock,
           ValueRange{entryKey, entryPosition, entryRemaining, entryFreshCycle});
 
-      setCurrent(rekeyBlock);
+      unit.setCurrent(rekeyBlock);
       Value rekeyState = loadRandomState();
       Value newKey = next64(rekeyState);
       storeRandomState(rekeyState);
@@ -13050,7 +13125,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                                builder.getI1Type(),
                                                builder.getBoolAttr(true))});
 
-      setCurrent(cycleBlock);
+      unit.setCurrent(cycleBlock);
       unsigned cycleWidth = llvm::Log2_64_Ceil(semanticCardinality);
       auto cycle = sim::SimRandomCycleNextOp::create(
           builder, location, activeKey, activePosition,
@@ -13074,16 +13149,16 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                           activeRemaining, activeFreshCycle});
     }
 
-    setCurrent(singleRandCCommit);
+    unit.setCurrent(singleRandCCommit);
     FailureOr<SmallVector<Value>> candidates =
         materializeCandidates(commitCandidate);
     if (failed(candidates))
       return failure();
     if (failed(storeProperty(property, candidates->front())) ||
-        failed(
-            storeReference(property.randcKeyReference, commitKey, location)) ||
-        failed(storeReference(property.randcPositionReference, commitPosition,
-                              location)))
+        failed(unit.storeReference(property.randcKeyReference, commitKey,
+                                   location)) ||
+        failed(unit.storeReference(property.randcPositionReference,
+                                   commitPosition, location)))
       return failure();
     cf::BranchOp::create(builder, location, postBlock);
   }
@@ -13094,27 +13169,27 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     // Starting a cyclic scan at a random rank and taking its first solution
     // would weight solutions by the preceding gaps instead of uniformly.
     Value initialState = foreachRankEntry->addArgument(i64, location);
-    Block *rankLoop = addBlock();
+    Block *rankLoop = unit.addBlock();
     Value rank = rankLoop->addArgument(i64, location);
     Value count = rankLoop->addArgument(i64, location);
     Value selected = rankLoop->addArgument(assignmentType, location);
     Value stream = rankLoop->addArgument(i64, location);
-    Block *accepted = addBlock();
-    Block *rankAdvance = addBlock();
+    Block *accepted = unit.addBlock();
+    Block *rankAdvance = unit.addBlock();
     Value nextCount = rankAdvance->addArgument(i64, location);
     Value nextSelected = rankAdvance->addArgument(assignmentType, location);
     Value nextStream = rankAdvance->addArgument(i64, location);
-    Block *finished = addBlock();
+    Block *finished = unit.addBlock();
     Value finalCount = finished->addArgument(i64, location);
     Value finalSelected = finished->addArgument(assignmentType, location);
     Value finalStream = finished->addArgument(i64, location);
-    Block *successful = addBlock();
+    Block *successful = unit.addBlock();
 
-    setCurrent(foreachRankEntry);
+    unit.setCurrent(foreachRankEntry);
     cf::BranchOp::create(
         builder, location, rankLoop,
         ValueRange{constant64(0), constant64(0), zeroAssignment, initialState});
-    setCurrent(rankLoop);
+    unit.setCurrent(rankLoop);
     Value remaining = rank;
     Value candidate = zeroAssignment;
     for (auto [index, property] : llvm::enumerate(planned)) {
@@ -13148,7 +13223,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                              ValueRange{}, rankAdvance,
                              ValueRange{count, selected, stream});
 
-    setCurrent(accepted);
+    unit.setCurrent(accepted);
     Value acceptedCount =
         arith::AddIOp::create(builder, location, count, constant64(1));
     Value acceptedState = stream;
@@ -13163,7 +13238,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         builder, location, rankAdvance,
         ValueRange{acceptedCount, acceptedValue, acceptedState});
 
-    setCurrent(rankAdvance);
+    unit.setCurrent(rankAdvance);
     Value nextRank =
         arith::AddIOp::create(builder, location, rank, constant64(1));
     Value exhausted =
@@ -13174,17 +13249,17 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         ValueRange{nextCount, nextSelected, nextStream}, rankLoop,
         ValueRange{nextRank, nextCount, nextSelected, nextStream});
 
-    setCurrent(finished);
+    unit.setCurrent(finished);
     Value found = arith::CmpIOp::create(
         builder, location, arith::CmpIPredicate::ne, finalCount, constant64(0));
     cf::CondBranchOp::create(builder, location, found, successful, ValueRange{},
                              failedBlock, ValueRange{});
-    setCurrent(successful);
+    unit.setCurrent(successful);
     storeRandomState(finalStream);
     cf::BranchOp::create(builder, location, commit, ValueRange{finalSelected});
   }
 
-  setCurrent(disabledCheckBlock);
+  unit.setCurrent(disabledCheckBlock);
   FailureOr<ConstraintCheck> disabledCheck =
       materializeConstraintCheck(currentAssignment);
   if (failed(disabledCheck))
@@ -13197,16 +13272,16 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                              ValueRange{currentAssignment}, failedBlock,
                              ValueRange{});
 
-  setCurrent(loop);
+  unit.setCurrent(loop);
   FailureOr<Value> proposal =
       materializeProposal(counter, loopSampledDomainIndices);
   if (failed(proposal))
     return failure();
   if (exactProposal) {
-    Block *partialCheck = addBlock();
+    Block *partialCheck = unit.addBlock();
     cf::CondBranchOp::create(builder, location, randomizationEnabled, commit,
                              ValueRange{*proposal}, partialCheck, ValueRange{});
-    setCurrent(partialCheck);
+    unit.setCurrent(partialCheck);
     Value assignment = arith::OrIOp::create(
         builder, location,
         arith::AndIOp::create(builder, location, *proposal, mutableMask),
@@ -13227,7 +13302,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     cf::CondBranchOp::create(builder, location, check->preferred, commit,
                              ValueRange{assignment}, advance, ValueRange{});
   }
-  setCurrent(advance);
+  unit.setCurrent(advance);
   // Retrying adjacent aggregate assignments can leave a higher random field
   // unchanged for the entire bounded sampling window.  Besides biasing the
   // accepted solutions, that makes a dense conditional constraint such as
@@ -13271,7 +13346,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     cf::CondBranchOp::create(builder, location, exhausted, fallbackBlock,
                              ValueRange{next}, loop, retryArguments);
 
-  setCurrent(fallbackBlock);
+  unit.setCurrent(fallbackBlock);
   if (analysis.satisfiability == solver::Satisfiability::Unsatisfiable) {
     emitWarning(location)
         << "randomize hard constraints are statically unsatisfiable ("
@@ -13301,7 +13376,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                              ValueRange{});
   }
 
-  setCurrent(modeSamplingDispatchBlock);
+  unit.setCurrent(modeSamplingDispatchBlock);
   storeRandomState(modeState);
   if (foreachRankEntry)
     cf::BranchOp::create(builder, location, foreachRankEntry,
@@ -13315,7 +13390,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     cf::BranchOp::create(builder, location, modeLoop,
                          ValueRange{modeStart, constant64(0)});
 
-  setCurrent(modeLoop);
+  unit.setCurrent(modeLoop);
   FailureOr<ConstraintCheck> modeCheck =
       materializeConstraintCheck(modeCounter);
   if (failed(modeCheck))
@@ -13323,7 +13398,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   cf::CondBranchOp::create(builder, location, modeCheck->preferred, commit,
                            ValueRange{modeCounter}, modeAdvance, ValueRange{});
 
-  setCurrent(modeAdvance);
+  unit.setCurrent(modeAdvance);
   Value modeNext;
   if (hasRuntimeForeachConstraint) {
     modeNext = arith::AddIOp::create(builder, location, modeCounter,
@@ -13351,7 +13426,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                              modeFallbackBlock, ValueRange{modeNext}, modeLoop,
                              ValueRange{modeNext, modeNextAttempt});
 
-  setCurrent(modeFallbackBlock);
+  unit.setCurrent(modeFallbackBlock);
   if (wideProgram) {
     Value fallbackState = loadRandomState();
     auto modeFallback = sim::SimRandomSolveWideOp::create(
@@ -13382,7 +13457,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   // proved impossible. A disabled block takes the separate live-mask path,
   // where the reduced constraint set may be satisfiable. The object stream
   // draw above remains observable in either case.
-  setCurrent(dispatchBlock);
+  unit.setCurrent(dispatchBlock);
   if (analysis.satisfiability == solver::Satisfiability::Unsatisfiable)
     cf::BranchOp::create(builder, location, failedBlock, ValueRange{});
   else if (foreachRankEntry)
@@ -13405,7 +13480,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     cf::BranchOp::create(builder, location, loop, initialArguments);
   }
 
-  setCurrent(commit);
+  unit.setCurrent(commit);
   FailureOr<SmallVector<Value>> committed =
       materializeCandidates(commitCounter);
   if (failed(committed))
@@ -13414,14 +13489,14 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   // shape before creating the iterative constraints. Use a tentative resize
   // so a failed element solve leaves the old container and scalar fields.
   for (auto [plan, index] : resizedPlans) {
-    auto bits = toPackedScalar((*committed)[index], location);
+    auto bits = unit.toPackedScalar((*committed)[index], location);
     if (failed(bits))
       return failure();
-    auto size = convert(*bits, i64, false, location, false);
+    auto size = unit.convert(*bits, i64, false, location, false);
     if (failed(size) || failed(stageElements(plan, *size)))
       return failure();
   }
-  Block *commitDone = addBlock();
+  Block *commitDone = unit.addBlock();
   for (auto [index, entry] :
        llvm::enumerate(llvm::zip_equal(planned, *committed, propertyEnabled))) {
     auto [property, candidate, enabled] = entry;
@@ -13433,11 +13508,11 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                 candidate, property.currentValue);
       enabled = arith::AndIOp::create(builder, location, enabled, changed);
     }
-    Block *store = addBlock();
-    Block *nextProperty = addBlock();
+    Block *store = unit.addBlock();
+    Block *nextProperty = unit.addBlock();
     cf::CondBranchOp::create(builder, location, enabled, store, ValueRange{},
                              nextProperty, ValueRange{});
-    setCurrent(store);
+    unit.setCurrent(store);
     if (property.disabledElements &&
         isa<sim::LogicType>(property.originalScalar.getType())) {
       // Select entire four-state leaves. Ordinary bitwise masking would turn
@@ -13482,14 +13557,14 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                   property.originalScalar.getType(), leaves)
                                   .getResult();
       FailureOr<Value> array =
-          convertFixedBitstreamTarget(preserved, property.type, location);
+          unit.convertFixedBitstreamTarget(preserved, property.type, location);
       if (failed(array))
         return failure();
       candidate = *array;
     }
     if (property.nestedObjectReference) {
       FailureOr<Value> loadedObject =
-          loadReference(property.nestedObjectReference, location);
+          unit.loadReference(property.nestedObjectReference, location);
       if (failed(loadedObject))
         return failure();
       Value object = *loadedObject;
@@ -13503,7 +13578,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                      concreteType.getClassName());
         Value edgeReference = sim::SimClassFieldRefOp::create(
             builder, location, edgeReferenceType, object, element.field);
-        FailureOr<Value> loadedEdge = loadReference(edgeReference, location);
+        FailureOr<Value> loadedEdge =
+            unit.loadReference(edgeReference, location);
         if (failed(loadedEdge))
           return failure();
         object = *loadedEdge;
@@ -13523,13 +13599,15 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       if (property.isContainerSize) {
         // A never-allocated container has no element metadata to copy;
         // give it an empty allocation first (IEEE 1800-2023 18.4 resizes).
-        FailureOr<Value> oldContainer = loadReference(fieldReference, location);
+        FailureOr<Value> oldContainer =
+            unit.loadReference(fieldReference, location);
         if (succeeded(oldContainer))
-          oldContainer = ensureSequentialContainer(*oldContainer, location);
-        FailureOr<Value> scalarSize = toPackedScalar(candidate, location);
+          oldContainer =
+              unit.ensureSequentialContainer(*oldContainer, location);
+        FailureOr<Value> scalarSize = unit.toPackedScalar(candidate, location);
         FailureOr<Value> size =
             succeeded(scalarSize)
-                ? convert(*scalarSize, i64, false, location, false)
+                ? unit.convert(*scalarSize, i64, false, location, false)
                 : FailureOr<Value>(failure());
         if (failed(oldContainer) || failed(size))
           return failure();
@@ -13539,21 +13617,23 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         sim::SimManagedStoreOp::create(builder, location, resized,
                                        fieldReference);
       } else if (property.isContainerElements) {
-        FailureOr<Value> container = loadReference(fieldReference, location);
+        FailureOr<Value> container =
+            unit.loadReference(fieldReference, location);
         if (failed(container))
           return failure();
         storeContainerElements(property, *container, candidate);
-      } else if (failed(storeReference(fieldReference, candidate, location))) {
+      } else if (failed(unit.storeReference(fieldReference, candidate,
+                                            location))) {
         return failure();
       }
     } else if (property.isContainerSize) {
       FailureOr<Value> oldContainer = loadContainerProperty(property);
       if (succeeded(oldContainer))
-        oldContainer = ensureSequentialContainer(*oldContainer, location);
-      FailureOr<Value> scalarSize = toPackedScalar(candidate, location);
+        oldContainer = unit.ensureSequentialContainer(*oldContainer, location);
+      FailureOr<Value> scalarSize = unit.toPackedScalar(candidate, location);
       FailureOr<Value> size =
           succeeded(scalarSize)
-              ? convert(*scalarSize, i64, false, location, false)
+              ? unit.convert(*scalarSize, i64, false, location, false)
               : FailureOr<Value>(failure());
       if (failed(oldContainer) || failed(size))
         return failure();
@@ -13564,7 +13644,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       // directly. Scope variables are visible to implicit sensitivity
       // tracking, which excludes variables written by this statement.
       if (scopeRandomize)
-        recordImplicitWrite(property.reference);
+        unit.recordImplicitWrite(property.reference);
       if (property.storagePath) {
         if (failed(storeProperty(property, resized)))
           return failure();
@@ -13574,7 +13654,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       else if (isa<sim::RefType>(property.reference.getType()))
         sim::SimRefStoreOp::create(builder, location, resized,
                                    property.reference);
-      else if (failed(storeReference(property.reference, resized, location)))
+      else if (failed(
+                   unit.storeReference(property.reference, resized, location)))
         return failure();
     } else if (property.isContainerElements) {
       FailureOr<Value> container = loadContainerProperty(property);
@@ -13607,28 +13688,30 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                  "cyclic history shape mismatch");
           return result;
         };
-        key = readHistory(getReferenceElementType(property.randcKeyReference),
-                          cyclicKeys);
+        key = readHistory(
+            unit.getReferenceElementType(property.randcKeyReference),
+            cyclicKeys);
         position = readHistory(
-            getReferenceElementType(property.randcPositionReference),
+            unit.getReferenceElementType(property.randcPositionReference),
             cyclicPositions);
-        Value domain =
-            readHistory(getReferenceElementType(property.randcDomainReference),
-                        cyclicDomains);
-        if (failed(storeReference(property.randcDomainReference, domain,
-                                  location)))
+        Value domain = readHistory(
+            unit.getReferenceElementType(property.randcDomainReference),
+            cyclicDomains);
+        if (failed(unit.storeReference(property.randcDomainReference, domain,
+                                       location)))
           return failure();
       }
-      if (failed(storeReference(property.randcKeyReference, key, location)) ||
-          failed(storeReference(property.randcPositionReference, position,
-                                location)))
+      if (failed(
+              unit.storeReference(property.randcKeyReference, key, location)) ||
+          failed(unit.storeReference(property.randcPositionReference, position,
+                                     location)))
         return failure();
     }
     cf::BranchOp::create(builder, location, nextProperty);
-    setCurrent(nextProperty);
+    unit.setCurrent(nextProperty);
   }
   cf::BranchOp::create(builder, location, commitDone);
-  setCurrent(commitDone);
+  unit.setCurrent(commitDone);
   struct NestedContainerRuntime {
     Type ownerType;
     FlatSymbolRefAttr field;
@@ -13639,10 +13722,10 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   for (auto [containerIndex, property] : llvm::enumerate(plannedContainers)) {
     if (property.inertClassHandles)
       continue;
-    Block *entryBlock = addBlock();
-    Block *header = addBlock();
-    Block *body = addBlock();
-    Block *nextProperty = addBlock();
+    Block *entryBlock = unit.addBlock();
+    Block *header = unit.addBlock();
+    Block *body = unit.addBlock();
+    Block *nextProperty = unit.addBlock();
     Value propertyMode =
         arith::AndIOp::create(builder, location, relevantMode,
                               constant64(uint64_t{1} << property.modeIndex));
@@ -13658,20 +13741,20 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     Block *randomizeBlock;
     if (property.nestedObjectReference) {
       bool needsIdentity = containerNeedsIdentity[containerIndex];
-      Block *inactiveBlock = needsIdentity ? addBlock() : nextProperty;
+      Block *inactiveBlock = needsIdentity ? unit.addBlock() : nextProperty;
       cf::CondBranchOp::create(builder, location, enabled, entryBlock,
                                ValueRange{}, inactiveBlock, ValueRange{});
-      setCurrent(entryBlock);
+      unit.setCurrent(entryBlock);
       FailureOr<Value> loadedObject =
-          loadReference(property.nestedObjectReference, location);
+          unit.loadReference(property.nestedObjectReference, location);
       if (failed(loadedObject))
         return failure();
       Value isNull = sim::SimManagedIsNullOp::create(
           builder, location, builder.getI1Type(), *loadedObject);
-      Block *objectBlock = addBlock();
+      Block *objectBlock = unit.addBlock();
       cf::CondBranchOp::create(builder, location, isNull, inactiveBlock,
                                ValueRange{}, objectBlock, ValueRange{});
-      setCurrent(objectBlock);
+      unit.setCurrent(objectBlock);
       Value object = *loadedObject;
       if (object.getType() != property.nestedObjectType)
         object = sim::SimClassCastOp::create(builder, location,
@@ -13696,7 +13779,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                      concreteType.getClassName());
         Value edgeReference = sim::SimClassFieldRefOp::create(
             builder, location, edgeReferenceType, object, element.field);
-        FailureOr<Value> loadedEdge = loadReference(edgeReference, location);
+        FailureOr<Value> loadedEdge =
+            unit.loadReference(edgeReference, location);
         if (failed(loadedEdge))
           return failure();
         Value edgeNull = sim::SimManagedIsNullOp::create(
@@ -13707,10 +13791,10 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                       builder.getBoolAttr(true)));
         Value edgeActive =
             arith::AndIOp::create(builder, location, edgeEnabled, edgeNonNull);
-        Block *edgeBlock = addBlock();
+        Block *edgeBlock = unit.addBlock();
         cf::CondBranchOp::create(builder, location, edgeActive, edgeBlock,
                                  ValueRange{}, inactiveBlock, ValueRange{});
-        setCurrent(edgeBlock);
+        unit.setCurrent(edgeBlock);
         object = *loadedEdge;
         if (object.getType() != element.concreteType)
           object = sim::SimClassCastOp::create(builder, location,
@@ -13730,11 +13814,11 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       Value childEnabled =
           arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
                                 childModeBit, constant64(0));
-      Block *childActiveBlock = addBlock();
+      Block *childActiveBlock = unit.addBlock();
       cf::CondBranchOp::create(builder, location, childEnabled,
                                childActiveBlock, ValueRange{}, inactiveBlock,
                                ValueRange{});
-      setCurrent(childActiveBlock);
+      unit.setCurrent(childActiveBlock);
       Type fieldReferenceType = sim::ManagedRefType::get(
           function.getContext(), property.type, concreteType.getClassName());
       Value containerReference = sim::SimClassFieldRefOp::create(
@@ -13743,7 +13827,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
           builder, location, property.type, containerReference);
       randomizeBlock = childActiveBlock;
       if (needsIdentity) {
-        Block *resolvedBlock = addBlock();
+        Block *resolvedBlock = unit.addBlock();
         resolvedBlock->addArgument(property.type, location);
         resolvedBlock->addArgument(i64, location);
         resolvedBlock->addArgument(builder.getI1Type(), location);
@@ -13755,7 +13839,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                                  builder.getI1Type(),
                                                  builder.getBoolAttr(true))});
 
-        setCurrent(inactiveBlock);
+        unit.setCurrent(inactiveBlock);
         Value missingContainer =
             createDefaultValue(builder, location, property.type);
         if (!missingContainer)
@@ -13767,7 +13851,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                                  builder.getI1Type(),
                                                  builder.getBoolAttr(false))});
 
-        setCurrent(resolvedBlock);
+        unit.setCurrent(resolvedBlock);
         container = resolvedBlock->getArgument(0);
         objectID = resolvedBlock->getArgument(1);
         Value active = resolvedBlock->getArgument(2);
@@ -13794,16 +13878,16 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                                       builder.getBoolAttr(true)));
         Value randomize =
             arith::AndIOp::create(builder, location, active, firstVisit);
-        randomizeBlock = addBlock();
+        randomizeBlock = unit.addBlock();
         cf::CondBranchOp::create(builder, location, randomize, randomizeBlock,
                                  ValueRange{}, nextProperty, ValueRange{});
-        setCurrent(randomizeBlock);
+        unit.setCurrent(randomizeBlock);
       }
     } else {
       randomizeBlock = entryBlock;
       cf::CondBranchOp::create(builder, location, enabled, entryBlock,
                                ValueRange{}, nextProperty, ValueRange{});
-      setCurrent(entryBlock);
+      unit.setCurrent(entryBlock);
       if (property.memberSizeProperty) {
         auto member =
             loadContainerProperty(planned[*property.memberSizeProperty]);
@@ -13844,7 +13928,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                           .getResult()
                     : word;
       }
-      return convert(bits, property.elementType, false, location, false);
+      return unit.convert(bits, property.elementType, false, location, false);
     };
     if (auto assoc = dyn_cast<sim::AssocArrayType>(property.type)) {
       // IEEE 1800-2023 18.4: the value at every existing key is randomized;
@@ -13852,7 +13936,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       Value noKey = createDefaultValue(builder, location, assoc.getKeyType());
       if (!noKey)
         return failure();
-      FailureOr<std::pair<Value, Value>> first = traverseAssoc(
+      FailureOr<std::pair<Value, Value>> first = unit.traverseAssoc(
           container, noKey, /*direction=*/1, /*endpoint=*/true, location);
       if (failed(first))
         return failure();
@@ -13863,10 +13947,10 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
       cf::BranchOp::create(
           builder, location, header,
           ValueRange{first->first, first->second, containerState});
-      setCurrent(header);
+      unit.setCurrent(header);
       cf::CondBranchOp::create(builder, location, header->getArgument(1), body,
                                ValueRange{}, nextProperty, ValueRange{});
-      setCurrent(body);
+      unit.setCurrent(body);
       Value key = header->getArgument(0);
       Value nextState = header->getArgument(2);
       FailureOr<Value> element = randomElement(nextState);
@@ -13874,13 +13958,13 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         return failure();
       sim::SimAssocWriteOp::create(builder, location, container, key, *element);
       storeRandomState(nextState);
-      FailureOr<std::pair<Value, Value>> next = traverseAssoc(
+      FailureOr<std::pair<Value, Value>> next = unit.traverseAssoc(
           container, key, /*direction=*/1, /*endpoint=*/false, location);
       if (failed(next))
         return failure();
       cf::BranchOp::create(builder, location, header,
                            ValueRange{next->first, next->second, nextState});
-      setCurrent(nextProperty);
+      unit.setCurrent(nextProperty);
       continue;
     }
     Value size =
@@ -13891,7 +13975,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     cf::BranchOp::create(builder, location, header,
                          ValueRange{constant64(0), containerState});
 
-    setCurrent(header);
+    unit.setCurrent(header);
     Value index = header->getArgument(0);
     Value loopState = header->getArgument(1);
     Value more = arith::CmpIOp::create(builder, location,
@@ -13899,7 +13983,7 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     cf::CondBranchOp::create(builder, location, more, body, ValueRange{},
                              nextProperty, ValueRange{});
 
-    setCurrent(body);
+    unit.setCurrent(body);
     Value nextState = loopState;
     FailureOr<Value> element = randomElement(nextState);
     if (failed(element))
@@ -13911,27 +13995,27 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
         arith::AddIOp::create(builder, location, index, constant64(1));
     cf::BranchOp::create(builder, location, header,
                          ValueRange{nextIndex, nextState});
-    setCurrent(nextProperty);
+    unit.setCurrent(nextProperty);
   }
   cf::BranchOp::create(builder, location, postBlock);
 
-  setCurrent(postBlock);
+  unit.setCurrent(postBlock);
   for (const RuntimeElementWriteback &writeback : elementWritebacks) {
-    Block *publish = addBlock();
-    Block *next = addBlock();
+    Block *publish = unit.addBlock();
+    Block *next = unit.addBlock();
     cf::CondBranchOp::create(builder, location, writeback.enabled, publish,
                              ValueRange{}, next, ValueRange{});
-    setCurrent(publish);
+    unit.setCurrent(publish);
     if (writeback.resized) {
-      Block *replace = addBlock();
-      Block *writeElements = addBlock();
+      Block *replace = unit.addBlock();
+      Block *writeElements = unit.addBlock();
       cf::CondBranchOp::create(builder, location, writeback.resized, replace,
                                ValueRange{}, writeElements, ValueRange{});
-      setCurrent(replace);
+      unit.setCurrent(replace);
       sim::SimManagedStoreOp::create(builder, location, writeback.staged,
                                      writeback.containerReference);
       cf::BranchOp::create(builder, location, next);
-      setCurrent(writeElements);
+      unit.setCurrent(writeElements);
     }
     Type elementType =
         TypeSwitch<Type, Type>(writeback.original.getType())
@@ -13949,21 +14033,21 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                   readRuntimeElement(elementType, writeback.original, index);
               Value null = sim::SimManagedIsNullOp::create(
                   builder, location, builder.getI1Type(), object);
-              Block *present = addBlock();
-              Block *continueLoop = addBlock();
+              Block *present = unit.addBlock();
+              Block *continueLoop = unit.addBlock();
               cf::CondBranchOp::create(builder, location, null, continueLoop,
                                        ValueRange{}, present, ValueRange{});
-              setCurrent(present);
+              unit.setCurrent(present);
               Value identity =
                   sim::SimClassIdOp::create(builder, location, object);
               Value exists = sim::SimAssocExistsOp::create(
                   builder, location, builder.getI1Type(), writeback.staged,
                   identity);
-              Block *store = addBlock();
+              Block *store = unit.addBlock();
               cf::CondBranchOp::create(builder, location, exists, store,
                                        ValueRange{}, continueLoop,
                                        ValueRange{});
-              setCurrent(store);
+              unit.setCurrent(store);
               Type fieldType = writeback.classElement.getElementFieldType();
               Value selected =
                   readRuntimeElement(fieldType, writeback.staged, identity);
@@ -13974,12 +14058,12 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
               sim::SimAssocDeleteOp::create(builder, location, writeback.staged,
                                             identity);
               cf::BranchOp::create(builder, location, continueLoop);
-              setCurrent(continueLoop);
+              unit.setCurrent(continueLoop);
               return success();
             })))
       return failure();
     cf::BranchOp::create(builder, location, next);
-    setCurrent(next);
+    unit.setCurrent(next);
   }
 
   if (failed(callHook(sim::get<sim::metadata::RandomPostHook>(op), receiver)))
@@ -13987,30 +14071,37 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   for (const NestedHookRuntime &runtime : nestedHookRuntimes) {
     if (!runtime.hooks.getPost())
       continue;
-    Block *callBlock = addBlock();
-    Block *mergeBlock = addBlock();
+    Block *callBlock = unit.addBlock();
+    Block *mergeBlock = unit.addBlock();
     cf::CondBranchOp::create(builder, location, runtime.enabled, callBlock,
                              ValueRange{}, mergeBlock, ValueRange{});
-    setCurrent(callBlock);
+    unit.setCurrent(callBlock);
     if (failed(callHook(runtime.hooks.getPost(), runtime.object)))
       return failure();
     cf::BranchOp::create(builder, location, mergeBlock);
-    setCurrent(mergeBlock);
+    unit.setCurrent(mergeBlock);
   }
   Value success = arith::ConstantOp::create(
       builder, location, builder.getI1Type(), builder.getBoolAttr(true));
   cf::BranchOp::create(builder, location, done, ValueRange{success});
 
-  setCurrent(failedBlock);
+  unit.setCurrent(failedBlock);
   Value noSolution = arith::ConstantOp::create(
       builder, location, builder.getI1Type(), builder.getBoolAttr(false));
   cf::BranchOp::create(builder, location, done, ValueRange{noSolution});
 
-  setCurrent(done);
+  unit.setCurrent(done);
   FailureOr<Type> resultType = getNormalizedSemanticType(op);
   if (failed(resultType))
     return failure();
-  return convert(doneResult, *resultType, false, location);
+  return unit.convert(doneResult, *resultType, false, location);
+}
+
+FailureOr<Value>
+UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
+                             Value receiverOverride,
+                             const RandomElementBindings *elementBindings) {
+  return RandomizeLowering(*this, op, receiverOverride, elementBindings).run();
 }
 
 } // namespace talos::simlowering
