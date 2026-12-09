@@ -4559,10 +4559,184 @@ class DesignVerifier {
 public:
   explicit DesignVerifier(SimDesignOp design) : design(design) {}
 
-  /// Verifies the design; emits the first violation found as an error on it.
+  /// Verifies the design. Returns failure at the first violation found, which
+  /// has been diagnosed by then.
   LogicalResult run();
 
 private:
+  // The phases of run(), in the order it calls them. Each returns failure at
+  // the first violation it finds, which has been diagnosed by then (by the
+  // phase or, for an argument without a capture kind, by the function's own
+  // verifier).
+
+  /// Collects the design's declarations by kind and id in one pass over its
+  /// body; verifies that each kind's ids are unique, that at most one scope is
+  /// a root (verifyDescriptors requires one), and that source process names,
+  /// class call dispatch contracts and primitive definition bindings are
+  /// unique.
+  LogicalResult collectDeclarations();
+
+  /// Verifies the VPI definitions' members: unique names, ordinals dense in
+  /// declaration order, parameters that are shared members or instance anchors
+  /// but not both, a specialization for every definition with members, and
+  /// specializations that bind every member once.
+  LogicalResult verifyDefinitionMembers();
+
+  /// Verifies each scope's definition member instance bindings: members of the
+  /// scope's definition, each bound once; parameter overrides that name exact
+  /// nonlocal parameters of child instances; and IO and expression endpoints
+  /// that are whole storages or declared nets of the right scope, direction and
+  /// type.
+  LogicalResult verifyMemberInstanceBindings();
+
+  /// Verifies the definition member instance relations: generated RefObj
+  /// traversals from a member with an expression endpoint to a canonical port
+  /// of the instance or of a descendant, with dense ordinals and one reference
+  /// connection per target port.
+  LogicalResult verifyMemberInstanceRelations();
+
+  /// Verifies that modport names are unique in each interface and constraint
+  /// names in each class, and that each VPI array's members carry exact
+  /// in-range source indices, one member per source coordinate.
+  LogicalResult verifyAnchorMembers();
+
+  /// Verifies the VPI identities that storages delegate to named-event-array
+  /// anchors: matching scope, name and array shape, and one storage per
+  /// identity.
+  LogicalResult verifyDelegatedAnchors();
+
+  /// Verifies the typespecs (unique anonymous enum identities, interface and
+  /// modport specializations, typedef names, builtin class types and class
+  /// specializations), the lexical class types and their extends occurrences
+  /// (acyclic, with parameter assignments in dense declaration order), and the
+  /// type references of every typespec and nettype.
+  LogicalResult verifyTypespecs();
+
+  /// Verifies the class methods, properties and fields and their type
+  /// references: unique in their owner; methods and fields of a canonical class
+  /// specialization that their lexical owner defines, static fields backed by
+  /// matching storage.
+  LogicalResult verifyClassMembers();
+
+  /// Verifies that the direct nettype aliases are acyclic.
+  LogicalResult verifyNettypeAliases();
+
+  /// Verifies the VPI type semantics of every declaration that carries them,
+  /// that box type IDs are unique, and that each anonymous enum value names an
+  /// anonymous enum typespec.
+  LogicalResult verifyTypeSemantics();
+
+  /// Verifies that each enum typespec's constants have unique ordinals, dense
+  /// in declaration order.
+  LogicalResult verifyEnumConstants();
+
+  /// Verifies the VPI locals, foreach declarations and static locals and their
+  /// type references: their owning code units, statement scopes, foreach
+  /// statements, collections and indices, and storages; unique names, and
+  /// nonnegative ordinals dense and unique in each procedural scope.
+  LogicalResult verifyLocals();
+
+  /// Verifies that each executable virtual call agrees with its VPI class call
+  /// dispatch contract.
+  LogicalResult verifyClassDispatchCalls();
+
+  /// Verifies the source scope bindings of internal tasks' and functions' code
+  /// units and the initializer bindings of static storages: matching callable
+  /// anchors and scopes, one binding each.
+  LogicalResult verifyCodeUnitBindings();
+
+  /// Verifies the VPI call declarations (owners, statement aliases and
+  /// callees), that their user system task slots are unique and dense, and that
+  /// every user system task's slot has a call declaration.
+  LogicalResult verifyCalls();
+
+  /// Verifies each code unit's thread origin: one legal behavioral statement of
+  /// its scope.
+  LogicalResult verifyThreadOrigins();
+
+  /// Verifies the statement sites' callback phases against their statements'
+  /// policies, and the statements' lexical owners and acyclic parent
+  /// statements.
+  LogicalResult verifyStatements();
+
+  /// Verifies the optional statement relations: when present, each statement
+  /// has exactly one semantic containment edge, from its structural parent (a
+  /// scope, code unit, statement or VPI anchor) of a matching VPI kind, along a
+  /// legal statement-containment traversal of the generated object model;
+  /// ordinals are dense for each source, selector and access mode, a vpi_handle
+  /// relation has at most one target, and a dual-mode relation merges both
+  /// modes at ordinal zero.
+  LogicalResult verifyStatementRelations();
+
+  /// Verifies the VPI net identities: known scopes, backing nets of the same
+  /// width, and unique declared net hierarchies.
+  LogicalResult verifyNetIdentities();
+
+  /// Verifies the general, non-containment VPI relations: legal traversals of
+  /// the generated object model between exactly identified endpoints, attribute
+  /// owners and parents, specify path terminals, clocking and delay operands,
+  /// unique targets and dense ordinals for each source, selector and access
+  /// mode, and at most one vpi_handle target; the relations that typed
+  /// declarations or lexical owners supply (source inheritance, unresolved
+  /// typedefs, class parameters, clocking IO, assertion locals) must not
+  /// appear. Records the relations, sorted by source, selector, mode and
+  /// ordinal, and each net identity's vpiSimNet relation.
+  LogicalResult verifyGeneralRelations();
+
+  /// Verifies the property arguments' counts and, unless the inventory was
+  /// pruned, the original expression trees the relations describe: owned
+  /// operations and constants in operand order with their operators' arity, and
+  /// parameter and class actual references to exact preceding declarations.
+  LogicalResult verifyExpressions();
+
+  /// Verifies that each net identity has one vpiSimNet relation, to its backing
+  /// net.
+  LogicalResult verifyNetIdentitySimNets();
+
+  /// Verifies the virtual interface bindings, that the container element
+  /// descriptors sharing an element type ID agree on its shape, that the design
+  /// has a root scope descriptor, and that the ids of each declaration kind are
+  /// dense from zero.
+  LogicalResult verifyDescriptors();
+
+  /// Verifies the VPI object anchors: their enclosing scopes and their backing
+  /// scopes, storages, nets and code units, each physical backing used once;
+  /// unique ordinals, dense under each lexical parent, and acyclic lexical
+  /// parents; clocking IO names; primitive delay actors, delay cells and input
+  /// counts; and that the class IDs are dense from one.
+  LogicalResult verifyAnchors();
+
+  /// Verifies the classes: known bases that are neither interface nor final
+  /// classes, implemented interface classes and their methods' implementations
+  /// of matching kind and signature, unique property ordinals and virtual
+  /// method slots, dense interface method ordinals, and acyclic class and
+  /// interface inheritance.
+  LogicalResult verifyClasses();
+
+  /// Verifies the root scope's DPI lexical scopes: dense IDs, unique names,
+  /// parents before children, and no precision finer than the design's.
+  LogicalResult verifyLexicalScopes();
+
+  /// Verifies the declarations' scope, code-unit and statement references
+  /// (parent scopes before their children, source processes nested in their
+  /// code unit's scope), the net and source descriptors of drivers and ports (a
+  /// port's bit range and state domain), the net connections' descriptors, bit
+  /// runs and state domains, and the dominant endpoints of mixed net
+  /// topologies.
+  LogicalResult verifyScopeReferences();
+
+  /// Verifies that an omitted charge decay (-1 in a normalized delay triple) is
+  /// only on a net whose effective component is a trireg.
+  LogicalResult verifyOmittedDecay();
+
+  /// Verifies the executable functions' descriptors: a code unit of a matching
+  /// entry kind for each defined non-root function and one function per code
+  /// unit, whole persistent snapshot and design or static storage references,
+  /// descriptor bindings that name compatible storages, nets and drivers, and
+  /// capture arguments of compatible descriptors.
+  LogicalResult verifyFunctionDescriptors();
+
+  // A check several phases share.
   /// Verifies the declarations `semantic` and its children reference: a typedef
   /// alias names a typedef typespec, a virtual interface the typespec of its
   /// interface and modport, and a class a class-definition identity anchor.
@@ -4681,71 +4855,10 @@ private:
 };
 } // namespace
 
-LogicalResult
-DesignVerifier::verifyTypeReferences(Operation *owner,
-                                     VPITypeSemanticsAttr semantic) {
-  if (ArrayAttr aliases = semantic.getTypedefAliases()) {
-    for (Attribute alias : aliases) {
-      auto reference = cast<SymbolRefAttr>(alias);
-      SimVPITypespecDeclOp target =
-          symbolTable.lookupNearestSymbolFrom<SimVPITypespecDeclOp>(owner,
-                                                                    reference);
-      if (!target || target.getOrigin() != VPITypespecOrigin::Typedef)
-        return owner->emitError()
-               << "VPI typedef alias " << reference
-               << " does not reference a typedef typespec declaration";
-    }
-  }
-  if (semantic.getKind() == VPITypeKind::VirtualInterface &&
-      !semantic.getSymbol())
-    return owner->emitError(
-        "VPI virtual-interface semantics require an exact typespec identity");
-  if (semantic.getKind() == VPITypeKind::VirtualInterface) {
-    SimVPITypespecDeclOp target =
-        symbolTable.lookupNearestSymbolFrom<SimVPITypespecDeclOp>(
-            owner, semantic.getSymbol());
-    if (!target)
-      return owner->emitError()
-             << "VPI virtual-interface identity " << semantic.getSymbol()
-             << " does not reference a typespec declaration";
-    VPITypeSemanticsAttr targetType = target.getTargetType();
-    if (target.getOrigin() != VPITypespecOrigin::Interface ||
-        targetType.getKind() != VPITypeKind::VirtualInterface ||
-        targetType.getName() != semantic.getName() ||
-        targetType.getModport() != semantic.getModport())
-      return owner->emitError()
-             << "VPI virtual-interface identity " << semantic.getSymbol()
-             << " references a different interface specialization";
-  }
-  if (semantic.getKind() == VPITypeKind::Class &&
-      (!semantic.getSymbol() ||
-       !classVPIIdentities.contains(FlatSymbolRefAttr::get(
-           design.getContext(),
-           semantic.getSymbol().getRootReference().getValue()))))
-    return owner->emitError()
-           << "VPI class semantics require a class-definition identity "
-              "anchor for "
-           << semantic.getSymbol();
-  for (Attribute child : semantic.getChildren())
-    if (failed(verifyTypeReferences(owner, cast<VPITypeSemanticsAttr>(child))))
-      return failure();
-  return success();
-}
-
-LogicalResult DesignVerifier::run() {
-  if (failed(verifyVPIExpressionInventory(design)))
-    return failure();
-  if (failed(verifyVPIInterfaceDispatch(design)))
-    return failure();
-  if (auto precision = design.getTimePrecisionFsAttr();
-      precision &&
-      (precision.getValue().isNegative() || precision.getValue().isZero()))
-    return design.emitOpError(
-        "time precision must be a positive femtosecond value");
+LogicalResult DesignVerifier::collectDeclarations() {
   llvm::StringMap<SimCodeUnitDeclOp> sourceProcesses;
   llvm::DenseSet<uint64_t> vpiLocalIds;
   DenseSet<Attribute> primitiveDefinitionSources;
-  DenseSet<uint64_t> boxTypeIDs;
   for (Operation &op : design.getBody().front()) {
     auto addId = [&](IntegerAttr id, llvm::DenseSet<uint64_t> &ids,
                      StringRef kind) -> LogicalResult {
@@ -4913,7 +5026,10 @@ LogicalResult DesignVerifier::run() {
       functions.push_back(function);
     }
   }
+  return success();
+}
 
+LogicalResult DesignVerifier::verifyDefinitionMembers() {
   SmallVector<Attribute> definitionMemberOrder;
   llvm::DenseMap<Attribute, llvm::DenseSet<StringAttr>> definitionMemberNames;
   for (SimVPIDefinitionMemberDeclOp member : definitionMembers) {
@@ -5019,6 +5135,10 @@ LogicalResult DesignVerifier::run() {
       return scope.emitOpError(
           "VPI definition with members requires a specialization");
   }
+  return success();
+}
+
+LogicalResult DesignVerifier::verifyMemberInstanceBindings() {
   llvm::DenseSet<std::pair<uint64_t, Attribute>> assignmentTargets;
   for (SimVPIDefinitionMemberInstanceBindingOp binding :
        definitionMemberInstanceBindings) {
@@ -5209,7 +5329,10 @@ LogicalResult DesignVerifier::run() {
             "requires every parameter assignment's exact child endpoint");
     }
   }
+  return success();
+}
 
+LogicalResult DesignVerifier::verifyMemberInstanceRelations() {
   auto memberRelationKey = [](uint64_t scope, Attribute member,
                               uint32_t selector, uint32_t mode) {
     return std::make_tuple(scope, member, selector, mode);
@@ -5317,7 +5440,10 @@ LogicalResult DesignVerifier::run() {
         return design.emitOpError(
             "VPI definition-member relation ordinals must be dense");
   }
+  return success();
+}
 
+LogicalResult DesignVerifier::verifyAnchorMembers() {
   llvm::DenseMap<Attribute, SimVPIObjectAnchorOp> anchorsBySymbol;
   DenseSet<std::pair<Attribute, Attribute>> modportNames;
   DenseSet<std::pair<Attribute, Attribute>> constraintNames;
@@ -5426,7 +5552,10 @@ LogicalResult DesignVerifier::run() {
     if (arrayMemberOrdinals[array].size() != count)
       return cast<SimVPIObjectAnchorOp>(array).emitOpError(
           "does not have exactly one child for every source coordinate");
+  return success();
+}
 
+LogicalResult DesignVerifier::verifyDelegatedAnchors() {
   llvm::DenseSet<Attribute> delegatedAnchors;
   for (SimStorageDeclOp storage : storages) {
     auto delegated = sim::get<sim::metadata::VpiIdentityDelegated>(storage);
@@ -5460,7 +5589,61 @@ LogicalResult DesignVerifier::run() {
       return storage.emitOpError(
           "multiple storages delegate the same public VPI identity");
   }
+  return success();
+}
 
+LogicalResult
+DesignVerifier::verifyTypeReferences(Operation *owner,
+                                     VPITypeSemanticsAttr semantic) {
+  if (ArrayAttr aliases = semantic.getTypedefAliases()) {
+    for (Attribute alias : aliases) {
+      auto reference = cast<SymbolRefAttr>(alias);
+      SimVPITypespecDeclOp target =
+          symbolTable.lookupNearestSymbolFrom<SimVPITypespecDeclOp>(owner,
+                                                                    reference);
+      if (!target || target.getOrigin() != VPITypespecOrigin::Typedef)
+        return owner->emitError()
+               << "VPI typedef alias " << reference
+               << " does not reference a typedef typespec declaration";
+    }
+  }
+  if (semantic.getKind() == VPITypeKind::VirtualInterface &&
+      !semantic.getSymbol())
+    return owner->emitError(
+        "VPI virtual-interface semantics require an exact typespec identity");
+  if (semantic.getKind() == VPITypeKind::VirtualInterface) {
+    SimVPITypespecDeclOp target =
+        symbolTable.lookupNearestSymbolFrom<SimVPITypespecDeclOp>(
+            owner, semantic.getSymbol());
+    if (!target)
+      return owner->emitError()
+             << "VPI virtual-interface identity " << semantic.getSymbol()
+             << " does not reference a typespec declaration";
+    VPITypeSemanticsAttr targetType = target.getTargetType();
+    if (target.getOrigin() != VPITypespecOrigin::Interface ||
+        targetType.getKind() != VPITypeKind::VirtualInterface ||
+        targetType.getName() != semantic.getName() ||
+        targetType.getModport() != semantic.getModport())
+      return owner->emitError()
+             << "VPI virtual-interface identity " << semantic.getSymbol()
+             << " references a different interface specialization";
+  }
+  if (semantic.getKind() == VPITypeKind::Class &&
+      (!semantic.getSymbol() ||
+       !classVPIIdentities.contains(FlatSymbolRefAttr::get(
+           design.getContext(),
+           semantic.getSymbol().getRootReference().getValue()))))
+    return owner->emitError()
+           << "VPI class semantics require a class-definition identity "
+              "anchor for "
+           << semantic.getSymbol();
+  for (Attribute child : semantic.getChildren())
+    if (failed(verifyTypeReferences(owner, cast<VPITypeSemanticsAttr>(child))))
+      return failure();
+  return success();
+}
+
+LogicalResult DesignVerifier::verifyTypespecs() {
   llvm::DenseMap<Attribute, SmallVector<SimVPITypespecDeclOp>>
       interfaceTypespecs;
   for (SimVPITypespecDeclOp typespec : typespecs) {
@@ -5613,7 +5796,10 @@ LogicalResult DesignVerifier::run() {
   for (SimVPINettypeDeclOp nettype : nettypes)
     if (failed(verifyTypeReferences(nettype, nettype.getTargetType())))
       return failure();
+  return success();
+}
 
+LogicalResult DesignVerifier::verifyClassMembers() {
   DenseSet<std::pair<Attribute, Attribute>> classMemberIdentities;
   DenseSet<std::pair<Attribute, Attribute>> classMethodIdentities;
   for (SimVPIObjectAnchorOp anchor : vpiAnchors) {
@@ -5676,7 +5862,10 @@ LogicalResult DesignVerifier::run() {
     if (failed(verifyTypeReferences(member, member.getVpiType())))
       return failure();
   }
+  return success();
+}
 
+LogicalResult DesignVerifier::verifyNettypeAliases() {
   // Validate the whole direct-alias forest once. Memoizing completed paths
   // keeps a long legal alias chain linear rather than retraversing every
   // suffix from every declaration.
@@ -5702,6 +5891,12 @@ LogicalResult DesignVerifier::run() {
   for (SimVPINettypeDeclOp nettype : nettypes)
     if (failed(verifyNettypeAlias(nettype)))
       return failure();
+  return success();
+}
+
+LogicalResult DesignVerifier::verifyTypeSemantics() {
+  DenseSet<uint64_t> boxTypeIDs;
+
   for (Operation &op : design.getBody().front()) {
     VPITypeSemanticsAttr semantic;
     if (auto descriptor = dyn_cast<SimVPIBoxTypeDeclOp>(op)) {
@@ -5741,6 +5936,10 @@ LogicalResult DesignVerifier::run() {
             "anonymous enum VPI value has no matching typespec identity");
     }
   }
+  return success();
+}
+
+LogicalResult DesignVerifier::verifyEnumConstants() {
   llvm::DenseMap<Attribute, llvm::DenseSet<uint64_t>> enumOrdinals;
   for (SimVPIEnumConstDeclOp enumConstant : enumConstants) {
     Attribute key = enumConstant.getEnumTypespecAttr();
@@ -5754,12 +5953,10 @@ LogicalResult DesignVerifier::run() {
       if (!entry.second.contains(ordinal))
         return design.emitOpError(
             "VPI enum-constant ordinals must be dense declaration order");
+  return success();
+}
 
-  llvm::DenseSet<uint64_t> threadOriginCodeUnits;
-  const auto *originEdge = reflection::findVPITraversal(
-      static_cast<uint32_t>(reflection::VPIObjectKind::Thread),
-      static_cast<uint32_t>(reflection::VPIRelationKind::OriginRel),
-      reflection::VPITraversalMode::Handle);
+LogicalResult DesignVerifier::verifyLocals() {
   llvm::DenseMap<std::pair<uint64_t, uint64_t>, SmallVector<uint32_t>>
       localOrdinals, sourceLocalOrdinals;
   llvm::DenseSet<std::pair<Operation *, Attribute>> localNames;
@@ -5920,7 +6117,10 @@ LogicalResult DesignVerifier::run() {
             "VPI local declaration ordinals must be dense and "
             "unique within each scope");
   }
+  return success();
+}
 
+LogicalResult DesignVerifier::verifyClassDispatchCalls() {
   if (design.getOperation()
           ->walk([&](Operation *operation) -> WalkResult {
             auto source = get<metadata::VpiCallSite>(operation);
@@ -5953,6 +6153,10 @@ LogicalResult DesignVerifier::run() {
           })
           .wasInterrupted())
     return failure();
+  return success();
+}
+
+LogicalResult DesignVerifier::verifyCodeUnitBindings() {
   llvm::DenseSet<uint64_t> boundCodeUnitScopes;
   llvm::DenseSet<Operation *> boundSourceScopes;
   for (SimVPICodeUnitScopeBindingOp binding : codeUnitScopes) {
@@ -5996,7 +6200,10 @@ LogicalResult DesignVerifier::run() {
       return binding.emitOpError(
           "duplicates an initializer or source storage binding");
   }
+  return success();
+}
 
+LogicalResult DesignVerifier::verifyCalls() {
   llvm::DenseSet<uint64_t> callStatementAliases;
   llvm::DenseSet<uint32_t> userTaskSlots;
   for (SimVPICallDeclOp call : vpiCalls) {
@@ -6056,6 +6263,15 @@ LogicalResult DesignVerifier::run() {
           })
           .wasInterrupted())
     return failure();
+  return success();
+}
+
+LogicalResult DesignVerifier::verifyThreadOrigins() {
+  llvm::DenseSet<uint64_t> threadOriginCodeUnits;
+  const auto *originEdge = reflection::findVPITraversal(
+      static_cast<uint32_t>(reflection::VPIObjectKind::Thread),
+      static_cast<uint32_t>(reflection::VPIRelationKind::OriginRel),
+      reflection::VPITraversalMode::Handle);
 
   for (SimVPIThreadOriginBindingOp binding : threadOrigins) {
     auto codeUnit = codeUnits.find(binding.getCodeUnitId());
@@ -6079,7 +6295,10 @@ LogicalResult DesignVerifier::run() {
                            originEdge->targets, statement->second.getVpiKind()))
       return binding.emitOpError("statement is not a legal thread origin");
   }
+  return success();
+}
 
+LogicalResult DesignVerifier::verifyStatements() {
   llvm::DenseMap<uint64_t, uint8_t> statementSiteMasks;
   for (SimStatementSiteDeclOp site : statementSites) {
     auto statement = statements.find(site.getStatementId());
@@ -6171,7 +6390,10 @@ LogicalResult DesignVerifier::run() {
         parent && *parent > statement.getId())
       return statement.emitOpError(
           "parent statement ID must be smaller than its child ID");
+  return success();
+}
 
+LogicalResult DesignVerifier::verifyStatementRelations() {
   // Statement relations are an optional, all-or-nothing inventory while the
   // lowering that produces them is introduced. Once present, every statement
   // has exactly one semantic incoming containment edge. Handle and iterate
@@ -6447,7 +6669,10 @@ LogicalResult DesignVerifier::run() {
         return statement.emitOpError(
             "is missing its semantic VPI statement-containment relation");
   }
+  return success();
+}
 
+LogicalResult DesignVerifier::verifyNetIdentities() {
   llvm::StringMap<Operation *> declaredNetNames;
   for (auto [id, net] : nets)
     if (auto hierarchy = net.getHierarchicalName())
@@ -6472,7 +6697,10 @@ LogicalResult DesignVerifier::run() {
              << "duplicates declared net hierarchy owned by "
              << sameName->second->getName();
   }
+  return success();
+}
 
+LogicalResult DesignVerifier::verifyGeneralRelations() {
   // Resolve aliases to the same inventory declaration before grouping. Stable
   // block-order IDs avoid pointer ordering and preserve deterministic
   // diagnostics.
@@ -7253,6 +7481,10 @@ LogicalResult DesignVerifier::run() {
     }
     begin = end;
   }
+  return success();
+}
+
+LogicalResult DesignVerifier::verifyExpressions() {
   // Original expressions contain owned Constant/Operation occurrences and
   // shared terminal Parameter declarations (37.28 and 37.58). Parameter leaves
   // retain declaration identity; their own Expr relation is not a child edge.
@@ -7435,7 +7667,10 @@ LogicalResult DesignVerifier::run() {
             "source operation operand count does not match its operator");
     }
   }
+  return success();
+}
 
+LogicalResult DesignVerifier::verifyNetIdentitySimNets() {
   for (SimVPINetIdentityDeclOp identity : vpiNetIdentities) {
     auto found = identitySimNets.find(identity.getId());
     if (found == identitySimNets.end())
@@ -7447,7 +7682,10 @@ LogicalResult DesignVerifier::run() {
       return simNet->relation.emitOpError(
           "vpiSimNet target does not match the net identity's backing net");
   }
+  return success();
+}
 
+LogicalResult DesignVerifier::verifyDescriptors() {
   struct ElementShape {
     Type type;
     uint32_t kind;
@@ -7549,7 +7787,10 @@ LogicalResult DesignVerifier::run() {
       failed(verifyDense(portIds, "port")) ||
       failed(verifyDense(connectionIds, "net connection")))
     return failure();
+  return success();
+}
 
+LogicalResult DesignVerifier::verifyAnchors() {
   llvm::DenseMap<Attribute, llvm::DenseSet<uint64_t>> anchorOrdinals;
   llvm::DenseSet<std::pair<Attribute, Attribute>> clockingIONames;
   llvm::DenseMap<Attribute, SimVPIObjectAnchorOp> backedAnchors;
@@ -7771,7 +8012,10 @@ LogicalResult DesignVerifier::run() {
     if (!classIds.count(id))
       return design.emitOpError()
              << "class IDs must be dense from one; missing " << id;
+  return success();
+}
 
+LogicalResult DesignVerifier::verifyClasses() {
   llvm::StringMap<SimFuncOp> functionsByName;
   for (SimFuncOp function : functions)
     functionsByName[function.getSymName()] = function;
@@ -7882,6 +8126,10 @@ LogicalResult DesignVerifier::run() {
         return design.emitOpError()
                << "interface " << entry.first()
                << " contains a non-dense method ordinal set";
+  return success();
+}
+
+LogicalResult DesignVerifier::verifyLexicalScopes() {
   if (auto root = scopes.lookup(0)) {
     if (auto lexical = dpi::get<dpi::LexicalScopes>(root)) {
       llvm::StringSet<> names;
@@ -7906,6 +8154,10 @@ LogicalResult DesignVerifier::run() {
       }
     }
   }
+  return success();
+}
+
+LogicalResult DesignVerifier::verifyScopeReferences() {
   for (Operation &op : design.getBody().front()) {
     if (auto scope = dyn_cast<SimScopeDeclOp>(op)) {
       if (scope.getParentAttr() && !scopeIds.count(*scope.getParent()))
@@ -8068,7 +8320,10 @@ LogicalResult DesignVerifier::run() {
             "identifies the wrong dominant endpoint for these net types");
     }
   }
+  return success();
+}
 
+LogicalResult DesignVerifier::verifyOmittedDecay() {
   // IEEE 1800-2017 28.16.2 gives -1 in a normalized triple the special
   // meaning "no charge decay". Port collapsing copies the dominating net's
   // delay to every logical alias, so legality is a property of each scalar
@@ -8218,7 +8473,10 @@ LogicalResult DesignVerifier::run() {
       }
     }
   }
+  return success();
+}
 
+LogicalResult DesignVerifier::verifyFunctionDescriptors() {
   // Descriptor tables live on this operation, so descriptor references are
   // resolved here rather than in a function-local verifier: an operation pass
   // on one function may run concurrently with passes on its siblings, and a
@@ -8492,6 +8750,77 @@ LogicalResult DesignVerifier::run() {
                << " has an incompatible capture descriptor";
     }
   }
+  return success();
+}
+
+LogicalResult DesignVerifier::run() {
+  if (failed(verifyVPIExpressionInventory(design)))
+    return failure();
+  if (failed(verifyVPIInterfaceDispatch(design)))
+    return failure();
+  if (auto precision = design.getTimePrecisionFsAttr();
+      precision &&
+      (precision.getValue().isNegative() || precision.getValue().isZero()))
+    return design.emitOpError(
+        "time precision must be a positive femtosecond value");
+  if (failed(collectDeclarations()))
+    return failure();
+  if (failed(verifyDefinitionMembers()))
+    return failure();
+  if (failed(verifyMemberInstanceBindings()))
+    return failure();
+  if (failed(verifyMemberInstanceRelations()))
+    return failure();
+  if (failed(verifyAnchorMembers()))
+    return failure();
+  if (failed(verifyDelegatedAnchors()))
+    return failure();
+  if (failed(verifyTypespecs()))
+    return failure();
+  if (failed(verifyClassMembers()))
+    return failure();
+  if (failed(verifyNettypeAliases()))
+    return failure();
+  if (failed(verifyTypeSemantics()))
+    return failure();
+  if (failed(verifyEnumConstants()))
+    return failure();
+  if (failed(verifyLocals()))
+    return failure();
+  if (failed(verifyClassDispatchCalls()))
+    return failure();
+  if (failed(verifyCodeUnitBindings()))
+    return failure();
+  if (failed(verifyCalls()))
+    return failure();
+  if (failed(verifyThreadOrigins()))
+    return failure();
+  if (failed(verifyStatements()))
+    return failure();
+  if (failed(verifyStatementRelations()))
+    return failure();
+  if (failed(verifyNetIdentities()))
+    return failure();
+  if (failed(verifyGeneralRelations()))
+    return failure();
+  if (failed(verifyExpressions()))
+    return failure();
+  if (failed(verifyNetIdentitySimNets()))
+    return failure();
+  if (failed(verifyDescriptors()))
+    return failure();
+  if (failed(verifyAnchors()))
+    return failure();
+  if (failed(verifyClasses()))
+    return failure();
+  if (failed(verifyLexicalScopes()))
+    return failure();
+  if (failed(verifyScopeReferences()))
+    return failure();
+  if (failed(verifyOmittedDecay()))
+    return failure();
+  if (failed(verifyFunctionDescriptors()))
+    return failure();
   return success();
 }
 
