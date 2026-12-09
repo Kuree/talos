@@ -152,6 +152,7 @@ native_members = [
     "Process.o",
     "ProcessAllocation.o",
     "ProcessAOT.o",
+    "NativeRangeSync.o",
     "ProcessNativeState.o",
     "ProcessNBA.o",
     "ProcessObservers.o",
@@ -197,6 +198,10 @@ native_members = [
     "DPIOpenArray.o",
     "DPIAggregate.o",
     "StaticSpecializationGuard.o",
+    "OwnerRevocation.o",
+    "LegacyPLI.o",
+    "VPIGateDelays.o",
+    "SDFRuntime.o",
 ]
 lto_members = [
     pathlib.Path(member).with_suffix(".bc").name for member in native_members
