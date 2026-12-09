@@ -1002,8 +1002,53 @@ struct ClockClasses {
   }
 };
 
-void TalosSimFuseClockedKernelsPass::runOnOperation() {
-  sim::SimDesignOp design = getOperation();
+/// Counts of the kernels a fusion forms and of how they store their NBA roots.
+/// The pass adds them to its statistics.
+struct FusionCounts {
+  /// Clocked kernels formed.
+  uint64_t kernels = 0;
+  /// Edge-triggered processes fused into kernels.
+  uint64_t fusedMembers = 0;
+  /// NBA roots stored at their statements.
+  uint64_t directRoots = 0;
+  /// Direct NBA roots read through a snapshot.
+  uint64_t snapshotRoots = 0;
+  /// Direct NBA roots updated at the end of the kernel.
+  uint64_t delayedRoots = 0;
+  /// NBA statements delayed to the end of the kernel.
+  uint64_t delayedSites = 0;
+  /// Kernel NBA roots kept on the NBA region.
+  uint64_t retainedRoots = 0;
+  /// NBA statements replaced by direct stores.
+  uint64_t directSites = 0;
+  /// NBA roots stored directly only in one arming state.
+  uint64_t gatedRoots = 0;
+};
+
+/// The work of talos-sim-fuse-clocked-kernels on one design: fuses the
+/// edge-triggered processes of each clock class and edge into clocked kernels
+/// with direct NBA stores. The pass builds one, runs it and reports its counts.
+class ClockedKernelFusion : public FusionCounts {
+public:
+  ClockedKernelFusion(sim::SimDesignOp design, bool defer)
+      : design(design), defer(defer) {}
+
+  void run();
+
+  /// Whether run() reported an error.
+  bool hasFailed() const { return passFailed; }
+
+private:
+  /// Records that the pass fails. The pass reports it after run() returns.
+  void signalPassFailure() { passFailed = true; }
+
+  sim::SimDesignOp design;
+  /// Whether a kernel may resume in the Inactive region (the pass's option).
+  bool defer;
+  bool passFailed = false;
+};
+
+void ClockedKernelFusion::run() {
   ModuleOp module = design->getParentOfType<ModuleOp>();
   bool report = module && native::has<native::DebugTiming>(module);
   schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
@@ -4128,6 +4173,22 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
   }
   if (changed)
     design.removeComputeGraphAttr();
+}
+
+void TalosSimFuseClockedKernelsPass::runOnOperation() {
+  ClockedKernelFusion fusion(getOperation(), defer);
+  fusion.run();
+  if (fusion.hasFailed())
+    signalPassFailure();
+  kernels += fusion.kernels;
+  fusedMembers += fusion.fusedMembers;
+  directRoots += fusion.directRoots;
+  snapshotRoots += fusion.snapshotRoots;
+  delayedRoots += fusion.delayedRoots;
+  delayedSites += fusion.delayedSites;
+  retainedRoots += fusion.retainedRoots;
+  directSites += fusion.directSites;
+  gatedRoots += fusion.gatedRoots;
 }
 
 } // namespace
