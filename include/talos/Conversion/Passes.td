@@ -18,14 +18,40 @@ def ConvertSlangToTalosPass
   ];
 }
 
-def TalosSimPreparePass
-    : Pass<"talos-sim-prepare", "mlir::ModuleOp"> {
-  let summary = "Resolve and freeze semantic IR into isolated simulation units";
+def TalosSimPrepareInventoryPass
+    : Pass<"talos-sim-prepare-inventory", "mlir::ModuleOp"> {
+  let summary = "Validate semantic IR and freeze its inventory onto it";
+  let description = [{
+    The first half of the talos-sim-prepare pipeline. Validates the elaborated
+    talos.sv design, synthesizes the checker, matched-tracker and
+    delayed-driver semantics the frontend leaves implicit, and freezes on the
+    semantic operations the facts talos-sim-prepare-design needs. It leaves
+    them in the IR alone: talos-sim-prepare-design takes nothing else from
+    it.
+  }];
+  let options = [
+    Option<"pruneUnusedCoverage", "prune-unused-coverage", "bool", "true",
+           "Delete unreferenced embedded covergroups and their handles">
+  ];
+  let dependentDialects = [
+    "talos::sim::TalosSimulationDialect",
+    "mlir::arith::ArithDialect",
+    "mlir::cf::ControlFlowDialect"
+  ];
+}
+
+def TalosSimPrepareDesignPass
+    : Pass<"talos-sim-prepare-design", "mlir::ModuleOp"> {
+  let summary = "Freeze inventoried semantic IR into isolated simulation units";
+  let description = [{
+    The second half of the talos-sim-prepare pipeline. Runs on the output of
+    talos-sim-prepare-inventory: flattens design objects into numeric
+    descriptors and creates isolated `simulation.func` shells with explicit
+    captures.
+  }];
   let options = [
     Option<"optimizeInputNets", "optimize-input-nets", "bool", "false",
            "Use value storage for private single-driver input wires">,
-    Option<"pruneUnusedCoverage", "prune-unused-coverage", "bool", "true",
-           "Prune unreferenced embedded covergroups before declaration materialization">,
     Option<"preserveVPIMethodBindings", "preserve-vpi-method-bindings", "bool", "true",
            "Retain executable class method bindings for VPI reflection">,
     Option<"preserveVPIBoxBindings", "preserve-vpi-box-bindings", "bool", "true",

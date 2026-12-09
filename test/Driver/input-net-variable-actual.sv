@@ -1,6 +1,6 @@
-// RUN: %talos -O3 --two-state --vpi=off --dump-ir-after=talos-sim-prepare --dump-ir-path=%t.two %s -o %t.dump
+// RUN: %talos -O3 --two-state --vpi=off --dump-ir-after=talos-sim-prepare-design --dump-ir-path=%t.two %s -o %t.dump
 // RUN: FileCheck %s --check-prefix=TWO < %t.two
-// RUN: %talos -O3 --vpi=off --dump-ir-after=talos-sim-prepare --dump-ir-path=%t.four %s -o %t.dump
+// RUN: %talos -O3 --vpi=off --dump-ir-after=talos-sim-prepare-design --dump-ir-path=%t.four %s -o %t.dump
 // RUN: FileCheck %s --check-prefix=FOUR < %t.four
 
 // IEEE 1800-2023 23.3.3.2–3. The wire driven from a variable can use

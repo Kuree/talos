@@ -1,6 +1,7 @@
 // RUN: talos-opt %s --talos-sim-prepare | FileCheck %s
 // RUN: talos-opt %s '--talos-sim-prepare=prune-unused-coverage=false' \
 // RUN:   | FileCheck %s --check-prefix=PRESERVE
+// RUN: talos-opt %s --talos-sim-prepare-inventory | FileCheck %s --check-prefix=INVENTORY
 
 module {
   talos.sv.symbol.definition @definition <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64}> {
@@ -28,6 +29,13 @@ module {
     }
   }
 }
+
+// talos-sim-prepare-inventory deletes the unused group, with its static
+// type_option, and the class property holding its handle.
+// INVENTORY: talos.sv.type.class_type @class
+// INVENTORY-NOT: talos.sv.type.covergroup_type
+// INVENTORY-NOT: @type_option
+// INVENTORY-NOT: talos.sv.symbol.class_property @cg
 
 // The unused group, its handle and its static type_option are all gone.
 // CHECK-NOT: simulation.covergroup.decl

@@ -968,10 +968,13 @@ static void buildTalosToSimulationPipelineImpl(
     StringRef clockedKernels, bool instrumentVPIFrames, StringRef forwardCopies,
     bool enableUPF, bool pruneVPIInventory, bool closedModel,
     bool observedKernels, bool evalHandoffs) {
-  TalosSimPreparePassOptions prepareOptions;
+  // talos-sim-prepare: the inventory pass, then the design pass.
+  TalosSimPrepareInventoryPassOptions inventoryOptions;
+  inventoryOptions.pruneUnusedCoverage = earlySymbolDCE && vpiMode == "off";
+  manager.addPass(createTalosSimPrepareInventoryPass(inventoryOptions));
+  TalosSimPrepareDesignPassOptions prepareOptions;
   prepareOptions.optimizeInputNets =
       closedModel && vpiMode == "off" && !enableUPF;
-  prepareOptions.pruneUnusedCoverage = earlySymbolDCE && vpiMode == "off";
   // Source inventory may outlive executable code. Only a VPI profile needs
   // method bindings to retain otherwise unreachable implementations for
   // queries.
@@ -979,7 +982,7 @@ static void buildTalosToSimulationPipelineImpl(
   prepareOptions.preserveVPIBoxBindings = vpiMode != "off";
   prepareOptions.enableVPITimingWrites = vpiMode == "full";
   prepareOptions.preserveVPIFrames = instrumentVPIFrames && vpiMode == "full";
-  manager.addPass(createTalosSimPreparePass(std::move(prepareOptions)));
+  manager.addPass(createTalosSimPrepareDesignPass(std::move(prepareOptions)));
   // Preparation freezes dynamic class dispatch, factory initialization, and
   // external entry points into explicit symbol references. Prune unreachable
   // private code units before paying the per-function lowering cost.

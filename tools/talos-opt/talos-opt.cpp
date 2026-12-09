@@ -50,6 +50,7 @@ int main(int argc, char **argv) {
   talos::registerTalosTransformsPasses();
   talos::registerSimulationToSchedulePipeline();
   talos::registerTalosToSimulationPipeline();
+  talos::registerTalosSimPreparePipeline();
 #ifdef TALOS_INCLUDE_TESTS
   talos::registerAccessFootprintAnalysisTestPass();
   talos::registerActivationMemoryAnalysisTestPass();

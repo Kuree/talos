@@ -1,7 +1,8 @@
 //===- PrepareDesignIndex.cpp - Index the semantic design -----------------===//
 //
-// Indexes the semantic design for the phases after phase A, in one walk, and
-// computes the design precision. Phase A keeps indexes of its own.
+// Indexes the semantic design for talos-sim-prepare-design's later phases, in
+// one walk, and computes the design precision. Also holds the set-aside helpers
+// it shares with talos-sim-prepare-inventory.
 //
 //===----------------------------------------------------------------------===//
 
@@ -116,8 +117,9 @@ void DesignPreparation::indexSemanticDesign() {
       }
       if (insideRoot) {
         hasTimingChecks |= isa<semantic::SVSystemTimingCheckSymbolOp>(op);
-        // Phase A marks the processes it adds for each use of the sequence
-        // method matched, and the drivers it adds for explicit delayed signals.
+        // talos-sim-prepare-inventory marks the processes it adds for each use
+        // of the sequence method matched, and the drivers it adds for explicit
+        // delayed signals.
         if (isa<semantic::SVProceduralBlockSymbolOp>(op)) {
           if (auto tracker = sim::get<sim::metadata::MatchedTracker>(op))
             matchedTrackers = std::max(
@@ -133,7 +135,8 @@ void DesignPreparation::indexSemanticDesign() {
             sourceUnits.push_back(op);
         }
       }
-      // Phase A puts each copy directly in the derived covergroup or its body.
+      // talos-sim-prepare-inventory puts each copy directly in the derived
+      // covergroup or its body.
       bool copied = parent.inInheritedCopy ||
                     (isa_and_present<semantic::SVCovergroupTypeOp,
                                      semantic::SVCovergroupBodySymbolOp>(

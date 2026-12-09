@@ -1,7 +1,8 @@
-//===- PrepareDesign.h - talos-sim-prepare on one module --------*- C++ -*-===//
+//===- PrepareDesign.h - talos-sim-prepare-design on one module -*- C++ -*-===//
 //
-// The state of talos-sim-prepare on one module and the phases that freeze its
-// semantic design into simulation units. Prepare.cpp runs the phases in order.
+// The state of talos-sim-prepare-design on one module and the phases that
+// freeze its semantic design into simulation units. Prepare.cpp runs the
+// phases in order.
 //
 //===----------------------------------------------------------------------===//
 
@@ -15,7 +16,6 @@
 #include "PrepareRandomFunctions.h"
 #include "PrepareTopology.h"
 #include "PrepareUnits.h"
-#include "PrepareValidation.h"
 #include "SemanticTypeIndex.h"
 
 #include "mlir/IR/Builders.h"
@@ -39,17 +39,18 @@
 #include <utility>
 
 namespace talos {
-struct TalosSimPreparePassOptions;
+struct TalosSimPrepareDesignPassOptions;
 } // namespace talos
 
 namespace talos::simlowering {
 
-/// The work of talos-sim-prepare on one module: freezes its semantic design
-/// into simulation units. The pass builds one and runs it.
+/// The work of talos-sim-prepare-design on one module: freezes its semantic
+/// design, as talos-sim-prepare-inventory left it, into simulation units. The
+/// pass builds one and runs it.
 class DesignPreparation {
 public:
   DesignPreparation(mlir::ModuleOp module,
-                    const TalosSimPreparePassOptions &options);
+                    const TalosSimPrepareDesignPassOptions &options);
   // Some members refer to other members.
   DesignPreparation(const DesignPreparation &) = delete;
   DesignPreparation &operator=(const DesignPreparation &) = delete;
@@ -60,17 +61,6 @@ public:
   bool hasFailed() const { return passFailed; }
 
 private:
-  /// Which rarely used features the design has.
-  struct RareFeatures {
-    bool checkers = false;
-    bool proceduralCheckers = false;
-    bool classes = false;
-    bool timingChecks = false;
-    bool triggered = false;
-    bool matched = false;
-    bool getpattern = false;
-    bool stacktrace = false;
-  };
   /// The compiler-owned cycle state of a static randc property.
   struct StaticRandCStatePaths {
     std::string key, position, domain;
@@ -128,27 +118,12 @@ private:
   // signalPassFailure(), directly or through abort(), and returns; run() then
   // stops.
 
-  /// Sets aside assertion declaration bodies and primitive authored delays,
-  /// drops inactive generate blocks, validates the semantic design,
-  /// materializes inherited covergroup plans and synthesizes checker,
-  /// matched-tracker and delayed-driver semantics; then inventories rare
-  /// features, instance constants, $getpattern and $stacktrace uses, frontend
-  /// folds and call-specific facts, $dumpports selections, sequence events,
-  /// assertion locals, port defaults, enum formats, methods and domains,
-  /// assignment patterns, stable IDs, disable targets, `@@` sampling, and the
-  /// assertion inventory with its UPF and $assertcontrol targets, freezing
-  /// what later phases need on the semantic operations. At its end, deletes
-  /// the unused embedded covergroups and their handle properties (with
-  /// prune-unused-coverage), and puts each primitive delay back where it was
-  /// and the assertion declaration bodies, in order, at the end of the module.
-  void inventorySemanticDesign();
-
-  /// Sets the assertion declaration bodies aside again. Then indexes the
-  /// semantic design for the phases after it, in one walk: the
-  /// semantic root, the symbol map, the enum declarations, whether there are
-  /// timing checks, the source units, the number of matched trackers, the
-  /// signals with explicit delayed copies, the primitive delays, which it sets
-  /// aside again, and the mailbox type index. Then checks the delays,
+  /// Sets the assertion declaration bodies aside. Then indexes the semantic
+  /// design for the phases after it, in one walk: the semantic root, the
+  /// symbol map, the enum declarations, whether there are timing checks, the
+  /// source units, the number of matched trackers, the signals with explicit
+  /// delayed copies, the primitive delays, which it sets aside, and the
+  /// mailbox type index. Then checks the delays,
   /// user-defined primitive declarations and time scales of the source units
   /// and computes the design precision.
   void indexSemanticDesign();
@@ -314,43 +289,32 @@ private:
 
   mlir::ModuleOp module;
   const bool optimizeInputNets;
-  const bool pruneUnusedCoverage;
   const bool preserveVPIMethodBindings;
   const bool preserveVPIBoxBindings;
   const bool enableVPITimingWrites;
   const bool preserveVPIFrames;
   bool passFailed = false;
 
-  /// The assertion declaration bodies while they are out of the module: phase
-  /// A's until its end, then indexSemanticDesign's.
+  /// The assertion declaration bodies, which indexSemanticDesign takes out of
+  /// the module.
   mlir::Block assertionMetadata;
-  /// The mailbox type index. Phase A builds one for itself, and
-  /// indexSemanticDesign one for the phases after it.
+  /// The mailbox type index, from indexSemanticDesign.
   std::optional<simlowering::SemanticTypeIndex> semanticTypes;
   /// Makes semanticTypes the current type index while this object lives.
   std::optional<simlowering::ScopedSemanticTypeIndex> semanticTypeScope;
   mlir::MLIRContext *context = module.getContext();
-  /// Phase A's validated design. Its symbol map is A's own; the phases after
-  /// indexSemanticDesign use semanticSymbols.
-  ValidatedSemanticDesign validated;
   semantic::SVRootSymbolOp semanticRoot;
-  /// The semantic symbols by name, for the phases after indexSemanticDesign.
+  /// The semantic symbols by name, from indexSemanticDesign.
   llvm::StringMap<mlir::Operation *> semanticSymbols;
   llvm::DenseMap<std::pair<mlir::Type, unsigned>, mlir::Operation *>
       randomStructureFields;
   bool indexedRandomStructureFields = false;
-  RareFeatures rareFeatures;
-  /// The primitive delays phase A takes out, each with the block it was in and
-  /// the operation it preceded, where A's end puts it back.
-  mlir::SmallVector<
-      std::tuple<mlir::Operation *, mlir::Block *, mlir::Operation *>>
-      inventoryDelayPositions;
   /// The (owner, delay) pairs of the primitive delays that indexSemanticDesign
   /// takes out of the design.
   mlir::SmallVector<std::pair<mlir::Operation *, mlir::Operation *>>
       primitiveAuthoredDelays;
-  /// Owns the primitive delays while they are out of the design: phase A's
-  /// until its end, then indexSemanticDesign's.
+  /// Owns the primitive delays that indexSemanticDesign takes out of the
+  /// design.
   std::unique_ptr<mlir::Block> delayExpressions;
   bool invalid = false;
   // From indexSemanticDesign.
@@ -484,7 +448,8 @@ private:
   mlir::Value simContext;
 };
 
-// Shared by phase A and indexSemanticDesign, defined in PrepareDesignIndex.cpp.
+// Shared by talos-sim-prepare-inventory and indexSemanticDesign, defined in
+// PrepareDesignIndex.cpp.
 
 /// Moves the module's assertion declaration bodies, in order, to the end of
 /// `into`. They supply reflection of the written syntax and stay out of

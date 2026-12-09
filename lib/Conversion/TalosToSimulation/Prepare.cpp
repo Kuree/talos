@@ -1,13 +1,15 @@
 //===- Prepare.cpp - Freeze semantic IR into simulation units -------------===//
 //
-// The talos-sim-prepare pass flattens design objects into numeric descriptors
-// and creates isolated `simulation.func` shells with explicit captures. Shared
-// declaration, type, and callable metadata is prepared before per-unit lowering
-// runs in parallel.
+// The talos-sim-prepare pipeline runs talos-sim-prepare-inventory
+// (PrepareInventory.cpp), then talos-sim-prepare-design, which flattens design
+// objects into numeric descriptors and creates isolated `simulation.func`
+// shells with explicit captures. Shared declaration, type, and callable
+// metadata is prepared before per-unit lowering runs in parallel.
 //
-// This file holds the pass, the DesignPreparation constructor, the helpers the
-// phase files share, and run(), which calls the phases in order. Each phase
-// lives in its own Prepare*.cpp file; PrepareDesign.h lists them.
+// This file holds talos-sim-prepare-design, the pipeline, the
+// DesignPreparation constructor, the helpers the phase files share, and run(),
+// which calls the phases in order. Each phase lives in its own Prepare*.cpp
+// file; PrepareDesign.h lists them.
 //
 //===----------------------------------------------------------------------===//
 
@@ -23,6 +25,9 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
+#include "mlir/Pass/PassManager.h"
+#include "mlir/Pass/PassOptions.h"
+#include "mlir/Pass/PassRegistry.h"
 
 #include "llvm/ADT/STLExtras.h"
 
@@ -32,7 +37,7 @@ using namespace mlir;
 
 namespace talos {
 
-#define GEN_PASS_DEF_TALOSSIMPREPAREPASS
+#define GEN_PASS_DEF_TALOSSIMPREPAREDESIGNPASS
 #include "talos/Conversion/Passes.h.inc"
 
 namespace {
@@ -65,23 +70,55 @@ static bool isResolutionStorageBase(Operation *lvalue, Operation *reference) {
   return false;
 }
 
-class TalosSimPreparePass
-    : public impl::TalosSimPreparePassBase<TalosSimPreparePass> {
+class TalosSimPrepareDesignPass
+    : public impl::TalosSimPrepareDesignPassBase<TalosSimPrepareDesignPass> {
 public:
-  using Base = impl::TalosSimPreparePassBase<TalosSimPreparePass>;
+  using Base = impl::TalosSimPrepareDesignPassBase<TalosSimPrepareDesignPass>;
   using Base::Base;
 
   void runOnOperation() override;
+};
+
+/// The options of the talos-sim-prepare pipeline: those of its two passes.
+struct TalosSimPreparePipelineOptions
+    : PassPipelineOptions<TalosSimPreparePipelineOptions> {
+  Option<bool> optimizeInputNets{
+      *this, "optimize-input-nets",
+      llvm::cl::desc("Use value storage for private single-driver input wires"),
+      llvm::cl::init(false)};
+  Option<bool> pruneUnusedCoverage{
+      *this, "prune-unused-coverage",
+      llvm::cl::desc("Delete unreferenced embedded covergroups and their "
+                     "handles"),
+      llvm::cl::init(true)};
+  Option<bool> preserveVPIMethodBindings{
+      *this, "preserve-vpi-method-bindings",
+      llvm::cl::desc(
+          "Retain executable class method bindings for VPI reflection"),
+      llvm::cl::init(true)};
+  Option<bool> preserveVPIBoxBindings{
+      *this, "preserve-vpi-box-bindings",
+      llvm::cl::desc("Retain exact untyped mailbox value type bindings for VPI "
+                     "reflection"),
+      llvm::cl::init(true)};
+  Option<bool> enableVPITimingWrites{
+      *this, "enable-vpi-timing-writes",
+      llvm::cl::desc("Read eligible timing limits at event evaluation"),
+      llvm::cl::init(false)};
+  Option<bool> preserveVPIFrames{
+      *this, "preserve-vpi-frames",
+      llvm::cl::desc("Preserve exact procedural frame activations and "
+                     "statement checkpoints"),
+      llvm::cl::init(false)};
 };
 
 } // namespace
 
 namespace simlowering {
 
-DesignPreparation::DesignPreparation(ModuleOp module,
-                                     const TalosSimPreparePassOptions &options)
+DesignPreparation::DesignPreparation(
+    ModuleOp module, const TalosSimPrepareDesignPassOptions &options)
     : module(module), optimizeInputNets(options.optimizeInputNets),
-      pruneUnusedCoverage(options.pruneUnusedCoverage),
       preserveVPIMethodBindings(options.preserveVPIMethodBindings),
       preserveVPIBoxBindings(options.preserveVPIBoxBindings),
       enableVPITimingWrites(options.enableVPITimingWrites),
@@ -148,10 +185,6 @@ Operation *getFirstChild(Operation *operation) {
 }
 
 void DesignPreparation::run() {
-  inventorySemanticDesign();
-  if (hasFailed())
-    return;
-
   indexSemanticDesign();
   if (hasFailed())
     return;
@@ -201,10 +234,9 @@ void DesignPreparation::run() {
 
 } // namespace simlowering
 
-void TalosSimPreparePass::runOnOperation() {
-  TalosSimPreparePassOptions options;
+void TalosSimPrepareDesignPass::runOnOperation() {
+  TalosSimPrepareDesignPassOptions options;
   options.optimizeInputNets = optimizeInputNets;
-  options.pruneUnusedCoverage = pruneUnusedCoverage;
   options.preserveVPIMethodBindings = preserveVPIMethodBindings;
   options.preserveVPIBoxBindings = preserveVPIBoxBindings;
   options.enableVPITimingWrites = enableVPITimingWrites;
@@ -213,6 +245,26 @@ void TalosSimPreparePass::runOnOperation() {
   preparation.run();
   if (preparation.hasFailed())
     signalPassFailure();
+}
+
+void registerTalosSimPreparePipeline() {
+  PassPipelineRegistration<TalosSimPreparePipelineOptions>(
+      "talos-sim-prepare",
+      "Resolve and freeze semantic IR into isolated simulation units: "
+      "talos-sim-prepare-inventory, then talos-sim-prepare-design",
+      [](OpPassManager &manager,
+         const TalosSimPreparePipelineOptions &options) {
+        TalosSimPrepareInventoryPassOptions inventory;
+        inventory.pruneUnusedCoverage = options.pruneUnusedCoverage;
+        TalosSimPrepareDesignPassOptions design;
+        design.optimizeInputNets = options.optimizeInputNets;
+        design.preserveVPIMethodBindings = options.preserveVPIMethodBindings;
+        design.preserveVPIBoxBindings = options.preserveVPIBoxBindings;
+        design.enableVPITimingWrites = options.enableVPITimingWrites;
+        design.preserveVPIFrames = options.preserveVPIFrames;
+        manager.addPass(createTalosSimPrepareInventoryPass(inventory));
+        manager.addPass(createTalosSimPrepareDesignPass(design));
+      });
 }
 
 } // namespace talos

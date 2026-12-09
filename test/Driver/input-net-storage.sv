@@ -1,5 +1,5 @@
 // RUN: %split-file %s %t
-// RUN: %talos -O3 --vpi=off --dump-ir-after=talos-sim-prepare --dump-ir-path=%t.private %t/passive.sv -o %t.dump
+// RUN: %talos -O3 --vpi=off --dump-ir-after=talos-sim-prepare-design --dump-ir-path=%t.private %t/passive.sv -o %t.dump
 // RUN: FileCheck %s --check-prefix=STORAGE < %t.private
 // RUN: %talos -O3 --vpi=off %t/passive.sv -o %t.native && %t.native | FileCheck %s --check-prefix=VALUE
 // RUN: %talos -O3 --vpi=off --execution-tier=bytecode %t/passive.sv -o %t.bc && %t.bc | FileCheck %s --check-prefix=VALUE

@@ -1,16 +1,19 @@
 //===- PrepareInventory.cpp - Semantic inventory and validation -----------===//
 //
-// Prepares the semantic design before any simulation design exists. Sets aside
-// assertion declaration bodies and primitive authored delays, drops inactive
-// generate blocks, validates the design, materializes inherited covergroup
-// plans, and synthesizes the checker, matched-tracker and delayed-driver
-// semantics the frontend leaves implicit. Then checks instance constants and
-// $getpattern uses, records $stacktrace frames, freezes on the semantic
-// operations the facts later phases take from the frontend (call-specific
-// folds, $dumpports selections, sequence events, assertion locals, port
-// defaults, enum formats, methods and domains, assignment patterns), assigns
-// stable IDs, resolves disable targets and `@@` sampling, and builds the
-// assertion inventory (with UPF and $assertcontrol targets).
+// The talos-sim-prepare-inventory pass prepares the semantic design before any
+// simulation design exists. Sets aside assertion declaration bodies and
+// primitive authored delays, drops inactive generate blocks, validates the
+// design, materializes inherited covergroup plans, and synthesizes the
+// checker, matched-tracker and delayed-driver semantics the frontend leaves
+// implicit. Then checks instance constants and $getpattern uses, records
+// $stacktrace frames, freezes on the semantic operations the facts
+// talos-sim-prepare-design takes from the frontend (call-specific folds,
+// $dumpports selections, sequence events, assertion locals, port defaults,
+// enum formats, methods and domains, assignment patterns), assigns stable IDs,
+// resolves disable targets and `@@` sampling, and builds the assertion
+// inventory (with UPF and $assertcontrol targets). At its end, deletes the
+// unused embedded covergroups and their handle properties (with
+// prune-unused-coverage) and puts the bodies and delays back.
 //
 //===----------------------------------------------------------------------===//
 
@@ -25,6 +28,8 @@
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/Dialect/UPF/UPFOps.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
 #include "mlir/IR/SymbolTable.h"
 
 #include "llvm/ADT/DenseMap.h"
@@ -41,6 +46,7 @@
 #include <memory>
 #include <numeric>
 #include <optional>
+#include <tuple>
 
 using namespace mlir;
 
@@ -201,11 +207,64 @@ checkConstructorConstAssignments(Operation *constructor,
   }
 }
 
+/// The work of talos-sim-prepare-inventory on one module. The pass builds one
+/// and runs it.
+class SemanticInventory {
+public:
+  SemanticInventory(ModuleOp module, bool pruneUnusedCoverage)
+      : module(module), pruneUnusedCoverage(pruneUnusedCoverage) {}
+  // Some members refer to other members.
+  SemanticInventory(const SemanticInventory &) = delete;
+  SemanticInventory &operator=(const SemanticInventory &) = delete;
+
+  void run();
+
+  /// Whether run() found the design invalid or could not inventory it.
+  bool hasFailed() const { return passFailed; }
+
+private:
+  /// Which rarely used features the design has.
+  struct RareFeatures {
+    bool checkers = false;
+    bool proceduralCheckers = false;
+    bool classes = false;
+    bool timingChecks = false;
+    bool triggered = false;
+    bool matched = false;
+    bool getpattern = false;
+    bool stacktrace = false;
+  };
+
+  /// Records that the pass fails. The pass reports it after run() returns.
+  void signalPassFailure() { passFailed = true; }
+
+  ModuleOp module;
+  const bool pruneUnusedCoverage;
+  bool passFailed = false;
+  MLIRContext *context = module.getContext();
+  /// The assertion declaration bodies, out of the module until run()'s end.
+  Block assertionMetadata;
+  /// The mailbox type index.
+  std::optional<SemanticTypeIndex> semanticTypes;
+  /// Makes semanticTypes the current type index while this object lives.
+  std::optional<ScopedSemanticTypeIndex> semanticTypeScope;
+  ValidatedSemanticDesign validated;
+  semantic::SVRootSymbolOp semanticRoot;
+  RareFeatures rareFeatures;
+  /// The primitive delays out of the design, each with the block it was in and
+  /// the operation it preceded, where run()'s end puts it back.
+  SmallVector<std::tuple<Operation *, Block *, Operation *>>
+      inventoryDelayPositions;
+  /// Owns the primitive delays while they are out of the design.
+  std::unique_ptr<Block> delayExpressions;
+  bool invalid = false;
+};
+
 } // namespace
 
-void DesignPreparation::inventorySemanticDesign() {
+void SemanticInventory::run() {
   // The assertion declaration bodies and the primitive delays stay out of
-  // this phase, which puts them back at its end.
+  // this pass, which puts them back at its end.
   setAsideAssertionBodies(module, assertionMetadata);
   // IEEE 1800-2023 27.5 and 37.85. Slang conversion already drops inactive
   // arms. Normalize direct Talos input before indexing any source identities.
@@ -2059,7 +2118,8 @@ void DesignPreparation::inventorySemanticDesign() {
       op->erase();
   }
 
-  // The later phases start from the IR alone and set these aside again.
+  // talos-sim-prepare-design starts from the IR alone and sets these aside
+  // again.
   for (Operation &body : llvm::make_early_inc_range(assertionMetadata))
     body.moveBefore(module.getBody(), module.getBody()->end());
   for (auto [delay, block, next] : inventoryDelayPositions) {
@@ -2072,3 +2132,31 @@ void DesignPreparation::inventorySemanticDesign() {
 }
 
 } // namespace talos::simlowering
+
+namespace talos {
+
+#define GEN_PASS_DEF_TALOSSIMPREPAREINVENTORYPASS
+#include "talos/Conversion/Passes.h.inc"
+
+namespace {
+
+class TalosSimPrepareInventoryPass
+    : public impl::TalosSimPrepareInventoryPassBase<
+          TalosSimPrepareInventoryPass> {
+public:
+  using Base =
+      impl::TalosSimPrepareInventoryPassBase<TalosSimPrepareInventoryPass>;
+  using Base::Base;
+
+  void runOnOperation() override {
+    simlowering::SemanticInventory inventory(getOperation(),
+                                             pruneUnusedCoverage);
+    inventory.run();
+    if (inventory.hasFailed())
+      signalPassFailure();
+  }
+};
+
+} // namespace
+
+} // namespace talos

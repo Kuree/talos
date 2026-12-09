@@ -105,6 +105,10 @@ void buildTalosToSimulationPipeline(
 /// Register the aggregate serial/parallel/serial lowering pipeline.
 void registerTalosToSimulationPipeline();
 
+/// Register talos-sim-prepare: talos-sim-prepare-inventory, then
+/// talos-sim-prepare-design, with the options of both.
+void registerTalosSimPreparePipeline();
+
 } // namespace talos
 
 #endif // TALOS_CONVERSION_TALOSTOSIMULATION_H
