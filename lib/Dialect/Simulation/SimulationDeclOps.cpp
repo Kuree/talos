@@ -4564,29 +4564,18 @@ public:
 
 private:
   SimDesignOp design;
-};
-} // namespace
 
-LogicalResult DesignVerifier::run() {
-  if (failed(verifyVPIExpressionInventory(design)))
-    return failure();
-  if (failed(verifyVPIInterfaceDispatch(design)))
-    return failure();
-  // One cached table for the whole design walk below. The uncached lookups
+  // One cached table for the whole verification. The uncached lookups
   // rescan this design's block per call, which is quadratic across classes.
   SymbolTableCollection symbolTable;
-  if (auto precision = design.getTimePrecisionFsAttr();
-      precision &&
-      (precision.getValue().isNegative() || precision.getValue().isZero()))
-    return design.emitOpError(
-        "time precision must be a positive femtosecond value");
+
+  // The design's declarations by kind and id, from one pass over its body.
   llvm::DenseSet<uint64_t> scopeIds, coverageScopeIds, codeUnitIds,
       statementIds, statementSiteIds, storageIds, netIds, driverIds, portIds,
       connectionIds, covergroupIds, classIds, vpiAnchorIds, vpiNetIdentityIds,
       typespecIds, nettypeIds, enumConstIds, vpiCallIds;
   llvm::DenseMap<uint64_t, SimScopeDeclOp> scopes;
   llvm::DenseMap<uint64_t, SimCodeUnitDeclOp> codeUnits;
-  llvm::StringMap<SimCodeUnitDeclOp> sourceProcesses;
   llvm::DenseMap<uint64_t, SimStatementDeclOp> statements;
   llvm::DenseMap<uint64_t, SimVPIObjectAnchorOp> vpiAnchorsById;
   llvm::DenseMap<uint64_t, SimStorageDeclOp> storagesById;
@@ -4600,11 +4589,9 @@ LogicalResult DesignVerifier::run() {
   SmallVector<SimVPILocalDeclOp> vpiLocals;
   SmallVector<SimVPIStaticLocalBindingOp> staticLocals;
   SmallVector<SimVPIForeachDeclOp> foreachDeclarations;
-  llvm::DenseSet<uint64_t> vpiLocalIds;
   llvm::DenseMap<Attribute, SimVPIClassCallDispatchOp> vpiClassDispatchCalls;
   SmallVector<SimVPIStatementRelationDeclOp> statementRelations;
   SmallVector<SimVPIRelationDeclOp> vpiRelations;
-  DenseSet<Attribute> primitiveDefinitionSources;
   SmallVector<SimVPIDefinitionMemberDeclOp> definitionMembers;
   SmallVector<SimVPIDefinitionSpecializationDeclOp> definitionSpecializations;
   SmallVector<SimVPIDefinitionMemberSpecializationOp>
@@ -4622,7 +4609,6 @@ LogicalResult DesignVerifier::run() {
   SmallVector<SimVPILexicalClassTypespecDeclOp> lexicalClassTypes;
   SmallVector<SimVPIClassExtendsDeclOp> lexicalExtends;
   SmallVector<SimVPIClassParameterAssignDeclOp> lexicalClassAssignments;
-  DenseSet<uint64_t> boxTypeIDs;
   SmallVector<SimVPIClassMemberDeclOp> classMembers;
   SmallVector<SimVPIEnumConstDeclOp> enumConstants;
   DenseMap<uint64_t, SimVPIEnumConstDeclOp> enumConstantsById;
@@ -4635,6 +4621,73 @@ LogicalResult DesignVerifier::run() {
   llvm::StringMap<SimClassDeclOp> classes;
   SmallVector<SimFuncOp> functions;
   bool sawRoot = false;
+
+  // Each definition's members by ordinal, and each specialized member's
+  // effective type by specialization and member.
+  llvm::DenseMap<Attribute,
+                 llvm::DenseMap<uint64_t, SimVPIDefinitionMemberDeclOp>>
+      definitionMemberOrdinals;
+  llvm::DenseMap<std::pair<Attribute, Attribute>, VPITypeSemanticsAttr>
+      specializedMemberTypes;
+
+  // The definition member instance bindings by scope ID and member.
+  llvm::DenseMap<std::pair<uint64_t, Attribute>,
+                 SimVPIDefinitionMemberInstanceBindingOp>
+      instanceMemberBindings;
+
+  // The target port ID and inverse selector of each reference connection.
+  llvm::DenseSet<std::pair<uint64_t, uint32_t>> memberRelationInverseKeys;
+
+  // The anonymous enum typespecs by source type identity, the class identity
+  // anchors and extends clauses by class, and the class specializations'
+  // symbols.
+  llvm::DenseMap<uint64_t, SimVPITypespecDeclOp> anonymousEnumTypespecs;
+  llvm::DenseMap<Attribute, SimVPIObjectAnchorOp> classVPIIdentities;
+  llvm::DenseMap<Attribute, SimVPIClassExtendsDeclOp> classExtendsByOwner;
+  llvm::SmallDenseSet<Attribute, 8> classSpecializations;
+
+  // The code units and storages of the initializer bindings.
+  llvm::DenseSet<uint64_t> initializerUnits, initializedStorages;
+
+  // General relations describe immutable, non-containment graph edges. Their
+  // exact endpoint kinds are derived from inventory declarations so stale or
+  // hand-authored metadata cannot smuggle a mismatched kind into the image.
+  struct GeneralRelation {
+    uint64_t sourceIdentity;
+    uint64_t targetIdentity;
+    uint32_t sourceTag;
+    uint64_t sourceId;
+    uint32_t selector;
+    uint32_t mode;
+    uint64_t ordinal;
+    uint32_t targetTag;
+    uint64_t targetId;
+    bool sharedDeclarationSlot;
+    SimVPIRelationDeclOp relation;
+  };
+
+  // The general relations, the positions of the design's declarations in its
+  // body, and each net identity's vpiSimNet relation.
+  DenseMap<Operation *, uint64_t> declarationIds;
+  SmallVector<GeneralRelation> generalRelations;
+  llvm::DenseMap<uint64_t, GeneralRelation *> identitySimNets;
+};
+} // namespace
+
+LogicalResult DesignVerifier::run() {
+  if (failed(verifyVPIExpressionInventory(design)))
+    return failure();
+  if (failed(verifyVPIInterfaceDispatch(design)))
+    return failure();
+  if (auto precision = design.getTimePrecisionFsAttr();
+      precision &&
+      (precision.getValue().isNegative() || precision.getValue().isZero()))
+    return design.emitOpError(
+        "time precision must be a positive femtosecond value");
+  llvm::StringMap<SimCodeUnitDeclOp> sourceProcesses;
+  llvm::DenseSet<uint64_t> vpiLocalIds;
+  DenseSet<Attribute> primitiveDefinitionSources;
+  DenseSet<uint64_t> boxTypeIDs;
   for (Operation &op : design.getBody().front()) {
     auto addId = [&](IntegerAttr id, llvm::DenseSet<uint64_t> &ids,
                      StringRef kind) -> LogicalResult {
@@ -4803,9 +4856,6 @@ LogicalResult DesignVerifier::run() {
     }
   }
 
-  llvm::DenseMap<Attribute,
-                 llvm::DenseMap<uint64_t, SimVPIDefinitionMemberDeclOp>>
-      definitionMemberOrdinals;
   SmallVector<Attribute> definitionMemberOrder;
   llvm::DenseMap<Attribute, llvm::DenseSet<StringAttr>> definitionMemberNames;
   for (SimVPIDefinitionMemberDeclOp member : definitionMembers) {
@@ -4869,8 +4919,6 @@ LogicalResult DesignVerifier::run() {
   }
 
   llvm::DenseMap<Attribute, llvm::DenseSet<Attribute>> specializedMembers;
-  llvm::DenseMap<std::pair<Attribute, Attribute>, VPITypeSemanticsAttr>
-      specializedMemberTypes;
   for (SimVPIDefinitionMemberSpecializationOp binding :
        definitionMemberSpecializations) {
     auto &members = specializedMembers[binding.getSpecializationAttr()];
@@ -4913,9 +4961,6 @@ LogicalResult DesignVerifier::run() {
       return scope.emitOpError(
           "VPI definition with members requires a specialization");
   }
-  llvm::DenseMap<std::pair<uint64_t, Attribute>,
-                 SimVPIDefinitionMemberInstanceBindingOp>
-      instanceMemberBindings;
   llvm::DenseSet<std::pair<uint64_t, Attribute>> assignmentTargets;
   for (SimVPIDefinitionMemberInstanceBindingOp binding :
        definitionMemberInstanceBindings) {
@@ -5118,7 +5163,6 @@ LogicalResult DesignVerifier::run() {
   llvm::DenseMap<std::tuple<uint64_t, Attribute, uint32_t, uint32_t>,
                  llvm::DenseSet<uint64_t>>
       memberRelationTargets;
-  llvm::DenseSet<std::pair<uint64_t, uint32_t>> memberRelationInverseKeys;
   auto isStrictDescendantScope = [&](uint64_t candidate, uint64_t ancestor) {
     if (candidate == ancestor)
       return false;
@@ -5361,7 +5405,6 @@ LogicalResult DesignVerifier::run() {
 
   llvm::DenseMap<Attribute, SmallVector<SimVPITypespecDeclOp>>
       interfaceTypespecs;
-  llvm::DenseMap<uint64_t, SimVPITypespecDeclOp> anonymousEnumTypespecs;
   for (SimVPITypespecDeclOp typespec : typespecs) {
     VPITypeSemanticsAttr target = typespec.getTargetType();
     if (typespec.getOrigin() == VPITypespecOrigin::Interface &&
@@ -5396,7 +5439,6 @@ LogicalResult DesignVerifier::run() {
               "modport typespec requires its parent interface typespec");
   }
 
-  llvm::DenseMap<Attribute, SimVPIObjectAnchorOp> classVPIIdentities;
   for (SimVPIObjectAnchorOp anchor : vpiAnchors) {
     VPIObjectBackingAttr backing = anchor.getBackingAttr();
     if (backing && backing.getKind() == VPIObjectBackingKind::Class &&
@@ -5404,7 +5446,6 @@ LogicalResult DesignVerifier::run() {
       classVPIIdentities[backing.getSymbol()] = anchor;
   }
 
-  llvm::DenseMap<Attribute, SimVPIClassExtendsDeclOp> classExtendsByOwner;
   llvm::DenseSet<Attribute> usedLexicalTypes;
   for (auto clause : lexicalExtends) {
     if (!classExtendsByOwner.try_emplace(clause.getOwnerAttr(), clause).second)
@@ -5489,7 +5530,6 @@ LogicalResult DesignVerifier::run() {
       return alias.emitOpError(
           "duplicates a typedef name in its lexical owner");
 
-  llvm::SmallDenseSet<Attribute, 8> classSpecializations;
   llvm::SmallDenseSet<Attribute, 8> builtinClassTypes;
   for (SimVPITypespecDeclOp typespec : typespecs) {
     if (typespec.getOrigin() == VPITypespecOrigin::BuiltinClass &&
@@ -5933,7 +5973,6 @@ LogicalResult DesignVerifier::run() {
           "duplicates a code-unit or source scope binding");
   }
 
-  llvm::DenseSet<uint64_t> initializerUnits, initializedStorages;
   for (SimVPIInitializerBindingOp binding : initializerBindings) {
     auto unit = codeUnits.lookup(binding.getCodeUnitId());
     auto storage = storagesById.lookup(binding.getStorageId());
@@ -6428,22 +6467,6 @@ LogicalResult DesignVerifier::run() {
              << sameName->second->getName();
   }
 
-  // General relations describe immutable, non-containment graph edges. Their
-  // exact endpoint kinds are derived from inventory declarations so stale or
-  // hand-authored metadata cannot smuggle a mismatched kind into the image.
-  struct GeneralRelation {
-    uint64_t sourceIdentity;
-    uint64_t targetIdentity;
-    uint32_t sourceTag;
-    uint64_t sourceId;
-    uint32_t selector;
-    uint32_t mode;
-    uint64_t ordinal;
-    uint32_t targetTag;
-    uint64_t targetId;
-    bool sharedDeclarationSlot;
-    SimVPIRelationDeclOp relation;
-  };
   // Resolve aliases to the same inventory declaration before grouping. Stable
   // block-order IDs avoid pointer ordering and preserve deterministic
   // diagnostics.
@@ -6453,7 +6476,6 @@ LogicalResult DesignVerifier::run() {
         backing && backing.getKind() == VPIObjectBackingKind::Net)
       anchoredNetKinds[backing.getId().getValue().getZExtValue()] =
           anchor.getVpiKind();
-  DenseMap<Operation *, uint64_t> declarationIds;
   for (auto [index, operation] : llvm::enumerate(design.getBody().front()))
     declarationIds[&operation] = index;
   auto canonicalDeclaration = [&](Operation *operation) -> Operation * {
@@ -6483,7 +6505,6 @@ LogicalResult DesignVerifier::run() {
   };
   DenseMap<Attribute, uint64_t> contextualDeclarationIds;
   uint64_t nextContextualDeclarationId = declarationIds.size();
-  SmallVector<GeneralRelation> generalRelations;
   generalRelations.reserve(vpiRelations.size());
   DenseSet<uint64_t> generatedNetDeclarations;
   DenseMap<uint64_t, uint64_t> attributeOwners, attributeParents;
@@ -7190,7 +7211,6 @@ LogicalResult DesignVerifier::run() {
   };
   constexpr uint32_t simNetSelector =
       static_cast<uint32_t>(reflection::VPIRelationKind::SimNetRel);
-  llvm::DenseMap<uint64_t, GeneralRelation *> identitySimNets;
   for (size_t begin = 0; begin != generalRelations.size();) {
     size_t end = begin + 1;
     while (end != generalRelations.size() &&
