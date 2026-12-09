@@ -101,6 +101,8 @@ private:
   sim::ClassHandleType objectType;
   sim::SimRandomConstraintTemplateOp constraintTemplate;
 
+  bool isReceiverChild(size_t index);
+
   // Randomize hooks and the planned random properties.
   struct DomainPattern {
     APInt mask;
@@ -195,6 +197,15 @@ private:
   Value mode;
   Value constraintMode;
 
+  LogicalResult callHook(sim::RandomizeHookAttr hook, Value object);
+  CapturedLValue captureProperty(const Property &property);
+  FailureOr<Value> loadProperty(const Property &property);
+  FailureOr<Value> loadContainerProperty(const Property &property);
+  LogicalResult storeProperty(const Property &property, Value value);
+  LogicalResult parseNestedObjectPath(ArrayAttr pathAttr,
+                                      SmallVectorImpl<ObjectPathElement> &path);
+  static Type containerOwnerType(const ContainerProperty &property);
+
   // Nested random objects: their hooks, and the constraints of null ones.
   struct NestedHookRuntime {
     sim::RandomNestedHooksAttr hooks;
@@ -204,6 +215,11 @@ private:
   };
   SmallVector<NestedHookRuntime> nestedHookRuntimes;
   Value nullNestedConstraintMask;
+
+  Value loadRandomState();
+  void storeRandomState(Value nextState);
+  Value constant64(uint64_t value);
+  Value constantLike(Value exemplar, uint64_t value);
 
   // Constraint modes and runtime element plans.
   unsigned assignmentWidth;
@@ -229,6 +245,19 @@ private:
   SmallVector<std::pair<semantic::SVCallExpressionOp, unsigned>> resizedPlans;
   llvm::SmallDenseSet<unsigned> stagedSizeProperties;
 
+  Value constantAssignment(const APInt &value);
+  Value constantAssignment64(uint64_t value);
+  LogicalResult forEachRuntimeIndex(Value count,
+                                    function_ref<LogicalResult(Value)> visit);
+  LogicalResult forEachRuntimeElement(Value container, Value count,
+                                      function_ref<LogicalResult(Value)> visit);
+  Value readRuntimeElement(Type type, Value container, Value key);
+  void writeRuntimeElement(Value container, Value key, Value element);
+  Value elementFieldReference(Value object, Type elementType,
+                              FlatSymbolRefAttr field);
+  LogicalResult stageElements(semantic::SVCallExpressionOp plan,
+                              Value solvedSize);
+
   // Random streams and property domains.
   Value zeroAssignment;
   Value currentAssignment;
@@ -244,6 +273,24 @@ private:
   llvm::DenseMap<unsigned, unsigned> realPropertyOffsets;
   bool hasArrayElementModes;
   SmallVector<uint32_t> propertyOffsets;
+
+  Value next32(Value &streamState);
+  Value next64(Value &streamState);
+  Value nextAssignment(Value &streamState);
+  static unsigned countBits(uint64_t bits);
+  uint64_t propertyDomainMask(const Property &property);
+  uint64_t propertyDomainCardinality(const Property &property);
+  static uint64_t expandConstantBits(uint64_t index, uint64_t outputMask);
+  uint64_t materializeConstantPropertyDomainIndex(const Property &property,
+                                                  uint64_t index);
+  Value expandStaticBits(Value index, uint64_t outputMask);
+  Value materializePropertyDomainIndex(const Property &property, Value index);
+  FailureOr<Value> toRandomScalar(Value value, Location valueLocation);
+  BlockArgument forEachLeadingElement(
+      const Property &property, Value container, Value initial,
+      function_ref<Value(Value ordinal, Value carried)> visit);
+  void storeContainerElements(const Property &property, Value container,
+                              Value elements);
 
   // randc plans, alias equalities, solve-before edges and priorities.
   struct CyclicField {
@@ -309,6 +356,8 @@ private:
   bool modeDependentSolveCycle = false;
   bool hasNativeFunctionStages = false;
   Block *nativeCaptureEntry = nullptr;
+
+  bool hasConditionalPaths(const SolveBeforeEdge &edge);
 
   // Native candidates, program instructions, dependencies and templates.
   Block *nativeDispatch = nullptr;
@@ -412,6 +461,35 @@ private:
   uint64_t programTemporaryCount = 0;
   llvm::DenseMap<Value, uint32_t> emittedTemplateValues;
 
+  FailureOr<SmallVector<Value>>
+  materializeCandidates(Value assignment, bool preserveSymbols = false);
+  void instruction(uint8_t opcode, unsigned width, bool isSigned = false,
+                   uint32_t operand = 0, uint64_t immediate = 0);
+  void literalInstruction(unsigned width, bool isSigned, const APInt &value);
+  FailureOr<unsigned> expressionWidth(Operation *expression);
+  ExpressionDependencies dependenciesForExpression(Operation *expression);
+  bool dependsOnCandidate(Operation *expression);
+  bool hasExpressionWeight(size_t capture);
+  void emitLiteral(bool value);
+  FailureOr<Value> sliceTemplateValue(Value value, uint64_t low, uint64_t width,
+                                      Location captureLocation);
+  FailureOr<uint32_t> appendTemplateCapture(Value value, uint64_t low,
+                                            uint64_t width,
+                                            Location captureLocation);
+  FailureOr<sim::RandomValueReferenceAttr>
+  lookupTemplateReference(sim::SimRandomConstraintValueOp valueOp);
+  FailureOr<std::optional<uint32_t>>
+  templateVariableOffset(sim::RandomValueReferenceAttr reference,
+                         Location referenceLocation);
+  FailureOr<Value>
+  materializeTemplateReference(sim::SimRandomConstraintValueOp valueOp,
+                               sim::RandomValueReferenceAttr reference);
+  FailureOr<bool> templateDependsOnVariable(Value value);
+  FailureOr<Value> materializeTemplateValue(Value value);
+  LogicalResult emitTemplateReference(sim::SimRandomConstraintValueOp valueOp);
+  LogicalResult emitTemplateNode(Value value);
+  LogicalResult emitTemplateValue(Value value);
+
   // The arithmetic graph and program emission.
   SmallVector<uint64_t> arithmeticPropertyWidths;
   std::optional<RandomArithmetic> arithmetic;
@@ -429,6 +507,22 @@ private:
   };
   llvm::DenseMap<Operation *, uint32_t> emittedArithmeticValues;
   Operation *priorityHardTarget = nullptr;
+
+  FailureOr<std::optional<unsigned>> arithmeticBinding(Operation *expression);
+  Operation *arithmeticValidity(Operation *expression);
+  FailureOr<SafeConstraintValue> safeConstraintValue(Operation *expression);
+  FailureOr<Value> constraintCreationValid(Operation *constraint);
+  LogicalResult emitProgramExpression(Operation *expression);
+  LogicalResult emitProgramNode(Operation *expression);
+  LogicalResult emitOrderedEndpoint(Operation *endpoint,
+                                    const DistIntervalExpression &interval);
+  APInt domainBound(const DistIntervalExpression &interval, bool upper);
+  LogicalResult emitClippedBound(const DistIntervalExpression &interval,
+                                 bool upper);
+  LogicalResult emitBoundValue(uint32_t capture);
+  LogicalResult emitWeightValue(uint32_t capture, Value value);
+  LogicalResult emitProgramConstraint(Operation *constraint,
+                                      Operation *softTarget);
 
   // The program bindings run() restores.
   Value programSavedThis;
@@ -488,6 +582,25 @@ private:
   llvm::DenseMap<Operation *, Value> argumentInputMasks;
   uint64_t remainingStorageMaskOperations;
 
+  APInt sourceReferences(Operation *source);
+  APInt sourceFunctionArguments(Operation *source);
+  APInt priorityInputs(Operation *source);
+  APInt priorityArguments(Operation *source);
+  Value guardConstant(bool value);
+  Value guardNot(Value value);
+  Value guardAnd(Value lhs, Value rhs);
+  Value guardOr(Value lhs, Value rhs);
+  Value unionGuardInputs(Value lhs, Value rhs);
+  Value selectGuardInputs(Value condition, Value inputs);
+  FailureOr<Value> stateGuard(const SafeConstraintValue &value, bool positive);
+  FailureOr<size_t> guardEntryPrefix(Operation *source);
+  FailureOr<size_t> guardChildPrefix(Operation *source);
+  FailureOr<Value> nativeGuardPrefixValue(size_t index);
+  FailureOr<Value> nativeGuardValue(Operation *source);
+  bool selectedStorage(Operation *source);
+  FailureOr<Value> selectedStorageInputs(Operation *source);
+  FailureOr<Value> liveArgumentInputs(Operation *source);
+
   // Priority contexts, soft constraints and dist weights.
   struct CreationCheck {
     Value valid;
@@ -536,6 +649,8 @@ private:
     APInt mask;
     SmallVector<APInt> assignments;
   };
+
+  unsigned buildSolveBeforeTable(ArrayRef<APInt> rows, unsigned layer);
 
   // Proposal tables, domains and definitions.
   SmallVector<ProposalAssignmentTable> proposalAssignmentTables;
@@ -592,6 +707,13 @@ private:
   bool weightedRequiresRuntime;
   bool solveBeforeRequiresRuntime;
 
+  uint32_t canonicalProposalField(uint32_t offset, unsigned width);
+  static bool isDefinitionUnary(uint8_t opcode);
+  static bool isDefinitionBinary(uint8_t opcode);
+  Value selectAssignmentTable(ArrayRef<APInt> assignments, Value index);
+  FailureOr<Value> materializeProposal(Value rawAssignment,
+                                       ArrayRef<Value> sampledDomainIndices);
+
   // The sampler.
   // talos-sim-compile-random-plans appends the compiled sampling plan to
   // this residual program. All cyclic stages specialize the same relation;
@@ -636,7 +758,6851 @@ private:
     Value hard;
     Value preferred;
   };
+
+  StringAttr getSamplerProgram();
+  Value sampleBoundedIndex(uint64_t cardinality, Value draw,
+                           Value &streamState);
+  Value sampleDynamicBoundedIndex(Value cardinality, Value draw,
+                                  Value &streamState);
+  SmallVector<Value> sampleProposalDomainIndices(Value &streamState);
+
+  // The constraint check.
+  FailureOr<ConstraintCheck> materializeConstraintCheck(Value assignment);
 };
+
+bool RandomizeLowering::isReceiverChild(size_t index) {
+  return !scopeRandomize && index == receiverIndex;
+}
+
+// Calls a pre_randomize() or post_randomize() method of `object`.
+LogicalResult RandomizeLowering::callHook(sim::RandomizeHookAttr hook,
+                                          Value object) {
+  if (!hook)
+    return success();
+  Type ownerType =
+      sim::ClassHandleType::get(function.getContext(), hook.getOwner());
+  Value hookReceiver = object;
+  if (hookReceiver.getType() != ownerType)
+    hookReceiver =
+        sim::SimClassCastOp::create(builder, location, ownerType, hookReceiver);
+  llvm::StringSet<> readCaptures;
+  if (ArrayAttr reads = hook.getReads())
+    for (auto read : reads.getAsRange<StringAttr>())
+      readCaptures.insert(read.getValue());
+  for (const auto &read : readCaptures) {
+    Value capture = values.lookup(read.getKey());
+    if (!capture)
+      capture = lvalues.lookup(read.getKey());
+    if (capture)
+      unit.recordSensitivity(capture);
+  }
+  SmallVector<Value> arguments;
+  if (ArrayAttr captures = hook.getCaptures())
+    for (auto path : captures.getAsRange<StringAttr>()) {
+      Value capture = values.lookup(path.getValue());
+      if (!capture) {
+        emitError(location)
+            << "randomization hook capture has no local binding: "
+            << path.getValue();
+        return failure();
+      }
+      arguments.push_back(capture);
+    }
+  sim::SimClassDirectCallOp::create(builder, location, TypeRange{},
+                                    hook.getCallee(), hookReceiver, arguments);
+  return unit.emitTerminationPoll(location);
+}
+
+RandomizeLowering::CapturedLValue
+RandomizeLowering::captureProperty(const Property &property) {
+  CapturedLValue destination;
+  destination.semanticNode = op;
+  destination.type =
+      property.storagePath ? property.storageType : property.type;
+  destination.reference = property.reference;
+  if (property.storagePath)
+    for (int64_t ordinal : property.storagePath.asArrayRef()) {
+      CapturedLValue member;
+      member.kind = CapturedLValue::Kind::AggregateElement;
+      member.semanticNode = op;
+      member.type = sim::getAggregateElementType(destination.type, ordinal);
+      member.ordinal = ordinal;
+      member.children.push_back(std::move(destination));
+      destination = std::move(member);
+    }
+  return destination;
+}
+
+FailureOr<Value> RandomizeLowering::loadProperty(const Property &property) {
+  return unit.loadCapturedLValue(captureProperty(property), location);
+}
+
+FailureOr<Value>
+RandomizeLowering::loadContainerProperty(const Property &property) {
+  return property.storagePath
+             ? loadProperty(property)
+             : unit.loadReference(property.reference, location);
+}
+
+LogicalResult RandomizeLowering::storeProperty(const Property &property,
+                                               Value value) {
+  auto destination = captureProperty(property);
+  return unit.writeCapturedLValue(destination, value, property.isSigned, false,
+                                  location);
+}
+
+LogicalResult RandomizeLowering::parseNestedObjectPath(
+    ArrayAttr pathAttr, SmallVectorImpl<ObjectPathElement> &path) {
+  if (!pathAttr)
+    return success();
+  for (auto step : pathAttr.getAsRange<sim::RandomObjectStepAttr>()) {
+    sim::ClassHandleType concreteType = step.getConcrete();
+    std::optional<uint32_t> modeIndex = step.getModeIndex();
+    if (!concreteType || !modeIndex) {
+      emitError(location) << "nested random-object path is malformed";
+      return failure();
+    }
+    auto declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+        function, concreteType.getClassName());
+    while (declaration &&
+           !sim::has<sim::metadata::RandomModeField>(declaration)) {
+      if (!declaration.getBaseAttr())
+        break;
+      declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+          function, declaration.getBaseAttr());
+    }
+    auto modeField = declaration
+                         ? sim::get<sim::metadata::RandomModeField>(declaration)
+                         : FlatSymbolRefAttr{};
+    if (!modeField) {
+      emitError(location) << "nested random-object path has no rand_mode field";
+      return failure();
+    }
+    path.push_back({step.getField(), concreteType, step.getStorage(),
+                    *modeIndex, modeField});
+  }
+  return success();
+}
+
+Type RandomizeLowering::containerOwnerType(const ContainerProperty &property) {
+  return property.nestedObjectPath.empty()
+             ? property.nestedObjectType
+             : property.nestedObjectPath.back().concreteType;
+}
+
+Value RandomizeLowering::loadRandomState() {
+  if (scopeRandomize && !elementBindings)
+    return sim::SimRandomStateOp::create(builder, location, randomContext)
+        .getState();
+  return sim::SimManagedLoadOp::create(builder, location, i64, stateReference);
+}
+
+void RandomizeLowering::storeRandomState(Value nextState) {
+  if (scopeRandomize && !elementBindings) {
+    sim::SimRandomSetStateOp::create(builder, location, randomContext,
+                                     nextState, increment);
+    return;
+  }
+  sim::SimManagedStoreOp::create(builder, location, nextState, stateReference);
+}
+
+Value RandomizeLowering::constant64(uint64_t value) {
+  return arith::ConstantOp::create(
+      builder, location, i64, builder.getIntegerAttr(i64, APInt(64, value)));
+}
+
+Value RandomizeLowering::constantLike(Value exemplar, uint64_t value) {
+  auto type = cast<IntegerType>(exemplar.getType());
+  return arith::ConstantOp::create(
+      builder, location, type,
+      builder.getIntegerAttr(type, APInt(type.getWidth(), value)));
+}
+
+Value RandomizeLowering::constantAssignment(const APInt &value) {
+  APInt resized = value.zextOrTrunc(assignmentWidth);
+  return arith::ConstantOp::create(
+      builder, location, assignmentType,
+      builder.getIntegerAttr(assignmentType, resized));
+}
+
+Value RandomizeLowering::constantAssignment64(uint64_t value) {
+  return constantAssignment(APInt(64, value));
+}
+
+// These loops run a single, statically compiled element plan over the live
+// indices. A separate unpublished container holds every selected element
+// until the ordinary class constraints have also succeeded.
+LogicalResult RandomizeLowering::forEachRuntimeIndex(
+    Value count, function_ref<LogicalResult(Value)> visit) {
+  Block *header = unit.addBlock();
+  Block *body = unit.addBlock();
+  Block *exit = unit.addBlock();
+  Value index = header->addArgument(i64, location);
+  cf::BranchOp::create(builder, location, header, ValueRange{constant64(0)});
+  unit.setCurrent(header);
+  Value more = arith::CmpIOp::create(builder, location,
+                                     arith::CmpIPredicate::ult, index, count);
+  cf::CondBranchOp::create(builder, location, more, body, ValueRange{}, exit,
+                           ValueRange{});
+  unit.setCurrent(body);
+  if (failed(visit(index)))
+    return failure();
+  Value next = arith::AddIOp::create(builder, location, index, constant64(1));
+  cf::BranchOp::create(builder, location, header, ValueRange{next});
+  unit.setCurrent(exit);
+  return success();
+}
+
+LogicalResult RandomizeLowering::forEachRuntimeElement(
+    Value container, Value count, function_ref<LogicalResult(Value)> visit) {
+  auto associative = dyn_cast<sim::AssocArrayType>(container.getType());
+  if (!associative)
+    return forEachRuntimeIndex(count, visit);
+  // Associative arrays keep the exact keys installed before the solve
+  // (18.4, lrm-2023.txt:34426). Neither traversal inserts missing entries.
+  Type keyType = associative.getKeyType();
+  Value noKey = createDefaultValue(builder, location, keyType);
+  if (!noKey)
+    return failure();
+  auto first = unit.traverseAssoc(container, noKey, /*direction=*/1,
+                                  /*endpoint=*/true, location);
+  if (failed(first))
+    return failure();
+  Block *header = unit.addBlock();
+  Block *body = unit.addBlock();
+  Block *exit = unit.addBlock();
+  Value key = header->addArgument(keyType, location);
+  Value exists = header->addArgument(builder.getI1Type(), location);
+  cf::BranchOp::create(builder, location, header,
+                       ValueRange{first->first, first->second});
+  unit.setCurrent(header);
+  cf::CondBranchOp::create(builder, location, exists, body, ValueRange{}, exit,
+                           ValueRange{});
+  unit.setCurrent(body);
+  if (failed(visit(key)))
+    return failure();
+  auto next = unit.traverseAssoc(container, key, /*direction=*/1,
+                                 /*endpoint=*/false, location);
+  if (failed(next))
+    return failure();
+  cf::BranchOp::create(builder, location, header,
+                       ValueRange{next->first, next->second});
+  unit.setCurrent(exit);
+  return success();
+}
+
+Value RandomizeLowering::readRuntimeElement(Type type, Value container,
+                                            Value key) {
+  if (isa<sim::AssocArrayType>(container.getType()))
+    return sim::SimAssocReadOp::create(builder, location, type, container, key);
+  return sim::SimContainerReadOp::create(builder, location, type, container,
+                                         key);
+}
+
+void RandomizeLowering::writeRuntimeElement(Value container, Value key,
+                                            Value element) {
+  if (isa<sim::AssocArrayType>(container.getType()))
+    sim::SimAssocWriteOp::create(builder, location, container, key, element);
+  else
+    sim::SimContainerWriteOp::create(builder, location, container, key,
+                                     element);
+}
+
+Value RandomizeLowering::elementFieldReference(Value object, Type elementType,
+                                               FlatSymbolRefAttr field) {
+  auto type = cast<sim::ClassHandleType>(object.getType());
+  Type reference = sim::ManagedRefType::get(function.getContext(), elementType,
+                                            type.getClassName());
+  return sim::SimClassFieldRefOp::create(builder, location, reference, object,
+                                         field);
+}
+
+LogicalResult
+RandomizeLowering::stageElements(semantic::SVCallExpressionOp plan,
+                                 Value solvedSize) {
+  auto target = sim::get<sim::metadata::RandomElementPlanContainer>(plan);
+  auto classElement = sim::get<sim::metadata::RandomClassElementPlan>(plan);
+  auto dimensions = sim::get<sim::metadata::RandomElementPlanDimensions>(plan);
+  if ((!target && !classElement) || !dimensions || !stateReference)
+    return emitError(location) << "invalid runtime-sized element plan";
+  Type containerType =
+      classElement ? classElement.getContainerType() : target.getType();
+  Type handleType =
+      TypeSwitch<Type, Type>(containerType)
+          .Case<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
+              [](auto array) { return array.getElementType(); });
+  Type elementType = classElement ? classElement.getElementFieldType()
+                                  : target.getElementType();
+  auto containerField =
+      classElement ? classElement.getContainerField() : target.getField();
+  unsigned modeIndex = classElement ? classElement.getContainerModeIndex()
+                                    : target.getModeIndex();
+  FlatSymbolRefAttr elementModeField;
+  if (classElement) {
+    auto handle = cast<sim::ClassHandleType>(handleType);
+    auto declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+        function, handle.getClassName());
+    while (declaration &&
+           !sim::has<sim::metadata::RandomModeField>(declaration) &&
+           declaration.getBaseAttr())
+      declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+          function, declaration.getBaseAttr());
+    if (declaration)
+      elementModeField = sim::get<sim::metadata::RandomModeField>(declaration);
+    if (!elementModeField)
+      return emitError(location) << "class element has no rand_mode field";
+  }
+  Type fieldRef = sim::ManagedRefType::get(function.getContext(), containerType,
+                                           objectType.getClassName());
+  Value reference = sim::SimClassFieldRefOp::create(builder, location, fieldRef,
+                                                    receiver, containerField);
+  Value original = sim::SimManagedLoadOp::create(builder, location,
+                                                 containerType, reference);
+  Value previousSize =
+      sim::SimContainerSizeOp::create(builder, location, i64, original);
+  Value count = solvedSize ? solvedSize : previousSize;
+  Value staged, resized;
+  if (solvedSize) {
+    if (classElement ||
+        !isa<sim::DynamicArrayType, sim::QueueType>(containerType))
+      return emitError(location)
+             << "size stage requires a sequential integral container";
+    auto source = unit.ensureSequentialContainer(original, location);
+    if (failed(source))
+      return failure();
+    staged = sim::SimContainerCreateLikeOp::create(
+        builder, location, containerType, *source, *source, count);
+    resized = arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
+                                    count, previousSize);
+  } else if (classElement) {
+    Type inventory = sim::AssocArrayType::get(function.getContext(), i64,
+                                              elementType, false, false);
+    Value empty = createDefaultValue(builder, location, inventory);
+    if (!empty)
+      return failure();
+    auto allocated = unit.ensureAssocArray(empty, location);
+    if (failed(allocated))
+      return failure();
+    staged = *allocated;
+  } else {
+    staged = unit.cloneSequentialValue(original, location);
+  }
+  Value disabled = arith::AndIOp::create(builder, location, mode,
+                                         constant64(uint64_t{1} << modeIndex));
+  if (checkerOnly)
+    disabled = constant64(1);
+  else if (sim::has<sim::metadata::RandomizeExplicitProperties>(op))
+    disabled = constant64(0);
+  Value enabled = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::eq, disabled, constant64(0));
+  Value enabledMode = constant64(0);
+  Value disabledMode = constant64(1);
+  Value rowMode = arith::SelectOp::create(builder, location, enabled,
+                                          enabledMode, disabledMode);
+  Type refType = sim::RefType::get(function.getContext(), elementType);
+  Value initial = createDefaultValue(builder, location, elementType);
+  if (!initial)
+    return failure();
+  Value destination =
+      sim::SimRefAllocOp::create(builder, location, refType, initial);
+
+  Value source = solvedSize ? staged : original;
+  if (failed(forEachRuntimeElement(
+          source, count, [&](Value index) -> LogicalResult {
+            Value key = index;
+            Value elementMode = rowMode;
+            Value old;
+            Value existed;
+            Block *next = classElement ? unit.addBlock() : nullptr;
+            if (classElement) {
+              Value object = readRuntimeElement(handleType, original, index);
+              Value null = sim::SimManagedIsNullOp::create(
+                  builder, location, builder.getI1Type(), object);
+              Block *present = unit.addBlock();
+              cf::CondBranchOp::create(
+                  builder, location, null,
+                  classElement.getHasDefinition() ? elementFailure : next,
+                  ValueRange{}, present, ValueRange{});
+              unit.setCurrent(present);
+              key = sim::SimClassIdOp::create(builder, location, object);
+              existed = sim::SimAssocExistsOp::create(
+                  builder, location, builder.getI1Type(), staged, key);
+              if (!classElement.getHasDefinition()) {
+                Block *first = unit.addBlock();
+                cf::CondBranchOp::create(builder, location, existed, next,
+                                         ValueRange{}, first, ValueRange{});
+                unit.setCurrent(first);
+              }
+              Value slot = elementFieldReference(
+                  object, elementType, classElement.getElementField());
+              old = sim::SimManagedLoadOp::create(builder, location,
+                                                  elementType, slot);
+              Value childModeRef =
+                  elementFieldReference(object, i64, elementModeField);
+              Value childMode = sim::SimManagedLoadOp::create(
+                  builder, location, i64, childModeRef);
+              Value childDisabled = arith::AndIOp::create(
+                  builder, location, childMode,
+                  constant64(uint64_t{1}
+                             << classElement.getElementModeIndex()));
+              Value childEnabled = arith::CmpIOp::create(
+                  builder, location, arith::CmpIPredicate::eq, childDisabled,
+                  constant64(0));
+              elementMode = arith::SelectOp::create(
+                  builder, location, childEnabled, rowMode, constant64(1));
+            } else {
+              old = readRuntimeElement(elementType, source, index);
+            }
+            RandomElementBindings bindings{destination, stateReference,
+                                           increment, elementMode,
+                                           relevantConstraintMode};
+            sim::SimRefStoreOp::create(builder, location, old, destination);
+            SmallVector<std::pair<StringRef, Value>> saved;
+            llvm::scope_exit restore([&] {
+              for (auto [path, binding] : llvm::reverse(saved)) {
+                if (binding)
+                  values[path] = binding;
+                else
+                  values.erase(path);
+              }
+            });
+            for (auto dimension : dimensions.getAsRange<DictionaryAttr>()) {
+              auto path =
+                  dimension.getAs<StringAttr>(foreach_metadata::iteratorPath);
+              auto type =
+                  dimension.getAs<TypeAttr>(foreach_metadata::iteratorType);
+              if (!path || !type)
+                return emitError(location)
+                       << "element plan has invalid iterator metadata";
+              FailureOr<Type> normalized =
+                  normalizeSemanticType(type.getValue(), location, function);
+              if (failed(normalized))
+                return failure();
+              FailureOr<Value> key =
+                  unit.convert(index, *normalized, true, location, true);
+              if (failed(key))
+                return failure();
+              saved.push_back(
+                  {path.getValue(), values.lookup(path.getValue())});
+              values[path.getValue()] = *key;
+            }
+            Value savedThis = thisObject;
+            auto restoreReceiver =
+                llvm::scope_exit([&] { thisObject = savedThis; });
+            thisObject = receiver;
+            FailureOr<Value> result = unit.lowerRandomize(plan, {}, &bindings);
+            FailureOr<Value> valid = succeeded(result)
+                                         ? unit.truthValue(*result, location)
+                                         : FailureOr<Value>(failure());
+            if (failed(valid))
+              return failure();
+            Block *stage = unit.addBlock();
+            cf::CondBranchOp::create(builder, location, *valid, stage,
+                                     ValueRange{}, elementFailure,
+                                     ValueRange{});
+            unit.setCurrent(stage);
+            Value selected = sim::SimRefLoadOp::create(
+                builder, location, elementType, destination);
+            if (classElement) {
+              // Every constrained row has at most one legal value. All
+              // occurrences of one object identity must agree on it.
+              Block *store = unit.addBlock();
+              if (classElement.getHasDefinition()) {
+                Block *compare = unit.addBlock();
+                cf::CondBranchOp::create(builder, location, existed, compare,
+                                         ValueRange{}, store, ValueRange{});
+                unit.setCurrent(compare);
+                Value previous = readRuntimeElement(elementType, staged, key);
+                auto matches = unit.conditionalEqual(
+                    previous, selected, elementType, location, true);
+                if (failed(matches))
+                  return failure();
+                cf::CondBranchOp::create(builder, location, *matches, next,
+                                         ValueRange{}, elementFailure,
+                                         ValueRange{});
+              } else {
+                cf::BranchOp::create(builder, location, store);
+              }
+              unit.setCurrent(store);
+              writeRuntimeElement(staged, key, selected);
+              cf::BranchOp::create(builder, location, next);
+              unit.setCurrent(next);
+            } else {
+              writeRuntimeElement(staged, key, selected);
+            }
+            return success();
+          })))
+    return failure();
+  elementWritebacks.push_back(
+      {original, staged, count, enabled, classElement, reference, resized});
+  return success();
+}
+
+Value RandomizeLowering::next32(Value &streamState) {
+  Value old = streamState;
+  streamState = arith::AddIOp::create(
+      builder, location,
+      arith::MulIOp::create(builder, location, old,
+                            constant64(UINT64_C(6364136223846793005))),
+      increment);
+  Value xored = arith::XOrIOp::create(
+      builder, location,
+      arith::ShRUIOp::create(builder, location, old, constant64(18)), old);
+  Value shifted =
+      arith::ShRUIOp::create(builder, location, xored, constant64(27));
+  Type i32 = builder.getI32Type();
+  Value bits = arith::TruncIOp::create(builder, location, i32, shifted);
+  Value rotation = arith::TruncIOp::create(
+      builder, location, i32,
+      arith::ShRUIOp::create(builder, location, old, constant64(59)));
+  Value zero32 = arith::ConstantOp::create(builder, location, i32,
+                                           builder.getI32IntegerAttr(0));
+  Value thirtyOne = arith::ConstantOp::create(builder, location, i32,
+                                              builder.getI32IntegerAttr(31));
+  Value leftAmount = arith::AndIOp::create(
+      builder, location,
+      arith::SubIOp::create(builder, location, zero32, rotation), thirtyOne);
+  return arith::OrIOp::create(
+      builder, location,
+      arith::ShRUIOp::create(builder, location, bits, rotation),
+      arith::ShLIOp::create(builder, location, bits, leftAmount));
+}
+
+Value RandomizeLowering::next64(Value &streamState) {
+  Value high = next32(streamState);
+  Value low = next32(streamState);
+  return arith::OrIOp::create(
+      builder, location,
+      arith::ShLIOp::create(
+          builder, location,
+          arith::ExtUIOp::create(builder, location, i64, high), constant64(32)),
+      arith::ExtUIOp::create(builder, location, i64, low));
+}
+
+Value RandomizeLowering::nextAssignment(Value &streamState) {
+  if (totalWidth <= 64)
+    return next64(streamState);
+  Value result = constantAssignment64(0);
+  uint64_t propertyOffset = 0;
+  for (const Property &property : planned) {
+    for (uint64_t fieldOffset = 0; fieldOffset < property.width;) {
+      unsigned chunkWidth = static_cast<unsigned>(
+          std::min<uint64_t>(64, property.width - fieldOffset));
+      Value chunk = next64(streamState);
+      if (chunkWidth != 64)
+        chunk = arith::AndIOp::create(
+            builder, location, chunk,
+            constant64(APInt::getLowBitsSet(64, chunkWidth).getZExtValue()));
+      chunk = arith::ExtUIOp::create(builder, location, assignmentType, chunk);
+      uint64_t offset = propertyOffset + fieldOffset;
+      if (offset != 0)
+        chunk = arith::ShLIOp::create(builder, location, chunk,
+                                      constantAssignment64(offset));
+      result = arith::OrIOp::create(builder, location, result, chunk);
+      fieldOffset += chunkWidth;
+    }
+    propertyOffset += property.width;
+  }
+  return arith::AndIOp::create(builder, location, result, mask);
+}
+
+unsigned RandomizeLowering::countBits(uint64_t bits) {
+  unsigned count = 0;
+  for (; bits != 0; bits &= bits - 1)
+    ++count;
+  return count;
+}
+
+uint64_t RandomizeLowering::propertyDomainMask(const Property &property) {
+  assert(property.width <= 64);
+  uint64_t result = 0;
+  for (const PropertyDomain &domain : property.domains) {
+    uint64_t mask =
+        domain.width == 64 ? UINT64_MAX : (uint64_t{1} << domain.width) - 1;
+    result |= mask << domain.offset;
+  }
+  return result;
+}
+
+uint64_t
+RandomizeLowering::propertyDomainCardinality(const Property &property) {
+  unsigned ordinaryBits = property.width;
+  for (const PropertyDomain &domain : property.domains)
+    ordinaryBits -= domain.width;
+  if (ordinaryBits >= 64)
+    return uint64_t{0};
+  uint64_t cardinality = uint64_t{1} << ordinaryBits;
+  for (const PropertyDomain &domain : property.domains) {
+    if (domain.cardinality == 0 ||
+        cardinality > UINT64_MAX / domain.cardinality)
+      return uint64_t{0};
+    cardinality *= domain.cardinality;
+  }
+  return cardinality;
+}
+
+uint64_t RandomizeLowering::expandConstantBits(uint64_t index,
+                                               uint64_t outputMask) {
+  uint64_t result = 0;
+  unsigned inputBit = 0;
+  for (unsigned outputBit = 0; outputBit != 64; ++outputBit) {
+    uint64_t output = uint64_t{1} << outputBit;
+    if ((outputMask & output) == 0)
+      continue;
+    if ((index & (uint64_t{1} << inputBit)) != 0)
+      result |= output;
+    ++inputBit;
+  }
+  return result;
+}
+
+uint64_t RandomizeLowering::materializeConstantPropertyDomainIndex(
+    const Property &property, uint64_t index) {
+  uint64_t valueMask =
+      property.width == 64 ? UINT64_MAX : (uint64_t{1} << property.width) - 1;
+  uint64_t ordinaryMask = valueMask & ~propertyDomainMask(property);
+  unsigned ordinaryBits = countBits(ordinaryMask);
+  uint64_t field = expandConstantBits(index, ordinaryMask);
+  uint64_t remaining = ordinaryBits == 0 ? index : index >> ordinaryBits;
+  for (const PropertyDomain &domain : property.domains) {
+    uint64_t groupIndex = remaining % domain.cardinality;
+    remaining /= domain.cardinality;
+    uint64_t base = 0;
+    for (const DomainPattern &pattern : domain.patterns) {
+      if (groupIndex - base < pattern.cardinality) {
+        uint64_t selected = pattern.value.getZExtValue() |
+                            expandConstantBits(groupIndex - base,
+                                               pattern.freeMask.getZExtValue());
+        field |= selected << domain.offset;
+        break;
+      }
+      base += pattern.cardinality;
+    }
+  }
+  return field;
+}
+
+Value RandomizeLowering::expandStaticBits(Value index, uint64_t outputMask) {
+  Value result = constant64(0);
+  unsigned inputBit = 0;
+  for (unsigned outputBit = 0; outputBit != 64; ++outputBit) {
+    if ((outputMask & (uint64_t{1} << outputBit)) == 0)
+      continue;
+    Value bit = arith::AndIOp::create(
+        builder, location,
+        arith::ShRUIOp::create(builder, location, index, constant64(inputBit)),
+        constant64(1));
+    if (outputBit != 0)
+      bit =
+          arith::ShLIOp::create(builder, location, bit, constant64(outputBit));
+    result = arith::OrIOp::create(builder, location, result, bit);
+    ++inputBit;
+  }
+  return result;
+}
+
+Value RandomizeLowering::materializePropertyDomainIndex(
+    const Property &property, Value index) {
+  if (property.width > 64) {
+    Type fieldType = builder.getIntegerType(property.width);
+    auto resize = [&](Value bits, Type type) -> Value {
+      if (bits.getType() == type)
+        return bits;
+      return arith::ExtUIOp::create(builder, location, type, bits);
+    };
+    auto expand = [&](Value ordinal, const APInt &outputMask,
+                      Type type) -> Value {
+      Value result = arith::ConstantOp::create(builder, location, type,
+                                               builder.getIntegerAttr(type, 0));
+      unsigned inputBit = 0;
+      for (unsigned outputBit = 0; outputBit != outputMask.getBitWidth();
+           ++outputBit) {
+        if (!outputMask[outputBit])
+          continue;
+        Value bit = arith::AndIOp::create(
+            builder, location,
+            arith::ShRUIOp::create(builder, location, ordinal,
+                                   constant64(inputBit++)),
+            constant64(1));
+        bit = resize(bit, type);
+        if (outputBit)
+          bit = arith::ShLIOp::create(builder, location, bit,
+                                      resize(constant64(outputBit), type));
+        result = arith::OrIOp::create(builder, location, result, bit);
+      }
+      return result;
+    };
+    // Clear disjoint group ranges in one mask. Group literals retain their
+    // natural width and are extended in SSA, avoiding a parent-width APInt
+    // for every leaf of a wide aggregate.
+    APInt ordinaryMask = APInt::getAllOnes(property.width);
+    for (const PropertyDomain &domain : property.domains)
+      ordinaryMask.clearBits(domain.offset, domain.offset + domain.width);
+    Value field = expand(index, ordinaryMask, fieldType);
+    unsigned ordinaryBits = ordinaryMask.popcount();
+    Value remaining = index;
+    if (ordinaryBits)
+      remaining = arith::ShRUIOp::create(builder, location, remaining,
+                                         constant64(ordinaryBits));
+    for (const PropertyDomain &domain : property.domains) {
+      Value groupIndex = arith::RemUIOp::create(builder, location, remaining,
+                                                constant64(domain.cardinality));
+      remaining = arith::DivUIOp::create(builder, location, remaining,
+                                         constant64(domain.cardinality));
+      Type groupType = builder.getIntegerType(std::max(64u, domain.width));
+      Value selected;
+      uint64_t base = 0;
+      for (const DomainPattern &pattern : domain.patterns) {
+        Value ordinal = arith::SubIOp::create(builder, location, groupIndex,
+                                              constant64(base));
+        Value candidate = arith::OrIOp::create(
+            builder, location,
+            arith::ConstantOp::create(
+                builder, location, groupType,
+                builder.getIntegerAttr(
+                    groupType,
+                    pattern.value.zextOrTrunc(std::max(64u, domain.width)))),
+            expand(ordinal, pattern.freeMask, groupType));
+        if (!selected)
+          selected = candidate;
+        else {
+          Value use = arith::CmpIOp::create(builder, location,
+                                            arith::CmpIPredicate::uge,
+                                            groupIndex, constant64(base));
+          selected = arith::SelectOp::create(builder, location, use, candidate,
+                                             selected);
+        }
+        base += pattern.cardinality;
+      }
+      selected = resize(selected, fieldType);
+      if (domain.offset)
+        selected =
+            arith::ShLIOp::create(builder, location, selected,
+                                  resize(constant64(domain.offset), fieldType));
+      field = arith::OrIOp::create(builder, location, field, selected);
+    }
+    return field;
+  }
+  uint64_t valueMask =
+      property.width == 64 ? UINT64_MAX : (uint64_t{1} << property.width) - 1;
+  uint64_t ordinaryMask = valueMask & ~propertyDomainMask(property);
+  unsigned ordinaryBits = countBits(ordinaryMask);
+  Value field = expandStaticBits(index, ordinaryMask);
+  Value remaining = index;
+  if (ordinaryBits != 0)
+    remaining = arith::ShRUIOp::create(builder, location, remaining,
+                                       constant64(ordinaryBits));
+  for (const PropertyDomain &domain : property.domains) {
+    Value groupIndex = arith::RemUIOp::create(builder, location, remaining,
+                                              constant64(domain.cardinality));
+    remaining = arith::DivUIOp::create(builder, location, remaining,
+                                       constant64(domain.cardinality));
+    uint64_t lastBase = 0;
+    for (const DomainPattern &pattern : llvm::drop_end(domain.patterns))
+      lastBase += pattern.cardinality;
+    const DomainPattern &last = domain.patterns.back();
+    Value selected = arith::OrIOp::create(
+        builder, location, constant64(last.value.getZExtValue()),
+        expandStaticBits(arith::SubIOp::create(builder, location, groupIndex,
+                                               constant64(lastBase)),
+                         last.freeMask.getZExtValue()));
+    uint64_t end = lastBase;
+    for (const DomainPattern &pattern :
+         llvm::reverse(ArrayRef(domain.patterns).drop_back())) {
+      end -= pattern.cardinality;
+      Value candidate = arith::OrIOp::create(
+          builder, location, constant64(pattern.value.getZExtValue()),
+          expandStaticBits(arith::SubIOp::create(builder, location, groupIndex,
+                                                 constant64(end)),
+                           pattern.freeMask.getZExtValue()));
+      Value use = arith::CmpIOp::create(builder, location,
+                                        arith::CmpIPredicate::ult, groupIndex,
+                                        constant64(end + pattern.cardinality));
+      selected =
+          arith::SelectOp::create(builder, location, use, candidate, selected);
+    }
+    if (domain.offset != 0)
+      selected = arith::ShLIOp::create(builder, location, selected,
+                                       constant64(domain.offset));
+    field = arith::OrIOp::create(builder, location, field, selected);
+  }
+  return field;
+}
+
+FailureOr<Value> RandomizeLowering::toRandomScalar(Value value,
+                                                   Location valueLocation) {
+  if (!isa<sim::UnpackedArrayType>(value.getType()))
+    return unit.toPackedScalar(value, valueLocation);
+  auto width = getIntegralRandomWidth(value.getType());
+  if (!width || *width == 0)
+    return failure();
+  Type scalar = unit.streamContainsFourState(value.getType())
+                    ? Type(sim::LogicType::get(function.getContext(), *width))
+                    : Type(builder.getIntegerType(*width));
+  return unit.convertFixedAggregateBitstream(value, scalar, scalar,
+                                             valueLocation);
+}
+
+// Visit the leading elements of a container that its fixed shadow holds,
+// carrying `initial` through `visit`.
+BlockArgument RandomizeLowering::forEachLeadingElement(
+    const Property &property, Value container, Value initial,
+    function_ref<Value(Value ordinal, Value carried)> visit) {
+  uint64_t count = sim::getAggregateNumElements(property.type);
+  Value size =
+      sim::SimContainerSizeOp::create(builder, location, i64, container);
+  Value limit =
+      arith::MinUIOp::create(builder, location, size, constant64(count));
+  Block *header = unit.addBlock();
+  header->addArgument(i64, location);
+  header->addArgument(initial.getType(), location);
+  Block *body = unit.addBlock();
+  Block *done = unit.addBlock();
+  done->addArgument(initial.getType(), location);
+  cf::BranchOp::create(builder, location, header,
+                       ValueRange{constant64(0), initial});
+  unit.setCurrent(header);
+  Value ordinal = header->getArgument(0);
+  Value more = arith::CmpIOp::create(builder, location,
+                                     arith::CmpIPredicate::ult, ordinal, limit);
+  cf::CondBranchOp::create(builder, location, more, body, ValueRange{}, done,
+                           ValueRange{header->getArgument(1)});
+  unit.setCurrent(body);
+  Value carried = visit(ordinal, header->getArgument(1));
+  cf::BranchOp::create(builder, location, header,
+                       ValueRange{arith::AddIOp::create(builder, location,
+                                                        ordinal, constant64(1)),
+                                  carried});
+  unit.setCurrent(done);
+  return done->getArgument(0);
+}
+
+// The size property has already resized the container.
+void RandomizeLowering::storeContainerElements(const Property &property,
+                                               Value container,
+                                               Value elements) {
+  auto array = cast<sim::UnpackedArrayType>(property.type);
+  forEachLeadingElement(property, container, constant64(0),
+                        [&](Value ordinal, Value carried) -> Value {
+                          Value element = sim::SimArrayDynExtractOp::create(
+                              builder, location, array.getElementType(),
+                              elements, ordinal);
+                          sim::SimContainerWriteOp::create(
+                              builder, location, container, ordinal, element);
+                          return carried;
+                        });
+}
+
+bool RandomizeLowering::hasConditionalPaths(const SolveBeforeEdge &edge) {
+  if (edge.projectArguments)
+    return true;
+  if (edge.beforePath == UINT_MAX)
+    return false;
+  const auto &paths = priorityPaths.find(edge.source)->second;
+  return paths[edge.beforePath].context != 0 ||
+         paths[edge.afterPath].context != 0;
+}
+
+FailureOr<SmallVector<Value>>
+RandomizeLowering::materializeCandidates(Value assignment,
+                                         bool preserveSymbols) {
+  SmallVector<Value> candidates;
+  unsigned offset = 0;
+  for (const Property &property : planned) {
+    Value bits = assignment;
+    if (offset != 0)
+      bits = arith::ShRUIOp::create(builder, location, bits,
+                                    constantAssignment64(offset));
+    Type integerType = IntegerType::get(function.getContext(), property.width);
+    if (property.width != assignmentWidth)
+      bits = arith::TruncIOp::create(builder, location, integerType, bits);
+    FailureOr<Value> converted = [&]() -> FailureOr<Value> {
+      if (getRandomRealElementType(property.type)) {
+        std::function<Value(Type, Value, unsigned)> decode =
+            [&](Type type, Value rank, unsigned offset) -> Value {
+          if (isa<FloatType>(type)) {
+            const RealPropertyLeaf &leaf =
+                realPropertyLeaves[realPropertyOffsets.lookup(offset)];
+            Value value = sim::SimRandomRealFromRankOp::create(
+                builder, location, type, rank);
+            return arith::SelectOp::create(builder, location, leaf.enabled,
+                                           value, leaf.current);
+          }
+          auto array = cast<sim::UnpackedArrayType>(type);
+          unsigned count = sim::getAggregateNumElements(array);
+          unsigned width = *getRandomPropertyWidth(type);
+          unsigned elementWidth =
+              *getRandomPropertyWidth(array.getElementType());
+          SmallVector<Value> elements;
+          for (unsigned ordinal = 0; ordinal != count; ++ordinal) {
+            unsigned low = (count - ordinal - 1) * elementWidth;
+            Value element = rank;
+            if (low)
+              element = arith::ShRUIOp::create(
+                  builder, location, element,
+                  arith::ConstantOp::create(
+                      builder, location, rank.getType(),
+                      builder.getIntegerAttr(rank.getType(), low)));
+            if (width != elementWidth)
+              element = arith::TruncIOp::create(
+                  builder, location, builder.getIntegerType(elementWidth),
+                  element);
+            elements.push_back(
+                decode(array.getElementType(), element, offset + low));
+          }
+          return sim::SimAggregateConstructOp::create(builder, location, type,
+                                                      elements);
+        };
+        return decode(property.type, bits, offset);
+      }
+      return isa<sim::UnpackedArrayType>(property.type)
+                 ? unit.convertFixedBitstreamTarget(bits, property.type,
+                                                    location)
+                 : unit.convert(bits, property.type, false, location,
+                                property.isSigned);
+    }();
+    if (failed(converted))
+      return failure();
+    // A native actual may include frozen X/Z symbols beside sampled bits.
+    // Merge with the original snapshot before passing the scalar by value
+    // or through a const-ref temporary; bit coordinates alone cannot carry
+    // those symbols.
+    if (preserveSymbols && property.originalScalar &&
+        isa<sim::LogicType>(property.originalScalar.getType())) {
+      auto scalar = toRandomScalar(*converted, location);
+      if (failed(scalar))
+        return failure();
+      Value enabled = propertyMutableMasks[candidates.size()];
+      if (offset)
+        enabled = arith::ShRUIOp::create(builder, location, enabled,
+                                         constantAssignment64(offset));
+      if (property.width != assignmentWidth)
+        enabled =
+            arith::TruncIOp::create(builder, location, integerType, enabled);
+      Value condition = sim::SimLogicFromBitsOp::create(
+          builder, location, property.originalScalar.getType(), enabled);
+      Value merged = sim::SimLogicBitwiseMuxOp::create(
+          builder, location, condition, *scalar, property.originalScalar);
+      converted = isa<sim::UnpackedArrayType>(property.type)
+                      ? unit.convertFixedBitstreamTarget(merged, property.type,
+                                                         location)
+                      : FailureOr<Value>(merged);
+      if (failed(converted))
+        return failure();
+    }
+    candidates.push_back(*converted);
+    offset += property.width;
+  }
+  return candidates;
+}
+
+void RandomizeLowering::instruction(uint8_t opcode, unsigned width,
+                                    bool isSigned, uint32_t operand,
+                                    uint64_t immediate) {
+  programInstructions.push_back(
+      {opcode, static_cast<uint32_t>(width),
+       static_cast<uint8_t>(isSigned ? TALOS_RT_RANDOM_INSTRUCTION_SIGNED : 0),
+       operand, immediate, std::nullopt});
+}
+
+void RandomizeLowering::literalInstruction(unsigned width, bool isSigned,
+                                           const APInt &value) {
+  programInstructions.push_back(
+      {TALOS_RT_RANDOM_PUSH_LITERAL_V1, static_cast<uint32_t>(width),
+       static_cast<uint8_t>(isSigned ? TALOS_RT_RANDOM_INSTRUCTION_SIGNED : 0),
+       0, 0, value.zextOrTrunc(width)});
+}
+
+FailureOr<unsigned> RandomizeLowering::expressionWidth(Operation *expression) {
+  FailureOr<Type> type = getNormalizedSemanticType(expression);
+  std::optional<unsigned> width;
+  if (succeeded(type)) {
+    if (auto floating = dyn_cast<FloatType>(*type)) {
+      width = floating.getWidth();
+      hasRealProgram = true;
+    } else
+      width = getIntegralRandomWidth(*type);
+  }
+  if (!width || *width == 0) {
+    if (succeeded(type) && isa<sim::UnpackedArrayType>(*type) &&
+        getRandomRealElementType(*type)) {
+      emitError(getSemanticLocation(expression))
+          << "whole real array constraint values require elementwise IEEE "
+             "lowering";
+      return failure();
+    }
+    emitError(getSemanticLocation(expression))
+        << "random constraint values must have fixed integral bitstreams "
+           "or IEEE real types";
+    return failure();
+  }
+  return *width;
+}
+
+RandomizeLowering::ExpressionDependencies
+RandomizeLowering::dependenciesForExpression(Operation *expression) {
+  SmallVector<std::pair<Operation *, bool>> worklist{{expression, false}};
+  while (!worklist.empty()) {
+    auto [node, ready] = worklist.pop_back_val();
+    if (expressionDependencies.contains(node))
+      continue;
+    if (sim::has<sim::metadata::RandomNativeFunction>(node)) {
+      expressionDependencies[node] = {false, true};
+      continue;
+    }
+    if (!ready) {
+      worklist.emplace_back(node, true);
+      if (arithmeticGraph && arithmeticGraph->isNode(node)) {
+        for (Operation *child : arithmeticGraph->operands(node))
+          if (!expressionDependencies.contains(child))
+            worklist.emplace_back(child, false);
+      } else {
+        for (Region &region : node->getRegions())
+          for (Block &block : region)
+            for (Operation &child : block)
+              if (!expressionDependencies.contains(&child))
+                worklist.emplace_back(&child, false);
+      }
+      continue;
+    }
+    ExpressionDependencies dependencies{
+        sim::has<sim::metadata::RandomVariable>(node),
+        !getConstantSpelling(node) &&
+            !sim::has<sim::metadata::RandomVariable>(node) &&
+            !sim::has<sim::metadata::RandomVariableBitOffset>(node) &&
+            isa<semantic::SVNamedValueExpressionOp,
+                semantic::SVHierarchicalValueExpressionOp,
+                semantic::SVMemberAccessExpressionOp,
+                semantic::SVCallExpressionOp>(node)};
+    auto addChild = [&](Operation *child) {
+      auto nested = expressionDependencies.find(child);
+      assert(nested != expressionDependencies.end());
+      dependencies.candidate |= nested->second.candidate;
+      dependencies.runtimeInput |= nested->second.runtimeInput;
+    };
+    if (arithmeticGraph && arithmeticGraph->isNode(node)) {
+      for (Operation *child : arithmeticGraph->operands(node))
+        addChild(child);
+    } else {
+      for (Region &region : node->getRegions())
+        for (Block &block : region)
+          for (Operation &child : block)
+            addChild(&child);
+    }
+    expressionDependencies[node] = dependencies;
+  }
+  return expressionDependencies.lookup(expression);
+}
+
+bool RandomizeLowering::dependsOnCandidate(Operation *expression) {
+  return dependenciesForExpression(expression).candidate;
+}
+
+bool RandomizeLowering::hasExpressionWeight(size_t capture) {
+  return (capture < expressionWeightSources.size() &&
+          expressionWeightSources[capture]) ||
+         expressionMasses.contains(capture);
+}
+
+void RandomizeLowering::emitLiteral(bool value) {
+  instruction(TALOS_RT_RANDOM_PUSH_LITERAL_V1, 1, false, 0, value);
+}
+
+FailureOr<Value>
+RandomizeLowering::sliceTemplateValue(Value value, uint64_t low, uint64_t width,
+                                      Location captureLocation) {
+  FailureOr<Value> scalar = unit.toPackedScalar(value, captureLocation);
+  auto scalarType = succeeded(scalar)
+                        ? dyn_cast<IntegerType>((*scalar).getType())
+                        : IntegerType{};
+  if (!scalarType || width == 0 || low > scalarType.getWidth() ||
+      width > scalarType.getWidth() - low) {
+    emitError(captureLocation)
+        << "random constraint template capture has an invalid packed slice";
+    return failure();
+  }
+  Value sliced = *scalar;
+  if (low != 0) {
+    Type type = scalarType;
+    Value amount = arith::ConstantOp::create(
+        builder, captureLocation, type,
+        builder.getIntegerAttr(type, APInt(scalarType.getWidth(), low)));
+    sliced = arith::ShRUIOp::create(builder, captureLocation, sliced, amount);
+  }
+  if (width != scalarType.getWidth()) {
+    Type type = IntegerType::get(function.getContext(), width);
+    sliced = arith::TruncIOp::create(builder, captureLocation, type, sliced);
+  }
+  return sliced;
+}
+
+FailureOr<uint32_t> RandomizeLowering::appendTemplateCapture(
+    Value value, uint64_t low, uint64_t width, Location captureLocation) {
+  FailureOr<Value> sliced =
+      sliceTemplateValue(value, low, width, captureLocation);
+  if (failed(sliced))
+    return failure();
+  Type captureType = width <= 64
+                         ? Type(i64)
+                         : Type(IntegerType::get(function.getContext(), width));
+  FailureOr<Value> captured =
+      unit.convert(*sliced, captureType, false, captureLocation, false);
+  if (failed(captured))
+    return failure();
+  uint32_t index = static_cast<uint32_t>(programCaptures.size());
+  programCaptures.push_back(*captured);
+  return index;
+}
+
+FailureOr<sim::RandomValueReferenceAttr>
+RandomizeLowering::lookupTemplateReference(
+    sim::SimRandomConstraintValueOp valueOp) {
+  ArrayAttr references =
+      constraintTemplate ? constraintTemplate.getReferencesAttr() : ArrayAttr{};
+  uint64_t index = valueOp.getIndex();
+  if (!references || index >= references.size()) {
+    emitError(valueOp.getLoc())
+        << "random constraint template reference is outside its inventory";
+    return failure();
+  }
+  return cast<sim::RandomValueReferenceAttr>(references[index]);
+}
+
+FailureOr<std::optional<uint32_t>> RandomizeLowering::templateVariableOffset(
+    sim::RandomValueReferenceAttr reference, Location referenceLocation) {
+  if (reference.getKind() != sim::RandomValueReferenceKind::ObjectField)
+    return std::optional<uint32_t>{};
+  if (!reference.getPath().empty()) {
+    emitError(referenceLocation)
+        << "nested object paths are not composed by scalar random plans";
+    return failure();
+  }
+  uint32_t offset = 0;
+  for (const Property &property : planned) {
+    if (property.field == reference.getTarget()) {
+      if (reference.getLow() > property.width ||
+          reference.getWidth() > property.width - reference.getLow()) {
+        emitError(referenceLocation)
+            << "random constraint template variable slice is invalid";
+        return failure();
+      }
+      return std::optional<uint32_t>(offset +
+                                     static_cast<uint32_t>(reference.getLow()));
+    }
+    offset += property.width;
+  }
+  return std::optional<uint32_t>{};
+}
+
+FailureOr<Value> RandomizeLowering::materializeTemplateReference(
+    sim::SimRandomConstraintValueOp valueOp,
+    sim::RandomValueReferenceAttr reference) {
+  switch (reference.getKind()) {
+  case sim::RandomValueReferenceKind::ObjectField: {
+    FailureOr<std::optional<uint32_t>> variable =
+        templateVariableOffset(reference, valueOp.getLoc());
+    if (failed(variable))
+      return failure();
+    if (variable->has_value()) {
+      emitError(valueOp.getLoc())
+          << "active random variable cannot be materialized as state";
+      return failure();
+    }
+    auto field = unit.lookupNearestSymbolFrom<sim::SimClassFieldDeclOp>(
+        function, reference.getTarget());
+    if (!field || field.getIsStatic()) {
+      emitError(valueOp.getLoc())
+          << "random constraint template state field does not resolve";
+      return failure();
+    }
+    Type referenceType = sim::ManagedRefType::get(
+        function.getContext(), field.getType(), objectType.getClassName());
+    Value fieldReference = sim::SimClassFieldRefOp::create(
+        builder, valueOp.getLoc(), referenceType, receiver,
+        reference.getTarget());
+    FailureOr<Value> loaded =
+        unit.loadReference(fieldReference, valueOp.getLoc());
+    if (failed(loaded))
+      return failure();
+    return sliceTemplateValue(*loaded, reference.getLow(), reference.getWidth(),
+                              valueOp.getLoc());
+  }
+  case sim::RandomValueReferenceKind::Storage: {
+    uint64_t storageID = reference.getStorage().getValue().getZExtValue();
+    sim::SimStorageDeclOp storage;
+    sim::SimDesignOp design = function->getParentOfType<sim::SimDesignOp>();
+    if (design)
+      for (Operation &candidate : design.getBody().front())
+        if (auto declaration = dyn_cast<sim::SimStorageDeclOp>(candidate);
+            declaration && declaration.getId() == storageID) {
+          storage = declaration;
+          break;
+        }
+    if (!storage) {
+      emitError(valueOp.getLoc())
+          << "random constraint template storage does not resolve";
+      return failure();
+    }
+    Type referenceType =
+        sim::RefType::get(function.getContext(), storage.getType());
+    Value storageReference = sim::SimContextStorageOp::create(
+        builder, valueOp.getLoc(), referenceType,
+        function.getBody().front().getArgument(0),
+        builder.getI64IntegerAttr(storageID));
+    Value loaded = sim::SimRefLoadOp::create(
+        builder, valueOp.getLoc(), storage.getType(), storageReference);
+    return sliceTemplateValue(loaded, reference.getLow(), reference.getWidth(),
+                              valueOp.getLoc());
+  }
+  }
+  llvm_unreachable("unknown random-value reference kind");
+}
+
+FailureOr<bool> RandomizeLowering::templateDependsOnVariable(Value value) {
+  if (auto found = templateVariableDependencies.find(value);
+      found != templateVariableDependencies.end())
+    return found->second;
+  Operation *operation = value.getDefiningOp();
+  if (!operation) {
+    emitError(value.getLoc())
+        << "random constraint template value has no defining operation";
+    return failure();
+  }
+  bool dependent = false;
+  if (auto valueOp = dyn_cast<sim::SimRandomConstraintValueOp>(operation)) {
+    FailureOr<sim::RandomValueReferenceAttr> reference =
+        lookupTemplateReference(valueOp);
+    if (failed(reference))
+      return failure();
+    FailureOr<std::optional<uint32_t>> variable =
+        templateVariableOffset(*reference, valueOp.getLoc());
+    if (failed(variable))
+      return failure();
+    dependent = variable->has_value();
+  } else {
+    for (Value operand : operation->getOperands()) {
+      FailureOr<bool> operandDependent = templateDependsOnVariable(operand);
+      if (failed(operandDependent))
+        return failure();
+      dependent |= *operandDependent;
+    }
+  }
+  templateVariableDependencies[value] = dependent;
+  return dependent;
+}
+
+FailureOr<Value> RandomizeLowering::materializeTemplateValue(Value value) {
+  if (Value materialized = materializedTemplateValues.lookup(value))
+    return materialized;
+  Operation *operation = value.getDefiningOp();
+  auto result = dyn_cast<OpResult>(value);
+  if (!operation || !result) {
+    emitError(value.getLoc()) << "random constraint template state value is "
+                                 "not an operation result";
+    return failure();
+  }
+  if (auto valueOp = dyn_cast<sim::SimRandomConstraintValueOp>(operation)) {
+    FailureOr<sim::RandomValueReferenceAttr> reference =
+        lookupTemplateReference(valueOp);
+    if (failed(reference))
+      return failure();
+    FailureOr<Value> materialized =
+        materializeTemplateReference(valueOp, *reference);
+    if (failed(materialized))
+      return failure();
+    materializedTemplateValues[value] = *materialized;
+    return *materialized;
+  }
+
+  IRMapping mapping;
+  for (Value operand : operation->getOperands()) {
+    FailureOr<Value> materialized = materializeTemplateValue(operand);
+    if (failed(materialized))
+      return failure();
+    mapping.map(operand, *materialized);
+  }
+  Operation *cloned = builder.clone(*operation, mapping);
+  for (auto [original, replacement] :
+       llvm::zip_equal(operation->getResults(), cloned->getResults()))
+    materializedTemplateValues[original] = replacement;
+  return materializedTemplateValues.lookup(value);
+}
+
+LogicalResult RandomizeLowering::emitTemplateReference(
+    sim::SimRandomConstraintValueOp valueOp) {
+  FailureOr<sim::RandomValueReferenceAttr> reference =
+      lookupTemplateReference(valueOp);
+  if (failed(reference))
+    return failure();
+  FailureOr<std::optional<uint32_t>> variable =
+      templateVariableOffset(*reference, valueOp.getLoc());
+  if (failed(variable))
+    return failure();
+  if (!variable->has_value()) {
+    emitError(valueOp.getLoc())
+        << "random constraint template state escaped materialization";
+    return failure();
+  }
+  instruction(TALOS_RT_RANDOM_PUSH_VARIABLE_V1, reference->getWidth(), false,
+              **variable);
+  return success();
+}
+
+LogicalResult RandomizeLowering::emitTemplateNode(Value value) {
+  Operation *operation = value.getDefiningOp();
+  auto resultType = dyn_cast<IntegerType>(value.getType());
+  if (!operation || !resultType) {
+    emitError(value.getLoc())
+        << "random constraint template value is not an integer dataflow node";
+    return failure();
+  }
+  unsigned width = resultType.getWidth();
+  if (auto constant = dyn_cast<arith::ConstantOp>(operation)) {
+    auto integer = dyn_cast<IntegerAttr>(constant.getValue());
+    if (!integer) {
+      emitError(operation->getLoc())
+          << "random constraint template constant is not integral";
+      return failure();
+    }
+    literalInstruction(width, false, integer.getValue());
+    return success();
+  }
+  FailureOr<bool> dependsOnVariable = templateDependsOnVariable(value);
+  if (failed(dependsOnVariable))
+    return failure();
+  if (!*dependsOnVariable) {
+    uint32_t captureIndex = 0;
+    auto found = materializedTemplateCaptures.find(value);
+    if (found != materializedTemplateCaptures.end()) {
+      captureIndex = found->second;
+    } else {
+      FailureOr<Value> materialized = materializeTemplateValue(value);
+      if (failed(materialized))
+        return failure();
+      FailureOr<uint32_t> appended =
+          appendTemplateCapture(*materialized, 0, width, operation->getLoc());
+      if (failed(appended))
+        return failure();
+      captureIndex = *appended;
+      materializedTemplateCaptures[value] = captureIndex;
+    }
+    instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, width, false, captureIndex);
+    return success();
+  }
+  if (auto reference = dyn_cast<sim::SimRandomConstraintValueOp>(operation))
+    return emitTemplateReference(reference);
+  if (isa<arith::TruncIOp, arith::ExtUIOp, arith::ExtSIOp>(operation)) {
+    if (operation->getNumOperands() != 1 ||
+        failed(emitTemplateValue(operation->getOperand(0))))
+      return failure();
+    instruction(TALOS_RT_RANDOM_CAST_V1, width, isa<arith::ExtSIOp>(operation));
+    return success();
+  }
+  if (auto compare = dyn_cast<arith::CmpIOp>(operation)) {
+    if (failed(emitTemplateValue(compare.getLhs())) ||
+        failed(emitTemplateValue(compare.getRhs())))
+      return failure();
+    uint8_t opcode = 0;
+    bool signedComparison = false;
+    switch (compare.getPredicate()) {
+    case arith::CmpIPredicate::eq:
+      opcode = TALOS_RT_RANDOM_EQ_V1;
+      break;
+    case arith::CmpIPredicate::ne:
+      opcode = TALOS_RT_RANDOM_NE_V1;
+      break;
+    case arith::CmpIPredicate::slt:
+      opcode = TALOS_RT_RANDOM_LT_V1;
+      signedComparison = true;
+      break;
+    case arith::CmpIPredicate::sle:
+      opcode = TALOS_RT_RANDOM_LE_V1;
+      signedComparison = true;
+      break;
+    case arith::CmpIPredicate::sgt:
+      opcode = TALOS_RT_RANDOM_GT_V1;
+      signedComparison = true;
+      break;
+    case arith::CmpIPredicate::sge:
+      opcode = TALOS_RT_RANDOM_GE_V1;
+      signedComparison = true;
+      break;
+    case arith::CmpIPredicate::ult:
+      opcode = TALOS_RT_RANDOM_LT_V1;
+      break;
+    case arith::CmpIPredicate::ule:
+      opcode = TALOS_RT_RANDOM_LE_V1;
+      break;
+    case arith::CmpIPredicate::ugt:
+      opcode = TALOS_RT_RANDOM_GT_V1;
+      break;
+    case arith::CmpIPredicate::uge:
+      opcode = TALOS_RT_RANDOM_GE_V1;
+      break;
+    }
+    instruction(opcode, width, signedComparison);
+    return success();
+  }
+  if (auto select = dyn_cast<arith::SelectOp>(operation)) {
+    if (failed(emitTemplateValue(select.getCondition())) ||
+        failed(emitTemplateValue(select.getTrueValue())) ||
+        failed(emitTemplateValue(select.getFalseValue())))
+      return failure();
+    instruction(TALOS_RT_RANDOM_SELECT_V1, width);
+    return success();
+  }
+  if (operation->getNumOperands() != 2 ||
+      failed(emitTemplateValue(operation->getOperand(0))) ||
+      failed(emitTemplateValue(operation->getOperand(1)))) {
+    emitError(operation->getLoc())
+        << "random constraint template operation is not encodable: "
+        << operation->getName();
+    return failure();
+  }
+  uint8_t opcode = 0;
+  bool signedOperation = false;
+  if (isa<arith::AddIOp>(operation))
+    opcode = TALOS_RT_RANDOM_ADD_V1;
+  else if (isa<arith::SubIOp>(operation))
+    opcode = TALOS_RT_RANDOM_SUB_V1;
+  else if (isa<arith::MulIOp>(operation))
+    opcode = TALOS_RT_RANDOM_MUL_V1;
+  else if (isa<arith::DivUIOp>(operation))
+    opcode = TALOS_RT_RANDOM_DIV_V1;
+  else if (isa<arith::DivSIOp>(operation)) {
+    opcode = TALOS_RT_RANDOM_DIV_V1;
+    signedOperation = true;
+  } else if (isa<arith::RemUIOp>(operation))
+    opcode = TALOS_RT_RANDOM_MOD_V1;
+  else if (isa<arith::RemSIOp>(operation)) {
+    opcode = TALOS_RT_RANDOM_MOD_V1;
+    signedOperation = true;
+  } else if (isa<arith::AndIOp>(operation))
+    opcode = TALOS_RT_RANDOM_BIT_AND_V1;
+  else if (isa<arith::OrIOp>(operation))
+    opcode = TALOS_RT_RANDOM_BIT_OR_V1;
+  else if (isa<arith::XOrIOp>(operation))
+    opcode = TALOS_RT_RANDOM_BIT_XOR_V1;
+  else if (isa<arith::ShLIOp>(operation))
+    opcode = TALOS_RT_RANDOM_SHIFT_LEFT_V1;
+  else if (isa<arith::ShRUIOp>(operation))
+    opcode = TALOS_RT_RANDOM_SHIFT_RIGHT_V1;
+  else if (isa<arith::ShRSIOp>(operation)) {
+    opcode = TALOS_RT_RANDOM_SHIFT_RIGHT_ARITH_V1;
+    signedOperation = true;
+  } else {
+    emitError(operation->getLoc())
+        << "random constraint template operation is not encodable: "
+        << operation->getName();
+    return failure();
+  }
+  instruction(opcode, width, signedOperation);
+  return success();
+}
+
+LogicalResult RandomizeLowering::emitTemplateValue(Value value) {
+  if (auto found = emittedTemplateValues.find(value);
+      found != emittedTemplateValues.end()) {
+    instruction(TALOS_RT_RANDOM_LOAD_VALUE_V1,
+                cast<IntegerType>(value.getType()).getWidth(), false,
+                found->second);
+    return success();
+  }
+  if (failed(emitTemplateNode(value)))
+    return failure();
+  // Template nodes are pure. Emit every shared candidate computation once.
+  // Variable and capture leaves use fixed-size instructions; shared wide
+  // literals also need a slot to avoid copying their word pool at each use.
+  // The postfix program now grows with graph nodes and uses, instead of
+  // recursively expanding a shared graph into an exponential tree.
+  unsigned width = cast<IntegerType>(value.getType()).getWidth();
+  bool computed = templateVariableDependencies.lookup(value) &&
+                  !isa<sim::SimRandomConstraintValueOp>(value.getDefiningOp());
+  bool wideLiteral =
+      width > 64 && isa<arith::ConstantOp>(value.getDefiningOp());
+  if (!value.hasOneUse() && (computed || wideLiteral)) {
+    if (programTemporaryCount >= UINT32_MAX) {
+      emitError(value.getLoc()) << "random constraint temporary limit exceeded";
+      return failure();
+    }
+    uint32_t slot = static_cast<uint32_t>(programTemporaryCount++);
+    emittedTemplateValues[value] = slot;
+    instruction(TALOS_RT_RANDOM_STORE_VALUE_V1, width, false, slot);
+  }
+  return success();
+}
+
+FailureOr<std::optional<unsigned>>
+RandomizeLowering::arithmeticBinding(Operation *expression) {
+  auto path = getRandomConstraintPath(
+      expression, arithmeticPropertyWidths,
+      [&](Operation *source) -> std::optional<unsigned> {
+        auto index = sim::get<sim::metadata::RandomVariable>(source);
+        if (!index || index.getValue().isNegative() ||
+            index.getValue().getActiveBits() > 64 ||
+            index.getValue().getZExtValue() >= planned.size())
+          return std::nullopt;
+        return index.getValue().getZExtValue();
+      });
+  if (failed(path))
+    return failure();
+  if (!*path || !(**path).precise || (**path).isState)
+    return std::optional<unsigned>{};
+  return std::optional<unsigned>(propertyOffsets[(**path).property] +
+                                 (**path).offset);
+}
+
+Operation *RandomizeLowering::arithmeticValidity(Operation *expression) {
+  if (isa<semantic::SVDistExpressionOp>(expression))
+    return nullptr;
+  auto known = arithmetic->known(expression);
+  if (failed(known)) {
+    arithmeticFailure = true;
+    return nullptr;
+  }
+  return *known;
+}
+
+FailureOr<RandomizeLowering::SafeConstraintValue>
+RandomizeLowering::safeConstraintValue(Operation *expression) {
+  // Every recursive evaluation appends straight-line values and guarded
+  // reads followed by their merge blocks. Shared plane values therefore
+  // dominate later uses in this evaluation. Start a fresh bank for the next
+  // root: candidate bindings and enclosing control flow may have changed.
+  if (safeEvaluationDepth++ == 0) {
+    safeArithmeticValues.clear();
+    safeRawArithmeticValues.clear();
+  }
+  auto finishEvaluation = llvm::scope_exit([&] { --safeEvaluationDepth; });
+  bool graphNode = arithmetic->isNode(expression);
+  auto &graphValues =
+      preserveArithmeticSource ? safeRawArithmeticValues : safeArithmeticValues;
+  if (graphNode)
+    if (auto found = graphValues.find(expression); found != graphValues.end())
+      return found->second;
+  bool candidate = dependsOnCandidate(expression);
+  // Plane construction retains immutable source expressions. Reuse their
+  // pre-solve captures by structural identity, including beneath a case or
+  // wildcard comparison that needs the original X/Z symbols. Keep those
+  // raw captures separate from normalized arithmetic values.
+  Operation *stateKey = candidate ? nullptr : arithmetic->canonical(expression);
+  auto &stateValues =
+      preserveArithmeticSource ? safeRawStateValues : safeStateValues;
+  if (stateKey)
+    if (auto found = stateValues.find(stateKey); found != stateValues.end())
+      return found->second;
+  FailureOr<Type> resultType = getNormalizedSemanticType(expression);
+  if (failed(resultType))
+    return failure();
+  if (!candidate && isa<sim::DynamicArrayType, sim::QueueType>(*resultType)) {
+    auto value = unit.lowerExpression(expression);
+    if (failed(value))
+      return failure();
+    Value valid = guardConstant(true);
+    Value empty = constantAssignment64(0);
+    return SafeConstraintValue{*value, valid, guardConstant(false),
+                               empty,  empty, valid};
+  }
+  if (nativeRemaining &&
+      sim::has<sim::metadata::RandomNativeFunction>(expression) &&
+      !evaluatingNativeCalls.contains(expression)) {
+    // Materialize the shared prefix before entering this call's private
+    // argument-ready branch. It then dominates sibling calls and stages.
+    if (failed(nativeGuardValue(expression)))
+      return failure();
+    // Argument addresses and data are evaluated only after their random
+    // inputs have been accepted. In particular, an old out-of-range index
+    // must not reject an argument stage that has not chosen that index yet.
+    auto argumentMask = liveArgumentInputs(expression);
+    if (failed(argumentMask))
+      return failure();
+    Value inputs = *argumentMask;
+    Value arguments = *argumentMask;
+    APInt constantArguments;
+    bool dynamicInputs =
+        !matchPattern(arguments, m_ConstantInt(&constantArguments)) ||
+        constantArguments.zextOrTrunc(assignmentWidth) !=
+            sourceFunctionArguments(expression);
+    Value unresolved =
+        arith::AndIOp::create(builder, location, nativeRemaining, arguments);
+    Value ready =
+        arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                              unresolved, constantAssignment64(0));
+    Block *evaluate = unit.addBlock();
+    Block *defer = unit.addBlock();
+    Block *merge = unit.addBlock();
+    Type mergeTypes[] = {*resultType, builder.getI1Type(), builder.getI1Type()};
+    for (Type type : mergeTypes)
+      merge->addArgument(type, location);
+    cf::CondBranchOp::create(builder, location, ready, evaluate, ValueRange{},
+                             defer, ValueRange{});
+    unit.setCurrent(defer);
+    Value dummy = createDefaultValue(builder, location, *resultType);
+    Value valid = guardConstant(true);
+    cf::BranchOp::create(builder, location, merge,
+                         ValueRange{dummy, valid, valid});
+    unit.setCurrent(evaluate);
+    FailureOr<SafeConstraintValue> evaluated = failure();
+    {
+      // Branch-local reads cannot escape through a shared expression bank.
+      // Only the merged function value below dominates subsequent captures.
+      auto savedState = std::move(safeStateValues);
+      auto savedRawState = std::move(safeRawStateValues);
+      auto savedArithmetic = std::move(safeArithmeticValues);
+      auto savedRawArithmetic = std::move(safeRawArithmeticValues);
+      auto savedInputMasks = std::move(argumentInputMasks);
+      size_t savedGuardPrefixes = emittedNativeGuardPrefixes.size();
+      evaluatingNativeCalls.insert(expression);
+      auto restore = llvm::scope_exit([&] {
+        safeStateValues = std::move(savedState);
+        safeRawStateValues = std::move(savedRawState);
+        safeArithmeticValues = std::move(savedArithmetic);
+        safeRawArithmeticValues = std::move(savedRawArithmetic);
+        argumentInputMasks = std::move(savedInputMasks);
+        // Existing prefixes dominate this branch. Prefixes first emitted
+        // inside it must not escape to a sibling call or a later root.
+        while (emittedNativeGuardPrefixes.size() > savedGuardPrefixes)
+          nativeGuardValues.erase(emittedNativeGuardPrefixes.pop_back_val());
+        evaluatingNativeCalls.erase(expression);
+      });
+      evaluated = safeConstraintValue(expression);
+    }
+    if (failed(evaluated))
+      return failure();
+    cf::BranchOp::create(
+        builder, location, merge,
+        ValueRange{evaluated->value, evaluated->valid, evaluated->errors});
+    unit.setCurrent(merge);
+    // Source function arguments establish ordering even if the body ignores
+    // their values. Preserve that inventory while the call is deferred;
+    // once ready, its result is a state value with ordinary symbols.
+    Value known = matchPattern(evaluated->valid, m_One())
+                      ? guardConstant(true)
+                      : merge->getArgument(1);
+    Value errors = matchPattern(evaluated->errors, m_One())
+                       ? guardConstant(true)
+                       : merge->getArgument(2);
+    SafeConstraintValue safe{merge->getArgument(0),
+                             known,
+                             guardNot(ready),
+                             inputs,
+                             arguments,
+                             errors,
+                             dynamicInputs};
+    if (stateKey && freezeSafeStateValues) {
+      safeStateValues[stateKey] = safe;
+      safeRawStateValues[stateKey] = safe;
+    }
+    return safe;
+  }
+  SmallVector<Operation *> operands = arithmetic->operands(expression);
+  // An array method's with clause reads its iterator, which only lowering the
+  // whole call binds, so state it captures is one value.
+  if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
+      call && call.getHasIteratorExpression()) {
+    if (candidate) {
+      emitError(getSemanticLocation(expression))
+          << "array reduction over a container this randomize call does not "
+             "write cannot read a random variable in its with clause yet";
+      return failure();
+    }
+    operands.clear();
+  }
+  if (auto plane = sim::get<sim::metadata::RandomArithmeticPlane>(expression)) {
+    if (operands.size() != 1 || plane.getInt() < 0 ||
+        plane.getInt() >
+            static_cast<int32_t>(RandomArithmeticPlane::FrozenHighImpedance))
+      return failure();
+    auto kind = static_cast<RandomArithmeticPlane>(plane.getInt());
+    bool frozen = kind == RandomArithmeticPlane::FrozenUnknown ||
+                  kind == RandomArithmeticPlane::FrozenHighImpedance;
+    bool saved = preserveArithmeticSource;
+    preserveArithmeticSource = true;
+    auto input = safeConstraintValue(operands.front());
+    preserveArithmeticSource = saved;
+    if (failed(input))
+      return failure();
+    Type bitsType = sim::getPackedScalarType(*resultType);
+    Value source = input->value;
+    unsigned precision = cast<IntegerType>(bitsType).getWidth();
+    unsigned offset = 0;
+    if (frozen) {
+      APInt sourceMask = priorityInputs(operands.front());
+      offset = sourceMask.countTrailingZeros();
+      if (offset >= assignmentWidth || precision > assignmentWidth - offset ||
+          sourceMask !=
+              APInt::getBitsSet(assignmentWidth, offset, offset + precision)) {
+        emitError(getSemanticLocation(expression))
+            << "frozen unknown-plane property binding is not a fixed bit "
+               "range";
+        return failure();
+      }
+      auto propertyEnd = llvm::upper_bound(propertyOffsets, offset);
+      if (propertyEnd == propertyOffsets.begin())
+        return failure();
+      unsigned property =
+          std::distance(propertyOffsets.begin(), propertyEnd) - 1;
+      unsigned localOffset = offset - propertyOffsets[property];
+      if (localOffset >= planned[property].width ||
+          precision > planned[property].width - localOffset)
+        return failure();
+      // Candidate checkers temporarily replace ordinary variable reads with
+      // proposed bits. Frozen unknown symbols must always come from the
+      // pre-solve snapshot, including inside those checkers.
+      source = planned[property].originalScalar;
+      if (!source)
+        return failure();
+      if (auto logic = dyn_cast<sim::LogicType>(source.getType());
+          logic && (localOffset || logic.getWidth() != precision))
+        source = sim::SimLogicExtractOp::create(
+            builder, location,
+            sim::LogicType::get(builder.getContext(), precision), source,
+            builder.getI64IntegerAttr(localOffset));
+    }
+    auto scalar = toRandomScalar(source, location);
+    if (failed(scalar))
+      return failure();
+    Value value;
+    if (auto logic = dyn_cast<sim::LogicType>(scalar->getType())) {
+      Value bits =
+          sim::SimLogicToBitsOp::create(builder, location, bitsType, *scalar);
+      if (kind == RandomArithmeticPlane::Value)
+        value = bits;
+      else if (kind == RandomArithmeticPlane::HighImpedance ||
+               kind == RandomArithmeticPlane::FrozenHighImpedance) {
+        auto all =
+            builder.getIntegerAttr(bitsType, APInt::getAllOnes(precision));
+        Value highImpedance =
+            sim::SimLogicConstantOp::create(builder, location, logic, all, all);
+        Value difference = sim::SimLogicCaseDifferenceMaskOp::create(
+            builder, location, bitsType, *scalar, highImpedance);
+        value = arith::XOrIOp::create(
+            builder, location, difference,
+            arith::ConstantOp::create(builder, location, bitsType, all));
+      } else {
+        Value known =
+            sim::SimLogicFromBitsOp::create(builder, location, logic, bits);
+        value = sim::SimLogicCaseDifferenceMaskOp::create(
+            builder, location, bitsType, *scalar, known);
+      }
+    } else {
+      auto converted = unit.convert(*scalar, bitsType, false, location);
+      if (failed(converted))
+        return failure();
+      value =
+          kind == RandomArithmeticPlane::Value
+              ? *converted
+              : arith::ConstantOp::create(builder, location, bitsType,
+                                          builder.getIntegerAttr(bitsType, 0))
+                    .getResult();
+    }
+    Value random = input->random;
+    if (frozen) {
+      Value active = activeGuardBits;
+      if (offset)
+        active = arith::ShRUIOp::create(builder, location, active,
+                                        constantAssignment64(offset));
+      auto selected = unit.convert(active, bitsType, false, location);
+      if (failed(selected))
+        return failure();
+      Value inactive = arith::XOrIOp::create(
+          builder, location, *selected,
+          arith::ConstantOp::create(
+              builder, location, bitsType,
+              builder.getIntegerAttr(bitsType, APInt::getAllOnes(precision))));
+      value = arith::AndIOp::create(builder, location, value, inactive);
+      random = guardConstant(false);
+    }
+    SafeConstraintValue safe{value,
+                             input->errors,
+                             random,
+                             input->inputs,
+                             input->arguments,
+                             input->errors,
+                             input->dynamicInputs};
+    if (stateKey && freezeSafeStateValues)
+      stateValues[stateKey] = safe;
+    if (graphNode)
+      graphValues[expression] = safe;
+    return safe;
+  }
+  SmallVector<Operation *> inputs;
+  for (Operation *operand : operands) {
+    if (isa<semantic::SVNullLiteralOp>(operand)) {
+      // Handle comparisons materialize null in the type of the other
+      // operand. It has no independent runtime type or evaluation error.
+      continue;
+    } else if (isa<semantic::SVValueRangeExpressionOp>(operand)) {
+      auto endpoints = getChildren(operand);
+      for (Operation *endpoint : endpoints)
+        if (!isUnboundedEndpoint(endpoint))
+          inputs.push_back(endpoint);
+    } else {
+      inputs.push_back(operand);
+    }
+  }
+  SmallVector<SafeConstraintValue> values;
+  Value valid = guardConstant(true);
+  Value errors = guardConstant(true);
+  auto caseComparison = dyn_cast<semantic::SVBinaryExpressionOp>(expression);
+  bool consumesSymbols =
+      sim::has<sim::metadata::RandomNativeFunction>(expression) ||
+      isa<semantic::SVInsideExpressionOp>(expression) ||
+      (caseComparison && (caseComparison.getOperatorKind() ==
+                              semantic::SVBinaryOperator::CaseEquality ||
+                          caseComparison.getOperatorKind() ==
+                              semantic::SVBinaryOperator::CaseInequality ||
+                          caseComparison.getOperatorKind() ==
+                              semantic::SVBinaryOperator::WildcardEquality ||
+                          caseComparison.getOperatorKind() ==
+                              semantic::SVBinaryOperator::WildcardInequality));
+  {
+    bool saved = preserveArithmeticSource;
+    auto restore = llvm::scope_exit([&] { preserveArithmeticSource = saved; });
+    preserveArithmeticSource |= consumesSymbols;
+    bool realConditional =
+        isa<semantic::SVConditionalExpressionOp>(expression) &&
+        getRandomRealElementType(*resultType);
+    for (auto [index, input] : llvm::enumerate(inputs)) {
+      // X/Z in an address is a structural evaluation error, even if a
+      // surrounding two-state cast consumes unknown data bits. Bounds
+      // checks need the original index symbols, rather than canonical
+      // arithmetic value bits that replace those symbols with zero.
+      preserveArithmeticSource =
+          saved || consumesSymbols ||
+          // IEEE data conditionals consume an ambiguous selector by
+          // merging their arms; retain X/Z instead of its zero value plane.
+          (index == 0 && realConditional) ||
+          (index != 0 && isa<semantic::SVElementSelectExpressionOp,
+                             semantic::SVRangeSelectExpressionOp>(expression));
+      FailureOr<SafeConstraintValue> value = safeConstraintValue(input);
+      if (failed(value))
+        return failure();
+      values.push_back(*value);
+      valid = guardAnd(valid, value->valid);
+      errors = guardAnd(errors, value->errors);
+    }
+  }
+  if (consumesSymbols)
+    valid = errors;
+  // Unknown actual data can be ignored or consumed by the function body.
+  // Structural argument errors still prevent the call, and the returned
+  // four-state value is checked for knownness below like any state value.
+  if (sim::has<sim::metadata::RandomNativeFunction>(expression))
+    valid = errors;
+  if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
+      call && call.getIsSystemCall() && call.getCalleeName() == "$countbits" &&
+      !values.empty()) {
+    // X/Z controls are legal constant symbol selectors, rather than
+    // unknown data values. Their structural evaluation must still succeed.
+    valid = guardAnd(values.front().valid, errors);
+  }
+  bool boundPath = sim::has<sim::metadata::RandomVariable>(expression) ||
+                   sim::has<sim::metadata::RandomVariableBitOffset>(expression);
+  APInt inputMask = graphNode && !boundPath ? APInt::getZero(assignmentWidth)
+                                            : priorityInputs(expression);
+  Value guardInputs = constantAssignment(inputMask);
+  Value guardArguments =
+      graphNode ? constantAssignment64(0)
+                : constantAssignment(sourceFunctionArguments(expression));
+  bool dynamicInputs = false;
+  if (graphNode && !boundPath) {
+    for (const SafeConstraintValue &value : values) {
+      guardInputs = unionGuardInputs(guardInputs, value.inputs);
+      guardArguments = unionGuardInputs(guardArguments, value.arguments);
+      dynamicInputs |= value.dynamicInputs;
+    }
+  } else if (llvm::any_of(
+                 values,
+                 [](const auto &value) { return value.dynamicInputs; }) &&
+             !sim::has<sim::metadata::RandomVariable>(expression) &&
+             !sim::has<sim::metadata::RandomVariableBitOffset>(expression)) {
+    dynamicInputs = true;
+    APInt remainingInputs = inputMask;
+    APInt remainingArguments = sourceFunctionArguments(expression);
+    Value selectedInputs = constantAssignment64(0);
+    Value selectedArguments = constantAssignment64(0);
+    for (auto [input, value] : llvm::zip_equal(inputs, values)) {
+      // Rebuild every child contribution: an unselected element may overlap
+      // a different, independently referenced sibling's static bit range.
+      remainingInputs &= ~priorityInputs(input);
+      remainingArguments &= ~sourceFunctionArguments(input);
+      selectedInputs = unionGuardInputs(selectedInputs, value.inputs);
+      selectedArguments = unionGuardInputs(selectedArguments, value.arguments);
+    }
+    guardInputs =
+        unionGuardInputs(constantAssignment(remainingInputs), selectedInputs);
+    guardArguments = unionGuardInputs(constantAssignment(remainingArguments),
+                                      selectedArguments);
+  }
+  if (auto count = sim::get<sim::metadata::RandomEvaluationInputs>(expression);
+      count && sim::has<sim::metadata::RandomGuardInputs>(expression)) {
+    if (count.getValue().isNegative() ||
+        count.getValue().getActiveBits() > 64 ||
+        count.getValue().getZExtValue() + 1 != inputs.size())
+      return failure();
+    guardInputs = constantAssignment64(0);
+    for (Operation *actual :
+         ArrayRef(inputs).take_front(count.getValue().getZExtValue())) {
+      auto mask = liveArgumentInputs(actual);
+      if (failed(mask))
+        return failure();
+      guardInputs = unionGuardInputs(guardInputs, *mask);
+    }
+    guardArguments = guardInputs;
+    APInt sourceMask;
+    dynamicInputs |= !matchPattern(guardInputs, m_ConstantInt(&sourceMask)) ||
+                     sourceMask.zextOrTrunc(assignmentWidth) !=
+                         sourceFunctionArguments(expression);
+  }
+  Value random =
+      matchPattern(guardInputs, m_Zero())
+          ? guardConstant(false)
+          : arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
+                                  arith::AndIOp::create(builder, location,
+                                                        nativeRemaining
+                                                            ? nativeRemaining
+                                                            : activeGuardBits,
+                                                        guardInputs),
+                                  constantAssignment64(0))
+                .getResult();
+
+  // A state-selected conditional evaluates only its selected arm. Retain
+  // both arms while the condition is RANDOM, just as for an if constraint,
+  // and drop inactive arm dependencies from implicit function ordering.
+  if (auto conditional =
+          dyn_cast<semantic::SVConditionalExpressionOp>(expression);
+      conditional && conditional.getConditionCount() == 1 &&
+      conditional.getConditionPatternFlags().size() == 1 &&
+      conditional.getConditionPatternFlags().front() == 0 && !values.empty()) {
+    if (values.size() != 3)
+      return failure();
+    if (sim::has<sim::metadata::RandomFunctionConditional>(expression) &&
+        !matchPattern(values[0].random, m_Zero()) &&
+        (!matchPattern(values[1].errors, m_One()) ||
+         !matchPattern(values[2].errors, m_One()))) {
+      emitError(getSemanticLocation(expression))
+          << "candidate-conditioned constraint function evaluation errors "
+             "require staged function execution";
+      return failure();
+    }
+    FailureOr<Value> trueGuard = stateGuard(values[0], true);
+    FailureOr<Value> falseGuard = stateGuard(values[0], false);
+    if (failed(trueGuard) || failed(falseGuard))
+      return failure();
+    Value yesEnabled = guardNot(*falseGuard);
+    Value noEnabled = guardNot(*trueGuard);
+    bool realData = static_cast<bool>(getRandomRealElementType(*resultType));
+    valid = guardAnd(realData ? values[0].errors : values[0].valid,
+                     guardAnd(guardOr(*falseGuard, values[1].valid),
+                              guardOr(*trueGuard, values[2].valid)));
+    errors = guardAnd(values[0].errors,
+                      guardAnd(guardOr(*falseGuard, values[1].errors),
+                               guardOr(*trueGuard, values[2].errors)));
+    random = guardAnd(valid,
+                      guardOr(values[0].random,
+                              guardOr(guardAnd(yesEnabled, values[1].random),
+                                      guardAnd(noEnabled, values[2].random))));
+    guardInputs = unionGuardInputs(
+        values[0].inputs,
+        unionGuardInputs(selectGuardInputs(yesEnabled, values[1].inputs),
+                         selectGuardInputs(noEnabled, values[2].inputs)));
+    guardArguments = unionGuardInputs(
+        values[0].arguments,
+        unionGuardInputs(selectGuardInputs(yesEnabled, values[1].arguments),
+                         selectGuardInputs(noEnabled, values[2].arguments)));
+    dynamicInputs = true;
+  }
+
+  Value result;
+  auto binary = dyn_cast<semantic::SVBinaryExpressionOp>(expression);
+  auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(expression);
+  if (sim::has<sim::metadata::RandomEvaluationInputs>(expression)) {
+    auto count = sim::get<sim::metadata::RandomEvaluationInputs>(expression);
+    if (count.getValue().isNegative() ||
+        count.getValue().getActiveBits() > 64 ||
+        count.getValue().getZExtValue() + 1 != values.size())
+      return failure();
+    FailureOr<Value> converted =
+        unit.convert(values.back().value, *resultType,
+                     UnitLowering::isSignedNode(inputs.back()), location);
+    if (failed(converted))
+      return failure();
+    result = *converted;
+    // Expanded function evaluation retains errors in every executed input.
+    // An unused four-state value does not taint a known function result.
+    valid = guardAnd(errors, values.back().valid);
+  } else if (sim::has<sim::metadata::RandomRealFinite>(expression)) {
+    if (values.size() != 1 || !isa<FloatType>(values.front().value.getType()))
+      return failure();
+    unsigned precision =
+        cast<FloatType>(values.front().value.getType()).getWidth();
+    unsigned fraction = precision == 32 ? 23 : 52;
+    uint64_t exponentMask = precision == 32 ? 255 : 2047;
+    Type integer = builder.getIntegerType(precision);
+    auto constant = [&](uint64_t value) {
+      return arith::ConstantOp::create(builder, location, integer,
+                                       builder.getIntegerAttr(integer, value));
+    };
+    Value payload = arith::BitcastOp::create(builder, location, integer,
+                                             values.front().value);
+    Value exponent = arith::AndIOp::create(
+        builder, location,
+        arith::ShRUIOp::create(builder, location, payload, constant(fraction)),
+        constant(exponentMask));
+    result = arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
+                                   exponent, constant(exponentMask));
+    valid = errors;
+  } else if (binary && (binary.getOperatorKind() ==
+                            semantic::SVBinaryOperator::LogicalAnd ||
+                        binary.getOperatorKind() ==
+                            semantic::SVBinaryOperator::LogicalOr)) {
+    if (values.size() != 2)
+      return failure();
+    bool conjunction =
+        binary.getOperatorKind() == semantic::SVBinaryOperator::LogicalAnd;
+    FailureOr<Value> lhsAbsorbs = stateGuard(values[0], !conjunction);
+    FailureOr<Value> rhsAbsorbs = stateGuard(values[1], !conjunction);
+    FailureOr<Value> lhs = unit.truthValue(values[0].value, location);
+    FailureOr<Value> rhs = unit.truthValue(values[1].value, location);
+    if (failed(lhsAbsorbs) || failed(rhsAbsorbs) || failed(lhs) || failed(rhs))
+      return failure();
+    Value absorbs = guardOr(*lhsAbsorbs, *rhsAbsorbs);
+    valid = guardOr(absorbs, valid);
+    errors = guardOr(absorbs, errors);
+    random =
+        guardAnd(guardNot(absorbs),
+                 guardAnd(valid, guardOr(values[0].random, values[1].random)));
+    guardInputs =
+        selectGuardInputs(guardNot(absorbs),
+                          unionGuardInputs(values[0].inputs, values[1].inputs));
+    guardArguments = selectGuardInputs(
+        guardNot(absorbs),
+        unionGuardInputs(values[0].arguments, values[1].arguments));
+    Value predicate = conjunction ? guardAnd(*lhs, *rhs) : guardOr(*lhs, *rhs);
+    if (isa<sim::LogicType>(*resultType)) {
+      FailureOr<Value> left =
+          unit.conditionalPredicate(values[0].value, location);
+      FailureOr<Value> right =
+          unit.conditionalPredicate(values[1].value, location);
+      if (failed(left) || failed(right))
+        return failure();
+      predicate = sim::SimLogicLogicalOp::create(
+          builder, location, sim::LogicType::get(function.getContext(), 1),
+          conjunction ? sim::LogicalKind::And : sim::LogicalKind::Or, *left,
+          *right);
+    }
+    FailureOr<Value> converted =
+        unit.convert(predicate, *resultType, false, location);
+    if (failed(converted))
+      return failure();
+    result = *converted;
+  } else if (unary &&
+             unary.getOperatorKind() == semantic::SVUnaryOperator::LogicalNot) {
+    if (values.size() != 1)
+      return failure();
+    FailureOr<Value> predicate = unit.truthValue(values[0].value, location);
+    if (failed(predicate))
+      return failure();
+    random = values[0].random;
+    guardInputs = values[0].inputs;
+    guardArguments = values[0].arguments;
+    Value negated = guardNot(*predicate);
+    if (isa<sim::LogicType>(*resultType)) {
+      FailureOr<Value> logical =
+          unit.conditionalPredicate(values[0].value, location);
+      if (failed(logical))
+        return failure();
+      negated = sim::SimLogicUnaryOp::create(
+          builder, location, sim::LogicType::get(function.getContext(), 1),
+          sim::UnaryKind::LogicalNot, *logical);
+    }
+    FailureOr<Value> converted =
+        unit.convert(negated, *resultType, false, location);
+    if (failed(converted))
+      return failure();
+    result = *converted;
+  } else {
+    // Capture each address operand once. Runtime reads of a null member or
+    // an invalid element occur only on the valid edge; the other edge carries
+    // a typed dummy and ERROR, allowing the guard algebra to sift it safely.
+    Value readEnabled;
+    auto requireSafeRead = [&](Value condition) {
+      valid = guardAnd(valid, condition);
+      errors = guardAnd(errors, condition);
+    };
+    if (sim::has<sim::metadata::RandomEvaluationError>(expression)) {
+      valid = guardConstant(false);
+      errors = guardConstant(false);
+    }
+    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
+        call && call.getHasThisClass() && !values.empty() &&
+        sim::has<sim::metadata::RandomNativeFunction>(call) &&
+        isa<sim::ClassHandleType>(values.front().value.getType()) &&
+        !nonNullReceivers.contains(values.front().value)) {
+      Value missingReceiver = sim::SimManagedIsNullOp::create(
+          builder, location, builder.getI1Type(), values.front().value);
+      requireSafeRead(guardNot(missingReceiver));
+    }
+    if (isa<semantic::SVMemberAccessExpressionOp>(expression) &&
+        !values.empty() && sim::has<sim::metadata::ClassField>(expression) &&
+        isa<sim::ClassHandleType>(values.front().value.getType()) &&
+        !nonNullReceivers.contains(values.front().value)) {
+      Value isNull = sim::SimManagedIsNullOp::create(
+          builder, location, builder.getI1Type(), values.front().value);
+      requireSafeRead(guardNot(isNull));
+    }
+    if (isa<semantic::SVMemberAccessExpressionOp>(expression) &&
+        !values.empty() && !dependsOnCandidate(inputs.front())) {
+      Type aggregate = values.front().value.getType();
+      bool tagged = (isa<sim::PackedUnionType>(aggregate) &&
+                     cast<sim::PackedUnionType>(aggregate).getIsTagged()) ||
+                    (isa<sim::UnpackedUnionType>(aggregate) &&
+                     cast<sim::UnpackedUnionType>(aggregate).getIsTagged());
+      if (tagged) {
+        auto ordinal = expression->getAttrOfType<IntegerAttr>("field_ordinal");
+        if (!ordinal || ordinal.getValue().getActiveBits() > 32)
+          return failure();
+        // An opaque function's deferred dummy has no meaningful tag until
+        // its arguments become state. Keep the consumer RANDOM meanwhile,
+        // including when it is an enclosing constraint guard.
+        Value active = sim::SimUnionIsActiveOp::create(
+            builder, location, builder.getI1Type(), values.front().value,
+            ordinal.getValue().getZExtValue());
+        readEnabled = guardNot(values.front().random);
+        requireSafeRead(guardOr(values.front().random, active));
+      }
+    }
+    if (isa<semantic::SVElementSelectExpressionOp>(expression) &&
+        values.size() == 2) {
+      Type baseType = values[0].value.getType();
+      Value left, right;
+      if (auto array = dyn_cast<sim::UnpackedArrayType>(baseType)) {
+        left = constant64(array.getLeft());
+        right = constant64(array.getRight());
+      } else if (auto array = dyn_cast<sim::PackedArrayType>(baseType)) {
+        left = constant64(array.getLeft());
+        right = constant64(array.getRight());
+      } else if (isa<sim::DynamicArrayType, sim::QueueType>(baseType)) {
+        left = constant64(0);
+        Value size = sim::SimContainerSizeOp::create(builder, location, i64,
+                                                     values[0].value);
+        right = arith::SubIOp::create(builder, location, size, constant64(1));
+      } else if (auto width = sim::getPackedWidth(baseType)) {
+        auto source = inputs[0]->getAttrOfType<TypeAttr>("semantic_type");
+        auto layout = source ? getSemanticSelectionLayout(source.getValue())
+                             : std::nullopt;
+        left = constant64(layout ? layout->left : *width - 1);
+        right = constant64(layout ? layout->right : 0);
+      }
+      auto sourceType =
+          inputs[1] ? inputs[1]->getAttrOfType<TypeAttr>("semantic_type")
+                    : TypeAttr{};
+      bool signedIndex =
+          sourceType && isSignedSemanticType(sourceType.getValue());
+      APInt constantIndex, leftBound, rightBound;
+      if (left && right && matchPattern(left, m_ConstantInt(&leftBound)) &&
+          matchPattern(right, m_ConstantInt(&rightBound)) &&
+          matchPattern(values[1].value, m_ConstantInt(&constantIndex))) {
+        // A known constant address against static bounds is decided here,
+        // so the guard algebra sees an error-free read as such (11.5.1).
+        int64_t low =
+            std::min(leftBound.getSExtValue(), rightBound.getSExtValue());
+        int64_t high =
+            std::max(leftBound.getSExtValue(), rightBound.getSExtValue());
+        std::optional<int64_t> address =
+            signedIndex ? (constantIndex.getSignificantBits() <= 64
+                               ? std::optional(constantIndex.getSExtValue())
+                               : std::nullopt)
+                        : (constantIndex.getActiveBits() <= 63
+                               ? std::optional(static_cast<int64_t>(
+                                     constantIndex.getZExtValue()))
+                               : std::nullopt);
+        requireSafeRead(
+            guardConstant(address && *address >= low && *address <= high));
+      } else if (left && right) {
+        FailureOr<Value> index =
+            unit.toArrayIndex(values[1].value, signedIndex, location);
+        if (failed(index))
+          return failure();
+        Value known = guardConstant(true);
+        if (auto logic = dyn_cast<sim::LogicType>((*index).getType())) {
+          Value bits = sim::SimLogicToBitsOp::create(
+              builder, location, builder.getIntegerType(logic.getWidth()),
+              *index);
+          Value restored =
+              sim::SimLogicFromBitsOp::create(builder, location, logic, bits);
+          known = sim::SimLogicCompareOp::create(
+              builder, location, builder.getI1Type(), sim::CompareKind::CaseEq,
+              *index, restored);
+          index = bits;
+        }
+        FailureOr<Value> lower =
+            unit.convert(left, (*index).getType(), true, location);
+        FailureOr<Value> upper =
+            unit.convert(right, (*index).getType(), true, location);
+        if (failed(lower) || failed(upper))
+          return failure();
+        Value ascending = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::sle, *lower, *upper);
+        Value min = arith::SelectOp::create(builder, location, ascending,
+                                            *lower, *upper);
+        Value max = arith::SelectOp::create(builder, location, ascending,
+                                            *upper, *lower);
+        Value inRange = guardAnd(
+            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::sge,
+                                  *index, min),
+            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::sle,
+                                  *index, max));
+        if (isa<sim::DynamicArrayType, sim::QueueType>(baseType))
+          inRange =
+              guardAnd(inRange, arith::CmpIOp::create(builder, location,
+                                                      arith::CmpIPredicate::sge,
+                                                      right, constant64(0)));
+        requireSafeRead(guardAnd(known, inRange));
+      }
+    }
+    if (isa<semantic::SVRangeSelectExpressionOp>(expression) &&
+        values.size() == 3 &&
+        !sim::has<sim::metadata::RandomEvaluationError>(expression)) {
+      auto requireFixedIndex = [&](unsigned operand, int64_t first,
+                                   int64_t last) -> LogicalResult {
+        auto index = unit.toArrayIndex(
+            values[operand].value, UnitLowering::isSignedNode(inputs[operand]),
+            location);
+        if (failed(index))
+          return failure();
+        Value known = guardConstant(true);
+        if (auto logic = dyn_cast<sim::LogicType>((*index).getType())) {
+          Value bits = sim::SimLogicToBitsOp::create(
+              builder, location, builder.getIntegerType(logic.getWidth()),
+              *index);
+          Value restored =
+              sim::SimLogicFromBitsOp::create(builder, location, logic, bits);
+          known = sim::SimLogicCompareOp::create(
+              builder, location, builder.getI1Type(), sim::CompareKind::CaseEq,
+              *index, restored);
+          index = bits;
+        }
+        auto boundary = [&](int64_t value) -> Value {
+          auto type = cast<IntegerType>((*index).getType());
+          return arith::ConstantOp::create(
+              builder, location, type,
+              builder.getIntegerAttr(
+                  type,
+                  APInt(type.getWidth(), static_cast<uint64_t>(value), true)));
+        };
+        Value inRange = guardAnd(
+            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::sge,
+                                  *index, boundary(first)),
+            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::sle,
+                                  *index, boundary(last)));
+        requireSafeRead(guardAnd(known, inRange));
+        return success();
+      };
+      if (auto window = getRandomSelectionWindow(expression)) {
+        // Array defaults and two-state conversions may consume unknown
+        // data. The original address remains a structural error, including
+        // unpacked IEEE slices and ranges wider than their source.
+        if (failed(requireFixedIndex(1, window->first, window->last)))
+          return failure();
+      } else if (isa<sim::UnpackedArrayType>(values[0].value.getType())) {
+        auto layout = getRandomSelectionLayout(inputs[0]);
+        if (!layout ||
+            failed(requireFixedIndex(1, std::min(layout->left, layout->right),
+                                     std::max(layout->left, layout->right))) ||
+            failed(requireFixedIndex(2, std::min(layout->left, layout->right),
+                                     std::max(layout->left, layout->right))))
+          return failure();
+      } else {
+        auto sourceWidth = sim::getPackedWidth(values[0].value.getType());
+        auto selectedWidth = sim::getPackedWidth(*resultType);
+        if (sourceWidth && selectedWidth) {
+          if (*selectedWidth > *sourceWidth) {
+            requireSafeRead(guardConstant(false));
+          } else {
+            // The ordinary selection lowering already normalizes declared
+            // coordinates, directions, element widths and indexed bases in
+            // a widened arithmetic type. Reuse that exact address for bounds
+            // validation, retaining X/Z from the original index operands.
+            SmallVector<std::pair<Operation *, Value>> previous;
+            for (unsigned index = 1; index < inputs.size(); ++index) {
+              previous.push_back(
+                  {inputs[index], expressionCaptures.lookup(inputs[index])});
+              expressionCaptures[inputs[index]] = values[index].value;
+            }
+            auto restore = llvm::scope_exit([&] {
+              for (auto [input, value] : llvm::reverse(previous)) {
+                if (value)
+                  expressionCaptures[input] = value;
+                else
+                  expressionCaptures.erase(input);
+              }
+            });
+            auto address = unit.lowerPackedSelectionAddress(
+                expression, values[0].value.getType(), *resultType);
+            if (failed(address))
+              return failure();
+            if (!address->constant) {
+              Value low = address->dynamicLow;
+              Value known = guardConstant(true);
+              if (auto logic = dyn_cast<sim::LogicType>(low.getType())) {
+                Value bits = sim::SimLogicToBitsOp::create(
+                    builder, location, builder.getIntegerType(logic.getWidth()),
+                    low);
+                Value restored = sim::SimLogicFromBitsOp::create(
+                    builder, location, logic, bits);
+                known = sim::SimLogicCompareOp::create(
+                    builder, location, builder.getI1Type(),
+                    sim::CompareKind::CaseEq, low, restored);
+                low = bits;
+              }
+              Value inRange = guardAnd(
+                  arith::CmpIOp::create(builder, location,
+                                        arith::CmpIPredicate::sge, low,
+                                        constantLike(low, 0)),
+                  arith::CmpIOp::create(
+                      builder, location, arith::CmpIPredicate::sle, low,
+                      constantLike(low, *sourceWidth - *selectedWidth)));
+              requireSafeRead(guardAnd(known, inRange));
+            }
+          }
+        }
+      }
+    }
+    if (binary && values.size() == 2 && !isa<FloatType>(*resultType) &&
+        (binary.getOperatorKind() == semantic::SVBinaryOperator::Divide ||
+         binary.getOperatorKind() == semantic::SVBinaryOperator::Mod)) {
+      auto right =
+          unit.convert(values[1].value, *resultType,
+                       UnitLowering::isSignedNode(inputs[1]), location);
+      auto nonzero = succeeded(right) ? unit.truthValue(*right, location)
+                                      : FailureOr<Value>(failure());
+      if (failed(nonzero))
+        return failure();
+      valid = guardAnd(valid, guardOr(values[1].random, *nonzero));
+    }
+    if (binary && values.size() == 2 &&
+        binary.getOperatorKind() == semantic::SVBinaryOperator::Power &&
+        UnitLowering::isSignedNode(inputs[1])) {
+      auto base = unit.convert(values[0].value, *resultType,
+                               UnitLowering::isSignedNode(inputs[0]), location);
+      auto baseNonzero = succeeded(base) ? unit.truthValue(*base, location)
+                                         : FailureOr<Value>(failure());
+      auto exponent = unit.toPackedScalar(values[1].value, location);
+      if (failed(baseNonzero) || failed(exponent))
+        return failure();
+      auto exponentWidth = sim::getPackedWidth(exponent->getType());
+      auto signedType = builder.getIntegerType(*exponentWidth);
+      auto signedExponent =
+          unit.convert(*exponent, signedType, false, location);
+      if (failed(signedExponent))
+        return failure();
+      Value negative = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::slt, *signedExponent,
+          arith::ConstantOp::create(builder, location, signedType,
+                                    builder.getIntegerAttr(signedType, 0)));
+      valid =
+          guardAnd(valid, guardOr(guardOr(values[0].random, values[1].random),
+                                  guardOr(*baseNonzero, guardNot(negative))));
+    }
+    SmallVector<std::pair<Operation *, Value>> previous;
+    auto captureOperands = graphNode ? getChildren(expression) : inputs;
+    for (auto [input, value] : llvm::zip_equal(captureOperands, values)) {
+      previous.push_back({input, expressionCaptures.lookup(input)});
+      expressionCaptures[input] = value.value;
+    }
+    llvm::scope_exit restore([&] {
+      for (auto [input, value] : llvm::reverse(previous)) {
+        if (value)
+          expressionCaptures[input] = value;
+        else
+          expressionCaptures.erase(input);
+      }
+    });
+    auto lowerUncachedExpression = [&]() -> FailureOr<Value> {
+      SmallVector<std::pair<Operation *, Value>> references;
+      auto restore = llvm::scope_exit([&] {
+        for (auto [actual, reference] : llvm::reverse(references)) {
+          if (reference)
+            lvalueExpressionCaptures[actual] = reference;
+          else
+            lvalueExpressionCaptures.erase(actual);
+        }
+      });
+      if (sim::has<sim::metadata::RandomNativeFunction>(expression)) {
+        auto call = cast<semantic::SVCallExpressionOp>(expression);
+        auto formals = sim::get<sim::metadata::CalleeFormals>(expression);
+        auto operands = getChildren(expression);
+        if (!formals || call.getArgumentCount() > operands.size() ||
+            formals.size() != call.getArgumentCount())
+          return failure();
+        auto actuals = ArrayRef(operands).take_back(call.getArgumentCount());
+        for (auto [source, attribute] : llvm::zip_equal(actuals, formals)) {
+          auto formal = cast<sim::CalleeFormalAttr>(attribute);
+          if (formal.getDirection() != sim::FormalDirection::Ref)
+            continue;
+          // Purity validation admitted only const-ref formals. Bind them to
+          // the accepted argument value, while body-only reads still see
+          // the unchanged original object or scope storage.
+          Value value = expressionCaptures.lookup(source);
+          if (!value)
+            return failure();
+          auto converted = unit.convert(value, formal.getType(),
+                                        UnitLowering::isSignedNode(source),
+                                        location, formal.getIsSigned());
+          if (failed(converted))
+            return failure();
+          Operation *actual = unit.getCopyOutActual(source);
+          references.push_back(
+              {actual, lvalueExpressionCaptures.lookup(actual)});
+          lvalueExpressionCaptures[actual] = sim::SimRefAllocOp::create(
+              builder, location,
+              sim::RefType::get(function.getContext(), formal.getType()),
+              *converted);
+        }
+      }
+      return unit.lowerExpression(expression);
+    };
+    auto lowerEvaluatedExpression = [&]() -> FailureOr<Value> {
+      if (!hasNativeFunctionStages ||
+          !sim::has<sim::metadata::RandomNativeFunction>(expression))
+        return lowerUncachedExpression();
+      auto found = nativeResultCaches.find(expression);
+      if (found == nativeResultCaches.end()) {
+        NativeResultCache cache;
+        {
+          OpBuilder::InsertionGuard insertion(builder);
+          Block *savedCurrent = current;
+          unit.setCurrent(nativeDispatch);
+          // Reset per source occurrence and randomize request, including
+          // after a failed solve. These private automatic cells promote to
+          // loop-carried SSA; no object or RNG state is published here.
+          cache.value = sim::SimRefAllocOp::create(
+              builder, location,
+              sim::RefType::get(function.getContext(), *resultType),
+              createDefaultValue(builder, location, *resultType));
+          cache.ready = sim::SimRefAllocOp::create(
+              builder, location,
+              sim::RefType::get(function.getContext(), builder.getI1Type()),
+              guardConstant(false));
+          current = savedCurrent;
+        }
+        found = nativeResultCaches.try_emplace(expression, cache).first;
+      }
+      NativeResultCache cache = found->second;
+      Value cached = sim::SimRefLoadOp::create(builder, location, cache.ready);
+      Block *reuse = unit.addBlock();
+      Block *invoke = unit.addBlock();
+      Block *done = unit.addBlock();
+      Value result = done->addArgument(*resultType, location);
+      cf::CondBranchOp::create(builder, location, cached, reuse, ValueRange{},
+                               invoke, ValueRange{});
+      unit.setCurrent(reuse);
+      Value previous =
+          sim::SimRefLoadOp::create(builder, location, cache.value);
+      cf::BranchOp::create(builder, location, done, ValueRange{previous});
+      unit.setCurrent(invoke);
+      auto value = lowerUncachedExpression();
+      if (failed(value))
+        return failure();
+      // Only an actual invocation fills the cache. An unready argument or
+      // inactive/invalid guard must not freeze a deferred dummy value.
+      // Accepted arguments and body-only state stay fixed for later stages
+      // (18.5.11), so a pure return, including its X/Z symbols, is reusable.
+      sim::SimRefStoreOp::create(builder, location, *value, cache.value);
+      sim::SimRefStoreOp::create(builder, location, guardConstant(true),
+                                 cache.ready);
+      cf::BranchOp::create(builder, location, done, ValueRange{*value});
+      unit.setCurrent(done);
+      return result;
+    };
+    // Deferred tagged data is semantically RANDOM, but reading an inactive
+    // dummy member would still trigger the ordinary runtime access guard.
+    Value evaluate = readEnabled ? guardAnd(errors, readEnabled) : errors;
+    if (sim::has<sim::metadata::RandomNativeFunction>(expression)) {
+      auto enabled = nativeGuardValue(expression);
+      if (failed(enabled))
+        return failure();
+      evaluate = guardAnd(evaluate, *enabled);
+    }
+    if (matchPattern(evaluate, m_One())) {
+      FailureOr<Value> lowered = lowerEvaluatedExpression();
+      if (failed(lowered))
+        return failure();
+      result = *lowered;
+    } else {
+      Block *read = unit.addBlock();
+      Block *invalid = unit.addBlock();
+      Block *done = unit.addBlock();
+      result = done->addArgument(*resultType, location);
+      cf::CondBranchOp::create(builder, location, evaluate, read, ValueRange{},
+                               invalid, ValueRange{});
+      unit.setCurrent(invalid);
+      Value dummy = createDefaultValue(builder, location, *resultType);
+      cf::BranchOp::create(builder, location, done, ValueRange{dummy});
+      unit.setCurrent(read);
+      FailureOr<Value> lowered = lowerEvaluatedExpression();
+      if (failed(lowered))
+        return failure();
+      cf::BranchOp::create(builder, location, done, ValueRange{*lowered});
+      unit.setCurrent(done);
+    }
+  }
+  // IEEE conversions consume integral X/Z bits as zero. Retain structural
+  // evaluation errors, such as an invalid address, across that boundary.
+  if (values.size() == 1) {
+    auto inputType = getNormalizedSemanticType(inputs.front());
+    auto realCall = dyn_cast<semantic::SVCallExpressionOp>(expression);
+    if (succeeded(inputType) && !isa<FloatType>(*inputType) &&
+        ((isa<semantic::SVConversionExpressionOp>(expression) &&
+          isa<FloatType>(*resultType)) ||
+         (realCall && realCall.getIsSystemCall() &&
+          isRealRandomSystemFunction(realCall.getCalleeName()))))
+      valid = errors;
+  }
+  // An X/Z value is an evaluation error while forming constraints. An active
+  // random input is a relation to be solved; its current stored X bits do not
+  // participate in creation. Frozen random fields follow state semantics.
+  if (!sim::has<sim::metadata::RandomArithmeticNode>(expression))
+    if (auto logic = dyn_cast<sim::LogicType>(result.getType())) {
+      Type bitsType = builder.getIntegerType(logic.getWidth());
+      Value bits =
+          sim::SimLogicToBitsOp::create(builder, location, bitsType, result);
+      Value restored =
+          sim::SimLogicFromBitsOp::create(builder, location, logic, bits);
+      Value known = sim::SimLogicCompareOp::create(
+          builder, location, builder.getI1Type(), sim::CompareKind::CaseEq,
+          result, restored);
+      valid = guardAnd(valid, guardOr(random, known));
+    }
+  if (!preserveArithmeticSource) {
+    auto selected = arithmetic->realExpression(expression);
+    if (failed(selected))
+      return failure();
+    if (*selected) {
+      auto value = safeConstraintValue(*selected);
+      if (failed(value))
+        return failure();
+      result = value->value;
+      valid = guardAnd(valid, value->valid);
+      errors = guardAnd(errors, value->errors);
+      random = value->random;
+      guardInputs = value->inputs;
+      guardArguments = value->arguments;
+      dynamicInputs = true;
+    }
+  }
+  if (!preserveArithmeticSource &&
+      !sim::has<sim::metadata::RandomNativeFunction>(expression) &&
+      !isa<semantic::SVDistExpressionOp>(expression) &&
+      !isa<sim::UnpackedArrayType>(*resultType) &&
+      arithmetic->needed(expression)) {
+    auto planes = arithmetic->get(expression);
+    if (failed(planes))
+      return failure();
+    auto value = safeConstraintValue(planes->value);
+    if (failed(value))
+      return failure();
+    auto converted =
+        unit.convert(value->value, *resultType,
+                     UnitLowering::isSignedNode(expression), location);
+    if (failed(converted))
+      return failure();
+    result = *converted;
+    errors = guardAnd(errors, value->errors);
+    if (value->dynamicInputs) {
+      random = value->random;
+      guardInputs = value->inputs;
+      guardArguments = value->arguments;
+      dynamicInputs = true;
+    }
+    bool coercion = isa<semantic::SVConversionExpressionOp>(expression) &&
+                    isa<IntegerType>(sim::getPackedScalarType(*resultType));
+    Operation *knownExpression = arithmeticValidity(expression);
+    if (arithmeticFailure)
+      return failure();
+    if (coercion || !knownExpression)
+      valid = errors;
+    else {
+      auto known = safeConstraintValue(knownExpression);
+      auto predicate = succeeded(known)
+                           ? unit.truthValue(known->value, location)
+                           : FailureOr<Value>(failure());
+      if (failed(predicate))
+        return failure();
+      if (!candidate)
+        valid = guardAnd(errors, *predicate);
+      else if (value->dynamicInputs)
+        valid = guardAnd(errors, guardOr(random, *predicate));
+      else {
+        Value stateKnown = guardAnd(
+            known->valid, guardAnd(guardNot(known->random), *predicate));
+        valid = guardAnd(errors, guardOr(valid, stateKnown));
+      }
+    }
+  }
+  SafeConstraintValue safe{result,         valid,  random,       guardInputs,
+                           guardArguments, errors, dynamicInputs};
+  if (stateKey && freezeSafeStateValues)
+    stateValues[stateKey] = safe;
+  if (stateKey && freezeSafeStateValues &&
+      sim::has<sim::metadata::RandomNativeFunction>(expression)) {
+    // Native returns retain their ordinary symbols in either evaluation
+    // mode. Reuse one call per source occurrence and stage across value,
+    // unknown and high-impedance projections.
+    safeStateValues[stateKey] = safe;
+    safeRawStateValues[stateKey] = safe;
+  }
+  if (graphNode)
+    graphValues[expression] = safe;
+  return safe;
+}
+
+FailureOr<Value>
+RandomizeLowering::constraintCreationValid(Operation *constraint) {
+  SmallVector<Operation *> nested = getChildren(constraint);
+  if (isa<semantic::SVSolveBeforeConstraintOp,
+          semantic::SVDisableSoftConstraintOp, semantic::SVForeachConstraintOp>(
+          constraint))
+    return guardConstant(true);
+  if (auto expression =
+          dyn_cast<semantic::SVExpressionConstraintOp>(constraint)) {
+    if (nested.size() != 1)
+      return failure();
+    if (isa<semantic::SVDistExpressionOp>(nested.front())) {
+      Value valid = guardConstant(true);
+      for (Operation *item : getChildren(nested.front())) {
+        auto inputs = isa<semantic::SVValueRangeExpressionOp>(item)
+                          ? getChildren(item)
+                          : SmallVector<Operation *>{item};
+        for (Operation *input : inputs) {
+          FailureOr<SafeConstraintValue> safe = safeConstraintValue(input);
+          if (failed(safe))
+            return failure();
+          valid = guardAnd(valid, safe->valid);
+        }
+      }
+      return valid;
+    }
+    FailureOr<SafeConstraintValue> safe = safeConstraintValue(nested.front());
+    return succeeded(safe) ? FailureOr<Value>(safe->valid)
+                           : FailureOr<Value>(failure());
+  }
+  if (isa<semantic::SVImplicationConstraintOp,
+          semantic::SVConditionalConstraintOp>(constraint)) {
+    bool implication = isa<semantic::SVImplicationConstraintOp>(constraint);
+    auto conditional =
+        dyn_cast<semantic::SVConditionalConstraintOp>(constraint);
+    if (nested.size() != (implication || !conditional.getHasElse() ? 2u : 3u))
+      return failure();
+    FailureOr<SafeConstraintValue> guard = safeConstraintValue(nested.front());
+    FailureOr<Value> body = constraintCreationValid(nested[1]);
+    if (failed(guard) || failed(body))
+      return failure();
+    FailureOr<Value> falseGuard = stateGuard(*guard, false);
+    if (failed(falseGuard))
+      return failure();
+    Value valid = guardAnd(guard->valid, guardOr(*falseGuard, *body));
+    if (!implication && conditional.getHasElse()) {
+      FailureOr<Value> other = constraintCreationValid(nested[2]);
+      FailureOr<Value> trueGuard = stateGuard(*guard, true);
+      if (failed(other) || failed(trueGuard))
+        return failure();
+      valid = guardAnd(valid, guardOr(*trueGuard, *other));
+    }
+    return valid;
+  }
+  Value valid = guardConstant(true);
+  if (isa<semantic::SVUniquenessConstraintOp>(constraint)) {
+    for (Operation *input : nested) {
+      FailureOr<SafeConstraintValue> safe = safeConstraintValue(input);
+      if (failed(safe))
+        return failure();
+      valid = guardAnd(valid, safe->valid);
+    }
+  } else {
+    for (Operation *item : nested) {
+      FailureOr<Value> next = constraintCreationValid(item);
+      if (failed(next))
+        return failure();
+      valid = guardAnd(valid, *next);
+    }
+  }
+  return valid;
+}
+
+LogicalResult RandomizeLowering::emitProgramExpression(Operation *expression) {
+  if (arithmeticFailure)
+    return failure();
+  if (auto found = emittedArithmeticValues.find(expression);
+      found != emittedArithmeticValues.end()) {
+    auto width = expressionWidth(expression);
+    if (failed(width))
+      return failure();
+    instruction(TALOS_RT_RANDOM_LOAD_VALUE_V1, *width, false, found->second);
+    return success();
+  }
+  if (failed(emitProgramNode(expression)))
+    return failure();
+  if (arithmetic->isNode(expression) && arithmetic->isShared(expression) &&
+      !sim::has<sim::metadata::RandomArithmeticPlane>(expression)) {
+    auto width = expressionWidth(expression);
+    if (failed(width))
+      return failure();
+    if (programTemporaryCount >= UINT32_MAX) {
+      emitError(getSemanticLocation(expression))
+          << "random constraint temporary limit exceeded";
+      return failure();
+    }
+    uint32_t slot = static_cast<uint32_t>(programTemporaryCount++);
+    emittedArithmeticValues[expression] = slot;
+    instruction(TALOS_RT_RANDOM_STORE_VALUE_V1, *width, false, slot);
+  }
+  return success();
+}
+
+LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
+  if (arithmeticFailure)
+    return failure();
+  auto realSelection = arithmetic->realExpression(expression);
+  if (failed(realSelection))
+    return failure();
+  if (*realSelection)
+    return emitProgramExpression(*realSelection);
+  if (!isa<semantic::SVDistExpressionOp>(expression) &&
+      arithmetic->needed(expression)) {
+    auto planes = arithmetic->get(expression);
+    if (failed(planes))
+      return failure();
+    return emitProgramExpression(planes->value);
+  }
+  if (auto inputs =
+          sim::get<sim::metadata::RandomEvaluationInputs>(expression)) {
+    auto nested = getChildren(expression);
+    if (inputs.getValue().isNegative() ||
+        inputs.getValue().getActiveBits() > 64 ||
+        inputs.getValue().getZExtValue() + 1 != nested.size())
+      return failure();
+    FailureOr<unsigned> width = expressionWidth(expression);
+    if (failed(width) || failed(emitProgramExpression(nested.back())))
+      return failure();
+    instruction(TALOS_RT_RANDOM_CAST_V1, *width,
+                UnitLowering::isSignedNode(nested.back()));
+    return success();
+  }
+  if (auto dist = dyn_cast<semantic::SVDistExpressionOp>(expression)) {
+    if (llvm::is_contained(
+            llvm::map_range(distPlans,
+                            [](const DistPlan &plan) { return plan.source; }),
+            expression)) {
+      emitError(getSemanticLocation(expression))
+          << "distribution expression was encoded more than once";
+      return failure();
+    }
+    SmallVector<Operation *> nested = getChildren(expression);
+    auto itemCountAttr = expression->getAttrOfType<IntegerAttr>("item_count");
+    auto itemHasWeight =
+        expression->getAttrOfType<DenseI64ArrayAttr>("item_has_weight");
+    auto itemWeightKinds =
+        expression->getAttrOfType<DenseI64ArrayAttr>("item_weight_kinds");
+    auto hasDefaultWeight =
+        expression->getAttrOfType<BoolAttr>("has_default_weight");
+    auto defaultWeightKind =
+        expression->getAttrOfType<IntegerAttr>("default_weight_kind");
+    if (!itemCountAttr || itemCountAttr.getValue().isNegative() ||
+        itemCountAttr.getValue().getActiveBits() > 64 || !itemHasWeight ||
+        !itemWeightKinds || !hasDefaultWeight || !defaultWeightKind) {
+      emitError(getSemanticLocation(expression))
+          << "distribution expression has malformed metadata";
+      return failure();
+    }
+    uint64_t itemCount = itemCountAttr.getValue().getZExtValue();
+    if ((itemCount == 0 && !hasDefaultWeight.getValue()) ||
+        itemCount > static_cast<uint64_t>(INT64_MAX) ||
+        itemHasWeight.size() != static_cast<int64_t>(itemCount) ||
+        itemWeightKinds.size() != static_cast<int64_t>(itemCount) ||
+        nested.empty() ||
+        (defaultWeightKind.getInt() != 0 && defaultWeightKind.getInt() != 1)) {
+      emitError(getSemanticLocation(expression))
+          << "distribution expression has inconsistent metadata";
+      return failure();
+    }
+
+    Operation *target = nested.front();
+    while (isa<semantic::SVConversionExpressionOp>(target)) {
+      SmallVector<Operation *> converted = getChildren(target);
+      if (converted.size() != 1)
+        break;
+      target = converted.front();
+    }
+    // A selection or expression target is described by a synthetic
+    // property: its value domain is the full range of its own type.
+    Property selection{};
+    DistTarget distTarget;
+    distTarget.value = target;
+    auto variable = sim::get<sim::metadata::RandomVariable>(target);
+    bool wholeProperty = variable && !variable.getValue().isNegative() &&
+                         variable.getValue().getActiveBits() <= 64 &&
+                         variable.getValue().getZExtValue() < planned.size();
+    if (wholeProperty) {
+      distTarget.property =
+          static_cast<unsigned>(variable.getValue().getZExtValue());
+      distTarget.offset = propertyOffsets[*distTarget.property];
+    } else if (!rawDistWeights) {
+      // The bounded traversal's materialized proposals sample one complete
+      // property per distribution.
+      emitError(getSemanticLocation(expression))
+          << "dist on anything other than a complete rand property "
+             "requires compiler Z3 sampling plans";
+      return failure();
+    } else {
+      FailureOr<unsigned> width = expressionWidth(target);
+      if (failed(width))
+        return failure();
+      selection.width = *width;
+      selection.isSigned = UnitLowering::isSignedNode(target);
+      if (auto offset =
+              sim::get<sim::metadata::RandomVariableBitOffset>(target)) {
+        distTarget.offset =
+            static_cast<uint32_t>(offset.getValue().getZExtValue());
+        APInt field = APInt::getBitsSet(assignmentWidth, distTarget.offset,
+                                        distTarget.offset + *width);
+        for (auto [index, property] : llvm::enumerate(planned))
+          selection.isRandC |=
+              property.isRandC && !(field & propertyMasks[index]).isZero();
+      } else if (!dependsOnCandidate(target)) {
+        emitError(getSemanticLocation(expression))
+            << "dist requires its expression to contain a rand variable";
+        return failure();
+      } else {
+        distTarget.exported = true;
+      }
+    }
+    const Property &property =
+        distTarget.property ? planned[*distTarget.property] : selection;
+    distTarget.width = property.width;
+    distTarget.isSigned = property.isSigned;
+    FailureOr<unsigned> comparisonWidth = expressionWidth(nested.front());
+    if (property.width > 64) {
+      emitError(getSemanticLocation(expression))
+          << "dist on a value wider than 64 bits is not executable yet";
+      return failure();
+    }
+    if (property.isRandC) {
+      emitError(getSemanticLocation(expression))
+          << "dist cannot weight a randc property";
+      return failure();
+    }
+    if (failed(comparisonWidth) || *comparisonWidth < property.width ||
+        UnitLowering::isSignedNode(nested.front()) != property.isSigned) {
+      emitError(getSemanticLocation(expression))
+          << "dist requires a widening conversion that preserves the "
+             "signedness of its expression";
+      return failure();
+    }
+
+    struct RawDistItem {
+      Operation *value;
+      Operation *weight;
+      bool perRange;
+    };
+    SmallVector<RawDistItem> rawItems;
+    size_t childIndex = 1;
+    for (uint64_t index = 0; index != itemCount; ++index) {
+      if (childIndex >= nested.size() ||
+          (itemHasWeight[index] != 0 && itemHasWeight[index] != 1) ||
+          (itemWeightKinds[index] != 0 && itemWeightKinds[index] != 1)) {
+        emitError(getSemanticLocation(expression))
+            << "distribution item metadata is malformed";
+        return failure();
+      }
+      Operation *value = nested[childIndex++];
+      Operation *weight = nullptr;
+      if (itemHasWeight[index] != 0) {
+        if (childIndex >= nested.size())
+          return failure();
+        weight = nested[childIndex++];
+      }
+      rawItems.push_back({value, weight, itemWeightKinds[index] != 0});
+    }
+    Operation *defaultWeight = nullptr;
+    if (hasDefaultWeight.getValue()) {
+      if (childIndex >= nested.size()) {
+        emitError(getSemanticLocation(expression))
+            << "distribution default weight is missing";
+        return failure();
+      }
+      defaultWeight = nested[childIndex++];
+    }
+    if (childIndex != nested.size()) {
+      emitError(getSemanticLocation(expression))
+          << "distribution expression has an unexpected child inventory";
+      return failure();
+    }
+
+    std::function<FailureOr<ParsedConstant>(Operation *)> constantValue;
+    constantValue = [&](Operation *constant) -> FailureOr<ParsedConstant> {
+      if (isa<semantic::SVConversionExpressionOp>(constant)) {
+        SmallVector<Operation *> converted = getChildren(constant);
+        if (converted.size() != 1)
+          return failure();
+        FailureOr<ParsedConstant> value = constantValue(converted.front());
+        FailureOr<unsigned> width = expressionWidth(constant);
+        if (failed(value) || failed(width))
+          return failure();
+        bool sign = UnitLowering::isSignedNode(converted.front());
+        value->value = sign ? value->value.sextOrTrunc(*width)
+                            : value->value.zextOrTrunc(*width);
+        value->unknown = sign ? value->unknown.sextOrTrunc(*width)
+                              : value->unknown.zextOrTrunc(*width);
+        return *value;
+      }
+      if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(constant)) {
+        SmallVector<Operation *> operand = getChildren(unary);
+        if (operand.size() != 1)
+          return failure();
+        FailureOr<ParsedConstant> value = constantValue(operand.front());
+        FailureOr<unsigned> width = expressionWidth(constant);
+        if (failed(value) || failed(width))
+          return failure();
+        bool sign = UnitLowering::isSignedNode(operand.front());
+        value->value = sign ? value->value.sextOrTrunc(*width)
+                            : value->value.zextOrTrunc(*width);
+        value->unknown = sign ? value->unknown.sextOrTrunc(*width)
+                              : value->unknown.zextOrTrunc(*width);
+        switch (unary.getOperatorKind()) {
+        case semantic::SVUnaryOperator::Plus:
+          return *value;
+        case semantic::SVUnaryOperator::Minus:
+          value->value = -value->value;
+          return *value;
+        case semantic::SVUnaryOperator::BitwiseNot:
+          value->value = ~value->value;
+          return *value;
+        default:
+          return failure();
+        }
+      }
+      std::optional<StringRef> spelling = getConstantSpelling(constant);
+      if (!spelling)
+        return failure();
+      FailureOr<unsigned> width = expressionWidth(constant);
+      if (failed(width))
+        return failure();
+      return parseSVInteger(*spelling, *width, getSemanticLocation(constant));
+    };
+    auto contextualConstant =
+        [&](Operation *endpoint) -> FailureOr<ParsedConstant> {
+      FailureOr<ParsedConstant> value = constantValue(endpoint);
+      if (failed(value))
+        return failure();
+      bool sign = UnitLowering::isSignedNode(endpoint);
+      value->value = sign ? value->value.sextOrTrunc(*comparisonWidth)
+                          : value->value.zextOrTrunc(*comparisonWidth);
+      value->unknown = sign ? value->unknown.sextOrTrunc(*comparisonWidth)
+                            : value->unknown.zextOrTrunc(*comparisonWidth);
+      return *value;
+    };
+    llvm::DenseMap<Operation *, std::pair<uint32_t, Value>> weights;
+    std::optional<std::pair<uint32_t, Value>> implicitWeight;
+    auto materializeWeight =
+        [&](Operation *weight,
+            bool &isSigned) -> FailureOr<std::pair<uint32_t, Value>> {
+      if (weight) {
+        if (auto found = weights.find(weight); found != weights.end()) {
+          isSigned = false;
+          return found->second;
+        }
+        if (dependsOnCandidate(weight)) {
+          auto width = expressionWidth(weight);
+          auto type = getNormalizedSemanticType(weight);
+          if (!rawDistWeights || failed(width) || failed(type) ||
+              !getIntegralRandomWidth(*type)) {
+            emitError(getSemanticLocation(weight))
+                << "candidate dist weights require integral compiler Z3 "
+                   "sampling plans";
+            return failure();
+          }
+          Type weightType =
+              builder.getIntegerType(std::max<unsigned>(64, *width));
+          Value placeholder =
+              arith::ConstantOp::create(builder, location, weightType,
+                                        builder.getIntegerAttr(weightType, 0));
+          uint32_t capture = static_cast<uint32_t>(programCaptures.size());
+          programCaptures.push_back(placeholder);
+          expressionWeightSources.resize(capture + 1, nullptr);
+          expressionWeightSlots.resize(capture + 1);
+          expressionWeightScales.resize(capture + 1);
+          expressionWeightSources[capture] = weight;
+          auto result = std::make_pair(capture, placeholder);
+          weights[weight] = result;
+          isSigned = false;
+          return result;
+        }
+        FailureOr<SafeConstraintValue> safe = safeConstraintValue(weight);
+        FailureOr<Value> lowered = succeeded(safe)
+                                       ? FailureOr<Value>(safe->value)
+                                       : FailureOr<Value>(failure());
+        FailureOr<Value> scalar =
+            succeeded(lowered)
+                ? unit.toPackedScalar(*lowered, getSemanticLocation(weight))
+                : FailureOr<Value>(failure());
+        if (failed(scalar) || !isa<IntegerType>((*scalar).getType())) {
+          emitError(getSemanticLocation(weight))
+              << "dist weights must be packed integral values";
+          return failure();
+        }
+        // IEEE 1800-2023 18.5.3 interprets the self-determined weight
+        // expression as unsigned, including signed negative bit patterns.
+        if (!rawDistWeights &&
+            cast<IntegerType>((*scalar).getType()).getWidth() > 64) {
+          emitError(getSemanticLocation(weight))
+              << "dist weights wider than 64 bits are not executable yet";
+          return failure();
+        }
+        isSigned = false;
+        Type weightType =
+            rawDistWeights
+                ? builder.getIntegerType(std::max<unsigned>(
+                      64, cast<IntegerType>((*scalar).getType()).getWidth()))
+                : i64;
+        FailureOr<Value> extended = unit.convert(
+            *scalar, weightType, isSigned, getSemanticLocation(weight), false);
+        if (failed(extended))
+          return failure();
+        uint32_t capture = static_cast<uint32_t>(programCaptures.size());
+        programCaptures.push_back(*extended);
+        auto result = std::make_pair(capture, *extended);
+        weights[weight] = result;
+        return result;
+      }
+      isSigned = false;
+      if (!implicitWeight) {
+        uint32_t capture = static_cast<uint32_t>(programCaptures.size());
+        Value one = constant64(1);
+        programCaptures.push_back(one);
+        implicitWeight = std::make_pair(capture, one);
+      }
+      return *implicitWeight;
+    };
+
+    // Runtime endpoints retain their self-determined range size before
+    // intersection with the rand property's domain or other constraints.
+    // The footer carries clipped ordinal bounds and the exact original mass.
+    auto staticEndpointInDomain = [&](Operation *endpoint) {
+      FailureOr<ParsedConstant> parsed = contextualConstant(endpoint);
+      if (failed(parsed))
+        return false;
+      if (!parsed->unknown.isZero())
+        return true; // The constant path diagnoses unknown bits below.
+      if (property.isSigned)
+        return parsed->value.sge(APInt::getSignedMinValue(property.width)
+                                     .sext(*comparisonWidth)) &&
+               parsed->value.sle(APInt::getSignedMaxValue(property.width)
+                                     .sext(*comparisonWidth));
+      return parsed->value.ule(
+          APInt::getLowBitsSet(*comparisonWidth, property.width));
+    };
+    // An inverted range has no members and contributes no mass (11.4.13
+    // and 18.5.3, lrm-2023.txt:18630–18635,34757–34761).
+    llvm::erase_if(rawItems, [&](const RawDistItem &item) {
+      if (!isa<semantic::SVValueRangeExpressionOp>(item.value))
+        return false;
+      auto endpoints = getChildren(item.value);
+      if (endpoints.size() != 2 ||
+          llvm::any_of(endpoints, [this](Operation *expression) {
+            return dependsOnCandidate(expression);
+          }))
+        return false;
+      auto left = contextualConstant(endpoints[0]);
+      auto right = contextualConstant(endpoints[1]);
+      if (failed(left) || failed(right) || !left->unknown.isZero() ||
+          !right->unknown.isZero())
+        return false;
+      return property.isSigned ? left->value.sgt(right->value)
+                               : left->value.ugt(right->value);
+    });
+    if (rawItems.empty() && !defaultWeight) {
+      emptyDistributions.insert(expression);
+      emitLiteral(false);
+      return success();
+    }
+    bool capturedIntervals = rawItems.empty() && defaultWeight;
+    for (const RawDistItem &item : rawItems) {
+      auto endpoints = isa<semantic::SVValueRangeExpressionOp>(item.value)
+                           ? getChildren(item.value)
+                           : SmallVector<Operation *>{item.value};
+      if (endpoints.empty() || endpoints.size() > 2)
+        return failure();
+      for (Operation *endpoint : endpoints)
+        capturedIntervals |= !staticEndpointInDomain(endpoint);
+    }
+    if (capturedIntervals) {
+      if (!rawDistWeights) {
+        emitError(getSemanticLocation(expression))
+            << "dynamic or clipped dist intervals require compiler Z3 "
+               "sampling plans";
+        return failure();
+      }
+      if (defaultWeight && defaultWeightKind.getInt() == 0) {
+        emitError(getSemanticLocation(defaultWeight))
+            << "a default dist specification must use the :/ operator";
+        return failure();
+      }
+      auto orderedType = builder.getIntegerType(*comparisonWidth + 1);
+      auto orderedConstant = [&](const APInt &bits) -> Value {
+        return arith::ConstantOp::create(
+            builder, location, orderedType,
+            builder.getIntegerAttr(orderedType, bits));
+      };
+      APInt minimum = property.isSigned
+                          ? APInt::getSignedMinValue(property.width)
+                                .sext(orderedType.getWidth())
+                          : APInt(orderedType.getWidth(), 0);
+      APInt maximum =
+          property.isSigned
+              ? APInt::getSignedMaxValue(property.width)
+                    .sext(orderedType.getWidth())
+              : APInt::getLowBitsSet(orderedType.getWidth(), property.width);
+      Value domainMinimum = orderedConstant(minimum);
+      Value domainMaximum = orderedConstant(maximum);
+      Value one = orderedConstant(APInt(orderedType.getWidth(), 1));
+      auto endpointValue = [&](Operation *endpoint) -> FailureOr<Value> {
+        if (dependsOnCandidate(endpoint)) {
+          emitError(getSemanticLocation(endpoint))
+              << "dist endpoints that depend on randomized properties are "
+                 "not executable yet";
+          return failure();
+        }
+        FailureOr<SafeConstraintValue> safe = safeConstraintValue(endpoint);
+        FailureOr<Value> scalar =
+            succeeded(safe)
+                ? toRandomScalar(safe->value, getSemanticLocation(endpoint))
+                : FailureOr<Value>(failure());
+        if (failed(scalar) || !isa<IntegerType>((*scalar).getType())) {
+          emitError(getSemanticLocation(endpoint))
+              << "dynamic dist endpoints must be two-state integral values";
+          return failure();
+        }
+        FailureOr<Value> contextual =
+            unit.convert(*scalar, builder.getIntegerType(*comparisonWidth),
+                         UnitLowering::isSignedNode(endpoint),
+                         getSemanticLocation(endpoint), false);
+        return succeeded(contextual)
+                   ? unit.convert(*contextual, orderedType, property.isSigned,
+                                  getSemanticLocation(endpoint), false)
+                   : FailureOr<Value>(failure());
+      };
+      auto capture = [&](Value value) {
+        uint32_t index = static_cast<uint32_t>(programCaptures.size());
+        programCaptures.push_back(value);
+        return index;
+      };
+      DistPlan plan{expression,
+                    distTarget,
+                    activeProgramConstraintBlock,
+                    {},
+                    activeSoftDistSource};
+      SmallVector<std::pair<uint32_t, Value>> rawWeights;
+      for (auto [identity, item] : llvm::enumerate(rawItems)) {
+        auto endpoints = isa<semantic::SVValueRangeExpressionOp>(item.value)
+                             ? getChildren(item.value)
+                             : SmallVector<Operation *>{item.value};
+        if (endpoints.size() !=
+            (isa<semantic::SVValueRangeExpressionOp>(item.value) ? 2u : 1u))
+          return failure();
+        if (llvm::any_of(endpoints, [this](Operation *expression) {
+              return dependsOnCandidate(expression);
+            })) {
+          // Export candidate-dependent bounds with the other distribution
+          // inputs. Their clipped values become captures after the
+          // companion variables are sampled (18.5.3,
+          // lrm-2023.txt:34794–34809).
+          DistIntervalExpression interval{endpoints.front(), endpoints.back(),
+                                          *comparisonWidth, property.width,
+                                          property.isSigned};
+          uint32_t lowerCapture = capture(constant64(0));
+          uint32_t upperCapture = capture(constant64(0));
+          expressionBounds[lowerCapture] = {interval, /*upper=*/false};
+          expressionBounds[upperCapture] = {interval, /*upper=*/true};
+          bool weightSigned = false;
+          auto weight = materializeWeight(item.weight, weightSigned);
+          if (failed(weight))
+            return failure();
+          rawWeights.push_back(*weight);
+          Value mass = weight->second;
+          uint32_t massCapture = weight->first;
+          if (!item.perRange) {
+            Type massType = builder.getIntegerType(
+                cast<IntegerType>(mass.getType()).getWidth() +
+                orderedType.getWidth());
+            mass =
+                arith::ConstantOp::create(builder, location, massType,
+                                          builder.getIntegerAttr(massType, 0));
+            massCapture = capture(mass);
+            expressionMasses[massCapture] = {interval, weight->first};
+          }
+          plan.ranges.push_back({lowerCapture, upperCapture, 1, 1, massCapture,
+                                 false, mass, identity, true,
+                                 TALOS_RT_RANDOM_DIST_CAPTURED_INTERVAL});
+          continue;
+        }
+        FailureOr<Value> first = endpointValue(endpoints.front());
+        FailureOr<Value> second =
+            endpoints.size() == 2 ? endpointValue(endpoints.back()) : first;
+        if (failed(first) || failed(second))
+          return failure();
+        Value ascending = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::sle, *first, *second);
+        Value lower = *first;
+        Value upper = *second;
+        Value distance = arith::SubIOp::create(builder, location, upper, lower);
+        Value extent = arith::AddIOp::create(builder, location, distance, one);
+        Value zero = orderedConstant(APInt(orderedType.getWidth(), 0));
+        Value cardinality =
+            arith::SelectOp::create(builder, location, ascending, extent, zero);
+        Value aboveMinimum = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::sge, lower, domainMinimum);
+        Value belowMaximum = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::sle, upper, domainMaximum);
+        Value clippedLower = arith::SelectOp::create(
+            builder, location, aboveMinimum, lower, domainMinimum);
+        Value clippedUpper = arith::SelectOp::create(
+            builder, location, belowMaximum, upper, domainMaximum);
+        Value nonempty =
+            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::sle,
+                                  clippedLower, clippedUpper);
+        Value biasedLower = arith::SubIOp::create(builder, location,
+                                                  clippedLower, domainMinimum);
+        Value biasedUpper = arith::SubIOp::create(builder, location,
+                                                  clippedUpper, domainMinimum);
+        biasedLower = arith::SelectOp::create(builder, location, nonempty,
+                                              biasedLower, one);
+        biasedUpper = arith::SelectOp::create(
+            builder, location, nonempty, biasedUpper,
+            orderedConstant(APInt(orderedType.getWidth(), 0)));
+        FailureOr<Value> lower64 =
+            unit.convert(biasedLower, i64, false, location, false);
+        FailureOr<Value> upper64 =
+            unit.convert(biasedUpper, i64, false, location, false);
+        if (failed(lower64) || failed(upper64))
+          return failure();
+        uint32_t lowerCapture = capture(*lower64);
+        uint32_t upperCapture = capture(*upper64);
+        bool weightSigned = false;
+        FailureOr<std::pair<uint32_t, Value>> weight =
+            materializeWeight(item.weight, weightSigned);
+        if (failed(weight))
+          return failure();
+        rawWeights.push_back(*weight);
+        uint32_t massCapture = weight->first;
+        Value mass = weight->second;
+        if (!item.perRange) {
+          auto massType = builder.getIntegerType(
+              cast<IntegerType>(mass.getType()).getWidth() +
+              orderedType.getWidth());
+          FailureOr<Value> extendedWeight =
+              unit.convert(mass, massType, false, location, false);
+          FailureOr<Value> extendedCardinality =
+              unit.convert(cardinality, massType, false, location, false);
+          if (failed(extendedWeight) || failed(extendedCardinality))
+            return failure();
+          mass = arith::MulIOp::create(builder, location, *extendedWeight,
+                                       *extendedCardinality);
+          massCapture = capture(mass);
+          if (weight->first < expressionWeightSources.size() &&
+              expressionWeightSources[weight->first]) {
+            uint32_t scale = capture(cardinality);
+            expressionWeightSources.resize(massCapture + 1, nullptr);
+            expressionWeightSlots.resize(massCapture + 1);
+            expressionWeightScales.resize(massCapture + 1);
+            expressionWeightSources[massCapture] = item.weight;
+            expressionWeightScales[massCapture] = scale;
+          }
+        }
+        plan.ranges.push_back({lowerCapture, upperCapture, 1, 1, massCapture,
+                               false, mass, identity, true,
+                               TALOS_RT_RANDOM_DIST_CAPTURED_INTERVAL, *lower64,
+                               *upper64});
+      }
+      if (defaultWeight) {
+        bool weightSigned = false;
+        FailureOr<std::pair<uint32_t, Value>> weight =
+            materializeWeight(defaultWeight, weightSigned);
+        if (failed(weight))
+          return failure();
+        uint64_t cardinality =
+            property.width == 64 ? 0 : uint64_t{1} << property.width;
+        plan.ranges.push_back({0,
+                               cardinality,
+                               1,
+                               1,
+                               weight->first,
+                               false,
+                               weight->second,
+                               rawItems.size(),
+                               true,
+                               TALOS_RT_RANDOM_DIST_DEFAULT_COMPLEMENT,
+                               {},
+                               {}});
+      }
+      auto emitMatch = [&](const DistRangePlan &range) -> LogicalResult {
+        auto emitOrdinal = [&]() -> LogicalResult {
+          if (failed(emitProgramExpression(nested.front())))
+            return failure();
+          instruction(TALOS_RT_RANDOM_CAST_V1, property.width);
+          instruction(TALOS_RT_RANDOM_CAST_V1, 64);
+          if (property.isSigned) {
+            instruction(TALOS_RT_RANDOM_PUSH_LITERAL_V1, 64, false, 0,
+                        uint64_t{1} << (property.width - 1));
+            instruction(TALOS_RT_RANDOM_BIT_XOR_V1, 64);
+          }
+          return success();
+        };
+        if (failed(emitOrdinal()))
+          return failure();
+        if (failed(emitBoundValue(range.lower)))
+          return failure();
+        instruction(TALOS_RT_RANDOM_GE_V1, 1);
+        if (failed(emitOrdinal()))
+          return failure();
+        if (failed(emitBoundValue(range.cardinality)))
+          return failure();
+        instruction(TALOS_RT_RANDOM_LE_V1, 1);
+        instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+        if (auto bound = expressionBounds.find(range.lower);
+            bound != expressionBounds.end())
+          for (Operation *endpoint :
+               {bound->second.interval.first, bound->second.interval.last})
+            if (Operation *valid = arithmeticValidity(endpoint)) {
+              if (failed(emitProgramExpression(valid)))
+                return failure();
+              instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+            }
+        return success();
+      };
+      auto emitPositive = [&](uint32_t index, Value weight) -> LogicalResult {
+        unsigned width = cast<IntegerType>(weight.getType()).getWidth();
+        if (failed(emitWeightValue(index, weight)))
+          return failure();
+        instruction(TALOS_RT_RANDOM_PUSH_LITERAL_V1, width, false, 0, 0);
+        instruction(TALOS_RT_RANDOM_GT_V1, 1);
+        if (index < expressionWeightSources.size() &&
+            expressionWeightSources[index])
+          if (Operation *valid =
+                  arithmeticValidity(expressionWeightSources[index])) {
+            if (failed(emitProgramExpression(valid)))
+              return failure();
+            instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+          }
+        return success();
+      };
+      bool firstSupport = true;
+      for (size_t index = 0; index != rawItems.size(); ++index) {
+        const DistRangePlan &range = plan.ranges[index];
+        if (failed(emitMatch(range)))
+          return failure();
+        if (failed(emitPositive(range.weightCapture, range.weight)))
+          return failure();
+        instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+        // The unscaled weight capture is shared by all its source uses;
+        // keeping it in the predicate also records its precise ABI width.
+        if (range.weightCapture != rawWeights[index].first) {
+          if (failed(emitPositive(rawWeights[index].first,
+                                  rawWeights[index].second)))
+            return failure();
+          instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+        }
+        if (!firstSupport)
+          instruction(TALOS_RT_RANDOM_LOGICAL_OR_V1, 1);
+        firstSupport = false;
+      }
+      if (defaultWeight) {
+        bool firstExplicit = true;
+        for (size_t index = 0; index != rawItems.size(); ++index) {
+          if (failed(emitMatch(plan.ranges[index])))
+            return failure();
+          if (!firstExplicit)
+            instruction(TALOS_RT_RANDOM_LOGICAL_OR_V1, 1);
+          firstExplicit = false;
+        }
+        if (firstExplicit)
+          emitLiteral(false);
+        instruction(TALOS_RT_RANDOM_LOGICAL_NOT_V1, 1);
+        if (failed(emitPositive(plan.ranges.back().weightCapture,
+                                plan.ranges.back().weight)))
+          return failure();
+        instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+        if (!firstSupport)
+          instruction(TALOS_RT_RANDOM_LOGICAL_OR_V1, 1);
+        firstSupport = false;
+      }
+      if (firstSupport)
+        emitLiteral(false);
+      distPlans.push_back(std::move(plan));
+      return success();
+    }
+
+    auto constantBits = [&](Operation *value) -> FailureOr<uint64_t> {
+      FailureOr<ParsedConstant> parsed = contextualConstant(value);
+      if (failed(parsed)) {
+        emitError(getSemanticLocation(value))
+            << "dist range endpoints must be compile-time integral "
+               "constants";
+        return failure();
+      }
+      if (!parsed->unknown.isZero()) {
+        emitError(getSemanticLocation(value))
+            << "dist range endpoints must be two-state constants";
+        return failure();
+      }
+      APInt bits = parsed->value;
+      if (property.isSigned) {
+        APInt minimum =
+            APInt::getSignedMinValue(property.width).sext(*comparisonWidth);
+        APInt maximum =
+            APInt::getSignedMaxValue(property.width).sext(*comparisonWidth);
+        if (bits.slt(minimum) || bits.sgt(maximum)) {
+          emitError(getSemanticLocation(value))
+              << "dist endpoint is outside the rand property domain";
+          return failure();
+        }
+      } else {
+        APInt maximum = APInt::getLowBitsSet(*comparisonWidth, property.width);
+        if (bits.ugt(maximum)) {
+          emitError(getSemanticLocation(value))
+              << "dist endpoint is outside the rand property domain";
+          return failure();
+        }
+      }
+      uint64_t propertyBits = bits.trunc(property.width).getZExtValue();
+      if (property.isSigned)
+        propertyBits ^= uint64_t{1} << (property.width - 1);
+      return propertyBits;
+    };
+
+    struct PendingRange {
+      uint64_t lower;
+      uint64_t cardinality;
+      Operation *weight;
+      bool perRange;
+      uint64_t denominator;
+      uint64_t selectionCardinality;
+      bool isDefault;
+      uint64_t identity;
+    };
+    SmallVector<PendingRange> pending;
+    SmallVector<std::pair<uint64_t, uint64_t>> explicitIntervals;
+    auto appendItemRange = [&](const RawDistItem &item) -> LogicalResult {
+      uint64_t lower = 0;
+      uint64_t upper = 0;
+      if (auto range =
+              dyn_cast<semantic::SVValueRangeExpressionOp>(item.value)) {
+        SmallVector<Operation *> endpoints = getChildren(range);
+        if (endpoints.size() != 2) {
+          emitError(getSemanticLocation(item.value))
+              << "dist range has malformed endpoints";
+          return failure();
+        }
+        FailureOr<uint64_t> first = constantBits(endpoints[0]);
+        FailureOr<uint64_t> second = constantBits(endpoints[1]);
+        if (failed(first) || failed(second))
+          return failure();
+        lower = *first;
+        upper = *second;
+      } else {
+        FailureOr<uint64_t> singleton = constantBits(item.value);
+        if (failed(singleton))
+          return failure();
+        lower = upper = *singleton;
+      }
+      uint64_t cardinality = upper - lower + 1;
+      if (!rawDistWeights && cardinality == 0 && item.perRange &&
+          property.domains.empty()) {
+        emitError(getSemanticLocation(item.value))
+            << "a per-range dist weight cannot span the complete 64-bit "
+               "domain";
+        return failure();
+      }
+      pending.push_back({lower, cardinality, item.weight, item.perRange,
+                         cardinality, cardinality, false, pending.size()});
+      explicitIntervals.emplace_back(lower, upper);
+      return success();
+    };
+    for (const RawDistItem &item : rawItems)
+      if (failed(appendItemRange(item)))
+        return failure();
+
+    if (defaultWeight) {
+      llvm::sort(explicitIntervals);
+      SmallVector<std::pair<uint64_t, uint64_t>> merged;
+      for (auto interval : explicitIntervals) {
+        if (merged.empty() || (merged.back().second != UINT64_MAX &&
+                               interval.first > merged.back().second + 1)) {
+          merged.push_back(interval);
+        } else {
+          merged.back().second =
+              std::max(merged.back().second, interval.second);
+        }
+      }
+      uint64_t domainMaximum = property.width == 64
+                                   ? UINT64_MAX
+                                   : (uint64_t{1} << property.width) - 1;
+      SmallVector<std::pair<uint64_t, uint64_t>> complement;
+      uint64_t next = 0;
+      bool exhausted = false;
+      for (auto interval : merged) {
+        if (next < interval.first)
+          complement.emplace_back(next, interval.first - 1);
+        if (interval.second == UINT64_MAX) {
+          exhausted = true;
+          break;
+        }
+        next = interval.second + 1;
+      }
+      if (!exhausted && next <= domainMaximum)
+        complement.emplace_back(next, domainMaximum);
+      uint64_t defaultCardinality = 0;
+      for (auto interval : complement) {
+        uint64_t cardinality = interval.second - interval.first + 1;
+        uint64_t updated = defaultCardinality + cardinality;
+        if (updated < defaultCardinality)
+          defaultCardinality = 0;
+        else
+          defaultCardinality = updated;
+      }
+      bool defaultPerRange = defaultWeightKind.getInt() != 0;
+      if (!defaultPerRange) {
+        emitError(getSemanticLocation(defaultWeight))
+            << "a default dist specification must use the :/ operator";
+        return failure();
+      }
+      if (!rawDistWeights && defaultPerRange && property.domains.empty() &&
+          !complement.empty() && defaultCardinality == 0) {
+        emitError(getSemanticLocation(defaultWeight))
+            << "a per-range default dist weight cannot cover the complete "
+               "64-bit domain";
+        return failure();
+      }
+      for (auto interval : complement)
+        pending.push_back({interval.first, interval.second - interval.first + 1,
+                           defaultWeight, defaultPerRange, defaultCardinality,
+                           interval.second - interval.first + 1, true,
+                           rawItems.size()});
+    }
+
+    if (!rawDistWeights && !property.domains.empty()) {
+      constexpr uint64_t maxFiniteDistDomain = uint64_t{1} << 20;
+      uint64_t semanticCardinality = propertyDomainCardinality(property);
+      if (semanticCardinality == 0 ||
+          semanticCardinality > maxFiniteDistDomain) {
+        emitError(getSemanticLocation(expression))
+            << "dist over a finite semantic domain currently requires at "
+               "most 2^20 property values";
+        return failure();
+      }
+      uint64_t defaultCardinality = 0;
+      for (PendingRange &range : pending) {
+        range.selectionCardinality = 0;
+        for (uint64_t index = 0; index != semanticCardinality; ++index) {
+          uint64_t candidate =
+              materializeConstantPropertyDomainIndex(property, index);
+          if (property.isSigned)
+            candidate ^= uint64_t{1} << (property.width - 1);
+          bool matches = range.cardinality == 0 ||
+                         (candidate >= range.lower &&
+                          candidate - range.lower < range.cardinality);
+          if (matches)
+            ++range.selectionCardinality;
+        }
+        if (range.isDefault)
+          defaultCardinality += range.selectionCardinality;
+      }
+      for (PendingRange &range : pending) {
+        if (!range.perRange)
+          continue;
+        range.denominator =
+            range.isDefault ? defaultCardinality : range.selectionCardinality;
+      }
+      llvm::erase_if(pending, [](const PendingRange &range) {
+        return range.selectionCardinality == 0;
+      });
+    }
+
+    uint64_t normalization = 1;
+    for (const PendingRange &range : pending) {
+      if (rawDistWeights || !range.perRange)
+        continue;
+      uint64_t divisor = std::gcd(normalization, range.denominator);
+      uint64_t factor = range.denominator / divisor;
+      if (normalization > UINT64_MAX / factor) {
+        emitError(getSemanticLocation(expression))
+            << "dist per-range normalization exceeds 64 bits";
+        return failure();
+      }
+      normalization *= factor;
+    }
+
+    DistPlan plan{expression,
+                  distTarget,
+                  activeProgramConstraintBlock,
+                  {},
+                  activeSoftDistSource};
+    for (const PendingRange &range : pending) {
+      bool weightSigned = false;
+      FailureOr<std::pair<uint32_t, Value>> weight =
+          materializeWeight(range.weight, weightSigned);
+      if (failed(weight))
+        return failure();
+      uint64_t coefficient = rawDistWeights ? 1
+                             : range.perRange
+                                 ? normalization / range.denominator
+                                 : normalization;
+      if (!rawDistWeights &&
+          (range.selectionCardinality == 0 ||
+           coefficient > UINT64_MAX / range.selectionCardinality)) {
+        emitError(getSemanticLocation(expression))
+            << "dist range selection mass exceeds 64 bits";
+        return failure();
+      }
+      uint64_t selectionCoefficient = coefficient * range.selectionCardinality;
+      plan.ranges.push_back({range.lower, range.cardinality, coefficient,
+                             selectionCoefficient, weight->first, weightSigned,
+                             weight->second, range.identity, range.perRange});
+    }
+    if (plan.ranges.empty()) {
+      emitError(getSemanticLocation(expression))
+          << "distribution has no supported values";
+      return failure();
+    }
+    distPlans.push_back(std::move(plan));
+
+    auto emitWeightPositive = [&](Operation *weight) -> LogicalResult {
+      bool weightSigned = false;
+      FailureOr<std::pair<uint32_t, Value>> materialized =
+          materializeWeight(weight, weightSigned);
+      if (failed(materialized))
+        return failure();
+      unsigned width =
+          cast<IntegerType>(materialized->second.getType()).getWidth();
+      if (failed(emitWeightValue(materialized->first, materialized->second)))
+        return failure();
+      instruction(TALOS_RT_RANDOM_PUSH_LITERAL_V1, width, false, 0, 0);
+      instruction(TALOS_RT_RANDOM_GT_V1, 1, weightSigned);
+      if (materialized->first < expressionWeightSources.size() &&
+          expressionWeightSources[materialized->first])
+        if (Operation *valid = arithmeticValidity(weight)) {
+          if (failed(emitProgramExpression(valid)))
+            return failure();
+          instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+        }
+      return success();
+    };
+    auto emitMatch = [&](Operation *value) -> LogicalResult {
+      if (auto range = dyn_cast<semantic::SVValueRangeExpressionOp>(value)) {
+        SmallVector<Operation *> endpoints = getChildren(range);
+        if (endpoints.size() != 2)
+          return failure();
+        FailureOr<uint64_t> first = constantBits(endpoints[0]);
+        FailureOr<uint64_t> second = constantBits(endpoints[1]);
+        if (failed(first) || failed(second))
+          return failure();
+        if (failed(emitProgramExpression(nested.front())) ||
+            failed(emitProgramExpression(endpoints[0])))
+          return failure();
+        instruction(TALOS_RT_RANDOM_GE_V1, 1,
+                    UnitLowering::isSignedNode(nested.front()));
+        if (failed(emitProgramExpression(nested.front())) ||
+            failed(emitProgramExpression(endpoints[1])))
+          return failure();
+        instruction(TALOS_RT_RANDOM_LE_V1, 1,
+                    UnitLowering::isSignedNode(nested.front()));
+        instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+        return success();
+      }
+      if (failed(emitProgramExpression(nested.front())) ||
+          failed(emitProgramExpression(value)))
+        return failure();
+      instruction(TALOS_RT_RANDOM_EQ_V1, 1,
+                  UnitLowering::isSignedNode(nested.front()));
+      return success();
+    };
+
+    bool firstSupport = true;
+    for (const RawDistItem &item : rawItems) {
+      if (failed(emitMatch(item.value)) ||
+          failed(emitWeightPositive(item.weight)))
+        return failure();
+      instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+      if (!firstSupport)
+        instruction(TALOS_RT_RANDOM_LOGICAL_OR_V1, 1);
+      firstSupport = false;
+    }
+    if (defaultWeight) {
+      bool firstExplicit = true;
+      for (const RawDistItem &item : rawItems) {
+        if (failed(emitMatch(item.value)))
+          return failure();
+        if (!firstExplicit)
+          instruction(TALOS_RT_RANDOM_LOGICAL_OR_V1, 1);
+        firstExplicit = false;
+      }
+      instruction(TALOS_RT_RANDOM_LOGICAL_NOT_V1, 1);
+      if (failed(emitWeightPositive(defaultWeight)))
+        return failure();
+      instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+      if (!firstSupport)
+        instruction(TALOS_RT_RANDOM_LOGICAL_OR_V1, 1);
+      firstSupport = false;
+    }
+    if (firstSupport)
+      emitLiteral(false);
+    return success();
+  }
+  FailureOr<unsigned> width = expressionWidth(expression);
+  if (failed(width))
+    return failure();
+  if (sim::has<sim::metadata::RandomEvaluationError>(expression)) {
+    // Creation validity carries ERROR separately. The solver must never
+    // read an invalid slice, including one eliminated by a state guard.
+    literalInstruction(*width, false, APInt::getZero(*width));
+    return success();
+  }
+  auto normalizedType = getNormalizedSemanticType(expression);
+  bool floating = succeeded(normalizedType) && isa<FloatType>(*normalizedType);
+  auto emitRealProperty = [&](unsigned index) -> LogicalResult {
+    if (index >= realPropertyLeaves.size())
+      return failure();
+    RealPropertyLeaf leaf = realPropertyLeaves[index];
+    if (*width != leaf.type.getWidth())
+      return failure();
+    auto found = realPropertyCaptures.find(index);
+    if (found == realPropertyCaptures.end()) {
+      unsigned precision = leaf.type.getWidth();
+      Value payload = arith::BitcastOp::create(
+          builder, location, builder.getIntegerType(precision), leaf.current);
+      if (precision != 64)
+        payload = arith::ExtUIOp::create(builder, location, i64, payload);
+      uint32_t capture = static_cast<uint32_t>(programCaptures.size());
+      programCaptures.push_back(payload);
+      programCaptures.push_back(
+          arith::ExtUIOp::create(builder, location, i64, leaf.enabled));
+      found =
+          realPropertyCaptures.insert({index, {capture, capture + 1}}).first;
+    }
+    // Active candidates decode numeric coordinates. Inactive properties
+    // retain their complete original IEEE payload, including NaN/infinity.
+    instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, 1, false,
+                found->second.second);
+    instruction(TALOS_RT_RANDOM_PUSH_VARIABLE_V1, leaf.width, false,
+                leaf.offset);
+    instruction(*width == 32 ? TALOS_RT_RANDOM_REAL32_FROM_RANK_V1
+                             : TALOS_RT_RANDOM_REAL64_FROM_RANK_V1,
+                *width);
+    instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, *width, false,
+                found->second.first);
+    instruction(*width == 32 ? TALOS_RT_RANDOM_REAL32_BITS_V1
+                             : TALOS_RT_RANDOM_REAL64_BITS_V1,
+                *width);
+    instruction(TALOS_RT_RANDOM_SELECT_V1, *width);
+    return success();
+  };
+  if (auto bitOffset =
+          sim::get<sim::metadata::RandomVariableBitOffset>(expression)) {
+    const APInt &offsetValue = bitOffset.getValue();
+    if (offsetValue.isNegative() || offsetValue.getActiveBits() > 64 ||
+        offsetValue.getZExtValue() >= totalWidth ||
+        *width > totalWidth - offsetValue.getZExtValue()) {
+      emitError(getSemanticLocation(expression))
+          << "random constraint value-path binding is invalid";
+      return failure();
+    }
+    if (floating) {
+      auto found = realPropertyOffsets.find(offsetValue.getZExtValue());
+      return found == realPropertyOffsets.end()
+                 ? failure()
+                 : emitRealProperty(found->second);
+    }
+    instruction(TALOS_RT_RANDOM_PUSH_VARIABLE_V1, *width,
+                UnitLowering::isSignedNode(expression),
+                static_cast<uint32_t>(offsetValue.getZExtValue()));
+    return success();
+  }
+  if (auto variable = sim::get<sim::metadata::RandomVariable>(expression)) {
+    APInt indexValue = variable.getValue();
+    if (indexValue.isNegative() || indexValue.getActiveBits() > 64 ||
+        indexValue.getZExtValue() >= planned.size()) {
+      emitError(getSemanticLocation(expression))
+          << "random constraint variable index is malformed";
+      return failure();
+    }
+    unsigned index = static_cast<unsigned>(indexValue.getZExtValue());
+    if (floating) {
+      auto found = realPropertyOffsets.find(propertyOffsets[index]);
+      return found == realPropertyOffsets.end()
+                 ? failure()
+                 : emitRealProperty(found->second);
+    }
+    instruction(TALOS_RT_RANDOM_PUSH_VARIABLE_V1, planned[index].width,
+                planned[index].isSigned, propertyOffsets[index]);
+    return success();
+  }
+  if (std::optional<StringRef> spelling = getConstantSpelling(expression)) {
+    if (floating) {
+      double value;
+      if (spelling->getAsDouble(value)) {
+        emitError(getSemanticLocation(expression))
+            << "invalid IEEE real literal";
+        return failure();
+      }
+      auto payload = builder.getFloatAttr(*normalizedType, value);
+      literalInstruction(*width, false, payload.getValue().bitcastToAPInt());
+      instruction(*width == 32 ? TALOS_RT_RANDOM_REAL32_BITS_V1
+                               : TALOS_RT_RANDOM_REAL64_BITS_V1,
+                  *width);
+      return success();
+    }
+    FailureOr<ParsedConstant> parsed =
+        parseSVInteger(*spelling, *width, getSemanticLocation(expression));
+    if (failed(parsed) || !parsed->unknown.isZero()) {
+      emitError(getSemanticLocation(expression))
+          << "four-state constants are not executable in the runtime "
+             "random solver";
+      return failure();
+    }
+    literalInstruction(*width, UnitLowering::isSignedNode(expression),
+                       parsed->value);
+    return success();
+  }
+  SmallVector<Operation *> nested = arithmetic->operands(expression);
+  if (isa<semantic::SVMinTypMaxExpressionOp>(expression)) {
+    auto selected = expression->getAttrOfType<IntegerAttr>("selected_index");
+    if (nested.size() != 3 || !selected || selected.getValue().isNegative() ||
+        selected.getValue().getActiveBits() > 64 ||
+        selected.getValue().getZExtValue() >= nested.size()) {
+      emitError(getSemanticLocation(expression))
+          << "random min:typ:max expression has no valid selected branch";
+      return failure();
+    }
+    return emitProgramExpression(nested[selected.getValue().getZExtValue()]);
+  }
+  auto captureExpression = [&]() -> LogicalResult {
+    // Consult the bank before lowering the source. In particular, a shared
+    // frozen-plane projection must not rematerialize its address, snapshot
+    // and active-bit mask once for every graph edge that reads the capture.
+    Operation *key = arithmetic->canonical(expression);
+    if (auto found = programExpressionCaptures.find(key);
+        found != programExpressionCaptures.end()) {
+      instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, *width,
+                  UnitLowering::isSignedNode(expression), found->second);
+      if (floating)
+        instruction(*width == 32 ? TALOS_RT_RANDOM_REAL32_BITS_V1
+                                 : TALOS_RT_RANDOM_REAL64_BITS_V1,
+                    *width);
+      return success();
+    }
+    FailureOr<SafeConstraintValue> safe = safeConstraintValue(expression);
+    FailureOr<Value> value = succeeded(safe) ? FailureOr<Value>(safe->value)
+                                             : FailureOr<Value>(failure());
+    FailureOr<Value> scalar =
+        succeeded(value)
+            ? (floating
+                   ? FailureOr<Value>(
+                         arith::BitcastOp::create(
+                             builder, getSemanticLocation(expression),
+                             builder.getIntegerType(*width), *value)
+                             .getResult())
+                   : toRandomScalar(*value, getSemanticLocation(expression)))
+            : FailureOr<Value>(failure());
+    if (succeeded(scalar) && isa<sim::LogicType>((*scalar).getType()) &&
+        *width == 1)
+      scalar = unit.truthValue(*scalar, getSemanticLocation(expression));
+    if (failed(scalar) || !isa<IntegerType>((*scalar).getType())) {
+      emitError(getSemanticLocation(expression))
+          << "four-state and non-integral runtime constraint captures are "
+             "not executable yet";
+      return failure();
+    }
+    // The capture is a pre-solve parameter, even when a frozen symbol plane
+    // originates in an active property. Repeated projections of the same
+    // immutable state value must reuse one program input, rather than grow
+    // the native capture buffer for every copied expression occurrence.
+    // Preserve the scalar runtime ABI for captures that fit in one word.
+    // Wider v2 captures retain their source width for compile-time-assisted
+    // materialization (and for the wide runtime ABI added separately).
+    Type captureType =
+        *width <= 64 ? Type(i64)
+                     : Type(IntegerType::get(function.getContext(), *width));
+    FailureOr<Value> extended = unit.convert(
+        *scalar, captureType, false, getSemanticLocation(expression), false);
+    if (failed(extended))
+      return failure();
+    uint32_t capture = static_cast<uint32_t>(programCaptures.size());
+    programCaptures.push_back(*extended);
+    programExpressionCaptures[key] = capture;
+    instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, *width,
+                UnitLowering::isSignedNode(expression), capture);
+    if (floating)
+      instruction(*width == 32 ? TALOS_RT_RANDOM_REAL32_BITS_V1
+                               : TALOS_RT_RANDOM_REAL64_BITS_V1,
+                  *width);
+    return success();
+  };
+  // Raw value/unknown projections are parameters even when their source
+  // property participates in the solve. Frozen unknowns were masked with
+  // the live active-bit inventory while materializing this capture.
+  if (sim::has<sim::metadata::RandomArithmeticPlane>(expression))
+    return captureExpression();
+  if (sim::has<sim::metadata::RandomRealFinite>(expression)) {
+    if (nested.size() != 1 || failed(emitProgramExpression(nested.front())))
+      return failure();
+    instruction(TALOS_RT_RANDOM_REAL_IS_FINITE_V1, 1);
+    return success();
+  }
+  if (isa<semantic::SVConversionExpressionOp>(expression)) {
+    // Keep constant conversions structural so Z3 can fold them, but evaluate
+    // a conversion of runtime state once as a capture. This preserves the
+    // conversion's exact signed extension/truncation while exposing a direct
+    // capture endpoint to interval planning.
+    auto dependencies = dependenciesForExpression(expression);
+    if (!dependencies.candidate && dependencies.runtimeInput &&
+        (!sim::has<sim::metadata::RandomArithmeticNode>(expression) ||
+         sim::has<sim::metadata::RandomArithmeticPlane>(expression)))
+      return captureExpression();
+    if (nested.size() != 1 || failed(emitProgramExpression(nested.front())))
+      return failure();
+    auto sourceType = getNormalizedSemanticType(nested.front());
+    if (!floating && succeeded(sourceType) && isa<FloatType>(*sourceType)) {
+      instruction(TALOS_RT_RANDOM_REAL_TO_INTEGER_V1, *width);
+      return success();
+    }
+    instruction(floating ? TALOS_RT_RANDOM_REAL_CAST_V1
+                         : TALOS_RT_RANDOM_CAST_V1,
+                *width, UnitLowering::isSignedNode(nested.front()));
+    return success();
+  }
+  if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
+      call && call.getHasIteratorExpression() &&
+      dependsOnCandidate(expression)) {
+    emitError(getSemanticLocation(expression))
+        << "array reduction over a container this randomize call does not "
+           "write cannot read a random variable in its with clause yet";
+    return failure();
+  }
+  // Compiler arithmetic nodes remain structural even when their operands
+  // are constant or state-only. Only the original state leaves and raw
+  // unknown-plane projections become parameters of the Z3 plan.
+  if (!dependsOnCandidate(expression) &&
+      (!sim::has<sim::metadata::RandomArithmeticNode>(expression) ||
+       (floating && isa<semantic::SVElementSelectExpressionOp>(expression))))
+    return captureExpression();
+  if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(expression);
+      unary &&
+      unary.getOperatorKind() == semantic::SVUnaryOperator::LogicalNot &&
+      !dependsOnCandidate(expression) && nested.size() == 1) {
+    auto inputType = getNormalizedSemanticType(nested.front());
+    if (succeeded(inputType) && !sim::getPackedWidth(*inputType))
+      return captureExpression();
+  }
+
+  if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
+      call && call.getIsSystemCall() &&
+      isRealRandomSystemFunction(call.getCalleeName())) {
+    if (nested.size() != 1 || failed(emitProgramExpression(nested.front())))
+      return failure();
+    auto inputType = getNormalizedSemanticType(nested.front());
+    if (failed(inputType))
+      return failure();
+    StringRef name = call.getCalleeName();
+    bool realInput = isa<FloatType>(*inputType);
+    if (name == "$itor") {
+      if (realInput)
+        instruction(TALOS_RT_RANDOM_REAL_TO_INTEGER_V1, 32);
+      instruction(TALOS_RT_RANDOM_REAL_CAST_V1, 64,
+                  realInput || UnitLowering::isSignedNode(nested.front()));
+    } else if (name == "$rtoi") {
+      if (!realInput)
+        instruction(TALOS_RT_RANDOM_REAL_CAST_V1, 64,
+                    UnitLowering::isSignedNode(nested.front()));
+      instruction(TALOS_RT_RANDOM_REAL_TRUNCATE_INTEGER_V1, *width);
+    } else if (name == "$bitstoreal" || name == "$bitstoshortreal") {
+      unsigned precision = name == "$bitstoreal" ? 64 : 32;
+      if (realInput)
+        instruction(TALOS_RT_RANDOM_REAL_TO_INTEGER_V1, precision);
+      else
+        instruction(TALOS_RT_RANDOM_CAST_V1, precision,
+                    UnitLowering::isSignedNode(nested.front()));
+      instruction(precision == 64 ? TALOS_RT_RANDOM_REAL64_BITS_V1
+                                  : TALOS_RT_RANDOM_REAL32_BITS_V1,
+                  precision);
+    } else {
+      unsigned precision = name == "$realtobits" ? 64 : 32;
+      if (!realInput || cast<FloatType>(*inputType).getWidth() != precision)
+        instruction(TALOS_RT_RANDOM_REAL_CAST_V1, precision,
+                    UnitLowering::isSignedNode(nested.front()));
+      instruction(TALOS_RT_RANDOM_REAL_TO_BITS_V1, precision);
+      if (*width != precision)
+        instruction(TALOS_RT_RANDOM_CAST_V1, *width);
+    }
+    return success();
+  }
+
+  if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
+      call && call.getIsSystemCall() &&
+      isIntegralRandomSystemFunction(call.getCalleeName())) {
+    StringRef name = call.getCalleeName();
+    if ((name == "$countbits" && nested.size() < 2) ||
+        (name != "$countbits" && nested.size() != 1)) {
+      emitError(getSemanticLocation(expression))
+          << "malformed integral constraint system function arguments";
+      return failure();
+    }
+    FailureOr<unsigned> inputWidth = expressionWidth(nested.front());
+    if (failed(inputWidth))
+      return failure();
+    if (name == "$signed" || name == "$unsigned") {
+      if (failed(emitProgramExpression(nested.front())))
+        return failure();
+      instruction(TALOS_RT_RANDOM_CAST_V1, *width, false);
+      return success();
+    }
+    if (name == "$isunknown") {
+      // Random variables contain two-state candidates. State-only calls
+      // are captured above; mixed four-state state inputs need their
+      // unknown plane rather than silently returning a false result.
+      bool unknownState = false;
+      nested.front()->walk([&](Operation *node) {
+        if (!dependsOnCandidate(node)) {
+          auto type = node->getAttrOfType<TypeAttr>("semantic_type");
+          FailureOr<Type> normalized = type ? getNormalizedSemanticType(node)
+                                            : FailureOr<Type>(failure());
+          unknownState |=
+              succeeded(normalized) && isa<sim::LogicType>(*normalized);
+        }
+      });
+      if (unknownState) {
+        emitError(getSemanticLocation(expression))
+            << "$isunknown with mixed four-state state inputs requires "
+               "an unknown-plane constraint capture";
+        return failure();
+      }
+      literalInstruction(*width, false, APInt(*width, 0));
+      return success();
+    }
+    if (name == "$countbits") {
+      // Each distinct control state contributes at most once. X and Z
+      // controls cannot match a two-state candidate; controls are reduced
+      // to their low bit as required by 20.9.
+      auto emitControlSet = [&](bool state) -> LogicalResult {
+        emitLiteral(false);
+        for (Operation *control : ArrayRef(nested).drop_front()) {
+          if (auto spelling = getConstantSpelling(control)) {
+            FailureOr<ParsedConstant> parsed =
+                parseSVInteger(*spelling, 1, getSemanticLocation(control));
+            if (failed(parsed))
+              return failure();
+            emitLiteral(parsed->unknown.isZero() &&
+                        parsed->value.getBoolValue() == state);
+          } else {
+            if (failed(emitProgramExpression(control)))
+              return failure();
+            instruction(TALOS_RT_RANDOM_CAST_V1, 1, false);
+            emitLiteral(state);
+            instruction(TALOS_RT_RANDOM_EQ_V1, 1);
+          }
+          instruction(TALOS_RT_RANDOM_LOGICAL_OR_V1, 1);
+        }
+        instruction(TALOS_RT_RANDOM_CAST_V1, *width, false);
+        return success();
+      };
+      if (failed(emitProgramExpression(nested.front())))
+        return failure();
+      instruction(TALOS_RT_RANDOM_COUNT_ONES_V1, *width);
+      if (failed(emitControlSet(true)))
+        return failure();
+      instruction(TALOS_RT_RANDOM_MUL_V1, *width);
+      literalInstruction(*width, false, APInt(*width, *inputWidth));
+      if (failed(emitProgramExpression(nested.front())))
+        return failure();
+      instruction(TALOS_RT_RANDOM_COUNT_ONES_V1, *width);
+      instruction(TALOS_RT_RANDOM_SUB_V1, *width);
+      if (failed(emitControlSet(false)))
+        return failure();
+      instruction(TALOS_RT_RANDOM_MUL_V1, *width);
+      instruction(TALOS_RT_RANDOM_ADD_V1, *width);
+      return success();
+    }
+    if (failed(emitProgramExpression(nested.front())))
+      return failure();
+    if (name == "$clog2") {
+      instruction(TALOS_RT_RANDOM_CLOG2_V1, *width);
+      return success();
+    }
+    unsigned countWidth = name == "$countones" ? *width : 32;
+    instruction(TALOS_RT_RANDOM_COUNT_ONES_V1, countWidth);
+    if (name != "$countones") {
+      literalInstruction(countWidth, false, APInt(countWidth, 1));
+      instruction(name == "$onehot" ? TALOS_RT_RANDOM_EQ_V1
+                                    : TALOS_RT_RANDOM_LE_V1,
+                  *width);
+    }
+    return success();
+  }
+
+  if (isa<semantic::SVMemberAccessExpressionOp>(expression)) {
+    auto offset = expression->getAttrOfType<IntegerAttr>("packed_offset");
+    if (nested.size() != 1) {
+      emitError(getSemanticLocation(expression))
+          << "random packed member has no valid fixed bit range";
+      return failure();
+    }
+    FailureOr<unsigned> baseWidth = expressionWidth(nested.front());
+    if (failed(baseWidth))
+      return failure();
+    if (!offset || offset.getValue().isNegative() ||
+        offset.getValue().getActiveBits() > 32 ||
+        offset.getValue().getZExtValue() > *baseWidth ||
+        *width > *baseWidth - offset.getValue().getZExtValue()) {
+      emitError(getSemanticLocation(expression))
+          << "random packed member has no valid fixed bit range";
+      return failure();
+    }
+    if (failed(emitProgramExpression(nested.front())))
+      return failure();
+    literalInstruction(*baseWidth, false,
+                       APInt(*baseWidth, offset.getValue().getZExtValue()));
+    instruction(TALOS_RT_RANDOM_SHIFT_RIGHT_V1, *baseWidth);
+    instruction(TALOS_RT_RANDOM_CAST_V1, *width, false);
+    return success();
+  }
+
+  if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(expression)) {
+    if (nested.size() != 1 || failed(emitProgramExpression(nested.front())))
+      return failure();
+    uint8_t opcode = 0;
+    using Unary = semantic::SVUnaryOperator;
+    switch (unary.getOperatorKind()) {
+    case Unary::Plus:
+      opcode = TALOS_RT_RANDOM_POS_V1;
+      break;
+    case Unary::Minus:
+      opcode = TALOS_RT_RANDOM_NEG_V1;
+      break;
+    case Unary::BitwiseNot:
+      opcode = TALOS_RT_RANDOM_BIT_NOT_V1;
+      break;
+    case Unary::BitwiseAnd:
+      opcode = TALOS_RT_RANDOM_REDUCE_AND_V1;
+      break;
+    case Unary::BitwiseOr:
+      opcode = TALOS_RT_RANDOM_REDUCE_OR_V1;
+      break;
+    case Unary::BitwiseXor:
+      opcode = TALOS_RT_RANDOM_REDUCE_XOR_V1;
+      break;
+    case Unary::BitwiseNand:
+      opcode = TALOS_RT_RANDOM_REDUCE_NAND_V1;
+      break;
+    case Unary::BitwiseNor:
+      opcode = TALOS_RT_RANDOM_REDUCE_NOR_V1;
+      break;
+    case Unary::BitwiseXnor:
+      opcode = TALOS_RT_RANDOM_REDUCE_XNOR_V1;
+      break;
+    case Unary::LogicalNot:
+      opcode = TALOS_RT_RANDOM_LOGICAL_NOT_V1;
+      break;
+    default:
+      return failure();
+    }
+    instruction(opcode, *width, UnitLowering::isSignedNode(expression));
+    return success();
+  }
+  if (auto binary = dyn_cast<semantic::SVBinaryExpressionOp>(expression)) {
+    using Binary = semantic::SVBinaryOperator;
+    if (nested.size() != 2)
+      return failure();
+    bool signedBase = UnitLowering::isSignedNode(nested[0]);
+    if (binary.getOperatorKind() == Binary::Divide ||
+        binary.getOperatorKind() == Binary::Mod) {
+      // Undefined arithmetic was normalized above. Its value plane already
+      // has a nonzero divisor; a known nonzero source needs no normalization.
+      if (failed(emitProgramExpression(nested[0])) ||
+          failed(emitProgramExpression(nested[1])))
+        return failure();
+      instruction(binary.getOperatorKind() == Binary::Divide
+                      ? TALOS_RT_RANDOM_DIV_V1
+                      : TALOS_RT_RANDOM_MOD_V1,
+                  *width, signedBase);
+      return success();
+    }
+    if (binary.getOperatorKind() == Binary::Power &&
+        UnitLowering::isSignedNode(nested[1])) {
+      auto exponentWidth = expressionWidth(nested[1]);
+      if (failed(exponentWidth))
+        return failure();
+      auto emitNegative = [&]() -> LogicalResult {
+        if (failed(emitProgramExpression(nested[1])))
+          return failure();
+        literalInstruction(*exponentWidth, true, APInt(*exponentWidth, 0));
+        instruction(TALOS_RT_RANDOM_LT_V1, 1, true);
+        return success();
+      };
+      auto emitBaseEquals = [&](const APInt &value) -> LogicalResult {
+        if (failed(emitProgramExpression(nested[0])))
+          return failure();
+        instruction(TALOS_RT_RANDOM_CAST_V1, *width, signedBase);
+        literalInstruction(*width, false, value);
+        instruction(TALOS_RT_RANDOM_EQ_V1, 1);
+        return success();
+      };
+      if (failed(emitNegative()) || failed(emitBaseEquals(APInt(*width, 1))))
+        return failure();
+      literalInstruction(*width, false, APInt(*width, 1));
+      if (signedBase) {
+        if (failed(emitBaseEquals(APInt::getAllOnes(*width))) ||
+            failed(emitProgramExpression(nested[1])))
+          return failure();
+        literalInstruction(*exponentWidth, false, APInt(*exponentWidth, 1));
+        instruction(TALOS_RT_RANDOM_BIT_AND_V1, *exponentWidth);
+        literalInstruction(*width, false, APInt::getAllOnes(*width));
+        literalInstruction(*width, false, APInt(*width, 1));
+        instruction(TALOS_RT_RANDOM_SELECT_V1, *width);
+        literalInstruction(*width, false, APInt(*width, 0));
+        instruction(TALOS_RT_RANDOM_SELECT_V1, *width);
+      } else {
+        literalInstruction(*width, false, APInt(*width, 0));
+      }
+      instruction(TALOS_RT_RANDOM_SELECT_V1, *width);
+      if (failed(emitProgramExpression(nested[0])) || failed(emitNegative()))
+        return failure();
+      literalInstruction(*exponentWidth, false, APInt(*exponentWidth, 0));
+      if (failed(emitProgramExpression(nested[1])))
+        return failure();
+      instruction(TALOS_RT_RANDOM_SELECT_V1, *exponentWidth);
+      instruction(TALOS_RT_RANDOM_POWER_V1, *width, signedBase);
+      instruction(TALOS_RT_RANDOM_SELECT_V1, *width);
+      return success();
+    }
+    if (nested.size() != 2 || failed(emitProgramExpression(nested[0])) ||
+        failed(emitProgramExpression(nested[1])))
+      return failure();
+    uint8_t opcode = 0;
+    bool signedOperation = UnitLowering::isSignedNode(nested.front());
+    switch (binary.getOperatorKind()) {
+    case Binary::Add:
+      opcode = TALOS_RT_RANDOM_ADD_V1;
+      break;
+    case Binary::Subtract:
+      opcode = TALOS_RT_RANDOM_SUB_V1;
+      break;
+    case Binary::Multiply:
+      opcode = TALOS_RT_RANDOM_MUL_V1;
+      break;
+    case Binary::BinaryAnd:
+      opcode = TALOS_RT_RANDOM_BIT_AND_V1;
+      break;
+    case Binary::BinaryOr:
+      opcode = TALOS_RT_RANDOM_BIT_OR_V1;
+      break;
+    case Binary::BinaryXor:
+      opcode = TALOS_RT_RANDOM_BIT_XOR_V1;
+      break;
+    case Binary::BinaryXnor:
+      opcode = TALOS_RT_RANDOM_BIT_XNOR_V1;
+      break;
+    case Binary::Equality:
+    case Binary::CaseEquality:
+    case Binary::WildcardEquality:
+      opcode = TALOS_RT_RANDOM_EQ_V1;
+      break;
+    case Binary::Inequality:
+    case Binary::CaseInequality:
+    case Binary::WildcardInequality:
+      opcode = TALOS_RT_RANDOM_NE_V1;
+      break;
+    case Binary::GreaterThanEqual:
+      opcode = TALOS_RT_RANDOM_GE_V1;
+      break;
+    case Binary::GreaterThan:
+      opcode = TALOS_RT_RANDOM_GT_V1;
+      break;
+    case Binary::LessThanEqual:
+      opcode = TALOS_RT_RANDOM_LE_V1;
+      break;
+    case Binary::LessThan:
+      opcode = TALOS_RT_RANDOM_LT_V1;
+      break;
+    case Binary::LogicalAnd:
+      opcode = TALOS_RT_RANDOM_LOGICAL_AND_V1;
+      break;
+    case Binary::LogicalOr:
+      opcode = TALOS_RT_RANDOM_LOGICAL_OR_V1;
+      break;
+    case Binary::LogicalImplication:
+      opcode = TALOS_RT_RANDOM_LOGICAL_IMPLIES_V1;
+      break;
+    case Binary::LogicalEquivalence:
+      opcode = TALOS_RT_RANDOM_LOGICAL_EQUIV_V1;
+      break;
+    case Binary::LogicalShiftLeft:
+    case Binary::ArithmeticShiftLeft:
+      opcode = TALOS_RT_RANDOM_SHIFT_LEFT_V1;
+      break;
+    case Binary::LogicalShiftRight:
+      opcode = TALOS_RT_RANDOM_SHIFT_RIGHT_V1;
+      break;
+    case Binary::ArithmeticShiftRight:
+      opcode = UnitLowering::isSignedNode(nested[0])
+                   ? TALOS_RT_RANDOM_SHIFT_RIGHT_ARITH_V1
+                   : TALOS_RT_RANDOM_SHIFT_RIGHT_V1;
+      break;
+    case Binary::Power:
+      opcode = TALOS_RT_RANDOM_POWER_V1;
+      break;
+    default:
+      emitError(getSemanticLocation(expression))
+          << "operator is not encoded by the runtime random solver";
+      return failure();
+    }
+    instruction(opcode, *width, signedOperation);
+    return success();
+  }
+  if (isa<semantic::SVConcatenationExpressionOp>(expression)) {
+    if (nested.empty()) {
+      emitError(getSemanticLocation(expression))
+          << "runtime random concatenation cannot be empty";
+      return failure();
+    }
+    SmallVector<unsigned> inputWidths;
+    uint64_t combinedWidth = 0;
+    for (Operation *input : nested) {
+      FailureOr<unsigned> inputWidth = expressionWidth(input);
+      if (failed(inputWidth) ||
+          combinedWidth > std::numeric_limits<unsigned>::max() - *inputWidth)
+        return failure();
+      combinedWidth += *inputWidth;
+      inputWidths.push_back(*inputWidth);
+    }
+    if (combinedWidth != *width) {
+      emitError(getSemanticLocation(expression))
+          << "runtime random concatenation width is inconsistent";
+      return failure();
+    }
+    if (failed(emitProgramExpression(nested.front())))
+      return failure();
+    unsigned materializedWidth = inputWidths.front();
+    for (auto [input, inputWidth] :
+         llvm::zip_equal(ArrayRef(nested).drop_front(),
+                         ArrayRef(inputWidths).drop_front())) {
+      materializedWidth += inputWidth;
+      instruction(TALOS_RT_RANDOM_CAST_V1, materializedWidth,
+                  /*isSigned=*/false);
+      literalInstruction(materializedWidth, /*isSigned=*/false,
+                         APInt(materializedWidth, inputWidth));
+      instruction(TALOS_RT_RANDOM_SHIFT_LEFT_V1, materializedWidth,
+                  /*isSigned=*/false);
+      if (failed(emitProgramExpression(input)))
+        return failure();
+      instruction(TALOS_RT_RANDOM_BIT_OR_V1, materializedWidth,
+                  /*isSigned=*/false);
+    }
+    if (nested.size() == 1)
+      instruction(TALOS_RT_RANDOM_CAST_V1, *width,
+                  /*isSigned=*/false);
+    return success();
+  }
+  if (isa<semantic::SVReplicationExpressionOp>(expression)) {
+    if (nested.size() != 2) {
+      emitError(getSemanticLocation(expression))
+          << "runtime random replication has malformed operands";
+      return failure();
+    }
+    FailureOr<unsigned> countWidth = expressionWidth(nested[0]);
+    FailureOr<unsigned> inputWidth = expressionWidth(nested[1]);
+    std::optional<StringRef> spelling = getConstantSpelling(nested[0]);
+    FailureOr<ParsedConstant> count =
+        succeeded(countWidth) && spelling
+            ? parseSVInteger(*spelling, *countWidth,
+                             getSemanticLocation(nested[0]))
+            : FailureOr<ParsedConstant>(failure());
+    if (failed(count) || !count->unknown.isZero() || count->value.isZero() ||
+        count->value.isNegative() || failed(inputWidth)) {
+      emitError(getSemanticLocation(expression))
+          << "runtime random replication requires a known positive count";
+      return failure();
+    }
+    uint64_t repetitions = count->value.getZExtValue();
+    if (repetitions > std::numeric_limits<unsigned>::max() / *inputWidth ||
+        repetitions * *inputWidth != *width) {
+      emitError(getSemanticLocation(expression))
+          << "runtime random replication width is inconsistent";
+      return failure();
+    }
+    if (failed(emitProgramExpression(nested[1])))
+      return failure();
+    APInt multiplier = APInt::getZero(*width);
+    for (uint64_t index = 0; index != repetitions; ++index)
+      multiplier.setBit(static_cast<unsigned>(index * *inputWidth));
+    literalInstruction(*width, /*isSigned=*/false, multiplier);
+    instruction(TALOS_RT_RANDOM_MUL_V1, *width, /*isSigned=*/false);
+    return success();
+  }
+  if (auto conditional =
+          dyn_cast<semantic::SVConditionalExpressionOp>(expression)) {
+    ArrayRef<int64_t> patternFlags = conditional.getConditionPatternFlags();
+    uint64_t conditionCount = conditional.getConditionCount();
+    if (conditionCount == 0 || patternFlags.size() != conditionCount ||
+        llvm::any_of(patternFlags, [](int64_t flag) { return flag != 0; }) ||
+        nested.size() != conditionCount + 2) {
+      emitError(getSemanticLocation(expression))
+          << "runtime random conditional requires one or more "
+             "non-pattern conditions";
+      return failure();
+    }
+    if (failed(emitProgramExpression(nested.front())))
+      return failure();
+    for (Operation *condition : ArrayRef(nested).slice(1, conditionCount - 1)) {
+      if (failed(emitProgramExpression(condition)))
+        return failure();
+      instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+    }
+    if (failed(emitProgramExpression(nested[conditionCount])) ||
+        failed(emitProgramExpression(nested[conditionCount + 1])))
+      return failure();
+    instruction(TALOS_RT_RANDOM_SELECT_V1, *width,
+                UnitLowering::isSignedNode(expression));
+    return success();
+  }
+  if (isa<semantic::SVInsideExpressionOp>(expression)) {
+    if (nested.empty())
+      return failure();
+    if (nested.size() == 1) {
+      emitLiteral(false);
+      return success();
+    }
+    bool first = true;
+    for (Operation *item : ArrayRef(nested).drop_front()) {
+      if (auto range = dyn_cast<semantic::SVValueRangeExpressionOp>(item)) {
+        SmallVector<Operation *> endpoints = getChildren(range);
+        if (range.getRangeKind() != semantic::SVValueRangeKind::Simple ||
+            endpoints.size() != 2)
+          return failure();
+        bool unboundedLow = isUnboundedEndpoint(endpoints[0]);
+        bool unboundedHigh = isUnboundedEndpoint(endpoints[1]);
+        if (unboundedLow && unboundedHigh)
+          return failure();
+        if (!unboundedLow) {
+          if (failed(emitProgramExpression(nested.front())) ||
+              failed(emitProgramExpression(endpoints[0])))
+            return failure();
+          instruction(TALOS_RT_RANDOM_GE_V1, 1,
+                      UnitLowering::isSignedNode(nested.front()));
+        }
+        if (!unboundedHigh) {
+          if (failed(emitProgramExpression(nested.front())) ||
+              failed(emitProgramExpression(endpoints[1])))
+            return failure();
+          instruction(TALOS_RT_RANDOM_LE_V1, 1,
+                      UnitLowering::isSignedNode(nested.front()));
+        }
+        if (!unboundedLow && !unboundedHigh)
+          instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+      } else {
+        auto itemType = getNormalizedSemanticType(item);
+        if (failed(itemType))
+          return failure();
+        Type element =
+            TypeSwitch<Type, Type>(*itemType)
+                .Case<sim::DynamicArrayType, sim::QueueType>(
+                    [](auto sequence) { return sequence.getElementType(); })
+                .Default(Type{});
+        if (element) {
+          // This sequence supplies state to a direct scalar membership
+          // test (11.4.13, lrm-2023.txt:18602–18625).
+          Operation *target = nested.front();
+          while (isa<semantic::SVConversionExpressionOp>(target)) {
+            auto operands = getChildren(target);
+            if (operands.size() != 1)
+              break;
+            target = operands.front();
+          }
+          auto variable = sim::get<sim::metadata::RandomVariable>(target);
+          std::optional<unsigned> elementWidth = sim::getPackedWidth(element);
+          auto comparisonType = getNormalizedSemanticType(nested.front());
+          std::optional<unsigned> comparisonWidth =
+              succeeded(comparisonType) ? sim::getPackedWidth(*comparisonType)
+                                        : std::nullopt;
+          if (dependsOnCandidate(item) || !variable || !elementWidth ||
+              variable.getValue().getActiveBits() > 32 ||
+              variable.getValue().getZExtValue() >= planned.size() ||
+              comparisonWidth !=
+                  planned[variable.getValue().getZExtValue()].width) {
+            emitError(getSemanticLocation(item))
+                << "state sequence membership requires a direct integral "
+                   "random variable and integral sequence elements";
+            return failure();
+          }
+          auto sequence = unit.lowerExpression(item);
+          if (failed(sequence))
+            return failure();
+          uint32_t capture = programCaptures.size();
+          programCaptures.push_back(*sequence);
+          auto index = variable.getValue().getZExtValue();
+          auto sourceType = item->getAttrOfType<TypeAttr>("semantic_type");
+          Type semanticElement =
+              sourceType
+                  ? TypeSwitch<Type, Type>(sourceType.getValue())
+                        .Case<semantic::DynArrayType, semantic::QueueType>(
+                            [](auto sequence) {
+                              return sequence.getElementType();
+                            })
+                        .Default(Type{})
+                  : Type{};
+          instruction(TALOS_RT_RANDOM_PUSH_VARIABLE_V1, planned[index].width,
+                      false, propertyOffsets[index]);
+          instruction(TALOS_RT_RANDOM_INSIDE_SEQUENCE_V2, 1, false, capture,
+                      *elementWidth);
+          if (isa<sim::LogicType>(sim::getPackedScalarType(element)))
+            programInstructions.back().flags |=
+                TALOS_RT_RANDOM_SEQUENCE_FOUR_STATE;
+          if (UnitLowering::isSignedNode(nested.front()) && semanticElement &&
+              isSignedSemanticType(semanticElement))
+            programInstructions.back().flags |=
+                TALOS_RT_RANDOM_SEQUENCE_SIGN_EXTEND;
+          hasSequenceQueries = true;
+        } else {
+          if (failed(emitProgramExpression(nested.front())) ||
+              failed(emitProgramExpression(item)))
+            return failure();
+          instruction(TALOS_RT_RANDOM_EQ_V1, 1,
+                      UnitLowering::isSignedNode(nested.front()));
+        }
+      }
+      if (!first)
+        instruction(TALOS_RT_RANDOM_LOGICAL_OR_V1, 1);
+      first = false;
+    }
+    return success();
+  }
+  emitError(getSemanticLocation(expression))
+      << "candidate-dependent expression is not encoded by the runtime "
+         "random solver: "
+      << expression->getName();
+  return failure();
+}
+
+LogicalResult
+RandomizeLowering::emitOrderedEndpoint(Operation *endpoint,
+                                       const DistIntervalExpression &interval) {
+  if (failed(emitProgramExpression(endpoint)))
+    return failure();
+  instruction(TALOS_RT_RANDOM_CAST_V1, interval.comparisonWidth,
+              UnitLowering::isSignedNode(endpoint));
+  instruction(TALOS_RT_RANDOM_CAST_V1, interval.comparisonWidth + 1,
+              interval.isSigned);
+  return success();
+}
+
+APInt RandomizeLowering::domainBound(const DistIntervalExpression &interval,
+                                     bool upper) {
+  unsigned width = interval.comparisonWidth + 1;
+  if (!interval.isSigned)
+    return upper ? APInt::getLowBitsSet(width, interval.targetWidth)
+                 : APInt::getZero(width);
+  return (upper ? APInt::getSignedMaxValue(interval.targetWidth)
+                : APInt::getSignedMinValue(interval.targetWidth))
+      .sext(width);
+}
+
+LogicalResult
+RandomizeLowering::emitClippedBound(const DistIntervalExpression &interval,
+                                    bool upper) {
+  unsigned width = interval.comparisonWidth + 1;
+  APInt limit = domainBound(interval, upper);
+  if (failed(emitOrderedEndpoint(upper ? interval.last : interval.first,
+                                 interval)))
+    return failure();
+  literalInstruction(width, false, limit);
+  instruction(upper ? TALOS_RT_RANDOM_LE_V1 : TALOS_RT_RANDOM_GE_V1, 1,
+              /*isSigned=*/true);
+  if (failed(emitOrderedEndpoint(upper ? interval.last : interval.first,
+                                 interval)))
+    return failure();
+  literalInstruction(width, false, limit);
+  instruction(TALOS_RT_RANDOM_SELECT_V1, width);
+  return success();
+}
+
+LogicalResult RandomizeLowering::emitBoundValue(uint32_t capture) {
+  auto found = expressionBounds.find(capture);
+  if (found == expressionBounds.end()) {
+    instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, 64, false, capture);
+    return success();
+  }
+  const DistBoundExpression &bound = found->second;
+  const auto &interval = bound.interval;
+  if (failed(emitClippedBound(interval, /*upper=*/false)) ||
+      failed(emitClippedBound(interval, /*upper=*/true)))
+    return failure();
+  instruction(TALOS_RT_RANDOM_LE_V1, 1, /*isSigned=*/true);
+  if (failed(emitClippedBound(interval, bound.upper)))
+    return failure();
+  unsigned width = interval.comparisonWidth + 1;
+  literalInstruction(width, false, domainBound(interval, /*upper=*/false));
+  instruction(TALOS_RT_RANDOM_SUB_V1, width);
+  instruction(TALOS_RT_RANDOM_CAST_V1, 64);
+  // An inverted clipped interval denotes no in-domain member.
+  instruction(TALOS_RT_RANDOM_PUSH_LITERAL_V1, 64, false, 0, !bound.upper);
+  instruction(TALOS_RT_RANDOM_SELECT_V1, 64);
+  return success();
+}
+
+LogicalResult RandomizeLowering::emitWeightValue(uint32_t capture,
+                                                 Value value) {
+  unsigned width = cast<IntegerType>(value.getType()).getWidth();
+  if (auto found = expressionMasses.find(capture);
+      found != expressionMasses.end()) {
+    const DistMassExpression &mass = found->second;
+    if (failed(emitWeightValue(mass.weightCapture,
+                               programCaptures[mass.weightCapture])))
+      return failure();
+    instruction(TALOS_RT_RANDOM_CAST_V1, width);
+    const auto &interval = mass.interval;
+    if (failed(emitOrderedEndpoint(interval.first, interval)) ||
+        failed(emitOrderedEndpoint(interval.last, interval)))
+      return failure();
+    instruction(TALOS_RT_RANDOM_LE_V1, 1, /*isSigned=*/true);
+    if (failed(emitOrderedEndpoint(interval.last, interval)) ||
+        failed(emitOrderedEndpoint(interval.first, interval)))
+      return failure();
+    const unsigned boundWidth = interval.comparisonWidth + 1;
+    instruction(TALOS_RT_RANDOM_SUB_V1, boundWidth);
+    instruction(TALOS_RT_RANDOM_PUSH_LITERAL_V1, boundWidth, false, 0, 1);
+    instruction(TALOS_RT_RANDOM_ADD_V1, boundWidth);
+    instruction(TALOS_RT_RANDOM_PUSH_LITERAL_V1, boundWidth, false, 0, 0);
+    instruction(TALOS_RT_RANDOM_SELECT_V1, boundWidth);
+    instruction(TALOS_RT_RANDOM_CAST_V1, width);
+    instruction(TALOS_RT_RANDOM_MUL_V1, width);
+    return success();
+  }
+  if (capture >= expressionWeightSources.size() ||
+      !expressionWeightSources[capture]) {
+    instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, width, false, capture);
+    return success();
+  }
+  if (expressionWeightSlots[capture]) {
+    instruction(TALOS_RT_RANDOM_LOAD_VALUE_V1, width, false,
+                *expressionWeightSlots[capture]);
+    return success();
+  }
+  if (failed(emitProgramExpression(expressionWeightSources[capture])))
+    return failure();
+  instruction(TALOS_RT_RANDOM_CAST_V1, width, false);
+  if (expressionWeightScales[capture]) {
+    uint32_t scale = *expressionWeightScales[capture];
+    instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1,
+                cast<IntegerType>(programCaptures[scale].getType()).getWidth(),
+                false, scale);
+    instruction(TALOS_RT_RANDOM_CAST_V1, width, false);
+    instruction(TALOS_RT_RANDOM_MUL_V1, width, false);
+  }
+  if (programTemporaryCount >= UINT32_MAX)
+    return failure();
+  uint32_t slot = static_cast<uint32_t>(programTemporaryCount++);
+  expressionWeightSlots[capture] = slot;
+  instruction(TALOS_RT_RANDOM_STORE_VALUE_V1, width, false, slot);
+  return success();
+}
+
+LogicalResult RandomizeLowering::emitProgramConstraint(Operation *constraint,
+                                                       Operation *softTarget) {
+  if (arithmeticFailure)
+    return failure();
+  SmallVector<Operation *> nested = getChildren(constraint);
+  if (isa<semantic::SVConstraintListOp>(constraint)) {
+    if (nested.empty()) {
+      emitLiteral(true);
+      return success();
+    }
+    if (failed(emitProgramConstraint(nested.front(), softTarget)))
+      return failure();
+    for (Operation *item : ArrayRef(nested).drop_front()) {
+      if (failed(emitProgramConstraint(item, softTarget)))
+        return failure();
+      instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+    }
+    return success();
+  }
+  if (isa<semantic::SVSolveBeforeConstraintOp,
+          semantic::SVDisableSoftConstraintOp>(constraint)) {
+    emitLiteral(true);
+    return success();
+  }
+  if (auto expression =
+          dyn_cast<semantic::SVExpressionConstraintOp>(constraint)) {
+    bool selected = softTarget ? softTarget == constraint
+                               : !expression.getIsSoft() &&
+                                     (!priorityHardTarget ||
+                                      priorityHardTarget == constraint);
+    if (nested.size() != 1)
+      return failure();
+    Operation *valid = arithmeticValidity(nested.front());
+    bool safetyOnly = !softTarget && expression.getIsSoft() && valid &&
+                      (!priorityHardTarget || priorityHardTarget == constraint);
+    if (!selected && !safetyOnly) {
+      emitLiteral(true);
+      return success();
+    }
+    if (safetyOnly)
+      return emitProgramExpression(valid);
+    auto equality = dyn_cast<semantic::SVBinaryExpressionOp>(nested.front());
+    if (equality &&
+        equality.getOperatorKind() == semantic::SVBinaryOperator::Equality &&
+        arithmetic->needed(equality)) {
+      // A true equality requires equal canonical value bits and a known
+      // result. Keep its direct definition visible to compiler Z3; encoding
+      // the three-valued comparison as one masked Boolean hides that shape.
+      auto operands = getChildren(equality);
+      if (operands.size() != 2)
+        return failure();
+      auto left = arithmetic->get(operands[0]);
+      auto right = arithmetic->get(operands[1]);
+      if (failed(left) || failed(right) ||
+          failed(emitProgramExpression(left->value)) ||
+          failed(emitProgramExpression(right->value)))
+        return failure();
+      instruction(TALOS_RT_RANDOM_EQ_V1, 1,
+                  UnitLowering::isSignedNode(operands[0]));
+    } else if (failed(emitProgramExpression(nested.front())))
+      return failure();
+    if (valid) {
+      if (failed(emitProgramExpression(valid)))
+        return failure();
+      instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+    }
+    return success();
+  }
+  if (isa<semantic::SVImplicationConstraintOp>(constraint)) {
+    if (nested.size() != 2 || failed(emitProgramExpression(nested[0])) ||
+        failed(emitProgramConstraint(nested[1], softTarget)))
+      return failure();
+    instruction(TALOS_RT_RANDOM_LOGICAL_IMPLIES_V1, 1);
+    if (!softTarget &&
+        (!priorityHardTarget || priorityHardTarget == constraint))
+      if (Operation *valid = arithmeticValidity(nested.front())) {
+        if (failed(emitProgramExpression(valid)))
+          return failure();
+        instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+      }
+    return success();
+  }
+  if (auto conditional =
+          dyn_cast<semantic::SVConditionalConstraintOp>(constraint)) {
+    if (nested.size() != (conditional.getHasElse() ? 3u : 2u) ||
+        failed(emitProgramExpression(nested[0])) ||
+        failed(emitProgramConstraint(nested[1], softTarget)))
+      return failure();
+    if (conditional.getHasElse()) {
+      if (failed(emitProgramConstraint(nested[2], softTarget)))
+        return failure();
+    } else {
+      emitLiteral(true);
+    }
+    instruction(TALOS_RT_RANDOM_SELECT_V1, 1);
+    if (!softTarget &&
+        (!priorityHardTarget || priorityHardTarget == constraint))
+      if (Operation *valid = arithmeticValidity(nested.front())) {
+        if (failed(emitProgramExpression(valid)))
+          return failure();
+        instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+      }
+    return success();
+  }
+  if (isa<semantic::SVUniquenessConstraintOp>(constraint)) {
+    if (softTarget ||
+        (priorityHardTarget && priorityHardTarget != constraint)) {
+      emitLiteral(true);
+      return success();
+    }
+    bool first = true;
+    for (size_t left = 0; left != nested.size(); ++left)
+      for (size_t right = left + 1; right != nested.size(); ++right) {
+        if (failed(emitProgramExpression(nested[left])) ||
+            failed(emitProgramExpression(nested[right])))
+          return failure();
+        instruction(TALOS_RT_RANDOM_NE_V1, 1,
+                    UnitLowering::isSignedNode(nested[left]));
+        if (!first)
+          instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+        first = false;
+      }
+    if (first)
+      emitLiteral(true);
+    for (Operation *operand : nested)
+      if (Operation *valid = arithmeticValidity(operand)) {
+        if (failed(emitProgramExpression(valid)))
+          return failure();
+        instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+      }
+    return success();
+  }
+  if (isa<semantic::SVForeachConstraintOp>(constraint)) {
+    // Runtime-sized foreach predicates are evaluated by the generated
+    // candidate checker below.  The scalar residual program deliberately
+    // contributes the identity here; its fixed capture ABI cannot encode a
+    // runtime-varying number of array elements.
+    emitLiteral(true);
+    return success();
+  }
+  emitError(getSemanticLocation(constraint))
+      << "constraint is not encoded by the runtime random solver: "
+      << constraint->getName();
+  return failure();
+}
+
+APInt RandomizeLowering::sourceReferences(Operation *source) {
+  if (auto found = referenceInventories.find(source);
+      found != referenceInventories.end())
+    return found->second;
+  APInt inputs = APInt::getZero(assignmentWidth);
+  bool descend = true;
+  if (auto mask = sim::get<sim::metadata::RandomGuardInputs>(source))
+    inputs = mask.getValue().zextOrTrunc(assignmentWidth);
+  else if (sim::has<sim::metadata::RandomFunctionState>(source))
+    descend = false;
+  else {
+    if (auto offset =
+            sim::get<sim::metadata::RandomVariableBitOffset>(source)) {
+      auto type = getNormalizedSemanticType(source);
+      auto width =
+          succeeded(type) ? getRandomPropertyWidth(*type) : std::nullopt;
+      if (width) {
+        inputs |= APInt::getLowBitsSet(assignmentWidth, *width)
+                      .shl(offset.getValue().getZExtValue());
+        descend = false;
+      }
+    }
+    if (descend)
+      if (auto variable = sim::get<sim::metadata::RandomVariable>(source)) {
+        uint64_t index = variable.getValue().getZExtValue();
+        if (index < planned.size()) {
+          inputs |= APInt::getLowBitsSet(assignmentWidth, planned[index].width)
+                        .shl(propertyOffsets[index]);
+          descend = false;
+        }
+      }
+  }
+  if (descend)
+    for (Region &region : source->getRegions())
+      for (Block &block : region)
+        for (Operation &child : block)
+          inputs |= sourceReferences(&child);
+  referenceInventories[source] = inputs;
+  return inputs;
+}
+
+APInt RandomizeLowering::sourceFunctionArguments(Operation *source) {
+  if (auto found = argumentInventories.find(source);
+      found != argumentInventories.end())
+    return found->second;
+  APInt inputs = APInt::getZero(assignmentWidth);
+  if (auto mask = sim::get<sim::metadata::RandomGuardInputs>(source))
+    inputs = mask.getValue().zextOrTrunc(assignmentWidth);
+  else if (!sim::has<sim::metadata::RandomFunctionState>(source))
+    for (Region &region : source->getRegions())
+      for (Block &block : region)
+        for (Operation &child : block)
+          inputs |= sourceFunctionArguments(&child);
+  argumentInventories[source] = inputs;
+  return inputs;
+}
+
+APInt RandomizeLowering::priorityInputs(Operation *source) {
+  if (auto inputs = sim::get<sim::metadata::RandomPriorityInputs>(source))
+    return inputs.getValue().zextOrTrunc(assignmentWidth);
+  return sourceReferences(source);
+}
+
+APInt RandomizeLowering::priorityArguments(Operation *source) {
+  if (auto inputs = sim::get<sim::metadata::RandomPriorityArguments>(source))
+    return inputs.getValue().zextOrTrunc(assignmentWidth);
+  return APInt::getZero(assignmentWidth);
+}
+
+// IEEE 1800-2023 18.5.12 evaluates guards before forming the relation.
+// An active rand reference is RANDOM even when a proposed value happens to
+// make its predicate true. Only state TRUE/FALSE can absorb an ERROR.
+Value RandomizeLowering::guardConstant(bool value) {
+  return arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                   builder.getBoolAttr(value));
+}
+
+Value RandomizeLowering::guardNot(Value value) {
+  if (matchPattern(value, m_One()))
+    return guardConstant(false);
+  if (matchPattern(value, m_Zero()))
+    return guardConstant(true);
+  return arith::XOrIOp::create(builder, location, value, guardConstant(true));
+}
+
+Value RandomizeLowering::guardAnd(Value lhs, Value rhs) {
+  if (matchPattern(lhs, m_Zero()) || matchPattern(rhs, m_Zero()))
+    return guardConstant(false);
+  if (matchPattern(lhs, m_One()))
+    return rhs;
+  if (matchPattern(rhs, m_One()))
+    return lhs;
+  return arith::AndIOp::create(builder, location, lhs, rhs);
+}
+
+Value RandomizeLowering::guardOr(Value lhs, Value rhs) {
+  if (matchPattern(lhs, m_One()) || matchPattern(rhs, m_One()))
+    return guardConstant(true);
+  if (matchPattern(lhs, m_Zero()))
+    return rhs;
+  if (matchPattern(rhs, m_Zero()))
+    return lhs;
+  return arith::OrIOp::create(builder, location, lhs, rhs);
+}
+
+Value RandomizeLowering::unionGuardInputs(Value lhs, Value rhs) {
+  if (matchPattern(lhs, m_Zero()))
+    return rhs;
+  if (matchPattern(rhs, m_Zero()))
+    return lhs;
+  APInt left, right;
+  if (matchPattern(lhs, m_ConstantInt(&left)) &&
+      matchPattern(rhs, m_ConstantInt(&right)))
+    return constantAssignment(left | right);
+  return arith::OrIOp::create(builder, location, lhs, rhs);
+}
+
+Value RandomizeLowering::selectGuardInputs(Value condition, Value inputs) {
+  if (matchPattern(inputs, m_Zero()))
+    return inputs;
+  if (matchPattern(condition, m_One()))
+    return inputs;
+  if (matchPattern(condition, m_Zero()))
+    return constantAssignment64(0);
+  return arith::SelectOp::create(builder, location, condition, inputs,
+                                 constantAssignment64(0));
+}
+
+FailureOr<Value> RandomizeLowering::stateGuard(const SafeConstraintValue &value,
+                                               bool positive) {
+  FailureOr<Value> predicate = unit.truthValue(value.value, location);
+  if (failed(predicate))
+    return failure();
+  return guardAnd(guardAnd(value.valid, guardNot(value.random)),
+                  positive ? *predicate : guardNot(*predicate));
+}
+
+FailureOr<size_t> RandomizeLowering::guardEntryPrefix(Operation *source) {
+  if (source == op.getOperation() || !source->getParentOp())
+    return size_t{0};
+  if (auto found = guardEntryPrefixes.find(source);
+      found != guardEntryPrefixes.end())
+    return found->second;
+  Operation *parent = source->getParentOp();
+  auto inherited = guardChildPrefix(parent);
+  if (failed(inherited))
+    return failure();
+  size_t prefix = *inherited;
+  bool implication = isa<semantic::SVImplicationConstraintOp>(parent);
+  auto conditional = dyn_cast<semantic::SVConditionalExpressionOp>(parent);
+  bool expressionBranch = conditional && conditional.getConditionCount() == 1 &&
+                          conditional.getConditionPatternFlags().size() == 1 &&
+                          conditional.getConditionPatternFlags().front() == 0;
+  if (implication || isa<semantic::SVConditionalConstraintOp>(parent) ||
+      expressionBranch) {
+    auto parts = getChildren(parent);
+    if (!parts.empty() && source != parts.front()) {
+      if (parts.size() < 2)
+        return failure();
+      guardPrefixes.push_back({prefix,
+                               parent,
+                               parts.front(),
+                               implication || source == parts[1],
+                               expressionBranch,
+                               {}});
+      prefix = guardPrefixes.size() - 1;
+    }
+  }
+  guardEntryPrefixes[source] = prefix;
+  return prefix;
+}
+
+FailureOr<size_t> RandomizeLowering::guardChildPrefix(Operation *source) {
+  if (auto found = guardChildPrefixes.find(source);
+      found != guardChildPrefixes.end())
+    return found->second;
+  auto entry = guardEntryPrefix(source);
+  if (failed(entry))
+    return failure();
+  size_t prefix = *entry;
+  if (auto block = sim::get<sim::metadata::RandomConstraintBlock>(source)) {
+    if (block.getValue().isNegative() || block.getValue().getActiveBits() > 6)
+      return failure();
+    guardPrefixes.push_back({prefix, source, nullptr, true, false,
+                             uint32_t(block.getValue().getZExtValue())});
+    prefix = guardPrefixes.size() - 1;
+  }
+  guardChildPrefixes[source] = prefix;
+  return prefix;
+}
+
+FailureOr<Value> RandomizeLowering::nativeGuardPrefixValue(size_t index) {
+  if (!index)
+    return guardConstant(true);
+  if (auto found = nativeGuardValues.find(index);
+      found != nativeGuardValues.end())
+    return found->second;
+  // Evaluating a predicate can discover more prefixes. Keep this record by
+  // value so growing the persistent inventory cannot invalidate it.
+  GuardPrefix prefix = guardPrefixes[index];
+  auto previous = nativeGuardPrefixValue(prefix.previous);
+  if (failed(previous))
+    return failure();
+  Value enabled = *previous;
+  if (prefix.predicate) {
+    auto guard = safeConstraintValue(prefix.predicate);
+    if (failed(guard))
+      return failure();
+    auto eliminated = stateGuard(*guard, !prefix.positive);
+    if (failed(eliminated))
+      return failure();
+    enabled = guardAnd(enabled, guardAnd(prefix.expressionBranch ? guard->errors
+                                                                 : guard->valid,
+                                         guardNot(*eliminated)));
+  } else if (prefix.owner != op.getOperation()) {
+    Value disabled =
+        arith::AndIOp::create(builder, location, relevantConstraintMode,
+                              constant64(uint64_t{1} << *prefix.block));
+    enabled = guardAnd(enabled, arith::CmpIOp::create(builder, location,
+                                                      arith::CmpIPredicate::eq,
+                                                      disabled, constant64(0)));
+  }
+  if (freezeSafeStateValues) {
+    nativeGuardValues[index] = enabled;
+    emittedNativeGuardPrefixes.push_back(index);
+  }
+  return enabled;
+}
+
+FailureOr<Value> RandomizeLowering::nativeGuardValue(Operation *source) {
+  auto prefix = guardEntryPrefix(source);
+  return failed(prefix) ? FailureOr<Value>(failure())
+                        : nativeGuardPrefixValue(*prefix);
+}
+
+bool RandomizeLowering::selectedStorage(Operation *source) {
+  if (!isa<semantic::SVElementSelectExpressionOp,
+           semantic::SVMemberAccessExpressionOp,
+           semantic::SVRangeSelectExpressionOp>(source) ||
+      !dependsOnCandidate(source))
+    return false;
+  auto type = getNormalizedSemanticType(source);
+  if (failed(type) || !getRandomPropertyWidth(*type))
+    return false;
+  for (Operation *path = source;;) {
+    if (sim::has<sim::metadata::RandomVariable>(path) ||
+        sim::has<sim::metadata::RandomVariableBitOffset>(path))
+      return true;
+    auto parts = getChildren(path);
+    if (!isa<semantic::SVElementSelectExpressionOp,
+             semantic::SVMemberAccessExpressionOp,
+             semantic::SVRangeSelectExpressionOp>(path) ||
+        parts.empty())
+      return false;
+    path = parts.front();
+  }
+}
+
+FailureOr<Value> RandomizeLowering::selectedStorageInputs(Operation *source) {
+  SmallVector<Operation *> paths;
+  Operation *root = source;
+  while (!sim::has<sim::metadata::RandomVariable>(root) &&
+         !sim::has<sim::metadata::RandomVariableBitOffset>(root)) {
+    paths.push_back(root);
+    root = getChildren(root).front();
+  }
+  auto widthOf = [&](Operation *node) -> std::optional<unsigned> {
+    auto type = getNormalizedSemanticType(node);
+    return succeeded(type) ? getRandomPropertyWidth(*type) : std::nullopt;
+  };
+  auto rootWidth = widthOf(root), resultWidth = widthOf(source);
+  if (!rootWidth || !*rootWidth || !resultWidth || !*resultWidth)
+    return failure();
+  uint64_t rootOffset = 0;
+  if (auto offset = sim::get<sim::metadata::RandomVariableBitOffset>(root)) {
+    if (offset.getValue().isNegative() ||
+        offset.getValue().getActiveBits() > 32)
+      return failure();
+    rootOffset = offset.getValue().getZExtValue();
+  } else {
+    auto variable = sim::get<sim::metadata::RandomVariable>(root).getValue();
+    if (variable.isNegative() || variable.getActiveBits() > 32 ||
+        variable.getZExtValue() >= propertyOffsets.size())
+      return failure();
+    rootOffset = propertyOffsets[variable.getZExtValue()];
+  }
+  if (rootOffset > totalWidth || *rootWidth > totalWidth - rootOffset)
+    return failure();
+  struct SelectionStep {
+    SmallVector<std::pair<uint64_t, Value>> choices;
+  };
+  SmallVector<SelectionStep> steps;
+  for (Operation *path : llvm::reverse(paths)) {
+    auto parts = getChildren(path);
+    auto parentWidth = widthOf(parts.front()), childWidth = widthOf(path);
+    if (!parentWidth || !*parentWidth || !childWidth || !*childWidth)
+      return failure();
+    SelectionStep step;
+    auto window = getRandomSelectionWindow(path);
+    if (sim::has<sim::metadata::RandomEvaluationError>(path) ||
+        (window && window->first > window->last)) {
+      steps.push_back(std::move(step));
+      continue;
+    }
+    if (*childWidth > *parentWidth)
+      return failure();
+    bool dynamicWindow = window && !getConstantSpelling(parts[1]);
+    if (!isa<semantic::SVElementSelectExpressionOp>(path) && !dynamicWindow) {
+      // Treat the immediate parent as a standalone variable to resolve a
+      // member or constant range's relative offset without cloning data.
+      uint64_t width = *parentWidth;
+      auto relative = getRandomConstraintPath(
+          path, {width}, [&](Operation *node) -> std::optional<unsigned> {
+            return node == parts.front() ? std::optional<unsigned>(0)
+                                         : std::nullopt;
+          });
+      if (failed(relative) || !*relative)
+        return failure();
+      if (sim::has<sim::metadata::RandomEvaluationError>(path)) {
+        steps.push_back(std::move(step));
+        continue;
+      }
+      if (!(**relative).precise || (**relative).width != *childWidth) {
+        emitError(getSemanticLocation(path))
+            << "constraint function selection mask requires a constant "
+               "range or a state-selected element";
+        return failure();
+      }
+      step.choices.push_back({(**relative).offset, guardConstant(true)});
+    } else {
+      if (!window || window->width != *childWidth)
+        return failure();
+      if (dependsOnCandidate(parts[1])) {
+        emitError(getSemanticLocation(parts[1]))
+            << "constraint function selected paths require state index "
+               "expressions";
+        return failure();
+      }
+      auto index = safeConstraintValue(parts[1]);
+      auto address = succeeded(index)
+                         ? unit.toArrayIndex(
+                               index->value,
+                               UnitLowering::isSignedNode(parts[1]), location)
+                         : FailureOr<Value>(failure());
+      if (failed(address))
+        return failure();
+      if (auto logic = dyn_cast<sim::LogicType>((*address).getType()))
+        address = sim::SimLogicToBitsOp::create(
+                      builder, location,
+                      builder.getIntegerType(logic.getWidth()), *address)
+                      .getResult();
+      auto type = cast<IntegerType>((*address).getType());
+      Value known = guardAnd(index->valid, index->errors);
+      int64_t first = window->first, last = window->last;
+      for (int64_t selected = first; first <= last; ++selected) {
+        if (!remainingStorageMaskOperations) {
+          emitError(getSemanticLocation(path))
+              << "constraint function selection mask exceeds its "
+                 "expansion budget";
+          return failure();
+        }
+        --remainingStorageMaskOperations;
+        auto offset = window->offset(selected);
+        if (!offset || *offset > *parentWidth - *childWidth)
+          return failure();
+        Value expected = arith::ConstantOp::create(
+            builder, location, type,
+            builder.getIntegerAttr(
+                type, APInt(type.getWidth(), uint64_t(selected), true)));
+        Value equal = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::eq, *address, expected);
+        step.choices.push_back({*offset, guardAnd(known, equal)});
+        if (selected == last)
+          break;
+      }
+    }
+    steps.push_back(std::move(step));
+  }
+  // Each leaf is a constant contiguous region. Select those masks rather
+  // than shifting by an unchecked runtime address or decoding actual data.
+  std::function<FailureOr<Value>(unsigned, uint64_t)> build =
+      [&](unsigned depth, uint64_t offset) -> FailureOr<Value> {
+    if (!remainingStorageMaskOperations) {
+      emitError(getSemanticLocation(source))
+          << "constraint function selection mask exceeds its expansion "
+             "budget";
+      return failure();
+    }
+    --remainingStorageMaskOperations;
+    if (depth == steps.size()) {
+      if (offset > totalWidth || *resultWidth > totalWidth - offset)
+        return failure();
+      return constantAssignment(
+          APInt::getBitsSet(assignmentWidth, offset, offset + *resultWidth));
+    }
+    Value mask = constantAssignment64(0);
+    for (auto [relative, enabled] : steps[depth].choices) {
+      auto child = build(depth + 1, offset + relative);
+      if (failed(child))
+        return failure();
+      mask = unionGuardInputs(mask, selectGuardInputs(enabled, *child));
+    }
+    return mask;
+  };
+  return build(0, rootOffset);
+}
+
+FailureOr<Value> RandomizeLowering::liveArgumentInputs(Operation *source) {
+  if (auto found = argumentInputMasks.find(source);
+      found != argumentInputMasks.end())
+    return found->second;
+  Value mask = constantAssignment64(0);
+  if (sim::has<sim::metadata::RandomFunctionState>(source)) {
+    argumentInputMasks[source] = mask;
+    return mask;
+  }
+  auto parts = getChildren(source);
+  if (auto conditional = dyn_cast<semantic::SVConditionalExpressionOp>(source);
+      conditional && conditional.getConditionCount() == 1 &&
+      conditional.getConditionPatternFlags().size() == 1 &&
+      conditional.getConditionPatternFlags().front() == 0 &&
+      parts.size() == 3) {
+    auto condition = safeConstraintValue(parts.front());
+    auto yes = liveArgumentInputs(parts[1]);
+    auto no = liveArgumentInputs(parts[2]);
+    if (failed(condition) || failed(yes) || failed(no))
+      return failure();
+    auto falseGuard = stateGuard(*condition, false);
+    auto trueGuard = stateGuard(*condition, true);
+    if (failed(falseGuard) || failed(trueGuard))
+      return failure();
+    mask = unionGuardInputs(
+        condition->inputs,
+        unionGuardInputs(selectGuardInputs(guardNot(*falseGuard), *yes),
+                         selectGuardInputs(guardNot(*trueGuard), *no)));
+  } else if (sim::has<sim::metadata::RandomVariable>(source) ||
+             sim::has<sim::metadata::RandomVariableBitOffset>(source)) {
+    mask = constantAssignment(sourceReferences(source));
+  } else if (selectedStorage(source)) {
+    auto selected = selectedStorageInputs(source);
+    if (failed(selected))
+      return failure();
+    mask = *selected;
+  } else {
+    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(source);
+        call && !call.getIsSystemCall()) {
+      if (call.getArgumentCount() > parts.size())
+        return failure();
+      parts.erase(parts.begin(), parts.end() - call.getArgumentCount());
+    }
+    for (Operation *part : parts) {
+      auto inputs = liveArgumentInputs(part);
+      if (failed(inputs))
+        return failure();
+      mask = unionGuardInputs(mask, *inputs);
+    }
+  }
+  argumentInputMasks[source] = mask;
+  return mask;
+}
+
+unsigned RandomizeLowering::buildSolveBeforeTable(ArrayRef<APInt> rows,
+                                                  unsigned layer) {
+  unsigned node = solveBeforeTableNodes.size();
+  solveBeforeTableNodes.emplace_back();
+  if (layer == solveBeforeLayerMasks.size()) {
+    solveBeforeTableNodes[node].assignments.append(rows.begin(), rows.end());
+    return node;
+  }
+  SmallVector<std::pair<APInt, SmallVector<APInt>>> groups;
+  for (const APInt &row : rows) {
+    APInt key = row & solveBeforeLayerMasks[layer];
+    auto group = llvm::find_if(
+        groups, [&](const auto &entry) { return entry.first == key; });
+    if (group == groups.end()) {
+      groups.emplace_back(key, SmallVector<APInt>{});
+      group = std::prev(groups.end());
+    }
+    group->second.push_back(row);
+  }
+  llvm::sort(groups, [](const auto &lhs, const auto &rhs) {
+    return lhs.first.ult(rhs.first);
+  });
+  SmallVector<unsigned> children;
+  for (const auto &group : groups)
+    children.push_back(buildSolveBeforeTable(group.second, layer + 1));
+  solveBeforeTableNodes[node].children = std::move(children);
+  return node;
+}
+
+uint32_t RandomizeLowering::canonicalProposalField(uint32_t offset,
+                                                   unsigned width) {
+  auto alias = llvm::find_if(proposalAliases, [&](const ProposalAlias &item) {
+    return item.targetOffset == offset && item.width == width;
+  });
+  return alias == proposalAliases.end() ? offset : alias->sourceOffset;
+}
+
+bool RandomizeLowering::isDefinitionUnary(uint8_t opcode) {
+  return (opcode >= TALOS_RT_RANDOM_CAST_V1 &&
+          opcode <= TALOS_RT_RANDOM_LOGICAL_NOT_V1) ||
+         opcode == TALOS_RT_RANDOM_COUNT_ONES_V1 ||
+         opcode == TALOS_RT_RANDOM_CLOG2_V1;
+}
+
+bool RandomizeLowering::isDefinitionBinary(uint8_t opcode) {
+  return (opcode >= TALOS_RT_RANDOM_ADD_V1 &&
+          opcode <= TALOS_RT_RANDOM_LOGICAL_EQUIV_V1) ||
+         (opcode >= TALOS_RT_RANDOM_DIV_V1 &&
+          opcode <= TALOS_RT_RANDOM_POWER_V1);
+}
+
+Value RandomizeLowering::selectAssignmentTable(ArrayRef<APInt> assignments,
+                                               Value index) {
+  Value assignment = constantAssignment(assignments.front());
+  for (auto [tableIndex, tableAssignment] :
+       llvm::enumerate(llvm::drop_begin(assignments))) {
+    Value selected =
+        arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                              index, constantLike(index, tableIndex + 1));
+    assignment = arith::SelectOp::create(builder, location, selected,
+                                         constantAssignment(tableAssignment),
+                                         assignment);
+  }
+  return assignment;
+}
+
+FailureOr<Value>
+RandomizeLowering::materializeProposal(Value rawAssignment,
+                                       ArrayRef<Value> sampledDomainIndices) {
+  size_t sampledDomainIndex = 0;
+  if (sampledSolveBeforeAssignment)
+    return sampledSolveBeforeAssignment;
+  if (!proposalAssignments.empty()) {
+    if (proposalAssignments.size() == 1)
+      return constantAssignment(proposalAssignments.front());
+    Value index =
+        powerOfTwoAssignmentTable
+            ? arith::AndIOp::create(
+                  builder, location, rawAssignment,
+                  constantAssignment64(proposalAssignments.size() - 1))
+                  .getResult()
+            : arith::RemUIOp::create(
+                  builder, location, rawAssignment,
+                  constantAssignment64(proposalAssignments.size()))
+                  .getResult();
+    return selectAssignmentTable(proposalAssignments, index);
+  }
+  Value assignment = rawAssignment;
+  if (sampledComponentAssignment)
+    assignment = arith::OrIOp::create(
+        builder, location,
+        arith::AndIOp::create(builder, location, assignment,
+                              constantAssignment(~proposalAssignmentTableMask)),
+        sampledComponentAssignment);
+  for (const ProposalDomain &domain : proposalDomains) {
+    Value fieldBits;
+    if (domain.powerOfTwo) {
+      fieldBits = rawAssignment;
+      if (domain.offset != 0)
+        fieldBits = arith::ShRUIOp::create(builder, location, fieldBits,
+                                           constantAssignment64(domain.offset));
+      fieldBits =
+          arith::AndIOp::create(builder, location, fieldBits,
+                                constantAssignment64(domain.cardinality - 1));
+    } else {
+      fieldBits = sampledDomainIndices[sampledDomainIndex++];
+    }
+    if (domain.lower != 0)
+      fieldBits = arith::AddIOp::create(builder, location, fieldBits,
+                                        constantLike(fieldBits, domain.lower));
+    if (domain.isSigned)
+      fieldBits = arith::XOrIOp::create(
+          builder, location, fieldBits,
+          constantLike(fieldBits, uint64_t{1} << (domain.width - 1)));
+    if (fieldBits.getType() != assignmentType)
+      fieldBits =
+          arith::ExtUIOp::create(builder, location, assignmentType, fieldBits);
+    if (domain.offset != 0)
+      fieldBits = arith::ShLIOp::create(builder, location, fieldBits,
+                                        constantAssignment64(domain.offset));
+    APInt fieldMask =
+        APInt::getLowBitsSet(assignmentWidth, domain.width).shl(domain.offset);
+    assignment = arith::OrIOp::create(
+        builder, location,
+        arith::AndIOp::create(builder, location, assignment,
+                              constantAssignment(~fieldMask)),
+        fieldBits);
+  }
+  for (const ProposalFiniteDomain &domain : proposalFiniteDomains) {
+    Value fieldIndex = sampledDomainIndices[sampledDomainIndex++];
+    Value fieldBits =
+        materializePropertyDomainIndex(*domain.property, fieldIndex);
+    if (fieldBits.getType() != assignmentType)
+      fieldBits =
+          arith::ExtUIOp::create(builder, location, assignmentType, fieldBits);
+    if (domain.offset != 0)
+      fieldBits = arith::ShLIOp::create(builder, location, fieldBits,
+                                        constantAssignment64(domain.offset));
+    APInt fieldMask =
+        APInt::getLowBitsSet(assignmentWidth, domain.property->width)
+            .shl(domain.offset);
+    assignment = arith::OrIOp::create(
+        builder, location,
+        arith::AndIOp::create(builder, location, assignment,
+                              constantAssignment(~fieldMask)),
+        fieldBits);
+  }
+  for (const ProposalCaptureDomain &bound : proposalCaptureDomains) {
+    Value fieldBits = sampledDomainIndices[sampledDomainIndex++];
+    fieldBits =
+        arith::AddIOp::create(builder, location, fieldBits, bound.lower);
+    if (bound.isSigned)
+      fieldBits =
+          arith::XOrIOp::create(builder, location, fieldBits,
+                                constant64(uint64_t{1} << (bound.width - 1)));
+    if (fieldBits.getType() != assignmentType)
+      fieldBits =
+          arith::ExtUIOp::create(builder, location, assignmentType, fieldBits);
+    if (bound.offset != 0)
+      fieldBits = arith::ShLIOp::create(builder, location, fieldBits,
+                                        constantAssignment64(bound.offset));
+    APInt fieldMask =
+        APInt::getLowBitsSet(assignmentWidth, bound.width).shl(bound.offset);
+    assignment = arith::OrIOp::create(
+        builder, location,
+        arith::AndIOp::create(builder, location, assignment,
+                              constantAssignment(~fieldMask)),
+        fieldBits);
+  }
+  assert(sampledDomainIndex == sampledDomainIndices.size() &&
+         "proposal domain sample count must match the materialized domains");
+  struct DefinitionValue {
+    Value bits;
+    unsigned width;
+  };
+  auto maskDefinitionValue = [&](Value bits, unsigned width) {
+    if (assignmentWidth <= 64) {
+      if (width == 64)
+        return bits;
+      return arith::AndIOp::create(builder, location, bits,
+                                   constant64((uint64_t{1} << width) - 1))
+          .getResult();
+    }
+    auto inputType = cast<IntegerType>(bits.getType());
+    if (inputType.getWidth() == width)
+      return bits;
+    auto outputType = IntegerType::get(function.getContext(), width);
+    if (inputType.getWidth() > width)
+      return arith::TruncIOp::create(builder, location, outputType, bits)
+          .getResult();
+    return arith::ExtUIOp::create(builder, location, outputType, bits)
+        .getResult();
+  };
+  auto resizeDefinitionValue = [&](DefinitionValue input, unsigned width,
+                                   bool signExtend) {
+    if (assignmentWidth <= 64) {
+      Value bits = input.bits;
+      if (input.width < width && signExtend) {
+        unsigned shift = 64 - input.width;
+        bits =
+            arith::ShLIOp::create(builder, location, bits, constant64(shift));
+        bits =
+            arith::ShRSIOp::create(builder, location, bits, constant64(shift));
+      }
+      return maskDefinitionValue(bits, width);
+    }
+    if (input.width == width)
+      return input.bits;
+    auto outputType = IntegerType::get(function.getContext(), width);
+    if (input.width > width)
+      return arith::TruncIOp::create(builder, location, outputType, input.bits)
+          .getResult();
+    if (signExtend)
+      return arith::ExtSIOp::create(builder, location, outputType, input.bits)
+          .getResult();
+    return arith::ExtUIOp::create(builder, location, outputType, input.bits)
+        .getResult();
+  };
+  auto definitionTruth = [&](Value bits) {
+    return arith::CmpIOp::create(
+               builder, location, arith::CmpIPredicate::ne, bits,
+               assignmentWidth <= 64 ? constant64(0) : constantLike(bits, 0))
+        .getResult();
+  };
+  auto definitionBooleanBits = [&](Value condition) {
+    if (assignmentWidth <= 64)
+      return arith::ExtUIOp::create(builder, location, i64, condition)
+          .getResult();
+    return condition;
+  };
+  auto definitionConstant = [&](unsigned width, const APInt &value) {
+    if (assignmentWidth <= 64)
+      return constant64(value.zextOrTrunc(64).getZExtValue());
+    auto type = IntegerType::get(function.getContext(), width);
+    return arith::ConstantOp::create(
+               builder, location, type,
+               builder.getIntegerAttr(type, value.zextOrTrunc(width)))
+        .getResult();
+  };
+  for (const ProposalDefinition &definition : proposalDefinitions) {
+    SmallVector<DefinitionValue> stack;
+    for (const EncodedInstruction &encoded :
+         llvm::ArrayRef(programInstructions)
+             .slice(definition.expressionBegin,
+                    definition.expressionEnd - definition.expressionBegin)) {
+      bool signedOperation =
+          (encoded.flags & TALOS_RT_RANDOM_INSTRUCTION_SIGNED) != 0;
+      if (encoded.opcode == TALOS_RT_RANDOM_PUSH_VARIABLE_V1) {
+        uint32_t sourceOffset =
+            canonicalProposalField(encoded.operand, encoded.width);
+        Value bits = assignment;
+        if (sourceOffset != 0)
+          bits = arith::ShRUIOp::create(builder, location, bits,
+                                        constantAssignment64(sourceOffset));
+        stack.push_back(
+            {maskDefinitionValue(bits, encoded.width), encoded.width});
+        continue;
+      }
+      if (encoded.opcode == TALOS_RT_RANDOM_PUSH_CAPTURE_V1) {
+        stack.push_back({maskDefinitionValue(programCaptures[encoded.operand],
+                                             encoded.width),
+                         encoded.width});
+        continue;
+      }
+      if (encoded.opcode == TALOS_RT_RANDOM_PUSH_LITERAL_V1) {
+        APInt literal =
+            encoded.literal.value_or(APInt(encoded.width, encoded.immediate));
+        stack.push_back(
+            {definitionConstant(encoded.width, literal), encoded.width});
+        continue;
+      }
+      if (encoded.opcode == TALOS_RT_RANDOM_SELECT_V1) {
+        if (stack.size() < 3)
+          return failure();
+        DefinitionValue falseValue = stack.pop_back_val();
+        DefinitionValue trueValue = stack.pop_back_val();
+        DefinitionValue condition = stack.pop_back_val();
+        Value bits = arith::SelectOp::create(
+            builder, location, definitionTruth(condition.bits),
+            resizeDefinitionValue(trueValue, encoded.width, signedOperation),
+            resizeDefinitionValue(falseValue, encoded.width, signedOperation));
+        stack.push_back(
+            {maskDefinitionValue(bits, encoded.width), encoded.width});
+        continue;
+      }
+      if (isDefinitionUnary(encoded.opcode)) {
+        if (stack.empty())
+          return failure();
+        DefinitionValue input = stack.pop_back_val();
+        Value bits = input.bits;
+        if (encoded.opcode <= TALOS_RT_RANDOM_BIT_NOT_V1)
+          bits = resizeDefinitionValue(input, encoded.width, signedOperation);
+        if (encoded.opcode == TALOS_RT_RANDOM_NEG_V1)
+          bits = arith::SubIOp::create(builder, location, constantLike(bits, 0),
+                                       bits);
+        else if (encoded.opcode == TALOS_RT_RANDOM_BIT_NOT_V1)
+          bits = arith::XOrIOp::create(
+              builder, location, bits,
+              definitionConstant(encoded.width,
+                                 APInt::getAllOnes(encoded.width)));
+        else if (encoded.opcode == TALOS_RT_RANDOM_REDUCE_AND_V1 ||
+                 encoded.opcode == TALOS_RT_RANDOM_REDUCE_NAND_V1) {
+          Value allOnes =
+              definitionConstant(input.width, APInt::getAllOnes(input.width));
+          arith::CmpIPredicate predicate =
+              encoded.opcode == TALOS_RT_RANDOM_REDUCE_AND_V1
+                  ? arith::CmpIPredicate::eq
+                  : arith::CmpIPredicate::ne;
+          bits = definitionBooleanBits(arith::CmpIOp::create(
+              builder, location, predicate, input.bits, allOnes));
+        } else if (encoded.opcode == TALOS_RT_RANDOM_REDUCE_OR_V1) {
+          bits = definitionBooleanBits(definitionTruth(input.bits));
+        } else if (encoded.opcode == TALOS_RT_RANDOM_REDUCE_XOR_V1 ||
+                   encoded.opcode == TALOS_RT_RANDOM_REDUCE_XNOR_V1) {
+          bits = assignmentWidth <= 64
+                     ? constant64(0)
+                     : arith::ConstantOp::create(builder, location,
+                                                 builder.getI1Type(),
+                                                 builder.getBoolAttr(false))
+                           .getResult();
+          for (unsigned bit = 0; bit != input.width; ++bit) {
+            Value current = input.bits;
+            if (bit != 0)
+              current = arith::ShRUIOp::create(builder, location, current,
+                                               constantLike(current, bit));
+            current = arith::AndIOp::create(builder, location, current,
+                                            constantLike(current, 1));
+            // IEEE 1800-2017 11.4.9: each step applies the operator between
+            // the one-bit result of the prior step and the next bit of the
+            // operand. The accumulator is a value of this program, which
+            // holds every value in an i64 below 65 bits, so the folded bit
+            // joins it in that representation rather than as a bare i1.
+            bits = arith::XOrIOp::create(
+                builder, location, bits,
+                definitionBooleanBits(definitionTruth(current)));
+          }
+          if (encoded.opcode == TALOS_RT_RANDOM_REDUCE_XNOR_V1)
+            bits = arith::XOrIOp::create(
+                builder, location, bits,
+                assignmentWidth <= 64
+                    ? constant64(1)
+                    : arith::ConstantOp::create(builder, location,
+                                                builder.getI1Type(),
+                                                builder.getBoolAttr(true))
+                          .getResult());
+        } else if (encoded.opcode == TALOS_RT_RANDOM_COUNT_ONES_V1 ||
+                   encoded.opcode == TALOS_RT_RANDOM_CLOG2_V1) {
+          // Use the same unsigned bit-vector meaning as the SMT and
+          // residual interpreters. Arithmetic shifts are unnecessary here.
+          bits = definitionConstant(encoded.width, APInt(encoded.width, 0));
+          for (unsigned bit = 0; bit != input.width; ++bit) {
+            Value current = input.bits;
+            if (encoded.opcode == TALOS_RT_RANDOM_COUNT_ONES_V1) {
+              if (bit != 0)
+                current = arith::ShRUIOp::create(builder, location, current,
+                                                 constantLike(current, bit));
+              current = arith::AndIOp::create(builder, location, current,
+                                              constantLike(current, 1));
+              bits = arith::AddIOp::create(
+                  builder, location, bits,
+                  resizeDefinitionValue({maskDefinitionValue(current, 1), 1},
+                                        encoded.width, false));
+            } else {
+              Value threshold = definitionConstant(
+                  input.width, APInt::getOneBitSet(input.width, bit));
+              Value above = arith::CmpIOp::create(builder, location,
+                                                  arith::CmpIPredicate::ugt,
+                                                  current, threshold);
+              bits = arith::SelectOp::create(
+                  builder, location, above,
+                  definitionConstant(encoded.width,
+                                     APInt(encoded.width, bit + 1)),
+                  bits);
+            }
+          }
+        } else if (encoded.opcode == TALOS_RT_RANDOM_REDUCE_NOR_V1 ||
+                   encoded.opcode == TALOS_RT_RANDOM_LOGICAL_NOT_V1) {
+          bits = definitionBooleanBits(
+              arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                    input.bits, constantLike(input.bits, 0)));
+        }
+        stack.push_back(
+            {maskDefinitionValue(bits, encoded.width), encoded.width});
+        continue;
+      }
+      if (!isDefinitionBinary(encoded.opcode) || stack.size() < 2)
+        return failure();
+      DefinitionValue rhs = stack.pop_back_val();
+      DefinitionValue lhs = stack.pop_back_val();
+      if (encoded.opcode == TALOS_RT_RANDOM_SHIFT_LEFT_V1 ||
+          encoded.opcode == TALOS_RT_RANDOM_SHIFT_RIGHT_V1 ||
+          encoded.opcode == TALOS_RT_RANDOM_SHIFT_RIGHT_ARITH_V1) {
+        bool arithmeticRight =
+            encoded.opcode == TALOS_RT_RANDOM_SHIFT_RIGHT_ARITH_V1;
+        unsigned operationWidth = std::max(encoded.width, rhs.width);
+        Value left =
+            resizeDefinitionValue(lhs, operationWidth, arithmeticRight);
+        Value right =
+            resizeDefinitionValue(rhs, operationWidth, /*signExtend=*/false);
+        Value oversized =
+            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::uge,
+                                  right, constantLike(right, encoded.width));
+        Value safeAmount = arith::SelectOp::create(
+            builder, location, oversized, constantLike(right, 0), right);
+        Value shifted;
+        if (encoded.opcode == TALOS_RT_RANDOM_SHIFT_LEFT_V1)
+          shifted = arith::ShLIOp::create(builder, location, left, safeAmount);
+        else if (arithmeticRight)
+          shifted = arith::ShRSIOp::create(builder, location, left, safeAmount);
+        else
+          shifted = arith::ShRUIOp::create(builder, location, left, safeAmount);
+        Value oversizedResult = constantLike(left, 0);
+        if (arithmeticRight) {
+          Value negative = arith::CmpIOp::create(builder, location,
+                                                 arith::CmpIPredicate::slt,
+                                                 left, constantLike(left, 0));
+          oversizedResult = arith::SelectOp::create(
+              builder, location, negative,
+              definitionConstant(operationWidth,
+                                 APInt::getAllOnes(operationWidth)),
+              constantLike(left, 0));
+        }
+        Value bits = arith::SelectOp::create(builder, location, oversized,
+                                             oversizedResult, shifted);
+        stack.push_back(
+            {maskDefinitionValue(bits, encoded.width), encoded.width});
+        continue;
+      }
+      if (encoded.opcode == TALOS_RT_RANDOM_POWER_V1) {
+        Value base = resizeDefinitionValue(lhs, encoded.width, signedOperation);
+        Value bits = definitionConstant(encoded.width, APInt(encoded.width, 1));
+        for (unsigned bit = 0; bit != rhs.width; ++bit) {
+          Value exponentBit = rhs.bits;
+          if (bit != 0)
+            exponentBit = arith::ShRUIOp::create(
+                builder, location, exponentBit, constantLike(exponentBit, bit));
+          exponentBit = arith::AndIOp::create(builder, location, exponentBit,
+                                              constantLike(exponentBit, 1));
+          Value multiplied =
+              arith::MulIOp::create(builder, location, bits, base);
+          multiplied = maskDefinitionValue(multiplied, encoded.width);
+          bits = arith::SelectOp::create(builder, location,
+                                         definitionTruth(exponentBit),
+                                         multiplied, bits);
+          if (bit + 1 != rhs.width)
+            base = maskDefinitionValue(
+                arith::MulIOp::create(builder, location, base, base),
+                encoded.width);
+        }
+        stack.push_back(
+            {maskDefinitionValue(bits, encoded.width), encoded.width});
+        continue;
+      }
+      bool logical = encoded.opcode >= TALOS_RT_RANDOM_LOGICAL_AND_V1 &&
+                     encoded.opcode <= TALOS_RT_RANDOM_LOGICAL_EQUIV_V1;
+      unsigned operandWidth = encoded.opcode >= TALOS_RT_RANDOM_EQ_V1 &&
+                                      encoded.opcode <= TALOS_RT_RANDOM_LT_V1
+                                  ? std::max(lhs.width, rhs.width)
+                                  : encoded.width;
+      Value left =
+          logical ? lhs.bits
+                  : resizeDefinitionValue(lhs, operandWidth, signedOperation);
+      Value right =
+          logical ? rhs.bits
+                  : resizeDefinitionValue(rhs, operandWidth, signedOperation);
+      Value bits;
+      switch (encoded.opcode) {
+      case TALOS_RT_RANDOM_ADD_V1:
+        bits = arith::AddIOp::create(builder, location, left, right);
+        break;
+      case TALOS_RT_RANDOM_SUB_V1:
+        bits = arith::SubIOp::create(builder, location, left, right);
+        break;
+      case TALOS_RT_RANDOM_MUL_V1:
+        bits = arith::MulIOp::create(builder, location, left, right);
+        break;
+      case TALOS_RT_RANDOM_DIV_V1:
+      case TALOS_RT_RANDOM_MOD_V1:
+        if (signedOperation) {
+          Value overflow = arith::AndIOp::create(
+              builder, location,
+              arith::CmpIOp::create(
+                  builder, location, arith::CmpIPredicate::eq, left,
+                  definitionConstant(operandWidth,
+                                     APInt::getSignedMinValue(operandWidth))),
+              arith::CmpIOp::create(
+                  builder, location, arith::CmpIPredicate::eq, right,
+                  definitionConstant(operandWidth,
+                                     APInt::getAllOnes(operandWidth))));
+          Value safeRight = arith::SelectOp::create(
+              builder, location, overflow, constantLike(right, 1), right);
+          if (encoded.opcode == TALOS_RT_RANDOM_DIV_V1) {
+            Value quotient =
+                arith::DivSIOp::create(builder, location, left, safeRight);
+            bits = arith::SelectOp::create(builder, location, overflow, left,
+                                           quotient);
+          } else {
+            Value remainder =
+                arith::RemSIOp::create(builder, location, left, safeRight);
+            bits = arith::SelectOp::create(builder, location, overflow,
+                                           constantLike(left, 0), remainder);
+          }
+        } else if (encoded.opcode == TALOS_RT_RANDOM_DIV_V1) {
+          bits = arith::DivUIOp::create(builder, location, left, right);
+        } else {
+          bits = arith::RemUIOp::create(builder, location, left, right);
+        }
+        break;
+      case TALOS_RT_RANDOM_BIT_AND_V1:
+        bits = arith::AndIOp::create(builder, location, left, right);
+        break;
+      case TALOS_RT_RANDOM_BIT_OR_V1:
+        bits = arith::OrIOp::create(builder, location, left, right);
+        break;
+      case TALOS_RT_RANDOM_BIT_XOR_V1:
+        bits = arith::XOrIOp::create(builder, location, left, right);
+        break;
+      case TALOS_RT_RANDOM_BIT_XNOR_V1:
+        bits = arith::XOrIOp::create(builder, location, left, right);
+        bits = arith::XOrIOp::create(
+            builder, location, bits,
+            definitionConstant(encoded.width,
+                               APInt::getAllOnes(encoded.width)));
+        break;
+      case TALOS_RT_RANDOM_EQ_V1:
+      case TALOS_RT_RANDOM_NE_V1:
+      case TALOS_RT_RANDOM_GE_V1:
+      case TALOS_RT_RANDOM_GT_V1:
+      case TALOS_RT_RANDOM_LE_V1:
+      case TALOS_RT_RANDOM_LT_V1: {
+        arith::CmpIPredicate predicate;
+        switch (encoded.opcode) {
+        case TALOS_RT_RANDOM_EQ_V1:
+          predicate = arith::CmpIPredicate::eq;
+          break;
+        case TALOS_RT_RANDOM_NE_V1:
+          predicate = arith::CmpIPredicate::ne;
+          break;
+        case TALOS_RT_RANDOM_GE_V1:
+          predicate = signedOperation ? arith::CmpIPredicate::sge
+                                      : arith::CmpIPredicate::uge;
+          break;
+        case TALOS_RT_RANDOM_GT_V1:
+          predicate = signedOperation ? arith::CmpIPredicate::sgt
+                                      : arith::CmpIPredicate::ugt;
+          break;
+        case TALOS_RT_RANDOM_LE_V1:
+          predicate = signedOperation ? arith::CmpIPredicate::sle
+                                      : arith::CmpIPredicate::ule;
+          break;
+        case TALOS_RT_RANDOM_LT_V1:
+          predicate = signedOperation ? arith::CmpIPredicate::slt
+                                      : arith::CmpIPredicate::ult;
+          break;
+        default:
+          return failure();
+        }
+        bits = definitionBooleanBits(
+            arith::CmpIOp::create(builder, location, predicate, left, right));
+        break;
+      }
+      case TALOS_RT_RANDOM_LOGICAL_AND_V1:
+      case TALOS_RT_RANDOM_LOGICAL_OR_V1:
+      case TALOS_RT_RANDOM_LOGICAL_IMPLIES_V1:
+      case TALOS_RT_RANDOM_LOGICAL_EQUIV_V1: {
+        Value leftTruth = definitionTruth(lhs.bits);
+        Value rightTruth = definitionTruth(rhs.bits);
+        Value predicate;
+        if (encoded.opcode == TALOS_RT_RANDOM_LOGICAL_AND_V1)
+          predicate =
+              arith::AndIOp::create(builder, location, leftTruth, rightTruth);
+        else if (encoded.opcode == TALOS_RT_RANDOM_LOGICAL_OR_V1)
+          predicate =
+              arith::OrIOp::create(builder, location, leftTruth, rightTruth);
+        else if (encoded.opcode == TALOS_RT_RANDOM_LOGICAL_IMPLIES_V1) {
+          Value leftFalse =
+              arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                    lhs.bits, constantLike(lhs.bits, 0));
+          predicate =
+              arith::OrIOp::create(builder, location, leftFalse, rightTruth);
+        } else {
+          predicate =
+              arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                    leftTruth, rightTruth);
+        }
+        bits = definitionBooleanBits(predicate);
+        break;
+      }
+      default:
+        return failure();
+      }
+      stack.push_back(
+          {maskDefinitionValue(bits, encoded.width), encoded.width});
+    }
+    if (stack.size() != 1 || stack.back().width != definition.width)
+      return failure();
+    Value fieldBits = stack.back().bits;
+    if (fieldBits.getType() != assignmentType)
+      fieldBits =
+          arith::ExtUIOp::create(builder, location, assignmentType, fieldBits);
+    if (definition.targetOffset != 0)
+      fieldBits =
+          arith::ShLIOp::create(builder, location, fieldBits,
+                                constantAssignment64(definition.targetOffset));
+    APInt targetMask = APInt::getLowBitsSet(assignmentWidth, definition.width)
+                           .shl(definition.targetOffset);
+    assignment = arith::OrIOp::create(
+        builder, location,
+        arith::AndIOp::create(builder, location, assignment,
+                              constantAssignment(~targetMask)),
+        fieldBits);
+  }
+  SmallVector<std::tuple<uint32_t, unsigned, Value>> aliasSources;
+  for (const ProposalAlias &alias : proposalAliases) {
+    auto cachedSource = llvm::find_if(aliasSources, [&](const auto &source) {
+      return std::get<0>(source) == alias.sourceOffset &&
+             std::get<1>(source) == alias.width;
+    });
+    Value sourceBits;
+    if (cachedSource != aliasSources.end()) {
+      sourceBits = std::get<2>(*cachedSource);
+    } else {
+      sourceBits = assignment;
+      if (alias.sourceOffset != 0)
+        sourceBits =
+            arith::ShRUIOp::create(builder, location, sourceBits,
+                                   constantAssignment64(alias.sourceOffset));
+      sourceBits = maskDefinitionValue(sourceBits, alias.width);
+      aliasSources.emplace_back(alias.sourceOffset, alias.width, sourceBits);
+    }
+    if (sourceBits.getType() != assignmentType)
+      sourceBits =
+          arith::ExtUIOp::create(builder, location, assignmentType, sourceBits);
+    if (alias.targetOffset != 0)
+      sourceBits =
+          arith::ShLIOp::create(builder, location, sourceBits,
+                                constantAssignment64(alias.targetOffset));
+    APInt targetMask = APInt::getLowBitsSet(assignmentWidth, alias.width)
+                           .shl(alias.targetOffset);
+    assignment = arith::OrIOp::create(
+        builder, location,
+        arith::AndIOp::create(builder, location, assignment,
+                              constantAssignment(~targetMask)),
+        sourceBits);
+  }
+  if (sampledDistAssignment)
+    assignment = arith::OrIOp::create(
+        builder, location,
+        arith::AndIOp::create(builder, location, assignment,
+                              constantAssignment(~sampledDistMask)),
+        sampledDistAssignment);
+  return assignment;
+}
+
+StringAttr RandomizeLowering::getSamplerProgram() {
+  if (!samplerProgram)
+    samplerProgram = builder.getStringAttr(StringRef(
+        reinterpret_cast<const char *>(program.data()), program.size()));
+  return samplerProgram;
+}
+
+Value RandomizeLowering::sampleBoundedIndex(uint64_t cardinality, Value draw,
+                                            Value &streamState) {
+  // Assignment draws may span several words; table cardinalities and the
+  // rejection sampler use one uniformly random 64-bit word.
+  if (draw.getType() != i64)
+    draw = arith::TruncIOp::create(builder, location, i64, draw);
+  if ((cardinality & (cardinality - 1)) == 0)
+    return arith::AndIOp::create(builder, location, draw,
+                                 constant64(cardinality - 1));
+  uint64_t remainder = ((UINT64_MAX % cardinality) + 1) % cardinality;
+  uint64_t limit = UINT64_MAX - (remainder - 1);
+  Block *boundedLoop = unit.addBlock();
+  Block *boundedDone = unit.addBlock();
+  Value boundedState = boundedLoop->addArgument(i64, location);
+  Value boundedDraw = boundedLoop->addArgument(i64, location);
+  Value finalState = boundedDone->addArgument(i64, location);
+  Value boundedIndex = boundedDone->addArgument(i64, location);
+
+  cf::BranchOp::create(builder, location, boundedLoop,
+                       ValueRange{streamState, draw});
+  unit.setCurrent(boundedLoop);
+  Value index = arith::RemUIOp::create(builder, location, boundedDraw,
+                                       constant64(cardinality));
+  Value accepted =
+      arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ult,
+                            boundedDraw, constant64(limit));
+  Value retryState = boundedState;
+  Value retryDraw = next64(retryState);
+  cf::CondBranchOp::create(builder, location, accepted, boundedDone,
+                           ValueRange{boundedState, index}, boundedLoop,
+                           ValueRange{retryState, retryDraw});
+
+  unit.setCurrent(boundedDone);
+  streamState = finalState;
+  return boundedIndex;
+}
+
+Value RandomizeLowering::sampleDynamicBoundedIndex(Value cardinality,
+                                                   Value draw,
+                                                   Value &streamState) {
+  // A zero cardinality represents the full 2^64-element domain. Use one as
+  // a safe modulo divisor in that case, then select the original draw as the
+  // index. Otherwise, rejecting values at or above the unsigned limit
+  // removes the short tail of modulo buckets.
+  Value fullCardinality = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::eq, cardinality, constant64(0));
+  Value safeCardinality = arith::SelectOp::create(
+      builder, location, fullCardinality, constant64(1), cardinality);
+  Value negativeCardinality =
+      arith::SubIOp::create(builder, location, constant64(0), safeCardinality);
+  Value rejectionSize = arith::RemUIOp::create(
+      builder, location, negativeCardinality, safeCardinality);
+  Value limit =
+      arith::SubIOp::create(builder, location, constant64(0), rejectionSize);
+  Value acceptsAll =
+      arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                            rejectionSize, constant64(0));
+  Block *boundedLoop = unit.addBlock();
+  Block *boundedDone = unit.addBlock();
+  Value boundedState = boundedLoop->addArgument(i64, location);
+  Value boundedDraw = boundedLoop->addArgument(i64, location);
+  Value finalState = boundedDone->addArgument(i64, location);
+  Value boundedIndex = boundedDone->addArgument(i64, location);
+
+  cf::BranchOp::create(builder, location, boundedLoop,
+                       ValueRange{streamState, draw});
+  unit.setCurrent(boundedLoop);
+  Value reducedIndex =
+      arith::RemUIOp::create(builder, location, boundedDraw, safeCardinality);
+  Value index = arith::SelectOp::create(builder, location, fullCardinality,
+                                        boundedDraw, reducedIndex);
+  Value belowLimit = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::ult, boundedDraw, limit);
+  Value accepted =
+      arith::OrIOp::create(builder, location, acceptsAll, belowLimit);
+  Value retryState = boundedState;
+  Value retryDraw = next64(retryState);
+  cf::CondBranchOp::create(builder, location, accepted, boundedDone,
+                           ValueRange{boundedState, index}, boundedLoop,
+                           ValueRange{retryState, retryDraw});
+
+  unit.setCurrent(boundedDone);
+  streamState = finalState;
+  return boundedIndex;
+}
+
+SmallVector<Value>
+RandomizeLowering::sampleProposalDomainIndices(Value &streamState) {
+  SmallVector<Value> sampledIndices;
+  for (const ProposalDomain &domain : proposalDomains) {
+    if (domain.powerOfTwo)
+      continue;
+    Value draw = next64(streamState);
+    sampledIndices.push_back(
+        sampleBoundedIndex(domain.cardinality, draw, streamState));
+  }
+  for (const ProposalFiniteDomain &domain : proposalFiniteDomains) {
+    Value draw = next64(streamState);
+    sampledIndices.push_back(
+        domain.cardinality == 0
+            ? draw
+            : sampleBoundedIndex(domain.cardinality, draw, streamState));
+  }
+  for (const ProposalCaptureDomain &bound : proposalCaptureDomains) {
+    Value draw = next64(streamState);
+    sampledIndices.push_back(
+        sampleDynamicBoundedIndex(bound.cardinality, draw, streamState));
+  }
+  return sampledIndices;
+}
+
+FailureOr<RandomizeLowering::ConstraintCheck>
+RandomizeLowering::materializeConstraintCheck(Value assignment) {
+  FailureOr<SmallVector<Value>> candidates = materializeCandidates(assignment);
+  if (failed(candidates))
+    return failure();
+  Value savedThis = thisObject;
+  Value savedEnclosingThis = enclosingThisObject;
+  SmallVector<Value> savedCandidates = std::move(randomizeCandidateValues);
+  llvm::scope_exit restoreBindings([&] {
+    thisObject = savedThis;
+    enclosingThisObject = savedEnclosingThis;
+    randomizeCandidateValues = std::move(savedCandidates);
+  });
+  if (!scopeRandomize) {
+    enclosingThisObject = savedThis;
+    thisObject = receiver;
+  }
+  randomizeCandidateValues = *candidates;
+
+  Value softSatisfied;
+  if (hasSoftConstraint)
+    softSatisfied = arith::ConstantOp::create(
+        builder, location, builder.getI1Type(), builder.getBoolAttr(true));
+
+  auto requireArithmeticValidity = [&](Operation *expression,
+                                       Value predicate) -> FailureOr<Value> {
+    Operation *validity = arithmeticValidity(expression);
+    if (!validity)
+      return predicate;
+    auto value = safeConstraintValue(validity);
+    auto valid = succeeded(value) ? unit.truthValue(value->value, location)
+                                  : FailureOr<Value>(failure());
+    if (failed(valid))
+      return failure();
+    return guardAnd(predicate, *valid);
+  };
+
+  std::function<FailureOr<Value>(Operation *, Operation *)> lowerConstraint =
+      [&](Operation *constraint, Operation *softTarget) -> FailureOr<Value> {
+    SmallVector<Operation *> nested = getChildren(constraint);
+    if (isa<semantic::SVConstraintListOp>(constraint)) {
+      Value result = arith::ConstantOp::create(
+          builder, getSemanticLocation(constraint), builder.getI1Type(),
+          builder.getBoolAttr(true));
+      for (Operation *item : nested) {
+        FailureOr<Value> itemResult = lowerConstraint(item, softTarget);
+        if (failed(itemResult))
+          return failure();
+        result = arith::AndIOp::create(builder, getSemanticLocation(item),
+                                       result, *itemResult);
+      }
+      return result;
+    }
+    if (isa<semantic::SVSolveBeforeConstraintOp,
+            semantic::SVDisableSoftConstraintOp>(constraint))
+      return arith::ConstantOp::create(builder, getSemanticLocation(constraint),
+                                       builder.getI1Type(),
+                                       builder.getBoolAttr(true))
+          .getResult();
+    if (auto expression =
+            dyn_cast<semantic::SVExpressionConstraintOp>(constraint)) {
+      bool selected =
+          softTarget ? softTarget == constraint : !expression.getIsSoft();
+      Operation *arithmeticValid =
+          nested.size() == 1 ? arithmeticValidity(nested.front()) : nullptr;
+      bool safetyOnly =
+          !softTarget && expression.getIsSoft() && arithmeticValid;
+      if (!selected && !safetyOnly)
+        return arith::ConstantOp::create(
+                   builder, getSemanticLocation(constraint),
+                   builder.getI1Type(), builder.getBoolAttr(true))
+            .getResult();
+      if (nested.size() != 1) {
+        emitError(getSemanticLocation(constraint))
+            << "expression constraint does not contain one predicate";
+        return failure();
+      }
+      if (isa<semantic::SVDistExpressionOp>(nested.front())) {
+        if (emptyDistributions.contains(nested.front()))
+          return guardConstant(false);
+        auto plan = llvm::find_if(distPlans, [&](const DistPlan &candidate) {
+          return candidate.source == nested.front();
+        });
+        if (plan == distPlans.end() ||
+            (plan->target.property &&
+             *plan->target.property >= randomizeCandidateValues.size())) {
+          emitError(getSemanticLocation(nested.front()))
+              << "dist constraint has no frozen weighted plan";
+          return failure();
+        }
+        const DistTarget &property = plan->target;
+        FailureOr<Value> candidate;
+        if (property.property) {
+          candidate = randomizeCandidateValues[*property.property];
+        } else {
+          FailureOr<SafeConstraintValue> value =
+              safeConstraintValue(property.value);
+          candidate = succeeded(value) ? FailureOr<Value>(value->value)
+                                       : FailureOr<Value>(failure());
+        }
+        FailureOr<Value> scalar =
+            succeeded(candidate)
+                ? unit.toPackedScalar(*candidate,
+                                      getSemanticLocation(nested.front()))
+                : FailureOr<Value>(failure());
+        FailureOr<Value> extended =
+            succeeded(scalar)
+                ? unit.convert(*scalar, i64, false,
+                               getSemanticLocation(nested.front()), false)
+                : FailureOr<Value>(failure());
+        if (failed(extended))
+          return failure();
+        Value field = *extended;
+        uint64_t valueMask = property.width == 64
+                                 ? UINT64_MAX
+                                 : (uint64_t{1} << property.width) - 1;
+        field = arith::AndIOp::create(builder, location, field,
+                                      constant64(valueMask));
+        if (property.isSigned)
+          field = arith::XOrIOp::create(
+              builder, location, field,
+              constant64(uint64_t{1} << (property.width - 1)));
+        Value supported = arith::ConstantOp::create(
+            builder, location, builder.getI1Type(), builder.getBoolAttr(false));
+        Value mentioned = supported;
+        SmallVector<Value> intervalMatches;
+        for (const DistRangePlan &range : plan->ranges) {
+          Value matches;
+          if (range.intervalFlags & TALOS_RT_RANDOM_DIST_DEFAULT_COMPLEMENT) {
+            intervalMatches.push_back({});
+            continue;
+          } else if (auto found = expressionBounds.find(range.lower);
+                     (range.intervalFlags &
+                      TALOS_RT_RANDOM_DIST_CAPTURED_INTERVAL) &&
+                     found != expressionBounds.end()) {
+            const DistIntervalExpression &interval = found->second.interval;
+            auto first = safeConstraintValue(interval.first);
+            auto last = safeConstraintValue(interval.last);
+            if (failed(first) || failed(last))
+              return failure();
+            Type compareType = builder.getIntegerType(interval.comparisonWidth);
+            Type orderedType =
+                builder.getIntegerType(interval.comparisonWidth + 1);
+            auto ordered = [&](Value input, bool isSigned) -> FailureOr<Value> {
+              auto contextual =
+                  unit.convert(input, compareType, isSigned, location, false);
+              if (failed(contextual))
+                return failure();
+              return unit.convert(*contextual, orderedType, interval.isSigned,
+                                  location, false);
+            };
+            auto firstBound = ordered(
+                first->value, UnitLowering::isSignedNode(interval.first));
+            auto lastBound =
+                ordered(last->value, UnitLowering::isSignedNode(interval.last));
+            auto target = ordered(*scalar, property.isSigned);
+            if (failed(firstBound) || failed(lastBound) || failed(target))
+              return failure();
+            auto orderedMatch = [&](Value low, Value high) {
+              Value above = arith::CmpIOp::create(
+                  builder, location, arith::CmpIPredicate::sge, *target, low);
+              Value below = arith::CmpIOp::create(
+                  builder, location, arith::CmpIPredicate::sle, *target, high);
+              return guardAnd(above, below);
+            };
+            Value endpointsValid = guardAnd(first->valid, last->valid);
+            Value inRange = orderedMatch(*firstBound, *lastBound);
+            matches = guardAnd(endpointsValid, inRange);
+          } else if (range.intervalFlags &
+                     TALOS_RT_RANDOM_DIST_CAPTURED_INTERVAL) {
+            Value atOrAbove = arith::CmpIOp::create(builder, location,
+                                                    arith::CmpIPredicate::uge,
+                                                    field, range.capturedLower);
+            Value atOrBelow = arith::CmpIOp::create(builder, location,
+                                                    arith::CmpIPredicate::ule,
+                                                    field, range.capturedUpper);
+            matches =
+                arith::AndIOp::create(builder, location, atOrAbove, atOrBelow);
+          } else if (range.cardinality == 0) {
+            matches = arith::ConstantOp::create(builder, location,
+                                                builder.getI1Type(),
+                                                builder.getBoolAttr(true));
+          } else {
+            Value atOrAbove = arith::CmpIOp::create(
+                builder, location, arith::CmpIPredicate::uge, field,
+                constant64(range.lower));
+            Value distance = arith::SubIOp::create(builder, location, field,
+                                                   constant64(range.lower));
+            Value belowEnd = arith::CmpIOp::create(
+                builder, location, arith::CmpIPredicate::ult, distance,
+                constant64(range.cardinality));
+            matches =
+                arith::AndIOp::create(builder, location, atOrAbove, belowEnd);
+          }
+          intervalMatches.push_back(matches);
+          mentioned =
+              arith::OrIOp::create(builder, location, mentioned, matches);
+        }
+        for (auto [index, range] : llvm::enumerate(plan->ranges)) {
+          Value matches = intervalMatches[index];
+          if (range.intervalFlags & TALOS_RT_RANDOM_DIST_DEFAULT_COMPLEMENT)
+            matches = arith::XOrIOp::create(
+                builder, location, mentioned,
+                arith::ConstantOp::create(builder, location,
+                                          builder.getI1Type(),
+                                          builder.getBoolAttr(true)));
+          arith::CmpIPredicate positivePredicate =
+              range.weightSigned ? arith::CmpIPredicate::sgt
+                                 : arith::CmpIPredicate::ugt;
+          uint32_t weightCapture = range.weightCapture;
+          if (auto mass = expressionMasses.find(weightCapture);
+              mass != expressionMasses.end())
+            weightCapture = mass->second.weightCapture;
+          Value weight = programCaptures[weightCapture];
+          Value weightValid;
+          if (weightCapture < expressionWeightSources.size() &&
+              expressionWeightSources[weightCapture]) {
+            auto safe =
+                safeConstraintValue(expressionWeightSources[weightCapture]);
+            auto scalar = succeeded(safe)
+                              ? unit.toPackedScalar(safe->value, location)
+                              : FailureOr<Value>(failure());
+            auto converted = succeeded(scalar)
+                                 ? unit.convert(*scalar, weight.getType(),
+                                                false, location, false)
+                                 : FailureOr<Value>(failure());
+            if (failed(converted))
+              return failure();
+            weight = *converted;
+            weightValid = safe->valid;
+            if (Operation *valid = arithmeticValidity(
+                    expressionWeightSources[weightCapture])) {
+              auto known = safeConstraintValue(valid);
+              auto predicate = succeeded(known)
+                                   ? unit.truthValue(known->value, location)
+                                   : FailureOr<Value>(failure());
+              if (failed(predicate))
+                return failure();
+              weightValid = guardAnd(weightValid, *predicate);
+            }
+            if (expressionWeightScales[weightCapture]) {
+              auto scale = unit.convert(
+                  programCaptures[*expressionWeightScales[weightCapture]],
+                  weight.getType(), false, location, false);
+              if (failed(scale))
+                return failure();
+              weight = arith::MulIOp::create(builder, location, weight, *scale);
+            }
+          }
+          Value positive = arith::CmpIOp::create(
+              builder, location, positivePredicate, weight,
+              arith::ConstantOp::create(
+                  builder, location, weight.getType(),
+                  builder.getIntegerAttr(weight.getType(), 0)));
+          if (weightValid)
+            positive = guardAnd(positive, weightValid);
+          Value active =
+              arith::AndIOp::create(builder, location, matches, positive);
+          supported =
+              arith::OrIOp::create(builder, location, supported, active);
+        }
+        return supported;
+      }
+      FailureOr<SafeConstraintValue> value =
+          safeConstraintValue(nested.front());
+      if (failed(value))
+        return failure();
+      FailureOr<Value> predicate =
+          unit.truthValue(value->value, getSemanticLocation(constraint));
+      if (failed(predicate))
+        return failure();
+      Value result = *predicate;
+      if (arithmeticValid) {
+        auto safe = safeConstraintValue(arithmeticValid);
+        auto valid =
+            succeeded(safe)
+                ? unit.truthValue(safe->value, getSemanticLocation(constraint))
+                : FailureOr<Value>(failure());
+        if (failed(valid))
+          return failure();
+        result = safetyOnly ? *valid : guardAnd(result, *valid);
+      }
+      if (softTarget)
+        for (const SoftDisabler &disabler : softDisablers.lookup(softTarget)) {
+          const SoftDisable *disable = disabler.declaration;
+          Value enabled =
+              arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                        builder.getBoolAttr(true));
+          if (disable->block != TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1) {
+            Value selected = arith::AndIOp::create(
+                builder, location, relevantConstraintMode,
+                constant64(uint64_t{1} << disable->block));
+            enabled = arith::CmpIOp::create(builder, location,
+                                            arith::CmpIPredicate::eq, selected,
+                                            constant64(0));
+          }
+          if (disabler.referenceMatch)
+            enabled = guardAnd(enabled, disabler.referenceMatch);
+          for (auto [guard, positive] : disable->guards) {
+            FailureOr<SafeConstraintValue> value = safeConstraintValue(guard);
+            if (failed(value))
+              return failure();
+            FailureOr<Value> condition =
+                unit.truthValue(value->value, getSemanticLocation(guard));
+            if (failed(condition))
+              return failure();
+            Value guardValue = *condition;
+            if (!positive) {
+              Value falseValue = arith::ConstantOp::create(
+                  builder, location, builder.getI1Type(),
+                  builder.getBoolAttr(false));
+              guardValue = arith::CmpIOp::create(builder, location,
+                                                 arith::CmpIPredicate::eq,
+                                                 guardValue, falseValue);
+            }
+            enabled =
+                arith::AndIOp::create(builder, location, enabled, guardValue);
+          }
+          result = arith::OrIOp::create(builder, location, result, enabled);
+        }
+      return result;
+    }
+    if (isa<semantic::SVImplicationConstraintOp>(constraint)) {
+      if (nested.size() != 2) {
+        emitError(getSemanticLocation(constraint))
+            << "implication constraint does not contain a predicate and body";
+        return failure();
+      }
+      FailureOr<SafeConstraintValue> predicateValue =
+          safeConstraintValue(nested.front());
+      FailureOr<Value> body = lowerConstraint(nested.back(), softTarget);
+      if (failed(predicateValue) || failed(body))
+        return failure();
+      FailureOr<Value> predicate = unit.truthValue(
+          predicateValue->value, getSemanticLocation(nested.front()));
+      if (failed(predicate))
+        return failure();
+      Value falseValue = arith::ConstantOp::create(
+          builder, getSemanticLocation(constraint), builder.getI1Type(),
+          builder.getBoolAttr(false));
+      Value notPredicate = arith::CmpIOp::create(
+          builder, getSemanticLocation(constraint), arith::CmpIPredicate::eq,
+          *predicate, falseValue);
+      Value result = arith::OrIOp::create(
+          builder, getSemanticLocation(constraint), notPredicate, *body);
+      return softTarget ? FailureOr<Value>(result)
+                        : requireArithmeticValidity(nested.front(), result);
+    }
+    if (auto conditional =
+            dyn_cast<semantic::SVConditionalConstraintOp>(constraint)) {
+      size_t expected = conditional.getHasElse() ? 3 : 2;
+      if (nested.size() != expected) {
+        emitError(getSemanticLocation(constraint))
+            << "conditional constraint has inconsistent branch inventory";
+        return failure();
+      }
+      FailureOr<SafeConstraintValue> predicateValue =
+          safeConstraintValue(nested[0]);
+      FailureOr<Value> thenValue = lowerConstraint(nested[1], softTarget);
+      if (failed(predicateValue) || failed(thenValue))
+        return failure();
+      FailureOr<Value> predicate = unit.truthValue(
+          predicateValue->value, getSemanticLocation(nested[0]));
+      if (failed(predicate))
+        return failure();
+      Value elseValue;
+      if (conditional.getHasElse()) {
+        FailureOr<Value> loweredElse = lowerConstraint(nested[2], softTarget);
+        if (failed(loweredElse))
+          return failure();
+        elseValue = *loweredElse;
+      } else {
+        elseValue = arith::ConstantOp::create(
+            builder, getSemanticLocation(constraint), builder.getI1Type(),
+            builder.getBoolAttr(true));
+      }
+      Value result =
+          arith::SelectOp::create(builder, getSemanticLocation(constraint),
+                                  *predicate, *thenValue, elseValue);
+      return softTarget ? FailureOr<Value>(result)
+                        : requireArithmeticValidity(nested.front(), result);
+    }
+    if (isa<semantic::SVUniquenessConstraintOp>(constraint)) {
+      if (softTarget)
+        return arith::ConstantOp::create(
+                   builder, getSemanticLocation(constraint),
+                   builder.getI1Type(), builder.getBoolAttr(true))
+            .getResult();
+      SmallVector<Value> values;
+      for (Operation *item : nested) {
+        FailureOr<SafeConstraintValue> value = safeConstraintValue(item);
+        if (failed(value))
+          return failure();
+        values.push_back(value->value);
+      }
+      Value result = arith::ConstantOp::create(
+          builder, getSemanticLocation(constraint), builder.getI1Type(),
+          builder.getBoolAttr(true));
+      for (size_t left = 0; left < values.size(); ++left)
+        for (size_t right = left + 1; right < values.size(); ++right) {
+          if (values[left].getType() != values[right].getType()) {
+            emitError(getSemanticLocation(constraint))
+                << "uniqueness operands do not have one normalized type";
+            return failure();
+          }
+          FailureOr<Value> equal = unit.conditionalEqual(
+              values[left], values[right], values[left].getType(),
+              getSemanticLocation(constraint), true);
+          if (failed(equal))
+            return failure();
+          Value falseValue = arith::ConstantOp::create(
+              builder, getSemanticLocation(constraint), builder.getI1Type(),
+              builder.getBoolAttr(false));
+          Value distinct = arith::CmpIOp::create(
+              builder, getSemanticLocation(constraint),
+              arith::CmpIPredicate::eq, *equal, falseValue);
+          result = arith::AndIOp::create(
+              builder, getSemanticLocation(constraint), result, distinct);
+        }
+      for (Operation *operand : nested) {
+        auto valid = requireArithmeticValidity(operand, result);
+        if (failed(valid))
+          return failure();
+        result = *valid;
+      }
+      return result;
+    }
+    if (auto foreach = dyn_cast<semantic::SVForeachConstraintOp>(constraint)) {
+      if (nested.size() != 2) {
+        emitError(getSemanticLocation(constraint))
+            << "foreach constraint does not contain an array and body";
+        return failure();
+      }
+      ArrayAttr metadata = foreach.getLoopDimensions();
+      if (metadata.size() != 1) {
+        emitError(getSemanticLocation(constraint))
+            << "executable foreach constraints currently require one "
+               "array dimension";
+        return failure();
+      }
+      auto dimension = dyn_cast<DictionaryAttr>(metadata[0]);
+      auto hasIterator =
+          dimension ? dimension.getAs<BoolAttr>(foreach_metadata::hasIterator)
+                    : BoolAttr{};
+      auto hasStaticRange =
+          dimension
+              ? dimension.getAs<BoolAttr>(foreach_metadata::hasStaticRange)
+              : BoolAttr{};
+      auto iteratorPath =
+          dimension
+              ? dimension.getAs<StringAttr>(foreach_metadata::iteratorPath)
+              : StringAttr{};
+      auto semanticIteratorType =
+          dimension ? dimension.getAs<TypeAttr>(foreach_metadata::iteratorType)
+                    : TypeAttr{};
+      if (!dimension || !hasIterator || !hasIterator.getValue() ||
+          !hasStaticRange || hasStaticRange.getValue() || !iteratorPath ||
+          !semanticIteratorType) {
+        emitError(getSemanticLocation(constraint))
+            << "runtime foreach constraint metadata is malformed";
+        return failure();
+      }
+      FailureOr<Type> iteratorType =
+          normalizeSemanticType(semanticIteratorType.getValue(),
+                                getSemanticLocation(constraint), function);
+      FailureOr<Value> collection = unit.lowerExpression(nested.front());
+      if (failed(iteratorType) || failed(collection))
+        return failure();
+      if (!isa<sim::DynamicArrayType, sim::QueueType>(collection->getType())) {
+        emitError(getSemanticLocation(nested.front()))
+            << "runtime foreach constraint requires a dynamic array or "
+               "queue";
+        return failure();
+      }
+
+      Location foreachLocation = getSemanticLocation(constraint);
+      Type indexType = builder.getI64Type();
+      auto indexConstant = [&](uint64_t value) -> Value {
+        return arith::ConstantOp::create(builder, foreachLocation, indexType,
+                                         builder.getI64IntegerAttr(value));
+      };
+      Value trueValue = arith::ConstantOp::create(builder, foreachLocation,
+                                                  builder.getI1Type(),
+                                                  builder.getBoolAttr(true));
+      Value count = sim::SimContainerSizeOp::create(builder, foreachLocation,
+                                                    indexType, *collection);
+      Block *header = unit.addBlock();
+      Value ordinal = header->addArgument(indexType, foreachLocation);
+      Value accumulated =
+          header->addArgument(builder.getI1Type(), foreachLocation);
+      Block *body = unit.addBlock();
+      Block *exit = unit.addBlock();
+      Value result = exit->addArgument(builder.getI1Type(), foreachLocation);
+      cf::BranchOp::create(builder, foreachLocation, header,
+                           ValueRange{indexConstant(0), trueValue});
+      unit.setCurrent(header);
+      Value more = arith::CmpIOp::create(
+          builder, foreachLocation, arith::CmpIPredicate::ult, ordinal, count);
+      cf::CondBranchOp::create(builder, foreachLocation, more, body,
+                               ValueRange{}, exit, ValueRange{accumulated});
+
+      unit.setCurrent(body);
+      auto previous = values.find(iteratorPath.getValue());
+      bool hadPrevious = previous != values.end();
+      Value saved = hadPrevious ? previous->second : Value{};
+      FailureOr<Value> iterator =
+          unit.convert(ordinal, *iteratorType, true, foreachLocation, true);
+      if (failed(iterator))
+        return failure();
+      values[iteratorPath.getValue()] = *iterator;
+      FailureOr<Value> item = lowerConstraint(nested.back(), softTarget);
+      FailureOr<Value> valid = constraintCreationValid(nested.back());
+      if (hadPrevious)
+        values[iteratorPath.getValue()] = saved;
+      else
+        values.erase(iteratorPath.getValue());
+      if (failed(item) || failed(valid))
+        return failure();
+      item = guardAnd(*item, *valid);
+      Value nextResult =
+          arith::AndIOp::create(builder, foreachLocation, accumulated, *item);
+      Value nextOrdinal = arith::AddIOp::create(builder, foreachLocation,
+                                                ordinal, indexConstant(1));
+      cf::BranchOp::create(builder, foreachLocation, header,
+                           ValueRange{nextOrdinal, nextResult});
+      unit.setCurrent(exit);
+      return result;
+    }
+    emitError(getSemanticLocation(constraint))
+        << "unsupported executable constraint node " << constraint->getName();
+    return failure();
+  };
+
+  Value satisfied = arith::ConstantOp::create(
+      builder, location, builder.getI1Type(), builder.getBoolAttr(true));
+  for (const CreationCheck &check : creationChecks) {
+    Value valid = check.valid;
+    if (check.block != TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1) {
+      Value selected =
+          arith::AndIOp::create(builder, location, relevantConstraintMode,
+                                constant64(uint64_t{1} << check.block));
+      Value disabled = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::ne, selected, constant64(0));
+      valid = guardOr(disabled, valid);
+    }
+    satisfied = guardAnd(satisfied, valid);
+  }
+  // The solver program equates the fields of active aliases (18.5.8: one
+  // variable per object); the checker must accept exactly those candidates.
+  // Otherwise both slices of one object are written back and the later one
+  // publishes a value that no constraint, soft or hard, ever checked.
+  for (const AliasEquality &alias : aliasEqualities) {
+    Type fieldType = builder.getIntegerType(alias.width);
+    auto field = [&](uint32_t offset) -> Value {
+      Value bits = assignment;
+      if (offset != 0)
+        bits = arith::ShRUIOp::create(
+            builder, location, bits,
+            constantAssignment(APInt(assignmentWidth, offset)));
+      return bits.getType() == fieldType
+                 ? bits
+                 : arith::TruncIOp::create(builder, location, fieldType, bits)
+                       .getResult();
+    };
+    Value equal = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::eq, field(alias.leftOffset),
+        field(alias.rightOffset));
+    satisfied = guardAnd(satisfied, guardOr(guardNot(alias.active), equal));
+  }
+  uint64_t domainPropertyOffset = 0;
+  for (const Property &property : planned) {
+    for (const PropertyDomain &domain : property.domains) {
+      uint64_t offset = domainPropertyOffset + domain.offset;
+      Type fieldType = builder.getIntegerType(domain.width);
+      Value shift;
+      if (offset != 0) {
+        shift = constant64(offset);
+        if (assignmentType != i64)
+          shift =
+              arith::ExtUIOp::create(builder, location, assignmentType, shift);
+      }
+      auto extractField = [&](Value bits) -> Value {
+        if (shift)
+          bits = arith::ShRUIOp::create(builder, location, bits, shift);
+        if (bits.getType() != fieldType)
+          bits = arith::TruncIOp::create(builder, location, fieldType, bits);
+        return bits;
+      };
+      auto fieldConstant = [&](const APInt &bits) -> Value {
+        return arith::ConstantOp::create(
+            builder, location, fieldType,
+            builder.getIntegerAttr(fieldType, bits));
+      };
+      // Keep each predicate at its domain width, including enum array
+      // leaves, instead of copying parent-width pattern literals.
+      Value field = extractField(assignment);
+      Value member = arith::ConstantOp::create(
+          builder, location, builder.getI1Type(), builder.getBoolAttr(false));
+      for (const DomainPattern &pattern : domain.patterns) {
+        Value masked = arith::AndIOp::create(builder, location, field,
+                                             fieldConstant(pattern.mask));
+        Value matches =
+            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                  masked, fieldConstant(pattern.value));
+        member = arith::OrIOp::create(builder, location, member, matches);
+      }
+      Value mutableField = extractField(mutableMask);
+      Value inactive = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq, mutableField,
+          fieldConstant(APInt(domain.width, 0)));
+      Value accepted =
+          arith::OrIOp::create(builder, location, member, inactive);
+      satisfied = arith::AndIOp::create(builder, location, satisfied, accepted);
+    }
+    domainPropertyOffset += property.width;
+  }
+  if (constraintTemplate) {
+    llvm::DenseMap<Value, Value> checkedTemplateValues;
+    std::function<FailureOr<Value>(Value)> materializeTemplateCheckValue;
+    materializeTemplateCheckValue = [&](Value value) -> FailureOr<Value> {
+      if (Value checked = checkedTemplateValues.lookup(value))
+        return checked;
+      FailureOr<bool> dependsOnVariable = templateDependsOnVariable(value);
+      if (failed(dependsOnVariable))
+        return failure();
+      if (!*dependsOnVariable) {
+        // State subgraphs were captured before the sampling CFG was built,
+        // so their materialized SSA values dominate every checker. Constants
+        // that were encoded directly have no such binding and must be cloned
+        // into this checker invocation rather than cached across sibling
+        // blocks.
+        if (Value materialized = materializedTemplateValues.lookup(value)) {
+          checkedTemplateValues[value] = materialized;
+          return materialized;
+        }
+      }
+
+      Operation *operation = value.getDefiningOp();
+      auto result = dyn_cast<OpResult>(value);
+      if (!operation || !result) {
+        emitError(value.getLoc())
+            << "random constraint template checker value is not an operation "
+               "result";
+        return failure();
+      }
+      if (auto valueOp = dyn_cast<sim::SimRandomConstraintValueOp>(operation)) {
+        FailureOr<sim::RandomValueReferenceAttr> reference =
+            lookupTemplateReference(valueOp);
+        if (failed(reference))
+          return failure();
+        FailureOr<std::optional<uint32_t>> variable =
+            templateVariableOffset(*reference, valueOp.getLoc());
+        if (failed(variable))
+          return failure();
+        if (!variable->has_value()) {
+          emitError(valueOp.getLoc())
+              << "random constraint template state escaped checker "
+                 "materialization";
+          return failure();
+        }
+        for (auto [index, property] : llvm::enumerate(planned)) {
+          if (property.field != reference->getTarget())
+            continue;
+          FailureOr<Value> checked = sliceTemplateValue(
+              randomizeCandidateValues[index], reference->getLow(),
+              reference->getWidth(), valueOp.getLoc());
+          if (failed(checked))
+            return failure();
+          checkedTemplateValues[value] = *checked;
+          return *checked;
+        }
+        emitError(valueOp.getLoc())
+            << "random constraint template variable has no checker binding";
+        return failure();
+      }
+
+      IRMapping mapping;
+      for (Value operand : operation->getOperands()) {
+        FailureOr<Value> checked = materializeTemplateCheckValue(operand);
+        if (failed(checked))
+          return failure();
+        mapping.map(operand, *checked);
+      }
+      Operation *cloned = builder.clone(*operation, mapping);
+      for (auto [original, replacement] :
+           llvm::zip_equal(operation->getResults(), cloned->getResults()))
+        checkedTemplateValues[original] = replacement;
+      return checkedTemplateValues.lookup(value);
+    };
+
+    auto applyTemplateConstraintMode = [&](Value predicate,
+                                           uint32_t block) -> FailureOr<Value> {
+      if (block >= constraintCount) {
+        emitError(location)
+            << "random constraint template block index is malformed";
+        return failure();
+      }
+      uint64_t blockBit = uint64_t{1} << block;
+      Value selected = arith::AndIOp::create(
+          builder, location, relevantConstraintMode, constant64(blockBit));
+      Value disabled = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::ne, selected, constant64(0));
+      Value trueValue = arith::ConstantOp::create(
+          builder, location, builder.getI1Type(), builder.getBoolAttr(true));
+      return arith::SelectOp::create(builder, location, disabled, trueValue,
+                                     predicate)
+          .getResult();
+    };
+
+    for (Operation &templateOperation : constraintTemplate.getBody().front()) {
+      if (auto hard =
+              dyn_cast<sim::SimRandomHardConstraintOp>(templateOperation)) {
+        FailureOr<Value> predicate =
+            materializeTemplateCheckValue(hard.getPredicate());
+        if (failed(predicate))
+          return failure();
+        predicate = applyTemplateConstraintMode(*predicate, hard.getBlock());
+        if (failed(predicate))
+          return failure();
+        satisfied =
+            arith::AndIOp::create(builder, location, satisfied, *predicate);
+        continue;
+      }
+      if (auto soft =
+              dyn_cast<sim::SimRandomSoftConstraintOp>(templateOperation)) {
+        FailureOr<Value> predicate =
+            materializeTemplateCheckValue(soft.getPredicate());
+        if (failed(predicate))
+          return failure();
+        predicate = applyTemplateConstraintMode(*predicate, soft.getBlock());
+        if (failed(predicate))
+          return failure();
+        softSatisfied =
+            arith::AndIOp::create(builder, location, softSatisfied, *predicate);
+      }
+    }
+  }
+  for (auto [index, constraint] : llvm::enumerate(children)) {
+    if (isReceiverChild(index))
+      continue;
+    bool hasHard = false;
+    SmallVector<semantic::SVExpressionConstraintOp> softConstraints;
+    constraint->walk([&](Operation *nested) {
+      if (auto expression =
+              dyn_cast<semantic::SVExpressionConstraintOp>(nested)) {
+        if (expression.getIsSoft())
+          softConstraints.push_back(expression);
+        else
+          hasHard = true;
+      } else if (isa<semantic::SVUniquenessConstraintOp>(nested)) {
+        hasHard = true;
+      }
+    });
+    FailureOr<Value> hard =
+        hasHard ? lowerConstraint(constraint, /*softTarget=*/nullptr)
+                : FailureOr<Value>(arith::ConstantOp::create(
+                                       builder, getSemanticLocation(constraint),
+                                       builder.getI1Type(),
+                                       builder.getBoolAttr(true))
+                                       .getResult());
+    if (failed(hard))
+      return failure();
+    SmallVector<Value> softValues;
+    for (semantic::SVExpressionConstraintOp soft : softConstraints) {
+      FailureOr<Value> value = lowerConstraint(constraint, soft);
+      if (failed(value))
+        return failure();
+      softValues.push_back(*value);
+    }
+    if (auto block =
+            sim::get<sim::metadata::RandomConstraintBlock>(constraint)) {
+      APInt blockIndex = block.getValue();
+      if (blockIndex.isNegative() || blockIndex.getActiveBits() > 64 ||
+          blockIndex.getZExtValue() >= constraintCount) {
+        emitError(getSemanticLocation(constraint))
+            << "random constraint block index is malformed";
+        return failure();
+      }
+      uint64_t blockBit = uint64_t{1} << blockIndex.getZExtValue();
+      Value selected = arith::AndIOp::create(
+          builder, location, relevantConstraintMode, constant64(blockBit));
+      Value disabled = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::ne, selected, constant64(0));
+      Value trueValue = arith::ConstantOp::create(
+          builder, location, builder.getI1Type(), builder.getBoolAttr(true));
+      hard =
+          arith::SelectOp::create(builder, location, disabled, trueValue, *hard)
+              .getResult();
+      for (Value &soft : softValues)
+        soft = arith::SelectOp::create(builder, location, disabled, trueValue,
+                                       soft);
+    }
+    satisfied = arith::AndIOp::create(builder, location, satisfied, *hard);
+    for (Value soft : softValues)
+      softSatisfied =
+          arith::AndIOp::create(builder, location, softSatisfied, soft);
+  }
+  thisObject = savedThis;
+  enclosingThisObject = savedEnclosingThis;
+  randomizeCandidateValues = std::move(savedCandidates);
+  restoreBindings.release();
+  Value preferred =
+      hasSoftConstraint
+          ? arith::AndIOp::create(builder, location, satisfied, softSatisfied)
+                .getResult()
+          : satisfied;
+  return ConstraintCheck{satisfied, preferred};
+}
 
 FailureOr<Value> RandomizeLowering::run() {
   children = getChildren(op);
@@ -997,9 +7963,6 @@ FailureOr<Value> RandomizeLowering::run() {
     }
     receiverIndex = static_cast<unsigned>(receiverIndexValue.getZExtValue());
   }
-  auto isReceiverChild = [&](size_t index) {
-    return !scopeRandomize && index == receiverIndex;
-  };
   totalWidth = totalWidthValue.getZExtValue();
   constraintCount = constraintCountValue.getZExtValue();
   checkerOnly = sim::has<sim::metadata::RandomizeCheckerOnly>(op);
@@ -1092,116 +8055,11 @@ FailureOr<Value> RandomizeLowering::run() {
     }
   }
 
-  // Calls a pre_randomize() or post_randomize() method of `object`.
-  auto callHook = [&](sim::RandomizeHookAttr hook,
-                      Value object) -> LogicalResult {
-    if (!hook)
-      return success();
-    Type ownerType =
-        sim::ClassHandleType::get(function.getContext(), hook.getOwner());
-    Value hookReceiver = object;
-    if (hookReceiver.getType() != ownerType)
-      hookReceiver = sim::SimClassCastOp::create(builder, location, ownerType,
-                                                 hookReceiver);
-    llvm::StringSet<> readCaptures;
-    if (ArrayAttr reads = hook.getReads())
-      for (auto read : reads.getAsRange<StringAttr>())
-        readCaptures.insert(read.getValue());
-    for (const auto &read : readCaptures) {
-      Value capture = values.lookup(read.getKey());
-      if (!capture)
-        capture = lvalues.lookup(read.getKey());
-      if (capture)
-        unit.recordSensitivity(capture);
-    }
-    SmallVector<Value> arguments;
-    if (ArrayAttr captures = hook.getCaptures())
-      for (auto path : captures.getAsRange<StringAttr>()) {
-        Value capture = values.lookup(path.getValue());
-        if (!capture) {
-          emitError(location)
-              << "randomization hook capture has no local binding: "
-              << path.getValue();
-          return failure();
-        }
-        arguments.push_back(capture);
-      }
-    sim::SimClassDirectCallOp::create(builder, location, TypeRange{},
-                                      hook.getCallee(), hookReceiver,
-                                      arguments);
-    return unit.emitTerminationPoll(location);
-  };
   if (failed(callHook(sim::get<sim::metadata::RandomPreHook>(op), receiver)))
     return failure();
 
   uint64_t plannedWidth = 0;
   i64 = builder.getI64Type();
-  auto captureProperty = [&](const Property &property) {
-    CapturedLValue destination;
-    destination.semanticNode = op;
-    destination.type =
-        property.storagePath ? property.storageType : property.type;
-    destination.reference = property.reference;
-    if (property.storagePath)
-      for (int64_t ordinal : property.storagePath.asArrayRef()) {
-        CapturedLValue member;
-        member.kind = CapturedLValue::Kind::AggregateElement;
-        member.semanticNode = op;
-        member.type = sim::getAggregateElementType(destination.type, ordinal);
-        member.ordinal = ordinal;
-        member.children.push_back(std::move(destination));
-        destination = std::move(member);
-      }
-    return destination;
-  };
-  auto loadProperty = [&](const Property &property) -> FailureOr<Value> {
-    return unit.loadCapturedLValue(captureProperty(property), location);
-  };
-  auto loadContainerProperty = [&](const Property &property) {
-    return property.storagePath
-               ? loadProperty(property)
-               : unit.loadReference(property.reference, location);
-  };
-  auto storeProperty = [&](const Property &property,
-                           Value value) -> LogicalResult {
-    auto destination = captureProperty(property);
-    return unit.writeCapturedLValue(destination, value, property.isSigned,
-                                    false, location);
-  };
-  auto parseNestedObjectPath =
-      [&](ArrayAttr pathAttr,
-          SmallVectorImpl<ObjectPathElement> &path) -> LogicalResult {
-    if (!pathAttr)
-      return success();
-    for (auto step : pathAttr.getAsRange<sim::RandomObjectStepAttr>()) {
-      sim::ClassHandleType concreteType = step.getConcrete();
-      std::optional<uint32_t> modeIndex = step.getModeIndex();
-      if (!concreteType || !modeIndex) {
-        emitError(location) << "nested random-object path is malformed";
-        return failure();
-      }
-      auto declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-          function, concreteType.getClassName());
-      while (declaration &&
-             !sim::has<sim::metadata::RandomModeField>(declaration)) {
-        if (!declaration.getBaseAttr())
-          break;
-        declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-            function, declaration.getBaseAttr());
-      }
-      auto modeField =
-          declaration ? sim::get<sim::metadata::RandomModeField>(declaration)
-                      : FlatSymbolRefAttr{};
-      if (!modeField) {
-        emitError(location)
-            << "nested random-object path has no rand_mode field";
-        return failure();
-      }
-      path.push_back({step.getField(), concreteType, step.getStorage(),
-                      *modeIndex, modeField});
-    }
-    return success();
-  };
   for (auto property : properties.getAsRange<sim::RandomPropertyAttr>()) {
     FlatSymbolRefAttr field = property.getField();
     StringAttr referencePath = property.getPath();
@@ -1654,11 +8512,6 @@ FailureOr<Value> RandomizeLowering::run() {
                          return leftElement.field == rightElement.field;
                        });
   };
-  auto containerOwnerType = [](const ContainerProperty &property) {
-    return property.nestedObjectPath.empty()
-               ? property.nestedObjectType
-               : property.nestedObjectPath.back().concreteType;
-  };
   for (auto [leftIndex, left] : llvm::enumerate(plannedContainers)) {
     if (!left.nestedObjectReference)
       continue;
@@ -1762,33 +8615,6 @@ FailureOr<Value> RandomizeLowering::run() {
                                                    constraintModeReference);
   }
 
-  auto loadRandomState = [&]() -> Value {
-    if (scopeRandomize && !elementBindings)
-      return sim::SimRandomStateOp::create(builder, location, randomContext)
-          .getState();
-    return sim::SimManagedLoadOp::create(builder, location, i64,
-                                         stateReference);
-  };
-  auto storeRandomState = [&](Value nextState) {
-    if (scopeRandomize && !elementBindings) {
-      sim::SimRandomSetStateOp::create(builder, location, randomContext,
-                                       nextState, increment);
-      return;
-    }
-    sim::SimManagedStoreOp::create(builder, location, nextState,
-                                   stateReference);
-  };
-
-  auto constant64 = [&](uint64_t value) -> Value {
-    return arith::ConstantOp::create(
-        builder, location, i64, builder.getIntegerAttr(i64, APInt(64, value)));
-  };
-  auto constantLike = [&](Value exemplar, uint64_t value) -> Value {
-    auto type = cast<IntegerType>(exemplar.getType());
-    return arith::ConstantOp::create(
-        builder, location, type,
-        builder.getIntegerAttr(type, APInt(type.getWidth(), value)));
-  };
   for (auto guard :
        recursiveAliasGuards.getAsRange<sim::RandomAliasGuardAttr>()) {
     sim::RandomNestedObjectAttr nested = guard.getObject();
@@ -2263,15 +9089,6 @@ FailureOr<Value> RandomizeLowering::run() {
                                         nullNestedConstraintMask);
   assignmentWidth = std::max<uint64_t>(64, totalWidth);
   assignmentType = IntegerType::get(function.getContext(), assignmentWidth);
-  auto constantAssignment = [&](const APInt &value) -> Value {
-    APInt resized = value.zextOrTrunc(assignmentWidth);
-    return arith::ConstantOp::create(
-        builder, location, assignmentType,
-        builder.getIntegerAttr(assignmentType, resized));
-  };
-  auto constantAssignment64 = [&](uint64_t value) -> Value {
-    return constantAssignment(APInt(64, value));
-  };
   domainMask = APInt::getLowBitsSet(assignmentWidth, totalWidth);
   mask = arith::ConstantOp::create(
       builder, location, assignmentType,
@@ -2343,314 +9160,6 @@ FailureOr<Value> RandomizeLowering::run() {
 
   elementFailure = elementPlans.empty() ? nullptr : unit.addBlock();
 
-  // These loops run a single, statically compiled element plan over the live
-  // indices. A separate unpublished container holds every selected element
-  // until the ordinary class constraints have also succeeded.
-  auto forEachRuntimeIndex =
-      [&](Value count,
-          function_ref<LogicalResult(Value)> visit) -> LogicalResult {
-    Block *header = unit.addBlock();
-    Block *body = unit.addBlock();
-    Block *exit = unit.addBlock();
-    Value index = header->addArgument(i64, location);
-    cf::BranchOp::create(builder, location, header, ValueRange{constant64(0)});
-    unit.setCurrent(header);
-    Value more = arith::CmpIOp::create(builder, location,
-                                       arith::CmpIPredicate::ult, index, count);
-    cf::CondBranchOp::create(builder, location, more, body, ValueRange{}, exit,
-                             ValueRange{});
-    unit.setCurrent(body);
-    if (failed(visit(index)))
-      return failure();
-    Value next = arith::AddIOp::create(builder, location, index, constant64(1));
-    cf::BranchOp::create(builder, location, header, ValueRange{next});
-    unit.setCurrent(exit);
-    return success();
-  };
-  auto forEachRuntimeElement =
-      [&](Value container, Value count,
-          function_ref<LogicalResult(Value)> visit) -> LogicalResult {
-    auto associative = dyn_cast<sim::AssocArrayType>(container.getType());
-    if (!associative)
-      return forEachRuntimeIndex(count, visit);
-    // Associative arrays keep the exact keys installed before the solve
-    // (18.4, lrm-2023.txt:34426). Neither traversal inserts missing entries.
-    Type keyType = associative.getKeyType();
-    Value noKey = createDefaultValue(builder, location, keyType);
-    if (!noKey)
-      return failure();
-    auto first = unit.traverseAssoc(container, noKey, /*direction=*/1,
-                                    /*endpoint=*/true, location);
-    if (failed(first))
-      return failure();
-    Block *header = unit.addBlock();
-    Block *body = unit.addBlock();
-    Block *exit = unit.addBlock();
-    Value key = header->addArgument(keyType, location);
-    Value exists = header->addArgument(builder.getI1Type(), location);
-    cf::BranchOp::create(builder, location, header,
-                         ValueRange{first->first, first->second});
-    unit.setCurrent(header);
-    cf::CondBranchOp::create(builder, location, exists, body, ValueRange{},
-                             exit, ValueRange{});
-    unit.setCurrent(body);
-    if (failed(visit(key)))
-      return failure();
-    auto next = unit.traverseAssoc(container, key, /*direction=*/1,
-                                   /*endpoint=*/false, location);
-    if (failed(next))
-      return failure();
-    cf::BranchOp::create(builder, location, header,
-                         ValueRange{next->first, next->second});
-    unit.setCurrent(exit);
-    return success();
-  };
-  auto readRuntimeElement = [&](Type type, Value container,
-                                Value key) -> Value {
-    if (isa<sim::AssocArrayType>(container.getType()))
-      return sim::SimAssocReadOp::create(builder, location, type, container,
-                                         key);
-    return sim::SimContainerReadOp::create(builder, location, type, container,
-                                           key);
-  };
-  auto writeRuntimeElement = [&](Value container, Value key, Value element) {
-    if (isa<sim::AssocArrayType>(container.getType()))
-      sim::SimAssocWriteOp::create(builder, location, container, key, element);
-    else
-      sim::SimContainerWriteOp::create(builder, location, container, key,
-                                       element);
-  };
-
-  auto elementFieldReference = [&](Value object, Type elementType,
-                                   FlatSymbolRefAttr field) -> Value {
-    auto type = cast<sim::ClassHandleType>(object.getType());
-    Type reference = sim::ManagedRefType::get(function.getContext(),
-                                              elementType, type.getClassName());
-    return sim::SimClassFieldRefOp::create(builder, location, reference, object,
-                                           field);
-  };
-  auto stageElements = [&](semantic::SVCallExpressionOp plan,
-                           Value solvedSize) -> LogicalResult {
-    auto target = sim::get<sim::metadata::RandomElementPlanContainer>(plan);
-    auto classElement = sim::get<sim::metadata::RandomClassElementPlan>(plan);
-    auto dimensions =
-        sim::get<sim::metadata::RandomElementPlanDimensions>(plan);
-    if ((!target && !classElement) || !dimensions || !stateReference)
-      return emitError(location) << "invalid runtime-sized element plan";
-    Type containerType =
-        classElement ? classElement.getContainerType() : target.getType();
-    Type handleType =
-        TypeSwitch<Type, Type>(containerType)
-            .Case<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
-                [](auto array) { return array.getElementType(); });
-    Type elementType = classElement ? classElement.getElementFieldType()
-                                    : target.getElementType();
-    auto containerField =
-        classElement ? classElement.getContainerField() : target.getField();
-    unsigned modeIndex = classElement ? classElement.getContainerModeIndex()
-                                      : target.getModeIndex();
-    FlatSymbolRefAttr elementModeField;
-    if (classElement) {
-      auto handle = cast<sim::ClassHandleType>(handleType);
-      auto declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-          function, handle.getClassName());
-      while (declaration &&
-             !sim::has<sim::metadata::RandomModeField>(declaration) &&
-             declaration.getBaseAttr())
-        declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-            function, declaration.getBaseAttr());
-      if (declaration)
-        elementModeField =
-            sim::get<sim::metadata::RandomModeField>(declaration);
-      if (!elementModeField)
-        return emitError(location) << "class element has no rand_mode field";
-    }
-    Type fieldRef = sim::ManagedRefType::get(
-        function.getContext(), containerType, objectType.getClassName());
-    Value reference = sim::SimClassFieldRefOp::create(
-        builder, location, fieldRef, receiver, containerField);
-    Value original = sim::SimManagedLoadOp::create(builder, location,
-                                                   containerType, reference);
-    Value previousSize =
-        sim::SimContainerSizeOp::create(builder, location, i64, original);
-    Value count = solvedSize ? solvedSize : previousSize;
-    Value staged, resized;
-    if (solvedSize) {
-      if (classElement ||
-          !isa<sim::DynamicArrayType, sim::QueueType>(containerType))
-        return emitError(location)
-               << "size stage requires a sequential integral container";
-      auto source = unit.ensureSequentialContainer(original, location);
-      if (failed(source))
-        return failure();
-      staged = sim::SimContainerCreateLikeOp::create(
-          builder, location, containerType, *source, *source, count);
-      resized = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::ne, count, previousSize);
-    } else if (classElement) {
-      Type inventory = sim::AssocArrayType::get(function.getContext(), i64,
-                                                elementType, false, false);
-      Value empty = createDefaultValue(builder, location, inventory);
-      if (!empty)
-        return failure();
-      auto allocated = unit.ensureAssocArray(empty, location);
-      if (failed(allocated))
-        return failure();
-      staged = *allocated;
-    } else {
-      staged = unit.cloneSequentialValue(original, location);
-    }
-    Value disabled = arith::AndIOp::create(
-        builder, location, mode, constant64(uint64_t{1} << modeIndex));
-    if (checkerOnly)
-      disabled = constant64(1);
-    else if (sim::has<sim::metadata::RandomizeExplicitProperties>(op))
-      disabled = constant64(0);
-    Value enabled = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::eq, disabled, constant64(0));
-    Value enabledMode = constant64(0);
-    Value disabledMode = constant64(1);
-    Value rowMode = arith::SelectOp::create(builder, location, enabled,
-                                            enabledMode, disabledMode);
-    Type refType = sim::RefType::get(function.getContext(), elementType);
-    Value initial = createDefaultValue(builder, location, elementType);
-    if (!initial)
-      return failure();
-    Value destination =
-        sim::SimRefAllocOp::create(builder, location, refType, initial);
-
-    Value source = solvedSize ? staged : original;
-    if (failed(forEachRuntimeElement(
-            source, count, [&](Value index) -> LogicalResult {
-              Value key = index;
-              Value elementMode = rowMode;
-              Value old;
-              Value existed;
-              Block *next = classElement ? unit.addBlock() : nullptr;
-              if (classElement) {
-                Value object = readRuntimeElement(handleType, original, index);
-                Value null = sim::SimManagedIsNullOp::create(
-                    builder, location, builder.getI1Type(), object);
-                Block *present = unit.addBlock();
-                cf::CondBranchOp::create(
-                    builder, location, null,
-                    classElement.getHasDefinition() ? elementFailure : next,
-                    ValueRange{}, present, ValueRange{});
-                unit.setCurrent(present);
-                key = sim::SimClassIdOp::create(builder, location, object);
-                existed = sim::SimAssocExistsOp::create(
-                    builder, location, builder.getI1Type(), staged, key);
-                if (!classElement.getHasDefinition()) {
-                  Block *first = unit.addBlock();
-                  cf::CondBranchOp::create(builder, location, existed, next,
-                                           ValueRange{}, first, ValueRange{});
-                  unit.setCurrent(first);
-                }
-                Value slot = elementFieldReference(
-                    object, elementType, classElement.getElementField());
-                old = sim::SimManagedLoadOp::create(builder, location,
-                                                    elementType, slot);
-                Value childModeRef =
-                    elementFieldReference(object, i64, elementModeField);
-                Value childMode = sim::SimManagedLoadOp::create(
-                    builder, location, i64, childModeRef);
-                Value childDisabled = arith::AndIOp::create(
-                    builder, location, childMode,
-                    constant64(uint64_t{1}
-                               << classElement.getElementModeIndex()));
-                Value childEnabled = arith::CmpIOp::create(
-                    builder, location, arith::CmpIPredicate::eq, childDisabled,
-                    constant64(0));
-                elementMode = arith::SelectOp::create(
-                    builder, location, childEnabled, rowMode, constant64(1));
-              } else {
-                old = readRuntimeElement(elementType, source, index);
-              }
-              RandomElementBindings bindings{destination, stateReference,
-                                             increment, elementMode,
-                                             relevantConstraintMode};
-              sim::SimRefStoreOp::create(builder, location, old, destination);
-              SmallVector<std::pair<StringRef, Value>> saved;
-              llvm::scope_exit restore([&] {
-                for (auto [path, binding] : llvm::reverse(saved)) {
-                  if (binding)
-                    values[path] = binding;
-                  else
-                    values.erase(path);
-                }
-              });
-              for (auto dimension : dimensions.getAsRange<DictionaryAttr>()) {
-                auto path =
-                    dimension.getAs<StringAttr>(foreach_metadata::iteratorPath);
-                auto type =
-                    dimension.getAs<TypeAttr>(foreach_metadata::iteratorType);
-                if (!path || !type)
-                  return emitError(location)
-                         << "element plan has invalid iterator metadata";
-                FailureOr<Type> normalized =
-                    normalizeSemanticType(type.getValue(), location, function);
-                if (failed(normalized))
-                  return failure();
-                FailureOr<Value> key =
-                    unit.convert(index, *normalized, true, location, true);
-                if (failed(key))
-                  return failure();
-                saved.push_back(
-                    {path.getValue(), values.lookup(path.getValue())});
-                values[path.getValue()] = *key;
-              }
-              Value savedThis = thisObject;
-              auto restoreReceiver =
-                  llvm::scope_exit([&] { thisObject = savedThis; });
-              thisObject = receiver;
-              FailureOr<Value> result =
-                  unit.lowerRandomize(plan, {}, &bindings);
-              FailureOr<Value> valid = succeeded(result)
-                                           ? unit.truthValue(*result, location)
-                                           : FailureOr<Value>(failure());
-              if (failed(valid))
-                return failure();
-              Block *stage = unit.addBlock();
-              cf::CondBranchOp::create(builder, location, *valid, stage,
-                                       ValueRange{}, elementFailure,
-                                       ValueRange{});
-              unit.setCurrent(stage);
-              Value selected = sim::SimRefLoadOp::create(
-                  builder, location, elementType, destination);
-              if (classElement) {
-                // Every constrained row has at most one legal value. All
-                // occurrences of one object identity must agree on it.
-                Block *store = unit.addBlock();
-                if (classElement.getHasDefinition()) {
-                  Block *compare = unit.addBlock();
-                  cf::CondBranchOp::create(builder, location, existed, compare,
-                                           ValueRange{}, store, ValueRange{});
-                  unit.setCurrent(compare);
-                  Value previous = readRuntimeElement(elementType, staged, key);
-                  auto matches = unit.conditionalEqual(
-                      previous, selected, elementType, location, true);
-                  if (failed(matches))
-                    return failure();
-                  cf::CondBranchOp::create(builder, location, *matches, next,
-                                           ValueRange{}, elementFailure,
-                                           ValueRange{});
-                } else {
-                  cf::BranchOp::create(builder, location, store);
-                }
-                unit.setCurrent(store);
-                writeRuntimeElement(staged, key, selected);
-                cf::BranchOp::create(builder, location, next);
-                unit.setCurrent(next);
-              } else {
-                writeRuntimeElement(staged, key, selected);
-              }
-              return success();
-            })))
-      return failure();
-    elementWritebacks.push_back(
-        {original, staged, count, enabled, classElement, reference, resized});
-    return success();
-  };
   for (auto plan : elementPlans) {
     if (auto size = sim::get<sim::metadata::RandomElementPlanSize>(plan)) {
       uint64_t index = size.getValue().getZExtValue();
@@ -2666,336 +9175,6 @@ FailureOr<Value> RandomizeLowering::run() {
   if (!elementWritebacks.empty())
     state = loadRandomState();
 
-  auto next32 = [&](Value &streamState) -> Value {
-    Value old = streamState;
-    streamState = arith::AddIOp::create(
-        builder, location,
-        arith::MulIOp::create(builder, location, old,
-                              constant64(UINT64_C(6364136223846793005))),
-        increment);
-    Value xored = arith::XOrIOp::create(
-        builder, location,
-        arith::ShRUIOp::create(builder, location, old, constant64(18)), old);
-    Value shifted =
-        arith::ShRUIOp::create(builder, location, xored, constant64(27));
-    Type i32 = builder.getI32Type();
-    Value bits = arith::TruncIOp::create(builder, location, i32, shifted);
-    Value rotation = arith::TruncIOp::create(
-        builder, location, i32,
-        arith::ShRUIOp::create(builder, location, old, constant64(59)));
-    Value zero32 = arith::ConstantOp::create(builder, location, i32,
-                                             builder.getI32IntegerAttr(0));
-    Value thirtyOne = arith::ConstantOp::create(builder, location, i32,
-                                                builder.getI32IntegerAttr(31));
-    Value leftAmount = arith::AndIOp::create(
-        builder, location,
-        arith::SubIOp::create(builder, location, zero32, rotation), thirtyOne);
-    return arith::OrIOp::create(
-        builder, location,
-        arith::ShRUIOp::create(builder, location, bits, rotation),
-        arith::ShLIOp::create(builder, location, bits, leftAmount));
-  };
-  auto next64 = [&](Value &streamState) -> Value {
-    Value high = next32(streamState);
-    Value low = next32(streamState);
-    return arith::OrIOp::create(
-        builder, location,
-        arith::ShLIOp::create(
-            builder, location,
-            arith::ExtUIOp::create(builder, location, i64, high),
-            constant64(32)),
-        arith::ExtUIOp::create(builder, location, i64, low));
-  };
-  auto nextAssignment = [&](Value &streamState) -> Value {
-    if (totalWidth <= 64)
-      return next64(streamState);
-    Value result = constantAssignment64(0);
-    uint64_t propertyOffset = 0;
-    for (const Property &property : planned) {
-      for (uint64_t fieldOffset = 0; fieldOffset < property.width;) {
-        unsigned chunkWidth = static_cast<unsigned>(
-            std::min<uint64_t>(64, property.width - fieldOffset));
-        Value chunk = next64(streamState);
-        if (chunkWidth != 64)
-          chunk = arith::AndIOp::create(
-              builder, location, chunk,
-              constant64(APInt::getLowBitsSet(64, chunkWidth).getZExtValue()));
-        chunk =
-            arith::ExtUIOp::create(builder, location, assignmentType, chunk);
-        uint64_t offset = propertyOffset + fieldOffset;
-        if (offset != 0)
-          chunk = arith::ShLIOp::create(builder, location, chunk,
-                                        constantAssignment64(offset));
-        result = arith::OrIOp::create(builder, location, result, chunk);
-        fieldOffset += chunkWidth;
-      }
-      propertyOffset += property.width;
-    }
-    return arith::AndIOp::create(builder, location, result, mask);
-  };
-  auto countBits = [](uint64_t bits) {
-    unsigned count = 0;
-    for (; bits != 0; bits &= bits - 1)
-      ++count;
-    return count;
-  };
-  auto propertyDomainMask = [&](const Property &property) {
-    assert(property.width <= 64);
-    uint64_t result = 0;
-    for (const PropertyDomain &domain : property.domains) {
-      uint64_t mask =
-          domain.width == 64 ? UINT64_MAX : (uint64_t{1} << domain.width) - 1;
-      result |= mask << domain.offset;
-    }
-    return result;
-  };
-  auto propertyDomainCardinality = [&](const Property &property) {
-    unsigned ordinaryBits = property.width;
-    for (const PropertyDomain &domain : property.domains)
-      ordinaryBits -= domain.width;
-    if (ordinaryBits >= 64)
-      return uint64_t{0};
-    uint64_t cardinality = uint64_t{1} << ordinaryBits;
-    for (const PropertyDomain &domain : property.domains) {
-      if (domain.cardinality == 0 ||
-          cardinality > UINT64_MAX / domain.cardinality)
-        return uint64_t{0};
-      cardinality *= domain.cardinality;
-    }
-    return cardinality;
-  };
-  auto expandConstantBits = [](uint64_t index, uint64_t outputMask) {
-    uint64_t result = 0;
-    unsigned inputBit = 0;
-    for (unsigned outputBit = 0; outputBit != 64; ++outputBit) {
-      uint64_t output = uint64_t{1} << outputBit;
-      if ((outputMask & output) == 0)
-        continue;
-      if ((index & (uint64_t{1} << inputBit)) != 0)
-        result |= output;
-      ++inputBit;
-    }
-    return result;
-  };
-  auto materializeConstantPropertyDomainIndex = [&](const Property &property,
-                                                    uint64_t index) {
-    uint64_t valueMask =
-        property.width == 64 ? UINT64_MAX : (uint64_t{1} << property.width) - 1;
-    uint64_t ordinaryMask = valueMask & ~propertyDomainMask(property);
-    unsigned ordinaryBits = countBits(ordinaryMask);
-    uint64_t field = expandConstantBits(index, ordinaryMask);
-    uint64_t remaining = ordinaryBits == 0 ? index : index >> ordinaryBits;
-    for (const PropertyDomain &domain : property.domains) {
-      uint64_t groupIndex = remaining % domain.cardinality;
-      remaining /= domain.cardinality;
-      uint64_t base = 0;
-      for (const DomainPattern &pattern : domain.patterns) {
-        if (groupIndex - base < pattern.cardinality) {
-          uint64_t selected =
-              pattern.value.getZExtValue() |
-              expandConstantBits(groupIndex - base,
-                                 pattern.freeMask.getZExtValue());
-          field |= selected << domain.offset;
-          break;
-        }
-        base += pattern.cardinality;
-      }
-    }
-    return field;
-  };
-  auto expandStaticBits = [&](Value index, uint64_t outputMask) {
-    Value result = constant64(0);
-    unsigned inputBit = 0;
-    for (unsigned outputBit = 0; outputBit != 64; ++outputBit) {
-      if ((outputMask & (uint64_t{1} << outputBit)) == 0)
-        continue;
-      Value bit =
-          arith::AndIOp::create(builder, location,
-                                arith::ShRUIOp::create(builder, location, index,
-                                                       constant64(inputBit)),
-                                constant64(1));
-      if (outputBit != 0)
-        bit = arith::ShLIOp::create(builder, location, bit,
-                                    constant64(outputBit));
-      result = arith::OrIOp::create(builder, location, result, bit);
-      ++inputBit;
-    }
-    return result;
-  };
-  auto materializePropertyDomainIndex = [&](const Property &property,
-                                            Value index) {
-    if (property.width > 64) {
-      Type fieldType = builder.getIntegerType(property.width);
-      auto resize = [&](Value bits, Type type) -> Value {
-        if (bits.getType() == type)
-          return bits;
-        return arith::ExtUIOp::create(builder, location, type, bits);
-      };
-      auto expand = [&](Value ordinal, const APInt &outputMask,
-                        Type type) -> Value {
-        Value result = arith::ConstantOp::create(
-            builder, location, type, builder.getIntegerAttr(type, 0));
-        unsigned inputBit = 0;
-        for (unsigned outputBit = 0; outputBit != outputMask.getBitWidth();
-             ++outputBit) {
-          if (!outputMask[outputBit])
-            continue;
-          Value bit = arith::AndIOp::create(
-              builder, location,
-              arith::ShRUIOp::create(builder, location, ordinal,
-                                     constant64(inputBit++)),
-              constant64(1));
-          bit = resize(bit, type);
-          if (outputBit)
-            bit = arith::ShLIOp::create(builder, location, bit,
-                                        resize(constant64(outputBit), type));
-          result = arith::OrIOp::create(builder, location, result, bit);
-        }
-        return result;
-      };
-      // Clear disjoint group ranges in one mask. Group literals retain their
-      // natural width and are extended in SSA, avoiding a parent-width APInt
-      // for every leaf of a wide aggregate.
-      APInt ordinaryMask = APInt::getAllOnes(property.width);
-      for (const PropertyDomain &domain : property.domains)
-        ordinaryMask.clearBits(domain.offset, domain.offset + domain.width);
-      Value field = expand(index, ordinaryMask, fieldType);
-      unsigned ordinaryBits = ordinaryMask.popcount();
-      Value remaining = index;
-      if (ordinaryBits)
-        remaining = arith::ShRUIOp::create(builder, location, remaining,
-                                           constant64(ordinaryBits));
-      for (const PropertyDomain &domain : property.domains) {
-        Value groupIndex = arith::RemUIOp::create(
-            builder, location, remaining, constant64(domain.cardinality));
-        remaining = arith::DivUIOp::create(builder, location, remaining,
-                                           constant64(domain.cardinality));
-        Type groupType = builder.getIntegerType(std::max(64u, domain.width));
-        Value selected;
-        uint64_t base = 0;
-        for (const DomainPattern &pattern : domain.patterns) {
-          Value ordinal = arith::SubIOp::create(builder, location, groupIndex,
-                                                constant64(base));
-          Value candidate = arith::OrIOp::create(
-              builder, location,
-              arith::ConstantOp::create(
-                  builder, location, groupType,
-                  builder.getIntegerAttr(
-                      groupType,
-                      pattern.value.zextOrTrunc(std::max(64u, domain.width)))),
-              expand(ordinal, pattern.freeMask, groupType));
-          if (!selected)
-            selected = candidate;
-          else {
-            Value use = arith::CmpIOp::create(builder, location,
-                                              arith::CmpIPredicate::uge,
-                                              groupIndex, constant64(base));
-            selected = arith::SelectOp::create(builder, location, use,
-                                               candidate, selected);
-          }
-          base += pattern.cardinality;
-        }
-        selected = resize(selected, fieldType);
-        if (domain.offset)
-          selected = arith::ShLIOp::create(
-              builder, location, selected,
-              resize(constant64(domain.offset), fieldType));
-        field = arith::OrIOp::create(builder, location, field, selected);
-      }
-      return field;
-    }
-    uint64_t valueMask =
-        property.width == 64 ? UINT64_MAX : (uint64_t{1} << property.width) - 1;
-    uint64_t ordinaryMask = valueMask & ~propertyDomainMask(property);
-    unsigned ordinaryBits = countBits(ordinaryMask);
-    Value field = expandStaticBits(index, ordinaryMask);
-    Value remaining = index;
-    if (ordinaryBits != 0)
-      remaining = arith::ShRUIOp::create(builder, location, remaining,
-                                         constant64(ordinaryBits));
-    for (const PropertyDomain &domain : property.domains) {
-      Value groupIndex = arith::RemUIOp::create(builder, location, remaining,
-                                                constant64(domain.cardinality));
-      remaining = arith::DivUIOp::create(builder, location, remaining,
-                                         constant64(domain.cardinality));
-      uint64_t lastBase = 0;
-      for (const DomainPattern &pattern : llvm::drop_end(domain.patterns))
-        lastBase += pattern.cardinality;
-      const DomainPattern &last = domain.patterns.back();
-      Value selected = arith::OrIOp::create(
-          builder, location, constant64(last.value.getZExtValue()),
-          expandStaticBits(arith::SubIOp::create(builder, location, groupIndex,
-                                                 constant64(lastBase)),
-                           last.freeMask.getZExtValue()));
-      uint64_t end = lastBase;
-      for (const DomainPattern &pattern :
-           llvm::reverse(ArrayRef(domain.patterns).drop_back())) {
-        end -= pattern.cardinality;
-        Value candidate = arith::OrIOp::create(
-            builder, location, constant64(pattern.value.getZExtValue()),
-            expandStaticBits(arith::SubIOp::create(builder, location,
-                                                   groupIndex, constant64(end)),
-                             pattern.freeMask.getZExtValue()));
-        Value use = arith::CmpIOp::create(
-            builder, location, arith::CmpIPredicate::ult, groupIndex,
-            constant64(end + pattern.cardinality));
-        selected = arith::SelectOp::create(builder, location, use, candidate,
-                                           selected);
-      }
-      if (domain.offset != 0)
-        selected = arith::ShLIOp::create(builder, location, selected,
-                                         constant64(domain.offset));
-      field = arith::OrIOp::create(builder, location, field, selected);
-    }
-    return field;
-  };
-  auto toRandomScalar = [&](Value value,
-                            Location valueLocation) -> FailureOr<Value> {
-    if (!isa<sim::UnpackedArrayType>(value.getType()))
-      return unit.toPackedScalar(value, valueLocation);
-    auto width = getIntegralRandomWidth(value.getType());
-    if (!width || *width == 0)
-      return failure();
-    Type scalar = unit.streamContainsFourState(value.getType())
-                      ? Type(sim::LogicType::get(function.getContext(), *width))
-                      : Type(builder.getIntegerType(*width));
-    return unit.convertFixedAggregateBitstream(value, scalar, scalar,
-                                               valueLocation);
-  };
-  // Visit the leading elements of a container that its fixed shadow holds,
-  // carrying `initial` through `visit`.
-  auto forEachLeadingElement =
-      [&](const Property &property, Value container, Value initial,
-          function_ref<Value(Value ordinal, Value carried)> visit) {
-        uint64_t count = sim::getAggregateNumElements(property.type);
-        Value size =
-            sim::SimContainerSizeOp::create(builder, location, i64, container);
-        Value limit =
-            arith::MinUIOp::create(builder, location, size, constant64(count));
-        Block *header = unit.addBlock();
-        header->addArgument(i64, location);
-        header->addArgument(initial.getType(), location);
-        Block *body = unit.addBlock();
-        Block *done = unit.addBlock();
-        done->addArgument(initial.getType(), location);
-        cf::BranchOp::create(builder, location, header,
-                             ValueRange{constant64(0), initial});
-        unit.setCurrent(header);
-        Value ordinal = header->getArgument(0);
-        Value more = arith::CmpIOp::create(
-            builder, location, arith::CmpIPredicate::ult, ordinal, limit);
-        cf::CondBranchOp::create(builder, location, more, body, ValueRange{},
-                                 done, ValueRange{header->getArgument(1)});
-        unit.setCurrent(body);
-        Value carried = visit(ordinal, header->getArgument(1));
-        cf::BranchOp::create(
-            builder, location, header,
-            ValueRange{arith::AddIOp::create(builder, location, ordinal,
-                                             constant64(1)),
-                       carried});
-        unit.setCurrent(done);
-        return done->getArgument(0);
-      };
   // The shadow reads the container's leading elements; the rest keep the
   // default value no constraint can observe.
   auto loadContainerElements = [&](const Property &property, Value container) {
@@ -3009,20 +9188,6 @@ FailureOr<Value> RandomizeLowering::run() {
           return sim::SimArrayDynInsertOp::create(builder, location, array,
                                                   elements, element, ordinal);
         });
-  };
-  // The size property has already resized the container.
-  auto storeContainerElements = [&](const Property &property, Value container,
-                                    Value elements) {
-    auto array = cast<sim::UnpackedArrayType>(property.type);
-    forEachLeadingElement(property, container, constant64(0),
-                          [&](Value ordinal, Value carried) -> Value {
-                            Value element = sim::SimArrayDynExtractOp::create(
-                                builder, location, array.getElementType(),
-                                elements, ordinal);
-                            sim::SimContainerWriteOp::create(
-                                builder, location, container, ordinal, element);
-                            return carried;
-                          });
   };
   zeroAssignment = constantAssignment64(0);
   currentAssignment = zeroAssignment;
@@ -3809,15 +9974,6 @@ FailureOr<Value> RandomizeLowering::run() {
     return propertyMasks[index];
   };
   priorityContexts = SmallVector<PriorityContext>{{0, nullptr, true}};
-  auto hasConditionalPaths = [&](const SolveBeforeEdge &edge) {
-    if (edge.projectArguments)
-      return true;
-    if (edge.beforePath == UINT_MAX)
-      return false;
-    const auto &paths = priorityPaths.find(edge.source)->second;
-    return paths[edge.beforePath].context != 0 ||
-           paths[edge.afterPath].context != 0;
-  };
   for (auto [index, root] : llvm::enumerate(children)) {
     if (isReceiverChild(index))
       continue;
@@ -4350,2811 +10506,20 @@ FailureOr<Value> RandomizeLowering::run() {
           !inputs.getValue().isZero();
     });
 
-  auto materializeCandidates = [&](Value assignment,
-                                   bool preserveSymbols =
-                                       false) -> FailureOr<SmallVector<Value>> {
-    SmallVector<Value> candidates;
-    unsigned offset = 0;
-    for (const Property &property : planned) {
-      Value bits = assignment;
-      if (offset != 0)
-        bits = arith::ShRUIOp::create(builder, location, bits,
-                                      constantAssignment64(offset));
-      Type integerType =
-          IntegerType::get(function.getContext(), property.width);
-      if (property.width != assignmentWidth)
-        bits = arith::TruncIOp::create(builder, location, integerType, bits);
-      FailureOr<Value> converted = [&]() -> FailureOr<Value> {
-        if (getRandomRealElementType(property.type)) {
-          std::function<Value(Type, Value, unsigned)> decode =
-              [&](Type type, Value rank, unsigned offset) -> Value {
-            if (isa<FloatType>(type)) {
-              const RealPropertyLeaf &leaf =
-                  realPropertyLeaves[realPropertyOffsets.lookup(offset)];
-              Value value = sim::SimRandomRealFromRankOp::create(
-                  builder, location, type, rank);
-              return arith::SelectOp::create(builder, location, leaf.enabled,
-                                             value, leaf.current);
-            }
-            auto array = cast<sim::UnpackedArrayType>(type);
-            unsigned count = sim::getAggregateNumElements(array);
-            unsigned width = *getRandomPropertyWidth(type);
-            unsigned elementWidth =
-                *getRandomPropertyWidth(array.getElementType());
-            SmallVector<Value> elements;
-            for (unsigned ordinal = 0; ordinal != count; ++ordinal) {
-              unsigned low = (count - ordinal - 1) * elementWidth;
-              Value element = rank;
-              if (low)
-                element = arith::ShRUIOp::create(
-                    builder, location, element,
-                    arith::ConstantOp::create(
-                        builder, location, rank.getType(),
-                        builder.getIntegerAttr(rank.getType(), low)));
-              if (width != elementWidth)
-                element = arith::TruncIOp::create(
-                    builder, location, builder.getIntegerType(elementWidth),
-                    element);
-              elements.push_back(
-                  decode(array.getElementType(), element, offset + low));
-            }
-            return sim::SimAggregateConstructOp::create(builder, location, type,
-                                                        elements);
-          };
-          return decode(property.type, bits, offset);
-        }
-        return isa<sim::UnpackedArrayType>(property.type)
-                   ? unit.convertFixedBitstreamTarget(bits, property.type,
-                                                      location)
-                   : unit.convert(bits, property.type, false, location,
-                                  property.isSigned);
-      }();
-      if (failed(converted))
-        return failure();
-      // A native actual may include frozen X/Z symbols beside sampled bits.
-      // Merge with the original snapshot before passing the scalar by value
-      // or through a const-ref temporary; bit coordinates alone cannot carry
-      // those symbols.
-      if (preserveSymbols && property.originalScalar &&
-          isa<sim::LogicType>(property.originalScalar.getType())) {
-        auto scalar = toRandomScalar(*converted, location);
-        if (failed(scalar))
-          return failure();
-        Value enabled = propertyMutableMasks[candidates.size()];
-        if (offset)
-          enabled = arith::ShRUIOp::create(builder, location, enabled,
-                                           constantAssignment64(offset));
-        if (property.width != assignmentWidth)
-          enabled =
-              arith::TruncIOp::create(builder, location, integerType, enabled);
-        Value condition = sim::SimLogicFromBitsOp::create(
-            builder, location, property.originalScalar.getType(), enabled);
-        Value merged = sim::SimLogicBitwiseMuxOp::create(
-            builder, location, condition, *scalar, property.originalScalar);
-        converted = isa<sim::UnpackedArrayType>(property.type)
-                        ? unit.convertFixedBitstreamTarget(
-                              merged, property.type, location)
-                        : FailureOr<Value>(merged);
-        if (failed(converted))
-          return failure();
-      }
-      candidates.push_back(*converted);
-      offset += property.width;
-    }
-    return candidates;
-  };
-
   hasRealProgram = hasRealProperties;
-  auto instruction = [&](uint8_t opcode, unsigned width, bool isSigned = false,
-                         uint32_t operand = 0, uint64_t immediate = 0) {
-    programInstructions.push_back(
-        {opcode, static_cast<uint32_t>(width),
-         static_cast<uint8_t>(isSigned ? TALOS_RT_RANDOM_INSTRUCTION_SIGNED
-                                       : 0),
-         operand, immediate, std::nullopt});
-  };
-  auto literalInstruction = [&](unsigned width, bool isSigned,
-                                const APInt &value) {
-    programInstructions.push_back(
-        {TALOS_RT_RANDOM_PUSH_LITERAL_V1, static_cast<uint32_t>(width),
-         static_cast<uint8_t>(isSigned ? TALOS_RT_RANDOM_INSTRUCTION_SIGNED
-                                       : 0),
-         0, 0, value.zextOrTrunc(width)});
-  };
-  auto expressionWidth = [&](Operation *expression) -> FailureOr<unsigned> {
-    FailureOr<Type> type = getNormalizedSemanticType(expression);
-    std::optional<unsigned> width;
-    if (succeeded(type)) {
-      if (auto floating = dyn_cast<FloatType>(*type)) {
-        width = floating.getWidth();
-        hasRealProgram = true;
-      } else
-        width = getIntegralRandomWidth(*type);
-    }
-    if (!width || *width == 0) {
-      if (succeeded(type) && isa<sim::UnpackedArrayType>(*type) &&
-          getRandomRealElementType(*type)) {
-        emitError(getSemanticLocation(expression))
-            << "whole real array constraint values require elementwise IEEE "
-               "lowering";
-        return failure();
-      }
-      emitError(getSemanticLocation(expression))
-          << "random constraint values must have fixed integral bitstreams "
-             "or IEEE real types";
-      return failure();
-    }
-    return *width;
-  };
-  auto dependenciesForExpression = [&](Operation *expression) {
-    SmallVector<std::pair<Operation *, bool>> worklist{{expression, false}};
-    while (!worklist.empty()) {
-      auto [node, ready] = worklist.pop_back_val();
-      if (expressionDependencies.contains(node))
-        continue;
-      if (sim::has<sim::metadata::RandomNativeFunction>(node)) {
-        expressionDependencies[node] = {false, true};
-        continue;
-      }
-      if (!ready) {
-        worklist.emplace_back(node, true);
-        if (arithmeticGraph && arithmeticGraph->isNode(node)) {
-          for (Operation *child : arithmeticGraph->operands(node))
-            if (!expressionDependencies.contains(child))
-              worklist.emplace_back(child, false);
-        } else {
-          for (Region &region : node->getRegions())
-            for (Block &block : region)
-              for (Operation &child : block)
-                if (!expressionDependencies.contains(&child))
-                  worklist.emplace_back(&child, false);
-        }
-        continue;
-      }
-      ExpressionDependencies dependencies{
-          sim::has<sim::metadata::RandomVariable>(node),
-          !getConstantSpelling(node) &&
-              !sim::has<sim::metadata::RandomVariable>(node) &&
-              !sim::has<sim::metadata::RandomVariableBitOffset>(node) &&
-              isa<semantic::SVNamedValueExpressionOp,
-                  semantic::SVHierarchicalValueExpressionOp,
-                  semantic::SVMemberAccessExpressionOp,
-                  semantic::SVCallExpressionOp>(node)};
-      auto addChild = [&](Operation *child) {
-        auto nested = expressionDependencies.find(child);
-        assert(nested != expressionDependencies.end());
-        dependencies.candidate |= nested->second.candidate;
-        dependencies.runtimeInput |= nested->second.runtimeInput;
-      };
-      if (arithmeticGraph && arithmeticGraph->isNode(node)) {
-        for (Operation *child : arithmeticGraph->operands(node))
-          addChild(child);
-      } else {
-        for (Region &region : node->getRegions())
-          for (Block &block : region)
-            for (Operation &child : block)
-              addChild(&child);
-      }
-      expressionDependencies[node] = dependencies;
-    }
-    return expressionDependencies.lookup(expression);
-  };
-  auto dependsOnCandidate = [&](Operation *expression) {
-    return dependenciesForExpression(expression).candidate;
-  };
-  auto hasExpressionWeight = [&](size_t capture) {
-    return (capture < expressionWeightSources.size() &&
-            expressionWeightSources[capture]) ||
-           expressionMasses.contains(capture);
-  };
   activeProgramConstraintBlock = TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1;
-  auto emitLiteral = [&](bool value) {
-    instruction(TALOS_RT_RANDOM_PUSH_LITERAL_V1, 1, false, 0, value);
-  };
 
-  auto sliceTemplateValue = [&](Value value, uint64_t low, uint64_t width,
-                                Location captureLocation) -> FailureOr<Value> {
-    FailureOr<Value> scalar = unit.toPackedScalar(value, captureLocation);
-    auto scalarType = succeeded(scalar)
-                          ? dyn_cast<IntegerType>((*scalar).getType())
-                          : IntegerType{};
-    if (!scalarType || width == 0 || low > scalarType.getWidth() ||
-        width > scalarType.getWidth() - low) {
-      emitError(captureLocation)
-          << "random constraint template capture has an invalid packed slice";
-      return failure();
-    }
-    Value sliced = *scalar;
-    if (low != 0) {
-      Type type = scalarType;
-      Value amount = arith::ConstantOp::create(
-          builder, captureLocation, type,
-          builder.getIntegerAttr(type, APInt(scalarType.getWidth(), low)));
-      sliced = arith::ShRUIOp::create(builder, captureLocation, sliced, amount);
-    }
-    if (width != scalarType.getWidth()) {
-      Type type = IntegerType::get(function.getContext(), width);
-      sliced = arith::TruncIOp::create(builder, captureLocation, type, sliced);
-    }
-    return sliced;
-  };
-
-  auto appendTemplateCapture =
-      [&](Value value, uint64_t low, uint64_t width,
-          Location captureLocation) -> FailureOr<uint32_t> {
-    FailureOr<Value> sliced =
-        sliceTemplateValue(value, low, width, captureLocation);
-    if (failed(sliced))
-      return failure();
-    Type captureType =
-        width <= 64 ? Type(i64)
-                    : Type(IntegerType::get(function.getContext(), width));
-    FailureOr<Value> captured =
-        unit.convert(*sliced, captureType, false, captureLocation, false);
-    if (failed(captured))
-      return failure();
-    uint32_t index = static_cast<uint32_t>(programCaptures.size());
-    programCaptures.push_back(*captured);
-    return index;
-  };
-
-  auto lookupTemplateReference = [&](sim::SimRandomConstraintValueOp valueOp)
-      -> FailureOr<sim::RandomValueReferenceAttr> {
-    ArrayAttr references = constraintTemplate
-                               ? constraintTemplate.getReferencesAttr()
-                               : ArrayAttr{};
-    uint64_t index = valueOp.getIndex();
-    if (!references || index >= references.size()) {
-      emitError(valueOp.getLoc())
-          << "random constraint template reference is outside its inventory";
-      return failure();
-    }
-    return cast<sim::RandomValueReferenceAttr>(references[index]);
-  };
-
-  auto templateVariableOffset =
-      [&](sim::RandomValueReferenceAttr reference,
-          Location referenceLocation) -> FailureOr<std::optional<uint32_t>> {
-    if (reference.getKind() != sim::RandomValueReferenceKind::ObjectField)
-      return std::optional<uint32_t>{};
-    if (!reference.getPath().empty()) {
-      emitError(referenceLocation)
-          << "nested object paths are not composed by scalar random plans";
-      return failure();
-    }
-    uint32_t offset = 0;
-    for (const Property &property : planned) {
-      if (property.field == reference.getTarget()) {
-        if (reference.getLow() > property.width ||
-            reference.getWidth() > property.width - reference.getLow()) {
-          emitError(referenceLocation)
-              << "random constraint template variable slice is invalid";
-          return failure();
-        }
-        return std::optional<uint32_t>(
-            offset + static_cast<uint32_t>(reference.getLow()));
-      }
-      offset += property.width;
-    }
-    return std::optional<uint32_t>{};
-  };
-
-  auto materializeTemplateReference =
-      [&](sim::SimRandomConstraintValueOp valueOp,
-          sim::RandomValueReferenceAttr reference) -> FailureOr<Value> {
-    switch (reference.getKind()) {
-    case sim::RandomValueReferenceKind::ObjectField: {
-      FailureOr<std::optional<uint32_t>> variable =
-          templateVariableOffset(reference, valueOp.getLoc());
-      if (failed(variable))
-        return failure();
-      if (variable->has_value()) {
-        emitError(valueOp.getLoc())
-            << "active random variable cannot be materialized as state";
-        return failure();
-      }
-      auto field = unit.lookupNearestSymbolFrom<sim::SimClassFieldDeclOp>(
-          function, reference.getTarget());
-      if (!field || field.getIsStatic()) {
-        emitError(valueOp.getLoc())
-            << "random constraint template state field does not resolve";
-        return failure();
-      }
-      Type referenceType = sim::ManagedRefType::get(
-          function.getContext(), field.getType(), objectType.getClassName());
-      Value fieldReference = sim::SimClassFieldRefOp::create(
-          builder, valueOp.getLoc(), referenceType, receiver,
-          reference.getTarget());
-      FailureOr<Value> loaded =
-          unit.loadReference(fieldReference, valueOp.getLoc());
-      if (failed(loaded))
-        return failure();
-      return sliceTemplateValue(*loaded, reference.getLow(),
-                                reference.getWidth(), valueOp.getLoc());
-    }
-    case sim::RandomValueReferenceKind::Storage: {
-      uint64_t storageID = reference.getStorage().getValue().getZExtValue();
-      sim::SimStorageDeclOp storage;
-      sim::SimDesignOp design = function->getParentOfType<sim::SimDesignOp>();
-      if (design)
-        for (Operation &candidate : design.getBody().front())
-          if (auto declaration = dyn_cast<sim::SimStorageDeclOp>(candidate);
-              declaration && declaration.getId() == storageID) {
-            storage = declaration;
-            break;
-          }
-      if (!storage) {
-        emitError(valueOp.getLoc())
-            << "random constraint template storage does not resolve";
-        return failure();
-      }
-      Type referenceType =
-          sim::RefType::get(function.getContext(), storage.getType());
-      Value storageReference = sim::SimContextStorageOp::create(
-          builder, valueOp.getLoc(), referenceType,
-          function.getBody().front().getArgument(0),
-          builder.getI64IntegerAttr(storageID));
-      Value loaded = sim::SimRefLoadOp::create(
-          builder, valueOp.getLoc(), storage.getType(), storageReference);
-      return sliceTemplateValue(loaded, reference.getLow(),
-                                reference.getWidth(), valueOp.getLoc());
-    }
-    }
-    llvm_unreachable("unknown random-value reference kind");
-  };
-
-  std::function<FailureOr<bool>(Value)> templateDependsOnVariable;
-  templateDependsOnVariable = [&](Value value) -> FailureOr<bool> {
-    if (auto found = templateVariableDependencies.find(value);
-        found != templateVariableDependencies.end())
-      return found->second;
-    Operation *operation = value.getDefiningOp();
-    if (!operation) {
-      emitError(value.getLoc())
-          << "random constraint template value has no defining operation";
-      return failure();
-    }
-    bool dependent = false;
-    if (auto valueOp = dyn_cast<sim::SimRandomConstraintValueOp>(operation)) {
-      FailureOr<sim::RandomValueReferenceAttr> reference =
-          lookupTemplateReference(valueOp);
-      if (failed(reference))
-        return failure();
-      FailureOr<std::optional<uint32_t>> variable =
-          templateVariableOffset(*reference, valueOp.getLoc());
-      if (failed(variable))
-        return failure();
-      dependent = variable->has_value();
-    } else {
-      for (Value operand : operation->getOperands()) {
-        FailureOr<bool> operandDependent = templateDependsOnVariable(operand);
-        if (failed(operandDependent))
-          return failure();
-        dependent |= *operandDependent;
-      }
-    }
-    templateVariableDependencies[value] = dependent;
-    return dependent;
-  };
-
-  std::function<FailureOr<Value>(Value)> materializeTemplateValue;
-  materializeTemplateValue = [&](Value value) -> FailureOr<Value> {
-    if (Value materialized = materializedTemplateValues.lookup(value))
-      return materialized;
-    Operation *operation = value.getDefiningOp();
-    auto result = dyn_cast<OpResult>(value);
-    if (!operation || !result) {
-      emitError(value.getLoc()) << "random constraint template state value is "
-                                   "not an operation result";
-      return failure();
-    }
-    if (auto valueOp = dyn_cast<sim::SimRandomConstraintValueOp>(operation)) {
-      FailureOr<sim::RandomValueReferenceAttr> reference =
-          lookupTemplateReference(valueOp);
-      if (failed(reference))
-        return failure();
-      FailureOr<Value> materialized =
-          materializeTemplateReference(valueOp, *reference);
-      if (failed(materialized))
-        return failure();
-      materializedTemplateValues[value] = *materialized;
-      return *materialized;
-    }
-
-    IRMapping mapping;
-    for (Value operand : operation->getOperands()) {
-      FailureOr<Value> materialized = materializeTemplateValue(operand);
-      if (failed(materialized))
-        return failure();
-      mapping.map(operand, *materialized);
-    }
-    Operation *cloned = builder.clone(*operation, mapping);
-    for (auto [original, replacement] :
-         llvm::zip_equal(operation->getResults(), cloned->getResults()))
-      materializedTemplateValues[original] = replacement;
-    return materializedTemplateValues.lookup(value);
-  };
-
-  auto emitTemplateReference =
-      [&](sim::SimRandomConstraintValueOp valueOp) -> LogicalResult {
-    FailureOr<sim::RandomValueReferenceAttr> reference =
-        lookupTemplateReference(valueOp);
-    if (failed(reference))
-      return failure();
-    FailureOr<std::optional<uint32_t>> variable =
-        templateVariableOffset(*reference, valueOp.getLoc());
-    if (failed(variable))
-      return failure();
-    if (!variable->has_value()) {
-      emitError(valueOp.getLoc())
-          << "random constraint template state escaped materialization";
-      return failure();
-    }
-    instruction(TALOS_RT_RANDOM_PUSH_VARIABLE_V1, reference->getWidth(), false,
-                **variable);
-    return success();
-  };
-
-  std::function<LogicalResult(Value)> emitTemplateNode;
-  std::function<LogicalResult(Value)> emitTemplateValue;
-  emitTemplateValue = [&](Value value) -> LogicalResult {
-    if (auto found = emittedTemplateValues.find(value);
-        found != emittedTemplateValues.end()) {
-      instruction(TALOS_RT_RANDOM_LOAD_VALUE_V1,
-                  cast<IntegerType>(value.getType()).getWidth(), false,
-                  found->second);
-      return success();
-    }
-    if (failed(emitTemplateNode(value)))
-      return failure();
-    // Template nodes are pure. Emit every shared candidate computation once.
-    // Variable and capture leaves use fixed-size instructions; shared wide
-    // literals also need a slot to avoid copying their word pool at each use.
-    // The postfix program now grows with graph nodes and uses, instead of
-    // recursively expanding a shared graph into an exponential tree.
-    unsigned width = cast<IntegerType>(value.getType()).getWidth();
-    bool computed =
-        templateVariableDependencies.lookup(value) &&
-        !isa<sim::SimRandomConstraintValueOp>(value.getDefiningOp());
-    bool wideLiteral =
-        width > 64 && isa<arith::ConstantOp>(value.getDefiningOp());
-    if (!value.hasOneUse() && (computed || wideLiteral)) {
-      if (programTemporaryCount >= UINT32_MAX) {
-        emitError(value.getLoc())
-            << "random constraint temporary limit exceeded";
-        return failure();
-      }
-      uint32_t slot = static_cast<uint32_t>(programTemporaryCount++);
-      emittedTemplateValues[value] = slot;
-      instruction(TALOS_RT_RANDOM_STORE_VALUE_V1, width, false, slot);
-    }
-    return success();
-  };
-  emitTemplateNode = [&](Value value) -> LogicalResult {
-    Operation *operation = value.getDefiningOp();
-    auto resultType = dyn_cast<IntegerType>(value.getType());
-    if (!operation || !resultType) {
-      emitError(value.getLoc())
-          << "random constraint template value is not an integer dataflow node";
-      return failure();
-    }
-    unsigned width = resultType.getWidth();
-    if (auto constant = dyn_cast<arith::ConstantOp>(operation)) {
-      auto integer = dyn_cast<IntegerAttr>(constant.getValue());
-      if (!integer) {
-        emitError(operation->getLoc())
-            << "random constraint template constant is not integral";
-        return failure();
-      }
-      literalInstruction(width, false, integer.getValue());
-      return success();
-    }
-    FailureOr<bool> dependsOnVariable = templateDependsOnVariable(value);
-    if (failed(dependsOnVariable))
-      return failure();
-    if (!*dependsOnVariable) {
-      uint32_t captureIndex = 0;
-      auto found = materializedTemplateCaptures.find(value);
-      if (found != materializedTemplateCaptures.end()) {
-        captureIndex = found->second;
-      } else {
-        FailureOr<Value> materialized = materializeTemplateValue(value);
-        if (failed(materialized))
-          return failure();
-        FailureOr<uint32_t> appended =
-            appendTemplateCapture(*materialized, 0, width, operation->getLoc());
-        if (failed(appended))
-          return failure();
-        captureIndex = *appended;
-        materializedTemplateCaptures[value] = captureIndex;
-      }
-      instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, width, false, captureIndex);
-      return success();
-    }
-    if (auto reference = dyn_cast<sim::SimRandomConstraintValueOp>(operation))
-      return emitTemplateReference(reference);
-    if (isa<arith::TruncIOp, arith::ExtUIOp, arith::ExtSIOp>(operation)) {
-      if (operation->getNumOperands() != 1 ||
-          failed(emitTemplateValue(operation->getOperand(0))))
-        return failure();
-      instruction(TALOS_RT_RANDOM_CAST_V1, width,
-                  isa<arith::ExtSIOp>(operation));
-      return success();
-    }
-    if (auto compare = dyn_cast<arith::CmpIOp>(operation)) {
-      if (failed(emitTemplateValue(compare.getLhs())) ||
-          failed(emitTemplateValue(compare.getRhs())))
-        return failure();
-      uint8_t opcode = 0;
-      bool signedComparison = false;
-      switch (compare.getPredicate()) {
-      case arith::CmpIPredicate::eq:
-        opcode = TALOS_RT_RANDOM_EQ_V1;
-        break;
-      case arith::CmpIPredicate::ne:
-        opcode = TALOS_RT_RANDOM_NE_V1;
-        break;
-      case arith::CmpIPredicate::slt:
-        opcode = TALOS_RT_RANDOM_LT_V1;
-        signedComparison = true;
-        break;
-      case arith::CmpIPredicate::sle:
-        opcode = TALOS_RT_RANDOM_LE_V1;
-        signedComparison = true;
-        break;
-      case arith::CmpIPredicate::sgt:
-        opcode = TALOS_RT_RANDOM_GT_V1;
-        signedComparison = true;
-        break;
-      case arith::CmpIPredicate::sge:
-        opcode = TALOS_RT_RANDOM_GE_V1;
-        signedComparison = true;
-        break;
-      case arith::CmpIPredicate::ult:
-        opcode = TALOS_RT_RANDOM_LT_V1;
-        break;
-      case arith::CmpIPredicate::ule:
-        opcode = TALOS_RT_RANDOM_LE_V1;
-        break;
-      case arith::CmpIPredicate::ugt:
-        opcode = TALOS_RT_RANDOM_GT_V1;
-        break;
-      case arith::CmpIPredicate::uge:
-        opcode = TALOS_RT_RANDOM_GE_V1;
-        break;
-      }
-      instruction(opcode, width, signedComparison);
-      return success();
-    }
-    if (auto select = dyn_cast<arith::SelectOp>(operation)) {
-      if (failed(emitTemplateValue(select.getCondition())) ||
-          failed(emitTemplateValue(select.getTrueValue())) ||
-          failed(emitTemplateValue(select.getFalseValue())))
-        return failure();
-      instruction(TALOS_RT_RANDOM_SELECT_V1, width);
-      return success();
-    }
-    if (operation->getNumOperands() != 2 ||
-        failed(emitTemplateValue(operation->getOperand(0))) ||
-        failed(emitTemplateValue(operation->getOperand(1)))) {
-      emitError(operation->getLoc())
-          << "random constraint template operation is not encodable: "
-          << operation->getName();
-      return failure();
-    }
-    uint8_t opcode = 0;
-    bool signedOperation = false;
-    if (isa<arith::AddIOp>(operation))
-      opcode = TALOS_RT_RANDOM_ADD_V1;
-    else if (isa<arith::SubIOp>(operation))
-      opcode = TALOS_RT_RANDOM_SUB_V1;
-    else if (isa<arith::MulIOp>(operation))
-      opcode = TALOS_RT_RANDOM_MUL_V1;
-    else if (isa<arith::DivUIOp>(operation))
-      opcode = TALOS_RT_RANDOM_DIV_V1;
-    else if (isa<arith::DivSIOp>(operation)) {
-      opcode = TALOS_RT_RANDOM_DIV_V1;
-      signedOperation = true;
-    } else if (isa<arith::RemUIOp>(operation))
-      opcode = TALOS_RT_RANDOM_MOD_V1;
-    else if (isa<arith::RemSIOp>(operation)) {
-      opcode = TALOS_RT_RANDOM_MOD_V1;
-      signedOperation = true;
-    } else if (isa<arith::AndIOp>(operation))
-      opcode = TALOS_RT_RANDOM_BIT_AND_V1;
-    else if (isa<arith::OrIOp>(operation))
-      opcode = TALOS_RT_RANDOM_BIT_OR_V1;
-    else if (isa<arith::XOrIOp>(operation))
-      opcode = TALOS_RT_RANDOM_BIT_XOR_V1;
-    else if (isa<arith::ShLIOp>(operation))
-      opcode = TALOS_RT_RANDOM_SHIFT_LEFT_V1;
-    else if (isa<arith::ShRUIOp>(operation))
-      opcode = TALOS_RT_RANDOM_SHIFT_RIGHT_V1;
-    else if (isa<arith::ShRSIOp>(operation)) {
-      opcode = TALOS_RT_RANDOM_SHIFT_RIGHT_ARITH_V1;
-      signedOperation = true;
-    } else {
-      emitError(operation->getLoc())
-          << "random constraint template operation is not encodable: "
-          << operation->getName();
-      return failure();
-    }
-    instruction(opcode, width, signedOperation);
-    return success();
-  };
   // Compiler Z3 receives canonical value bits and independent unknown planes.
   // The target samples Boolean plans; it never reconstructs SV arithmetic.
   for (const Property &property : planned)
     arithmeticPropertyWidths.push_back(property.width);
-  auto arithmeticBinding =
-      [&](Operation *expression) -> FailureOr<std::optional<unsigned>> {
-    auto path = getRandomConstraintPath(
-        expression, arithmeticPropertyWidths,
-        [&](Operation *source) -> std::optional<unsigned> {
-          auto index = sim::get<sim::metadata::RandomVariable>(source);
-          if (!index || index.getValue().isNegative() ||
-              index.getValue().getActiveBits() > 64 ||
-              index.getValue().getZExtValue() >= planned.size())
-            return std::nullopt;
-          return index.getValue().getZExtValue();
-        });
-    if (failed(path))
-      return failure();
-    if (!*path || !(**path).precise || (**path).isState)
-      return std::optional<unsigned>{};
-    return std::optional<unsigned>(propertyOffsets[(**path).property] +
-                                   (**path).offset);
-  };
-  arithmetic.emplace(builder.getContext(), expressionWidth, dependsOnCandidate,
-                     arithmeticBinding,
-                     /*frozenVariables=*/!scopeRandomize);
+  arithmetic.emplace(
+      builder.getContext(),
+      [this](Operation *expression) { return expressionWidth(expression); },
+      [this](Operation *expression) { return dependsOnCandidate(expression); },
+      [this](Operation *expression) { return arithmeticBinding(expression); },
+      /*frozenVariables=*/!scopeRandomize);
   arithmeticGraph = &*arithmetic;
-  auto arithmeticValidity = [&](Operation *expression) -> Operation * {
-    if (isa<semantic::SVDistExpressionOp>(expression))
-      return nullptr;
-    auto known = arithmetic->known(expression);
-    if (failed(known)) {
-      arithmeticFailure = true;
-      return nullptr;
-    }
-    return *known;
-  };
-  std::function<FailureOr<SafeConstraintValue>(Operation *)>
-      safeConstraintValue;
-  std::function<FailureOr<Value>(Operation *)> constraintCreationValid;
-  std::function<LogicalResult(Operation *)> emitProgramExpression;
-  std::function<LogicalResult(Operation *)> emitProgramNode;
-  auto emitOrderedEndpoint =
-      [&](Operation *endpoint,
-          const DistIntervalExpression &interval) -> LogicalResult {
-    if (failed(emitProgramExpression(endpoint)))
-      return failure();
-    instruction(TALOS_RT_RANDOM_CAST_V1, interval.comparisonWidth,
-                UnitLowering::isSignedNode(endpoint));
-    instruction(TALOS_RT_RANDOM_CAST_V1, interval.comparisonWidth + 1,
-                interval.isSigned);
-    return success();
-  };
-  auto domainBound = [&](const DistIntervalExpression &interval, bool upper) {
-    unsigned width = interval.comparisonWidth + 1;
-    if (!interval.isSigned)
-      return upper ? APInt::getLowBitsSet(width, interval.targetWidth)
-                   : APInt::getZero(width);
-    return (upper ? APInt::getSignedMaxValue(interval.targetWidth)
-                  : APInt::getSignedMinValue(interval.targetWidth))
-        .sext(width);
-  };
-  auto emitClippedBound = [&](const DistIntervalExpression &interval,
-                              bool upper) -> LogicalResult {
-    unsigned width = interval.comparisonWidth + 1;
-    APInt limit = domainBound(interval, upper);
-    if (failed(emitOrderedEndpoint(upper ? interval.last : interval.first,
-                                   interval)))
-      return failure();
-    literalInstruction(width, false, limit);
-    instruction(upper ? TALOS_RT_RANDOM_LE_V1 : TALOS_RT_RANDOM_GE_V1, 1,
-                /*isSigned=*/true);
-    if (failed(emitOrderedEndpoint(upper ? interval.last : interval.first,
-                                   interval)))
-      return failure();
-    literalInstruction(width, false, limit);
-    instruction(TALOS_RT_RANDOM_SELECT_V1, width);
-    return success();
-  };
-  auto emitBoundValue = [&](uint32_t capture) -> LogicalResult {
-    auto found = expressionBounds.find(capture);
-    if (found == expressionBounds.end()) {
-      instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, 64, false, capture);
-      return success();
-    }
-    const DistBoundExpression &bound = found->second;
-    const auto &interval = bound.interval;
-    if (failed(emitClippedBound(interval, /*upper=*/false)) ||
-        failed(emitClippedBound(interval, /*upper=*/true)))
-      return failure();
-    instruction(TALOS_RT_RANDOM_LE_V1, 1, /*isSigned=*/true);
-    if (failed(emitClippedBound(interval, bound.upper)))
-      return failure();
-    unsigned width = interval.comparisonWidth + 1;
-    literalInstruction(width, false, domainBound(interval, /*upper=*/false));
-    instruction(TALOS_RT_RANDOM_SUB_V1, width);
-    instruction(TALOS_RT_RANDOM_CAST_V1, 64);
-    // An inverted clipped interval denotes no in-domain member.
-    instruction(TALOS_RT_RANDOM_PUSH_LITERAL_V1, 64, false, 0, !bound.upper);
-    instruction(TALOS_RT_RANDOM_SELECT_V1, 64);
-    return success();
-  };
-  std::function<LogicalResult(uint32_t, Value)> emitWeightValue;
-  emitWeightValue = [&](uint32_t capture, Value value) -> LogicalResult {
-    unsigned width = cast<IntegerType>(value.getType()).getWidth();
-    if (auto found = expressionMasses.find(capture);
-        found != expressionMasses.end()) {
-      const DistMassExpression &mass = found->second;
-      if (failed(emitWeightValue(mass.weightCapture,
-                                 programCaptures[mass.weightCapture])))
-        return failure();
-      instruction(TALOS_RT_RANDOM_CAST_V1, width);
-      const auto &interval = mass.interval;
-      if (failed(emitOrderedEndpoint(interval.first, interval)) ||
-          failed(emitOrderedEndpoint(interval.last, interval)))
-        return failure();
-      instruction(TALOS_RT_RANDOM_LE_V1, 1, /*isSigned=*/true);
-      if (failed(emitOrderedEndpoint(interval.last, interval)) ||
-          failed(emitOrderedEndpoint(interval.first, interval)))
-        return failure();
-      const unsigned boundWidth = interval.comparisonWidth + 1;
-      instruction(TALOS_RT_RANDOM_SUB_V1, boundWidth);
-      instruction(TALOS_RT_RANDOM_PUSH_LITERAL_V1, boundWidth, false, 0, 1);
-      instruction(TALOS_RT_RANDOM_ADD_V1, boundWidth);
-      instruction(TALOS_RT_RANDOM_PUSH_LITERAL_V1, boundWidth, false, 0, 0);
-      instruction(TALOS_RT_RANDOM_SELECT_V1, boundWidth);
-      instruction(TALOS_RT_RANDOM_CAST_V1, width);
-      instruction(TALOS_RT_RANDOM_MUL_V1, width);
-      return success();
-    }
-    if (capture >= expressionWeightSources.size() ||
-        !expressionWeightSources[capture]) {
-      instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, width, false, capture);
-      return success();
-    }
-    if (expressionWeightSlots[capture]) {
-      instruction(TALOS_RT_RANDOM_LOAD_VALUE_V1, width, false,
-                  *expressionWeightSlots[capture]);
-      return success();
-    }
-    if (failed(emitProgramExpression(expressionWeightSources[capture])))
-      return failure();
-    instruction(TALOS_RT_RANDOM_CAST_V1, width, false);
-    if (expressionWeightScales[capture]) {
-      uint32_t scale = *expressionWeightScales[capture];
-      instruction(
-          TALOS_RT_RANDOM_PUSH_CAPTURE_V1,
-          cast<IntegerType>(programCaptures[scale].getType()).getWidth(), false,
-          scale);
-      instruction(TALOS_RT_RANDOM_CAST_V1, width, false);
-      instruction(TALOS_RT_RANDOM_MUL_V1, width, false);
-    }
-    if (programTemporaryCount >= UINT32_MAX)
-      return failure();
-    uint32_t slot = static_cast<uint32_t>(programTemporaryCount++);
-    expressionWeightSlots[capture] = slot;
-    instruction(TALOS_RT_RANDOM_STORE_VALUE_V1, width, false, slot);
-    return success();
-  };
-  emitProgramExpression = [&](Operation *expression) -> LogicalResult {
-    if (arithmeticFailure)
-      return failure();
-    if (auto found = emittedArithmeticValues.find(expression);
-        found != emittedArithmeticValues.end()) {
-      auto width = expressionWidth(expression);
-      if (failed(width))
-        return failure();
-      instruction(TALOS_RT_RANDOM_LOAD_VALUE_V1, *width, false, found->second);
-      return success();
-    }
-    if (failed(emitProgramNode(expression)))
-      return failure();
-    if (arithmetic->isNode(expression) && arithmetic->isShared(expression) &&
-        !sim::has<sim::metadata::RandomArithmeticPlane>(expression)) {
-      auto width = expressionWidth(expression);
-      if (failed(width))
-        return failure();
-      if (programTemporaryCount >= UINT32_MAX) {
-        emitError(getSemanticLocation(expression))
-            << "random constraint temporary limit exceeded";
-        return failure();
-      }
-      uint32_t slot = static_cast<uint32_t>(programTemporaryCount++);
-      emittedArithmeticValues[expression] = slot;
-      instruction(TALOS_RT_RANDOM_STORE_VALUE_V1, *width, false, slot);
-    }
-    return success();
-  };
-  emitProgramNode = [&](Operation *expression) -> LogicalResult {
-    if (arithmeticFailure)
-      return failure();
-    auto realSelection = arithmetic->realExpression(expression);
-    if (failed(realSelection))
-      return failure();
-    if (*realSelection)
-      return emitProgramExpression(*realSelection);
-    if (!isa<semantic::SVDistExpressionOp>(expression) &&
-        arithmetic->needed(expression)) {
-      auto planes = arithmetic->get(expression);
-      if (failed(planes))
-        return failure();
-      return emitProgramExpression(planes->value);
-    }
-    if (auto inputs =
-            sim::get<sim::metadata::RandomEvaluationInputs>(expression)) {
-      auto nested = getChildren(expression);
-      if (inputs.getValue().isNegative() ||
-          inputs.getValue().getActiveBits() > 64 ||
-          inputs.getValue().getZExtValue() + 1 != nested.size())
-        return failure();
-      FailureOr<unsigned> width = expressionWidth(expression);
-      if (failed(width) || failed(emitProgramExpression(nested.back())))
-        return failure();
-      instruction(TALOS_RT_RANDOM_CAST_V1, *width,
-                  UnitLowering::isSignedNode(nested.back()));
-      return success();
-    }
-    if (auto dist = dyn_cast<semantic::SVDistExpressionOp>(expression)) {
-      if (llvm::is_contained(
-              llvm::map_range(distPlans,
-                              [](const DistPlan &plan) { return plan.source; }),
-              expression)) {
-        emitError(getSemanticLocation(expression))
-            << "distribution expression was encoded more than once";
-        return failure();
-      }
-      SmallVector<Operation *> nested = getChildren(expression);
-      auto itemCountAttr = expression->getAttrOfType<IntegerAttr>("item_count");
-      auto itemHasWeight =
-          expression->getAttrOfType<DenseI64ArrayAttr>("item_has_weight");
-      auto itemWeightKinds =
-          expression->getAttrOfType<DenseI64ArrayAttr>("item_weight_kinds");
-      auto hasDefaultWeight =
-          expression->getAttrOfType<BoolAttr>("has_default_weight");
-      auto defaultWeightKind =
-          expression->getAttrOfType<IntegerAttr>("default_weight_kind");
-      if (!itemCountAttr || itemCountAttr.getValue().isNegative() ||
-          itemCountAttr.getValue().getActiveBits() > 64 || !itemHasWeight ||
-          !itemWeightKinds || !hasDefaultWeight || !defaultWeightKind) {
-        emitError(getSemanticLocation(expression))
-            << "distribution expression has malformed metadata";
-        return failure();
-      }
-      uint64_t itemCount = itemCountAttr.getValue().getZExtValue();
-      if ((itemCount == 0 && !hasDefaultWeight.getValue()) ||
-          itemCount > static_cast<uint64_t>(INT64_MAX) ||
-          itemHasWeight.size() != static_cast<int64_t>(itemCount) ||
-          itemWeightKinds.size() != static_cast<int64_t>(itemCount) ||
-          nested.empty() ||
-          (defaultWeightKind.getInt() != 0 &&
-           defaultWeightKind.getInt() != 1)) {
-        emitError(getSemanticLocation(expression))
-            << "distribution expression has inconsistent metadata";
-        return failure();
-      }
-
-      Operation *target = nested.front();
-      while (isa<semantic::SVConversionExpressionOp>(target)) {
-        SmallVector<Operation *> converted = getChildren(target);
-        if (converted.size() != 1)
-          break;
-        target = converted.front();
-      }
-      // A selection or expression target is described by a synthetic
-      // property: its value domain is the full range of its own type.
-      Property selection{};
-      DistTarget distTarget;
-      distTarget.value = target;
-      auto variable = sim::get<sim::metadata::RandomVariable>(target);
-      bool wholeProperty = variable && !variable.getValue().isNegative() &&
-                           variable.getValue().getActiveBits() <= 64 &&
-                           variable.getValue().getZExtValue() < planned.size();
-      if (wholeProperty) {
-        distTarget.property =
-            static_cast<unsigned>(variable.getValue().getZExtValue());
-        distTarget.offset = propertyOffsets[*distTarget.property];
-      } else if (!rawDistWeights) {
-        // The bounded traversal's materialized proposals sample one complete
-        // property per distribution.
-        emitError(getSemanticLocation(expression))
-            << "dist on anything other than a complete rand property "
-               "requires compiler Z3 sampling plans";
-        return failure();
-      } else {
-        FailureOr<unsigned> width = expressionWidth(target);
-        if (failed(width))
-          return failure();
-        selection.width = *width;
-        selection.isSigned = UnitLowering::isSignedNode(target);
-        if (auto offset =
-                sim::get<sim::metadata::RandomVariableBitOffset>(target)) {
-          distTarget.offset =
-              static_cast<uint32_t>(offset.getValue().getZExtValue());
-          APInt field = APInt::getBitsSet(assignmentWidth, distTarget.offset,
-                                          distTarget.offset + *width);
-          for (auto [index, property] : llvm::enumerate(planned))
-            selection.isRandC |=
-                property.isRandC && !(field & propertyMasks[index]).isZero();
-        } else if (!dependsOnCandidate(target)) {
-          emitError(getSemanticLocation(expression))
-              << "dist requires its expression to contain a rand variable";
-          return failure();
-        } else {
-          distTarget.exported = true;
-        }
-      }
-      const Property &property =
-          distTarget.property ? planned[*distTarget.property] : selection;
-      distTarget.width = property.width;
-      distTarget.isSigned = property.isSigned;
-      FailureOr<unsigned> comparisonWidth = expressionWidth(nested.front());
-      if (property.width > 64) {
-        emitError(getSemanticLocation(expression))
-            << "dist on a value wider than 64 bits is not executable yet";
-        return failure();
-      }
-      if (property.isRandC) {
-        emitError(getSemanticLocation(expression))
-            << "dist cannot weight a randc property";
-        return failure();
-      }
-      if (failed(comparisonWidth) || *comparisonWidth < property.width ||
-          UnitLowering::isSignedNode(nested.front()) != property.isSigned) {
-        emitError(getSemanticLocation(expression))
-            << "dist requires a widening conversion that preserves the "
-               "signedness of its expression";
-        return failure();
-      }
-
-      struct RawDistItem {
-        Operation *value;
-        Operation *weight;
-        bool perRange;
-      };
-      SmallVector<RawDistItem> rawItems;
-      size_t childIndex = 1;
-      for (uint64_t index = 0; index != itemCount; ++index) {
-        if (childIndex >= nested.size() ||
-            (itemHasWeight[index] != 0 && itemHasWeight[index] != 1) ||
-            (itemWeightKinds[index] != 0 && itemWeightKinds[index] != 1)) {
-          emitError(getSemanticLocation(expression))
-              << "distribution item metadata is malformed";
-          return failure();
-        }
-        Operation *value = nested[childIndex++];
-        Operation *weight = nullptr;
-        if (itemHasWeight[index] != 0) {
-          if (childIndex >= nested.size())
-            return failure();
-          weight = nested[childIndex++];
-        }
-        rawItems.push_back({value, weight, itemWeightKinds[index] != 0});
-      }
-      Operation *defaultWeight = nullptr;
-      if (hasDefaultWeight.getValue()) {
-        if (childIndex >= nested.size()) {
-          emitError(getSemanticLocation(expression))
-              << "distribution default weight is missing";
-          return failure();
-        }
-        defaultWeight = nested[childIndex++];
-      }
-      if (childIndex != nested.size()) {
-        emitError(getSemanticLocation(expression))
-            << "distribution expression has an unexpected child inventory";
-        return failure();
-      }
-
-      std::function<FailureOr<ParsedConstant>(Operation *)> constantValue;
-      constantValue = [&](Operation *constant) -> FailureOr<ParsedConstant> {
-        if (isa<semantic::SVConversionExpressionOp>(constant)) {
-          SmallVector<Operation *> converted = getChildren(constant);
-          if (converted.size() != 1)
-            return failure();
-          FailureOr<ParsedConstant> value = constantValue(converted.front());
-          FailureOr<unsigned> width = expressionWidth(constant);
-          if (failed(value) || failed(width))
-            return failure();
-          bool sign = UnitLowering::isSignedNode(converted.front());
-          value->value = sign ? value->value.sextOrTrunc(*width)
-                              : value->value.zextOrTrunc(*width);
-          value->unknown = sign ? value->unknown.sextOrTrunc(*width)
-                                : value->unknown.zextOrTrunc(*width);
-          return *value;
-        }
-        if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(constant)) {
-          SmallVector<Operation *> operand = getChildren(unary);
-          if (operand.size() != 1)
-            return failure();
-          FailureOr<ParsedConstant> value = constantValue(operand.front());
-          FailureOr<unsigned> width = expressionWidth(constant);
-          if (failed(value) || failed(width))
-            return failure();
-          bool sign = UnitLowering::isSignedNode(operand.front());
-          value->value = sign ? value->value.sextOrTrunc(*width)
-                              : value->value.zextOrTrunc(*width);
-          value->unknown = sign ? value->unknown.sextOrTrunc(*width)
-                                : value->unknown.zextOrTrunc(*width);
-          switch (unary.getOperatorKind()) {
-          case semantic::SVUnaryOperator::Plus:
-            return *value;
-          case semantic::SVUnaryOperator::Minus:
-            value->value = -value->value;
-            return *value;
-          case semantic::SVUnaryOperator::BitwiseNot:
-            value->value = ~value->value;
-            return *value;
-          default:
-            return failure();
-          }
-        }
-        std::optional<StringRef> spelling = getConstantSpelling(constant);
-        if (!spelling)
-          return failure();
-        FailureOr<unsigned> width = expressionWidth(constant);
-        if (failed(width))
-          return failure();
-        return parseSVInteger(*spelling, *width, getSemanticLocation(constant));
-      };
-      auto contextualConstant =
-          [&](Operation *endpoint) -> FailureOr<ParsedConstant> {
-        FailureOr<ParsedConstant> value = constantValue(endpoint);
-        if (failed(value))
-          return failure();
-        bool sign = UnitLowering::isSignedNode(endpoint);
-        value->value = sign ? value->value.sextOrTrunc(*comparisonWidth)
-                            : value->value.zextOrTrunc(*comparisonWidth);
-        value->unknown = sign ? value->unknown.sextOrTrunc(*comparisonWidth)
-                              : value->unknown.zextOrTrunc(*comparisonWidth);
-        return *value;
-      };
-      llvm::DenseMap<Operation *, std::pair<uint32_t, Value>> weights;
-      std::optional<std::pair<uint32_t, Value>> implicitWeight;
-      auto materializeWeight =
-          [&](Operation *weight,
-              bool &isSigned) -> FailureOr<std::pair<uint32_t, Value>> {
-        if (weight) {
-          if (auto found = weights.find(weight); found != weights.end()) {
-            isSigned = false;
-            return found->second;
-          }
-          if (dependsOnCandidate(weight)) {
-            auto width = expressionWidth(weight);
-            auto type = getNormalizedSemanticType(weight);
-            if (!rawDistWeights || failed(width) || failed(type) ||
-                !getIntegralRandomWidth(*type)) {
-              emitError(getSemanticLocation(weight))
-                  << "candidate dist weights require integral compiler Z3 "
-                     "sampling plans";
-              return failure();
-            }
-            Type weightType =
-                builder.getIntegerType(std::max<unsigned>(64, *width));
-            Value placeholder = arith::ConstantOp::create(
-                builder, location, weightType,
-                builder.getIntegerAttr(weightType, 0));
-            uint32_t capture = static_cast<uint32_t>(programCaptures.size());
-            programCaptures.push_back(placeholder);
-            expressionWeightSources.resize(capture + 1, nullptr);
-            expressionWeightSlots.resize(capture + 1);
-            expressionWeightScales.resize(capture + 1);
-            expressionWeightSources[capture] = weight;
-            auto result = std::make_pair(capture, placeholder);
-            weights[weight] = result;
-            isSigned = false;
-            return result;
-          }
-          FailureOr<SafeConstraintValue> safe = safeConstraintValue(weight);
-          FailureOr<Value> lowered = succeeded(safe)
-                                         ? FailureOr<Value>(safe->value)
-                                         : FailureOr<Value>(failure());
-          FailureOr<Value> scalar =
-              succeeded(lowered)
-                  ? unit.toPackedScalar(*lowered, getSemanticLocation(weight))
-                  : FailureOr<Value>(failure());
-          if (failed(scalar) || !isa<IntegerType>((*scalar).getType())) {
-            emitError(getSemanticLocation(weight))
-                << "dist weights must be packed integral values";
-            return failure();
-          }
-          // IEEE 1800-2023 18.5.3 interprets the self-determined weight
-          // expression as unsigned, including signed negative bit patterns.
-          if (!rawDistWeights &&
-              cast<IntegerType>((*scalar).getType()).getWidth() > 64) {
-            emitError(getSemanticLocation(weight))
-                << "dist weights wider than 64 bits are not executable yet";
-            return failure();
-          }
-          isSigned = false;
-          Type weightType =
-              rawDistWeights
-                  ? builder.getIntegerType(std::max<unsigned>(
-                        64, cast<IntegerType>((*scalar).getType()).getWidth()))
-                  : i64;
-          FailureOr<Value> extended =
-              unit.convert(*scalar, weightType, isSigned,
-                           getSemanticLocation(weight), false);
-          if (failed(extended))
-            return failure();
-          uint32_t capture = static_cast<uint32_t>(programCaptures.size());
-          programCaptures.push_back(*extended);
-          auto result = std::make_pair(capture, *extended);
-          weights[weight] = result;
-          return result;
-        }
-        isSigned = false;
-        if (!implicitWeight) {
-          uint32_t capture = static_cast<uint32_t>(programCaptures.size());
-          Value one = constant64(1);
-          programCaptures.push_back(one);
-          implicitWeight = std::make_pair(capture, one);
-        }
-        return *implicitWeight;
-      };
-
-      // Runtime endpoints retain their self-determined range size before
-      // intersection with the rand property's domain or other constraints.
-      // The footer carries clipped ordinal bounds and the exact original mass.
-      auto staticEndpointInDomain = [&](Operation *endpoint) {
-        FailureOr<ParsedConstant> parsed = contextualConstant(endpoint);
-        if (failed(parsed))
-          return false;
-        if (!parsed->unknown.isZero())
-          return true; // The constant path diagnoses unknown bits below.
-        if (property.isSigned)
-          return parsed->value.sge(APInt::getSignedMinValue(property.width)
-                                       .sext(*comparisonWidth)) &&
-                 parsed->value.sle(APInt::getSignedMaxValue(property.width)
-                                       .sext(*comparisonWidth));
-        return parsed->value.ule(
-            APInt::getLowBitsSet(*comparisonWidth, property.width));
-      };
-      // An inverted range has no members and contributes no mass (11.4.13
-      // and 18.5.3, lrm-2023.txt:18630–18635,34757–34761).
-      llvm::erase_if(rawItems, [&](const RawDistItem &item) {
-        if (!isa<semantic::SVValueRangeExpressionOp>(item.value))
-          return false;
-        auto endpoints = getChildren(item.value);
-        if (endpoints.size() != 2 ||
-            llvm::any_of(endpoints, dependsOnCandidate))
-          return false;
-        auto left = contextualConstant(endpoints[0]);
-        auto right = contextualConstant(endpoints[1]);
-        if (failed(left) || failed(right) || !left->unknown.isZero() ||
-            !right->unknown.isZero())
-          return false;
-        return property.isSigned ? left->value.sgt(right->value)
-                                 : left->value.ugt(right->value);
-      });
-      if (rawItems.empty() && !defaultWeight) {
-        emptyDistributions.insert(expression);
-        emitLiteral(false);
-        return success();
-      }
-      bool capturedIntervals = rawItems.empty() && defaultWeight;
-      for (const RawDistItem &item : rawItems) {
-        auto endpoints = isa<semantic::SVValueRangeExpressionOp>(item.value)
-                             ? getChildren(item.value)
-                             : SmallVector<Operation *>{item.value};
-        if (endpoints.empty() || endpoints.size() > 2)
-          return failure();
-        for (Operation *endpoint : endpoints)
-          capturedIntervals |= !staticEndpointInDomain(endpoint);
-      }
-      if (capturedIntervals) {
-        if (!rawDistWeights) {
-          emitError(getSemanticLocation(expression))
-              << "dynamic or clipped dist intervals require compiler Z3 "
-                 "sampling plans";
-          return failure();
-        }
-        if (defaultWeight && defaultWeightKind.getInt() == 0) {
-          emitError(getSemanticLocation(defaultWeight))
-              << "a default dist specification must use the :/ operator";
-          return failure();
-        }
-        auto orderedType = builder.getIntegerType(*comparisonWidth + 1);
-        auto orderedConstant = [&](const APInt &bits) -> Value {
-          return arith::ConstantOp::create(
-              builder, location, orderedType,
-              builder.getIntegerAttr(orderedType, bits));
-        };
-        APInt minimum = property.isSigned
-                            ? APInt::getSignedMinValue(property.width)
-                                  .sext(orderedType.getWidth())
-                            : APInt(orderedType.getWidth(), 0);
-        APInt maximum =
-            property.isSigned
-                ? APInt::getSignedMaxValue(property.width)
-                      .sext(orderedType.getWidth())
-                : APInt::getLowBitsSet(orderedType.getWidth(), property.width);
-        Value domainMinimum = orderedConstant(minimum);
-        Value domainMaximum = orderedConstant(maximum);
-        Value one = orderedConstant(APInt(orderedType.getWidth(), 1));
-        auto endpointValue = [&](Operation *endpoint) -> FailureOr<Value> {
-          if (dependsOnCandidate(endpoint)) {
-            emitError(getSemanticLocation(endpoint))
-                << "dist endpoints that depend on randomized properties are "
-                   "not executable yet";
-            return failure();
-          }
-          FailureOr<SafeConstraintValue> safe = safeConstraintValue(endpoint);
-          FailureOr<Value> scalar =
-              succeeded(safe)
-                  ? toRandomScalar(safe->value, getSemanticLocation(endpoint))
-                  : FailureOr<Value>(failure());
-          if (failed(scalar) || !isa<IntegerType>((*scalar).getType())) {
-            emitError(getSemanticLocation(endpoint))
-                << "dynamic dist endpoints must be two-state integral values";
-            return failure();
-          }
-          FailureOr<Value> contextual =
-              unit.convert(*scalar, builder.getIntegerType(*comparisonWidth),
-                           UnitLowering::isSignedNode(endpoint),
-                           getSemanticLocation(endpoint), false);
-          return succeeded(contextual)
-                     ? unit.convert(*contextual, orderedType, property.isSigned,
-                                    getSemanticLocation(endpoint), false)
-                     : FailureOr<Value>(failure());
-        };
-        auto capture = [&](Value value) {
-          uint32_t index = static_cast<uint32_t>(programCaptures.size());
-          programCaptures.push_back(value);
-          return index;
-        };
-        DistPlan plan{expression,
-                      distTarget,
-                      activeProgramConstraintBlock,
-                      {},
-                      activeSoftDistSource};
-        SmallVector<std::pair<uint32_t, Value>> rawWeights;
-        for (auto [identity, item] : llvm::enumerate(rawItems)) {
-          auto endpoints = isa<semantic::SVValueRangeExpressionOp>(item.value)
-                               ? getChildren(item.value)
-                               : SmallVector<Operation *>{item.value};
-          if (endpoints.size() !=
-              (isa<semantic::SVValueRangeExpressionOp>(item.value) ? 2u : 1u))
-            return failure();
-          if (llvm::any_of(endpoints, dependsOnCandidate)) {
-            // Export candidate-dependent bounds with the other distribution
-            // inputs. Their clipped values become captures after the
-            // companion variables are sampled (18.5.3,
-            // lrm-2023.txt:34794–34809).
-            DistIntervalExpression interval{endpoints.front(), endpoints.back(),
-                                            *comparisonWidth, property.width,
-                                            property.isSigned};
-            uint32_t lowerCapture = capture(constant64(0));
-            uint32_t upperCapture = capture(constant64(0));
-            expressionBounds[lowerCapture] = {interval, /*upper=*/false};
-            expressionBounds[upperCapture] = {interval, /*upper=*/true};
-            bool weightSigned = false;
-            auto weight = materializeWeight(item.weight, weightSigned);
-            if (failed(weight))
-              return failure();
-            rawWeights.push_back(*weight);
-            Value mass = weight->second;
-            uint32_t massCapture = weight->first;
-            if (!item.perRange) {
-              Type massType = builder.getIntegerType(
-                  cast<IntegerType>(mass.getType()).getWidth() +
-                  orderedType.getWidth());
-              mass = arith::ConstantOp::create(
-                  builder, location, massType,
-                  builder.getIntegerAttr(massType, 0));
-              massCapture = capture(mass);
-              expressionMasses[massCapture] = {interval, weight->first};
-            }
-            plan.ranges.push_back({lowerCapture, upperCapture, 1, 1,
-                                   massCapture, false, mass, identity, true,
-                                   TALOS_RT_RANDOM_DIST_CAPTURED_INTERVAL});
-            continue;
-          }
-          FailureOr<Value> first = endpointValue(endpoints.front());
-          FailureOr<Value> second =
-              endpoints.size() == 2 ? endpointValue(endpoints.back()) : first;
-          if (failed(first) || failed(second))
-            return failure();
-          Value ascending = arith::CmpIOp::create(
-              builder, location, arith::CmpIPredicate::sle, *first, *second);
-          Value lower = *first;
-          Value upper = *second;
-          Value distance =
-              arith::SubIOp::create(builder, location, upper, lower);
-          Value extent =
-              arith::AddIOp::create(builder, location, distance, one);
-          Value zero = orderedConstant(APInt(orderedType.getWidth(), 0));
-          Value cardinality = arith::SelectOp::create(builder, location,
-                                                      ascending, extent, zero);
-          Value aboveMinimum = arith::CmpIOp::create(builder, location,
-                                                     arith::CmpIPredicate::sge,
-                                                     lower, domainMinimum);
-          Value belowMaximum = arith::CmpIOp::create(builder, location,
-                                                     arith::CmpIPredicate::sle,
-                                                     upper, domainMaximum);
-          Value clippedLower = arith::SelectOp::create(
-              builder, location, aboveMinimum, lower, domainMinimum);
-          Value clippedUpper = arith::SelectOp::create(
-              builder, location, belowMaximum, upper, domainMaximum);
-          Value nonempty = arith::CmpIOp::create(builder, location,
-                                                 arith::CmpIPredicate::sle,
-                                                 clippedLower, clippedUpper);
-          Value biasedLower = arith::SubIOp::create(
-              builder, location, clippedLower, domainMinimum);
-          Value biasedUpper = arith::SubIOp::create(
-              builder, location, clippedUpper, domainMinimum);
-          biasedLower = arith::SelectOp::create(builder, location, nonempty,
-                                                biasedLower, one);
-          biasedUpper = arith::SelectOp::create(
-              builder, location, nonempty, biasedUpper,
-              orderedConstant(APInt(orderedType.getWidth(), 0)));
-          FailureOr<Value> lower64 =
-              unit.convert(biasedLower, i64, false, location, false);
-          FailureOr<Value> upper64 =
-              unit.convert(biasedUpper, i64, false, location, false);
-          if (failed(lower64) || failed(upper64))
-            return failure();
-          uint32_t lowerCapture = capture(*lower64);
-          uint32_t upperCapture = capture(*upper64);
-          bool weightSigned = false;
-          FailureOr<std::pair<uint32_t, Value>> weight =
-              materializeWeight(item.weight, weightSigned);
-          if (failed(weight))
-            return failure();
-          rawWeights.push_back(*weight);
-          uint32_t massCapture = weight->first;
-          Value mass = weight->second;
-          if (!item.perRange) {
-            auto massType = builder.getIntegerType(
-                cast<IntegerType>(mass.getType()).getWidth() +
-                orderedType.getWidth());
-            FailureOr<Value> extendedWeight =
-                unit.convert(mass, massType, false, location, false);
-            FailureOr<Value> extendedCardinality =
-                unit.convert(cardinality, massType, false, location, false);
-            if (failed(extendedWeight) || failed(extendedCardinality))
-              return failure();
-            mass = arith::MulIOp::create(builder, location, *extendedWeight,
-                                         *extendedCardinality);
-            massCapture = capture(mass);
-            if (weight->first < expressionWeightSources.size() &&
-                expressionWeightSources[weight->first]) {
-              uint32_t scale = capture(cardinality);
-              expressionWeightSources.resize(massCapture + 1, nullptr);
-              expressionWeightSlots.resize(massCapture + 1);
-              expressionWeightScales.resize(massCapture + 1);
-              expressionWeightSources[massCapture] = item.weight;
-              expressionWeightScales[massCapture] = scale;
-            }
-          }
-          plan.ranges.push_back({lowerCapture, upperCapture, 1, 1, massCapture,
-                                 false, mass, identity, true,
-                                 TALOS_RT_RANDOM_DIST_CAPTURED_INTERVAL,
-                                 *lower64, *upper64});
-        }
-        if (defaultWeight) {
-          bool weightSigned = false;
-          FailureOr<std::pair<uint32_t, Value>> weight =
-              materializeWeight(defaultWeight, weightSigned);
-          if (failed(weight))
-            return failure();
-          uint64_t cardinality =
-              property.width == 64 ? 0 : uint64_t{1} << property.width;
-          plan.ranges.push_back({0,
-                                 cardinality,
-                                 1,
-                                 1,
-                                 weight->first,
-                                 false,
-                                 weight->second,
-                                 rawItems.size(),
-                                 true,
-                                 TALOS_RT_RANDOM_DIST_DEFAULT_COMPLEMENT,
-                                 {},
-                                 {}});
-        }
-        auto emitMatch = [&](const DistRangePlan &range) -> LogicalResult {
-          auto emitOrdinal = [&]() -> LogicalResult {
-            if (failed(emitProgramExpression(nested.front())))
-              return failure();
-            instruction(TALOS_RT_RANDOM_CAST_V1, property.width);
-            instruction(TALOS_RT_RANDOM_CAST_V1, 64);
-            if (property.isSigned) {
-              instruction(TALOS_RT_RANDOM_PUSH_LITERAL_V1, 64, false, 0,
-                          uint64_t{1} << (property.width - 1));
-              instruction(TALOS_RT_RANDOM_BIT_XOR_V1, 64);
-            }
-            return success();
-          };
-          if (failed(emitOrdinal()))
-            return failure();
-          if (failed(emitBoundValue(range.lower)))
-            return failure();
-          instruction(TALOS_RT_RANDOM_GE_V1, 1);
-          if (failed(emitOrdinal()))
-            return failure();
-          if (failed(emitBoundValue(range.cardinality)))
-            return failure();
-          instruction(TALOS_RT_RANDOM_LE_V1, 1);
-          instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
-          if (auto bound = expressionBounds.find(range.lower);
-              bound != expressionBounds.end())
-            for (Operation *endpoint :
-                 {bound->second.interval.first, bound->second.interval.last})
-              if (Operation *valid = arithmeticValidity(endpoint)) {
-                if (failed(emitProgramExpression(valid)))
-                  return failure();
-                instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
-              }
-          return success();
-        };
-        auto emitPositive = [&](uint32_t index, Value weight) -> LogicalResult {
-          unsigned width = cast<IntegerType>(weight.getType()).getWidth();
-          if (failed(emitWeightValue(index, weight)))
-            return failure();
-          instruction(TALOS_RT_RANDOM_PUSH_LITERAL_V1, width, false, 0, 0);
-          instruction(TALOS_RT_RANDOM_GT_V1, 1);
-          if (index < expressionWeightSources.size() &&
-              expressionWeightSources[index])
-            if (Operation *valid =
-                    arithmeticValidity(expressionWeightSources[index])) {
-              if (failed(emitProgramExpression(valid)))
-                return failure();
-              instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
-            }
-          return success();
-        };
-        bool firstSupport = true;
-        for (size_t index = 0; index != rawItems.size(); ++index) {
-          const DistRangePlan &range = plan.ranges[index];
-          if (failed(emitMatch(range)))
-            return failure();
-          if (failed(emitPositive(range.weightCapture, range.weight)))
-            return failure();
-          instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
-          // The unscaled weight capture is shared by all its source uses;
-          // keeping it in the predicate also records its precise ABI width.
-          if (range.weightCapture != rawWeights[index].first) {
-            if (failed(emitPositive(rawWeights[index].first,
-                                    rawWeights[index].second)))
-              return failure();
-            instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
-          }
-          if (!firstSupport)
-            instruction(TALOS_RT_RANDOM_LOGICAL_OR_V1, 1);
-          firstSupport = false;
-        }
-        if (defaultWeight) {
-          bool firstExplicit = true;
-          for (size_t index = 0; index != rawItems.size(); ++index) {
-            if (failed(emitMatch(plan.ranges[index])))
-              return failure();
-            if (!firstExplicit)
-              instruction(TALOS_RT_RANDOM_LOGICAL_OR_V1, 1);
-            firstExplicit = false;
-          }
-          if (firstExplicit)
-            emitLiteral(false);
-          instruction(TALOS_RT_RANDOM_LOGICAL_NOT_V1, 1);
-          if (failed(emitPositive(plan.ranges.back().weightCapture,
-                                  plan.ranges.back().weight)))
-            return failure();
-          instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
-          if (!firstSupport)
-            instruction(TALOS_RT_RANDOM_LOGICAL_OR_V1, 1);
-          firstSupport = false;
-        }
-        if (firstSupport)
-          emitLiteral(false);
-        distPlans.push_back(std::move(plan));
-        return success();
-      }
-
-      auto constantBits = [&](Operation *value) -> FailureOr<uint64_t> {
-        FailureOr<ParsedConstant> parsed = contextualConstant(value);
-        if (failed(parsed)) {
-          emitError(getSemanticLocation(value))
-              << "dist range endpoints must be compile-time integral "
-                 "constants";
-          return failure();
-        }
-        if (!parsed->unknown.isZero()) {
-          emitError(getSemanticLocation(value))
-              << "dist range endpoints must be two-state constants";
-          return failure();
-        }
-        APInt bits = parsed->value;
-        if (property.isSigned) {
-          APInt minimum =
-              APInt::getSignedMinValue(property.width).sext(*comparisonWidth);
-          APInt maximum =
-              APInt::getSignedMaxValue(property.width).sext(*comparisonWidth);
-          if (bits.slt(minimum) || bits.sgt(maximum)) {
-            emitError(getSemanticLocation(value))
-                << "dist endpoint is outside the rand property domain";
-            return failure();
-          }
-        } else {
-          APInt maximum =
-              APInt::getLowBitsSet(*comparisonWidth, property.width);
-          if (bits.ugt(maximum)) {
-            emitError(getSemanticLocation(value))
-                << "dist endpoint is outside the rand property domain";
-            return failure();
-          }
-        }
-        uint64_t propertyBits = bits.trunc(property.width).getZExtValue();
-        if (property.isSigned)
-          propertyBits ^= uint64_t{1} << (property.width - 1);
-        return propertyBits;
-      };
-
-      struct PendingRange {
-        uint64_t lower;
-        uint64_t cardinality;
-        Operation *weight;
-        bool perRange;
-        uint64_t denominator;
-        uint64_t selectionCardinality;
-        bool isDefault;
-        uint64_t identity;
-      };
-      SmallVector<PendingRange> pending;
-      SmallVector<std::pair<uint64_t, uint64_t>> explicitIntervals;
-      auto appendItemRange = [&](const RawDistItem &item) -> LogicalResult {
-        uint64_t lower = 0;
-        uint64_t upper = 0;
-        if (auto range =
-                dyn_cast<semantic::SVValueRangeExpressionOp>(item.value)) {
-          SmallVector<Operation *> endpoints = getChildren(range);
-          if (endpoints.size() != 2) {
-            emitError(getSemanticLocation(item.value))
-                << "dist range has malformed endpoints";
-            return failure();
-          }
-          FailureOr<uint64_t> first = constantBits(endpoints[0]);
-          FailureOr<uint64_t> second = constantBits(endpoints[1]);
-          if (failed(first) || failed(second))
-            return failure();
-          lower = *first;
-          upper = *second;
-        } else {
-          FailureOr<uint64_t> singleton = constantBits(item.value);
-          if (failed(singleton))
-            return failure();
-          lower = upper = *singleton;
-        }
-        uint64_t cardinality = upper - lower + 1;
-        if (!rawDistWeights && cardinality == 0 && item.perRange &&
-            property.domains.empty()) {
-          emitError(getSemanticLocation(item.value))
-              << "a per-range dist weight cannot span the complete 64-bit "
-                 "domain";
-          return failure();
-        }
-        pending.push_back({lower, cardinality, item.weight, item.perRange,
-                           cardinality, cardinality, false, pending.size()});
-        explicitIntervals.emplace_back(lower, upper);
-        return success();
-      };
-      for (const RawDistItem &item : rawItems)
-        if (failed(appendItemRange(item)))
-          return failure();
-
-      if (defaultWeight) {
-        llvm::sort(explicitIntervals);
-        SmallVector<std::pair<uint64_t, uint64_t>> merged;
-        for (auto interval : explicitIntervals) {
-          if (merged.empty() || (merged.back().second != UINT64_MAX &&
-                                 interval.first > merged.back().second + 1)) {
-            merged.push_back(interval);
-          } else {
-            merged.back().second =
-                std::max(merged.back().second, interval.second);
-          }
-        }
-        uint64_t domainMaximum = property.width == 64
-                                     ? UINT64_MAX
-                                     : (uint64_t{1} << property.width) - 1;
-        SmallVector<std::pair<uint64_t, uint64_t>> complement;
-        uint64_t next = 0;
-        bool exhausted = false;
-        for (auto interval : merged) {
-          if (next < interval.first)
-            complement.emplace_back(next, interval.first - 1);
-          if (interval.second == UINT64_MAX) {
-            exhausted = true;
-            break;
-          }
-          next = interval.second + 1;
-        }
-        if (!exhausted && next <= domainMaximum)
-          complement.emplace_back(next, domainMaximum);
-        uint64_t defaultCardinality = 0;
-        for (auto interval : complement) {
-          uint64_t cardinality = interval.second - interval.first + 1;
-          uint64_t updated = defaultCardinality + cardinality;
-          if (updated < defaultCardinality)
-            defaultCardinality = 0;
-          else
-            defaultCardinality = updated;
-        }
-        bool defaultPerRange = defaultWeightKind.getInt() != 0;
-        if (!defaultPerRange) {
-          emitError(getSemanticLocation(defaultWeight))
-              << "a default dist specification must use the :/ operator";
-          return failure();
-        }
-        if (!rawDistWeights && defaultPerRange && property.domains.empty() &&
-            !complement.empty() && defaultCardinality == 0) {
-          emitError(getSemanticLocation(defaultWeight))
-              << "a per-range default dist weight cannot cover the complete "
-                 "64-bit domain";
-          return failure();
-        }
-        for (auto interval : complement)
-          pending.push_back(
-              {interval.first, interval.second - interval.first + 1,
-               defaultWeight, defaultPerRange, defaultCardinality,
-               interval.second - interval.first + 1, true, rawItems.size()});
-      }
-
-      if (!rawDistWeights && !property.domains.empty()) {
-        constexpr uint64_t maxFiniteDistDomain = uint64_t{1} << 20;
-        uint64_t semanticCardinality = propertyDomainCardinality(property);
-        if (semanticCardinality == 0 ||
-            semanticCardinality > maxFiniteDistDomain) {
-          emitError(getSemanticLocation(expression))
-              << "dist over a finite semantic domain currently requires at "
-                 "most 2^20 property values";
-          return failure();
-        }
-        uint64_t defaultCardinality = 0;
-        for (PendingRange &range : pending) {
-          range.selectionCardinality = 0;
-          for (uint64_t index = 0; index != semanticCardinality; ++index) {
-            uint64_t candidate =
-                materializeConstantPropertyDomainIndex(property, index);
-            if (property.isSigned)
-              candidate ^= uint64_t{1} << (property.width - 1);
-            bool matches = range.cardinality == 0 ||
-                           (candidate >= range.lower &&
-                            candidate - range.lower < range.cardinality);
-            if (matches)
-              ++range.selectionCardinality;
-          }
-          if (range.isDefault)
-            defaultCardinality += range.selectionCardinality;
-        }
-        for (PendingRange &range : pending) {
-          if (!range.perRange)
-            continue;
-          range.denominator =
-              range.isDefault ? defaultCardinality : range.selectionCardinality;
-        }
-        llvm::erase_if(pending, [](const PendingRange &range) {
-          return range.selectionCardinality == 0;
-        });
-      }
-
-      uint64_t normalization = 1;
-      for (const PendingRange &range : pending) {
-        if (rawDistWeights || !range.perRange)
-          continue;
-        uint64_t divisor = std::gcd(normalization, range.denominator);
-        uint64_t factor = range.denominator / divisor;
-        if (normalization > UINT64_MAX / factor) {
-          emitError(getSemanticLocation(expression))
-              << "dist per-range normalization exceeds 64 bits";
-          return failure();
-        }
-        normalization *= factor;
-      }
-
-      DistPlan plan{expression,
-                    distTarget,
-                    activeProgramConstraintBlock,
-                    {},
-                    activeSoftDistSource};
-      for (const PendingRange &range : pending) {
-        bool weightSigned = false;
-        FailureOr<std::pair<uint32_t, Value>> weight =
-            materializeWeight(range.weight, weightSigned);
-        if (failed(weight))
-          return failure();
-        uint64_t coefficient = rawDistWeights ? 1
-                               : range.perRange
-                                   ? normalization / range.denominator
-                                   : normalization;
-        if (!rawDistWeights &&
-            (range.selectionCardinality == 0 ||
-             coefficient > UINT64_MAX / range.selectionCardinality)) {
-          emitError(getSemanticLocation(expression))
-              << "dist range selection mass exceeds 64 bits";
-          return failure();
-        }
-        uint64_t selectionCoefficient =
-            coefficient * range.selectionCardinality;
-        plan.ranges.push_back({range.lower, range.cardinality, coefficient,
-                               selectionCoefficient, weight->first,
-                               weightSigned, weight->second, range.identity,
-                               range.perRange});
-      }
-      if (plan.ranges.empty()) {
-        emitError(getSemanticLocation(expression))
-            << "distribution has no supported values";
-        return failure();
-      }
-      distPlans.push_back(std::move(plan));
-
-      auto emitWeightPositive = [&](Operation *weight) -> LogicalResult {
-        bool weightSigned = false;
-        FailureOr<std::pair<uint32_t, Value>> materialized =
-            materializeWeight(weight, weightSigned);
-        if (failed(materialized))
-          return failure();
-        unsigned width =
-            cast<IntegerType>(materialized->second.getType()).getWidth();
-        if (failed(emitWeightValue(materialized->first, materialized->second)))
-          return failure();
-        instruction(TALOS_RT_RANDOM_PUSH_LITERAL_V1, width, false, 0, 0);
-        instruction(TALOS_RT_RANDOM_GT_V1, 1, weightSigned);
-        if (materialized->first < expressionWeightSources.size() &&
-            expressionWeightSources[materialized->first])
-          if (Operation *valid = arithmeticValidity(weight)) {
-            if (failed(emitProgramExpression(valid)))
-              return failure();
-            instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
-          }
-        return success();
-      };
-      auto emitMatch = [&](Operation *value) -> LogicalResult {
-        if (auto range = dyn_cast<semantic::SVValueRangeExpressionOp>(value)) {
-          SmallVector<Operation *> endpoints = getChildren(range);
-          if (endpoints.size() != 2)
-            return failure();
-          FailureOr<uint64_t> first = constantBits(endpoints[0]);
-          FailureOr<uint64_t> second = constantBits(endpoints[1]);
-          if (failed(first) || failed(second))
-            return failure();
-          if (failed(emitProgramExpression(nested.front())) ||
-              failed(emitProgramExpression(endpoints[0])))
-            return failure();
-          instruction(TALOS_RT_RANDOM_GE_V1, 1,
-                      UnitLowering::isSignedNode(nested.front()));
-          if (failed(emitProgramExpression(nested.front())) ||
-              failed(emitProgramExpression(endpoints[1])))
-            return failure();
-          instruction(TALOS_RT_RANDOM_LE_V1, 1,
-                      UnitLowering::isSignedNode(nested.front()));
-          instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
-          return success();
-        }
-        if (failed(emitProgramExpression(nested.front())) ||
-            failed(emitProgramExpression(value)))
-          return failure();
-        instruction(TALOS_RT_RANDOM_EQ_V1, 1,
-                    UnitLowering::isSignedNode(nested.front()));
-        return success();
-      };
-
-      bool firstSupport = true;
-      for (const RawDistItem &item : rawItems) {
-        if (failed(emitMatch(item.value)) ||
-            failed(emitWeightPositive(item.weight)))
-          return failure();
-        instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
-        if (!firstSupport)
-          instruction(TALOS_RT_RANDOM_LOGICAL_OR_V1, 1);
-        firstSupport = false;
-      }
-      if (defaultWeight) {
-        bool firstExplicit = true;
-        for (const RawDistItem &item : rawItems) {
-          if (failed(emitMatch(item.value)))
-            return failure();
-          if (!firstExplicit)
-            instruction(TALOS_RT_RANDOM_LOGICAL_OR_V1, 1);
-          firstExplicit = false;
-        }
-        instruction(TALOS_RT_RANDOM_LOGICAL_NOT_V1, 1);
-        if (failed(emitWeightPositive(defaultWeight)))
-          return failure();
-        instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
-        if (!firstSupport)
-          instruction(TALOS_RT_RANDOM_LOGICAL_OR_V1, 1);
-        firstSupport = false;
-      }
-      if (firstSupport)
-        emitLiteral(false);
-      return success();
-    }
-    FailureOr<unsigned> width = expressionWidth(expression);
-    if (failed(width))
-      return failure();
-    if (sim::has<sim::metadata::RandomEvaluationError>(expression)) {
-      // Creation validity carries ERROR separately. The solver must never
-      // read an invalid slice, including one eliminated by a state guard.
-      literalInstruction(*width, false, APInt::getZero(*width));
-      return success();
-    }
-    auto normalizedType = getNormalizedSemanticType(expression);
-    bool floating =
-        succeeded(normalizedType) && isa<FloatType>(*normalizedType);
-    auto emitRealProperty = [&](unsigned index) -> LogicalResult {
-      if (index >= realPropertyLeaves.size())
-        return failure();
-      RealPropertyLeaf leaf = realPropertyLeaves[index];
-      if (*width != leaf.type.getWidth())
-        return failure();
-      auto found = realPropertyCaptures.find(index);
-      if (found == realPropertyCaptures.end()) {
-        unsigned precision = leaf.type.getWidth();
-        Value payload = arith::BitcastOp::create(
-            builder, location, builder.getIntegerType(precision), leaf.current);
-        if (precision != 64)
-          payload = arith::ExtUIOp::create(builder, location, i64, payload);
-        uint32_t capture = static_cast<uint32_t>(programCaptures.size());
-        programCaptures.push_back(payload);
-        programCaptures.push_back(
-            arith::ExtUIOp::create(builder, location, i64, leaf.enabled));
-        found =
-            realPropertyCaptures.insert({index, {capture, capture + 1}}).first;
-      }
-      // Active candidates decode numeric coordinates. Inactive properties
-      // retain their complete original IEEE payload, including NaN/infinity.
-      instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, 1, false,
-                  found->second.second);
-      instruction(TALOS_RT_RANDOM_PUSH_VARIABLE_V1, leaf.width, false,
-                  leaf.offset);
-      instruction(*width == 32 ? TALOS_RT_RANDOM_REAL32_FROM_RANK_V1
-                               : TALOS_RT_RANDOM_REAL64_FROM_RANK_V1,
-                  *width);
-      instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, *width, false,
-                  found->second.first);
-      instruction(*width == 32 ? TALOS_RT_RANDOM_REAL32_BITS_V1
-                               : TALOS_RT_RANDOM_REAL64_BITS_V1,
-                  *width);
-      instruction(TALOS_RT_RANDOM_SELECT_V1, *width);
-      return success();
-    };
-    if (auto bitOffset =
-            sim::get<sim::metadata::RandomVariableBitOffset>(expression)) {
-      const APInt &offsetValue = bitOffset.getValue();
-      if (offsetValue.isNegative() || offsetValue.getActiveBits() > 64 ||
-          offsetValue.getZExtValue() >= totalWidth ||
-          *width > totalWidth - offsetValue.getZExtValue()) {
-        emitError(getSemanticLocation(expression))
-            << "random constraint value-path binding is invalid";
-        return failure();
-      }
-      if (floating) {
-        auto found = realPropertyOffsets.find(offsetValue.getZExtValue());
-        return found == realPropertyOffsets.end()
-                   ? failure()
-                   : emitRealProperty(found->second);
-      }
-      instruction(TALOS_RT_RANDOM_PUSH_VARIABLE_V1, *width,
-                  UnitLowering::isSignedNode(expression),
-                  static_cast<uint32_t>(offsetValue.getZExtValue()));
-      return success();
-    }
-    if (auto variable = sim::get<sim::metadata::RandomVariable>(expression)) {
-      APInt indexValue = variable.getValue();
-      if (indexValue.isNegative() || indexValue.getActiveBits() > 64 ||
-          indexValue.getZExtValue() >= planned.size()) {
-        emitError(getSemanticLocation(expression))
-            << "random constraint variable index is malformed";
-        return failure();
-      }
-      unsigned index = static_cast<unsigned>(indexValue.getZExtValue());
-      if (floating) {
-        auto found = realPropertyOffsets.find(propertyOffsets[index]);
-        return found == realPropertyOffsets.end()
-                   ? failure()
-                   : emitRealProperty(found->second);
-      }
-      instruction(TALOS_RT_RANDOM_PUSH_VARIABLE_V1, planned[index].width,
-                  planned[index].isSigned, propertyOffsets[index]);
-      return success();
-    }
-    if (std::optional<StringRef> spelling = getConstantSpelling(expression)) {
-      if (floating) {
-        double value;
-        if (spelling->getAsDouble(value)) {
-          emitError(getSemanticLocation(expression))
-              << "invalid IEEE real literal";
-          return failure();
-        }
-        auto payload = builder.getFloatAttr(*normalizedType, value);
-        literalInstruction(*width, false, payload.getValue().bitcastToAPInt());
-        instruction(*width == 32 ? TALOS_RT_RANDOM_REAL32_BITS_V1
-                                 : TALOS_RT_RANDOM_REAL64_BITS_V1,
-                    *width);
-        return success();
-      }
-      FailureOr<ParsedConstant> parsed =
-          parseSVInteger(*spelling, *width, getSemanticLocation(expression));
-      if (failed(parsed) || !parsed->unknown.isZero()) {
-        emitError(getSemanticLocation(expression))
-            << "four-state constants are not executable in the runtime "
-               "random solver";
-        return failure();
-      }
-      literalInstruction(*width, UnitLowering::isSignedNode(expression),
-                         parsed->value);
-      return success();
-    }
-    SmallVector<Operation *> nested = arithmetic->operands(expression);
-    if (isa<semantic::SVMinTypMaxExpressionOp>(expression)) {
-      auto selected = expression->getAttrOfType<IntegerAttr>("selected_index");
-      if (nested.size() != 3 || !selected || selected.getValue().isNegative() ||
-          selected.getValue().getActiveBits() > 64 ||
-          selected.getValue().getZExtValue() >= nested.size()) {
-        emitError(getSemanticLocation(expression))
-            << "random min:typ:max expression has no valid selected branch";
-        return failure();
-      }
-      return emitProgramExpression(nested[selected.getValue().getZExtValue()]);
-    }
-    auto captureExpression = [&]() -> LogicalResult {
-      // Consult the bank before lowering the source. In particular, a shared
-      // frozen-plane projection must not rematerialize its address, snapshot
-      // and active-bit mask once for every graph edge that reads the capture.
-      Operation *key = arithmetic->canonical(expression);
-      if (auto found = programExpressionCaptures.find(key);
-          found != programExpressionCaptures.end()) {
-        instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, *width,
-                    UnitLowering::isSignedNode(expression), found->second);
-        if (floating)
-          instruction(*width == 32 ? TALOS_RT_RANDOM_REAL32_BITS_V1
-                                   : TALOS_RT_RANDOM_REAL64_BITS_V1,
-                      *width);
-        return success();
-      }
-      FailureOr<SafeConstraintValue> safe = safeConstraintValue(expression);
-      FailureOr<Value> value = succeeded(safe) ? FailureOr<Value>(safe->value)
-                                               : FailureOr<Value>(failure());
-      FailureOr<Value> scalar =
-          succeeded(value)
-              ? (floating
-                     ? FailureOr<Value>(
-                           arith::BitcastOp::create(
-                               builder, getSemanticLocation(expression),
-                               builder.getIntegerType(*width), *value)
-                               .getResult())
-                     : toRandomScalar(*value, getSemanticLocation(expression)))
-              : FailureOr<Value>(failure());
-      if (succeeded(scalar) && isa<sim::LogicType>((*scalar).getType()) &&
-          *width == 1)
-        scalar = unit.truthValue(*scalar, getSemanticLocation(expression));
-      if (failed(scalar) || !isa<IntegerType>((*scalar).getType())) {
-        emitError(getSemanticLocation(expression))
-            << "four-state and non-integral runtime constraint captures are "
-               "not executable yet";
-        return failure();
-      }
-      // The capture is a pre-solve parameter, even when a frozen symbol plane
-      // originates in an active property. Repeated projections of the same
-      // immutable state value must reuse one program input, rather than grow
-      // the native capture buffer for every copied expression occurrence.
-      // Preserve the scalar runtime ABI for captures that fit in one word.
-      // Wider v2 captures retain their source width for compile-time-assisted
-      // materialization (and for the wide runtime ABI added separately).
-      Type captureType =
-          *width <= 64 ? Type(i64)
-                       : Type(IntegerType::get(function.getContext(), *width));
-      FailureOr<Value> extended = unit.convert(
-          *scalar, captureType, false, getSemanticLocation(expression), false);
-      if (failed(extended))
-        return failure();
-      uint32_t capture = static_cast<uint32_t>(programCaptures.size());
-      programCaptures.push_back(*extended);
-      programExpressionCaptures[key] = capture;
-      instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, *width,
-                  UnitLowering::isSignedNode(expression), capture);
-      if (floating)
-        instruction(*width == 32 ? TALOS_RT_RANDOM_REAL32_BITS_V1
-                                 : TALOS_RT_RANDOM_REAL64_BITS_V1,
-                    *width);
-      return success();
-    };
-    // Raw value/unknown projections are parameters even when their source
-    // property participates in the solve. Frozen unknowns were masked with
-    // the live active-bit inventory while materializing this capture.
-    if (sim::has<sim::metadata::RandomArithmeticPlane>(expression))
-      return captureExpression();
-    if (sim::has<sim::metadata::RandomRealFinite>(expression)) {
-      if (nested.size() != 1 || failed(emitProgramExpression(nested.front())))
-        return failure();
-      instruction(TALOS_RT_RANDOM_REAL_IS_FINITE_V1, 1);
-      return success();
-    }
-    if (isa<semantic::SVConversionExpressionOp>(expression)) {
-      // Keep constant conversions structural so Z3 can fold them, but evaluate
-      // a conversion of runtime state once as a capture. This preserves the
-      // conversion's exact signed extension/truncation while exposing a direct
-      // capture endpoint to interval planning.
-      auto dependencies = dependenciesForExpression(expression);
-      if (!dependencies.candidate && dependencies.runtimeInput &&
-          (!sim::has<sim::metadata::RandomArithmeticNode>(expression) ||
-           sim::has<sim::metadata::RandomArithmeticPlane>(expression)))
-        return captureExpression();
-      if (nested.size() != 1 || failed(emitProgramExpression(nested.front())))
-        return failure();
-      auto sourceType = getNormalizedSemanticType(nested.front());
-      if (!floating && succeeded(sourceType) && isa<FloatType>(*sourceType)) {
-        instruction(TALOS_RT_RANDOM_REAL_TO_INTEGER_V1, *width);
-        return success();
-      }
-      instruction(floating ? TALOS_RT_RANDOM_REAL_CAST_V1
-                           : TALOS_RT_RANDOM_CAST_V1,
-                  *width, UnitLowering::isSignedNode(nested.front()));
-      return success();
-    }
-    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
-        call && call.getHasIteratorExpression() &&
-        dependsOnCandidate(expression)) {
-      emitError(getSemanticLocation(expression))
-          << "array reduction over a container this randomize call does not "
-             "write cannot read a random variable in its with clause yet";
-      return failure();
-    }
-    // Compiler arithmetic nodes remain structural even when their operands
-    // are constant or state-only. Only the original state leaves and raw
-    // unknown-plane projections become parameters of the Z3 plan.
-    if (!dependsOnCandidate(expression) &&
-        (!sim::has<sim::metadata::RandomArithmeticNode>(expression) ||
-         (floating && isa<semantic::SVElementSelectExpressionOp>(expression))))
-      return captureExpression();
-    if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(expression);
-        unary &&
-        unary.getOperatorKind() == semantic::SVUnaryOperator::LogicalNot &&
-        !dependsOnCandidate(expression) && nested.size() == 1) {
-      auto inputType = getNormalizedSemanticType(nested.front());
-      if (succeeded(inputType) && !sim::getPackedWidth(*inputType))
-        return captureExpression();
-    }
-
-    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
-        call && call.getIsSystemCall() &&
-        isRealRandomSystemFunction(call.getCalleeName())) {
-      if (nested.size() != 1 || failed(emitProgramExpression(nested.front())))
-        return failure();
-      auto inputType = getNormalizedSemanticType(nested.front());
-      if (failed(inputType))
-        return failure();
-      StringRef name = call.getCalleeName();
-      bool realInput = isa<FloatType>(*inputType);
-      if (name == "$itor") {
-        if (realInput)
-          instruction(TALOS_RT_RANDOM_REAL_TO_INTEGER_V1, 32);
-        instruction(TALOS_RT_RANDOM_REAL_CAST_V1, 64,
-                    realInput || UnitLowering::isSignedNode(nested.front()));
-      } else if (name == "$rtoi") {
-        if (!realInput)
-          instruction(TALOS_RT_RANDOM_REAL_CAST_V1, 64,
-                      UnitLowering::isSignedNode(nested.front()));
-        instruction(TALOS_RT_RANDOM_REAL_TRUNCATE_INTEGER_V1, *width);
-      } else if (name == "$bitstoreal" || name == "$bitstoshortreal") {
-        unsigned precision = name == "$bitstoreal" ? 64 : 32;
-        if (realInput)
-          instruction(TALOS_RT_RANDOM_REAL_TO_INTEGER_V1, precision);
-        else
-          instruction(TALOS_RT_RANDOM_CAST_V1, precision,
-                      UnitLowering::isSignedNode(nested.front()));
-        instruction(precision == 64 ? TALOS_RT_RANDOM_REAL64_BITS_V1
-                                    : TALOS_RT_RANDOM_REAL32_BITS_V1,
-                    precision);
-      } else {
-        unsigned precision = name == "$realtobits" ? 64 : 32;
-        if (!realInput || cast<FloatType>(*inputType).getWidth() != precision)
-          instruction(TALOS_RT_RANDOM_REAL_CAST_V1, precision,
-                      UnitLowering::isSignedNode(nested.front()));
-        instruction(TALOS_RT_RANDOM_REAL_TO_BITS_V1, precision);
-        if (*width != precision)
-          instruction(TALOS_RT_RANDOM_CAST_V1, *width);
-      }
-      return success();
-    }
-
-    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
-        call && call.getIsSystemCall() &&
-        isIntegralRandomSystemFunction(call.getCalleeName())) {
-      StringRef name = call.getCalleeName();
-      if ((name == "$countbits" && nested.size() < 2) ||
-          (name != "$countbits" && nested.size() != 1)) {
-        emitError(getSemanticLocation(expression))
-            << "malformed integral constraint system function arguments";
-        return failure();
-      }
-      FailureOr<unsigned> inputWidth = expressionWidth(nested.front());
-      if (failed(inputWidth))
-        return failure();
-      if (name == "$signed" || name == "$unsigned") {
-        if (failed(emitProgramExpression(nested.front())))
-          return failure();
-        instruction(TALOS_RT_RANDOM_CAST_V1, *width, false);
-        return success();
-      }
-      if (name == "$isunknown") {
-        // Random variables contain two-state candidates. State-only calls
-        // are captured above; mixed four-state state inputs need their
-        // unknown plane rather than silently returning a false result.
-        bool unknownState = false;
-        nested.front()->walk([&](Operation *node) {
-          if (!dependsOnCandidate(node)) {
-            auto type = node->getAttrOfType<TypeAttr>("semantic_type");
-            FailureOr<Type> normalized = type ? getNormalizedSemanticType(node)
-                                              : FailureOr<Type>(failure());
-            unknownState |=
-                succeeded(normalized) && isa<sim::LogicType>(*normalized);
-          }
-        });
-        if (unknownState) {
-          emitError(getSemanticLocation(expression))
-              << "$isunknown with mixed four-state state inputs requires "
-                 "an unknown-plane constraint capture";
-          return failure();
-        }
-        literalInstruction(*width, false, APInt(*width, 0));
-        return success();
-      }
-      if (name == "$countbits") {
-        // Each distinct control state contributes at most once. X and Z
-        // controls cannot match a two-state candidate; controls are reduced
-        // to their low bit as required by 20.9.
-        auto emitControlSet = [&](bool state) -> LogicalResult {
-          emitLiteral(false);
-          for (Operation *control : ArrayRef(nested).drop_front()) {
-            if (auto spelling = getConstantSpelling(control)) {
-              FailureOr<ParsedConstant> parsed =
-                  parseSVInteger(*spelling, 1, getSemanticLocation(control));
-              if (failed(parsed))
-                return failure();
-              emitLiteral(parsed->unknown.isZero() &&
-                          parsed->value.getBoolValue() == state);
-            } else {
-              if (failed(emitProgramExpression(control)))
-                return failure();
-              instruction(TALOS_RT_RANDOM_CAST_V1, 1, false);
-              emitLiteral(state);
-              instruction(TALOS_RT_RANDOM_EQ_V1, 1);
-            }
-            instruction(TALOS_RT_RANDOM_LOGICAL_OR_V1, 1);
-          }
-          instruction(TALOS_RT_RANDOM_CAST_V1, *width, false);
-          return success();
-        };
-        if (failed(emitProgramExpression(nested.front())))
-          return failure();
-        instruction(TALOS_RT_RANDOM_COUNT_ONES_V1, *width);
-        if (failed(emitControlSet(true)))
-          return failure();
-        instruction(TALOS_RT_RANDOM_MUL_V1, *width);
-        literalInstruction(*width, false, APInt(*width, *inputWidth));
-        if (failed(emitProgramExpression(nested.front())))
-          return failure();
-        instruction(TALOS_RT_RANDOM_COUNT_ONES_V1, *width);
-        instruction(TALOS_RT_RANDOM_SUB_V1, *width);
-        if (failed(emitControlSet(false)))
-          return failure();
-        instruction(TALOS_RT_RANDOM_MUL_V1, *width);
-        instruction(TALOS_RT_RANDOM_ADD_V1, *width);
-        return success();
-      }
-      if (failed(emitProgramExpression(nested.front())))
-        return failure();
-      if (name == "$clog2") {
-        instruction(TALOS_RT_RANDOM_CLOG2_V1, *width);
-        return success();
-      }
-      unsigned countWidth = name == "$countones" ? *width : 32;
-      instruction(TALOS_RT_RANDOM_COUNT_ONES_V1, countWidth);
-      if (name != "$countones") {
-        literalInstruction(countWidth, false, APInt(countWidth, 1));
-        instruction(name == "$onehot" ? TALOS_RT_RANDOM_EQ_V1
-                                      : TALOS_RT_RANDOM_LE_V1,
-                    *width);
-      }
-      return success();
-    }
-
-    if (isa<semantic::SVMemberAccessExpressionOp>(expression)) {
-      auto offset = expression->getAttrOfType<IntegerAttr>("packed_offset");
-      if (nested.size() != 1) {
-        emitError(getSemanticLocation(expression))
-            << "random packed member has no valid fixed bit range";
-        return failure();
-      }
-      FailureOr<unsigned> baseWidth = expressionWidth(nested.front());
-      if (failed(baseWidth))
-        return failure();
-      if (!offset || offset.getValue().isNegative() ||
-          offset.getValue().getActiveBits() > 32 ||
-          offset.getValue().getZExtValue() > *baseWidth ||
-          *width > *baseWidth - offset.getValue().getZExtValue()) {
-        emitError(getSemanticLocation(expression))
-            << "random packed member has no valid fixed bit range";
-        return failure();
-      }
-      if (failed(emitProgramExpression(nested.front())))
-        return failure();
-      literalInstruction(*baseWidth, false,
-                         APInt(*baseWidth, offset.getValue().getZExtValue()));
-      instruction(TALOS_RT_RANDOM_SHIFT_RIGHT_V1, *baseWidth);
-      instruction(TALOS_RT_RANDOM_CAST_V1, *width, false);
-      return success();
-    }
-
-    if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(expression)) {
-      if (nested.size() != 1 || failed(emitProgramExpression(nested.front())))
-        return failure();
-      uint8_t opcode = 0;
-      using Unary = semantic::SVUnaryOperator;
-      switch (unary.getOperatorKind()) {
-      case Unary::Plus:
-        opcode = TALOS_RT_RANDOM_POS_V1;
-        break;
-      case Unary::Minus:
-        opcode = TALOS_RT_RANDOM_NEG_V1;
-        break;
-      case Unary::BitwiseNot:
-        opcode = TALOS_RT_RANDOM_BIT_NOT_V1;
-        break;
-      case Unary::BitwiseAnd:
-        opcode = TALOS_RT_RANDOM_REDUCE_AND_V1;
-        break;
-      case Unary::BitwiseOr:
-        opcode = TALOS_RT_RANDOM_REDUCE_OR_V1;
-        break;
-      case Unary::BitwiseXor:
-        opcode = TALOS_RT_RANDOM_REDUCE_XOR_V1;
-        break;
-      case Unary::BitwiseNand:
-        opcode = TALOS_RT_RANDOM_REDUCE_NAND_V1;
-        break;
-      case Unary::BitwiseNor:
-        opcode = TALOS_RT_RANDOM_REDUCE_NOR_V1;
-        break;
-      case Unary::BitwiseXnor:
-        opcode = TALOS_RT_RANDOM_REDUCE_XNOR_V1;
-        break;
-      case Unary::LogicalNot:
-        opcode = TALOS_RT_RANDOM_LOGICAL_NOT_V1;
-        break;
-      default:
-        return failure();
-      }
-      instruction(opcode, *width, UnitLowering::isSignedNode(expression));
-      return success();
-    }
-    if (auto binary = dyn_cast<semantic::SVBinaryExpressionOp>(expression)) {
-      using Binary = semantic::SVBinaryOperator;
-      if (nested.size() != 2)
-        return failure();
-      bool signedBase = UnitLowering::isSignedNode(nested[0]);
-      if (binary.getOperatorKind() == Binary::Divide ||
-          binary.getOperatorKind() == Binary::Mod) {
-        // Undefined arithmetic was normalized above. Its value plane already
-        // has a nonzero divisor; a known nonzero source needs no normalization.
-        if (failed(emitProgramExpression(nested[0])) ||
-            failed(emitProgramExpression(nested[1])))
-          return failure();
-        instruction(binary.getOperatorKind() == Binary::Divide
-                        ? TALOS_RT_RANDOM_DIV_V1
-                        : TALOS_RT_RANDOM_MOD_V1,
-                    *width, signedBase);
-        return success();
-      }
-      if (binary.getOperatorKind() == Binary::Power &&
-          UnitLowering::isSignedNode(nested[1])) {
-        auto exponentWidth = expressionWidth(nested[1]);
-        if (failed(exponentWidth))
-          return failure();
-        auto emitNegative = [&]() -> LogicalResult {
-          if (failed(emitProgramExpression(nested[1])))
-            return failure();
-          literalInstruction(*exponentWidth, true, APInt(*exponentWidth, 0));
-          instruction(TALOS_RT_RANDOM_LT_V1, 1, true);
-          return success();
-        };
-        auto emitBaseEquals = [&](const APInt &value) -> LogicalResult {
-          if (failed(emitProgramExpression(nested[0])))
-            return failure();
-          instruction(TALOS_RT_RANDOM_CAST_V1, *width, signedBase);
-          literalInstruction(*width, false, value);
-          instruction(TALOS_RT_RANDOM_EQ_V1, 1);
-          return success();
-        };
-        if (failed(emitNegative()) || failed(emitBaseEquals(APInt(*width, 1))))
-          return failure();
-        literalInstruction(*width, false, APInt(*width, 1));
-        if (signedBase) {
-          if (failed(emitBaseEquals(APInt::getAllOnes(*width))) ||
-              failed(emitProgramExpression(nested[1])))
-            return failure();
-          literalInstruction(*exponentWidth, false, APInt(*exponentWidth, 1));
-          instruction(TALOS_RT_RANDOM_BIT_AND_V1, *exponentWidth);
-          literalInstruction(*width, false, APInt::getAllOnes(*width));
-          literalInstruction(*width, false, APInt(*width, 1));
-          instruction(TALOS_RT_RANDOM_SELECT_V1, *width);
-          literalInstruction(*width, false, APInt(*width, 0));
-          instruction(TALOS_RT_RANDOM_SELECT_V1, *width);
-        } else {
-          literalInstruction(*width, false, APInt(*width, 0));
-        }
-        instruction(TALOS_RT_RANDOM_SELECT_V1, *width);
-        if (failed(emitProgramExpression(nested[0])) || failed(emitNegative()))
-          return failure();
-        literalInstruction(*exponentWidth, false, APInt(*exponentWidth, 0));
-        if (failed(emitProgramExpression(nested[1])))
-          return failure();
-        instruction(TALOS_RT_RANDOM_SELECT_V1, *exponentWidth);
-        instruction(TALOS_RT_RANDOM_POWER_V1, *width, signedBase);
-        instruction(TALOS_RT_RANDOM_SELECT_V1, *width);
-        return success();
-      }
-      if (nested.size() != 2 || failed(emitProgramExpression(nested[0])) ||
-          failed(emitProgramExpression(nested[1])))
-        return failure();
-      uint8_t opcode = 0;
-      bool signedOperation = UnitLowering::isSignedNode(nested.front());
-      switch (binary.getOperatorKind()) {
-      case Binary::Add:
-        opcode = TALOS_RT_RANDOM_ADD_V1;
-        break;
-      case Binary::Subtract:
-        opcode = TALOS_RT_RANDOM_SUB_V1;
-        break;
-      case Binary::Multiply:
-        opcode = TALOS_RT_RANDOM_MUL_V1;
-        break;
-      case Binary::BinaryAnd:
-        opcode = TALOS_RT_RANDOM_BIT_AND_V1;
-        break;
-      case Binary::BinaryOr:
-        opcode = TALOS_RT_RANDOM_BIT_OR_V1;
-        break;
-      case Binary::BinaryXor:
-        opcode = TALOS_RT_RANDOM_BIT_XOR_V1;
-        break;
-      case Binary::BinaryXnor:
-        opcode = TALOS_RT_RANDOM_BIT_XNOR_V1;
-        break;
-      case Binary::Equality:
-      case Binary::CaseEquality:
-      case Binary::WildcardEquality:
-        opcode = TALOS_RT_RANDOM_EQ_V1;
-        break;
-      case Binary::Inequality:
-      case Binary::CaseInequality:
-      case Binary::WildcardInequality:
-        opcode = TALOS_RT_RANDOM_NE_V1;
-        break;
-      case Binary::GreaterThanEqual:
-        opcode = TALOS_RT_RANDOM_GE_V1;
-        break;
-      case Binary::GreaterThan:
-        opcode = TALOS_RT_RANDOM_GT_V1;
-        break;
-      case Binary::LessThanEqual:
-        opcode = TALOS_RT_RANDOM_LE_V1;
-        break;
-      case Binary::LessThan:
-        opcode = TALOS_RT_RANDOM_LT_V1;
-        break;
-      case Binary::LogicalAnd:
-        opcode = TALOS_RT_RANDOM_LOGICAL_AND_V1;
-        break;
-      case Binary::LogicalOr:
-        opcode = TALOS_RT_RANDOM_LOGICAL_OR_V1;
-        break;
-      case Binary::LogicalImplication:
-        opcode = TALOS_RT_RANDOM_LOGICAL_IMPLIES_V1;
-        break;
-      case Binary::LogicalEquivalence:
-        opcode = TALOS_RT_RANDOM_LOGICAL_EQUIV_V1;
-        break;
-      case Binary::LogicalShiftLeft:
-      case Binary::ArithmeticShiftLeft:
-        opcode = TALOS_RT_RANDOM_SHIFT_LEFT_V1;
-        break;
-      case Binary::LogicalShiftRight:
-        opcode = TALOS_RT_RANDOM_SHIFT_RIGHT_V1;
-        break;
-      case Binary::ArithmeticShiftRight:
-        opcode = UnitLowering::isSignedNode(nested[0])
-                     ? TALOS_RT_RANDOM_SHIFT_RIGHT_ARITH_V1
-                     : TALOS_RT_RANDOM_SHIFT_RIGHT_V1;
-        break;
-      case Binary::Power:
-        opcode = TALOS_RT_RANDOM_POWER_V1;
-        break;
-      default:
-        emitError(getSemanticLocation(expression))
-            << "operator is not encoded by the runtime random solver";
-        return failure();
-      }
-      instruction(opcode, *width, signedOperation);
-      return success();
-    }
-    if (isa<semantic::SVConcatenationExpressionOp>(expression)) {
-      if (nested.empty()) {
-        emitError(getSemanticLocation(expression))
-            << "runtime random concatenation cannot be empty";
-        return failure();
-      }
-      SmallVector<unsigned> inputWidths;
-      uint64_t combinedWidth = 0;
-      for (Operation *input : nested) {
-        FailureOr<unsigned> inputWidth = expressionWidth(input);
-        if (failed(inputWidth) ||
-            combinedWidth > std::numeric_limits<unsigned>::max() - *inputWidth)
-          return failure();
-        combinedWidth += *inputWidth;
-        inputWidths.push_back(*inputWidth);
-      }
-      if (combinedWidth != *width) {
-        emitError(getSemanticLocation(expression))
-            << "runtime random concatenation width is inconsistent";
-        return failure();
-      }
-      if (failed(emitProgramExpression(nested.front())))
-        return failure();
-      unsigned materializedWidth = inputWidths.front();
-      for (auto [input, inputWidth] :
-           llvm::zip_equal(ArrayRef(nested).drop_front(),
-                           ArrayRef(inputWidths).drop_front())) {
-        materializedWidth += inputWidth;
-        instruction(TALOS_RT_RANDOM_CAST_V1, materializedWidth,
-                    /*isSigned=*/false);
-        literalInstruction(materializedWidth, /*isSigned=*/false,
-                           APInt(materializedWidth, inputWidth));
-        instruction(TALOS_RT_RANDOM_SHIFT_LEFT_V1, materializedWidth,
-                    /*isSigned=*/false);
-        if (failed(emitProgramExpression(input)))
-          return failure();
-        instruction(TALOS_RT_RANDOM_BIT_OR_V1, materializedWidth,
-                    /*isSigned=*/false);
-      }
-      if (nested.size() == 1)
-        instruction(TALOS_RT_RANDOM_CAST_V1, *width,
-                    /*isSigned=*/false);
-      return success();
-    }
-    if (isa<semantic::SVReplicationExpressionOp>(expression)) {
-      if (nested.size() != 2) {
-        emitError(getSemanticLocation(expression))
-            << "runtime random replication has malformed operands";
-        return failure();
-      }
-      FailureOr<unsigned> countWidth = expressionWidth(nested[0]);
-      FailureOr<unsigned> inputWidth = expressionWidth(nested[1]);
-      std::optional<StringRef> spelling = getConstantSpelling(nested[0]);
-      FailureOr<ParsedConstant> count =
-          succeeded(countWidth) && spelling
-              ? parseSVInteger(*spelling, *countWidth,
-                               getSemanticLocation(nested[0]))
-              : FailureOr<ParsedConstant>(failure());
-      if (failed(count) || !count->unknown.isZero() || count->value.isZero() ||
-          count->value.isNegative() || failed(inputWidth)) {
-        emitError(getSemanticLocation(expression))
-            << "runtime random replication requires a known positive count";
-        return failure();
-      }
-      uint64_t repetitions = count->value.getZExtValue();
-      if (repetitions > std::numeric_limits<unsigned>::max() / *inputWidth ||
-          repetitions * *inputWidth != *width) {
-        emitError(getSemanticLocation(expression))
-            << "runtime random replication width is inconsistent";
-        return failure();
-      }
-      if (failed(emitProgramExpression(nested[1])))
-        return failure();
-      APInt multiplier = APInt::getZero(*width);
-      for (uint64_t index = 0; index != repetitions; ++index)
-        multiplier.setBit(static_cast<unsigned>(index * *inputWidth));
-      literalInstruction(*width, /*isSigned=*/false, multiplier);
-      instruction(TALOS_RT_RANDOM_MUL_V1, *width, /*isSigned=*/false);
-      return success();
-    }
-    if (auto conditional =
-            dyn_cast<semantic::SVConditionalExpressionOp>(expression)) {
-      ArrayRef<int64_t> patternFlags = conditional.getConditionPatternFlags();
-      uint64_t conditionCount = conditional.getConditionCount();
-      if (conditionCount == 0 || patternFlags.size() != conditionCount ||
-          llvm::any_of(patternFlags, [](int64_t flag) { return flag != 0; }) ||
-          nested.size() != conditionCount + 2) {
-        emitError(getSemanticLocation(expression))
-            << "runtime random conditional requires one or more "
-               "non-pattern conditions";
-        return failure();
-      }
-      if (failed(emitProgramExpression(nested.front())))
-        return failure();
-      for (Operation *condition :
-           ArrayRef(nested).slice(1, conditionCount - 1)) {
-        if (failed(emitProgramExpression(condition)))
-          return failure();
-        instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
-      }
-      if (failed(emitProgramExpression(nested[conditionCount])) ||
-          failed(emitProgramExpression(nested[conditionCount + 1])))
-        return failure();
-      instruction(TALOS_RT_RANDOM_SELECT_V1, *width,
-                  UnitLowering::isSignedNode(expression));
-      return success();
-    }
-    if (isa<semantic::SVInsideExpressionOp>(expression)) {
-      if (nested.empty())
-        return failure();
-      if (nested.size() == 1) {
-        emitLiteral(false);
-        return success();
-      }
-      bool first = true;
-      for (Operation *item : ArrayRef(nested).drop_front()) {
-        if (auto range = dyn_cast<semantic::SVValueRangeExpressionOp>(item)) {
-          SmallVector<Operation *> endpoints = getChildren(range);
-          if (range.getRangeKind() != semantic::SVValueRangeKind::Simple ||
-              endpoints.size() != 2)
-            return failure();
-          bool unboundedLow = isUnboundedEndpoint(endpoints[0]);
-          bool unboundedHigh = isUnboundedEndpoint(endpoints[1]);
-          if (unboundedLow && unboundedHigh)
-            return failure();
-          if (!unboundedLow) {
-            if (failed(emitProgramExpression(nested.front())) ||
-                failed(emitProgramExpression(endpoints[0])))
-              return failure();
-            instruction(TALOS_RT_RANDOM_GE_V1, 1,
-                        UnitLowering::isSignedNode(nested.front()));
-          }
-          if (!unboundedHigh) {
-            if (failed(emitProgramExpression(nested.front())) ||
-                failed(emitProgramExpression(endpoints[1])))
-              return failure();
-            instruction(TALOS_RT_RANDOM_LE_V1, 1,
-                        UnitLowering::isSignedNode(nested.front()));
-          }
-          if (!unboundedLow && !unboundedHigh)
-            instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
-        } else {
-          auto itemType = getNormalizedSemanticType(item);
-          if (failed(itemType))
-            return failure();
-          Type element =
-              TypeSwitch<Type, Type>(*itemType)
-                  .Case<sim::DynamicArrayType, sim::QueueType>(
-                      [](auto sequence) { return sequence.getElementType(); })
-                  .Default(Type{});
-          if (element) {
-            // This sequence supplies state to a direct scalar membership
-            // test (11.4.13, lrm-2023.txt:18602–18625).
-            Operation *target = nested.front();
-            while (isa<semantic::SVConversionExpressionOp>(target)) {
-              auto operands = getChildren(target);
-              if (operands.size() != 1)
-                break;
-              target = operands.front();
-            }
-            auto variable = sim::get<sim::metadata::RandomVariable>(target);
-            std::optional<unsigned> elementWidth = sim::getPackedWidth(element);
-            auto comparisonType = getNormalizedSemanticType(nested.front());
-            std::optional<unsigned> comparisonWidth =
-                succeeded(comparisonType) ? sim::getPackedWidth(*comparisonType)
-                                          : std::nullopt;
-            if (dependsOnCandidate(item) || !variable || !elementWidth ||
-                variable.getValue().getActiveBits() > 32 ||
-                variable.getValue().getZExtValue() >= planned.size() ||
-                comparisonWidth !=
-                    planned[variable.getValue().getZExtValue()].width) {
-              emitError(getSemanticLocation(item))
-                  << "state sequence membership requires a direct integral "
-                     "random variable and integral sequence elements";
-              return failure();
-            }
-            auto sequence = unit.lowerExpression(item);
-            if (failed(sequence))
-              return failure();
-            uint32_t capture = programCaptures.size();
-            programCaptures.push_back(*sequence);
-            auto index = variable.getValue().getZExtValue();
-            auto sourceType = item->getAttrOfType<TypeAttr>("semantic_type");
-            Type semanticElement =
-                sourceType
-                    ? TypeSwitch<Type, Type>(sourceType.getValue())
-                          .Case<semantic::DynArrayType, semantic::QueueType>(
-                              [](auto sequence) {
-                                return sequence.getElementType();
-                              })
-                          .Default(Type{})
-                    : Type{};
-            instruction(TALOS_RT_RANDOM_PUSH_VARIABLE_V1, planned[index].width,
-                        false, propertyOffsets[index]);
-            instruction(TALOS_RT_RANDOM_INSIDE_SEQUENCE_V2, 1, false, capture,
-                        *elementWidth);
-            if (isa<sim::LogicType>(sim::getPackedScalarType(element)))
-              programInstructions.back().flags |=
-                  TALOS_RT_RANDOM_SEQUENCE_FOUR_STATE;
-            if (UnitLowering::isSignedNode(nested.front()) && semanticElement &&
-                isSignedSemanticType(semanticElement))
-              programInstructions.back().flags |=
-                  TALOS_RT_RANDOM_SEQUENCE_SIGN_EXTEND;
-            hasSequenceQueries = true;
-          } else {
-            if (failed(emitProgramExpression(nested.front())) ||
-                failed(emitProgramExpression(item)))
-              return failure();
-            instruction(TALOS_RT_RANDOM_EQ_V1, 1,
-                        UnitLowering::isSignedNode(nested.front()));
-          }
-        }
-        if (!first)
-          instruction(TALOS_RT_RANDOM_LOGICAL_OR_V1, 1);
-        first = false;
-      }
-      return success();
-    }
-    emitError(getSemanticLocation(expression))
-        << "candidate-dependent expression is not encoded by the runtime "
-           "random solver: "
-        << expression->getName();
-    return failure();
-  };
-
-  std::function<LogicalResult(Operation *, Operation *)> emitProgramConstraint;
-  emitProgramConstraint = [&](Operation *constraint,
-                              Operation *softTarget) -> LogicalResult {
-    if (arithmeticFailure)
-      return failure();
-    SmallVector<Operation *> nested = getChildren(constraint);
-    if (isa<semantic::SVConstraintListOp>(constraint)) {
-      if (nested.empty()) {
-        emitLiteral(true);
-        return success();
-      }
-      if (failed(emitProgramConstraint(nested.front(), softTarget)))
-        return failure();
-      for (Operation *item : ArrayRef(nested).drop_front()) {
-        if (failed(emitProgramConstraint(item, softTarget)))
-          return failure();
-        instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
-      }
-      return success();
-    }
-    if (isa<semantic::SVSolveBeforeConstraintOp,
-            semantic::SVDisableSoftConstraintOp>(constraint)) {
-      emitLiteral(true);
-      return success();
-    }
-    if (auto expression =
-            dyn_cast<semantic::SVExpressionConstraintOp>(constraint)) {
-      bool selected = softTarget ? softTarget == constraint
-                                 : !expression.getIsSoft() &&
-                                       (!priorityHardTarget ||
-                                        priorityHardTarget == constraint);
-      if (nested.size() != 1)
-        return failure();
-      Operation *valid = arithmeticValidity(nested.front());
-      bool safetyOnly =
-          !softTarget && expression.getIsSoft() && valid &&
-          (!priorityHardTarget || priorityHardTarget == constraint);
-      if (!selected && !safetyOnly) {
-        emitLiteral(true);
-        return success();
-      }
-      if (safetyOnly)
-        return emitProgramExpression(valid);
-      auto equality = dyn_cast<semantic::SVBinaryExpressionOp>(nested.front());
-      if (equality &&
-          equality.getOperatorKind() == semantic::SVBinaryOperator::Equality &&
-          arithmetic->needed(equality)) {
-        // A true equality requires equal canonical value bits and a known
-        // result. Keep its direct definition visible to compiler Z3; encoding
-        // the three-valued comparison as one masked Boolean hides that shape.
-        auto operands = getChildren(equality);
-        if (operands.size() != 2)
-          return failure();
-        auto left = arithmetic->get(operands[0]);
-        auto right = arithmetic->get(operands[1]);
-        if (failed(left) || failed(right) ||
-            failed(emitProgramExpression(left->value)) ||
-            failed(emitProgramExpression(right->value)))
-          return failure();
-        instruction(TALOS_RT_RANDOM_EQ_V1, 1,
-                    UnitLowering::isSignedNode(operands[0]));
-      } else if (failed(emitProgramExpression(nested.front())))
-        return failure();
-      if (valid) {
-        if (failed(emitProgramExpression(valid)))
-          return failure();
-        instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
-      }
-      return success();
-    }
-    if (isa<semantic::SVImplicationConstraintOp>(constraint)) {
-      if (nested.size() != 2 || failed(emitProgramExpression(nested[0])) ||
-          failed(emitProgramConstraint(nested[1], softTarget)))
-        return failure();
-      instruction(TALOS_RT_RANDOM_LOGICAL_IMPLIES_V1, 1);
-      if (!softTarget &&
-          (!priorityHardTarget || priorityHardTarget == constraint))
-        if (Operation *valid = arithmeticValidity(nested.front())) {
-          if (failed(emitProgramExpression(valid)))
-            return failure();
-          instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
-        }
-      return success();
-    }
-    if (auto conditional =
-            dyn_cast<semantic::SVConditionalConstraintOp>(constraint)) {
-      if (nested.size() != (conditional.getHasElse() ? 3u : 2u) ||
-          failed(emitProgramExpression(nested[0])) ||
-          failed(emitProgramConstraint(nested[1], softTarget)))
-        return failure();
-      if (conditional.getHasElse()) {
-        if (failed(emitProgramConstraint(nested[2], softTarget)))
-          return failure();
-      } else {
-        emitLiteral(true);
-      }
-      instruction(TALOS_RT_RANDOM_SELECT_V1, 1);
-      if (!softTarget &&
-          (!priorityHardTarget || priorityHardTarget == constraint))
-        if (Operation *valid = arithmeticValidity(nested.front())) {
-          if (failed(emitProgramExpression(valid)))
-            return failure();
-          instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
-        }
-      return success();
-    }
-    if (isa<semantic::SVUniquenessConstraintOp>(constraint)) {
-      if (softTarget ||
-          (priorityHardTarget && priorityHardTarget != constraint)) {
-        emitLiteral(true);
-        return success();
-      }
-      bool first = true;
-      for (size_t left = 0; left != nested.size(); ++left)
-        for (size_t right = left + 1; right != nested.size(); ++right) {
-          if (failed(emitProgramExpression(nested[left])) ||
-              failed(emitProgramExpression(nested[right])))
-            return failure();
-          instruction(TALOS_RT_RANDOM_NE_V1, 1,
-                      UnitLowering::isSignedNode(nested[left]));
-          if (!first)
-            instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
-          first = false;
-        }
-      if (first)
-        emitLiteral(true);
-      for (Operation *operand : nested)
-        if (Operation *valid = arithmeticValidity(operand)) {
-          if (failed(emitProgramExpression(valid)))
-            return failure();
-          instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
-        }
-      return success();
-    }
-    if (isa<semantic::SVForeachConstraintOp>(constraint)) {
-      // Runtime-sized foreach predicates are evaluated by the generated
-      // candidate checker below.  The scalar residual program deliberately
-      // contributes the identity here; its fixed capture ABI cannot encode a
-      // runtime-varying number of array elements.
-      emitLiteral(true);
-      return success();
-    }
-    emitError(getSemanticLocation(constraint))
-        << "constraint is not encoded by the runtime random solver: "
-        << constraint->getName();
-    return failure();
-  };
 
   // Encode and analyze the fallback program before synthesizing the tier-0
   // CFG. Candidate-independent captures are materialized once in the dispatch
@@ -7243,1655 +10608,13 @@ FailureOr<Value> RandomizeLowering::run() {
   assignSoftPriorities(/*inlineConstraints=*/false);
   assignSoftPriorities(/*inlineConstraints=*/true);
 
-  std::function<APInt(Operation *)> sourceReferences = [&](Operation *source) {
-    if (auto found = referenceInventories.find(source);
-        found != referenceInventories.end())
-      return found->second;
-    APInt inputs = APInt::getZero(assignmentWidth);
-    bool descend = true;
-    if (auto mask = sim::get<sim::metadata::RandomGuardInputs>(source))
-      inputs = mask.getValue().zextOrTrunc(assignmentWidth);
-    else if (sim::has<sim::metadata::RandomFunctionState>(source))
-      descend = false;
-    else {
-      if (auto offset =
-              sim::get<sim::metadata::RandomVariableBitOffset>(source)) {
-        auto type = getNormalizedSemanticType(source);
-        auto width =
-            succeeded(type) ? getRandomPropertyWidth(*type) : std::nullopt;
-        if (width) {
-          inputs |= APInt::getLowBitsSet(assignmentWidth, *width)
-                        .shl(offset.getValue().getZExtValue());
-          descend = false;
-        }
-      }
-      if (descend)
-        if (auto variable = sim::get<sim::metadata::RandomVariable>(source)) {
-          uint64_t index = variable.getValue().getZExtValue();
-          if (index < planned.size()) {
-            inputs |=
-                APInt::getLowBitsSet(assignmentWidth, planned[index].width)
-                    .shl(propertyOffsets[index]);
-            descend = false;
-          }
-        }
-    }
-    if (descend)
-      for (Region &region : source->getRegions())
-        for (Block &block : region)
-          for (Operation &child : block)
-            inputs |= sourceReferences(&child);
-    referenceInventories[source] = inputs;
-    return inputs;
-  };
-  std::function<APInt(Operation *)> sourceFunctionArguments =
-      [&](Operation *source) {
-        if (auto found = argumentInventories.find(source);
-            found != argumentInventories.end())
-          return found->second;
-        APInt inputs = APInt::getZero(assignmentWidth);
-        if (auto mask = sim::get<sim::metadata::RandomGuardInputs>(source))
-          inputs = mask.getValue().zextOrTrunc(assignmentWidth);
-        else if (!sim::has<sim::metadata::RandomFunctionState>(source))
-          for (Region &region : source->getRegions())
-            for (Block &block : region)
-              for (Operation &child : block)
-                inputs |= sourceFunctionArguments(&child);
-        argumentInventories[source] = inputs;
-        return inputs;
-      };
-  auto priorityInputs = [&](Operation *source) {
-    if (auto inputs = sim::get<sim::metadata::RandomPriorityInputs>(source))
-      return inputs.getValue().zextOrTrunc(assignmentWidth);
-    return sourceReferences(source);
-  };
-  auto priorityArguments = [&](Operation *source) {
-    if (auto inputs = sim::get<sim::metadata::RandomPriorityArguments>(source))
-      return inputs.getValue().zextOrTrunc(assignmentWidth);
-    return APInt::getZero(assignmentWidth);
-  };
-
-  // IEEE 1800-2023 18.5.12 evaluates guards before forming the relation.
-  // An active rand reference is RANDOM even when a proposed value happens to
-  // make its predicate true. Only state TRUE/FALSE can absorb an ERROR.
-  auto guardConstant = [&](bool value) -> Value {
-    return arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                     builder.getBoolAttr(value));
-  };
-  auto guardNot = [&](Value value) -> Value {
-    if (matchPattern(value, m_One()))
-      return guardConstant(false);
-    if (matchPattern(value, m_Zero()))
-      return guardConstant(true);
-    return arith::XOrIOp::create(builder, location, value, guardConstant(true));
-  };
-  auto guardAnd = [&](Value lhs, Value rhs) -> Value {
-    if (matchPattern(lhs, m_Zero()) || matchPattern(rhs, m_Zero()))
-      return guardConstant(false);
-    if (matchPattern(lhs, m_One()))
-      return rhs;
-    if (matchPattern(rhs, m_One()))
-      return lhs;
-    return arith::AndIOp::create(builder, location, lhs, rhs);
-  };
-  auto guardOr = [&](Value lhs, Value rhs) -> Value {
-    if (matchPattern(lhs, m_One()) || matchPattern(rhs, m_One()))
-      return guardConstant(true);
-    if (matchPattern(lhs, m_Zero()))
-      return rhs;
-    if (matchPattern(rhs, m_Zero()))
-      return lhs;
-    return arith::OrIOp::create(builder, location, lhs, rhs);
-  };
-  auto unionGuardInputs = [&](Value lhs, Value rhs) -> Value {
-    if (matchPattern(lhs, m_Zero()))
-      return rhs;
-    if (matchPattern(rhs, m_Zero()))
-      return lhs;
-    APInt left, right;
-    if (matchPattern(lhs, m_ConstantInt(&left)) &&
-        matchPattern(rhs, m_ConstantInt(&right)))
-      return constantAssignment(left | right);
-    return arith::OrIOp::create(builder, location, lhs, rhs);
-  };
-  auto selectGuardInputs = [&](Value condition, Value inputs) -> Value {
-    if (matchPattern(inputs, m_Zero()))
-      return inputs;
-    if (matchPattern(condition, m_One()))
-      return inputs;
-    if (matchPattern(condition, m_Zero()))
-      return constantAssignment64(0);
-    return arith::SelectOp::create(builder, location, condition, inputs,
-                                   constantAssignment64(0));
-  };
-  auto stateGuard = [&](const SafeConstraintValue &value,
-                        bool positive) -> FailureOr<Value> {
-    FailureOr<Value> predicate = unit.truthValue(value.value, location);
-    if (failed(predicate))
-      return failure();
-    return guardAnd(guardAnd(value.valid, guardNot(value.random)),
-                    positive ? *predicate : guardNot(*predicate));
-  };
   guardPrefixes = SmallVector<GuardPrefix>(1);
-  std::function<FailureOr<size_t>(Operation *)> guardEntryPrefix;
-  std::function<FailureOr<size_t>(Operation *)> guardChildPrefix;
-  guardChildPrefix = [&](Operation *source) -> FailureOr<size_t> {
-    if (auto found = guardChildPrefixes.find(source);
-        found != guardChildPrefixes.end())
-      return found->second;
-    auto entry = guardEntryPrefix(source);
-    if (failed(entry))
-      return failure();
-    size_t prefix = *entry;
-    if (auto block = sim::get<sim::metadata::RandomConstraintBlock>(source)) {
-      if (block.getValue().isNegative() || block.getValue().getActiveBits() > 6)
-        return failure();
-      guardPrefixes.push_back({prefix, source, nullptr, true, false,
-                               uint32_t(block.getValue().getZExtValue())});
-      prefix = guardPrefixes.size() - 1;
-    }
-    guardChildPrefixes[source] = prefix;
-    return prefix;
-  };
-  guardEntryPrefix = [&](Operation *source) -> FailureOr<size_t> {
-    if (source == op.getOperation() || !source->getParentOp())
-      return size_t{0};
-    if (auto found = guardEntryPrefixes.find(source);
-        found != guardEntryPrefixes.end())
-      return found->second;
-    Operation *parent = source->getParentOp();
-    auto inherited = guardChildPrefix(parent);
-    if (failed(inherited))
-      return failure();
-    size_t prefix = *inherited;
-    bool implication = isa<semantic::SVImplicationConstraintOp>(parent);
-    auto conditional = dyn_cast<semantic::SVConditionalExpressionOp>(parent);
-    bool expressionBranch =
-        conditional && conditional.getConditionCount() == 1 &&
-        conditional.getConditionPatternFlags().size() == 1 &&
-        conditional.getConditionPatternFlags().front() == 0;
-    if (implication || isa<semantic::SVConditionalConstraintOp>(parent) ||
-        expressionBranch) {
-      auto parts = getChildren(parent);
-      if (!parts.empty() && source != parts.front()) {
-        if (parts.size() < 2)
-          return failure();
-        guardPrefixes.push_back({prefix,
-                                 parent,
-                                 parts.front(),
-                                 implication || source == parts[1],
-                                 expressionBranch,
-                                 {}});
-        prefix = guardPrefixes.size() - 1;
-      }
-    }
-    guardEntryPrefixes[source] = prefix;
-    return prefix;
-  };
-  std::function<FailureOr<Value>(size_t)> nativeGuardPrefixValue;
-  nativeGuardPrefixValue = [&](size_t index) -> FailureOr<Value> {
-    if (!index)
-      return guardConstant(true);
-    if (auto found = nativeGuardValues.find(index);
-        found != nativeGuardValues.end())
-      return found->second;
-    // Evaluating a predicate can discover more prefixes. Keep this record by
-    // value so growing the persistent inventory cannot invalidate it.
-    GuardPrefix prefix = guardPrefixes[index];
-    auto previous = nativeGuardPrefixValue(prefix.previous);
-    if (failed(previous))
-      return failure();
-    Value enabled = *previous;
-    if (prefix.predicate) {
-      auto guard = safeConstraintValue(prefix.predicate);
-      if (failed(guard))
-        return failure();
-      auto eliminated = stateGuard(*guard, !prefix.positive);
-      if (failed(eliminated))
-        return failure();
-      enabled =
-          guardAnd(enabled, guardAnd(prefix.expressionBranch ? guard->errors
-                                                             : guard->valid,
-                                     guardNot(*eliminated)));
-    } else if (prefix.owner != op.getOperation()) {
-      Value disabled =
-          arith::AndIOp::create(builder, location, relevantConstraintMode,
-                                constant64(uint64_t{1} << *prefix.block));
-      enabled =
-          guardAnd(enabled, arith::CmpIOp::create(builder, location,
-                                                  arith::CmpIPredicate::eq,
-                                                  disabled, constant64(0)));
-    }
-    if (freezeSafeStateValues) {
-      nativeGuardValues[index] = enabled;
-      emittedNativeGuardPrefixes.push_back(index);
-    }
-    return enabled;
-  };
-  auto nativeGuardValue = [&](Operation *source) -> FailureOr<Value> {
-    auto prefix = guardEntryPrefix(source);
-    return failed(prefix) ? FailureOr<Value>(failure())
-                          : nativeGuardPrefixValue(*prefix);
-  };
   for (Value object = receiver; object;) {
     nonNullReceivers.insert(object);
     auto cast = object.getDefiningOp<sim::SimClassCastOp>();
     object = cast ? cast.getObject() : Value{};
   }
-  auto selectedStorage = [&](Operation *source) {
-    if (!isa<semantic::SVElementSelectExpressionOp,
-             semantic::SVMemberAccessExpressionOp,
-             semantic::SVRangeSelectExpressionOp>(source) ||
-        !dependsOnCandidate(source))
-      return false;
-    auto type = getNormalizedSemanticType(source);
-    if (failed(type) || !getRandomPropertyWidth(*type))
-      return false;
-    for (Operation *path = source;;) {
-      if (sim::has<sim::metadata::RandomVariable>(path) ||
-          sim::has<sim::metadata::RandomVariableBitOffset>(path))
-        return true;
-      auto parts = getChildren(path);
-      if (!isa<semantic::SVElementSelectExpressionOp,
-               semantic::SVMemberAccessExpressionOp,
-               semantic::SVRangeSelectExpressionOp>(path) ||
-          parts.empty())
-        return false;
-      path = parts.front();
-    }
-  };
   remainingStorageMaskOperations = uint64_t{1} << 20;
-  auto selectedStorageInputs = [&](Operation *source) -> FailureOr<Value> {
-    SmallVector<Operation *> paths;
-    Operation *root = source;
-    while (!sim::has<sim::metadata::RandomVariable>(root) &&
-           !sim::has<sim::metadata::RandomVariableBitOffset>(root)) {
-      paths.push_back(root);
-      root = getChildren(root).front();
-    }
-    auto widthOf = [&](Operation *node) -> std::optional<unsigned> {
-      auto type = getNormalizedSemanticType(node);
-      return succeeded(type) ? getRandomPropertyWidth(*type) : std::nullopt;
-    };
-    auto rootWidth = widthOf(root), resultWidth = widthOf(source);
-    if (!rootWidth || !*rootWidth || !resultWidth || !*resultWidth)
-      return failure();
-    uint64_t rootOffset = 0;
-    if (auto offset = sim::get<sim::metadata::RandomVariableBitOffset>(root)) {
-      if (offset.getValue().isNegative() ||
-          offset.getValue().getActiveBits() > 32)
-        return failure();
-      rootOffset = offset.getValue().getZExtValue();
-    } else {
-      auto variable = sim::get<sim::metadata::RandomVariable>(root).getValue();
-      if (variable.isNegative() || variable.getActiveBits() > 32 ||
-          variable.getZExtValue() >= propertyOffsets.size())
-        return failure();
-      rootOffset = propertyOffsets[variable.getZExtValue()];
-    }
-    if (rootOffset > totalWidth || *rootWidth > totalWidth - rootOffset)
-      return failure();
-    struct SelectionStep {
-      SmallVector<std::pair<uint64_t, Value>> choices;
-    };
-    SmallVector<SelectionStep> steps;
-    for (Operation *path : llvm::reverse(paths)) {
-      auto parts = getChildren(path);
-      auto parentWidth = widthOf(parts.front()), childWidth = widthOf(path);
-      if (!parentWidth || !*parentWidth || !childWidth || !*childWidth)
-        return failure();
-      SelectionStep step;
-      auto window = getRandomSelectionWindow(path);
-      if (sim::has<sim::metadata::RandomEvaluationError>(path) ||
-          (window && window->first > window->last)) {
-        steps.push_back(std::move(step));
-        continue;
-      }
-      if (*childWidth > *parentWidth)
-        return failure();
-      bool dynamicWindow = window && !getConstantSpelling(parts[1]);
-      if (!isa<semantic::SVElementSelectExpressionOp>(path) && !dynamicWindow) {
-        // Treat the immediate parent as a standalone variable to resolve a
-        // member or constant range's relative offset without cloning data.
-        uint64_t width = *parentWidth;
-        auto relative = getRandomConstraintPath(
-            path, {width}, [&](Operation *node) -> std::optional<unsigned> {
-              return node == parts.front() ? std::optional<unsigned>(0)
-                                           : std::nullopt;
-            });
-        if (failed(relative) || !*relative)
-          return failure();
-        if (sim::has<sim::metadata::RandomEvaluationError>(path)) {
-          steps.push_back(std::move(step));
-          continue;
-        }
-        if (!(**relative).precise || (**relative).width != *childWidth) {
-          emitError(getSemanticLocation(path))
-              << "constraint function selection mask requires a constant "
-                 "range or a state-selected element";
-          return failure();
-        }
-        step.choices.push_back({(**relative).offset, guardConstant(true)});
-      } else {
-        if (!window || window->width != *childWidth)
-          return failure();
-        if (dependsOnCandidate(parts[1])) {
-          emitError(getSemanticLocation(parts[1]))
-              << "constraint function selected paths require state index "
-                 "expressions";
-          return failure();
-        }
-        auto index = safeConstraintValue(parts[1]);
-        auto address = succeeded(index)
-                           ? unit.toArrayIndex(
-                                 index->value,
-                                 UnitLowering::isSignedNode(parts[1]), location)
-                           : FailureOr<Value>(failure());
-        if (failed(address))
-          return failure();
-        if (auto logic = dyn_cast<sim::LogicType>((*address).getType()))
-          address = sim::SimLogicToBitsOp::create(
-                        builder, location,
-                        builder.getIntegerType(logic.getWidth()), *address)
-                        .getResult();
-        auto type = cast<IntegerType>((*address).getType());
-        Value known = guardAnd(index->valid, index->errors);
-        int64_t first = window->first, last = window->last;
-        for (int64_t selected = first; first <= last; ++selected) {
-          if (!remainingStorageMaskOperations) {
-            emitError(getSemanticLocation(path))
-                << "constraint function selection mask exceeds its "
-                   "expansion budget";
-            return failure();
-          }
-          --remainingStorageMaskOperations;
-          auto offset = window->offset(selected);
-          if (!offset || *offset > *parentWidth - *childWidth)
-            return failure();
-          Value expected = arith::ConstantOp::create(
-              builder, location, type,
-              builder.getIntegerAttr(
-                  type, APInt(type.getWidth(), uint64_t(selected), true)));
-          Value equal = arith::CmpIOp::create(
-              builder, location, arith::CmpIPredicate::eq, *address, expected);
-          step.choices.push_back({*offset, guardAnd(known, equal)});
-          if (selected == last)
-            break;
-        }
-      }
-      steps.push_back(std::move(step));
-    }
-    // Each leaf is a constant contiguous region. Select those masks rather
-    // than shifting by an unchecked runtime address or decoding actual data.
-    std::function<FailureOr<Value>(unsigned, uint64_t)> build =
-        [&](unsigned depth, uint64_t offset) -> FailureOr<Value> {
-      if (!remainingStorageMaskOperations) {
-        emitError(getSemanticLocation(source))
-            << "constraint function selection mask exceeds its expansion "
-               "budget";
-        return failure();
-      }
-      --remainingStorageMaskOperations;
-      if (depth == steps.size()) {
-        if (offset > totalWidth || *resultWidth > totalWidth - offset)
-          return failure();
-        return constantAssignment(
-            APInt::getBitsSet(assignmentWidth, offset, offset + *resultWidth));
-      }
-      Value mask = constantAssignment64(0);
-      for (auto [relative, enabled] : steps[depth].choices) {
-        auto child = build(depth + 1, offset + relative);
-        if (failed(child))
-          return failure();
-        mask = unionGuardInputs(mask, selectGuardInputs(enabled, *child));
-      }
-      return mask;
-    };
-    return build(0, rootOffset);
-  };
-  std::function<FailureOr<Value>(Operation *)> liveArgumentInputs;
-  liveArgumentInputs = [&](Operation *source) -> FailureOr<Value> {
-    if (auto found = argumentInputMasks.find(source);
-        found != argumentInputMasks.end())
-      return found->second;
-    Value mask = constantAssignment64(0);
-    if (sim::has<sim::metadata::RandomFunctionState>(source)) {
-      argumentInputMasks[source] = mask;
-      return mask;
-    }
-    auto parts = getChildren(source);
-    if (auto conditional =
-            dyn_cast<semantic::SVConditionalExpressionOp>(source);
-        conditional && conditional.getConditionCount() == 1 &&
-        conditional.getConditionPatternFlags().size() == 1 &&
-        conditional.getConditionPatternFlags().front() == 0 &&
-        parts.size() == 3) {
-      auto condition = safeConstraintValue(parts.front());
-      auto yes = liveArgumentInputs(parts[1]);
-      auto no = liveArgumentInputs(parts[2]);
-      if (failed(condition) || failed(yes) || failed(no))
-        return failure();
-      auto falseGuard = stateGuard(*condition, false);
-      auto trueGuard = stateGuard(*condition, true);
-      if (failed(falseGuard) || failed(trueGuard))
-        return failure();
-      mask = unionGuardInputs(
-          condition->inputs,
-          unionGuardInputs(selectGuardInputs(guardNot(*falseGuard), *yes),
-                           selectGuardInputs(guardNot(*trueGuard), *no)));
-    } else if (sim::has<sim::metadata::RandomVariable>(source) ||
-               sim::has<sim::metadata::RandomVariableBitOffset>(source)) {
-      mask = constantAssignment(sourceReferences(source));
-    } else if (selectedStorage(source)) {
-      auto selected = selectedStorageInputs(source);
-      if (failed(selected))
-        return failure();
-      mask = *selected;
-    } else {
-      if (auto call = dyn_cast<semantic::SVCallExpressionOp>(source);
-          call && !call.getIsSystemCall()) {
-        if (call.getArgumentCount() > parts.size())
-          return failure();
-        parts.erase(parts.begin(), parts.end() - call.getArgumentCount());
-      }
-      for (Operation *part : parts) {
-        auto inputs = liveArgumentInputs(part);
-        if (failed(inputs))
-          return failure();
-        mask = unionGuardInputs(mask, *inputs);
-      }
-    }
-    argumentInputMasks[source] = mask;
-    return mask;
-  };
-  safeConstraintValue =
-      [&](Operation *expression) -> FailureOr<SafeConstraintValue> {
-    // Every recursive evaluation appends straight-line values and guarded
-    // reads followed by their merge blocks. Shared plane values therefore
-    // dominate later uses in this evaluation. Start a fresh bank for the next
-    // root: candidate bindings and enclosing control flow may have changed.
-    if (safeEvaluationDepth++ == 0) {
-      safeArithmeticValues.clear();
-      safeRawArithmeticValues.clear();
-    }
-    auto finishEvaluation = llvm::scope_exit([&] { --safeEvaluationDepth; });
-    bool graphNode = arithmetic->isNode(expression);
-    auto &graphValues = preserveArithmeticSource ? safeRawArithmeticValues
-                                                 : safeArithmeticValues;
-    if (graphNode)
-      if (auto found = graphValues.find(expression); found != graphValues.end())
-        return found->second;
-    bool candidate = dependsOnCandidate(expression);
-    // Plane construction retains immutable source expressions. Reuse their
-    // pre-solve captures by structural identity, including beneath a case or
-    // wildcard comparison that needs the original X/Z symbols. Keep those
-    // raw captures separate from normalized arithmetic values.
-    Operation *stateKey =
-        candidate ? nullptr : arithmetic->canonical(expression);
-    auto &stateValues =
-        preserveArithmeticSource ? safeRawStateValues : safeStateValues;
-    if (stateKey)
-      if (auto found = stateValues.find(stateKey); found != stateValues.end())
-        return found->second;
-    FailureOr<Type> resultType = getNormalizedSemanticType(expression);
-    if (failed(resultType))
-      return failure();
-    if (!candidate && isa<sim::DynamicArrayType, sim::QueueType>(*resultType)) {
-      auto value = unit.lowerExpression(expression);
-      if (failed(value))
-        return failure();
-      Value valid = guardConstant(true);
-      Value empty = constantAssignment64(0);
-      return SafeConstraintValue{*value, valid, guardConstant(false),
-                                 empty,  empty, valid};
-    }
-    if (nativeRemaining &&
-        sim::has<sim::metadata::RandomNativeFunction>(expression) &&
-        !evaluatingNativeCalls.contains(expression)) {
-      // Materialize the shared prefix before entering this call's private
-      // argument-ready branch. It then dominates sibling calls and stages.
-      if (failed(nativeGuardValue(expression)))
-        return failure();
-      // Argument addresses and data are evaluated only after their random
-      // inputs have been accepted. In particular, an old out-of-range index
-      // must not reject an argument stage that has not chosen that index yet.
-      auto argumentMask = liveArgumentInputs(expression);
-      if (failed(argumentMask))
-        return failure();
-      Value inputs = *argumentMask;
-      Value arguments = *argumentMask;
-      APInt constantArguments;
-      bool dynamicInputs =
-          !matchPattern(arguments, m_ConstantInt(&constantArguments)) ||
-          constantArguments.zextOrTrunc(assignmentWidth) !=
-              sourceFunctionArguments(expression);
-      Value unresolved =
-          arith::AndIOp::create(builder, location, nativeRemaining, arguments);
-      Value ready =
-          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                unresolved, constantAssignment64(0));
-      Block *evaluate = unit.addBlock();
-      Block *defer = unit.addBlock();
-      Block *merge = unit.addBlock();
-      Type mergeTypes[] = {*resultType, builder.getI1Type(),
-                           builder.getI1Type()};
-      for (Type type : mergeTypes)
-        merge->addArgument(type, location);
-      cf::CondBranchOp::create(builder, location, ready, evaluate, ValueRange{},
-                               defer, ValueRange{});
-      unit.setCurrent(defer);
-      Value dummy = createDefaultValue(builder, location, *resultType);
-      Value valid = guardConstant(true);
-      cf::BranchOp::create(builder, location, merge,
-                           ValueRange{dummy, valid, valid});
-      unit.setCurrent(evaluate);
-      FailureOr<SafeConstraintValue> evaluated = failure();
-      {
-        // Branch-local reads cannot escape through a shared expression bank.
-        // Only the merged function value below dominates subsequent captures.
-        auto savedState = std::move(safeStateValues);
-        auto savedRawState = std::move(safeRawStateValues);
-        auto savedArithmetic = std::move(safeArithmeticValues);
-        auto savedRawArithmetic = std::move(safeRawArithmeticValues);
-        auto savedInputMasks = std::move(argumentInputMasks);
-        size_t savedGuardPrefixes = emittedNativeGuardPrefixes.size();
-        evaluatingNativeCalls.insert(expression);
-        auto restore = llvm::scope_exit([&] {
-          safeStateValues = std::move(savedState);
-          safeRawStateValues = std::move(savedRawState);
-          safeArithmeticValues = std::move(savedArithmetic);
-          safeRawArithmeticValues = std::move(savedRawArithmetic);
-          argumentInputMasks = std::move(savedInputMasks);
-          // Existing prefixes dominate this branch. Prefixes first emitted
-          // inside it must not escape to a sibling call or a later root.
-          while (emittedNativeGuardPrefixes.size() > savedGuardPrefixes)
-            nativeGuardValues.erase(emittedNativeGuardPrefixes.pop_back_val());
-          evaluatingNativeCalls.erase(expression);
-        });
-        evaluated = safeConstraintValue(expression);
-      }
-      if (failed(evaluated))
-        return failure();
-      cf::BranchOp::create(
-          builder, location, merge,
-          ValueRange{evaluated->value, evaluated->valid, evaluated->errors});
-      unit.setCurrent(merge);
-      // Source function arguments establish ordering even if the body ignores
-      // their values. Preserve that inventory while the call is deferred;
-      // once ready, its result is a state value with ordinary symbols.
-      Value known = matchPattern(evaluated->valid, m_One())
-                        ? guardConstant(true)
-                        : merge->getArgument(1);
-      Value errors = matchPattern(evaluated->errors, m_One())
-                         ? guardConstant(true)
-                         : merge->getArgument(2);
-      SafeConstraintValue safe{merge->getArgument(0),
-                               known,
-                               guardNot(ready),
-                               inputs,
-                               arguments,
-                               errors,
-                               dynamicInputs};
-      if (stateKey && freezeSafeStateValues) {
-        safeStateValues[stateKey] = safe;
-        safeRawStateValues[stateKey] = safe;
-      }
-      return safe;
-    }
-    SmallVector<Operation *> operands = arithmetic->operands(expression);
-    // An array method's with clause reads its iterator, which only lowering the
-    // whole call binds, so state it captures is one value.
-    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
-        call && call.getHasIteratorExpression()) {
-      if (candidate) {
-        emitError(getSemanticLocation(expression))
-            << "array reduction over a container this randomize call does not "
-               "write cannot read a random variable in its with clause yet";
-        return failure();
-      }
-      operands.clear();
-    }
-    if (auto plane =
-            sim::get<sim::metadata::RandomArithmeticPlane>(expression)) {
-      if (operands.size() != 1 || plane.getInt() < 0 ||
-          plane.getInt() >
-              static_cast<int32_t>(RandomArithmeticPlane::FrozenHighImpedance))
-        return failure();
-      auto kind = static_cast<RandomArithmeticPlane>(plane.getInt());
-      bool frozen = kind == RandomArithmeticPlane::FrozenUnknown ||
-                    kind == RandomArithmeticPlane::FrozenHighImpedance;
-      bool saved = preserveArithmeticSource;
-      preserveArithmeticSource = true;
-      auto input = safeConstraintValue(operands.front());
-      preserveArithmeticSource = saved;
-      if (failed(input))
-        return failure();
-      Type bitsType = sim::getPackedScalarType(*resultType);
-      Value source = input->value;
-      unsigned precision = cast<IntegerType>(bitsType).getWidth();
-      unsigned offset = 0;
-      if (frozen) {
-        APInt sourceMask = priorityInputs(operands.front());
-        offset = sourceMask.countTrailingZeros();
-        if (offset >= assignmentWidth || precision > assignmentWidth - offset ||
-            sourceMask != APInt::getBitsSet(assignmentWidth, offset,
-                                            offset + precision)) {
-          emitError(getSemanticLocation(expression))
-              << "frozen unknown-plane property binding is not a fixed bit "
-                 "range";
-          return failure();
-        }
-        auto propertyEnd = llvm::upper_bound(propertyOffsets, offset);
-        if (propertyEnd == propertyOffsets.begin())
-          return failure();
-        unsigned property =
-            std::distance(propertyOffsets.begin(), propertyEnd) - 1;
-        unsigned localOffset = offset - propertyOffsets[property];
-        if (localOffset >= planned[property].width ||
-            precision > planned[property].width - localOffset)
-          return failure();
-        // Candidate checkers temporarily replace ordinary variable reads with
-        // proposed bits. Frozen unknown symbols must always come from the
-        // pre-solve snapshot, including inside those checkers.
-        source = planned[property].originalScalar;
-        if (!source)
-          return failure();
-        if (auto logic = dyn_cast<sim::LogicType>(source.getType());
-            logic && (localOffset || logic.getWidth() != precision))
-          source = sim::SimLogicExtractOp::create(
-              builder, location,
-              sim::LogicType::get(builder.getContext(), precision), source,
-              builder.getI64IntegerAttr(localOffset));
-      }
-      auto scalar = toRandomScalar(source, location);
-      if (failed(scalar))
-        return failure();
-      Value value;
-      if (auto logic = dyn_cast<sim::LogicType>(scalar->getType())) {
-        Value bits =
-            sim::SimLogicToBitsOp::create(builder, location, bitsType, *scalar);
-        if (kind == RandomArithmeticPlane::Value)
-          value = bits;
-        else if (kind == RandomArithmeticPlane::HighImpedance ||
-                 kind == RandomArithmeticPlane::FrozenHighImpedance) {
-          auto all =
-              builder.getIntegerAttr(bitsType, APInt::getAllOnes(precision));
-          Value highImpedance = sim::SimLogicConstantOp::create(
-              builder, location, logic, all, all);
-          Value difference = sim::SimLogicCaseDifferenceMaskOp::create(
-              builder, location, bitsType, *scalar, highImpedance);
-          value = arith::XOrIOp::create(
-              builder, location, difference,
-              arith::ConstantOp::create(builder, location, bitsType, all));
-        } else {
-          Value known =
-              sim::SimLogicFromBitsOp::create(builder, location, logic, bits);
-          value = sim::SimLogicCaseDifferenceMaskOp::create(
-              builder, location, bitsType, *scalar, known);
-        }
-      } else {
-        auto converted = unit.convert(*scalar, bitsType, false, location);
-        if (failed(converted))
-          return failure();
-        value =
-            kind == RandomArithmeticPlane::Value
-                ? *converted
-                : arith::ConstantOp::create(builder, location, bitsType,
-                                            builder.getIntegerAttr(bitsType, 0))
-                      .getResult();
-      }
-      Value random = input->random;
-      if (frozen) {
-        Value active = activeGuardBits;
-        if (offset)
-          active = arith::ShRUIOp::create(builder, location, active,
-                                          constantAssignment64(offset));
-        auto selected = unit.convert(active, bitsType, false, location);
-        if (failed(selected))
-          return failure();
-        Value inactive = arith::XOrIOp::create(
-            builder, location, *selected,
-            arith::ConstantOp::create(
-                builder, location, bitsType,
-                builder.getIntegerAttr(bitsType,
-                                       APInt::getAllOnes(precision))));
-        value = arith::AndIOp::create(builder, location, value, inactive);
-        random = guardConstant(false);
-      }
-      SafeConstraintValue safe{value,
-                               input->errors,
-                               random,
-                               input->inputs,
-                               input->arguments,
-                               input->errors,
-                               input->dynamicInputs};
-      if (stateKey && freezeSafeStateValues)
-        stateValues[stateKey] = safe;
-      if (graphNode)
-        graphValues[expression] = safe;
-      return safe;
-    }
-    SmallVector<Operation *> inputs;
-    for (Operation *operand : operands) {
-      if (isa<semantic::SVNullLiteralOp>(operand)) {
-        // Handle comparisons materialize null in the type of the other
-        // operand. It has no independent runtime type or evaluation error.
-        continue;
-      } else if (isa<semantic::SVValueRangeExpressionOp>(operand)) {
-        auto endpoints = getChildren(operand);
-        for (Operation *endpoint : endpoints)
-          if (!isUnboundedEndpoint(endpoint))
-            inputs.push_back(endpoint);
-      } else {
-        inputs.push_back(operand);
-      }
-    }
-    SmallVector<SafeConstraintValue> values;
-    Value valid = guardConstant(true);
-    Value errors = guardConstant(true);
-    auto caseComparison = dyn_cast<semantic::SVBinaryExpressionOp>(expression);
-    bool consumesSymbols =
-        sim::has<sim::metadata::RandomNativeFunction>(expression) ||
-        isa<semantic::SVInsideExpressionOp>(expression) ||
-        (caseComparison &&
-         (caseComparison.getOperatorKind() ==
-              semantic::SVBinaryOperator::CaseEquality ||
-          caseComparison.getOperatorKind() ==
-              semantic::SVBinaryOperator::CaseInequality ||
-          caseComparison.getOperatorKind() ==
-              semantic::SVBinaryOperator::WildcardEquality ||
-          caseComparison.getOperatorKind() ==
-              semantic::SVBinaryOperator::WildcardInequality));
-    {
-      bool saved = preserveArithmeticSource;
-      auto restore =
-          llvm::scope_exit([&] { preserveArithmeticSource = saved; });
-      preserveArithmeticSource |= consumesSymbols;
-      bool realConditional =
-          isa<semantic::SVConditionalExpressionOp>(expression) &&
-          getRandomRealElementType(*resultType);
-      for (auto [index, input] : llvm::enumerate(inputs)) {
-        // X/Z in an address is a structural evaluation error, even if a
-        // surrounding two-state cast consumes unknown data bits. Bounds
-        // checks need the original index symbols, rather than canonical
-        // arithmetic value bits that replace those symbols with zero.
-        preserveArithmeticSource =
-            saved || consumesSymbols ||
-            // IEEE data conditionals consume an ambiguous selector by
-            // merging their arms; retain X/Z instead of its zero value plane.
-            (index == 0 && realConditional) ||
-            (index != 0 &&
-             isa<semantic::SVElementSelectExpressionOp,
-                 semantic::SVRangeSelectExpressionOp>(expression));
-        FailureOr<SafeConstraintValue> value = safeConstraintValue(input);
-        if (failed(value))
-          return failure();
-        values.push_back(*value);
-        valid = guardAnd(valid, value->valid);
-        errors = guardAnd(errors, value->errors);
-      }
-    }
-    if (consumesSymbols)
-      valid = errors;
-    // Unknown actual data can be ignored or consumed by the function body.
-    // Structural argument errors still prevent the call, and the returned
-    // four-state value is checked for knownness below like any state value.
-    if (sim::has<sim::metadata::RandomNativeFunction>(expression))
-      valid = errors;
-    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
-        call && call.getIsSystemCall() &&
-        call.getCalleeName() == "$countbits" && !values.empty()) {
-      // X/Z controls are legal constant symbol selectors, rather than
-      // unknown data values. Their structural evaluation must still succeed.
-      valid = guardAnd(values.front().valid, errors);
-    }
-    bool boundPath =
-        sim::has<sim::metadata::RandomVariable>(expression) ||
-        sim::has<sim::metadata::RandomVariableBitOffset>(expression);
-    APInt inputMask = graphNode && !boundPath ? APInt::getZero(assignmentWidth)
-                                              : priorityInputs(expression);
-    Value guardInputs = constantAssignment(inputMask);
-    Value guardArguments =
-        graphNode ? constantAssignment64(0)
-                  : constantAssignment(sourceFunctionArguments(expression));
-    bool dynamicInputs = false;
-    if (graphNode && !boundPath) {
-      for (const SafeConstraintValue &value : values) {
-        guardInputs = unionGuardInputs(guardInputs, value.inputs);
-        guardArguments = unionGuardInputs(guardArguments, value.arguments);
-        dynamicInputs |= value.dynamicInputs;
-      }
-    } else if (llvm::any_of(
-                   values,
-                   [](const auto &value) { return value.dynamicInputs; }) &&
-               !sim::has<sim::metadata::RandomVariable>(expression) &&
-               !sim::has<sim::metadata::RandomVariableBitOffset>(expression)) {
-      dynamicInputs = true;
-      APInt remainingInputs = inputMask;
-      APInt remainingArguments = sourceFunctionArguments(expression);
-      Value selectedInputs = constantAssignment64(0);
-      Value selectedArguments = constantAssignment64(0);
-      for (auto [input, value] : llvm::zip_equal(inputs, values)) {
-        // Rebuild every child contribution: an unselected element may overlap
-        // a different, independently referenced sibling's static bit range.
-        remainingInputs &= ~priorityInputs(input);
-        remainingArguments &= ~sourceFunctionArguments(input);
-        selectedInputs = unionGuardInputs(selectedInputs, value.inputs);
-        selectedArguments =
-            unionGuardInputs(selectedArguments, value.arguments);
-      }
-      guardInputs =
-          unionGuardInputs(constantAssignment(remainingInputs), selectedInputs);
-      guardArguments = unionGuardInputs(constantAssignment(remainingArguments),
-                                        selectedArguments);
-    }
-    if (auto count =
-            sim::get<sim::metadata::RandomEvaluationInputs>(expression);
-        count && sim::has<sim::metadata::RandomGuardInputs>(expression)) {
-      if (count.getValue().isNegative() ||
-          count.getValue().getActiveBits() > 64 ||
-          count.getValue().getZExtValue() + 1 != inputs.size())
-        return failure();
-      guardInputs = constantAssignment64(0);
-      for (Operation *actual :
-           ArrayRef(inputs).take_front(count.getValue().getZExtValue())) {
-        auto mask = liveArgumentInputs(actual);
-        if (failed(mask))
-          return failure();
-        guardInputs = unionGuardInputs(guardInputs, *mask);
-      }
-      guardArguments = guardInputs;
-      APInt sourceMask;
-      dynamicInputs |= !matchPattern(guardInputs, m_ConstantInt(&sourceMask)) ||
-                       sourceMask.zextOrTrunc(assignmentWidth) !=
-                           sourceFunctionArguments(expression);
-    }
-    Value random =
-        matchPattern(guardInputs, m_Zero())
-            ? guardConstant(false)
-            : arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
-                                    arith::AndIOp::create(builder, location,
-                                                          nativeRemaining
-                                                              ? nativeRemaining
-                                                              : activeGuardBits,
-                                                          guardInputs),
-                                    constantAssignment64(0))
-                  .getResult();
-
-    // A state-selected conditional evaluates only its selected arm. Retain
-    // both arms while the condition is RANDOM, just as for an if constraint,
-    // and drop inactive arm dependencies from implicit function ordering.
-    if (auto conditional =
-            dyn_cast<semantic::SVConditionalExpressionOp>(expression);
-        conditional && conditional.getConditionCount() == 1 &&
-        conditional.getConditionPatternFlags().size() == 1 &&
-        conditional.getConditionPatternFlags().front() == 0 &&
-        !values.empty()) {
-      if (values.size() != 3)
-        return failure();
-      if (sim::has<sim::metadata::RandomFunctionConditional>(expression) &&
-          !matchPattern(values[0].random, m_Zero()) &&
-          (!matchPattern(values[1].errors, m_One()) ||
-           !matchPattern(values[2].errors, m_One()))) {
-        emitError(getSemanticLocation(expression))
-            << "candidate-conditioned constraint function evaluation errors "
-               "require staged function execution";
-        return failure();
-      }
-      FailureOr<Value> trueGuard = stateGuard(values[0], true);
-      FailureOr<Value> falseGuard = stateGuard(values[0], false);
-      if (failed(trueGuard) || failed(falseGuard))
-        return failure();
-      Value yesEnabled = guardNot(*falseGuard);
-      Value noEnabled = guardNot(*trueGuard);
-      bool realData = static_cast<bool>(getRandomRealElementType(*resultType));
-      valid = guardAnd(realData ? values[0].errors : values[0].valid,
-                       guardAnd(guardOr(*falseGuard, values[1].valid),
-                                guardOr(*trueGuard, values[2].valid)));
-      errors = guardAnd(values[0].errors,
-                        guardAnd(guardOr(*falseGuard, values[1].errors),
-                                 guardOr(*trueGuard, values[2].errors)));
-      random = guardAnd(
-          valid, guardOr(values[0].random,
-                         guardOr(guardAnd(yesEnabled, values[1].random),
-                                 guardAnd(noEnabled, values[2].random))));
-      guardInputs = unionGuardInputs(
-          values[0].inputs,
-          unionGuardInputs(selectGuardInputs(yesEnabled, values[1].inputs),
-                           selectGuardInputs(noEnabled, values[2].inputs)));
-      guardArguments = unionGuardInputs(
-          values[0].arguments,
-          unionGuardInputs(selectGuardInputs(yesEnabled, values[1].arguments),
-                           selectGuardInputs(noEnabled, values[2].arguments)));
-      dynamicInputs = true;
-    }
-
-    Value result;
-    auto binary = dyn_cast<semantic::SVBinaryExpressionOp>(expression);
-    auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(expression);
-    if (sim::has<sim::metadata::RandomEvaluationInputs>(expression)) {
-      auto count = sim::get<sim::metadata::RandomEvaluationInputs>(expression);
-      if (count.getValue().isNegative() ||
-          count.getValue().getActiveBits() > 64 ||
-          count.getValue().getZExtValue() + 1 != values.size())
-        return failure();
-      FailureOr<Value> converted =
-          unit.convert(values.back().value, *resultType,
-                       UnitLowering::isSignedNode(inputs.back()), location);
-      if (failed(converted))
-        return failure();
-      result = *converted;
-      // Expanded function evaluation retains errors in every executed input.
-      // An unused four-state value does not taint a known function result.
-      valid = guardAnd(errors, values.back().valid);
-    } else if (sim::has<sim::metadata::RandomRealFinite>(expression)) {
-      if (values.size() != 1 || !isa<FloatType>(values.front().value.getType()))
-        return failure();
-      unsigned precision =
-          cast<FloatType>(values.front().value.getType()).getWidth();
-      unsigned fraction = precision == 32 ? 23 : 52;
-      uint64_t exponentMask = precision == 32 ? 255 : 2047;
-      Type integer = builder.getIntegerType(precision);
-      auto constant = [&](uint64_t value) {
-        return arith::ConstantOp::create(
-            builder, location, integer, builder.getIntegerAttr(integer, value));
-      };
-      Value payload = arith::BitcastOp::create(builder, location, integer,
-                                               values.front().value);
-      Value exponent = arith::AndIOp::create(
-          builder, location,
-          arith::ShRUIOp::create(builder, location, payload,
-                                 constant(fraction)),
-          constant(exponentMask));
-      result =
-          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
-                                exponent, constant(exponentMask));
-      valid = errors;
-    } else if (binary && (binary.getOperatorKind() ==
-                              semantic::SVBinaryOperator::LogicalAnd ||
-                          binary.getOperatorKind() ==
-                              semantic::SVBinaryOperator::LogicalOr)) {
-      if (values.size() != 2)
-        return failure();
-      bool conjunction =
-          binary.getOperatorKind() == semantic::SVBinaryOperator::LogicalAnd;
-      FailureOr<Value> lhsAbsorbs = stateGuard(values[0], !conjunction);
-      FailureOr<Value> rhsAbsorbs = stateGuard(values[1], !conjunction);
-      FailureOr<Value> lhs = unit.truthValue(values[0].value, location);
-      FailureOr<Value> rhs = unit.truthValue(values[1].value, location);
-      if (failed(lhsAbsorbs) || failed(rhsAbsorbs) || failed(lhs) ||
-          failed(rhs))
-        return failure();
-      Value absorbs = guardOr(*lhsAbsorbs, *rhsAbsorbs);
-      valid = guardOr(absorbs, valid);
-      errors = guardOr(absorbs, errors);
-      random = guardAnd(
-          guardNot(absorbs),
-          guardAnd(valid, guardOr(values[0].random, values[1].random)));
-      guardInputs = selectGuardInputs(
-          guardNot(absorbs),
-          unionGuardInputs(values[0].inputs, values[1].inputs));
-      guardArguments = selectGuardInputs(
-          guardNot(absorbs),
-          unionGuardInputs(values[0].arguments, values[1].arguments));
-      Value predicate =
-          conjunction ? guardAnd(*lhs, *rhs) : guardOr(*lhs, *rhs);
-      if (isa<sim::LogicType>(*resultType)) {
-        FailureOr<Value> left =
-            unit.conditionalPredicate(values[0].value, location);
-        FailureOr<Value> right =
-            unit.conditionalPredicate(values[1].value, location);
-        if (failed(left) || failed(right))
-          return failure();
-        predicate = sim::SimLogicLogicalOp::create(
-            builder, location, sim::LogicType::get(function.getContext(), 1),
-            conjunction ? sim::LogicalKind::And : sim::LogicalKind::Or, *left,
-            *right);
-      }
-      FailureOr<Value> converted =
-          unit.convert(predicate, *resultType, false, location);
-      if (failed(converted))
-        return failure();
-      result = *converted;
-    } else if (unary && unary.getOperatorKind() ==
-                            semantic::SVUnaryOperator::LogicalNot) {
-      if (values.size() != 1)
-        return failure();
-      FailureOr<Value> predicate = unit.truthValue(values[0].value, location);
-      if (failed(predicate))
-        return failure();
-      random = values[0].random;
-      guardInputs = values[0].inputs;
-      guardArguments = values[0].arguments;
-      Value negated = guardNot(*predicate);
-      if (isa<sim::LogicType>(*resultType)) {
-        FailureOr<Value> logical =
-            unit.conditionalPredicate(values[0].value, location);
-        if (failed(logical))
-          return failure();
-        negated = sim::SimLogicUnaryOp::create(
-            builder, location, sim::LogicType::get(function.getContext(), 1),
-            sim::UnaryKind::LogicalNot, *logical);
-      }
-      FailureOr<Value> converted =
-          unit.convert(negated, *resultType, false, location);
-      if (failed(converted))
-        return failure();
-      result = *converted;
-    } else {
-      // Capture each address operand once. Runtime reads of a null member or
-      // an invalid element occur only on the valid edge; the other edge carries
-      // a typed dummy and ERROR, allowing the guard algebra to sift it safely.
-      Value readEnabled;
-      auto requireSafeRead = [&](Value condition) {
-        valid = guardAnd(valid, condition);
-        errors = guardAnd(errors, condition);
-      };
-      if (sim::has<sim::metadata::RandomEvaluationError>(expression)) {
-        valid = guardConstant(false);
-        errors = guardConstant(false);
-      }
-      if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
-          call && call.getHasThisClass() && !values.empty() &&
-          sim::has<sim::metadata::RandomNativeFunction>(call) &&
-          isa<sim::ClassHandleType>(values.front().value.getType()) &&
-          !nonNullReceivers.contains(values.front().value)) {
-        Value missingReceiver = sim::SimManagedIsNullOp::create(
-            builder, location, builder.getI1Type(), values.front().value);
-        requireSafeRead(guardNot(missingReceiver));
-      }
-      if (isa<semantic::SVMemberAccessExpressionOp>(expression) &&
-          !values.empty() && sim::has<sim::metadata::ClassField>(expression) &&
-          isa<sim::ClassHandleType>(values.front().value.getType()) &&
-          !nonNullReceivers.contains(values.front().value)) {
-        Value isNull = sim::SimManagedIsNullOp::create(
-            builder, location, builder.getI1Type(), values.front().value);
-        requireSafeRead(guardNot(isNull));
-      }
-      if (isa<semantic::SVMemberAccessExpressionOp>(expression) &&
-          !values.empty() && !dependsOnCandidate(inputs.front())) {
-        Type aggregate = values.front().value.getType();
-        bool tagged = (isa<sim::PackedUnionType>(aggregate) &&
-                       cast<sim::PackedUnionType>(aggregate).getIsTagged()) ||
-                      (isa<sim::UnpackedUnionType>(aggregate) &&
-                       cast<sim::UnpackedUnionType>(aggregate).getIsTagged());
-        if (tagged) {
-          auto ordinal =
-              expression->getAttrOfType<IntegerAttr>("field_ordinal");
-          if (!ordinal || ordinal.getValue().getActiveBits() > 32)
-            return failure();
-          // An opaque function's deferred dummy has no meaningful tag until
-          // its arguments become state. Keep the consumer RANDOM meanwhile,
-          // including when it is an enclosing constraint guard.
-          Value active = sim::SimUnionIsActiveOp::create(
-              builder, location, builder.getI1Type(), values.front().value,
-              ordinal.getValue().getZExtValue());
-          readEnabled = guardNot(values.front().random);
-          requireSafeRead(guardOr(values.front().random, active));
-        }
-      }
-      if (isa<semantic::SVElementSelectExpressionOp>(expression) &&
-          values.size() == 2) {
-        Type baseType = values[0].value.getType();
-        Value left, right;
-        if (auto array = dyn_cast<sim::UnpackedArrayType>(baseType)) {
-          left = constant64(array.getLeft());
-          right = constant64(array.getRight());
-        } else if (auto array = dyn_cast<sim::PackedArrayType>(baseType)) {
-          left = constant64(array.getLeft());
-          right = constant64(array.getRight());
-        } else if (isa<sim::DynamicArrayType, sim::QueueType>(baseType)) {
-          left = constant64(0);
-          Value size = sim::SimContainerSizeOp::create(builder, location, i64,
-                                                       values[0].value);
-          right = arith::SubIOp::create(builder, location, size, constant64(1));
-        } else if (auto width = sim::getPackedWidth(baseType)) {
-          auto source = inputs[0]->getAttrOfType<TypeAttr>("semantic_type");
-          auto layout = source ? getSemanticSelectionLayout(source.getValue())
-                               : std::nullopt;
-          left = constant64(layout ? layout->left : *width - 1);
-          right = constant64(layout ? layout->right : 0);
-        }
-        auto sourceType =
-            inputs[1] ? inputs[1]->getAttrOfType<TypeAttr>("semantic_type")
-                      : TypeAttr{};
-        bool signedIndex =
-            sourceType && isSignedSemanticType(sourceType.getValue());
-        APInt constantIndex, leftBound, rightBound;
-        if (left && right && matchPattern(left, m_ConstantInt(&leftBound)) &&
-            matchPattern(right, m_ConstantInt(&rightBound)) &&
-            matchPattern(values[1].value, m_ConstantInt(&constantIndex))) {
-          // A known constant address against static bounds is decided here,
-          // so the guard algebra sees an error-free read as such (11.5.1).
-          int64_t low =
-              std::min(leftBound.getSExtValue(), rightBound.getSExtValue());
-          int64_t high =
-              std::max(leftBound.getSExtValue(), rightBound.getSExtValue());
-          std::optional<int64_t> address =
-              signedIndex ? (constantIndex.getSignificantBits() <= 64
-                                 ? std::optional(constantIndex.getSExtValue())
-                                 : std::nullopt)
-                          : (constantIndex.getActiveBits() <= 63
-                                 ? std::optional(static_cast<int64_t>(
-                                       constantIndex.getZExtValue()))
-                                 : std::nullopt);
-          requireSafeRead(
-              guardConstant(address && *address >= low && *address <= high));
-        } else if (left && right) {
-          FailureOr<Value> index =
-              unit.toArrayIndex(values[1].value, signedIndex, location);
-          if (failed(index))
-            return failure();
-          Value known = guardConstant(true);
-          if (auto logic = dyn_cast<sim::LogicType>((*index).getType())) {
-            Value bits = sim::SimLogicToBitsOp::create(
-                builder, location, builder.getIntegerType(logic.getWidth()),
-                *index);
-            Value restored =
-                sim::SimLogicFromBitsOp::create(builder, location, logic, bits);
-            known = sim::SimLogicCompareOp::create(
-                builder, location, builder.getI1Type(),
-                sim::CompareKind::CaseEq, *index, restored);
-            index = bits;
-          }
-          FailureOr<Value> lower =
-              unit.convert(left, (*index).getType(), true, location);
-          FailureOr<Value> upper =
-              unit.convert(right, (*index).getType(), true, location);
-          if (failed(lower) || failed(upper))
-            return failure();
-          Value ascending = arith::CmpIOp::create(
-              builder, location, arith::CmpIPredicate::sle, *lower, *upper);
-          Value min = arith::SelectOp::create(builder, location, ascending,
-                                              *lower, *upper);
-          Value max = arith::SelectOp::create(builder, location, ascending,
-                                              *upper, *lower);
-          Value inRange = guardAnd(
-              arith::CmpIOp::create(builder, location,
-                                    arith::CmpIPredicate::sge, *index, min),
-              arith::CmpIOp::create(builder, location,
-                                    arith::CmpIPredicate::sle, *index, max));
-          if (isa<sim::DynamicArrayType, sim::QueueType>(baseType))
-            inRange = guardAnd(inRange,
-                               arith::CmpIOp::create(builder, location,
-                                                     arith::CmpIPredicate::sge,
-                                                     right, constant64(0)));
-          requireSafeRead(guardAnd(known, inRange));
-        }
-      }
-      if (isa<semantic::SVRangeSelectExpressionOp>(expression) &&
-          values.size() == 3 &&
-          !sim::has<sim::metadata::RandomEvaluationError>(expression)) {
-        auto requireFixedIndex = [&](unsigned operand, int64_t first,
-                                     int64_t last) -> LogicalResult {
-          auto index = unit.toArrayIndex(
-              values[operand].value,
-              UnitLowering::isSignedNode(inputs[operand]), location);
-          if (failed(index))
-            return failure();
-          Value known = guardConstant(true);
-          if (auto logic = dyn_cast<sim::LogicType>((*index).getType())) {
-            Value bits = sim::SimLogicToBitsOp::create(
-                builder, location, builder.getIntegerType(logic.getWidth()),
-                *index);
-            Value restored =
-                sim::SimLogicFromBitsOp::create(builder, location, logic, bits);
-            known = sim::SimLogicCompareOp::create(
-                builder, location, builder.getI1Type(),
-                sim::CompareKind::CaseEq, *index, restored);
-            index = bits;
-          }
-          auto boundary = [&](int64_t value) -> Value {
-            auto type = cast<IntegerType>((*index).getType());
-            return arith::ConstantOp::create(
-                builder, location, type,
-                builder.getIntegerAttr(type, APInt(type.getWidth(),
-                                                   static_cast<uint64_t>(value),
-                                                   true)));
-          };
-          Value inRange =
-              guardAnd(arith::CmpIOp::create(builder, location,
-                                             arith::CmpIPredicate::sge, *index,
-                                             boundary(first)),
-                       arith::CmpIOp::create(builder, location,
-                                             arith::CmpIPredicate::sle, *index,
-                                             boundary(last)));
-          requireSafeRead(guardAnd(known, inRange));
-          return success();
-        };
-        if (auto window = getRandomSelectionWindow(expression)) {
-          // Array defaults and two-state conversions may consume unknown
-          // data. The original address remains a structural error, including
-          // unpacked IEEE slices and ranges wider than their source.
-          if (failed(requireFixedIndex(1, window->first, window->last)))
-            return failure();
-        } else if (isa<sim::UnpackedArrayType>(values[0].value.getType())) {
-          auto layout = getRandomSelectionLayout(inputs[0]);
-          if (!layout ||
-              failed(
-                  requireFixedIndex(1, std::min(layout->left, layout->right),
-                                    std::max(layout->left, layout->right))) ||
-              failed(requireFixedIndex(2, std::min(layout->left, layout->right),
-                                       std::max(layout->left, layout->right))))
-            return failure();
-        } else {
-          auto sourceWidth = sim::getPackedWidth(values[0].value.getType());
-          auto selectedWidth = sim::getPackedWidth(*resultType);
-          if (sourceWidth && selectedWidth) {
-            if (*selectedWidth > *sourceWidth) {
-              requireSafeRead(guardConstant(false));
-            } else {
-              // The ordinary selection lowering already normalizes declared
-              // coordinates, directions, element widths and indexed bases in
-              // a widened arithmetic type. Reuse that exact address for bounds
-              // validation, retaining X/Z from the original index operands.
-              SmallVector<std::pair<Operation *, Value>> previous;
-              for (unsigned index = 1; index < inputs.size(); ++index) {
-                previous.push_back(
-                    {inputs[index], expressionCaptures.lookup(inputs[index])});
-                expressionCaptures[inputs[index]] = values[index].value;
-              }
-              auto restore = llvm::scope_exit([&] {
-                for (auto [input, value] : llvm::reverse(previous)) {
-                  if (value)
-                    expressionCaptures[input] = value;
-                  else
-                    expressionCaptures.erase(input);
-                }
-              });
-              auto address = unit.lowerPackedSelectionAddress(
-                  expression, values[0].value.getType(), *resultType);
-              if (failed(address))
-                return failure();
-              if (!address->constant) {
-                Value low = address->dynamicLow;
-                Value known = guardConstant(true);
-                if (auto logic = dyn_cast<sim::LogicType>(low.getType())) {
-                  Value bits = sim::SimLogicToBitsOp::create(
-                      builder, location,
-                      builder.getIntegerType(logic.getWidth()), low);
-                  Value restored = sim::SimLogicFromBitsOp::create(
-                      builder, location, logic, bits);
-                  known = sim::SimLogicCompareOp::create(
-                      builder, location, builder.getI1Type(),
-                      sim::CompareKind::CaseEq, low, restored);
-                  low = bits;
-                }
-                Value inRange = guardAnd(
-                    arith::CmpIOp::create(builder, location,
-                                          arith::CmpIPredicate::sge, low,
-                                          constantLike(low, 0)),
-                    arith::CmpIOp::create(
-                        builder, location, arith::CmpIPredicate::sle, low,
-                        constantLike(low, *sourceWidth - *selectedWidth)));
-                requireSafeRead(guardAnd(known, inRange));
-              }
-            }
-          }
-        }
-      }
-      if (binary && values.size() == 2 && !isa<FloatType>(*resultType) &&
-          (binary.getOperatorKind() == semantic::SVBinaryOperator::Divide ||
-           binary.getOperatorKind() == semantic::SVBinaryOperator::Mod)) {
-        auto right =
-            unit.convert(values[1].value, *resultType,
-                         UnitLowering::isSignedNode(inputs[1]), location);
-        auto nonzero = succeeded(right) ? unit.truthValue(*right, location)
-                                        : FailureOr<Value>(failure());
-        if (failed(nonzero))
-          return failure();
-        valid = guardAnd(valid, guardOr(values[1].random, *nonzero));
-      }
-      if (binary && values.size() == 2 &&
-          binary.getOperatorKind() == semantic::SVBinaryOperator::Power &&
-          UnitLowering::isSignedNode(inputs[1])) {
-        auto base =
-            unit.convert(values[0].value, *resultType,
-                         UnitLowering::isSignedNode(inputs[0]), location);
-        auto baseNonzero = succeeded(base) ? unit.truthValue(*base, location)
-                                           : FailureOr<Value>(failure());
-        auto exponent = unit.toPackedScalar(values[1].value, location);
-        if (failed(baseNonzero) || failed(exponent))
-          return failure();
-        auto exponentWidth = sim::getPackedWidth(exponent->getType());
-        auto signedType = builder.getIntegerType(*exponentWidth);
-        auto signedExponent =
-            unit.convert(*exponent, signedType, false, location);
-        if (failed(signedExponent))
-          return failure();
-        Value negative = arith::CmpIOp::create(
-            builder, location, arith::CmpIPredicate::slt, *signedExponent,
-            arith::ConstantOp::create(builder, location, signedType,
-                                      builder.getIntegerAttr(signedType, 0)));
-        valid =
-            guardAnd(valid, guardOr(guardOr(values[0].random, values[1].random),
-                                    guardOr(*baseNonzero, guardNot(negative))));
-      }
-      SmallVector<std::pair<Operation *, Value>> previous;
-      auto captureOperands = graphNode ? getChildren(expression) : inputs;
-      for (auto [input, value] : llvm::zip_equal(captureOperands, values)) {
-        previous.push_back({input, expressionCaptures.lookup(input)});
-        expressionCaptures[input] = value.value;
-      }
-      llvm::scope_exit restore([&] {
-        for (auto [input, value] : llvm::reverse(previous)) {
-          if (value)
-            expressionCaptures[input] = value;
-          else
-            expressionCaptures.erase(input);
-        }
-      });
-      auto lowerUncachedExpression = [&]() -> FailureOr<Value> {
-        SmallVector<std::pair<Operation *, Value>> references;
-        auto restore = llvm::scope_exit([&] {
-          for (auto [actual, reference] : llvm::reverse(references)) {
-            if (reference)
-              lvalueExpressionCaptures[actual] = reference;
-            else
-              lvalueExpressionCaptures.erase(actual);
-          }
-        });
-        if (sim::has<sim::metadata::RandomNativeFunction>(expression)) {
-          auto call = cast<semantic::SVCallExpressionOp>(expression);
-          auto formals = sim::get<sim::metadata::CalleeFormals>(expression);
-          auto operands = getChildren(expression);
-          if (!formals || call.getArgumentCount() > operands.size() ||
-              formals.size() != call.getArgumentCount())
-            return failure();
-          auto actuals = ArrayRef(operands).take_back(call.getArgumentCount());
-          for (auto [source, attribute] : llvm::zip_equal(actuals, formals)) {
-            auto formal = cast<sim::CalleeFormalAttr>(attribute);
-            if (formal.getDirection() != sim::FormalDirection::Ref)
-              continue;
-            // Purity validation admitted only const-ref formals. Bind them to
-            // the accepted argument value, while body-only reads still see
-            // the unchanged original object or scope storage.
-            Value value = expressionCaptures.lookup(source);
-            if (!value)
-              return failure();
-            auto converted = unit.convert(value, formal.getType(),
-                                          UnitLowering::isSignedNode(source),
-                                          location, formal.getIsSigned());
-            if (failed(converted))
-              return failure();
-            Operation *actual = unit.getCopyOutActual(source);
-            references.push_back(
-                {actual, lvalueExpressionCaptures.lookup(actual)});
-            lvalueExpressionCaptures[actual] = sim::SimRefAllocOp::create(
-                builder, location,
-                sim::RefType::get(function.getContext(), formal.getType()),
-                *converted);
-          }
-        }
-        return unit.lowerExpression(expression);
-      };
-      auto lowerEvaluatedExpression = [&]() -> FailureOr<Value> {
-        if (!hasNativeFunctionStages ||
-            !sim::has<sim::metadata::RandomNativeFunction>(expression))
-          return lowerUncachedExpression();
-        auto found = nativeResultCaches.find(expression);
-        if (found == nativeResultCaches.end()) {
-          NativeResultCache cache;
-          {
-            OpBuilder::InsertionGuard insertion(builder);
-            Block *savedCurrent = current;
-            unit.setCurrent(nativeDispatch);
-            // Reset per source occurrence and randomize request, including
-            // after a failed solve. These private automatic cells promote to
-            // loop-carried SSA; no object or RNG state is published here.
-            cache.value = sim::SimRefAllocOp::create(
-                builder, location,
-                sim::RefType::get(function.getContext(), *resultType),
-                createDefaultValue(builder, location, *resultType));
-            cache.ready = sim::SimRefAllocOp::create(
-                builder, location,
-                sim::RefType::get(function.getContext(), builder.getI1Type()),
-                guardConstant(false));
-            current = savedCurrent;
-          }
-          found = nativeResultCaches.try_emplace(expression, cache).first;
-        }
-        NativeResultCache cache = found->second;
-        Value cached =
-            sim::SimRefLoadOp::create(builder, location, cache.ready);
-        Block *reuse = unit.addBlock();
-        Block *invoke = unit.addBlock();
-        Block *done = unit.addBlock();
-        Value result = done->addArgument(*resultType, location);
-        cf::CondBranchOp::create(builder, location, cached, reuse, ValueRange{},
-                                 invoke, ValueRange{});
-        unit.setCurrent(reuse);
-        Value previous =
-            sim::SimRefLoadOp::create(builder, location, cache.value);
-        cf::BranchOp::create(builder, location, done, ValueRange{previous});
-        unit.setCurrent(invoke);
-        auto value = lowerUncachedExpression();
-        if (failed(value))
-          return failure();
-        // Only an actual invocation fills the cache. An unready argument or
-        // inactive/invalid guard must not freeze a deferred dummy value.
-        // Accepted arguments and body-only state stay fixed for later stages
-        // (18.5.11), so a pure return, including its X/Z symbols, is reusable.
-        sim::SimRefStoreOp::create(builder, location, *value, cache.value);
-        sim::SimRefStoreOp::create(builder, location, guardConstant(true),
-                                   cache.ready);
-        cf::BranchOp::create(builder, location, done, ValueRange{*value});
-        unit.setCurrent(done);
-        return result;
-      };
-      // Deferred tagged data is semantically RANDOM, but reading an inactive
-      // dummy member would still trigger the ordinary runtime access guard.
-      Value evaluate = readEnabled ? guardAnd(errors, readEnabled) : errors;
-      if (sim::has<sim::metadata::RandomNativeFunction>(expression)) {
-        auto enabled = nativeGuardValue(expression);
-        if (failed(enabled))
-          return failure();
-        evaluate = guardAnd(evaluate, *enabled);
-      }
-      if (matchPattern(evaluate, m_One())) {
-        FailureOr<Value> lowered = lowerEvaluatedExpression();
-        if (failed(lowered))
-          return failure();
-        result = *lowered;
-      } else {
-        Block *read = unit.addBlock();
-        Block *invalid = unit.addBlock();
-        Block *done = unit.addBlock();
-        result = done->addArgument(*resultType, location);
-        cf::CondBranchOp::create(builder, location, evaluate, read,
-                                 ValueRange{}, invalid, ValueRange{});
-        unit.setCurrent(invalid);
-        Value dummy = createDefaultValue(builder, location, *resultType);
-        cf::BranchOp::create(builder, location, done, ValueRange{dummy});
-        unit.setCurrent(read);
-        FailureOr<Value> lowered = lowerEvaluatedExpression();
-        if (failed(lowered))
-          return failure();
-        cf::BranchOp::create(builder, location, done, ValueRange{*lowered});
-        unit.setCurrent(done);
-      }
-    }
-    // IEEE conversions consume integral X/Z bits as zero. Retain structural
-    // evaluation errors, such as an invalid address, across that boundary.
-    if (values.size() == 1) {
-      auto inputType = getNormalizedSemanticType(inputs.front());
-      auto realCall = dyn_cast<semantic::SVCallExpressionOp>(expression);
-      if (succeeded(inputType) && !isa<FloatType>(*inputType) &&
-          ((isa<semantic::SVConversionExpressionOp>(expression) &&
-            isa<FloatType>(*resultType)) ||
-           (realCall && realCall.getIsSystemCall() &&
-            isRealRandomSystemFunction(realCall.getCalleeName()))))
-        valid = errors;
-    }
-    // An X/Z value is an evaluation error while forming constraints. An active
-    // random input is a relation to be solved; its current stored X bits do not
-    // participate in creation. Frozen random fields follow state semantics.
-    if (!sim::has<sim::metadata::RandomArithmeticNode>(expression))
-      if (auto logic = dyn_cast<sim::LogicType>(result.getType())) {
-        Type bitsType = builder.getIntegerType(logic.getWidth());
-        Value bits =
-            sim::SimLogicToBitsOp::create(builder, location, bitsType, result);
-        Value restored =
-            sim::SimLogicFromBitsOp::create(builder, location, logic, bits);
-        Value known = sim::SimLogicCompareOp::create(
-            builder, location, builder.getI1Type(), sim::CompareKind::CaseEq,
-            result, restored);
-        valid = guardAnd(valid, guardOr(random, known));
-      }
-    if (!preserveArithmeticSource) {
-      auto selected = arithmetic->realExpression(expression);
-      if (failed(selected))
-        return failure();
-      if (*selected) {
-        auto value = safeConstraintValue(*selected);
-        if (failed(value))
-          return failure();
-        result = value->value;
-        valid = guardAnd(valid, value->valid);
-        errors = guardAnd(errors, value->errors);
-        random = value->random;
-        guardInputs = value->inputs;
-        guardArguments = value->arguments;
-        dynamicInputs = true;
-      }
-    }
-    if (!preserveArithmeticSource &&
-        !sim::has<sim::metadata::RandomNativeFunction>(expression) &&
-        !isa<semantic::SVDistExpressionOp>(expression) &&
-        !isa<sim::UnpackedArrayType>(*resultType) &&
-        arithmetic->needed(expression)) {
-      auto planes = arithmetic->get(expression);
-      if (failed(planes))
-        return failure();
-      auto value = safeConstraintValue(planes->value);
-      if (failed(value))
-        return failure();
-      auto converted =
-          unit.convert(value->value, *resultType,
-                       UnitLowering::isSignedNode(expression), location);
-      if (failed(converted))
-        return failure();
-      result = *converted;
-      errors = guardAnd(errors, value->errors);
-      if (value->dynamicInputs) {
-        random = value->random;
-        guardInputs = value->inputs;
-        guardArguments = value->arguments;
-        dynamicInputs = true;
-      }
-      bool coercion = isa<semantic::SVConversionExpressionOp>(expression) &&
-                      isa<IntegerType>(sim::getPackedScalarType(*resultType));
-      Operation *knownExpression = arithmeticValidity(expression);
-      if (arithmeticFailure)
-        return failure();
-      if (coercion || !knownExpression)
-        valid = errors;
-      else {
-        auto known = safeConstraintValue(knownExpression);
-        auto predicate = succeeded(known)
-                             ? unit.truthValue(known->value, location)
-                             : FailureOr<Value>(failure());
-        if (failed(predicate))
-          return failure();
-        if (!candidate)
-          valid = guardAnd(errors, *predicate);
-        else if (value->dynamicInputs)
-          valid = guardAnd(errors, guardOr(random, *predicate));
-        else {
-          Value stateKnown = guardAnd(
-              known->valid, guardAnd(guardNot(known->random), *predicate));
-          valid = guardAnd(errors, guardOr(valid, stateKnown));
-        }
-      }
-    }
-    SafeConstraintValue safe{result,         valid,  random,       guardInputs,
-                             guardArguments, errors, dynamicInputs};
-    if (stateKey && freezeSafeStateValues)
-      stateValues[stateKey] = safe;
-    if (stateKey && freezeSafeStateValues &&
-        sim::has<sim::metadata::RandomNativeFunction>(expression)) {
-      // Native returns retain their ordinary symbols in either evaluation
-      // mode. Reuse one call per source occurrence and stage across value,
-      // unknown and high-impedance projections.
-      safeStateValues[stateKey] = safe;
-      safeRawStateValues[stateKey] = safe;
-    }
-    if (graphNode)
-      graphValues[expression] = safe;
-    return safe;
-  };
-  constraintCreationValid = [&](Operation *constraint) -> FailureOr<Value> {
-    SmallVector<Operation *> nested = getChildren(constraint);
-    if (isa<semantic::SVSolveBeforeConstraintOp,
-            semantic::SVDisableSoftConstraintOp,
-            semantic::SVForeachConstraintOp>(constraint))
-      return guardConstant(true);
-    if (auto expression =
-            dyn_cast<semantic::SVExpressionConstraintOp>(constraint)) {
-      if (nested.size() != 1)
-        return failure();
-      if (isa<semantic::SVDistExpressionOp>(nested.front())) {
-        Value valid = guardConstant(true);
-        for (Operation *item : getChildren(nested.front())) {
-          auto inputs = isa<semantic::SVValueRangeExpressionOp>(item)
-                            ? getChildren(item)
-                            : SmallVector<Operation *>{item};
-          for (Operation *input : inputs) {
-            FailureOr<SafeConstraintValue> safe = safeConstraintValue(input);
-            if (failed(safe))
-              return failure();
-            valid = guardAnd(valid, safe->valid);
-          }
-        }
-        return valid;
-      }
-      FailureOr<SafeConstraintValue> safe = safeConstraintValue(nested.front());
-      return succeeded(safe) ? FailureOr<Value>(safe->valid)
-                             : FailureOr<Value>(failure());
-    }
-    if (isa<semantic::SVImplicationConstraintOp,
-            semantic::SVConditionalConstraintOp>(constraint)) {
-      bool implication = isa<semantic::SVImplicationConstraintOp>(constraint);
-      auto conditional =
-          dyn_cast<semantic::SVConditionalConstraintOp>(constraint);
-      if (nested.size() != (implication || !conditional.getHasElse() ? 2u : 3u))
-        return failure();
-      FailureOr<SafeConstraintValue> guard =
-          safeConstraintValue(nested.front());
-      FailureOr<Value> body = constraintCreationValid(nested[1]);
-      if (failed(guard) || failed(body))
-        return failure();
-      FailureOr<Value> falseGuard = stateGuard(*guard, false);
-      if (failed(falseGuard))
-        return failure();
-      Value valid = guardAnd(guard->valid, guardOr(*falseGuard, *body));
-      if (!implication && conditional.getHasElse()) {
-        FailureOr<Value> other = constraintCreationValid(nested[2]);
-        FailureOr<Value> trueGuard = stateGuard(*guard, true);
-        if (failed(other) || failed(trueGuard))
-          return failure();
-        valid = guardAnd(valid, guardOr(*trueGuard, *other));
-      }
-      return valid;
-    }
-    Value valid = guardConstant(true);
-    if (isa<semantic::SVUniquenessConstraintOp>(constraint)) {
-      for (Operation *input : nested) {
-        FailureOr<SafeConstraintValue> safe = safeConstraintValue(input);
-        if (failed(safe))
-          return failure();
-        valid = guardAnd(valid, safe->valid);
-      }
-    } else {
-      for (Operation *item : nested) {
-        FailureOr<Value> next = constraintCreationValid(item);
-        if (failed(next))
-          return failure();
-        valid = guardAnd(valid, *next);
-      }
-    }
-    return valid;
-  };
   SmallVector<Value> priorityContextValues(priorityContexts.size());
   priorityContextValues[0] = guardConstant(true);
   llvm::DenseMap<Operation *, SafeConstraintValue> priorityConditionValues;
@@ -10378,37 +12101,7 @@ FailureOr<Value> RandomizeLowering::run() {
     for (const APInt &assignment : analysis.assignmentTable)
       proposalAssignments.push_back(assignment.zextOrTrunc(assignmentWidth));
 
-  std::function<unsigned(ArrayRef<APInt>, unsigned)> buildSolveBeforeTable;
   if (hasSolveBefore) {
-    buildSolveBeforeTable = [&](ArrayRef<APInt> rows,
-                                unsigned layer) -> unsigned {
-      unsigned node = solveBeforeTableNodes.size();
-      solveBeforeTableNodes.emplace_back();
-      if (layer == solveBeforeLayerMasks.size()) {
-        solveBeforeTableNodes[node].assignments.append(rows.begin(),
-                                                       rows.end());
-        return node;
-      }
-      SmallVector<std::pair<APInt, SmallVector<APInt>>> groups;
-      for (const APInt &row : rows) {
-        APInt key = row & solveBeforeLayerMasks[layer];
-        auto group = llvm::find_if(
-            groups, [&](const auto &entry) { return entry.first == key; });
-        if (group == groups.end()) {
-          groups.emplace_back(key, SmallVector<APInt>{});
-          group = std::prev(groups.end());
-        }
-        group->second.push_back(row);
-      }
-      llvm::sort(groups, [](const auto &lhs, const auto &rhs) {
-        return lhs.first.ult(rhs.first);
-      });
-      SmallVector<unsigned> children;
-      for (const auto &group : groups)
-        children.push_back(buildSolveBeforeTable(group.second, layer + 1));
-      solveBeforeTableNodes[node].children = std::move(children);
-      return node;
-    };
     if (validAssignmentTable && softProposalExact)
       solveBeforeTableRoot = buildSolveBeforeTable(proposalAssignments, 0);
   }
@@ -10660,25 +12353,7 @@ FailureOr<Value> RandomizeLowering::run() {
            sourceDomain->cardinality == domain.cardinality &&
            sourceDomain->isSigned == domain.isSigned;
   });
-  auto canonicalProposalField = [&](uint32_t offset, unsigned width) {
-    auto alias = llvm::find_if(proposalAliases, [&](const ProposalAlias &item) {
-      return item.targetOffset == offset && item.width == width;
-    });
-    return alias == proposalAliases.end() ? offset : alias->sourceOffset;
-  };
 
-  auto isDefinitionUnary = [](uint8_t opcode) {
-    return (opcode >= TALOS_RT_RANDOM_CAST_V1 &&
-            opcode <= TALOS_RT_RANDOM_LOGICAL_NOT_V1) ||
-           opcode == TALOS_RT_RANDOM_COUNT_ONES_V1 ||
-           opcode == TALOS_RT_RANDOM_CLOG2_V1;
-  };
-  auto isDefinitionBinary = [](uint8_t opcode) {
-    return (opcode >= TALOS_RT_RANDOM_ADD_V1 &&
-            opcode <= TALOS_RT_RANDOM_LOGICAL_EQUIV_V1) ||
-           (opcode >= TALOS_RT_RANDOM_DIV_V1 &&
-            opcode <= TALOS_RT_RANDOM_POWER_V1);
-  };
   for (const solver::RandomVariableDefinition &definition :
        analysis.definitions) {
     if (!distPlans.empty())
@@ -10758,619 +12433,7 @@ FailureOr<Value> RandomizeLowering::run() {
                                      definition.expressionEnd});
   }
 
-  auto selectAssignmentTable = [&](ArrayRef<APInt> assignments,
-                                   Value index) -> Value {
-    Value assignment = constantAssignment(assignments.front());
-    for (auto [tableIndex, tableAssignment] :
-         llvm::enumerate(llvm::drop_begin(assignments))) {
-      Value selected =
-          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                index, constantLike(index, tableIndex + 1));
-      assignment = arith::SelectOp::create(builder, location, selected,
-                                           constantAssignment(tableAssignment),
-                                           assignment);
-    }
-    return assignment;
-  };
   sampledDistMask = APInt::getZero(assignmentWidth);
-  auto materializeProposal =
-      [&](Value rawAssignment,
-          ArrayRef<Value> sampledDomainIndices) -> FailureOr<Value> {
-    size_t sampledDomainIndex = 0;
-    if (sampledSolveBeforeAssignment)
-      return sampledSolveBeforeAssignment;
-    if (!proposalAssignments.empty()) {
-      if (proposalAssignments.size() == 1)
-        return constantAssignment(proposalAssignments.front());
-      Value index =
-          powerOfTwoAssignmentTable
-              ? arith::AndIOp::create(
-                    builder, location, rawAssignment,
-                    constantAssignment64(proposalAssignments.size() - 1))
-                    .getResult()
-              : arith::RemUIOp::create(
-                    builder, location, rawAssignment,
-                    constantAssignment64(proposalAssignments.size()))
-                    .getResult();
-      return selectAssignmentTable(proposalAssignments, index);
-    }
-    Value assignment = rawAssignment;
-    if (sampledComponentAssignment)
-      assignment = arith::OrIOp::create(
-          builder, location,
-          arith::AndIOp::create(
-              builder, location, assignment,
-              constantAssignment(~proposalAssignmentTableMask)),
-          sampledComponentAssignment);
-    for (const ProposalDomain &domain : proposalDomains) {
-      Value fieldBits;
-      if (domain.powerOfTwo) {
-        fieldBits = rawAssignment;
-        if (domain.offset != 0)
-          fieldBits =
-              arith::ShRUIOp::create(builder, location, fieldBits,
-                                     constantAssignment64(domain.offset));
-        fieldBits =
-            arith::AndIOp::create(builder, location, fieldBits,
-                                  constantAssignment64(domain.cardinality - 1));
-      } else {
-        fieldBits = sampledDomainIndices[sampledDomainIndex++];
-      }
-      if (domain.lower != 0)
-        fieldBits =
-            arith::AddIOp::create(builder, location, fieldBits,
-                                  constantLike(fieldBits, domain.lower));
-      if (domain.isSigned)
-        fieldBits = arith::XOrIOp::create(
-            builder, location, fieldBits,
-            constantLike(fieldBits, uint64_t{1} << (domain.width - 1)));
-      if (fieldBits.getType() != assignmentType)
-        fieldBits = arith::ExtUIOp::create(builder, location, assignmentType,
-                                           fieldBits);
-      if (domain.offset != 0)
-        fieldBits = arith::ShLIOp::create(builder, location, fieldBits,
-                                          constantAssignment64(domain.offset));
-      APInt fieldMask = APInt::getLowBitsSet(assignmentWidth, domain.width)
-                            .shl(domain.offset);
-      assignment = arith::OrIOp::create(
-          builder, location,
-          arith::AndIOp::create(builder, location, assignment,
-                                constantAssignment(~fieldMask)),
-          fieldBits);
-    }
-    for (const ProposalFiniteDomain &domain : proposalFiniteDomains) {
-      Value fieldIndex = sampledDomainIndices[sampledDomainIndex++];
-      Value fieldBits =
-          materializePropertyDomainIndex(*domain.property, fieldIndex);
-      if (fieldBits.getType() != assignmentType)
-        fieldBits = arith::ExtUIOp::create(builder, location, assignmentType,
-                                           fieldBits);
-      if (domain.offset != 0)
-        fieldBits = arith::ShLIOp::create(builder, location, fieldBits,
-                                          constantAssignment64(domain.offset));
-      APInt fieldMask =
-          APInt::getLowBitsSet(assignmentWidth, domain.property->width)
-              .shl(domain.offset);
-      assignment = arith::OrIOp::create(
-          builder, location,
-          arith::AndIOp::create(builder, location, assignment,
-                                constantAssignment(~fieldMask)),
-          fieldBits);
-    }
-    for (const ProposalCaptureDomain &bound : proposalCaptureDomains) {
-      Value fieldBits = sampledDomainIndices[sampledDomainIndex++];
-      fieldBits =
-          arith::AddIOp::create(builder, location, fieldBits, bound.lower);
-      if (bound.isSigned)
-        fieldBits =
-            arith::XOrIOp::create(builder, location, fieldBits,
-                                  constant64(uint64_t{1} << (bound.width - 1)));
-      if (fieldBits.getType() != assignmentType)
-        fieldBits = arith::ExtUIOp::create(builder, location, assignmentType,
-                                           fieldBits);
-      if (bound.offset != 0)
-        fieldBits = arith::ShLIOp::create(builder, location, fieldBits,
-                                          constantAssignment64(bound.offset));
-      APInt fieldMask =
-          APInt::getLowBitsSet(assignmentWidth, bound.width).shl(bound.offset);
-      assignment = arith::OrIOp::create(
-          builder, location,
-          arith::AndIOp::create(builder, location, assignment,
-                                constantAssignment(~fieldMask)),
-          fieldBits);
-    }
-    assert(sampledDomainIndex == sampledDomainIndices.size() &&
-           "proposal domain sample count must match the materialized domains");
-    struct DefinitionValue {
-      Value bits;
-      unsigned width;
-    };
-    auto maskDefinitionValue = [&](Value bits, unsigned width) {
-      if (assignmentWidth <= 64) {
-        if (width == 64)
-          return bits;
-        return arith::AndIOp::create(builder, location, bits,
-                                     constant64((uint64_t{1} << width) - 1))
-            .getResult();
-      }
-      auto inputType = cast<IntegerType>(bits.getType());
-      if (inputType.getWidth() == width)
-        return bits;
-      auto outputType = IntegerType::get(function.getContext(), width);
-      if (inputType.getWidth() > width)
-        return arith::TruncIOp::create(builder, location, outputType, bits)
-            .getResult();
-      return arith::ExtUIOp::create(builder, location, outputType, bits)
-          .getResult();
-    };
-    auto resizeDefinitionValue = [&](DefinitionValue input, unsigned width,
-                                     bool signExtend) {
-      if (assignmentWidth <= 64) {
-        Value bits = input.bits;
-        if (input.width < width && signExtend) {
-          unsigned shift = 64 - input.width;
-          bits =
-              arith::ShLIOp::create(builder, location, bits, constant64(shift));
-          bits = arith::ShRSIOp::create(builder, location, bits,
-                                        constant64(shift));
-        }
-        return maskDefinitionValue(bits, width);
-      }
-      if (input.width == width)
-        return input.bits;
-      auto outputType = IntegerType::get(function.getContext(), width);
-      if (input.width > width)
-        return arith::TruncIOp::create(builder, location, outputType,
-                                       input.bits)
-            .getResult();
-      if (signExtend)
-        return arith::ExtSIOp::create(builder, location, outputType, input.bits)
-            .getResult();
-      return arith::ExtUIOp::create(builder, location, outputType, input.bits)
-          .getResult();
-    };
-    auto definitionTruth = [&](Value bits) {
-      return arith::CmpIOp::create(
-                 builder, location, arith::CmpIPredicate::ne, bits,
-                 assignmentWidth <= 64 ? constant64(0) : constantLike(bits, 0))
-          .getResult();
-    };
-    auto definitionBooleanBits = [&](Value condition) {
-      if (assignmentWidth <= 64)
-        return arith::ExtUIOp::create(builder, location, i64, condition)
-            .getResult();
-      return condition;
-    };
-    auto definitionConstant = [&](unsigned width, const APInt &value) {
-      if (assignmentWidth <= 64)
-        return constant64(value.zextOrTrunc(64).getZExtValue());
-      auto type = IntegerType::get(function.getContext(), width);
-      return arith::ConstantOp::create(
-                 builder, location, type,
-                 builder.getIntegerAttr(type, value.zextOrTrunc(width)))
-          .getResult();
-    };
-    for (const ProposalDefinition &definition : proposalDefinitions) {
-      SmallVector<DefinitionValue> stack;
-      for (const EncodedInstruction &encoded :
-           llvm::ArrayRef(programInstructions)
-               .slice(definition.expressionBegin,
-                      definition.expressionEnd - definition.expressionBegin)) {
-        bool signedOperation =
-            (encoded.flags & TALOS_RT_RANDOM_INSTRUCTION_SIGNED) != 0;
-        if (encoded.opcode == TALOS_RT_RANDOM_PUSH_VARIABLE_V1) {
-          uint32_t sourceOffset =
-              canonicalProposalField(encoded.operand, encoded.width);
-          Value bits = assignment;
-          if (sourceOffset != 0)
-            bits = arith::ShRUIOp::create(builder, location, bits,
-                                          constantAssignment64(sourceOffset));
-          stack.push_back(
-              {maskDefinitionValue(bits, encoded.width), encoded.width});
-          continue;
-        }
-        if (encoded.opcode == TALOS_RT_RANDOM_PUSH_CAPTURE_V1) {
-          stack.push_back({maskDefinitionValue(programCaptures[encoded.operand],
-                                               encoded.width),
-                           encoded.width});
-          continue;
-        }
-        if (encoded.opcode == TALOS_RT_RANDOM_PUSH_LITERAL_V1) {
-          APInt literal =
-              encoded.literal.value_or(APInt(encoded.width, encoded.immediate));
-          stack.push_back(
-              {definitionConstant(encoded.width, literal), encoded.width});
-          continue;
-        }
-        if (encoded.opcode == TALOS_RT_RANDOM_SELECT_V1) {
-          if (stack.size() < 3)
-            return failure();
-          DefinitionValue falseValue = stack.pop_back_val();
-          DefinitionValue trueValue = stack.pop_back_val();
-          DefinitionValue condition = stack.pop_back_val();
-          Value bits = arith::SelectOp::create(
-              builder, location, definitionTruth(condition.bits),
-              resizeDefinitionValue(trueValue, encoded.width, signedOperation),
-              resizeDefinitionValue(falseValue, encoded.width,
-                                    signedOperation));
-          stack.push_back(
-              {maskDefinitionValue(bits, encoded.width), encoded.width});
-          continue;
-        }
-        if (isDefinitionUnary(encoded.opcode)) {
-          if (stack.empty())
-            return failure();
-          DefinitionValue input = stack.pop_back_val();
-          Value bits = input.bits;
-          if (encoded.opcode <= TALOS_RT_RANDOM_BIT_NOT_V1)
-            bits = resizeDefinitionValue(input, encoded.width, signedOperation);
-          if (encoded.opcode == TALOS_RT_RANDOM_NEG_V1)
-            bits = arith::SubIOp::create(builder, location,
-                                         constantLike(bits, 0), bits);
-          else if (encoded.opcode == TALOS_RT_RANDOM_BIT_NOT_V1)
-            bits = arith::XOrIOp::create(
-                builder, location, bits,
-                definitionConstant(encoded.width,
-                                   APInt::getAllOnes(encoded.width)));
-          else if (encoded.opcode == TALOS_RT_RANDOM_REDUCE_AND_V1 ||
-                   encoded.opcode == TALOS_RT_RANDOM_REDUCE_NAND_V1) {
-            Value allOnes =
-                definitionConstant(input.width, APInt::getAllOnes(input.width));
-            arith::CmpIPredicate predicate =
-                encoded.opcode == TALOS_RT_RANDOM_REDUCE_AND_V1
-                    ? arith::CmpIPredicate::eq
-                    : arith::CmpIPredicate::ne;
-            bits = definitionBooleanBits(arith::CmpIOp::create(
-                builder, location, predicate, input.bits, allOnes));
-          } else if (encoded.opcode == TALOS_RT_RANDOM_REDUCE_OR_V1) {
-            bits = definitionBooleanBits(definitionTruth(input.bits));
-          } else if (encoded.opcode == TALOS_RT_RANDOM_REDUCE_XOR_V1 ||
-                     encoded.opcode == TALOS_RT_RANDOM_REDUCE_XNOR_V1) {
-            bits = assignmentWidth <= 64
-                       ? constant64(0)
-                       : arith::ConstantOp::create(builder, location,
-                                                   builder.getI1Type(),
-                                                   builder.getBoolAttr(false))
-                             .getResult();
-            for (unsigned bit = 0; bit != input.width; ++bit) {
-              Value current = input.bits;
-              if (bit != 0)
-                current = arith::ShRUIOp::create(builder, location, current,
-                                                 constantLike(current, bit));
-              current = arith::AndIOp::create(builder, location, current,
-                                              constantLike(current, 1));
-              // IEEE 1800-2017 11.4.9: each step applies the operator between
-              // the one-bit result of the prior step and the next bit of the
-              // operand. The accumulator is a value of this program, which
-              // holds every value in an i64 below 65 bits, so the folded bit
-              // joins it in that representation rather than as a bare i1.
-              bits = arith::XOrIOp::create(
-                  builder, location, bits,
-                  definitionBooleanBits(definitionTruth(current)));
-            }
-            if (encoded.opcode == TALOS_RT_RANDOM_REDUCE_XNOR_V1)
-              bits = arith::XOrIOp::create(
-                  builder, location, bits,
-                  assignmentWidth <= 64
-                      ? constant64(1)
-                      : arith::ConstantOp::create(builder, location,
-                                                  builder.getI1Type(),
-                                                  builder.getBoolAttr(true))
-                            .getResult());
-          } else if (encoded.opcode == TALOS_RT_RANDOM_COUNT_ONES_V1 ||
-                     encoded.opcode == TALOS_RT_RANDOM_CLOG2_V1) {
-            // Use the same unsigned bit-vector meaning as the SMT and
-            // residual interpreters. Arithmetic shifts are unnecessary here.
-            bits = definitionConstant(encoded.width, APInt(encoded.width, 0));
-            for (unsigned bit = 0; bit != input.width; ++bit) {
-              Value current = input.bits;
-              if (encoded.opcode == TALOS_RT_RANDOM_COUNT_ONES_V1) {
-                if (bit != 0)
-                  current = arith::ShRUIOp::create(builder, location, current,
-                                                   constantLike(current, bit));
-                current = arith::AndIOp::create(builder, location, current,
-                                                constantLike(current, 1));
-                bits = arith::AddIOp::create(
-                    builder, location, bits,
-                    resizeDefinitionValue({maskDefinitionValue(current, 1), 1},
-                                          encoded.width, false));
-              } else {
-                Value threshold = definitionConstant(
-                    input.width, APInt::getOneBitSet(input.width, bit));
-                Value above = arith::CmpIOp::create(builder, location,
-                                                    arith::CmpIPredicate::ugt,
-                                                    current, threshold);
-                bits = arith::SelectOp::create(
-                    builder, location, above,
-                    definitionConstant(encoded.width,
-                                       APInt(encoded.width, bit + 1)),
-                    bits);
-              }
-            }
-          } else if (encoded.opcode == TALOS_RT_RANDOM_REDUCE_NOR_V1 ||
-                     encoded.opcode == TALOS_RT_RANDOM_LOGICAL_NOT_V1) {
-            bits = definitionBooleanBits(arith::CmpIOp::create(
-                builder, location, arith::CmpIPredicate::eq, input.bits,
-                constantLike(input.bits, 0)));
-          }
-          stack.push_back(
-              {maskDefinitionValue(bits, encoded.width), encoded.width});
-          continue;
-        }
-        if (!isDefinitionBinary(encoded.opcode) || stack.size() < 2)
-          return failure();
-        DefinitionValue rhs = stack.pop_back_val();
-        DefinitionValue lhs = stack.pop_back_val();
-        if (encoded.opcode == TALOS_RT_RANDOM_SHIFT_LEFT_V1 ||
-            encoded.opcode == TALOS_RT_RANDOM_SHIFT_RIGHT_V1 ||
-            encoded.opcode == TALOS_RT_RANDOM_SHIFT_RIGHT_ARITH_V1) {
-          bool arithmeticRight =
-              encoded.opcode == TALOS_RT_RANDOM_SHIFT_RIGHT_ARITH_V1;
-          unsigned operationWidth = std::max(encoded.width, rhs.width);
-          Value left =
-              resizeDefinitionValue(lhs, operationWidth, arithmeticRight);
-          Value right =
-              resizeDefinitionValue(rhs, operationWidth, /*signExtend=*/false);
-          Value oversized = arith::CmpIOp::create(
-              builder, location, arith::CmpIPredicate::uge, right,
-              constantLike(right, encoded.width));
-          Value safeAmount = arith::SelectOp::create(
-              builder, location, oversized, constantLike(right, 0), right);
-          Value shifted;
-          if (encoded.opcode == TALOS_RT_RANDOM_SHIFT_LEFT_V1)
-            shifted =
-                arith::ShLIOp::create(builder, location, left, safeAmount);
-          else if (arithmeticRight)
-            shifted =
-                arith::ShRSIOp::create(builder, location, left, safeAmount);
-          else
-            shifted =
-                arith::ShRUIOp::create(builder, location, left, safeAmount);
-          Value oversizedResult = constantLike(left, 0);
-          if (arithmeticRight) {
-            Value negative = arith::CmpIOp::create(builder, location,
-                                                   arith::CmpIPredicate::slt,
-                                                   left, constantLike(left, 0));
-            oversizedResult = arith::SelectOp::create(
-                builder, location, negative,
-                definitionConstant(operationWidth,
-                                   APInt::getAllOnes(operationWidth)),
-                constantLike(left, 0));
-          }
-          Value bits = arith::SelectOp::create(builder, location, oversized,
-                                               oversizedResult, shifted);
-          stack.push_back(
-              {maskDefinitionValue(bits, encoded.width), encoded.width});
-          continue;
-        }
-        if (encoded.opcode == TALOS_RT_RANDOM_POWER_V1) {
-          Value base =
-              resizeDefinitionValue(lhs, encoded.width, signedOperation);
-          Value bits =
-              definitionConstant(encoded.width, APInt(encoded.width, 1));
-          for (unsigned bit = 0; bit != rhs.width; ++bit) {
-            Value exponentBit = rhs.bits;
-            if (bit != 0)
-              exponentBit =
-                  arith::ShRUIOp::create(builder, location, exponentBit,
-                                         constantLike(exponentBit, bit));
-            exponentBit = arith::AndIOp::create(builder, location, exponentBit,
-                                                constantLike(exponentBit, 1));
-            Value multiplied =
-                arith::MulIOp::create(builder, location, bits, base);
-            multiplied = maskDefinitionValue(multiplied, encoded.width);
-            bits = arith::SelectOp::create(builder, location,
-                                           definitionTruth(exponentBit),
-                                           multiplied, bits);
-            if (bit + 1 != rhs.width)
-              base = maskDefinitionValue(
-                  arith::MulIOp::create(builder, location, base, base),
-                  encoded.width);
-          }
-          stack.push_back(
-              {maskDefinitionValue(bits, encoded.width), encoded.width});
-          continue;
-        }
-        bool logical = encoded.opcode >= TALOS_RT_RANDOM_LOGICAL_AND_V1 &&
-                       encoded.opcode <= TALOS_RT_RANDOM_LOGICAL_EQUIV_V1;
-        unsigned operandWidth = encoded.opcode >= TALOS_RT_RANDOM_EQ_V1 &&
-                                        encoded.opcode <= TALOS_RT_RANDOM_LT_V1
-                                    ? std::max(lhs.width, rhs.width)
-                                    : encoded.width;
-        Value left =
-            logical ? lhs.bits
-                    : resizeDefinitionValue(lhs, operandWidth, signedOperation);
-        Value right =
-            logical ? rhs.bits
-                    : resizeDefinitionValue(rhs, operandWidth, signedOperation);
-        Value bits;
-        switch (encoded.opcode) {
-        case TALOS_RT_RANDOM_ADD_V1:
-          bits = arith::AddIOp::create(builder, location, left, right);
-          break;
-        case TALOS_RT_RANDOM_SUB_V1:
-          bits = arith::SubIOp::create(builder, location, left, right);
-          break;
-        case TALOS_RT_RANDOM_MUL_V1:
-          bits = arith::MulIOp::create(builder, location, left, right);
-          break;
-        case TALOS_RT_RANDOM_DIV_V1:
-        case TALOS_RT_RANDOM_MOD_V1:
-          if (signedOperation) {
-            Value overflow = arith::AndIOp::create(
-                builder, location,
-                arith::CmpIOp::create(
-                    builder, location, arith::CmpIPredicate::eq, left,
-                    definitionConstant(operandWidth,
-                                       APInt::getSignedMinValue(operandWidth))),
-                arith::CmpIOp::create(
-                    builder, location, arith::CmpIPredicate::eq, right,
-                    definitionConstant(operandWidth,
-                                       APInt::getAllOnes(operandWidth))));
-            Value safeRight = arith::SelectOp::create(
-                builder, location, overflow, constantLike(right, 1), right);
-            if (encoded.opcode == TALOS_RT_RANDOM_DIV_V1) {
-              Value quotient =
-                  arith::DivSIOp::create(builder, location, left, safeRight);
-              bits = arith::SelectOp::create(builder, location, overflow, left,
-                                             quotient);
-            } else {
-              Value remainder =
-                  arith::RemSIOp::create(builder, location, left, safeRight);
-              bits = arith::SelectOp::create(builder, location, overflow,
-                                             constantLike(left, 0), remainder);
-            }
-          } else if (encoded.opcode == TALOS_RT_RANDOM_DIV_V1) {
-            bits = arith::DivUIOp::create(builder, location, left, right);
-          } else {
-            bits = arith::RemUIOp::create(builder, location, left, right);
-          }
-          break;
-        case TALOS_RT_RANDOM_BIT_AND_V1:
-          bits = arith::AndIOp::create(builder, location, left, right);
-          break;
-        case TALOS_RT_RANDOM_BIT_OR_V1:
-          bits = arith::OrIOp::create(builder, location, left, right);
-          break;
-        case TALOS_RT_RANDOM_BIT_XOR_V1:
-          bits = arith::XOrIOp::create(builder, location, left, right);
-          break;
-        case TALOS_RT_RANDOM_BIT_XNOR_V1:
-          bits = arith::XOrIOp::create(builder, location, left, right);
-          bits = arith::XOrIOp::create(
-              builder, location, bits,
-              definitionConstant(encoded.width,
-                                 APInt::getAllOnes(encoded.width)));
-          break;
-        case TALOS_RT_RANDOM_EQ_V1:
-        case TALOS_RT_RANDOM_NE_V1:
-        case TALOS_RT_RANDOM_GE_V1:
-        case TALOS_RT_RANDOM_GT_V1:
-        case TALOS_RT_RANDOM_LE_V1:
-        case TALOS_RT_RANDOM_LT_V1: {
-          arith::CmpIPredicate predicate;
-          switch (encoded.opcode) {
-          case TALOS_RT_RANDOM_EQ_V1:
-            predicate = arith::CmpIPredicate::eq;
-            break;
-          case TALOS_RT_RANDOM_NE_V1:
-            predicate = arith::CmpIPredicate::ne;
-            break;
-          case TALOS_RT_RANDOM_GE_V1:
-            predicate = signedOperation ? arith::CmpIPredicate::sge
-                                        : arith::CmpIPredicate::uge;
-            break;
-          case TALOS_RT_RANDOM_GT_V1:
-            predicate = signedOperation ? arith::CmpIPredicate::sgt
-                                        : arith::CmpIPredicate::ugt;
-            break;
-          case TALOS_RT_RANDOM_LE_V1:
-            predicate = signedOperation ? arith::CmpIPredicate::sle
-                                        : arith::CmpIPredicate::ule;
-            break;
-          case TALOS_RT_RANDOM_LT_V1:
-            predicate = signedOperation ? arith::CmpIPredicate::slt
-                                        : arith::CmpIPredicate::ult;
-            break;
-          default:
-            return failure();
-          }
-          bits = definitionBooleanBits(
-              arith::CmpIOp::create(builder, location, predicate, left, right));
-          break;
-        }
-        case TALOS_RT_RANDOM_LOGICAL_AND_V1:
-        case TALOS_RT_RANDOM_LOGICAL_OR_V1:
-        case TALOS_RT_RANDOM_LOGICAL_IMPLIES_V1:
-        case TALOS_RT_RANDOM_LOGICAL_EQUIV_V1: {
-          Value leftTruth = definitionTruth(lhs.bits);
-          Value rightTruth = definitionTruth(rhs.bits);
-          Value predicate;
-          if (encoded.opcode == TALOS_RT_RANDOM_LOGICAL_AND_V1)
-            predicate =
-                arith::AndIOp::create(builder, location, leftTruth, rightTruth);
-          else if (encoded.opcode == TALOS_RT_RANDOM_LOGICAL_OR_V1)
-            predicate =
-                arith::OrIOp::create(builder, location, leftTruth, rightTruth);
-          else if (encoded.opcode == TALOS_RT_RANDOM_LOGICAL_IMPLIES_V1) {
-            Value leftFalse = arith::CmpIOp::create(
-                builder, location, arith::CmpIPredicate::eq, lhs.bits,
-                constantLike(lhs.bits, 0));
-            predicate =
-                arith::OrIOp::create(builder, location, leftFalse, rightTruth);
-          } else {
-            predicate = arith::CmpIOp::create(builder, location,
-                                              arith::CmpIPredicate::eq,
-                                              leftTruth, rightTruth);
-          }
-          bits = definitionBooleanBits(predicate);
-          break;
-        }
-        default:
-          return failure();
-        }
-        stack.push_back(
-            {maskDefinitionValue(bits, encoded.width), encoded.width});
-      }
-      if (stack.size() != 1 || stack.back().width != definition.width)
-        return failure();
-      Value fieldBits = stack.back().bits;
-      if (fieldBits.getType() != assignmentType)
-        fieldBits = arith::ExtUIOp::create(builder, location, assignmentType,
-                                           fieldBits);
-      if (definition.targetOffset != 0)
-        fieldBits = arith::ShLIOp::create(
-            builder, location, fieldBits,
-            constantAssignment64(definition.targetOffset));
-      APInt targetMask = APInt::getLowBitsSet(assignmentWidth, definition.width)
-                             .shl(definition.targetOffset);
-      assignment = arith::OrIOp::create(
-          builder, location,
-          arith::AndIOp::create(builder, location, assignment,
-                                constantAssignment(~targetMask)),
-          fieldBits);
-    }
-    SmallVector<std::tuple<uint32_t, unsigned, Value>> aliasSources;
-    for (const ProposalAlias &alias : proposalAliases) {
-      auto cachedSource = llvm::find_if(aliasSources, [&](const auto &source) {
-        return std::get<0>(source) == alias.sourceOffset &&
-               std::get<1>(source) == alias.width;
-      });
-      Value sourceBits;
-      if (cachedSource != aliasSources.end()) {
-        sourceBits = std::get<2>(*cachedSource);
-      } else {
-        sourceBits = assignment;
-        if (alias.sourceOffset != 0)
-          sourceBits =
-              arith::ShRUIOp::create(builder, location, sourceBits,
-                                     constantAssignment64(alias.sourceOffset));
-        sourceBits = maskDefinitionValue(sourceBits, alias.width);
-        aliasSources.emplace_back(alias.sourceOffset, alias.width, sourceBits);
-      }
-      if (sourceBits.getType() != assignmentType)
-        sourceBits = arith::ExtUIOp::create(builder, location, assignmentType,
-                                            sourceBits);
-      if (alias.targetOffset != 0)
-        sourceBits =
-            arith::ShLIOp::create(builder, location, sourceBits,
-                                  constantAssignment64(alias.targetOffset));
-      APInt targetMask = APInt::getLowBitsSet(assignmentWidth, alias.width)
-                             .shl(alias.targetOffset);
-      assignment = arith::OrIOp::create(
-          builder, location,
-          arith::AndIOp::create(builder, location, assignment,
-                                constantAssignment(~targetMask)),
-          sourceBits);
-    }
-    if (sampledDistAssignment)
-      assignment = arith::OrIOp::create(
-          builder, location,
-          arith::AndIOp::create(builder, location, assignment,
-                                constantAssignment(~sampledDistMask)),
-          sampledDistAssignment);
-    return assignment;
-  };
   auto overwritesFiniteDomain = [&](const ProposalFiniteDomain &domain) {
     bool definitionTarget = llvm::any_of(
         proposalDefinitions, [&](const ProposalDefinition &definition) {
@@ -11625,12 +12688,6 @@ FailureOr<Value> RandomizeLowering::run() {
     proposalCaptureDomains.clear();
   }
 
-  auto getSamplerProgram = [&]() {
-    if (!samplerProgram)
-      samplerProgram = builder.getStringAttr(StringRef(
-          reinterpret_cast<const char *>(program.data()), program.size()));
-    return samplerProgram;
-  };
   cyclicPlanEntry = useCyclicPlan ? unit.addBlock() : nullptr;
   if (useCyclicPlan) {
     cyclicKeys.resize(cyclicFields.size());
@@ -11706,92 +12763,6 @@ FailureOr<Value> RandomizeLowering::run() {
                              plannedSamplingBlock, ValueRange{},
                              modeSamplingDispatchBlock, ValueRange{});
   unit.setCurrent(plannedSamplingBlock);
-
-  auto sampleBoundedIndex = [&](uint64_t cardinality, Value draw,
-                                Value &streamState) -> Value {
-    // Assignment draws may span several words; table cardinalities and the
-    // rejection sampler use one uniformly random 64-bit word.
-    if (draw.getType() != i64)
-      draw = arith::TruncIOp::create(builder, location, i64, draw);
-    if ((cardinality & (cardinality - 1)) == 0)
-      return arith::AndIOp::create(builder, location, draw,
-                                   constant64(cardinality - 1));
-    uint64_t remainder = ((UINT64_MAX % cardinality) + 1) % cardinality;
-    uint64_t limit = UINT64_MAX - (remainder - 1);
-    Block *boundedLoop = unit.addBlock();
-    Block *boundedDone = unit.addBlock();
-    Value boundedState = boundedLoop->addArgument(i64, location);
-    Value boundedDraw = boundedLoop->addArgument(i64, location);
-    Value finalState = boundedDone->addArgument(i64, location);
-    Value boundedIndex = boundedDone->addArgument(i64, location);
-
-    cf::BranchOp::create(builder, location, boundedLoop,
-                         ValueRange{streamState, draw});
-    unit.setCurrent(boundedLoop);
-    Value index = arith::RemUIOp::create(builder, location, boundedDraw,
-                                         constant64(cardinality));
-    Value accepted =
-        arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ult,
-                              boundedDraw, constant64(limit));
-    Value retryState = boundedState;
-    Value retryDraw = next64(retryState);
-    cf::CondBranchOp::create(builder, location, accepted, boundedDone,
-                             ValueRange{boundedState, index}, boundedLoop,
-                             ValueRange{retryState, retryDraw});
-
-    unit.setCurrent(boundedDone);
-    streamState = finalState;
-    return boundedIndex;
-  };
-
-  auto sampleDynamicBoundedIndex = [&](Value cardinality, Value draw,
-                                       Value &streamState) -> Value {
-    // A zero cardinality represents the full 2^64-element domain. Use one as
-    // a safe modulo divisor in that case, then select the original draw as the
-    // index. Otherwise, rejecting values at or above the unsigned limit
-    // removes the short tail of modulo buckets.
-    Value fullCardinality =
-        arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                              cardinality, constant64(0));
-    Value safeCardinality = arith::SelectOp::create(
-        builder, location, fullCardinality, constant64(1), cardinality);
-    Value negativeCardinality = arith::SubIOp::create(
-        builder, location, constant64(0), safeCardinality);
-    Value rejectionSize = arith::RemUIOp::create(
-        builder, location, negativeCardinality, safeCardinality);
-    Value limit =
-        arith::SubIOp::create(builder, location, constant64(0), rejectionSize);
-    Value acceptsAll =
-        arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                              rejectionSize, constant64(0));
-    Block *boundedLoop = unit.addBlock();
-    Block *boundedDone = unit.addBlock();
-    Value boundedState = boundedLoop->addArgument(i64, location);
-    Value boundedDraw = boundedLoop->addArgument(i64, location);
-    Value finalState = boundedDone->addArgument(i64, location);
-    Value boundedIndex = boundedDone->addArgument(i64, location);
-
-    cf::BranchOp::create(builder, location, boundedLoop,
-                         ValueRange{streamState, draw});
-    unit.setCurrent(boundedLoop);
-    Value reducedIndex =
-        arith::RemUIOp::create(builder, location, boundedDraw, safeCardinality);
-    Value index = arith::SelectOp::create(builder, location, fullCardinality,
-                                          boundedDraw, reducedIndex);
-    Value belowLimit = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::ult, boundedDraw, limit);
-    Value accepted =
-        arith::OrIOp::create(builder, location, acceptsAll, belowLimit);
-    Value retryState = boundedState;
-    Value retryDraw = next64(retryState);
-    cf::CondBranchOp::create(builder, location, accepted, boundedDone,
-                             ValueRange{boundedState, index}, boundedLoop,
-                             ValueRange{retryState, retryDraw});
-
-    unit.setCurrent(boundedDone);
-    streamState = finalState;
-    return boundedIndex;
-  };
 
   struct MaterializedDistPlan {
     const DistPlan *plan;
@@ -12073,29 +13044,6 @@ FailureOr<Value> RandomizeLowering::run() {
       }
     }
   }
-  auto sampleProposalDomainIndices = [&](Value &streamState) {
-    SmallVector<Value> sampledIndices;
-    for (const ProposalDomain &domain : proposalDomains) {
-      if (domain.powerOfTwo)
-        continue;
-      Value draw = next64(streamState);
-      sampledIndices.push_back(
-          sampleBoundedIndex(domain.cardinality, draw, streamState));
-    }
-    for (const ProposalFiniteDomain &domain : proposalFiniteDomains) {
-      Value draw = next64(streamState);
-      sampledIndices.push_back(
-          domain.cardinality == 0
-              ? draw
-              : sampleBoundedIndex(domain.cardinality, draw, streamState));
-    }
-    for (const ProposalCaptureDomain &bound : proposalCaptureDomains) {
-      Value draw = next64(streamState);
-      sampledIndices.push_back(
-          sampleDynamicBoundedIndex(bound.cardinality, draw, streamState));
-    }
-    return sampledIndices;
-  };
   sampledDomainIndices = sampleProposalDomainIndices(state);
   storeRandomState(state);
 
@@ -12144,831 +13092,6 @@ FailureOr<Value> RandomizeLowering::run() {
   // The captures above dominate every candidate checker. State values first
   // encountered inside a runtime foreach must remain local to that checker.
   freezeSafeStateValues = false;
-  auto materializeConstraintCheck =
-      [&](Value assignment) -> FailureOr<ConstraintCheck> {
-    FailureOr<SmallVector<Value>> candidates =
-        materializeCandidates(assignment);
-    if (failed(candidates))
-      return failure();
-    Value savedThis = thisObject;
-    Value savedEnclosingThis = enclosingThisObject;
-    SmallVector<Value> savedCandidates = std::move(randomizeCandidateValues);
-    llvm::scope_exit restoreBindings([&] {
-      thisObject = savedThis;
-      enclosingThisObject = savedEnclosingThis;
-      randomizeCandidateValues = std::move(savedCandidates);
-    });
-    if (!scopeRandomize) {
-      enclosingThisObject = savedThis;
-      thisObject = receiver;
-    }
-    randomizeCandidateValues = *candidates;
-
-    Value softSatisfied;
-    if (hasSoftConstraint)
-      softSatisfied = arith::ConstantOp::create(
-          builder, location, builder.getI1Type(), builder.getBoolAttr(true));
-
-    auto requireArithmeticValidity = [&](Operation *expression,
-                                         Value predicate) -> FailureOr<Value> {
-      Operation *validity = arithmeticValidity(expression);
-      if (!validity)
-        return predicate;
-      auto value = safeConstraintValue(validity);
-      auto valid = succeeded(value) ? unit.truthValue(value->value, location)
-                                    : FailureOr<Value>(failure());
-      if (failed(valid))
-        return failure();
-      return guardAnd(predicate, *valid);
-    };
-
-    std::function<FailureOr<Value>(Operation *, Operation *)> lowerConstraint =
-        [&](Operation *constraint, Operation *softTarget) -> FailureOr<Value> {
-      SmallVector<Operation *> nested = getChildren(constraint);
-      if (isa<semantic::SVConstraintListOp>(constraint)) {
-        Value result = arith::ConstantOp::create(
-            builder, getSemanticLocation(constraint), builder.getI1Type(),
-            builder.getBoolAttr(true));
-        for (Operation *item : nested) {
-          FailureOr<Value> itemResult = lowerConstraint(item, softTarget);
-          if (failed(itemResult))
-            return failure();
-          result = arith::AndIOp::create(builder, getSemanticLocation(item),
-                                         result, *itemResult);
-        }
-        return result;
-      }
-      if (isa<semantic::SVSolveBeforeConstraintOp,
-              semantic::SVDisableSoftConstraintOp>(constraint))
-        return arith::ConstantOp::create(
-                   builder, getSemanticLocation(constraint),
-                   builder.getI1Type(), builder.getBoolAttr(true))
-            .getResult();
-      if (auto expression =
-              dyn_cast<semantic::SVExpressionConstraintOp>(constraint)) {
-        bool selected =
-            softTarget ? softTarget == constraint : !expression.getIsSoft();
-        Operation *arithmeticValid =
-            nested.size() == 1 ? arithmeticValidity(nested.front()) : nullptr;
-        bool safetyOnly =
-            !softTarget && expression.getIsSoft() && arithmeticValid;
-        if (!selected && !safetyOnly)
-          return arith::ConstantOp::create(
-                     builder, getSemanticLocation(constraint),
-                     builder.getI1Type(), builder.getBoolAttr(true))
-              .getResult();
-        if (nested.size() != 1) {
-          emitError(getSemanticLocation(constraint))
-              << "expression constraint does not contain one predicate";
-          return failure();
-        }
-        if (isa<semantic::SVDistExpressionOp>(nested.front())) {
-          if (emptyDistributions.contains(nested.front()))
-            return guardConstant(false);
-          auto plan = llvm::find_if(distPlans, [&](const DistPlan &candidate) {
-            return candidate.source == nested.front();
-          });
-          if (plan == distPlans.end() ||
-              (plan->target.property &&
-               *plan->target.property >= randomizeCandidateValues.size())) {
-            emitError(getSemanticLocation(nested.front()))
-                << "dist constraint has no frozen weighted plan";
-            return failure();
-          }
-          const DistTarget &property = plan->target;
-          FailureOr<Value> candidate;
-          if (property.property) {
-            candidate = randomizeCandidateValues[*property.property];
-          } else {
-            FailureOr<SafeConstraintValue> value =
-                safeConstraintValue(property.value);
-            candidate = succeeded(value) ? FailureOr<Value>(value->value)
-                                         : FailureOr<Value>(failure());
-          }
-          FailureOr<Value> scalar =
-              succeeded(candidate)
-                  ? unit.toPackedScalar(*candidate,
-                                        getSemanticLocation(nested.front()))
-                  : FailureOr<Value>(failure());
-          FailureOr<Value> extended =
-              succeeded(scalar)
-                  ? unit.convert(*scalar, i64, false,
-                                 getSemanticLocation(nested.front()), false)
-                  : FailureOr<Value>(failure());
-          if (failed(extended))
-            return failure();
-          Value field = *extended;
-          uint64_t valueMask = property.width == 64
-                                   ? UINT64_MAX
-                                   : (uint64_t{1} << property.width) - 1;
-          field = arith::AndIOp::create(builder, location, field,
-                                        constant64(valueMask));
-          if (property.isSigned)
-            field = arith::XOrIOp::create(
-                builder, location, field,
-                constant64(uint64_t{1} << (property.width - 1)));
-          Value supported =
-              arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                        builder.getBoolAttr(false));
-          Value mentioned = supported;
-          SmallVector<Value> intervalMatches;
-          for (const DistRangePlan &range : plan->ranges) {
-            Value matches;
-            if (range.intervalFlags & TALOS_RT_RANDOM_DIST_DEFAULT_COMPLEMENT) {
-              intervalMatches.push_back({});
-              continue;
-            } else if (auto found = expressionBounds.find(range.lower);
-                       (range.intervalFlags &
-                        TALOS_RT_RANDOM_DIST_CAPTURED_INTERVAL) &&
-                       found != expressionBounds.end()) {
-              const DistIntervalExpression &interval = found->second.interval;
-              auto first = safeConstraintValue(interval.first);
-              auto last = safeConstraintValue(interval.last);
-              if (failed(first) || failed(last))
-                return failure();
-              Type compareType =
-                  builder.getIntegerType(interval.comparisonWidth);
-              Type orderedType =
-                  builder.getIntegerType(interval.comparisonWidth + 1);
-              auto ordered = [&](Value input,
-                                 bool isSigned) -> FailureOr<Value> {
-                auto contextual =
-                    unit.convert(input, compareType, isSigned, location, false);
-                if (failed(contextual))
-                  return failure();
-                return unit.convert(*contextual, orderedType, interval.isSigned,
-                                    location, false);
-              };
-              auto firstBound = ordered(
-                  first->value, UnitLowering::isSignedNode(interval.first));
-              auto lastBound = ordered(
-                  last->value, UnitLowering::isSignedNode(interval.last));
-              auto target = ordered(*scalar, property.isSigned);
-              if (failed(firstBound) || failed(lastBound) || failed(target))
-                return failure();
-              auto orderedMatch = [&](Value low, Value high) {
-                Value above = arith::CmpIOp::create(
-                    builder, location, arith::CmpIPredicate::sge, *target, low);
-                Value below = arith::CmpIOp::create(builder, location,
-                                                    arith::CmpIPredicate::sle,
-                                                    *target, high);
-                return guardAnd(above, below);
-              };
-              Value endpointsValid = guardAnd(first->valid, last->valid);
-              Value inRange = orderedMatch(*firstBound, *lastBound);
-              matches = guardAnd(endpointsValid, inRange);
-            } else if (range.intervalFlags &
-                       TALOS_RT_RANDOM_DIST_CAPTURED_INTERVAL) {
-              Value atOrAbove = arith::CmpIOp::create(
-                  builder, location, arith::CmpIPredicate::uge, field,
-                  range.capturedLower);
-              Value atOrBelow = arith::CmpIOp::create(
-                  builder, location, arith::CmpIPredicate::ule, field,
-                  range.capturedUpper);
-              matches = arith::AndIOp::create(builder, location, atOrAbove,
-                                              atOrBelow);
-            } else if (range.cardinality == 0) {
-              matches = arith::ConstantOp::create(builder, location,
-                                                  builder.getI1Type(),
-                                                  builder.getBoolAttr(true));
-            } else {
-              Value atOrAbove = arith::CmpIOp::create(
-                  builder, location, arith::CmpIPredicate::uge, field,
-                  constant64(range.lower));
-              Value distance = arith::SubIOp::create(builder, location, field,
-                                                     constant64(range.lower));
-              Value belowEnd = arith::CmpIOp::create(
-                  builder, location, arith::CmpIPredicate::ult, distance,
-                  constant64(range.cardinality));
-              matches =
-                  arith::AndIOp::create(builder, location, atOrAbove, belowEnd);
-            }
-            intervalMatches.push_back(matches);
-            mentioned =
-                arith::OrIOp::create(builder, location, mentioned, matches);
-          }
-          for (auto [index, range] : llvm::enumerate(plan->ranges)) {
-            Value matches = intervalMatches[index];
-            if (range.intervalFlags & TALOS_RT_RANDOM_DIST_DEFAULT_COMPLEMENT)
-              matches = arith::XOrIOp::create(
-                  builder, location, mentioned,
-                  arith::ConstantOp::create(builder, location,
-                                            builder.getI1Type(),
-                                            builder.getBoolAttr(true)));
-            arith::CmpIPredicate positivePredicate =
-                range.weightSigned ? arith::CmpIPredicate::sgt
-                                   : arith::CmpIPredicate::ugt;
-            uint32_t weightCapture = range.weightCapture;
-            if (auto mass = expressionMasses.find(weightCapture);
-                mass != expressionMasses.end())
-              weightCapture = mass->second.weightCapture;
-            Value weight = programCaptures[weightCapture];
-            Value weightValid;
-            if (weightCapture < expressionWeightSources.size() &&
-                expressionWeightSources[weightCapture]) {
-              auto safe =
-                  safeConstraintValue(expressionWeightSources[weightCapture]);
-              auto scalar = succeeded(safe)
-                                ? unit.toPackedScalar(safe->value, location)
-                                : FailureOr<Value>(failure());
-              auto converted = succeeded(scalar)
-                                   ? unit.convert(*scalar, weight.getType(),
-                                                  false, location, false)
-                                   : FailureOr<Value>(failure());
-              if (failed(converted))
-                return failure();
-              weight = *converted;
-              weightValid = safe->valid;
-              if (Operation *valid = arithmeticValidity(
-                      expressionWeightSources[weightCapture])) {
-                auto known = safeConstraintValue(valid);
-                auto predicate = succeeded(known)
-                                     ? unit.truthValue(known->value, location)
-                                     : FailureOr<Value>(failure());
-                if (failed(predicate))
-                  return failure();
-                weightValid = guardAnd(weightValid, *predicate);
-              }
-              if (expressionWeightScales[weightCapture]) {
-                auto scale = unit.convert(
-                    programCaptures[*expressionWeightScales[weightCapture]],
-                    weight.getType(), false, location, false);
-                if (failed(scale))
-                  return failure();
-                weight =
-                    arith::MulIOp::create(builder, location, weight, *scale);
-              }
-            }
-            Value positive = arith::CmpIOp::create(
-                builder, location, positivePredicate, weight,
-                arith::ConstantOp::create(
-                    builder, location, weight.getType(),
-                    builder.getIntegerAttr(weight.getType(), 0)));
-            if (weightValid)
-              positive = guardAnd(positive, weightValid);
-            Value active =
-                arith::AndIOp::create(builder, location, matches, positive);
-            supported =
-                arith::OrIOp::create(builder, location, supported, active);
-          }
-          return supported;
-        }
-        FailureOr<SafeConstraintValue> value =
-            safeConstraintValue(nested.front());
-        if (failed(value))
-          return failure();
-        FailureOr<Value> predicate =
-            unit.truthValue(value->value, getSemanticLocation(constraint));
-        if (failed(predicate))
-          return failure();
-        Value result = *predicate;
-        if (arithmeticValid) {
-          auto safe = safeConstraintValue(arithmeticValid);
-          auto valid = succeeded(safe)
-                           ? unit.truthValue(safe->value,
-                                             getSemanticLocation(constraint))
-                           : FailureOr<Value>(failure());
-          if (failed(valid))
-            return failure();
-          result = safetyOnly ? *valid : guardAnd(result, *valid);
-        }
-        if (softTarget)
-          for (const SoftDisabler &disabler :
-               softDisablers.lookup(softTarget)) {
-            const SoftDisable *disable = disabler.declaration;
-            Value enabled = arith::ConstantOp::create(
-                builder, location, builder.getI1Type(),
-                builder.getBoolAttr(true));
-            if (disable->block != TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1) {
-              Value selected = arith::AndIOp::create(
-                  builder, location, relevantConstraintMode,
-                  constant64(uint64_t{1} << disable->block));
-              enabled = arith::CmpIOp::create(builder, location,
-                                              arith::CmpIPredicate::eq,
-                                              selected, constant64(0));
-            }
-            if (disabler.referenceMatch)
-              enabled = guardAnd(enabled, disabler.referenceMatch);
-            for (auto [guard, positive] : disable->guards) {
-              FailureOr<SafeConstraintValue> value = safeConstraintValue(guard);
-              if (failed(value))
-                return failure();
-              FailureOr<Value> condition =
-                  unit.truthValue(value->value, getSemanticLocation(guard));
-              if (failed(condition))
-                return failure();
-              Value guardValue = *condition;
-              if (!positive) {
-                Value falseValue = arith::ConstantOp::create(
-                    builder, location, builder.getI1Type(),
-                    builder.getBoolAttr(false));
-                guardValue = arith::CmpIOp::create(builder, location,
-                                                   arith::CmpIPredicate::eq,
-                                                   guardValue, falseValue);
-              }
-              enabled =
-                  arith::AndIOp::create(builder, location, enabled, guardValue);
-            }
-            result = arith::OrIOp::create(builder, location, result, enabled);
-          }
-        return result;
-      }
-      if (isa<semantic::SVImplicationConstraintOp>(constraint)) {
-        if (nested.size() != 2) {
-          emitError(getSemanticLocation(constraint))
-              << "implication constraint does not contain a predicate and body";
-          return failure();
-        }
-        FailureOr<SafeConstraintValue> predicateValue =
-            safeConstraintValue(nested.front());
-        FailureOr<Value> body = lowerConstraint(nested.back(), softTarget);
-        if (failed(predicateValue) || failed(body))
-          return failure();
-        FailureOr<Value> predicate = unit.truthValue(
-            predicateValue->value, getSemanticLocation(nested.front()));
-        if (failed(predicate))
-          return failure();
-        Value falseValue = arith::ConstantOp::create(
-            builder, getSemanticLocation(constraint), builder.getI1Type(),
-            builder.getBoolAttr(false));
-        Value notPredicate = arith::CmpIOp::create(
-            builder, getSemanticLocation(constraint), arith::CmpIPredicate::eq,
-            *predicate, falseValue);
-        Value result = arith::OrIOp::create(
-            builder, getSemanticLocation(constraint), notPredicate, *body);
-        return softTarget ? FailureOr<Value>(result)
-                          : requireArithmeticValidity(nested.front(), result);
-      }
-      if (auto conditional =
-              dyn_cast<semantic::SVConditionalConstraintOp>(constraint)) {
-        size_t expected = conditional.getHasElse() ? 3 : 2;
-        if (nested.size() != expected) {
-          emitError(getSemanticLocation(constraint))
-              << "conditional constraint has inconsistent branch inventory";
-          return failure();
-        }
-        FailureOr<SafeConstraintValue> predicateValue =
-            safeConstraintValue(nested[0]);
-        FailureOr<Value> thenValue = lowerConstraint(nested[1], softTarget);
-        if (failed(predicateValue) || failed(thenValue))
-          return failure();
-        FailureOr<Value> predicate = unit.truthValue(
-            predicateValue->value, getSemanticLocation(nested[0]));
-        if (failed(predicate))
-          return failure();
-        Value elseValue;
-        if (conditional.getHasElse()) {
-          FailureOr<Value> loweredElse = lowerConstraint(nested[2], softTarget);
-          if (failed(loweredElse))
-            return failure();
-          elseValue = *loweredElse;
-        } else {
-          elseValue = arith::ConstantOp::create(
-              builder, getSemanticLocation(constraint), builder.getI1Type(),
-              builder.getBoolAttr(true));
-        }
-        Value result =
-            arith::SelectOp::create(builder, getSemanticLocation(constraint),
-                                    *predicate, *thenValue, elseValue);
-        return softTarget ? FailureOr<Value>(result)
-                          : requireArithmeticValidity(nested.front(), result);
-      }
-      if (isa<semantic::SVUniquenessConstraintOp>(constraint)) {
-        if (softTarget)
-          return arith::ConstantOp::create(
-                     builder, getSemanticLocation(constraint),
-                     builder.getI1Type(), builder.getBoolAttr(true))
-              .getResult();
-        SmallVector<Value> values;
-        for (Operation *item : nested) {
-          FailureOr<SafeConstraintValue> value = safeConstraintValue(item);
-          if (failed(value))
-            return failure();
-          values.push_back(value->value);
-        }
-        Value result = arith::ConstantOp::create(
-            builder, getSemanticLocation(constraint), builder.getI1Type(),
-            builder.getBoolAttr(true));
-        for (size_t left = 0; left < values.size(); ++left)
-          for (size_t right = left + 1; right < values.size(); ++right) {
-            if (values[left].getType() != values[right].getType()) {
-              emitError(getSemanticLocation(constraint))
-                  << "uniqueness operands do not have one normalized type";
-              return failure();
-            }
-            FailureOr<Value> equal = unit.conditionalEqual(
-                values[left], values[right], values[left].getType(),
-                getSemanticLocation(constraint), true);
-            if (failed(equal))
-              return failure();
-            Value falseValue = arith::ConstantOp::create(
-                builder, getSemanticLocation(constraint), builder.getI1Type(),
-                builder.getBoolAttr(false));
-            Value distinct = arith::CmpIOp::create(
-                builder, getSemanticLocation(constraint),
-                arith::CmpIPredicate::eq, *equal, falseValue);
-            result = arith::AndIOp::create(
-                builder, getSemanticLocation(constraint), result, distinct);
-          }
-        for (Operation *operand : nested) {
-          auto valid = requireArithmeticValidity(operand, result);
-          if (failed(valid))
-            return failure();
-          result = *valid;
-        }
-        return result;
-      }
-      if (auto foreach =
-              dyn_cast<semantic::SVForeachConstraintOp>(constraint)) {
-        if (nested.size() != 2) {
-          emitError(getSemanticLocation(constraint))
-              << "foreach constraint does not contain an array and body";
-          return failure();
-        }
-        ArrayAttr metadata = foreach.getLoopDimensions();
-        if (metadata.size() != 1) {
-          emitError(getSemanticLocation(constraint))
-              << "executable foreach constraints currently require one "
-                 "array dimension";
-          return failure();
-        }
-        auto dimension = dyn_cast<DictionaryAttr>(metadata[0]);
-        auto hasIterator =
-            dimension ? dimension.getAs<BoolAttr>(foreach_metadata::hasIterator)
-                      : BoolAttr{};
-        auto hasStaticRange =
-            dimension
-                ? dimension.getAs<BoolAttr>(foreach_metadata::hasStaticRange)
-                : BoolAttr{};
-        auto iteratorPath =
-            dimension
-                ? dimension.getAs<StringAttr>(foreach_metadata::iteratorPath)
-                : StringAttr{};
-        auto semanticIteratorType =
-            dimension
-                ? dimension.getAs<TypeAttr>(foreach_metadata::iteratorType)
-                : TypeAttr{};
-        if (!dimension || !hasIterator || !hasIterator.getValue() ||
-            !hasStaticRange || hasStaticRange.getValue() || !iteratorPath ||
-            !semanticIteratorType) {
-          emitError(getSemanticLocation(constraint))
-              << "runtime foreach constraint metadata is malformed";
-          return failure();
-        }
-        FailureOr<Type> iteratorType =
-            normalizeSemanticType(semanticIteratorType.getValue(),
-                                  getSemanticLocation(constraint), function);
-        FailureOr<Value> collection = unit.lowerExpression(nested.front());
-        if (failed(iteratorType) || failed(collection))
-          return failure();
-        if (!isa<sim::DynamicArrayType, sim::QueueType>(
-                collection->getType())) {
-          emitError(getSemanticLocation(nested.front()))
-              << "runtime foreach constraint requires a dynamic array or "
-                 "queue";
-          return failure();
-        }
-
-        Location foreachLocation = getSemanticLocation(constraint);
-        Type indexType = builder.getI64Type();
-        auto indexConstant = [&](uint64_t value) -> Value {
-          return arith::ConstantOp::create(builder, foreachLocation, indexType,
-                                           builder.getI64IntegerAttr(value));
-        };
-        Value trueValue = arith::ConstantOp::create(builder, foreachLocation,
-                                                    builder.getI1Type(),
-                                                    builder.getBoolAttr(true));
-        Value count = sim::SimContainerSizeOp::create(builder, foreachLocation,
-                                                      indexType, *collection);
-        Block *header = unit.addBlock();
-        Value ordinal = header->addArgument(indexType, foreachLocation);
-        Value accumulated =
-            header->addArgument(builder.getI1Type(), foreachLocation);
-        Block *body = unit.addBlock();
-        Block *exit = unit.addBlock();
-        Value result = exit->addArgument(builder.getI1Type(), foreachLocation);
-        cf::BranchOp::create(builder, foreachLocation, header,
-                             ValueRange{indexConstant(0), trueValue});
-        unit.setCurrent(header);
-        Value more =
-            arith::CmpIOp::create(builder, foreachLocation,
-                                  arith::CmpIPredicate::ult, ordinal, count);
-        cf::CondBranchOp::create(builder, foreachLocation, more, body,
-                                 ValueRange{}, exit, ValueRange{accumulated});
-
-        unit.setCurrent(body);
-        auto previous = values.find(iteratorPath.getValue());
-        bool hadPrevious = previous != values.end();
-        Value saved = hadPrevious ? previous->second : Value{};
-        FailureOr<Value> iterator =
-            unit.convert(ordinal, *iteratorType, true, foreachLocation, true);
-        if (failed(iterator))
-          return failure();
-        values[iteratorPath.getValue()] = *iterator;
-        FailureOr<Value> item = lowerConstraint(nested.back(), softTarget);
-        FailureOr<Value> valid = constraintCreationValid(nested.back());
-        if (hadPrevious)
-          values[iteratorPath.getValue()] = saved;
-        else
-          values.erase(iteratorPath.getValue());
-        if (failed(item) || failed(valid))
-          return failure();
-        item = guardAnd(*item, *valid);
-        Value nextResult =
-            arith::AndIOp::create(builder, foreachLocation, accumulated, *item);
-        Value nextOrdinal = arith::AddIOp::create(builder, foreachLocation,
-                                                  ordinal, indexConstant(1));
-        cf::BranchOp::create(builder, foreachLocation, header,
-                             ValueRange{nextOrdinal, nextResult});
-        unit.setCurrent(exit);
-        return result;
-      }
-      emitError(getSemanticLocation(constraint))
-          << "unsupported executable constraint node " << constraint->getName();
-      return failure();
-    };
-
-    Value satisfied = arith::ConstantOp::create(
-        builder, location, builder.getI1Type(), builder.getBoolAttr(true));
-    for (const CreationCheck &check : creationChecks) {
-      Value valid = check.valid;
-      if (check.block != TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1) {
-        Value selected =
-            arith::AndIOp::create(builder, location, relevantConstraintMode,
-                                  constant64(uint64_t{1} << check.block));
-        Value disabled =
-            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
-                                  selected, constant64(0));
-        valid = guardOr(disabled, valid);
-      }
-      satisfied = guardAnd(satisfied, valid);
-    }
-    // The solver program equates the fields of active aliases (18.5.8: one
-    // variable per object); the checker must accept exactly those candidates.
-    // Otherwise both slices of one object are written back and the later one
-    // publishes a value that no constraint, soft or hard, ever checked.
-    for (const AliasEquality &alias : aliasEqualities) {
-      Type fieldType = builder.getIntegerType(alias.width);
-      auto field = [&](uint32_t offset) -> Value {
-        Value bits = assignment;
-        if (offset != 0)
-          bits = arith::ShRUIOp::create(
-              builder, location, bits,
-              constantAssignment(APInt(assignmentWidth, offset)));
-        return bits.getType() == fieldType
-                   ? bits
-                   : arith::TruncIOp::create(builder, location, fieldType, bits)
-                         .getResult();
-      };
-      Value equal = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::eq, field(alias.leftOffset),
-          field(alias.rightOffset));
-      satisfied = guardAnd(satisfied, guardOr(guardNot(alias.active), equal));
-    }
-    uint64_t domainPropertyOffset = 0;
-    for (const Property &property : planned) {
-      for (const PropertyDomain &domain : property.domains) {
-        uint64_t offset = domainPropertyOffset + domain.offset;
-        Type fieldType = builder.getIntegerType(domain.width);
-        Value shift;
-        if (offset != 0) {
-          shift = constant64(offset);
-          if (assignmentType != i64)
-            shift = arith::ExtUIOp::create(builder, location, assignmentType,
-                                           shift);
-        }
-        auto extractField = [&](Value bits) -> Value {
-          if (shift)
-            bits = arith::ShRUIOp::create(builder, location, bits, shift);
-          if (bits.getType() != fieldType)
-            bits = arith::TruncIOp::create(builder, location, fieldType, bits);
-          return bits;
-        };
-        auto fieldConstant = [&](const APInt &bits) -> Value {
-          return arith::ConstantOp::create(
-              builder, location, fieldType,
-              builder.getIntegerAttr(fieldType, bits));
-        };
-        // Keep each predicate at its domain width, including enum array
-        // leaves, instead of copying parent-width pattern literals.
-        Value field = extractField(assignment);
-        Value member = arith::ConstantOp::create(
-            builder, location, builder.getI1Type(), builder.getBoolAttr(false));
-        for (const DomainPattern &pattern : domain.patterns) {
-          Value masked = arith::AndIOp::create(builder, location, field,
-                                               fieldConstant(pattern.mask));
-          Value matches =
-              arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                    masked, fieldConstant(pattern.value));
-          member = arith::OrIOp::create(builder, location, member, matches);
-        }
-        Value mutableField = extractField(mutableMask);
-        Value inactive = arith::CmpIOp::create(
-            builder, location, arith::CmpIPredicate::eq, mutableField,
-            fieldConstant(APInt(domain.width, 0)));
-        Value accepted =
-            arith::OrIOp::create(builder, location, member, inactive);
-        satisfied =
-            arith::AndIOp::create(builder, location, satisfied, accepted);
-      }
-      domainPropertyOffset += property.width;
-    }
-    if (constraintTemplate) {
-      llvm::DenseMap<Value, Value> checkedTemplateValues;
-      std::function<FailureOr<Value>(Value)> materializeTemplateCheckValue;
-      materializeTemplateCheckValue = [&](Value value) -> FailureOr<Value> {
-        if (Value checked = checkedTemplateValues.lookup(value))
-          return checked;
-        FailureOr<bool> dependsOnVariable = templateDependsOnVariable(value);
-        if (failed(dependsOnVariable))
-          return failure();
-        if (!*dependsOnVariable) {
-          // State subgraphs were captured before the sampling CFG was built,
-          // so their materialized SSA values dominate every checker. Constants
-          // that were encoded directly have no such binding and must be cloned
-          // into this checker invocation rather than cached across sibling
-          // blocks.
-          if (Value materialized = materializedTemplateValues.lookup(value)) {
-            checkedTemplateValues[value] = materialized;
-            return materialized;
-          }
-        }
-
-        Operation *operation = value.getDefiningOp();
-        auto result = dyn_cast<OpResult>(value);
-        if (!operation || !result) {
-          emitError(value.getLoc())
-              << "random constraint template checker value is not an operation "
-                 "result";
-          return failure();
-        }
-        if (auto valueOp =
-                dyn_cast<sim::SimRandomConstraintValueOp>(operation)) {
-          FailureOr<sim::RandomValueReferenceAttr> reference =
-              lookupTemplateReference(valueOp);
-          if (failed(reference))
-            return failure();
-          FailureOr<std::optional<uint32_t>> variable =
-              templateVariableOffset(*reference, valueOp.getLoc());
-          if (failed(variable))
-            return failure();
-          if (!variable->has_value()) {
-            emitError(valueOp.getLoc())
-                << "random constraint template state escaped checker "
-                   "materialization";
-            return failure();
-          }
-          for (auto [index, property] : llvm::enumerate(planned)) {
-            if (property.field != reference->getTarget())
-              continue;
-            FailureOr<Value> checked = sliceTemplateValue(
-                randomizeCandidateValues[index], reference->getLow(),
-                reference->getWidth(), valueOp.getLoc());
-            if (failed(checked))
-              return failure();
-            checkedTemplateValues[value] = *checked;
-            return *checked;
-          }
-          emitError(valueOp.getLoc())
-              << "random constraint template variable has no checker binding";
-          return failure();
-        }
-
-        IRMapping mapping;
-        for (Value operand : operation->getOperands()) {
-          FailureOr<Value> checked = materializeTemplateCheckValue(operand);
-          if (failed(checked))
-            return failure();
-          mapping.map(operand, *checked);
-        }
-        Operation *cloned = builder.clone(*operation, mapping);
-        for (auto [original, replacement] :
-             llvm::zip_equal(operation->getResults(), cloned->getResults()))
-          checkedTemplateValues[original] = replacement;
-        return checkedTemplateValues.lookup(value);
-      };
-
-      auto applyTemplateConstraintMode =
-          [&](Value predicate, uint32_t block) -> FailureOr<Value> {
-        if (block >= constraintCount) {
-          emitError(location)
-              << "random constraint template block index is malformed";
-          return failure();
-        }
-        uint64_t blockBit = uint64_t{1} << block;
-        Value selected = arith::AndIOp::create(
-            builder, location, relevantConstraintMode, constant64(blockBit));
-        Value disabled =
-            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
-                                  selected, constant64(0));
-        Value trueValue = arith::ConstantOp::create(
-            builder, location, builder.getI1Type(), builder.getBoolAttr(true));
-        return arith::SelectOp::create(builder, location, disabled, trueValue,
-                                       predicate)
-            .getResult();
-      };
-
-      for (Operation &templateOperation :
-           constraintTemplate.getBody().front()) {
-        if (auto hard =
-                dyn_cast<sim::SimRandomHardConstraintOp>(templateOperation)) {
-          FailureOr<Value> predicate =
-              materializeTemplateCheckValue(hard.getPredicate());
-          if (failed(predicate))
-            return failure();
-          predicate = applyTemplateConstraintMode(*predicate, hard.getBlock());
-          if (failed(predicate))
-            return failure();
-          satisfied =
-              arith::AndIOp::create(builder, location, satisfied, *predicate);
-          continue;
-        }
-        if (auto soft =
-                dyn_cast<sim::SimRandomSoftConstraintOp>(templateOperation)) {
-          FailureOr<Value> predicate =
-              materializeTemplateCheckValue(soft.getPredicate());
-          if (failed(predicate))
-            return failure();
-          predicate = applyTemplateConstraintMode(*predicate, soft.getBlock());
-          if (failed(predicate))
-            return failure();
-          softSatisfied = arith::AndIOp::create(builder, location,
-                                                softSatisfied, *predicate);
-        }
-      }
-    }
-    for (auto [index, constraint] : llvm::enumerate(children)) {
-      if (isReceiverChild(index))
-        continue;
-      bool hasHard = false;
-      SmallVector<semantic::SVExpressionConstraintOp> softConstraints;
-      constraint->walk([&](Operation *nested) {
-        if (auto expression =
-                dyn_cast<semantic::SVExpressionConstraintOp>(nested)) {
-          if (expression.getIsSoft())
-            softConstraints.push_back(expression);
-          else
-            hasHard = true;
-        } else if (isa<semantic::SVUniquenessConstraintOp>(nested)) {
-          hasHard = true;
-        }
-      });
-      FailureOr<Value> hard =
-          hasHard ? lowerConstraint(constraint, /*softTarget=*/nullptr)
-                  : FailureOr<Value>(
-                        arith::ConstantOp::create(
-                            builder, getSemanticLocation(constraint),
-                            builder.getI1Type(), builder.getBoolAttr(true))
-                            .getResult());
-      if (failed(hard))
-        return failure();
-      SmallVector<Value> softValues;
-      for (semantic::SVExpressionConstraintOp soft : softConstraints) {
-        FailureOr<Value> value = lowerConstraint(constraint, soft);
-        if (failed(value))
-          return failure();
-        softValues.push_back(*value);
-      }
-      if (auto block =
-              sim::get<sim::metadata::RandomConstraintBlock>(constraint)) {
-        APInt blockIndex = block.getValue();
-        if (blockIndex.isNegative() || blockIndex.getActiveBits() > 64 ||
-            blockIndex.getZExtValue() >= constraintCount) {
-          emitError(getSemanticLocation(constraint))
-              << "random constraint block index is malformed";
-          return failure();
-        }
-        uint64_t blockBit = uint64_t{1} << blockIndex.getZExtValue();
-        Value selected = arith::AndIOp::create(
-            builder, location, relevantConstraintMode, constant64(blockBit));
-        Value disabled =
-            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
-                                  selected, constant64(0));
-        Value trueValue = arith::ConstantOp::create(
-            builder, location, builder.getI1Type(), builder.getBoolAttr(true));
-        hard = arith::SelectOp::create(builder, location, disabled, trueValue,
-                                       *hard)
-                   .getResult();
-        for (Value &soft : softValues)
-          soft = arith::SelectOp::create(builder, location, disabled, trueValue,
-                                         soft);
-      }
-      satisfied = arith::AndIOp::create(builder, location, satisfied, *hard);
-      for (Value soft : softValues)
-        softSatisfied =
-            arith::AndIOp::create(builder, location, softSatisfied, soft);
-    }
-    thisObject = savedThis;
-    enclosingThisObject = savedEnclosingThis;
-    randomizeCandidateValues = std::move(savedCandidates);
-    restoreBindings.release();
-    Value preferred =
-        hasSoftConstraint
-            ? arith::AndIOp::create(builder, location, satisfied, softSatisfied)
-                  .getResult()
-            : satisfied;
-    return ConstraintCheck{satisfied, preferred};
-  };
 
   if (hasNativeFunctionStages) {
     OpBuilder::InsertionGuard insertion(builder);
