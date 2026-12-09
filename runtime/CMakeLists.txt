@@ -28,6 +28,15 @@ set(_talos_runtime_common_sources
   lib/ManagedHeap.cpp
   lib/Containers.cpp
   lib/Coverage.cpp
+  lib/CoverageCovergroups.cpp
+  lib/CoverageFunctionalAnalysis.cpp
+  lib/CoverageFunctionalBins.cpp
+  lib/CoverageFunctionalCrosses.cpp
+  lib/CoverageFunctionalQueries.cpp
+  lib/CoverageFunctionalSchemas.cpp
+  lib/CoverageFunctionalTypeResolver.cpp
+  lib/CoverageFunctionalTypes.cpp
+  lib/CoverageFunctionalValues.cpp
   lib/SAIF.cpp
   lib/SAIFLibrary.cpp
   lib/SAIFEvents.cpp

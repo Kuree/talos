@@ -191,7 +191,10 @@ set(_talos_target_runtime_vpi_sources
     VPI VPIArrays VPICallbacks VPIDecompile VPIDelays VPILifecycle
     VPINavigation VPIProperties VPISelection VPIValueRead VPIValueWrite)
 set(_talos_target_runtime_common_sources
-    ABI Bytecode Containers Coverage CoverageBlockEvents CoverageDatabase SAIF SAIFLibrary SAIFEvents SAIFReference DesignBytecode DesignBytecodeImage
+    ABI Bytecode Containers Coverage CoverageCovergroups CoverageFunctionalAnalysis
+    CoverageFunctionalBins CoverageFunctionalCrosses CoverageFunctionalQueries
+    CoverageFunctionalSchemas CoverageFunctionalTypeResolver CoverageFunctionalTypes
+    CoverageFunctionalValues CoverageBlockEvents CoverageDatabase SAIF SAIFLibrary SAIFEvents SAIFReference DesignBytecode DesignBytecodeImage
     DesignBytecodeIntrinsics DesignBytecodeLogic DesignBytecodeNets
     DesignBytecodeObservers DesignBytecodeRoots
     ${_talos_target_runtime_design_database_sources} DPI FileIO
