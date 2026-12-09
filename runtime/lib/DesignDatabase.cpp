@@ -6360,6 +6360,84 @@ public:
   bool run();
 
 private:
+  // The sections of run(), in order.
+
+  // The root scope and the coverage scope bindings.
+  bool checkRootAndCoverage();
+  // The scope tree: every scope and object record, reached once from the root.
+  bool checkScopeTree();
+  // Fixed properties, against the generated exact-kind catalog.
+  bool checkFixedProperties();
+  // The resolved net type runs.
+  bool checkResolvedNetTypes();
+  // The net delay runs.
+  bool checkNetDelays();
+  // The type table, its acyclic graph, and the types that objects and element
+  // bindings reference.
+  bool checkTypes();
+  // Semantic root bindings, semantic type records, the objects that use them
+  // and the semantic graph.
+  bool checkSemanticTypes();
+  // Explicitly declared parameter ranges.
+  bool checkParameterRanges();
+  // Class type and semantic class bindings.
+  bool checkClassTypes();
+  // Canonical class roots and builtins, by structural normalization.
+  bool checkNormalizedTypes();
+  // Frame local bindings.
+  bool checkFrameLocals();
+  // Value layouts.
+  bool checkValueLayouts();
+  // Event and modport bindings.
+  bool checkEventsAndModports();
+  // Event array storage bindings.
+  bool checkEventArrays();
+  // Class member bindings.
+  bool checkClassMembers();
+  // Variables with lexical owners, and the variable kinds of class members.
+  bool checkLexicalVariables();
+  // The frozen value pool and its bindings.
+  bool checkFrozenValues();
+  // The statement table.
+  bool checkStatements();
+  // Thread origin and call site bindings.
+  bool checkCallSites();
+  // Static call ownership and the statement parent chains.
+  bool checkStatementParents();
+  // The static object table.
+  bool checkStaticObjects();
+  // Definitions, their specializations and parameter values.
+  bool checkDefinitions();
+  // Expression attributes and the expressions.
+  bool checkExpressions();
+  // Definition bindings.
+  bool checkDefinitionBindings();
+  // Definition member instance relations and their inverse.
+  bool checkMemberInstances();
+  // Statement sites.
+  bool checkStatementSites();
+  // The relation table.
+  bool checkRelations();
+  // The proofs that the relation table and earlier sections collected: owners,
+  // imports, timing checks and paths, lexical uses, parameters, variables,
+  // locals and terminals.
+  bool checkRelationProofs();
+  // Terminal driver bindings.
+  bool checkTerminalDrivers();
+  // Unresolved type aliases.
+  bool checkUnresolvedAliases();
+  // Expression trees and references, class member and modport parents,
+  // statement containment and primitive delay arities.
+  bool checkExpressionTrees();
+  // The relation index.
+  bool checkRelationIndex();
+  // The name index.
+  bool checkNameIndex();
+  // Every static object is reachable by name or by relation.
+  bool checkStaticReachability();
+  // Typedef owners, enum constant inventories and whole-source ports.
+  bool checkEnumsAndPorts();
+
   // Checks and lookups that several sections use.
   static bool validParameterSourceFlags(uint32_t kind, uint32_t caps);
   static bool isSourceExpressionKind(uint32_t kind);
@@ -6641,6 +6719,28 @@ bool DatabaseValidator::validPrimitiveDelayArity(uint32_t owner, uint32_t kind,
 }
 
 bool DatabaseValidator::run() {
+  return checkRootAndCoverage() && checkScopeTree() && checkFixedProperties() &&
+         checkResolvedNetTypes() && checkNetDelays() && checkTypes() &&
+         checkSemanticTypes() && checkParameterRanges() && checkClassTypes() &&
+         checkNormalizedTypes() && checkFrameLocals() && checkValueLayouts() &&
+         checkEventsAndModports() && checkEventArrays() &&
+         checkClassMembers() && checkLexicalVariables() &&
+         checkFrozenValues() && checkStatements() && checkCallSites() &&
+         checkStatementParents() && checkStaticObjects() &&
+         checkDefinitions() && checkExpressions() &&
+         checkDefinitionBindings() && checkMemberInstances() &&
+         checkStatementSites() && checkRelations() && checkRelationProofs() &&
+         checkTerminalDrivers() && checkUnresolvedAliases() &&
+         checkExpressionTrees() && checkRelationIndex() && checkNameIndex() &&
+         checkStaticReachability() && checkEnumsAndPorts() &&
+         validateClassCallDispatch(database) &&
+         validateCodeUnitScopes(database, fixedNames) &&
+         validateInitializers(database) &&
+         validateInterfaceCallDispatch(database, fixedNames) &&
+         validateLexicalInheritance(database, fixedNames);
+}
+
+bool DatabaseValidator::checkRootAndCoverage() {
   if (database.scopeCount == 0 || !isScopeOffset(database, database.root))
     return false;
   if (auto bindings = coverageScopeTable(database); bindings.count) {
@@ -6660,6 +6760,10 @@ bool DatabaseValidator::run() {
       previousIndex = index;
     }
   }
+  return true;
+}
+
+bool DatabaseValidator::checkScopeTree() {
   std::array<std::unordered_set<uint64_t>,
              TALOS_RT_DESIGN_RECORD_STATIC_OBJECT + 1>
       stableIDs;
@@ -6953,7 +7057,10 @@ bool DatabaseValidator::run() {
   }
   if (reachedCount != reached.size())
     return false;
+  return true;
+}
 
+bool DatabaseValidator::checkFixedProperties() {
   // Fixed properties are a sparse, globally sorted map.  Validate against the
   // generated exact-kind catalog once when publishing the immutable image so
   // every VPI query can use a zero-allocation binary search.
@@ -7212,7 +7319,10 @@ bool DatabaseValidator::run() {
         protectedFlag != protectedStatements[index])
       return false;
   }
+  return true;
+}
 
+bool DatabaseValidator::checkResolvedNetTypes() {
   // Resolved net types are a canonical per-object run map. Gaps are
   // meaningful (the exact dominating subtype is unavailable), so adjacent
   // equal runs must be coalesced while unlike adjacent runs remain distinct.
@@ -7253,7 +7363,10 @@ bool DatabaseValidator::run() {
     previousResolvedType = netType;
     previousResolvedEnd = firstBit + bitCount;
   }
+  return true;
+}
 
+bool DatabaseValidator::checkNetDelays() {
   // Net delays form a canonical sparse per-object run map. Gaps represent the
   // default zero delay. The third value may be -1 only for indefinite trireg
   // charge retention.
@@ -7291,7 +7404,10 @@ bool DatabaseValidator::run() {
     previousDelayEnd = firstBit + bitCount;
     previousDelays = delays;
   }
+  return true;
+}
 
+bool DatabaseValidator::checkTypes() {
   for (uint64_t index = 0; index != database.typeCount; ++index) {
     const uint8_t *record = database.data + database.types + index * kTypeSize;
     uint32_t encoded = read32(record + 4);
@@ -7553,7 +7669,10 @@ bool DatabaseValidator::run() {
   if (std::any_of(typeState.begin(), typeState.end(),
                   [](uint8_t state) { return state != 2; }))
     return false;
+  return true;
+}
 
+bool DatabaseValidator::checkSemanticTypes() {
   auto getRelativeStringAllowEmpty = [&](uint32_t relative,
                                          std::string_view &result) {
     return relative != 0 && relative < database.stringSize &&
@@ -8149,7 +8268,10 @@ bool DatabaseValidator::run() {
       }
     }
   }
+  return true;
+}
 
+bool DatabaseValidator::checkParameterRanges() {
   // A claimed directly declared parameter range must resolve to the exact
   // packed-array semantic root whose endpoints answer vpiLeftRange and
   // vpiRightRange. Validate the compact and promoted full-record forms here,
@@ -8248,7 +8370,10 @@ bool DatabaseValidator::run() {
     if (rootKind != objectReferenceVPIKind(database, objectOffset))
       return false;
   }
+  return true;
+}
 
+bool DatabaseValidator::checkClassTypes() {
   // Runtime classes and builtins have canonical typespec identities. Only
   // user classes need a runtime class-ID binding; builtins bind their exact
   // semantic specialization directly. Aliases retain their lexical spelling.
@@ -8317,7 +8442,10 @@ bool DatabaseValidator::run() {
     semanticClassTargets.emplace(semantic, packedTarget);
     previousClassSemantic = semantic;
   }
+  return true;
+}
 
+bool DatabaseValidator::checkNormalizedTypes() {
   // Normalize the already validated DAG structurally, ignoring typedef
   // spelling. A class child uses its canonical specialization, since generic
   // siblings can share a lexical ClassDefn. Interned keys make repeated
@@ -8442,7 +8570,10 @@ bool DatabaseValidator::run() {
   }
   if (canonicalClassRootBindings.size() != canonicalClassRoots.size())
     return false;
+  return true;
+}
 
+bool DatabaseValidator::checkFrameLocals() {
   // Automatic local declarations have immutable source and storage shape,
   // but no allocation until an exact live frame binds an automatic reference.
   std::unordered_map<uint64_t, uint32_t> localCodeUnits;
@@ -8526,7 +8657,10 @@ bool DatabaseValidator::run() {
     for (uint32_t ordinal = 0; ordinal != ordinals.size(); ++ordinal)
       if (!ordinals.count(ordinal))
         return false;
+  return true;
+}
 
+bool DatabaseValidator::checkValueLayouts() {
   // Each value layout owns a complete pairing between one semantic value
   // graph and exact normalized storage. Legacy mailbox rows share the proof,
   // but never overlap a common-owner group.
@@ -8855,7 +8989,10 @@ bool DatabaseValidator::run() {
   for (uint32_t local : frameLocals)
     if (!valueLayouts.count(ownerKey(LayoutOwnerKind::ReflectedObject, local)))
       return false;
+  return true;
+}
 
+bool DatabaseValidator::checkEventsAndModports() {
   uint32_t previousEvent = 0;
   for (uint64_t index = 0; index != database.eventBindingCount; ++index) {
     talos::reflection::EventBindingView binding(
@@ -8933,7 +9070,10 @@ bool DatabaseValidator::run() {
                            read16(database.data + database.staticObjects +
                                   uint64_t{index} * kStaticObjectSize + 28)))
       return false;
+  return true;
+}
 
+bool DatabaseValidator::checkEventArrays() {
   // The lexical array owns the public identity; a checked binding keeps its
   // executable cells private. Physical and semantic dimensions are checked
   // against the relation-index shape below, after that inventory is validated.
@@ -8972,7 +9112,10 @@ bool DatabaseValidator::run() {
     eventArrayStorage.emplace(array, storageOffset);
     previousEventArray = array;
   }
+  return true;
+}
 
+bool DatabaseValidator::checkClassMembers() {
   uint32_t previousMember = 0;
   for (uint64_t index = 0; index != database.classMemberBindingCount; ++index) {
     talos::reflection::ClassMemberBindingView binding(
@@ -9056,6 +9199,10 @@ bool DatabaseValidator::run() {
     }
     boundClassFields.insert(member);
   }
+  return true;
+}
+
+bool DatabaseValidator::checkLexicalVariables() {
   // Variables with lexical owners retain their storage
   // identity. Both directions of their lexical ownership must agree.
   for (uint32_t index = 0; index != database.objectCount; ++index) {
@@ -9103,7 +9250,10 @@ bool DatabaseValidator::run() {
          !sourceClassProperties.count(packed) && !frameLocals.count(packed)))
       return false;
   }
+  return true;
+}
 
+bool DatabaseValidator::checkFrozenValues() {
   // Validate the hash-consed immutable value pool once. Query-time lookup is
   // then one binary search over sparse source bindings and one indexed load.
   frozenValueReferenced = std::vector<uint8_t>(database.frozenValueCount, 0);
@@ -9451,6 +9601,10 @@ bool DatabaseValidator::run() {
     if (!findFrozenValue(database, constant, value))
       return false;
   }
+  return true;
+}
+
+bool DatabaseValidator::checkStatements() {
   parentState = std::vector<uint8_t>(database.statementCount, 0);
   siteMasks = std::vector<uint8_t>(database.statementCount, 0);
   uint64_t previousStatementID = 0;
@@ -9559,6 +9713,10 @@ bool DatabaseValidator::run() {
         return false;
     }
   }
+  return true;
+}
+
+bool DatabaseValidator::checkCallSites() {
   if (database.threadOriginBindingCount || database.callSiteBindingCount) {
     // IDs belong to a shared executable code-unit namespace. Legacy images
     // without origin bindings retain their existing per-record-kind checks.
@@ -9702,6 +9860,10 @@ bool DatabaseValidator::run() {
       previous = id;
     }
   }
+  return true;
+}
+
+bool DatabaseValidator::checkStatementParents() {
   // Every full static call is owned by an explicit occurrence binding. The
   // general static-kind allowance must not admit forged unbound call records.
   for (uint32_t index = 0; index != database.objectCount; ++index) {
@@ -9757,7 +9919,10 @@ bool DatabaseValidator::run() {
   for (uint32_t index = 0; index != database.statementCount; ++index)
     if (parentState[index] != 2 && !validateParent(index))
       return false;
+  return true;
+}
 
+bool DatabaseValidator::checkStaticObjects() {
   uint64_t previousStaticObjectID = 0;
   for (uint64_t index = 0; index != database.staticObjectCount; ++index) {
     const uint8_t *object =
@@ -9905,7 +10070,10 @@ bool DatabaseValidator::run() {
         database.data[database.strings + name - 1] != 0)
       return false;
   }
+  return true;
+}
 
+bool DatabaseValidator::checkDefinitions() {
   boundDefinitions = std::vector<bool>(database.definitionCount, false);
   uint32_t nextDefinitionMember = 0;
   uint32_t nextDefinitionMemberRelation = 0;
@@ -10210,6 +10378,10 @@ bool DatabaseValidator::run() {
       return false;
     frozenValueReferenced[valueIndex] = 1;
   }
+  return true;
+}
+
+bool DatabaseValidator::checkExpressions() {
   std::vector<std::pair<uint32_t, uint32_t>> attributeTargets;
   attributeTargets.reserve(database.expressionAttributeCount);
   std::pair<uint32_t, uint32_t> previousAttributeOwner{};
@@ -10262,7 +10434,10 @@ bool DatabaseValidator::run() {
       std::find(frozenValueReferenced.begin(), frozenValueReferenced.end(),
                 uint8_t{0}) != frozenValueReferenced.end())
     return false;
+  return true;
+}
 
+bool DatabaseValidator::checkDefinitionBindings() {
   uint32_t previousDefinitionSource = 0;
   uint32_t nextDefinitionMemberEndpoint = 0;
   uint64_t fixedPropertyIndex = 0;
@@ -10448,7 +10623,10 @@ bool DatabaseValidator::run() {
     return false;
   if (nextDefinitionMemberEndpoint != database.definitionMemberEndpointCount)
     return false;
+  return true;
+}
 
+bool DatabaseValidator::checkMemberInstances() {
   uint32_t nextMemberInstanceTarget = 0;
   uint32_t previousBinding = 0;
   uint32_t previousMemberAndFlags = 0;
@@ -10650,7 +10828,10 @@ bool DatabaseValidator::run() {
     previousInversePort = packedPort;
     previousInverseTarget = targetIndex;
   }
+  return true;
+}
 
+bool DatabaseValidator::checkStatementSites() {
   uint64_t previousSiteID = 0;
   for (uint64_t index = 0; index != database.statementSiteCount; ++index) {
     const uint8_t *site =
@@ -10681,7 +10862,10 @@ bool DatabaseValidator::run() {
     if (siteMasks[index] != expectedMask)
       return false;
   }
+  return true;
+}
 
+bool DatabaseValidator::checkRelations() {
   using PortConnectionIdentity =
       std::tuple<uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t>;
   auto portConnectionIdentity = [](const uint8_t *record) {
@@ -12207,6 +12391,10 @@ bool DatabaseValidator::run() {
       ownedAssertionOccurrences != assertionOccurrenceCount ||
       propertyDeclarationLinks != propertyInstanceCount)
     return false;
+  return true;
+}
+
+bool DatabaseValidator::checkRelationProofs() {
   for (const auto &[index, owner] : packageNetOwners) {
     // Older images can carry only the forward interconnect inventory.
     if (owner.interconnect && owner.reverse == UINT32_MAX)
@@ -12592,6 +12780,10 @@ bool DatabaseValidator::run() {
         read64(database.data + offset + 56) != count)
       return false;
   }
+  return true;
+}
+
+bool DatabaseValidator::checkTerminalDrivers() {
   // Bindings select the primitive's own immutable Driver records. Their
   // execution spans and complementary-bank pairing are checked again by the
   // bytecode inventory helper when a value is read.
@@ -12659,6 +12851,10 @@ bool DatabaseValidator::run() {
         return false;
     }
   }
+  return true;
+}
+
+bool DatabaseValidator::checkUnresolvedAliases() {
   // Rootless typedefs retain a distinct identity and terminate at an unresolved
   // parameter of the same lexical class. Memoized iterative walks reject cycles
   // without recursively consuming the host stack on an untrusted image.
@@ -12696,6 +12892,10 @@ bool DatabaseValidator::run() {
     }
     provenUnresolvedAliases.insert(path.begin(), path.end());
   }
+  return true;
+}
+
+bool DatabaseValidator::checkExpressionTrees() {
   // Each occurrence belongs to exactly one acyclic tree rooted in a precise
   // parameter default. Cache roots while following parent links so shared
   // suffixes are checked once, including maliciously deep images.
@@ -12798,7 +12998,10 @@ bool DatabaseValidator::run() {
       return false;
     }
   }
+  return true;
+}
 
+bool DatabaseValidator::checkRelationIndex() {
   std::unordered_set<uint32_t> checkedEventArrays;
   std::vector<bool> relationIndexedObjects(database.objectCount, false);
   std::vector<bool> usedDimensions(database.relationIndexDimensionCount, false);
@@ -13131,7 +13334,10 @@ bool DatabaseValidator::run() {
         (proof == UINT64_MAX || (proof & instanceProof) != instanceProof))
       return false;
   }
+  return true;
+}
 
+bool DatabaseValidator::checkNameIndex() {
   uint64_t previousHash = 0;
   std::string_view previousName;
   std::vector<bool> indexedScopes(database.scopeCount);
@@ -13220,6 +13426,10 @@ bool DatabaseValidator::run() {
     if (indexed)
       reachableStatic[index] = true;
   }
+  return true;
+}
+
+bool DatabaseValidator::checkStaticReachability() {
   // Compact identities are not part of the physical child chain. Every one
   // must therefore be discoverable either by name or by following relations
   // from another discoverable record; an unreachable relation cycle does not
@@ -13259,6 +13469,10 @@ bool DatabaseValidator::run() {
   if (std::find(reachableStatic.begin(), reachableStatic.end(), false) !=
       reachableStatic.end())
     return false;
+  return true;
+}
+
+bool DatabaseValidator::checkEnumsAndPorts() {
   const talos::reflection::VPITraversalDescriptor *portConnectionEdge = nullptr;
   for (const auto &edge : talos::reflection::vpiTraversals) {
     if (edge.sourceType !=
@@ -13436,11 +13650,7 @@ bool DatabaseValidator::run() {
                                    kObjectSize)))
       return false;
   }
-  return validateClassCallDispatch(database) &&
-         validateCodeUnitScopes(database, fixedNames) &&
-         validateInitializers(database) &&
-         validateInterfaceCallDispatch(database, fixedNames) &&
-         validateLexicalInheritance(database, fixedNames);
+  return true;
 }
 
 bool validateDatabaseImpl(const Database &database) {
