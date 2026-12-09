@@ -163,40 +163,12 @@ private:
   const llvm::DenseMap<uint64_t, uint64_t> &storageOffsets;
   const llvm::DenseMap<uint64_t, uint64_t> &netOffsets;
   const llvm::DenseMap<uint64_t, uint64_t> &driverOffsets;
-};
 
-} // namespace
-
-SmallVector<uint8_t> DesignDatabaseSerializer::run() {
+  // The rows of the image tables.
   SymbolTableCollection classMemberSymbols;
   struct Source {
     std::string file;
     uint64_t lineColumn = 0;
-  };
-  auto sourceForLocation = [](LocationAttr sourceLocation) {
-    Source source;
-    if (sourceLocation)
-      if (auto location = sourceLocation.findInstanceOf<FileLineColLoc>()) {
-        source.file = location.getFilename().getValue().str();
-        source.lineColumn =
-            uint64_t{location.getLine()} << 32 | uint64_t{location.getColumn()};
-      }
-    return source;
-  };
-  auto sourceFor = [&](Operation *operation) {
-    return sourceForLocation(operation->getLoc());
-  };
-  auto hasFixedReflectionMetadata = [](Operation *operation) {
-    return operation->hasAttr("is_protected") ||
-           (operation->hasAttr("definition_loc") &&
-            !isa<sim::SimVPIDefinitionDeclOp>(operation)) ||
-           operation->hasAttr("vpi_properties");
-  };
-  auto sameFixedReflectionMetadata = [](Operation *left, Operation *right) {
-    return left->getAttr("is_protected") == right->getAttr("is_protected") &&
-           left->getAttr("definition_loc") ==
-               right->getAttr("definition_loc") &&
-           left->getAttr("vpi_properties") == right->getAttr("vpi_properties");
   };
   DenseSet<Operation *> explicitlyHandledFixedMetadata;
   struct Record {
@@ -471,6 +443,9 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
     uint64_t bitCount = 0;
     std::array<int64_t, 3> delays{};
   };
+
+  // The design's declaration operations, by kind and by symbol, and the rows
+  // collected from them.
   SmallVector<sim::SimScopeDeclOp> scopes;
   SmallVector<Record> objects;
   SmallVector<StaticObjectRecord> staticObjects;
@@ -478,7 +453,8 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
   SmallVector<StatementSiteRecord> statementSites;
   SmallVector<sim::SimVPIStatementRelationDeclOp> relationDeclarations;
   SmallVector<sim::SimVPIRelationDeclOp> generalRelationDeclarations;
-  const uint32_t instanceSelector = uint32_t(VPIRelationKind::InstanceRel);
+  static constexpr uint32_t instanceSelector =
+      uint32_t(VPIRelationKind::InstanceRel);
   DenseSet<uint64_t> explicitStatementInstances;
   SmallVector<sim::SimVPIObjectAnchorOp> anchors;
   SmallVector<sim::SimVPINettypeDeclOp> nettypes;
@@ -541,6 +517,265 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
   DenseMap<uint32_t, uint32_t> definitionForSource;
   SmallVector<ResolvedNetRunRecord> resolvedNetRuns;
   SmallVector<NetDelayRunRecord> netDelayRuns;
+
+  // Port sources and connections.
+  struct PortSource {
+    StringRef name;
+    uint64_t scope;
+    Type type;
+  };
+  struct PortConnection {
+    uint64_t sourceID;
+    bool sourceIsNet;
+  };
+  llvm::DenseMap<uint64_t, PortSource> storageSources, netSources,
+      netIdentitySources;
+  llvm::DenseMap<uint64_t, sim::SimPortDeclOp> directStoragePorts,
+      directNetPorts, directNetIdentityPorts;
+  llvm::DenseMap<uint64_t, uint64_t> declaredPortNets;
+  llvm::DenseMap<uint64_t, uint64_t> netIdentityBacking;
+  // Net identity records take stable IDs above the physical nets. Unnamed
+  // nets count too, though a database without statements leaves them out of
+  // netSources.
+  uint64_t netCount = 0;
+  llvm::DenseMap<uint64_t, PortConnection> wholePortConnections;
+  llvm::DenseSet<uint64_t> wholeStoragePortSources, wholeNetPortSources;
+
+  // The named events a database without statements keeps for waveform dumps, by
+  // symbol.
+  llvm::StringMap<sim::SimVPIObjectAnchorOp> waveformEvents;
+
+  // The calls that class and interface dispatches name, and the root scope.
+  DenseSet<StringRef> classDispatchCalls;
+  DenseSet<StringRef> interfaceDispatchCalls;
+  sim::SimScopeDeclOp root;
+
+  // Each record's index in its table, by ID or by declaration operation.
+  DenseMap<uint64_t, uint32_t> scopeIndices, codeUnitObjectIndices,
+      statementIndices, statementKinds;
+  DenseMap<Operation *, uint32_t> objectIndices, staticObjectIndices;
+  DenseMap<Operation *, uint32_t> definitionIndices, definitionMemberIndices,
+      definitionSpecializationIndices;
+  DenseMap<uint64_t, uint32_t> canonicalStorageTargetIndices,
+      canonicalNetTargetIndices, physicalNetObjectIndices,
+      physicalStorageObjectIndices;
+
+  // Image object references, and the relations, ordinals and anchored objects
+  // recorded so far.
+  DenseMap<uint64_t, uint32_t> automaticOrdinals;
+  DenseSet<std::pair<uint64_t, uint32_t>> relationIdentities;
+  struct ImageObjectRef {
+    TableKind table;
+    uint32_t index;
+    uint32_t vpiKind;
+  };
+  DenseMap<Operation *, ImageObjectRef> anchorRefs, nettypeRefs, typespecRefs,
+      classMemberRefs, unresolvedAliasRefs, sourceInheritanceRefs;
+  DenseSet<uint32_t> lexicallyAnchoredObjectIndices;
+  DenseSet<uint32_t> generatedInstanceScopes;
+  DenseSet<Operation *> serializedNetInventory;
+  DenseMap<std::pair<Operation *, uint32_t>, uint32_t> netInventoryOrdinals;
+  DenseSet<uint64_t> anchoredVariableStorageIDs;
+  DenseMap<uint64_t, ImageObjectRef> codeUnitSourceRefs;
+  // The vpiScope target of each statement, by statement index.
+  SmallVector<ImageObjectRef> statementScopeRefs;
+
+  // Image object references of storage, nets and ports, by ID.
+  DenseMap<uint64_t, ImageObjectRef> storageRefs, netRefs, netIdentityRefs,
+      portRefs;
+
+  // The relation index.
+  struct RelationIndexRecord {
+    uint32_t objectIndex = 0;
+    uint32_t firstDimension = UINT32_MAX;
+    uint16_t dimensionCount = 0;
+    uint16_t flags = 0;
+    uint32_t firstKey = UINT32_MAX;
+    uint32_t firstOrdinalKey = UINT32_MAX;
+  };
+  struct RelationIndexDimensionRecord {
+    int64_t left = 0;
+    int64_t right = 0;
+  };
+  struct RelationIndexKeyRecord {
+    int64_t index = 0;
+    uint32_t ordinal = 0;
+  };
+  struct RelationIndexMemberRecord {
+    uint32_t targetIndexAndTable = 0;
+    uint32_t relationIndex = 0;
+    uint32_t ordinal = 0;
+  };
+  SmallVector<RelationIndexRecord> relationIndices;
+  SmallVector<RelationIndexDimensionRecord> relationIndexDimensions;
+  SmallVector<RelationIndexKeyRecord> relationIndexKeys;
+  SmallVector<RelationIndexMemberRecord> relationIndexMembers;
+
+  // Physical types: the table, its interning map and each object's type index.
+  struct TypeRecord {
+    uint32_t kind = 0;
+    uint32_t flags = 0;
+    uint64_t width = 0;
+    int64_t left = 0;
+    int64_t right = 0;
+    uint32_t element = UINT32_MAX;
+    uint32_t firstChild = UINT32_MAX;
+    uint64_t childCount = 0;
+    uint64_t ordinal = 0;
+    uint64_t packedOffset = 0;
+    std::string name;
+  };
+  SmallVector<TypeRecord> types;
+  MLIRContext *signatureContext;
+  DenseMap<std::pair<Type, Attribute>, uint32_t> typeIndices;
+  bool typeError = false;
+  SmallVector<uint32_t> objectTypeIndices;
+
+  // Semantic types and class type bindings.
+  llvm::StringMap<ImageObjectRef> semanticIdentityObjects;
+  llvm::StringMap<ImageObjectRef> classSpecializationObjects;
+  DenseMap<Attribute, ImageObjectRef> builtinClassObjects;
+  struct SemanticTypeRecord {
+    sim::VPITypeSemanticsAttr semantic;
+    uint32_t publicVPIKind = 0;
+    uint32_t firstEdge = 0;
+    uint32_t edgeCount = 0;
+    uint32_t aliasObject = UINT32_MAX;
+    uint32_t identityTarget = UINT32_MAX;
+  };
+  struct SemanticTypeEdgeRecord {
+    uint32_t child = UINT32_MAX;
+    uint32_t role = 0;
+    uint32_t flags = 0;
+    uint32_t ordinal = 0;
+    std::string name;
+    uint64_t packedOffset = 0;
+  };
+  struct SemanticRootBindingRecord {
+    uint32_t objectIndexAndTable = 0;
+    uint32_t semanticType = 0;
+  };
+  SmallVector<SemanticTypeRecord> semanticTypes;
+  SmallVector<SemanticTypeEdgeRecord> semanticTypeEdges;
+  SmallVector<SemanticRootBindingRecord> semanticRootBindings;
+  struct ClassTypeBindingRecord {
+    uint64_t classID;
+    uint32_t typespecIndexAndTable;
+  };
+  struct SemanticClassBindingRecord {
+    uint32_t semanticType;
+    uint32_t typespecIndexAndTable;
+  };
+  SmallVector<ClassTypeBindingRecord> classTypeBindings;
+  SmallVector<SemanticClassBindingRecord> semanticClassBindings;
+  DenseMap<std::tuple<Attribute, uint32_t, uint32_t>, uint32_t>
+      semanticTypeIndices;
+  bool semanticTypeError = false;
+
+  // The string table, the image and its table offsets.
+  SmallVector<uint8_t> strings;
+  llvm::StringMap<uint64_t> stringOffsets;
+  SmallVector<uint8_t> output;
+  uint64_t scopeOffset;
+  DenseMap<uint64_t, uint64_t> scopeOffsets;
+  uint64_t objectOffset;
+  uint64_t typeOffset;
+  uint64_t statementOffset;
+  uint64_t statementSiteOffset;
+  uint64_t relationOffset;
+  bool hasSemanticDirectory;
+  uint64_t semanticDirectoryOffset;
+  SmallVector<std::pair<uint64_t, uint64_t>> coverageScopeBindings;
+  uint64_t coverageScopeDirectoryOffset;
+  uint64_t semanticTypeOffset;
+  uint64_t semanticTypeEdgeOffset;
+  uint64_t semanticRootBindingOffset;
+  uint64_t classTypeBindingOffset;
+  uint64_t semanticClassBindingOffset;
+  uint64_t classMemberBindingOffset;
+  uint64_t modportBindingOffset;
+  uint64_t boxTypeBindingOffset;
+  uint64_t valueElementBindingOffset;
+  uint64_t eventBindingOffset;
+  uint64_t eventArrayStorageBindingOffset;
+  uint64_t threadOriginBindingOffset;
+  uint64_t callSiteBindingOffset;
+  uint64_t frameLocalBindingOffset;
+  uint64_t callDispatchBindingOffset;
+  uint64_t classDispatchMethodBindingOffset;
+  uint64_t classDispatchParentBindingOffset;
+  uint64_t interfaceCallableOffset;
+  uint64_t interfaceInstanceOffset;
+  uint64_t interfaceCallableBindingOffset;
+  uint64_t interfaceCallBindingOffset;
+  uint64_t callableSignatureBindingOffset;
+  uint64_t codeUnitScopeBindingOffset;
+  uint64_t initializerBindingOffset;
+  uint64_t expressionRootBindingOffset;
+  uint64_t expressionTemplateOffset;
+  uint64_t expressionNodeOffset;
+  uint64_t expressionOperandOffset;
+  uint64_t expressionLeafOffset;
+  uint64_t expressionBoundMemberOffset;
+  uint64_t expressionLeafShapeOffset;
+  uint64_t terminalDriverBindingOffset;
+  uint64_t expressionAttributeOffset;
+  uint64_t expressionAttributeReverseOffset;
+  uint64_t relationIndexOffset;
+  uint64_t relationIndexDimensionOffset;
+  uint64_t relationIndexKeyOffset;
+  uint64_t relationIndexMemberOffset;
+  uint64_t fixedPropertyOffset;
+  uint64_t resolvedNetRunOffset;
+  uint64_t netDelayRunOffset;
+  uint64_t staticObjectOffset;
+  uint64_t definitionOffset;
+  uint64_t definitionBindingOffset;
+  uint64_t definitionMemberOffset;
+  uint64_t definitionMemberRelationOffset;
+  uint64_t definitionMemberRelationTargetOffset;
+  uint64_t definitionSpecializationOffset;
+  uint64_t definitionSpecializationBindingOffset;
+  uint64_t definitionParameterValueOffset;
+  uint64_t definitionMemberEndpointOffset;
+  uint64_t definitionMemberInstanceRelationOffset;
+  uint64_t definitionMemberInstanceRelationTargetOffset;
+  uint64_t definitionMemberInstanceRelationInverseOffset;
+  uint64_t frozenValueOffset;
+  uint64_t frozenValueBindingOffset;
+  uint64_t frozenValuePayloadOffset;
+  uint64_t stringOffset;
+  uint64_t indexOffset = 0;
+};
+
+} // namespace
+
+SmallVector<uint8_t> DesignDatabaseSerializer::run() {
+  auto sourceForLocation = [](LocationAttr sourceLocation) {
+    Source source;
+    if (sourceLocation)
+      if (auto location = sourceLocation.findInstanceOf<FileLineColLoc>()) {
+        source.file = location.getFilename().getValue().str();
+        source.lineColumn =
+            uint64_t{location.getLine()} << 32 | uint64_t{location.getColumn()};
+      }
+    return source;
+  };
+  auto sourceFor = [&](Operation *operation) {
+    return sourceForLocation(operation->getLoc());
+  };
+  auto hasFixedReflectionMetadata = [](Operation *operation) {
+    return operation->hasAttr("is_protected") ||
+           (operation->hasAttr("definition_loc") &&
+            !isa<sim::SimVPIDefinitionDeclOp>(operation)) ||
+           operation->hasAttr("vpi_properties");
+  };
+  auto sameFixedReflectionMetadata = [](Operation *left, Operation *right) {
+    return left->getAttr("is_protected") == right->getAttr("is_protected") &&
+           left->getAttr("definition_loc") ==
+               right->getAttr("definition_loc") &&
+           left->getAttr("vpi_properties") == right->getAttr("vpi_properties");
+  };
   auto fallbackName = [](StringRef kind, uint64_t id) {
     return (kind + "." + Twine(id)).str();
   };
@@ -585,27 +820,6 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       return field && isReflectableType(field.getType());
     });
   };
-  struct PortSource {
-    StringRef name;
-    uint64_t scope;
-    Type type;
-  };
-  struct PortConnection {
-    uint64_t sourceID;
-    bool sourceIsNet;
-  };
-  llvm::DenseMap<uint64_t, PortSource> storageSources, netSources,
-      netIdentitySources;
-  llvm::DenseMap<uint64_t, sim::SimPortDeclOp> directStoragePorts,
-      directNetPorts, directNetIdentityPorts;
-  llvm::DenseMap<uint64_t, uint64_t> declaredPortNets;
-  llvm::DenseMap<uint64_t, uint64_t> netIdentityBacking;
-  // Net identity records take stable IDs above the physical nets. Unnamed
-  // nets count too, though a database without statements leaves them out of
-  // netSources.
-  uint64_t netCount = 0;
-  llvm::DenseMap<uint64_t, PortConnection> wholePortConnections;
-  llvm::DenseSet<uint64_t> wholeStoragePortSources, wholeNetPortSources;
   for (Operation &operation : design.getBody().front()) {
     if (auto expression = dyn_cast<sim::SimVPIExpressionDeclOp>(operation)) {
       if (includeStatements)
@@ -874,7 +1088,6 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
   // dump declares each named event of a dumped scope as a VCD event and marks
   // each time step that triggers it. Without VPI, a waveform database still
   // lists every bound named event of a scope, with its event binding.
-  llvm::StringMap<sim::SimVPIObjectAnchorOp> waveformEvents;
   if (!includeStatements) {
     llvm::StringSet<> bound;
     for (auto binding :
@@ -1406,10 +1619,8 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
                        local.getValueType(), 0, sourceFor(local), false,
                        local});
   }
-  DenseSet<StringRef> classDispatchCalls;
   for (auto dispatch : classCallDispatchDeclarations)
     classDispatchCalls.insert(dispatch.getCall());
-  DenseSet<StringRef> interfaceDispatchCalls;
   for (auto dispatch : interfaceCallDeclarations)
     interfaceDispatchCalls.insert(dispatch.getCall());
   for (sim::SimVPICallDeclOp call : callDeclarations) {
@@ -1675,7 +1886,6 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
     return {};
   }
   DenseSet<uint64_t> scopeIDs;
-  sim::SimScopeDeclOp root;
   for (auto scope : scopes) {
     if (!scopeIDs.insert(scope.getId()).second) {
       scope.emitOpError("duplicate scope ID in reflection database");
@@ -1711,14 +1921,6 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       return {};
     }
 
-  DenseMap<uint64_t, uint32_t> scopeIndices, codeUnitObjectIndices,
-      statementIndices, statementKinds;
-  DenseMap<Operation *, uint32_t> objectIndices, staticObjectIndices;
-  DenseMap<Operation *, uint32_t> definitionIndices, definitionMemberIndices,
-      definitionSpecializationIndices;
-  DenseMap<uint64_t, uint32_t> canonicalStorageTargetIndices,
-      canonicalNetTargetIndices, physicalNetObjectIndices,
-      physicalStorageObjectIndices;
   for (auto [index, scope] : llvm::enumerate(scopes))
     scopeIndices[scope.getId()] = static_cast<uint32_t>(index);
   for (auto [index, object] : llvm::enumerate(objects))
@@ -2101,8 +2303,6 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
                                   static_cast<uint32_t>(local.getOrdinal())});
   }
 
-  DenseMap<uint64_t, uint32_t> automaticOrdinals;
-  DenseSet<std::pair<uint64_t, uint32_t>> relationIdentities;
   auto relationIdentity = [](uint32_t sourceIndex, uint16_t selector,
                              uint16_t packedSource, uint32_t packedTarget) {
     uint64_t source = (uint64_t{sourceIndex} << 32) |
@@ -2192,21 +2392,6 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
     return success();
   };
 
-  struct ImageObjectRef {
-    TableKind table;
-    uint32_t index;
-    uint32_t vpiKind;
-  };
-  DenseMap<Operation *, ImageObjectRef> anchorRefs, nettypeRefs, typespecRefs,
-      classMemberRefs, unresolvedAliasRefs, sourceInheritanceRefs;
-  DenseSet<uint32_t> lexicallyAnchoredObjectIndices;
-  DenseSet<uint32_t> generatedInstanceScopes;
-  DenseSet<Operation *> serializedNetInventory;
-  DenseMap<std::pair<Operation *, uint32_t>, uint32_t> netInventoryOrdinals;
-  DenseSet<uint64_t> anchoredVariableStorageIDs;
-  DenseMap<uint64_t, ImageObjectRef> codeUnitSourceRefs;
-  // The vpiScope target of each statement, by statement index.
-  SmallVector<ImageObjectRef> statementScopeRefs;
   if (includeStatements) {
     for (auto [index, object] : llvm::enumerate(objects))
       if (auto storage =
@@ -2444,8 +2629,6 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       eventBindings.push_back({packed, binding.getEventId()});
     }
 
-  DenseMap<uint64_t, ImageObjectRef> storageRefs, netRefs, netIdentityRefs,
-      portRefs;
   if (includeStatements) {
     for (auto [index, object] : llvm::enumerate(objects)) {
       ImageObjectRef reference{TableKind::Object, static_cast<uint32_t>(index),
@@ -4906,31 +5089,6 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       objects[relation.sourceIndex].indexName = false;
   }
 
-  struct RelationIndexRecord {
-    uint32_t objectIndex = 0;
-    uint32_t firstDimension = UINT32_MAX;
-    uint16_t dimensionCount = 0;
-    uint16_t flags = 0;
-    uint32_t firstKey = UINT32_MAX;
-    uint32_t firstOrdinalKey = UINT32_MAX;
-  };
-  struct RelationIndexDimensionRecord {
-    int64_t left = 0;
-    int64_t right = 0;
-  };
-  struct RelationIndexKeyRecord {
-    int64_t index = 0;
-    uint32_t ordinal = 0;
-  };
-  struct RelationIndexMemberRecord {
-    uint32_t targetIndexAndTable = 0;
-    uint32_t relationIndex = 0;
-    uint32_t ordinal = 0;
-  };
-  SmallVector<RelationIndexRecord> relationIndices;
-  SmallVector<RelationIndexDimensionRecord> relationIndexDimensions;
-  SmallVector<RelationIndexKeyRecord> relationIndexKeys;
-  SmallVector<RelationIndexMemberRecord> relationIndexMembers;
   for (sim::SimVPIObjectAnchorOp anchor : anchors) {
     DenseI64ArrayAttr ranges = anchor.getIndexRangesAttr();
     DenseI64ArrayAttr sparse = anchor.getSparseIndicesAttr();
@@ -5078,20 +5236,6 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       return {};
     }
 
-  struct TypeRecord {
-    uint32_t kind = 0;
-    uint32_t flags = 0;
-    uint64_t width = 0;
-    int64_t left = 0;
-    int64_t right = 0;
-    uint32_t element = UINT32_MAX;
-    uint32_t firstChild = UINT32_MAX;
-    uint64_t childCount = 0;
-    uint64_t ordinal = 0;
-    uint64_t packedOffset = 0;
-    std::string name;
-  };
-  SmallVector<TypeRecord> types;
   // IEEE 1800-2023 Table 21-11 (lrm-2023.txt:46303, 46338) dumps int, integer
   // and an enum based on one as a VCD integer and time as time, though they
   // lower to the physical type of a same-width vector. A scalar record keeps
@@ -5099,7 +5243,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
   // of addType: a flag for a scalar, an array of child signatures (UnitAttr
   // for none) for an aggregate, and null when no leaf has a class, so a type
   // without one keeps a single record.
-  MLIRContext *signatureContext = design.getContext();
+  signatureContext = design.getContext();
   auto isScalarType = [](Type type) {
     return isa<IntegerType, sim::LogicType>(type);
   };
@@ -5170,8 +5314,6 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       return {};
     return signatures[ordinal];
   };
-  DenseMap<std::pair<Type, Attribute>, uint32_t> typeIndices;
-  bool typeError = false;
   std::function<std::optional<uint32_t>(Type, Attribute)> addType =
       [&](Type type, Attribute signature) -> std::optional<uint32_t> {
     auto key = std::make_pair(type, signature);
@@ -5341,7 +5483,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
       return {};
     return storage.getVpiTypeAttr();
   };
-  SmallVector<uint32_t> objectTypeIndices(objects.size(), UINT32_MAX);
+  objectTypeIndices = SmallVector<uint32_t>(objects.size(), UINT32_MAX);
   for (auto [index, object] : llvm::enumerate(objects)) {
     if (!object.type)
       continue;
@@ -5355,9 +5497,6 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
   if (typeError)
     return {};
 
-  llvm::StringMap<ImageObjectRef> semanticIdentityObjects;
-  llvm::StringMap<ImageObjectRef> classSpecializationObjects;
-  DenseMap<Attribute, ImageObjectRef> builtinClassObjects;
   for (sim::SimVPIObjectAnchorOp anchor : anchors) {
     sim::VPIObjectBackingAttr backing = anchor.getBackingAttr();
     if (!backing || backing.getKind() != sim::VPIObjectBackingKind::Class ||
@@ -5416,42 +5555,6 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
     }
   }
 
-  struct SemanticTypeRecord {
-    sim::VPITypeSemanticsAttr semantic;
-    uint32_t publicVPIKind = 0;
-    uint32_t firstEdge = 0;
-    uint32_t edgeCount = 0;
-    uint32_t aliasObject = UINT32_MAX;
-    uint32_t identityTarget = UINT32_MAX;
-  };
-  struct SemanticTypeEdgeRecord {
-    uint32_t child = UINT32_MAX;
-    uint32_t role = 0;
-    uint32_t flags = 0;
-    uint32_t ordinal = 0;
-    std::string name;
-    uint64_t packedOffset = 0;
-  };
-  struct SemanticRootBindingRecord {
-    uint32_t objectIndexAndTable = 0;
-    uint32_t semanticType = 0;
-  };
-  SmallVector<SemanticTypeRecord> semanticTypes;
-  SmallVector<SemanticTypeEdgeRecord> semanticTypeEdges;
-  SmallVector<SemanticRootBindingRecord> semanticRootBindings;
-  struct ClassTypeBindingRecord {
-    uint64_t classID;
-    uint32_t typespecIndexAndTable;
-  };
-  struct SemanticClassBindingRecord {
-    uint32_t semanticType;
-    uint32_t typespecIndexAndTable;
-  };
-  SmallVector<ClassTypeBindingRecord> classTypeBindings;
-  SmallVector<SemanticClassBindingRecord> semanticClassBindings;
-  DenseMap<std::tuple<Attribute, uint32_t, uint32_t>, uint32_t>
-      semanticTypeIndices;
-  bool semanticTypeError = false;
   auto packSemanticObject = [&](ImageObjectRef reference,
                                 uint32_t &packed) -> bool {
     if ((reference.table != TableKind::Object &&
@@ -7506,8 +7609,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
     });
   }
 
-  SmallVector<uint8_t> strings(1, 0);
-  llvm::StringMap<uint64_t> stringOffsets;
+  strings = SmallVector<uint8_t>(1, 0);
   auto intern = [&](StringRef value) {
     auto found = stringOffsets.find(value);
     if (found != stringOffsets.end())
@@ -7588,7 +7690,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
     return {};
   }
 
-  SmallVector<uint8_t> output(HeaderLayout.size, 0);
+  output = SmallVector<uint8_t>(HeaderLayout.size, 0);
   for (const auto &shape : expressionLeafShapes)
     if (shape.identifier)
       intern(shape.identifier.getValue());
@@ -7598,20 +7700,19 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
   for (const auto &root : expressionRoots)
     if (!root.source.file.empty())
       intern(root.source.file);
-  uint64_t scopeOffset = output.size();
-  DenseMap<uint64_t, uint64_t> scopeOffsets;
+  scopeOffset = output.size();
   for (auto [index, scope] : llvm::enumerate(scopes))
     scopeOffsets[scope.getId()] = scopeOffset + index * ScopeLayout.size;
-  uint64_t objectOffset = scopeOffset + scopes.size() * ScopeLayout.size;
-  uint64_t typeOffset = objectOffset + objects.size() * ObjectLayout.size;
-  uint64_t statementOffset = typeOffset + types.size() * TypeLayout.size;
-  uint64_t statementSiteOffset =
+  objectOffset = scopeOffset + scopes.size() * ScopeLayout.size;
+  typeOffset = objectOffset + objects.size() * ObjectLayout.size;
+  statementOffset = typeOffset + types.size() * TypeLayout.size;
+  statementSiteOffset =
       statementOffset + statements.size() * StatementLayout.size;
-  uint64_t relationOffset =
+  relationOffset =
       statementSiteOffset + statementSites.size() * StatementSiteLayout.size;
   // Without VPI, the directory exists only to carry waveform event bindings.
-  const bool hasSemanticDirectory = includeStatements || !eventBindings.empty();
-  uint64_t semanticDirectoryOffset =
+  hasSemanticDirectory = includeStatements || !eventBindings.empty();
+  semanticDirectoryOffset =
       hasSemanticDirectory
           ? relationOffset + relations.size() * RelationLayout.size
           : 0;
@@ -7619,189 +7720,184 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
     design.emitOpError("reflection extension directory exceeds 32-bit offset");
     return {};
   }
-  SmallVector<std::pair<uint64_t, uint64_t>> coverageScopeBindings;
   if (includeStatements)
     for (auto [index, scope] : llvm::enumerate(scopes))
       if (auto id = scope.getCoverageId();
           id && vpiObjectSetContains(VPIObjectSetID::DefinitionInstanceObjects,
                                      sim::vpiKindForScope(scope)))
         coverageScopeBindings.emplace_back(index, *id);
-  uint64_t coverageScopeDirectoryOffset =
+  coverageScopeDirectoryOffset =
       relationOffset + relations.size() * RelationLayout.size +
       (hasSemanticDirectory ? SemanticDirectoryLayout.size : 0) +
       (expressionAttributeRecords.empty()
            ? 0
            : ExpressionAttributeDirectoryLayout.size);
-  uint64_t semanticTypeOffset =
+  semanticTypeOffset =
       coverageScopeDirectoryOffset +
-      (coverageScopeBindings.empty()
-           ? 0
-           : CoverageScopeDirectoryLayout.size +
-                 coverageScopeBindings.size() * CoverageScopeBindingLayout.size);
-  uint64_t semanticTypeEdgeOffset =
+      (coverageScopeBindings.empty() ? 0
+                                     : CoverageScopeDirectoryLayout.size +
+                                           coverageScopeBindings.size() *
+                                               CoverageScopeBindingLayout.size);
+  semanticTypeEdgeOffset =
       semanticTypeOffset + semanticTypes.size() * SemanticTypeLayout.size;
-  uint64_t semanticRootBindingOffset =
+  semanticRootBindingOffset =
       semanticTypeEdgeOffset +
       semanticTypeEdges.size() * SemanticTypeEdgeLayout.size;
-  uint64_t classTypeBindingOffset =
+  classTypeBindingOffset =
       semanticRootBindingOffset +
       semanticRootBindings.size() * SemanticRootBindingLayout.size;
-  uint64_t semanticClassBindingOffset =
+  semanticClassBindingOffset =
       classTypeBindingOffset +
       classTypeBindings.size() * ClassTypeBindingLayout.size;
-  uint64_t classMemberBindingOffset =
+  classMemberBindingOffset =
       semanticClassBindingOffset +
       semanticClassBindings.size() * SemanticClassBindingLayout.size;
-  uint64_t modportBindingOffset =
+  modportBindingOffset =
       classMemberBindingOffset +
       classMemberBindings.size() * ClassMemberBindingLayout.size;
-  uint64_t boxTypeBindingOffset =
+  boxTypeBindingOffset =
       modportBindingOffset + modportBindings.size() * ModportBindingLayout.size;
-  uint64_t valueElementBindingOffset =
+  valueElementBindingOffset =
       boxTypeBindingOffset + boxTypeBindings.size() * BoxTypeBindingLayout.size;
-  uint64_t eventBindingOffset =
+  eventBindingOffset =
       valueElementBindingOffset +
       valueElementBindings.size() * ValueElementBindingLayout.size;
-  uint64_t eventArrayStorageBindingOffset =
+  eventArrayStorageBindingOffset =
       eventBindingOffset + eventBindings.size() * EventBindingLayout.size;
-  uint64_t threadOriginBindingOffset =
+  threadOriginBindingOffset =
       eventArrayStorageBindingOffset +
       eventArrayStorageBindings.size() * EventArrayStorageBindingLayout.size;
-  uint64_t callSiteBindingOffset =
+  callSiteBindingOffset =
       threadOriginBindingOffset +
       threadOriginBindings.size() * ThreadOriginBindingLayout.size;
-  uint64_t frameLocalBindingOffset =
+  frameLocalBindingOffset =
       callSiteBindingOffset +
       callSiteBindings.size() * CallSiteBindingLayout.size;
-  uint64_t callDispatchBindingOffset =
+  callDispatchBindingOffset =
       frameLocalBindingOffset +
       frameLocalBindings.size() * FrameLocalBindingLayout.size;
-  uint64_t classDispatchMethodBindingOffset =
+  classDispatchMethodBindingOffset =
       callDispatchBindingOffset +
       callDispatchBindings.size() * CallDispatchBindingLayout.size;
-  uint64_t classDispatchParentBindingOffset =
-      classDispatchMethodBindingOffset +
-      classDispatchMethodBindings.size() *
-          ClassDispatchMethodBindingLayout.size;
-  uint64_t interfaceCallableOffset = classDispatchParentBindingOffset +
-                                     classDispatchParentBindings.size() *
-                                         ClassDispatchParentBindingLayout.size;
-  uint64_t interfaceInstanceOffset =
+  classDispatchParentBindingOffset = classDispatchMethodBindingOffset +
+                                     classDispatchMethodBindings.size() *
+                                         ClassDispatchMethodBindingLayout.size;
+  interfaceCallableOffset = classDispatchParentBindingOffset +
+                            classDispatchParentBindings.size() *
+                                ClassDispatchParentBindingLayout.size;
+  interfaceInstanceOffset =
       interfaceCallableOffset +
       interfaceCallables.size() * InterfaceCallableLayout.size;
-  uint64_t interfaceCallableBindingOffset =
+  interfaceCallableBindingOffset =
       interfaceInstanceOffset +
       interfaceInstances.size() * InterfaceInstanceLayout.size;
-  uint64_t interfaceCallBindingOffset =
+  interfaceCallBindingOffset =
       interfaceCallableBindingOffset +
       interfaceCallableBindings.size() * InterfaceCallableBindingLayout.size;
-  uint64_t callableSignatureBindingOffset =
+  callableSignatureBindingOffset =
       interfaceCallBindingOffset +
       interfaceCallBindings.size() * InterfaceCallBindingLayout.size;
-  uint64_t codeUnitScopeBindingOffset =
+  codeUnitScopeBindingOffset =
       callableSignatureBindingOffset +
       callableSignatureBindings.size() * CallableSignatureBindingLayout.size;
-  uint64_t initializerBindingOffset =
+  initializerBindingOffset =
       codeUnitScopeBindingOffset +
       codeUnitScopeBindings.size() * CodeUnitScopeBindingLayout.size;
-  uint64_t expressionRootBindingOffset =
+  expressionRootBindingOffset =
       initializerBindingOffset +
       initializerBindings.size() * InitializerBindingLayout.size;
-  uint64_t expressionTemplateOffset =
+  expressionTemplateOffset =
       expressionRootBindingOffset +
       expressionRoots.size() * ExpressionRootBindingLayout.size;
-  uint64_t expressionNodeOffset =
+  expressionNodeOffset =
       expressionTemplateOffset +
       expressionTemplates.size() * ExpressionTemplateLayout.size;
-  uint64_t expressionOperandOffset =
+  expressionOperandOffset =
       expressionNodeOffset + expressionNodes.size() * ExpressionNodeLayout.size;
-  uint64_t expressionLeafOffset =
+  expressionLeafOffset =
       expressionOperandOffset +
       expressionOperands.size() * ExpressionOperandLayout.size;
-  uint64_t expressionBoundMemberOffset =
+  expressionBoundMemberOffset =
       expressionLeafOffset +
       expressionLeaves.size() * ExpressionLeafLayout.size;
-  uint64_t expressionLeafShapeOffset =
+  expressionLeafShapeOffset =
       expressionBoundMemberOffset +
       expressionBoundMembers.size() * ExpressionBoundMemberLayout.size;
-  uint64_t terminalDriverBindingOffset =
+  terminalDriverBindingOffset =
       expressionLeafShapeOffset +
       expressionLeafShapes.size() * ExpressionLeafShapeLayout.size;
-  uint64_t expressionAttributeOffset =
+  expressionAttributeOffset =
       terminalDriverBindingOffset +
       terminalDriverBindings.size() * TerminalDriverBindingLayout.size;
-  uint64_t expressionAttributeReverseOffset =
+  expressionAttributeReverseOffset =
       expressionAttributeOffset +
       expressionAttributeRecords.size() * ExpressionAttributeLayout.size;
-  uint64_t relationIndexOffset =
-      expressionAttributeReverseOffset +
-      expressionAttributeReverse.size() * sizeof(uint32_t);
-  uint64_t relationIndexDimensionOffset =
+  relationIndexOffset = expressionAttributeReverseOffset +
+                        expressionAttributeReverse.size() * sizeof(uint32_t);
+  relationIndexDimensionOffset =
       relationIndexOffset + relationIndices.size() * RelationIndexLayout.size;
-  uint64_t relationIndexKeyOffset =
+  relationIndexKeyOffset =
       relationIndexDimensionOffset +
       relationIndexDimensions.size() * RelationIndexDimensionLayout.size;
-  uint64_t relationIndexMemberOffset =
+  relationIndexMemberOffset =
       relationIndexKeyOffset +
       relationIndexKeys.size() * RelationIndexKeyLayout.size;
-  uint64_t fixedPropertyOffset =
+  fixedPropertyOffset =
       relationIndexMemberOffset +
       relationIndexMembers.size() * RelationIndexMemberLayout.size;
-  uint64_t resolvedNetRunOffset =
+  resolvedNetRunOffset =
       fixedPropertyOffset + fixedProperties.size() * FixedPropertyLayout.size;
-  uint64_t netDelayRunOffset =
+  netDelayRunOffset =
       resolvedNetRunOffset + resolvedNetRuns.size() * ResolvedNetRunLayout.size;
-  uint64_t staticObjectOffset =
+  staticObjectOffset =
       netDelayRunOffset + netDelayRuns.size() * NetDelayRunLayout.size;
-  uint64_t definitionOffset =
+  definitionOffset =
       staticObjectOffset + staticObjects.size() * StaticObjectLayout.size;
-  uint64_t definitionBindingOffset =
+  definitionBindingOffset =
       definitionOffset + definitions.size() * DefinitionLayout.size;
-  uint64_t definitionMemberOffset =
+  definitionMemberOffset =
       definitionBindingOffset +
       definitionBindings.size() * DefinitionBindingLayout.size;
-  uint64_t definitionMemberRelationOffset =
+  definitionMemberRelationOffset =
       definitionMemberOffset +
       definitionMembers.size() * DefinitionMemberLayout.size;
-  uint64_t definitionMemberRelationTargetOffset =
+  definitionMemberRelationTargetOffset =
       definitionMemberRelationOffset +
       definitionMemberRelations.size() * DefinitionMemberRelationLayout.size;
-  uint64_t definitionSpecializationOffset =
+  definitionSpecializationOffset =
       definitionMemberRelationTargetOffset +
       definitionMemberRelationTargets.size() *
           DefinitionMemberRelationTargetLayout.size;
-  uint64_t definitionSpecializationBindingOffset =
+  definitionSpecializationBindingOffset =
       definitionSpecializationOffset +
       definitionSpecializations.size() * DefinitionSpecializationLayout.size;
-  uint64_t definitionParameterValueOffset =
+  definitionParameterValueOffset =
       definitionSpecializationBindingOffset +
       definitionSpecializationBindings.size() *
           DefinitionSpecializationBindingLayout.size;
-  uint64_t definitionMemberEndpointOffset =
+  definitionMemberEndpointOffset =
       definitionParameterValueOffset +
       definitionParameterValues.size() * DefinitionParameterValueLayout.size;
-  uint64_t definitionMemberInstanceRelationOffset =
+  definitionMemberInstanceRelationOffset =
       definitionMemberEndpointOffset +
       definitionMemberEndpoints.size() * DefinitionMemberEndpointLayout.size;
-  uint64_t definitionMemberInstanceRelationTargetOffset =
+  definitionMemberInstanceRelationTargetOffset =
       definitionMemberInstanceRelationOffset +
       definitionMemberInstanceRelations.size() *
           DefinitionMemberInstanceRelationLayout.size;
-  uint64_t definitionMemberInstanceRelationInverseOffset =
+  definitionMemberInstanceRelationInverseOffset =
       definitionMemberInstanceRelationTargetOffset +
       definitionMemberInstanceRelationTargets.size() *
           DefinitionMemberInstanceRelationTargetLayout.size;
-  uint64_t frozenValueOffset =
-      definitionMemberInstanceRelationInverseOffset +
-      definitionMemberInstanceRelationInverses.size() *
-          DefinitionMemberInstanceRelationInverseLayout.size;
-  uint64_t frozenValueBindingOffset =
+  frozenValueOffset = definitionMemberInstanceRelationInverseOffset +
+                      definitionMemberInstanceRelationInverses.size() *
+                          DefinitionMemberInstanceRelationInverseLayout.size;
+  frozenValueBindingOffset =
       frozenValueOffset + frozenValues.size() * FrozenValueLayout.size;
-  uint64_t frozenValuePayloadOffset =
+  frozenValuePayloadOffset =
       frozenValueBindingOffset +
       frozenValueBindings.size() * FrozenValueBindingLayout.size;
-  uint64_t stringOffset = frozenValuePayloadOffset + frozenValuePayload.size();
-  uint64_t indexOffset = 0;
+  stringOffset = frozenValuePayloadOffset + frozenValuePayload.size();
   output.resize(stringOffset, 0);
 
   DenseMap<uint64_t, SmallVector<uint64_t>> children;
@@ -8906,7 +9002,7 @@ SmallVector<uint8_t> DesignDatabaseSerializer::run() {
   writer.setRelationOffset(relationOffset);
   writer.setRelationCount(relations.size());
   writer.setChecksum(checksum(output, field::HeaderChecksum));
-  return output;
+  return std::move(output);
 }
 
 SmallVector<uint8_t> serializeDesignDatabase(
