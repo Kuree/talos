@@ -11773,6 +11773,40 @@ void SlangASTImporter::importNode(const Node &node,
     }
     if (node.defaultItem)
       node.defaultItem->visit(*this);
+  } else if constexpr (std::same_as<T, slang::ast::StatementBlockSymbol>) {
+    // A randsequence rule's block holds one compiler-generated variable per
+    // value-returning production the rule invokes (IEEE 1800-2023 18.17.7).
+    // Slang creates them in pointer-hash order, which changes between runs;
+    // import them in name order, where the first of them stands, so the
+    // output does not.
+    const slang::syntax::SyntaxNode *syntax = node.getSyntax();
+    if (!syntax || syntax->kind != slang::syntax::SyntaxKind::RsRule) {
+      this->visitDefault(node);
+    } else {
+      auto isResult = [](const slang::ast::Symbol &member) {
+        const auto *variable = member.as_if<slang::ast::VariableSymbol>();
+        return variable && variable->flags.has(
+                               slang::ast::VariableFlags::CompilerGenerated);
+      };
+      SmallVector<const slang::ast::Symbol *> results;
+      for (const slang::ast::Symbol &member : node.members())
+        if (isResult(member))
+          results.push_back(&member);
+      llvm::sort(results, [](const slang::ast::Symbol *lhs,
+                             const slang::ast::Symbol *rhs) {
+        return lhs->name < rhs->name;
+      });
+      bool resultsVisited = false;
+      for (const slang::ast::Symbol &member : node.members()) {
+        if (!isResult(member)) {
+          member.visit(*this);
+        } else if (!resultsVisited) {
+          for (const slang::ast::Symbol *result : results)
+            result->visit(*this);
+          resultsVisited = true;
+        }
+      }
+    }
   } else {
     this->visitDefault(node);
   }
