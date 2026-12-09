@@ -1298,8 +1298,9 @@ struct DynamicPlaneLoad {
   }
 };
 
-/// The state of making one module's native eval plan: makeNativeEvalPlan's
-/// parameters but the unused evalOwnership; build() is its body.
+/// Makes one module's native eval plan: build() calls the phases in order. The
+/// members are makeNativeEvalPlan's parameters (but the unused evalOwnership)
+/// and the state the phases share.
 class NativeEvalPlanBuilder {
 public:
   NativeEvalPlanBuilder(ModuleOp module, const llvm::DataLayout &dataLayout,
@@ -1335,11 +1336,108 @@ public:
         staticEvalIsland(staticEvalIsland), rootSlotZero(rootSlotZero),
         constantDPIQueryExports(constantDPIQueryExports), vpi(vpi) {}
 
+  // Members view other members (fanoutEntries, selectedRawBodies): a copy
+  // would point into the original.
+  NativeEvalPlanBuilder(const NativeEvalPlanBuilder &) = delete;
+  NativeEvalPlanBuilder &operator=(const NativeEvalPlanBuilder &) = delete;
+
   /// True once the plan is made, false when the LLVM-level eligibility proof
   /// declines generated eval, failure() on an error.
   FailureOr<bool> build();
 
 private:
+  // The phases of build(), in the order it calls them.
+
+  /// Fails without executable actor nodes. Sets the common LLVM types and
+  /// the resolved plan, closes the set of generated eval bodies (the direct
+  /// fragments, their call closure and path-probe routes) and materializes
+  /// the checkpoint handoff globals.
+  LogicalResult selectGeneratedEvalBodies();
+  /// Snapshots the executor symbols. With clock kernels: normalizes wide
+  /// transitions, collects the generated transition ranges, and proves each
+  /// dynamic eval NBA eligible, choosing its slot strategy. Marks the module
+  /// eval-generated. False when generated eval is rejected (an unowned
+  /// active-self transition, or a dynamic NBA that needs the runtime
+  /// fallback): build() then returns false. failure() on an error.
+  FailureOr<bool> normalizeClockKernelEvalBodies();
+  /// Takes the NBA roots and sites and the resolved plan's fanout, clock
+  /// kernel, merged fragment, owner mask and NBA taint tables; indexes the
+  /// fanout by state; reads the assertion plan flags and the priority signal
+  /// handoff; and keeps a root's dynamic NBA captures whole only if no site
+  /// of the root is captured separately.
+  void adoptResolvedPlan();
+  /// Decides which NBA roots keep the ordered queue, creates their change-bank
+  /// globals, collects the FIFO, wide-site and startup roots, creates the
+  /// queue and FIFO pending globals with their runtime entries, and marks
+  /// the tier-2 convergence and handoff-owner wrappers.
+  void planOrderedNBARootsAndBanks();
+  /// Decides the static control, fanout, guarded fanout, guarded
+  /// specialization and clean superstep modes; without a clean superstep,
+  /// drops the clock kernels, merged fragments and their fanout links.
+  /// Reads the graph layout checksum; fails on a truncated bytecode image.
+  LogicalResult decideScheduleModes();
+  /// Sizes the owners and the ready set; emits the schedule state, periodic
+  /// termination, termination context, step evidence, fast NBA roots and
+  /// promotion globals; records the kernel proof dependencies.
+  void emitScheduleStateGlobals();
+  /// Materializes kernel promotion readiness and emits the promotion ready,
+  /// invalidate and query functions (the invalidate body is built later).
+  LogicalResult emitPromotionReadinessFunctions();
+  /// Emits the node table, the NBA dirty-word and summary globals, the NBA site
+  /// and fanout tables, and the model and kernel ingress globals.
+  LogicalResult emitNodeTablesAndIngressGlobals();
+  /// With clock kernels: rewrites the private eval bodies' runtime transition
+  /// calls into direct ingress publications and their NBA staging into ordered
+  /// records, whole-root banks and dynamic slots.
+  LogicalResult rewriteClockKernelTransitions();
+  /// With ordered NBA roots and the runtime calendar, queues a record entry
+  /// for each chunk of a site on an ordered root; with the runtime calendar,
+  /// emits each root's slot table (its fixed slots, or its whole-value bank).
+  LogicalResult emitRootSlotTables();
+  /// Emits the NBA root, clock kernel, merged fragment, actor root and periodic
+  /// alias tables.
+  void emitStaticScheduleTables();
+  /// Emits the bind function, materializes clocked kernel readiness, and emits
+  /// the run function (failing without a generated eval plan): the clockless
+  /// run loop, or the periodic-clock loop that collects edges, publishes
+  /// clocks and dispatches owners directly.
+  LogicalResult emitBindAndRunFunctions();
+  /// Decides whether the NBA commit has fixed dynamic slots, records the
+  /// transaction roots, plans the eval coordinator and its ranked groups, and
+  /// emits the promotion invalidate body, the eval dispatch, the four-state
+  /// NBA handoff and the snapshot function.
+  LogicalResult planCoordinatorAndEmitDispatch();
+  /// Creates the NBA commit function, decides scalar and grouped commits,
+  /// creates the activation words, and opens the ordered queue drain.
+  void beginNBACommitFunction();
+  /// Emits the ordered queue drain: each record, in staging order, branches to
+  /// its site's commit case; the drain then continues at the publication entry.
+  void emitOrderedNBAQueueDrain();
+  /// Emits the commit of each dynamic eval NBA (a fixed slot, or a queued
+  /// record's commit case) and clears the dynamic NBA pending word.
+  LogicalResult emitDynamicNBASlotCommits();
+  /// Counts the scalar roots, records the blocks before the scalar commit,
+  /// creates the block of each dirty word and branches to the first.
+  void prepareScalarNBACommit();
+  /// Emits the scalar root commits of each dirty word: compare, store, fanout
+  /// activation and accumulator clears.
+  void emitScalarNBACommitWords();
+  /// Records the scalar commit's blocks, then emits the generic commit: waiter
+  /// wakes routed to the runtime and the direct activation words.
+  void emitGenericNBAEpilogue();
+  /// Materializes the static publication plan, links the ordered commits, and
+  /// turns the scalar commit into a table loop where that costs less.
+  void emitStaticPublicationAndScalarLoop();
+  /// Emits the runtime NBA commit function: the ordered commit and the private
+  /// and barrier root batches.
+  void emitRuntimeNBACommit();
+  /// Emits the NBA known probe, declares the promotion range functions and
+  /// creates the runtime NBA bridge global.
+  void emitNBAKnownProbe();
+  /// Emits the runtime coordinator entry and the schedule plan global, declares
+  /// the native runtime entries and exports the NBA metadata.
+  LogicalResult emitSchedulePlan();
+
   ModuleOp module;
   const llvm::DataLayout &dataLayout;
   uint32_t actorCount;
@@ -1604,225 +1702,7 @@ ArrayRef<uint32_t> NativeEvalPlanBuilder::fanoutIndicesOf(uint64_t state) {
                                              : ArrayRef(found->second);
 }
 
-uint64_t NativeEvalPlanBuilder::atomicOrderedWidth(uint32_t root,
-                                                   uint64_t width) {
-  if (width <= 64 ||
-      !schedule::has<schedule::Field::EvalRuntimeCalendar>(module))
-    return 0;
-  bool observed = staticFanoutPlan.runtimeTransitionStates.contains(
-                      staticNBAPlan.roots[root].static_state) ||
-                  vpi.getMode() != schedule::ComputeVPIMode::Off ||
-                  !native::has<native::ClosedExecutable>(module);
-  return observed ? width : 0;
-}
-
-bool NativeEvalPlanBuilder::holdsInFIFO(uint32_t root) {
-  return root < staticNBAPlan.readOrderedHoldRoots.size() &&
-         staticNBAPlan.readOrderedHoldRoots.test(root) &&
-         orderedNBARoots.contains(root);
-}
-
-bool NativeEvalPlanBuilder::tracksPending(uint32_t root) {
-  return holdsInFIFO(root) ||
-         (!sharedCalendar && orderedNBARoots.contains(root) &&
-          wideSiteRoots.contains(root) &&
-          root < staticNBAPlan.unchangedSafeRoots.size() &&
-          staticNBAPlan.unchangedSafeRoots[root]);
-}
-
-Value NativeEvalPlanBuilder::fifoWord(OpBuilder &b, Location loc,
-                                      uint32_t root) {
-  Value base = LLVM::AddressOfOp::create(b, loc, pointer, fifoPendingName);
-  return byteGEP(b, loc, base, uint64_t{root / 64} * 8);
-}
-
-bool NativeEvalPlanBuilder::ownerMayTaintNBA(unsigned recordIndex) {
-  return recordIndex < nbaTaintedRecords.size() &&
-         nbaTaintedRecords.test(recordIndex);
-}
-
-void NativeEvalPlanBuilder::markOwnerNBATaint(unsigned recordIndex) {
-  if (!ownerMayTaintNBA(recordIndex) || nbaTaintWordCount == 0)
-    return;
-  for (uint32_t word = 0; word != nbaTaintWordCount; ++word) {
-    uint64_t mask = recordNBATaintMasks[recordIndex][word];
-    if (mask == 0)
-      continue;
-    Value old = loadMaskWord(builder, location,
-                             schedule::EvalMask::StepFourStateNBARoots, word);
-    storeMaskWord(
-        builder, location,
-        arith::OrIOp::create(builder, location, old,
-                             llvmConstant(builder, location, i64, mask)),
-        schedule::EvalMask::StepFourStateNBARoots, word);
-  }
-}
-
-// Declare in the original symbol order, but build the reset body only
-// once the immutable ranked chunk plan has sized its independent domains.
-// Context installation and external intervention must clear every positive
-// group proof even if no member certificate matched (LRM 4.6, 38.34).
-void NativeEvalPlanBuilder::emitPromotionReset(uint64_t groupCount) {
-  Block *invalidateEntry = promotionInvalidate.addEntryBlock(builder);
-  builder.setInsertionPointToStart(invalidateEntry);
-  // Zero `bytes` bytes at global `name`.
-  auto clearBytes = [&](StringRef name, uint64_t bytes) {
-    Value address = LLVM::AddressOfOp::create(builder, location, pointer, name);
-    Value zero = llvmConstant(builder, location, builder.getI8Type(), 0);
-    LLVM::MemsetOp::create(builder, location, address, zero,
-                           llvmConstant(builder, location, i64, bytes),
-                           /*isVolatile=*/false);
-  };
-  Value notLatched = llvmConstant(builder, location, builder.getI8Type(), 0);
-  LLVM::StoreOp::create(
-      builder, location, notLatched,
-      LLVM::AddressOfOp::create(builder, location, pointer,
-                                promotionLatched.getSymName()),
-      1);
-  clearBytes(promotionKernelLatched.getSymName(), mergedFragments.size());
-  if (groupCount)
-    clearBytes(groupPromotionLatchName, groupCount);
-  storeMaskWords(builder, location, schedule::EvalMask::PromotionPending,
-                 initialPromotionPendingMask);
-  if (nbaTaintWordCount != 0)
-    clearBytes(evalFastNBARootsName,
-               uint64_t{nbaTaintWordCount} * sizeof(uint64_t));
-  LLVM::ReturnOp::create(builder, location, ValueRange{});
-}
-
-uint32_t
-NativeEvalPlanBuilder::ingressWordCount(const NativeEvalClockKernel &kernel) {
-  (void)kernel;
-  size_t bits = mergedFragments.size();
-  return static_cast<uint32_t>((bits + 63) / 64);
-}
-
-Block *NativeEvalPlanBuilder::nextWordAfter(uint32_t current) {
-  for (uint32_t word = current + 1; word != nbaDirtyWordCount; ++word)
-    if (wordBlocks[word])
-      return wordBlocks[word];
-  return genericNBACommit;
-}
-
-uint64_t NativeEvalPlanBuilder::scalarMask(uint64_t width) {
-  return width == 64 ? UINT64_MAX : (uint64_t{1} << width) - 1;
-}
-
-Value NativeEvalPlanBuilder::loadRoot(schedule::StatePlane plane,
-                                      uint64_t offset, uint64_t width) {
-  uint64_t firstByte = offset / 8;
-  uint64_t shift = offset % 8;
-  if (shift == 0 && width < 8) {
-    Value exact = schedule::NativeStateLoadOp::create(
-                      builder, location, builder.getI8Type(), plane, Value{},
-                      firstByte, 1)
-                      ->getResult(0);
-    exact = arith::AndIOp::create(builder, location, exact,
-                                  llvmConstant(builder, location,
-                                               builder.getI8Type(),
-                                               scalarMask(width)));
-    return LLVM::ZExtOp::create(builder, location, i64, exact).getResult();
-  }
-  if (shift == 0 && (width == 8 || width == 16 || width == 32 || width == 64)) {
-    IntegerType rootType = IntegerType::get(context, width);
-    Value exact = schedule::NativeStateLoadOp::create(
-                      builder, location, rootType, plane, Value{}, firstByte, 1)
-                      ->getResult(0);
-    return width == 64 ? exact
-                       : LLVM::ZExtOp::create(builder, location, i64, exact)
-                             .getResult();
-  }
-  Value low = schedule::NativeStateLoadOp::create(builder, location, i64, plane,
-                                                  Value{}, firstByte, 1)
-                  ->getResult(0);
-  Value value = low;
-  if (shift != 0)
-    value = arith::ShRUIOp::create(builder, location, value,
-                                   llvmConstant(builder, location, i64, shift));
-  if (width > 64 - shift) {
-    Value high = schedule::NativeStateLoadOp::create(builder, location,
-                                                     builder.getI8Type(), plane,
-                                                     Value{}, firstByte + 8, 1)
-                     ->getResult(0);
-    high = LLVM::ZExtOp::create(builder, location, i64, high);
-    high =
-        arith::ShLIOp::create(builder, location, high,
-                              llvmConstant(builder, location, i64, 64 - shift));
-    value = arith::OrIOp::create(builder, location, value, high);
-  }
-  return arith::AndIOp::create(
-             builder, location, value,
-             llvmConstant(builder, location, i64, scalarMask(width)))
-      .getResult();
-}
-
-void NativeEvalPlanBuilder::storeRoot(schedule::StatePlane plane,
-                                      uint64_t offset, uint64_t width,
-                                      Value value) {
-  uint64_t firstByte = offset / 8;
-  uint64_t shift = offset % 8;
-  if (shift == 0 && width < 8) {
-    Value exact =
-        LLVM::TruncOp::create(builder, location, builder.getI8Type(), value);
-    schedule::NativeStateStoreOp::create(builder, location, exact, plane,
-                                         Value{}, firstByte, 1);
-    return;
-  }
-  if (shift == 0 && (width == 8 || width == 16 || width == 32 || width == 64)) {
-    IntegerType rootType = IntegerType::get(context, width);
-    Value exact =
-        width == 64 ? value
-                    : LLVM::TruncOp::create(builder, location, rootType, value)
-                          .getResult();
-    schedule::NativeStateStoreOp::create(builder, location, exact, plane,
-                                         Value{}, firstByte, 1);
-    return;
-  }
-  Value oldLow = schedule::NativeStateLoadOp::create(
-                     builder, location, i64, plane, Value{}, firstByte, 1)
-                     ->getResult(0);
-  uint64_t lowMask = scalarMask(width) << shift;
-  Value cleared =
-      arith::AndIOp::create(builder, location, oldLow,
-                            llvmConstant(builder, location, i64, ~lowMask));
-  Value positioned = value;
-  if (shift != 0)
-    positioned =
-        arith::ShLIOp::create(builder, location, positioned,
-                              llvmConstant(builder, location, i64, shift));
-  positioned =
-      arith::AndIOp::create(builder, location, positioned,
-                            llvmConstant(builder, location, i64, lowMask));
-  schedule::NativeStateStoreOp::create(
-      builder, location,
-      arith::OrIOp::create(builder, location, cleared, positioned), plane,
-      Value{}, firstByte, 1);
-  if (width <= 64 - shift)
-    return;
-  uint64_t highWidth = width - (64 - shift);
-  uint8_t highMask = static_cast<uint8_t>((uint16_t{1} << highWidth) - 1);
-  Value oldHigh = schedule::NativeStateLoadOp::create(
-                      builder, location, builder.getI8Type(), plane, Value{},
-                      firstByte + 8, 1)
-                      ->getResult(0);
-  Value highValue =
-      arith::ShRUIOp::create(builder, location, value,
-                             llvmConstant(builder, location, i64, 64 - shift));
-  highValue =
-      LLVM::TruncOp::create(builder, location, builder.getI8Type(), highValue);
-  Value newHigh = arith::OrIOp::create(
-      builder, location,
-      arith::AndIOp::create(builder, location, oldHigh,
-                            llvmConstant(builder, location, builder.getI8Type(),
-                                         static_cast<uint8_t>(~highMask))),
-      arith::AndIOp::create(
-          builder, location, highValue,
-          llvmConstant(builder, location, builder.getI8Type(), highMask)));
-  schedule::NativeStateStoreOp::create(builder, location, newHigh, plane,
-                                       Value{}, firstByte + 8, 1);
-}
-
-FailureOr<bool> NativeEvalPlanBuilder::build() {
+LogicalResult NativeEvalPlanBuilder::selectGeneratedEvalBodies() {
   if (actorCount == 0 || executableNodes.empty())
     return module.emitError("AOT schedule has no executable actor nodes"),
            failure();
@@ -1878,6 +1758,10 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
     return failure();
 
   resolved = &resolvedPlan;
+  return success();
+}
+
+FailureOr<bool> NativeEvalPlanBuilder::normalizeClockKernelEvalBodies() {
   // All input executors exist before plan materialization. Only their bodies
   // and attributes change below; newly emitted plan helpers are not executors.
   // Keep this snapshot in the builder rather than retaining a table across IR
@@ -2204,6 +2088,22 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
   }
   ::talos::schedule::set<::talos::schedule::Field::EvalGenerated>(
       module, UnitAttr::get(module.getContext()));
+  return true;
+}
+
+uint64_t NativeEvalPlanBuilder::atomicOrderedWidth(uint32_t root,
+                                                   uint64_t width) {
+  if (width <= 64 ||
+      !schedule::has<schedule::Field::EvalRuntimeCalendar>(module))
+    return 0;
+  bool observed = staticFanoutPlan.runtimeTransitionStates.contains(
+                      staticNBAPlan.roots[root].static_state) ||
+                  vpi.getMode() != schedule::ComputeVPIMode::Off ||
+                  !native::has<native::ClosedExecutable>(module);
+  return observed ? width : 0;
+}
+
+void NativeEvalPlanBuilder::adoptResolvedPlan() {
   nbaRoots = staticNBAPlan.roots;
   nbaSites = staticNBAPlan.sites;
   indexedFanoutEntries = std::move(resolved->fanoutEntries);
@@ -2264,6 +2164,51 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
   if (native::has<native::DebugTiming>(module))
     llvm::errs() << "talos eval coalesced whole-root NBA: roots="
                  << coalescedRoots.size() << '\n';
+}
+
+bool NativeEvalPlanBuilder::holdsInFIFO(uint32_t root) {
+  return root < staticNBAPlan.readOrderedHoldRoots.size() &&
+         staticNBAPlan.readOrderedHoldRoots.test(root) &&
+         orderedNBARoots.contains(root);
+}
+
+bool NativeEvalPlanBuilder::tracksPending(uint32_t root) {
+  return holdsInFIFO(root) ||
+         (!sharedCalendar && orderedNBARoots.contains(root) &&
+          wideSiteRoots.contains(root) &&
+          root < staticNBAPlan.unchangedSafeRoots.size() &&
+          staticNBAPlan.unchangedSafeRoots[root]);
+}
+
+Value NativeEvalPlanBuilder::fifoWord(OpBuilder &b, Location loc,
+                                      uint32_t root) {
+  Value base = LLVM::AddressOfOp::create(b, loc, pointer, fifoPendingName);
+  return byteGEP(b, loc, base, uint64_t{root / 64} * 8);
+}
+
+bool NativeEvalPlanBuilder::ownerMayTaintNBA(unsigned recordIndex) {
+  return recordIndex < nbaTaintedRecords.size() &&
+         nbaTaintedRecords.test(recordIndex);
+}
+
+void NativeEvalPlanBuilder::markOwnerNBATaint(unsigned recordIndex) {
+  if (!ownerMayTaintNBA(recordIndex) || nbaTaintWordCount == 0)
+    return;
+  for (uint32_t word = 0; word != nbaTaintWordCount; ++word) {
+    uint64_t mask = recordNBATaintMasks[recordIndex][word];
+    if (mask == 0)
+      continue;
+    Value old = loadMaskWord(builder, location,
+                             schedule::EvalMask::StepFourStateNBARoots, word);
+    storeMaskWord(
+        builder, location,
+        arith::OrIOp::create(builder, location, old,
+                             llvmConstant(builder, location, i64, mask)),
+        schedule::EvalMask::StepFourStateNBARoots, word);
+  }
+}
+
+void NativeEvalPlanBuilder::planOrderedNBARootsAndBanks() {
   for (auto &[operation, proof] : dynamicNBAProofs)
     if (proof.orderedWide) {
       orderedNBARoots.insert(staticNBAPlan.siteRoots.lookup(
@@ -2383,6 +2328,9 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
               ::talos::schedule::set<schedule::Field::EvalHandoffOwner>(
                   function, UnitAttr::get(context));
           }
+}
+
+LogicalResult NativeEvalPlanBuilder::decideScheduleModes() {
   // Static time/region control and exact actor fanout are independent of VPI
   // reads. Writable VPI hands dirty roots and the affected event slot to the
   // existing guarded state/control paths; the exact dependency table remains
@@ -2421,6 +2369,10 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
       graphLayoutChecksum |= uint64_t{static_cast<uint8_t>(bytes[32 + byte])}
                              << (byte * 8);
   }
+  return success();
+}
+
+void NativeEvalPlanBuilder::emitScheduleStateGlobals() {
   Type stateType = LLVM::LLVMArrayType::get(pointer, actorCount);
   evalFastNBARootsName =
       schedule::getEvalMaskGlobalName(schedule::EvalMask::FastNBARoots);
@@ -2542,7 +2494,41 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
   }
   ::talos::schedule::set<::talos::schedule::Field::EvalKernelProofDependencies>(
       promotionKernelLatched, builder.getArrayAttr(promotionDependencies));
+}
 
+// Declare in the original symbol order, but build the reset body only
+// once the immutable ranked chunk plan has sized its independent domains.
+// Context installation and external intervention must clear every positive
+// group proof even if no member certificate matched (LRM 4.6, 38.34).
+void NativeEvalPlanBuilder::emitPromotionReset(uint64_t groupCount) {
+  Block *invalidateEntry = promotionInvalidate.addEntryBlock(builder);
+  builder.setInsertionPointToStart(invalidateEntry);
+  // Zero `bytes` bytes at global `name`.
+  auto clearBytes = [&](StringRef name, uint64_t bytes) {
+    Value address = LLVM::AddressOfOp::create(builder, location, pointer, name);
+    Value zero = llvmConstant(builder, location, builder.getI8Type(), 0);
+    LLVM::MemsetOp::create(builder, location, address, zero,
+                           llvmConstant(builder, location, i64, bytes),
+                           /*isVolatile=*/false);
+  };
+  Value notLatched = llvmConstant(builder, location, builder.getI8Type(), 0);
+  LLVM::StoreOp::create(
+      builder, location, notLatched,
+      LLVM::AddressOfOp::create(builder, location, pointer,
+                                promotionLatched.getSymName()),
+      1);
+  clearBytes(promotionKernelLatched.getSymName(), mergedFragments.size());
+  if (groupCount)
+    clearBytes(groupPromotionLatchName, groupCount);
+  storeMaskWords(builder, location, schedule::EvalMask::PromotionPending,
+                 initialPromotionPendingMask);
+  if (nbaTaintWordCount != 0)
+    clearBytes(evalFastNBARootsName,
+               uint64_t{nbaTaintWordCount} * sizeof(uint64_t));
+  LLVM::ReturnOp::create(builder, location, ValueRange{});
+}
+
+LogicalResult NativeEvalPlanBuilder::emitPromotionReadinessFunctions() {
   if (failed(materializeNativeKernelPromotionReadiness(
           module, stateLayout.bitCount, mergedPromotionRanges,
           mergedTwoStateExecutors, mergedFragments, resolved->rankedNodes)))
@@ -2626,7 +2612,17 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
   LLVM::ReturnOp::create(
       builder, location,
       arith::ExtUIOp::create(builder, location, i32, queryReady));
+  return success();
+}
 
+uint32_t
+NativeEvalPlanBuilder::ingressWordCount(const NativeEvalClockKernel &kernel) {
+  (void)kernel;
+  size_t bits = mergedFragments.size();
+  return static_cast<uint32_t>((bits + 63) / 64);
+}
+
+LogicalResult NativeEvalPlanBuilder::emitNodeTablesAndIngressGlobals() {
   Type nodeType = LLVM::LLVMStructType::getLiteral(context, {i32, i32, i32});
   Type nodesType = LLVM::LLVMArrayType::get(nodeType, executableNodes.size());
   SmallVector<Attribute> nodeRows;
@@ -2739,7 +2735,10 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
         activeBuilder, location,
         LLVM::ZeroOp::create(activeBuilder, location, activeType));
   }
+  return success();
+}
 
+LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
   // The eval scheduler is a closed generated call graph. Replace scalar
   // transition publication in private eval bodies with direct ingress-bit
   // updates. No actor lookup, continuation validation, subscription scan, or
@@ -4753,6 +4752,10 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
                                 "one root"),
                failure();
   }
+  return success();
+}
+
+LogicalResult NativeEvalPlanBuilder::emitRootSlotTables() {
   rootSlots = SmallVector<SmallVector<const DynamicEvalNBA *>>(nbaRoots.size());
   // Every runtime site on a generated ordered root uses this same record
   // decoder, so initializer/cold writes retain their exact captured payload
@@ -4840,6 +4843,10 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
           });
     }
   }
+  return success();
+}
+
+void NativeEvalPlanBuilder::emitStaticScheduleTables() {
   Type nbaRootType = LLVM::LLVMStructType::getLiteral(
       context, {i32, i32, i64, pointer, pointer, i64});
   if (!nbaRoots.empty()) {
@@ -5027,7 +5034,9 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
                        LLVM::Linkage::Internal, 8,
                        ArrayAttr::get(context, rows));
   }
+}
 
+LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
   builder.setInsertionPointToEnd(module.getBody());
   auto bind = LLVM::LLVMFuncOp::create(
       builder, location, bindName,
@@ -6996,7 +7005,10 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
     builder.setInsertionPointToStart(failed);
     LLVM::ReturnOp::create(builder, location, failed->getArgument(0));
   }
+  return success();
+}
 
+LogicalResult NativeEvalPlanBuilder::planCoordinatorAndEmitDispatch() {
   // Keep the exceptional unknown-NBA drain out of coordinators that are
   // intentionally inlined into run_until. Otherwise each promoted variant
   // duplicates the complete four-state coordinator on a cold edge and
@@ -7220,7 +7232,10 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
                      snapshotEntry->getArgument(2)})
           .getResult();
   LLVM::ReturnOp::create(builder, location, snapshotStatus);
+  return success();
+}
 
+void NativeEvalPlanBuilder::beginNBACommitFunction() {
   builder.setInsertionPointToEnd(module.getBody());
   nbaCommit = LLVM::LLVMFuncOp::create(
       builder, location, nbaCommitName,
@@ -7338,6 +7353,9 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
                                          orderedEntry);
   cf::BranchOp::create(builder, location, orderedEntry);
   builder.setInsertionPointToStart(orderedEntry);
+}
+
+void NativeEvalPlanBuilder::emitOrderedNBAQueueDrain() {
   // Drain records in staging order. No actor executes within the NBA barrier,
   // so the allocation and payload stay stable until the drain is complete.
   if (hasOrderedNBA) {
@@ -7546,6 +7564,9 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
   }
   cf::BranchOp::create(builder, location, publicationEntry);
   builder.setInsertionPointToStart(publicationEntry);
+}
+
+LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
   llvm::SmallPtrSet<Block *, 32> emittedCommitCases;
   for (const DynamicEvalNBA &entry : dynamicEvalNBAs) {
     if (entry.atomicWidth)
@@ -8168,7 +8189,135 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
                                                     evalDynamicNBAPendingName),
                           4);
   }
+  return success();
+}
 
+Block *NativeEvalPlanBuilder::nextWordAfter(uint32_t current) {
+  for (uint32_t word = current + 1; word != nbaDirtyWordCount; ++word)
+    if (wordBlocks[word])
+      return wordBlocks[word];
+  return genericNBACommit;
+}
+
+uint64_t NativeEvalPlanBuilder::scalarMask(uint64_t width) {
+  return width == 64 ? UINT64_MAX : (uint64_t{1} << width) - 1;
+}
+
+Value NativeEvalPlanBuilder::loadRoot(schedule::StatePlane plane,
+                                      uint64_t offset, uint64_t width) {
+  uint64_t firstByte = offset / 8;
+  uint64_t shift = offset % 8;
+  if (shift == 0 && width < 8) {
+    Value exact = schedule::NativeStateLoadOp::create(
+                      builder, location, builder.getI8Type(), plane, Value{},
+                      firstByte, 1)
+                      ->getResult(0);
+    exact = arith::AndIOp::create(builder, location, exact,
+                                  llvmConstant(builder, location,
+                                               builder.getI8Type(),
+                                               scalarMask(width)));
+    return LLVM::ZExtOp::create(builder, location, i64, exact).getResult();
+  }
+  if (shift == 0 && (width == 8 || width == 16 || width == 32 || width == 64)) {
+    IntegerType rootType = IntegerType::get(context, width);
+    Value exact = schedule::NativeStateLoadOp::create(
+                      builder, location, rootType, plane, Value{}, firstByte, 1)
+                      ->getResult(0);
+    return width == 64 ? exact
+                       : LLVM::ZExtOp::create(builder, location, i64, exact)
+                             .getResult();
+  }
+  Value low = schedule::NativeStateLoadOp::create(builder, location, i64, plane,
+                                                  Value{}, firstByte, 1)
+                  ->getResult(0);
+  Value value = low;
+  if (shift != 0)
+    value = arith::ShRUIOp::create(builder, location, value,
+                                   llvmConstant(builder, location, i64, shift));
+  if (width > 64 - shift) {
+    Value high = schedule::NativeStateLoadOp::create(builder, location,
+                                                     builder.getI8Type(), plane,
+                                                     Value{}, firstByte + 8, 1)
+                     ->getResult(0);
+    high = LLVM::ZExtOp::create(builder, location, i64, high);
+    high =
+        arith::ShLIOp::create(builder, location, high,
+                              llvmConstant(builder, location, i64, 64 - shift));
+    value = arith::OrIOp::create(builder, location, value, high);
+  }
+  return arith::AndIOp::create(
+             builder, location, value,
+             llvmConstant(builder, location, i64, scalarMask(width)))
+      .getResult();
+}
+
+void NativeEvalPlanBuilder::storeRoot(schedule::StatePlane plane,
+                                      uint64_t offset, uint64_t width,
+                                      Value value) {
+  uint64_t firstByte = offset / 8;
+  uint64_t shift = offset % 8;
+  if (shift == 0 && width < 8) {
+    Value exact =
+        LLVM::TruncOp::create(builder, location, builder.getI8Type(), value);
+    schedule::NativeStateStoreOp::create(builder, location, exact, plane,
+                                         Value{}, firstByte, 1);
+    return;
+  }
+  if (shift == 0 && (width == 8 || width == 16 || width == 32 || width == 64)) {
+    IntegerType rootType = IntegerType::get(context, width);
+    Value exact =
+        width == 64 ? value
+                    : LLVM::TruncOp::create(builder, location, rootType, value)
+                          .getResult();
+    schedule::NativeStateStoreOp::create(builder, location, exact, plane,
+                                         Value{}, firstByte, 1);
+    return;
+  }
+  Value oldLow = schedule::NativeStateLoadOp::create(
+                     builder, location, i64, plane, Value{}, firstByte, 1)
+                     ->getResult(0);
+  uint64_t lowMask = scalarMask(width) << shift;
+  Value cleared =
+      arith::AndIOp::create(builder, location, oldLow,
+                            llvmConstant(builder, location, i64, ~lowMask));
+  Value positioned = value;
+  if (shift != 0)
+    positioned =
+        arith::ShLIOp::create(builder, location, positioned,
+                              llvmConstant(builder, location, i64, shift));
+  positioned =
+      arith::AndIOp::create(builder, location, positioned,
+                            llvmConstant(builder, location, i64, lowMask));
+  schedule::NativeStateStoreOp::create(
+      builder, location,
+      arith::OrIOp::create(builder, location, cleared, positioned), plane,
+      Value{}, firstByte, 1);
+  if (width <= 64 - shift)
+    return;
+  uint64_t highWidth = width - (64 - shift);
+  uint8_t highMask = static_cast<uint8_t>((uint16_t{1} << highWidth) - 1);
+  Value oldHigh = schedule::NativeStateLoadOp::create(
+                      builder, location, builder.getI8Type(), plane, Value{},
+                      firstByte + 8, 1)
+                      ->getResult(0);
+  Value highValue =
+      arith::ShRUIOp::create(builder, location, value,
+                             llvmConstant(builder, location, i64, 64 - shift));
+  highValue =
+      LLVM::TruncOp::create(builder, location, builder.getI8Type(), highValue);
+  Value newHigh = arith::OrIOp::create(
+      builder, location,
+      arith::AndIOp::create(builder, location, oldHigh,
+                            llvmConstant(builder, location, builder.getI8Type(),
+                                         static_cast<uint8_t>(~highMask))),
+      arith::AndIOp::create(
+          builder, location, highValue,
+          llvmConstant(builder, location, builder.getI8Type(), highMask)));
+  schedule::NativeStateStoreOp::create(builder, location, newHigh, plane,
+                                       Value{}, firstByte + 8, 1);
+}
+
+void NativeEvalPlanBuilder::prepareScalarNBACommit() {
   for (const auto &roots : scalarRootsByWord)
     scalarCount += roots.size();
   scalarEntry = builder.getInsertionBlock();
@@ -8189,7 +8338,9 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
       break;
     }
   cf::BranchOp::create(builder, location, firstWord);
+}
 
+void NativeEvalPlanBuilder::emitScalarNBACommitWords() {
   for (uint32_t word = 0; word != nbaDirtyWordCount; ++word) {
     if (!wordBlocks[word])
       continue;
@@ -8527,7 +8678,9 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
       rootBlock = afterRoot;
     }
   }
+}
 
+void NativeEvalPlanBuilder::emitGenericNBAEpilogue() {
   for (Block &block : nbaCommit.getBody())
     if (!beforeScalar.contains(&block))
       scalarBlocks.push_back(&block);
@@ -8626,7 +8779,9 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
   builder.setInsertionPointToStart(directDone);
   LLVM::ReturnOp::create(builder, location,
                          llvmConstant(builder, location, i32, TALOS_RT_OK));
+}
 
+void NativeEvalPlanBuilder::emitStaticPublicationAndScalarLoop() {
   NativeNBAStaticPublicationPlan publicationPlan;
   publicationPlan.scalarRoots.assign(nbaDirtyWordCount, 0);
   publicationPlan.hasOrdered = hasOrderedNBA;
@@ -8768,7 +8923,9 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
     // bounded. Its domain specialization still happens after construction.
     defineNBABarrierVariant(module, nbaCommit, staticNBACommitFastName);
   }
+}
 
+void NativeEvalPlanBuilder::emitRuntimeNBACommit() {
   // The generated coordinator consumes eval latches and publishes model
   // ingress itself. Runtime-owned actors instead stage canonical accumulators
   // (including wide roots with no generated accumulator). Their barrier must
@@ -8956,7 +9113,9 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
                      runtimeCommitEntry->getArgument(3)})
           .getResult();
   LLVM::ReturnOp::create(builder, location, runtimeCommitStatus);
+}
 
+void NativeEvalPlanBuilder::emitNBAKnownProbe() {
   // A four-state owner does not necessarily stage an unknown NBA value.  A
   // common example is a checkpoint-capable monitor incrementing a known
   // cycle counter.  Before selecting the expensive four-state barrier, scan
@@ -9206,6 +9365,9 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
               1);
         });
   }
+}
+
+LogicalResult NativeEvalPlanBuilder::emitSchedulePlan() {
   FailureOr<StringRef> runtimeCoordinator =
       clockKernels.empty() ? FailureOr<StringRef>(StringRef())
                            : makeRuntimeCoordinatorEntry(module);
@@ -9550,6 +9712,45 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
                          NativeRuntimeEntry::SchedulerPrioritySignalPending,
                          NativeRuntimeEntry::SchedulerQueueAotCheckpoint});
   materializeNativeNBAMetadataExport(module, staticNBAPlan, scalarRootsByWord);
+  return success();
+}
+
+FailureOr<bool> NativeEvalPlanBuilder::build() {
+  if (failed(selectGeneratedEvalBodies()))
+    return failure();
+  FailureOr<bool> normalized = normalizeClockKernelEvalBodies();
+  if (failed(normalized) || !*normalized)
+    return normalized;
+  adoptResolvedPlan();
+  planOrderedNBARootsAndBanks();
+  if (failed(decideScheduleModes()))
+    return failure();
+  emitScheduleStateGlobals();
+  if (failed(emitPromotionReadinessFunctions()))
+    return failure();
+  if (failed(emitNodeTablesAndIngressGlobals()))
+    return failure();
+  if (failed(rewriteClockKernelTransitions()))
+    return failure();
+  if (failed(emitRootSlotTables()))
+    return failure();
+  emitStaticScheduleTables();
+  if (failed(emitBindAndRunFunctions()))
+    return failure();
+  if (failed(planCoordinatorAndEmitDispatch()))
+    return failure();
+  beginNBACommitFunction();
+  emitOrderedNBAQueueDrain();
+  if (failed(emitDynamicNBASlotCommits()))
+    return failure();
+  prepareScalarNBACommit();
+  emitScalarNBACommitWords();
+  emitGenericNBAEpilogue();
+  emitStaticPublicationAndScalarLoop();
+  emitRuntimeNBACommit();
+  emitNBAKnownProbe();
+  if (failed(emitSchedulePlan()))
+    return failure();
   return true;
 }
 
