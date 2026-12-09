@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { webcrypto } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { after, beforeEach, test } from 'node:test';
 import worker from '../../utils/cloudflare/worker.mjs';
+
+globalThis.crypto ??= webcrypto;
 
 const cacheEntries = new Map();
 const originalCaches = globalThis.caches;
@@ -19,6 +22,7 @@ function fixture() {
     const value = objects.get(key);
     if (!value) return null;
     const result = {
+      customMetadata: value.customMetadata,
       size: value.size ?? Buffer.byteLength(value.text),
       httpEtag: `"${value.text}"`,
       uploaded: new Date('2026-10-26T00:00:00Z'),
@@ -28,7 +32,14 @@ function fixture() {
     if (body) result.body = new Response(value.text).body;
     return result;
   }
-  const env = { SITE_RELEASE: 'release-a', SITES: {
+  const env = { SITE_RELEASE: 'release-a', SHARE_LIMITER: { limit: async () => ({ success: true }) }, SITES: {
+    async put(key, text, { onlyIf, customMetadata }) {
+      assert.equal(onlyIf.get('If-None-Match'), '*');
+      calls.push(['put', key]);
+      if (objects.has(key)) return null;
+      objects.set(key, { text, customMetadata });
+      return object(key, false);
+    },
     async get(key) { calls.push(['get', key]); return object(key, true); },
     async head(key) { calls.push(['head', key]); return object(key, false); },
   } };
@@ -160,4 +171,81 @@ test('Wrangler binds the private sites bucket and all three custom domains', asy
   assert.deepEqual(config.r2_buckets, [{ binding: 'SITES', bucket_name: 'talos-sites' }]);
   assert.deepEqual(config.routes.map((route) => route.pattern).sort(), ['docs.talos-sv.org', 'playground.talos-sv.org', 'talos-sv.org']);
   assert.ok(config.routes.every((route) => route.custom_domain === true));
+});
+
+const playgroundHost = 'playground.talos-sv.org';
+const snapshot = { v: 1, source: 'module μ; endmodule\n', options: { stage: 'llvm', opt: '-O0' } };
+function post(state) {
+  return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state) };
+}
+
+test('short URLs restore immutable R2 snapshots across releases', async () => {
+  const site = fixture();
+  site.add('playground', 'index.html', 'editor');
+  const save = (state) => site.fetch('/api/shares', post(state), playgroundHost);
+  const [first, duplicate] = await Promise.all([save(snapshot), save(snapshot)]);
+  assert.deepEqual([first.status, duplicate.status].sort(), [200, 201]);
+  const { id } = await first.json();
+  assert.match(id, /^[a-zA-Z0-9_-]{12}$/);
+  assert.equal((await duplicate.json()).id, id);
+  assert.equal(await (await site.fetch(`/z/${id}`, {}, playgroundHost)).text(), 'editor');
+  assert.equal(await (await site.fetch(`/e/${id}`, {}, playgroundHost)).text(), 'editor');
+  assert.equal((await site.fetch('/z/invalid', {}, playgroundHost)).status, 404);
+  site.env.SITE_RELEASE = 'next';
+  const changed = await save({ ...snapshot, source: '' });
+  assert.notEqual((await changed.json()).id, id);
+  const path = `/api/shares/${id}`;
+  const loaded = await site.fetch(path, {}, playgroundHost);
+  assert.match(loaded.headers.get('Cache-Control'), /immutable/);
+  assert.equal(loaded.headers.get('Content-Type'), 'application/json');
+  const state = await loaded.json();
+  assert.equal(state.source, snapshot.source);
+  assert.equal(state.options.opt, '-O0');
+  assert.equal(state.options.stage, 'llvm');
+  assert.equal((await site.fetch(path, { method: 'DELETE' }, playgroundHost)).status, 405);
+  assert.equal((await site.fetch('/api/shares/AbCdEf012345', {}, playgroundHost)).status, 404);
+  assert.equal(await (await site.fetch(path, { method: 'HEAD' }, playgroundHost)).text(), '');
+  assert.deepEqual(site.calls.at(-1), ['head', `shares/v1/${id}.json`]);
+  assert.ok(site.calls.filter(([op]) => op === 'put').every(([, key]) => key.startsWith('shares/v1/')));
+});
+
+test('reuses a committed snapshot when a racing R2 write is throttled', async () => {
+  const site = fixture();
+  const bucket = site.env.SITES;
+  const put = bucket.put;
+  bucket.put = async (...args) => {
+    await put(...args); // Another writer commits before R2 rejects this write.
+    throw new Error('concurrent write throttled');
+  };
+  const save = () => site.fetch('/api/shares', post(snapshot), playgroundHost);
+  const raced = await save();
+  assert.equal(raced.status, 200);
+  const existing = await save();
+  assert.deepEqual(await existing.json(), await raced.json());
+  assert.equal(site.calls.filter(([method]) => method === 'put').length, 1);
+
+  const unavailable = fixture();
+  unavailable.env.SITES.put = async () => { throw new Error('temporarily unavailable'); };
+  const retry = await unavailable.fetch('/api/shares', post(snapshot), playgroundHost);
+  assert.equal(retry.status, 503);
+  assert.equal(retry.headers.get('Retry-After'), '1');
+});
+
+test('reject invalid, cross-origin, oversized and rate-limited writes before R2', async () => {
+  const site = fixture();
+  const save = (options) => site.fetch('/api/shares', options, playgroundHost);
+  for (const state of [null, {}, { ...snapshot, v: 2 }, { ...snapshot, source: {} },
+    { ...snapshot, options: [] }, { ...snapshot, options: { extra: {} } }]) {
+    assert.equal((await save(post(state))).status, 400);
+  }
+  assert.equal((await save({ ...post(snapshot), body: '{' })).status, 400);
+  assert.equal((await save({ ...post(snapshot), headers: {} })).status, 415);
+  assert.equal((await save({ ...post(snapshot), headers: { Origin: 'https://other.test' } })).status, 403);
+  assert.equal((await save(post({ ...snapshot, source: 'é'.repeat(524288) }))).status, 413);
+  site.env.SHARE_LIMITER.limit = async () => ({ success: false });
+  assert.equal((await save(post(snapshot))).status, 429);
+  for (const host of ['docs.talos-sv.org', 'talos-sv.org']) {
+    assert.equal((await site.fetch('/api/shares', post(snapshot), host)).status, 405);
+  }
+  assert.deepEqual(site.calls, []);
 });

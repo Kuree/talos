@@ -22,6 +22,13 @@ const escapeText = (text) =>
   text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const escapeAttribute = (text) => escapeText(text).replace(/"/g, '&quot;');
 
+export function sharedSnippet(link, format) {
+  if (format === 'markdown') return `[Open in the Talos playground](<${link}>)`;
+  const embed = new URL(link);
+  embed.pathname = embed.pathname.replace('/z/', '/e/');
+  return `<iframe src="${escapeAttribute(embed.href)}" title="Talos playground" width="100%" height="640" loading="lazy" allow="clipboard-write"></iframe>`;
+}
+
 function scriptTag(runnerUrl, args) {
   const data = args ? ` data-args="${escapeAttribute(args)}"` : '';
   return `<script src="${escapeAttribute(runnerUrl)}"${data} defer></script>`;

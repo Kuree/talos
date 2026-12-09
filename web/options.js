@@ -4,23 +4,11 @@
 // it produces is shown verbatim so the flags stay learnable and anything the
 // panel does not cover can be typed into "Additional flags".
 
+import { DEFAULTS, loadSharedDesign } from './shared-design.mjs';
 import { findStage } from './stages.js';
 
+export { DEFAULTS };
 export const INPUT_FILE = 'design.sv';
-
-export const DEFAULTS = {
-  stage: 'run',
-  std: '1800-2023',
-  opt: '-O3',
-  tier: 'native',
-  scheduler: 'auto',
-  specialization: 'auto',
-  coverage: 'off',
-  top: '',
-  timescale: '',
-  defines: '',
-  extra: '',
-};
 
 /**
  * Split a flag string the way a shell would. Quotes may open anywhere in a
@@ -106,15 +94,7 @@ export function formatCommand(options) {
 
 const STORAGE_KEY = 'talos.playground';
 
-// btoa is byte-oriented, so round-trip through UTF-8 explicitly.
-function encode(value) {
-  const json = JSON.stringify(value);
-  const bytes = new TextEncoder().encode(json);
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
+// Decode source-in-fragment links created by older playground releases.
 function decode(text) {
   const padded = text.replace(/-/g, '+').replace(/_/g, '/');
   const binary = atob(padded + '='.repeat((4 - (padded.length % 4)) % 4));
@@ -122,14 +102,12 @@ function decode(text) {
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 
-export function toPermalink(source, options) {
-  const url = new URL(window.location.href);
-  url.hash = encode({ v: 1, source, options });
-  return url.toString();
-}
-
 /** A permalink wins over saved state, so shared links open as sent. */
-export function loadState() {
+export async function loadState({ restoreDraft = true } = {}) {
+  const url = new URL(window.location.href);
+  if (url.pathname.startsWith('/z/') || url.pathname.startsWith('/e/')) {
+    return loadSharedDesign(url.pathname.slice(3));
+  }
   const hash = window.location.hash.slice(1);
   if (hash) {
     try {
@@ -141,6 +119,7 @@ export function loadState() {
       // Fall through to saved state rather than failing to open.
     }
   }
+  if (!restoreDraft) return null;
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null');
     if (saved?.source !== undefined) {

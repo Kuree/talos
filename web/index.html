@@ -5,6 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>talos: SystemVerilog simulator in the browser</title>
 <meta name="description" content="Write, compile, and simulate SystemVerilog in the browser. Inspect every stage of the compiler pipeline.">
+<base href="/">
+<script>
+  // Cloudflare serves both short routes from the root. Static previews can
+  // also run from a subdirectory.
+  if (!/^\/(z|e)\//.test(location.pathname)) {
+    document.querySelector('base').href = new URL('.', location.href).href;
+  }
+</script>
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="./style.css">
 <link rel="modulepreload" href="./app.js">
@@ -20,8 +28,21 @@
       Options
       <svg class="chev" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4"/></svg>
     </button>
-    <button id="share" class="ghost" title="Copy a link that restores this source and these options">Copy link</button>
-    <button id="embed" class="ghost" title="Get a snippet that makes this design runnable on another website">Embed</button>
+    <button id="share" class="ghost" popovertarget="sharePopover" title="Save this design and copy a link anyone can open" disabled>
+      Copy link
+      <svg class="chev" aria-hidden="true" viewBox="0 0 10 6"><path d="M1 1l4 4 4-4"/></svg>
+    </button>
+    <div id="sharePopover" class="sharePopover" popover role="group" aria-label="Share link">
+      <div class="shareRow">
+        <input id="shareUrl" type="text" readonly aria-label="Share URL" dir="ltr">
+        <button id="copyShareUrl" class="run" type="button" aria-live="polite">Copy</button>
+      </div>
+      <p id="shareNotice" role="status" hidden></p>
+    </div>
+    <button id="openPlayground" class="ghost" aria-label="Open in playground" title="Open in playground" hidden>
+      <span>Open<span class="openDestination"> in playground</span> ↗</span>
+    </button>
+    <button id="embed" class="ghost" title="Save a shareable design and get an embed snippet">Embed</button>
     <button id="run" class="run" disabled>
       <span id="runLabel">Loading</span>
       <kbd>⌘⏎</kbd>
@@ -168,8 +189,13 @@
   </section>
 </main>
 
-<!-- Embed snippets for runner.js, which makes code blocks on any website
-     runnable against this deployment. -->
+<dialog id="copyDialog" class="embedDialog" aria-labelledby="copyTitle">
+  <form method="dialog" class="embedHead">
+    <h2 id="copyTitle">Copy manually</h2>
+    <button class="ghost tiny">Close</button>
+  </form>
+  <textarea id="copyText" class="embedSnippet" aria-label="Text to copy" readonly></textarea>
+</dialog>
 <dialog id="embedDialog" class="embedDialog" aria-labelledby="embedTitle">
   <form method="dialog" class="embedHead">
     <h2 id="embedTitle">Embed this design</h2>
@@ -180,8 +206,9 @@
     <button id="embedMarkdown" role="tab" aria-selected="false">Markdown</button>
   </div>
   <pre class="embedSnippet" tabindex="0"><code id="embedCode"></code></pre>
-  <p id="embedNote" class="embedNote"></p>
+  <p id="embedNote" class="embedNote" aria-live="polite"></p>
   <div class="embedFoot">
+    <label><input id="embedInline" type="checkbox"> Include source inline</label>
     <div id="embedColors" class="segmented" role="radiogroup" aria-label="Colors">
       <span class="segmentedLabel" aria-hidden="true">Colors</span>
       <button role="radio" data-colors="light" aria-checked="true">Light</button>

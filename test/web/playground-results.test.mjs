@@ -37,7 +37,8 @@ class Element {
     this.listeners.set(type, listeners);
   }
   click() { for (const listener of this.listeners.get('click') ?? []) listener(); }
-  scrollIntoView() {}
+  scrollLeft = 0;
+  getBoundingClientRect() { return { left: 0, right: 0 }; }
   querySelectorAll(selector) {
     return this.children.flatMap(child => [
       ...(selector === '.stage' && child.className === 'stage' ? [child] : []),
@@ -46,7 +47,7 @@ class Element {
   }
 }
 
-function app({ savedWaveform = null } = {}) {
+function app({ savedWaveform = null, embedded = false, path = '/' } = {}) {
   const elements = new Map();
   const element = id => {
     if (!elements.has(id)) elements.set(id, new Element());
@@ -87,8 +88,12 @@ function app({ savedWaveform = null } = {}) {
     }
     emit(message) { return this.receive(message); }
   }
+  const window = { location: new URL(path, 'https://example.test') };
+  document.baseURI = 'https://example.test/';
+  const history = { replaceState(_state, _title, url) { window.location = new URL(url); } };
+  window.parent = embedded ? {} : window;
   const context = vm.createContext({
-    document, Blob, URL, TextDecoder,
+    window, history, document, Blob, URL, TextDecoder,
     DEFAULTS, buildArgs, formatCommand, DEFAULT_STAGE, STAGES, findStage, MLIR_LANGUAGE_ID,
     CompilerSession: Session,
     CoverageView: class extends CoverageView {
@@ -97,6 +102,7 @@ function app({ savedWaveform = null } = {}) {
     loadWaveform: async () => { storage.reads++; return storage.waveform; },
     saveWaveform: async waveform => { storage.waveform = waveform; },
     clearWaveform: async () => { storage.waveform = null; },
+    clearTimeout() {}, setTimeout() { return 1; },
     testEditor: editor,
     requestAnimationFrame(callback) {
       const id = ++nextFrame;
@@ -114,7 +120,7 @@ function app({ savedWaveform = null } = {}) {
     surferReady = Promise.resolve();
     buildStageTabs();
     globalThis.playground = {
-      run,
+      run, persist, flushState,
       write, clearConsole, flushConsole,
       setCoverage(value) { options.coverage = value; },
     };
@@ -146,7 +152,7 @@ function app({ savedWaveform = null } = {}) {
     await settle();
   };
   return {
-    element, loads, storage, open, start, exit, settle, frames,
+    element, loads, storage, open, start, exit, settle, frames, window,
     console: context.playground,
     report: async () => blobs.get(element('coverageFrame').src)?.text(),
     emit: async message => { await session.emit(message); await settle(); },
@@ -181,7 +187,7 @@ for (const ready of [false, true]) {
     });
     const noop = () => {};
     const context = vm.createContext({
-      session, EXAMPLES: [{ source: '' }], loadState: () => null,
+      embedded: false, session, EXAMPLES: [{ source: '' }], loadState: () => null,
       buildStageTabs: noop, writeOptions: noop, paintStageSelection: noop,
       initOptions: noop, initChrome: noop, setStatus: noop, write: noop,
       initEditor: async () => {
@@ -199,6 +205,22 @@ for (const ready of [false, true]) {
     assert.equal(workers[0].terminated, true);
   });
 }
+
+test('Revealing a selected stage scrolls only the horizontal pipeline strip', async () => {
+  const ui = app();
+  const strip = ui.element('.pipeline');
+  const run = ui.element('stages').querySelectorAll('.stage').find(tab => tab.dataset.stage === 'run');
+  strip.getBoundingClientRect = () => ({ left: 40, right: 240 });
+  run.getBoundingClientRect = () => ({ left: 220, right: 270 });
+  await ui.open('run');
+  assert.equal(strip.scrollLeft, 30);
+  run.getBoundingClientRect = () => ({ left: 80, right: 130 });
+  await ui.open('run');
+  assert.equal(strip.scrollLeft, 30);
+  run.getBoundingClientRect = () => ({ left: 20, right: 70 });
+  await ui.open('run');
+  assert.equal(strip.scrollLeft, 10);
+});
 
 test('Streamed console output shares one frame and keeps stream order', async () => {
   const ui = app();
@@ -243,6 +265,49 @@ test('Saved waveforms load only when opened, and new runs skip the old download'
   await fresh.open('waveform');
   assert.equal(fresh.storage.reads, 0);
   assert.match(fresh.loads.at(-1), /module new/);
+});
+
+test('Changing a shared compiler stage detaches the standalone draft and preserves the iframe URL', async () => {
+  const id = 'YPhcaaKGe7Qm';
+  const standalone = app({ path: `/z/${id}` });
+  await standalone.open('run');
+  assert.equal(standalone.window.location.pathname, `/z/${id}`);
+  await standalone.open('coverage');
+  assert.equal(standalone.window.location.pathname, '/');
+
+  const frame = app({ embedded: true, path: `/e/${id}` });
+  await frame.open('coverage');
+  assert.equal(frame.window.location.pathname, `/e/${id}`);
+});
+
+test('Opening a shared design in a new tab starts with its own waveform', async () => {
+  const shared = app({ path: '/z/YPhcaaKGe7Qm', savedWaveform: waveform('standalone') });
+  await shared.open('waveform');
+  assert.equal(shared.storage.reads, 0);
+  assert.equal(shared.loads.length, 0);
+  await shared.start('shared');
+  await shared.exit([waveform('shared')]);
+  await shared.open('waveform');
+  assert.match(shared.loads.at(-1), /module shared/);
+});
+
+test('An embed keeps draft edits and waveform results in memory', async () => {
+  const standalone = waveform('standalone');
+  const ui = app({ savedWaveform: standalone, embedded: true });
+  // This fixture supplies no draft storage. A pending write would fail on flush.
+  ui.console.persist();
+  ui.console.flushState();
+  await ui.open('waveform');
+  assert.equal(ui.storage.reads, 0);
+  assert.equal(ui.loads.length, 0);
+  await ui.start('embedded');
+  await ui.exit([waveform('embedded')]);
+  await ui.open('waveform');
+  assert.match(ui.loads.at(-1), /module embedded/);
+  assert.equal(ui.storage.waveform, standalone);
+  await ui.start('without_dumpvars');
+  await ui.exit();
+  assert.equal(ui.storage.waveform, standalone);
 });
 
 test('Waveform refreshes after another design finishes while its tab is open', async () => {

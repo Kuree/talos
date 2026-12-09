@@ -3,10 +3,11 @@
 
 import assert from 'node:assert/strict';
 
+import { shareDesign } from '../../web/shared-design.mjs';
 import { EXAMPLES } from '../../web/examples.js';
 import {
   DEFAULTS, INPUT_FILE, buildArgs, formatCommand, loadState, saveState,
-  splitFlags, toPermalink,
+  splitFlags,
 } from '../../web/options.js';
 import { DEFAULT_STAGE, STAGES, findStage } from '../../web/stages.js';
 
@@ -73,21 +74,57 @@ globalThis.localStorage = {
 globalThis.window = { location: new URL('https://example.test/playground/') };
 
 const sharedOptions = { ...DEFAULTS, stage: 'schedule', top: 'μ_top' };
-const permalink = toPermalink('module μ; endmodule', sharedOptions);
-window.location = new URL(permalink);
-assert.deepEqual(loadState(), {
+// Existing source-in-fragment links still take precedence over local storage.
+window.location.hash = Buffer.from(JSON.stringify({
+  v: 1, source: 'module μ; endmodule', options: sharedOptions,
+})).toString('base64url');
+assert.deepEqual(await loadState(), {
   source: 'module μ; endmodule',
   options: sharedOptions,
 });
 
 window.location = new URL('https://example.test/playground/');
 saveState('module saved; endmodule', { ...DEFAULTS, stage: 'sim' });
-assert.deepEqual(loadState(), {
+assert.deepEqual(await loadState(), {
   source: 'module saved; endmodule',
   options: { ...DEFAULTS, stage: 'sim' },
 });
+assert.equal(await loadState({ restoreDraft: false }), null);
 window.location.hash = '#not-valid-base64';
-assert.equal(loadState().source, 'module saved; endmodule');
+assert.equal((await loadState()).source, 'module saved; endmodule');
+
+const source = 'module μ; endmodule';
+const id = 'YPhcaaKGe7Qm';
+const link = `https://example.test/z/${id}`;
+let writes = 0;
+let status = 503;
+globalThis.fetch = async (path, request) => {
+  if (request?.method === 'POST') {
+    assert.equal(path, '/api/shares');
+    writes++;
+    assert.deepEqual(JSON.parse(request.body), { v: 1, source, options: sharedOptions });
+    return Response.json({ id }, { status });
+  }
+  assert.equal(path, `/api/shares/${id}`);
+  return Response.json({ v: 1, source, options: sharedOptions }, { status });
+};
+await assert.rejects(shareDesign(source, sharedOptions), /save the design/);
+status = 201;
+assert.deepEqual(await Promise.all([
+  shareDesign(source, sharedOptions), shareDesign(source, sharedOptions),
+]), [link, link]);
+assert.equal(writes, 2);
+window.location = new URL(link);
+status = 200;
+assert.deepEqual(await loadState(), { source, options: sharedOptions });
+window.location.pathname = `/e/${id}`;
+assert.deepEqual(await loadState({ restoreDraft: false }), { source, options: sharedOptions });
+assert.equal(await shareDesign(source, sharedOptions), link);
+assert.equal(writes, 2);
+status = 404;
+await assert.rejects(loadState(), /not found/);
+window.location.pathname = '/z/invalid';
+await assert.rejects(loadState(), /Invalid share link/);
 
 assert.ok(EXAMPLES.length >= 4);
 assert.equal(new Set(EXAMPLES.map((example) => example.name)).size, EXAMPLES.length);

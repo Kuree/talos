@@ -90,6 +90,7 @@ button, select, input { font: inherit; color: inherit; }
   letter-spacing: -0.01em;
 }
 
+.actions > [hidden] { display: none; }
 .actions { display: flex; align-items: center; gap: 8px; flex: none; }
 
 .ghost {
@@ -120,6 +121,32 @@ button, select, input { font: inherit; color: inherit; }
 
 .chev { width: 10px; height: 6px; fill: none; stroke: currentColor; stroke-width: 1.6; transition: transform .16s; }
 .ghost[aria-expanded="true"] .chev { transform: rotate(180deg); }
+#share:has(+ :popover-open) .chev { transform: rotate(180deg); }
+
+.sharePopover {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(460px, calc(100% - 16px));
+  padding: 8px;
+  background: var(--panel);
+  color: var(--fg);
+  border: 1px solid var(--rule-lit);
+  border-radius: 7px;
+  box-shadow: 0 6px 20px #0006;
+}
+.shareRow { display: flex; gap: 6px; }
+.shareRow input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 9px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: var(--ink);
+  font: 12px/1.5 var(--mono);
+}
+.shareRow button { min-width: 65px; justify-content: center; }
+#shareNotice { margin: 6px 2px 0; font-size: 12px; }
 
 .run {
   display: inline-flex;
@@ -609,6 +636,16 @@ button, select, input { font: inherit; color: inherit; }
   scrollbar-width: thin;
 }
 
+#copyDialog {
+  max-height: calc(100dvh - 16px);
+  padding-bottom: 14px;
+}
+#copyText {
+  height: 80px;
+  min-height: 0;
+  resize: vertical;
+}
+
 .embedNote {
   margin: 12px 16px 0;
   font-size: 13px;
@@ -684,7 +721,7 @@ button, select, input { font: inherit; color: inherit; }
       max(10px, env(safe-area-inset-left));
   }
 
-  .identity { height: 27px; align-items: center; gap: 9px; }
+  .masthead h1 { display: flex; align-items: center; min-height: 28px; }
   .githubLink {
     position: absolute;
     top: 12px;
@@ -697,7 +734,19 @@ button, select, input { font: inherit; color: inherit; }
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 6px;
   }
-  .actions > button { justify-content: center; min-width: 0; }
+  .actions > button {
+    justify-content: center;
+    min-width: 0;
+    min-height: 34px;
+    padding-inline: 4px;
+    gap: 3px;
+    white-space: nowrap;
+  }
+  #openPlayground .openDestination { display: none; }
+  .sharePopover { padding: 6px; }
+  .shareRow { gap: 4px; }
+  .shareRow input { padding-inline: 4px; }
+  .shareRow button { min-width: 50px; padding-inline: 4px; }
   .run kbd { display: none; }
 
   .options {

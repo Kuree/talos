@@ -8,22 +8,28 @@ import { CoverageView } from './coverage-view.js';
 import { EXAMPLES } from './examples.js';
 import { STAGES, DEFAULT_STAGE, findStage } from './stages.js';
 import {
-  COLOR_CHOICES, htmlSnippet, markdownSnippet, snippetSource, tokensFromListing,
+  COLOR_CHOICES, htmlSnippet, markdownSnippet, sharedSnippet, snippetSource, tokensFromListing,
 } from './embed-snippet.js';
 import {
-  DEFAULTS, buildArgs, formatCommand, toPermalink, loadState, saveState,
+  DEFAULTS, buildArgs, formatCommand, loadState, saveState,
 } from './options.js';
+import { shareDesign } from './shared-design.mjs';
 
+const sharedPage = /^\/(z|e)\//.test(window.location.pathname);
+const embedded = window.parent !== window || window.location.pathname.startsWith('/e/');
 const MONACO_CDN = 'https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min';
 
 const el = (id) => document.getElementById(id);
 const ui = {
   editor: el('editor'), output: el('output'), status: el('status'),
-  run: el('run'), runLabel: el('runLabel'), stages: el('stages'),
+  run: el('run'), runLabel: el('runLabel'), stages: el('stages'), pipeline: document.querySelector('.pipeline'),
   stageBlurb: el('stageBlurb'), command: el('command'),
   flagsToggle: el('flagsToggle'), flagsPanel: el('flagsPanel'),
   examples: el('examples'), handle: el('handle'), workbench: document.querySelector('.workbench'),
-  share: el('share'), copyCommand: el('copyCommand'), copyOutput: el('copyOutput'),
+  openPlayground: el('openPlayground'), copyDialog: el('copyDialog'), copyText: el('copyText'),
+  share: el('share'), sharePopover: el('sharePopover'), shareUrl: el('shareUrl'),
+  copyShareUrl: el('copyShareUrl'), shareNotice: el('shareNotice'),
+  copyCommand: el('copyCommand'), copyOutput: el('copyOutput'),
   irEditor: el('irEditor'), scheduleView: el('scheduleView'),
   scheduleToggle: el('scheduleToggle'),
   waveformView: el('waveformView'), waveformEmpty: el('waveformEmpty'),
@@ -32,7 +38,7 @@ const ui = {
   coverageFrame: el('coverageFrame'), downloadCoverage: el('downloadCoverage'),
   embed: el('embed'), embedDialog: el('embedDialog'), embedHtml: el('embedHtml'),
   embedMarkdown: el('embedMarkdown'), embedCode: el('embedCode'),
-  embedNote: el('embedNote'), copyEmbed: el('copyEmbed'), embedColors: el('embedColors'),
+  embedInline: el('embedInline'), embedNote: el('embedNote'), copyEmbed: el('copyEmbed'), embedColors: el('embedColors'),
 };
 
 const OPTION_FIELDS = [
@@ -64,7 +70,9 @@ const coverage = new CoverageView({
 });
 let scheduleText = '';
 let scheduleRaw = false;
-let storedWaveform = null;
+// A shared design carries source and options. Its first waveform comes from
+// its own run, even when opened in a browser with a saved standalone trace.
+let storedWaveform = embedded || sharedPage ? Promise.resolve() : null;
 
 function restoreWaveform() {
   return storedWaveform ??= loadWaveform()
@@ -187,11 +195,23 @@ function paintStageSelection() {
   }
   ui.stageBlurb.textContent = findStage(activeStage).blurb;
   renderCommand();
-  selected?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  // Reveal the tab horizontally without scrolling the playground or its host page.
+  if (selected) {
+    const tab = selected.getBoundingClientRect();
+    const strip = ui.pipeline.getBoundingClientRect();
+    if (tab.left < strip.left) ui.pipeline.scrollLeft += tab.left - strip.left;
+    else if (tab.right > strip.right) ui.pipeline.scrollLeft += tab.right - strip.right;
+  }
+}
+
+function changeStage(id) {
+  if (activeStage === id) return;
+  activeStage = id;
+  persist();
 }
 
 function selectStage(id) {
-  activeStage = id;
+  changeStage(id);
   if (id !== 'waveform') waveformRequest++;
   paintStageSelection();
 
@@ -298,7 +318,7 @@ function invalidate() {
 
 function run() {
   if (busy || ui.run.disabled) return;
-  activeStage = 'run';
+  changeStage('run');
   paintStageSelection();
   compileStage('run');
 }
@@ -345,6 +365,7 @@ async function onMessage(message) {
       break;
 
     case 'compiled': {
+      compilerReady = true;
       const counts = applyDiagnostics(diagnosticText);
       diagnosticText = '';
       compileMs = Math.round(message.elapsedMs);
@@ -471,9 +492,9 @@ async function finishSimulation(result) {
   latestWaveform = null;
   if (waveform) {
     latestWaveform = { ...waveform, createdAt: Date.now() };
-    let saved = true;
+    let saved = !embedded;
     try {
-      await saveWaveform(latestWaveform);
+      if (saved) await saveWaveform(latestWaveform);
     } catch {
       saved = false;
     }
@@ -482,7 +503,7 @@ async function finishSimulation(result) {
       `(${formatBytes(waveform.data.byteLength)})${saved ? ' locally' : ''}\n`,
       'note',
     );
-  } else {
+  } else if (!embedded) {
     try {
       await clearWaveform();
     } catch {
@@ -799,6 +820,7 @@ function writeOptions() {
 }
 
 let persistTimer = null;
+let editRevision = 0;
 
 function flushState() {
   if (persistTimer === null) return;
@@ -808,6 +830,12 @@ function flushState() {
 }
 
 function persist() {
+  ++editRevision;
+  if (embedded) return;
+  // Edits become a local draft. Reloading must reopen that draft.
+  if (window.location.pathname.startsWith('/z/') || window.location.hash) {
+    history.replaceState(null, '', document.baseURI);
+  }
   clearTimeout(persistTimer);
   persistTimer = setTimeout(flushState, 250);
 }
@@ -831,15 +859,105 @@ function initOptions() {
 
 /* ------------------------------------------------------------------ chrome */
 
+function manualCopy(text) {
+  ui.copyText.value = text;
+  ui.copyDialog.showModal();
+  ui.copyText.focus();
+  ui.copyText.select();
+}
+
 async function copy(text, button) {
   const original = button.textContent;
   try {
     await navigator.clipboard.writeText(text);
     button.textContent = 'Copied';
   } catch {
-    button.textContent = 'Press ⌘C';
+    manualCopy(text);
+    return;
   }
-  setTimeout(() => { button.textContent = original; }, 1400);
+  setTimeout(() => { if (button.textContent === 'Copied') button.textContent = original; }, 1400);
+}
+
+function initShare() {
+  const panel = ui.sharePopover;
+  const field = ui.shareUrl;
+  const button = ui.copyShareUrl;
+  let generation = 0;
+  let feedbackTimer;
+
+  function position() {
+    if (!panel.matches(':popover-open')) return;
+    const trigger = ui.share.getBoundingClientRect();
+    const x = Math.min(trigger.left, document.documentElement.clientWidth - panel.offsetWidth - 8);
+    const below = trigger.bottom + 6;
+    const y = below + panel.offsetHeight <= window.innerHeight
+      ? below : trigger.top - panel.offsetHeight - 6;
+    panel.style.left = `${Math.max(8, x)}px`;
+    panel.style.top = `${Math.max(4, y)}px`;
+  }
+
+  async function copyUrl() {
+    const current = generation;
+    field.focus({ preventScroll: true });
+    field.select();
+    let copied = false;
+    try {
+      if (navigator.clipboard) {
+        await navigator.clipboard.writeText(field.value);
+        copied = true;
+      } else {
+        // HTTP previews can still copy a selected input during a user gesture.
+        copied = document.execCommand('copy');
+      }
+    } catch {
+      // The selected URL remains ready for keyboard or touch copying.
+    }
+    if (current !== generation) return;
+    ui.shareNotice.hidden = copied;
+    if (!copied) ui.shareNotice.textContent = 'Use your device’s Copy command for the selected link.';
+    button.textContent = copied ? 'Copied' : 'Copy';
+    clearTimeout(feedbackTimer);
+    if (copied) feedbackTimer = setTimeout(() => { button.textContent = 'Copy'; }, 1400);
+    position();
+  }
+
+  panel.addEventListener('beforetoggle', (event) => {
+    ++generation;
+    clearTimeout(feedbackTimer);
+    if (event.newState === 'closed') return;
+    field.value = '';
+    field.placeholder = 'Saving…';
+    button.textContent = 'Copy';
+    button.disabled = true;
+    ui.shareNotice.hidden = true;
+  });
+  // Even a cached link must wait until its input is visible and can take
+  // focus. Copying in beforetoggle can copy the previous selection.
+  panel.addEventListener('toggle', async (event) => {
+    if (event.newState !== 'open') return;
+    const current = generation;
+    const revision = editRevision;
+    position();
+    try {
+      const link = await shareDesign(editor.getValue(), { ...options, stage: activeStage });
+      if (current !== generation) return;
+      if (!embedded && revision === editRevision) history.replaceState(null, '', link);
+      field.value = link;
+      button.disabled = false;
+      await copyUrl();
+    } catch (error) {
+      if (current !== generation) return;
+      field.placeholder = '';
+      ui.shareNotice.textContent = error.message;
+      ui.shareNotice.hidden = false;
+      position();
+    }
+  });
+  window.addEventListener('resize', position);
+  window.addEventListener('scroll', position);
+  button.addEventListener('click', copyUrl);
+  field.addEventListener('click', () => field.select());
+  ui.share.disabled = false;
 }
 
 function initChrome(initialSource) {
@@ -867,11 +985,26 @@ function initChrome(initialSource) {
     setTimeout(() => URL.revokeObjectURL(url));
   });
   ui.downloadCoverage.addEventListener('click', () => coverage.save(document));
-  ui.share.addEventListener('click', () => {
+  initShare();
+  ui.openPlayground.hidden = !embedded;
+  ui.embed.hidden = embedded;
+  ui.openPlayground.addEventListener('click', async () => {
     if (!editor) return;
-    const link = toPermalink(editor.getValue(), { ...options, stage: activeStage });
-    history.replaceState(null, '', link);
-    copy(link, ui.share);
+    // Open during the click, while the browser permits a new tab. The R2
+    // save can finish after user activation expires.
+    const tab = window.open('about:blank', '_blank');
+    if (!tab) {
+      ui.share.click();
+      return;
+    }
+    tab.opener = null;
+    try {
+      const link = await shareDesign(editor.getValue(), { ...options, stage: activeStage });
+      if (!tab.closed) tab.location.replace(link);
+    } catch (error) {
+      tab.close();
+      setStatus(error.message, 'err');
+    }
   });
   initEmbed();
 
@@ -966,9 +1099,25 @@ function initEmbed() {
   // so neither changes while it is open.
   let listed = { key: null, tokens: null, pending: false };
 
+  let snapshot;
   const render = () => {
-    const source = editor.getValue();
     const html = format === 'html';
+    const inline = ui.embedInline.checked;
+    ui.embedHtml.setAttribute('aria-selected', String(html));
+    ui.embedMarkdown.setAttribute('aria-selected', String(!html));
+    ui.embedColors.hidden = !inline || !html;
+    ui.embedCode.parentElement.hidden = !inline && !snapshot.link;
+    if (!inline) {
+      ui.copyEmbed.disabled = snapshot.pending;
+      ui.copyEmbed.textContent = snapshot.error ? 'Retry' : 'Copy snippet';
+      ui.embedCode.textContent = snapshot.link ? sharedSnippet(snapshot.link, format) : '';
+      let note = html ? 'Paste this iframe into your page.' : 'Paste this link into your Markdown.';
+      if (snapshot.pending) note = 'Saving design…';
+      ui.embedNote.textContent = snapshot.error || note;
+      return;
+    }
+    ui.copyEmbed.textContent = 'Copy snippet';
+    const source = editor.getValue();
     const baked = html && colors !== 'plain';
     const key = `${options.std}\n${snippetSource(source)}`;
     if (baked && listed.key !== key) {
@@ -983,7 +1132,7 @@ function initEmbed() {
     const input = {
       source,
       options,
-      runnerUrl: new URL('runner.js', window.location.href).href,
+      runnerUrl: new URL('runner.js', document.baseURI).href,
       colors,
       tokens: listed.key === key ? listed.tokens : null,
     };
@@ -993,10 +1142,6 @@ function initEmbed() {
       ? 'Coloring with the compiler\'s lexer…'
       : EMBED_NOTES[html ? colors : 'markdown'];
     ui.copyEmbed.disabled = pending;
-    ui.embedHtml.setAttribute('aria-selected', String(html));
-    ui.embedMarkdown.setAttribute('aria-selected', String(!html));
-    // A Markdown fence cannot carry colors.
-    ui.embedColors.hidden = !html;
     for (const button of ui.embedColors.querySelectorAll('[data-colors]')) {
       button.setAttribute('aria-checked', String(button.dataset.colors === colors));
     }
@@ -1015,17 +1160,40 @@ function initEmbed() {
     }
   });
 
+  async function prepareSnippet() {
+    if (ui.embedInline.checked || snapshot.link || snapshot.pending) {
+      render();
+      return;
+    }
+    const current = snapshot;
+    current.pending = true;
+    current.error = '';
+    render();
+    try {
+      current.link = await shareDesign(editor.getValue(), { ...options, stage: activeStage });
+    } catch (error) {
+      current.error = error.message;
+    } finally {
+      current.pending = false;
+      if (snapshot === current) render();
+    }
+  }
+
   ui.embed.addEventListener('click', () => {
     if (!editor) return;
+    snapshot = { link: null, pending: false, error: '' };
     // A listing that fell back (busy or failed compiler) is retried on open.
     if (!listed.pending && !listed.tokens) listed = { key: null, tokens: null, pending: false };
-    render();
+    prepareSnippet();
     ui.embedDialog.showModal();
   });
   ui.embedHtml.addEventListener('click', () => choose('html'));
   ui.embedMarkdown.addEventListener('click', () => choose('markdown'));
-  ui.copyEmbed.addEventListener('click', () =>
-    copy(ui.embedCode.textContent, ui.copyEmbed));
+  ui.embedInline.addEventListener('change', prepareSnippet);
+  ui.copyEmbed.addEventListener('click', () => {
+    if (!ui.embedInline.checked && snapshot.error) return prepareSnippet();
+    return copy(ui.embedCode.textContent, ui.copyEmbed);
+  });
   // Clicks on the backdrop are dispatched to the dialog itself, as are clicks
   // in its own margins, so tell them apart by position. The press must start
   // there too: a text selection dragged out of the snippet can end with a
@@ -1047,7 +1215,7 @@ function initEmbed() {
 }
 
 function initPipelineScroll() {
-  const pipeline = ui.stages.closest('.pipeline');
+  const pipeline = ui.pipeline;
   let pointerId = null;
   let startX = 0;
   let startScrollLeft = 0;
@@ -1181,20 +1349,23 @@ function formatBytes(bytes) {
 async function main() {
   // Download the compiler while Monaco loads. Handle a failed preload below,
   // even if it rejects before the editor has finished loading.
-  const compiler = Promise.resolve().then(() => session.preload());
-  compiler.catch(() => {});
-  const saved = loadState();
+  // An embedded design starts the compiler on its first compilation request.
+  const compiler = embedded ? null : Promise.resolve().then(() => session.preload());
+  compiler?.catch(() => {});
+  let saved;
+  try {
+    saved = await loadState({ restoreDraft: !embedded });
+  } catch (error) {
+    session.cancelPreload();
+    setStatus('share unavailable', 'err');
+    write(`${error.message}\n`, 'stderr');
+    return;
+  }
   if (saved) {
     options = { ...saved.options };
     activeStage = saved.options.stage ?? DEFAULT_STAGE;
   }
   const initialSource = saved?.source ?? EXAMPLES[0].source;
-
-  buildStageTabs();
-  writeOptions();
-  paintStageSelection();
-  initOptions();
-  initChrome(initialSource);
 
   setStatus('loading editor', 'busy');
   try {
@@ -1206,23 +1377,33 @@ async function main() {
     return;
   }
 
-  setStatus('loading compiler', 'busy');
-  try {
-    await compiler;
-  } catch (error) {
-    compilerUnavailable = true;
-    ui.run.disabled = true;
-    ui.runLabel.textContent = 'Unavailable';
-    setStatus('compiler unavailable', 'err');
-    write(`\n${error.message}\n`, 'stderr');
-    return;
+  buildStageTabs();
+  writeOptions();
+  paintStageSelection();
+  initOptions();
+  initChrome(initialSource);
+
+  if (compiler) {
+    setStatus('loading compiler', 'busy');
+    try {
+      await compiler;
+    } catch (error) {
+      compilerUnavailable = true;
+      ui.run.disabled = true;
+      ui.runLabel.textContent = 'Unavailable';
+      setStatus('compiler unavailable', 'err');
+      write(`\n${error.message}\n`, 'stderr');
+      return;
+    }
+    compilerReady = true;
   }
-  compilerReady = true;
   if (busy) return;
   setBusyLabel(false);
   if (findStage(activeStage).kind === 'waveform') showWaveform();
   else if (findStage(activeStage).kind === 'coverage') showCoverage();
-  else setStatus('ready');
+  else if (findStage(activeStage).kind === 'text' && sharedPage) {
+    compileStage(activeStage);
+  } else setStatus('ready');
 }
 
 main();

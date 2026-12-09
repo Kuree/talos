@@ -1,3 +1,6 @@
+import { handleShare } from './shares.mjs';
+import { SHARE_API, SHARE_ID } from '../../web/shared-design.mjs';
+
 // The landing page shares the playground's uploaded static assets. All sites
 // use a complete R2 release; cache keys include the release and public origin.
 const sites = new Map([
@@ -54,16 +57,24 @@ export default {
     const url = new URL(request.url);
     const site = sites.get(url.hostname);
     if (!site) return message(request, 404, 'Not found');
-    if (request.method !== 'GET' && request.method !== 'HEAD') {
-      return message(request, 405, 'Method not allowed', { Allow: 'GET, HEAD' });
-    }
     const release = env.SITE_RELEASE;
     if (!release || release === 'unpublished' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(release)) {
       return message(request, 503, 'No site release is configured');
     }
+    if (url.hostname === 'playground.talos-sv.org' &&
+        (url.pathname === SHARE_API || url.pathname.startsWith(SHARE_API + '/'))) {
+      return handleShare(request, env, url.pathname);
+    }
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return message(request, 405, 'Method not allowed', { Allow: 'GET, HEAD' });
+    }
     let path;
     try { path = pathFor(url); } catch { return message(request, 400, 'Invalid path'); }
     if (path === null) return message(request, 400, 'Invalid path');
+    if (url.hostname === 'playground.talos-sv.org' && (path.startsWith('z/') || path.startsWith('e/'))) {
+      if (!SHARE_ID.test(path.slice(2))) return message(request, 404, 'Invalid share link');
+      path = 'index.html';
+    }
     const prefix = `releases/${release}/${site}/`;
     if (path && !path.endsWith('/') && !path.split('/').at(-1).includes('.')) {
       if (!await env.SITES.head(`${prefix}${path}/index.html`)) return message(request, 404, 'Not found');

@@ -14,6 +14,13 @@
       "bucket_name": "talos-sites"
     }
   ],
+  "ratelimits": [
+    {
+      "name": "SHARE_LIMITER",
+      "namespace_id": "71001",
+      "simple": { "limit": 30, "period": 60 }
+    }
+  ],
   "routes": [
     { "pattern": "talos-sv.org", "custom_domain": true },
     { "pattern": "docs.talos-sv.org", "custom_domain": true },

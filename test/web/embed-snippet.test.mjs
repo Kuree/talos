@@ -5,12 +5,17 @@ import assert from 'node:assert/strict';
 
 import { DEFAULTS, splitFlags } from '../../web/options.js';
 import {
-  COLOR_CHOICES, embedArgs, htmlSnippet, markdownSnippet, snippetSource,
+  COLOR_CHOICES, embedArgs, htmlSnippet, markdownSnippet, sharedSnippet, snippetSource,
   tokensFromListing,
 } from '../../web/embed-snippet.js';
 import { PALETTES } from '../../web/sv-highlight.js';
 
 const runnerUrl = 'https://example.com/talos/runner.js';
+
+const link = 'https://playground.talos-sv.org/z/YPhcaaKGe7Qm';
+assert.match(sharedSnippet(link, 'html'), /<iframe src="https:\/\/playground\.talos-sv\.org\/e\/YPhcaaKGe7Qm"/);
+assert.match(sharedSnippet(link, 'html'), / allow="clipboard-write"/);
+assert.equal(sharedSnippet(link, 'markdown'), `[Open in the Talos playground](<${link}>)`);
 
 // The compile service already passes the defaults, whatever stage is open.
 assert.equal(embedArgs(DEFAULTS), '');
