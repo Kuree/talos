@@ -72,6 +72,11 @@ add_mlir_library(TalosToSimulation
   PrepareStatements.cpp
   PrepareInterfaceDispatch.cpp
   PrepareTopology.cpp
+  PrepareTopologyAnchors.cpp
+  PrepareTopologyDefinitions.cpp
+  PrepareTopologyDescriptors.cpp
+  PrepareTopologyRelations.cpp
+  PrepareTopologyTypespecs.cpp
   PrepareUnits.cpp
   PrepareValidation.cpp
   SemanticUtils.cpp
