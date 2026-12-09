@@ -112,7 +112,7 @@ set(_talos_target_runtime_common_sources
     ABI Bytecode Containers Coverage CoverageCovergroups CoverageFunctionalAnalysis
     CoverageFunctionalBins CoverageFunctionalCrosses CoverageFunctionalQueries
     CoverageFunctionalSchemas CoverageFunctionalTypeResolver CoverageFunctionalTypes
-    CoverageFunctionalValues CoverageBlockEvents CoverageDatabase SAIF SAIFLibrary SAIFEvents SAIFReference DesignBytecode DesignBytecodeImage
+    CoverageFunctionalValues CoverageBlockEvents CoverageDatabase CoverageDatabaseValidator SAIF SAIFLibrary SAIFEvents SAIFReference DesignBytecode DesignBytecodeImage
     DesignBytecodeIntrinsics DesignBytecodeLogic DesignBytecodeNets
     DesignBytecodeObservers DesignBytecodeRoots
     ${_talos_target_runtime_design_database_sources} DPI FileIO
@@ -146,8 +146,14 @@ foreach(source IN LISTS _talos_target_runtime_common_sources
   endif()
   if(source STREQUAL "CoverageDatabase")
     list(APPEND source_dependencies
+      "${_talos_source_dir}/lib/Coverage/CoverageDatabaseShared.h"
       "${_talos_source_dir}/lib/Coverage/CoverageFileSupport.h"
       "${_talos_source_dir}/lib/Coverage/CoverageDatabase.cpp")
+  endif()
+  if(source STREQUAL "CoverageDatabaseValidator")
+    list(APPEND source_dependencies
+      "${_talos_source_dir}/lib/Coverage/CoverageDatabaseShared.h"
+      "${_talos_source_dir}/lib/Coverage/CoverageDatabaseValidator.cpp")
   endif()
   if(source STREQUAL "RecursiveBitstream")
     list(APPEND source_dependencies

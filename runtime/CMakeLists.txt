@@ -43,6 +43,7 @@ set(_talos_runtime_common_sources
   lib/SAIFReference.cpp
   lib/CoverageBlockEvents.cpp
   lib/CoverageDatabase.cpp
+  lib/CoverageDatabaseValidator.cpp
   lib/Process.cpp
   lib/ProcessTable.cpp
   lib/ProcessAllocation.cpp

@@ -1,5 +1,6 @@
 add_library(TalosCoverage STATIC
   CoverageDatabase.cpp
+  CoverageDatabaseValidator.cpp
   CoverageFileSupport.cpp
 )
 add_dependencies(TalosCoverage

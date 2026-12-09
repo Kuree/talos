@@ -2,7 +2,8 @@
 //
 // The codec implementation is shared verbatim with the host reporting tools.
 // Target-runtime builds compile this translation unit so native, wasm, and
-// host readers consume identical generated layout descriptors and validation.
+// host readers consume identical generated layout descriptors, and
+// CoverageDatabaseValidator.cpp so they share validate().
 //
 //===----------------------------------------------------------------------===//
 

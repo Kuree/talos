@@ -131,6 +131,7 @@ native_members = [
     "CoverageFunctionalValues.o",
     "CoverageBlockEvents.o",
     "CoverageDatabase.o",
+    "CoverageDatabaseValidator.o",
     "SAIF.o",
     "SAIFLibrary.o",
     "SAIFEvents.o",
