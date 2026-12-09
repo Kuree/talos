@@ -2024,6 +2024,34 @@ private:
   /// toggle coverage), and stores the serialized schema on the module.
   void serializeSchema();
 
+  // The phases of prepareFunctionalCoverage(), in order; it stops after one
+  // that fails.
+
+  /// Checks the language version, notes whether a rule includes functional
+  /// coverage, and indexes what the covergroups read: the runtime classes and
+  /// covergroup schema types by symbol, the semantic covergroups by simulation
+  /// symbol, and the enumerators by type identity.
+  void indexFunctionalSources();
+
+  /// Prepares each covergroup declaration of each design: its schema type,
+  /// items, bins, expressions, formals and options with their execution plans,
+  /// collecting the pending value sets, cross plans and transition programs.
+  void prepareCovergroups();
+
+  /// Appends the pending cross plans in item order, rebasing their pooled
+  /// targets, bins, selectors, predicates and operands onto the schema's pools.
+  void appendCrossPlans();
+
+  /// Appends the pending transition programs in bin order, rebasing their
+  /// alternatives and steps onto the schema's pools.
+  void appendTransitionPrograms();
+
+  /// Records the virtual interface scope of each instance whose interface a
+  /// covergroup references, sorts the functional records (repacking the
+  /// predicate operands the node order permutes), appends the pending value
+  /// sets in id order, and sorts the source ranges.
+  void finishFunctionalRecords();
+
   /// Records that the pass fails. The pass reports it after run() returns.
   void signalPassFailure() { passFailed = true; }
   MLIRContext &getContext() { return *module.getContext(); }
@@ -3195,7 +3223,7 @@ std::string CoveragePreparation::reportName(StringRef explicitName,
       .str();
 }
 
-void CoveragePreparation::prepareFunctionalCoverage() {
+void CoveragePreparation::indexFunctionalSources() {
   if (auto version = cov::get<cov::LanguageVersion>(module)) {
     uint64_t value = version.getValue().getZExtValue();
     if (value != 2017 && value != 2023) {
@@ -3240,6 +3268,9 @@ void CoveragePreparation::prepareFunctionalCoverage() {
         }))
       members.push_back(enumerator);
   });
+}
+
+void CoveragePreparation::prepareCovergroups() {
   for (sim::SimDesignOp design : module.getOps<sim::SimDesignOp>()) {
     ScopeInventory &scopeInventory =
         scopeInventories.find(design.getOperation())->second;
@@ -5880,6 +5911,9 @@ void CoveragePreparation::prepareFunctionalCoverage() {
       }
     }
   }
+}
+
+void CoveragePreparation::appendCrossPlans() {
   sortCoverageRecords(pendingCrossPlans, [](const auto &entry) {
     return coverageOrderKey(entry.plan.item);
   });
@@ -5923,6 +5957,9 @@ void CoveragePreparation::prepareFunctionalCoverage() {
                        pending.predicateOperands);
     llvm::append_range(schema.crossSelectorOperands, pending.selectorOperands);
   }
+}
+
+void CoveragePreparation::appendTransitionPrograms() {
   sortCoverageRecords(pendingTransitionPrograms, [](const auto &entry) {
     return coverageOrderKey(entry.program.bin);
   });
@@ -5952,6 +5989,9 @@ void CoveragePreparation::prepareFunctionalCoverage() {
     }
     schema.transitionPrograms.push_back(pending.program);
   }
+}
+
+void CoveragePreparation::finishFunctionalRecords() {
   // One shared row per relevant elaborated instance, independent of the
   // number of covergroups or modport views that reference its specialization.
   module.walk([&](sim::SimScopeDeclOp scope) {
@@ -6032,6 +6072,26 @@ void CoveragePreparation::prepareFunctionalCoverage() {
   sortCoverageRecords(schema.functionalSourceRanges, [](const auto &entry) {
     return coverageOrderKey(entry.bin, entry.role, entry.ordinal);
   });
+}
+
+void CoveragePreparation::prepareFunctionalCoverage() {
+  indexFunctionalSources();
+  if (hasFailed())
+    return;
+
+  prepareCovergroups();
+  if (hasFailed())
+    return;
+
+  appendCrossPlans();
+  if (hasFailed())
+    return;
+
+  appendTransitionPrograms();
+  if (hasFailed())
+    return;
+
+  finishFunctionalRecords();
 }
 
 void CoveragePreparation::serializeSchema() {
