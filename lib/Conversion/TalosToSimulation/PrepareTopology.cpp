@@ -1112,6 +1112,12 @@ public:
         scopedDeclarations(scopedDeclarations), assertions(assertions),
         primitiveTerminals(primitiveTerminals), builder(builder) {}
 
+  // expressions views the member descriptors: a copy would point into the
+  // original.
+  DesignDescriptorMaterializer(const DesignDescriptorMaterializer &) = delete;
+  DesignDescriptorMaterializer &
+  operator=(const DesignDescriptorMaterializer &) = delete;
+
   /// The design's descriptors by hierarchical path, or failure().
   FailureOr<llvm::StringMap<DescriptorInfo>> run();
 
@@ -1129,12 +1135,10 @@ private:
   PreparedConcurrentAssertions &assertions;
   llvm::DenseMap<Operation *, FlatSymbolRefAttr> &primitiveTerminals;
   OpBuilder &builder;
-};
-} // namespace
 
-FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
-  OpBuilder::InsertionGuard insertionGuard(builder);
-  builder.setInsertionPointToEnd(&design.getBody().front());
+  // The descriptors with their next storage, net and event ids, the error flag,
+  // the design's objects, whether coverage keeps source types, the event cell
+  // paths, the VPI object kind, and the definitions' kinds and names.
   llvm::StringMap<DescriptorInfo> descriptors;
   uint64_t nextStorageId = 0;
   uint64_t nextNetId = 0;
@@ -1142,20 +1146,192 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
   bool invalid = false;
   SmallVector<Operation *> designObjects;
   bool retainCoverageSourceTypes = false;
+  const llvm::StringSet<> &eventCellPaths = portAliases.eventCellPaths;
+  using VPIKind = reflection::VPIObjectKind;
+  llvm::StringMap<semantic::SVDefinitionKind> definitionKinds;
+  llvm::StringMap<StringAttr> definitionNames;
+
+  // The array shapes: fixed ranges and kinds, sparse indices, the relation
+  // array members, and the named event arrays and scalars.
+  llvm::DenseMap<Operation *, SmallVector<int64_t>> fixedArrayRanges;
+  llvm::DenseMap<Operation *, VPIKind> fixedArrayKinds;
+  llvm::DenseMap<Operation *, SmallVector<int64_t>> sparseArrayIndices;
+  llvm::DenseMap<Operation *, Operation *> relationArrayMemberRoots;
+  llvm::DenseMap<Operation *, SmallVector<int64_t>> relationArrayMemberIndices;
+  llvm::DenseMap<Operation *, SmallVector<int64_t>> namedEventArrayRanges;
+  llvm::DenseSet<Operation *> scalarNamedEvents;
+
+  // The anchor sources and their kinds, the labeled assertions and their
+  // clocks, the import sources, the clocking events, expressions and skews, the
+  // modport expressions, the defparams, and the default and global clocks.
+  llvm::StringMap<
+      std::pair<VPIKind, semantic::SVConcurrentAssertionStatementOp>>
+      labeledAssertionSources;
+  llvm::DenseMap<IntegerAttr, Operation *> assertionClocks;
+  SmallVector<Operation *> anchorSources;
+  SmallVector<std::pair<Operation *, ArrayAttr>> importSources;
+  SmallVector<std::pair<Operation *, sim::SimVPIObjectAnchorOp>> clockingEvents;
+  SmallVector<std::pair<Operation *, sim::SimVPIObjectAnchorOp>>
+      clockingExpressions, modportExpressions;
+  SmallVector<
+      std::pair<semantic::SVDefParamSymbolOp, sim::SimVPIObjectAnchorOp>>
+      defparams;
+  SmallVector<std::tuple<Operation *, sim::SimVPIObjectAnchorOp,
+                         reflection::VPIRelationKind>>
+      clockingSkews;
+  DenseMap<Operation *, std::array<Operation *, 2>> defaultClockingSkews;
+  SmallVector<std::pair<sim::SimVPIObjectAnchorOp, SymbolRefAttr>>
+      defaultClocks;
+  SmallVector<std::pair<sim::SimVPIObjectAnchorOp, sim::SimVPIObjectAnchorOp>>
+      globalClocks;
+  llvm::DenseMap<Operation *, VPIKind> anchorKinds;
+
+  // The anchors' symbols, inventory ids and declarations, the builtin primitive
+  // definitions, and the parameter views, payloads and indices.
+  llvm::DenseMap<Operation *, FlatSymbolRefAttr> anchorSymbols;
+  llvm::StringMap<FlatSymbolRefAttr> builtinPrimitiveDefinitions;
+  llvm::DenseMap<Operation *, uint64_t> anchorInventoryIds;
+  llvm::DenseMap<Operation *, sim::SimVPIObjectAnchorOp> anchorDeclarations;
+  llvm::DenseMap<Operation *, SmallVector<sim::SimVPIObjectAnchorOp>>
+      parameterViews;
+  SmallVector<Operation *> parameterViewSources;
+  struct ParameterPayload {
+    sim::VPITypeSemanticsAttr type;
+    sim::FrozenConstantAttr value;
+  };
+  SmallVector<ParameterPayload> parameterPayloads;
+  SmallVector<size_t> parameterIndices;
+
+  // The classes' typespec and definition symbols, the lexical class symbol
+  // tables, and the next anchor ordinals.
+  llvm::DenseMap<Operation *, FlatSymbolRefAttr> classTypespecSymbols;
+  llvm::DenseMap<Operation *, FlatSymbolRefAttr> classDefinitionSymbols;
+  SymbolTableCollection lexicalClassSymbols;
+  llvm::DenseMap<Operation *, uint64_t> nextAnchorOrdinal;
+
+  // The definitions' member plans and instance plans, and the next member and
+  // specialization ids.
+  struct DefinitionMemberSignature {
+    std::string name;
+    Location location;
+    sim::VPIIODirection direction = sim::VPIIODirection::Undefined;
+    VPIKind kind = VPIKind::IODecl;
+    bool localParam = false;
+    bool explicitRange = false;
+    bool unavailableDefault = false;
+    ArrayAttr originalDefault{};
+  };
+  struct DefinitionMemberPlan {
+    bool initialized = false;
+    SmallVector<DefinitionMemberSignature> signatures;
+    SmallVector<FlatSymbolRefAttr> memberSymbols;
+    llvm::DenseMap<Attribute, FlatSymbolRefAttr> specializations;
+  };
+  struct DefinitionInstancePlan {
+    semantic::SVInstanceBodySymbolOp body;
+    sim::SimScopeDeclOp scope;
+    FlatSymbolRefAttr definition;
+    SmallVector<Operation *> members;
+  };
+  llvm::StringMap<DefinitionMemberPlan> definitionMemberPlans;
+  SmallVector<DefinitionInstancePlan> definitionInstancePlans;
+  uint64_t nextDefinitionMemberId = 0;
+  uint64_t nextDefinitionSpecializationId = 0;
+
+  // The scope-owned statement plans and the next synthetic inventory id.
+  struct ScopeOwnedStatementPlan {
+    Operation *source;
+    uint64_t statementId;
+    uint64_t scopeId;
+    VPIKind kind;
+    Operation *lhs = nullptr;
+    Operation *rhs = nullptr;
+  };
+  SmallVector<ScopeOwnedStatementPlan> scopeOwnedStatementPlans;
+  uint64_t nextSyntheticInventoryId;
+
+  // The pending typespec symbols, the nettypes, the type aliases and their
+  // symbols, and the anchors by semantic reference.
+  llvm::DenseSet<Attribute> pendingTypespecSymbols;
+  SmallVector<semantic::SVNetTypeOp> sourceNettypes;
+  llvm::DenseMap<Attribute, semantic::SVNetTypeOp> nettypesByReference;
+  llvm::DenseMap<Operation *, FlatSymbolRefAttr> nettypeSymbols;
+  llvm::DenseMap<Attribute, Operation *> anchorsBySemanticReference;
+  llvm::DenseMap<Attribute, semantic::SVTypeAliasTypeOp>
+      aliasesBySymbolReference;
+  SmallVector<semantic::SVTypeAliasTypeOp> aliases;
+  llvm::DenseMap<Operation *, FlatSymbolRefAttr> aliasSymbols;
+
+  // The port connections by formal symbol.
+  llvm::DenseMap<Attribute, semantic::SVPortConnectionOp>
+      connectionsByFormalSymbol;
+
+  // The next typespec id and the enum typespecs by identity.
+  uint64_t nextTypespecId = 0;
+  llvm::DenseMap<Attribute, FlatSymbolRefAttr> enumTypespecsByIdentity;
+
+  // The builtin classes' sources and typespecs, whether the standard package
+  // exists, and the builtin base typespecs.
+  llvm::DenseMap<Attribute, Operation *> builtinClassSources;
+  bool hasStandardPackage = false;
+  llvm::DenseMap<Attribute, FlatSymbolRefAttr> builtinClassTypespecs;
+  llvm::DenseMap<Operation *, FlatSymbolRefAttr> builtinBaseTypespecs;
+
+  // The imports by lexical scope.
+  // Keep the exact lexical owner. Procedural blocks acquire their VPI IDs
+  // later, while a package or instance already has an immutable anchor.
+  SmallVector<std::pair<Operation *, SmallVector<Operation *>>> scopeImports;
+
+  // The scope declarations by id, and the declared ports and net ports.
+  llvm::DenseMap<uint64_t, sim::SimScopeDeclOp> scopeDeclarationsById;
+  SmallVector<std::pair<sim::SimPortDeclOp, semantic::SVPortConnectionOp>>
+      declaredNetPorts, declaredPorts;
+
+  // The declared nets by path and by backing net, and the reverse relations.
+  struct DeclaredNetObject {
+    sim::VPIObjectRefAttr reference;
+    uint32_t vpiKind;
+    uint64_t scopeId;
+    Type type;
+    uint64_t backingNetId;
+  };
+  llvm::StringMap<DeclaredNetObject> declaredNets;
+  llvm::DenseMap<uint64_t, SmallVector<DeclaredNetObject, 2>>
+      declaredNetsByBacking;
+  struct ReverseRelation {
+    sim::VPIObjectRefAttr source;
+    uint32_t selector;
+    sim::VPIObjectRefAttr target;
+    Location location;
+  };
+  SmallVector<ReverseRelation> reverseRelations;
+
+  // The expression materializer.
+  std::optional<VPIExpressionMaterializer> expressions;
+
+  // The direct connectivity endpoint.
+  struct DirectEndpoint {
+    sim::VPIObjectRefAttr reference;
+    const DescriptorInfo *descriptor;
+    uint32_t vpiKind;
+    uint64_t scopeId;
+    Type type;
+  };
+};
+} // namespace
+
+FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
+  OpBuilder::InsertionGuard insertionGuard(builder);
+  builder.setInsertionPointToEnd(&design.getBody().front());
   if (auto metrics = cov::get<cov::Metrics>(module))
     retainCoverageSourceTypes = llvm::any_of(metrics, [](Attribute metric) {
       auto name = dyn_cast<StringAttr>(metric);
       return name && name.getValue() == "toggle";
     });
 
-  const llvm::StringSet<> &eventCellPaths = portAliases.eventCellPaths;
-
   // Freeze every source object that can own the static reflection records
   // materialized below.  The anchor symbol, rather than an erased semantic
   // node ID or a display path, is the canonical identity of the object.
-  using VPIKind = reflection::VPIObjectKind;
-  llvm::StringMap<semantic::SVDefinitionKind> definitionKinds;
-  llvm::StringMap<StringAttr> definitionNames;
   module.walk([&](semantic::SVDefinitionSymbolOp definition) {
     definitionKinds.try_emplace(definition.getSymName(),
                                 definition.getDefinitionKind());
@@ -1236,13 +1412,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
     }
     return VPIKind::ModuleArray;
   };
-  llvm::DenseMap<Operation *, SmallVector<int64_t>> fixedArrayRanges;
-  llvm::DenseMap<Operation *, VPIKind> fixedArrayKinds;
-  llvm::DenseMap<Operation *, SmallVector<int64_t>> sparseArrayIndices;
-  llvm::DenseMap<Operation *, Operation *> relationArrayMemberRoots;
-  llvm::DenseMap<Operation *, SmallVector<int64_t>> relationArrayMemberIndices;
-  llvm::DenseMap<Operation *, SmallVector<int64_t>> namedEventArrayRanges;
-  llvm::DenseSet<Operation *> scalarNamedEvents;
   module.walk([&](semantic::SVInstanceArraySymbolOp array) {
     // Forwarded interface-array ports can reference a detached, elementless
     // Slang symbol stub. It describes the connection's type/shape, not a
@@ -1451,11 +1620,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
     }
     return std::nullopt;
   };
-  llvm::StringMap<
-      std::pair<VPIKind, semantic::SVConcurrentAssertionStatementOp>>
-      labeledAssertionSources;
   llvm::DenseSet<Operation *> labeledAssertions;
-  llvm::DenseMap<IntegerAttr, Operation *> assertionClocks;
   module.walk([&](Operation *operation) {
     if (isa<semantic::SVConcurrentAssertionStatementOp>(operation))
       if (auto id = sim::get<sim::metadata::VpiAssertionClock>(operation))
@@ -1741,18 +1906,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
     return std::nullopt;
   };
 
-  SmallVector<Operation *> anchorSources;
-  SmallVector<std::pair<Operation *, ArrayAttr>> importSources;
-  SmallVector<std::pair<Operation *, sim::SimVPIObjectAnchorOp>> clockingEvents;
-  SmallVector<std::pair<Operation *, sim::SimVPIObjectAnchorOp>>
-      clockingExpressions, modportExpressions;
-  SmallVector<
-      std::pair<semantic::SVDefParamSymbolOp, sim::SimVPIObjectAnchorOp>>
-      defparams;
-  SmallVector<std::tuple<Operation *, sim::SimVPIObjectAnchorOp,
-                         reflection::VPIRelationKind>>
-      clockingSkews;
-  DenseMap<Operation *, std::array<Operation *, 2>> defaultClockingSkews;
   auto isClockingDelay = [](Operation *source) {
     return isa<semantic::SVDelayControlOp, semantic::SVOneStepDelayControlOp>(
         source);
@@ -1765,11 +1918,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
           input ? reflection::VPIRelationKind::InputSkewRel
                 : reflection::VPIRelationKind::OutputSkewRel);
   };
-  SmallVector<std::pair<sim::SimVPIObjectAnchorOp, SymbolRefAttr>>
-      defaultClocks;
-  SmallVector<std::pair<sim::SimVPIObjectAnchorOp, sim::SimVPIObjectAnchorOp>>
-      globalClocks;
-  llvm::DenseMap<Operation *, VPIKind> anchorKinds;
   module.walk<WalkOrder::PreOrder>([&](Operation *operation) {
     if (isa<semantic::SVSignalEventControlOp,
             semantic::SVEventListControlOp>(operation))
@@ -1787,13 +1935,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
     anchorSources.push_back(operation);
     anchorKinds[operation] = *kind;
   });
-  llvm::DenseMap<Operation *, FlatSymbolRefAttr> anchorSymbols;
-  llvm::StringMap<FlatSymbolRefAttr> builtinPrimitiveDefinitions;
-  llvm::DenseMap<Operation *, uint64_t> anchorInventoryIds;
-  llvm::DenseMap<Operation *, sim::SimVPIObjectAnchorOp> anchorDeclarations;
-  llvm::DenseMap<Operation *, SmallVector<sim::SimVPIObjectAnchorOp>>
-      parameterViews;
-  SmallVector<Operation *> parameterViewSources;
   auto addParameterView = [&](Operation *source,
                               sim::SimVPIObjectAnchorOp view) {
     auto [entry, inserted] = parameterViews.try_emplace(source);
@@ -1809,12 +1950,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
   // immutable attributes. Keep this work off the serial declaration path:
   // workers own separate result slots and never mutate IR or symbol tables.
   // The source-ordered loop below still assigns every VPI ordinal and symbol.
-  struct ParameterPayload {
-    sim::VPITypeSemanticsAttr type;
-    sim::FrozenConstantAttr value;
-  };
-  SmallVector<ParameterPayload> parameterPayloads(anchorSources.size());
-  SmallVector<size_t> parameterIndices;
+  parameterPayloads = SmallVector<ParameterPayload>(anchorSources.size());
   for (auto [index, source] : llvm::enumerate(anchorSources))
     if (isa<semantic::SVParameterSymbolOp, semantic::SVTypeParameterSymbolOp,
             semantic::SVSpecparamSymbolOp>(source))
@@ -1855,9 +1991,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
         FlatSymbolRefAttr::get(builder.getContext(), symbolName);
     anchorInventoryIds[source] = inventoryId;
   }
-  llvm::DenseMap<Operation *, FlatSymbolRefAttr> classTypespecSymbols;
-  llvm::DenseMap<Operation *, FlatSymbolRefAttr> classDefinitionSymbols;
-  SymbolTableCollection lexicalClassSymbols;
   auto hasSeparateLexicalClass = [](semantic::SVClassTypeOp classType) {
     return classType.getLexicalDefinitionAttr() ||
            isa<semantic::SVGenericClassDefSymbolOp>(classType->getParentOp());
@@ -1925,7 +2058,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
     return sim::VPIPropertySetAttr::get(builder.getContext(),
                                         builder.getArrayAttr(properties));
   };
-  llvm::DenseMap<Operation *, uint64_t> nextAnchorOrdinal;
   auto identityProperties = [&](Operation *source, VPIKind sourceKind,
                                 semantic::SVConcurrentAssertionStatementOp
                                     assertion = {}) {
@@ -2757,32 +2889,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
     }
     return builder.getArrayAttr(nodes);
   };
-  struct DefinitionMemberSignature {
-    std::string name;
-    Location location;
-    sim::VPIIODirection direction = sim::VPIIODirection::Undefined;
-    VPIKind kind = VPIKind::IODecl;
-    bool localParam = false;
-    bool explicitRange = false;
-    bool unavailableDefault = false;
-    ArrayAttr originalDefault{};
-  };
-  struct DefinitionMemberPlan {
-    bool initialized = false;
-    SmallVector<DefinitionMemberSignature> signatures;
-    SmallVector<FlatSymbolRefAttr> memberSymbols;
-    llvm::DenseMap<Attribute, FlatSymbolRefAttr> specializations;
-  };
-  struct DefinitionInstancePlan {
-    semantic::SVInstanceBodySymbolOp body;
-    sim::SimScopeDeclOp scope;
-    FlatSymbolRefAttr definition;
-    SmallVector<Operation *> members;
-  };
-  llvm::StringMap<DefinitionMemberPlan> definitionMemberPlans;
-  SmallVector<DefinitionInstancePlan> definitionInstancePlans;
-  uint64_t nextDefinitionMemberId = 0;
-  uint64_t nextDefinitionSpecializationId = 0;
   // Keep the declaration shape independent of whether an untyped parameter
   // specializes to a value that the numeric payload can represent.
   llvm::DenseMap<Attribute, llvm::DenseSet<uint64_t>> unsupportedParameters;
@@ -2962,15 +3068,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
   // that executable representation. The generated traversal model decides
   // whether the exact lexical scope may expose each statement kind.
   uint64_t nextStatementId = 1;
-  struct ScopeOwnedStatementPlan {
-    Operation *source;
-    uint64_t statementId;
-    uint64_t scopeId;
-    VPIKind kind;
-    Operation *lhs = nullptr;
-    Operation *rhs = nullptr;
-  };
-  SmallVector<ScopeOwnedStatementPlan> scopeOwnedStatementPlans;
   llvm::DenseMap<Operation *, llvm::DenseMap<uint32_t, uint64_t>>
       nextStatementOrdinal;
   auto isInUninstantiatedGenerate = [](Operation *operation) {
@@ -3090,7 +3187,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
               statementId);
         }
       });
-  uint64_t nextSyntheticInventoryId = anchorSources.size();
+  nextSyntheticInventoryId = anchorSources.size();
   if (preserveVPIMethodBindings) {
     auto makeUdpAnchor = [&](Location location, VPIKind kind,
                              FlatSymbolRefAttr owner, uint64_t ordinal,
@@ -3286,7 +3383,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
         return cursor;
     return nullptr;
   };
-  llvm::DenseSet<Attribute> pendingTypespecSymbols;
   semanticRoot->walk<WalkOrder::PreOrder>([&](Operation *op) {
     if (isCompileTimeOnlyInstanceMember(op))
       return;
@@ -3350,9 +3446,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
       nested.push_back(FlatSymbolRefAttr::get(name));
     return SymbolRefAttr::get(names.front(), nested);
   };
-  SmallVector<semantic::SVNetTypeOp> sourceNettypes;
-  llvm::DenseMap<Attribute, semantic::SVNetTypeOp> nettypesByReference;
-  llvm::DenseMap<Operation *, FlatSymbolRefAttr> nettypeSymbols;
   module.walk([&](semantic::SVNetTypeOp nettype) {
     if (nettype.getIsBuiltin())
       return;
@@ -3375,7 +3468,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
     nettypeSymbols[nettype] =
         FlatSymbolRefAttr::get(builder.getContext(), name);
   }
-  llvm::DenseMap<Attribute, Operation *> anchorsBySemanticReference;
   for (Operation *source : anchorSources) {
     anchorsBySemanticReference.try_emplace(
         getSemanticSymbolReference(source, true), source);
@@ -3387,9 +3479,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
     return found == nettypesByReference.end() ? semantic::SVNetTypeOp{}
                                               : found->second;
   };
-  llvm::DenseMap<Attribute, semantic::SVTypeAliasTypeOp>
-      aliasesBySymbolReference;
-  SmallVector<semantic::SVTypeAliasTypeOp> aliases;
   module.walk([&](semantic::SVTypeAliasTypeOp alias) {
     auto indexAlias = [&](SymbolRefAttr reference) {
       auto [found, inserted] =
@@ -3454,7 +3543,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
   // `module.walk` is source order for the semantic inventory.  Do not rebuild
   // this list from the DenseSet: hand-authored IR may reuse source node IDs,
   // and declaration order is part of VPI traversal semantics.
-  llvm::DenseMap<Operation *, FlatSymbolRefAttr> aliasSymbols;
   for (auto [index, alias] : llvm::enumerate(aliases)) {
     std::string name = "__talos_vpi_typespec_" + std::to_string(index);
     aliasSymbols[alias] = FlatSymbolRefAttr::get(builder.getContext(), name);
@@ -3578,8 +3666,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
     anchorDeclarations.lookup(source).setVpiTypeAttr(*converted);
   }
 
-  llvm::DenseMap<Attribute, semantic::SVPortConnectionOp>
-      connectionsByFormalSymbol;
   for (semantic::SVPortConnectionOp connection : portAliases.connections)
     connectionsByFormalSymbol.try_emplace(connection.getFormalSymbolAttr(),
                                           connection);
@@ -4149,8 +4235,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
                                      owner.getValue(), hierarchy, debug,
                                      *target, directAlias, resolutionFunction);
   }
-  uint64_t nextTypespecId = 0;
-  llvm::DenseMap<Attribute, FlatSymbolRefAttr> enumTypespecsByIdentity;
   auto getEnumIdentity = [&](Operation *operation,
                              sim::VPITypeSemanticsAttr type) -> Attribute {
     if (auto identity = operation->getAttrOfType<IntegerAttr>(
@@ -4381,8 +4465,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
   // Keep source identities separate from declared typedef spellings. The
   // original standard package owns builtin typespecs, including specializations
   // observed only through a variable, field, parameter, or aggregate child.
-  llvm::DenseMap<Attribute, Operation *> builtinClassSources;
-  bool hasStandardPackage = false;
   module.walk([&](semantic::SVPackageSymbolOp package) {
     hasStandardPackage |= getDebugName(package) == "std";
   });
@@ -4419,7 +4501,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
                                        builder.getArrayAttr({property})));
     }
   };
-  llvm::DenseMap<Attribute, FlatSymbolRefAttr> builtinClassTypespecs;
   auto internBuiltinTypespec = [&](sim::VPITypeSemanticsAttr semantic,
                                    Operation *use,
                                    bool requireSource) -> FlatSymbolRefAttr {
@@ -4509,7 +4590,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
     }
     return reference;
   };
-  llvm::DenseMap<Operation *, FlatSymbolRefAttr> builtinBaseTypespecs;
   for (semantic::SVClassTypeOp classType : classes.sources) {
     auto builtin = classType->getAttrOfType<TypeAttr>(builtinBaseTypeAttrName);
     if (!builtin)
@@ -5389,9 +5469,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
     enumTypespecsByIdentity[identity] = symbol;
   }
 
-  // Keep the exact lexical owner. Procedural blocks acquire their VPI IDs
-  // later, while a package or instance already has an immutable anchor.
-  SmallVector<std::pair<Operation *, SmallVector<Operation *>>> scopeImports;
   SymbolTableCollection importSymbols;
   for (auto [source, references] : importSources) {
     Operation *owner = source;
@@ -6497,7 +6574,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
     uint64_t scopeId = 0;
     FlatSymbolRefAttr member;
   };
-  llvm::DenseMap<uint64_t, sim::SimScopeDeclOp> scopeDeclarationsById;
   for (sim::SimScopeDeclOp scope : scopes.declarations)
     scopeDeclarationsById[scope.getId()] = scope;
   using ScopedSymbol = std::pair<uint64_t, Attribute>;
@@ -6567,8 +6643,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
   };
 
   uint64_t nextPortId = 0;
-  SmallVector<std::pair<sim::SimPortDeclOp, semantic::SVPortConnectionOp>>
-      declaredNetPorts, declaredPorts;
   llvm::StringSet<> emittedPorts;
   auto hasInterconnectLeaves = [&](StringRef root) {
     std::string prefix = (root + Twine("[")).str();
@@ -6742,16 +6816,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
   // Preserve every other declared spelling as a separate cold VPI object
   // whose value plane is the canonical descriptor's state offset. The
   // canonical spelling continues to use the physical net declaration itself.
-  struct DeclaredNetObject {
-    sim::VPIObjectRefAttr reference;
-    uint32_t vpiKind;
-    uint64_t scopeId;
-    Type type;
-    uint64_t backingNetId;
-  };
-  llvm::StringMap<DeclaredNetObject> declaredNets;
-  llvm::DenseMap<uint64_t, SmallVector<DeclaredNetObject, 2>>
-      declaredNetsByBacking;
   uint64_t nextVPINetIdentityId = 0;
   for (Operation *operation : designObjects) {
     auto net = dyn_cast<semantic::SVNetSymbolOp>(operation);
@@ -6918,14 +6982,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
           sim::VPIRelationMode::Handle, 0, low->second.reference);
   }
 
-  struct ReverseRelation {
-    sim::VPIObjectRefAttr source;
-    uint32_t selector;
-    sim::VPIObjectRefAttr target;
-    Location location;
-  };
-  SmallVector<ReverseRelation> reverseRelations;
-
   // Both variable and net ports retain the exact higher-side expression.
   // Electrical collapse does not decide the identity of the declaration that
   // appeared in source; named variables and independently resolved nets are
@@ -6973,7 +7029,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
     if (complete)
       sim::set<sim::metadata::VpiDeclaredType>(conversion, *converted);
   });
-  VPIExpressionMaterializer expressions(design, descriptors, builder);
+  expressions.emplace(design, descriptors, builder);
   if (preserveVPIMethodBindings) {
     // Slang supplies exact provider symbols after elaborating all modport
     // exports. A synthetic dispatch stub is never a provider (LRM 66408–66421).
@@ -7048,8 +7104,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
     auto owner = sim::VPIObjectRefAttr::get(builder.getContext(),
                                             FlatSymbolRefAttr::get(anchor));
     auto resolved =
-        expressions.resolve(source, owner, anchor.getVpiKind(),
-                            anchor.getEnclosingScopeId(), uint32_t(selector));
+        expressions->resolve(source, owner, anchor.getVpiKind(),
+                             anchor.getEnclosingScopeId(), uint32_t(selector));
     if (failed(resolved)) {
       invalid = true;
       return;
@@ -7097,8 +7153,8 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
     auto *rhs = children.front();
     uint32_t rhsSelector = uint32_t(reflection::VPIRelationKind::RhsRel);
     auto resolved =
-        expressions.resolve(rhs, occurrence, anchor.getVpiKind(),
-                            anchor.getEnclosingScopeId(), rhsSelector);
+        expressions->resolve(rhs, occurrence, anchor.getVpiKind(),
+                             anchor.getEnclosingScopeId(), rhsSelector);
     if (failed(resolved))
       return failure();
     if (*resolved)
@@ -7123,7 +7179,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
       continue;
     auto source = sim::VPIObjectRefAttr::get(
         builder.getContext(), sim::VPIObjectRefKind::Port, port.getIdAttr());
-    auto resolved = expressions.resolve(
+    auto resolved = expressions->resolve(
         actual, source, static_cast<uint32_t>(VPIKind::Port),
         *instance->second.getParent(),
         static_cast<uint32_t>(reflection::VPIRelationKind::HighConnRel));
@@ -7155,13 +7211,6 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
 
   // Whole-declaration endpoints retain direct connectivity relations. Selected
   // and computed source expressions use the shared occurrence graph below.
-  struct DirectEndpoint {
-    sim::VPIObjectRefAttr reference;
-    const DescriptorInfo *descriptor;
-    uint32_t vpiKind;
-    uint64_t scopeId;
-    Type type;
-  };
   auto directEndpointForPath =
       [&](StringRef path) -> std::optional<DirectEndpoint> {
     auto found = descriptors.find(path);
@@ -7225,9 +7274,9 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
               variable->vpiKind, selector,
               reflection::VPITraversalMode::Handle))
         continue;
-      auto resolved = expressions.resolve(initializer.front(), variable->reference,
-                                          variable->vpiKind, variable->scopeId,
-                                          selector);
+      auto resolved =
+          expressions->resolve(initializer.front(), variable->reference,
+                               variable->vpiKind, variable->scopeId, selector);
       if (failed(resolved)) {
         invalid = true;
         continue;
@@ -7469,9 +7518,9 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
     auto emitForward = [&](Operation *expression,
                            reflection::VPIRelationKind selector) {
       uint32_t selectorNumber = selectorValue(selector);
-      auto resolved = expressions.resolve(expression, statement,
-                                          static_cast<uint32_t>(plan.kind),
-                                          plan.scopeId, selectorNumber);
+      auto resolved = expressions->resolve(expression, statement,
+                                           static_cast<uint32_t>(plan.kind),
+                                           plan.scopeId, selectorNumber);
       if (failed(resolved)) {
         invalid = true;
         return;
@@ -7596,7 +7645,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
       auto terminalRef = sim::VPIObjectRefAttr::get(
           builder.getContext(), sim::VPIObjectRefKind::Symbol, {},
           FlatSymbolRefAttr::get(terminal.getSymNameAttr()));
-      auto resolved = expressions.resolve(
+      auto resolved = expressions->resolve(
           expression, terminalRef, static_cast<uint32_t>(VPIKind::PrimTerm),
           parent.getEnclosingScopeId(),
           selectorValue(reflection::VPIRelationKind::ExprRel));
@@ -7783,7 +7832,7 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
     internBuiltinTypespec(semantic, owner, /*requireSource=*/false);
   if (invalid)
     return failure();
-  return descriptors;
+  return std::move(descriptors);
 }
 
 FailureOr<llvm::StringMap<DescriptorInfo>> materializeDesignDescriptors(
