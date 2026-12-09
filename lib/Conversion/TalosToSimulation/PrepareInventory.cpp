@@ -204,11 +204,9 @@ checkConstructorConstAssignments(Operation *constructor,
 } // namespace
 
 void DesignPreparation::inventorySemanticDesign() {
-  // Assertion declaration bodies supply reflection of the written syntax.
-  // Keep them outside process, event monitor, and capture inventories.
-  for (auto body :
-       llvm::make_early_inc_range(module.getOps<semantic::SVAssertionBodyOp>()))
-    body->moveBefore(&assertionMetadata, assertionMetadata.end());
+  // The assertion declaration bodies and the primitive delays stay out of
+  // this phase, which puts them back at its end.
+  setAsideAssertionBodies(module, assertionMetadata);
   // IEEE 1800-2023 27.5 and 37.85. Slang conversion already drops inactive
   // arms. Normalize direct Talos input before indexing any source identities.
   module.walk<WalkOrder::PreOrder>([](semantic::SVGenerateBlockSymbolOp block) {
@@ -291,9 +289,10 @@ void DesignPreparation::inventorySemanticDesign() {
   }
   // One walk decides which rarely used features are present, so that a design
   // without them does not pay a walk for each.
+  SmallVector<std::pair<Operation *, Operation *>> delays;
   semanticRoot->walk([&](Operation *op) {
     if (op->hasAttr("vpi_primitive_authored_delay"))
-      primitiveAuthoredDelays.emplace_back(op->getParentOp(), op);
+      delays.emplace_back(op->getParentOp(), op);
     if (isa<semantic::SVCheckerInstanceBodySymbolOp>(op)) {
       rareFeatures.checkers = true;
     } else if (isa<semantic::SVProceduralCheckerStatementOp>(op)) {
@@ -310,23 +309,16 @@ void DesignPreparation::inventorySemanticDesign() {
       rareFeatures.stacktrace |= name == "$stacktrace";
     }
   });
-  // This inventory is source-only. Keep it out of primitive terminal
-  // discovery, capture analysis and actor bodies.
-  if (!primitiveAuthoredDelays.empty()) {
+  if (!delays.empty()) {
+    // Each owner has one delay, so no delay is the operation another one goes
+    // back in front of.
+    for (auto [owner, delay] : delays)
+      inventoryDelayPositions.emplace_back(delay, delay->getBlock(),
+                                           delay->getNextNode());
     delayExpressions = std::make_unique<Block>();
-    llvm::SmallPtrSet<Operation *, 8> owners;
-    for (auto [owner, delay] : primitiveAuthoredDelays) {
-      if (!isa_and_nonnull<semantic::SVPrimitiveInstanceSymbolOp,
-                           semantic::SVInstanceArraySymbolOp>(owner) ||
-          !isa<semantic::SVDelayControlOp, semantic::SVDelay3ControlOp>(
-              delay) ||
-          !owners.insert(owner).second) {
-        delay->emitOpError("requires one exact primitive delay owner");
-        signalPassFailure();
-        return;
-      }
-      delay->remove();
-      delayExpressions->push_back(delay);
+    if (failed(setAsidePrimitiveDelays(delays, *delayExpressions))) {
+      signalPassFailure();
+      return;
     }
   }
   if (rareFeatures.proceduralCheckers)
@@ -2041,6 +2033,17 @@ void DesignPreparation::inventorySemanticDesign() {
     signalPassFailure();
     return;
   }
+
+  // The later phases start from the IR alone and set these aside again.
+  for (Operation &body : llvm::make_early_inc_range(assertionMetadata))
+    body.moveBefore(module.getBody(), module.getBody()->end());
+  for (auto [delay, block, next] : inventoryDelayPositions) {
+    if (next)
+      delay->moveBefore(next);
+    else
+      delay->moveBefore(block, block->end());
+  }
+  inventoryDelayPositions.clear();
 }
 
 } // namespace talos::simlowering

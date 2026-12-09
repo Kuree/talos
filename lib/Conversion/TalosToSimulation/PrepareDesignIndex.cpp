@@ -14,6 +14,8 @@
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Visitors.h"
 
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <algorithm>
@@ -60,7 +62,31 @@ bool isSourceUnit(Operation *op, bool nestedInCodeUnit) {
 
 } // namespace
 
+void setAsideAssertionBodies(ModuleOp module, Block &into) {
+  for (auto body :
+       llvm::make_early_inc_range(module.getOps<semantic::SVAssertionBodyOp>()))
+    body->moveBefore(&into, into.end());
+}
+
+LogicalResult
+setAsidePrimitiveDelays(ArrayRef<std::pair<Operation *, Operation *>> delays,
+                        Block &into) {
+  llvm::SmallPtrSet<Operation *, 8> owners;
+  for (auto [owner, delay] : delays) {
+    if (!isa_and_nonnull<semantic::SVPrimitiveInstanceSymbolOp,
+                         semantic::SVInstanceArraySymbolOp>(owner) ||
+        !isa<semantic::SVDelayControlOp, semantic::SVDelay3ControlOp>(delay) ||
+        !owners.insert(owner).second)
+      return delay->emitOpError("requires one exact primitive delay owner");
+    delay->remove();
+    into.push_back(delay);
+  }
+  return success();
+}
+
 void DesignPreparation::indexSemanticDesign() {
+  setAsideAssertionBodies(module, assertionMetadata);
+
   // One walk builds every index. Work done before an operation's regions sees
   // the operations in pre-order, work done after them in post-order, so each
   // index keeps the order a walk of its own would give it.
@@ -130,6 +156,8 @@ void DesignPreparation::indexSemanticDesign() {
         if (auto name =
                 op->getAttrOfType<StringAttr>(SymbolTable::getSymbolAttrName()))
           semanticSymbols.try_emplace(name.getValue(), op);
+      if (insideRoot && op->hasAttr("vpi_primitive_authored_delay"))
+        primitiveAuthoredDelays.emplace_back(op->getParentOp(), op);
       if (op == insideRoot)
         insideRoot = nullptr;
     }
@@ -140,6 +168,14 @@ void DesignPreparation::indexSemanticDesign() {
     return;
   }
   semanticRoot = roots.front();
+  if (!primitiveAuthoredDelays.empty()) {
+    delayExpressions = std::make_unique<Block>();
+    if (failed(setAsidePrimitiveDelays(primitiveAuthoredDelays,
+                                       *delayExpressions))) {
+      signalPassFailure();
+      return;
+    }
+  }
   semanticTypeScope.reset();
   semanticTypes.reset();
   semanticTypes.emplace(module, classTypes);

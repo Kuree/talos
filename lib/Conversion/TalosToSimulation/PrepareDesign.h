@@ -137,15 +137,19 @@ private:
   /// assertion locals, port defaults, enum formats, methods and domains,
   /// assignment patterns, stable IDs, disable targets, `@@` sampling, and the
   /// assertion inventory with its UPF and $assertcontrol targets, freezing
-  /// what later phases need on the semantic operations.
+  /// what later phases need on the semantic operations. At its end, puts each
+  /// primitive delay back where it was and the assertion declaration bodies,
+  /// in order, at the end of the module.
   void inventorySemanticDesign();
 
-  /// Indexes the semantic design for the phases after it, in one walk: the
+  /// Sets the assertion declaration bodies aside again. Then indexes the
+  /// semantic design for the phases after it, in one walk: the
   /// semantic root, the symbol map, the enum declarations, whether there are
   /// timing checks, the source units, the number of matched trackers, the
-  /// signals with explicit delayed copies and the mailbox type index. Then
-  /// checks the delays, user-defined primitive declarations and time scales of
-  /// the source units and computes the design precision.
+  /// signals with explicit delayed copies, the primitive delays, which it sets
+  /// aside again, and the mailbox type index. Then checks the delays,
+  /// user-defined primitive declarations and time scales of the source units
+  /// and computes the design precision.
   void indexSemanticDesign();
 
   /// Creates the design and points the builder into it, then the design's
@@ -316,7 +320,8 @@ private:
   const bool preserveVPIFrames;
   bool passFailed = false;
 
-  /// Assertion declaration bodies, kept out of the module.
+  /// The assertion declaration bodies while they are out of the module: phase
+  /// A's until its end, then indexSemanticDesign's.
   mlir::Block assertionMetadata;
   /// The mailbox type index. Phase A builds one for itself, and
   /// indexSemanticDesign one for the phases after it.
@@ -334,10 +339,17 @@ private:
       randomStructureFields;
   bool indexedRandomStructureFields = false;
   RareFeatures rareFeatures;
+  /// The primitive delays phase A takes out, each with the block it was in and
+  /// the operation it preceded, where A's end puts it back.
+  mlir::SmallVector<
+      std::tuple<mlir::Operation *, mlir::Block *, mlir::Operation *>>
+      inventoryDelayPositions;
+  /// The (owner, delay) pairs of the primitive delays that indexSemanticDesign
+  /// takes out of the design.
   mlir::SmallVector<std::pair<mlir::Operation *, mlir::Operation *>>
       primitiveAuthoredDelays;
-  /// Owns the primitive authored-delay operations that phase A takes out of the
-  /// design; primitiveAuthoredDelays still points at them.
+  /// Owns the primitive delays while they are out of the design: phase A's
+  /// until its end, then indexSemanticDesign's.
   std::unique_ptr<mlir::Block> delayExpressions;
   bool invalid = false;
   // From indexSemanticDesign.
@@ -470,6 +482,21 @@ private:
   mlir::OpBuilder rootBuilder = mlir::OpBuilder(context);
   mlir::Value simContext;
 };
+
+// Shared by phase A and indexSemanticDesign, defined in PrepareDesignIndex.cpp.
+
+/// Moves the module's assertion declaration bodies, in order, to the end of
+/// `into`. They supply reflection of the written syntax and stay out of
+/// process, event monitor and capture inventories.
+void setAsideAssertionBodies(mlir::ModuleOp module, mlir::Block &into);
+
+/// Checks that each (owner, delay) pair is the one authored delay of a
+/// primitive instance or instance array, then moves the delays, in order, to
+/// the end of `into`. The authored delays are a source-only inventory, kept
+/// out of primitive terminal discovery, capture analysis and actor bodies.
+mlir::LogicalResult setAsidePrimitiveDelays(
+    llvm::ArrayRef<std::pair<mlir::Operation *, mlir::Operation *>> delays,
+    mlir::Block &into);
 
 // Helpers shared by the phase files, defined in Prepare.cpp.
 
