@@ -1032,6 +1032,10 @@ class ClockedKernelFusion : public FusionCounts {
 public:
   ClockedKernelFusion(sim::SimDesignOp design, bool defer)
       : design(design), defer(defer) {}
+  // Not copyable or movable: primary and the observer models' callbacks point
+  // into the object.
+  ClockedKernelFusion(const ClockedKernelFusion &) = delete;
+  ClockedKernelFusion &operator=(const ClockedKernelFusion &) = delete;
 
   void run();
 
@@ -1046,15 +1050,230 @@ private:
   /// Whether a kernel may resume in the Inactive region (the pass's option).
   bool defer;
   bool passFailed = false;
+
+  // The design's module and compute graph, whether the pass reports its
+  // decisions (DebugTiming), and whether the design has VPI read access, for
+  // which kernels keep their source NBA events.
+  ModuleOp module;
+  bool report = false;
+  schedule::ComputeGraphAttr graph;
+  bool readable = false;
+
+  // Rejected kernel candidates by reason, and whether an override or foreign
+  // code may access the design.
+  llvm::StringMap<uint64_t> rejections;
+  bool unsupportedDesign = false;
+
+  // The design's symbols and handle provenance, the nodes of its compute graph,
+  // and its root initializer.
+  std::optional<SymbolTable> symbols;
+  std::optional<analysis::HandleDataflowAnalysis> provenance;
+  ArrayAttr nodes;
+  sim::SimFuncOp rootInitializer;
+
+  // The spawns of each function by callee.
+  DenseMap<StringAttr, SmallVector<sim::SimSpawnOp>> spawns;
+  // Every symbol reference other than the root spawn keeps a function alive.
+  DenseMap<StringAttr, unsigned> symbolUseCounts;
+  // Fragment inventory by function and block.
+  DenseMap<StringAttr, SmallVector<schedule::ComputeFragmentAttr>> fragments;
+  // Schedule order of Active fragments, used to keep the existing relative
+  // order of cohort members wherever no dependence decides it.
+  DenseMap<uint32_t, uint32_t> scheduleOrder;
+  // Time-slot phases of every activation and root change (4.5).
+  std::optional<analysis::ActivationPhaseAnalysis> phases;
+
+  // The phase analysis's phase sets.
+  using Phases = analysis::ActivationPhaseAnalysis::Phases;
+  using PhaseSet = analysis::ActivationPhaseAnalysis::PhaseSet;
+  // Writers and watchers of each root from the verified graph.
+  struct Writer {
+    StringAttr function;
+    uint32_t block;
+    schedule::ComputeEffectKind kind;
+    /// An intra-assignment delayed NBA, which may land in any NBA region.
+    bool deferred = false;
+  };
+  DenseMap<uint64_t, SmallVector<Writer>> writers;
+  DenseMap<uint64_t, SmallVector<StringAttr>> watchers;
+  DenseSet<uint64_t> readRoots;
+  bool unknownRead = false;
+  // Writes of an unresolved target may update any root.
+  SmallVector<Writer> unknownWriters;
+
+  // The clock alias classes.
+  ClockClasses classes;
+  // A clock usually reaches a module as a one-bit net: an input port
+  // connection or a net declaration assignment such as `wire c = ~clk;`.
+  // Each is a continuous assignment (IEEE 1800-2023 10.3.1, 23.3.3) that
+  // updates its net only when the value changes (10.3.2). The clock analysis
+  // follows exact, exclusive pure copies of this kind back to the variable
+  // they all copy, recording whether an odd number of them complement it.
+  std::unique_ptr<analysis::NativeStateLayoutAnalysis> clockLayout;
+  std::unique_ptr<analysis::ClockInferenceAnalysis> clockCopies;
+  DenseMap<uint64_t, uint64_t> clockRootAt;
+  bool clockCopiesComputed = false;
+
+  // The level a clock root holds before its first update: x for 4-state
+  // variables, 0 for 2-state variables (Table 6-7), and z for nets (6.6).
+  // A declaration initializer gives an initial value only that root has.
+  enum InitialLevel : unsigned { Low, High, Unknown, Initialized };
+
+  // The type of each storage and net root, by declaration id.
+  DenseMap<uint64_t, Type> storageTypes;
+  DenseMap<uint64_t, Type> netTypes;
+
+  // (class root, edge relative to the class | time-zero variant << 8).
+  using GroupKey = std::pair<uint64_t, unsigned>;
+
+  // The clocked members by group, the reset layout the kernels record, and the
+  // random sources the root initializer reserves.
+  llvm::MapVector<GroupKey, std::vector<Member>> groups;
+  ResetLayout resetLayout;
+  DenseSet<uint64_t> randomSources;
+
+  // Transparent combinational processes: the roots each one waits on and
+  // the roots it writes. Held-state observers: change-triggered combinational
+  // activations that keep some output between activations (see below).
+  //
+  // Both describe the observers a kernel's direct stores must stay invisible
+  // to, in one model of the design. In the design as it is, an armed
+  // `always @(list)` block and its arming copy are opaque observers of the
+  // list until the block's first event. Once every armed block has seen it
+  // (ArmEventCombinational), each runs as an always_comb with that list would
+  // and every arming copy has ended (IEEE 1800-2023 9.4.2). A design with
+  // armed blocks gets a second model of that state, which a kernel relies on
+  // only while the design's arming counter equals its number of armed blocks.
+  struct HeldCone {
+    SmallVector<uint64_t> roots;
+    /// Held-state observers writing a root of the cone, itself included.
+    SmallVector<StringAttr> observers;
+  };
+  struct ObserverModel {
+    std::unique_ptr<CombinationalFusionAnalysis> combinational;
+    const DenseSet<uint64_t> *glitchInsensitive = nullptr;
+    const DenseSet<uint64_t> *heldInsensitive = nullptr;
+    DenseMap<StringAttr, bool> transparentCache;
+    std::function<bool(StringAttr)> isTransparent;
+    /// Whether a process has ended in this model: an arming copy, once its
+    /// block is armed.
+    std::function<bool(StringAttr)> hasEnded;
+    std::vector<ConeAnalysis::Process> combinationalProcesses;
+    std::vector<ConeAnalysis::Process> exposureProcesses;
+    DenseMap<StringAttr, HeldCone> heldCones;
+    DenseMap<uint64_t, SmallVector<StringAttr>> heldObserversOf;
+    DenseMap<StringAttr, SmallVector<uint32_t>> heldBlocks;
+    DenseMap<StringAttr, SmallVector<schedule::ComputeFragmentAttr>>
+        fragmentsOf;
+    // Diagnostics: roots refused as observed, by the observer that exposes
+    // them.
+    DenseMap<StringAttr, unsigned> observedRootsBy;
+  };
+  // Across kernels and models, for held-state observers (planRoots): the
+  // functions a kernel stores a root of some held cone for, and the writers a
+  // kernel's proof relied on to execute after its members, keeping their
+  // NBAs. One function in both would apply some NBA early that a proof assumed
+  // late. Kernels in different arming states can run in one phase, so the two
+  // models share them.
+  DenseSet<StringAttr> heldStorers, trailingWriters;
+
+  // The observer model of the design as it is, and of the state once every
+  // armed block is armed, for a design with an arming counter.
+  ObserverModel real;
+  std::unique_ptr<ObserverModel> armed;
+  DenseI64ArrayAttr armingCounter;
+
+  // The model that decides a kernel's shape: the armed one if there is one.
+  ObserverModel *primary = nullptr;
+
+  // The end-of-simulation analysis.
+  DataFlowSolver ending;
+
+  // The fragments that may end the simulation, the roots final procedures read,
+  // and whether a final procedure reads an unresolved target.
+  DenseSet<std::pair<StringAttr, uint32_t>> endingFragments;
+  SmallVector<uint64_t> finalReads;
+  bool unknownFinalRead = false;
+
+  // Every root of each clock alias class.
+  DenseMap<uint64_t, SmallVector<uint64_t>> classMembers;
+
+  // Waits of every planned member, which a deferred kernel resumes after.
+  DenseSet<Operation *> memberWaits;
+
+  // The body blocks of the members on each edge of each clock class, with the
+  // edge relative to the class (a complemented chain swaps posedge and
+  // negedge). A member suspends only at its edge wait, so its body runs only
+  // in time slots in which its clock has that edge (9.4.2). Also every clock
+  // root of each class, and the roots its net copy chains update. Both are
+  // collected before planning drops members that access their clock: such a
+  // process still runs only on its edge.
+  struct EdgeBodies {
+    DenseSet<Block *> blocks;
+    DenseSet<std::pair<StringAttr, uint32_t>> indices;
+  };
+  DenseMap<std::pair<uint64_t, unsigned>, EdgeBodies> edgeBodies;
+  DenseMap<uint64_t, SmallVector<uint64_t>> classClockRoots;
+  DenseMap<uint64_t, DenseSet<uint64_t>> classNetCopies;
+  // The events of each multi-edge member, for the held-state proof's NBA
+  // order. Copied, since planning later removes members from their groups.
+  struct MultiEdgeEvents {
+    SmallVector<uint64_t, 2> roots;
+    SmallVector<sim::EdgeKind, 2> edges;
+  };
+  DenseMap<StringAttr, MultiEdgeEvents> multiEdgeMembers;
+
+  // Whether every root of a clock class changes at most once in each time
+  // slot after time zero. Copies change exactly when their source does
+  // (10.3.2, 23.3.3), so it suffices that the class sources have one writer in
+  // later slots, a periodic process, which resumes only from positive delays
+  // and so runs at most once per slot (4.4.2.3, 4.5), and that no activation
+  // of it stores a source twice. A single change is a posedge, a negedge or
+  // neither, never both (9.4.2, Table 9-2), so no later slot then has both
+  // edges of the class.
+  //
+  // At time zero, when nothing but static initialization (which precedes
+  // every process, 6.8) writes a class source, the sources and their variable
+  // copies keep their values. A copy chain root (a net, or a variable a
+  // continuous assignment drives) that starts at x or z, a 4-state net or an
+  // uninitialized 4-state variable (6.6, 6.8, Table 6-7), then only moves
+  // through x to its source's value or that value's complement (4.9.1,
+  // 10.3.2; the complement of x or z is x, 11.4.8). Every edge of that slot
+  // then has the direction of the source's value relative to the class, so
+  // the time-zero slot also never has both edges. A root that starts at a
+  // known value, such as a 2-state variable at 0, passes that stale value on:
+  // a net it drives may move from z to it and then on to the final value.
+  enum class SlotChanges { Any, OnceLater, Once };
+  DenseMap<uint64_t, SlotChanges> slotChanges;
+  unsigned slotProofDepth = 0;
+
+  // A kernel to build, planned on the unmodified design.
+  struct Plan {
+    GroupKey key;
+    std::vector<Member> *members;
+    /// The roots the kernel stores directly in some state of the design,
+    /// those it stores once every armed block is armed, and those before.
+    DenseSet<uint64_t> eligibleRoots, openRoots, closedRoots;
+    bool deferred = false;
+    SmallVector<unsigned> sequence;
+    unsigned waitMember = 0;
+    SmallVector<Value> operands;
+    SmallVector<Type> inputTypes;
+    SmallVector<DictionaryAttr> argumentAttrs;
+    sim::SimSpawnOp insertionSpawn;
+  };
+  std::vector<Plan> plans;
+
+  // Whether a kernel was built: the compute graph is then stale.
+  bool changed = false;
 };
 
 void ClockedKernelFusion::run() {
-  ModuleOp module = design->getParentOfType<ModuleOp>();
-  bool report = module && native::has<native::DebugTiming>(module);
-  schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
-  const bool readable =
-      graph && graph.getVpi() == schedule::ComputeVPIMode::Read && module &&
-      native::has<native::ReadableEvalState>(module);
+  module = design->getParentOfType<ModuleOp>();
+  report = module && native::has<native::DebugTiming>(module);
+  graph = design.getComputeGraphAttr();
+  readable = graph && graph.getVpi() == schedule::ComputeVPIMode::Read &&
+             module && native::has<native::ReadableEvalState>(module);
   if (!graph ||
       (graph.getVpi() != schedule::ComputeVPIMode::Off && !readable) ||
       graph.getWorkers() != 1) {
@@ -1062,7 +1281,6 @@ void ClockedKernelFusion::run() {
       llvm::errs() << "talos clocked kernel: skipped design: graph\n";
     return;
   }
-  llvm::StringMap<uint64_t> rejections;
   auto reject = [&](StringRef reason) { ++rejections[reason]; };
 
   // Force, procedural continuous assignment and foreign code can update or
@@ -1073,8 +1291,8 @@ void ClockedKernelFusion::run() {
   // Read kernels keep the source NBA events and have no call sites. A context
   // import elsewhere may inspect the design between activations. It cannot
   // modify it via a read handle or a transparent HDL export (35.5, 38.34).
-  bool unsupportedDesign = dpi.anyCallMayAccessDesign() &&
-                           !(readable && dpi.exportsAreTransparent());
+  unsupportedDesign = dpi.anyCallMayAccessDesign() &&
+                      !(readable && dpi.exportsAreTransparent());
   design.walk([&](Operation *operation) {
     unsupportedDesign |= isa<sim::SimOverrideOp, sim::SimDynamicOverrideOp,
                              sim::SimReleaseOverrideOp>(operation);
@@ -1098,12 +1316,11 @@ void ClockedKernelFusion::run() {
   if (unsupportedDesign)
     return bail("override or foreign call");
 
-  SymbolTable symbols(design);
-  analysis::HandleDataflowAnalysis provenance(design);
-  provenance.prepare(design);
-  ArrayAttr nodes = graph.getNodes();
+  symbols.emplace(design);
+  provenance.emplace(design);
+  provenance->prepare(design);
+  nodes = graph.getNodes();
 
-  sim::SimFuncOp rootInitializer;
   for (sim::SimFuncOp function :
        design.getBody().front().getOps<sim::SimFuncOp>())
     if (function.getEntryKind() == sim::EntryKind::RootInitializer)
@@ -1111,7 +1328,6 @@ void ClockedKernelFusion::run() {
   if (!rootInitializer)
     return bail("no root initializer");
 
-  DenseMap<StringAttr, SmallVector<sim::SimSpawnOp>> spawns;
   design.walk([&](sim::SimSpawnOp spawn) {
     spawns[spawn.getCalleeAttr().getAttr()].push_back(spawn);
   });
@@ -1125,14 +1341,10 @@ void ClockedKernelFusion::run() {
       return {};
     return spawn;
   };
-  // Every symbol reference other than the root spawn keeps a function alive.
-  DenseMap<StringAttr, unsigned> symbolUseCounts;
   if (auto uses = analysis::getSymbolUsesConcurrently(&design.getBody()))
     for (const SymbolTable::SymbolUse &use : *uses)
       ++symbolUseCounts[use.getSymbolRef().getRootReference()];
 
-  // Fragment inventory by function and block.
-  DenseMap<StringAttr, SmallVector<schedule::ComputeFragmentAttr>> fragments;
   for (Attribute attribute : nodes)
     if (auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute))
       fragments[fragment.getFunction().getAttr()].push_back(fragment);
@@ -1143,9 +1355,6 @@ void ClockedKernelFusion::run() {
     return nullptr;
   };
 
-  // Schedule order of Active fragments, used to keep the existing relative
-  // order of cohort members wherever no dependence decides it.
-  DenseMap<uint32_t, uint32_t> scheduleOrder;
   {
     uint32_t next = 0;
     for (Attribute regionAttribute : graph.getRegions()) {
@@ -1160,30 +1369,13 @@ void ClockedKernelFusion::run() {
     }
   }
 
-  // Time-slot phases of every activation and root change (4.5).
-  analysis::ActivationPhaseAnalysis phases(design, provenance);
-  if (!phases.isValid())
+  phases.emplace(design, *provenance);
+  if (!phases->isValid())
     return bail("phase analysis");
-  using Phases = analysis::ActivationPhaseAnalysis::Phases;
-  using PhaseSet = analysis::ActivationPhaseAnalysis::PhaseSet;
 
-  // Writers and watchers of each root from the verified graph.
-  struct Writer {
-    StringAttr function;
-    uint32_t block;
-    schedule::ComputeEffectKind kind;
-    /// An intra-assignment delayed NBA, which may land in any NBA region.
-    bool deferred = false;
-  };
-  DenseMap<uint64_t, SmallVector<Writer>> writers;
-  DenseMap<uint64_t, SmallVector<StringAttr>> watchers;
-  DenseSet<uint64_t> readRoots;
-  bool unknownRead = false;
-  // Writes of an unresolved target may update any root.
-  SmallVector<Writer> unknownWriters;
   auto effectRoots = [&](StringAttr function,
                          schedule::ComputeEffectAttr effect) {
-    return phases.getEffectRoots(function, effect);
+    return phases->getEffectRoots(function, effect);
   };
   for (Attribute attribute : nodes) {
     auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute);
@@ -1193,7 +1385,7 @@ void ClockedKernelFusion::run() {
     // Ordinary calls execute inside their caller's activation. Their effects
     // are already expanded on the caller's graph fragments; counting the
     // callee again invents an independent writer (notably for static init).
-    if (auto callee = symbols.lookup<sim::SimFuncOp>(function);
+    if (auto callee = symbols->lookup<sim::SimFuncOp>(function);
         callee && callee.getEntryKind() == sim::EntryKind::Function)
       continue;
     for (auto effect :
@@ -1228,20 +1420,9 @@ void ClockedKernelFusion::run() {
 
   // 1. Clock alias classes: roots connected by proven copies, which change
   // in exactly the phases of their source.
-  ClockClasses classes;
-  for (auto &[destination, copy] : phases.getCopies())
+  for (auto &[destination, copy] : phases->getCopies())
     classes.join(copy.source, destination);
 
-  // A clock usually reaches a module as a one-bit net: an input port
-  // connection or a net declaration assignment such as `wire c = ~clk;`.
-  // Each is a continuous assignment (IEEE 1800-2023 10.3.1, 23.3.3) that
-  // updates its net only when the value changes (10.3.2). The clock analysis
-  // follows exact, exclusive pure copies of this kind back to the variable
-  // they all copy, recording whether an odd number of them complement it.
-  std::unique_ptr<analysis::NativeStateLayoutAnalysis> clockLayout;
-  std::unique_ptr<analysis::ClockInferenceAnalysis> clockCopies;
-  DenseMap<uint64_t, uint64_t> clockRootAt;
-  bool clockCopiesComputed = false;
   auto computeClockCopies = [&] {
     clockCopiesComputed = true;
     if (!module)
@@ -1316,15 +1497,9 @@ void ClockedKernelFusion::run() {
     member.origin = member.clockChain.back();
     return true;
   };
-  // The level a clock root holds before its first update: x for 4-state
-  // variables, 0 for 2-state variables (Table 6-7), and z for nets (6.6).
-  // A declaration initializer gives an initial value only that root has.
-  enum InitialLevel : unsigned { Low, High, Unknown, Initialized };
-  DenseMap<uint64_t, Type> storageTypes;
   for (auto declaration :
        design.getBody().front().getOps<sim::SimStorageDeclOp>())
     storageTypes[declaration.getId()] = declaration.getType();
-  DenseMap<uint64_t, Type> netTypes;
   for (auto declaration : design.getBody().front().getOps<sim::SimNetDeclOp>())
     netTypes[declaration.getId()] = declaration.getType();
   auto rootType = [&](uint64_t root) -> Type {
@@ -1349,19 +1524,14 @@ void ClockedKernelFusion::run() {
 
   // 2. Clocked members, grouped by clock class, edge, and time-zero
   // behavior.
-  // (class root, edge relative to the class | time-zero variant << 8).
-  using GroupKey = std::pair<uint64_t, unsigned>;
   auto groupEdge = [](const GroupKey &key) {
     return static_cast<sim::EdgeKind>(key.second & 0xff);
   };
-  llvm::MapVector<GroupKey, std::vector<Member>> groups;
-  ResetLayout resetLayout;
   DenseMap<GroupKey, unsigned> readGroupSizes;
   // Multi-edge signatures get variants beyond the single-edge startup
   // variants (0..3); their low edge byte remains Change, so opposite-edge
   // exclusion is never applied to a control with independent inputs.
   DenseMap<Attribute, unsigned> multiEventGroups;
-  DenseSet<uint64_t> randomSources;
   rootInitializer.walk([&](sim::SimRandomReserveSourceOp reserve) {
     randomSources.insert(reserve.getSource());
   });
@@ -1433,12 +1603,12 @@ void ClockedKernelFusion::run() {
     }
     auto source = function.getCodeUnitIdAttr();
     if (!isComputeBodyFusionEligible(
-            function, provenance,
+            function, *provenance,
             source && randomSources.contains(source.getUInt()))) {
       reject("member body eligibility");
       continue;
     }
-    analysis::HandleFacts facts = provenance.derive(function);
+    analysis::HandleFacts facts = provenance->derive(function);
     if (anyWait) {
       struct Event {
         uint64_t root, origin;
@@ -1652,74 +1822,30 @@ void ClockedKernelFusion::run() {
         .push_back(std::move(member));
   }
 
-  // Transparent combinational processes: the roots each one waits on and
-  // the roots it writes. Held-state observers: change-triggered combinational
-  // activations that keep some output between activations (see below).
-  //
-  // Both describe the observers a kernel's direct stores must stay invisible
-  // to, in one model of the design. In the design as it is, an armed
-  // `always @(list)` block and its arming copy are opaque observers of the
-  // list until the block's first event. Once every armed block has seen it
-  // (ArmEventCombinational), each runs as an always_comb with that list would
-  // and every arming copy has ended (IEEE 1800-2023 9.4.2). A design with
-  // armed blocks gets a second model of that state, which a kernel relies on
-  // only while the design's arming counter equals its number of armed blocks.
-  struct HeldCone {
-    SmallVector<uint64_t> roots;
-    /// Held-state observers writing a root of the cone, itself included.
-    SmallVector<StringAttr> observers;
-  };
-  struct ObserverModel {
-    std::unique_ptr<CombinationalFusionAnalysis> combinational;
-    const DenseSet<uint64_t> *glitchInsensitive = nullptr;
-    const DenseSet<uint64_t> *heldInsensitive = nullptr;
-    DenseMap<StringAttr, bool> transparentCache;
-    std::function<bool(StringAttr)> isTransparent;
-    /// Whether a process has ended in this model: an arming copy, once its
-    /// block is armed.
-    std::function<bool(StringAttr)> hasEnded;
-    std::vector<ConeAnalysis::Process> combinationalProcesses;
-    std::vector<ConeAnalysis::Process> exposureProcesses;
-    DenseMap<StringAttr, HeldCone> heldCones;
-    DenseMap<uint64_t, SmallVector<StringAttr>> heldObserversOf;
-    DenseMap<StringAttr, SmallVector<uint32_t>> heldBlocks;
-    DenseMap<StringAttr, SmallVector<schedule::ComputeFragmentAttr>>
-        fragmentsOf;
-    // Diagnostics: roots refused as observed, by the observer that exposes
-    // them.
-    DenseMap<StringAttr, unsigned> observedRootsBy;
-  };
-  // Across kernels and models, for held-state observers (planRoots): the
-  // functions a kernel stores a root of some held cone for, and the writers a
-  // kernel's proof relied on to execute after its members, keeping their
-  // NBAs. One function in both would apply some NBA early that a proof assumed
-  // late. Kernels in different arming states can run in one phase, so the two
-  // models share them.
-  DenseSet<StringAttr> heldStorers, trailingWriters;
   auto buildModel = [&](ObserverModel &model, bool assumeArmed) {
     model.combinational = std::make_unique<CombinationalFusionAnalysis>(
-        design, provenance,
+        design, *provenance,
         ActivationMemoryAnalysis::DependencyMode::ReachingValues,
         CombinationalFusionAnalysis::ObservationContext::RegionBoundary,
         /*schedulingReadOnlyActivations=*/false, assumeArmed);
     CombinationalFusionAnalysis &combinational = *model.combinational;
     model.glitchInsensitive = &combinational.getGlitchInsensitiveStorage();
     const DenseSet<uint64_t> &glitchInsensitive = *model.glitchInsensitive;
-    model.isTransparent = [&symbols, &provenance, &model](StringAttr name) {
+    model.isTransparent = [this, &model](StringAttr name) {
       auto [found, inserted] = model.transparentCache.try_emplace(name, false);
       if (inserted)
-        if (auto function = symbols.lookup<sim::SimFuncOp>(name))
+        if (auto function = symbols->lookup<sim::SimFuncOp>(name))
           found->second = model.combinational
-                              ->analyze(function, provenance,
+                              ->analyze(function, *provenance,
                                         /*interleaved=*/true, nullptr,
                                         /*finalValuesOnly=*/true)
                               .has_value();
       return found->second;
     };
-    model.hasEnded = [&symbols, assumeArmed](StringAttr name) {
+    model.hasEnded = [this, assumeArmed](StringAttr name) {
       if (!assumeArmed)
         return false;
-      auto function = symbols.lookup<sim::SimFuncOp>(name);
+      auto function = symbols->lookup<sim::SimFuncOp>(name);
       return function && schedule::has<schedule::Field::ArmingCopy>(function);
     };
     auto &isTransparent = model.isTransparent;
@@ -1738,7 +1864,7 @@ void ClockedKernelFusion::run() {
                 index.try_emplace(watcher, combinationalProcesses.size());
             if (inserted)
               combinationalProcesses.push_back(
-                  {symbols.lookup<sim::SimFuncOp>(watcher), {}, {}});
+                  {symbols->lookup<sim::SimFuncOp>(watcher), {}, {}});
             combinationalProcesses[found->second].watched.push_back(root);
           }
       for (auto &[root, list] : writers)
@@ -1750,7 +1876,7 @@ void ClockedKernelFusion::run() {
       // every root on its union wait. Include every intermediate publication;
       // the separate glitch-insensitivity certificate decides what can be hidden.
       for (ConeAnalysis::Process &process : combinationalProcesses) {
-        auto body = combinational.analyze(process.function, provenance,
+        auto body = combinational.analyze(process.function, *provenance,
                                           /*interleaved=*/true, nullptr,
                                           /*finalValuesOnly=*/true);
         if (!body || !body->structured)
@@ -1800,7 +1926,7 @@ void ClockedKernelFusion::run() {
       auto isHeld = [&](StringAttr name) {
         auto [found, inserted] = heldCache.try_emplace(name, false);
         if (inserted && !isTransparent(name))
-          if (auto function = symbols.lookup<sim::SimFuncOp>(name);
+          if (auto function = symbols->lookup<sim::SimFuncOp>(name);
               function &&
               !schedule::has<schedule::Field::ArmedCombinational>(function))
             found->second = combinational.isHeldStateObserver(function);
@@ -1857,7 +1983,7 @@ void ClockedKernelFusion::run() {
         process.dependencies.clear();
       }
       for (StringAttr name : ordered)
-        coneProcesses.push_back({symbols.lookup<sim::SimFuncOp>(name),
+        coneProcesses.push_back({symbols->lookup<sim::SimFuncOp>(name),
                                  inputs[name].takeVector(),
                                  heldWrites.lookup(name)});
       SmallVector<uint64_t> writtenRoots;
@@ -1899,36 +2025,29 @@ void ClockedKernelFusion::run() {
         llvm::append_range(exposureProcesses, heldProcesses);
     }
   };
-  ObserverModel real;
   buildModel(real, /*assumeArmed=*/false);
-  std::unique_ptr<ObserverModel> armed;
-  DenseI64ArrayAttr armingCounter =
-      schedule::get<schedule::Field::ArmingCounter>(design);
+  armingCounter = schedule::get<schedule::Field::ArmingCounter>(design);
   if (armingCounter && armingCounter.size() == 2) {
     armed = std::make_unique<ObserverModel>();
     buildModel(*armed, /*assumeArmed=*/true);
   }
   // The model that decides a kernel's shape: the state an armed design runs
   // in once every block is armed.
-  ObserverModel &primary = armed ? *armed : real;
+  primary = armed ? armed.get() : &real;
 
   // IEEE 1800-2023 20.2 and 9.2.3: `$finish` ends the simulation at once,
   // and final procedures then read the state with no remaining scheduled
   // event executed, including NBAs still pending. Find the activations that
   // may end the simulation and the roots final procedures read.
-  DataFlowSolver ending;
-  ending.load<EndsSimulationAnalysis>(symbols);
+  ending.load<EndsSimulationAnalysis>(*symbols);
   if (failed(ending.initializeAndRun(design)))
     return bail("end-of-simulation analysis");
-  DenseSet<std::pair<StringAttr, uint32_t>> endingFragments;
-  SmallVector<uint64_t> finalReads;
-  bool unknownFinalRead = false;
   for (Attribute attribute : nodes) {
     auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute);
     if (!fragment)
       continue;
     StringAttr name = fragment.getFunction().getAttr();
-    auto function = symbols.lookup<sim::SimFuncOp>(name);
+    auto function = symbols->lookup<sim::SimFuncOp>(name);
     if (!function || function.isExternal())
       continue;
     if (function.getEntryKind() == sim::EntryKind::Final) {
@@ -1938,7 +2057,7 @@ void ClockedKernelFusion::run() {
             effect.getTarget() == schedule::ComputeTargetKind::Local)
           continue;
         if (std::optional<SmallVector<uint64_t>> roots =
-                phases.getEffectRoots(name, effect))
+                phases->getEffectRoots(name, effect))
           llvm::append_range(finalReads, *roots);
         else
           unknownFinalRead = true;
@@ -1949,7 +2068,7 @@ void ClockedKernelFusion::run() {
     if (block && llvm::any_of(*block, [&](Operation &operation) {
           return operation
               .walk([&](Operation *nested) {
-                return endsSimulation(nested, symbols,
+                return endsSimulation(nested, *symbols,
                                       [&](sim::SimFuncOp callee) {
                                         return EndsSimulationAnalysis::ends(
                                             ending, callee);
@@ -1962,9 +2081,7 @@ void ClockedKernelFusion::run() {
       endingFragments.insert({name, fragment.getBlock()});
   }
 
-  // Every root of each clock alias class.
-  DenseMap<uint64_t, SmallVector<uint64_t>> classMembers;
-  for (auto &[destination, copy] : phases.getCopies()) {
+  for (auto &[destination, copy] : phases->getCopies()) {
     classMembers[classes.find(destination)].push_back(destination);
     classMembers[classes.find(copy.source)].push_back(copy.source);
   }
@@ -1972,7 +2089,7 @@ void ClockedKernelFusion::run() {
   // A process that suspends only on positive constant delays runs at most
   // once per time slot (9.4.1): a delay always resumes in a later slot.
   auto isPeriodic = [&](StringAttr name) {
-    auto function = symbols.lookup<sim::SimFuncOp>(name);
+    auto function = symbols->lookup<sim::SimFuncOp>(name);
     if (!function || function.isExternal() || !rootSpawn(function) ||
         symbolUseCounts.lookup(name) != 1)
       return false;
@@ -1989,33 +2106,10 @@ void ClockedKernelFusion::run() {
     return periodic;
   };
 
-  // Waits of every planned member, which a deferred kernel resumes after.
-  DenseSet<Operation *> memberWaits;
   for (auto &[key, members] : groups)
     for (Member &member : members)
       memberWaits.insert(member.wait->getTerminator());
 
-  // The body blocks of the members on each edge of each clock class, with the
-  // edge relative to the class (a complemented chain swaps posedge and
-  // negedge). A member suspends only at its edge wait, so its body runs only
-  // in time slots in which its clock has that edge (9.4.2). Also every clock
-  // root of each class, and the roots its net copy chains update. Both are
-  // collected before planning drops members that access their clock: such a
-  // process still runs only on its edge.
-  struct EdgeBodies {
-    DenseSet<Block *> blocks;
-    DenseSet<std::pair<StringAttr, uint32_t>> indices;
-  };
-  DenseMap<std::pair<uint64_t, unsigned>, EdgeBodies> edgeBodies;
-  DenseMap<uint64_t, SmallVector<uint64_t>> classClockRoots;
-  DenseMap<uint64_t, DenseSet<uint64_t>> classNetCopies;
-  // The events of each multi-edge member, for the held-state proof's NBA
-  // order. Copied, since planning later removes members from their groups.
-  struct MultiEdgeEvents {
-    SmallVector<uint64_t, 2> roots;
-    SmallVector<sim::EdgeKind, 2> edges;
-  };
-  DenseMap<StringAttr, MultiEdgeEvents> multiEdgeMembers;
   for (auto &[key, members] : groups)
     for (const Member &member : members) {
       if (!member.eventSignature)
@@ -2054,29 +2148,6 @@ void ClockedKernelFusion::run() {
     }
   }
 
-  // Whether every root of a clock class changes at most once in each time
-  // slot after time zero. Copies change exactly when their source does
-  // (10.3.2, 23.3.3), so it suffices that the class sources have one writer in
-  // later slots, a periodic process, which resumes only from positive delays
-  // and so runs at most once per slot (4.4.2.3, 4.5), and that no activation
-  // of it stores a source twice. A single change is a posedge, a negedge or
-  // neither, never both (9.4.2, Table 9-2), so no later slot then has both
-  // edges of the class.
-  //
-  // At time zero, when nothing but static initialization (which precedes
-  // every process, 6.8) writes a class source, the sources and their variable
-  // copies keep their values. A copy chain root (a net, or a variable a
-  // continuous assignment drives) that starts at x or z, a 4-state net or an
-  // uninitialized 4-state variable (6.6, 6.8, Table 6-7), then only moves
-  // through x to its source's value or that value's complement (4.9.1,
-  // 10.3.2; the complement of x or z is x, 11.4.8). Every edge of that slot
-  // then has the direction of the source's value relative to the class, so
-  // the time-zero slot also never has both edges. A root that starts at a
-  // known value, such as a 2-state variable at 0, passes that stale value on:
-  // a net it drives may move from z to it and then on to the final value.
-  enum class SlotChanges { Any, OnceLater, Once };
-  DenseMap<uint64_t, SlotChanges> slotChanges;
-  unsigned slotProofDepth = 0;
   std::function<SlotChanges(uint64_t)> classSlotChanges =
       [&](uint64_t classRoot) -> SlotChanges {
     if (auto found = slotChanges.find(classRoot); found != slotChanges.end())
@@ -2106,11 +2177,11 @@ void ClockedKernelFusion::run() {
       // (4.9.4).
       auto inLaterSlots = [&](const Writer &write) {
         return write.deferred ||
-               phases.getPhases(write.function, write.block).later != 0;
+               phases->getPhases(write.function, write.block).later != 0;
       };
       auto atTimeZero = [&](const Writer &write) {
         return write.deferred ||
-               phases.getPhases(write.function, write.block).zero != 0;
+               phases->getPhases(write.function, write.block).zero != 0;
       };
       if (llvm::any_of(unknownWriters, inLaterSlots))
         return "unknown writer";
@@ -2118,7 +2189,7 @@ void ClockedKernelFusion::run() {
       DenseSet<uint64_t> sources;
       StringAttr source;
       for (uint64_t root : roots) {
-        if (phases.getCopies().count(root) || netCopies.contains(root))
+        if (phases->getCopies().count(root) || netCopies.contains(root))
           continue;
         sources.insert(root);
         for (const Writer &write : writers.lookup(root)) {
@@ -2135,8 +2206,8 @@ void ClockedKernelFusion::run() {
             // It still changes at most once per later slot when its source
             // has that certificate, and the source is quiet during startup.
             // Retain this copy and its original watched root.
-            auto copy = phases.getClockCopies().find(root);
-            if (copy == phases.getClockCopies().end() ||
+            auto copy = phases->getClockCopies().find(root);
+            if (copy == phases->getClockCopies().end() ||
                 copy->second.process != write.function ||
                 classSlotChanges(classes.find(copy->second.source)) !=
                     SlotChanges::Once)
@@ -2155,14 +2226,14 @@ void ClockedKernelFusion::run() {
         return {};
       // Blocks of the writer that store a source: each holds one blocking
       // store of a resolved source root and no other write.
-      auto function = symbols.lookup<sim::SimFuncOp>(source);
+      auto function = symbols->lookup<sim::SimFuncOp>(source);
       DenseSet<Block *> storing;
       for (Block &block : function.getBody()) {
         unsigned stores = 0;
         for (Operation &operation : block) {
           if (auto store = dyn_cast<sim::SimRefStoreOp>(&operation)) {
             std::optional<uint64_t> root =
-                phases.getRoot(function, store.getReference());
+                phases->getRoot(function, store.getReference());
             if (!root)
               return "unresolved store";
             stores += sources.contains(*root);
@@ -2188,7 +2259,7 @@ void ClockedKernelFusion::run() {
         SmallVector<Block *> pending;
         DenseSet<Block *> visited;
         auto follow = [&](Block *block) {
-          const auto *info = phases.getBlockInfo(block);
+          const auto *info = phases->getBlockInfo(block);
           if (!info)
             return false;
           if (info->transfer != Transfer::Plain)
@@ -2225,21 +2296,6 @@ void ClockedKernelFusion::run() {
 
   // 3. Plan every kernel on the unmodified design: the analyses above
   // describe the original processes and graph, which materialization erases.
-  struct Plan {
-    GroupKey key;
-    std::vector<Member> *members;
-    /// The roots the kernel stores directly in some state of the design,
-    /// those it stores once every armed block is armed, and those before.
-    DenseSet<uint64_t> eligibleRoots, openRoots, closedRoots;
-    bool deferred = false;
-    SmallVector<unsigned> sequence;
-    unsigned waitMember = 0;
-    SmallVector<Value> operands;
-    SmallVector<Type> inputTypes;
-    SmallVector<DictionaryAttr> argumentAttrs;
-    sim::SimSpawnOp insertionSpawn;
-  };
-  std::vector<Plan> plans;
   // Deferral takes a whole-design analysis per kernel, and only a large kernel
   // repays it with more direct stores. A design with a clock class per instance
   // would otherwise make this pass quadratic.
@@ -2288,7 +2344,7 @@ void ClockedKernelFusion::run() {
       // Writes, reads of other aliases, complemented chains, opaque reads and
       // a source of another type keep the member a process of its own.
       auto source = [&](uint64_t root) {
-        const auto &copies = phases.getCopies();
+        const auto &copies = phases->getCopies();
         for (auto copy = copies.find(root); copy != copies.end();
              copy = copies.find(root))
           root = copy->second.source;
@@ -2368,10 +2424,10 @@ void ClockedKernelFusion::run() {
     // The phases in which this kernel's clock edges occur. Every alias in the
     // class changes in exactly the phases of the class root. A net copy can
     // additionally update at its own time-zero evaluation (4.9.1).
-    Phases kernelPhases = phases.getChangePhases(classRoot);
+    Phases kernelPhases = phases->getChangePhases(classRoot);
     if (multiEvent)
       for (uint64_t root : clockRoots)
-        kernelPhases = kernelPhases | phases.getChangePhases(root);
+        kernelPhases = kernelPhases | phases->getChangePhases(root);
     if (!netCopies.empty()) {
       // Net copies are edge-equivalent only while each root changes at most
       // once per phase. A source that also changes at time zero can change a
@@ -2381,13 +2437,13 @@ void ClockedKernelFusion::run() {
       PhaseSet sourceAtZero = 0;
       for (uint64_t root : clockRoots)
         if (!netCopies.contains(root))
-          sourceAtZero |= phases.getChangePhases(root).zero;
+          sourceAtZero |= phases->getChangePhases(root).zero;
       if (sourceAtZero) {
         reject("net clock source changes at time zero");
         continue;
       }
       for (uint64_t root : clockRoots)
-        kernelPhases = kernelPhases | phases.getChangePhases(root);
+        kernelPhases = kernelPhases | phases->getChangePhases(root);
     }
     // The opposite-edge members of a class that changes at most once per
     // later slot never run in a later slot of this kernel, nor at time zero
@@ -2411,7 +2467,7 @@ void ClockedKernelFusion::run() {
     }
     auto meetsPhases = [&](StringAttr function, uint32_t blockIndex,
                            Phases kernel) {
-      Phases at = phases.getPhases(function, blockIndex);
+      Phases at = phases->getPhases(function, blockIndex);
       if (otherSlot && otherSlot->indices.contains({function, blockIndex})) {
         at.later = 0;
         if (otherSlotAtZero)
@@ -2437,7 +2493,7 @@ void ClockedKernelFusion::run() {
         llvm::none_of(
             unknownWriters,
             [&](const Writer &write) {
-              return phases.getPhases(write.function, write.block).zero != 0;
+              return phases->getPhases(write.function, write.block).zero != 0;
             })) {
       bool rising = kernelEdge == sim::EdgeKind::Posedge;
       DenseSet<StringAttr> scanned;
@@ -2446,16 +2502,16 @@ void ClockedKernelFusion::run() {
         if (!quiet)
           break;
         if (write.function == rootInitializer.getSymNameAttr() ||
-            !phases.getPhases(write.function, write.block).zero ||
+            !phases->getPhases(write.function, write.block).zero ||
             !scanned.insert(write.function).second)
           continue;
-        auto function = symbols.lookup<sim::SimFuncOp>(write.function);
+        auto function = symbols->lookup<sim::SimFuncOp>(write.function);
         if (!function) {
           quiet = false;
           break;
         }
         for (Block &block : function.getBody()) {
-          if (!quiet || !phases.getPhases(&block).zero)
+          if (!quiet || !phases->getPhases(&block).zero)
             continue;
           for (Operation &operation : block) {
             Value target, value;
@@ -2483,7 +2539,7 @@ void ClockedKernelFusion::run() {
                 quiet = false;
               continue;
             }
-            std::optional<uint64_t> root = phases.getRoot(function, target);
+            std::optional<uint64_t> root = phases->getRoot(function, target);
             if (!root) {
               quiet = false;
               break;
@@ -2529,7 +2585,7 @@ void ClockedKernelFusion::run() {
     bool singleClockSource = !multiEvent && [&] {
       DenseMap<std::pair<unsigned, unsigned>, StringAttr> sources;
       for (uint64_t root : clockRoots) {
-        if (phases.getCopies().count(root) || netCopies.contains(root))
+        if (phases->getCopies().count(root) || netCopies.contains(root))
           continue;
         for (const Writer &write : writers.lookup(root)) {
           if (write.function == rootInitializer.getSymNameAttr())
@@ -2537,14 +2593,14 @@ void ClockedKernelFusion::run() {
           if (write.kind == schedule::ComputeEffectKind::NBA)
             continue;
           if (!isPeriodic(write.function)) {
-            auto copy = phases.getClockCopies().find(root);
-            if (copy == phases.getClockCopies().end() ||
+            auto copy = phases->getClockCopies().find(root);
+            if (copy == phases->getClockCopies().end() ||
                 copy->second.process != write.function ||
                 classSlotChanges(classes.find(copy->second.source)) !=
                     SlotChanges::Once)
               return false;
           }
-          Phases at = phases.getPhases(write.function, write.block);
+          Phases at = phases->getPhases(write.function, write.block);
           for (auto [slot, set] : {std::pair{0u, at.zero}, {1u, at.later}})
             for (unsigned bit = 0; bit != 32; ++bit)
               if (set & (PhaseSet{1} << bit)) {
@@ -2568,7 +2624,7 @@ void ClockedKernelFusion::run() {
     // run after it. The window analysis covers the whole design, so it runs
     // only when deferral could store more roots (see below).
     PostKernelAnalysis::Config windowConfig{design.getOperation(),
-                                            phases,
+                                            *phases,
                                             kernelPhases,
                                             rootInitializer,
                                             memberFunctions,
@@ -2580,7 +2636,7 @@ void ClockedKernelFusion::run() {
     }
     DataFlowSolver window(DataFlowConfig().setInterprocedural(false));
     auto isAfter = [&](StringAttr name, uint32_t index) {
-      auto function = symbols.lookup<sim::SimFuncOp>(name);
+      auto function = symbols->lookup<sim::SimFuncOp>(name);
       Block *block = function ? blockAt(function, index) : nullptr;
       if (!block)
         return true;
@@ -2606,7 +2662,7 @@ void ClockedKernelFusion::run() {
       // write. The window below places them after it as well, which covers
       // their accesses, writers and finishes.
       bool inactiveShared = false;
-      for (auto &[block, info] : phases.getBlockInfos()) {
+      for (auto &[block, info] : phases->getBlockInfos()) {
         using Transfer = analysis::ActivationPhaseAnalysis::BlockInfo::Transfer;
         if ((info.transfer != Transfer::Zero &&
              info.transfer != Transfer::Variable) ||
@@ -2614,7 +2670,7 @@ void ClockedKernelFusion::run() {
           continue;
         auto delay = cast<sim::SimSuspendDelayOp>(info.terminator);
         inactiveShared |=
-            phases.getPhases(delay.getContinuation()).meets(kernelPhases);
+            phases->getPhases(delay.getContinuation()).meets(kernelPhases);
       }
       if (inactiveShared) {
         if (llvm::any_of(members, [](const Member &member) {
@@ -2624,7 +2680,7 @@ void ClockedKernelFusion::run() {
         // Without kernel updates, the window holds exactly what Inactive
         // events start or wake in the phase, plus what it cannot model.
         PostKernelAnalysis::Config inactiveConfig{design.getOperation(),
-                                                  phases,
+                                                  *phases,
                                                   kernelPhases,
                                                   rootInitializer,
                                                   memberFunctions,
@@ -2700,7 +2756,7 @@ void ClockedKernelFusion::run() {
         if (memberNames.contains(name) ||
             name == rootInitializer.getSymNameAttr())
           continue;
-        if (auto function = symbols.lookup<sim::SimFuncOp>(name))
+        if (auto function = symbols->lookup<sim::SimFuncOp>(name))
           if (function.getEntryKind() == sim::EntryKind::Final)
             continue;
         if (!mayFollow(name, fragment.getBlock()) || isTransparent(name) ||
@@ -2971,7 +3027,7 @@ void ClockedKernelFusion::run() {
               thisEdge = true;
               continue;
             }
-            if (phases.getChangePhases(root).meets(edgeKernelPhases))
+            if (phases->getChangePhases(root).meets(edgeKernelPhases))
               return false;
           }
           return thisEdge;
@@ -2985,7 +3041,7 @@ void ClockedKernelFusion::run() {
             return meetsPhases(write.function, write.block, edgeKernelPhases);
           if (write.deferred ||
               analysis::ActivationPhaseAnalysis::afterNBA(
-                  phases.getPhases(write.function, write.block))
+                  phases->getPhases(write.function, write.block))
                   .meets(edgeKernelPhases))
             return true;
           if (!meetsPhases(write.function, write.block, edgeKernelPhases))
@@ -3099,20 +3155,20 @@ void ClockedKernelFusion::run() {
     if (readable)
       immediate.emplace();
     else if (singleClockSource)
-      immediate = planRoots(primary, Mode::Immediate, immediateReasons,
+      immediate = planRoots(*primary, Mode::Immediate, immediateReasons,
                             immediateTrailing);
     if (!readable && defer && deferrable.contains(&members) &&
         (!immediate ||
          immediateReasons.count("root accessed by event activation") ||
          immediateReasons.count("root writers"))) {
       // A deferred kernel resumes in Inactive in both models.
-      StringRef blocker = analyzeDeferral(primary);
+      StringRef blocker = analyzeDeferral(*primary);
       if (blocker.empty() && armed)
         blocker = analyzeDeferral(real);
       if (!blocker.empty())
         reject(("deferral: " + blocker).str());
       else
-        deferred = planRoots(primary, Mode::Deferred, deferredReasons,
+        deferred = planRoots(*primary, Mode::Deferred, deferredReasons,
                              deferredTrailing);
     }
     bool useDeferred =
@@ -3143,7 +3199,7 @@ void ClockedKernelFusion::run() {
     };
     DenseSet<uint64_t> openRoots =
         std::move(useDeferred ? *deferred : *immediate);
-    recordHeldProof(primary, openRoots,
+    recordHeldProof(*primary, openRoots,
                     useDeferred ? deferredTrailing : immediateTrailing);
     // Until every block is armed, the design as it is decides which roots
     // the kernel stores directly, in the same mode (see ObserverModel).
@@ -3301,7 +3357,7 @@ void ClockedKernelFusion::run() {
           return entries != writers.end() &&
                  llvm::any_of(entries->second, [&](const Writer &writer) {
                    auto function =
-                       symbols.lookup<sim::SimFuncOp>(writer.function);
+                       symbols->lookup<sim::SimFuncOp>(writer.function);
                    return function &&
                           function.getEntryKind() == sim::EntryKind::Always &&
                           isPeriodic(writer.function) &&
@@ -3315,7 +3371,6 @@ void ClockedKernelFusion::run() {
         report);
 
   // 4. Build each planned kernel.
-  bool changed = false;
   for (Plan &plan : plans) {
     std::vector<Member> &members = *plan.members;
     size_t count = members.size();
@@ -3328,7 +3383,7 @@ void ClockedKernelFusion::run() {
     SmallVector<NamedAttribute> attributes;
     sim::SimFuncOp anchor =
         readable
-            ? symbols.lookup<sim::SimFuncOp>(plan.insertionSpawn.getCallee())
+            ? symbols->lookup<sim::SimFuncOp>(plan.insertionSpawn.getCallee())
             : first.function;
     if (IntegerAttr codeUnit = anchor.getCodeUnitIdAttr())
       attributes.emplace_back(anchor.getCodeUnitIdAttrName(), codeUnit);
@@ -3339,14 +3394,14 @@ void ClockedKernelFusion::run() {
     SmallString<48> name = SymbolTable::generateSymbolName<48>(
         base,
         [&](StringRef candidate) {
-          return symbols.lookup(candidate) != nullptr;
+          return symbols->lookup(candidate) != nullptr;
         },
         symbolCounter);
     sim::SimFuncOp kernel = sim::SimFuncOp::create(
         builder, location, name,
         FunctionType::get(design.getContext(), plan.inputTypes, TypeRange{}),
         anchor.getEntryKind(), attributes, plan.argumentAttrs);
-    symbols.insert(kernel);
+    symbols->insert(kernel);
     SymbolTable::setSymbolVisibility(kernel, SymbolTable::Visibility::Private);
     schedule::addEvalRoles(kernel, schedule::EvalRole::ClockedKernel);
 
@@ -3447,9 +3502,9 @@ void ClockedKernelFusion::run() {
       if (!member.redirectClockReads)
         continue;
       uint64_t root = member.origin;
-      for (auto copy = phases.getCopies().find(root);
-           copy != phases.getCopies().end();
-           copy = phases.getCopies().find(root))
+      for (auto copy = phases->getCopies().find(root);
+           copy != phases->getCopies().end();
+           copy = phases->getCopies().find(root))
         root = copy->second.source;
       Value context;
       for (BlockArgument argument :
@@ -3514,7 +3569,7 @@ void ClockedKernelFusion::run() {
         continue;
       }
       member.spawn.erase();
-      symbols.erase(member.function);
+      symbols->erase(member.function);
     }
     changed = true;
     ++kernels;
@@ -3536,7 +3591,7 @@ void ClockedKernelFusion::run() {
     DenseMap<uint64_t, unsigned> rootIndex;
     for (auto [index, root] : llvm::enumerate(rootList))
       rootIndex[root] = index;
-    analysis::HandleDataflowResult handleProofs = provenance.analyze(kernel);
+    analysis::HandleDataflowResult handleProofs = provenance->analyze(kernel);
     const analysis::HandleFacts &facts = handleProofs.facts;
     llvm::BitVector unsupported(rootList.size());
     enum class EventKind { Enqueue, Read, OpaqueRead };
@@ -3647,7 +3702,7 @@ void ClockedKernelFusion::run() {
             if (std::optional<unsigned> index = eligibleIndex(operand))
               unsupported.set(*index);
           auto callee =
-              symbols.lookup<sim::SimFuncOp>(call.getCalleeAttr().getValue());
+              symbols->lookup<sim::SimFuncOp>(call.getCalleeAttr().getValue());
           ArrayAttr summary = callee ? callee.getEffectSummaryAttr() : nullptr;
           if (!summary) {
             markAllUnsupported();
@@ -3893,7 +3948,7 @@ void ClockedKernelFusion::run() {
             direct.reset(index);
       return direct;
     };
-    llvm::BitVector openDirect = directIn(primary, plan.openRoots);
+    llvm::BitVector openDirect = directIn(*primary, plan.openRoots);
     llvm::BitVector closedDirect = directIn(real, plan.closedRoots);
     // A root stored early in only one state branches at each of its NBA
     // statements on whether every armed block is armed, which the activation
@@ -4146,7 +4201,7 @@ void ClockedKernelFusion::run() {
     for (auto unit : design.getBody().front().getOps<sim::SimCodeUnitDeclOp>())
       hierarchies[unit.getId()] = unit.getHierarchicalName();
     SmallVector<std::pair<unsigned, StringAttr>> observers;
-    for (auto &[observer, total] : primary.observedRootsBy)
+    for (auto &[observer, total] : primary->observedRootsBy)
       observers.emplace_back(total, observer);
     llvm::sort(observers, [](const auto &a, const auto &b) {
       return std::make_pair(b.first, a.second.getValue()) <
@@ -4155,14 +4210,14 @@ void ClockedKernelFusion::run() {
     for (auto [total, observer] : ArrayRef(observers).take_front(12)) {
       StringRef hierarchy;
       std::string reason;
-      if (auto function = observer ? symbols.lookup<sim::SimFuncOp>(observer)
+      if (auto function = observer ? symbols->lookup<sim::SimFuncOp>(observer)
                                    : sim::SimFuncOp{}) {
         if (IntegerAttr unit = function.getCodeUnitIdAttr())
           hierarchy = hierarchies.lookup(unit.getInt());
         CombinationalFusionFailure failure;
-        if (!primary.combinational->analyze(function, provenance,
-                                            /*interleaved=*/true, &failure,
-                                            /*finalValuesOnly=*/true))
+        if (!primary->combinational->analyze(function, *provenance,
+                                             /*interleaved=*/true, &failure,
+                                             /*finalValuesOnly=*/true))
           reason = failure.getMessage();
       }
       llvm::errs() << "talos clocked kernel observed roots: observer="
