@@ -3051,7 +3051,22 @@ Status canonicalizeFunctionalConfigurations(Database &database,
 #endif
 }
 
-Status validate(const Database &db, Diagnostic *diagnostic) {
+namespace {
+
+// Validates one database: run() is validate()'s checks, in order; the members
+// are validate()'s parameters.
+class DatabaseValidator {
+public:
+  DatabaseValidator(const Database &db, Diagnostic *diagnostic)
+      : db(db), diagnostic(diagnostic) {}
+  Status run();
+
+private:
+  const Database &db;
+  Diagnostic *diagnostic;
+};
+
+Status DatabaseValidator::run() {
   auto fail = [&](Status s, const char *field, std::string detail = {}) {
     setDiagnostic(diagnostic, s, 0, SectionKind::Strings, NoRecord, field,
                   std::move(detail));
@@ -7255,6 +7270,12 @@ Status validate(const Database &db, Diagnostic *diagnostic) {
   if (diagnostic)
     *diagnostic = {};
   return Status::Ok;
+}
+
+} // namespace
+
+Status validate(const Database &db, Diagnostic *diagnostic) {
+  return DatabaseValidator(db, diagnostic).run();
 }
 
 Status serialize(const Database &database, WriteCallback callback, void *user,
