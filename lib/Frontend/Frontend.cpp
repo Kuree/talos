@@ -1019,296 +1019,16 @@ public:
       std::function<SymbolRefAttr(const slang::ast::Symbol &)>;
 
   SlangTypeConverter(MLIRContext *context,
-                     SymbolReferenceBuilder buildSymbolReference, bool twoState)
-      : context(context), twoState(twoState),
-        buildSymbolReference(std::move(buildSymbolReference)) {}
+                     SymbolReferenceBuilder buildSymbolReference,
+                     bool twoState);
 
-  Type convert(const slang::ast::Type &sourceType) {
-    const slang::ast::Type &type = sourceType.getCanonicalType();
-    if (auto found = cache.find(&type); found != cache.end())
-      return found->second;
-
-    // Aggregate and class declarations are represented by symbolic identity,
-    // so recursive source type graphs do not recurse through their fields.
-    Type result;
-    using SK = slang::ast::SymbolKind;
-    switch (type.kind) {
-    case SK::PredefinedIntegerType: {
-      const auto &integer = type.as<slang::ast::PredefinedIntegerType>();
-      // TimeType denotes the standard unsigned four-state time atom.
-      if (integer.integerKind == slang::ast::PredefinedIntegerType::Time &&
-          !twoState && !type.isSigned()) {
-        result = slangir::TimeType::get(context);
-        break;
-      }
-      auto range = type.getFixedRange();
-      result = slangir::IntegralType::get(
-          context, type.getBitWidth(), type.isSigned(),
-          !twoState && type.isFourState(), range.left, range.right,
-          convertEnum(integer.integerKind));
-      break;
-    }
-    case SK::ScalarType: {
-      auto range = type.getFixedRange();
-      result = slangir::IntegralType::get(
-          context, type.getBitWidth(), type.isSigned(),
-          !twoState && type.isFourState(), range.left, range.right,
-          convertEnum(type.as<slang::ast::ScalarType>().scalarKind));
-      break;
-    }
-    case SK::FloatingType: {
-      const auto &floating = type.as<slang::ast::FloatingType>();
-      switch (floating.floatKind) {
-      case slang::ast::FloatingType::Real:
-        result = slangir::RealType::get(context);
-        break;
-      case slang::ast::FloatingType::ShortReal:
-        result = slangir::ShortRealType::get(context);
-        break;
-      case slang::ast::FloatingType::RealTime:
-        result = slangir::RealtimeType::get(context);
-        break;
-      }
-      break;
-    }
-    case SK::EnumType: {
-      const auto &enumeration = type.as<slang::ast::EnumType>();
-      std::string name = type.getHierarchicalPath();
-      if (name.empty())
-        name = ("$anon.enum." + std::to_string(enumeration.systemId));
-      result = slangir::EnumType::get(context, StringAttr::get(context, name),
-                                      convert(enumeration.baseType));
-      SmallVector<Attribute> values;
-      SmallVector<Attribute> names;
-      for (const slang::ast::EnumValueSymbol &value :
-           enumeration.membersOfType<slang::ast::EnumValueSymbol>()) {
-        values.push_back(StringAttr::get(
-            context, formatDataConstant(value.getValue(), twoState)));
-        names.push_back(StringAttr::get(context, value.name));
-      }
-      enumDomains.push_back(DictionaryAttr::get(
-          context, {NamedAttribute(StringAttr::get(context, "type"),
-                                   TypeAttr::get(result)),
-                    NamedAttribute(StringAttr::get(context, "values"),
-                                   ArrayAttr::get(context, values)),
-                    NamedAttribute(StringAttr::get(context, "names"),
-                                   ArrayAttr::get(context, names))}));
-      break;
-    }
-    case SK::PackedArrayType: {
-      const auto &array = type.as<slang::ast::PackedArrayType>();
-      result =
-          slangir::PackedArrayType::get(context, convert(array.elementType),
-                                        array.range.left, array.range.right);
-      break;
-    }
-    case SK::FixedSizeUnpackedArrayType: {
-      const auto &array = type.as<slang::ast::FixedSizeUnpackedArrayType>();
-      result =
-          slangir::UnpackedArrayType::get(context, convert(array.elementType),
-                                          array.range.left, array.range.right);
-      break;
-    }
-    case SK::DynamicArrayType: {
-      const auto &array = type.as<slang::ast::DynamicArrayType>();
-      result =
-          slangir::DynamicArrayType::get(context, convert(array.elementType));
-      break;
-    }
-    case SK::DPIOpenArrayType: {
-      const auto &array = type.as<slang::ast::DPIOpenArrayType>();
-      result = slangir::OpenArrayType::get(context, convert(array.elementType),
-                                           array.isPacked);
-      break;
-    }
-    case SK::AssociativeArrayType: {
-      const auto &array = type.as<slang::ast::AssociativeArrayType>();
-      Type indexType = array.indexType
-                           ? convert(*array.indexType)
-                           : Type(slangir::UntypedType::get(context));
-      result = slangir::AssociativeArrayType::get(
-          context, convert(array.elementType), indexType,
-          array.hasWildcardIndexType());
-      break;
-    }
-    case SK::QueueType: {
-      const auto &queue = type.as<slang::ast::QueueType>();
-      result = slangir::QueueType::get(context, convert(queue.elementType),
-                                       queue.maxBound);
-      break;
-    }
-    case SK::PackedStructType:
-    case SK::UnpackedStructType:
-    case SK::PackedUnionType:
-    case SK::UnpackedUnionType: {
-      bool isPacked =
-          type.kind == SK::PackedStructType || type.kind == SK::PackedUnionType;
-      bool isUnion = type.kind == SK::PackedUnionType ||
-                     type.kind == SK::UnpackedUnionType;
-      bool isTagged = false;
-      bool isSigned = false;
-      bool isFourState = false;
-      bool isSoft = false;
-      uint64_t bitWidth = 0;
-      uint64_t selectableWidth = 0;
-      uint64_t bitstreamWidth = 0;
-      uint32_t tagBits = 0;
-      if (type.kind == SK::PackedUnionType) {
-        const auto &value = type.as<slang::ast::PackedUnionType>();
-        isTagged = value.isTagged;
-        isSoft = value.isSoft;
-        tagBits = value.tagBits;
-      } else if (type.kind == SK::UnpackedUnionType) {
-        const auto &value = type.as<slang::ast::UnpackedUnionType>();
-        isTagged = value.isTagged;
-        selectableWidth = value.selectableWidth;
-        bitstreamWidth = value.bitstreamWidth;
-      } else if (type.kind == SK::UnpackedStructType) {
-        const auto &value = type.as<slang::ast::UnpackedStructType>();
-        selectableWidth = value.selectableWidth;
-        bitstreamWidth = value.bitstreamWidth;
-      }
-      if (isPacked) {
-        bitWidth = type.getBitWidth();
-        isSigned = type.isSigned();
-        isFourState = !twoState && type.isFourState();
-        selectableWidth = bitWidth;
-        bitstreamWidth = bitWidth;
-      }
-      std::string name = type.getHierarchicalPath();
-      if (name.empty())
-        name = type.toString();
-
-      const slang::ast::Scope *aggregateScope = nullptr;
-      if (type.kind == SK::PackedStructType)
-        aggregateScope = &type.as<slang::ast::PackedStructType>();
-      else if (type.kind == SK::UnpackedStructType)
-        aggregateScope = &type.as<slang::ast::UnpackedStructType>();
-      else if (type.kind == SK::PackedUnionType)
-        aggregateScope = &type.as<slang::ast::PackedUnionType>();
-      else
-        aggregateScope = &type.as<slang::ast::UnpackedUnionType>();
-      SmallVector<Attribute> fields;
-      for (const slang::ast::FieldSymbol &field :
-           aggregateScope->membersOfType<slang::ast::FieldSymbol>()) {
-        SmallVector<NamedAttribute, 6> entries{
-            NamedAttribute(StringAttr::get(context, "name"),
-                           StringAttr::get(context, field.name)),
-            NamedAttribute(StringAttr::get(context, "type"),
-                           TypeAttr::get(convert(field.getType()))),
-            NamedAttribute(StringAttr::get(context, "ordinal"),
-                           IntegerAttr::get(IntegerType::get(context, 32),
-                                            field.fieldIndex)),
-            NamedAttribute(StringAttr::get(context, "packed_offset"),
-                           IntegerAttr::get(IntegerType::get(context, 64),
-                                            isPacked ? field.bitOffset : 0)),
-            NamedAttribute(
-                StringAttr::get(context, "rand_mode"),
-                IntegerAttr::get(IntegerType::get(context, 32),
-                                 static_cast<uint32_t>(field.randMode))),
-        };
-        // IEEE 1800-2023 7.2.2: a member's constant initializer is part of
-        // the unpacked struct type's default value, wherever that default
-        // arises. Only plain data has a default that is a bit pattern.
-        if (type.kind == SK::UnpackedStructType)
-          if (const slang::ast::Expression *initializer =
-                  field.getInitializer();
-              initializer && isPlainDataType(field.getType())) {
-            slang::ast::EvalContext evalContext(field);
-            if (slang::ConstantValue value = initializer->eval(evalContext))
-              entries.push_back(NamedAttribute(
-                  StringAttr::get(context, "initializer"),
-                  StringAttr::get(context,
-                                  formatDataConstant(value, twoState))));
-          }
-        fields.push_back(DictionaryAttr::get(context, entries));
-      }
-      result = slangir::AggregateType::get(
-          context, StringAttr::get(context, name), isPacked, isUnion, isTagged,
-          isSigned, isFourState, isSoft, bitWidth, selectableWidth,
-          bitstreamWidth, tagBits, ArrayAttr::get(context, fields));
-      break;
-    }
-    case SK::ClassType: {
-      result = slangir::ClassHandleType::get(
-          context, buildSymbolReference(type.as<slang::ast::ClassType>()));
-      break;
-    }
-    case SK::CovergroupType: {
-      result = slangir::CovergroupHandleType::get(
-          context, buildSymbolReference(type.as<slang::ast::CovergroupType>()));
-      break;
-    }
-    case SK::VoidType:
-      result = slangir::VoidType::get(context);
-      break;
-    case SK::NullType:
-      result = slangir::NullType::get(context);
-      break;
-    case SK::CHandleType:
-      result = slangir::ChandleType::get(context);
-      break;
-    case SK::StringType:
-      result = slangir::StringType::get(context);
-      break;
-    case SK::EventType:
-      result = slangir::EventType::get(context);
-      break;
-    case SK::UnboundedType:
-      result = slangir::UnboundedType::get(context);
-      break;
-    case SK::TypeRefType:
-      result = slangir::TypeReferenceType::get(context);
-      break;
-    case SK::UntypedType:
-      result = slangir::UntypedType::get(context);
-      break;
-    case SK::SequenceType:
-      result = slangir::SequenceType::get(context);
-      break;
-    case SK::PropertyType:
-      result = slangir::PropertyType::get(context);
-      break;
-    case SK::VirtualInterfaceType: {
-      const auto &interface = type.as<slang::ast::VirtualInterfaceType>();
-      std::string_view modport =
-          interface.modport ? interface.modport->name : std::string_view();
-      SymbolRefAttr interfaceIdentity =
-          getVirtualInterfaceIdentity(interface.iface.body, interface.iface);
-      result = slangir::VirtualInterfaceType::get(
-          context, interfaceIdentity, StringAttr::get(context, modport));
-      break;
-    }
-    case SK::ErrorType:
-      // Slang uses ErrorType in declarations that it type-checks but does not
-      // elaborate, such as parameter-dependent members of an uninstantiated
-      // definition. Preserve that unavailable type without treating it as an
-      // error in the selected design. Invalid* nodes reached in elaborated
-      // code are diagnosed separately by recordInvalidNode.
-      result = slangir::ErrorType::get(context, /*invalid=*/false);
-      break;
-    default:
-      llvm_unreachable("unhandled canonical slang semantic type");
-    }
-
-    cache.try_emplace(&type, result);
-    return result;
-  }
+  Type convert(const slang::ast::Type &sourceType);
 
   SymbolRefAttr
   getVirtualInterfaceIdentity(const slang::ast::InstanceBodySymbol &body,
-                              const slang::ast::InstanceSymbol &instance) {
-    for (const auto &[candidate, identity] : virtualInterfaceIdentities)
-      if (candidate->hasSameType(body))
-        return identity;
-    SymbolRefAttr identity = buildSymbolReference(instance);
-    virtualInterfaceIdentities.emplace_back(&body, identity);
-    return identity;
-  }
+                              const slang::ast::InstanceSymbol &instance);
 
-  ArrayAttr getEnumDomains() const {
-    return ArrayAttr::get(context, enumDomains);
-  }
+  ArrayAttr getEnumDomains() const;
 
 private:
   MLIRContext *context;
@@ -1319,6 +1039,295 @@ private:
   SmallVector<std::pair<const slang::ast::InstanceBodySymbol *, SymbolRefAttr>>
       virtualInterfaceIdentities;
 };
+
+SlangTypeConverter::SlangTypeConverter(
+    MLIRContext *context, SymbolReferenceBuilder buildSymbolReference,
+    bool twoState)
+    : context(context), twoState(twoState),
+      buildSymbolReference(std::move(buildSymbolReference)) {}
+
+Type SlangTypeConverter::convert(const slang::ast::Type &sourceType) {
+  const slang::ast::Type &type = sourceType.getCanonicalType();
+  if (auto found = cache.find(&type); found != cache.end())
+    return found->second;
+
+  // Aggregate and class declarations are represented by symbolic identity,
+  // so recursive source type graphs do not recurse through their fields.
+  Type result;
+  using SK = slang::ast::SymbolKind;
+  switch (type.kind) {
+  case SK::PredefinedIntegerType: {
+    const auto &integer = type.as<slang::ast::PredefinedIntegerType>();
+    // TimeType denotes the standard unsigned four-state time atom.
+    if (integer.integerKind == slang::ast::PredefinedIntegerType::Time &&
+        !twoState && !type.isSigned()) {
+      result = slangir::TimeType::get(context);
+      break;
+    }
+    auto range = type.getFixedRange();
+    result = slangir::IntegralType::get(
+        context, type.getBitWidth(), type.isSigned(),
+        !twoState && type.isFourState(), range.left, range.right,
+        convertEnum(integer.integerKind));
+    break;
+  }
+  case SK::ScalarType: {
+    auto range = type.getFixedRange();
+    result = slangir::IntegralType::get(
+        context, type.getBitWidth(), type.isSigned(),
+        !twoState && type.isFourState(), range.left, range.right,
+        convertEnum(type.as<slang::ast::ScalarType>().scalarKind));
+    break;
+  }
+  case SK::FloatingType: {
+    const auto &floating = type.as<slang::ast::FloatingType>();
+    switch (floating.floatKind) {
+    case slang::ast::FloatingType::Real:
+      result = slangir::RealType::get(context);
+      break;
+    case slang::ast::FloatingType::ShortReal:
+      result = slangir::ShortRealType::get(context);
+      break;
+    case slang::ast::FloatingType::RealTime:
+      result = slangir::RealtimeType::get(context);
+      break;
+    }
+    break;
+  }
+  case SK::EnumType: {
+    const auto &enumeration = type.as<slang::ast::EnumType>();
+    std::string name = type.getHierarchicalPath();
+    if (name.empty())
+      name = ("$anon.enum." + std::to_string(enumeration.systemId));
+    result = slangir::EnumType::get(context, StringAttr::get(context, name),
+                                    convert(enumeration.baseType));
+    SmallVector<Attribute> values;
+    SmallVector<Attribute> names;
+    for (const slang::ast::EnumValueSymbol &value :
+         enumeration.membersOfType<slang::ast::EnumValueSymbol>()) {
+      values.push_back(StringAttr::get(
+          context, formatDataConstant(value.getValue(), twoState)));
+      names.push_back(StringAttr::get(context, value.name));
+    }
+    enumDomains.push_back(DictionaryAttr::get(
+        context, {NamedAttribute(StringAttr::get(context, "type"),
+                                 TypeAttr::get(result)),
+                  NamedAttribute(StringAttr::get(context, "values"),
+                                 ArrayAttr::get(context, values)),
+                  NamedAttribute(StringAttr::get(context, "names"),
+                                 ArrayAttr::get(context, names))}));
+    break;
+  }
+  case SK::PackedArrayType: {
+    const auto &array = type.as<slang::ast::PackedArrayType>();
+    result = slangir::PackedArrayType::get(context, convert(array.elementType),
+                                           array.range.left, array.range.right);
+    break;
+  }
+  case SK::FixedSizeUnpackedArrayType: {
+    const auto &array = type.as<slang::ast::FixedSizeUnpackedArrayType>();
+    result =
+        slangir::UnpackedArrayType::get(context, convert(array.elementType),
+                                        array.range.left, array.range.right);
+    break;
+  }
+  case SK::DynamicArrayType: {
+    const auto &array = type.as<slang::ast::DynamicArrayType>();
+    result =
+        slangir::DynamicArrayType::get(context, convert(array.elementType));
+    break;
+  }
+  case SK::DPIOpenArrayType: {
+    const auto &array = type.as<slang::ast::DPIOpenArrayType>();
+    result = slangir::OpenArrayType::get(context, convert(array.elementType),
+                                         array.isPacked);
+    break;
+  }
+  case SK::AssociativeArrayType: {
+    const auto &array = type.as<slang::ast::AssociativeArrayType>();
+    Type indexType = array.indexType ? convert(*array.indexType)
+                                     : Type(slangir::UntypedType::get(context));
+    result = slangir::AssociativeArrayType::get(
+        context, convert(array.elementType), indexType,
+        array.hasWildcardIndexType());
+    break;
+  }
+  case SK::QueueType: {
+    const auto &queue = type.as<slang::ast::QueueType>();
+    result = slangir::QueueType::get(context, convert(queue.elementType),
+                                     queue.maxBound);
+    break;
+  }
+  case SK::PackedStructType:
+  case SK::UnpackedStructType:
+  case SK::PackedUnionType:
+  case SK::UnpackedUnionType: {
+    bool isPacked =
+        type.kind == SK::PackedStructType || type.kind == SK::PackedUnionType;
+    bool isUnion =
+        type.kind == SK::PackedUnionType || type.kind == SK::UnpackedUnionType;
+    bool isTagged = false;
+    bool isSigned = false;
+    bool isFourState = false;
+    bool isSoft = false;
+    uint64_t bitWidth = 0;
+    uint64_t selectableWidth = 0;
+    uint64_t bitstreamWidth = 0;
+    uint32_t tagBits = 0;
+    if (type.kind == SK::PackedUnionType) {
+      const auto &value = type.as<slang::ast::PackedUnionType>();
+      isTagged = value.isTagged;
+      isSoft = value.isSoft;
+      tagBits = value.tagBits;
+    } else if (type.kind == SK::UnpackedUnionType) {
+      const auto &value = type.as<slang::ast::UnpackedUnionType>();
+      isTagged = value.isTagged;
+      selectableWidth = value.selectableWidth;
+      bitstreamWidth = value.bitstreamWidth;
+    } else if (type.kind == SK::UnpackedStructType) {
+      const auto &value = type.as<slang::ast::UnpackedStructType>();
+      selectableWidth = value.selectableWidth;
+      bitstreamWidth = value.bitstreamWidth;
+    }
+    if (isPacked) {
+      bitWidth = type.getBitWidth();
+      isSigned = type.isSigned();
+      isFourState = !twoState && type.isFourState();
+      selectableWidth = bitWidth;
+      bitstreamWidth = bitWidth;
+    }
+    std::string name = type.getHierarchicalPath();
+    if (name.empty())
+      name = type.toString();
+
+    const slang::ast::Scope *aggregateScope = nullptr;
+    if (type.kind == SK::PackedStructType)
+      aggregateScope = &type.as<slang::ast::PackedStructType>();
+    else if (type.kind == SK::UnpackedStructType)
+      aggregateScope = &type.as<slang::ast::UnpackedStructType>();
+    else if (type.kind == SK::PackedUnionType)
+      aggregateScope = &type.as<slang::ast::PackedUnionType>();
+    else
+      aggregateScope = &type.as<slang::ast::UnpackedUnionType>();
+    SmallVector<Attribute> fields;
+    for (const slang::ast::FieldSymbol &field :
+         aggregateScope->membersOfType<slang::ast::FieldSymbol>()) {
+      SmallVector<NamedAttribute, 6> entries{
+          NamedAttribute(StringAttr::get(context, "name"),
+                         StringAttr::get(context, field.name)),
+          NamedAttribute(StringAttr::get(context, "type"),
+                         TypeAttr::get(convert(field.getType()))),
+          NamedAttribute(StringAttr::get(context, "ordinal"),
+                         IntegerAttr::get(IntegerType::get(context, 32),
+                                          field.fieldIndex)),
+          NamedAttribute(StringAttr::get(context, "packed_offset"),
+                         IntegerAttr::get(IntegerType::get(context, 64),
+                                          isPacked ? field.bitOffset : 0)),
+          NamedAttribute(
+              StringAttr::get(context, "rand_mode"),
+              IntegerAttr::get(IntegerType::get(context, 32),
+                               static_cast<uint32_t>(field.randMode))),
+      };
+      // IEEE 1800-2023 7.2.2: a member's constant initializer is part of
+      // the unpacked struct type's default value, wherever that default
+      // arises. Only plain data has a default that is a bit pattern.
+      if (type.kind == SK::UnpackedStructType)
+        if (const slang::ast::Expression *initializer = field.getInitializer();
+            initializer && isPlainDataType(field.getType())) {
+          slang::ast::EvalContext evalContext(field);
+          if (slang::ConstantValue value = initializer->eval(evalContext))
+            entries.push_back(NamedAttribute(
+                StringAttr::get(context, "initializer"),
+                StringAttr::get(context, formatDataConstant(value, twoState))));
+        }
+      fields.push_back(DictionaryAttr::get(context, entries));
+    }
+    result = slangir::AggregateType::get(
+        context, StringAttr::get(context, name), isPacked, isUnion, isTagged,
+        isSigned, isFourState, isSoft, bitWidth, selectableWidth,
+        bitstreamWidth, tagBits, ArrayAttr::get(context, fields));
+    break;
+  }
+  case SK::ClassType: {
+    result = slangir::ClassHandleType::get(
+        context, buildSymbolReference(type.as<slang::ast::ClassType>()));
+    break;
+  }
+  case SK::CovergroupType: {
+    result = slangir::CovergroupHandleType::get(
+        context, buildSymbolReference(type.as<slang::ast::CovergroupType>()));
+    break;
+  }
+  case SK::VoidType:
+    result = slangir::VoidType::get(context);
+    break;
+  case SK::NullType:
+    result = slangir::NullType::get(context);
+    break;
+  case SK::CHandleType:
+    result = slangir::ChandleType::get(context);
+    break;
+  case SK::StringType:
+    result = slangir::StringType::get(context);
+    break;
+  case SK::EventType:
+    result = slangir::EventType::get(context);
+    break;
+  case SK::UnboundedType:
+    result = slangir::UnboundedType::get(context);
+    break;
+  case SK::TypeRefType:
+    result = slangir::TypeReferenceType::get(context);
+    break;
+  case SK::UntypedType:
+    result = slangir::UntypedType::get(context);
+    break;
+  case SK::SequenceType:
+    result = slangir::SequenceType::get(context);
+    break;
+  case SK::PropertyType:
+    result = slangir::PropertyType::get(context);
+    break;
+  case SK::VirtualInterfaceType: {
+    const auto &interface = type.as<slang::ast::VirtualInterfaceType>();
+    std::string_view modport =
+        interface.modport ? interface.modport->name : std::string_view();
+    SymbolRefAttr interfaceIdentity =
+        getVirtualInterfaceIdentity(interface.iface.body, interface.iface);
+    result = slangir::VirtualInterfaceType::get(
+        context, interfaceIdentity, StringAttr::get(context, modport));
+    break;
+  }
+  case SK::ErrorType:
+    // Slang uses ErrorType in declarations that it type-checks but does not
+    // elaborate, such as parameter-dependent members of an uninstantiated
+    // definition. Preserve that unavailable type without treating it as an
+    // error in the selected design. Invalid* nodes reached in elaborated
+    // code are diagnosed separately by recordInvalidNode.
+    result = slangir::ErrorType::get(context, /*invalid=*/false);
+    break;
+  default:
+    llvm_unreachable("unhandled canonical slang semantic type");
+  }
+
+  cache.try_emplace(&type, result);
+  return result;
+}
+
+SymbolRefAttr SlangTypeConverter::getVirtualInterfaceIdentity(
+    const slang::ast::InstanceBodySymbol &body,
+    const slang::ast::InstanceSymbol &instance) {
+  for (const auto &[candidate, identity] : virtualInterfaceIdentities)
+    if (candidate->hasSameType(body))
+      return identity;
+  SymbolRefAttr identity = buildSymbolReference(instance);
+  virtualInterfaceIdentities.emplace_back(&body, identity);
+  return identity;
+}
+
+ArrayAttr SlangTypeConverter::getEnumDomains() const {
+  return ArrayAttr::get(context, enumDomains);
+}
 
 // IEEE 1800-2023 16.16.1. Track only the origin of the semantic leading
 // terms. Slang resolves the event itself, but equivalent leading events
