@@ -6360,6 +6360,18 @@ public:
   bool run();
 
 private:
+  // Checks and lookups that several sections use.
+  static bool validParameterSourceFlags(uint32_t kind, uint32_t caps);
+  static bool isSourceExpressionKind(uint32_t kind);
+  bool getRelativeString(uint32_t relative, std::string_view &result) const;
+  const uint8_t *semanticRecord(uint32_t index) const;
+  static bool isBuiltinClassKind(uint32_t kind);
+  static uint32_t relationEndpoint(talos::reflection::TableKind table,
+                                   uint32_t index);
+  static uint64_t lexicalPair(uint32_t parent, uint32_t child);
+  bool validPrimitiveDelayArity(uint32_t owner, uint32_t kind,
+                                unsigned arity) const;
+
   const Database &database;
 
   // Object sets, maps and counts that several sections fill and check.
@@ -6565,6 +6577,69 @@ private:
   std::unordered_map<uint64_t, uint64_t> indexedNames;
 };
 
+bool DatabaseValidator::validParameterSourceFlags(uint32_t kind,
+                                                  uint32_t caps) {
+  using Kind = talos::reflection::VPIObjectKind;
+  if ((caps & TALOS_RT_DESIGN_CAP_UNRESOLVED_TYPE_PARAMETER) != 0 &&
+      (kind != static_cast<uint32_t>(Kind::TypeParameter) ||
+       (caps & TALOS_RT_DESIGN_CAP_NAMED_TYPESPEC) != 0))
+    return false;
+  if ((caps & TALOS_RT_DESIGN_CAP_UNRESOLVED_VALUE_PARAMETER) != 0 &&
+      (kind != static_cast<uint32_t>(Kind::Parameter) ||
+       (caps & TALOS_RT_DESIGN_CAP_PARAMETER_EXPLICIT_RANGE) != 0))
+    return false;
+  return (caps & TALOS_RT_DESIGN_CAP_UNAVAILABLE_PARAMETER_DEFAULT) == 0 ||
+         kind == static_cast<uint32_t>(Kind::Parameter) ||
+         kind == static_cast<uint32_t>(Kind::TypeParameter);
+}
+
+bool DatabaseValidator::isSourceExpressionKind(uint32_t kind) {
+  using Kind = talos::reflection::VPIObjectKind;
+  return kind == static_cast<uint32_t>(Kind::Constant) ||
+         kind == static_cast<uint32_t>(Kind::Operation);
+}
+
+bool DatabaseValidator::getRelativeString(uint32_t relative,
+                                          std::string_view &result) const {
+  if (relative == 0 || relative >= database.stringSize)
+    return false;
+  return getString(database, database.strings + relative, result) &&
+         !result.empty();
+}
+
+const uint8_t *DatabaseValidator::semanticRecord(uint32_t index) const {
+  return database.data + database.semanticTypes +
+         uint64_t{index} * kSemanticTypeSize;
+}
+
+bool DatabaseValidator::isBuiltinClassKind(uint32_t kind) {
+  return kind == TALOS_RT_DESIGN_SEMANTIC_MAILBOX ||
+         kind == TALOS_RT_DESIGN_SEMANTIC_SEMAPHORE ||
+         kind == TALOS_RT_DESIGN_SEMANTIC_PROCESS;
+}
+
+uint32_t DatabaseValidator::relationEndpoint(talos::reflection::TableKind table,
+                                             uint32_t index) {
+  return (static_cast<uint32_t>(table) << 30) | index;
+}
+
+uint64_t DatabaseValidator::lexicalPair(uint32_t parent, uint32_t child) {
+  return (uint64_t{parent} << 32) | child;
+}
+
+bool DatabaseValidator::validPrimitiveDelayArity(uint32_t owner, uint32_t kind,
+                                                 unsigned arity) const {
+  using namespace talos::reflection;
+  if (kind == uint32_t(VPIObjectKind::Udp))
+    return arity <= vpiPrimitiveDelayMaxArity(kind);
+  auto subtype = primitiveTypes.find(owner);
+  const auto *primitive = subtype == primitiveTypes.end()
+                              ? nullptr
+                              : findVPIBuiltinPrimitive(subtype->second);
+  return primitive && primitive->objectKind == kind &&
+         arity <= vpiPrimitiveDelayMaxArity(kind, subtype->second);
+}
+
 bool DatabaseValidator::run() {
   if (database.scopeCount == 0 || !isScopeOffset(database, database.root))
     return false;
@@ -6588,25 +6663,6 @@ bool DatabaseValidator::run() {
   std::array<std::unordered_set<uint64_t>,
              TALOS_RT_DESIGN_RECORD_STATIC_OBJECT + 1>
       stableIDs;
-  auto validParameterSourceFlags = [](uint32_t kind, uint32_t caps) {
-    using Kind = talos::reflection::VPIObjectKind;
-    if ((caps & TALOS_RT_DESIGN_CAP_UNRESOLVED_TYPE_PARAMETER) != 0 &&
-        (kind != static_cast<uint32_t>(Kind::TypeParameter) ||
-         (caps & TALOS_RT_DESIGN_CAP_NAMED_TYPESPEC) != 0))
-      return false;
-    if ((caps & TALOS_RT_DESIGN_CAP_UNRESOLVED_VALUE_PARAMETER) != 0 &&
-        (kind != static_cast<uint32_t>(Kind::Parameter) ||
-         (caps & TALOS_RT_DESIGN_CAP_PARAMETER_EXPLICIT_RANGE) != 0))
-      return false;
-    return (caps & TALOS_RT_DESIGN_CAP_UNAVAILABLE_PARAMETER_DEFAULT) == 0 ||
-           kind == static_cast<uint32_t>(Kind::Parameter) ||
-           kind == static_cast<uint32_t>(Kind::TypeParameter);
-  };
-  auto isSourceExpressionKind = [](uint32_t kind) {
-    using Kind = talos::reflection::VPIObjectKind;
-    return kind == static_cast<uint32_t>(Kind::Constant) ||
-           kind == static_cast<uint32_t>(Kind::Operation);
-  };
   // parseHeader has checked the record tables and their extents. Track
   // validated record ordinals directly, with no allocation per declaration.
   std::vector<bool> reached(database.scopeCount + database.objectCount);
@@ -7498,12 +7554,6 @@ bool DatabaseValidator::run() {
                   [](uint8_t state) { return state != 2; }))
     return false;
 
-  auto getRelativeString = [&](uint32_t relative, std::string_view &result) {
-    if (relative == 0 || relative >= database.stringSize)
-      return false;
-    return getString(database, database.strings + relative, result) &&
-           !result.empty();
-  };
   auto getRelativeStringAllowEmpty = [&](uint32_t relative,
                                          std::string_view &result) {
     return relative != 0 && relative < database.stringSize &&
@@ -8228,15 +8278,6 @@ bool DatabaseValidator::run() {
     previousClassID = classID;
     canonicalClassTypes.emplace(classID, packed);
   }
-  auto semanticRecord = [&](uint32_t index) {
-    return database.data + database.semanticTypes +
-           uint64_t{index} * kSemanticTypeSize;
-  };
-  auto isBuiltinClassKind = [](uint32_t kind) {
-    return kind == TALOS_RT_DESIGN_SEMANTIC_MAILBOX ||
-           kind == TALOS_RT_DESIGN_SEMANTIC_SEMAPHORE ||
-           kind == TALOS_RT_DESIGN_SEMANTIC_PROCESS;
-  };
   uint32_t previousClassSemantic = 0;
   for (uint64_t index = 0; index != database.semanticClassBindingCount;
        ++index) {
@@ -10714,13 +10755,6 @@ bool DatabaseValidator::run() {
       std::vector<uint32_t>(database.staticObjectCount, UINT32_MAX);
   staticSuccessorCount = std::vector<uint32_t>(database.staticObjectCount, 0);
   reachableStatic = std::vector<bool>(database.staticObjectCount, false);
-  auto relationEndpoint = [](talos::reflection::TableKind table,
-                             uint32_t index) {
-    return (static_cast<uint32_t>(table) << 30) | index;
-  };
-  auto lexicalPair = [](uint32_t parent, uint32_t child) {
-    return (uint64_t{parent} << 32) | child;
-  };
   // Once an automatic group is present, it must be the exact filtered child
   // chain. An entirely absent group remains valid because VPI deliberately
   // falls back to walking that immutable chain for compatibility.
@@ -12750,18 +12784,6 @@ bool DatabaseValidator::run() {
                   }))
     return false;
 
-  auto validPrimitiveDelayArity = [&](uint32_t owner, uint32_t kind,
-                                      unsigned arity) {
-    using namespace talos::reflection;
-    if (kind == uint32_t(VPIObjectKind::Udp))
-      return arity <= vpiPrimitiveDelayMaxArity(kind);
-    auto subtype = primitiveTypes.find(owner);
-    const auto *primitive = subtype == primitiveTypes.end()
-                                ? nullptr
-                                : findVPIBuiltinPrimitive(subtype->second);
-    return primitive && primitive->objectKind == kind &&
-           arity <= vpiPrimitiveDelayMaxArity(kind, subtype->second);
-  };
   for (auto [owner, arity] : primitiveDelayArities) {
     using namespace talos::reflection;
     uint64_t offset = 0;
