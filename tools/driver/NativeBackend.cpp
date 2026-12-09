@@ -193,6 +193,11 @@ linkELFExecutable(ArrayRef<std::string> modulePaths, StringRef outputPath,
     owned.push_back("--export-dynamic-symbol=tf_dofinish");
     owned.push_back("--export-dynamic-symbol=tf_dostop");
     owned.push_back("--export-dynamic-symbol=talos_rt_v1_vpi_object_model");
+    // Export filters only what the link defines. Naming each entry point
+    // undefined links its runtime object even when nothing else in the image
+    // uses it, for a VPI library that binds the routine at load time.
+    for (StringRef name : getRuntimeVPIEntryPoints())
+      owned.push_back(("--undefined=" + name).str());
   }
   owned.push_back((Twine("--threads=") + Twine(linkThreads)).str());
   if (fullLTO) {
