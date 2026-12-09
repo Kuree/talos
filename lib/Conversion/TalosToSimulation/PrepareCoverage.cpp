@@ -1956,6 +1956,15 @@ private:
   void signalPassFailure() { passFailed = true; }
   MLIRContext &getContext() { return *module.getContext(); }
 
+  // The parsing of one source file's coverage directives, once, and of the
+  // files a source range starts and ends in.
+  LogicalResult parseDirectiveFile(StringRef path);
+  LogicalResult parseDirectiveRange(const SourceRange &range);
+
+  // A source file's id: its stored path (the prefix maps applied) is added to
+  // the schema on first use.
+  FailureOr<uint64_t> internFile(StringRef originalPath);
+
   ModuleOp module;
   bool passFailed = false;
 
@@ -1973,6 +1982,40 @@ private:
   llvm::DenseMap<uint64_t, std::string> filePaths;
 };
 } // namespace
+
+LogicalResult CoveragePreparation::parseDirectiveFile(StringRef path) {
+  std::string key = normalizeSeparators(path);
+  auto [entry, inserted] = directiveFiles.try_emplace(key);
+  if (!inserted)
+    return success();
+  return parseCoverageDirectives(module, path, entry->second);
+}
+
+LogicalResult
+CoveragePreparation::parseDirectiveRange(const SourceRange &range) {
+  if (failed(parseDirectiveFile(range.startFile)))
+    return failure();
+  if (normalizeSeparators(range.startFile) !=
+      normalizeSeparators(range.endFile))
+    return parseDirectiveFile(range.endFile);
+  return success();
+}
+
+FailureOr<uint64_t> CoveragePreparation::internFile(StringRef originalPath) {
+  std::string storedPath = applyPrefixMaps(originalPath, prefixMaps);
+  if (auto found = fileIDs.find(storedPath); found != fileIDs.end())
+    return found->second;
+  uint64_t id = stableID("source", storedPath);
+  auto [foundPath, inserted] = filePaths.try_emplace(id, storedPath);
+  if (!inserted && foundPath->second != storedPath) {
+    module.emitError("coverage source-file ID hash collision between '")
+        << foundPath->second << "' and '" << storedPath << "'";
+    return failure();
+  }
+  fileIDs[storedPath] = id;
+  schema.sourceFiles.push_back({id, storedPath, digestFile(originalPath)});
+  return id;
+}
 
 void CoveragePreparation::run() {
   simlowering::SemanticTypeIndex semanticTypes(module);
@@ -2000,22 +2043,6 @@ void CoveragePreparation::run() {
   if (!cov::has<cov::Metrics>(module) && !hasExecutableCovergroups &&
       !hasCoverageSystemCall)
     return;
-
-  auto parseDirectiveFile = [&](StringRef path) -> LogicalResult {
-    std::string key = normalizeSeparators(path);
-    auto [entry, inserted] = directiveFiles.try_emplace(key);
-    if (!inserted)
-      return success();
-    return parseCoverageDirectives(module, path, entry->second);
-  };
-  auto parseDirectiveRange = [&](const SourceRange &range) -> LogicalResult {
-    if (failed(parseDirectiveFile(range.startFile)))
-      return failure();
-    if (normalizeSeparators(range.startFile) !=
-        normalizeSeparators(range.endFile))
-      return parseDirectiveFile(range.endFile);
-    return success();
-  };
 
   bool invalidDirective = false;
   if (auto sourceFiles = cov::get<cov::SourceFiles>(module)) {
@@ -2131,22 +2158,6 @@ void CoveragePreparation::run() {
     }
     scopeInventories.try_emplace(design.getOperation(), std::move(inventory));
   }
-
-  auto internFile = [&](StringRef originalPath) -> FailureOr<uint64_t> {
-    std::string storedPath = applyPrefixMaps(originalPath, prefixMaps);
-    if (auto found = fileIDs.find(storedPath); found != fileIDs.end())
-      return found->second;
-    uint64_t id = stableID("source", storedPath);
-    auto [foundPath, inserted] = filePaths.try_emplace(id, storedPath);
-    if (!inserted && foundPath->second != storedPath) {
-      module.emitError("coverage source-file ID hash collision between '")
-          << foundPath->second << "' and '" << storedPath << "'";
-      return failure();
-    }
-    fileIDs[storedPath] = id;
-    schema.sourceFiles.push_back({id, storedPath, digestFile(originalPath)});
-    return id;
-  };
 
   SmallVector<PointCandidate, 0> candidates;
 
