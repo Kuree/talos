@@ -2070,12 +2070,6 @@ private:
   /// collecting the pending value sets, cross plans and transition programs.
   void prepareCovergroups();
 
-  /// Prepares the covergroup declaration `covergroup` of a design, with a fresh
-  /// CovergroupState; resolveScope gives the coverage scope of a hierarchical
-  /// name in that design.
-  void prepareCovergroup(sim::SimCovergroupDeclOp covergroup,
-                         llvm::function_ref<uint64_t(StringRef)> resolveScope);
-
   /// Appends the pending cross plans in item order, rebasing their pooled
   /// targets, bins, selectors, predicates and operands onto the schema's pools.
   void appendCrossPlans();
@@ -2089,6 +2083,43 @@ private:
   /// predicate operands the node order permutes), appends the pending value
   /// sets in id order, and sorts the source ranges.
   void finishFunctionalRecords();
+
+  // prepareCovergroups()' work on one covergroup declaration:
+  // prepareCovergroup() and its phases, in order; it stops after one that
+  // fails.
+
+  /// Prepares the covergroup declaration `covergroup` of a design, with a fresh
+  /// CovergroupState; resolveScope gives the coverage scope of a hierarchical
+  /// name in that design.
+  void prepareCovergroup(sim::SimCovergroupDeclOp covergroup,
+                         llvm::function_ref<uint64_t(StringRef)> resolveScope);
+
+  /// Checks the declaration's schema type id (unique, and its semantic
+  /// covergroup's), finds its semantic covergroup and hierarchy (an embedded
+  /// covergroup's is its class property's), and appends its functional type in
+  /// the scope resolveScope gives that hierarchy, with its base type.
+  void
+  registerCovergroupType(llvm::function_ref<uint64_t(StringRef)> resolveScope);
+
+  /// Adds the expressions of the covergroup's sampling event: the signal events
+  /// of a clocking event, or the targets of a block event with their begin or
+  /// end kind.
+  void inventorySamplingEvent();
+
+  /// Adds the covergroup's constructor and sample formals, numbered per kind,
+  /// with the layouts of the interface, container, class and aggregate types
+  /// they use and the expressions of their defaults.
+  void inventoryFormals();
+
+  /// Adds the covergroup's coverpoints and crosses in source order, with their
+  /// ids, hierarchies and the coverpoints' bin targets, before any plan is
+  /// built: a cross may name a later coverpoint.
+  void inventoryItems();
+
+  /// Prepares the covergroup's members in source order: each option of the
+  /// group, and each cross and coverpoint with its bins, expressions and
+  /// execution plans.
+  void prepareItems();
 
   /// Records that the pass fails. The pass reports it after run() returns.
   void signalPassFailure() { passFailed = true; }
@@ -3687,12 +3718,8 @@ LogicalResult CoveragePreparation::inventoryFunctionalBinSource(
   return success();
 }
 
-void CoveragePreparation::prepareCovergroup(
-    sim::SimCovergroupDeclOp covergroup,
+void CoveragePreparation::registerCovergroupType(
     llvm::function_ref<uint64_t(StringRef)> resolveScope) {
-  // Each declaration starts from a fresh state.
-  static_cast<CovergroupState &>(*this) = CovergroupState();
-  declaration = covergroup;
   typeID = declaration.getSchemaType();
   auto [typeOwner, insertedType] =
       typeOwners.try_emplace(typeID, declaration.getOperation());
@@ -3756,7 +3783,9 @@ void CoveragePreparation::prepareCovergroup(
       return;
     }
   }
+}
 
+void CoveragePreparation::inventorySamplingEvent() {
   if (semanticCovergroup.getCoverageEventKind() ==
       ir::SVCoverageEventKind::Clocking) {
     Operation *control = nullptr;
@@ -3820,6 +3849,9 @@ void CoveragePreparation::prepareCovergroup(
       }
     }
   }
+}
+
+void CoveragePreparation::inventoryFormals() {
   uint32_t constructorFormalOrdinal = 0;
   uint32_t sampleFormalOrdinal = 0;
   for (Operation *child : simlowering::getChildren(semanticCovergroup)) {
@@ -4074,6 +4106,9 @@ void CoveragePreparation::prepareCovergroup(
         formal,
         IntegerAttr::get(IntegerType::get(&getContext(), 64), formalID));
   }
+}
+
+void CoveragePreparation::inventoryItems() {
   // Inventory item identities in source declaration order before
   // building plans. Cross targets are sibling symbol references, so a
   // complete item map avoids making their validity depend on whether a
@@ -4139,6 +4174,9 @@ void CoveragePreparation::prepareCovergroup(
           IntegerAttr::get(IntegerType::get(&getContext(), 64), itemID));
     }
   }
+}
+
+void CoveragePreparation::prepareItems() {
   for (Operation *child : simlowering::getChildren(semanticCovergroup)) {
     auto body = dyn_cast<ir::SVCovergroupBodySymbolOp>(child);
     if (!body)
@@ -5812,6 +5850,32 @@ void CoveragePreparation::prepareCovergroup(
       }
     }
   }
+}
+
+void CoveragePreparation::prepareCovergroup(
+    sim::SimCovergroupDeclOp covergroup,
+    llvm::function_ref<uint64_t(StringRef)> resolveScope) {
+  // Each declaration starts from a fresh state.
+  static_cast<CovergroupState &>(*this) = CovergroupState();
+  declaration = covergroup;
+
+  registerCovergroupType(resolveScope);
+  if (hasFailed())
+    return;
+
+  inventorySamplingEvent();
+  if (hasFailed())
+    return;
+
+  inventoryFormals();
+  if (hasFailed())
+    return;
+
+  inventoryItems();
+  if (hasFailed())
+    return;
+
+  prepareItems();
 }
 
 void CoveragePreparation::prepareCovergroups() {
