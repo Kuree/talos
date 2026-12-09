@@ -15,6 +15,8 @@ module {
                 talos.sv.expression.integer_literal <{constant_value = "1", node_id = 61 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> {
                 }
               }
+              talos.sv.symbol.class_property @type_option <{hierarchical_name = "top.C.type_option", is_compiler_generated, lifetime = 1 : i32, name = "type_option", node_id = 9 : i64, semantic_type = !talos.source_aggregate<"top.C", false, false, false, false, false, false, 0, 132, 0, 0, [{name = "weight", ordinal = 0 : i32, packed_offset = 0 : i64, rand_mode = 0 : i32, type = !talos.integral<32, true, false, 31 : 0, int>}, {name = "goal", ordinal = 1 : i32, packed_offset = 0 : i64, rand_mode = 0 : i32, type = !talos.integral<32, true, false, 31 : 0, int>}, {name = "comment", ordinal = 2 : i32, packed_offset = 0 : i64, rand_mode = 0 : i32, type = !talos.string}, {name = "strobe", ordinal = 3 : i32, packed_offset = 0 : i64, rand_mode = 0 : i32, type = !talos.integral<1, false, false, 0 : 0, bit>}, {name = "merge_instances", ordinal = 4 : i32, packed_offset = 0 : i64, rand_mode = 0 : i32, type = !talos.integral<1, false, false, 0 : 0, bit>}, {name = "distribute_first", ordinal = 5 : i32, packed_offset = 0 : i64, rand_mode = 0 : i32, type = !talos.integral<1, false, false, 0 : 0, bit>}, {name = "real_interval", ordinal = 6 : i32, packed_offset = 0 : i64, rand_mode = 0 : i32, type = !talos.real}]>}> {
+              }
             }
           }
           talos.sv.symbol.class_property @cg <{hierarchical_name = "top.C::cg", is_const, name = "cg", node_id = 7 : i64, semantic_type = !talos.covergroup_handle<@root::@body::@class::@covergroup>}> {
@@ -27,9 +29,12 @@ module {
   }
 }
 
-// CHECK: simulation.class.decl
+// The unused group, its handle and its static type_option are all gone.
 // CHECK-NOT: simulation.covergroup.decl
+// CHECK: simulation.class.decl
 // CHECK-NOT: debug_name = "cg"
+// CHECK-NOT: debug "type_option"
 // PRESERVE: simulation.covergroup.decl
 // PRESERVE: simulation.class.field
 // PRESERVE-SAME: debug_name = "cg"
+// PRESERVE: simulation.storage.decl {{.*}} debug "type_option"

@@ -137,9 +137,10 @@ private:
   /// assertion locals, port defaults, enum formats, methods and domains,
   /// assignment patterns, stable IDs, disable targets, `@@` sampling, and the
   /// assertion inventory with its UPF and $assertcontrol targets, freezing
-  /// what later phases need on the semantic operations. At its end, puts each
-  /// primitive delay back where it was and the assertion declaration bodies,
-  /// in order, at the end of the module.
+  /// what later phases need on the semantic operations. At its end, deletes
+  /// the unused embedded covergroups and their handle properties (with
+  /// prune-unused-coverage), and puts each primitive delay back where it was
+  /// and the assertion declaration bodies, in order, at the end of the module.
   void inventorySemanticDesign();
 
   /// Sets the assertion declaration bodies aside again. Then indexes the

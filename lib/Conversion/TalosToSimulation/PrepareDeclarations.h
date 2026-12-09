@@ -84,16 +84,15 @@ mlir::LogicalResult materializeCovergroupTypeOptionInitializers(
     const llvm::DenseSet<mlir::Type> &unusedEmbeddedCovergroupTypes);
 
 /// Materialize deterministic covergroup declarations into `design`.
-mlir::LogicalResult materializeCovergroupDeclarations(
-    ir::SVRootSymbolOp semanticRoot, mlir::OpBuilder &builder,
-    const llvm::DenseSet<mlir::Type> &unusedEmbeddedCovergroupTypes);
+mlir::LogicalResult
+materializeCovergroupDeclarations(ir::SVRootSymbolOp semanticRoot,
+                                  mlir::OpBuilder &builder);
 
 /// Materialize the complete executable class inventory into `design`.
 mlir::FailureOr<PreparedClassDeclarations> materializeClassDeclarations(
     mlir::ModuleOp module, sim::SimDesignOp design,
     ir::SVRootSymbolOp semanticRoot, mlir::OpBuilder &builder,
-    const llvm::StringMap<mlir::Operation *> &semanticSymbols,
-    const llvm::DenseSet<mlir::Type> &unusedEmbeddedCovergroupTypes);
+    const llvm::StringMap<mlir::Operation *> &semanticSymbols);
 
 /// Materialize hierarchical scopes and their DPI time-scale metadata.
 mlir::FailureOr<PreparedScopeDeclarations> materializeScopeDeclarations(

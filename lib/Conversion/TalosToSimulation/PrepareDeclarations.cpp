@@ -1008,13 +1008,12 @@ LogicalResult materializeCovergroupTypeOptionInitializers(
   return failure(invalid);
 }
 
-LogicalResult materializeCovergroupDeclarations(
-    semantic::SVRootSymbolOp semanticRoot, OpBuilder &builder,
-    const llvm::DenseSet<Type> &unusedEmbeddedCovergroupTypes) {
+LogicalResult
+materializeCovergroupDeclarations(semantic::SVRootSymbolOp semanticRoot,
+                                  OpBuilder &builder) {
   SmallVector<semantic::SVCovergroupTypeOp> covergroupSources;
   semanticRoot->walk([&](semantic::SVCovergroupTypeOp covergroup) {
-    if (!unusedEmbeddedCovergroupTypes.contains(covergroup.getSemanticType()))
-      covergroupSources.push_back(covergroup);
+    covergroupSources.push_back(covergroup);
   });
   llvm::sort(covergroupSources, [](semantic::SVCovergroupTypeOp lhs,
                                    semantic::SVCovergroupTypeOp rhs) {
@@ -1071,8 +1070,7 @@ LogicalResult materializeCovergroupDeclarations(
 FailureOr<PreparedClassDeclarations> materializeClassDeclarations(
     ModuleOp module, sim::SimDesignOp design,
     semantic::SVRootSymbolOp semanticRoot, OpBuilder &builder,
-    const llvm::StringMap<Operation *> &semanticSymbols,
-    const llvm::DenseSet<Type> &unusedEmbeddedCovergroupTypes) {
+    const llvm::StringMap<Operation *> &semanticSymbols) {
   MLIRContext *context = module.getContext();
   PreparedClassDeclarations result;
   // Inventory classes and detect the feature in one traversal. Designs that
@@ -1268,10 +1266,6 @@ FailureOr<PreparedClassDeclarations> materializeClassDeclarations(
     TypeAttr baseAttr = cov::get<cov::BaseGroup>(derived);
     if (!baseAttr)
       continue;
-    // A pruned group's handle gets no field, so it inherits no storage. Its
-    // bases are pruned too: a live base keeps the groups extending it live.
-    if (unusedEmbeddedCovergroupTypes.contains(derived.getSemanticType()))
-      continue;
     auto baseHandle =
         dyn_cast<semantic::CovergroupHandleType>(baseAttr.getValue());
     auto base = baseHandle
@@ -1398,9 +1392,6 @@ FailureOr<PreparedClassDeclarations> materializeClassDeclarations(
       if (!property)
         continue;
       if (inheritedCovergroupProperties.contains(property))
-        continue;
-      if (std::optional<Type> type = property.getSemanticType();
-          type && unusedEmbeddedCovergroupTypes.contains(*type))
         continue;
       FailureOr<Type> type = getNormalizedSemanticType(property);
       if (failed(type)) {

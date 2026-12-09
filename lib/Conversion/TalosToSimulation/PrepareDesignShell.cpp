@@ -76,16 +76,14 @@ void DesignPreparation::buildDesignShell() {
     sim::addDisplayPaths(design, displayPaths);
   }
 
-  if (failed(materializeCovergroupDeclarations(
-          semanticRoot, builder, validated.unusedEmbeddedCovergroupTypes))) {
+  if (failed(materializeCovergroupDeclarations(semanticRoot, builder))) {
     abort();
     return;
   }
 
   FailureOr<PreparedClassDeclarations> materializedClasses =
       materializeClassDeclarations(module, design, semanticRoot, builder,
-                                   semanticSymbols,
-                                   validated.unusedEmbeddedCovergroupTypes);
+                                   semanticSymbols);
   if (failed(materializedClasses)) {
     abort();
     return;

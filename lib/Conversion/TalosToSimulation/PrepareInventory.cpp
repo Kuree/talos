@@ -2034,6 +2034,31 @@ void DesignPreparation::inventorySemanticDesign() {
     return;
   }
 
+  // With prune-unused-coverage, validation found the embedded covergroups
+  // that are never constructed or referenced. Delete them and the class
+  // properties holding their handles.
+  const llvm::DenseSet<Type> &unused = validated.unusedEmbeddedCovergroupTypes;
+  if (!unused.empty()) {
+    SmallVector<Operation *> deleted;
+    semanticRoot->walk<WalkOrder::PreOrder>([&](Operation *op) {
+      if (auto covergroup = dyn_cast<semantic::SVCovergroupTypeOp>(op)) {
+        if (unused.contains(covergroup.getSemanticType())) {
+          deleted.push_back(op);
+          return WalkResult::skip();
+        }
+      } else if (auto property =
+                     dyn_cast<semantic::SVClassPropertySymbolOp>(op);
+                 property && isa<semantic::SVClassTypeOp>(op->getParentOp())) {
+        if (std::optional<Type> type = property.getSemanticType();
+            type && unused.contains(*type))
+          deleted.push_back(op);
+      }
+      return WalkResult::advance();
+    });
+    for (Operation *op : deleted)
+      op->erase();
+  }
+
   // The later phases start from the IR alone and set these aside again.
   for (Operation &body : llvm::make_early_inc_range(assertionMetadata))
     body.moveBefore(module.getBody(), module.getBody()->end());
