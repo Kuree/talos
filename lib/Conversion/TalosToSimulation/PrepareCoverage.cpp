@@ -2037,6 +2037,11 @@ private:
   // the schema on first use.
   FailureOr<uint64_t> internFile(StringRef originalPath);
 
+  // The type identity of an enumeration, and the name reports give a
+  // covergroup type.
+  static EnumIdentity enumIdentity(Operation *owner, Type type);
+  static std::string reportName(StringRef explicitName, StringRef hierarchy);
+
   ModuleOp module;
   bool passFailed = false;
 
@@ -3176,6 +3181,20 @@ void CoveragePreparation::prepareToggleCoverage() {
                                              initialUnknown.size())));
 }
 
+CoveragePreparation::EnumIdentity
+CoveragePreparation::enumIdentity(Operation *owner, Type type) {
+  return {type, owner->getAttr(simlowering::vpiSourceTypeIdentityAttrName)};
+}
+
+std::string CoveragePreparation::reportName(StringRef explicitName,
+                                            StringRef hierarchy) {
+  if (!explicitName.empty())
+    return explicitName.str();
+  size_t separator = hierarchy.find_last_of(".:");
+  return hierarchy.drop_front(separator == StringRef::npos ? 0 : separator + 1)
+      .str();
+}
+
 void CoveragePreparation::prepareFunctionalCoverage() {
   if (auto version = cov::get<cov::LanguageVersion>(module)) {
     uint64_t value = version.getValue().getZExtValue();
@@ -3198,9 +3217,6 @@ void CoveragePreparation::prepareFunctionalCoverage() {
     covergroupTypeIDs.try_emplace(declaration.getSymNameAttr(),
                                   declaration.getSchemaType());
   });
-  auto enumIdentity = [](Operation *owner, Type type) -> EnumIdentity {
-    return {type, owner->getAttr(simlowering::vpiSourceTypeIdentityAttrName)};
-  };
   module.walk([&](ir::SVCovergroupTypeOp covergroup) {
     auto handle =
         dyn_cast<ir::CovergroupHandleType>(covergroup.getSemanticType());
@@ -3224,14 +3240,6 @@ void CoveragePreparation::prepareFunctionalCoverage() {
         }))
       members.push_back(enumerator);
   });
-  auto reportName = [](StringRef explicitName, StringRef hierarchy) {
-    if (!explicitName.empty())
-      return explicitName.str();
-    size_t separator = hierarchy.find_last_of(".:");
-    return hierarchy
-        .drop_front(separator == StringRef::npos ? 0 : separator + 1)
-        .str();
-  };
   for (sim::SimDesignOp design : module.getOps<sim::SimDesignOp>()) {
     ScopeInventory &scopeInventory =
         scopeInventories.find(design.getOperation())->second;
