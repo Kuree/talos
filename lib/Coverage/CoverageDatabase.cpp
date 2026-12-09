@@ -3167,14 +3167,45 @@ private:
                             row.owner, row.scope, row.option);
           });
 
+  // A failure's diagnostic, whether a string is valid UTF-8, and an item's
+  // sample expression.
+  Status fail(Status s, const char *field, std::string detail = {});
+  bool text(const std::string &s);
+  const FunctionalExpression *sampleExpressionFor(uint64_t item);
+
   // The value sets with a wildcard limb.
   IndexSet<uint64_t> wildcardValueSets;
+
+  // Whether a record range fits its table and an integral range is ordered, a
+  // real bound's value, the item, bin, type and value set lookups, and whether
+  // a value set's wildcard limbs are well formed and whether it is one concrete
+  // value.
+  static bool checkedRange(uint32_t first, uint32_t count, size_t size);
+  template <typename Limbs>
+  static bool integralRangeOrdered(const Limbs &limbs, uint32_t first,
+                                   uint32_t count, uint32_t bitWidth,
+                                   CoverageSignedness signedness);
+  static double decodeReal(uint64_t bits);
+  const FunctionalItem *findItem(uint64_t id);
+  const FunctionalBin *findBin(uint64_t id);
+  const FunctionalType *findFunctionalType(uint64_t id);
+  const FunctionalValueSet *findValueSet(uint64_t id);
+  bool wildcardDefinitionValid(const FunctionalValueSet &set);
+  bool staticSetIsConcreteSingleton(const FunctionalValueSet &set);
 
   // The container, aggregate, class and virtual interface types by id.
   IndexMap<uint64_t, const FunctionalContainerType *> containerTypesByID;
   IndexMap<uint64_t, const FunctionalAggregateType *> aggregateTypesByID;
   IndexMap<uint64_t, const FunctionalClassType *> classTypesByID;
   IndexMap<uint64_t, const FunctionalVirtualInterfaceType *> virtualTypesByID;
+
+  // The expression lookup, and whether an expression, if any, has the given
+  // owner, role and ordinals.
+  const FunctionalExpression *findExpression(uint64_t id);
+  bool expressionIs(uint64_t id, uint64_t owner,
+                    FunctionalExpressionOwnerKind ownerKind,
+                    FunctionalExpressionRole role, uint32_t ordinal,
+                    uint32_t subordinal);
 
   // The bin plans by bin.
   IndexMap<uint64_t, const FunctionalBinPlan *> binPlans;
@@ -3199,6 +3230,10 @@ private:
   IndexMap<std::pair<UUID, uint64_t>, const ResolvedInstance *> instances;
   IndexSet<ConfigurationKey> configurations;
 
+  // Whether a metric's entity exists, and whether a configuration exists.
+  bool entityFor(MetricKind metric, uint64_t id);
+  bool hasConfiguration(uint64_t type, const Digest &configuration);
+
   // The resolved items and bins by type, configuration and id.
   IndexMap<std::tuple<uint64_t, Digest, uint64_t>,
            const ResolvedFunctionalItem *>
@@ -3206,6 +3241,13 @@ private:
   IndexMap<std::tuple<uint64_t, Digest, uint64_t>,
            const ResolvedFunctionalBin *>
       resolvedBins;
+
+  // An instance option's effective value for an item: the item's, else
+  // (at_least and auto_bin_max) the group's, else the fallback.
+  uint64_t effectiveUnsignedOption(uint64_t type, const Digest &configuration,
+                                   uint64_t item,
+                                   FunctionalConfigurationOptionKind option,
+                                   uint64_t fallback);
 
   // The resolved value sets by type, configuration and id; how many bin plans,
   // transition steps, tuple components and cross selector bindings use each;
@@ -3234,6 +3276,9 @@ private:
   using ResolvedBinGroupKey = std::tuple<uint64_t, Digest, uint64_t, uint64_t>;
   IndexMap<ResolvedBinGroupKey, const ResolvedFunctionalBinGroup *> binGroups;
 
+  // Whether a resolved value set is one concrete value.
+  bool resolvedSetIsConcreteSingleton(const ResolvedFunctionalValueSet &set);
+
   // The automatic cross nodes by type, configuration, cross and id, and their
   // edges by node and bin.
   using ResolvedCrossNodeKey = std::tuple<uint64_t, Digest, uint64_t, uint64_t>;
@@ -3245,21 +3290,187 @@ private:
       automaticEdgesByKey;
 };
 
+Status DatabaseValidator::fail(Status s, const char *field,
+                               std::string detail) {
+  setDiagnostic(diagnostic, s, 0, SectionKind::Strings, NoRecord, field,
+                std::move(detail));
+  return s;
+}
+
+bool DatabaseValidator::text(const std::string &s) { return validUtf8(s); }
+
+const FunctionalExpression *
+DatabaseValidator::sampleExpressionFor(uint64_t item) {
+  const auto &rows =
+      lookupRows(expressionsByOwner,
+                 std::make_tuple(FunctionalExpressionOwnerKind::Item, item,
+                                 FunctionalExpressionRole::CoverpointSample));
+  return rows.empty() ? nullptr : &rows.front();
+}
+
+bool DatabaseValidator::checkedRange(uint32_t first, uint32_t count,
+                                     size_t size) {
+  return first <= size && count <= size - first;
+}
+
+template <typename Limbs>
+bool DatabaseValidator::integralRangeOrdered(const Limbs &limbs, uint32_t first,
+                                             uint32_t count, uint32_t bitWidth,
+                                             CoverageSignedness signedness) {
+  if (!count)
+    return false;
+  const auto &most = limbs[first + count - 1];
+  bool lowNegative = false, highNegative = false;
+  if (signedness == CoverageSignedness::Signed) {
+    uint32_t signBit = (bitWidth - 1) % 64;
+    lowNegative = ((most.lowAval >> signBit) & 1) != 0;
+    highNegative = ((most.highAval >> signBit) & 1) != 0;
+    if (lowNegative != highNegative)
+      return lowNegative;
+  }
+  for (uint32_t index = count; index != 0; --index) {
+    const auto &limb = limbs[first + index - 1];
+    if (limb.lowAval != limb.highAval)
+      return limb.lowAval < limb.highAval;
+  }
+  return true;
+}
+
+double DatabaseValidator::decodeReal(uint64_t bits) {
+  double value;
+  std::memcpy(&value, &bits, sizeof(value));
+  return value;
+}
+
+const FunctionalItem *DatabaseValidator::findItem(uint64_t id) {
+  return lookupRecord(functionalItemsByID, id);
+}
+
+const FunctionalBin *DatabaseValidator::findBin(uint64_t id) {
+  return lookupRecord(functionalBinsByID, id);
+}
+
+const FunctionalType *DatabaseValidator::findFunctionalType(uint64_t id) {
+  return lookupRecord(functionalTypesByID, id);
+}
+
+const FunctionalValueSet *DatabaseValidator::findValueSet(uint64_t id) {
+  return lookupRecord(functionalValueSetsByID, id);
+}
+
+bool DatabaseValidator::wildcardDefinitionValid(const FunctionalValueSet &set) {
+  for (uint32_t atomIndex = 0; atomIndex != set.atomCount; ++atomIndex) {
+    const auto &atom = db.functionalValueAtoms[set.firstAtom + atomIndex];
+    for (uint32_t limbIndex = 0; limbIndex != atom.limbCount; ++limbIndex) {
+      const auto &limb = db.functionalValueLimbs[atom.firstLimb + limbIndex];
+      if (limb.wildcardMask != limb.lowBval ||
+          limb.wildcardMask != limb.highBval ||
+          (limb.lowAval & limb.wildcardMask) ||
+          (limb.highAval & limb.wildcardMask))
+        return false;
+    }
+  }
+  return true;
+}
+
+bool DatabaseValidator::staticSetIsConcreteSingleton(
+    const FunctionalValueSet &set) {
+  if (set.atomCount != 1)
+    return false;
+  const auto &atom = db.functionalValueAtoms[set.firstAtom];
+  if (set.kind == FunctionalValueSetKind::Real)
+    return decodeReal(atom.realLowBits) == decodeReal(atom.realHighBits);
+  if (atom.kind != FunctionalValueAtomKind::IntegralValue)
+    return false;
+  for (uint32_t limbIndex = 0; limbIndex != atom.limbCount; ++limbIndex) {
+    const auto &limb = db.functionalValueLimbs[atom.firstLimb + limbIndex];
+    if (limb.lowAval != limb.highAval || limb.lowBval != limb.highBval ||
+        limb.wildcardMask)
+      return false;
+  }
+  return true;
+}
+
+const FunctionalExpression *DatabaseValidator::findExpression(uint64_t id) {
+  return lookupRecord(functionalExpressionsByID, id);
+}
+
+bool DatabaseValidator::expressionIs(uint64_t id, uint64_t owner,
+                                     FunctionalExpressionOwnerKind ownerKind,
+                                     FunctionalExpressionRole role,
+                                     uint32_t ordinal, uint32_t subordinal) {
+  if (!id)
+    return true;
+  const FunctionalExpression *expression = findExpression(id);
+  return expression && expression->owner == owner &&
+         expression->ownerKind == ownerKind && expression->role == role &&
+         expression->ownerOrdinal == ordinal &&
+         expression->ownerSubordinal == subordinal;
+}
+
+bool DatabaseValidator::entityFor(MetricKind metric, uint64_t id) {
+  switch (metric) {
+  case MetricKind::Line:
+    return linePointsByID.count(id);
+  case MetricKind::Assertion:
+    return assertionPointsByID.count(id);
+  case MetricKind::FSM:
+    return fsmStatesByID.count(id);
+  case MetricKind::Toggle:
+    return toggleObjectsByID.count(id);
+  case MetricKind::Functional:
+    return functionalBinsByID.count(id);
+  default:
+    return false;
+  }
+}
+
+bool DatabaseValidator::hasConfiguration(uint64_t type,
+                                         const Digest &configuration) {
+  return configurations.count({type, configuration}) != 0;
+}
+
+uint64_t DatabaseValidator::effectiveUnsignedOption(
+    uint64_t type, const Digest &configuration, uint64_t item,
+    FunctionalConfigurationOptionKind option, uint64_t fallback) {
+  auto valueFor = [&](FunctionalConfigurationOptionOwnerKind ownerKind,
+                      uint64_t owner) -> const FunctionalConfigurationOption * {
+    return lookupRecord(configurationOptionsByKey,
+                        std::make_tuple(type, configuration, ownerKind, owner,
+                                        FunctionalOptionScopeKind::Instance,
+                                        option));
+  };
+  if (const auto *itemValue =
+          valueFor(FunctionalConfigurationOptionOwnerKind::Item, item))
+    return itemValue->value;
+  if (option == FunctionalConfigurationOptionKind::AtLeast ||
+      option == FunctionalConfigurationOptionKind::AutoBinMax)
+    if (const auto *groupValue =
+            valueFor(FunctionalConfigurationOptionOwnerKind::Group, type))
+      return groupValue->value;
+  return fallback;
+}
+
+bool DatabaseValidator::resolvedSetIsConcreteSingleton(
+    const ResolvedFunctionalValueSet &set) {
+  if (set.atomCount != 1)
+    return false;
+  const auto &atom = db.resolvedFunctionalValueAtoms[set.firstAtom];
+  if (set.kind == FunctionalValueSetKind::Real)
+    return !(atom.flags & (FunctionalValueAtomLowerUnbounded |
+                           FunctionalValueAtomUpperUnbounded)) &&
+           decodeReal(atom.realLowBits) == decodeReal(atom.realHighBits);
+  for (uint32_t limbIndex = 0; limbIndex != atom.limbCount; ++limbIndex) {
+    const auto &limb =
+        db.resolvedFunctionalValueLimbs[atom.firstLimb + limbIndex];
+    if (limb.lowAval != limb.highAval || limb.lowBval != limb.highBval ||
+        limb.wildcardMask)
+      return false;
+  }
+  return true;
+}
+
 Status DatabaseValidator::run() {
-  auto fail = [&](Status s, const char *field, std::string detail = {}) {
-    setDiagnostic(diagnostic, s, 0, SectionKind::Strings, NoRecord, field,
-                  std::move(detail));
-    return s;
-  };
-  auto text = [&](const std::string &s) { return validUtf8(s); };
-  auto sampleExpressionFor =
-      [&](uint64_t item) -> const FunctionalExpression * {
-    const auto &rows =
-        lookupRows(expressionsByOwner,
-                   std::make_tuple(FunctionalExpressionOwnerKind::Item, item,
-                                   FunctionalExpressionRole::CoverpointSample));
-    return rows.empty() ? nullptr : &rows.front();
-  };
   for (const auto &bin : db.functionalBins) {
     auto &kinds = templateBinKinds[bin.item];
     kinds.first |= (bin.kind == FunctionalBinKind::State ||
@@ -3543,53 +3754,12 @@ Status DatabaseValidator::run() {
         (!ordinals.empty() && *ordinals.rbegin() != ordinals.size() - 1))
       return fail(Status::InvalidReference, "functional_bin.ordinal");
 
-  auto checkedRange = [](uint32_t first, uint32_t count, size_t size) {
-    return first <= size && count <= size - first;
-  };
-  auto integralRangeOrdered = [](const auto &limbs, uint32_t first,
-                                 uint32_t count, uint32_t bitWidth,
-                                 CoverageSignedness signedness) {
-    if (!count)
-      return false;
-    const auto &most = limbs[first + count - 1];
-    bool lowNegative = false, highNegative = false;
-    if (signedness == CoverageSignedness::Signed) {
-      uint32_t signBit = (bitWidth - 1) % 64;
-      lowNegative = ((most.lowAval >> signBit) & 1) != 0;
-      highNegative = ((most.highAval >> signBit) & 1) != 0;
-      if (lowNegative != highNegative)
-        return lowNegative;
-    }
-    for (uint32_t index = count; index != 0; --index) {
-      const auto &limb = limbs[first + index - 1];
-      if (limb.lowAval != limb.highAval)
-        return limb.lowAval < limb.highAval;
-    }
-    return true;
-  };
-  auto decodeReal = [](uint64_t bits) {
-    double value;
-    std::memcpy(&value, &bits, sizeof(value));
-    return value;
-  };
-  auto findItem = [&](uint64_t id) -> const FunctionalItem * {
-    return lookupRecord(functionalItemsByID, id);
-  };
-  auto findBin = [&](uint64_t id) -> const FunctionalBin * {
-    return lookupRecord(functionalBinsByID, id);
-  };
-  auto findFunctionalType = [&](uint64_t id) -> const FunctionalType * {
-    return lookupRecord(functionalTypesByID, id);
-  };
   if (!uniqueNonzero(db.functionalValueSets,
                      [](const auto &v) { return v.id; }) ||
       !std::is_sorted(db.functionalValueSets.begin(),
                       db.functionalValueSets.end(),
                       [](const auto &a, const auto &b) { return a.id < b.id; }))
     return fail(Status::UnsortedOrDuplicate, "functional_value_set_order");
-  auto findValueSet = [&](uint64_t id) -> const FunctionalValueSet * {
-    return lookupRecord(functionalValueSetsByID, id);
-  };
   size_t atomCursor = 0;
   size_t limbCursor = 0;
   for (const auto &set : db.functionalValueSets) {
@@ -3738,36 +3908,6 @@ Status DatabaseValidator::run() {
   if (atomCursor != db.functionalValueAtoms.size() ||
       limbCursor != db.functionalValueLimbs.size())
     return fail(Status::InvalidReference, "functional_value_ranges");
-  auto wildcardDefinitionValid = [&](const FunctionalValueSet &set) {
-    for (uint32_t atomIndex = 0; atomIndex != set.atomCount; ++atomIndex) {
-      const auto &atom = db.functionalValueAtoms[set.firstAtom + atomIndex];
-      for (uint32_t limbIndex = 0; limbIndex != atom.limbCount; ++limbIndex) {
-        const auto &limb = db.functionalValueLimbs[atom.firstLimb + limbIndex];
-        if (limb.wildcardMask != limb.lowBval ||
-            limb.wildcardMask != limb.highBval ||
-            (limb.lowAval & limb.wildcardMask) ||
-            (limb.highAval & limb.wildcardMask))
-          return false;
-      }
-    }
-    return true;
-  };
-  auto staticSetIsConcreteSingleton = [&](const FunctionalValueSet &set) {
-    if (set.atomCount != 1)
-      return false;
-    const auto &atom = db.functionalValueAtoms[set.firstAtom];
-    if (set.kind == FunctionalValueSetKind::Real)
-      return decodeReal(atom.realLowBits) == decodeReal(atom.realHighBits);
-    if (atom.kind != FunctionalValueAtomKind::IntegralValue)
-      return false;
-    for (uint32_t limbIndex = 0; limbIndex != atom.limbCount; ++limbIndex) {
-      const auto &limb = db.functionalValueLimbs[atom.firstLimb + limbIndex];
-      if (limb.lowAval != limb.highAval || limb.lowBval != limb.highBval ||
-          limb.wildcardMask)
-        return false;
-    }
-    return true;
-  };
 
   uint64_t previousContainerType = 0;
   for (const auto &type : db.functionalContainerTypes) {
@@ -3932,9 +4072,6 @@ Status DatabaseValidator::run() {
                       db.functionalExpressions.end(),
                       [](const auto &a, const auto &b) { return a.id < b.id; }))
     return fail(Status::UnsortedOrDuplicate, "functional_expression_order");
-  auto findExpression = [&](uint64_t id) -> const FunctionalExpression * {
-    return lookupRecord(functionalExpressionsByID, id);
-  };
   IndexSet<std::tuple<uint64_t, uint32_t, uint32_t, uint32_t, uint32_t>>
       expressionKeys;
   IndexMap<std::pair<uint64_t, uint32_t>, IndexSet<uint32_t>> resultOrdinals;
@@ -4217,18 +4354,6 @@ Status DatabaseValidator::run() {
         (ordinals.size() != uint64_t(*ordinals.rbegin()) + 1))
       return fail(Status::InvalidReference,
                   "functional_expression.result_ordinal");
-  auto expressionIs = [&](uint64_t id, uint64_t owner,
-                          FunctionalExpressionOwnerKind ownerKind,
-                          FunctionalExpressionRole role, uint32_t ordinal,
-                          uint32_t subordinal) {
-    if (!id)
-      return true;
-    const FunctionalExpression *expression = findExpression(id);
-    return expression && expression->owner == owner &&
-           expression->ownerKind == ownerKind && expression->role == role &&
-           expression->ownerOrdinal == ordinal &&
-           expression->ownerSubordinal == subordinal;
-  };
   for (const auto &set : db.functionalValueSets) {
     if (!expressionIs(set.setExpression, set.id,
                       FunctionalExpressionOwnerKind::ValueSet,
@@ -5097,22 +5222,6 @@ Status DatabaseValidator::run() {
                                std::tie(b.bin, b.role, b.ordinal);
                       }))
     return fail(Status::UnsortedOrDuplicate, "functional_source_range_order");
-  auto entityFor = [&](MetricKind metric, uint64_t id) -> bool {
-    switch (metric) {
-    case MetricKind::Line:
-      return linePointsByID.count(id);
-    case MetricKind::Assertion:
-      return assertionPointsByID.count(id);
-    case MetricKind::FSM:
-      return fsmStatesByID.count(id);
-    case MetricKind::Toggle:
-      return toggleObjectsByID.count(id);
-    case MetricKind::Functional:
-      return functionalBinsByID.count(id);
-    default:
-      return false;
-    }
-  };
   IndexSet<std::pair<uint32_t, uint64_t>> excluded;
   for (const auto &v : db.exclusions) {
     if (!knownMetric(static_cast<uint32_t>(v.metric)) || !text(v.reason) ||
@@ -5170,9 +5279,6 @@ Status DatabaseValidator::run() {
                                std::tie(b.type, b.configuration);
                       }))
     return fail(Status::UnsortedOrDuplicate, "functional_configuration_order");
-  auto hasConfiguration = [&](uint64_t type, const Digest &configuration) {
-    return configurations.count({type, configuration}) != 0;
-  };
   for (const auto &[key, instance] : instances)
     if (!hasConfiguration(instance->type, instance->configuration))
       return fail(Status::InvalidReference, "resolved_instance.configuration");
@@ -5596,28 +5702,6 @@ Status DatabaseValidator::run() {
           return fail(Status::InvalidReference,
                       "functional_configuration_option.bin_value");
   }
-  auto effectiveUnsignedOption = [&](uint64_t type, const Digest &configuration,
-                                     uint64_t item,
-                                     FunctionalConfigurationOptionKind option,
-                                     uint64_t fallback) -> uint64_t {
-    auto valueFor =
-        [&](FunctionalConfigurationOptionOwnerKind ownerKind,
-            uint64_t owner) -> const FunctionalConfigurationOption * {
-      return lookupRecord(configurationOptionsByKey,
-                          std::make_tuple(type, configuration, ownerKind, owner,
-                                          FunctionalOptionScopeKind::Instance,
-                                          option));
-    };
-    if (const auto *itemValue =
-            valueFor(FunctionalConfigurationOptionOwnerKind::Item, item))
-      return itemValue->value;
-    if (option == FunctionalConfigurationOptionKind::AtLeast ||
-        option == FunctionalConfigurationOptionKind::AutoBinMax)
-      if (const auto *groupValue =
-              valueFor(FunctionalConfigurationOptionOwnerKind::Group, type))
-        return groupValue->value;
-    return fallback;
-  };
   for (const auto &item : db.resolvedFunctionalItems) {
     if (item.goal != effectiveUnsignedOption(
                          item.type, item.configuration, item.id,
@@ -6193,24 +6277,6 @@ Status DatabaseValidator::run() {
     }
   }
 
-  auto resolvedSetIsConcreteSingleton =
-      [&](const ResolvedFunctionalValueSet &set) {
-        if (set.atomCount != 1)
-          return false;
-        const auto &atom = db.resolvedFunctionalValueAtoms[set.firstAtom];
-        if (set.kind == FunctionalValueSetKind::Real)
-          return !(atom.flags & (FunctionalValueAtomLowerUnbounded |
-                                 FunctionalValueAtomUpperUnbounded)) &&
-                 decodeReal(atom.realLowBits) == decodeReal(atom.realHighBits);
-        for (uint32_t limbIndex = 0; limbIndex != atom.limbCount; ++limbIndex) {
-          const auto &limb =
-              db.resolvedFunctionalValueLimbs[atom.firstLimb + limbIndex];
-          if (limb.lowAval != limb.highAval || limb.lowBval != limb.highBval ||
-              limb.wildcardMask)
-            return false;
-        }
-        return true;
-      };
   auto resolvedSetIsUnsizedArrayItem =
       [&](const ResolvedFunctionalValueSet &set) {
         if (set.kind != FunctionalValueSetKind::Real)
