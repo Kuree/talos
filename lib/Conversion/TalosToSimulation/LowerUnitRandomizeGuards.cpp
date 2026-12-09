@@ -1,0 +1,1745 @@
+//===- LowerUnitRandomizeGuards.cpp - randomize() fallback guards ---------===//
+//
+// The fallback program of one randomize() call: the guard prefixes of its
+// constraints, the priority inputs they read, and the safe evaluation of
+// constraint expressions (value, validity, random inputs and errors).
+//
+//===----------------------------------------------------------------------===//
+
+#include "RandomizeLowering.h"
+
+#include "LowerUnit.h"
+#include "PrepareRandomFunctions.h"
+#include "RandomArithmetic.h"
+
+#include "talos/Runtime/Runtime.h"
+
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/IR/Matchers.h"
+
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/ScopeExit.h"
+
+#include <functional>
+#include <optional>
+
+using namespace mlir;
+
+namespace talos::simlowering {
+FailureOr<RandomizeLowering::SafeConstraintValue>
+RandomizeLowering::safeConstraintValue(Operation *expression) {
+  // Every recursive evaluation appends straight-line values and guarded
+  // reads followed by their merge blocks. Shared plane values therefore
+  // dominate later uses in this evaluation. Start a fresh bank for the next
+  // root: candidate bindings and enclosing control flow may have changed.
+  if (safeEvaluationDepth++ == 0) {
+    safeArithmeticValues.clear();
+    safeRawArithmeticValues.clear();
+  }
+  auto finishEvaluation = llvm::scope_exit([&] { --safeEvaluationDepth; });
+  bool graphNode = arithmetic->isNode(expression);
+  auto &graphValues =
+      preserveArithmeticSource ? safeRawArithmeticValues : safeArithmeticValues;
+  if (graphNode)
+    if (auto found = graphValues.find(expression); found != graphValues.end())
+      return found->second;
+  bool candidate = dependsOnCandidate(expression);
+  // Plane construction retains immutable source expressions. Reuse their
+  // pre-solve captures by structural identity, including beneath a case or
+  // wildcard comparison that needs the original X/Z symbols. Keep those
+  // raw captures separate from normalized arithmetic values.
+  Operation *stateKey = candidate ? nullptr : arithmetic->canonical(expression);
+  auto &stateValues =
+      preserveArithmeticSource ? safeRawStateValues : safeStateValues;
+  if (stateKey)
+    if (auto found = stateValues.find(stateKey); found != stateValues.end())
+      return found->second;
+  FailureOr<Type> resultType = getNormalizedSemanticType(expression);
+  if (failed(resultType))
+    return failure();
+  if (!candidate && isa<sim::DynamicArrayType, sim::QueueType>(*resultType)) {
+    auto value = unit.lowerExpression(expression);
+    if (failed(value))
+      return failure();
+    Value valid = guardConstant(true);
+    Value empty = constantAssignment64(0);
+    return SafeConstraintValue{*value, valid, guardConstant(false),
+                               empty,  empty, valid};
+  }
+  if (nativeRemaining &&
+      sim::has<sim::metadata::RandomNativeFunction>(expression) &&
+      !evaluatingNativeCalls.contains(expression)) {
+    // Materialize the shared prefix before entering this call's private
+    // argument-ready branch. It then dominates sibling calls and stages.
+    if (failed(nativeGuardValue(expression)))
+      return failure();
+    // Argument addresses and data are evaluated only after their random
+    // inputs have been accepted. In particular, an old out-of-range index
+    // must not reject an argument stage that has not chosen that index yet.
+    auto argumentMask = liveArgumentInputs(expression);
+    if (failed(argumentMask))
+      return failure();
+    Value inputs = *argumentMask;
+    Value arguments = *argumentMask;
+    APInt constantArguments;
+    bool dynamicInputs =
+        !matchPattern(arguments, m_ConstantInt(&constantArguments)) ||
+        constantArguments.zextOrTrunc(assignmentWidth) !=
+            sourceFunctionArguments(expression);
+    Value unresolved =
+        arith::AndIOp::create(builder, location, nativeRemaining, arguments);
+    Value ready =
+        arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                              unresolved, constantAssignment64(0));
+    Block *evaluate = unit.addBlock();
+    Block *defer = unit.addBlock();
+    Block *merge = unit.addBlock();
+    Type mergeTypes[] = {*resultType, builder.getI1Type(), builder.getI1Type()};
+    for (Type type : mergeTypes)
+      merge->addArgument(type, location);
+    cf::CondBranchOp::create(builder, location, ready, evaluate, ValueRange{},
+                             defer, ValueRange{});
+    unit.setCurrent(defer);
+    Value dummy = createDefaultValue(builder, location, *resultType);
+    Value valid = guardConstant(true);
+    cf::BranchOp::create(builder, location, merge,
+                         ValueRange{dummy, valid, valid});
+    unit.setCurrent(evaluate);
+    FailureOr<SafeConstraintValue> evaluated = failure();
+    {
+      // Branch-local reads cannot escape through a shared expression bank.
+      // Only the merged function value below dominates subsequent captures.
+      auto savedState = std::move(safeStateValues);
+      auto savedRawState = std::move(safeRawStateValues);
+      auto savedArithmetic = std::move(safeArithmeticValues);
+      auto savedRawArithmetic = std::move(safeRawArithmeticValues);
+      auto savedInputMasks = std::move(argumentInputMasks);
+      size_t savedGuardPrefixes = emittedNativeGuardPrefixes.size();
+      evaluatingNativeCalls.insert(expression);
+      auto restore = llvm::scope_exit([&] {
+        safeStateValues = std::move(savedState);
+        safeRawStateValues = std::move(savedRawState);
+        safeArithmeticValues = std::move(savedArithmetic);
+        safeRawArithmeticValues = std::move(savedRawArithmetic);
+        argumentInputMasks = std::move(savedInputMasks);
+        // Existing prefixes dominate this branch. Prefixes first emitted
+        // inside it must not escape to a sibling call or a later root.
+        while (emittedNativeGuardPrefixes.size() > savedGuardPrefixes)
+          nativeGuardValues.erase(emittedNativeGuardPrefixes.pop_back_val());
+        evaluatingNativeCalls.erase(expression);
+      });
+      evaluated = safeConstraintValue(expression);
+    }
+    if (failed(evaluated))
+      return failure();
+    cf::BranchOp::create(
+        builder, location, merge,
+        ValueRange{evaluated->value, evaluated->valid, evaluated->errors});
+    unit.setCurrent(merge);
+    // Source function arguments establish ordering even if the body ignores
+    // their values. Preserve that inventory while the call is deferred;
+    // once ready, its result is a state value with ordinary symbols.
+    Value known = matchPattern(evaluated->valid, m_One())
+                      ? guardConstant(true)
+                      : merge->getArgument(1);
+    Value errors = matchPattern(evaluated->errors, m_One())
+                       ? guardConstant(true)
+                       : merge->getArgument(2);
+    SafeConstraintValue safe{merge->getArgument(0),
+                             known,
+                             guardNot(ready),
+                             inputs,
+                             arguments,
+                             errors,
+                             dynamicInputs};
+    if (stateKey && freezeSafeStateValues) {
+      safeStateValues[stateKey] = safe;
+      safeRawStateValues[stateKey] = safe;
+    }
+    return safe;
+  }
+  SmallVector<Operation *> operands = arithmetic->operands(expression);
+  // An array method's with clause reads its iterator, which only lowering the
+  // whole call binds, so state it captures is one value.
+  if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
+      call && call.getHasIteratorExpression()) {
+    if (candidate) {
+      emitError(getSemanticLocation(expression))
+          << "array reduction over a container this randomize call does not "
+             "write cannot read a random variable in its with clause yet";
+      return failure();
+    }
+    operands.clear();
+  }
+  if (auto plane = sim::get<sim::metadata::RandomArithmeticPlane>(expression)) {
+    if (operands.size() != 1 || plane.getInt() < 0 ||
+        plane.getInt() >
+            static_cast<int32_t>(RandomArithmeticPlane::FrozenHighImpedance))
+      return failure();
+    auto kind = static_cast<RandomArithmeticPlane>(plane.getInt());
+    bool frozen = kind == RandomArithmeticPlane::FrozenUnknown ||
+                  kind == RandomArithmeticPlane::FrozenHighImpedance;
+    bool saved = preserveArithmeticSource;
+    preserveArithmeticSource = true;
+    auto input = safeConstraintValue(operands.front());
+    preserveArithmeticSource = saved;
+    if (failed(input))
+      return failure();
+    Type bitsType = sim::getPackedScalarType(*resultType);
+    Value source = input->value;
+    unsigned precision = cast<IntegerType>(bitsType).getWidth();
+    unsigned offset = 0;
+    if (frozen) {
+      APInt sourceMask = priorityInputs(operands.front());
+      offset = sourceMask.countTrailingZeros();
+      if (offset >= assignmentWidth || precision > assignmentWidth - offset ||
+          sourceMask !=
+              APInt::getBitsSet(assignmentWidth, offset, offset + precision)) {
+        emitError(getSemanticLocation(expression))
+            << "frozen unknown-plane property binding is not a fixed bit "
+               "range";
+        return failure();
+      }
+      auto propertyEnd = llvm::upper_bound(propertyOffsets, offset);
+      if (propertyEnd == propertyOffsets.begin())
+        return failure();
+      unsigned property =
+          std::distance(propertyOffsets.begin(), propertyEnd) - 1;
+      unsigned localOffset = offset - propertyOffsets[property];
+      if (localOffset >= planned[property].width ||
+          precision > planned[property].width - localOffset)
+        return failure();
+      // Candidate checkers temporarily replace ordinary variable reads with
+      // proposed bits. Frozen unknown symbols must always come from the
+      // pre-solve snapshot, including inside those checkers.
+      source = planned[property].originalScalar;
+      if (!source)
+        return failure();
+      if (auto logic = dyn_cast<sim::LogicType>(source.getType());
+          logic && (localOffset || logic.getWidth() != precision))
+        source = sim::SimLogicExtractOp::create(
+            builder, location,
+            sim::LogicType::get(builder.getContext(), precision), source,
+            builder.getI64IntegerAttr(localOffset));
+    }
+    auto scalar = toRandomScalar(source, location);
+    if (failed(scalar))
+      return failure();
+    Value value;
+    if (auto logic = dyn_cast<sim::LogicType>(scalar->getType())) {
+      Value bits =
+          sim::SimLogicToBitsOp::create(builder, location, bitsType, *scalar);
+      if (kind == RandomArithmeticPlane::Value)
+        value = bits;
+      else if (kind == RandomArithmeticPlane::HighImpedance ||
+               kind == RandomArithmeticPlane::FrozenHighImpedance) {
+        auto all =
+            builder.getIntegerAttr(bitsType, APInt::getAllOnes(precision));
+        Value highImpedance =
+            sim::SimLogicConstantOp::create(builder, location, logic, all, all);
+        Value difference = sim::SimLogicCaseDifferenceMaskOp::create(
+            builder, location, bitsType, *scalar, highImpedance);
+        value = arith::XOrIOp::create(
+            builder, location, difference,
+            arith::ConstantOp::create(builder, location, bitsType, all));
+      } else {
+        Value known =
+            sim::SimLogicFromBitsOp::create(builder, location, logic, bits);
+        value = sim::SimLogicCaseDifferenceMaskOp::create(
+            builder, location, bitsType, *scalar, known);
+      }
+    } else {
+      auto converted = unit.convert(*scalar, bitsType, false, location);
+      if (failed(converted))
+        return failure();
+      value =
+          kind == RandomArithmeticPlane::Value
+              ? *converted
+              : arith::ConstantOp::create(builder, location, bitsType,
+                                          builder.getIntegerAttr(bitsType, 0))
+                    .getResult();
+    }
+    Value random = input->random;
+    if (frozen) {
+      Value active = activeGuardBits;
+      if (offset)
+        active = arith::ShRUIOp::create(builder, location, active,
+                                        constantAssignment64(offset));
+      auto selected = unit.convert(active, bitsType, false, location);
+      if (failed(selected))
+        return failure();
+      Value inactive = arith::XOrIOp::create(
+          builder, location, *selected,
+          arith::ConstantOp::create(
+              builder, location, bitsType,
+              builder.getIntegerAttr(bitsType, APInt::getAllOnes(precision))));
+      value = arith::AndIOp::create(builder, location, value, inactive);
+      random = guardConstant(false);
+    }
+    SafeConstraintValue safe{value,
+                             input->errors,
+                             random,
+                             input->inputs,
+                             input->arguments,
+                             input->errors,
+                             input->dynamicInputs};
+    if (stateKey && freezeSafeStateValues)
+      stateValues[stateKey] = safe;
+    if (graphNode)
+      graphValues[expression] = safe;
+    return safe;
+  }
+  SmallVector<Operation *> inputs;
+  for (Operation *operand : operands) {
+    if (isa<semantic::SVNullLiteralOp>(operand)) {
+      // Handle comparisons materialize null in the type of the other
+      // operand. It has no independent runtime type or evaluation error.
+      continue;
+    } else if (isa<semantic::SVValueRangeExpressionOp>(operand)) {
+      auto endpoints = getChildren(operand);
+      for (Operation *endpoint : endpoints)
+        if (!isUnboundedEndpoint(endpoint))
+          inputs.push_back(endpoint);
+    } else {
+      inputs.push_back(operand);
+    }
+  }
+  SmallVector<SafeConstraintValue> values;
+  Value valid = guardConstant(true);
+  Value errors = guardConstant(true);
+  auto caseComparison = dyn_cast<semantic::SVBinaryExpressionOp>(expression);
+  bool consumesSymbols =
+      sim::has<sim::metadata::RandomNativeFunction>(expression) ||
+      isa<semantic::SVInsideExpressionOp>(expression) ||
+      (caseComparison && (caseComparison.getOperatorKind() ==
+                              semantic::SVBinaryOperator::CaseEquality ||
+                          caseComparison.getOperatorKind() ==
+                              semantic::SVBinaryOperator::CaseInequality ||
+                          caseComparison.getOperatorKind() ==
+                              semantic::SVBinaryOperator::WildcardEquality ||
+                          caseComparison.getOperatorKind() ==
+                              semantic::SVBinaryOperator::WildcardInequality));
+  {
+    bool saved = preserveArithmeticSource;
+    auto restore = llvm::scope_exit([&] { preserveArithmeticSource = saved; });
+    preserveArithmeticSource |= consumesSymbols;
+    bool realConditional =
+        isa<semantic::SVConditionalExpressionOp>(expression) &&
+        getRandomRealElementType(*resultType);
+    for (auto [index, input] : llvm::enumerate(inputs)) {
+      // X/Z in an address is a structural evaluation error, even if a
+      // surrounding two-state cast consumes unknown data bits. Bounds
+      // checks need the original index symbols, rather than canonical
+      // arithmetic value bits that replace those symbols with zero.
+      preserveArithmeticSource =
+          saved || consumesSymbols ||
+          // IEEE data conditionals consume an ambiguous selector by
+          // merging their arms; retain X/Z instead of its zero value plane.
+          (index == 0 && realConditional) ||
+          (index != 0 && isa<semantic::SVElementSelectExpressionOp,
+                             semantic::SVRangeSelectExpressionOp>(expression));
+      FailureOr<SafeConstraintValue> value = safeConstraintValue(input);
+      if (failed(value))
+        return failure();
+      values.push_back(*value);
+      valid = guardAnd(valid, value->valid);
+      errors = guardAnd(errors, value->errors);
+    }
+  }
+  if (consumesSymbols)
+    valid = errors;
+  // Unknown actual data can be ignored or consumed by the function body.
+  // Structural argument errors still prevent the call, and the returned
+  // four-state value is checked for knownness below like any state value.
+  if (sim::has<sim::metadata::RandomNativeFunction>(expression))
+    valid = errors;
+  if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
+      call && call.getIsSystemCall() && call.getCalleeName() == "$countbits" &&
+      !values.empty()) {
+    // X/Z controls are legal constant symbol selectors, rather than
+    // unknown data values. Their structural evaluation must still succeed.
+    valid = guardAnd(values.front().valid, errors);
+  }
+  bool boundPath = sim::has<sim::metadata::RandomVariable>(expression) ||
+                   sim::has<sim::metadata::RandomVariableBitOffset>(expression);
+  APInt inputMask = graphNode && !boundPath ? APInt::getZero(assignmentWidth)
+                                            : priorityInputs(expression);
+  Value guardInputs = constantAssignment(inputMask);
+  Value guardArguments =
+      graphNode ? constantAssignment64(0)
+                : constantAssignment(sourceFunctionArguments(expression));
+  bool dynamicInputs = false;
+  if (graphNode && !boundPath) {
+    for (const SafeConstraintValue &value : values) {
+      guardInputs = unionGuardInputs(guardInputs, value.inputs);
+      guardArguments = unionGuardInputs(guardArguments, value.arguments);
+      dynamicInputs |= value.dynamicInputs;
+    }
+  } else if (llvm::any_of(
+                 values,
+                 [](const auto &value) { return value.dynamicInputs; }) &&
+             !sim::has<sim::metadata::RandomVariable>(expression) &&
+             !sim::has<sim::metadata::RandomVariableBitOffset>(expression)) {
+    dynamicInputs = true;
+    APInt remainingInputs = inputMask;
+    APInt remainingArguments = sourceFunctionArguments(expression);
+    Value selectedInputs = constantAssignment64(0);
+    Value selectedArguments = constantAssignment64(0);
+    for (auto [input, value] : llvm::zip_equal(inputs, values)) {
+      // Rebuild every child contribution: an unselected element may overlap
+      // a different, independently referenced sibling's static bit range.
+      remainingInputs &= ~priorityInputs(input);
+      remainingArguments &= ~sourceFunctionArguments(input);
+      selectedInputs = unionGuardInputs(selectedInputs, value.inputs);
+      selectedArguments = unionGuardInputs(selectedArguments, value.arguments);
+    }
+    guardInputs =
+        unionGuardInputs(constantAssignment(remainingInputs), selectedInputs);
+    guardArguments = unionGuardInputs(constantAssignment(remainingArguments),
+                                      selectedArguments);
+  }
+  if (auto count = sim::get<sim::metadata::RandomEvaluationInputs>(expression);
+      count && sim::has<sim::metadata::RandomGuardInputs>(expression)) {
+    if (count.getValue().isNegative() ||
+        count.getValue().getActiveBits() > 64 ||
+        count.getValue().getZExtValue() + 1 != inputs.size())
+      return failure();
+    guardInputs = constantAssignment64(0);
+    for (Operation *actual :
+         ArrayRef(inputs).take_front(count.getValue().getZExtValue())) {
+      auto mask = liveArgumentInputs(actual);
+      if (failed(mask))
+        return failure();
+      guardInputs = unionGuardInputs(guardInputs, *mask);
+    }
+    guardArguments = guardInputs;
+    APInt sourceMask;
+    dynamicInputs |= !matchPattern(guardInputs, m_ConstantInt(&sourceMask)) ||
+                     sourceMask.zextOrTrunc(assignmentWidth) !=
+                         sourceFunctionArguments(expression);
+  }
+  Value random =
+      matchPattern(guardInputs, m_Zero())
+          ? guardConstant(false)
+          : arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
+                                  arith::AndIOp::create(builder, location,
+                                                        nativeRemaining
+                                                            ? nativeRemaining
+                                                            : activeGuardBits,
+                                                        guardInputs),
+                                  constantAssignment64(0))
+                .getResult();
+
+  // A state-selected conditional evaluates only its selected arm. Retain
+  // both arms while the condition is RANDOM, just as for an if constraint,
+  // and drop inactive arm dependencies from implicit function ordering.
+  if (auto conditional =
+          dyn_cast<semantic::SVConditionalExpressionOp>(expression);
+      conditional && conditional.getConditionCount() == 1 &&
+      conditional.getConditionPatternFlags().size() == 1 &&
+      conditional.getConditionPatternFlags().front() == 0 && !values.empty()) {
+    if (values.size() != 3)
+      return failure();
+    if (sim::has<sim::metadata::RandomFunctionConditional>(expression) &&
+        !matchPattern(values[0].random, m_Zero()) &&
+        (!matchPattern(values[1].errors, m_One()) ||
+         !matchPattern(values[2].errors, m_One()))) {
+      emitError(getSemanticLocation(expression))
+          << "candidate-conditioned constraint function evaluation errors "
+             "require staged function execution";
+      return failure();
+    }
+    FailureOr<Value> trueGuard = stateGuard(values[0], true);
+    FailureOr<Value> falseGuard = stateGuard(values[0], false);
+    if (failed(trueGuard) || failed(falseGuard))
+      return failure();
+    Value yesEnabled = guardNot(*falseGuard);
+    Value noEnabled = guardNot(*trueGuard);
+    bool realData = static_cast<bool>(getRandomRealElementType(*resultType));
+    valid = guardAnd(realData ? values[0].errors : values[0].valid,
+                     guardAnd(guardOr(*falseGuard, values[1].valid),
+                              guardOr(*trueGuard, values[2].valid)));
+    errors = guardAnd(values[0].errors,
+                      guardAnd(guardOr(*falseGuard, values[1].errors),
+                               guardOr(*trueGuard, values[2].errors)));
+    random = guardAnd(valid,
+                      guardOr(values[0].random,
+                              guardOr(guardAnd(yesEnabled, values[1].random),
+                                      guardAnd(noEnabled, values[2].random))));
+    guardInputs = unionGuardInputs(
+        values[0].inputs,
+        unionGuardInputs(selectGuardInputs(yesEnabled, values[1].inputs),
+                         selectGuardInputs(noEnabled, values[2].inputs)));
+    guardArguments = unionGuardInputs(
+        values[0].arguments,
+        unionGuardInputs(selectGuardInputs(yesEnabled, values[1].arguments),
+                         selectGuardInputs(noEnabled, values[2].arguments)));
+    dynamicInputs = true;
+  }
+
+  Value result;
+  auto binary = dyn_cast<semantic::SVBinaryExpressionOp>(expression);
+  auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(expression);
+  if (sim::has<sim::metadata::RandomEvaluationInputs>(expression)) {
+    auto count = sim::get<sim::metadata::RandomEvaluationInputs>(expression);
+    if (count.getValue().isNegative() ||
+        count.getValue().getActiveBits() > 64 ||
+        count.getValue().getZExtValue() + 1 != values.size())
+      return failure();
+    FailureOr<Value> converted =
+        unit.convert(values.back().value, *resultType,
+                     UnitLowering::isSignedNode(inputs.back()), location);
+    if (failed(converted))
+      return failure();
+    result = *converted;
+    // Expanded function evaluation retains errors in every executed input.
+    // An unused four-state value does not taint a known function result.
+    valid = guardAnd(errors, values.back().valid);
+  } else if (sim::has<sim::metadata::RandomRealFinite>(expression)) {
+    if (values.size() != 1 || !isa<FloatType>(values.front().value.getType()))
+      return failure();
+    unsigned precision =
+        cast<FloatType>(values.front().value.getType()).getWidth();
+    unsigned fraction = precision == 32 ? 23 : 52;
+    uint64_t exponentMask = precision == 32 ? 255 : 2047;
+    Type integer = builder.getIntegerType(precision);
+    auto constant = [&](uint64_t value) {
+      return arith::ConstantOp::create(builder, location, integer,
+                                       builder.getIntegerAttr(integer, value));
+    };
+    Value payload = arith::BitcastOp::create(builder, location, integer,
+                                             values.front().value);
+    Value exponent = arith::AndIOp::create(
+        builder, location,
+        arith::ShRUIOp::create(builder, location, payload, constant(fraction)),
+        constant(exponentMask));
+    result = arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
+                                   exponent, constant(exponentMask));
+    valid = errors;
+  } else if (binary && (binary.getOperatorKind() ==
+                            semantic::SVBinaryOperator::LogicalAnd ||
+                        binary.getOperatorKind() ==
+                            semantic::SVBinaryOperator::LogicalOr)) {
+    if (values.size() != 2)
+      return failure();
+    bool conjunction =
+        binary.getOperatorKind() == semantic::SVBinaryOperator::LogicalAnd;
+    FailureOr<Value> lhsAbsorbs = stateGuard(values[0], !conjunction);
+    FailureOr<Value> rhsAbsorbs = stateGuard(values[1], !conjunction);
+    FailureOr<Value> lhs = unit.truthValue(values[0].value, location);
+    FailureOr<Value> rhs = unit.truthValue(values[1].value, location);
+    if (failed(lhsAbsorbs) || failed(rhsAbsorbs) || failed(lhs) || failed(rhs))
+      return failure();
+    Value absorbs = guardOr(*lhsAbsorbs, *rhsAbsorbs);
+    valid = guardOr(absorbs, valid);
+    errors = guardOr(absorbs, errors);
+    random =
+        guardAnd(guardNot(absorbs),
+                 guardAnd(valid, guardOr(values[0].random, values[1].random)));
+    guardInputs =
+        selectGuardInputs(guardNot(absorbs),
+                          unionGuardInputs(values[0].inputs, values[1].inputs));
+    guardArguments = selectGuardInputs(
+        guardNot(absorbs),
+        unionGuardInputs(values[0].arguments, values[1].arguments));
+    Value predicate = conjunction ? guardAnd(*lhs, *rhs) : guardOr(*lhs, *rhs);
+    if (isa<sim::LogicType>(*resultType)) {
+      FailureOr<Value> left =
+          unit.conditionalPredicate(values[0].value, location);
+      FailureOr<Value> right =
+          unit.conditionalPredicate(values[1].value, location);
+      if (failed(left) || failed(right))
+        return failure();
+      predicate = sim::SimLogicLogicalOp::create(
+          builder, location, sim::LogicType::get(function.getContext(), 1),
+          conjunction ? sim::LogicalKind::And : sim::LogicalKind::Or, *left,
+          *right);
+    }
+    FailureOr<Value> converted =
+        unit.convert(predicate, *resultType, false, location);
+    if (failed(converted))
+      return failure();
+    result = *converted;
+  } else if (unary &&
+             unary.getOperatorKind() == semantic::SVUnaryOperator::LogicalNot) {
+    if (values.size() != 1)
+      return failure();
+    FailureOr<Value> predicate = unit.truthValue(values[0].value, location);
+    if (failed(predicate))
+      return failure();
+    random = values[0].random;
+    guardInputs = values[0].inputs;
+    guardArguments = values[0].arguments;
+    Value negated = guardNot(*predicate);
+    if (isa<sim::LogicType>(*resultType)) {
+      FailureOr<Value> logical =
+          unit.conditionalPredicate(values[0].value, location);
+      if (failed(logical))
+        return failure();
+      negated = sim::SimLogicUnaryOp::create(
+          builder, location, sim::LogicType::get(function.getContext(), 1),
+          sim::UnaryKind::LogicalNot, *logical);
+    }
+    FailureOr<Value> converted =
+        unit.convert(negated, *resultType, false, location);
+    if (failed(converted))
+      return failure();
+    result = *converted;
+  } else {
+    // Capture each address operand once. Runtime reads of a null member or
+    // an invalid element occur only on the valid edge; the other edge carries
+    // a typed dummy and ERROR, allowing the guard algebra to sift it safely.
+    Value readEnabled;
+    auto requireSafeRead = [&](Value condition) {
+      valid = guardAnd(valid, condition);
+      errors = guardAnd(errors, condition);
+    };
+    if (sim::has<sim::metadata::RandomEvaluationError>(expression)) {
+      valid = guardConstant(false);
+      errors = guardConstant(false);
+    }
+    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
+        call && call.getHasThisClass() && !values.empty() &&
+        sim::has<sim::metadata::RandomNativeFunction>(call) &&
+        isa<sim::ClassHandleType>(values.front().value.getType()) &&
+        !nonNullReceivers.contains(values.front().value)) {
+      Value missingReceiver = sim::SimManagedIsNullOp::create(
+          builder, location, builder.getI1Type(), values.front().value);
+      requireSafeRead(guardNot(missingReceiver));
+    }
+    if (isa<semantic::SVMemberAccessExpressionOp>(expression) &&
+        !values.empty() && sim::has<sim::metadata::ClassField>(expression) &&
+        isa<sim::ClassHandleType>(values.front().value.getType()) &&
+        !nonNullReceivers.contains(values.front().value)) {
+      Value isNull = sim::SimManagedIsNullOp::create(
+          builder, location, builder.getI1Type(), values.front().value);
+      requireSafeRead(guardNot(isNull));
+    }
+    if (isa<semantic::SVMemberAccessExpressionOp>(expression) &&
+        !values.empty() && !dependsOnCandidate(inputs.front())) {
+      Type aggregate = values.front().value.getType();
+      bool tagged = (isa<sim::PackedUnionType>(aggregate) &&
+                     cast<sim::PackedUnionType>(aggregate).getIsTagged()) ||
+                    (isa<sim::UnpackedUnionType>(aggregate) &&
+                     cast<sim::UnpackedUnionType>(aggregate).getIsTagged());
+      if (tagged) {
+        auto ordinal = expression->getAttrOfType<IntegerAttr>("field_ordinal");
+        if (!ordinal || ordinal.getValue().getActiveBits() > 32)
+          return failure();
+        // An opaque function's deferred dummy has no meaningful tag until
+        // its arguments become state. Keep the consumer RANDOM meanwhile,
+        // including when it is an enclosing constraint guard.
+        Value active = sim::SimUnionIsActiveOp::create(
+            builder, location, builder.getI1Type(), values.front().value,
+            ordinal.getValue().getZExtValue());
+        readEnabled = guardNot(values.front().random);
+        requireSafeRead(guardOr(values.front().random, active));
+      }
+    }
+    if (isa<semantic::SVElementSelectExpressionOp>(expression) &&
+        values.size() == 2) {
+      Type baseType = values[0].value.getType();
+      Value left, right;
+      if (auto array = dyn_cast<sim::UnpackedArrayType>(baseType)) {
+        left = constant64(array.getLeft());
+        right = constant64(array.getRight());
+      } else if (auto array = dyn_cast<sim::PackedArrayType>(baseType)) {
+        left = constant64(array.getLeft());
+        right = constant64(array.getRight());
+      } else if (isa<sim::DynamicArrayType, sim::QueueType>(baseType)) {
+        left = constant64(0);
+        Value size = sim::SimContainerSizeOp::create(builder, location, i64,
+                                                     values[0].value);
+        right = arith::SubIOp::create(builder, location, size, constant64(1));
+      } else if (auto width = sim::getPackedWidth(baseType)) {
+        auto source = inputs[0]->getAttrOfType<TypeAttr>("semantic_type");
+        auto layout = source ? getSemanticSelectionLayout(source.getValue())
+                             : std::nullopt;
+        left = constant64(layout ? layout->left : *width - 1);
+        right = constant64(layout ? layout->right : 0);
+      }
+      auto sourceType =
+          inputs[1] ? inputs[1]->getAttrOfType<TypeAttr>("semantic_type")
+                    : TypeAttr{};
+      bool signedIndex =
+          sourceType && isSignedSemanticType(sourceType.getValue());
+      APInt constantIndex, leftBound, rightBound;
+      if (left && right && matchPattern(left, m_ConstantInt(&leftBound)) &&
+          matchPattern(right, m_ConstantInt(&rightBound)) &&
+          matchPattern(values[1].value, m_ConstantInt(&constantIndex))) {
+        // A known constant address against static bounds is decided here,
+        // so the guard algebra sees an error-free read as such (11.5.1).
+        int64_t low =
+            std::min(leftBound.getSExtValue(), rightBound.getSExtValue());
+        int64_t high =
+            std::max(leftBound.getSExtValue(), rightBound.getSExtValue());
+        std::optional<int64_t> address =
+            signedIndex ? (constantIndex.getSignificantBits() <= 64
+                               ? std::optional(constantIndex.getSExtValue())
+                               : std::nullopt)
+                        : (constantIndex.getActiveBits() <= 63
+                               ? std::optional(static_cast<int64_t>(
+                                     constantIndex.getZExtValue()))
+                               : std::nullopt);
+        requireSafeRead(
+            guardConstant(address && *address >= low && *address <= high));
+      } else if (left && right) {
+        FailureOr<Value> index =
+            unit.toArrayIndex(values[1].value, signedIndex, location);
+        if (failed(index))
+          return failure();
+        Value known = guardConstant(true);
+        if (auto logic = dyn_cast<sim::LogicType>((*index).getType())) {
+          Value bits = sim::SimLogicToBitsOp::create(
+              builder, location, builder.getIntegerType(logic.getWidth()),
+              *index);
+          Value restored =
+              sim::SimLogicFromBitsOp::create(builder, location, logic, bits);
+          known = sim::SimLogicCompareOp::create(
+              builder, location, builder.getI1Type(), sim::CompareKind::CaseEq,
+              *index, restored);
+          index = bits;
+        }
+        FailureOr<Value> lower =
+            unit.convert(left, (*index).getType(), true, location);
+        FailureOr<Value> upper =
+            unit.convert(right, (*index).getType(), true, location);
+        if (failed(lower) || failed(upper))
+          return failure();
+        Value ascending = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::sle, *lower, *upper);
+        Value min = arith::SelectOp::create(builder, location, ascending,
+                                            *lower, *upper);
+        Value max = arith::SelectOp::create(builder, location, ascending,
+                                            *upper, *lower);
+        Value inRange = guardAnd(
+            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::sge,
+                                  *index, min),
+            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::sle,
+                                  *index, max));
+        if (isa<sim::DynamicArrayType, sim::QueueType>(baseType))
+          inRange =
+              guardAnd(inRange, arith::CmpIOp::create(builder, location,
+                                                      arith::CmpIPredicate::sge,
+                                                      right, constant64(0)));
+        requireSafeRead(guardAnd(known, inRange));
+      }
+    }
+    if (isa<semantic::SVRangeSelectExpressionOp>(expression) &&
+        values.size() == 3 &&
+        !sim::has<sim::metadata::RandomEvaluationError>(expression)) {
+      auto requireFixedIndex = [&](unsigned operand, int64_t first,
+                                   int64_t last) -> LogicalResult {
+        auto index = unit.toArrayIndex(
+            values[operand].value, UnitLowering::isSignedNode(inputs[operand]),
+            location);
+        if (failed(index))
+          return failure();
+        Value known = guardConstant(true);
+        if (auto logic = dyn_cast<sim::LogicType>((*index).getType())) {
+          Value bits = sim::SimLogicToBitsOp::create(
+              builder, location, builder.getIntegerType(logic.getWidth()),
+              *index);
+          Value restored =
+              sim::SimLogicFromBitsOp::create(builder, location, logic, bits);
+          known = sim::SimLogicCompareOp::create(
+              builder, location, builder.getI1Type(), sim::CompareKind::CaseEq,
+              *index, restored);
+          index = bits;
+        }
+        auto boundary = [&](int64_t value) -> Value {
+          auto type = cast<IntegerType>((*index).getType());
+          return arith::ConstantOp::create(
+              builder, location, type,
+              builder.getIntegerAttr(
+                  type,
+                  APInt(type.getWidth(), static_cast<uint64_t>(value), true)));
+        };
+        Value inRange = guardAnd(
+            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::sge,
+                                  *index, boundary(first)),
+            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::sle,
+                                  *index, boundary(last)));
+        requireSafeRead(guardAnd(known, inRange));
+        return success();
+      };
+      if (auto window = getRandomSelectionWindow(expression)) {
+        // Array defaults and two-state conversions may consume unknown
+        // data. The original address remains a structural error, including
+        // unpacked IEEE slices and ranges wider than their source.
+        if (failed(requireFixedIndex(1, window->first, window->last)))
+          return failure();
+      } else if (isa<sim::UnpackedArrayType>(values[0].value.getType())) {
+        auto layout = getRandomSelectionLayout(inputs[0]);
+        if (!layout ||
+            failed(requireFixedIndex(1, std::min(layout->left, layout->right),
+                                     std::max(layout->left, layout->right))) ||
+            failed(requireFixedIndex(2, std::min(layout->left, layout->right),
+                                     std::max(layout->left, layout->right))))
+          return failure();
+      } else {
+        auto sourceWidth = sim::getPackedWidth(values[0].value.getType());
+        auto selectedWidth = sim::getPackedWidth(*resultType);
+        if (sourceWidth && selectedWidth) {
+          if (*selectedWidth > *sourceWidth) {
+            requireSafeRead(guardConstant(false));
+          } else {
+            // The ordinary selection lowering already normalizes declared
+            // coordinates, directions, element widths and indexed bases in
+            // a widened arithmetic type. Reuse that exact address for bounds
+            // validation, retaining X/Z from the original index operands.
+            SmallVector<std::pair<Operation *, Value>> previous;
+            for (unsigned index = 1; index < inputs.size(); ++index) {
+              previous.push_back(
+                  {inputs[index], expressionCaptures.lookup(inputs[index])});
+              expressionCaptures[inputs[index]] = values[index].value;
+            }
+            auto restore = llvm::scope_exit([&] {
+              for (auto [input, value] : llvm::reverse(previous)) {
+                if (value)
+                  expressionCaptures[input] = value;
+                else
+                  expressionCaptures.erase(input);
+              }
+            });
+            auto address = unit.lowerPackedSelectionAddress(
+                expression, values[0].value.getType(), *resultType);
+            if (failed(address))
+              return failure();
+            if (!address->constant) {
+              Value low = address->dynamicLow;
+              Value known = guardConstant(true);
+              if (auto logic = dyn_cast<sim::LogicType>(low.getType())) {
+                Value bits = sim::SimLogicToBitsOp::create(
+                    builder, location, builder.getIntegerType(logic.getWidth()),
+                    low);
+                Value restored = sim::SimLogicFromBitsOp::create(
+                    builder, location, logic, bits);
+                known = sim::SimLogicCompareOp::create(
+                    builder, location, builder.getI1Type(),
+                    sim::CompareKind::CaseEq, low, restored);
+                low = bits;
+              }
+              Value inRange = guardAnd(
+                  arith::CmpIOp::create(builder, location,
+                                        arith::CmpIPredicate::sge, low,
+                                        constantLike(low, 0)),
+                  arith::CmpIOp::create(
+                      builder, location, arith::CmpIPredicate::sle, low,
+                      constantLike(low, *sourceWidth - *selectedWidth)));
+              requireSafeRead(guardAnd(known, inRange));
+            }
+          }
+        }
+      }
+    }
+    if (binary && values.size() == 2 && !isa<FloatType>(*resultType) &&
+        (binary.getOperatorKind() == semantic::SVBinaryOperator::Divide ||
+         binary.getOperatorKind() == semantic::SVBinaryOperator::Mod)) {
+      auto right =
+          unit.convert(values[1].value, *resultType,
+                       UnitLowering::isSignedNode(inputs[1]), location);
+      auto nonzero = succeeded(right) ? unit.truthValue(*right, location)
+                                      : FailureOr<Value>(failure());
+      if (failed(nonzero))
+        return failure();
+      valid = guardAnd(valid, guardOr(values[1].random, *nonzero));
+    }
+    if (binary && values.size() == 2 &&
+        binary.getOperatorKind() == semantic::SVBinaryOperator::Power &&
+        UnitLowering::isSignedNode(inputs[1])) {
+      auto base = unit.convert(values[0].value, *resultType,
+                               UnitLowering::isSignedNode(inputs[0]), location);
+      auto baseNonzero = succeeded(base) ? unit.truthValue(*base, location)
+                                         : FailureOr<Value>(failure());
+      auto exponent = unit.toPackedScalar(values[1].value, location);
+      if (failed(baseNonzero) || failed(exponent))
+        return failure();
+      auto exponentWidth = sim::getPackedWidth(exponent->getType());
+      auto signedType = builder.getIntegerType(*exponentWidth);
+      auto signedExponent =
+          unit.convert(*exponent, signedType, false, location);
+      if (failed(signedExponent))
+        return failure();
+      Value negative = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::slt, *signedExponent,
+          arith::ConstantOp::create(builder, location, signedType,
+                                    builder.getIntegerAttr(signedType, 0)));
+      valid =
+          guardAnd(valid, guardOr(guardOr(values[0].random, values[1].random),
+                                  guardOr(*baseNonzero, guardNot(negative))));
+    }
+    SmallVector<std::pair<Operation *, Value>> previous;
+    auto captureOperands = graphNode ? getChildren(expression) : inputs;
+    for (auto [input, value] : llvm::zip_equal(captureOperands, values)) {
+      previous.push_back({input, expressionCaptures.lookup(input)});
+      expressionCaptures[input] = value.value;
+    }
+    llvm::scope_exit restore([&] {
+      for (auto [input, value] : llvm::reverse(previous)) {
+        if (value)
+          expressionCaptures[input] = value;
+        else
+          expressionCaptures.erase(input);
+      }
+    });
+    auto lowerUncachedExpression = [&]() -> FailureOr<Value> {
+      SmallVector<std::pair<Operation *, Value>> references;
+      auto restore = llvm::scope_exit([&] {
+        for (auto [actual, reference] : llvm::reverse(references)) {
+          if (reference)
+            lvalueExpressionCaptures[actual] = reference;
+          else
+            lvalueExpressionCaptures.erase(actual);
+        }
+      });
+      if (sim::has<sim::metadata::RandomNativeFunction>(expression)) {
+        auto call = cast<semantic::SVCallExpressionOp>(expression);
+        auto formals = sim::get<sim::metadata::CalleeFormals>(expression);
+        auto operands = getChildren(expression);
+        if (!formals || call.getArgumentCount() > operands.size() ||
+            formals.size() != call.getArgumentCount())
+          return failure();
+        auto actuals = ArrayRef(operands).take_back(call.getArgumentCount());
+        for (auto [source, attribute] : llvm::zip_equal(actuals, formals)) {
+          auto formal = cast<sim::CalleeFormalAttr>(attribute);
+          if (formal.getDirection() != sim::FormalDirection::Ref)
+            continue;
+          // Purity validation admitted only const-ref formals. Bind them to
+          // the accepted argument value, while body-only reads still see
+          // the unchanged original object or scope storage.
+          Value value = expressionCaptures.lookup(source);
+          if (!value)
+            return failure();
+          auto converted = unit.convert(value, formal.getType(),
+                                        UnitLowering::isSignedNode(source),
+                                        location, formal.getIsSigned());
+          if (failed(converted))
+            return failure();
+          Operation *actual = unit.getCopyOutActual(source);
+          references.push_back(
+              {actual, lvalueExpressionCaptures.lookup(actual)});
+          lvalueExpressionCaptures[actual] = sim::SimRefAllocOp::create(
+              builder, location,
+              sim::RefType::get(function.getContext(), formal.getType()),
+              *converted);
+        }
+      }
+      return unit.lowerExpression(expression);
+    };
+    auto lowerEvaluatedExpression = [&]() -> FailureOr<Value> {
+      if (!hasNativeFunctionStages ||
+          !sim::has<sim::metadata::RandomNativeFunction>(expression))
+        return lowerUncachedExpression();
+      auto found = nativeResultCaches.find(expression);
+      if (found == nativeResultCaches.end()) {
+        NativeResultCache cache;
+        {
+          OpBuilder::InsertionGuard insertion(builder);
+          Block *savedCurrent = current;
+          unit.setCurrent(nativeDispatch);
+          // Reset per source occurrence and randomize request, including
+          // after a failed solve. These private automatic cells promote to
+          // loop-carried SSA; no object or RNG state is published here.
+          cache.value = sim::SimRefAllocOp::create(
+              builder, location,
+              sim::RefType::get(function.getContext(), *resultType),
+              createDefaultValue(builder, location, *resultType));
+          cache.ready = sim::SimRefAllocOp::create(
+              builder, location,
+              sim::RefType::get(function.getContext(), builder.getI1Type()),
+              guardConstant(false));
+          current = savedCurrent;
+        }
+        found = nativeResultCaches.try_emplace(expression, cache).first;
+      }
+      NativeResultCache cache = found->second;
+      Value cached = sim::SimRefLoadOp::create(builder, location, cache.ready);
+      Block *reuse = unit.addBlock();
+      Block *invoke = unit.addBlock();
+      Block *done = unit.addBlock();
+      Value result = done->addArgument(*resultType, location);
+      cf::CondBranchOp::create(builder, location, cached, reuse, ValueRange{},
+                               invoke, ValueRange{});
+      unit.setCurrent(reuse);
+      Value previous =
+          sim::SimRefLoadOp::create(builder, location, cache.value);
+      cf::BranchOp::create(builder, location, done, ValueRange{previous});
+      unit.setCurrent(invoke);
+      auto value = lowerUncachedExpression();
+      if (failed(value))
+        return failure();
+      // Only an actual invocation fills the cache. An unready argument or
+      // inactive/invalid guard must not freeze a deferred dummy value.
+      // Accepted arguments and body-only state stay fixed for later stages
+      // (18.5.11), so a pure return, including its X/Z symbols, is reusable.
+      sim::SimRefStoreOp::create(builder, location, *value, cache.value);
+      sim::SimRefStoreOp::create(builder, location, guardConstant(true),
+                                 cache.ready);
+      cf::BranchOp::create(builder, location, done, ValueRange{*value});
+      unit.setCurrent(done);
+      return result;
+    };
+    // Deferred tagged data is semantically RANDOM, but reading an inactive
+    // dummy member would still trigger the ordinary runtime access guard.
+    Value evaluate = readEnabled ? guardAnd(errors, readEnabled) : errors;
+    if (sim::has<sim::metadata::RandomNativeFunction>(expression)) {
+      auto enabled = nativeGuardValue(expression);
+      if (failed(enabled))
+        return failure();
+      evaluate = guardAnd(evaluate, *enabled);
+    }
+    if (matchPattern(evaluate, m_One())) {
+      FailureOr<Value> lowered = lowerEvaluatedExpression();
+      if (failed(lowered))
+        return failure();
+      result = *lowered;
+    } else {
+      Block *read = unit.addBlock();
+      Block *invalid = unit.addBlock();
+      Block *done = unit.addBlock();
+      result = done->addArgument(*resultType, location);
+      cf::CondBranchOp::create(builder, location, evaluate, read, ValueRange{},
+                               invalid, ValueRange{});
+      unit.setCurrent(invalid);
+      Value dummy = createDefaultValue(builder, location, *resultType);
+      cf::BranchOp::create(builder, location, done, ValueRange{dummy});
+      unit.setCurrent(read);
+      FailureOr<Value> lowered = lowerEvaluatedExpression();
+      if (failed(lowered))
+        return failure();
+      cf::BranchOp::create(builder, location, done, ValueRange{*lowered});
+      unit.setCurrent(done);
+    }
+  }
+  // IEEE conversions consume integral X/Z bits as zero. Retain structural
+  // evaluation errors, such as an invalid address, across that boundary.
+  if (values.size() == 1) {
+    auto inputType = getNormalizedSemanticType(inputs.front());
+    auto realCall = dyn_cast<semantic::SVCallExpressionOp>(expression);
+    if (succeeded(inputType) && !isa<FloatType>(*inputType) &&
+        ((isa<semantic::SVConversionExpressionOp>(expression) &&
+          isa<FloatType>(*resultType)) ||
+         (realCall && realCall.getIsSystemCall() &&
+          isRealRandomSystemFunction(realCall.getCalleeName()))))
+      valid = errors;
+  }
+  // An X/Z value is an evaluation error while forming constraints. An active
+  // random input is a relation to be solved; its current stored X bits do not
+  // participate in creation. Frozen random fields follow state semantics.
+  if (!sim::has<sim::metadata::RandomArithmeticNode>(expression))
+    if (auto logic = dyn_cast<sim::LogicType>(result.getType())) {
+      Type bitsType = builder.getIntegerType(logic.getWidth());
+      Value bits =
+          sim::SimLogicToBitsOp::create(builder, location, bitsType, result);
+      Value restored =
+          sim::SimLogicFromBitsOp::create(builder, location, logic, bits);
+      Value known = sim::SimLogicCompareOp::create(
+          builder, location, builder.getI1Type(), sim::CompareKind::CaseEq,
+          result, restored);
+      valid = guardAnd(valid, guardOr(random, known));
+    }
+  if (!preserveArithmeticSource) {
+    auto selected = arithmetic->realExpression(expression);
+    if (failed(selected))
+      return failure();
+    if (*selected) {
+      auto value = safeConstraintValue(*selected);
+      if (failed(value))
+        return failure();
+      result = value->value;
+      valid = guardAnd(valid, value->valid);
+      errors = guardAnd(errors, value->errors);
+      random = value->random;
+      guardInputs = value->inputs;
+      guardArguments = value->arguments;
+      dynamicInputs = true;
+    }
+  }
+  if (!preserveArithmeticSource &&
+      !sim::has<sim::metadata::RandomNativeFunction>(expression) &&
+      !isa<semantic::SVDistExpressionOp>(expression) &&
+      !isa<sim::UnpackedArrayType>(*resultType) &&
+      arithmetic->needed(expression)) {
+    auto planes = arithmetic->get(expression);
+    if (failed(planes))
+      return failure();
+    auto value = safeConstraintValue(planes->value);
+    if (failed(value))
+      return failure();
+    auto converted =
+        unit.convert(value->value, *resultType,
+                     UnitLowering::isSignedNode(expression), location);
+    if (failed(converted))
+      return failure();
+    result = *converted;
+    errors = guardAnd(errors, value->errors);
+    if (value->dynamicInputs) {
+      random = value->random;
+      guardInputs = value->inputs;
+      guardArguments = value->arguments;
+      dynamicInputs = true;
+    }
+    bool coercion = isa<semantic::SVConversionExpressionOp>(expression) &&
+                    isa<IntegerType>(sim::getPackedScalarType(*resultType));
+    Operation *knownExpression = arithmeticValidity(expression);
+    if (arithmeticFailure)
+      return failure();
+    if (coercion || !knownExpression)
+      valid = errors;
+    else {
+      auto known = safeConstraintValue(knownExpression);
+      auto predicate = succeeded(known)
+                           ? unit.truthValue(known->value, location)
+                           : FailureOr<Value>(failure());
+      if (failed(predicate))
+        return failure();
+      if (!candidate)
+        valid = guardAnd(errors, *predicate);
+      else if (value->dynamicInputs)
+        valid = guardAnd(errors, guardOr(random, *predicate));
+      else {
+        Value stateKnown = guardAnd(
+            known->valid, guardAnd(guardNot(known->random), *predicate));
+        valid = guardAnd(errors, guardOr(valid, stateKnown));
+      }
+    }
+  }
+  SafeConstraintValue safe{result,         valid,  random,       guardInputs,
+                           guardArguments, errors, dynamicInputs};
+  if (stateKey && freezeSafeStateValues)
+    stateValues[stateKey] = safe;
+  if (stateKey && freezeSafeStateValues &&
+      sim::has<sim::metadata::RandomNativeFunction>(expression)) {
+    // Native returns retain their ordinary symbols in either evaluation
+    // mode. Reuse one call per source occurrence and stage across value,
+    // unknown and high-impedance projections.
+    safeStateValues[stateKey] = safe;
+    safeRawStateValues[stateKey] = safe;
+  }
+  if (graphNode)
+    graphValues[expression] = safe;
+  return safe;
+}
+
+FailureOr<Value>
+RandomizeLowering::constraintCreationValid(Operation *constraint) {
+  SmallVector<Operation *> nested = getChildren(constraint);
+  if (isa<semantic::SVSolveBeforeConstraintOp,
+          semantic::SVDisableSoftConstraintOp, semantic::SVForeachConstraintOp>(
+          constraint))
+    return guardConstant(true);
+  if (auto expression =
+          dyn_cast<semantic::SVExpressionConstraintOp>(constraint)) {
+    if (nested.size() != 1)
+      return failure();
+    if (isa<semantic::SVDistExpressionOp>(nested.front())) {
+      Value valid = guardConstant(true);
+      for (Operation *item : getChildren(nested.front())) {
+        auto inputs = isa<semantic::SVValueRangeExpressionOp>(item)
+                          ? getChildren(item)
+                          : SmallVector<Operation *>{item};
+        for (Operation *input : inputs) {
+          FailureOr<SafeConstraintValue> safe = safeConstraintValue(input);
+          if (failed(safe))
+            return failure();
+          valid = guardAnd(valid, safe->valid);
+        }
+      }
+      return valid;
+    }
+    FailureOr<SafeConstraintValue> safe = safeConstraintValue(nested.front());
+    return succeeded(safe) ? FailureOr<Value>(safe->valid)
+                           : FailureOr<Value>(failure());
+  }
+  if (isa<semantic::SVImplicationConstraintOp,
+          semantic::SVConditionalConstraintOp>(constraint)) {
+    bool implication = isa<semantic::SVImplicationConstraintOp>(constraint);
+    auto conditional =
+        dyn_cast<semantic::SVConditionalConstraintOp>(constraint);
+    if (nested.size() != (implication || !conditional.getHasElse() ? 2u : 3u))
+      return failure();
+    FailureOr<SafeConstraintValue> guard = safeConstraintValue(nested.front());
+    FailureOr<Value> body = constraintCreationValid(nested[1]);
+    if (failed(guard) || failed(body))
+      return failure();
+    FailureOr<Value> falseGuard = stateGuard(*guard, false);
+    if (failed(falseGuard))
+      return failure();
+    Value valid = guardAnd(guard->valid, guardOr(*falseGuard, *body));
+    if (!implication && conditional.getHasElse()) {
+      FailureOr<Value> other = constraintCreationValid(nested[2]);
+      FailureOr<Value> trueGuard = stateGuard(*guard, true);
+      if (failed(other) || failed(trueGuard))
+        return failure();
+      valid = guardAnd(valid, guardOr(*trueGuard, *other));
+    }
+    return valid;
+  }
+  Value valid = guardConstant(true);
+  if (isa<semantic::SVUniquenessConstraintOp>(constraint)) {
+    for (Operation *input : nested) {
+      FailureOr<SafeConstraintValue> safe = safeConstraintValue(input);
+      if (failed(safe))
+        return failure();
+      valid = guardAnd(valid, safe->valid);
+    }
+  } else {
+    for (Operation *item : nested) {
+      FailureOr<Value> next = constraintCreationValid(item);
+      if (failed(next))
+        return failure();
+      valid = guardAnd(valid, *next);
+    }
+  }
+  return valid;
+}
+
+APInt RandomizeLowering::sourceReferences(Operation *source) {
+  if (auto found = referenceInventories.find(source);
+      found != referenceInventories.end())
+    return found->second;
+  APInt inputs = APInt::getZero(assignmentWidth);
+  bool descend = true;
+  if (auto mask = sim::get<sim::metadata::RandomGuardInputs>(source))
+    inputs = mask.getValue().zextOrTrunc(assignmentWidth);
+  else if (sim::has<sim::metadata::RandomFunctionState>(source))
+    descend = false;
+  else {
+    if (auto offset =
+            sim::get<sim::metadata::RandomVariableBitOffset>(source)) {
+      auto type = getNormalizedSemanticType(source);
+      auto width =
+          succeeded(type) ? getRandomPropertyWidth(*type) : std::nullopt;
+      if (width) {
+        inputs |= APInt::getLowBitsSet(assignmentWidth, *width)
+                      .shl(offset.getValue().getZExtValue());
+        descend = false;
+      }
+    }
+    if (descend)
+      if (auto variable = sim::get<sim::metadata::RandomVariable>(source)) {
+        uint64_t index = variable.getValue().getZExtValue();
+        if (index < planned.size()) {
+          inputs |= APInt::getLowBitsSet(assignmentWidth, planned[index].width)
+                        .shl(propertyOffsets[index]);
+          descend = false;
+        }
+      }
+  }
+  if (descend)
+    for (Region &region : source->getRegions())
+      for (Block &block : region)
+        for (Operation &child : block)
+          inputs |= sourceReferences(&child);
+  referenceInventories[source] = inputs;
+  return inputs;
+}
+
+APInt RandomizeLowering::sourceFunctionArguments(Operation *source) {
+  if (auto found = argumentInventories.find(source);
+      found != argumentInventories.end())
+    return found->second;
+  APInt inputs = APInt::getZero(assignmentWidth);
+  if (auto mask = sim::get<sim::metadata::RandomGuardInputs>(source))
+    inputs = mask.getValue().zextOrTrunc(assignmentWidth);
+  else if (!sim::has<sim::metadata::RandomFunctionState>(source))
+    for (Region &region : source->getRegions())
+      for (Block &block : region)
+        for (Operation &child : block)
+          inputs |= sourceFunctionArguments(&child);
+  argumentInventories[source] = inputs;
+  return inputs;
+}
+
+APInt RandomizeLowering::priorityInputs(Operation *source) {
+  if (auto inputs = sim::get<sim::metadata::RandomPriorityInputs>(source))
+    return inputs.getValue().zextOrTrunc(assignmentWidth);
+  return sourceReferences(source);
+}
+
+APInt RandomizeLowering::priorityArguments(Operation *source) {
+  if (auto inputs = sim::get<sim::metadata::RandomPriorityArguments>(source))
+    return inputs.getValue().zextOrTrunc(assignmentWidth);
+  return APInt::getZero(assignmentWidth);
+}
+
+// IEEE 1800-2023 18.5.12 evaluates guards before forming the relation.
+// An active rand reference is RANDOM even when a proposed value happens to
+// make its predicate true. Only state TRUE/FALSE can absorb an ERROR.
+Value RandomizeLowering::guardConstant(bool value) {
+  return arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                   builder.getBoolAttr(value));
+}
+
+Value RandomizeLowering::guardNot(Value value) {
+  if (matchPattern(value, m_One()))
+    return guardConstant(false);
+  if (matchPattern(value, m_Zero()))
+    return guardConstant(true);
+  return arith::XOrIOp::create(builder, location, value, guardConstant(true));
+}
+
+Value RandomizeLowering::guardAnd(Value lhs, Value rhs) {
+  if (matchPattern(lhs, m_Zero()) || matchPattern(rhs, m_Zero()))
+    return guardConstant(false);
+  if (matchPattern(lhs, m_One()))
+    return rhs;
+  if (matchPattern(rhs, m_One()))
+    return lhs;
+  return arith::AndIOp::create(builder, location, lhs, rhs);
+}
+
+Value RandomizeLowering::guardOr(Value lhs, Value rhs) {
+  if (matchPattern(lhs, m_One()) || matchPattern(rhs, m_One()))
+    return guardConstant(true);
+  if (matchPattern(lhs, m_Zero()))
+    return rhs;
+  if (matchPattern(rhs, m_Zero()))
+    return lhs;
+  return arith::OrIOp::create(builder, location, lhs, rhs);
+}
+
+Value RandomizeLowering::unionGuardInputs(Value lhs, Value rhs) {
+  if (matchPattern(lhs, m_Zero()))
+    return rhs;
+  if (matchPattern(rhs, m_Zero()))
+    return lhs;
+  APInt left, right;
+  if (matchPattern(lhs, m_ConstantInt(&left)) &&
+      matchPattern(rhs, m_ConstantInt(&right)))
+    return constantAssignment(left | right);
+  return arith::OrIOp::create(builder, location, lhs, rhs);
+}
+
+Value RandomizeLowering::selectGuardInputs(Value condition, Value inputs) {
+  if (matchPattern(inputs, m_Zero()))
+    return inputs;
+  if (matchPattern(condition, m_One()))
+    return inputs;
+  if (matchPattern(condition, m_Zero()))
+    return constantAssignment64(0);
+  return arith::SelectOp::create(builder, location, condition, inputs,
+                                 constantAssignment64(0));
+}
+
+FailureOr<Value> RandomizeLowering::stateGuard(const SafeConstraintValue &value,
+                                               bool positive) {
+  FailureOr<Value> predicate = unit.truthValue(value.value, location);
+  if (failed(predicate))
+    return failure();
+  return guardAnd(guardAnd(value.valid, guardNot(value.random)),
+                  positive ? *predicate : guardNot(*predicate));
+}
+
+FailureOr<size_t> RandomizeLowering::guardEntryPrefix(Operation *source) {
+  if (source == op.getOperation() || !source->getParentOp())
+    return size_t{0};
+  if (auto found = guardEntryPrefixes.find(source);
+      found != guardEntryPrefixes.end())
+    return found->second;
+  Operation *parent = source->getParentOp();
+  auto inherited = guardChildPrefix(parent);
+  if (failed(inherited))
+    return failure();
+  size_t prefix = *inherited;
+  bool implication = isa<semantic::SVImplicationConstraintOp>(parent);
+  auto conditional = dyn_cast<semantic::SVConditionalExpressionOp>(parent);
+  bool expressionBranch = conditional && conditional.getConditionCount() == 1 &&
+                          conditional.getConditionPatternFlags().size() == 1 &&
+                          conditional.getConditionPatternFlags().front() == 0;
+  if (implication || isa<semantic::SVConditionalConstraintOp>(parent) ||
+      expressionBranch) {
+    auto parts = getChildren(parent);
+    if (!parts.empty() && source != parts.front()) {
+      if (parts.size() < 2)
+        return failure();
+      guardPrefixes.push_back({prefix,
+                               parent,
+                               parts.front(),
+                               implication || source == parts[1],
+                               expressionBranch,
+                               {}});
+      prefix = guardPrefixes.size() - 1;
+    }
+  }
+  guardEntryPrefixes[source] = prefix;
+  return prefix;
+}
+
+FailureOr<size_t> RandomizeLowering::guardChildPrefix(Operation *source) {
+  if (auto found = guardChildPrefixes.find(source);
+      found != guardChildPrefixes.end())
+    return found->second;
+  auto entry = guardEntryPrefix(source);
+  if (failed(entry))
+    return failure();
+  size_t prefix = *entry;
+  if (auto block = sim::get<sim::metadata::RandomConstraintBlock>(source)) {
+    if (block.getValue().isNegative() || block.getValue().getActiveBits() > 6)
+      return failure();
+    guardPrefixes.push_back({prefix, source, nullptr, true, false,
+                             uint32_t(block.getValue().getZExtValue())});
+    prefix = guardPrefixes.size() - 1;
+  }
+  guardChildPrefixes[source] = prefix;
+  return prefix;
+}
+
+FailureOr<Value> RandomizeLowering::nativeGuardPrefixValue(size_t index) {
+  if (!index)
+    return guardConstant(true);
+  if (auto found = nativeGuardValues.find(index);
+      found != nativeGuardValues.end())
+    return found->second;
+  // Evaluating a predicate can discover more prefixes. Keep this record by
+  // value so growing the persistent inventory cannot invalidate it.
+  GuardPrefix prefix = guardPrefixes[index];
+  auto previous = nativeGuardPrefixValue(prefix.previous);
+  if (failed(previous))
+    return failure();
+  Value enabled = *previous;
+  if (prefix.predicate) {
+    auto guard = safeConstraintValue(prefix.predicate);
+    if (failed(guard))
+      return failure();
+    auto eliminated = stateGuard(*guard, !prefix.positive);
+    if (failed(eliminated))
+      return failure();
+    enabled = guardAnd(enabled, guardAnd(prefix.expressionBranch ? guard->errors
+                                                                 : guard->valid,
+                                         guardNot(*eliminated)));
+  } else if (prefix.owner != op.getOperation()) {
+    Value disabled =
+        arith::AndIOp::create(builder, location, relevantConstraintMode,
+                              constant64(uint64_t{1} << *prefix.block));
+    enabled = guardAnd(enabled, arith::CmpIOp::create(builder, location,
+                                                      arith::CmpIPredicate::eq,
+                                                      disabled, constant64(0)));
+  }
+  if (freezeSafeStateValues) {
+    nativeGuardValues[index] = enabled;
+    emittedNativeGuardPrefixes.push_back(index);
+  }
+  return enabled;
+}
+
+FailureOr<Value> RandomizeLowering::nativeGuardValue(Operation *source) {
+  auto prefix = guardEntryPrefix(source);
+  return failed(prefix) ? FailureOr<Value>(failure())
+                        : nativeGuardPrefixValue(*prefix);
+}
+
+bool RandomizeLowering::selectedStorage(Operation *source) {
+  if (!isa<semantic::SVElementSelectExpressionOp,
+           semantic::SVMemberAccessExpressionOp,
+           semantic::SVRangeSelectExpressionOp>(source) ||
+      !dependsOnCandidate(source))
+    return false;
+  auto type = getNormalizedSemanticType(source);
+  if (failed(type) || !getRandomPropertyWidth(*type))
+    return false;
+  for (Operation *path = source;;) {
+    if (sim::has<sim::metadata::RandomVariable>(path) ||
+        sim::has<sim::metadata::RandomVariableBitOffset>(path))
+      return true;
+    auto parts = getChildren(path);
+    if (!isa<semantic::SVElementSelectExpressionOp,
+             semantic::SVMemberAccessExpressionOp,
+             semantic::SVRangeSelectExpressionOp>(path) ||
+        parts.empty())
+      return false;
+    path = parts.front();
+  }
+}
+
+FailureOr<Value> RandomizeLowering::selectedStorageInputs(Operation *source) {
+  SmallVector<Operation *> paths;
+  Operation *root = source;
+  while (!sim::has<sim::metadata::RandomVariable>(root) &&
+         !sim::has<sim::metadata::RandomVariableBitOffset>(root)) {
+    paths.push_back(root);
+    root = getChildren(root).front();
+  }
+  auto widthOf = [&](Operation *node) -> std::optional<unsigned> {
+    auto type = getNormalizedSemanticType(node);
+    return succeeded(type) ? getRandomPropertyWidth(*type) : std::nullopt;
+  };
+  auto rootWidth = widthOf(root), resultWidth = widthOf(source);
+  if (!rootWidth || !*rootWidth || !resultWidth || !*resultWidth)
+    return failure();
+  uint64_t rootOffset = 0;
+  if (auto offset = sim::get<sim::metadata::RandomVariableBitOffset>(root)) {
+    if (offset.getValue().isNegative() ||
+        offset.getValue().getActiveBits() > 32)
+      return failure();
+    rootOffset = offset.getValue().getZExtValue();
+  } else {
+    auto variable = sim::get<sim::metadata::RandomVariable>(root).getValue();
+    if (variable.isNegative() || variable.getActiveBits() > 32 ||
+        variable.getZExtValue() >= propertyOffsets.size())
+      return failure();
+    rootOffset = propertyOffsets[variable.getZExtValue()];
+  }
+  if (rootOffset > totalWidth || *rootWidth > totalWidth - rootOffset)
+    return failure();
+  struct SelectionStep {
+    SmallVector<std::pair<uint64_t, Value>> choices;
+  };
+  SmallVector<SelectionStep> steps;
+  for (Operation *path : llvm::reverse(paths)) {
+    auto parts = getChildren(path);
+    auto parentWidth = widthOf(parts.front()), childWidth = widthOf(path);
+    if (!parentWidth || !*parentWidth || !childWidth || !*childWidth)
+      return failure();
+    SelectionStep step;
+    auto window = getRandomSelectionWindow(path);
+    if (sim::has<sim::metadata::RandomEvaluationError>(path) ||
+        (window && window->first > window->last)) {
+      steps.push_back(std::move(step));
+      continue;
+    }
+    if (*childWidth > *parentWidth)
+      return failure();
+    bool dynamicWindow = window && !getConstantSpelling(parts[1]);
+    if (!isa<semantic::SVElementSelectExpressionOp>(path) && !dynamicWindow) {
+      // Treat the immediate parent as a standalone variable to resolve a
+      // member or constant range's relative offset without cloning data.
+      uint64_t width = *parentWidth;
+      auto relative = getRandomConstraintPath(
+          path, {width}, [&](Operation *node) -> std::optional<unsigned> {
+            return node == parts.front() ? std::optional<unsigned>(0)
+                                         : std::nullopt;
+          });
+      if (failed(relative) || !*relative)
+        return failure();
+      if (sim::has<sim::metadata::RandomEvaluationError>(path)) {
+        steps.push_back(std::move(step));
+        continue;
+      }
+      if (!(**relative).precise || (**relative).width != *childWidth) {
+        emitError(getSemanticLocation(path))
+            << "constraint function selection mask requires a constant "
+               "range or a state-selected element";
+        return failure();
+      }
+      step.choices.push_back({(**relative).offset, guardConstant(true)});
+    } else {
+      if (!window || window->width != *childWidth)
+        return failure();
+      if (dependsOnCandidate(parts[1])) {
+        emitError(getSemanticLocation(parts[1]))
+            << "constraint function selected paths require state index "
+               "expressions";
+        return failure();
+      }
+      auto index = safeConstraintValue(parts[1]);
+      auto address = succeeded(index)
+                         ? unit.toArrayIndex(
+                               index->value,
+                               UnitLowering::isSignedNode(parts[1]), location)
+                         : FailureOr<Value>(failure());
+      if (failed(address))
+        return failure();
+      if (auto logic = dyn_cast<sim::LogicType>((*address).getType()))
+        address = sim::SimLogicToBitsOp::create(
+                      builder, location,
+                      builder.getIntegerType(logic.getWidth()), *address)
+                      .getResult();
+      auto type = cast<IntegerType>((*address).getType());
+      Value known = guardAnd(index->valid, index->errors);
+      int64_t first = window->first, last = window->last;
+      for (int64_t selected = first; first <= last; ++selected) {
+        if (!remainingStorageMaskOperations) {
+          emitError(getSemanticLocation(path))
+              << "constraint function selection mask exceeds its "
+                 "expansion budget";
+          return failure();
+        }
+        --remainingStorageMaskOperations;
+        auto offset = window->offset(selected);
+        if (!offset || *offset > *parentWidth - *childWidth)
+          return failure();
+        Value expected = arith::ConstantOp::create(
+            builder, location, type,
+            builder.getIntegerAttr(
+                type, APInt(type.getWidth(), uint64_t(selected), true)));
+        Value equal = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::eq, *address, expected);
+        step.choices.push_back({*offset, guardAnd(known, equal)});
+        if (selected == last)
+          break;
+      }
+    }
+    steps.push_back(std::move(step));
+  }
+  // Each leaf is a constant contiguous region. Select those masks rather
+  // than shifting by an unchecked runtime address or decoding actual data.
+  std::function<FailureOr<Value>(unsigned, uint64_t)> build =
+      [&](unsigned depth, uint64_t offset) -> FailureOr<Value> {
+    if (!remainingStorageMaskOperations) {
+      emitError(getSemanticLocation(source))
+          << "constraint function selection mask exceeds its expansion "
+             "budget";
+      return failure();
+    }
+    --remainingStorageMaskOperations;
+    if (depth == steps.size()) {
+      if (offset > totalWidth || *resultWidth > totalWidth - offset)
+        return failure();
+      return constantAssignment(
+          APInt::getBitsSet(assignmentWidth, offset, offset + *resultWidth));
+    }
+    Value mask = constantAssignment64(0);
+    for (auto [relative, enabled] : steps[depth].choices) {
+      auto child = build(depth + 1, offset + relative);
+      if (failed(child))
+        return failure();
+      mask = unionGuardInputs(mask, selectGuardInputs(enabled, *child));
+    }
+    return mask;
+  };
+  return build(0, rootOffset);
+}
+
+FailureOr<Value> RandomizeLowering::liveArgumentInputs(Operation *source) {
+  if (auto found = argumentInputMasks.find(source);
+      found != argumentInputMasks.end())
+    return found->second;
+  Value mask = constantAssignment64(0);
+  if (sim::has<sim::metadata::RandomFunctionState>(source)) {
+    argumentInputMasks[source] = mask;
+    return mask;
+  }
+  auto parts = getChildren(source);
+  if (auto conditional = dyn_cast<semantic::SVConditionalExpressionOp>(source);
+      conditional && conditional.getConditionCount() == 1 &&
+      conditional.getConditionPatternFlags().size() == 1 &&
+      conditional.getConditionPatternFlags().front() == 0 &&
+      parts.size() == 3) {
+    auto condition = safeConstraintValue(parts.front());
+    auto yes = liveArgumentInputs(parts[1]);
+    auto no = liveArgumentInputs(parts[2]);
+    if (failed(condition) || failed(yes) || failed(no))
+      return failure();
+    auto falseGuard = stateGuard(*condition, false);
+    auto trueGuard = stateGuard(*condition, true);
+    if (failed(falseGuard) || failed(trueGuard))
+      return failure();
+    mask = unionGuardInputs(
+        condition->inputs,
+        unionGuardInputs(selectGuardInputs(guardNot(*falseGuard), *yes),
+                         selectGuardInputs(guardNot(*trueGuard), *no)));
+  } else if (sim::has<sim::metadata::RandomVariable>(source) ||
+             sim::has<sim::metadata::RandomVariableBitOffset>(source)) {
+    mask = constantAssignment(sourceReferences(source));
+  } else if (selectedStorage(source)) {
+    auto selected = selectedStorageInputs(source);
+    if (failed(selected))
+      return failure();
+    mask = *selected;
+  } else {
+    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(source);
+        call && !call.getIsSystemCall()) {
+      if (call.getArgumentCount() > parts.size())
+        return failure();
+      parts.erase(parts.begin(), parts.end() - call.getArgumentCount());
+    }
+    for (Operation *part : parts) {
+      auto inputs = liveArgumentInputs(part);
+      if (failed(inputs))
+        return failure();
+      mask = unionGuardInputs(mask, *inputs);
+    }
+  }
+  argumentInputMasks[source] = mask;
+  return mask;
+}
+
+LogicalResult RandomizeLowering::prepareGuards() {
+  // IEEE 1800-2017 18.7: a name an inline constraint does not resolve in the
+  // randomize() with object class resolves in the scope containing the call,
+  // so that scope's object stays reachable alongside the receiver.
+  if (!scopeRandomize) {
+    enclosingThisObject = programSavedThis;
+    thisObject = receiver;
+  }
+  if (hasNativeFunctionStages) {
+    nativeCaptureEntry = unit.addBlock();
+    nativeCandidate = nativeCaptureEntry->addArgument(assignmentType, location);
+    nativeRemaining = nativeCaptureEntry->addArgument(assignmentType, location);
+    nativeState = nativeCaptureEntry->addArgument(i64, location);
+    // Fill the initial dispatch after encoding discovers every real operation.
+    // Its CFG may consume an aggregate draw only for integral programs.
+    nativeDispatch = current;
+    nativeInitialState = state;
+    unit.setCurrent(nativeCaptureEntry);
+    state = nativeState;
+    auto candidates = materializeCandidates(nativeCandidate, true);
+    if (failed(candidates))
+      return failure();
+    randomizeCandidateValues = *candidates;
+  } else {
+    for (const Property &property : planned)
+      randomizeCandidateValues.push_back(property.currentValue);
+  }
+  uint64_t nextSoftPriority = 0;
+  uint64_t nextDeclarationOrder = 0;
+  auto assignSoftPriorities = [&](bool inlineConstraints) {
+    for (auto [index, root] : llvm::enumerate(children)) {
+      if (isReceiverChild(index) ||
+          sim::has<sim::metadata::RandomConstraintBlock>(root) ==
+              inlineConstraints)
+        continue;
+      SmallVector<Operation *> items = isa<semantic::SVConstraintListOp>(root)
+                                           ? getChildren(root)
+                                           : SmallVector<Operation *>{root};
+      for (Operation *item : items)
+        item->walk<WalkOrder::PreOrder>([&, &root = root](Operation *nested) {
+          if (auto expression =
+                  dyn_cast<semantic::SVExpressionConstraintOp>(nested)) {
+            if (expression.getIsSoft()) {
+              softPriorities[expression] = nextSoftPriority++;
+              softDeclarationOrder.emplace_back(expression,
+                                                nextDeclarationOrder++);
+            }
+          } else if (isa<semantic::SVDisableSoftConstraintOp>(nested)) {
+            uint32_t block = TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1;
+            if (auto index =
+                    sim::get<sim::metadata::RandomConstraintBlock>(root))
+              block = static_cast<uint32_t>(index.getInt());
+            SoftDisable disable{nested, nextDeclarationOrder++, block, {}};
+            for (Operation *child = nested; child != root;) {
+              Operation *parent = child->getParentOp();
+              SmallVector<Operation *> branches = getChildren(parent);
+              if (isa<semantic::SVImplicationConstraintOp>(parent)) {
+                disable.guards.push_back({branches.front(), true});
+              } else if (isa<semantic::SVConditionalConstraintOp>(parent)) {
+                disable.guards.push_back(
+                    {branches.front(), child == branches[1]});
+              }
+              child = parent;
+            }
+            softDisables.push_back(std::move(disable));
+          }
+        });
+    }
+  };
+  // Later declarations have higher priority. Class constraints are frozen in
+  // base-to-derived declaration order, and every inline constraint has higher
+  // priority than the class constraints it augments.
+  assignSoftPriorities(/*inlineConstraints=*/false);
+  assignSoftPriorities(/*inlineConstraints=*/true);
+
+  guardPrefixes = SmallVector<GuardPrefix>(1);
+  for (Value object = receiver; object;) {
+    nonNullReceivers.insert(object);
+    auto cast = object.getDefiningOp<sim::SimClassCastOp>();
+    object = cast ? cast.getObject() : Value{};
+  }
+  remainingStorageMaskOperations = uint64_t{1} << 20;
+  return success();
+}
+
+} // namespace talos::simlowering
