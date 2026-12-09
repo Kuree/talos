@@ -59,7 +59,8 @@ public:
         randomizeCandidateValues(unit.randomizeCandidateValues),
         expressionCaptures(unit.expressionCaptures),
         lvalueExpressionCaptures(unit.lvalueExpressionCaptures), op(op),
-        receiverOverride(receiverOverride), elementBindings(elementBindings) {}
+        receiverOverride(receiverOverride), elementBindings(elementBindings),
+        location(getSemanticLocation(op)) {}
 
   FailureOr<Value> run();
 
@@ -80,12 +81,565 @@ private:
   semantic::SVCallExpressionOp op;
   Value receiverOverride;
   const RandomElementBindings *elementBindings;
+
+  // The call: its location, receiver, metadata and constraint template.
+  Location location;
+  SmallVector<Operation *> children;
+  SmallVector<semantic::SVCallExpressionOp> elementPlans;
+  ArrayAttr properties;
+  ArrayAttr containerProperties;
+  ArrayAttr nestedConstraintModes;
+  ArrayAttr nestedHooks;
+  ArrayAttr recursiveAliasGuards;
+  DenseI64ArrayAttr staticConstraintStorages;
+  bool scopeRandomize;
+  unsigned receiverIndex;
+  uint64_t totalWidth;
+  uint64_t constraintCount;
+  bool checkerOnly;
+  Value receiver;
+  sim::ClassHandleType objectType;
+  sim::SimRandomConstraintTemplateOp constraintTemplate;
+
+  // Randomize hooks and the planned random properties.
+  struct DomainPattern {
+    APInt mask;
+    APInt value;
+    APInt freeMask;
+    uint64_t cardinality;
+  };
+  struct PropertyDomain {
+    uint32_t offset;
+    unsigned width;
+    SmallVector<DomainPattern> patterns;
+    uint64_t cardinality;
+  };
+  struct ObjectPathElement {
+    FlatSymbolRefAttr field;
+    Type concreteType;
+    Type storageType;
+    unsigned modeIndex;
+    FlatSymbolRefAttr modeField;
+  };
+  struct Property {
+    FlatSymbolRefAttr field;
+    Type type;
+    unsigned width;
+    unsigned modeIndex;
+    bool isContainerSize;
+    Type containerType;
+    uint64_t sizeConstraintMask;
+    bool hasUnconditionalSizeConstraint;
+    Value nestedObjectReference;
+    Type nestedObjectType;
+    FlatSymbolRefAttr nestedField;
+    unsigned nestedModeIndex;
+    FlatSymbolRefAttr nestedModeField;
+    bool isSigned;
+    Value reference;
+    bool isRandC;
+    Value randcKeyReference;
+    Value randcPositionReference;
+    Value nextRandcKey;
+    Value nextRandcPosition;
+    std::optional<uint64_t> randomModeStorage;
+    SmallVector<PropertyDomain> domains;
+    SmallVector<ObjectPathElement> nestedObjectPath;
+    FlatSymbolRefAttr nestedObjectRootField;
+    Value nestedObjectID;
+    Value elementModeReference{};
+    FlatSymbolRefAttr nestedElementModeField{};
+    unsigned elementWidth = 0;
+    Value disabledElements{};
+    Value originalScalar{};
+    Value currentValue{};
+    DenseI64ArrayAttr storagePath{};
+    Type storageType{};
+    uint64_t parentModeMask = 0;
+    uint64_t staticModeMask = UINT64_MAX;
+    Value randcDomainReference{};
+    Value nextRandcDomain{};
+    /// A fixed shadow of the leading elements of the container whose size
+    /// is the property at `sizePropertyIndex`.
+    bool isContainerElements = false;
+    unsigned sizePropertyIndex = 0;
+  };
+  SmallVector<Property, 0> planned;
+  Type i64;
+  bool hasRealProperties;
+  struct ContainerProperty {
+    Type type;
+    Type elementType;
+    unsigned elementWidth;
+    unsigned modeIndex;
+    Value reference;
+    Value nestedObjectReference;
+    Type nestedObjectType;
+    FlatSymbolRefAttr nestedField;
+    unsigned nestedModeIndex;
+    FlatSymbolRefAttr nestedModeField;
+    SmallVector<ObjectPathElement> nestedObjectPath;
+    bool inertClassHandles;
+    FlatSymbolRefAttr nestedObjectRootField;
+    std::optional<unsigned> memberSizeProperty = std::nullopt;
+  };
+  SmallVector<ContainerProperty> plannedContainers;
+  SmallVector<bool> containerNeedsIdentity;
+  bool hasRandC;
+  bool hasRuntimeForeachConstraint = false;
+  bool useCyclicPlan = false;
+  Value stateReference;
+  Value randomContext;
+  Value state;
+  Value increment;
+  Value mode;
+  Value constraintMode;
+
+  // Nested random objects: their hooks, and the constraints of null ones.
+  struct NestedHookRuntime {
+    sim::RandomNestedHooksAttr hooks;
+    Value object;
+    Value enabled;
+    Value objectID;
+  };
+  SmallVector<NestedHookRuntime> nestedHookRuntimes;
+  Value nullNestedConstraintMask;
+
+  // Constraint modes and runtime element plans.
+  unsigned assignmentWidth;
+  IntegerType assignmentType;
+  APInt domainMask;
+  Value mask;
+  Value relevantMode;
+  Value randomizationEnabled;
+  Value allPropertiesDisabled;
+  Value relevantConstraintMode;
+  Value allConstraintsEnabled;
+  struct RuntimeElementWriteback {
+    Value original;
+    Value staged;
+    Value count;
+    Value enabled;
+    sim::RandomClassElementPlanAttr classElement;
+    Value containerReference;
+    Value resized;
+  };
+  SmallVector<RuntimeElementWriteback> elementWritebacks;
+  Block *elementFailure;
+  SmallVector<std::pair<semantic::SVCallExpressionOp, unsigned>> resizedPlans;
+  llvm::SmallDenseSet<unsigned> stagedSizeProperties;
+
+  // Random streams and property domains.
+  Value zeroAssignment;
+  Value currentAssignment;
+  Value mutableMask;
+  SmallVector<Value> propertyEnabled;
+  SmallVector<Value> propertyMutableMasks;
+  struct RealPropertyLeaf {
+    unsigned property, offset, width;
+    FloatType type;
+    Value current, enabled;
+  };
+  SmallVector<RealPropertyLeaf> realPropertyLeaves;
+  llvm::DenseMap<unsigned, unsigned> realPropertyOffsets;
+  bool hasArrayElementModes;
+  SmallVector<uint32_t> propertyOffsets;
+
+  // randc plans, alias equalities, solve-before edges and priorities.
+  struct CyclicField {
+    unsigned width, offset;
+    Value enabled, key, position, domain, mask{};
+  };
+  SmallVector<CyclicField> cyclicFields;
+  SmallVector<std::pair<unsigned, unsigned>> cyclicFieldRanges;
+  Value activeGuardBits;
+  struct AliasEquality {
+    uint32_t leftOffset;
+    uint32_t rightOffset;
+    unsigned width;
+    Value active;
+    Value sameObject;
+    unsigned leftProperty;
+    unsigned rightProperty;
+  };
+  SmallVector<AliasEquality> aliasEqualities;
+  Value fixedAssignment;
+  bool hasSoftConstraint = false;
+  struct SolveBeforeEdge {
+    APInt beforeMask;
+    APInt afterMask;
+    uint32_t constraintBlock;
+    bool functionPriority = false;
+    Operation *source = nullptr;
+    uint32_t origin = 0;
+    unsigned beforePath = UINT_MAX, afterPath = UINT_MAX;
+    bool projectArguments = false;
+
+    bool operator==(const SolveBeforeEdge &other) const {
+      return beforeMask == other.beforeMask && afterMask == other.afterMask &&
+             constraintBlock == other.constraintBlock &&
+             functionPriority == other.functionPriority &&
+             source == other.source && beforePath == other.beforePath &&
+             afterPath == other.afterPath &&
+             projectArguments == other.projectArguments;
+    }
+  };
+  SmallVector<APInt> propertyMasks;
+  SmallVector<SolveBeforeEdge> solveBeforeEdges;
+  SmallVector<APInt> solveBeforeLayerMasks;
+  bool hasSolveBefore = false;
+  bool hasFunctionPriority = false;
+  struct PriorityPath {
+    APInt mask;
+    bool argument;
+    unsigned context;
+    bool local = true;
+    unsigned call = 0;
+  };
+  struct PriorityContext {
+    unsigned parent;
+    Operation *condition;
+    bool positive;
+    std::optional<int64_t> index = std::nullopt;
+  };
+  SmallVector<PriorityContext> priorityContexts;
+  llvm::DenseMap<Operation *, SmallVector<PriorityPath>> priorityPaths;
+  // Whether block modes or constraint guards can remove a declared cycle.
+  // The runtime solver then orders only the surviving edges.
+  bool modeDependentSolveCycle = false;
+  bool hasNativeFunctionStages = false;
+  Block *nativeCaptureEntry = nullptr;
+
+  // Native candidates, program instructions, dependencies and templates.
+  Block *nativeDispatch = nullptr;
+  Block *nativeSample = nullptr;
+  Value nativeCandidate, nativeRemaining, nativeState, nativeInitialState;
+  struct NativeResultCache {
+    Value value, ready;
+  };
+  llvm::DenseMap<Operation *, NativeResultCache> nativeResultCaches;
+  struct EncodedInstruction {
+    uint8_t opcode;
+    uint32_t width;
+    uint8_t flags = 0;
+    uint32_t operand = 0;
+    uint64_t immediate = 0;
+    std::optional<APInt> literal;
+  };
+  SmallVector<EncodedInstruction> programInstructions;
+  SmallVector<Value> programCaptures;
+  llvm::DenseMap<Operation *, uint32_t> programExpressionCaptures;
+  llvm::DenseMap<unsigned, std::pair<uint32_t, uint32_t>> realPropertyCaptures;
+  bool hasRealProgram;
+  bool hasSequenceQueries = false;
+  struct ExpressionDependencies {
+    bool candidate;
+    bool runtimeInput;
+  };
+  RandomArithmetic *arithmeticGraph = nullptr;
+  llvm::DenseMap<Operation *, ExpressionDependencies> expressionDependencies;
+#ifdef TALOS_ENABLE_Z3
+  static constexpr bool rawDistWeights = true;
+#else
+  static constexpr bool rawDistWeights = false;
+#endif
+  Operation *activeSoftDistSource = nullptr;
+  struct DistRangePlan {
+    uint64_t lower;
+    uint64_t cardinality;
+    uint64_t coefficient;
+    uint64_t selectionCoefficient;
+    uint32_t weightCapture;
+    bool weightSigned;
+    Value weight;
+    uint64_t itemIdentity;
+    bool perRange;
+    uint32_t intervalFlags = 0;
+    Value capturedLower{};
+    Value capturedUpper{};
+  };
+  // IEEE 1800-2023 18.5.3 distributes the value of any integral expression
+  // that contains a rand variable. A rand property or a constant selection of
+  // one is an assignment field; any other expression is exported to the
+  // sampling plan bit by bit.
+  struct DistTarget {
+    // The distributed expression without its context conversion.
+    Operation *value = nullptr;
+    // The planned property when the value is one complete rand property.
+    std::optional<unsigned> property;
+    // Exported bit by bit rather than read from the assignment field at
+    // `offset`.
+    bool exported = false;
+    uint32_t offset = 0;
+    unsigned width = 0;
+    bool isSigned = false;
+  };
+  struct DistPlan {
+    Operation *source;
+    DistTarget target;
+    uint32_t constraintBlock;
+    SmallVector<DistRangePlan> ranges;
+    Operation *softSource;
+  };
+  SmallVector<DistPlan> distPlans;
+  llvm::DenseSet<Operation *> emptyDistributions;
+  struct DistIntervalExpression {
+    Operation *first;
+    Operation *last;
+    unsigned comparisonWidth;
+    unsigned targetWidth;
+    bool isSigned;
+  };
+  struct DistBoundExpression {
+    DistIntervalExpression interval;
+    bool upper;
+  };
+  struct DistMassExpression {
+    DistIntervalExpression interval;
+    uint32_t weightCapture;
+  };
+  llvm::DenseMap<uint32_t, DistBoundExpression> expressionBounds;
+  llvm::DenseMap<uint32_t, DistMassExpression> expressionMasses;
+  // Expression weights share immutable program temporaries and export one
+  // Boolean root per bit. The dummy capture retains their existing ABI width.
+  SmallVector<Operation *> expressionWeightSources;
+  SmallVector<std::optional<uint32_t>> expressionWeightSlots;
+  SmallVector<std::optional<uint32_t>> expressionWeightScales;
+  uint32_t activeProgramConstraintBlock;
+  llvm::DenseMap<Value, bool> templateVariableDependencies;
+  llvm::DenseMap<Value, Value> materializedTemplateValues;
+  llvm::DenseMap<Value, uint32_t> materializedTemplateCaptures;
+  uint64_t programTemporaryCount = 0;
+  llvm::DenseMap<Value, uint32_t> emittedTemplateValues;
+
+  // The arithmetic graph and program emission.
+  SmallVector<uint64_t> arithmeticPropertyWidths;
+  std::optional<RandomArithmetic> arithmetic;
+  bool arithmeticFailure = false;
+  struct SafeConstraintValue {
+    Value value;
+    Value valid;
+    Value random;
+    Value inputs;
+    Value arguments;
+    Value errors;
+    // A state-selected arm or element has a live dependency mask rather than
+    // the union of every syntactically referenced random property bit.
+    bool dynamicInputs = false;
+  };
+  llvm::DenseMap<Operation *, uint32_t> emittedArithmeticValues;
+  Operation *priorityHardTarget = nullptr;
+
+  // The program bindings run() restores.
+  Value programSavedThis;
+
+  // The fallback program, guard prefixes and safe constraint values.
+  bool emittedHard = false;
+  bool emittedSoft = false;
+  llvm::DenseMap<Operation *, uint64_t> softPriorities;
+  // Visit constraints in their declared priority order (IEEE 1800-2023
+  // 18.5.13.1–2, lrm-2023.txt:35827–35830,35930–35933) so capture slots
+  // are independent of operation addresses.
+  SmallVector<std::pair<Operation *, uint64_t>> softDeclarationOrder;
+  struct SoftDisable {
+    Operation *source;
+    uint64_t declarationOrder;
+    uint32_t block;
+    SmallVector<std::pair<Operation *, bool>> guards;
+  };
+  SmallVector<SoftDisable> softDisables;
+  struct PriorityInputRecord {
+    uint32_t index;
+    APInt references, arguments;
+    uint32_t maskCapture = 0;
+  };
+  SmallVector<PriorityInputRecord> priorityInputRecords;
+  llvm::DenseMap<Operation *, uint32_t> prioritySourceInstructions;
+  // Summarize immutable subtrees once. Safe captures and plane projections
+  // request these inventories at every node; walking each complete subtree
+  // again would make a nested constraint quadratic in its lowered size.
+  llvm::DenseMap<Operation *, APInt> referenceInventories;
+  llvm::DenseMap<Operation *, APInt> argumentInventories;
+  llvm::DenseMap<Operation *, SafeConstraintValue> safeStateValues;
+  llvm::DenseMap<Operation *, SafeConstraintValue> safeRawStateValues;
+  llvm::DenseMap<Operation *, SafeConstraintValue> safeArithmeticValues;
+  llvm::DenseMap<Operation *, SafeConstraintValue> safeRawArithmeticValues;
+  unsigned safeEvaluationDepth = 0;
+  bool freezeSafeStateValues = true;
+  bool preserveArithmeticSource = false;
+  // Several source calls can share an arbitrarily deep guard ancestry. Keep
+  // one persistent prefix per branch, rather than rescan and rebuild all its
+  // enclosing predicates independently for every call and priority input.
+  struct GuardPrefix {
+    size_t previous = 0;
+    Operation *owner = nullptr;
+    Operation *predicate = nullptr;
+    bool positive = true;
+    bool expressionBranch = false;
+    std::optional<uint32_t> block;
+  };
+  SmallVector<GuardPrefix> guardPrefixes;
+  llvm::DenseMap<Operation *, size_t> guardEntryPrefixes;
+  llvm::DenseMap<Operation *, size_t> guardChildPrefixes;
+  llvm::DenseMap<size_t, Value> nativeGuardValues;
+  SmallVector<size_t> emittedNativeGuardPrefixes;
+  llvm::SmallDenseSet<Operation *> evaluatingNativeCalls;
+  llvm::SmallDenseSet<Value> nonNullReceivers;
+  llvm::DenseMap<Operation *, Value> argumentInputMasks;
+  uint64_t remainingStorageMaskOperations;
+
+  // Priority contexts, soft constraints and dist weights.
+  struct CreationCheck {
+    Value valid;
+    uint32_t block;
+  };
+  SmallVector<CreationCheck> creationChecks;
+  bool hasDynamicGuardInputs = false;
+  struct SoftDisabler {
+    const SoftDisable *declaration;
+    // Empty for a match known at compile time. State-selected or aliased
+    // references discard the preference only when their selections overlap.
+    Value referenceMatch;
+    uint32_t matchCapture = 0;
+  };
+  llvm::DenseMap<Operation *, SmallVector<SoftDisabler>> softDisablers;
+  llvm::SmallDenseSet<unsigned> discardAwareSizes;
+  struct ConditionalOrderGroup {
+    Operation *source;
+    unsigned beforeContext, afterContext;
+    APInt before, references;
+    unsigned argumentCall = 0;
+    uint32_t origin = 0;
+  };
+  SmallVector<ConditionalOrderGroup> conditionalOrderGroups;
+
+  // The serialized program.
+  SmallVector<uint8_t> program;
+  bool hasFiniteDomains;
+  bool wideProgram;
+  uint64_t fallbackAttempts = 1;
+  bool useForeachRankSampler;
+  solver::RandomProgramAnalysis analysis;
+  bool softProposalExact;
+  SmallVector<APInt> proposalAssignments;
+  static constexpr size_t maxMaterializedAssignmentTableSize = 16;
+  APInt aggregateMask;
+  bool validAssignmentTable;
+  bool powerOfTwoAssignmentTable;
+  struct SolveBeforeTableNode {
+    SmallVector<unsigned> children;
+    SmallVector<APInt> assignments;
+  };
+  SmallVector<SolveBeforeTableNode> solveBeforeTableNodes;
+  std::optional<unsigned> solveBeforeTableRoot;
+  struct ProposalAssignmentTable {
+    APInt mask;
+    SmallVector<APInt> assignments;
+  };
+
+  // Proposal tables, domains and definitions.
+  SmallVector<ProposalAssignmentTable> proposalAssignmentTables;
+  APInt proposalAssignmentTableMask;
+  bool validAssignmentTables;
+  SmallVector<unsigned> solveBeforeComponentTableRoots;
+  struct ProposalDomain {
+    uint32_t offset;
+    unsigned width;
+    uint64_t lower;
+    uint64_t cardinality;
+    bool powerOfTwo;
+    bool isSigned;
+  };
+  SmallVector<ProposalDomain> proposalDomains;
+  struct ProposalFiniteDomain {
+    uint32_t offset;
+    const Property *property;
+    uint64_t cardinality;
+  };
+  SmallVector<ProposalFiniteDomain> proposalFiniteDomains;
+  struct ProposalCaptureDomain {
+    uint32_t offset;
+    unsigned width;
+    std::optional<uint32_t> lowerCapture;
+    std::optional<uint32_t> upperCapture;
+    bool lowerExclusive;
+    bool upperExclusive;
+    bool isSigned;
+    std::optional<uint64_t> staticLower;
+    std::optional<uint64_t> staticUpper;
+    Value lower;
+    Value cardinality;
+  };
+  SmallVector<ProposalCaptureDomain> proposalCaptureDomains;
+  struct ProposalAlias {
+    uint32_t targetOffset;
+    uint32_t sourceOffset;
+    unsigned width;
+  };
+  SmallVector<ProposalAlias> proposalAliases;
+  struct ProposalDefinition {
+    uint32_t targetOffset;
+    unsigned width;
+    uint32_t expressionBegin;
+    uint32_t expressionEnd;
+  };
+  SmallVector<ProposalDefinition> proposalDefinitions;
+  Value sampledSolveBeforeAssignment;
+  Value sampledComponentAssignment;
+  Value sampledDistAssignment;
+  APInt sampledDistMask;
+  bool exactProposal;
+  bool weightedRequiresRuntime;
+  bool solveBeforeRequiresRuntime;
+
+  // The sampler.
+  // talos-sim-compile-random-plans appends the compiled sampling plan to
+  // this residual program. All cyclic stages specialize the same relation;
+  // reuse its attribute rather than copying the program for each field.
+  StringAttr samplerProgram;
+  SmallVector<Value> cyclicMasks;
+  SmallVector<Value> cyclicKeys;
+  SmallVector<Value> cyclicPositions;
+  SmallVector<Value> cyclicDomains;
+  Block *cyclicPlanEntry;
+  Block *disabledCheckBlock;
+  Value start;
+  Value modeStart;
+  Value modeState;
+  Block *modeSamplingDispatchBlock;
+  SmallVector<Value> sampledDomainIndices;
+  Block *dispatchBlock;
+  Block *loop;
+  Block *advance;
+  Block *fallbackBlock;
+  Block *modeLoop;
+  Block *modeAdvance;
+  Block *modeFallbackBlock;
+  Block *commit;
+  Block *postBlock;
+  Block *failedBlock;
+  Block *done;
+  Block *foreachRankEntry;
+  Block *singleRandCLoop = nullptr;
+  Block *singleRandCAdvance = nullptr;
+  Block *singleRandCCommit = nullptr;
+  Value counter;
+  Value attempt;
+  SmallVector<Value> loopSampledDomainIndices;
+  Value fallbackStart;
+  Value modeCounter;
+  Value modeAttempt;
+  Value modeFallbackStart;
+  Value commitCounter;
+  Value doneResult;
+  struct ConstraintCheck {
+    Value hard;
+    Value preferred;
+  };
 };
 
 FailureOr<Value> RandomizeLowering::run() {
-  Location location = getSemanticLocation(op);
-  SmallVector<Operation *> children = getChildren(op);
-  SmallVector<semantic::SVCallExpressionOp> elementPlans;
+  children = getChildren(op);
   llvm::erase_if(children, [&](Operation *child) {
     if (!sim::has<sim::metadata::RandomElementPlanContainer>(child) &&
         !sim::has<sim::metadata::RandomClassElementPlan>(child))
@@ -402,22 +956,21 @@ FailureOr<Value> RandomizeLowering::run() {
     return doneResult;
   }
 
-  auto properties = sim::get<sim::metadata::RandomProperties>(op);
-  auto containerProperties =
-      sim::get<sim::metadata::RandomContainerProperties>(op);
-  auto nestedConstraintModes =
+  properties = sim::get<sim::metadata::RandomProperties>(op);
+  containerProperties = sim::get<sim::metadata::RandomContainerProperties>(op);
+  nestedConstraintModes =
       sim::get<sim::metadata::RandomNestedConstraintModes>(op);
-  auto nestedHooks = sim::get<sim::metadata::RandomNestedHooks>(op);
-  auto recursiveAliasGuards =
+  nestedHooks = sim::get<sim::metadata::RandomNestedHooks>(op);
+  recursiveAliasGuards =
       sim::get<sim::metadata::RandomRecursiveAliasGuards>(op);
   auto totalWidthAttr = sim::get<sim::metadata::RandomTotalWidth>(op);
   auto receiverIndexAttr = sim::get<sim::metadata::RandomReceiverIndex>(op);
   auto constraintCountAttr = sim::get<sim::metadata::RandomConstraintCount>(op);
-  auto staticConstraintStorages =
+  staticConstraintStorages =
       sim::get<sim::metadata::ConstraintModeStaticStorages>(op);
   auto constraintTemplateAttr =
       sim::get<sim::metadata::RandomizeConstraintTemplate>(op);
-  bool scopeRandomize = sim::has<sim::metadata::RandomizeScope>(op);
+  scopeRandomize = sim::has<sim::metadata::RandomizeScope>(op);
   if ((!scopeRandomize && children.empty()) || !properties ||
       !containerProperties || !nestedConstraintModes || !nestedHooks ||
       !recursiveAliasGuards || !totalWidthAttr ||
@@ -433,7 +986,7 @@ FailureOr<Value> RandomizeLowering::run() {
     emitError(location) << "randomize call has malformed constraint metadata";
     return failure();
   }
-  unsigned receiverIndex = std::numeric_limits<unsigned>::max();
+  receiverIndex = std::numeric_limits<unsigned>::max();
   if (!scopeRandomize) {
     APInt receiverIndexValue = receiverIndexAttr.getValue();
     if (receiverIndexValue.isNegative() ||
@@ -447,9 +1000,9 @@ FailureOr<Value> RandomizeLowering::run() {
   auto isReceiverChild = [&](size_t index) {
     return !scopeRandomize && index == receiverIndex;
   };
-  uint64_t totalWidth = totalWidthValue.getZExtValue();
-  uint64_t constraintCount = constraintCountValue.getZExtValue();
-  bool checkerOnly = sim::has<sim::metadata::RandomizeCheckerOnly>(op);
+  totalWidth = totalWidthValue.getZExtValue();
+  constraintCount = constraintCountValue.getZExtValue();
+  checkerOnly = sim::has<sim::metadata::RandomizeCheckerOnly>(op);
   if (totalWidth > UINT32_MAX || constraintCount > 64 ||
       (staticConstraintStorages &&
        static_cast<uint64_t>(staticConstraintStorages.size()) !=
@@ -462,8 +1015,6 @@ FailureOr<Value> RandomizeLowering::run() {
     return failure();
   }
 
-  Value receiver;
-  sim::ClassHandleType objectType;
   if (scopeRandomize) {
     if (receiverOverride || constraintTemplateAttr) {
       emitError(location)
@@ -498,7 +1049,6 @@ FailureOr<Value> RandomizeLowering::run() {
     receiver = *loweredReceiver;
   }
 
-  sim::SimRandomConstraintTemplateOp constraintTemplate;
   if (constraintTemplateAttr) {
     constraintTemplate =
         unit.lookupNearestSymbolFrom<sim::SimRandomConstraintTemplateOp>(
@@ -584,71 +1134,8 @@ FailureOr<Value> RandomizeLowering::run() {
   if (failed(callHook(sim::get<sim::metadata::RandomPreHook>(op), receiver)))
     return failure();
 
-  struct DomainPattern {
-    APInt mask;
-    APInt value;
-    APInt freeMask;
-    uint64_t cardinality;
-  };
-  struct PropertyDomain {
-    uint32_t offset;
-    unsigned width;
-    SmallVector<DomainPattern> patterns;
-    uint64_t cardinality;
-  };
-  struct ObjectPathElement {
-    FlatSymbolRefAttr field;
-    Type concreteType;
-    Type storageType;
-    unsigned modeIndex;
-    FlatSymbolRefAttr modeField;
-  };
-  struct Property {
-    FlatSymbolRefAttr field;
-    Type type;
-    unsigned width;
-    unsigned modeIndex;
-    bool isContainerSize;
-    Type containerType;
-    uint64_t sizeConstraintMask;
-    bool hasUnconditionalSizeConstraint;
-    Value nestedObjectReference;
-    Type nestedObjectType;
-    FlatSymbolRefAttr nestedField;
-    unsigned nestedModeIndex;
-    FlatSymbolRefAttr nestedModeField;
-    bool isSigned;
-    Value reference;
-    bool isRandC;
-    Value randcKeyReference;
-    Value randcPositionReference;
-    Value nextRandcKey;
-    Value nextRandcPosition;
-    std::optional<uint64_t> randomModeStorage;
-    SmallVector<PropertyDomain> domains;
-    SmallVector<ObjectPathElement> nestedObjectPath;
-    FlatSymbolRefAttr nestedObjectRootField;
-    Value nestedObjectID;
-    Value elementModeReference{};
-    FlatSymbolRefAttr nestedElementModeField{};
-    unsigned elementWidth = 0;
-    Value disabledElements{};
-    Value originalScalar{};
-    Value currentValue{};
-    DenseI64ArrayAttr storagePath{};
-    Type storageType{};
-    uint64_t parentModeMask = 0;
-    uint64_t staticModeMask = UINT64_MAX;
-    Value randcDomainReference{};
-    Value nextRandcDomain{};
-    /// A fixed shadow of the leading elements of the container whose size
-    /// is the property at `sizePropertyIndex`.
-    bool isContainerElements = false;
-    unsigned sizePropertyIndex = 0;
-  };
-  SmallVector<Property, 0> planned;
   uint64_t plannedWidth = 0;
-  Type i64 = builder.getI64Type();
+  i64 = builder.getI64Type();
   auto captureProperty = [&](const Property &property) {
     CapturedLValue destination;
     destination.semanticNode = op;
@@ -1043,7 +1530,7 @@ FailureOr<Value> RandomizeLowering::run() {
     emitError(location) << "randomize property plan width is inconsistent";
     return failure();
   }
-  bool hasRealProperties = llvm::any_of(planned, [](const Property &property) {
+  hasRealProperties = llvm::any_of(planned, [](const Property &property) {
     return static_cast<bool>(getRandomRealElementType(property.type));
   });
 #ifndef TALOS_ENABLE_Z3
@@ -1052,23 +1539,6 @@ FailureOr<Value> RandomizeLowering::run() {
     return failure();
   }
 #endif
-  struct ContainerProperty {
-    Type type;
-    Type elementType;
-    unsigned elementWidth;
-    unsigned modeIndex;
-    Value reference;
-    Value nestedObjectReference;
-    Type nestedObjectType;
-    FlatSymbolRefAttr nestedField;
-    unsigned nestedModeIndex;
-    FlatSymbolRefAttr nestedModeField;
-    SmallVector<ObjectPathElement> nestedObjectPath;
-    bool inertClassHandles;
-    FlatSymbolRefAttr nestedObjectRootField;
-    std::optional<unsigned> memberSizeProperty = std::nullopt;
-  };
-  SmallVector<ContainerProperty> plannedContainers;
   for (auto property :
        containerProperties.getAsRange<sim::RandomContainerAttr>()) {
     FlatSymbolRefAttr field = property.getField();
@@ -1172,7 +1642,7 @@ FailureOr<Value> RandomizeLowering::run() {
                                  {},
                                  static_cast<unsigned>(index)});
   }
-  SmallVector<bool> containerNeedsIdentity(plannedContainers.size(), false);
+  containerNeedsIdentity = SmallVector<bool>(plannedContainers.size(), false);
   auto sameContainerOccurrence = [](const ContainerProperty &left,
                                     const ContainerProperty &right) {
     if (left.nestedObjectRootField != right.nestedObjectRootField ||
@@ -1204,15 +1674,13 @@ FailureOr<Value> RandomizeLowering::run() {
       containerNeedsIdentity[rightIndex] = true;
     }
   }
-  bool hasRandC = llvm::any_of(
+  hasRandC = llvm::any_of(
       planned, [](const Property &property) { return property.isRandC; });
-  bool hasRuntimeForeachConstraint = false;
   for (auto [index, child] : llvm::enumerate(children))
     if (!isReceiverChild(index))
       child->walk([&](semantic::SVForeachConstraintOp) {
         hasRuntimeForeachConstraint = true;
       });
-  bool useCyclicPlan = false;
 #ifdef TALOS_ENABLE_Z3
   useCyclicPlan = !checkerOnly && hasRandC && !hasRuntimeForeachConstraint;
 #endif
@@ -1225,12 +1693,6 @@ FailureOr<Value> RandomizeLowering::run() {
     return failure();
   }
 
-  Value stateReference;
-  Value randomContext;
-  Value state;
-  Value increment;
-  Value mode;
-  Value constraintMode;
   if (elementBindings) {
     stateReference = elementBindings->stateReference;
     state =
@@ -1449,13 +1911,6 @@ FailureOr<Value> RandomizeLowering::run() {
       return failure();
     unit.setCurrent(continueBlock);
   }
-  struct NestedHookRuntime {
-    sim::RandomNestedHooksAttr hooks;
-    Value object;
-    Value enabled;
-    Value objectID;
-  };
-  SmallVector<NestedHookRuntime> nestedHookRuntimes;
   for (auto hooks : nestedHooks.getAsRange<sim::RandomNestedHooksAttr>()) {
     sim::RandomNestedObjectAttr nested = hooks.getObject();
     FlatSymbolRefAttr field = nested.getField();
@@ -1607,7 +2062,7 @@ FailureOr<Value> RandomizeLowering::run() {
     unit.setCurrent(mergeBlock);
     nestedHookRuntimes.push_back({hooks, object, callEnabled, objectID});
   }
-  Value nullNestedConstraintMask = constant64(0);
+  nullNestedConstraintMask = constant64(0);
   for (auto constraints :
        nestedConstraintModes.getAsRange<sim::RandomNestedConstraintsAttr>()) {
     sim::RandomNestedObjectAttr nested = constraints.getObject();
@@ -1806,9 +2261,8 @@ FailureOr<Value> RandomizeLowering::run() {
   // constraint belonging to an absent child.
   constraintMode = arith::OrIOp::create(builder, location, constraintMode,
                                         nullNestedConstraintMask);
-  unsigned assignmentWidth = std::max<uint64_t>(64, totalWidth);
-  auto assignmentType =
-      IntegerType::get(function.getContext(), assignmentWidth);
+  assignmentWidth = std::max<uint64_t>(64, totalWidth);
+  assignmentType = IntegerType::get(function.getContext(), assignmentWidth);
   auto constantAssignment = [&](const APInt &value) -> Value {
     APInt resized = value.zextOrTrunc(assignmentWidth);
     return arith::ConstantOp::create(
@@ -1818,8 +2272,8 @@ FailureOr<Value> RandomizeLowering::run() {
   auto constantAssignment64 = [&](uint64_t value) -> Value {
     return constantAssignment(APInt(64, value));
   };
-  APInt domainMask = APInt::getLowBitsSet(assignmentWidth, totalWidth);
-  Value mask = arith::ConstantOp::create(
+  domainMask = APInt::getLowBitsSet(assignmentWidth, totalWidth);
+  mask = arith::ConstantOp::create(
       builder, location, assignmentType,
       builder.getIntegerAttr(assignmentType, domainMask));
   uint64_t propertyModeMask = 0;
@@ -1828,7 +2282,6 @@ FailureOr<Value> RandomizeLowering::run() {
   for (const ContainerProperty &property : plannedContainers)
     if (!property.inertClassHandles)
       propertyModeMask |= uint64_t{1} << property.modeIndex;
-  Value relevantMode;
   if (checkerOnly)
     relevantMode = constant64(propertyModeMask);
   else if (sim::has<sim::metadata::RandomizeExplicitProperties>(op))
@@ -1875,30 +2328,20 @@ FailureOr<Value> RandomizeLowering::run() {
           arith::OrIOp::create(builder, location, relevantMode, selected);
     }
   }
-  Value randomizationEnabled = arith::CmpIOp::create(
+  randomizationEnabled = arith::CmpIOp::create(
       builder, location, arith::CmpIPredicate::eq, relevantMode, constant64(0));
-  Value allPropertiesDisabled =
+  allPropertiesDisabled =
       arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
                             relevantMode, constant64(propertyModeMask));
   uint64_t constraintModeMask =
       constraintCount == 64 ? UINT64_MAX : (uint64_t{1} << constraintCount) - 1;
-  Value relevantConstraintMode = arith::AndIOp::create(
+  relevantConstraintMode = arith::AndIOp::create(
       builder, location, constraintMode, constant64(constraintModeMask));
-  Value allConstraintsEnabled =
+  allConstraintsEnabled =
       arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
                             relevantConstraintMode, constant64(0));
 
-  struct RuntimeElementWriteback {
-    Value original;
-    Value staged;
-    Value count;
-    Value enabled;
-    sim::RandomClassElementPlanAttr classElement;
-    Value containerReference;
-    Value resized;
-  };
-  SmallVector<RuntimeElementWriteback> elementWritebacks;
-  Block *elementFailure = elementPlans.empty() ? nullptr : unit.addBlock();
+  elementFailure = elementPlans.empty() ? nullptr : unit.addBlock();
 
   // These loops run a single, statically compiled element plan over the live
   // indices. A separate unpublished container holds every selected element
@@ -2208,8 +2651,6 @@ FailureOr<Value> RandomizeLowering::run() {
         {original, staged, count, enabled, classElement, reference, resized});
     return success();
   };
-  SmallVector<std::pair<semantic::SVCallExpressionOp, unsigned>> resizedPlans;
-  llvm::SmallDenseSet<unsigned> stagedSizeProperties;
   for (auto plan : elementPlans) {
     if (auto size = sim::get<sim::metadata::RandomElementPlanSize>(plan)) {
       uint64_t index = size.getValue().getZExtValue();
@@ -2583,23 +3024,12 @@ FailureOr<Value> RandomizeLowering::run() {
                             return carried;
                           });
   };
-  Value zeroAssignment = constantAssignment64(0);
-  Value currentAssignment = zeroAssignment;
-  Value mutableMask = zeroAssignment;
-  SmallVector<Value> propertyEnabled;
-  SmallVector<Value> propertyMutableMasks;
-  struct RealPropertyLeaf {
-    unsigned property, offset, width;
-    FloatType type;
-    Value current, enabled;
-  };
-  SmallVector<RealPropertyLeaf> realPropertyLeaves;
-  llvm::DenseMap<unsigned, unsigned> realPropertyOffsets;
-  bool hasArrayElementModes =
-      llvm::any_of(planned, [](const Property &property) {
-        return property.elementModeReference || property.nestedElementModeField;
-      });
-  SmallVector<uint32_t> propertyOffsets;
+  zeroAssignment = constantAssignment64(0);
+  currentAssignment = zeroAssignment;
+  mutableMask = zeroAssignment;
+  hasArrayElementModes = llvm::any_of(planned, [](const Property &property) {
+    return property.elementModeReference || property.nestedElementModeField;
+  });
   uint64_t currentOffset = 0;
   for (Property &property : planned) {
     propertyOffsets.push_back(static_cast<uint32_t>(currentOffset));
@@ -3097,12 +3527,8 @@ FailureOr<Value> RandomizeLowering::run() {
         arith::ConstantOp::create(builder, location, builder.getI1Type(),
                                   builder.getBoolAttr(true)));
   }
-  struct CyclicField {
-    unsigned width, offset;
-    Value enabled, key, position, domain, mask{};
-  };
-  SmallVector<CyclicField> cyclicFields;
-  SmallVector<std::pair<unsigned, unsigned>> cyclicFieldRanges(planned.size());
+  cyclicFieldRanges =
+      SmallVector<std::pair<unsigned, unsigned>>(planned.size());
   if (useCyclicPlan)
     for (auto [index, property] : llvm::enumerate(planned)) {
       if (!property.isRandC)
@@ -3164,7 +3590,7 @@ FailureOr<Value> RandomizeLowering::run() {
             property.nextRandcDomain);
       cyclicFieldRanges[index] = {first, cyclicFields.size()};
     }
-  Value activeGuardBits = mutableMask;
+  activeGuardBits = mutableMask;
   auto includeCyclicBits = [&](unsigned width, unsigned fieldOffset,
                                Value enabled) -> Value {
     // Each leaf uses bounded-width constants and the shared assignment zero.
@@ -3196,16 +3622,6 @@ FailureOr<Value> RandomizeLowering::run() {
       if (property.isRandC && !isa<sim::UnpackedArrayType>(property.type))
         includeCyclicBits(property.width, propertyOffsets[index],
                           propertyEnabled[index]);
-  struct AliasEquality {
-    uint32_t leftOffset;
-    uint32_t rightOffset;
-    unsigned width;
-    Value active;
-    Value sameObject;
-    unsigned leftProperty;
-    unsigned rightProperty;
-  };
-  SmallVector<AliasEquality> aliasEqualities;
   auto sameObjectOccurrence = [](const Property &left, const Property &right) {
     if (left.nestedObjectRootField != right.nestedObjectRootField ||
         left.nestedObjectPath.size() != right.nestedObjectPath.size())
@@ -3302,7 +3718,7 @@ FailureOr<Value> RandomizeLowering::run() {
                                            alias.sameObject);
     }
   }
-  Value fixedAssignment = arith::AndIOp::create(
+  fixedAssignment = arith::AndIOp::create(
       builder, location, currentAssignment,
       arith::XOrIOp::create(builder, location, mutableMask, mask));
   for (RealPropertyLeaf &leaf : realPropertyLeaves) {
@@ -3316,7 +3732,6 @@ FailureOr<Value> RandomizeLowering::run() {
         builder, location, arith::CmpIPredicate::ne, selected, zeroAssignment);
   }
 
-  bool hasSoftConstraint = false;
   for (auto [index, child] : llvm::enumerate(children)) {
     if (isReceiverChild(index))
       continue;
@@ -3328,26 +3743,6 @@ FailureOr<Value> RandomizeLowering::run() {
     constraintTemplate.getBody().walk(
         [&](sim::SimRandomSoftConstraintOp) { hasSoftConstraint = true; });
 
-  struct SolveBeforeEdge {
-    APInt beforeMask;
-    APInt afterMask;
-    uint32_t constraintBlock;
-    bool functionPriority = false;
-    Operation *source = nullptr;
-    uint32_t origin = 0;
-    unsigned beforePath = UINT_MAX, afterPath = UINT_MAX;
-    bool projectArguments = false;
-
-    bool operator==(const SolveBeforeEdge &other) const {
-      return beforeMask == other.beforeMask && afterMask == other.afterMask &&
-             constraintBlock == other.constraintBlock &&
-             functionPriority == other.functionPriority &&
-             source == other.source && beforePath == other.beforePath &&
-             afterPath == other.afterPath &&
-             projectArguments == other.projectArguments;
-    }
-  };
-  SmallVector<APInt> propertyMasks;
   uint64_t solvePropertyOffset = 0;
   for (const Property &property : planned) {
     propertyMasks.push_back(
@@ -3355,7 +3750,6 @@ FailureOr<Value> RandomizeLowering::run() {
             .shl(solvePropertyOffset));
     solvePropertyOffset += property.width;
   }
-  SmallVector<SolveBeforeEdge> solveBeforeEdges;
   llvm::DenseSet<std::tuple<APInt, APInt, uint32_t, uint8_t, Operation *,
                             unsigned, unsigned, uint8_t>>
       solveBeforeEdgeKeys;
@@ -3368,11 +3762,8 @@ FailureOr<Value> RandomizeLowering::run() {
             .second)
       solveBeforeEdges.push_back(edge);
   };
-  SmallVector<APInt> solveBeforeLayerMasks;
   APInt randomAssignmentMask =
       APInt::getLowBitsSet(assignmentWidth, totalWidth);
-  bool hasSolveBefore = false;
-  bool hasFunctionPriority = false;
   auto randomPropertyMask = [&](Operation *expression) -> FailureOr<APInt> {
     FailureOr<Type> type = getNormalizedSemanticType(expression);
     auto width = succeeded(type) ? sim::getPackedWidth(*type) : std::nullopt;
@@ -3417,21 +3808,7 @@ FailureOr<Value> RandomizeLowering::run() {
     }
     return propertyMasks[index];
   };
-  struct PriorityPath {
-    APInt mask;
-    bool argument;
-    unsigned context;
-    bool local = true;
-    unsigned call = 0;
-  };
-  struct PriorityContext {
-    unsigned parent;
-    Operation *condition;
-    bool positive;
-    std::optional<int64_t> index = std::nullopt;
-  };
-  SmallVector<PriorityContext> priorityContexts{{0, nullptr, true}};
-  llvm::DenseMap<Operation *, SmallVector<PriorityPath>> priorityPaths;
+  priorityContexts = SmallVector<PriorityContext>{{0, nullptr, true}};
   auto hasConditionalPaths = [&](const SolveBeforeEdge &edge) {
     if (edge.projectArguments)
       return true;
@@ -3879,9 +4256,6 @@ FailureOr<Value> RandomizeLowering::run() {
     }
     return layers;
   };
-  // Whether block modes or constraint guards can remove a declared cycle.
-  // The runtime solver then orders only the surviving edges.
-  bool modeDependentSolveCycle = false;
   if (hasSolveBefore) {
     std::optional<SmallVector<APInt>> layers =
         computeSolveLayers(solveBeforeEdges);
@@ -3968,7 +4342,6 @@ FailureOr<Value> RandomizeLowering::run() {
     return failure();
   }
 
-  bool hasNativeFunctionStages = false;
   for (Operation *root : children)
     root->walk([&](semantic::SVCallExpressionOp call) {
       auto inputs = sim::get<sim::metadata::RandomGuardInputs>(call);
@@ -3976,14 +4349,6 @@ FailureOr<Value> RandomizeLowering::run() {
           sim::has<sim::metadata::RandomNativeFunction>(call) && inputs &&
           !inputs.getValue().isZero();
     });
-  Block *nativeCaptureEntry = nullptr;
-  Block *nativeDispatch = nullptr;
-  Block *nativeSample = nullptr;
-  Value nativeCandidate, nativeRemaining, nativeState, nativeInitialState;
-  struct NativeResultCache {
-    Value value, ready;
-  };
-  llvm::DenseMap<Operation *, NativeResultCache> nativeResultCaches;
 
   auto materializeCandidates = [&](Value assignment,
                                    bool preserveSymbols =
@@ -4079,20 +4444,7 @@ FailureOr<Value> RandomizeLowering::run() {
     return candidates;
   };
 
-  struct EncodedInstruction {
-    uint8_t opcode;
-    uint32_t width;
-    uint8_t flags = 0;
-    uint32_t operand = 0;
-    uint64_t immediate = 0;
-    std::optional<APInt> literal;
-  };
-  SmallVector<EncodedInstruction> programInstructions;
-  SmallVector<Value> programCaptures;
-  llvm::DenseMap<Operation *, uint32_t> programExpressionCaptures;
-  llvm::DenseMap<unsigned, std::pair<uint32_t, uint32_t>> realPropertyCaptures;
-  bool hasRealProgram = hasRealProperties;
-  bool hasSequenceQueries = false;
+  hasRealProgram = hasRealProperties;
   auto instruction = [&](uint8_t opcode, unsigned width, bool isSigned = false,
                          uint32_t operand = 0, uint64_t immediate = 0) {
     programInstructions.push_back(
@@ -4134,12 +4486,6 @@ FailureOr<Value> RandomizeLowering::run() {
     }
     return *width;
   };
-  struct ExpressionDependencies {
-    bool candidate;
-    bool runtimeInput;
-  };
-  RandomArithmetic *arithmeticGraph = nullptr;
-  llvm::DenseMap<Operation *, ExpressionDependencies> expressionDependencies;
   auto dependenciesForExpression = [&](Operation *expression) {
     SmallVector<std::pair<Operation *, bool>> worklist{{expression, false}};
     while (!worklist.empty()) {
@@ -4196,80 +4542,12 @@ FailureOr<Value> RandomizeLowering::run() {
   auto dependsOnCandidate = [&](Operation *expression) {
     return dependenciesForExpression(expression).candidate;
   };
-#ifdef TALOS_ENABLE_Z3
-  constexpr bool rawDistWeights = true;
-#else
-  constexpr bool rawDistWeights = false;
-#endif
-  Operation *activeSoftDistSource = nullptr;
-  struct DistRangePlan {
-    uint64_t lower;
-    uint64_t cardinality;
-    uint64_t coefficient;
-    uint64_t selectionCoefficient;
-    uint32_t weightCapture;
-    bool weightSigned;
-    Value weight;
-    uint64_t itemIdentity;
-    bool perRange;
-    uint32_t intervalFlags = 0;
-    Value capturedLower{};
-    Value capturedUpper{};
-  };
-  // IEEE 1800-2023 18.5.3 distributes the value of any integral expression
-  // that contains a rand variable. A rand property or a constant selection of
-  // one is an assignment field; any other expression is exported to the
-  // sampling plan bit by bit.
-  struct DistTarget {
-    // The distributed expression without its context conversion.
-    Operation *value = nullptr;
-    // The planned property when the value is one complete rand property.
-    std::optional<unsigned> property;
-    // Exported bit by bit rather than read from the assignment field at
-    // `offset`.
-    bool exported = false;
-    uint32_t offset = 0;
-    unsigned width = 0;
-    bool isSigned = false;
-  };
-  struct DistPlan {
-    Operation *source;
-    DistTarget target;
-    uint32_t constraintBlock;
-    SmallVector<DistRangePlan> ranges;
-    Operation *softSource;
-  };
-  SmallVector<DistPlan> distPlans;
-  llvm::DenseSet<Operation *> emptyDistributions;
-  struct DistIntervalExpression {
-    Operation *first;
-    Operation *last;
-    unsigned comparisonWidth;
-    unsigned targetWidth;
-    bool isSigned;
-  };
-  struct DistBoundExpression {
-    DistIntervalExpression interval;
-    bool upper;
-  };
-  struct DistMassExpression {
-    DistIntervalExpression interval;
-    uint32_t weightCapture;
-  };
-  llvm::DenseMap<uint32_t, DistBoundExpression> expressionBounds;
-  llvm::DenseMap<uint32_t, DistMassExpression> expressionMasses;
-  // Expression weights share immutable program temporaries and export one
-  // Boolean root per bit. The dummy capture retains their existing ABI width.
-  SmallVector<Operation *> expressionWeightSources;
-  SmallVector<std::optional<uint32_t>> expressionWeightSlots;
-  SmallVector<std::optional<uint32_t>> expressionWeightScales;
   auto hasExpressionWeight = [&](size_t capture) {
     return (capture < expressionWeightSources.size() &&
             expressionWeightSources[capture]) ||
            expressionMasses.contains(capture);
   };
-  uint32_t activeProgramConstraintBlock =
-      TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1;
+  activeProgramConstraintBlock = TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1;
   auto emitLiteral = [&](bool value) {
     instruction(TALOS_RT_RANDOM_PUSH_LITERAL_V1, 1, false, 0, value);
   };
@@ -4425,7 +4703,6 @@ FailureOr<Value> RandomizeLowering::run() {
     llvm_unreachable("unknown random-value reference kind");
   };
 
-  llvm::DenseMap<Value, bool> templateVariableDependencies;
   std::function<FailureOr<bool>(Value)> templateDependsOnVariable;
   templateDependsOnVariable = [&](Value value) -> FailureOr<bool> {
     if (auto found = templateVariableDependencies.find(value);
@@ -4460,7 +4737,6 @@ FailureOr<Value> RandomizeLowering::run() {
     return dependent;
   };
 
-  llvm::DenseMap<Value, Value> materializedTemplateValues;
   std::function<FailureOr<Value>(Value)> materializeTemplateValue;
   materializeTemplateValue = [&](Value value) -> FailureOr<Value> {
     if (Value materialized = materializedTemplateValues.lookup(value))
@@ -4499,8 +4775,6 @@ FailureOr<Value> RandomizeLowering::run() {
     return materializedTemplateValues.lookup(value);
   };
 
-  llvm::DenseMap<Value, uint32_t> materializedTemplateCaptures;
-
   auto emitTemplateReference =
       [&](sim::SimRandomConstraintValueOp valueOp) -> LogicalResult {
     FailureOr<sim::RandomValueReferenceAttr> reference =
@@ -4521,8 +4795,6 @@ FailureOr<Value> RandomizeLowering::run() {
     return success();
   };
 
-  uint64_t programTemporaryCount = 0;
-  llvm::DenseMap<Value, uint32_t> emittedTemplateValues;
   std::function<LogicalResult(Value)> emitTemplateNode;
   std::function<LogicalResult(Value)> emitTemplateValue;
   emitTemplateValue = [&](Value value) -> LogicalResult {
@@ -4712,7 +4984,6 @@ FailureOr<Value> RandomizeLowering::run() {
   };
   // Compiler Z3 receives canonical value bits and independent unknown planes.
   // The target samples Boolean plans; it never reconstructs SV arithmetic.
-  SmallVector<uint64_t> arithmeticPropertyWidths;
   for (const Property &property : planned)
     arithmeticPropertyWidths.push_back(property.width);
   auto arithmeticBinding =
@@ -4734,38 +5005,25 @@ FailureOr<Value> RandomizeLowering::run() {
     return std::optional<unsigned>(propertyOffsets[(**path).property] +
                                    (**path).offset);
   };
-  RandomArithmetic arithmetic(builder.getContext(), expressionWidth,
-                              dependsOnCandidate, arithmeticBinding,
-                              /*frozenVariables=*/!scopeRandomize);
-  arithmeticGraph = &arithmetic;
-  bool arithmeticFailure = false;
+  arithmetic.emplace(builder.getContext(), expressionWidth, dependsOnCandidate,
+                     arithmeticBinding,
+                     /*frozenVariables=*/!scopeRandomize);
+  arithmeticGraph = &*arithmetic;
   auto arithmeticValidity = [&](Operation *expression) -> Operation * {
     if (isa<semantic::SVDistExpressionOp>(expression))
       return nullptr;
-    auto known = arithmetic.known(expression);
+    auto known = arithmetic->known(expression);
     if (failed(known)) {
       arithmeticFailure = true;
       return nullptr;
     }
     return *known;
   };
-  struct SafeConstraintValue {
-    Value value;
-    Value valid;
-    Value random;
-    Value inputs;
-    Value arguments;
-    Value errors;
-    // A state-selected arm or element has a live dependency mask rather than
-    // the union of every syntactically referenced random property bit.
-    bool dynamicInputs = false;
-  };
   std::function<FailureOr<SafeConstraintValue>(Operation *)>
       safeConstraintValue;
   std::function<FailureOr<Value>(Operation *)> constraintCreationValid;
   std::function<LogicalResult(Operation *)> emitProgramExpression;
   std::function<LogicalResult(Operation *)> emitProgramNode;
-  llvm::DenseMap<Operation *, uint32_t> emittedArithmeticValues;
   auto emitOrderedEndpoint =
       [&](Operation *endpoint,
           const DistIntervalExpression &interval) -> LogicalResult {
@@ -4896,7 +5154,7 @@ FailureOr<Value> RandomizeLowering::run() {
     }
     if (failed(emitProgramNode(expression)))
       return failure();
-    if (arithmetic.isNode(expression) && arithmetic.isShared(expression) &&
+    if (arithmetic->isNode(expression) && arithmetic->isShared(expression) &&
         !sim::has<sim::metadata::RandomArithmeticPlane>(expression)) {
       auto width = expressionWidth(expression);
       if (failed(width))
@@ -4915,14 +5173,14 @@ FailureOr<Value> RandomizeLowering::run() {
   emitProgramNode = [&](Operation *expression) -> LogicalResult {
     if (arithmeticFailure)
       return failure();
-    auto realSelection = arithmetic.realExpression(expression);
+    auto realSelection = arithmetic->realExpression(expression);
     if (failed(realSelection))
       return failure();
     if (*realSelection)
       return emitProgramExpression(*realSelection);
     if (!isa<semantic::SVDistExpressionOp>(expression) &&
-        arithmetic.needed(expression)) {
-      auto planes = arithmetic.get(expression);
+        arithmetic->needed(expression)) {
+      auto planes = arithmetic->get(expression);
       if (failed(planes))
         return failure();
       return emitProgramExpression(planes->value);
@@ -6031,7 +6289,7 @@ FailureOr<Value> RandomizeLowering::run() {
                          parsed->value);
       return success();
     }
-    SmallVector<Operation *> nested = arithmetic.operands(expression);
+    SmallVector<Operation *> nested = arithmetic->operands(expression);
     if (isa<semantic::SVMinTypMaxExpressionOp>(expression)) {
       auto selected = expression->getAttrOfType<IntegerAttr>("selected_index");
       if (nested.size() != 3 || !selected || selected.getValue().isNegative() ||
@@ -6047,7 +6305,7 @@ FailureOr<Value> RandomizeLowering::run() {
       // Consult the bank before lowering the source. In particular, a shared
       // frozen-plane projection must not rematerialize its address, snapshot
       // and active-bit mask once for every graph edge that reads the capture.
-      Operation *key = arithmetic.canonical(expression);
+      Operation *key = arithmetic->canonical(expression);
       if (auto found = programExpressionCaptures.find(key);
           found != programExpressionCaptures.end()) {
         instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, *width,
@@ -6751,7 +7009,6 @@ FailureOr<Value> RandomizeLowering::run() {
   };
 
   std::function<LogicalResult(Operation *, Operation *)> emitProgramConstraint;
-  Operation *priorityHardTarget = nullptr;
   emitProgramConstraint = [&](Operation *constraint,
                               Operation *softTarget) -> LogicalResult {
     if (arithmeticFailure)
@@ -6797,15 +7054,15 @@ FailureOr<Value> RandomizeLowering::run() {
       auto equality = dyn_cast<semantic::SVBinaryExpressionOp>(nested.front());
       if (equality &&
           equality.getOperatorKind() == semantic::SVBinaryOperator::Equality &&
-          arithmetic.needed(equality)) {
+          arithmetic->needed(equality)) {
         // A true equality requires equal canonical value bits and a known
         // result. Keep its direct definition visible to compiler Z3; encoding
         // the three-valued comparison as one masked Boolean hides that shape.
         auto operands = getChildren(equality);
         if (operands.size() != 2)
           return failure();
-        auto left = arithmetic.get(operands[0]);
-        auto right = arithmetic.get(operands[1]);
+        auto left = arithmetic->get(operands[0]);
+        auto right = arithmetic->get(operands[1]);
         if (failed(left) || failed(right) ||
             failed(emitProgramExpression(left->value)) ||
             failed(emitProgramExpression(right->value)))
@@ -6903,7 +7160,7 @@ FailureOr<Value> RandomizeLowering::run() {
   // CFG. Candidate-independent captures are materialized once in the dispatch
   // block and shared with the runtime fallback. Keeping the analysis here also
   // lets the generated proposal consume conservative compiler-side domains.
-  Value programSavedThis = thisObject;
+  programSavedThis = thisObject;
   Value programSavedEnclosingThis = enclosingThisObject;
   SmallVector<Value> programSavedCandidates =
       std::move(randomizeCandidateValues);
@@ -6938,20 +7195,6 @@ FailureOr<Value> RandomizeLowering::run() {
     for (const Property &property : planned)
       randomizeCandidateValues.push_back(property.currentValue);
   }
-  bool emittedHard = false;
-  bool emittedSoft = false;
-  llvm::DenseMap<Operation *, uint64_t> softPriorities;
-  // Visit constraints in their declared priority order (IEEE 1800-2023
-  // 18.5.13.1–2, lrm-2023.txt:35827–35830,35930–35933) so capture slots
-  // are independent of operation addresses.
-  SmallVector<std::pair<Operation *, uint64_t>> softDeclarationOrder;
-  struct SoftDisable {
-    Operation *source;
-    uint64_t declarationOrder;
-    uint32_t block;
-    SmallVector<std::pair<Operation *, bool>> guards;
-  };
-  SmallVector<SoftDisable> softDisables;
   uint64_t nextSoftPriority = 0;
   uint64_t nextDeclarationOrder = 0;
   auto assignSoftPriorities = [&](bool inlineConstraints) {
@@ -7000,17 +7243,6 @@ FailureOr<Value> RandomizeLowering::run() {
   assignSoftPriorities(/*inlineConstraints=*/false);
   assignSoftPriorities(/*inlineConstraints=*/true);
 
-  struct PriorityInputRecord {
-    uint32_t index;
-    APInt references, arguments;
-    uint32_t maskCapture = 0;
-  };
-  SmallVector<PriorityInputRecord> priorityInputRecords;
-  llvm::DenseMap<Operation *, uint32_t> prioritySourceInstructions;
-  // Summarize immutable subtrees once. Safe captures and plane projections
-  // request these inventories at every node; walking each complete subtree
-  // again would make a nested constraint quadratic in its lowered size.
-  llvm::DenseMap<Operation *, APInt> referenceInventories;
   std::function<APInt(Operation *)> sourceReferences = [&](Operation *source) {
     if (auto found = referenceInventories.find(source);
         found != referenceInventories.end())
@@ -7052,7 +7284,6 @@ FailureOr<Value> RandomizeLowering::run() {
     referenceInventories[source] = inputs;
     return inputs;
   };
-  llvm::DenseMap<Operation *, APInt> argumentInventories;
   std::function<APInt(Operation *)> sourceFunctionArguments =
       [&](Operation *source) {
         if (auto found = argumentInventories.find(source);
@@ -7141,27 +7372,7 @@ FailureOr<Value> RandomizeLowering::run() {
     return guardAnd(guardAnd(value.valid, guardNot(value.random)),
                     positive ? *predicate : guardNot(*predicate));
   };
-  llvm::DenseMap<Operation *, SafeConstraintValue> safeStateValues;
-  llvm::DenseMap<Operation *, SafeConstraintValue> safeRawStateValues;
-  llvm::DenseMap<Operation *, SafeConstraintValue> safeArithmeticValues;
-  llvm::DenseMap<Operation *, SafeConstraintValue> safeRawArithmeticValues;
-  unsigned safeEvaluationDepth = 0;
-  bool freezeSafeStateValues = true;
-  bool preserveArithmeticSource = false;
-  // Several source calls can share an arbitrarily deep guard ancestry. Keep
-  // one persistent prefix per branch, rather than rescan and rebuild all its
-  // enclosing predicates independently for every call and priority input.
-  struct GuardPrefix {
-    size_t previous = 0;
-    Operation *owner = nullptr;
-    Operation *predicate = nullptr;
-    bool positive = true;
-    bool expressionBranch = false;
-    std::optional<uint32_t> block;
-  };
-  SmallVector<GuardPrefix> guardPrefixes(1);
-  llvm::DenseMap<Operation *, size_t> guardEntryPrefixes;
-  llvm::DenseMap<Operation *, size_t> guardChildPrefixes;
+  guardPrefixes = SmallVector<GuardPrefix>(1);
   std::function<FailureOr<size_t>(Operation *)> guardEntryPrefix;
   std::function<FailureOr<size_t>(Operation *)> guardChildPrefix;
   guardChildPrefix = [&](Operation *source) -> FailureOr<size_t> {
@@ -7217,8 +7428,6 @@ FailureOr<Value> RandomizeLowering::run() {
     guardEntryPrefixes[source] = prefix;
     return prefix;
   };
-  llvm::DenseMap<size_t, Value> nativeGuardValues;
-  SmallVector<size_t> emittedNativeGuardPrefixes;
   std::function<FailureOr<Value>(size_t)> nativeGuardPrefixValue;
   nativeGuardPrefixValue = [&](size_t index) -> FailureOr<Value> {
     if (!index)
@@ -7264,14 +7473,11 @@ FailureOr<Value> RandomizeLowering::run() {
     return failed(prefix) ? FailureOr<Value>(failure())
                           : nativeGuardPrefixValue(*prefix);
   };
-  llvm::SmallDenseSet<Operation *> evaluatingNativeCalls;
-  llvm::SmallDenseSet<Value> nonNullReceivers;
   for (Value object = receiver; object;) {
     nonNullReceivers.insert(object);
     auto cast = object.getDefiningOp<sim::SimClassCastOp>();
     object = cast ? cast.getObject() : Value{};
   }
-  llvm::DenseMap<Operation *, Value> argumentInputMasks;
   auto selectedStorage = [&](Operation *source) {
     if (!isa<semantic::SVElementSelectExpressionOp,
              semantic::SVMemberAccessExpressionOp,
@@ -7294,7 +7500,7 @@ FailureOr<Value> RandomizeLowering::run() {
       path = parts.front();
     }
   };
-  uint64_t remainingStorageMaskOperations = uint64_t{1} << 20;
+  remainingStorageMaskOperations = uint64_t{1} << 20;
   auto selectedStorageInputs = [&](Operation *source) -> FailureOr<Value> {
     SmallVector<Operation *> paths;
     Operation *root = source;
@@ -7509,7 +7715,7 @@ FailureOr<Value> RandomizeLowering::run() {
       safeRawArithmeticValues.clear();
     }
     auto finishEvaluation = llvm::scope_exit([&] { --safeEvaluationDepth; });
-    bool graphNode = arithmetic.isNode(expression);
+    bool graphNode = arithmetic->isNode(expression);
     auto &graphValues = preserveArithmeticSource ? safeRawArithmeticValues
                                                  : safeArithmeticValues;
     if (graphNode)
@@ -7521,7 +7727,7 @@ FailureOr<Value> RandomizeLowering::run() {
     // wildcard comparison that needs the original X/Z symbols. Keep those
     // raw captures separate from normalized arithmetic values.
     Operation *stateKey =
-        candidate ? nullptr : arithmetic.canonical(expression);
+        candidate ? nullptr : arithmetic->canonical(expression);
     auto &stateValues =
         preserveArithmeticSource ? safeRawStateValues : safeStateValues;
     if (stateKey)
@@ -7632,7 +7838,7 @@ FailureOr<Value> RandomizeLowering::run() {
       }
       return safe;
     }
-    SmallVector<Operation *> operands = arithmetic.operands(expression);
+    SmallVector<Operation *> operands = arithmetic->operands(expression);
     // An array method's with clause reads its iterator, which only lowering the
     // whole call binds, so state it captures is one value.
     if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
@@ -8533,7 +8739,7 @@ FailureOr<Value> RandomizeLowering::run() {
         valid = guardAnd(valid, guardOr(random, known));
       }
     if (!preserveArithmeticSource) {
-      auto selected = arithmetic.realExpression(expression);
+      auto selected = arithmetic->realExpression(expression);
       if (failed(selected))
         return failure();
       if (*selected) {
@@ -8553,8 +8759,8 @@ FailureOr<Value> RandomizeLowering::run() {
         !sim::has<sim::metadata::RandomNativeFunction>(expression) &&
         !isa<semantic::SVDistExpressionOp>(expression) &&
         !isa<sim::UnpackedArrayType>(*resultType) &&
-        arithmetic.needed(expression)) {
-      auto planes = arithmetic.get(expression);
+        arithmetic->needed(expression)) {
+      auto planes = arithmetic->get(expression);
       if (failed(planes))
         return failure();
       auto value = safeConstraintValue(planes->value);
@@ -8889,12 +9095,6 @@ FailureOr<Value> RandomizeLowering::run() {
     return result.wasInterrupted() ? FailureOr<Value>(failure())
                                    : FailureOr<Value>(arguments);
   };
-  struct CreationCheck {
-    Value valid;
-    uint32_t block;
-  };
-  SmallVector<CreationCheck> creationChecks;
-  bool hasDynamicGuardInputs = false;
   auto recordPriorityInputs =
       [&](APInt inputs, APInt arguments, Operation *source = nullptr,
           Value liveArguments = Value{}, Value extraReferences = Value{},
@@ -9017,14 +9217,6 @@ FailureOr<Value> RandomizeLowering::run() {
     expression->walk<WalkOrder::PreOrder>(collect);
     return references;
   };
-  struct SoftDisabler {
-    const SoftDisable *declaration;
-    // Empty for a match known at compile time. State-selected or aliased
-    // references discard the preference only when their selections overlap.
-    Value referenceMatch;
-    uint32_t matchCapture = 0;
-  };
-  llvm::DenseMap<Operation *, SmallVector<SoftDisabler>> softDisablers;
   llvm::DenseMap<std::pair<unsigned, unsigned>, Value> aliasObjects;
   if (!softDisables.empty())
     for (const AliasEquality &alias : aliasEqualities)
@@ -9411,7 +9603,6 @@ FailureOr<Value> RandomizeLowering::run() {
       }
     }
   }
-  llvm::SmallDenseSet<unsigned> discardAwareSizes;
   for (auto [index, property] : llvm::enumerate(planned)) {
     if (!property.isContainerSize ||
         llvm::none_of(softSizeUses, [&](const SizeConstraintUse &use) {
@@ -9522,14 +9713,6 @@ FailureOr<Value> RandomizeLowering::run() {
         return failure();
       emittedHard = true;
     }
-  struct ConditionalOrderGroup {
-    Operation *source;
-    unsigned beforeContext, afterContext;
-    APInt before, references;
-    unsigned argumentCall = 0;
-    uint32_t origin = 0;
-  };
-  SmallVector<ConditionalOrderGroup> conditionalOrderGroups;
   llvm::DenseMap<std::tuple<Operation *, unsigned, unsigned, unsigned>,
                  unsigned>
       conditionalOrderIds;
@@ -9882,7 +10065,6 @@ FailureOr<Value> RandomizeLowering::run() {
     unit.setCurrent(legacy);
   }
 
-  SmallVector<uint8_t> program;
   auto append16 = [&](uint16_t value) {
     program.push_back(static_cast<uint8_t>(value));
     program.push_back(static_cast<uint8_t>(value >> 8));
@@ -9942,12 +10124,12 @@ FailureOr<Value> RandomizeLowering::run() {
     programFlags |= TALOS_RT_RANDOM_PROGRAM_HAS_GUARD_INPUT_MASKS;
   if (!distPlans.empty())
     programFlags |= TALOS_RT_RANDOM_PROGRAM_HAS_DIST;
-  bool hasFiniteDomains = llvm::any_of(planned, [](const Property &property) {
+  hasFiniteDomains = llvm::any_of(planned, [](const Property &property) {
     return !property.domains.empty();
   });
   if (hasFiniteDomains)
     programFlags |= TALOS_RT_RANDOM_PROGRAM_HAS_DOMAINS;
-  bool wideProgram =
+  wideProgram =
       hasSequenceQueries || hasNativeFunctionStages || useCyclicPlan ||
       totalWidth > 64 ||
       llvm::any_of(programInstructions,
@@ -10141,7 +10323,6 @@ FailureOr<Value> RandomizeLowering::run() {
     }
   }
   constexpr uint64_t maxFallbackAttempts = uint64_t{1} << 20;
-  uint64_t fallbackAttempts = 1;
   bool completeFallbackDomain = true;
   for (const Property &property : planned) {
     if (property.isRandC)
@@ -10155,7 +10336,7 @@ FailureOr<Value> RandomizeLowering::run() {
     }
     fallbackAttempts *= cardinality;
   }
-  bool useForeachRankSampler =
+  useForeachRankSampler =
       hasRuntimeForeachConstraint && completeFallbackDomain && !hasRandC &&
       !hasSoftConstraint && !hasRealProgram && !hasFunctionPriority &&
       !hasSolveBefore && distPlans.empty() && plannedContainers.empty();
@@ -10174,18 +10355,14 @@ FailureOr<Value> RandomizeLowering::run() {
            "fallback traversal of at most 2^20 aggregate assignments";
     return failure();
   }
-  solver::RandomProgramAnalysis analysis;
   if (!hasRealProgram)
     analysis = solver::analyzeRandomProgram(
         program.data(), program.size(), /*resourceLimit=*/100000,
         /*preferGlobalAssignmentTable=*/hasSolveBefore);
-  bool softProposalExact =
-      !hasSoftConstraint || analysis.softPreferencesResolved;
+  softProposalExact = !hasSoftConstraint || analysis.softPreferencesResolved;
 
-  SmallVector<APInt> proposalAssignments;
-  constexpr size_t maxMaterializedAssignmentTableSize = 16;
-  APInt aggregateMask = domainMask;
-  bool validAssignmentTable =
+  aggregateMask = domainMask;
+  validAssignmentTable =
       distPlans.empty() && analysis.assignmentTables.empty() &&
       !analysis.assignmentTable.empty() &&
       analysis.assignmentTable.size() <= maxMaterializedAssignmentTableSize &&
@@ -10194,19 +10371,13 @@ FailureOr<Value> RandomizeLowering::run() {
                (assignment.zextOrTrunc(assignmentWidth) & ~aggregateMask)
                    .isZero();
       });
-  bool powerOfTwoAssignmentTable =
+  powerOfTwoAssignmentTable =
       validAssignmentTable && (analysis.assignmentTable.size() &
                                (analysis.assignmentTable.size() - 1)) == 0;
   if (validAssignmentTable)
     for (const APInt &assignment : analysis.assignmentTable)
       proposalAssignments.push_back(assignment.zextOrTrunc(assignmentWidth));
 
-  struct SolveBeforeTableNode {
-    SmallVector<unsigned> children;
-    SmallVector<APInt> assignments;
-  };
-  SmallVector<SolveBeforeTableNode> solveBeforeTableNodes;
-  std::optional<unsigned> solveBeforeTableRoot;
   std::function<unsigned(ArrayRef<APInt>, unsigned)> buildSolveBeforeTable;
   if (hasSolveBefore) {
     buildSolveBeforeTable = [&](ArrayRef<APInt> rows,
@@ -10242,12 +10413,7 @@ FailureOr<Value> RandomizeLowering::run() {
       solveBeforeTableRoot = buildSolveBeforeTable(proposalAssignments, 0);
   }
 
-  struct ProposalAssignmentTable {
-    APInt mask;
-    SmallVector<APInt> assignments;
-  };
-  SmallVector<ProposalAssignmentTable> proposalAssignmentTables;
-  APInt proposalAssignmentTableMask = APInt::getZero(assignmentWidth);
+  proposalAssignmentTableMask = APInt::getZero(assignmentWidth);
   auto coversWholeProperties = [&](const APInt &tableMask) {
     unsigned offset = 0;
     for (const Property &property : planned) {
@@ -10263,9 +10429,9 @@ FailureOr<Value> RandomizeLowering::run() {
   // Component tables are sampled once and then held while the residual
   // proposal advances. Use them for soft constraints only after the solver has
   // incorporated the selected preference set into the analyzed formula.
-  bool validAssignmentTables = analysis.assignmentTable.empty() &&
-                               distPlans.empty() && softProposalExact &&
-                               !analysis.assignmentTables.empty();
+  validAssignmentTables = analysis.assignmentTable.empty() &&
+                          distPlans.empty() && softProposalExact &&
+                          !analysis.assignmentTables.empty();
   for (const solver::RandomAssignmentTable &table : analysis.assignmentTables) {
     APInt normalizedMask = table.mask.zextOrTrunc(assignmentWidth);
     bool valid =
@@ -10295,51 +10461,8 @@ FailureOr<Value> RandomizeLowering::run() {
     proposalAssignmentTables.clear();
     proposalAssignmentTableMask = APInt::getZero(assignmentWidth);
   }
-  SmallVector<unsigned> solveBeforeComponentTableRoots;
 
-  struct ProposalDomain {
-    uint32_t offset;
-    unsigned width;
-    uint64_t lower;
-    uint64_t cardinality;
-    bool powerOfTwo;
-    bool isSigned;
-  };
-  SmallVector<ProposalDomain> proposalDomains;
-  struct ProposalFiniteDomain {
-    uint32_t offset;
-    const Property *property;
-    uint64_t cardinality;
-  };
-  SmallVector<ProposalFiniteDomain> proposalFiniteDomains;
-  struct ProposalCaptureDomain {
-    uint32_t offset;
-    unsigned width;
-    std::optional<uint32_t> lowerCapture;
-    std::optional<uint32_t> upperCapture;
-    bool lowerExclusive;
-    bool upperExclusive;
-    bool isSigned;
-    std::optional<uint64_t> staticLower;
-    std::optional<uint64_t> staticUpper;
-    Value lower;
-    Value cardinality;
-  };
-  SmallVector<ProposalCaptureDomain> proposalCaptureDomains;
   size_t materializedCaptureBounds = 0;
-  struct ProposalAlias {
-    uint32_t targetOffset;
-    uint32_t sourceOffset;
-    unsigned width;
-  };
-  SmallVector<ProposalAlias> proposalAliases;
-  struct ProposalDefinition {
-    uint32_t targetOffset;
-    unsigned width;
-    uint32_t expressionBegin;
-    uint32_t expressionEnd;
-  };
-  SmallVector<ProposalDefinition> proposalDefinitions;
   uint32_t propertyOffset = 0;
   for (const Property &property : planned) {
     APInt propertyMask = APInt::getLowBitsSet(assignmentWidth, property.width)
@@ -10649,10 +10772,7 @@ FailureOr<Value> RandomizeLowering::run() {
     }
     return assignment;
   };
-  Value sampledSolveBeforeAssignment;
-  Value sampledComponentAssignment;
-  Value sampledDistAssignment;
-  APInt sampledDistMask = APInt::getZero(assignmentWidth);
+  sampledDistMask = APInt::getZero(assignmentWidth);
   auto materializeProposal =
       [&](Value rawAssignment,
           ArrayRef<Value> sampledDomainIndices) -> FailureOr<Value> {
@@ -11323,10 +11443,9 @@ FailureOr<Value> RandomizeLowering::run() {
                 materializedCaptureBounds == analysis.captureBounds.size() &&
                 proposalAliases.size() == analysis.aliases.size() &&
                 proposalDefinitions.size() == analysis.definitions.size();
-  bool exactProposal = !hasRuntimeForeachConstraint && analysis.proposalExact &&
-                       softProposalExact && !hasRandC && distPlans.empty() &&
-                       !overwritesProposalDomain &&
-                       materializesCompleteProposal;
+  exactProposal = !hasRuntimeForeachConstraint && analysis.proposalExact &&
+                  softProposalExact && !hasRandC && distPlans.empty() &&
+                  !overwritesProposalDomain && materializesCompleteProposal;
 
   // A closed definition has no randomized or captured inputs, so applying it
   // after a solver-derived target interval cannot invalidate that interval.
@@ -11454,11 +11573,11 @@ FailureOr<Value> RandomizeLowering::run() {
     return true;
   };
 
-  bool weightedRequiresRuntime = rawDistWeights && !distPlans.empty();
-  bool solveBeforeRequiresRuntime =
-      modeDependentSolveCycle || hasRealProgram || weightedRequiresRuntime ||
-      hasFunctionPriority || !discardAwareSizes.empty() ||
-      (hasSolveBefore && !softProposalExact);
+  weightedRequiresRuntime = rawDistWeights && !distPlans.empty();
+  solveBeforeRequiresRuntime = modeDependentSolveCycle || hasRealProgram ||
+                               weightedRequiresRuntime || hasFunctionPriority ||
+                               !discardAwareSizes.empty() ||
+                               (hasSolveBefore && !softProposalExact);
   if (hasSolveBefore && !solveBeforeTableRoot &&
       analysis.satisfiability != solver::Satisfiability::Unsatisfiable) {
     APInt orderedPropertyMask = APInt::getZero(assignmentWidth);
@@ -11506,21 +11625,13 @@ FailureOr<Value> RandomizeLowering::run() {
     proposalCaptureDomains.clear();
   }
 
-  // talos-sim-compile-random-plans appends the compiled sampling plan to
-  // this residual program. All cyclic stages specialize the same relation;
-  // reuse its attribute rather than copying the program for each field.
-  StringAttr samplerProgram;
   auto getSamplerProgram = [&]() {
     if (!samplerProgram)
       samplerProgram = builder.getStringAttr(StringRef(
           reinterpret_cast<const char *>(program.data()), program.size()));
     return samplerProgram;
   };
-  SmallVector<Value> cyclicMasks;
-  SmallVector<Value> cyclicKeys;
-  SmallVector<Value> cyclicPositions;
-  SmallVector<Value> cyclicDomains;
-  Block *cyclicPlanEntry = useCyclicPlan ? unit.addBlock() : nullptr;
+  cyclicPlanEntry = useCyclicPlan ? unit.addBlock() : nullptr;
   if (useCyclicPlan) {
     cyclicKeys.resize(cyclicFields.size());
     cyclicPositions.resize(cyclicFields.size());
@@ -11553,7 +11664,7 @@ FailureOr<Value> RandomizeLowering::run() {
   // extra draws; start a plain masked-domain search from the one object-stream
   // draw already consumed above. This avoids accidentally retaining the
   // distribution or failure conditions of a disabled constraint.
-  Block *disabledCheckBlock = unit.addBlock();
+  disabledCheckBlock = unit.addBlock();
   Block *enabledSamplingBlock = unit.addBlock();
   cf::CondBranchOp::create(builder, location, allPropertiesDisabled,
                            disabledCheckBlock, ValueRange{},
@@ -11561,13 +11672,13 @@ FailureOr<Value> RandomizeLowering::run() {
   unit.setCurrent(enabledSamplingBlock);
   Value randomDraw = (hasRealProgram || useCyclicPlan) ? currentAssignment
                                                        : nextAssignment(state);
-  Value start = arith::OrIOp::create(
+  start = arith::OrIOp::create(
       builder, location,
       arith::AndIOp::create(builder, location, randomDraw, mutableMask),
       fixedAssignment);
-  Value modeStart = start;
-  Value modeState = state;
-  Block *modeSamplingDispatchBlock = unit.addBlock();
+  modeStart = start;
+  modeState = state;
+  modeSamplingDispatchBlock = unit.addBlock();
   Block *plannedSamplingBlock = unit.addBlock();
   Value usePlannedSampling = allConstraintsEnabled;
   if (weightedRequiresRuntime || (hasFiniteDomains && !distPlans.empty())) {
@@ -11985,44 +12096,39 @@ FailureOr<Value> RandomizeLowering::run() {
     }
     return sampledIndices;
   };
-  SmallVector<Value> sampledDomainIndices = sampleProposalDomainIndices(state);
+  sampledDomainIndices = sampleProposalDomainIndices(state);
   storeRandomState(state);
 
-  Block *dispatchBlock = current;
-  Block *loop = unit.addBlock();
-  Block *advance = unit.addBlock();
-  Block *fallbackBlock = unit.addBlock();
-  Block *modeLoop = unit.addBlock();
-  Block *modeAdvance = unit.addBlock();
-  Block *modeFallbackBlock = unit.addBlock();
-  Block *commit = unit.addBlock();
-  Block *postBlock = unit.addBlock();
-  Block *failedBlock = elementFailure ? elementFailure : unit.addBlock();
-  Block *done = unit.addBlock();
-  Block *foreachRankEntry =
+  dispatchBlock = current;
+  loop = unit.addBlock();
+  advance = unit.addBlock();
+  fallbackBlock = unit.addBlock();
+  modeLoop = unit.addBlock();
+  modeAdvance = unit.addBlock();
+  modeFallbackBlock = unit.addBlock();
+  commit = unit.addBlock();
+  postBlock = unit.addBlock();
+  failedBlock = elementFailure ? elementFailure : unit.addBlock();
+  done = unit.addBlock();
+  foreachRankEntry =
       useForeachRankSampler && !checkerOnly ? unit.addBlock() : nullptr;
-  Block *singleRandCLoop = nullptr;
-  Block *singleRandCAdvance = nullptr;
-  Block *singleRandCCommit = nullptr;
   if (!useCyclicPlan && !checkerOnly && planned.size() == 1 &&
       planned.front().isRandC) {
     singleRandCLoop = unit.addBlock();
     singleRandCAdvance = unit.addBlock();
     singleRandCCommit = unit.addBlock();
   }
-  Value counter = loop->addArgument(assignmentType, location);
-  Value attempt = loop->addArgument(i64, location);
-  SmallVector<Value> loopSampledDomainIndices;
+  counter = loop->addArgument(assignmentType, location);
+  attempt = loop->addArgument(i64, location);
   loopSampledDomainIndices.reserve(sampledDomainIndices.size());
   for (size_t index = 0; index != sampledDomainIndices.size(); ++index)
     loopSampledDomainIndices.push_back(loop->addArgument(i64, location));
-  Value fallbackStart = fallbackBlock->addArgument(assignmentType, location);
-  Value modeCounter = modeLoop->addArgument(assignmentType, location);
-  Value modeAttempt = modeLoop->addArgument(i64, location);
-  Value modeFallbackStart =
-      modeFallbackBlock->addArgument(assignmentType, location);
-  Value commitCounter = commit->addArgument(assignmentType, location);
-  Value doneResult = done->addArgument(builder.getI1Type(), location);
+  fallbackStart = fallbackBlock->addArgument(assignmentType, location);
+  modeCounter = modeLoop->addArgument(assignmentType, location);
+  modeAttempt = modeLoop->addArgument(i64, location);
+  modeFallbackStart = modeFallbackBlock->addArgument(assignmentType, location);
+  commitCounter = commit->addArgument(assignmentType, location);
+  doneResult = done->addArgument(builder.getI1Type(), location);
 
   if (invalidCaptureBoundsBlock) {
     unit.setCurrent(invalidCaptureBoundsBlock);
@@ -12035,10 +12141,6 @@ FailureOr<Value> RandomizeLowering::run() {
     cf::BranchOp::create(builder, location, failedBlock, ValueRange{});
   }
 
-  struct ConstraintCheck {
-    Value hard;
-    Value preferred;
-  };
   // The captures above dominate every candidate checker. State values first
   // encountered inside a runtime foreach must remain local to that checker.
   freezeSafeStateValues = false;
