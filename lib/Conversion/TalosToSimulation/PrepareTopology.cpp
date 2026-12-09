@@ -1089,8 +1089,9 @@ bool isNestedInCodeUnit(Operation *op) {
 }
 
 namespace {
-/// The state of materializing one design's descriptors: the parameters of
-/// materializeDesignDescriptors; run() is its body.
+/// Materializes one design's descriptors: run() calls the phases in order. The
+/// members are materializeDesignDescriptors' parameters and the state the
+/// phases share.
 class DesignDescriptorMaterializer {
 public:
   DesignDescriptorMaterializer(
@@ -1122,6 +1123,95 @@ public:
   FailureOr<llvm::StringMap<DescriptorInfo>> run();
 
 private:
+  // The phases of run(), in the order it calls them.
+
+  /// Whether toggle coverage keeps source types, and the kind and name of each
+  /// definition.
+  void collectDefinitionKinds();
+  /// The ranges and member indices of instance arrays and generate-block
+  /// arrays, and the scalar and array named events among the variables.
+  void collectArrayShapes();
+  /// The source objects that own static VPI records, with their kinds, the
+  /// labeled assertions, the assertion clocks and the scope imports.
+  void collectAnchorSources();
+  /// Converts the parameters' types and values in parallel and assigns each
+  /// anchor source its symbol and inventory id.
+  LogicalResult prepareAnchorTables();
+  /// The typespec symbol of each class type and the anchor symbol of its
+  /// definition.
+  void nameClassSymbols();
+  /// Creates the VPI object anchor of every anchor source, and collects the
+  /// clocking, modport, defparam and assertion records that later phases use.
+  void emitAnchorDeclarations();
+  /// Declares the parameter and IO members of each definition, checking that
+  /// its instances agree, and plans the instances that bind them.
+  LogicalResult planDefinitionMembers();
+  /// Declares the continuous assignments and net aliases of each scope, and
+  /// creates the UDP definitions with their anchors.
+  void planScopeOwnedStatements();
+  /// Creates the anchors of named event array elements, collects the design's
+  /// objects, indexes the nettypes and type aliases by symbol, checks that
+  /// every alias the typedef layers of the objects, port connections and ref
+  /// and interface views name resolves, and gives each alias its typespec
+  /// symbol.
+  void resolveSemanticReferences();
+  /// Sets the VPI types of modport IO declarations, assertion declaration
+  /// ports and parameters whose types use typedefs.
+  LogicalResult completeAnchorTypes();
+  /// Gives each definition instance a specialization, shared by instances with
+  /// the same member types and values, and links its parameters to it.
+  LogicalResult specializeDefinitionInstances();
+  /// Emits each definition's original parameter defaults and the explicit
+  /// parameter assignments of its instances.
+  LogicalResult materializeDefinitionDefaults();
+  /// Emits the nettype declarations and the typedef typespecs of the source
+  /// type aliases.
+  void emitNettypeAndAliasTypespecs();
+  /// Emits the typespecs of class members, type aliases and class
+  /// specializations, interns the builtin class base typespecs, and clones the
+  /// member anchors into each class specialization.
+  void emitClassAndBuiltinTypespecs();
+  /// Emits the default expressions of the parameter views and the extends and
+  /// derived-class relations of the classes.
+  void emitParameterAndClassRelations();
+  /// Emits a typespec for each virtual interface type and modport found in the
+  /// design, and relates the interface typespec aliases to their parents.
+  void emitInterfaceTypespecs();
+  /// Emits the standalone enum typespecs and the enum constants, and resolves
+  /// the scope imports to their package declarations.
+  LogicalResult emitEnumTypespecsAndImports();
+  /// Emits the storage, net and event descriptors of the design's objects,
+  /// and binds each scalar named event's anchor to its descriptor.
+  void emitDescriptors();
+  /// Binds class properties to their fields, the mailbox put arguments to box
+  /// types, and creates the mode storage of static constraint blocks.
+  void emitClassPropertyBindings();
+  /// Creates the rand_mode storage of static random properties, and gives each
+  /// port alias the descriptor of its canonical target.
+  void emitRandModesAndAliasDescriptors();
+  /// Gives interface modport members the descriptors of their targets, and
+  /// emits the ref member port relations and the port declarations.
+  void emitInterfaceAliasesAndPortRelations();
+  /// Records the declared nets, creating a net identity for each one that
+  /// aliases a resolved net, and relates them to their owners and ports.
+  void emitDeclaredNets();
+  /// Records the declared type of explicit casts, creates the expression
+  /// materializer, and relates each interface prototype to its provider.
+  LogicalResult recordCastTypesAndProviders();
+  /// Emits the relations of the default and global clocks, clocking events,
+  /// expressions and skews, modport expressions, defparams, port connections,
+  /// variable initializers and scope imports.
+  LogicalResult emitClockingDefparamsAndPortConnections();
+  /// Binds each port member of every definition instance to the object it is
+  /// connected to there, when that object is a legal endpoint.
+  LogicalResult emitInstanceMemberRelations();
+  /// Emits the relations of the scope-owned statements and the terminals of
+  /// primitive instances, then the sorted reverse relations.
+  void emitStatementAndTerminalRelations();
+  /// Freezes the declared types of procedural declarations and interns the
+  /// builtin class typespecs found in the design.
+  void freezeProceduralTypespecs();
+
   ModuleOp module;
   sim::SimDesignOp design;
   semantic::SVRootSymbolOp semanticRoot;
@@ -1475,6 +1565,217 @@ DesignDescriptorMaterializer::instanceLeafKind(Operation *leaf) {
   return VPIKind::ModuleArray;
 }
 
+void DesignDescriptorMaterializer::collectDefinitionKinds() {
+  if (auto metrics = cov::get<cov::Metrics>(module))
+    retainCoverageSourceTypes = llvm::any_of(metrics, [](Attribute metric) {
+      auto name = dyn_cast<StringAttr>(metric);
+      return name && name.getValue() == "toggle";
+    });
+
+  // Freeze every source object that can own the static reflection records
+  // the later phases materialize.  The anchor symbol, rather than an erased
+  // semantic node ID or a display path, is the canonical identity of the
+  // object.
+  module.walk([&](semantic::SVDefinitionSymbolOp definition) {
+    definitionKinds.try_emplace(definition.getSymName(),
+                                definition.getDefinitionKind());
+    if (StringAttr name = definition->getAttrOfType<StringAttr>("name"))
+      definitionNames.try_emplace(definition.getSymName(), name);
+  });
+}
+
+void DesignDescriptorMaterializer::collectArrayShapes() {
+  module.walk([&](semantic::SVInstanceArraySymbolOp array) {
+    // Forwarded interface-array ports can reference a detached, elementless
+    // Slang symbol stub. It describes the connection's type/shape, not a
+    // second elaborated array with a runtime VPI identity. Real arrays live
+    // in the elaborated hierarchy and must still satisfy the extent checks.
+    if (isa<ModuleOp>(array->getParentOp()) && array.getBody().front().empty())
+      return;
+    if (isa_and_nonnull<semantic::SVInstanceArraySymbolOp>(
+            array->getParentOp()))
+      return;
+    // Legacy hand-authored semantic IR predates exact source ranges. It can
+    // still lower executable array values, but it cannot safely contribute a
+    // relation-indexed VPI identity.
+    if (!array.getArrayRangeAttr())
+      return;
+    SmallVector<int64_t> ranges;
+    std::optional<VPIKind> leafKind;
+    std::optional<unsigned> leafDepth;
+    SmallVector<int64_t> path;
+    SmallVector<std::pair<Operation *, SmallVector<int64_t>>> memberPlans;
+    std::function<bool(semantic::SVInstanceArraySymbolOp, unsigned)> visit =
+        [&](semantic::SVInstanceArraySymbolOp current,
+            unsigned dimension) -> bool {
+      DenseI64ArrayAttr rangeAttr = current.getArrayRangeAttr();
+      if (!rangeAttr || rangeAttr.size() != 2) {
+        emitError(getSemanticLocation(current))
+            << "instance-array dimension requires an exact source range";
+        return false;
+      }
+      ArrayRef<int64_t> range = rangeAttr.asArrayRef();
+      if (ranges.size() == dimension * 2)
+        llvm::append_range(ranges, range);
+      else if (ranges[dimension * 2] != range[0] ||
+               ranges[dimension * 2 + 1] != range[1]) {
+        emitError(getSemanticLocation(current))
+            << "instance-array branches have mismatched dimension ranges";
+        return false;
+      }
+      uint64_t distance = range[0] >= range[1]
+                              ? static_cast<uint64_t>(range[0]) -
+                                    static_cast<uint64_t>(range[1])
+                              : static_cast<uint64_t>(range[1]) -
+                                    static_cast<uint64_t>(range[0]);
+      if (distance == UINT64_MAX || distance + 1 > UINT32_MAX) {
+        emitError(getSemanticLocation(current))
+            << "instance-array dimension exceeds VPI relation encoding";
+        return false;
+      }
+      uint64_t extent = distance + 1;
+      SmallVector<Operation *> elements;
+      for (Operation &child : current.getBody().front())
+        if (isa<semantic::SVInstanceArraySymbolOp, semantic::SVInstanceSymbolOp,
+                semantic::SVPrimitiveInstanceSymbolOp>(&child))
+          elements.push_back(&child);
+      if (elements.size() != extent) {
+        emitError(getSemanticLocation(current))
+            << "instance-array dimension has " << elements.size()
+            << " elements but its source range requires " << extent;
+        return false;
+      }
+      bool nested = isa<semantic::SVInstanceArraySymbolOp>(elements.front());
+      for (Operation *element : elements)
+        if (isa<semantic::SVInstanceArraySymbolOp>(element) != nested) {
+          emitError(getSemanticLocation(current))
+              << "instance-array dimension mixes nested arrays and leaves";
+          return false;
+        }
+      int64_t lower = std::min(range[0], range[1]);
+      for (auto [ordinal, element] : llvm::enumerate(elements)) {
+        __int128 index = static_cast<__int128>(lower) + ordinal;
+        if (index < INT64_MIN || index > INT64_MAX)
+          return false;
+        path.push_back(static_cast<int64_t>(index));
+        if (nested) {
+          if (!visit(cast<semantic::SVInstanceArraySymbolOp>(element),
+                     dimension + 1))
+            return false;
+        } else {
+          unsigned depth = dimension + 1;
+          if (leafDepth && *leafDepth != depth) {
+            emitError(getSemanticLocation(element))
+                << "instance-array branches have mismatched terminal ranks";
+            return false;
+          }
+          leafDepth = depth;
+          std::optional<VPIKind> kind = instanceLeafKind(element);
+          if (!kind) {
+            emitError(getSemanticLocation(element))
+                << "instance-array leaf has no supported VPI identity";
+            return false;
+          }
+          if (leafKind && *leafKind != *kind) {
+            emitError(getSemanticLocation(element))
+                << "instance-array leaves have mixed VPI object kinds";
+            return false;
+          }
+          leafKind = *kind;
+          memberPlans.emplace_back(element, path);
+        }
+        path.pop_back();
+      }
+      return true;
+    };
+    if (!visit(array, 0) || !leafKind) {
+      invalid = true;
+      return;
+    }
+    if ((*leafKind == VPIKind::GateArray || *leafKind == VPIKind::SwitchArray ||
+         *leafKind == VPIKind::UdpArray) &&
+        ranges.size() != 2) {
+      emitError(getSemanticLocation(array))
+          << "primitive instance arrays must be one-dimensional";
+      invalid = true;
+      return;
+    }
+    fixedArrayKinds.try_emplace(array, *leafKind);
+    fixedArrayRanges.try_emplace(array, std::move(ranges));
+    for (auto &[element, indices] : memberPlans) {
+      relationArrayMemberRoots[element] = array;
+      relationArrayMemberIndices[element] = std::move(indices);
+    }
+  });
+  module.walk([&](semantic::SVGenerateBlockArraySymbolOp array) {
+    if (DenseI64ArrayAttr indices = array.getArrayIndicesAttr()) {
+      SmallVector<Operation *> elements;
+      for (Operation &child : array.getBody().front()) {
+        if (isa<semantic::SVGenerateBlockSymbolOp>(&child)) {
+          if (auto uninstantiated =
+                  child.getAttrOfType<BoolAttr>("is_uninstantiated");
+              uninstantiated && uninstantiated.getValue()) {
+            emitError(getSemanticLocation(&child))
+                << "generate-array contains an uninstantiated indexed "
+                   "element";
+            invalid = true;
+            return;
+          }
+          elements.push_back(&child);
+        }
+      }
+      if (elements.size() != static_cast<size_t>(indices.size())) {
+        emitError(getSemanticLocation(array))
+            << "generate-array source indices do not match its elements";
+        invalid = true;
+        return;
+      }
+      llvm::DenseSet<int64_t> uniqueIndices;
+      for (int64_t index : indices.asArrayRef())
+        if (!uniqueIndices.insert(index).second) {
+          emitError(getSemanticLocation(array))
+              << "generate-array source indices must be unique";
+          invalid = true;
+          return;
+        }
+      sparseArrayIndices.try_emplace(
+          array, SmallVector<int64_t>(indices.asArrayRef()));
+      for (auto [ordinal, element] : llvm::enumerate(elements)) {
+        relationArrayMemberRoots[element] = array;
+        relationArrayMemberIndices[element] = {indices.asArrayRef()[ordinal]};
+      }
+    }
+  });
+  module.walk([&](semantic::SVVariableSymbolOp variable) {
+    TypeAttr semanticType = variable->getAttrOfType<TypeAttr>("semantic_type");
+    if (!semanticType)
+      return;
+    Type current = semanticType.getValue();
+    SmallVector<int64_t> ranges;
+    for (;;) {
+      if (auto array = dyn_cast<semantic::RangedUnpackedArrayType>(current)) {
+        ranges.push_back(array.getLeft());
+        ranges.push_back(array.getRight());
+        current = array.getElementType();
+        continue;
+      }
+      if (auto array = dyn_cast<semantic::UnpackedArrayType>(current)) {
+        ranges.push_back(static_cast<int64_t>(array.getSize()) - 1);
+        ranges.push_back(0);
+        current = array.getElementType();
+        continue;
+      }
+      break;
+    }
+    if (!isa<semantic::EventType>(current))
+      return;
+    if (ranges.empty())
+      scalarNamedEvents.insert(variable);
+    else
+      namedEventArrayRanges.try_emplace(variable, std::move(ranges));
+  });
+}
+
 bool DesignDescriptorMaterializer::isClockingDelay(Operation *source) {
   return isa<semantic::SVDelayControlOp, semantic::SVOneStepDelayControlOp>(
       source);
@@ -1489,6 +1790,334 @@ void DesignDescriptorMaterializer::retainClockingSkew(
               : reflection::VPIRelationKind::OutputSkewRel);
 }
 
+void DesignDescriptorMaterializer::collectAnchorSources() {
+  // IEEE 1800-2023 39.3.1: a named concurrent assertion is a VPI object of
+  // its scope. Its name is the label of the statement block that wraps it.
+  auto concurrentAssertionKind =
+      [](semantic::SVAssertionKind kind) -> std::optional<VPIKind> {
+    switch (kind) {
+    case semantic::SVAssertionKind::Assert:
+      return VPIKind::Assert;
+    case semantic::SVAssertionKind::Assume:
+      return VPIKind::Assume;
+    case semantic::SVAssertionKind::CoverProperty:
+    case semantic::SVAssertionKind::CoverSequence:
+      return VPIKind::Cover;
+    case semantic::SVAssertionKind::Restrict:
+      return VPIKind::Restrict;
+    case semantic::SVAssertionKind::Expect:
+      return std::nullopt;
+    }
+    return std::nullopt;
+  };
+  llvm::DenseSet<Operation *> labeledAssertions;
+  module.walk([&](Operation *operation) {
+    if (isa<semantic::SVConcurrentAssertionStatementOp>(operation))
+      if (auto id = sim::get<sim::metadata::VpiAssertionClock>(operation))
+        assertionClocks.try_emplace(id, nullptr);
+    auto block = dyn_cast<semantic::SVBlockStatementOp>(operation);
+    if (!block)
+      return;
+    if (auto label = sim::get<sim::metadata::VpiAssertionLabel>(block);
+        label && !label.getValue())
+      return;
+    SmallVector<Operation *> children = getChildren(block);
+    auto path = block->getAttrOfType<StringAttr>("block_path");
+    auto assertion = children.size() == 1
+                         ? dyn_cast<semantic::SVConcurrentAssertionStatementOp>(
+                               children.front())
+                         : semantic::SVConcurrentAssertionStatementOp{};
+    if (!path || !assertion)
+      return;
+    if (auto kind = concurrentAssertionKind(assertion.getAssertionKind())) {
+      labeledAssertionSources[path.getValue()] = {*kind, assertion};
+      labeledAssertions.insert(assertion);
+    }
+  });
+  auto sourceAnchorKind = [&](Operation *operation) -> std::optional<VPIKind> {
+    if (auto assertion =
+            dyn_cast<semantic::SVConcurrentAssertionStatementOp>(operation)) {
+      if (labeledAssertions.contains(operation) ||
+          isCompileTimeOnlyInstanceMember(operation))
+        return std::nullopt;
+      return concurrentAssertionKind(assertion.getAssertionKind());
+    }
+    if (auto assignment = dyn_cast<semantic::SVDefParamSymbolOp>(operation)) {
+      if (preserveVPIMethodBindings && assignment.getTargetAttr() &&
+          !isCompileTimeOnlyInstanceMember(assignment))
+        return VPIKind::DefParam;
+      return std::nullopt;
+    }
+    if (!isa<
+            semantic::SVCompilationUnitSymbolOp, semantic::SVPackageSymbolOp,
+            semantic::SVClassTypeOp, semantic::SVGenericClassDefSymbolOp,
+            semantic::SVSourceClassDefinitionSymbolOp,
+            semantic::SVSubroutineSymbolOp, semantic::SVMethodPrototypeSymbolOp,
+            semantic::SVSourceClassMethodSymbolOp,
+            semantic::SVSourceClassConstraintSymbolOp,
+            semantic::SVConstraintBlockSymbolOp, semantic::SVPropertySymbolOp,
+            semantic::SVSequenceSymbolOp, semantic::SVLetDeclSymbolOp,
+            semantic::SVClockingBlockSymbolOp, semantic::SVClockVarSymbolOp,
+            semantic::SVModportSymbolOp, semantic::SVModportPortSymbolOp,
+            semantic::SVVariableSymbolOp, semantic::SVParameterSymbolOp,
+            semantic::SVSpecparamSymbolOp, semantic::SVTypeParameterSymbolOp,
+            semantic::SVSourceTypeParameterSymbolOp,
+            semantic::SVSourceValueParameterSymbolOp,
+            semantic::SVInstanceArraySymbolOp,
+            semantic::SVGenerateBlockArraySymbolOp,
+            semantic::SVPrimitiveInstanceSymbolOp,
+            semantic::SVGenerateBlockSymbolOp, semantic::SVInstanceBodySymbolOp,
+            semantic::SVStatementBlockSymbolOp>(operation))
+      return std::nullopt;
+    if (isa<semantic::SVStatementBlockSymbolOp>(operation)) {
+      auto found = labeledAssertionSources.find(getHierarchyName(operation));
+      return found == labeledAssertionSources.end()
+                 ? std::nullopt
+                 : std::optional(found->second.first);
+    }
+    // Slang materializes interface bodies solely to describe parameterized
+    // virtual-interface types.  They have no run-time instance identity and
+    // must not become traversable vpiInterface objects.  Their typespecs are
+    // retained by emitInterfaceTypespecs and owned by the nearest persistent
+    // lexical anchor.
+    if (isCompileTimeOnlyInstanceMember(operation))
+      return std::nullopt;
+    if (isa<semantic::SVCompilationUnitSymbolOp, semantic::SVPackageSymbolOp>(
+            operation))
+      return VPIKind::Package;
+    if (isa<semantic::SVSpecparamSymbolOp>(operation)) {
+      auto *owner = operation->getParentOp();
+      if (isa<semantic::SVSpecifyBlockSymbolOp>(owner))
+        owner = owner->getParentOp();
+      if (!preserveVPIMethodBindings ||
+          !isa<semantic::SVInstanceBodySymbolOp>(owner))
+        return std::nullopt;
+      auto type = operation->getAttrOfType<TypeAttr>("semantic_type");
+      if (!type ||
+          !isa<semantic::IntegralType, semantic::LogicType,
+               semantic::PackedArrayType, semantic::RangedPackedArrayType,
+               semantic::EnumType, semantic::RealType, semantic::RealtimeType,
+               semantic::ShortRealType, semantic::StringType>(type.getValue()))
+        return std::nullopt;
+      return VPIKind::SpecParam;
+    }
+    if (auto method =
+            dyn_cast<semantic::SVSourceClassMethodSymbolOp>(operation))
+      return method.getSubroutineKind() == semantic::SVSubroutineKind::Task
+                 ? VPIKind::Task
+                 : VPIKind::Function;
+    if (isa<semantic::SVSourceClassConstraintSymbolOp>(operation))
+      return VPIKind::Constraint;
+    if (isa<semantic::SVSourceTypeParameterSymbolOp,
+            semantic::SVSourceValueParameterSymbolOp>(operation)) {
+      Operation *owner = operation->getParentOp();
+      if (!isa_and_nonnull<semantic::SVGenericClassDefSymbolOp,
+                           semantic::SVSourceClassDefinitionSymbolOp>(owner))
+        return std::nullopt;
+      if (auto package =
+              dyn_cast<semantic::SVPackageSymbolOp>(owner->getParentOp());
+          package && getDebugName(package) == "std" &&
+          (getDebugName(owner) == "mailbox" ||
+           getDebugName(owner) == "semaphore" ||
+           getDebugName(owner) == "process"))
+        return std::nullopt;
+      return isa<semantic::SVSourceTypeParameterSymbolOp>(operation)
+                 ? VPIKind::TypeParameter
+                 : VPIKind::Parameter;
+    }
+    if (isa<semantic::SVParameterSymbolOp, semantic::SVTypeParameterSymbolOp>(
+            operation)) {
+      // Package, generate-scope, and class parameters are immutable
+      // declarations. Class specializations retain their own resolved
+      // type/value; a generic definition must not borrow one specialization's
+      // parameter payload.
+      Operation *owner = operation->getParentOp();
+      while (
+          owner &&
+          !isa<semantic::SVCompilationUnitSymbolOp, semantic::SVPackageSymbolOp,
+               semantic::SVClassTypeOp, semantic::SVGenerateBlockSymbolOp,
+               semantic::SVInstanceBodySymbolOp>(owner))
+        owner = owner->getParentOp();
+      if (!isa_and_nonnull<semantic::SVCompilationUnitSymbolOp,
+                           semantic::SVPackageSymbolOp, semantic::SVClassTypeOp,
+                           semantic::SVGenerateBlockSymbolOp>(owner))
+        return std::nullopt;
+      // An implicit genvar localparam is already an ordinary ParameterSymbol
+      // of its elaborated generate block (27.4). Preserve that exact scope;
+      // an inactive branch must never hoist its declarations into the parent.
+      for (Operation *ancestor = owner; ancestor;
+           ancestor = ancestor->getParentOp())
+        if (isa<semantic::SVGenerateBlockSymbolOp>(ancestor))
+          if (auto uninstantiated =
+                  ancestor->getAttrOfType<BoolAttr>("is_uninstantiated");
+              uninstantiated && uninstantiated.getValue())
+            return std::nullopt;
+      if (auto classType = dyn_cast<semantic::SVClassTypeOp>(owner);
+          classType && (classType.getIsUninstantiated() ||
+                        !classes.symbols.count(classType)))
+        return std::nullopt;
+      if (isa<semantic::SVTypeParameterSymbolOp>(operation))
+        return VPIKind::TypeParameter;
+      if (auto value = operation->getAttrOfType<StringAttr>("constant_value");
+          value && value.getValue() == "$")
+        return std::nullopt;
+      FailureOr<Type> normalized = getNormalizedSemanticType(operation);
+      if (failed(normalized) || !sim::getPackedScalarType(*normalized))
+        return std::nullopt;
+      return VPIKind::Parameter;
+    }
+    // Builtin classes have typespecs but no lexical class definitions
+    // (37.32 detail 13). Match the standard package and its declarations,
+    // using the same source identity as builtin type normalization.
+    if (isa<semantic::SVGenericClassDefSymbolOp, semantic::SVClassTypeOp>(
+            operation))
+      if (auto package =
+              dyn_cast<semantic::SVPackageSymbolOp>(operation->getParentOp());
+          package && getDebugName(package) == "std") {
+        StringRef name = getDebugName(operation);
+        if (name == "semaphore" || name == "mailbox" || name == "process")
+          return std::nullopt;
+      }
+    if (auto generic = dyn_cast<semantic::SVGenericClassDefSymbolOp>(operation))
+      return generic.getLexicalDefinitionAttr()
+                 ? std::nullopt
+                 : std::optional(VPIKind::ClassDefn);
+    if (isa<semantic::SVSourceClassDefinitionSymbolOp>(operation))
+      return VPIKind::ClassDefn;
+    if (auto classType = dyn_cast<semantic::SVClassTypeOp>(operation)) {
+      // A generic declaration has one lexical class definition. Its
+      // elaborated class types are specializations of that definition, not
+      // additional source declarations (IEEE 1800-2023 37.32).
+      if (isa<semantic::SVGenericClassDefSymbolOp>(classType->getParentOp()) ||
+          classType.getLexicalDefinitionAttr() ||
+          classType.getIsUninstantiated())
+        return std::nullopt;
+      return VPIKind::ClassDefn;
+    }
+    if (isa<semantic::SVConstraintBlockSymbolOp>(operation)) {
+      // Only declarations directly owned by this class belong to its
+      // constraint inventory. Inherited constraints are reached through
+      // extends, and inline randomize constraints have no declaration here.
+      auto owner = dyn_cast<semantic::SVClassTypeOp>(operation->getParentOp());
+      if (!owner || owner.getIsUninstantiated() ||
+          !classes.symbols.count(owner))
+        return std::nullopt;
+      return VPIKind::Constraint;
+    }
+    if (auto subroutine = dyn_cast<semantic::SVSubroutineSymbolOp>(operation)) {
+      if (subroutine.getIsBuiltin().value_or(false) ||
+          (preserveVPIMethodBindings &&
+           subroutine.getIsInterfaceExtern().value_or(false)))
+        return std::nullopt;
+      return subroutine.getSubroutineKind() == semantic::SVSubroutineKind::Task
+                 ? VPIKind::Task
+                 : VPIKind::Function;
+    }
+    if (auto prototype =
+            dyn_cast<semantic::SVMethodPrototypeSymbolOp>(operation))
+      return preserveVPIMethodBindings &&
+                     prototype.getIsInterfaceExtern().value_or(false) &&
+                     isa<semantic::SVInstanceBodySymbolOp>(
+                         prototype->getParentOp())
+                 ? std::optional(VPIKind::InterfaceTfDecl)
+                 : std::nullopt;
+    if (isa<semantic::SVPropertySymbolOp>(operation))
+      return VPIKind::PropertyDecl;
+    if (isa<semantic::SVSequenceSymbolOp>(operation))
+      return VPIKind::SequenceDecl;
+    if (isa<semantic::SVLetDeclSymbolOp>(operation)) {
+      if (!preserveVPIMethodBindings ||
+          !isa<semantic::SVCompilationUnitSymbolOp, semantic::SVPackageSymbolOp,
+               semantic::SVInstanceBodySymbolOp,
+               semantic::SVGenerateBlockSymbolOp,
+               semantic::SVSubroutineSymbolOp,
+               semantic::SVClockingBlockSymbolOp>(operation->getParentOp()))
+        return std::nullopt;
+      return VPIKind::LetDecl;
+    }
+    if (isa<semantic::SVClockingBlockSymbolOp>(operation))
+      return VPIKind::ClockingBlock;
+    if (isa<semantic::SVClockVarSymbolOp>(operation))
+      return preserveVPIMethodBindings ? std::optional(VPIKind::ClockingIODecl)
+                                       : std::nullopt;
+    if (isa<semantic::SVModportPortSymbolOp>(operation))
+      return preserveVPIMethodBindings ? std::optional(VPIKind::IODecl)
+                                       : std::nullopt;
+    if (isa<semantic::SVModportSymbolOp>(operation))
+      return VPIKind::Modport;
+    if (isa<semantic::SVVariableSymbolOp>(operation)) {
+      if (namedEventArrayRanges.count(operation))
+        return VPIKind::NamedEventArray;
+      return scalarNamedEvents.contains(operation)
+                 ? std::optional(VPIKind::NamedEvent)
+                 : std::nullopt;
+    }
+    if (auto array = dyn_cast<semantic::SVInstanceArraySymbolOp>(operation)) {
+      if (!fixedArrayRanges.count(array))
+        return std::nullopt;
+      return fixedArrayKinds.lookup(array);
+    }
+    if (auto array =
+            dyn_cast<semantic::SVGenerateBlockArraySymbolOp>(operation))
+      return sparseArrayIndices.count(array)
+                 ? std::optional(VPIKind::GenScopeArray)
+                 : std::nullopt;
+    if (auto primitive =
+            dyn_cast<semantic::SVPrimitiveInstanceSymbolOp>(operation))
+      return primitiveKind(primitive);
+    if (auto generate =
+            dyn_cast<semantic::SVGenerateBlockSymbolOp>(operation)) {
+      if (auto uninstantiated =
+              generate->getAttrOfType<BoolAttr>("is_uninstantiated");
+          uninstantiated && uninstantiated.getValue())
+        return std::nullopt;
+      return VPIKind::GenScope;
+    }
+    if (auto body = dyn_cast<semantic::SVInstanceBodySymbolOp>(operation)) {
+      if (auto kind = body->getAttrOfType<IntegerAttr>("vpi_scope_kind"))
+        return static_cast<VPIKind>(kind.getValue().getZExtValue());
+      if (body->hasAttr("virtual_interface_identity"))
+        return VPIKind::Interface;
+      if (auto instance = dyn_cast_or_null<semantic::SVInstanceSymbolOp>(
+              body->getParentOp()))
+        if (auto reference = instance.getReferencedSymbolAttr()) {
+          auto found = definitionKinds.find(reference.getLeafReference());
+          if (found != definitionKinds.end()) {
+            switch (found->second) {
+            case semantic::SVDefinitionKind::Module:
+              return VPIKind::Module;
+            case semantic::SVDefinitionKind::Interface:
+              return VPIKind::Interface;
+            case semantic::SVDefinitionKind::Program:
+              return VPIKind::Program;
+            }
+          }
+        }
+      return VPIKind::Module;
+    }
+    return std::nullopt;
+  };
+
+  module.walk<WalkOrder::PreOrder>([&](Operation *operation) {
+    if (isa<semantic::SVSignalEventControlOp, semantic::SVEventListControlOp>(
+            operation))
+      if (auto id = operation->getAttrOfType<IntegerAttr>("node_id"))
+        if (auto found = assertionClocks.find(id);
+            found != assertionClocks.end())
+          found->second = operation;
+    if (preserveVPIMethodBindings) {
+      if (auto imports =
+              operation->getAttrOfType<ArrayAttr>("vpi_scope_imports"))
+        importSources.emplace_back(operation, imports);
+    }
+    std::optional<VPIKind> kind = sourceAnchorKind(operation);
+    if (!kind)
+      return;
+    anchorSources.push_back(operation);
+    anchorKinds[operation] = *kind;
+  });
+}
+
 void DesignDescriptorMaterializer::addParameterView(
     Operation *source, sim::SimVPIObjectAnchorOp view) {
   auto [entry, inserted] = parameterViews.try_emplace(source);
@@ -1499,6 +2128,55 @@ void DesignDescriptorMaterializer::addParameterView(
     if (auto unavailable =
             dyn_cast<semantic::SVSourceUnsupportedDefaultOp>(child))
       view.setUnavailableDefaultAttr(unavailable.getSyntaxAttr());
+}
+
+LogicalResult DesignDescriptorMaterializer::prepareAnchorTables() {
+  // Parameter payloads read only the frozen semantic inventory and construct
+  // immutable attributes. Keep this work off the serial declaration path:
+  // workers own separate result slots and never mutate IR or symbol tables.
+  // The source-ordered loop below still assigns every VPI ordinal and symbol.
+  parameterPayloads = SmallVector<ParameterPayload>(anchorSources.size());
+  for (auto [index, source] : llvm::enumerate(anchorSources))
+    if (isa<semantic::SVParameterSymbolOp, semantic::SVTypeParameterSymbolOp,
+            semantic::SVSpecparamSymbolOp>(source))
+      parameterIndices.push_back(index);
+  if (failed(failableParallelForEach(
+          module.getContext(), parameterIndices, [&](size_t index) {
+            Operation *source = anchorSources[index];
+            auto semanticType =
+                source->getAttrOfType<TypeAttr>("semantic_type");
+            if (!semanticType) {
+              emitError(getSemanticLocation(source))
+                  << "VPI parameter is missing semantic type metadata";
+              return failure();
+            }
+            FailureOr<sim::VPITypeSemanticsAttr> converted =
+                makeVPITypeSemantics(semanticType.getValue(),
+                                     getSemanticLocation(source), {}, source);
+            if (failed(converted))
+              return failure();
+            sim::FrozenConstantAttr value;
+            if (isa<semantic::SVParameterSymbolOp,
+                    semantic::SVSpecparamSymbolOp>(source)) {
+              FailureOr<sim::FrozenConstantAttr> frozen =
+                  freezeSemanticConstant(source);
+              if (failed(frozen))
+                return failure();
+              value = *frozen;
+            }
+            parameterPayloads[index] = {*converted, value};
+            return success();
+          })))
+    return failure();
+
+  for (auto [inventoryId, source] : llvm::enumerate(anchorSources)) {
+    std::string symbolName =
+        "__talos_vpi_anchor_" + std::to_string(inventoryId);
+    anchorSymbols[source] =
+        FlatSymbolRefAttr::get(builder.getContext(), symbolName);
+    anchorInventoryIds[source] = inventoryId;
+  }
+  return success();
 }
 
 bool DesignDescriptorMaterializer::hasSeparateLexicalClass(
@@ -1979,1092 +2657,7 @@ DesignDescriptorMaterializer::netProperties(semantic::SVNetSymbolOp net) {
                                       builder.getArrayAttr(properties));
 }
 
-// Source defaults belong to the declaration, independently of each instance's
-// effective specialization. Normalize references to declaration positions
-// before comparing instances; per-instance symbol spellings are not identity.
-FailureOr<ArrayAttr>
-DesignDescriptorMaterializer::originalDefaultKey(Operation *parameter) {
-  SmallVector<Operation *> pending;
-  for (Operation *child : getChildren(parameter))
-    if (isa<semantic::SVSourceParameterActualOp>(parameter) ||
-        isa<semantic::SVSourceValueDefaultOp, semantic::SVSourceTypeDefaultOp,
-            semantic::SVSourceTypeReferenceDefaultOp,
-            semantic::SVSourceUnsupportedDefaultOp>(child))
-      pending.push_back(child);
-  SmallVector<Attribute> nodes;
-  SymbolTableCollection symbols;
-  while (!pending.empty()) {
-    Operation *node = pending.pop_back_val();
-    NamedAttrList key;
-    key.set("kind", builder.getStringAttr(node->getName().getStringRef()));
-    if (isa<semantic::SVSourceParameterReferenceOp,
-            semantic::SVSourceTypeReferenceDefaultOp>(node)) {
-      auto reference = node->getAttrOfType<FlatSymbolRefAttr>("parameter");
-      Operation *target = symbols.lookupNearestSymbolFrom(node, reference);
-      if (!target || target->getParentOp() != parameter->getParentOp())
-        return node->emitError("original default requires an exact "
-                               "same-definition parameter reference"),
-               failure();
-      uint64_t ordinal = 0;
-      bool found = false;
-      for (Operation &sibling : parameter->getBlock()->getOperations()) {
-        if (!isa<semantic::SVParameterSymbolOp,
-                 semantic::SVTypeParameterSymbolOp>(sibling))
-          continue;
-        if (&sibling == target) {
-          found = true;
-          break;
-        }
-        ++ordinal;
-      }
-      if (!found)
-        return node->emitError("original default reference has no "
-                               "declaration position"),
-               failure();
-      key.set("parameter_ordinal", builder.getI64IntegerAttr(ordinal));
-    } else if (isa<semantic::SVIntegerLiteralOp, semantic::SVRealLiteralOp>(
-                   node)) {
-      auto frozen = freezeSemanticConstant(node);
-      if (failed(frozen))
-        return failure();
-      key.set("value", *frozen);
-      key.set("semantic_type", node->getAttr("semantic_type"));
-    } else if (isa<semantic::SVSourceUnaryExpressionOp,
-                   semantic::SVSourceBinaryExpressionOp>(node)) {
-      key.set("operator_kind", node->getAttr("operator_kind"));
-    } else if (isa<semantic::SVSourceTypeDefaultOp>(node)) {
-      key.set("semantic_type", node->getAttr("semantic_type"));
-    } else if (isa<semantic::SVSourceUnsupportedDefaultOp>(node)) {
-      key.set("syntax", node->getAttr("syntax"));
-    }
-    auto children = getChildren(node);
-    key.set("operand_count", builder.getI64IntegerAttr(children.size()));
-    nodes.push_back(key.getDictionary(builder.getContext()));
-    for (Operation *child : llvm::reverse(children))
-      pending.push_back(child);
-  }
-  return builder.getArrayAttr(nodes);
-}
-
-FlatSymbolRefAttr
-DesignDescriptorMaterializer::ownerAnchorFor(Operation *member) {
-  for (Operation *cursor = member; cursor; cursor = cursor->getParentOp()) {
-    if (FlatSymbolRefAttr anchor = anchorSymbols.lookup(cursor))
-      return anchor;
-    if (FlatSymbolRefAttr typespec = classTypespecSymbols.lookup(cursor))
-      return typespec;
-    if (isa<semantic::SVStatementBlockSymbolOp, semantic::SVCovergroupTypeOp>(
-            cursor))
-      return {};
-  }
-  return {};
-}
-
-Operation *DesignDescriptorMaterializer::proceduralOwnerFor(Operation *member) {
-  if (ownerAnchorFor(member))
-    return nullptr;
-  for (Operation *cursor = member; cursor; cursor = cursor->getParentOp())
-    if (isa<semantic::SVStatementBlockSymbolOp>(cursor))
-      return cursor;
-  return nullptr;
-}
-
-SymbolRefAttr DesignDescriptorMaterializer::getSemanticSymbolReference(
-    Operation *symbol, bool collapseTransparentWrappers) {
-  SmallVector<Operation *> path;
-  for (Operation *current = symbol; current; current = current->getParentOp())
-    if (isa<SymbolOpInterface>(current))
-      path.push_back(current);
-  std::reverse(path.begin(), path.end());
-  SmallVector<StringAttr> names;
-  for (auto [index, current] : llvm::enumerate(path)) {
-    // Frontend semantic references omit wrappers around elaborated instance
-    // bodies, generic-class specializations and out-of-block method bodies
-    // (whose semantic parent is the class, 8.24). Preserve the target symbol
-    // itself and every component that participates in frontend identity.
-    if (collapseTransparentWrappers && current != symbol &&
-        index + 1 < path.size() && path[index + 1]->getParentOp() == current &&
-        ((isa<semantic::SVInstanceSymbolOp>(current) &&
-          isa<semantic::SVInstanceBodySymbolOp>(path[index + 1])) ||
-         (isa<semantic::SVCheckerInstanceSymbolOp>(current) &&
-          isa<semantic::SVCheckerInstanceBodySymbolOp>(path[index + 1])) ||
-         (isa<semantic::SVGenericClassDefSymbolOp>(current) &&
-          isa<semantic::SVClassTypeOp>(path[index + 1])) ||
-         (isa<semantic::SVMethodPrototypeSymbolOp>(current) &&
-          isa<semantic::SVSubroutineSymbolOp>(path[index + 1]))))
-      continue;
-    names.push_back(SymbolTable::getSymbolName(current));
-  }
-  SmallVector<FlatSymbolRefAttr> nested;
-  for (StringAttr name : ArrayRef(names).drop_front())
-    nested.push_back(FlatSymbolRefAttr::get(name));
-  return SymbolRefAttr::get(names.front(), nested);
-}
-
-semantic::SVNetTypeOp
-DesignDescriptorMaterializer::resolveSourceNettype(SymbolRefAttr reference) {
-  auto found = nettypesByReference.find(reference);
-  return found == nettypesByReference.end() ? semantic::SVNetTypeOp{}
-                                            : found->second;
-}
-
-semantic::SVTypeAliasTypeOp
-DesignDescriptorMaterializer::resolveAlias(Operation *,
-                                           SymbolRefAttr reference) {
-  auto found = aliasesBySymbolReference.find(reference);
-  return found == aliasesBySymbolReference.end() ? semantic::SVTypeAliasTypeOp{}
-                                                 : found->second;
-}
-
-FailureOr<ArrayAttr>
-DesignDescriptorMaterializer::remapTypedefLayers(Operation *owner,
-                                                 ArrayAttr layers) {
-  if (!layers)
-    return ArrayAttr{};
-  SmallVector<Attribute> remappedLayers;
-  remappedLayers.reserve(layers.size());
-  for (Attribute rawLayer : layers) {
-    auto layer = dyn_cast<DictionaryAttr>(rawLayer);
-    auto path =
-        layer ? layer.getAs<DenseI64ArrayAttr>("path") : DenseI64ArrayAttr{};
-    auto sourceAliases =
-        layer ? layer.getAs<ArrayAttr>("aliases") : ArrayAttr{};
-    if (!path || !sourceAliases) {
-      emitError(getSemanticLocation(owner))
-          << "malformed VPI typedef-layer inventory";
-      return failure();
-    }
-    SmallVector<Attribute> remappedAliases;
-    remappedAliases.reserve(sourceAliases.size());
-    for (Attribute rawAlias : sourceAliases) {
-      auto sourceReference = dyn_cast<SymbolRefAttr>(rawAlias);
-      auto sourceAlias = sourceReference ? resolveAlias(owner, sourceReference)
-                                         : semantic::SVTypeAliasTypeOp{};
-      // IEEE 1800-2023 19.6.1.3: a cross's CrossValType and CrossQueueType
-      // have no VPI object (ownerAnchorFor stops at the covergroup), so a
-      // local of those types records no typespec.
-      if (sourceAlias &&
-          sourceAlias->getParentOfType<semantic::SVCovergroupTypeOp>())
-        continue;
-      auto mapped =
-          sourceAlias ? aliasSymbols.find(sourceAlias) : aliasSymbols.end();
-      if (mapped == aliasSymbols.end()) {
-        emitError(getSemanticLocation(owner))
-            << "VPI typedef layer cannot resolve its simulation alias";
-        return failure();
-      }
-      remappedAliases.push_back(mapped->second);
-    }
-    if (remappedAliases.empty())
-      continue;
-    remappedLayers.push_back(builder.getDictionaryAttr(
-        {builder.getNamedAttr("path", path),
-         builder.getNamedAttr("aliases",
-                              builder.getArrayAttr(remappedAliases))}));
-  }
-  return builder.getArrayAttr(remappedLayers);
-}
-
-ArrayAttr DesignDescriptorMaterializer::typedefLayersFor(Operation *owner) {
-  FailureOr<ArrayAttr> layers = remapTypedefLayers(
-      owner, owner->getAttrOfType<ArrayAttr>(vpiTypedefLayersAttrName));
-  if (failed(layers)) {
-    invalid = true;
-    return {};
-  }
-  return *layers;
-}
-
-FailureOr<sim::VPITypeSemanticsAttr>
-DesignDescriptorMaterializer::remapVPITypeAliases(
-    Operation *owner, sim::VPITypeSemanticsAttr current) {
-  SmallVector<Attribute> children;
-  children.reserve(current.getChildren().size());
-  for (Attribute childAttr : current.getChildren()) {
-    FailureOr<sim::VPITypeSemanticsAttr> child =
-        remapVPITypeAliases(owner, cast<sim::VPITypeSemanticsAttr>(childAttr));
-    if (failed(child))
-      return failure();
-    children.push_back(*child);
-  }
-  ArrayAttr aliases;
-  if (ArrayAttr sourceAliases = current.getTypedefAliases()) {
-    SmallVector<Attribute> mappedAliases;
-    mappedAliases.reserve(sourceAliases.size());
-    for (Attribute rawAlias : sourceAliases) {
-      auto sourceReference = dyn_cast<SymbolRefAttr>(rawAlias);
-      auto sourceAlias = sourceReference ? resolveAlias(owner, sourceReference)
-                                         : semantic::SVTypeAliasTypeOp{};
-      auto mapped =
-          sourceAlias ? aliasSymbols.find(sourceAlias) : aliasSymbols.end();
-      if (mapped == aliasSymbols.end()) {
-        emitError(getSemanticLocation(owner))
-            << "inferred interconnect VPI type cannot resolve its typedef "
-               "alias";
-        return failure();
-      }
-      mappedAliases.push_back(mapped->second);
-    }
-    aliases = builder.getArrayAttr(mappedAliases);
-  }
-  return sim::VPITypeSemanticsAttr::get(
-      builder.getContext(), current.getKind(), current.getIsSigned(),
-      current.getIsFourState(), current.getName(), current.getSymbol(),
-      current.getModport(), current.getRange(), builder.getArrayAttr(children),
-      current.getChildNames(), current.getIsTagged(), current.getIsSoft(),
-      current.getBitWidth(), current.getSelectableWidth(),
-      current.getBitstreamWidth(), current.getTagBits(),
-      current.getQueueBound(), current.getWildcardIndex(),
-      current.getChildOrdinals(), current.getChildPackedOffsets(),
-      current.getChildRandTypes(), aliases, current.getProjected());
-}
-
-Attribute
-DesignDescriptorMaterializer::getEnumIdentity(Operation *operation,
-                                              sim::VPITypeSemanticsAttr type) {
-  if (auto identity =
-          operation->getAttrOfType<IntegerAttr>(vpiSourceTypeIdentityAttrName))
-    return builder.getArrayAttr(
-        {builder.getStringAttr("source-type"), identity});
-  Attribute owner = ownerAnchorFor(operation);
-  if (!owner)
-    if (Operation *block = proceduralOwnerFor(operation))
-      owner = getSemanticSymbolReference(block, true);
-  if (!owner)
-    owner = builder.getUnitAttr();
-  return builder.getArrayAttr(
-      {builder.getStringAttr("lexical-owner"), owner,
-       type.getName() ? type.getName() : builder.getStringAttr("")});
-}
-
-sim::VPIPropertySetAttr
-DesignDescriptorMaterializer::classPropertyFacts(Operation *source,
-                                                 uint32_t kind) {
-  SmallVector<Attribute> properties;
-  auto add = [&](uint32_t selector, Attribute value) {
-    if (reflection::findVPIProperty(kind, selector))
-      properties.push_back(sim::VPIPropertyAttr::get(
-          builder.getContext(), builder.getI32IntegerAttr(selector), value));
-  };
-  auto lifetime =
-      source->getAttrOfType<semantic::SVVariableLifetimeAttr>("lifetime");
-  auto visibility =
-      source->getAttrOfType<semantic::SVVisibilityAttr>("member_visibility");
-  auto random = source->getAttrOfType<semantic::SVRandModeAttr>("rand_mode");
-  add(2, builder.getStringAttr(getDebugName(source)));
-  if (lifetime)
-    add(50, builder.getBoolAttr(lifetime.getValue() ==
-                                semantic::SVVariableLifetime::Automatic));
-  if (random) {
-    int32_t value = 1;
-    switch (random.getValue()) {
-    case semantic::SVRandMode::None:
-      break;
-    case semantic::SVRandMode::Rand:
-      value = 2;
-      break;
-    case semantic::SVRandMode::RandC:
-      value = 3;
-      break;
-    }
-    add(610, builder.getI32IntegerAttr(value));
-  }
-  auto constant = source->getAttr("is_const");
-  add(612, builder.getBoolAttr(isa_and_nonnull<UnitAttr>(constant) ||
-                               (isa_and_nonnull<BoolAttr>(constant) &&
-                                cast<BoolAttr>(constant).getValue())));
-  if (visibility) {
-    int32_t value = 1;
-    switch (visibility.getValue()) {
-    case semantic::SVVisibility::Public:
-      break;
-    case semantic::SVVisibility::Protected:
-      value = 2;
-      break;
-    case semantic::SVVisibility::Local:
-      value = 3;
-      break;
-    }
-    add(620, builder.getI32IntegerAttr(value));
-  }
-  return sim::VPIPropertySetAttr::get(builder.getContext(),
-                                      builder.getArrayAttr(properties));
-}
-
-bool DesignDescriptorMaterializer::isBuiltinVPIClass(sim::VPITypeKind kind) {
-  return kind == sim::VPITypeKind::Process ||
-         kind == sim::VPITypeKind::Semaphore ||
-         kind == sim::VPITypeKind::Mailbox;
-}
-
-void DesignDescriptorMaterializer::retainClassLocalName(
-    Operation *source, sim::SimVPITypespecDeclOp declaration) {
-  if (auto name = source->getAttrOfType<StringAttr>(classVPILocalNameAttr)) {
-    auto property = sim::VPIPropertyAttr::get(
-        builder.getContext(), builder.getI32IntegerAttr(2), name);
-    declaration->setAttr(
-        "vpi_properties",
-        sim::VPIPropertySetAttr::get(builder.getContext(),
-                                     builder.getArrayAttr({property})));
-  }
-}
-
-FlatSymbolRefAttr DesignDescriptorMaterializer::internBuiltinTypespec(
-    sim::VPITypeSemanticsAttr semantic, Operation *use, bool requireSource) {
-  auto canonical = sim::stripVPITypedefAliases(semantic);
-  if (auto found = builtinClassTypespecs.find(canonical);
-      found != builtinClassTypespecs.end())
-    return found->second;
-  Operation *source = builtinClassSources.lookup(canonical);
-  FlatSymbolRefAttr owner =
-      source ? ownerAnchorFor(source->getParentOp()) : FlatSymbolRefAttr{};
-  if (!source || !owner) {
-    // Legacy authored normalized IR may contain builtin types without the
-    // source std package. Retain its existing semantic-only representation;
-    // normal frontend inventory must provide the exact standard declaration.
-    if (requireSource || hasStandardPackage) {
-      emitError(getSemanticLocation(use))
-          << "VPI builtin class has no preserved source type or package";
-      invalid = true;
-    }
-    return {};
-  }
-  std::string symbolName =
-      "__talos_vpi_builtin_class_" + std::to_string(nextTypespecId);
-  auto declaration = sim::SimVPITypespecDeclOp::create(
-      builder, getSemanticLocation(source), symbolName, nextTypespecId++,
-      scopes.lookup(source), owner, getHierarchyName(source),
-      getDebugName(source), canonical, sim::VPITypespecOrigin::BuiltinClass,
-      IntegerAttr{}, TypeAttr{}, IntegerAttr{});
-  retainClassLocalName(source, declaration);
-  if (canonical.getKind() == sim::VPITypeKind::Mailbox) {
-    // Reuse the exact layout already normalized for the retained source
-    // specialization. The semantic root deliberately strips typedef aliases;
-    // storage offsets and tracing instead come from the executable type.
-    auto normalized = getNormalizedSemanticType(source);
-    auto mailbox = succeeded(normalized)
-                       ? dyn_cast<sim::MailboxType>(*normalized)
-                       : sim::MailboxType{};
-    if (!mailbox) {
-      emitError(getSemanticLocation(source))
-          << "canonical mailbox has no normalized source message layout";
-      invalid = true;
-      return {};
-    }
-    declaration.setMessageTypeAttr(TypeAttr::get(mailbox.getElementType()));
-  }
-  auto reference = FlatSymbolRefAttr::get(declaration.getSymNameAttr());
-  builtinClassTypespecs[canonical] = reference;
-  // Builtin specializations retain their own effective formal parameters.
-  // In particular mailbox::T denotes the actual source type assignment,
-  // including typedef spelling (37.28 detail 2); the canonical class identity
-  // above deliberately has a separate alias-free semantic root.
-  uint64_t ordinal = 0;
-  for (Operation *child : getChildren(source)) {
-    auto parameter = dyn_cast<semantic::SVTypeParameterSymbolOp>(child);
-    if (!parameter)
-      continue;
-    auto type = parameter.getSemanticType();
-    auto payload =
-        type ? makeVPITypeSemantics(*type, getSemanticLocation(parameter),
-                                    typedefLayersFor(parameter), parameter)
-             : FailureOr<sim::VPITypeSemanticsAttr>(failure());
-    if (failed(payload)) {
-      parameter.emitOpError(
-          "builtin type parameter has no preserved effective source type");
-      invalid = true;
-      continue;
-    }
-    std::string parameterName =
-        "__talos_vpi_anchor_" + std::to_string(nextSyntheticInventoryId);
-    auto anchor = sim::SimVPIObjectAnchorOp::create(
-        builder, getSemanticLocation(parameter), parameterName,
-        nextSyntheticInventoryId++,
-        static_cast<uint32_t>(VPIKind::TypeParameter), scopes.lookup(source),
-        reference, ordinal++,
-        builder.getStringAttr(getHierarchyName(parameter)),
-        builder.getStringAttr(getDebugName(parameter)), UnitAttr{},
-        sim::VPIObjectBackingAttr{}, DenseI64ArrayAttr{}, DenseI64ArrayAttr{},
-        DenseI64ArrayAttr{}, DenseI64ArrayAttr{}, IntegerAttr{}, *payload,
-        sim::FrozenConstantAttr{}, UnitAttr{}, FlatSymbolRefAttr{}, UnitAttr{},
-        StringAttr{}, UnitAttr{});
-    if (auto identity = parameter->getAttrOfType<IntegerAttr>(
-            vpiSourceTypeIdentityAttrName))
-      sim::set<sim::metadata::VpiSourceTypeIdentity>(anchor, identity);
-    if (sim::VPIPropertySetAttr properties =
-            identityProperties(parameter, VPIKind::TypeParameter))
-      anchor->setAttr("vpi_properties", properties);
-  }
-  return reference;
-}
-
-sim::VPITypeSemanticsAttr
-DesignDescriptorMaterializer::retainVPITypeForPersistentOwner(
-    Operation *owner, sim::VPITypeSemanticsAttr type,
-    IntegerAttr propagatedTypeIdentity) {
-  // Statement-backed source ownership is emitted in the next chunk.
-  // Runtime storage must still exist now, but it must not retain a
-  // typedef or interface-typespec symbol whose local declaration was
-  // deliberately deferred with that owner.
-  if (!ownerAnchorFor(owner) || !sim::vpiKindForTypespec(type))
-    return sim::VPITypeSemanticsAttr{};
-  // Anonymous enum reflection is only sound when the frontend supplied
-  // the exact declaration identity used to join the value to its
-  // typespec. Legacy and hand-authored semantic IR may carry an
-  // enum-shaped value without that identity; keep lowering its executable
-  // storage, but do not retain an unresolvable VPI type on the persistent
-  // declaration.
-  if (type.getKind() == sim::VPITypeKind::Enum && !type.getTypedefAliases() &&
-      !propagatedTypeIdentity &&
-      !owner->getAttrOfType<IntegerAttr>(vpiSourceTypeIdentityAttrName))
-    return sim::VPITypeSemanticsAttr{};
-  return type;
-}
-
-void DesignDescriptorMaterializer::retainVPISourceTypeIdentity(
-    Operation *source, Operation *declaration,
-    sim::VPITypeSemanticsAttr retainedType) {
-  if (!retainedType)
-    return;
-  if (auto identity =
-          source->getAttrOfType<IntegerAttr>(vpiSourceTypeIdentityAttrName))
-    sim::set<sim::metadata::VpiSourceTypeIdentity>(declaration, identity);
-}
-
-void DesignDescriptorMaterializer::connectClockingBlock(
-    sim::SimVPIObjectAnchorOp owner, sim::SimVPIObjectAnchorOp clock,
-    reflection::VPIRelationKind selector) {
-  if (!clock || clock.getVpiKind() != uint32_t(VPIKind::ClockingBlock) ||
-      !reflection::findVPITraversal(owner.getVpiKind(), uint32_t(selector),
-                                    reflection::VPITraversalMode::Handle))
-    return;
-  sim::SimVPIRelationDeclOp::create(
-      builder, clock.getLoc(),
-      sim::VPIObjectRefAttr::get(builder.getContext(),
-                                 FlatSymbolRefAttr::get(owner)),
-      uint32_t(selector), sim::VPIRelationMode::Handle, 0,
-      sim::VPIObjectRefAttr::get(builder.getContext(),
-                                 FlatSymbolRefAttr::get(clock)));
-}
-
-// Whole-declaration endpoints retain direct connectivity relations. Selected
-// and computed source expressions use the shared occurrence graph below.
-std::optional<DesignDescriptorMaterializer::DirectEndpoint>
-DesignDescriptorMaterializer::directEndpointForPath(StringRef path) {
-  auto found = descriptors.find(path);
-  if (found == descriptors.end())
-    return std::nullopt;
-  const DescriptorInfo &descriptor = found->second;
-  if ((descriptor.kind != DescriptorInfo::Kind::Storage &&
-       descriptor.kind != DescriptorInfo::Kind::Net) ||
-      descriptor.viewOffset != 0 || descriptor.packedViewOffset != 0 ||
-      !descriptor.viewIndices.empty() || descriptor.type != descriptor.rootType)
-    return std::nullopt;
-  sim::VPIObjectRefAttr reference;
-  uint64_t scopeId = descriptor.scopeId;
-  Type endpointType = descriptor.type;
-  uint32_t vpiKind = 0;
-  if (descriptor.kind == DescriptorInfo::Kind::Net) {
-    auto declared = declaredNets.find(path);
-    if (declared == declaredNets.end())
-      return std::nullopt;
-    reference = declared->second.reference;
-    scopeId = declared->second.scopeId;
-    endpointType = declared->second.type;
-    vpiKind = declared->second.vpiKind;
-  } else {
-    reference = sim::VPIObjectRefAttr::get(
-        builder.getContext(), sim::VPIObjectRefKind::Storage,
-        builder.getI64IntegerAttr(descriptor.id));
-    vpiKind = sim::vpiKindForStorage(descriptor.vpiType);
-  }
-  return DirectEndpoint{reference, &descriptor, vpiKind, scopeId, endpointType};
-}
-
-std::optional<DesignDescriptorMaterializer::DirectEndpoint>
-DesignDescriptorMaterializer::directEndpoint(Operation *expression) {
-  FailureOr<StaticStorageView> view = getStaticStorageView(expression);
-  if (failed(view) || !view->identity || view->offset != 0 ||
-      view->packedOffset != 0 || !view->indices.empty() ||
-      view->rootType != view->viewType)
-    return std::nullopt;
-  return directEndpointForPath(view->path);
-}
-
-FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
-  OpBuilder::InsertionGuard insertionGuard(builder);
-  builder.setInsertionPointToEnd(&design.getBody().front());
-  if (auto metrics = cov::get<cov::Metrics>(module))
-    retainCoverageSourceTypes = llvm::any_of(metrics, [](Attribute metric) {
-      auto name = dyn_cast<StringAttr>(metric);
-      return name && name.getValue() == "toggle";
-    });
-
-  // Freeze every source object that can own the static reflection records
-  // materialized below.  The anchor symbol, rather than an erased semantic
-  // node ID or a display path, is the canonical identity of the object.
-  module.walk([&](semantic::SVDefinitionSymbolOp definition) {
-    definitionKinds.try_emplace(definition.getSymName(),
-                                definition.getDefinitionKind());
-    if (StringAttr name = definition->getAttrOfType<StringAttr>("name"))
-      definitionNames.try_emplace(definition.getSymName(), name);
-  });
-  module.walk([&](semantic::SVInstanceArraySymbolOp array) {
-    // Forwarded interface-array ports can reference a detached, elementless
-    // Slang symbol stub. It describes the connection's type/shape, not a
-    // second elaborated array with a runtime VPI identity. Real arrays live
-    // in the elaborated hierarchy and must still satisfy the extent checks.
-    if (isa<ModuleOp>(array->getParentOp()) && array.getBody().front().empty())
-      return;
-    if (isa_and_nonnull<semantic::SVInstanceArraySymbolOp>(
-            array->getParentOp()))
-      return;
-    // Legacy hand-authored semantic IR predates exact source ranges. It can
-    // still lower executable array values, but it cannot safely contribute a
-    // relation-indexed VPI identity.
-    if (!array.getArrayRangeAttr())
-      return;
-    SmallVector<int64_t> ranges;
-    std::optional<VPIKind> leafKind;
-    std::optional<unsigned> leafDepth;
-    SmallVector<int64_t> path;
-    SmallVector<std::pair<Operation *, SmallVector<int64_t>>> memberPlans;
-    std::function<bool(semantic::SVInstanceArraySymbolOp, unsigned)> visit =
-        [&](semantic::SVInstanceArraySymbolOp current,
-            unsigned dimension) -> bool {
-      DenseI64ArrayAttr rangeAttr = current.getArrayRangeAttr();
-      if (!rangeAttr || rangeAttr.size() != 2) {
-        emitError(getSemanticLocation(current))
-            << "instance-array dimension requires an exact source range";
-        return false;
-      }
-      ArrayRef<int64_t> range = rangeAttr.asArrayRef();
-      if (ranges.size() == dimension * 2)
-        llvm::append_range(ranges, range);
-      else if (ranges[dimension * 2] != range[0] ||
-               ranges[dimension * 2 + 1] != range[1]) {
-        emitError(getSemanticLocation(current))
-            << "instance-array branches have mismatched dimension ranges";
-        return false;
-      }
-      uint64_t distance = range[0] >= range[1]
-                              ? static_cast<uint64_t>(range[0]) -
-                                    static_cast<uint64_t>(range[1])
-                              : static_cast<uint64_t>(range[1]) -
-                                    static_cast<uint64_t>(range[0]);
-      if (distance == UINT64_MAX || distance + 1 > UINT32_MAX) {
-        emitError(getSemanticLocation(current))
-            << "instance-array dimension exceeds VPI relation encoding";
-        return false;
-      }
-      uint64_t extent = distance + 1;
-      SmallVector<Operation *> elements;
-      for (Operation &child : current.getBody().front())
-        if (isa<semantic::SVInstanceArraySymbolOp, semantic::SVInstanceSymbolOp,
-                semantic::SVPrimitiveInstanceSymbolOp>(&child))
-          elements.push_back(&child);
-      if (elements.size() != extent) {
-        emitError(getSemanticLocation(current))
-            << "instance-array dimension has " << elements.size()
-            << " elements but its source range requires " << extent;
-        return false;
-      }
-      bool nested = isa<semantic::SVInstanceArraySymbolOp>(elements.front());
-      for (Operation *element : elements)
-        if (isa<semantic::SVInstanceArraySymbolOp>(element) != nested) {
-          emitError(getSemanticLocation(current))
-              << "instance-array dimension mixes nested arrays and leaves";
-          return false;
-        }
-      int64_t lower = std::min(range[0], range[1]);
-      for (auto [ordinal, element] : llvm::enumerate(elements)) {
-        __int128 index = static_cast<__int128>(lower) + ordinal;
-        if (index < INT64_MIN || index > INT64_MAX)
-          return false;
-        path.push_back(static_cast<int64_t>(index));
-        if (nested) {
-          if (!visit(cast<semantic::SVInstanceArraySymbolOp>(element),
-                     dimension + 1))
-            return false;
-        } else {
-          unsigned depth = dimension + 1;
-          if (leafDepth && *leafDepth != depth) {
-            emitError(getSemanticLocation(element))
-                << "instance-array branches have mismatched terminal ranks";
-            return false;
-          }
-          leafDepth = depth;
-          std::optional<VPIKind> kind = instanceLeafKind(element);
-          if (!kind) {
-            emitError(getSemanticLocation(element))
-                << "instance-array leaf has no supported VPI identity";
-            return false;
-          }
-          if (leafKind && *leafKind != *kind) {
-            emitError(getSemanticLocation(element))
-                << "instance-array leaves have mixed VPI object kinds";
-            return false;
-          }
-          leafKind = *kind;
-          memberPlans.emplace_back(element, path);
-        }
-        path.pop_back();
-      }
-      return true;
-    };
-    if (!visit(array, 0) || !leafKind) {
-      invalid = true;
-      return;
-    }
-    if ((*leafKind == VPIKind::GateArray || *leafKind == VPIKind::SwitchArray ||
-         *leafKind == VPIKind::UdpArray) &&
-        ranges.size() != 2) {
-      emitError(getSemanticLocation(array))
-          << "primitive instance arrays must be one-dimensional";
-      invalid = true;
-      return;
-    }
-    fixedArrayKinds.try_emplace(array, *leafKind);
-    fixedArrayRanges.try_emplace(array, std::move(ranges));
-    for (auto &[element, indices] : memberPlans) {
-      relationArrayMemberRoots[element] = array;
-      relationArrayMemberIndices[element] = std::move(indices);
-    }
-  });
-  module.walk([&](semantic::SVGenerateBlockArraySymbolOp array) {
-    if (DenseI64ArrayAttr indices = array.getArrayIndicesAttr()) {
-      SmallVector<Operation *> elements;
-      for (Operation &child : array.getBody().front()) {
-        if (isa<semantic::SVGenerateBlockSymbolOp>(&child)) {
-          if (auto uninstantiated =
-                  child.getAttrOfType<BoolAttr>("is_uninstantiated");
-              uninstantiated && uninstantiated.getValue()) {
-            emitError(getSemanticLocation(&child))
-                << "generate-array contains an uninstantiated indexed "
-                   "element";
-            invalid = true;
-            return;
-          }
-          elements.push_back(&child);
-        }
-      }
-      if (elements.size() != static_cast<size_t>(indices.size())) {
-        emitError(getSemanticLocation(array))
-            << "generate-array source indices do not match its elements";
-        invalid = true;
-        return;
-      }
-      llvm::DenseSet<int64_t> uniqueIndices;
-      for (int64_t index : indices.asArrayRef())
-        if (!uniqueIndices.insert(index).second) {
-          emitError(getSemanticLocation(array))
-              << "generate-array source indices must be unique";
-          invalid = true;
-          return;
-        }
-      sparseArrayIndices.try_emplace(
-          array, SmallVector<int64_t>(indices.asArrayRef()));
-      for (auto [ordinal, element] : llvm::enumerate(elements)) {
-        relationArrayMemberRoots[element] = array;
-        relationArrayMemberIndices[element] = {indices.asArrayRef()[ordinal]};
-      }
-    }
-  });
-  module.walk([&](semantic::SVVariableSymbolOp variable) {
-    TypeAttr semanticType = variable->getAttrOfType<TypeAttr>("semantic_type");
-    if (!semanticType)
-      return;
-    Type current = semanticType.getValue();
-    SmallVector<int64_t> ranges;
-    for (;;) {
-      if (auto array = dyn_cast<semantic::RangedUnpackedArrayType>(current)) {
-        ranges.push_back(array.getLeft());
-        ranges.push_back(array.getRight());
-        current = array.getElementType();
-        continue;
-      }
-      if (auto array = dyn_cast<semantic::UnpackedArrayType>(current)) {
-        ranges.push_back(static_cast<int64_t>(array.getSize()) - 1);
-        ranges.push_back(0);
-        current = array.getElementType();
-        continue;
-      }
-      break;
-    }
-    if (!isa<semantic::EventType>(current))
-      return;
-    if (ranges.empty())
-      scalarNamedEvents.insert(variable);
-    else
-      namedEventArrayRanges.try_emplace(variable, std::move(ranges));
-  });
-  // IEEE 1800-2023 39.3.1: a named concurrent assertion is a VPI object of
-  // its scope. Its name is the label of the statement block that wraps it.
-  auto concurrentAssertionKind =
-      [](semantic::SVAssertionKind kind) -> std::optional<VPIKind> {
-    switch (kind) {
-    case semantic::SVAssertionKind::Assert:
-      return VPIKind::Assert;
-    case semantic::SVAssertionKind::Assume:
-      return VPIKind::Assume;
-    case semantic::SVAssertionKind::CoverProperty:
-    case semantic::SVAssertionKind::CoverSequence:
-      return VPIKind::Cover;
-    case semantic::SVAssertionKind::Restrict:
-      return VPIKind::Restrict;
-    case semantic::SVAssertionKind::Expect:
-      return std::nullopt;
-    }
-    return std::nullopt;
-  };
-  llvm::DenseSet<Operation *> labeledAssertions;
-  module.walk([&](Operation *operation) {
-    if (isa<semantic::SVConcurrentAssertionStatementOp>(operation))
-      if (auto id = sim::get<sim::metadata::VpiAssertionClock>(operation))
-        assertionClocks.try_emplace(id, nullptr);
-    auto block = dyn_cast<semantic::SVBlockStatementOp>(operation);
-    if (!block)
-      return;
-    if (auto label = sim::get<sim::metadata::VpiAssertionLabel>(block);
-        label && !label.getValue())
-      return;
-    SmallVector<Operation *> children = getChildren(block);
-    auto path = block->getAttrOfType<StringAttr>("block_path");
-    auto assertion = children.size() == 1
-                         ? dyn_cast<semantic::SVConcurrentAssertionStatementOp>(
-                               children.front())
-                         : semantic::SVConcurrentAssertionStatementOp{};
-    if (!path || !assertion)
-      return;
-    if (auto kind = concurrentAssertionKind(assertion.getAssertionKind())) {
-      labeledAssertionSources[path.getValue()] = {*kind, assertion};
-      labeledAssertions.insert(assertion);
-    }
-  });
-  auto sourceAnchorKind = [&](Operation *operation) -> std::optional<VPIKind> {
-    if (auto assertion =
-            dyn_cast<semantic::SVConcurrentAssertionStatementOp>(operation)) {
-      if (labeledAssertions.contains(operation) ||
-          isCompileTimeOnlyInstanceMember(operation))
-        return std::nullopt;
-      return concurrentAssertionKind(assertion.getAssertionKind());
-    }
-    if (auto assignment = dyn_cast<semantic::SVDefParamSymbolOp>(operation)) {
-      if (preserveVPIMethodBindings && assignment.getTargetAttr() &&
-          !isCompileTimeOnlyInstanceMember(assignment))
-        return VPIKind::DefParam;
-      return std::nullopt;
-    }
-    if (!isa<semantic::SVCompilationUnitSymbolOp, semantic::SVPackageSymbolOp,
-             semantic::SVClassTypeOp, semantic::SVGenericClassDefSymbolOp,
-             semantic::SVSourceClassDefinitionSymbolOp,
-             semantic::SVSubroutineSymbolOp, semantic::SVMethodPrototypeSymbolOp,
-             semantic::SVSourceClassMethodSymbolOp,
-             semantic::SVSourceClassConstraintSymbolOp,
-             semantic::SVConstraintBlockSymbolOp, semantic::SVPropertySymbolOp,
-             semantic::SVSequenceSymbolOp, semantic::SVLetDeclSymbolOp,
-             semantic::SVClockingBlockSymbolOp, semantic::SVClockVarSymbolOp,
-             semantic::SVModportSymbolOp, semantic::SVModportPortSymbolOp,
-             semantic::SVVariableSymbolOp,
-             semantic::SVParameterSymbolOp, semantic::SVSpecparamSymbolOp,
-             semantic::SVTypeParameterSymbolOp,
-             semantic::SVSourceTypeParameterSymbolOp,
-             semantic::SVSourceValueParameterSymbolOp,
-             semantic::SVInstanceArraySymbolOp,
-             semantic::SVGenerateBlockArraySymbolOp,
-             semantic::SVPrimitiveInstanceSymbolOp,
-             semantic::SVGenerateBlockSymbolOp,
-             semantic::SVInstanceBodySymbolOp,
-             semantic::SVStatementBlockSymbolOp>(operation))
-      return std::nullopt;
-    if (isa<semantic::SVStatementBlockSymbolOp>(operation)) {
-      auto found = labeledAssertionSources.find(getHierarchyName(operation));
-      return found == labeledAssertionSources.end()
-                 ? std::nullopt
-                 : std::optional(found->second.first);
-    }
-    // Slang materializes interface bodies solely to describe parameterized
-    // virtual-interface types.  They have no run-time instance identity and
-    // must not become traversable vpiInterface objects.  Their typespecs are
-    // retained below and owned by the nearest persistent lexical anchor.
-    if (isCompileTimeOnlyInstanceMember(operation))
-      return std::nullopt;
-    if (isa<semantic::SVCompilationUnitSymbolOp, semantic::SVPackageSymbolOp>(
-            operation))
-      return VPIKind::Package;
-    if (isa<semantic::SVSpecparamSymbolOp>(operation)) {
-      auto *owner = operation->getParentOp();
-      if (isa<semantic::SVSpecifyBlockSymbolOp>(owner))
-        owner = owner->getParentOp();
-      if (!preserveVPIMethodBindings ||
-          !isa<semantic::SVInstanceBodySymbolOp>(owner))
-        return std::nullopt;
-      auto type = operation->getAttrOfType<TypeAttr>("semantic_type");
-      if (!type ||
-          !isa<semantic::IntegralType, semantic::LogicType,
-               semantic::PackedArrayType, semantic::RangedPackedArrayType,
-               semantic::EnumType, semantic::RealType, semantic::RealtimeType,
-               semantic::ShortRealType, semantic::StringType>(type.getValue()))
-        return std::nullopt;
-      return VPIKind::SpecParam;
-    }
-    if (auto method =
-            dyn_cast<semantic::SVSourceClassMethodSymbolOp>(operation))
-      return method.getSubroutineKind() == semantic::SVSubroutineKind::Task
-                 ? VPIKind::Task
-                 : VPIKind::Function;
-    if (isa<semantic::SVSourceClassConstraintSymbolOp>(operation))
-      return VPIKind::Constraint;
-    if (isa<semantic::SVSourceTypeParameterSymbolOp,
-            semantic::SVSourceValueParameterSymbolOp>(operation)) {
-      Operation *owner = operation->getParentOp();
-      if (!isa_and_nonnull<semantic::SVGenericClassDefSymbolOp,
-                           semantic::SVSourceClassDefinitionSymbolOp>(owner))
-        return std::nullopt;
-      if (auto package =
-              dyn_cast<semantic::SVPackageSymbolOp>(owner->getParentOp());
-          package && getDebugName(package) == "std" &&
-          (getDebugName(owner) == "mailbox" ||
-           getDebugName(owner) == "semaphore" ||
-           getDebugName(owner) == "process"))
-        return std::nullopt;
-      return isa<semantic::SVSourceTypeParameterSymbolOp>(operation)
-                 ? VPIKind::TypeParameter
-                 : VPIKind::Parameter;
-    }
-    if (isa<semantic::SVParameterSymbolOp, semantic::SVTypeParameterSymbolOp>(
-            operation)) {
-      // Package, generate-scope, and class parameters are immutable
-      // declarations. Class specializations retain their own resolved
-      // type/value; a generic definition must not borrow one specialization's
-      // parameter payload.
-      Operation *owner = operation->getParentOp();
-      while (
-          owner &&
-          !isa<semantic::SVCompilationUnitSymbolOp, semantic::SVPackageSymbolOp,
-               semantic::SVClassTypeOp, semantic::SVGenerateBlockSymbolOp,
-               semantic::SVInstanceBodySymbolOp>(owner))
-        owner = owner->getParentOp();
-      if (!isa_and_nonnull<semantic::SVCompilationUnitSymbolOp,
-                           semantic::SVPackageSymbolOp, semantic::SVClassTypeOp,
-                           semantic::SVGenerateBlockSymbolOp>(owner))
-        return std::nullopt;
-      // An implicit genvar localparam is already an ordinary ParameterSymbol
-      // of its elaborated generate block (27.4). Preserve that exact scope;
-      // an inactive branch must never hoist its declarations into the parent.
-      for (Operation *ancestor = owner; ancestor;
-           ancestor = ancestor->getParentOp())
-        if (isa<semantic::SVGenerateBlockSymbolOp>(ancestor))
-          if (auto uninstantiated =
-                  ancestor->getAttrOfType<BoolAttr>("is_uninstantiated");
-              uninstantiated && uninstantiated.getValue())
-            return std::nullopt;
-      if (auto classType = dyn_cast<semantic::SVClassTypeOp>(owner);
-          classType && (classType.getIsUninstantiated() ||
-                        !classes.symbols.count(classType)))
-        return std::nullopt;
-      if (isa<semantic::SVTypeParameterSymbolOp>(operation))
-        return VPIKind::TypeParameter;
-      if (auto value = operation->getAttrOfType<StringAttr>("constant_value");
-          value && value.getValue() == "$")
-        return std::nullopt;
-      FailureOr<Type> normalized = getNormalizedSemanticType(operation);
-      if (failed(normalized) || !sim::getPackedScalarType(*normalized))
-        return std::nullopt;
-      return VPIKind::Parameter;
-    }
-    // Builtin classes have typespecs but no lexical class definitions
-    // (37.32 detail 13). Match the standard package and its declarations,
-    // using the same source identity as builtin type normalization.
-    if (isa<semantic::SVGenericClassDefSymbolOp, semantic::SVClassTypeOp>(
-            operation))
-      if (auto package =
-              dyn_cast<semantic::SVPackageSymbolOp>(operation->getParentOp());
-          package && getDebugName(package) == "std") {
-        StringRef name = getDebugName(operation);
-        if (name == "semaphore" || name == "mailbox" || name == "process")
-          return std::nullopt;
-      }
-    if (auto generic = dyn_cast<semantic::SVGenericClassDefSymbolOp>(operation))
-      return generic.getLexicalDefinitionAttr()
-                 ? std::nullopt
-                 : std::optional(VPIKind::ClassDefn);
-    if (isa<semantic::SVSourceClassDefinitionSymbolOp>(operation))
-      return VPIKind::ClassDefn;
-    if (auto classType = dyn_cast<semantic::SVClassTypeOp>(operation)) {
-      // A generic declaration has one lexical class definition. Its
-      // elaborated class types are specializations of that definition, not
-      // additional source declarations (IEEE 1800-2023 37.32).
-      if (isa<semantic::SVGenericClassDefSymbolOp>(classType->getParentOp()) ||
-          classType.getLexicalDefinitionAttr() ||
-          classType.getIsUninstantiated())
-        return std::nullopt;
-      return VPIKind::ClassDefn;
-    }
-    if (isa<semantic::SVConstraintBlockSymbolOp>(operation)) {
-      // Only declarations directly owned by this class belong to its
-      // constraint inventory. Inherited constraints are reached through
-      // extends, and inline randomize constraints have no declaration here.
-      auto owner = dyn_cast<semantic::SVClassTypeOp>(operation->getParentOp());
-      if (!owner || owner.getIsUninstantiated() ||
-          !classes.symbols.count(owner))
-        return std::nullopt;
-      return VPIKind::Constraint;
-    }
-    if (auto subroutine = dyn_cast<semantic::SVSubroutineSymbolOp>(operation)) {
-      if (subroutine.getIsBuiltin().value_or(false) ||
-          (preserveVPIMethodBindings &&
-           subroutine.getIsInterfaceExtern().value_or(false)))
-        return std::nullopt;
-      return subroutine.getSubroutineKind() == semantic::SVSubroutineKind::Task
-                 ? VPIKind::Task
-                 : VPIKind::Function;
-    }
-    if (auto prototype = dyn_cast<semantic::SVMethodPrototypeSymbolOp>(operation))
-      return preserveVPIMethodBindings &&
-                     prototype.getIsInterfaceExtern().value_or(false) &&
-                     isa<semantic::SVInstanceBodySymbolOp>(prototype->getParentOp())
-                 ? std::optional(VPIKind::InterfaceTfDecl)
-                 : std::nullopt;
-    if (isa<semantic::SVPropertySymbolOp>(operation))
-      return VPIKind::PropertyDecl;
-    if (isa<semantic::SVSequenceSymbolOp>(operation))
-      return VPIKind::SequenceDecl;
-    if (isa<semantic::SVLetDeclSymbolOp>(operation)) {
-      if (!preserveVPIMethodBindings ||
-          !isa<semantic::SVCompilationUnitSymbolOp, semantic::SVPackageSymbolOp,
-               semantic::SVInstanceBodySymbolOp,
-               semantic::SVGenerateBlockSymbolOp,
-               semantic::SVSubroutineSymbolOp,
-               semantic::SVClockingBlockSymbolOp>(operation->getParentOp()))
-        return std::nullopt;
-      return VPIKind::LetDecl;
-    }
-    if (isa<semantic::SVClockingBlockSymbolOp>(operation))
-      return VPIKind::ClockingBlock;
-    if (isa<semantic::SVClockVarSymbolOp>(operation))
-      return preserveVPIMethodBindings ? std::optional(VPIKind::ClockingIODecl)
-                                       : std::nullopt;
-    if (isa<semantic::SVModportPortSymbolOp>(operation))
-      return preserveVPIMethodBindings ? std::optional(VPIKind::IODecl)
-                                       : std::nullopt;
-    if (isa<semantic::SVModportSymbolOp>(operation))
-      return VPIKind::Modport;
-    if (isa<semantic::SVVariableSymbolOp>(operation)) {
-      if (namedEventArrayRanges.count(operation))
-        return VPIKind::NamedEventArray;
-      return scalarNamedEvents.contains(operation)
-                 ? std::optional(VPIKind::NamedEvent)
-                 : std::nullopt;
-    }
-    if (auto array = dyn_cast<semantic::SVInstanceArraySymbolOp>(operation)) {
-      if (!fixedArrayRanges.count(array))
-        return std::nullopt;
-      return fixedArrayKinds.lookup(array);
-    }
-    if (auto array =
-            dyn_cast<semantic::SVGenerateBlockArraySymbolOp>(operation))
-      return sparseArrayIndices.count(array)
-                 ? std::optional(VPIKind::GenScopeArray)
-                 : std::nullopt;
-    if (auto primitive =
-            dyn_cast<semantic::SVPrimitiveInstanceSymbolOp>(operation))
-      return primitiveKind(primitive);
-    if (auto generate =
-            dyn_cast<semantic::SVGenerateBlockSymbolOp>(operation)) {
-      if (auto uninstantiated =
-              generate->getAttrOfType<BoolAttr>("is_uninstantiated");
-          uninstantiated && uninstantiated.getValue())
-        return std::nullopt;
-      return VPIKind::GenScope;
-    }
-    if (auto body = dyn_cast<semantic::SVInstanceBodySymbolOp>(operation)) {
-      if (auto kind = body->getAttrOfType<IntegerAttr>("vpi_scope_kind"))
-        return static_cast<VPIKind>(kind.getValue().getZExtValue());
-      if (body->hasAttr("virtual_interface_identity"))
-        return VPIKind::Interface;
-      if (auto instance = dyn_cast_or_null<semantic::SVInstanceSymbolOp>(
-              body->getParentOp()))
-        if (auto reference = instance.getReferencedSymbolAttr()) {
-          auto found = definitionKinds.find(reference.getLeafReference());
-          if (found != definitionKinds.end()) {
-            switch (found->second) {
-            case semantic::SVDefinitionKind::Module:
-              return VPIKind::Module;
-            case semantic::SVDefinitionKind::Interface:
-              return VPIKind::Interface;
-            case semantic::SVDefinitionKind::Program:
-              return VPIKind::Program;
-            }
-          }
-        }
-      return VPIKind::Module;
-    }
-    return std::nullopt;
-  };
-
-  module.walk<WalkOrder::PreOrder>([&](Operation *operation) {
-    if (isa<semantic::SVSignalEventControlOp,
-            semantic::SVEventListControlOp>(operation))
-      if (auto id = operation->getAttrOfType<IntegerAttr>("node_id"))
-        if (auto found = assertionClocks.find(id); found != assertionClocks.end())
-          found->second = operation;
-    if (preserveVPIMethodBindings) {
-      if (auto imports =
-              operation->getAttrOfType<ArrayAttr>("vpi_scope_imports"))
-        importSources.emplace_back(operation, imports);
-    }
-    std::optional<VPIKind> kind = sourceAnchorKind(operation);
-    if (!kind)
-      return;
-    anchorSources.push_back(operation);
-    anchorKinds[operation] = *kind;
-  });
-  // Parameter payloads read only the frozen semantic inventory and construct
-  // immutable attributes. Keep this work off the serial declaration path:
-  // workers own separate result slots and never mutate IR or symbol tables.
-  // The source-ordered loop below still assigns every VPI ordinal and symbol.
-  parameterPayloads = SmallVector<ParameterPayload>(anchorSources.size());
-  for (auto [index, source] : llvm::enumerate(anchorSources))
-    if (isa<semantic::SVParameterSymbolOp, semantic::SVTypeParameterSymbolOp,
-            semantic::SVSpecparamSymbolOp>(source))
-      parameterIndices.push_back(index);
-  if (failed(failableParallelForEach(
-          module.getContext(), parameterIndices, [&](size_t index) {
-            Operation *source = anchorSources[index];
-            auto semanticType =
-                source->getAttrOfType<TypeAttr>("semantic_type");
-            if (!semanticType) {
-              emitError(getSemanticLocation(source))
-                  << "VPI parameter is missing semantic type metadata";
-              return failure();
-            }
-            FailureOr<sim::VPITypeSemanticsAttr> converted =
-                makeVPITypeSemantics(semanticType.getValue(),
-                                     getSemanticLocation(source), {}, source);
-            if (failed(converted))
-              return failure();
-            sim::FrozenConstantAttr value;
-            if (isa<semantic::SVParameterSymbolOp,
-                    semantic::SVSpecparamSymbolOp>(source)) {
-              FailureOr<sim::FrozenConstantAttr> frozen =
-                  freezeSemanticConstant(source);
-              if (failed(frozen))
-                return failure();
-              value = *frozen;
-            }
-            parameterPayloads[index] = {*converted, value};
-            return success();
-          })))
-    return failure();
-
-  for (auto [inventoryId, source] : llvm::enumerate(anchorSources)) {
-    std::string symbolName =
-        "__talos_vpi_anchor_" + std::to_string(inventoryId);
-    anchorSymbols[source] =
-        FlatSymbolRefAttr::get(builder.getContext(), symbolName);
-    anchorInventoryIds[source] = inventoryId;
-  }
+void DesignDescriptorMaterializer::nameClassSymbols() {
   for (semantic::SVClassTypeOp classType : classes.sources) {
     StringAttr runtimeSymbol = classes.symbols.lookup(classType);
     classTypespecSymbols[classType] = FlatSymbolRefAttr::get(
@@ -3077,6 +2670,9 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
       definition = classType->getParentOp();
     classDefinitionSymbols[classType] = anchorSymbols.lookup(definition);
   }
+}
+
+void DesignDescriptorMaterializer::emitAnchorDeclarations() {
   for (auto [inventoryId, source] : llvm::enumerate(anchorSources)) {
     Operation *parent = source->getParentOp();
     while (parent && !anchorSymbols.count(parent) &&
@@ -3413,11 +3009,80 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
           {assertion, anchor, id ? assertionClocks.lookup(id) : nullptr});
     }
   }
+}
 
+// Source defaults belong to the declaration, independently of each instance's
+// effective specialization. Normalize references to declaration positions
+// before comparing instances; per-instance symbol spellings are not identity.
+FailureOr<ArrayAttr>
+DesignDescriptorMaterializer::originalDefaultKey(Operation *parameter) {
+  SmallVector<Operation *> pending;
+  for (Operation *child : getChildren(parameter))
+    if (isa<semantic::SVSourceParameterActualOp>(parameter) ||
+        isa<semantic::SVSourceValueDefaultOp, semantic::SVSourceTypeDefaultOp,
+            semantic::SVSourceTypeReferenceDefaultOp,
+            semantic::SVSourceUnsupportedDefaultOp>(child))
+      pending.push_back(child);
+  SmallVector<Attribute> nodes;
+  SymbolTableCollection symbols;
+  while (!pending.empty()) {
+    Operation *node = pending.pop_back_val();
+    NamedAttrList key;
+    key.set("kind", builder.getStringAttr(node->getName().getStringRef()));
+    if (isa<semantic::SVSourceParameterReferenceOp,
+            semantic::SVSourceTypeReferenceDefaultOp>(node)) {
+      auto reference = node->getAttrOfType<FlatSymbolRefAttr>("parameter");
+      Operation *target = symbols.lookupNearestSymbolFrom(node, reference);
+      if (!target || target->getParentOp() != parameter->getParentOp())
+        return node->emitError("original default requires an exact "
+                               "same-definition parameter reference"),
+               failure();
+      uint64_t ordinal = 0;
+      bool found = false;
+      for (Operation &sibling : parameter->getBlock()->getOperations()) {
+        if (!isa<semantic::SVParameterSymbolOp,
+                 semantic::SVTypeParameterSymbolOp>(sibling))
+          continue;
+        if (&sibling == target) {
+          found = true;
+          break;
+        }
+        ++ordinal;
+      }
+      if (!found)
+        return node->emitError("original default reference has no "
+                               "declaration position"),
+               failure();
+      key.set("parameter_ordinal", builder.getI64IntegerAttr(ordinal));
+    } else if (isa<semantic::SVIntegerLiteralOp, semantic::SVRealLiteralOp>(
+                   node)) {
+      auto frozen = freezeSemanticConstant(node);
+      if (failed(frozen))
+        return failure();
+      key.set("value", *frozen);
+      key.set("semantic_type", node->getAttr("semantic_type"));
+    } else if (isa<semantic::SVSourceUnaryExpressionOp,
+                   semantic::SVSourceBinaryExpressionOp>(node)) {
+      key.set("operator_kind", node->getAttr("operator_kind"));
+    } else if (isa<semantic::SVSourceTypeDefaultOp>(node)) {
+      key.set("semantic_type", node->getAttr("semantic_type"));
+    } else if (isa<semantic::SVSourceUnsupportedDefaultOp>(node)) {
+      key.set("syntax", node->getAttr("syntax"));
+    }
+    auto children = getChildren(node);
+    key.set("operand_count", builder.getI64IntegerAttr(children.size()));
+    nodes.push_back(key.getDictionary(builder.getContext()));
+    for (Operation *child : llvm::reverse(children))
+      pending.push_back(child);
+  }
+  return builder.getArrayAttr(nodes);
+}
+
+LogicalResult DesignDescriptorMaterializer::planDefinitionMembers() {
   // IO declarations are source-definition members, not the per-instance
-  // vpiPort connection objects emitted below. Preserve their invariant
-  // identity once, then share effective type sets across all instances with
-  // the same elaborated specialization.
+  // vpiPort connection objects that later phases emit. Preserve their
+  // invariant identity once, then share effective type sets across all
+  // instances with the same elaborated specialization.
   // Keep the declaration shape independent of whether an untyped parameter
   // specializes to a value that the numeric payload can represent.
   llvm::DenseMap<Attribute, llvm::DenseSet<uint64_t>> unsupportedParameters;
@@ -3589,7 +3254,10 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
   });
   if (invalid)
     return failure();
+  return success();
+}
 
+void DesignDescriptorMaterializer::planScopeOwnedStatements() {
   // Continuous assignments, including net declaration assignments, and net
   // aliases are scope-owned VPI statement objects even though assignments have
   // an internal
@@ -3834,6 +3502,79 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
       addUdpDefinitionEdge(anchor, found->second.handle);
     }
   }
+}
+
+FlatSymbolRefAttr
+DesignDescriptorMaterializer::ownerAnchorFor(Operation *member) {
+  for (Operation *cursor = member; cursor; cursor = cursor->getParentOp()) {
+    if (FlatSymbolRefAttr anchor = anchorSymbols.lookup(cursor))
+      return anchor;
+    if (FlatSymbolRefAttr typespec = classTypespecSymbols.lookup(cursor))
+      return typespec;
+    if (isa<semantic::SVStatementBlockSymbolOp, semantic::SVCovergroupTypeOp>(
+            cursor))
+      return {};
+  }
+  return {};
+}
+
+Operation *DesignDescriptorMaterializer::proceduralOwnerFor(Operation *member) {
+  if (ownerAnchorFor(member))
+    return nullptr;
+  for (Operation *cursor = member; cursor; cursor = cursor->getParentOp())
+    if (isa<semantic::SVStatementBlockSymbolOp>(cursor))
+      return cursor;
+  return nullptr;
+}
+
+SymbolRefAttr DesignDescriptorMaterializer::getSemanticSymbolReference(
+    Operation *symbol, bool collapseTransparentWrappers) {
+  SmallVector<Operation *> path;
+  for (Operation *current = symbol; current; current = current->getParentOp())
+    if (isa<SymbolOpInterface>(current))
+      path.push_back(current);
+  std::reverse(path.begin(), path.end());
+  SmallVector<StringAttr> names;
+  for (auto [index, current] : llvm::enumerate(path)) {
+    // Frontend semantic references omit wrappers around elaborated instance
+    // bodies, generic-class specializations and out-of-block method bodies
+    // (whose semantic parent is the class, 8.24). Preserve the target symbol
+    // itself and every component that participates in frontend identity.
+    if (collapseTransparentWrappers && current != symbol &&
+        index + 1 < path.size() && path[index + 1]->getParentOp() == current &&
+        ((isa<semantic::SVInstanceSymbolOp>(current) &&
+          isa<semantic::SVInstanceBodySymbolOp>(path[index + 1])) ||
+         (isa<semantic::SVCheckerInstanceSymbolOp>(current) &&
+          isa<semantic::SVCheckerInstanceBodySymbolOp>(path[index + 1])) ||
+         (isa<semantic::SVGenericClassDefSymbolOp>(current) &&
+          isa<semantic::SVClassTypeOp>(path[index + 1])) ||
+         (isa<semantic::SVMethodPrototypeSymbolOp>(current) &&
+          isa<semantic::SVSubroutineSymbolOp>(path[index + 1]))))
+      continue;
+    names.push_back(SymbolTable::getSymbolName(current));
+  }
+  SmallVector<FlatSymbolRefAttr> nested;
+  for (StringAttr name : ArrayRef(names).drop_front())
+    nested.push_back(FlatSymbolRefAttr::get(name));
+  return SymbolRefAttr::get(names.front(), nested);
+}
+
+semantic::SVNetTypeOp
+DesignDescriptorMaterializer::resolveSourceNettype(SymbolRefAttr reference) {
+  auto found = nettypesByReference.find(reference);
+  return found == nettypesByReference.end() ? semantic::SVNetTypeOp{}
+                                            : found->second;
+}
+
+semantic::SVTypeAliasTypeOp
+DesignDescriptorMaterializer::resolveAlias(Operation *,
+                                           SymbolRefAttr reference) {
+  auto found = aliasesBySymbolReference.find(reference);
+  return found == aliasesBySymbolReference.end() ? semantic::SVTypeAliasTypeOp{}
+                                                 : found->second;
+}
+
+void DesignDescriptorMaterializer::resolveSemanticReferences() {
   for (Operation *source : anchorSources) {
     auto eventArray = namedEventArrayRanges.find(source);
     if (eventArray == namedEventArrayRanges.end())
@@ -4012,7 +3753,68 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
     std::string name = "__talos_vpi_typespec_" + std::to_string(index);
     aliasSymbols[alias] = FlatSymbolRefAttr::get(builder.getContext(), name);
   }
+}
 
+FailureOr<ArrayAttr>
+DesignDescriptorMaterializer::remapTypedefLayers(Operation *owner,
+                                                 ArrayAttr layers) {
+  if (!layers)
+    return ArrayAttr{};
+  SmallVector<Attribute> remappedLayers;
+  remappedLayers.reserve(layers.size());
+  for (Attribute rawLayer : layers) {
+    auto layer = dyn_cast<DictionaryAttr>(rawLayer);
+    auto path =
+        layer ? layer.getAs<DenseI64ArrayAttr>("path") : DenseI64ArrayAttr{};
+    auto sourceAliases =
+        layer ? layer.getAs<ArrayAttr>("aliases") : ArrayAttr{};
+    if (!path || !sourceAliases) {
+      emitError(getSemanticLocation(owner))
+          << "malformed VPI typedef-layer inventory";
+      return failure();
+    }
+    SmallVector<Attribute> remappedAliases;
+    remappedAliases.reserve(sourceAliases.size());
+    for (Attribute rawAlias : sourceAliases) {
+      auto sourceReference = dyn_cast<SymbolRefAttr>(rawAlias);
+      auto sourceAlias = sourceReference ? resolveAlias(owner, sourceReference)
+                                         : semantic::SVTypeAliasTypeOp{};
+      // IEEE 1800-2023 19.6.1.3: a cross's CrossValType and CrossQueueType
+      // have no VPI object (ownerAnchorFor stops at the covergroup), so a
+      // local of those types records no typespec.
+      if (sourceAlias &&
+          sourceAlias->getParentOfType<semantic::SVCovergroupTypeOp>())
+        continue;
+      auto mapped =
+          sourceAlias ? aliasSymbols.find(sourceAlias) : aliasSymbols.end();
+      if (mapped == aliasSymbols.end()) {
+        emitError(getSemanticLocation(owner))
+            << "VPI typedef layer cannot resolve its simulation alias";
+        return failure();
+      }
+      remappedAliases.push_back(mapped->second);
+    }
+    if (remappedAliases.empty())
+      continue;
+    remappedLayers.push_back(builder.getDictionaryAttr(
+        {builder.getNamedAttr("path", path),
+         builder.getNamedAttr("aliases",
+                              builder.getArrayAttr(remappedAliases))}));
+  }
+  return builder.getArrayAttr(remappedLayers);
+}
+
+ArrayAttr DesignDescriptorMaterializer::typedefLayersFor(Operation *owner) {
+  FailureOr<ArrayAttr> layers = remapTypedefLayers(
+      owner, owner->getAttrOfType<ArrayAttr>(vpiTypedefLayersAttrName));
+  if (failed(layers)) {
+    invalid = true;
+    return {};
+  }
+  return *layers;
+}
+
+LogicalResult DesignDescriptorMaterializer::completeAnchorTypes() {
   for (Operation *source : anchorSources) {
     if (!isa<semantic::SVModportPortSymbolOp>(source))
       continue;
@@ -4073,7 +3875,10 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
     }
     anchorDeclarations.lookup(source).setVpiTypeAttr(*converted);
   }
+  return success();
+}
 
+LogicalResult DesignDescriptorMaterializer::specializeDefinitionInstances() {
   for (semantic::SVPortConnectionOp connection : portAliases.connections)
     connectionsByFormalSymbol.try_emplace(connection.getFormalSymbolAttr(),
                                           connection);
@@ -4186,7 +3991,10 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
   }
   if (invalid)
     return failure();
+  return success();
+}
 
+LogicalResult DesignDescriptorMaterializer::materializeDefinitionDefaults() {
   // Preserve each definition's original defaults once. All effective
   // instances were compared above; no selected specialization supplies syntax.
   DenseSet<Attribute> defaultsMaterialized;
@@ -4550,7 +4358,126 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
           builder, getSemanticLocation(instance.body),
           instance.scope.getIdAttr(), member, target);
   }
+  return success();
+}
 
+FailureOr<sim::VPITypeSemanticsAttr>
+DesignDescriptorMaterializer::remapVPITypeAliases(
+    Operation *owner, sim::VPITypeSemanticsAttr current) {
+  SmallVector<Attribute> children;
+  children.reserve(current.getChildren().size());
+  for (Attribute childAttr : current.getChildren()) {
+    FailureOr<sim::VPITypeSemanticsAttr> child =
+        remapVPITypeAliases(owner, cast<sim::VPITypeSemanticsAttr>(childAttr));
+    if (failed(child))
+      return failure();
+    children.push_back(*child);
+  }
+  ArrayAttr aliases;
+  if (ArrayAttr sourceAliases = current.getTypedefAliases()) {
+    SmallVector<Attribute> mappedAliases;
+    mappedAliases.reserve(sourceAliases.size());
+    for (Attribute rawAlias : sourceAliases) {
+      auto sourceReference = dyn_cast<SymbolRefAttr>(rawAlias);
+      auto sourceAlias = sourceReference ? resolveAlias(owner, sourceReference)
+                                         : semantic::SVTypeAliasTypeOp{};
+      auto mapped =
+          sourceAlias ? aliasSymbols.find(sourceAlias) : aliasSymbols.end();
+      if (mapped == aliasSymbols.end()) {
+        emitError(getSemanticLocation(owner))
+            << "inferred interconnect VPI type cannot resolve its typedef "
+               "alias";
+        return failure();
+      }
+      mappedAliases.push_back(mapped->second);
+    }
+    aliases = builder.getArrayAttr(mappedAliases);
+  }
+  return sim::VPITypeSemanticsAttr::get(
+      builder.getContext(), current.getKind(), current.getIsSigned(),
+      current.getIsFourState(), current.getName(), current.getSymbol(),
+      current.getModport(), current.getRange(), builder.getArrayAttr(children),
+      current.getChildNames(), current.getIsTagged(), current.getIsSoft(),
+      current.getBitWidth(), current.getSelectableWidth(),
+      current.getBitstreamWidth(), current.getTagBits(),
+      current.getQueueBound(), current.getWildcardIndex(),
+      current.getChildOrdinals(), current.getChildPackedOffsets(),
+      current.getChildRandTypes(), aliases, current.getProjected());
+}
+
+Attribute
+DesignDescriptorMaterializer::getEnumIdentity(Operation *operation,
+                                              sim::VPITypeSemanticsAttr type) {
+  if (auto identity =
+          operation->getAttrOfType<IntegerAttr>(vpiSourceTypeIdentityAttrName))
+    return builder.getArrayAttr(
+        {builder.getStringAttr("source-type"), identity});
+  Attribute owner = ownerAnchorFor(operation);
+  if (!owner)
+    if (Operation *block = proceduralOwnerFor(operation))
+      owner = getSemanticSymbolReference(block, true);
+  if (!owner)
+    owner = builder.getUnitAttr();
+  return builder.getArrayAttr(
+      {builder.getStringAttr("lexical-owner"), owner,
+       type.getName() ? type.getName() : builder.getStringAttr("")});
+}
+
+sim::VPIPropertySetAttr
+DesignDescriptorMaterializer::classPropertyFacts(Operation *source,
+                                                 uint32_t kind) {
+  SmallVector<Attribute> properties;
+  auto add = [&](uint32_t selector, Attribute value) {
+    if (reflection::findVPIProperty(kind, selector))
+      properties.push_back(sim::VPIPropertyAttr::get(
+          builder.getContext(), builder.getI32IntegerAttr(selector), value));
+  };
+  auto lifetime =
+      source->getAttrOfType<semantic::SVVariableLifetimeAttr>("lifetime");
+  auto visibility =
+      source->getAttrOfType<semantic::SVVisibilityAttr>("member_visibility");
+  auto random = source->getAttrOfType<semantic::SVRandModeAttr>("rand_mode");
+  add(2, builder.getStringAttr(getDebugName(source)));
+  if (lifetime)
+    add(50, builder.getBoolAttr(lifetime.getValue() ==
+                                semantic::SVVariableLifetime::Automatic));
+  if (random) {
+    int32_t value = 1;
+    switch (random.getValue()) {
+    case semantic::SVRandMode::None:
+      break;
+    case semantic::SVRandMode::Rand:
+      value = 2;
+      break;
+    case semantic::SVRandMode::RandC:
+      value = 3;
+      break;
+    }
+    add(610, builder.getI32IntegerAttr(value));
+  }
+  auto constant = source->getAttr("is_const");
+  add(612, builder.getBoolAttr(isa_and_nonnull<UnitAttr>(constant) ||
+                               (isa_and_nonnull<BoolAttr>(constant) &&
+                                cast<BoolAttr>(constant).getValue())));
+  if (visibility) {
+    int32_t value = 1;
+    switch (visibility.getValue()) {
+    case semantic::SVVisibility::Public:
+      break;
+    case semantic::SVVisibility::Protected:
+      value = 2;
+      break;
+    case semantic::SVVisibility::Local:
+      value = 3;
+      break;
+    }
+    add(620, builder.getI32IntegerAttr(value));
+  }
+  return sim::VPIPropertySetAttr::get(builder.getContext(),
+                                      builder.getArrayAttr(properties));
+}
+
+void DesignDescriptorMaterializer::emitNettypeAndAliasTypespecs() {
   uint64_t nextNettypeId = 0;
   for (semantic::SVNetTypeOp nettype : sourceNettypes) {
     FlatSymbolRefAttr owner = ownerAnchorFor(nettype);
@@ -4642,7 +4569,116 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
       enumTypespecsByIdentity.try_emplace(getEnumIdentity(alias, *target),
                                           symbol);
   }
+}
 
+bool DesignDescriptorMaterializer::isBuiltinVPIClass(sim::VPITypeKind kind) {
+  return kind == sim::VPITypeKind::Process ||
+         kind == sim::VPITypeKind::Semaphore ||
+         kind == sim::VPITypeKind::Mailbox;
+}
+
+void DesignDescriptorMaterializer::retainClassLocalName(
+    Operation *source, sim::SimVPITypespecDeclOp declaration) {
+  if (auto name = source->getAttrOfType<StringAttr>(classVPILocalNameAttr)) {
+    auto property = sim::VPIPropertyAttr::get(
+        builder.getContext(), builder.getI32IntegerAttr(2), name);
+    declaration->setAttr(
+        "vpi_properties",
+        sim::VPIPropertySetAttr::get(builder.getContext(),
+                                     builder.getArrayAttr({property})));
+  }
+}
+
+FlatSymbolRefAttr DesignDescriptorMaterializer::internBuiltinTypespec(
+    sim::VPITypeSemanticsAttr semantic, Operation *use, bool requireSource) {
+  auto canonical = sim::stripVPITypedefAliases(semantic);
+  if (auto found = builtinClassTypespecs.find(canonical);
+      found != builtinClassTypespecs.end())
+    return found->second;
+  Operation *source = builtinClassSources.lookup(canonical);
+  FlatSymbolRefAttr owner =
+      source ? ownerAnchorFor(source->getParentOp()) : FlatSymbolRefAttr{};
+  if (!source || !owner) {
+    // Legacy authored normalized IR may contain builtin types without the
+    // source std package. Retain its existing semantic-only representation;
+    // normal frontend inventory must provide the exact standard declaration.
+    if (requireSource || hasStandardPackage) {
+      emitError(getSemanticLocation(use))
+          << "VPI builtin class has no preserved source type or package";
+      invalid = true;
+    }
+    return {};
+  }
+  std::string symbolName =
+      "__talos_vpi_builtin_class_" + std::to_string(nextTypespecId);
+  auto declaration = sim::SimVPITypespecDeclOp::create(
+      builder, getSemanticLocation(source), symbolName, nextTypespecId++,
+      scopes.lookup(source), owner, getHierarchyName(source),
+      getDebugName(source), canonical, sim::VPITypespecOrigin::BuiltinClass,
+      IntegerAttr{}, TypeAttr{}, IntegerAttr{});
+  retainClassLocalName(source, declaration);
+  if (canonical.getKind() == sim::VPITypeKind::Mailbox) {
+    // Reuse the exact layout already normalized for the retained source
+    // specialization. The semantic root deliberately strips typedef aliases;
+    // storage offsets and tracing instead come from the executable type.
+    auto normalized = getNormalizedSemanticType(source);
+    auto mailbox = succeeded(normalized)
+                       ? dyn_cast<sim::MailboxType>(*normalized)
+                       : sim::MailboxType{};
+    if (!mailbox) {
+      emitError(getSemanticLocation(source))
+          << "canonical mailbox has no normalized source message layout";
+      invalid = true;
+      return {};
+    }
+    declaration.setMessageTypeAttr(TypeAttr::get(mailbox.getElementType()));
+  }
+  auto reference = FlatSymbolRefAttr::get(declaration.getSymNameAttr());
+  builtinClassTypespecs[canonical] = reference;
+  // Builtin specializations retain their own effective formal parameters.
+  // In particular mailbox::T denotes the actual source type assignment,
+  // including typedef spelling (37.28 detail 2); the canonical class identity
+  // above deliberately has a separate alias-free semantic root.
+  uint64_t ordinal = 0;
+  for (Operation *child : getChildren(source)) {
+    auto parameter = dyn_cast<semantic::SVTypeParameterSymbolOp>(child);
+    if (!parameter)
+      continue;
+    auto type = parameter.getSemanticType();
+    auto payload =
+        type ? makeVPITypeSemantics(*type, getSemanticLocation(parameter),
+                                    typedefLayersFor(parameter), parameter)
+             : FailureOr<sim::VPITypeSemanticsAttr>(failure());
+    if (failed(payload)) {
+      parameter.emitOpError(
+          "builtin type parameter has no preserved effective source type");
+      invalid = true;
+      continue;
+    }
+    std::string parameterName =
+        "__talos_vpi_anchor_" + std::to_string(nextSyntheticInventoryId);
+    auto anchor = sim::SimVPIObjectAnchorOp::create(
+        builder, getSemanticLocation(parameter), parameterName,
+        nextSyntheticInventoryId++,
+        static_cast<uint32_t>(VPIKind::TypeParameter), scopes.lookup(source),
+        reference, ordinal++,
+        builder.getStringAttr(getHierarchyName(parameter)),
+        builder.getStringAttr(getDebugName(parameter)), UnitAttr{},
+        sim::VPIObjectBackingAttr{}, DenseI64ArrayAttr{}, DenseI64ArrayAttr{},
+        DenseI64ArrayAttr{}, DenseI64ArrayAttr{}, IntegerAttr{}, *payload,
+        sim::FrozenConstantAttr{}, UnitAttr{}, FlatSymbolRefAttr{}, UnitAttr{},
+        StringAttr{}, UnitAttr{});
+    if (auto identity = parameter->getAttrOfType<IntegerAttr>(
+            vpiSourceTypeIdentityAttrName))
+      sim::set<sim::metadata::VpiSourceTypeIdentity>(anchor, identity);
+    if (sim::VPIPropertySetAttr properties =
+            identityProperties(parameter, VPIKind::TypeParameter))
+      anchor->setAttr("vpi_properties", properties);
+  }
+  return reference;
+}
+
+void DesignDescriptorMaterializer::emitClassAndBuiltinTypespecs() {
   // Original generic declarations have their own type graph. Only exact
   // concrete source types are materialized here; an unresolved T property has
   // no IEEE variable kind until specialization and is never guessed from an
@@ -4849,6 +4885,9 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
             method, FlatSymbolRefAttr::get(specialized.getSymNameAttr()));
     }
   }
+}
+
+void DesignDescriptorMaterializer::emitParameterAndClassRelations() {
   // Each declaration view owns its original default independently of its
   // elaborated value. Exact sibling views remap symbolic parameter references;
   // no specialization supplies the unresolved lexical definition's payload.
@@ -5315,7 +5354,9 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
     emitClassRelation(getSemanticLocation(classType), extendsRef, 630,
                       sim::VPIRelationMode::Handle, 0, baseTypespec);
   }
+}
 
+void DesignDescriptorMaterializer::emitInterfaceTypespecs() {
   struct InterfaceTypespec {
     SymbolRefAttr identity;
     StringAttr modport;
@@ -5547,7 +5588,42 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
           sim::VPIRelationMode::Handle, 0,
           sim::VPIObjectRefAttr::get(builder.getContext(), parent));
   }
+}
 
+sim::VPITypeSemanticsAttr
+DesignDescriptorMaterializer::retainVPITypeForPersistentOwner(
+    Operation *owner, sim::VPITypeSemanticsAttr type,
+    IntegerAttr propagatedTypeIdentity) {
+  // Statement-backed source ownership is emitted in the next chunk.
+  // Runtime storage must still exist now, but it must not retain a
+  // typedef or interface-typespec symbol whose local declaration was
+  // deliberately deferred with that owner.
+  if (!ownerAnchorFor(owner) || !sim::vpiKindForTypespec(type))
+    return sim::VPITypeSemanticsAttr{};
+  // Anonymous enum reflection is only sound when the frontend supplied
+  // the exact declaration identity used to join the value to its
+  // typespec. Legacy and hand-authored semantic IR may carry an
+  // enum-shaped value without that identity; keep lowering its executable
+  // storage, but do not retain an unresolvable VPI type on the persistent
+  // declaration.
+  if (type.getKind() == sim::VPITypeKind::Enum && !type.getTypedefAliases() &&
+      !propagatedTypeIdentity &&
+      !owner->getAttrOfType<IntegerAttr>(vpiSourceTypeIdentityAttrName))
+    return sim::VPITypeSemanticsAttr{};
+  return type;
+}
+
+void DesignDescriptorMaterializer::retainVPISourceTypeIdentity(
+    Operation *source, Operation *declaration,
+    sim::VPITypeSemanticsAttr retainedType) {
+  if (!retainedType)
+    return;
+  if (auto identity =
+          source->getAttrOfType<IntegerAttr>(vpiSourceTypeIdentityAttrName))
+    sim::set<sim::metadata::VpiSourceTypeIdentity>(declaration, identity);
+}
+
+LogicalResult DesignDescriptorMaterializer::emitEnumTypespecsAndImports() {
   // Materialize a standalone enum typespec when no typedef declaration names
   // the exact Slang type identity.  Identity, rather than a hierarchy display
   // string, is the relation key so same-named `$unit` enums remain distinct.
@@ -5716,7 +5792,10 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
       scopedDeclarations.enumConstants.try_emplace(enumValue, declaration);
     }
   }
+  return success();
+}
 
+void DesignDescriptorMaterializer::emitDescriptors() {
   auto emitDescriptor = [&](Operation *op) {
     StringRef path = getHierarchyName(op);
     bool storage =
@@ -6287,7 +6366,9 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
       }
     }
   }
+}
 
+void DesignDescriptorMaterializer::emitClassPropertyBindings() {
   // Source properties are immutable declarations, even though the same field
   // is backed by distinct storage in every live receiver. Keep that binding
   // symbolic until native class layout is known to the bytecode serializer.
@@ -6437,7 +6518,9 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
         builder.getStringAttr("__talos_constraint_mode"),
         schedule::ComputeObservabilityKindAttr{}, sim::VPITypeSemanticsAttr{});
   });
+}
 
+void DesignDescriptorMaterializer::emitRandModesAndAliasDescriptors() {
   // A static random property has one rand_mode bit shared by all instances of
   // its declaring class (IEEE 1800-2017 18.8). Keep the disabled bit beside
   // the class-wide value rather than in any object's ordinary mode mask.
@@ -6648,6 +6731,9 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
       descriptors[path].vpiType = *viewType;
     }
   }
+}
+
+void DesignDescriptorMaterializer::emitInterfaceAliasesAndPortRelations() {
   for (const auto &[path, targetPath] : portAliases.interfaceAliases) {
     auto target = descriptors.find(targetPath);
     if (target == descriptors.end()) {
@@ -6968,7 +7054,9 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
       }
     }
   }
+}
 
+void DesignDescriptorMaterializer::emitDeclaredNets() {
   // Execution collapses whole-net aliases onto one resolved-net descriptor.
   // Preserve every other declared spelling as a separate cold VPI object
   // whose value plane is the canonical descriptor's state offset. The
@@ -7138,13 +7226,25 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
           static_cast<uint32_t>(reflection::VPIRelationKind::LowConnRel),
           sim::VPIRelationMode::Handle, 0, low->second.reference);
   }
+}
 
-  // Both variable and net ports retain the exact higher-side expression.
-  // Electrical collapse does not decide the identity of the declaration that
-  // appeared in source; named variables and independently resolved nets are
-  // equally valid connections (37.14). Computed connections use shared
-  // expression recipes with distinct occurrence identities in the instantiating
-  // scope.
+void DesignDescriptorMaterializer::connectClockingBlock(
+    sim::SimVPIObjectAnchorOp owner, sim::SimVPIObjectAnchorOp clock,
+    reflection::VPIRelationKind selector) {
+  if (!clock || clock.getVpiKind() != uint32_t(VPIKind::ClockingBlock) ||
+      !reflection::findVPITraversal(owner.getVpiKind(), uint32_t(selector),
+                                    reflection::VPITraversalMode::Handle))
+    return;
+  sim::SimVPIRelationDeclOp::create(
+      builder, clock.getLoc(),
+      sim::VPIObjectRefAttr::get(builder.getContext(),
+                                 FlatSymbolRefAttr::get(owner)),
+      uint32_t(selector), sim::VPIRelationMode::Handle, 0,
+      sim::VPIObjectRefAttr::get(builder.getContext(),
+                                 FlatSymbolRefAttr::get(clock)));
+}
+
+LogicalResult DesignDescriptorMaterializer::recordCastTypesAndProviders() {
   // Cast Typespecs use the same exact alias remapping as declarations. Freeze
   // these before connection expressions are materialized; procedural uses
   // consume the same metadata later, after local inventory is assigned.
@@ -7231,6 +7331,55 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
             nextProvider[prototype]++, target);
     }
   }
+  return success();
+}
+
+// Whole-declaration endpoints retain direct connectivity relations. Selected
+// and computed source expressions use the shared occurrence graph below.
+std::optional<DesignDescriptorMaterializer::DirectEndpoint>
+DesignDescriptorMaterializer::directEndpointForPath(StringRef path) {
+  auto found = descriptors.find(path);
+  if (found == descriptors.end())
+    return std::nullopt;
+  const DescriptorInfo &descriptor = found->second;
+  if ((descriptor.kind != DescriptorInfo::Kind::Storage &&
+       descriptor.kind != DescriptorInfo::Kind::Net) ||
+      descriptor.viewOffset != 0 || descriptor.packedViewOffset != 0 ||
+      !descriptor.viewIndices.empty() || descriptor.type != descriptor.rootType)
+    return std::nullopt;
+  sim::VPIObjectRefAttr reference;
+  uint64_t scopeId = descriptor.scopeId;
+  Type endpointType = descriptor.type;
+  uint32_t vpiKind = 0;
+  if (descriptor.kind == DescriptorInfo::Kind::Net) {
+    auto declared = declaredNets.find(path);
+    if (declared == declaredNets.end())
+      return std::nullopt;
+    reference = declared->second.reference;
+    scopeId = declared->second.scopeId;
+    endpointType = declared->second.type;
+    vpiKind = declared->second.vpiKind;
+  } else {
+    reference = sim::VPIObjectRefAttr::get(
+        builder.getContext(), sim::VPIObjectRefKind::Storage,
+        builder.getI64IntegerAttr(descriptor.id));
+    vpiKind = sim::vpiKindForStorage(descriptor.vpiType);
+  }
+  return DirectEndpoint{reference, &descriptor, vpiKind, scopeId, endpointType};
+}
+
+std::optional<DesignDescriptorMaterializer::DirectEndpoint>
+DesignDescriptorMaterializer::directEndpoint(Operation *expression) {
+  FailureOr<StaticStorageView> view = getStaticStorageView(expression);
+  if (failed(view) || !view->identity || view->offset != 0 ||
+      view->packedOffset != 0 || !view->indices.empty() ||
+      view->rootType != view->viewType)
+    return std::nullopt;
+  return directEndpointForPath(view->path);
+}
+
+LogicalResult
+DesignDescriptorMaterializer::emitClockingDefparamsAndPortConnections() {
   SymbolTableCollection clockingSymbols;
   for (auto [owner, clock] : defaultClocks)
     connectClockingBlock(owner,
@@ -7307,6 +7456,12 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
       assignment.emitWarning(
           "defparam RHS has no VPI expression representation");
   }
+  // Both variable and net ports retain the exact higher-side expression.
+  // Electrical collapse does not decide the identity of the declaration that
+  // appeared in source; named variables and independently resolved nets are
+  // equally valid connections (37.14). Computed connections use shared
+  // expression recipes with distinct occurrence identities in the instantiating
+  // scope.
   const auto *highConnection = reflection::findVPITraversal(
       static_cast<uint32_t>(VPIKind::Port),
       static_cast<uint32_t>(reflection::VPIRelationKind::HighConnRel),
@@ -7429,7 +7584,10 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
     if (!imports.targets.empty())
       scopedDeclarations.imports.push_back(std::move(imports));
   }
+  return success();
+}
 
+LogicalResult DesignDescriptorMaterializer::emitInstanceMemberRelations() {
   // Emit only exact whole formal objects here. Ref/interface selections use
   // the dedicated compact view/ref-object layer added in the following
   // chunk; never collapse them onto an unrelated backing root.
@@ -7518,6 +7676,10 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
   }
   if (invalid)
     return failure();
+  return success();
+}
+
+void DesignDescriptorMaterializer::emitStatementAndTerminalRelations() {
   auto statementReference = [&](uint64_t id) {
     return sim::VPIObjectRefAttr::get(builder.getContext(),
                                       sim::VPIObjectRefKind::Statement,
@@ -7830,6 +7992,9 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
         builder, relation.location, relation.source, relation.selector,
         sim::VPIRelationMode::Iterate, ordinal++, relation.target);
   }
+}
+
+void DesignDescriptorMaterializer::freezeProceduralTypespecs() {
   // Freeze procedural declarations with the same typedef remapping as
   // static inventory. Their exact callable/statement scopes are assigned
   // after statement inventory; no display-name reconstruction is needed.
@@ -7927,6 +8092,47 @@ FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
   });
   for (auto [semantic, owner] : observedBuiltins)
     internBuiltinTypespec(semantic, owner, /*requireSource=*/false);
+}
+
+FailureOr<llvm::StringMap<DescriptorInfo>> DesignDescriptorMaterializer::run() {
+  OpBuilder::InsertionGuard insertionGuard(builder);
+  builder.setInsertionPointToEnd(&design.getBody().front());
+  collectDefinitionKinds();
+  collectArrayShapes();
+  collectAnchorSources();
+  if (failed(prepareAnchorTables()))
+    return failure();
+  nameClassSymbols();
+  emitAnchorDeclarations();
+  if (failed(planDefinitionMembers()))
+    return failure();
+  planScopeOwnedStatements();
+  resolveSemanticReferences();
+  if (failed(completeAnchorTypes()))
+    return failure();
+  if (failed(specializeDefinitionInstances()))
+    return failure();
+  if (failed(materializeDefinitionDefaults()))
+    return failure();
+  emitNettypeAndAliasTypespecs();
+  emitClassAndBuiltinTypespecs();
+  emitParameterAndClassRelations();
+  emitInterfaceTypespecs();
+  if (failed(emitEnumTypespecsAndImports()))
+    return failure();
+  emitDescriptors();
+  emitClassPropertyBindings();
+  emitRandModesAndAliasDescriptors();
+  emitInterfaceAliasesAndPortRelations();
+  emitDeclaredNets();
+  if (failed(recordCastTypesAndProviders()))
+    return failure();
+  if (failed(emitClockingDefparamsAndPortConnections()))
+    return failure();
+  if (failed(emitInstanceMemberRelations()))
+    return failure();
+  emitStatementAndTerminalRelations();
+  freezeProceduralTypespecs();
   if (invalid)
     return failure();
   return std::move(descriptors);
