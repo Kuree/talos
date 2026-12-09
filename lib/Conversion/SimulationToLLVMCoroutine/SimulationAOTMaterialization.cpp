@@ -1364,6 +1364,209 @@ private:
   bool rootSlotZero;
   bool constantDPIQueryExports;
   const analysis::SimulationVPIAnalysis &vpi;
+
+  // The module's context, the builder, location and common types, the selected
+  // eval bodies and the resolved plan.
+  MLIRContext *context = module.getContext();
+  OpBuilder builder{context};
+  Location location = module.getLoc();
+  Type pointer;
+  Type i32;
+  Type i64;
+  llvm::StringSet<> selectedEvalBodies;
+  const llvm::StringSet<> *selectedRawBodies;
+  const ResolvedNativeEvalPlan *resolved;
+
+  // The executors' symbol table, and the dynamic NBA proofs and whole
+  // publications of the eval bodies.
+  std::optional<SymbolTable> executorSymbols;
+  llvm::DenseMap<Operation *, DynamicEvalNBAProof> dynamicNBAProofs;
+  DenseMap<Operation *, Operation *> wholePublications;
+
+  // The static NBA roots and sites, the fanout index, the clock kernels and
+  // merged fragments, the owner masks, the NBA taint records, the priority
+  // signal handoff and assertion plan flags, and the dynamic eval NBAs.
+  ArrayRef<talos_rt_static_nba_root> nbaRoots;
+  ArrayRef<talos_rt_static_nba_site> nbaSites;
+  SmallVector<talos_rt_static_fanout_entry> indexedFanoutEntries;
+  ArrayRef<talos_rt_static_fanout_entry> fanoutEntries;
+  DenseMap<uint32_t, SmallVector<uint32_t, 2>> fanoutIndicesByState;
+  SmallVector<NativeEvalClockKernel> clockKernels;
+  SmallVector<talos_rt_native_merged_fragment> mergedFragments;
+  SmallVector<std::string> mergedExecutors;
+  SmallVector<std::string> mergedTwoStateExecutors;
+  SmallVector<SmallVector<NativePromotionRange>> mergedPromotionRanges;
+  SmallVector<uint32_t> periodicOwnerBits;
+  SmallVector<APInt> ownerSubsumptionMasks;
+  SmallVector<APInt> handoffPredecessorMasks;
+  uint32_t firstDeferredBit;
+  uint32_t nbaTaintWordCount;
+  SmallVector<SmallVector<uint64_t>> recordNBATaintMasks;
+  llvm::BitVector nbaTaintedRecords;
+  bool prioritySignalHandoff = false;
+  uint32_t assertionPlanFlags = 0;
+  struct DynamicEvalNBA {
+    uint32_t rootIndex;
+    uint64_t site;
+    uint64_t width;
+    std::string offsetName{};
+    std::string valueName{};
+    std::string unknownName{};
+    std::string validName{};
+    bool queued = false;
+    std::optional<uint64_t> constantOffset{};
+    // Multiword assignments with publication-time observers are replayed as
+    // one update. Their FIFO records remain consecutive source-order chunks.
+    uint64_t atomicWidth = 0;
+  };
+  SmallVector<DynamicEvalNBA> dynamicEvalNBAs;
+  DenseMap<uint64_t, size_t> dynamicNBAIndices;
+
+  // The ordered NBA roots with their change banks and FIFO words, and the
+  // startup roots.
+  llvm::SmallDenseSet<uint32_t, 8> orderedNBARoots;
+  SmallVector<std::string> changeBanks;
+  bool twoStateBanks;
+  bool hasOrderedNBA;
+  // A bit per ordered root that has a generated record in the queue during
+  // this NBA window. With the shared calendar a queued record marks its root
+  // dirty instead. Without it, an exclusive read-only FIFO root keeps its own
+  // bit, and so does an ordered root whose wide captures may be dropped when
+  // unchanged or recorded only in their changed lanes: such a capture then
+  // tests its own root's earlier records rather than whether the queue holds
+  // any record (IEEE 1800-2023 4.6(b), 10.4.2).
+  static constexpr StringLiteral fifoPendingName =
+      "__talos_eval_fifo_pending_roots_v1";
+  bool sharedCalendar;
+  llvm::DenseSet<uint32_t> wideSiteRoots;
+  bool trackFIFO;
+  llvm::DenseSet<uint32_t> startupRoots;
+  size_t fifoWords;
+
+  // The schedule modes and the graph layout checksum.
+  bool closedEvalSchedule;
+  bool staticControlEnabled;
+  bool staticFanoutEnabled;
+  bool guardedFanoutEnabled;
+  bool guardedSpecializationEnabled;
+  bool cleanSuperstepEnabled;
+  uint64_t graphLayoutChecksum = 0;
+
+  // The names of the plan's globals and functions, the owners and ready-set
+  // layout, and the promotion globals.
+  static constexpr StringLiteral stateName = "__talos_aot_schedule_state_v1";
+  static constexpr StringLiteral nodesName = "__talos_aot_schedule_nodes_v1";
+  static constexpr StringLiteral nbaRootsName = aotNBARootsName;
+  static constexpr StringLiteral nbaSitesName = "__talos_aot_nba_sites_v1";
+  static constexpr StringLiteral fanoutName = "__talos_aot_static_fanout_v1";
+  static constexpr StringLiteral actorRootsName = aotStaticActorRootsName;
+  static constexpr StringLiteral clockKernelsName =
+      "__talos_aot_clock_kernels_v1";
+  static constexpr StringLiteral mergedFragmentsName =
+      "__talos_aot_merged_fragments_v1";
+  static constexpr StringLiteral bindName = "__talos_aot_schedule_bind_v1";
+  static constexpr StringLiteral runName = "__talos_aot_schedule_run_v1";
+  static constexpr StringLiteral snapshotName =
+      "__talos_aot_schedule_snapshot_v1";
+  static constexpr StringLiteral nbaCommitName = staticNBACommitName;
+  static constexpr StringLiteral runtimeNBACommitName =
+      "__talos_aot_runtime_nba_commit_v1";
+  static constexpr StringLiteral nbaKnownName = "__talos_eval_nba_known_v1";
+  StringRef evalFastNBARootsName;
+  static constexpr StringLiteral periodicTerminationName =
+      "__talos_periodic_termination_v1";
+  // The context whose termination word periodicTerminationName holds; the
+  // eval coordinator publishes the word itself for another context.
+  static constexpr StringLiteral terminationContextName =
+      "__talos_eval_termination_context_v1";
+  static constexpr StringLiteral promotionReadyName =
+      "__talos_eval_promotion_ready_v1";
+  static constexpr StringLiteral promotionInvalidateName =
+      "__talos_eval_promotion_invalidate_v1";
+  static constexpr StringLiteral promotionQueryName =
+      "__talos_eval_promotion_query_v1";
+  static constexpr StringLiteral planName = aotSchedulePlanName;
+  unsigned ownerCount;
+  APInt allOwners;
+  EvalReadySetLayout readyLayout;
+  APInt pathGuardedOwnerMask;
+  LLVM::GlobalOp promotionLatched;
+  LLVM::GlobalOp promotionKernelLatched;
+  APInt initialPromotionPendingMask;
+
+  // The promotion invalidation function.
+  LLVM::LLVMFuncOp promotionInvalidate;
+
+  // The NBA dirty-word counts.
+  uint32_t nbaDirtyWordCount;
+  uint32_t nbaDirtySummaryWordCount;
+
+  // The ordered record slots of each NBA root.
+  SmallVector<SmallVector<const DynamicEvalNBA *>> rootSlots;
+  SmallVector<std::string> rootSlotNames;
+
+  // The periodic alias plan's name.
+  static constexpr StringLiteral periodicAliasesName =
+      "__talos_periodic_alias_plan_v1";
+
+  // The run function, whether the eval plan is generated, and whether periodic
+  // clocks share the runtime calendar.
+  LLVM::LLVMFuncOp run;
+  bool generatedEvalPlan;
+  bool sharedPeriodic;
+
+  // Whether the NBA commit has fixed dynamic slots.
+  bool hasDynamicNBASlots;
+
+  // The NBA commit function: its blocks, activation words, state planes,
+  // publication actions and the ordered queue's commit cases.
+  LLVM::LLVMFuncOp nbaCommit;
+  Block *nbaCommitEntry;
+  Block *genericNBACommit;
+  bool generateScalarCommits;
+  SmallVector<SmallVector<uint32_t>> scalarRootsByWord;
+  uint32_t activationWordCount;
+  uint32_t directActivationWordCount;
+  Value activatedNodes;
+  Value activatedDirect;
+  static constexpr auto stateValue = schedule::StatePlane::Value;
+  static constexpr auto stateUnknown = schedule::StatePlane::Unknown;
+  // Build the source barrier with the complete four-state semantics.  The
+  // canonical and value-only two-state variants are derived from this body
+  // later, after every dynamic and fixed-root unknown-plane access exists.
+  // Dropping dynamic unknown stores here leaves the canonical handover unable
+  // to clear a register element that became known during promoted execution.
+  static constexpr bool forcedTwoStateEval = false;
+  SmallVector<NativeNBAPublicationAction> publicationActions;
+  Block *publicationEntry;
+  Block *queueAdvance = nullptr;
+  Value queueOffset, queueValue, queueUnknown;
+  Value orderedDirectGuard;
+  llvm::DenseMap<uint64_t, Block *> queueCases;
+  // Keyed by root, captured width and certified fixed offset (or
+  // `dynamicQueueOffset` when a site has none).
+  llvm::DenseMap<std::tuple<uint32_t, uint64_t, uint64_t>, Block *> commitCases;
+  static constexpr uint64_t dynamicQueueOffset = UINT64_MAX;
+  DenseMap<Block *, std::optional<uint64_t>> fixedQueueOffsets;
+
+  // The scalar commit's count, entry and word blocks.
+  size_t scalarCount = 0;
+  Block *scalarEntry;
+  llvm::SmallPtrSet<Block *, 32> beforeScalar;
+  SmallVector<Block *> wordBlocks;
+
+  // The scalar commit blocks.
+  SmallVector<Block *> scalarBlocks;
+
+  // The ordered commit function's name.
+  static constexpr StringLiteral orderedCommitName =
+      "__talos_eval_ordered_nba_commit_v1";
+
+  // The names of the promotion range functions.
+  static constexpr StringLiteral invalidateRangeName =
+      "__talos_eval_promotion_invalidate_range_v1";
+  static constexpr StringLiteral recheckRangeName =
+      "__talos_eval_promotion_recheck_range_v1";
 };
 } // namespace
 
@@ -1371,13 +1574,9 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
   if (actorCount == 0 || executableNodes.empty())
     return module.emitError("AOT schedule has no executable actor nodes"),
            failure();
-  MLIRContext *context = module.getContext();
-  OpBuilder builder(context);
-  Location location = module.getLoc();
-  Type pointer = LLVM::LLVMPointerType::get(context);
-  Type i32 = builder.getI32Type();
-  Type i64 = builder.getI64Type();
-  llvm::StringSet<> selectedEvalBodies;
+  pointer = LLVM::LLVMPointerType::get(context);
+  i32 = builder.getI32Type();
+  i64 = builder.getI64Type();
   for (const NativeDirectFragment &direct : directFragments) {
     if (!direct.body.empty())
       selectedEvalBodies.insert(direct.body);
@@ -1419,21 +1618,20 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
         }
     }
   }
-  const llvm::StringSet<> *selectedRawBodies = &selectedEvalBodies;
+  selectedRawBodies = &selectedEvalBodies;
 
   // Route shells and runtime checkpoint wrappers can both reference this
   // tuple, including across a conservative late Eval handoff.
   if (failed(materializeEvalCheckpointHandoffGlobals(module)))
     return failure();
 
-  const ResolvedNativeEvalPlan *resolved = &resolvedPlan;
+  resolved = &resolvedPlan;
   // All input executors exist before plan materialization. Only their bodies
   // and attributes change below; newly emitted plan helpers are not executors.
-  // Keep this snapshot local rather than retaining a table across IR phases.
-  SymbolTable executorSymbols(module);
+  // Keep this snapshot in the builder rather than retaining a table across IR
+  // phases.
+  executorSymbols.emplace(module);
   SmallVector<GeneratedTransitionRange> generatedTransitionRanges;
-  llvm::DenseMap<Operation *, DynamicEvalNBAProof> dynamicNBAProofs;
-  DenseMap<Operation *, Operation *> wholePublications;
   if (!resolved->clockKernels.empty()) {
     // Normalize before the ingress/NBA proof so wide clock disturbances are
     // visible to the same range analysis as ordinary narrow publications.
@@ -1754,15 +1952,13 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
   }
   ::talos::schedule::set<::talos::schedule::Field::EvalGenerated>(
       module, UnitAttr::get(module.getContext()));
-  ArrayRef<talos_rt_static_nba_root> nbaRoots = staticNBAPlan.roots;
-  ArrayRef<talos_rt_static_nba_site> nbaSites = staticNBAPlan.sites;
-  SmallVector<talos_rt_static_fanout_entry> indexedFanoutEntries =
-      std::move(resolved->fanoutEntries);
-  ArrayRef<talos_rt_static_fanout_entry> fanoutEntries = indexedFanoutEntries;
+  nbaRoots = staticNBAPlan.roots;
+  nbaSites = staticNBAPlan.sites;
+  indexedFanoutEntries = std::move(resolved->fanoutEntries);
+  fanoutEntries = indexedFanoutEntries;
   // Publications, clocks and NBA roots each select fanout entries by static
   // state. Index the table once, in table order, rather than scanning every
   // entry per publisher.
-  DenseMap<uint32_t, SmallVector<uint32_t, 2>> fanoutIndicesByState;
   for (auto [index, entry] : llvm::enumerate(fanoutEntries))
     fanoutIndicesByState[entry.static_state].push_back(index);
   auto fanoutIndicesOf = [&](uint64_t state) -> ArrayRef<uint32_t> {
@@ -1772,32 +1968,21 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
     return found == fanoutIndicesByState.end() ? ArrayRef<uint32_t>{}
                                                : ArrayRef(found->second);
   };
-  SmallVector<NativeEvalClockKernel> clockKernels =
-      std::move(resolved->clockKernels);
-  SmallVector<talos_rt_native_merged_fragment> mergedFragments =
-      std::move(resolved->mergedFragments);
-  SmallVector<std::string> mergedExecutors =
-      std::move(resolved->mergedExecutors);
-  SmallVector<std::string> mergedTwoStateExecutors =
-      std::move(resolved->mergedTwoStateExecutors);
-  SmallVector<SmallVector<NativePromotionRange>> mergedPromotionRanges =
-      std::move(resolved->mergedPromotionRanges);
-  SmallVector<uint32_t> periodicOwnerBits =
-      std::move(resolved->periodicOwnerBits);
-  SmallVector<APInt> ownerSubsumptionMasks =
-      std::move(resolved->ownerSubsumptionMasks);
-  SmallVector<APInt> handoffPredecessorMasks =
-      std::move(resolved->handoffPredecessorMasks);
+  clockKernels = std::move(resolved->clockKernels);
+  mergedFragments = std::move(resolved->mergedFragments);
+  mergedExecutors = std::move(resolved->mergedExecutors);
+  mergedTwoStateExecutors = std::move(resolved->mergedTwoStateExecutors);
+  mergedPromotionRanges = std::move(resolved->mergedPromotionRanges);
+  periodicOwnerBits = std::move(resolved->periodicOwnerBits);
+  ownerSubsumptionMasks = std::move(resolved->ownerSubsumptionMasks);
+  handoffPredecessorMasks = std::move(resolved->handoffPredecessorMasks);
   // Planning gives deferred owners the highest bits.
-  uint32_t firstDeferredBit =
+  firstDeferredBit =
       static_cast<uint32_t>(llvm::find(resolved->deferredOwners, true) -
                             resolved->deferredOwners.begin());
-  uint32_t nbaTaintWordCount = resolved->nbaTaintWordCount;
-  SmallVector<SmallVector<uint64_t>> recordNBATaintMasks =
-      std::move(resolved->recordNBATaintMasks);
-  llvm::BitVector nbaTaintedRecords = std::move(resolved->nbaTaintedRecords);
-  bool prioritySignalHandoff = false;
-  uint32_t assertionPlanFlags = 0;
+  nbaTaintWordCount = resolved->nbaTaintWordCount;
+  recordNBATaintMasks = std::move(resolved->recordNBATaintMasks);
+  nbaTaintedRecords = std::move(resolved->nbaTaintedRecords);
   if (auto inputs =
           schedule::get<schedule::Field::EvalAssertionObservers>(module)) {
     assertionPlanFlags = TALOS_RT_NATIVE_SCHEDULE_ASSERTION_OBSERVERS;
@@ -1809,20 +1994,6 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
         prioritySignalHandoff |= ::talos::schedule::has<
             ::talos::schedule::Field::PrioritySignalResume>(function);
       });
-  struct DynamicEvalNBA {
-    uint32_t rootIndex;
-    uint64_t site;
-    uint64_t width;
-    std::string offsetName{};
-    std::string valueName{};
-    std::string unknownName{};
-    std::string validName{};
-    bool queued = false;
-    std::optional<uint64_t> constantOffset{};
-    // Multiword assignments with publication-time observers are replayed as
-    // one update. Their FIFO records remain consecutive source-order chunks.
-    uint64_t atomicWidth = 0;
-  };
   auto atomicOrderedWidth = [&](uint32_t root, uint64_t width) -> uint64_t {
     if (width <= 64 ||
         !schedule::has<schedule::Field::EvalRuntimeCalendar>(module))
@@ -1833,8 +2004,6 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
                     !native::has<native::ClosedExecutable>(module);
     return observed ? width : 0;
   };
-  SmallVector<DynamicEvalNBA> dynamicEvalNBAs;
-  DenseMap<uint64_t, size_t> dynamicNBAIndices;
   // All implementations of one source site must share a capture: a process
   // can change between its two-state and four-state bodies within a barrier.
   // If any implementation needs the queue/periodic protocol, keep the whole
@@ -1860,7 +2029,6 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
   if (native::has<native::DebugTiming>(module))
     llvm::errs() << "talos eval coalesced whole-root NBA: roots="
                  << coalescedRoots.size() << '\n';
-  llvm::SmallDenseSet<uint32_t, 8> orderedNBARoots;
   for (auto &[operation, proof] : dynamicNBAProofs)
     if (proof.orderedWide) {
       orderedNBARoots.insert(staticNBAPlan.siteRoots.lookup(
@@ -1869,7 +2037,7 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
   // Every implementation and cold source site of a whole-value bank
   // captures the same complete root. A dynamic selection or a different
   // destination retains the ordered queue for that entire root.
-  SmallVector<std::string> changeBanks(nbaRoots.size());
+  changeBanks = SmallVector<std::string>(nbaRoots.size());
   llvm::SmallDenseSet<uint32_t, 8> bankCandidates;
   for (uint32_t root : orderedNBARoots)
     if (dataLayout.isLittleEndian() &&
@@ -1892,7 +2060,7 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
   }
   OpBuilder bankBuilder = OpBuilder::atBlockBegin(module.getBody());
   // A two-state bank has no X/Z words (makeWholeNBASlot).
-  const bool twoStateBanks = native::has<native::TwoState>(module);
+  twoStateBanks = native::has<native::TwoState>(module);
   for (unsigned root = 0; root < changeBanks.size(); ++root) {
     if (!bankCandidates.contains(root))
       continue;
@@ -1922,24 +2090,13 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
   if (native::has<native::DebugTiming>(module))
     llvm::errs() << "talos whole-value change banks: roots="
                  << bankCandidates.size() << '\n';
-  const bool hasOrderedNBA = !orderedNBARoots.empty();
+  hasOrderedNBA = !orderedNBARoots.empty();
   auto holdsInFIFO = [&](uint32_t root) {
     return root < staticNBAPlan.readOrderedHoldRoots.size() &&
            staticNBAPlan.readOrderedHoldRoots.test(root) &&
            orderedNBARoots.contains(root);
   };
-  // A bit per ordered root that has a generated record in the queue during
-  // this NBA window. With the shared calendar a queued record marks its root
-  // dirty instead. Without it, an exclusive read-only FIFO root keeps its own
-  // bit, and so does an ordered root whose wide captures may be dropped when
-  // unchanged or recorded only in their changed lanes: such a capture then
-  // tests its own root's earlier records rather than whether the queue holds
-  // any record (IEEE 1800-2023 4.6(b), 10.4.2).
-  constexpr StringLiteral fifoPendingName =
-      "__talos_eval_fifo_pending_roots_v1";
-  const bool sharedCalendar =
-      schedule::has<schedule::Field::EvalRuntimeCalendar>(module);
-  llvm::DenseSet<uint32_t> wideSiteRoots;
+  sharedCalendar = schedule::has<schedule::Field::EvalRuntimeCalendar>(module);
   for (const talos_rt_static_nba_site &site : staticNBAPlan.sites)
     if (auto width = staticNBAPlan.siteWidths.find(site.site);
         width != staticNBAPlan.siteWidths.end() && width->second > 64)
@@ -1951,12 +2108,11 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
             root < staticNBAPlan.unchangedSafeRoots.size() &&
             staticNBAPlan.unchangedSafeRoots[root]);
   };
-  bool trackFIFO = llvm::any_of(orderedNBARoots, tracksPending);
+  trackFIFO = llvm::any_of(orderedNBARoots, tracksPending);
   // Outside the shared calendar a startup NBA commits through the runtime
   // barrier (NativeStaticNBAPlan::startupOrigins). On the runtime's slow path
   // it sets no dirty bit, so only the runtime query sees it pending: drop an
   // unchanged capture of its root only where that query runs (LRM 4.6(b)).
-  llvm::DenseSet<uint32_t> startupRoots;
   if (!sharedCalendar)
     for (const talos_rt_static_nba_site &site : staticNBAPlan.sites) {
       auto origin = staticNBAPlan.siteSemanticOrigins.find(site.site);
@@ -1966,7 +2122,7 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
                   : origin->second))
         startupRoots.insert(site.root);
     }
-  size_t fifoWords = (nbaRoots.size() + 63) / 64;
+  fifoWords = (nbaRoots.size() + 63) / 64;
   auto fifoWord = [&](OpBuilder &b, Location loc, uint32_t root) -> Value {
     Value base = LLVM::AddressOfOp::create(b, loc, pointer, fifoPendingName);
     return byteGEP(b, loc, base, uint64_t{root / 64} * 8);
@@ -1999,7 +2155,7 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
       for (StringRef name :
            {StringRef(direct.wrapper), StringRef(direct.twoStateWrapper)})
         if (!name.empty())
-          if (auto function = executorSymbols.lookup<LLVM::LLVMFuncOp>(name)) {
+          if (auto function = executorSymbols->lookup<LLVM::LLVMFuncOp>(name)) {
             if (direct.tier2Convergence)
               ::talos::schedule::set<schedule::metadata::evalTier2Convergence>(
                   function, UnitAttr::get(context));
@@ -2031,17 +2187,17 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
   // reads. Writable VPI hands dirty roots and the affected event slot to the
   // existing guarded state/control paths; the exact dependency table remains
   // valid and can continue to wake native actors without subscriptions.
-  bool closedEvalSchedule = fullyStatic || staticEvalIsland;
-  bool staticControlEnabled =
+  closedEvalSchedule = fullyStatic || staticEvalIsland;
+  staticControlEnabled =
       enableStaticControl && closedEvalSchedule && vpi.hasComputeGraph();
-  bool staticFanoutEnabled = enableStaticFanout && staticFanoutPlan.exact &&
-                             closedEvalSchedule && vpi.hasComputeGraph();
-  bool guardedFanoutEnabled = !staticFanoutEnabled && staticFanoutPlan.exact &&
-                              closedEvalSchedule && vpi.hasComputeGraph();
-  bool guardedSpecializationEnabled =
+  staticFanoutEnabled = enableStaticFanout && staticFanoutPlan.exact &&
+                        closedEvalSchedule && vpi.hasComputeGraph();
+  guardedFanoutEnabled = !staticFanoutEnabled && staticFanoutPlan.exact &&
+                         closedEvalSchedule && vpi.hasComputeGraph();
+  guardedSpecializationEnabled =
       vpi.requiresPublicationGuards() && (enableDirectState || enableStaticNBA);
-  bool cleanSuperstepEnabled = enableCleanSuperstep && staticControlEnabled &&
-                               staticFanoutPlan.exact && closedEvalSchedule;
+  cleanSuperstepEnabled = enableCleanSuperstep && staticControlEnabled &&
+                          staticFanoutPlan.exact && closedEvalSchedule;
   // Retain direct kernels only for a certified complete schedule or a closed
   // eval island. Other hybrid/guarded schedules keep the same fanout metadata
   // but use its exact compute-node fallback identities transactionally.
@@ -2057,7 +2213,6 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
       entry.merged_bit = 0;
     }
   }
-  uint64_t graphLayoutChecksum = 0;
   if (auto image = runtime::get<runtime::BytecodeImage>(module)) {
     ArrayRef<int8_t> bytes = image.asArrayRef();
     if (bytes.size() < 40)
@@ -2067,47 +2222,18 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
                              << (byte * 8);
   }
   Type stateType = LLVM::LLVMArrayType::get(pointer, actorCount);
-  constexpr StringLiteral stateName = "__talos_aot_schedule_state_v1";
-  constexpr StringLiteral nodesName = "__talos_aot_schedule_nodes_v1";
-  constexpr StringLiteral nbaRootsName = aotNBARootsName;
-  constexpr StringLiteral nbaSitesName = "__talos_aot_nba_sites_v1";
-  constexpr StringLiteral fanoutName = "__talos_aot_static_fanout_v1";
-  constexpr StringLiteral actorRootsName = aotStaticActorRootsName;
-  constexpr StringLiteral clockKernelsName = "__talos_aot_clock_kernels_v1";
-  constexpr StringLiteral mergedFragmentsName =
-      "__talos_aot_merged_fragments_v1";
-  constexpr StringLiteral bindName = "__talos_aot_schedule_bind_v1";
-  constexpr StringLiteral runName = "__talos_aot_schedule_run_v1";
-  constexpr StringLiteral snapshotName = "__talos_aot_schedule_snapshot_v1";
-  constexpr StringLiteral nbaCommitName = staticNBACommitName;
-  constexpr StringLiteral runtimeNBACommitName =
-      "__talos_aot_runtime_nba_commit_v1";
-  constexpr StringLiteral nbaKnownName = "__talos_eval_nba_known_v1";
-  const StringRef evalFastNBARootsName =
+  evalFastNBARootsName =
       schedule::getEvalMaskGlobalName(schedule::EvalMask::FastNBARoots);
-  constexpr StringLiteral periodicTerminationName =
-      "__talos_periodic_termination_v1";
-  // The context whose termination word periodicTerminationName holds; the
-  // eval coordinator publishes the word itself for another context.
-  constexpr StringLiteral terminationContextName =
-      "__talos_eval_termination_context_v1";
-  constexpr StringLiteral promotionReadyName =
-      "__talos_eval_promotion_ready_v1";
   constexpr StringLiteral promotionLatchedName =
       "__talos_eval_promotion_latched_v1";
   constexpr StringLiteral promotionKernelLatchedName =
       "__talos_eval_kernel_promotion_latched_v1";
   const StringRef promotionPendingMaskName =
       schedule::getEvalMaskGlobalName(schedule::EvalMask::PromotionPending);
-  constexpr StringLiteral promotionInvalidateName =
-      "__talos_eval_promotion_invalidate_v1";
-  constexpr StringLiteral promotionQueryName =
-      "__talos_eval_promotion_query_v1";
-  constexpr StringLiteral planName = aotSchedulePlanName;
-  unsigned ownerCount = std::max<size_t>(64, mergedFragments.size());
-  APInt allOwners = APInt::getAllOnes(ownerCount);
-  const EvalReadySetLayout readyLayout(ownerCount);
-  APInt pathGuardedOwnerMask(ownerCount, 0);
+  ownerCount = std::max<size_t>(64, mergedFragments.size());
+  allOwners = APInt::getAllOnes(ownerCount);
+  readyLayout = EvalReadySetLayout(ownerCount);
+  pathGuardedOwnerMask = APInt(ownerCount, 0);
 
   builder.setInsertionPointToStart(module.getBody());
   auto state = LLVM::GlobalOp::create(builder, location, stateType, false,
@@ -2156,14 +2282,14 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
                            LLVM::ZeroOp::create(builder, location, taintType));
   }
   builder.setInsertionPointToStart(module.getBody());
-  auto promotionLatched = LLVM::GlobalOp::create(
+  promotionLatched = LLVM::GlobalOp::create(
       builder, location, builder.getI8Type(), false, LLVM::Linkage::Internal,
       promotionLatchedName, builder.getI8IntegerAttr(0), 1);
 
   Type kernelLatchType =
       LLVM::LLVMArrayType::get(builder.getI8Type(), mergedFragments.size());
   builder.setInsertionPointToStart(module.getBody());
-  auto promotionKernelLatched = LLVM::GlobalOp::create(
+  promotionKernelLatched = LLVM::GlobalOp::create(
       builder, location, kernelLatchType, false, LLVM::Linkage::Internal,
       promotionKernelLatchedName, Attribute{}, 1);
   Block *kernelLatchInitializer = new Block;
@@ -2174,7 +2300,7 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
       builder, location,
       LLVM::ZeroOp::create(builder, location, kernelLatchType));
 
-  APInt initialPromotionPendingMask(ownerCount, 0);
+  initialPromotionPendingMask = APInt(ownerCount, 0);
   for (auto [index, executor] : llvm::enumerate(mergedTwoStateExecutors))
     if (!executor.empty())
       initialPromotionPendingMask.setBit(mergedFragments[index].bit);
@@ -2225,7 +2351,7 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
   // Path-dependent entry bodies keep activation-local probes. They do not
   // participate in a model-wide controller promotion certificate.
   for (auto [index, name] : llvm::enumerate(mergedTwoStateExecutors))
-    if (auto function = executorSymbols.lookup<LLVM::LLVMFuncOp>(name))
+    if (auto function = executorSymbols->lookup<LLVM::LLVMFuncOp>(name))
       if (::talos::schedule::has<schedule::metadata::evalPathGuardedTwoState>(
               function))
         pathGuardedOwnerMask.setBit(mergedFragments[index].bit);
@@ -2276,7 +2402,7 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
   // scanning it. The next quiescent generated dispatch performs the single
   // masked unknown-plane scan and selects the appropriate variant again.
   builder.setInsertionPointToEnd(module.getBody());
-  auto promotionInvalidate = LLVM::LLVMFuncOp::create(
+  promotionInvalidate = LLVM::LLVMFuncOp::create(
       builder, location, promotionInvalidateName,
       LLVM::LLVMFunctionType::get(LLVM::LLVMVoidType::get(context), {}, false));
   promotionInvalidate->setAttr(
@@ -2345,9 +2471,8 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
                      LLVM::Linkage::Internal, 4,
                      ArrayAttr::get(context, nodeRows));
 
-  uint32_t nbaDirtyWordCount =
-      static_cast<uint32_t>((nbaRoots.size() + 63) / 64);
-  uint32_t nbaDirtySummaryWordCount = (nbaDirtyWordCount + 63) / 64;
+  nbaDirtyWordCount = static_cast<uint32_t>((nbaRoots.size() + 63) / 64);
+  nbaDirtySummaryWordCount = (nbaDirtyWordCount + 63) / 64;
   if (nbaDirtyWordCount != 0) {
     Type dirtyType = LLVM::LLVMArrayType::get(i64, nbaDirtyWordCount);
     if (auto declaration =
@@ -4465,7 +4590,7 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
                                 "one root"),
                failure();
   }
-  SmallVector<SmallVector<const DynamicEvalNBA *>> rootSlots(nbaRoots.size());
+  rootSlots = SmallVector<SmallVector<const DynamicEvalNBA *>>(nbaRoots.size());
   // Every runtime site on a generated ordered root uses this same record
   // decoder, so initializer/cold writes retain their exact captured payload
   // and relative order with hot writes (LRM 4.6(b), 10.4.2).
@@ -4499,7 +4624,7 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
       }
     }
   }
-  SmallVector<std::string> rootSlotNames(nbaRoots.size());
+  rootSlotNames = SmallVector<std::string>(nbaRoots.size());
   if (::talos::schedule::has<::talos::schedule::Field::EvalRuntimeCalendar>(
           module)) {
     for (const DynamicEvalNBA &entry : dynamicEvalNBAs)
@@ -4721,8 +4846,6 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
                        ArrayAttr::get(context, rows));
   }
 
-  constexpr StringLiteral periodicAliasesName =
-      "__talos_periodic_alias_plan_v1";
   Type periodicAliasType = LLVM::LLVMStructType::getLiteral(
       context, {i32, i32, i32, i32, i64, i64, i64});
   if (!periodicAliases.empty()) {
@@ -4765,12 +4888,12 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
       collectClockedKernelOwners(resolved->rankedNodes);
 
   builder.setInsertionPointToEnd(module.getBody());
-  auto run = LLVM::LLVMFuncOp::create(
+  run = LLVM::LLVMFuncOp::create(
       builder, location, runName,
       LLVM::LLVMFunctionType::get(i32, {pointer, pointer}, false));
   Block *runEntry = run.addEntryBlock(builder);
   builder.setInsertionPointToStart(runEntry);
-  bool generatedEvalPlan =
+  generatedEvalPlan =
       !clockKernels.empty() && !mergedFragments.empty() &&
       mergedExecutors.size() == mergedFragments.size() &&
       mergedTwoStateExecutors.size() == mergedFragments.size() &&
@@ -4828,7 +4951,7 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
     }
     return failure();
   }
-  const bool sharedPeriodic =
+  sharedPeriodic =
       !periodicClocks.empty() &&
       ::talos::schedule::has<::talos::schedule::Field::EvalRuntimeCalendar>(
           module);
@@ -4949,7 +5072,7 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
         return conditionalViews && ownerSubsumptionMasks[index].isZero() &&
                readCaptureWrappers.contains(mergedExecutors[index]);
       LLVM::LLVMFuncOp executor =
-          executorSymbols.lookup<LLVM::LLVMFuncOp>(mergedExecutors[index]);
+          executorSymbols->lookup<LLVM::LLVMFuncOp>(mergedExecutors[index]);
       // A fractured checkpoint owner can share the direct prefix with an
       // infallible owner because the prefix checks its status before any
       // downstream owner executes. Convergence owners must consume their ready
@@ -5159,7 +5282,7 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
       auto mayTerminate = [&](StringRef symbol) {
         LLVM::LLVMFuncOp executor =
             symbol.empty() ? LLVM::LLVMFuncOp{}
-                           : executorSymbols.lookup<LLVM::LLVMFuncOp>(symbol);
+                           : executorSymbols->lookup<LLVM::LLVMFuncOp>(symbol);
         return executor &&
                ::talos::schedule::has<schedule::metadata::evalMayTerminate>(
                    executor);
@@ -6722,7 +6845,7 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
   // shared runtime calendar, decides whether an NBA barrier is pending. Their
   // staging sites already OR into this word; the commit loop below clears it
   // under the same rule.
-  bool hasDynamicNBASlots =
+  hasDynamicNBASlots =
       !::talos::schedule::has<::talos::schedule::Field::EvalRuntimeCalendar>(
           module) &&
       llvm::any_of(dynamicEvalNBAs,
@@ -6936,26 +7059,26 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
   LLVM::ReturnOp::create(builder, location, snapshotStatus);
 
   builder.setInsertionPointToEnd(module.getBody());
-  auto nbaCommit = LLVM::LLVMFuncOp::create(
+  nbaCommit = LLVM::LLVMFuncOp::create(
       builder, location, nbaCommitName,
       LLVM::LLVMFunctionType::get(i32, {pointer, pointer, i32, pointer},
                                   false));
   nbaCommit->setAttr(
       "passthrough",
       builder.getArrayAttr({builder.getStringAttr("alwaysinline")}));
-  Block *nbaCommitEntry = nbaCommit.addEntryBlock(builder);
-  Block *genericNBACommit = new Block;
+  nbaCommitEntry = nbaCommit.addEntryBlock(builder);
+  genericNBACommit = new Block;
   nbaCommit.getBody().push_back(genericNBACommit);
   builder.setInsertionPointToStart(nbaCommitEntry);
 
   // A generated eval plan enters only at a clean boundary. Its private NBA
   // barrier may commit directly even when canonical actors remain guarded
   // for writable VPI; runtime handoffs use runtimeNBACommit below.
-  bool generateScalarCommits =
+  generateScalarCommits =
       cleanSuperstepEnabled && enableDirectState &&
       (!guardedSpecializationEnabled || generatedEvalPlan) &&
       staticNBAPlan.generatedOffsets.size() == nbaRoots.size();
-  SmallVector<SmallVector<uint32_t>> scalarRootsByWord(nbaDirtyWordCount);
+  scalarRootsByWord = SmallVector<SmallVector<uint32_t>>(nbaDirtyWordCount);
   uint64_t planeBytes = (stateLayout.bitCount + 7) / 8 + sizeof(uint64_t);
   if (generateScalarCommits)
     for (auto [rootIndex, root, accumulator, offset] :
@@ -7008,7 +7131,7 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
                                      entry.merged_bit >= directFanoutBits;
                             });
       });
-  uint32_t activationWordCount =
+  activationWordCount =
       generateGroupedFanout
           ? static_cast<uint32_t>((executableNodes.size() + 63) / 64)
           : 0;
@@ -7016,7 +7139,7 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
   // commit epilogue translates changed roots straight into model-method bits
   // and immediately drains the generated fixpoint; it never reconstructs a
   // runtime ready-node worklist.
-  uint32_t directActivationWordCount =
+  directActivationWordCount =
       static_cast<uint32_t>((mergedFragments.size() + 63) / 64);
   // The two bitmaps have independent sizes. In large readable designs they
   // may cover thousands of retained actors. One bulk fill represents the
@@ -7041,19 +7164,10 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
     }
     return buffer;
   };
-  Value activatedNodes = createActivationWords(activationWordCount);
-  Value activatedDirect = createActivationWords(directActivationWordCount);
+  activatedNodes = createActivationWords(activationWordCount);
+  activatedDirect = createActivationWords(directActivationWordCount);
 
-  constexpr auto stateValue = schedule::StatePlane::Value;
-  constexpr auto stateUnknown = schedule::StatePlane::Unknown;
-  // Build the source barrier with the complete four-state semantics.  The
-  // canonical and value-only two-state variants are derived from this body
-  // later, after every dynamic and fixed-root unknown-plane access exists.
-  // Dropping dynamic unknown stores here leaves the canonical handover unable
-  // to clear a register element that became known during promoted execution.
-  constexpr bool forcedTwoStateEval = false;
-  SmallVector<NativeNBAPublicationAction> publicationActions;
-  auto *publicationEntry = new Block;
+  publicationEntry = new Block;
   nbaCommit.getBody().getBlocks().insert(Region::iterator(genericNBACommit),
                                          publicationEntry);
   auto *orderedEntry = new Block;
@@ -7063,15 +7177,6 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
   builder.setInsertionPointToStart(orderedEntry);
   // Drain records in staging order. No actor executes within the NBA barrier,
   // so the allocation and payload stay stable until the drain is complete.
-  Block *queueAdvance = nullptr;
-  Value queueOffset, queueValue, queueUnknown;
-  Value orderedDirectGuard;
-  llvm::DenseMap<uint64_t, Block *> queueCases;
-  // Keyed by root, captured width and certified fixed offset (or
-  // `dynamicQueueOffset` when a site has none).
-  llvm::DenseMap<std::tuple<uint32_t, uint64_t, uint64_t>, Block *> commitCases;
-  constexpr uint64_t dynamicQueueOffset = UINT64_MAX;
-  DenseMap<Block *, std::optional<uint64_t>> fixedQueueOffsets;
   if (hasOrderedNBA) {
     if (::talos::schedule::has<::talos::schedule::Field::EvalRuntimeCalendar>(
             module)) {
@@ -7901,15 +8006,13 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
                           4);
   }
 
-  size_t scalarCount = 0;
   for (const auto &roots : scalarRootsByWord)
     scalarCount += roots.size();
-  Block *scalarEntry = builder.getInsertionBlock();
-  llvm::SmallPtrSet<Block *, 32> beforeScalar;
+  scalarEntry = builder.getInsertionBlock();
   for (Block &block : nbaCommit.getBody())
     beforeScalar.insert(&block);
 
-  SmallVector<Block *> wordBlocks(nbaDirtyWordCount);
+  wordBlocks = SmallVector<Block *>(nbaDirtyWordCount);
   for (uint32_t word = 0; word != nbaDirtyWordCount; ++word)
     if (!scalarRootsByWord[word].empty()) {
       wordBlocks[word] = new Block;
@@ -8388,7 +8491,6 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
     }
   }
 
-  SmallVector<Block *> scalarBlocks;
   for (Block &block : nbaCommit.getBody())
     if (!beforeScalar.contains(&block))
       scalarBlocks.push_back(&block);
@@ -8541,8 +8643,6 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
   materializeNativeNBAStaticPublication(module, nbaCommit, publicationEntry,
                                         publicationActions, publicationPlan);
 
-  constexpr StringLiteral orderedCommitName =
-      "__talos_eval_ordered_nba_commit_v1";
   if (hasOrderedNBA &&
       ::talos::schedule::has<::talos::schedule::Field::EvalRuntimeCalendar>(
           module)) {
@@ -9032,12 +9132,8 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
   builder.setInsertionPointToStart(wordCursor);
   cf::BranchOp::create(builder, location, knownTrue);
 
-  constexpr StringLiteral invalidateRangeName =
-      "__talos_eval_promotion_invalidate_range_v1";
   getOrDeclareGeneratedFunction(module, invalidateRangeName,
                                 LLVM::LLVMVoidType::get(context), {i64, i64});
-  constexpr StringLiteral recheckRangeName =
-      "__talos_eval_promotion_recheck_range_v1";
   getOrDeclareGeneratedFunction(module, recheckRangeName,
                                 LLVM::LLVMVoidType::get(context), {i64, i64});
   if (hasOrderedNBA &&
