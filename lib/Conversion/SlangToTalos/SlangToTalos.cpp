@@ -597,18 +597,13 @@ private:
       if (!converter.isLegal(&region))
         return failure();
 
-    // Only inherent attributes are dropped below: every discardable attribute
-    // carries over. (A generate block's is_uninstantiated is discardable.)
-    DictionaryAttr discardable = op->getRawDictionaryAttrs();
+    // A generate block keeps its (false) is_uninstantiated attribute, as an
+    // instance does; Talos preparation reads it from both.
     SmallVector<NamedAttribute, 8> attributes;
     for (NamedAttribute attribute : analysis::collectAttributes(op)) {
       StringRef name = attribute.getName().getValue();
-      bool inherent = !discardable.get(attribute.getName());
-      if (inherent && conversion.kind == SourceKind::GenerateBlock &&
-          name == "is_uninstantiated")
-        continue;
-      if (inherent && (conversion.kind == SourceKind::Instance ||
-                       conversion.kind == SourceKind::CheckerInstance)) {
+      if (conversion.kind == SourceKind::Instance ||
+          conversion.kind == SourceKind::CheckerInstance) {
         // Binding provenance is an opt-in frontend report surface. The
         // selected hierarchy itself is already frozen in the semantic tree;
         // dropping its explanation here keeps executable Talos and
