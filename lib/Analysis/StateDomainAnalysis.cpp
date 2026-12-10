@@ -1388,21 +1388,21 @@ private:
     sim::SimDesignOp design = program.design;
     parallelFor(design.getContext(), 0, functions.size(), [&](size_t position) {
       unsigned index = functions[position];
-      finalLocals[index] = initializeLocalFacts(program.summaries[index]);
+      LocalFacts &local = finalLocals[index];
+      local = initializeLocalFacts(program.summaries[index]);
       propagateFunction(program.summaries[index], resolvedFormals[index],
                         resolvedResults, program.calleeIndex, assumedKnownRoots,
-                        finalLocals[index]);
-    });
-    for (unsigned function : functions) {
-      const LocalFacts &local = finalLocals[function];
-      for (auto [value, fact] : local.values) {
+                        local);
+      for (auto &[value, fact] : local.values) {
         if (!local.reachable.empty() &&
-            !local.reachable.contains(value.getParentBlock()))
+            !local.reachable.contains(Value(value).getParentBlock()))
           fact = twoState(StateDomainReason::InfeasibleCFG);
         resolveBottom(fact);
-        facts.try_emplace(value, fact);
       }
-    }
+    });
+    for (unsigned function : functions)
+      for (const auto &[value, fact] : finalLocals[function].values)
+        facts.try_emplace(value, fact);
   }
 
   /// Functions whose loads and net reads consult each root.
@@ -1623,13 +1623,19 @@ StateDomainAnalysis::computeInductiveOnly(const ValueFactProgram &program) {
         schedule::ComputeResourceKind::Unknown;
     unsigned function = 0;
   };
-  SmallVector<RootWrite> writes;
-  llvm::SmallDenseSet<unsigned, 8> opaqueWriteResources;
   // Writes and provenance do not change during root rejection. Inventory
   // them once, including effects without an SSA payload, instead of walking
-  // every function again for each wave of the guarded fixed point.
-  for (const FunctionSummary &summary : program.summaries) {
-    size_t firstWrite = writes.size();
+  // every function again for each wave of the guarded fixed point. Each
+  // function's inventory reads only its own body and summary.
+  SmallVector<SmallVector<RootWrite, 0>> writesByFunction(
+      program.summaries.size());
+  SmallVector<llvm::SmallDenseSet<unsigned, 8>> opaqueByFunction(
+      program.summaries.size());
+  auto inventoryWrites = [&](size_t index) {
+    const FunctionSummary &summary = program.summaries[index];
+    SmallVector<RootWrite, 0> &writes = writesByFunction[index];
+    llvm::SmallDenseSet<unsigned, 8> &opaqueWriteResources =
+        opaqueByFunction[index];
     DenseSet<Operation *> closedInvocations, opaqueInvocations;
     for (const InvocationSummary &invocation : summary.invocations) {
       sim::SimFuncOp callee = invocation.callee
@@ -1753,13 +1759,22 @@ StateDomainAnalysis::computeInductiveOnly(const ValueFactProgram &program) {
           opaqueWriteResources.insert(static_cast<unsigned>(resource));
       }
     });
-    for (RootWrite &write : llvm::drop_begin(writes, firstWrite)) {
-      write.function = static_cast<unsigned>(&summary - &program.summaries[0]);
+    for (RootWrite &write : writes) {
+      write.function = static_cast<unsigned>(index);
       write.root = getConcreteRoot(write.destination, summary.provenance);
       auto found = summary.provenance.find(write.destination);
       if (found != summary.provenance.end())
         write.resource = found->second.resource;
     }
+  };
+  parallelFor(design.getContext(), 0, program.summaries.size(),
+              inventoryWrites);
+  SmallVector<RootWrite> writes;
+  llvm::SmallDenseSet<unsigned, 8> opaqueWriteResources;
+  for (auto [functionWrites, opaque] :
+       llvm::zip_equal(writesByFunction, opaqueByFunction)) {
+    llvm::append_range(writes, functionWrites);
+    opaqueWriteResources.insert(opaque.begin(), opaque.end());
   }
   // Each wave rejects the candidates some write may leave four-state. Writes
   // whose function and copied root kept their facts keep their verdict, and
