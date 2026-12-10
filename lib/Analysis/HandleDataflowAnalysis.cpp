@@ -13,12 +13,13 @@
 #include "talos/Dialect/Simulation/SimulationContextCache.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
-#include "llvm/ADT/Hashing.h"
 #include "llvm/ADT/TypeSwitch.h"
+#include "llvm/Support/xxhash.h"
 
 #include <climits>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 using namespace mlir;
 namespace talos::analysis {
@@ -457,19 +458,18 @@ static sim::SimDesignOp getDriverDesign(sim::SimFuncOp function) {
                                  : sim::SimDesignOp();
 }
 
-/// Exact input revision of one function analysis. MLIR's fingerprint covers
-/// operation, block and value identities, attributes, properties, operands,
-/// successors and result types. Operation names are added because a new
-/// operation can reuse an erased one's address, and block argument types
-/// because in-place retyping keeps the argument identity. The solver reads
-/// nothing else except the design's driver-to-net normalization.
+/// Exact input revision of one function analysis: a 128-bit digest of what
+/// MLIR's OperationFingerPrint covers (operation, parent, block and value
+/// identities, attributes, properties, locations, operands, successors and
+/// result types), plus operation names, because a new operation can reuse an
+/// erased one's address, and block argument types, because in-place retyping
+/// keeps the argument identity. The solver reads nothing else except the
+/// design's driver-to-net normalization.
 struct HandleRevision {
-  OperationFingerPrint body;
-  llvm::hash_code shape;
+  llvm::XXH128_hash_t body;
   uint64_t drivers;
   bool operator==(const HandleRevision &other) const {
-    return body == other.body && shape == other.shape &&
-           drivers == other.drivers;
+    return body == other.body && drivers == other.drivers;
   }
 };
 
@@ -597,26 +597,52 @@ HandleDataflowAnalysis::analyze(sim::SimFuncOp function) const {
   if (function.isExternal() || function.getBody().empty())
     return HandleDataflowResult();
   bool hasHandles = false, dynamicSelectors = false, driverHandles = false;
-  llvm::hash_code shape = 0;
+  // The revision's words, gathered in the same walk that inspects the body
+  // and hashed once.
+  std::vector<uintptr_t> words;
+  auto add = [&](const void *pointer) {
+    words.push_back(reinterpret_cast<uintptr_t>(pointer));
+  };
   auto inspect = [&](Value value) {
     hasHandles |=
         resourceKind(value.getType()) != schedule::ComputeResourceKind::Unknown;
     driverHandles |= isa<sim::DriverType>(value.getType());
   };
+  Operation *top = function.getOperation();
   function.walk([&](Operation *op) {
-    shape = llvm::hash_combine(shape, op->getName().getAsOpaquePointer());
+    add(op);
+    add(op->getName().getAsOpaquePointer());
+    if (op != top)
+      add(op->getParentOp());
+    add(op->getRawDictionaryAttrs().getAsOpaquePointer());
+    words.push_back(static_cast<uintptr_t>(size_t(op->hashProperties())));
+    add(op->getLoc().getAsOpaquePointer());
+    // The list lengths delimit the variable-length parts below.
+    words.push_back(uint64_t(op->getNumResults()) << 32 | op->getNumOperands());
+    words.push_back(uint64_t(op->getNumRegions()) << 32 |
+                    op->getNumSuccessors());
     dynamicSelectors |=
         isa<sim::SimRefArrayElementOp, sim::SimRefDynExtractOp,
             schedule::NativeWordViewOp, sim::SimDriverArrayElementOp,
             sim::SimDriverDynExtractOp>(op);
-    for (auto value : op->getResults())
+    for (auto value : op->getResults()) {
       inspect(value);
+      add(value.getType().getAsOpaquePointer());
+    }
     for (auto &region : op->getRegions())
-      for (auto &block : region)
+      for (auto &block : region) {
+        add(&block);
+        words.push_back(block.getNumArguments());
         for (auto value : block.getArguments()) {
           inspect(value);
-          shape = llvm::hash_combine(shape, value.getType());
+          add(value.getAsOpaquePointer());
+          add(value.getType().getAsOpaquePointer());
         }
+      }
+    for (Value operand : op->getOperands())
+      add(operand.getAsOpaquePointer());
+    for (Block *successor : op->getSuccessors())
+      add(successor);
   });
   if (!hasHandles)
     return HandleDataflowResult();
@@ -624,9 +650,10 @@ HandleDataflowAnalysis::analyze(sim::SimFuncOp function) const {
   // the function constructor does, so every design index shares its result.
   static const uint64_t noDriverDigest =
       HandleDataflowAnalysis(sim::SimDesignOp()).drivers->driverDigest;
-  HandleRevision revision{OperationFingerPrint(function), shape,
-                          driverHandles ? drivers->driverDigest
-                                        : noDriverDigest};
+  HandleRevision revision{
+      llvm::xxh3_128bits(reinterpret_cast<const uint8_t *>(words.data()),
+                         words.size() * sizeof(uintptr_t)),
+      driverHandles ? drivers->driverDigest : noDriverDigest};
   std::shared_ptr<HandleResultCache> cache =
       getHandleResultCache(function->getContext());
   if (auto cached = cache->lookup(function, revision))
