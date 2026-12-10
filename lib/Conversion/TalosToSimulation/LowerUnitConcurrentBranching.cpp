@@ -324,16 +324,16 @@ LogicalResult ConcurrentAssertionLowering::lowerBranchingAntecedent() {
                                   StringRef resultSpelling) {
       std::string symbol =
           (function.getSymName() + ".$concurrent_eos_branch_report." +
-           Twine(node) + "." + resultSpelling)
+           Twine(nodeID) + "." + resultSpelling)
               .str();
       std::string identity =
           (function.getSymName() + ".$concurrent_eos_branch_report_identity." +
-           Twine(node) + "." + resultSpelling)
+           Twine(nodeID) + "." + resultSpelling)
               .str();
       uint64_t codeUnitID = stableCodeUnitID(identity);
       std::string hierarchy =
           (Twine(parentHierarchy) + ".$concurrent_eos_branch_report." +
-           Twine(node) + "." + resultSpelling)
+           Twine(nodeID) + "." + resultSpelling)
               .str();
       sim::SimCodeUnitDeclOp::create(
           outlineBuilder, finalLocation, codeUnitID, scopeID,
@@ -367,15 +367,15 @@ LogicalResult ConcurrentAssertionLowering::lowerBranchingAntecedent() {
       outlineFinalReport(*finalFail, "fail");
 
     std::string coordinatorSymbol =
-        (function.getSymName() + ".$concurrent_eos_branch." + Twine(node))
+        (function.getSymName() + ".$concurrent_eos_branch." + Twine(nodeID))
             .str();
     std::string coordinatorIdentity =
         (function.getSymName() + ".$concurrent_eos_branch_identity." +
-         Twine(node))
+         Twine(nodeID))
             .str();
     uint64_t coordinatorCodeUnitID = stableCodeUnitID(coordinatorIdentity);
     std::string coordinatorHierarchy =
-        (Twine(parentHierarchy) + ".$concurrent_eos_branch." + Twine(node))
+        (Twine(parentHierarchy) + ".$concurrent_eos_branch." + Twine(nodeID))
             .str();
     sim::SimCodeUnitDeclOp::create(
         outlineBuilder, finalLocation, coordinatorCodeUnitID, scopeID,

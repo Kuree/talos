@@ -103,9 +103,9 @@ Value ConcurrentAssertionLowering::gateActionResult(Value condition,
 }
 
 Value ConcurrentAssertionLowering::makeDisableActor(
-    sim::SimDesignOp design, Operation *disable,
-    sim::SimObserverBindOp disableObserverBinding, Value initialDisable,
-    StringRef role, sim::EventRegion home, ArrayRef<Value> extra,
+    sim::SimDesignOp design, Operation *disableExpression,
+    sim::SimObserverBindOp observerBinding, Value initialValue, StringRef role,
+    sim::EventRegion home, ArrayRef<Value> extra,
     llvm::function_ref<void(OpBuilder &, Block &)> onTransition) {
   auto nodeAttr = op->getAttrOfType<IntegerAttr>("node_id");
   uint64_t node = nodeAttr ? nodeAttr.getValue().getZExtValue() : 0;
@@ -132,9 +132,9 @@ Value ConcurrentAssertionLowering::makeDisableActor(
                            role + "." + Twine(node))
                               .str();
   SmallVector<Value> captures{context};
-  llvm::append_range(captures, disableObserverBinding.getValues());
+  llvm::append_range(captures, observerBinding.getValues());
   unsigned initialDisableIndex = captures.size();
-  captures.push_back(initialDisable);
+  captures.push_back(initialValue);
   llvm::append_range(captures, extra);
 
   SmallVector<Type> inputs;
@@ -163,8 +163,8 @@ Value ConcurrentAssertionLowering::makeDisableActor(
   OpBuilder outlineBuilder(function);
   outlineBuilder.setInsertionPoint(function);
   sim::SimCodeUnitDeclOp::create(
-      outlineBuilder, getSemanticLocation(disable), codeUnitID, scopeID,
-      sim::EntryKind::Fork, outlineBuilder.getStringAttr(hierarchy),
+      outlineBuilder, getSemanticLocation(disableExpression), codeUnitID,
+      scopeID, sim::EntryKind::Fork, outlineBuilder.getStringAttr(hierarchy),
       outlineBuilder.getStringAttr("concurrent assertion disable observer"),
       outlineBuilder.getUnitAttr());
   SmallVector<NamedAttribute> attributes{
@@ -182,7 +182,7 @@ Value ConcurrentAssertionLowering::makeDisableActor(
           outlineBuilder.getStringAttr(hierarchy)),
   };
   sim::SimFuncOp actor = sim::SimFuncOp::create(
-      outlineBuilder, getSemanticLocation(disable), symbol,
+      outlineBuilder, getSemanticLocation(disableExpression), symbol,
       FunctionType::get(function.getContext(), inputs, TypeRange{}),
       sim::EntryKind::Fork, attributes, argumentAttrs);
   SymbolTable::setSymbolVisibility(actor, SymbolTable::Visibility::Private);
@@ -196,11 +196,13 @@ Value ConcurrentAssertionLowering::makeDisableActor(
   Block &entry = actor.getBody().front();
   Block *waitDisable = new Block;
   Block *transition = new Block;
-  waitDisable->addArgument(builder.getI1Type(), getSemanticLocation(disable));
+  waitDisable->addArgument(builder.getI1Type(),
+                           getSemanticLocation(disableExpression));
   actor.getBody().push_back(waitDisable);
   actor.getBody().push_back(transition);
   OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
-  cf::BranchOp::create(entryBuilder, getSemanticLocation(disable), waitDisable,
+  cf::BranchOp::create(entryBuilder, getSemanticLocation(disableExpression),
+                       waitDisable,
                        ValueRange{entry.getArgument(initialDisableIndex)});
 
   OpBuilder waitBuilder = OpBuilder::atBlockEnd(waitDisable);
@@ -208,14 +210,13 @@ Value ConcurrentAssertionLowering::makeDisableActor(
   for (unsigned index = 1; index != initialDisableIndex; ++index)
     reboundValues.push_back(entry.getArgument(index));
   auto reboundObserver = sim::SimObserverBindOp::create(
-      waitBuilder, getSemanticLocation(disable),
-      disableObserverBinding.getResult().getType(),
-      disableObserverBinding.getEvaluatorAttr(), reboundValues,
-      disableObserverBinding.getCaptureCountAttr());
+      waitBuilder, getSemanticLocation(disableExpression),
+      observerBinding.getResult().getType(), observerBinding.getEvaluatorAttr(),
+      reboundValues, observerBinding.getCaptureCountAttr());
   SmallVector<Value> observed{reboundObserver.getResult(),
                               waitDisable->getArgument(0)};
   auto wait = sim::SimSuspendObserveOp::create(
-      waitBuilder, getSemanticLocation(disable), observed, 0,
+      waitBuilder, getSemanticLocation(disableExpression), observed, 0,
       ArrayRef<int32_t>{static_cast<int32_t>(sim::EdgeKind::Posedge)},
       ArrayRef<int32_t>{-1}, schedule::ContinuationSiteAttr{},
       sim::EventRegionAttr::get(function.getContext(), home), transition);
@@ -224,16 +225,17 @@ Value ConcurrentAssertionLowering::makeDisableActor(
 
   OpBuilder transitionBuilder = OpBuilder::atBlockEnd(transition);
   onTransition(transitionBuilder, entry);
-  Value currentTrue =
-      arith::ConstantOp::create(transitionBuilder, getSemanticLocation(disable),
-                                builder.getI1Type(), builder.getBoolAttr(true));
-  cf::BranchOp::create(transitionBuilder, getSemanticLocation(disable),
-                       waitDisable, ValueRange{currentTrue});
+  Value currentTrue = arith::ConstantOp::create(
+      transitionBuilder, getSemanticLocation(disableExpression),
+      builder.getI1Type(), builder.getBoolAttr(true));
+  cf::BranchOp::create(transitionBuilder,
+                       getSemanticLocation(disableExpression), waitDisable,
+                       ValueRange{currentTrue});
 
   SmallVector<Value> spawned(captures);
-  return sim::SimSpawnOp::create(builder, getSemanticLocation(disable),
-                                 actor.getSymNameAttr(), spawned, ArrayAttr{},
-                                 ArrayAttr{})
+  return sim::SimSpawnOp::create(
+             builder, getSemanticLocation(disableExpression),
+             actor.getSymNameAttr(), spawned, ArrayAttr{}, ArrayAttr{})
       .getResult();
 }
 
@@ -620,7 +622,7 @@ LogicalResult ConcurrentAssertionLowering::prepareMonitorState() {
   }
 
   auto nodeAttr = op->getAttrOfType<IntegerAttr>("node_id");
-  node = nodeAttr ? nodeAttr.getValue().getZExtValue() : 0;
+  nodeID = nodeAttr ? nodeAttr.getValue().getZExtValue() : 0;
   auto outlineReport =
       [&](bool passed, std::optional<ReportCallback> &report) -> LogicalResult {
     if (!observable || (!passed && cover))
@@ -632,9 +634,9 @@ LogicalResult ConcurrentAssertionLowering::prepareMonitorState() {
     Operation *selected = nullptr;
     bool defaultFailure = false;
     if (passed && op.getHasPassAction())
-      selected = children[prefix + 1];
+      selected = children[leadingChildCount + 1];
     else if (!passed && op.getHasFailAction())
-      selected = children[prefix + 1 + op.getHasPassAction()];
+      selected = children[leadingChildCount + 1 + op.getHasPassAction()];
     else if (!passed && assertion)
       defaultFailure = true;
     if (selected && isa<semantic::SVEmptyStatementOp>(selected))
@@ -647,7 +649,7 @@ LogicalResult ConcurrentAssertionLowering::prepareMonitorState() {
         defaultFailure || coverageOnly ? op.getOperation() : selected;
     unsigned ordinal = passed ? 0 : (defaultFailure ? 2 : 1);
     std::string identity = (function.getSymName() + ".$concurrent_report." +
-                            Twine(node) + "." + Twine(ordinal))
+                            Twine(nodeID) + "." + Twine(ordinal))
                                .str();
     auto previousCodeUnit = sim::get<sim::metadata::ForkCodeUnitId>(outlined);
     sim::set<sim::metadata::ForkCodeUnitId>(
@@ -662,7 +664,7 @@ LogicalResult ConcurrentAssertionLowering::prepareMonitorState() {
         if (Value value = expressionCaptures.lookup(nested))
           frozenActionExpressions.emplace_back(nested, value);
       });
-      return unit.outlineForkBranch(outlined, node, ordinal,
+      return unit.outlineForkBranch(outlined, nodeID, ordinal,
                                     /*captureReferences=*/true,
                                     frozenActionExpressions);
     }();
@@ -871,15 +873,15 @@ LogicalResult ConcurrentAssertionLowering::outlineCountedEndOfSimulation(
   }
 
   std::string symbol = (function.getSymName() + ".$concurrent_eos_count." +
-                        Twine(node) + "." + identityTag)
+                        Twine(nodeID) + "." + identityTag)
                            .str();
   std::string identity =
       (function.getSymName() + ".$concurrent_eos_count_identity." +
-       Twine(node) + "." + identityTag)
+       Twine(nodeID) + "." + identityTag)
           .str();
   uint64_t codeUnitID = stableCodeUnitID(identity);
   std::string hierarchy = (Twine(parentHierarchy) + ".$concurrent_eos_count." +
-                           Twine(node) + "." + identityTag)
+                           Twine(nodeID) + "." + identityTag)
                               .str();
   OpBuilder outlineBuilder(function);
   outlineBuilder.setInsertionPoint(function);
@@ -1109,15 +1111,15 @@ ConcurrentAssertionLowering::preparePersistentAbort(
 
   StringRef action = accepted ? "accept" : "reject";
   std::string symbol = (function.getSymName() + ".$concurrent_abort_count." +
-                        Twine(node) + "." + action)
+                        Twine(nodeID) + "." + action)
                            .str();
   std::string identity =
       (function.getSymName() + ".$concurrent_abort_count_identity." +
-       Twine(node) + "." + action)
+       Twine(nodeID) + "." + action)
           .str();
   uint64_t codeUnitID = stableCodeUnitID(identity);
   std::string hierarchy =
-      (Twine(parentHierarchy) + ".$concurrent_abort_count." + Twine(node) +
+      (Twine(parentHierarchy) + ".$concurrent_abort_count." + Twine(nodeID) +
        "." + action)
           .str();
   OpBuilder outlineBuilder(function);
@@ -1348,13 +1350,13 @@ ConcurrentAssertionLowering::preparePersistentAbort(
   }
 
   std::string actorSymbol =
-      (function.getSymName() + ".$concurrent_abort." + Twine(node)).str();
+      (function.getSymName() + ".$concurrent_abort." + Twine(nodeID)).str();
   std::string actorIdentity =
-      (function.getSymName() + ".$concurrent_abort_observer." + Twine(node))
+      (function.getSymName() + ".$concurrent_abort_observer." + Twine(nodeID))
           .str();
   uint64_t actorCodeUnitID = stableCodeUnitID(actorIdentity);
   std::string actorHierarchy =
-      (Twine(parentHierarchy) + ".$concurrent_abort." + Twine(node)).str();
+      (Twine(parentHierarchy) + ".$concurrent_abort." + Twine(nodeID)).str();
   sim::SimCodeUnitDeclOp::create(
       outlineBuilder, getSemanticLocation(abort), actorCodeUnitID, scopeID,
       sim::EntryKind::Fork, outlineBuilder.getStringAttr(actorHierarchy),
@@ -1555,16 +1557,16 @@ LogicalResult ConcurrentAssertionLowering::outlineEndOfSimulationReports(
                              ? std::string{}
                              : (Twine(".") + identitySuffix).str();
     std::string reportSymbol =
-        (function.getSymName() + ".$concurrent_eos_report." + Twine(node) +
+        (function.getSymName() + ".$concurrent_eos_report." + Twine(nodeID) +
          "." + spelling + suffix)
             .str();
     std::string reportIdentity =
         (function.getSymName() + ".$concurrent_eos_report_identity." +
-         Twine(node) + "." + spelling + suffix)
+         Twine(nodeID) + "." + spelling + suffix)
             .str();
     uint64_t reportCodeUnitID = stableCodeUnitID(reportIdentity);
     std::string reportHierarchy =
-        (Twine(parentHierarchy) + ".$concurrent_eos_report." + Twine(node) +
+        (Twine(parentHierarchy) + ".$concurrent_eos_report." + Twine(nodeID) +
          "." + spelling + suffix)
             .str();
 
@@ -1658,16 +1660,16 @@ LogicalResult ConcurrentAssertionLowering::outlineEndOfSimulationReports(
     }
 
     std::string coordinatorSymbol =
-        (function.getSymName() + ".$concurrent_eos." + Twine(node) + "." +
+        (function.getSymName() + ".$concurrent_eos." + Twine(nodeID) + "." +
          spelling + suffix)
             .str();
     std::string coordinatorIdentity =
-        (function.getSymName() + ".$concurrent_eos_identity." + Twine(node) +
+        (function.getSymName() + ".$concurrent_eos_identity." + Twine(nodeID) +
          "." + spelling + suffix)
             .str();
     uint64_t coordinatorCodeUnitID = stableCodeUnitID(coordinatorIdentity);
     std::string coordinatorHierarchy =
-        (Twine(parentHierarchy) + ".$concurrent_eos." + Twine(node) + "." +
+        (Twine(parentHierarchy) + ".$concurrent_eos." + Twine(nodeID) + "." +
          spelling + suffix)
             .str();
     sim::SimCodeUnitDeclOp::create(

@@ -3557,30 +3557,31 @@ LogicalResult ConcurrentAssertionLowering::prepareAttemptControl() {
     if (children.empty())
       return op.emitError("missing resolved default disable expression"),
              failure();
-    disable = children[prefix++];
+    disable = children[leadingChildCount++];
   }
   Operation *contextualClock = nullptr;
   if (op.getHasContextualClock().value_or(false)) {
-    if (prefix >= children.size() ||
+    if (leadingChildCount >= children.size() ||
         !isa<semantic::SVSignalEventControlOp, semantic::SVEventListControlOp>(
-            children[prefix]))
+            children[leadingChildCount]))
       return op.emitError("missing resolved contextual clock event"), failure();
-    contextualClock = children[prefix++];
+    contextualClock = children[leadingChildCount++];
   }
   Operation *defaultClock = nullptr;
   if (op.getDefaultClockingSymbolAttr()) {
-    if (prefix >= children.size() ||
+    if (leadingChildCount >= children.size() ||
         !isa<semantic::SVSignalEventControlOp, semantic::SVEventListControlOp>(
-            children[prefix]))
+            children[leadingChildCount]))
       return op.emitError("missing resolved default clock event"), failure();
-    defaultClock = children[prefix++];
+    defaultClock = children[leadingChildCount++];
   }
-  size_t expected = prefix + 1 + static_cast<size_t>(op.getHasPassAction()) +
+  size_t expected = leadingChildCount + 1 +
+                    static_cast<size_t>(op.getHasPassAction()) +
                     static_cast<size_t>(op.getHasFailAction());
   if (children.size() != expected)
     return op.emitError("malformed concurrent assertion inventory"), failure();
 
-  children[prefix]->walk<WalkOrder::PreOrder>(
+  children[leadingChildCount]->walk<WalkOrder::PreOrder>(
       [&](semantic::SVAssertionInstanceExpressionOp instance) {
         if (instance.getLocalVariableCount() == 0)
           return;
@@ -3593,11 +3594,11 @@ LogicalResult ConcurrentAssertionLowering::prepareAttemptControl() {
   // LRM 28568–28571). The one-shot expect monitor owns its only attempt.
   // A concurrent property uses the per-attempt monitor even without locals.
   bool matchItems = false;
-  children[prefix]->walk(
+  children[leadingChildCount]->walk(
       [&](semantic::SVSequenceWithMatchExprOp) { matchItems = true; });
   localMonitor = localInstance || (matchItems && !expectMonitor);
 
-  property = unwrapAssertionInstance(children[prefix]);
+  property = unwrapAssertionInstance(children[leadingChildCount]);
   if (!property)
     return op.emitError("recursive, local-variable, or malformed assertion "
                         "instances are not executable by the bounded AOT "
@@ -3649,9 +3650,9 @@ LogicalResult ConcurrentAssertionLowering::prepareAttemptControl() {
       auto event = dyn_cast<semantic::SVSignalEventControlOp>(member);
       if (!event)
         return false;
-      SmallVector<Operation *> children = getChildren(event);
-      return children.size() == (event.getHasIff() ? 2u : 1u) &&
-             isAddressableExpression(children.front());
+      SmallVector<Operation *> eventChildren = getChildren(event);
+      return eventChildren.size() == (event.getHasIff() ? 2u : 1u) &&
+             isAddressableExpression(eventChildren.front());
     });
   }
   if (!clockEventList &&
@@ -3709,7 +3710,7 @@ LogicalResult ConcurrentAssertionLowering::lowerGlobalFutureCalls() {
            failure();
 
   auto spawnResolver =
-      [&](ArrayRef<std::pair<Operation *, Value>> expressionCaptures,
+      [&](ArrayRef<std::pair<Operation *, Value>> operandCaptures,
           ArrayRef<std::pair<Operation *, Value>> futureCurrentCaptures,
           ArrayRef<std::pair<StringRef, Value>> vacuityCapture = {})
       -> LogicalResult {
@@ -3738,7 +3739,7 @@ LogicalResult ConcurrentAssertionLowering::lowerGlobalFutureCalls() {
     sim::mark<sim::metadata::GlobalFutureResolver>(op);
     FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> resolver =
         unit.outlineForkBranch(op, node, vacuous ? 33 : 32,
-                               /*captureReferences=*/true, expressionCaptures,
+                               /*captureReferences=*/true, operandCaptures,
                                futureCurrentCaptures, vacuityCapture);
     sim::remove<sim::metadata::GlobalFutureResolver>(op);
     if (previousCaptures)
@@ -3877,7 +3878,7 @@ LogicalResult ConcurrentAssertionLowering::lowerGlobalFutureCalls() {
     }
   }
 
-  SmallVector<std::pair<Operation *, Value>> expressionCaptures;
+  SmallVector<std::pair<Operation *, Value>> operandCaptures;
   SmallVector<std::pair<Operation *, Value>> futureCurrentCaptures;
   {
     // The endpoint itself resumes in Observed, but every property operand is
@@ -3939,7 +3940,7 @@ LogicalResult ConcurrentAssertionLowering::lowerGlobalFutureCalls() {
         FailureOr<Value> value = unit.lowerExpression(node);
         if (failed(value))
           return failure();
-        expressionCaptures.emplace_back(node, *value);
+        operandCaptures.emplace_back(node, *value);
         return success();
       }
       for (Operation *child : getChildren(node))
@@ -3965,7 +3966,7 @@ LogicalResult ConcurrentAssertionLowering::lowerGlobalFutureCalls() {
     }
   }
 
-  if (failed(spawnResolver(expressionCaptures, futureCurrentCaptures)))
+  if (failed(spawnResolver(operandCaptures, futureCurrentCaptures)))
     return failure();
   cf::BranchOp::create(builder, location, newAttempt ? newAttempt : wait);
   if (pending) {
@@ -4561,10 +4562,11 @@ LogicalResult ConcurrentAssertionLowering::analyzeProperty() {
               dyn_cast<semantic::SVFirstMatchAssertionExprOp>(executableRhs)) {
         SmallVector<Operation *> firstChildren = getChildren(first);
         if (first.getMatchItemCount() == 0 && firstChildren.size() == 1) {
-          Operation *sequence = unwrapAssertionInstance(firstChildren.front());
-          if (sequence) {
+          Operation *consequentSequence =
+              unwrapAssertionInstance(firstChildren.front());
+          if (consequentSequence) {
             directFirstMatchConsequent = executableRhs;
-            directFirstMatchConsequentSequence = sequence;
+            directFirstMatchConsequentSequence = consequentSequence;
             consequentFirstMatchOperation = first.getOperation();
           }
         }

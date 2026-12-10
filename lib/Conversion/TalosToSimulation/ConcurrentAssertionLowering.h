@@ -311,7 +311,7 @@ private:
   bool attemptControlled;
   bool killControlled;
   bool actionControlled;
-  size_t prefix = 0;
+  size_t leadingChildCount = 0;
   mlir::Operation *disable = nullptr;
   // The outermost instance owns the monitor's locals. A nested instance's local
   // formals alias the locals of the outer instance that are their actuals.
@@ -334,8 +334,8 @@ private:
   mlir::Value gateActionResult(mlir::Value condition, mlir::Value actionState,
                                bool reportedPassed, bool vacuous);
   mlir::Value makeDisableActor(
-      sim::SimDesignOp design, mlir::Operation *disable,
-      sim::SimObserverBindOp disableObserverBinding, mlir::Value initialDisable,
+      sim::SimDesignOp design, mlir::Operation *disableExpression,
+      sim::SimObserverBindOp observerBinding, mlir::Value initialValue,
       mlir::StringRef role, sim::EventRegion home,
       mlir::ArrayRef<mlir::Value> extra,
       llvm::function_ref<void(mlir::OpBuilder &, mlir::Block &)> onTransition);
@@ -426,7 +426,7 @@ private:
   };
   std::optional<ReportCallback> passReport;
   std::optional<ReportCallback> failReport;
-  uint64_t node;
+  uint64_t nodeID;
 
   mlir::Value countNewAttempt(mlir::Value enabled);
   mlir::Value automatonRef();

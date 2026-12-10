@@ -33,13 +33,13 @@ LogicalResult ConcurrentAssertionLowering::lowerProceduralStatement() {
   if (!proceduralAssertionEpoch) {
     Block &entry = function.getBody().front();
     OpBuilder entryBuilder = OpBuilder::atBlockBegin(&entry);
-    Value zero = arith::ConstantOp::create(entryBuilder, location,
-                                           entryBuilder.getI64Type(),
-                                           entryBuilder.getI64IntegerAttr(0));
+    Value initialEpoch = arith::ConstantOp::create(
+        entryBuilder, location, entryBuilder.getI64Type(),
+        entryBuilder.getI64IntegerAttr(0));
     proceduralAssertionEpoch = sim::SimRefAllocOp::create(
         entryBuilder, location,
         sim::RefType::get(function.getContext(), entryBuilder.getI64Type()),
-        zero);
+        initialEpoch);
   }
   Value queuedEpoch = sim::SimRefLoadOp::create(
       builder, location, builder.getI64Type(), proceduralAssertionEpoch);
@@ -195,11 +195,12 @@ LogicalResult ConcurrentAssertionLowering::lowerExpect() {
   if (children.size() <= actionCount)
     return op.emitError("malformed expect statement inventory"), failure();
 
-  Value zero = arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                         builder.getBoolAttr(false));
+  Value initialResult = arith::ConstantOp::create(
+      builder, location, builder.getI1Type(), builder.getBoolAttr(false));
   Value resultStorage = sim::SimRefAllocOp::create(
       builder, location,
-      sim::RefType::get(function.getContext(), builder.getI1Type()), zero);
+      sim::RefType::get(function.getContext(), builder.getI1Type()),
+      initialResult);
   Value completed = sim::SimEventCreateOp::create(
       builder, location, sim::EventType::get(function.getContext()));
 

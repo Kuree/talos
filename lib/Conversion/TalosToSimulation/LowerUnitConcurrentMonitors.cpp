@@ -260,7 +260,7 @@ LogicalResult ConcurrentAssertionLowering::lowerAutomaton() {
         parentHierarchy = declaration.getHierarchicalName().str();
         break;
       }
-    std::string suffix = (".$property_abort." + Twine(node)).str();
+    std::string suffix = (".$property_abort." + Twine(nodeID)).str();
     std::string hierarchy = parentHierarchy + suffix;
     uint64_t actorID =
         stableCodeUnitID((function.getSymName() + suffix + ".identity").str());
@@ -893,7 +893,7 @@ ConcurrentAssertionLowering::applyMatchItems(ArrayRef<Operation *> items,
                failure();
       bindLocals(localValues);
       FailureOr<OutlinedMatchCall> callback =
-          outlineSampledMatchCall(call, node, [&](StringRef path) {
+          outlineSampledMatchCall(call, nodeID, [&](StringRef path) {
             return localIndices.contains(path);
           });
       if (failed(callback))
@@ -937,7 +937,7 @@ ConcurrentAssertionLowering::applyMatchItems(ArrayRef<Operation *> items,
       return failure();
     localValues[index] = *converted;
   }
-  if (failed(scheduleMatchCalls(calls, node)))
+  if (failed(scheduleMatchCalls(calls, nodeID)))
     return failure();
   return localValues;
 }
@@ -985,13 +985,13 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
   SmallVector<Operation *, 8> postConditions;
   for (Operation *clockOperation : clocks) {
     auto event = dyn_cast<semantic::SVSignalEventControlOp>(clockOperation);
-    SmallVector<Operation *> children = getChildren(event);
+    SmallVector<Operation *> eventChildren = getChildren(event);
     size_t expectedChildren = event.getHasIff() ? 2 : 1;
-    if (children.size() != expectedChildren)
+    if (eventChildren.size() != expectedChildren)
       return emitError(getSemanticLocation(clockOperation))
                  << "malformed frozen multi-clock event inventory",
              failure();
-    Operation *primaryExpression = children.front();
+    Operation *primaryExpression = eventChildren.front();
     bool virtualClockingBlockEvent =
         primaryExpression->hasAttr("virtual_interface_clocking_block_event");
     bool declaredClockingIff =
@@ -1074,13 +1074,14 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
       postConditions.push_back(postCondition);
       continue;
     }
-    if (!isAddressableExpression(children.back()) ||
-        !unit.hasWatchableSignalHandle(children.back())) {
+    if (!isAddressableExpression(eventChildren.back()) ||
+        !unit.hasWatchableSignalHandle(eventChildren.back())) {
       conditionIndices.push_back(-1);
-      postConditions.push_back(children.back());
+      postConditions.push_back(eventChildren.back());
       continue;
     }
-    FailureOr<Value> condition = unit.lowerExpression(children.back(), true);
+    FailureOr<Value> condition =
+        unit.lowerExpression(eventChildren.back(), true);
     if (failed(condition))
       return failure();
     if (isa<sim::RefType, sim::NetType, sim::DriverType>(
@@ -1090,7 +1091,7 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
       postConditions.push_back(nullptr);
     } else {
       conditionIndices.push_back(-1);
-      postConditions.push_back(children.back());
+      postConditions.push_back(eventChildren.back());
     }
   }
 
