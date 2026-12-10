@@ -17,6 +17,7 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 
 #include "llvm/ADT/APInt.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -524,7 +525,16 @@ struct FunctionSummary {
   DenseMap<Value, SmallVector<unsigned>> dependents;
   SmallVector<InvocationSummary> invocations;
   SmallVector<sim::SimReturnOp> returns;
+  /// Every tracked value at bottom: the start of each local solve, built once
+  /// and copied.
+  DenseMap<Value, StateDomainFact> initialValues;
 };
+
+bool shouldTrackResult(Operation *operation, Value result) {
+  return hasUnknownPlane(result.getType()) ||
+         (isa<sim::SimLogicCompareOp>(operation) &&
+          result.getType().isSignlessInteger(1));
+}
 
 FunctionSummary
 buildSummary(sim::SimFuncOp function,
@@ -646,6 +656,17 @@ buildSummary(sim::SimFuncOp function,
           summary.dependents[selector].push_back(node);
     }
   }
+  for (Block *block : summary.blocks) {
+    for (BlockArgument argument : block->getArguments()) {
+      if (!hasUnknownPlane(argument.getType()))
+        continue;
+      summary.initialValues[argument] = bottomFact();
+    }
+    for (Operation &operation : *block)
+      for (Value result : operation.getResults())
+        if (shouldTrackResult(&operation, result))
+          summary.initialValues[result] = bottomFact();
+  }
   return summary;
 }
 
@@ -654,12 +675,6 @@ struct LocalFacts {
   SmallVector<StateDomainFact> results;
   DenseSet<Block *> reachable;
 };
-
-bool shouldTrackResult(Operation *operation, Value result) {
-  return hasUnknownPlane(result.getType()) ||
-         (isa<sim::SimLogicCompareOp>(operation) &&
-          result.getType().isSignlessInteger(1));
-}
 
 StateDomainFact lookupLocalFact(const DenseMap<Value, StateDomainFact> &facts,
                                 Value value) {
@@ -676,20 +691,7 @@ LocalFacts initializeLocalFacts(const FunctionSummary &summary) {
   sim::SimFuncOp function = summary.function;
   local.results.assign(function.getFunctionType().getNumResults(),
                        bottomFact());
-  if (function.getBody().empty())
-    return local;
-
-  for (Block *block : summary.blocks) {
-    for (BlockArgument argument : block->getArguments()) {
-      if (!hasUnknownPlane(argument.getType()))
-        continue;
-      local.values[argument] = bottomFact();
-    }
-    for (Operation &operation : *block)
-      for (Value result : operation.getResults())
-        if (shouldTrackResult(&operation, result))
-          local.values[result] = bottomFact();
-  }
+  local.values = summary.initialValues;
   return local;
 }
 
@@ -848,10 +850,12 @@ void propagateFunction(const FunctionSummary &summary,
     unsigned nodeCount =
         summary.blockArguments.size() + summary.operations.size();
     std::deque<unsigned> pending;
-    DenseSet<unsigned> queued;
+    BitVector queued(nodeCount);
     auto enqueue = [&](unsigned node) {
-      if (queued.insert(node).second)
-        pending.push_back(node);
+      if (queued.test(node))
+        return;
+      queued.set(node);
+      pending.push_back(node);
     };
     for (unsigned node = 0; node != nodeCount; ++node)
       enqueue(node);
@@ -866,7 +870,7 @@ void propagateFunction(const FunctionSummary &summary,
     while (!pending.empty()) {
       unsigned node = pending.front();
       pending.pop_front();
-      queued.erase(node);
+      queued.reset(node);
       if (node < summary.blockArguments.size()) {
         const BlockArgumentSummary &argument = summary.blockArguments[node];
         StateDomainFact joined = bottomFact();
@@ -933,9 +937,8 @@ void propagateFunction(const FunctionSummary &summary,
   // proven constant by the two-state round-trip identity.  Restarting from
   // bottom is necessary because the ordinary domain lattice intentionally
   // never refines MayFourState downward.
-  DenseMap<Value, StateDomainFact> proofFacts = local.values;
-  LocalFacts pruned = initializeLocalFacts(summary);
-  std::swap(local.values, pruned.values);
+  DenseMap<Value, StateDomainFact> proofFacts = std::move(local.values);
+  local.values = summary.initialValues;
   for (BlockArgument argument : entry.getArguments())
     if (hasUnknownPlane(argument.getType()) &&
         argument.getArgNumber() < formalBoundaries.size())
