@@ -606,8 +606,9 @@ void DesignDescriptorMaterializer::emitDescriptors() {
       break;
     case semantic::SVNetKind::Interconnect:
       // A typed interconnect is structural and inherits the resolution of its
-      // connected net ports. The ordinary wire value is a temporary default;
-      // port dominance freezes the effective component resolution below.
+      // connected net ports. The ordinary wire value is a temporary default:
+      // port dominance, which PrepareNetTopology.cpp records for each port
+      // connection, later fixes the effective component resolution.
       resolution = sim::NetResolutionKind::Wire;
       break;
     case semantic::SVNetKind::UserDefined:
