@@ -1417,7 +1417,7 @@ LogicalResult DesignDatabaseSerializer::writeStringsIndexAndHeader() {
       (coverageScopeBindings.empty() ? 0 : coverageScopeProfile));
   writer.setHeaderSize(HeaderLayout.size);
   writer.setImageSize(output.size());
-  writer.setRoot(scopeOffsets.lookup(root.getId()));
+  writer.setRoot(scopeOffsets.lookup(rootScope.getId()));
   writer.setScopeOffset(scopeOffset);
   writer.setScopeCount(scopes.size());
   writer.setObjectOffset(objectOffset);

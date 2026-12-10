@@ -511,10 +511,11 @@ LogicalResult DesignDatabaseSerializer::addLexicalAndTypeRelations() {
         }
         if (rootEdge &&
             vpiObjectSetContains(rootEdge->targets, target.vpiKind) &&
-            failed(addRelation(
-                anchor, TableKind::Scope, scopeIndices.lookup(root.getId()), 0,
-                selector, VPITraversalMode::Iterate, target.table, target.index,
-                target.vpiKind, rootOrdinals[selector]++)))
+            failed(addRelation(anchor, TableKind::Scope,
+                               scopeIndices.lookup(rootScope.getId()), 0,
+                               selector, VPITraversalMode::Iterate,
+                               target.table, target.index, target.vpiKind,
+                               rootOrdinals[selector]++)))
           return failure();
         if (!parentSymbol)
           continue;
@@ -783,7 +784,7 @@ LogicalResult DesignDatabaseSerializer::addLexicalAndTypeRelations() {
           // Packages and compilation units share the same physical root.
           // Keep a reverse edge only where the statement's scope cannot
           // identify the package instance.
-          if (statement.getScopeId() == root.getId() &&
+          if (statement.getScopeId() == rootScope.getId() &&
               !explicitStatementInstances.contains(statement.getId()) &&
               failed(addRelation(statement, target.table, target.index, kind,
                                  instanceSelector, VPITraversalMode::Handle,
@@ -813,10 +814,11 @@ LogicalResult DesignDatabaseSerializer::addLexicalAndTypeRelations() {
     });
     for (auto [ordinal, entry] : llvm::enumerate(rootAssertions)) {
       const auto &[declaration, target] = entry;
-      if (failed(addRelation(
-              declaration, TableKind::Scope, scopeIndices.lookup(root.getId()),
-              0, assertionSelector, VPITraversalMode::Iterate, target.table,
-              target.index, target.vpiKind, static_cast<uint32_t>(ordinal))))
+      if (failed(addRelation(declaration, TableKind::Scope,
+                             scopeIndices.lookup(rootScope.getId()), 0,
+                             assertionSelector, VPITraversalMode::Iterate,
+                             target.table, target.index, target.vpiKind,
+                             static_cast<uint32_t>(ordinal))))
         return failure();
     }
 

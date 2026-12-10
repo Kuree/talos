@@ -1119,15 +1119,15 @@ LogicalResult DesignDatabaseSerializer::finalizeObjectTable() {
       return failure();
     }
     if (!scope.getParent()) {
-      if (root) {
+      if (rootScope) {
         scope.emitOpError(
             "reflection database requires exactly one root scope");
         return failure();
       }
-      root = scope;
+      rootScope = scope;
     }
   }
-  if (!root) {
+  if (!rootScope) {
     design.emitOpError("reflection database requires a root scope");
     return failure();
   }

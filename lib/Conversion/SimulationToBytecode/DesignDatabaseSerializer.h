@@ -543,7 +543,7 @@ private:
   // The calls that class and interface dispatches name, and the root scope.
   llvm::DenseSet<llvm::StringRef> classDispatchCalls;
   llvm::DenseSet<llvm::StringRef> interfaceDispatchCalls;
-  sim::SimScopeDeclOp root;
+  sim::SimScopeDeclOp rootScope;
 
   // Net inventory owners and static lookup names.
   sim::SimVPIObjectAnchorOp
