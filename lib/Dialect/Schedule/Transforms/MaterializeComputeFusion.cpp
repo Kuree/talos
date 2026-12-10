@@ -3000,8 +3000,11 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
     if (!function || (fusion.getInterleaved() && !combinationalBody) ||
         (!combinationalBody &&
          function.getEntryKind() != sim::EntryKind::Continuous) ||
-        !(primitive ? isPrimitiveComputeBodyFusionEligible(function, provenance)
-                    : isComputeBodyFusionEligible(function, provenance)) ||
+        !(primitive ? isPrimitiveComputeBodyFusionEligible(function,
+                                                           provenance, &symbols)
+                    : isComputeBodyFusionEligible(
+                          function, provenance,
+                          /*bindsSourceRandom=*/false, &symbols)) ||
         (!combinationalBody && function.getBody().getBlocks().size() != 2) ||
         spawns == spawnsByCallee.end() || spawns->second.size() != 1 ||
         !spawns->second.front()->getResult(0).use_empty())
@@ -4559,7 +4562,8 @@ FailureOr<sim::SimFuncOp> materializeFusion(
             ? spawns->second.front()->getParentOfType<sim::SimFuncOp>()
             : sim::SimFuncOp{};
     if (!function || !isSupportedEntryKind(function.getEntryKind()) ||
-        !isComputeBodyFusionEligible(function, provenance) ||
+        !isComputeBodyFusionEligible(function, provenance,
+                                     /*bindsSourceRandom=*/false, &symbols) ||
         spawns == spawnsByCallee.end() || spawns->second.size() != 1 ||
         !spawningFunction ||
         spawningFunction.getEntryKind() != sim::EntryKind::RootInitializer ||
@@ -6097,7 +6101,7 @@ void TalosSimMaterializeComputeFusionPass::runOnOperation() {
   SmallVector<sim::SimFuncOp> newKernels;
   llvm::StringMap<uint64_t> fusionRejections;
   CombinationalFusionAnalysis combinational(
-      design, provenance,
+      design, provenance, &symbols,
       analysis::ActivationMemoryAnalysis::DependencyMode::ReachingValues,
       CombinationalFusionAnalysis::ObservationContext::ConvexActivation);
   FusionInputIndex inputIndex(design, graph);

@@ -387,7 +387,8 @@ void TalosSimFuseComputeFragmentsPass::runOnOperation() {
     flush();
   }
   if (bodyFusion) {
-    CombinationalFusionAnalysis combinational(design, provenance);
+    CombinationalFusionAnalysis combinational(design, provenance,
+                                              /*symbols=*/nullptr);
     using CohortKey = std::pair<uint64_t, Attribute>;
     llvm::MapVector<CohortKey, SmallVector<int64_t>> continuousByScope;
     llvm::SmallDenseSet<Operation *> seen;

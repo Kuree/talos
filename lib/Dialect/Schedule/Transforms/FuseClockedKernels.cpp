@@ -520,7 +520,7 @@ sim::EdgeKind ClockedKernelFusion::groupEdge(const GroupKey &key) {
 
 void ClockedKernelFusion::buildModel(ObserverModel &model, bool assumeArmed) {
   model.combinational = std::make_unique<CombinationalFusionAnalysis>(
-      design, *provenance,
+      design, *provenance, &*symbols,
       ActivationMemoryAnalysis::DependencyMode::ReachingValues,
       CombinationalFusionAnalysis::ObservationContext::RegionBoundary,
       /*schedulingReadOnlyActivations=*/false, assumeArmed);
@@ -1072,7 +1072,7 @@ void ClockedKernelFusion::collectMembers() {
     auto source = function.getCodeUnitIdAttr();
     if (!isComputeBodyFusionEligible(
             function, *provenance,
-            source && randomSources.contains(source.getUInt()))) {
+            source && randomSources.contains(source.getUInt()), &*symbols)) {
       reject("member body eligibility");
       continue;
     }

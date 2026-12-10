@@ -7,6 +7,7 @@
 #include "talos/Analysis/RangeSet.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include <memory>
@@ -113,9 +114,13 @@ public:
   /// `always @(list)` block has seen its first event (ArmEventCombinational):
   /// each armed block runs its body on every activation, and each arming copy
   /// has ended, so it observes nothing (IEEE 1800-2023 9.4.2).
+  /// `symbols`, if given, indexes the design's symbols, and the client keeps
+  /// it in step with the design while this analysis is used: it only spares
+  /// the scans of the design that callee lookups otherwise take.
   CombinationalFusionAnalysis(
       sim::SimDesignOp design,
       const analysis::HandleDataflowAnalysis &provenance,
+      const mlir::SymbolTable *symbols,
       analysis::ActivationMemoryAnalysis::DependencyMode mode =
           analysis::ActivationMemoryAnalysis::DependencyMode::Accesses,
       ObservationContext observations = ObservationContext::RegionBoundary,
@@ -225,6 +230,7 @@ private:
   ObservationContext observationContext;
   sim::SimDesignOp design;
   const analysis::HandleDataflowAnalysis *provenance = nullptr;
+  const mlir::SymbolTable *symbols = nullptr;
   mutable std::optional<llvm::DenseSet<uint64_t>> glitchInsensitive;
   mutable std::optional<llvm::DenseSet<uint64_t>> heldStateInsensitive;
   using InterleaveIndex = CombinationalFusionInterleaveIndex;
@@ -250,10 +256,12 @@ private:
 
 /// Return true when a process body can be merged without combining
 /// actor-local state or admitting behavior outside the static digital subset.
+/// `symbols`, if given, indexes the symbols of the function's design and is
+/// in step with it; callees not in it are looked up in the design.
 bool isComputeBodyFusionEligible(
     sim::SimFuncOp function,
     const analysis::HandleDataflowAnalysis &provenance,
-    bool bindsSourceRandom = false);
+    bool bindsSourceRandom = false, const mlir::SymbolTable *symbols = nullptr);
 
 /// Operations whose effect depends on the currently bound process RNG.
 bool usesSourceRandom(mlir::Operation *op);
@@ -263,7 +271,8 @@ bool usesSourceRandom(mlir::Operation *op);
 /// General and eval body fusion deliberately retain the narrower contract.
 bool isPrimitiveComputeBodyFusionEligible(
     sim::SimFuncOp function,
-    const analysis::HandleDataflowAnalysis &provenance);
+    const analysis::HandleDataflowAnalysis &provenance,
+    const mlir::SymbolTable *symbols = nullptr);
 
 /// Storage descriptors classified by who can observe their intermediate
 /// nonblocking updates in one NBA region. IEEE 1800-2023 4.6(b) requires NBAs

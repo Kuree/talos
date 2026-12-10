@@ -92,12 +92,12 @@ public:
       return;
     analysis::HandleDataflowAnalysis handles(design);
     handles.prepare(design);
+    SymbolTable symbols(design);
     CombinationalFusionAnalysis eligibility(
-        design, handles,
+        design, handles, &symbols,
         analysis::ActivationMemoryAnalysis::DependencyMode::ReachingValues,
         CombinationalFusionAnalysis::ObservationContext::ConvexActivation);
     eligibility.prepareActivations();
-    SymbolTable symbols(design);
     using Range = analysis::ActivationMemoryAnalysis::Range;
     using Bit = std::pair<uint64_t, uint64_t>;
     DenseSet<Bit> scalarClockBits;

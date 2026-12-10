@@ -357,12 +357,24 @@ bool localRandomReceiver(Value receiver, sim::SimFuncOp function) {
          argument.getOwner() == &function.getBody().front();
 }
 
+/// The function `name` names in `design`: from `symbols` when it indexes
+/// `design` and holds `name`, otherwise from a scan of the design.
+sim::SimFuncOp lookupFunction(sim::SimDesignOp design,
+                              const SymbolTable *symbols, StringAttr name) {
+  if (!design)
+    return {};
+  if (symbols && symbols->getOp() == design.getOperation())
+    if (Operation *symbol = symbols->lookup(name))
+      return dyn_cast<sim::SimFuncOp>(symbol);
+  return design.lookupSymbol<sim::SimFuncOp>(name);
+}
+
 bool isComputeBodyFusionEligibleImpl(
     sim::SimFuncOp function,
     const analysis::HandleDataflowAnalysis &provenanceAnalysis,
     llvm::DenseMap<Operation *, bool> &cache,
     llvm::SmallPtrSetImpl<Operation *> &active, bool primitiveDriverOps,
-    bool bindsSourceRandom) {
+    bool bindsSourceRandom, const SymbolTable *symbols) {
   if (!function || function.isExternal() ||
       !llvm::all_of(function.getFunctionType().getInputs(), [&](Type type) {
         return isStaticDigitalType(type) ||
@@ -398,9 +410,8 @@ bool isComputeBodyFusionEligibleImpl(
     }
 
     if (auto call = dyn_cast<sim::SimCallOp>(operation)) {
-      sim::SimFuncOp callee = design ? design.lookupSymbol<sim::SimFuncOp>(
-                                           call.getCalleeAttr().getValue())
-                                     : sim::SimFuncOp{};
+      sim::SimFuncOp callee =
+          lookupFunction(design, symbols, call.getCalleeAttr().getAttr());
       bool localCall = llvm::all_of(call.getOperands(), [&](Value operand) {
         return isStaticDigitalType(operand.getType()) ||
                (bindsSourceRandom &&
@@ -413,7 +424,7 @@ bool isComputeBodyFusionEligibleImpl(
                  hasConcreteHandleValues(operation, provenance) &&
                  isComputeBodyFusionEligibleImpl(callee, provenanceAnalysis,
                                                  cache, active, false,
-                                                 bindsSourceRandom);
+                                                 bindsSourceRandom, symbols);
       return;
     }
 
@@ -523,11 +534,12 @@ bool isComputeBodyFusionEligibleImpl(
 CombinationalFusionAnalysis::CombinationalFusionAnalysis(
     sim::SimDesignOp design,
     const analysis::HandleDataflowAnalysis &provenanceAnalysis,
+    const SymbolTable *symbols,
     analysis::ActivationMemoryAnalysis::DependencyMode mode,
     ObservationContext observations, bool schedulingReadOnlyActivations,
     bool assumeArmed)
     : observationContext(observations), design(design),
-      provenance(&provenanceAnalysis), dependencyMode(mode),
+      provenance(&provenanceAnalysis), symbols(symbols), dependencyMode(mode),
       assumeArmed(assumeArmed) {
   auto graph = design.getComputeGraphAttr();
   // Full foreign mutation needs a range-scoped invalidation route for this
@@ -721,11 +733,18 @@ void CombinationalFusionAnalysis::prepareActivations() const {
   // With every design function in the handle cache, a worker reads the
   // callees it visits and solves only its own private activation clones.
   provenance->prepare(design);
+  // The design stays unchanged while the workers run, so a client without
+  // symbols of its own can index them for this preparation.
+  std::optional<SymbolTable> indexed;
+  const SymbolTable *callees = symbols;
+  if (!callees)
+    callees = &indexed.emplace(design);
   std::vector<std::unique_ptr<analysis::ActivationRegionAnalysis>> built(
       functions.size());
   analysis::parallelForChunked(
       design.getContext(), functions.size(), [&](size_t index) {
-        if (isComputeBodyFusionEligible(functions[index], *provenance))
+        if (isComputeBodyFusionEligible(functions[index], *provenance,
+                                        /*bindsSourceRandom=*/false, callees))
           built[index] = std::make_unique<analysis::ActivationRegionAnalysis>(
               analysis::prepareActivation(functions[index], preparation()),
               *provenance, dependencyMode);
@@ -771,7 +790,8 @@ std::optional<CombinationalFusionBody> CombinationalFusionAnalysis::analyzeImpl(
   if (unsupported || !function || function.isExternal() || !kind ||
       function.getHomeRegion() != sim::EventRegion::Active ||
       nonNativeOwners.contains(function.getSymNameAttr()) ||
-      !isComputeBodyFusionEligible(function, analysis))
+      !isComputeBodyFusionEligible(function, analysis,
+                                   /*bindsSourceRandom=*/false, symbols))
     return reject({Reason::UnsupportedOwner});
   if (interleaved) {
     auto &activation = activations[function];
@@ -1187,7 +1207,7 @@ llvm::DenseSet<StringAttr> schedule::collectRepeatableCombinationalActivations(
                             const analysis::ActivationMemoryAnalysis &)>
         recordComplete) {
   CombinationalFusionAnalysis combinational(
-      design, handles,
+      design, handles, /*symbols=*/nullptr,
       analysis::ActivationMemoryAnalysis::DependencyMode::ReachingValues,
       CombinationalFusionAnalysis::ObservationContext::RegionBoundary,
       native::has<native::ReadableEvalState>(
@@ -1619,20 +1639,21 @@ bool usesSourceRandom(Operation *op) {
 bool isComputeBodyFusionEligible(
     sim::SimFuncOp function,
     const analysis::HandleDataflowAnalysis &provenance,
-    bool bindsSourceRandom) {
+    bool bindsSourceRandom, const SymbolTable *symbols) {
   llvm::DenseMap<Operation *, bool> cache;
   llvm::SmallPtrSet<Operation *, 8> active;
   return isComputeBodyFusionEligibleImpl(function, provenance, cache, active,
-                                         false, bindsSourceRandom);
+                                         false, bindsSourceRandom, symbols);
 }
 
 bool isPrimitiveComputeBodyFusionEligible(
     sim::SimFuncOp function,
-    const analysis::HandleDataflowAnalysis &provenance) {
+    const analysis::HandleDataflowAnalysis &provenance,
+    const SymbolTable *symbols) {
   llvm::DenseMap<Operation *, bool> cache;
   llvm::SmallPtrSet<Operation *, 8> active;
   return isComputeBodyFusionEligibleImpl(function, provenance, cache, active,
-                                         true, false);
+                                         true, false, symbols);
 }
 
 SmallVector<uint32_t>
