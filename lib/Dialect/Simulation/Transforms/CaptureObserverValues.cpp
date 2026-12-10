@@ -17,6 +17,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "talos/Analysis/ParallelWalk.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/SimulationTypes.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
@@ -140,7 +141,7 @@ public:
       return;
     DenseSet<sim::SimFuncOp> pinned;
     std::optional<SymbolTable::UseRange> uses =
-        SymbolTable::getSymbolUses(&design.getBody());
+        analysis::getSymbolUsesConcurrently(&design.getBody());
     if (!uses)
       return;
     for (const SymbolTable::SymbolUse &use : *uses) {
