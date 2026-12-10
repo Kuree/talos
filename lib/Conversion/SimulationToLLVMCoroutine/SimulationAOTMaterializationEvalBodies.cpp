@@ -264,7 +264,7 @@ struct DynamicEvalNBAProofAnalysis {
       return clockIngress || aliasIngress;
     };
     for (const auto &[record, fanouts] : recordFanouts) {
-      auto &proof = periodicIngress[record];
+      auto &proof = periodicIngressProofs[record];
       bool sawIngress = false;
       proof.exclusivePeriodicIngress =
           llvm::all_of(fanouts, [&, &record = record](size_t fanoutIndex) {
@@ -339,7 +339,7 @@ struct DynamicEvalNBAProofAnalysis {
     }
   }
   llvm::StringMap<unsigned> executorRecords;
-  DenseMap<uint32_t, DynamicEvalNBAProof> periodicIngress;
+  DenseMap<uint32_t, DynamicEvalNBAProof> periodicIngressProofs;
   DenseMap<uint32_t, RootSites> rootSites;
   DenseMap<std::pair<Operation *, uint64_t>, unsigned> semanticSiteCalls;
 };
@@ -452,7 +452,7 @@ proveDynamicEvalNBA(schedule::NativeNBAStageOp stage,
 
   if (proof.periodicRecord) {
     const auto &ingress =
-        proofAnalysis.periodicIngress.lookup(*proof.periodicRecord);
+        proofAnalysis.periodicIngressProofs.lookup(*proof.periodicRecord);
     proof.exclusivePeriodicIngress = ingress.exclusivePeriodicIngress;
     proof.periodicIngressCount = ingress.periodicIngressCount;
     proof.nonPeriodicIngressCount = ingress.nonPeriodicIngressCount;

@@ -793,7 +793,6 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
       // resolved value. An unprojected edge may have stopped before its copy.
       if (conditionalViews)
         return;
-      constexpr auto stateUnknown = schedule::StatePlane::Unknown;
       constexpr auto handoffState = schedule::StatePlane::Value;
       for (const NativePeriodicAlias &alias : periodicAliases) {
         auto source = llvm::find_if(periodicClocks, [&](const auto &clock) {
@@ -1088,7 +1087,6 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
     Value hasIngress = llvmConstant(builder, location, builder.getI1Type(), 0);
     SmallVector<Value> directReady(allOwners.getNumWords(),
                                    llvmConstant(builder, location, i64, 0));
-    constexpr auto stateValue = schedule::StatePlane::Value;
     auto recordClockCoverage = [&](const NativePeriodicClock &clock,
                                    Value enabled) {
       if (clock.getCoveragePoints().empty())
