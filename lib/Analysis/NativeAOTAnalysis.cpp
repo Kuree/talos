@@ -1140,19 +1140,30 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
   }
 
   sim::SimFuncOp root;
-  module.walk([&](sim::SimFuncOp function) {
+  for (sim::SimFuncOp function : functions)
     if (function.getEntryKind() == sim::EntryKind::RootInitializer)
       root = function;
-  });
   if (!root)
     rejectPlan("missing root initializer");
+  // One concurrent walk gathers, in module walk order, every operation the
+  // whole-module scans below look for. Nothing here changes the IR.
+  SmallVector<Operation *> inventory =
+      collectInWalkOrder<Operation *>(module, [](Operation *operation) {
+        return isa<sim::SimSpawnOp, sim::SimClassMethodDeclOp,
+                   sim::SimClassVirtualCallOp, sim::SimClassVirtualTaskCallOp,
+                   sim::SimDPICallOp, sim::SimCallOp, sim::SimTaskCallOp,
+                   sim::SimClassDirectCallOp, sim::SimProcessCurrentOp,
+                   sim::SimStorageDeclOp, sim::SimPassSwitchDeclOp>(operation);
+      });
   DenseMap<StringRef, unsigned> rootSpawnCounts;
   DenseMap<StringRef, unsigned> totalSpawnCounts;
   if (root)
     root.walk(
         [&](sim::SimSpawnOp spawn) { ++rootSpawnCounts[spawn.getCallee()]; });
-  SmallVector<sim::SimSpawnOp> allSpawns =
-      collectInWalkOrder<sim::SimSpawnOp>(module);
+  SmallVector<sim::SimSpawnOp> allSpawns;
+  for (Operation *operation : inventory)
+    if (auto spawn = dyn_cast<sim::SimSpawnOp>(operation))
+      allSpawns.push_back(spawn);
   for (sim::SimSpawnOp spawn : allSpawns)
     ++totalSpawnCounts[spawn.getCallee()];
   SmallVector<sim::SimFuncOp> staticNestedActors;
@@ -1301,7 +1312,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
            isNonSuspendingTask(lookupFunction(call.getCallee()));
   };
 
-  for (sim::SimFuncOp function : collectInWalkOrder<sim::SimFuncOp>(module)) {
+  for (sim::SimFuncOp function : functions) {
     if ((function.getEntryKind() == sim::EntryKind::Task &&
          !isNonSuspendingTask(function)) ||
         (function.getEntryKind() == sim::EntryKind::Fork &&
@@ -1333,7 +1344,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
   // connect components) keeps its drivers runtime-owned in the plans that
   // may become eval plans.
   bool evalCandidate = mayBecomeEvalPlan(module);
-  bool hasPassSwitch = anyNested<Operation *>(module, [](Operation *operation) {
+  bool hasPassSwitch = llvm::any_of(inventory, [](Operation *operation) {
     return isa<sim::SimPassSwitchDeclOp>(operation);
   });
   auto resolvesNetInRuntime = [&](Operation *operation) {
@@ -1628,20 +1639,20 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
       return;
     callGraphBuilt = true;
     DenseMap<uint64_t, SmallVector<Operation *>> families;
-    module.walk([&](sim::SimClassMethodDeclOp method) {
-      if (!method.getSignatureId() || !method.getImplementation())
-        return;
+    for (Operation *operation : inventory) {
+      auto method = dyn_cast<sim::SimClassMethodDeclOp>(operation);
+      if (!method || !method.getSignatureId() || !method.getImplementation())
+        continue;
       if (sim::SimFuncOp function = lookupFunction(*method.getImplementation()))
         families[*method.getSignatureId()].push_back(function.getOperation());
-    });
+    }
     SmallVector<Operation *> exports;
-    module.walk([&](sim::SimFuncOp function) {
+    for (sim::SimFuncOp function : functions)
       if (dpi::has<dpi::Export>(function))
         exports.push_back(function.getOperation());
-    });
-    module.walk([&](Operation *call) {
+    for (Operation *call : inventory) {
       if (!call->getParentOfType<sim::SimFuncOp>())
-        return;
+        continue;
       auto add = [&](Operation *callee) { callersOf[callee].push_back(call); };
       if (auto virtualCall = dyn_cast<sim::SimClassVirtualCallOp>(call)) {
         llvm::for_each(families.lookup(virtualCall.getSignatureId()), add);
@@ -1658,7 +1669,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
                 callee ? lookupFunction(callee.getValue()) : sim::SimFuncOp{})
           add(function.getOperation());
       }
-    });
+    }
   };
   auto callerClosure = [&](ArrayRef<Operation *> seeds,
                            llvm::SmallDenseSet<Operation *> &closure,
@@ -1711,15 +1722,19 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
   // called function or task.
   if (processControlPresent || programExitPresent) {
     SmallVector<Operation *> controlSeeds, exitSeeds;
-    module.walk([&](Operation *operation) {
+    // `restricted` holds every process control and program exit in walk
+    // order.
+    for (Operation *operation : restricted) {
+      if (!isa<sim::SimProcessControlOp, sim::SimProgramExitOp>(operation))
+        continue;
       auto function = operation->getParentOfType<sim::SimFuncOp>();
       if (!function)
-        return;
+        continue;
       if (isa<sim::SimProcessControlOp>(operation))
         controlSeeds.push_back(function.getOperation());
-      else if (isa<sim::SimProgramExitOp>(operation))
+      else
         exitSeeds.push_back(function.getOperation());
-    });
+    }
     llvm::SmallDenseSet<Operation *> controllers, exiters;
     excludeCallers(controlSeeds, "process control is runtime-owned",
                    /*includeRoot=*/true, controllers);
@@ -1733,13 +1748,15 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
   // excluded too (kill above).
   if (processControlPresent) {
     SmallVector<Operation *> seeds;
-    module.walk([&](sim::SimProcessCurrentOp current) {
+    for (Operation *current : inventory) {
+      if (!isa<sim::SimProcessCurrentOp>(current))
+        continue;
       requireBytecodeFragment(current,
                               "process handle source is runtime-owned");
       excludeBytecodeActor(current);
       if (auto function = current->getParentOfType<sim::SimFuncOp>())
         seeds.push_back(function.getOperation());
-    });
+    }
     llvm::SmallDenseSet<Operation *> sources;
     excludeCallers(seeds, "process handle source is runtime-owned",
                    /*includeRoot=*/true, sources);
@@ -1750,15 +1767,15 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
   // every program-owned actor and what it spawns is runtime-owned.
   if (programExitPresent) {
     llvm::SmallDenseSet<Operation *> programProcesses;
-    module.walk([&](sim::SimFuncOp function) {
+    for (sim::SimFuncOp function : functions) {
       if (!schedule::get<schedule::Field::ProgramOwnerId>(function) ||
           function.getBody().empty())
-        return;
+        continue;
       programProcesses.insert(function.getOperation());
       requireBytecodeFragment(function.getBody().front().getTerminator(),
                               "program exit is runtime-owned");
       excludeBytecodeActor(function.getBody().front().getTerminator());
-    });
+    }
     excludeSpawnTargets(programProcesses, "program exit is runtime-owned");
   }
   // Net resolution also from a called function (NativeEvalSpecialization
@@ -1787,7 +1804,8 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
   bool hasPostActiveWork = llvm::any_of(nodes, [](Attribute node) {
     return isa<schedule::ComputeNBACommitAttr>(node);
   });
-  hasPostActiveWork |= anyNested<Operation *>(module, [](Operation *operation) {
+  // `restricted` holds every suspension.
+  hasPostActiveWork |= llvm::any_of(restricted, [](Operation *operation) {
     auto region =
         operation->getAttrOfType<sim::EventRegionAttr>("resume_region");
     return region && region.getValue() == sim::EventRegion::Inactive &&
@@ -1797,17 +1815,17 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
       mayBecomeEvalPlan(module)) {
     // Internal control state (simulation.internal_state) that no NBA writes.
     llvm::DenseSet<uint64_t> internalStorage;
-    module.walk([&](sim::SimStorageDeclOp storage) {
-      if (sim::has<sim::metadata::InternalState>(storage))
-        internalStorage.insert(storage.getId());
-    });
-    module.walk([&](sim::SimFuncOp function) {
+    for (Operation *operation : inventory)
+      if (auto storage = dyn_cast<sim::SimStorageDeclOp>(operation))
+        if (sim::has<sim::metadata::InternalState>(storage))
+          internalStorage.insert(storage.getId());
+    for (sim::SimFuncOp function : functions) {
       if (function.getEntryKind() != sim::EntryKind::Initial)
-        return;
+        continue;
       // Materialized clocked controls already execute their complete Active
       // activation inside the generated closure, before its NBA barrier.
       if (schedule::has<schedule::Field::ClockedControl>(function))
-        return;
+        continue;
       bool signalWait = false, readsState = false;
       // The live bit is the procedure's own internal state
       // (MaterializeClockedControl.cpp): no other process, VPI or dump
@@ -1858,15 +1876,15 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
             internReason("initial signal waiter requires Active ordering"));
         onlyConcurrentColdBoundaries = false;
       }
-    });
+    }
   }
   // IEEE 1800-2023 9.2.1: no eval body runs an initial procedure whose eval
   // activations could run after it finished (MaterializeComputeFusion.cpp).
   if (mayBecomeEvalPlan(module))
-    module.walk([&](sim::SimFuncOp function) {
+    for (sim::SimFuncOp function : functions) {
       if (!isUnguardedFinishingWaiter(function) ||
           bytecodeActors.contains(function.getOperation()))
-        return;
+        continue;
       constexpr StringLiteral reason =
           "initial procedure finishes after a signal wait without a live bit";
       result.runtimeOwnedFanoutActors.insert(function.getOperation());
@@ -1874,7 +1892,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
       result.reasons.emplace_back(reason);
       noteReason(actorReasons[function.getOperation()], internReason(reason));
       onlyConcurrentColdBoundaries = false;
-    });
+    }
   uint32_t slot = 0;
   if (!dynamicActors.contains(root.getOperation()) &&
       !bytecodeActors.contains(root.getOperation()))
