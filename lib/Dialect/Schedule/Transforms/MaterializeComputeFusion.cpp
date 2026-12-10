@@ -2087,8 +2087,12 @@ uint64_t localizeActivationStorage(
       use->set(local.getResult());
     // Use the lowering's reference-family proof as well as the memory proof.
     // A tagged-union view or clipped dynamic slice may require runtime-owned
-    // storage even when the value is activation-private.
-    if (!analysis::LocalStorageAnalysis::isLocal(local)) {
+    // storage even when the value is activation-private. The function has no
+    // suspension (checked above) and gains none here, so no family can live
+    // across one: the coroutine classification equals the invocation one
+    // without searching the function for suspensions again.
+    if (!analysis::LocalStorageAnalysis::isLocal(
+            local, analysis::LocalStorageAnalysis::Lifetime::Coroutine)) {
       for (auto [use, original] : uses)
         use->set(original);
       local.erase();
