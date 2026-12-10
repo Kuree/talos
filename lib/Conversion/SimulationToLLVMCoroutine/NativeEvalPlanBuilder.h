@@ -115,8 +115,8 @@ mlir::Value wholeNBAField(mlir::OpBuilder &builder, mlir::Location loc,
                           llvm::StringRef bank, llvm::StringRef field);
 
 /// Makes one module's native eval plan: build() calls the phases in order. The
-/// members are makeNativeEvalPlan's parameters (but the unused evalOwnership)
-/// and the state the phases share.
+/// members are makeNativeEvalPlan's parameters and the state the phases
+/// share.
 class NativeEvalPlanBuilder {
 public:
   NativeEvalPlanBuilder(

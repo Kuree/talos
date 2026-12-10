@@ -794,7 +794,6 @@ FailureOr<bool> makeNativeEvalPlan(
     ArrayRef<talos_rt_static_actor_root> actorRoots,
     ArrayRef<uint32_t> writableVPIUnscopedActors,
     ArrayRef<NativeDirectFragment> directFragments,
-    const NativeEvalOwnershipPlan &evalOwnership,
     schedule::ComputeGraphAttr computeGraph,
     ArrayRef<NativePeriodicClock> periodicClocks,
     ArrayRef<NativePeriodicAlias> periodicAliases, bool enableDirectState,

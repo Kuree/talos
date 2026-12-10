@@ -614,7 +614,6 @@ mlir::FailureOr<bool> makeNativeEvalPlan(
     mlir::ArrayRef<talos_rt_static_actor_root> actorRoots,
     mlir::ArrayRef<uint32_t> writableVPIUnscopedActors,
     mlir::ArrayRef<NativeDirectFragment> directFragments,
-    const NativeEvalOwnershipPlan &evalOwnership,
     schedule::ComputeGraphAttr computeGraph,
     mlir::ArrayRef<NativePeriodicClock> periodicClocks,
     mlir::ArrayRef<NativePeriodicAlias> periodicAliases, bool enableDirectState,

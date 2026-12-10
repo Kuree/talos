@@ -200,7 +200,6 @@ using detail::materializeVPIDelayCells;
 using detail::NativeDirectFragment;
 using detail::NativeEvalFanoutOwner;
 using detail::NativeEvalFanoutOwnerKind;
-using detail::NativeEvalOwnershipPlan;
 using detail::NativePeriodicAlias;
 using detail::NativePeriodicClock;
 using detail::NativePromotionRange;
@@ -2424,9 +2423,9 @@ LogicalResult NativePipelineAnalysis::materialize() {
         module, dataLayout, aotEligibility.getActorSlots().size(),
         executableNodes, *resolvedEval, *stateLayout, staticNBAPlan,
         staticFanoutPlan, staticActorRoots, writableVPIUnscopedActors,
-        *directFragments, evalOwnership, threeTierPlan.sourceGraph,
-        periodicClocks, periodicAliases, directStaticState, staticNBA,
-        staticControl, staticFanout, cleanSuperstep,
+        *directFragments, threeTierPlan.sourceGraph, periodicClocks,
+        periodicAliases, directStaticState, staticNBA, staticControl,
+        staticFanout, cleanSuperstep,
         aotEligibility.isFullyEligible() && !staticEvalIsland, staticEvalIsland,
         rootSlotZero, constantDPIQueryExports, vpi);
     if (failed(evalPlan))
