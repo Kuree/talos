@@ -1063,6 +1063,10 @@ private:
   // code may access the design.
   llvm::StringMap<uint64_t> rejections;
   bool unsupportedDesign = false;
+  /// Counts a rejected kernel candidate by reason.
+  void reject(StringRef reason);
+  /// Reports why the design is skipped, if the pass reports its decisions.
+  void bail(StringRef reason);
 
   // The design's symbols and handle provenance, the nodes of its compute graph,
   // and its root initializer.
@@ -1082,6 +1086,11 @@ private:
   DenseMap<uint32_t, uint32_t> scheduleOrder;
   // Time-slot phases of every activation and root change (4.5).
   std::optional<analysis::ActivationPhaseAnalysis> phases;
+  /// A function's only spawn, if it is in the root initializer's entry block
+  /// and its handle is unused; null otherwise.
+  sim::SimSpawnOp rootSpawn(sim::SimFuncOp function);
+  /// A function's block by index, or null.
+  static Block *blockAt(sim::SimFuncOp function, uint32_t index);
 
   // The phase analysis's phase sets.
   using Phases = analysis::ActivationPhaseAnalysis::Phases;
@@ -1100,6 +1109,9 @@ private:
   bool unknownRead = false;
   // Writes of an unresolved target may update any root.
   SmallVector<Writer> unknownWriters;
+  /// The roots an effect of a function's fragment accesses, if they are known.
+  std::optional<SmallVector<uint64_t>>
+  effectRoots(StringAttr function, schedule::ComputeEffectAttr effect);
 
   // The clock alias classes.
   ClockClasses classes;
@@ -1113,6 +1125,12 @@ private:
   std::unique_ptr<analysis::ClockInferenceAnalysis> clockCopies;
   DenseMap<uint64_t, uint64_t> clockRootAt;
   bool clockCopiesComputed = false;
+  /// Computes the clock copies between one-bit roots, on the first net clock
+  /// resolveNetClock() follows.
+  void computeClockCopies();
+  /// Follows a whole one-bit net clock to its origin root.
+  bool resolveNetClock(Value watched, const analysis::HandleFacts &facts,
+                       Member &member);
 
   // The level a clock root holds before its first update: x for 4-state
   // variables, 0 for 2-state variables (Table 6-7), and z for nets (6.6).
@@ -1122,6 +1140,10 @@ private:
   // The type of each storage and net root, by declaration id.
   DenseMap<uint64_t, Type> storageTypes;
   DenseMap<uint64_t, Type> netTypes;
+  /// The declared type of a storage or net root.
+  Type rootType(uint64_t root);
+  /// The InitialLevel of a root.
+  unsigned initialLevel(uint64_t root);
 
   // (class root, edge relative to the class | time-zero variant << 8).
   using GroupKey = std::pair<uint64_t, unsigned>;
@@ -1131,6 +1153,8 @@ private:
   llvm::MapVector<GroupKey, std::vector<Member>> groups;
   ResetLayout resetLayout;
   DenseSet<uint64_t> randomSources;
+  /// A group's edge relative to its clock class.
+  static sim::EdgeKind groupEdge(const GroupKey &key);
 
   // Transparent combinational processes: the roots each one waits on and
   // the roots it writes. Held-state observers: change-triggered combinational
@@ -1185,6 +1209,9 @@ private:
 
   // The model that decides a kernel's shape: the armed one if there is one.
   ObserverModel *primary = nullptr;
+  /// Builds an observer model of the design as it is or, with assumeArmed, of
+  /// the state once every armed block is armed.
+  void buildModel(ObserverModel &model, bool assumeArmed);
 
   // The end-of-simulation analysis.
   DataFlowSolver ending;
@@ -1197,6 +1224,9 @@ private:
 
   // Every root of each clock alias class.
   DenseMap<uint64_t, SmallVector<uint64_t>> classMembers;
+  /// A process that suspends only on positive constant delays runs at most
+  /// once per time slot (9.4.1): a delay always resumes in a later slot.
+  bool isPeriodic(StringAttr name);
 
   // Waits of every planned member, which a deferred kernel resumes after.
   DenseSet<Operation *> memberWaits;
@@ -1246,6 +1276,9 @@ private:
   enum class SlotChanges { Any, OnceLater, Once };
   DenseMap<uint64_t, SlotChanges> slotChanges;
   unsigned slotProofDepth = 0;
+  /// How often the roots of a clock class change in a time slot (the proof
+  /// above), memoized in slotChanges.
+  SlotChanges classSlotChanges(uint64_t classRoot);
 
   // A kernel to build, planned on the unmodified design.
   struct Plan {
@@ -1268,6 +1301,503 @@ private:
   bool changed = false;
 };
 
+void ClockedKernelFusion::reject(StringRef reason) { ++rejections[reason]; }
+
+void ClockedKernelFusion::bail(StringRef reason) {
+  if (report)
+    llvm::errs() << "talos clocked kernel: skipped design: " << reason << '\n';
+}
+
+sim::SimSpawnOp ClockedKernelFusion::rootSpawn(sim::SimFuncOp function) {
+  auto found = spawns.find(function.getSymNameAttr());
+  if (found == spawns.end() || found->second.size() != 1)
+    return {};
+  sim::SimSpawnOp spawn = found->second.front();
+  if (spawn->getBlock() != &rootInitializer.getBody().front() ||
+      !spawn.getResult().use_empty())
+    return {};
+  return spawn;
+}
+
+Block *ClockedKernelFusion::blockAt(sim::SimFuncOp function, uint32_t index) {
+  for (Block &block : function.getBody())
+    if (index-- == 0)
+      return &block;
+  return nullptr;
+}
+
+std::optional<SmallVector<uint64_t>>
+ClockedKernelFusion::effectRoots(StringAttr function,
+                                 schedule::ComputeEffectAttr effect) {
+  return phases->getEffectRoots(function, effect);
+}
+
+void ClockedKernelFusion::computeClockCopies() {
+  clockCopiesComputed = true;
+  if (!module)
+    return;
+  // A design the native layout rejects keeps storage clocks only; that
+  // rejection is reported by the backend that needs the layout.
+  FailureOr<analysis::NativeStateLayoutAnalysis> layout;
+  {
+    ScopedDiagnosticHandler quiet(design.getContext(),
+                                  [](Diagnostic &) { return success(); });
+    layout = analysis::NativeStateLayoutAnalysis::compute(module);
+  }
+  if (failed(layout))
+    return;
+  clockLayout = std::make_unique<analysis::NativeStateLayoutAnalysis>(*layout);
+  clockCopies = std::make_unique<analysis::ClockInferenceAnalysis>(
+      module, *clockLayout, ArrayRef<analysis::PeriodicClockSeed>{});
+  // One-bit roots by physical bit. Aliased descriptors share a bit; the
+  // smallest root identifies it deterministically.
+  DenseMap<uint64_t, unsigned> widths;
+  for (const auto &bound : clockLayout->bounds)
+    if (bound.width)
+      widths.try_emplace(bound.offset, bound.width);
+  auto index = [&](const DenseMap<uint64_t, uint64_t> &offsets,
+                   schedule::ComputeResourceKind resource) {
+    for (auto [descriptor, offset] : offsets) {
+      std::optional<uint64_t> root =
+          ActivationMemoryAnalysis::getRoot(resource, descriptor);
+      if (widths.lookup(offset) != 1 || !root)
+        continue;
+      auto [found, inserted] = clockRootAt.try_emplace(offset, *root);
+      if (!inserted)
+        found->second = std::min(found->second, *root);
+    }
+  };
+  index(clockLayout->storageOffsets, schedule::ComputeResourceKind::Storage);
+  index(clockLayout->netOffsets, schedule::ComputeResourceKind::Net);
+}
+
+bool ClockedKernelFusion::resolveNetClock(Value watched,
+                                          const analysis::HandleFacts &facts,
+                                          Member &member) {
+  auto found = facts.find(watched);
+  if (found == facts.end() ||
+      found->second.resource != schedule::ComputeResourceKind::Net ||
+      !found->second.descriptor || found->second.dynamic ||
+      found->second.low != 0 || found->second.width != 1 ||
+      found->second.rootWidth != 1)
+    return false;
+  if (!clockCopiesComputed)
+    computeClockCopies();
+  if (!clockCopies)
+    return false;
+  std::optional<analysis::ClockBit> bit = clockCopies->getBit(found->second);
+  std::optional<uint64_t> clock = ActivationMemoryAnalysis::getRoot(
+      schedule::ComputeResourceKind::Net, *found->second.descriptor);
+  if (!bit || !clock)
+    return false;
+  member.clock = *clock;
+  member.clockChain = {*clock};
+  member.inverted = false;
+  DenseSet<analysis::ClockBit> visited{*bit};
+  while (std::optional<analysis::ClockOrigin> source =
+             clockCopies->getCopySource(*bit)) {
+    auto root = clockRootAt.find(source->bit.second);
+    if (root == clockRootAt.end() || !visited.insert(source->bit).second)
+      return false;
+    bit = source->bit;
+    member.inverted ^= source->inverted;
+    member.clockChain.push_back(root->second);
+  }
+  member.origin = member.clockChain.back();
+  return true;
+}
+
+Type ClockedKernelFusion::rootType(uint64_t root) {
+  if (root >= ActivationMemoryAnalysis::netRootTag)
+    return netTypes.lookup(root & ~ActivationMemoryAnalysis::netRootTag);
+  return storageTypes.lookup(root);
+}
+
+unsigned ClockedKernelFusion::initialLevel(uint64_t root) {
+  if (root >= ActivationMemoryAnalysis::netRootTag)
+    return Unknown;
+  if (llvm::any_of(writers.lookup(root), [&](const Writer &writer) {
+        return writer.function == rootInitializer.getSymNameAttr();
+      }))
+    return Initialized;
+  Type type = storageTypes.lookup(root);
+  if (isa_and_nonnull<IntegerType>(type))
+    return Low;
+  if (isa_and_nonnull<sim::LogicType>(type))
+    return Unknown;
+  return Initialized;
+}
+
+sim::EdgeKind ClockedKernelFusion::groupEdge(const GroupKey &key) {
+  return static_cast<sim::EdgeKind>(key.second & 0xff);
+}
+
+void ClockedKernelFusion::buildModel(ObserverModel &model, bool assumeArmed) {
+  model.combinational = std::make_unique<CombinationalFusionAnalysis>(
+      design, *provenance,
+      ActivationMemoryAnalysis::DependencyMode::ReachingValues,
+      CombinationalFusionAnalysis::ObservationContext::RegionBoundary,
+      /*schedulingReadOnlyActivations=*/false, assumeArmed);
+  CombinationalFusionAnalysis &combinational = *model.combinational;
+  model.glitchInsensitive = &combinational.getGlitchInsensitiveStorage();
+  const DenseSet<uint64_t> &glitchInsensitive = *model.glitchInsensitive;
+  model.isTransparent = [this, &model](StringAttr name) {
+    auto [found, inserted] = model.transparentCache.try_emplace(name, false);
+    if (inserted)
+      if (auto function = symbols->lookup<sim::SimFuncOp>(name))
+        found->second = model.combinational
+                            ->analyze(function, *provenance,
+                                      /*interleaved=*/true, nullptr,
+                                      /*finalValuesOnly=*/true)
+                            .has_value();
+    return found->second;
+  };
+  model.hasEnded = [this, assumeArmed](StringAttr name) {
+    if (!assumeArmed)
+      return false;
+    auto function = symbols->lookup<sim::SimFuncOp>(name);
+    return function && schedule::has<schedule::Field::ArmingCopy>(function);
+  };
+  auto &isTransparent = model.isTransparent;
+  auto &combinationalProcesses = model.combinationalProcesses;
+  auto &exposureProcesses = model.exposureProcesses;
+  auto &heldCones = model.heldCones;
+  auto &heldObserversOf = model.heldObserversOf;
+  auto &heldBlocks = model.heldBlocks;
+  auto &fragmentsOf = model.fragmentsOf;
+  {
+    DenseMap<StringAttr, unsigned> index;
+    for (auto &[root, list] : watchers)
+      for (StringAttr watcher : list)
+        if (isTransparent(watcher)) {
+          auto [found, inserted] =
+              index.try_emplace(watcher, combinationalProcesses.size());
+          if (inserted)
+            combinationalProcesses.push_back(
+                {symbols->lookup<sim::SimFuncOp>(watcher), {}, {}});
+          combinationalProcesses[found->second].watched.push_back(root);
+        }
+    for (auto &[root, list] : writers)
+      for (const Writer &write : list)
+        if (auto found = index.find(write.function); found != index.end())
+          combinationalProcesses[found->second].written.push_back(root);
+    // A process can publish several independent outputs. Access to one must
+    // expose only the inputs that can affect that publication (LRM 4.3), not
+    // every root on its union wait. Include every intermediate publication;
+    // the separate glitch-insensitivity certificate decides what can be hidden.
+    for (ConeAnalysis::Process &process : combinationalProcesses) {
+      auto body = combinational.analyze(process.function, *provenance,
+                                        /*interleaved=*/true, nullptr,
+                                        /*finalValuesOnly=*/true);
+      if (!body || !body->structured)
+        continue;
+      const auto &memory = body->structured->getMemory();
+      if (!memory.hasValueDependencies())
+        continue;
+      process.precise = true;
+      DenseSet<std::pair<uint64_t, uint64_t>> seen;
+      for (const auto &[operation, publications] : memory.getPublications())
+        for (const auto &publication : publications)
+          for (const auto &input : publication.inputs) {
+            auto edge = std::pair{input.root, publication.output.root};
+            if (seen.insert(edge).second)
+              process.dependencies.push_back(edge);
+          }
+    }
+  }
+
+  // Held-state observers: change-triggered combinational activations that
+  // keep some output between activations, such as a `case` whose selector
+  // matches no item (12.5); see isHeldStateObserver for the kinds admitted.
+  // Seeing a direct store before the NBA region can change what such an
+  // observer holds, so a root they watch is not glitch-insensitive. The
+  // exception is a root whose observers are all quiescent for the kernel (see
+  // planRoots). An observer's cone is the set of written roots that reach its
+  // inputs through transparent processes and the held-state observers
+  // collected here; any other writer of a cone root is checked as a writer.
+  // The processes exposure follows: with held-state observers in play, an
+  // activation reading a held observer's output also sees its inputs early.
+  exposureProcesses = combinationalProcesses;
+  model.heldInsensitive = &combinational.getHeldStateInsensitiveStorage();
+  const DenseSet<uint64_t> &heldInsensitive = *model.heldInsensitive;
+  if (llvm::any_of(heldInsensitive, [&](uint64_t root) {
+        return !glitchInsensitive.contains(root);
+      })) {
+    for (Attribute attribute : nodes)
+      if (auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute))
+        fragmentsOf[fragment.getFunction().getAttr()].push_back(fragment);
+    // Observers of at least one root that only held-state observers see.
+    DenseMap<StringAttr, bool> heldCache;
+    // An armed `always @(list)` block (ArmEventCombinational.cpp) stays an
+    // opaque observer, as it was before it was armed. Its arming copy waits on
+    // the same list, so the roots it waits on stay observed anyway, and as a
+    // held-state observer it would also take the roots it reads without
+    // waiting on them (9.4.2) into its cone.
+    auto isHeld = [&](StringAttr name) {
+      auto [found, inserted] = heldCache.try_emplace(name, false);
+      if (inserted && !isTransparent(name))
+        if (auto function = symbols->lookup<sim::SimFuncOp>(name);
+            function &&
+            !schedule::has<schedule::Field::ArmedCombinational>(function))
+          found->second = combinational.isHeldStateObserver(function);
+      return found->second;
+    };
+    llvm::SetVector<StringAttr> held;
+    for (auto &[root, list] : watchers)
+      if (heldInsensitive.contains(root) && !glitchInsensitive.contains(root))
+        for (StringAttr watcher : list)
+          if (isHeld(watcher))
+            held.insert(watcher);
+    SmallVector<StringAttr> ordered(held.begin(), held.end());
+    llvm::sort(ordered, [](StringAttr a, StringAttr b) {
+      return a.getValue() < b.getValue();
+    });
+    // Every read and watch is an input: a read the observer does not wait on
+    // still decides what it holds. An unresolved one leaves its cone open.
+    DenseMap<StringAttr, SetVector<uint64_t>> inputs;
+    DenseSet<StringAttr> open;
+    for (Attribute attribute : nodes) {
+      auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute);
+      if (!fragment)
+        continue;
+      StringAttr name = fragment.getFunction().getAttr();
+      if (!held.contains(name))
+        continue;
+      heldBlocks[name].push_back(fragment.getBlock());
+      for (auto effect :
+           fragment.getEffects().getAsRange<schedule::ComputeEffectAttr>()) {
+        if (effect.getTarget() == schedule::ComputeTargetKind::Local ||
+            (effect.getEffect() != schedule::ComputeEffectKind::Read &&
+             effect.getEffect() != schedule::ComputeEffectKind::Watch))
+          continue;
+        if (std::optional<SmallVector<uint64_t>> roots =
+                effectRoots(name, effect))
+          inputs[name].insert(roots->begin(), roots->end());
+        else
+          open.insert(name);
+      }
+    }
+    DenseMap<StringAttr, SmallVector<uint64_t>> heldWrites;
+    for (auto &[root, list] : writers)
+      for (const Writer &write : list)
+        if (held.contains(write.function))
+          heldWrites[write.function].push_back(root);
+    // A change can make a transparent process run and publish again, even
+    // where no published value depends on it, and the held-state observer
+    // then evaluates again. Its cone therefore follows every watch to every
+    // write, as the glitch-insensitivity fixpoint does, not value
+    // dependencies alone.
+    std::vector<ConeAnalysis::Process> coneProcesses = combinationalProcesses;
+    for (ConeAnalysis::Process &process : coneProcesses) {
+      process.precise = false;
+      process.dependencies.clear();
+    }
+    for (StringAttr name : ordered)
+      coneProcesses.push_back({symbols->lookup<sim::SimFuncOp>(name),
+                               inputs[name].takeVector(),
+                               heldWrites.lookup(name)});
+    SmallVector<uint64_t> writtenRoots;
+    for (auto &[root, list] : writers)
+      writtenRoots.push_back(root);
+    llvm::sort(writtenRoots);
+    // An unresolved read may observe any root, so no root is then known to
+    // reach only bounded cones.
+    ArrayRef<ConeAnalysis::Process> heldProcesses =
+        open.empty()
+            ? ArrayRef(coneProcesses).drop_front(combinationalProcesses.size())
+            : ArrayRef<ConeAnalysis::Process>();
+    for (const ConeAnalysis::Process &process : heldProcesses) {
+      StringAttr name = sim::SimFuncOp(process.function).getSymNameAttr();
+      DataFlowSolver solver;
+      solver.load<ConeAnalysis>(design.getOperation(), coneProcesses,
+                                process.watched,
+                                ConeAnalysis::Direction::Sources);
+      if (process.watched.empty() || failed(solver.initializeAndRun(design))) {
+        heldCones.clear();
+        heldObserversOf.clear();
+        break;
+      }
+      HeldCone &cone = heldCones[name];
+      DenseSet<StringAttr> observers{name};
+      cone.observers.push_back(name);
+      for (uint64_t root : writtenRoots) {
+        if (!ConeAnalysis::contains(solver, design.getOperation(), root))
+          continue;
+        cone.roots.push_back(root);
+        heldObserversOf[root].push_back(name);
+        for (const Writer &write : writers.lookup(root))
+          if (held.contains(write.function) &&
+              observers.insert(write.function).second)
+            cone.observers.push_back(write.function);
+      }
+    }
+    if (!heldCones.empty())
+      llvm::append_range(exposureProcesses, heldProcesses);
+  }
+}
+
+bool ClockedKernelFusion::isPeriodic(StringAttr name) {
+  auto function = symbols->lookup<sim::SimFuncOp>(name);
+  if (!function || function.isExternal() || !rootSpawn(function) ||
+      symbolUseCounts.lookup(name) != 1)
+    return false;
+  bool periodic = true;
+  function.walk([&](Operation *operation) {
+    if (!isSuspension(operation))
+      return;
+    auto delay = dyn_cast<sim::SimSuspendDelayOp>(operation);
+    auto constant =
+        delay ? delay.getDelay().getDefiningOp<sim::SimTimeConstantOp>()
+              : sim::SimTimeConstantOp{};
+    periodic &= constant && constant.getValue() > 0;
+  });
+  return periodic;
+}
+
+ClockedKernelFusion::SlotChanges
+ClockedKernelFusion::classSlotChanges(uint64_t classRoot) {
+  if (auto found = slotChanges.find(classRoot); found != slotChanges.end())
+    return found->second;
+  // Memoize a conservative answer while following copy sources. Cycles and
+  // excessive capture depth cannot certify a new clock schedule.
+  slotChanges[classRoot] = SlotChanges::Any;
+  if (slotProofDepth == 128)
+    return SlotChanges::Any;
+  ++slotProofDepth;
+  llvm::scope_exit restoreDepth([&] { --slotProofDepth; });
+  bool quietAtZero = true;
+  // Returns why the class may change twice in a later slot, or an empty
+  // string.
+  auto decide = [&]() -> StringRef {
+    SmallVector<uint64_t> roots{classRoot};
+    if (auto found = classMembers.find(classRoot); found != classMembers.end())
+      llvm::append_range(roots, found->second);
+    llvm::append_range(roots, classClockRoots.lookup(classRoot));
+    static const DenseSet<uint64_t> noNetCopies;
+    auto netCopiesFound = classNetCopies.find(classRoot);
+    const DenseSet<uint64_t> &netCopies = netCopiesFound != classNetCopies.end()
+                                              ? netCopiesFound->second
+                                              : noNetCopies;
+    // A delayed NBA lands in a later slot whatever its writer's phases
+    // (4.9.4).
+    auto inLaterSlots = [&](const Writer &write) {
+      return write.deferred ||
+             phases->getPhases(write.function, write.block).later != 0;
+    };
+    auto atTimeZero = [&](const Writer &write) {
+      return write.deferred ||
+             phases->getPhases(write.function, write.block).zero != 0;
+    };
+    if (llvm::any_of(unknownWriters, inLaterSlots))
+      return "unknown writer";
+    quietAtZero = llvm::none_of(unknownWriters, atTimeZero);
+    DenseSet<uint64_t> sources;
+    StringAttr source;
+    for (uint64_t root : roots) {
+      if (phases->getCopies().count(root) || netCopies.contains(root))
+        continue;
+      sources.insert(root);
+      for (const Writer &write : writers.lookup(root)) {
+        if (write.function == rootInitializer.getSymNameAttr())
+          continue;
+        quietAtZero &= !atTimeZero(write);
+        if (!inLaterSlots(write))
+          continue;
+        if (write.kind == schedule::ComputeEffectKind::NBA)
+          return "nba writer";
+        if (!isPeriodic(write.function)) {
+          // A clock copied from a statically initialized source has an
+          // extra startup evaluation, so it is not a value-sequence alias.
+          // It still changes at most once per later slot when its source
+          // has that certificate, and the source is quiet during startup.
+          // Retain this copy and its original watched root.
+          auto copy = phases->getClockCopies().find(root);
+          if (copy == phases->getClockCopies().end() ||
+              copy->second.process != write.function ||
+              classSlotChanges(classes.find(copy->second.source)) !=
+                  SlotChanges::Once)
+            return "aperiodic writer";
+        }
+        if (source && source != write.function)
+          return "second writer";
+        source = write.function;
+      }
+    }
+    for (uint64_t root : netCopies)
+      quietAtZero &= root >= ActivationMemoryAnalysis::netRootTag
+                         ? isa_and_nonnull<sim::LogicType>(rootType(root))
+                         : initialLevel(root) == Unknown;
+    if (!source)
+      return {};
+    // Blocks of the writer that store a source: each holds one blocking
+    // store of a resolved source root and no other write.
+    auto function = symbols->lookup<sim::SimFuncOp>(source);
+    DenseSet<Block *> storing;
+    for (Block &block : function.getBody()) {
+      unsigned stores = 0;
+      for (Operation &operation : block) {
+        if (auto store = dyn_cast<sim::SimRefStoreOp>(&operation)) {
+          std::optional<uint64_t> root =
+              phases->getRoot(function, store.getReference());
+          if (!root)
+            return "unresolved store";
+          stores += sources.contains(*root);
+          continue;
+        }
+        if (isSuspension(&operation) || isMemoryEffectFree(&operation))
+          continue;
+        auto effects = dyn_cast<MemoryEffectOpInterface>(&operation);
+        if (!effects || effects.hasEffect<MemoryEffects::Write>() ||
+            effects.hasEffect<MemoryEffects::Allocate>() ||
+            effects.hasEffect<MemoryEffects::Free>())
+          return "writer effect";
+      }
+      if (stores > 1)
+        return "two stores";
+      if (stores)
+        storing.insert(&block);
+    }
+    // No activation reaches a second store: an activation continues only
+    // over plain terminators (a periodic writer makes no task calls).
+    using Transfer = analysis::ActivationPhaseAnalysis::BlockInfo::Transfer;
+    for (Block *start : storing) {
+      SmallVector<Block *> pending;
+      DenseSet<Block *> visited;
+      auto follow = [&](Block *block) {
+        const auto *info = phases->getBlockInfo(block);
+        if (!info)
+          return false;
+        if (info->transfer != Transfer::Plain)
+          return true;
+        llvm::append_range(pending, info->successors);
+        return true;
+      };
+      if (!follow(start))
+        return "unsummarized block";
+      while (!pending.empty()) {
+        Block *block = pending.pop_back_val();
+        if (storing.contains(block))
+          return "two stores";
+        if (visited.insert(block).second && !follow(block))
+          return "unsummarized block";
+      }
+    }
+    return {};
+  };
+  StringRef blocker = decide();
+  SlotChanges result = !blocker.empty() ? SlotChanges::Any
+                       : quietAtZero    ? SlotChanges::Once
+                                        : SlotChanges::OnceLater;
+  if (report)
+    llvm::errs() << "talos clocked kernel class " << classRoot << ": "
+                 << (result == SlotChanges::Once        ? "once per slot"
+                     : result == SlotChanges::OnceLater ? "once per later slot"
+                                                        : blocker)
+                 << '\n';
+  slotChanges[classRoot] = result;
+  return result;
+}
+
 void ClockedKernelFusion::run() {
   module = design->getParentOfType<ModuleOp>();
   report = module && native::has<native::DebugTiming>(module);
@@ -1281,7 +1811,6 @@ void ClockedKernelFusion::run() {
       llvm::errs() << "talos clocked kernel: skipped design: graph\n";
     return;
   }
-  auto reject = [&](StringRef reason) { ++rejections[reason]; };
 
   // Force, procedural continuous assignment and foreign code can update or
   // observe any root outside the scheduler regions modeled below. Foreign
@@ -1297,11 +1826,6 @@ void ClockedKernelFusion::run() {
     unsupportedDesign |= isa<sim::SimOverrideOp, sim::SimDynamicOverrideOp,
                              sim::SimReleaseOverrideOp>(operation);
   });
-  auto bail = [&](StringRef reason) {
-    if (report)
-      llvm::errs() << "talos clocked kernel: skipped design: " << reason
-                   << '\n';
-  };
   if (readable &&
       design
           .walk([](Operation *op) {
@@ -1331,16 +1855,6 @@ void ClockedKernelFusion::run() {
   design.walk([&](sim::SimSpawnOp spawn) {
     spawns[spawn.getCalleeAttr().getAttr()].push_back(spawn);
   });
-  auto rootSpawn = [&](sim::SimFuncOp function) -> sim::SimSpawnOp {
-    auto found = spawns.find(function.getSymNameAttr());
-    if (found == spawns.end() || found->second.size() != 1)
-      return {};
-    sim::SimSpawnOp spawn = found->second.front();
-    if (spawn->getBlock() != &rootInitializer.getBody().front() ||
-        !spawn.getResult().use_empty())
-      return {};
-    return spawn;
-  };
   if (auto uses = analysis::getSymbolUsesConcurrently(&design.getBody()))
     for (const SymbolTable::SymbolUse &use : *uses)
       ++symbolUseCounts[use.getSymbolRef().getRootReference()];
@@ -1348,12 +1862,6 @@ void ClockedKernelFusion::run() {
   for (Attribute attribute : nodes)
     if (auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute))
       fragments[fragment.getFunction().getAttr()].push_back(fragment);
-  auto blockAt = [](sim::SimFuncOp function, uint32_t index) -> Block * {
-    for (Block &block : function.getBody())
-      if (index-- == 0)
-        return &block;
-    return nullptr;
-  };
 
   {
     uint32_t next = 0;
@@ -1373,10 +1881,6 @@ void ClockedKernelFusion::run() {
   if (!phases->isValid())
     return bail("phase analysis");
 
-  auto effectRoots = [&](StringAttr function,
-                         schedule::ComputeEffectAttr effect) {
-    return phases->getEffectRoots(function, effect);
-  };
   for (Attribute attribute : nodes) {
     auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute);
     if (!fragment)
@@ -1423,110 +1927,14 @@ void ClockedKernelFusion::run() {
   for (auto &[destination, copy] : phases->getCopies())
     classes.join(copy.source, destination);
 
-  auto computeClockCopies = [&] {
-    clockCopiesComputed = true;
-    if (!module)
-      return;
-    // A design the native layout rejects keeps storage clocks only; that
-    // rejection is reported by the backend that needs the layout.
-    FailureOr<analysis::NativeStateLayoutAnalysis> layout;
-    {
-      ScopedDiagnosticHandler quiet(design.getContext(),
-                                    [](Diagnostic &) { return success(); });
-      layout = analysis::NativeStateLayoutAnalysis::compute(module);
-    }
-    if (failed(layout))
-      return;
-    clockLayout =
-        std::make_unique<analysis::NativeStateLayoutAnalysis>(*layout);
-    clockCopies = std::make_unique<analysis::ClockInferenceAnalysis>(
-        module, *clockLayout, ArrayRef<analysis::PeriodicClockSeed>{});
-    // One-bit roots by physical bit. Aliased descriptors share a bit; the
-    // smallest root identifies it deterministically.
-    DenseMap<uint64_t, unsigned> widths;
-    for (const auto &bound : clockLayout->bounds)
-      if (bound.width)
-        widths.try_emplace(bound.offset, bound.width);
-    auto index = [&](const DenseMap<uint64_t, uint64_t> &offsets,
-                     schedule::ComputeResourceKind resource) {
-      for (auto [descriptor, offset] : offsets) {
-        std::optional<uint64_t> root =
-            ActivationMemoryAnalysis::getRoot(resource, descriptor);
-        if (widths.lookup(offset) != 1 || !root)
-          continue;
-        auto [found, inserted] = clockRootAt.try_emplace(offset, *root);
-        if (!inserted)
-          found->second = std::min(found->second, *root);
-      }
-    };
-    index(clockLayout->storageOffsets, schedule::ComputeResourceKind::Storage);
-    index(clockLayout->netOffsets, schedule::ComputeResourceKind::Net);
-  };
-  // Follows a whole one-bit net clock to its origin root.
-  auto resolveNetClock = [&](Value watched, const analysis::HandleFacts &facts,
-                             Member &member) {
-    auto found = facts.find(watched);
-    if (found == facts.end() ||
-        found->second.resource != schedule::ComputeResourceKind::Net ||
-        !found->second.descriptor || found->second.dynamic ||
-        found->second.low != 0 || found->second.width != 1 ||
-        found->second.rootWidth != 1)
-      return false;
-    if (!clockCopiesComputed)
-      computeClockCopies();
-    if (!clockCopies)
-      return false;
-    std::optional<analysis::ClockBit> bit = clockCopies->getBit(found->second);
-    std::optional<uint64_t> clock = ActivationMemoryAnalysis::getRoot(
-        schedule::ComputeResourceKind::Net, *found->second.descriptor);
-    if (!bit || !clock)
-      return false;
-    member.clock = *clock;
-    member.clockChain = {*clock};
-    member.inverted = false;
-    DenseSet<analysis::ClockBit> visited{*bit};
-    while (std::optional<analysis::ClockOrigin> source =
-               clockCopies->getCopySource(*bit)) {
-      auto root = clockRootAt.find(source->bit.second);
-      if (root == clockRootAt.end() || !visited.insert(source->bit).second)
-        return false;
-      bit = source->bit;
-      member.inverted ^= source->inverted;
-      member.clockChain.push_back(root->second);
-    }
-    member.origin = member.clockChain.back();
-    return true;
-  };
   for (auto declaration :
        design.getBody().front().getOps<sim::SimStorageDeclOp>())
     storageTypes[declaration.getId()] = declaration.getType();
   for (auto declaration : design.getBody().front().getOps<sim::SimNetDeclOp>())
     netTypes[declaration.getId()] = declaration.getType();
-  auto rootType = [&](uint64_t root) -> Type {
-    if (root >= ActivationMemoryAnalysis::netRootTag)
-      return netTypes.lookup(root & ~ActivationMemoryAnalysis::netRootTag);
-    return storageTypes.lookup(root);
-  };
-  auto initialLevel = [&](uint64_t root) -> unsigned {
-    if (root >= ActivationMemoryAnalysis::netRootTag)
-      return Unknown;
-    if (llvm::any_of(writers.lookup(root), [&](const Writer &writer) {
-          return writer.function == rootInitializer.getSymNameAttr();
-        }))
-      return Initialized;
-    Type type = storageTypes.lookup(root);
-    if (isa_and_nonnull<IntegerType>(type))
-      return Low;
-    if (isa_and_nonnull<sim::LogicType>(type))
-      return Unknown;
-    return Initialized;
-  };
 
   // 2. Clocked members, grouped by clock class, edge, and time-zero
   // behavior.
-  auto groupEdge = [](const GroupKey &key) {
-    return static_cast<sim::EdgeKind>(key.second & 0xff);
-  };
   DenseMap<GroupKey, unsigned> readGroupSizes;
   // Multi-edge signatures get variants beyond the single-edge startup
   // variants (0..3); their low edge byte remains Change, so opposite-edge
@@ -1822,209 +2230,6 @@ void ClockedKernelFusion::run() {
         .push_back(std::move(member));
   }
 
-  auto buildModel = [&](ObserverModel &model, bool assumeArmed) {
-    model.combinational = std::make_unique<CombinationalFusionAnalysis>(
-        design, *provenance,
-        ActivationMemoryAnalysis::DependencyMode::ReachingValues,
-        CombinationalFusionAnalysis::ObservationContext::RegionBoundary,
-        /*schedulingReadOnlyActivations=*/false, assumeArmed);
-    CombinationalFusionAnalysis &combinational = *model.combinational;
-    model.glitchInsensitive = &combinational.getGlitchInsensitiveStorage();
-    const DenseSet<uint64_t> &glitchInsensitive = *model.glitchInsensitive;
-    model.isTransparent = [this, &model](StringAttr name) {
-      auto [found, inserted] = model.transparentCache.try_emplace(name, false);
-      if (inserted)
-        if (auto function = symbols->lookup<sim::SimFuncOp>(name))
-          found->second = model.combinational
-                              ->analyze(function, *provenance,
-                                        /*interleaved=*/true, nullptr,
-                                        /*finalValuesOnly=*/true)
-                              .has_value();
-      return found->second;
-    };
-    model.hasEnded = [this, assumeArmed](StringAttr name) {
-      if (!assumeArmed)
-        return false;
-      auto function = symbols->lookup<sim::SimFuncOp>(name);
-      return function && schedule::has<schedule::Field::ArmingCopy>(function);
-    };
-    auto &isTransparent = model.isTransparent;
-    auto &combinationalProcesses = model.combinationalProcesses;
-    auto &exposureProcesses = model.exposureProcesses;
-    auto &heldCones = model.heldCones;
-    auto &heldObserversOf = model.heldObserversOf;
-    auto &heldBlocks = model.heldBlocks;
-    auto &fragmentsOf = model.fragmentsOf;
-    {
-      DenseMap<StringAttr, unsigned> index;
-      for (auto &[root, list] : watchers)
-        for (StringAttr watcher : list)
-          if (isTransparent(watcher)) {
-            auto [found, inserted] =
-                index.try_emplace(watcher, combinationalProcesses.size());
-            if (inserted)
-              combinationalProcesses.push_back(
-                  {symbols->lookup<sim::SimFuncOp>(watcher), {}, {}});
-            combinationalProcesses[found->second].watched.push_back(root);
-          }
-      for (auto &[root, list] : writers)
-        for (const Writer &write : list)
-          if (auto found = index.find(write.function); found != index.end())
-            combinationalProcesses[found->second].written.push_back(root);
-      // A process can publish several independent outputs. Access to one must
-      // expose only the inputs that can affect that publication (LRM 4.3), not
-      // every root on its union wait. Include every intermediate publication;
-      // the separate glitch-insensitivity certificate decides what can be hidden.
-      for (ConeAnalysis::Process &process : combinationalProcesses) {
-        auto body = combinational.analyze(process.function, *provenance,
-                                          /*interleaved=*/true, nullptr,
-                                          /*finalValuesOnly=*/true);
-        if (!body || !body->structured)
-          continue;
-        const auto &memory = body->structured->getMemory();
-        if (!memory.hasValueDependencies())
-          continue;
-        process.precise = true;
-        DenseSet<std::pair<uint64_t, uint64_t>> seen;
-        for (const auto &[operation, publications] : memory.getPublications())
-          for (const auto &publication : publications)
-            for (const auto &input : publication.inputs) {
-              auto edge = std::pair{input.root, publication.output.root};
-              if (seen.insert(edge).second)
-                process.dependencies.push_back(edge);
-            }
-      }
-    }
-
-    // Held-state observers: change-triggered combinational activations that
-    // keep some output between activations, such as a `case` whose selector
-    // matches no item (12.5); see isHeldStateObserver for the kinds admitted.
-    // Seeing a direct store before the NBA region can change what such an
-    // observer holds, so a root they watch is not glitch-insensitive. The
-    // exception is a root whose observers are all quiescent for the kernel (see
-    // planRoots). An observer's cone is the set of written roots that reach its
-    // inputs through transparent processes and the held-state observers
-    // collected here; any other writer of a cone root is checked as a writer.
-    // The processes exposure follows: with held-state observers in play, an
-    // activation reading a held observer's output also sees its inputs early.
-    exposureProcesses = combinationalProcesses;
-    model.heldInsensitive = &combinational.getHeldStateInsensitiveStorage();
-    const DenseSet<uint64_t> &heldInsensitive = *model.heldInsensitive;
-    if (llvm::any_of(heldInsensitive, [&](uint64_t root) {
-          return !glitchInsensitive.contains(root);
-        })) {
-      for (Attribute attribute : nodes)
-        if (auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute))
-          fragmentsOf[fragment.getFunction().getAttr()].push_back(fragment);
-      // Observers of at least one root that only held-state observers see.
-      DenseMap<StringAttr, bool> heldCache;
-      // An armed `always @(list)` block (ArmEventCombinational.cpp) stays an
-      // opaque observer, as it was before it was armed. Its arming copy waits on
-      // the same list, so the roots it waits on stay observed anyway, and as a
-      // held-state observer it would also take the roots it reads without
-      // waiting on them (9.4.2) into its cone.
-      auto isHeld = [&](StringAttr name) {
-        auto [found, inserted] = heldCache.try_emplace(name, false);
-        if (inserted && !isTransparent(name))
-          if (auto function = symbols->lookup<sim::SimFuncOp>(name);
-              function &&
-              !schedule::has<schedule::Field::ArmedCombinational>(function))
-            found->second = combinational.isHeldStateObserver(function);
-        return found->second;
-      };
-      llvm::SetVector<StringAttr> held;
-      for (auto &[root, list] : watchers)
-        if (heldInsensitive.contains(root) && !glitchInsensitive.contains(root))
-          for (StringAttr watcher : list)
-            if (isHeld(watcher))
-              held.insert(watcher);
-      SmallVector<StringAttr> ordered(held.begin(), held.end());
-      llvm::sort(ordered, [](StringAttr a, StringAttr b) {
-        return a.getValue() < b.getValue();
-      });
-      // Every read and watch is an input: a read the observer does not wait on
-      // still decides what it holds. An unresolved one leaves its cone open.
-      DenseMap<StringAttr, SetVector<uint64_t>> inputs;
-      DenseSet<StringAttr> open;
-      for (Attribute attribute : nodes) {
-        auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute);
-        if (!fragment)
-          continue;
-        StringAttr name = fragment.getFunction().getAttr();
-        if (!held.contains(name))
-          continue;
-        heldBlocks[name].push_back(fragment.getBlock());
-        for (auto effect :
-             fragment.getEffects().getAsRange<schedule::ComputeEffectAttr>()) {
-          if (effect.getTarget() == schedule::ComputeTargetKind::Local ||
-              (effect.getEffect() != schedule::ComputeEffectKind::Read &&
-               effect.getEffect() != schedule::ComputeEffectKind::Watch))
-            continue;
-          if (std::optional<SmallVector<uint64_t>> roots =
-                  effectRoots(name, effect))
-            inputs[name].insert(roots->begin(), roots->end());
-          else
-            open.insert(name);
-        }
-      }
-      DenseMap<StringAttr, SmallVector<uint64_t>> heldWrites;
-      for (auto &[root, list] : writers)
-        for (const Writer &write : list)
-          if (held.contains(write.function))
-            heldWrites[write.function].push_back(root);
-      // A change can make a transparent process run and publish again, even
-      // where no published value depends on it, and the held-state observer
-      // then evaluates again. Its cone therefore follows every watch to every
-      // write, as the glitch-insensitivity fixpoint does, not value
-      // dependencies alone.
-      std::vector<ConeAnalysis::Process> coneProcesses = combinationalProcesses;
-      for (ConeAnalysis::Process &process : coneProcesses) {
-        process.precise = false;
-        process.dependencies.clear();
-      }
-      for (StringAttr name : ordered)
-        coneProcesses.push_back({symbols->lookup<sim::SimFuncOp>(name),
-                                 inputs[name].takeVector(),
-                                 heldWrites.lookup(name)});
-      SmallVector<uint64_t> writtenRoots;
-      for (auto &[root, list] : writers)
-        writtenRoots.push_back(root);
-      llvm::sort(writtenRoots);
-      // An unresolved read may observe any root, so no root is then known to
-      // reach only bounded cones.
-      ArrayRef<ConeAnalysis::Process> heldProcesses =
-          open.empty()
-              ? ArrayRef(coneProcesses).drop_front(combinationalProcesses.size())
-              : ArrayRef<ConeAnalysis::Process>();
-      for (const ConeAnalysis::Process &process : heldProcesses) {
-        StringAttr name = sim::SimFuncOp(process.function).getSymNameAttr();
-        DataFlowSolver solver;
-        solver.load<ConeAnalysis>(design.getOperation(), coneProcesses,
-                                  process.watched,
-                                  ConeAnalysis::Direction::Sources);
-        if (process.watched.empty() || failed(solver.initializeAndRun(design))) {
-          heldCones.clear();
-          heldObserversOf.clear();
-          break;
-        }
-        HeldCone &cone = heldCones[name];
-        DenseSet<StringAttr> observers{name};
-        cone.observers.push_back(name);
-        for (uint64_t root : writtenRoots) {
-          if (!ConeAnalysis::contains(solver, design.getOperation(), root))
-            continue;
-          cone.roots.push_back(root);
-          heldObserversOf[root].push_back(name);
-          for (const Writer &write : writers.lookup(root))
-            if (held.contains(write.function) &&
-                observers.insert(write.function).second)
-              cone.observers.push_back(write.function);
-        }
-      }
-      if (!heldCones.empty())
-        llvm::append_range(exposureProcesses, heldProcesses);
-    }
-  };
   buildModel(real, /*assumeArmed=*/false);
   armingCounter = schedule::get<schedule::Field::ArmingCounter>(design);
   if (armingCounter && armingCounter.size() == 2) {
@@ -2086,25 +2291,6 @@ void ClockedKernelFusion::run() {
     classMembers[classes.find(copy.source)].push_back(copy.source);
   }
 
-  // A process that suspends only on positive constant delays runs at most
-  // once per time slot (9.4.1): a delay always resumes in a later slot.
-  auto isPeriodic = [&](StringAttr name) {
-    auto function = symbols->lookup<sim::SimFuncOp>(name);
-    if (!function || function.isExternal() || !rootSpawn(function) ||
-        symbolUseCounts.lookup(name) != 1)
-      return false;
-    bool periodic = true;
-    function.walk([&](Operation *operation) {
-      if (!isSuspension(operation))
-        return;
-      auto delay = dyn_cast<sim::SimSuspendDelayOp>(operation);
-      auto constant =
-          delay ? delay.getDelay().getDefiningOp<sim::SimTimeConstantOp>()
-                : sim::SimTimeConstantOp{};
-      periodic &= constant && constant.getValue() > 0;
-    });
-    return periodic;
-  };
 
   for (auto &[key, members] : groups)
     for (Member &member : members)
@@ -2148,151 +2334,6 @@ void ClockedKernelFusion::run() {
     }
   }
 
-  std::function<SlotChanges(uint64_t)> classSlotChanges =
-      [&](uint64_t classRoot) -> SlotChanges {
-    if (auto found = slotChanges.find(classRoot); found != slotChanges.end())
-      return found->second;
-    // Memoize a conservative answer while following copy sources. Cycles and
-    // excessive capture depth cannot certify a new clock schedule.
-    slotChanges[classRoot] = SlotChanges::Any;
-    if (slotProofDepth == 128)
-      return SlotChanges::Any;
-    ++slotProofDepth;
-    llvm::scope_exit restoreDepth([&] { --slotProofDepth; });
-    bool quietAtZero = true;
-    // Returns why the class may change twice in a later slot, or an empty
-    // string.
-    auto decide = [&]() -> StringRef {
-      SmallVector<uint64_t> roots{classRoot};
-      if (auto found = classMembers.find(classRoot);
-          found != classMembers.end())
-        llvm::append_range(roots, found->second);
-      llvm::append_range(roots, classClockRoots.lookup(classRoot));
-      static const DenseSet<uint64_t> noNetCopies;
-      auto netCopiesFound = classNetCopies.find(classRoot);
-      const DenseSet<uint64_t> &netCopies =
-          netCopiesFound != classNetCopies.end() ? netCopiesFound->second
-                                                 : noNetCopies;
-      // A delayed NBA lands in a later slot whatever its writer's phases
-      // (4.9.4).
-      auto inLaterSlots = [&](const Writer &write) {
-        return write.deferred ||
-               phases->getPhases(write.function, write.block).later != 0;
-      };
-      auto atTimeZero = [&](const Writer &write) {
-        return write.deferred ||
-               phases->getPhases(write.function, write.block).zero != 0;
-      };
-      if (llvm::any_of(unknownWriters, inLaterSlots))
-        return "unknown writer";
-      quietAtZero = llvm::none_of(unknownWriters, atTimeZero);
-      DenseSet<uint64_t> sources;
-      StringAttr source;
-      for (uint64_t root : roots) {
-        if (phases->getCopies().count(root) || netCopies.contains(root))
-          continue;
-        sources.insert(root);
-        for (const Writer &write : writers.lookup(root)) {
-          if (write.function == rootInitializer.getSymNameAttr())
-            continue;
-          quietAtZero &= !atTimeZero(write);
-          if (!inLaterSlots(write))
-            continue;
-          if (write.kind == schedule::ComputeEffectKind::NBA)
-            return "nba writer";
-          if (!isPeriodic(write.function)) {
-            // A clock copied from a statically initialized source has an
-            // extra startup evaluation, so it is not a value-sequence alias.
-            // It still changes at most once per later slot when its source
-            // has that certificate, and the source is quiet during startup.
-            // Retain this copy and its original watched root.
-            auto copy = phases->getClockCopies().find(root);
-            if (copy == phases->getClockCopies().end() ||
-                copy->second.process != write.function ||
-                classSlotChanges(classes.find(copy->second.source)) !=
-                    SlotChanges::Once)
-              return "aperiodic writer";
-          }
-          if (source && source != write.function)
-            return "second writer";
-          source = write.function;
-        }
-      }
-      for (uint64_t root : netCopies)
-        quietAtZero &= root >= ActivationMemoryAnalysis::netRootTag
-                           ? isa_and_nonnull<sim::LogicType>(rootType(root))
-                           : initialLevel(root) == Unknown;
-      if (!source)
-        return {};
-      // Blocks of the writer that store a source: each holds one blocking
-      // store of a resolved source root and no other write.
-      auto function = symbols->lookup<sim::SimFuncOp>(source);
-      DenseSet<Block *> storing;
-      for (Block &block : function.getBody()) {
-        unsigned stores = 0;
-        for (Operation &operation : block) {
-          if (auto store = dyn_cast<sim::SimRefStoreOp>(&operation)) {
-            std::optional<uint64_t> root =
-                phases->getRoot(function, store.getReference());
-            if (!root)
-              return "unresolved store";
-            stores += sources.contains(*root);
-            continue;
-          }
-          if (isSuspension(&operation) || isMemoryEffectFree(&operation))
-            continue;
-          auto effects = dyn_cast<MemoryEffectOpInterface>(&operation);
-          if (!effects || effects.hasEffect<MemoryEffects::Write>() ||
-              effects.hasEffect<MemoryEffects::Allocate>() ||
-              effects.hasEffect<MemoryEffects::Free>())
-            return "writer effect";
-        }
-        if (stores > 1)
-          return "two stores";
-        if (stores)
-          storing.insert(&block);
-      }
-      // No activation reaches a second store: an activation continues only
-      // over plain terminators (a periodic writer makes no task calls).
-      using Transfer = analysis::ActivationPhaseAnalysis::BlockInfo::Transfer;
-      for (Block *start : storing) {
-        SmallVector<Block *> pending;
-        DenseSet<Block *> visited;
-        auto follow = [&](Block *block) {
-          const auto *info = phases->getBlockInfo(block);
-          if (!info)
-            return false;
-          if (info->transfer != Transfer::Plain)
-            return true;
-          llvm::append_range(pending, info->successors);
-          return true;
-        };
-        if (!follow(start))
-          return "unsummarized block";
-        while (!pending.empty()) {
-          Block *block = pending.pop_back_val();
-          if (storing.contains(block))
-            return "two stores";
-          if (visited.insert(block).second && !follow(block))
-            return "unsummarized block";
-        }
-      }
-      return {};
-    };
-    StringRef blocker = decide();
-    SlotChanges result = !blocker.empty() ? SlotChanges::Any
-                         : quietAtZero    ? SlotChanges::Once
-                                          : SlotChanges::OnceLater;
-    if (report)
-      llvm::errs() << "talos clocked kernel class " << classRoot << ": "
-                   << (result == SlotChanges::Once ? "once per slot"
-                       : result == SlotChanges::OnceLater
-                           ? "once per later slot"
-                           : blocker)
-                   << '\n';
-    slotChanges[classRoot] = result;
-    return result;
-  };
 
   // 3. Plan every kernel on the unmodified design: the analyses above
   // describe the original processes and graph, which materialization erases.
