@@ -419,36 +419,6 @@ public:
           value.getEndColumn(), value.getMacroName());
     return {};
   }
-
-  FailureOr<Attribute> convertAttribute(Attribute attr) const {
-    Attribute converted =
-        attr.replace([this](Type type) { return convertType(type); });
-    if (!converted)
-      return failure();
-    return converted;
-  }
-
-  /// Dialect conversion checks value types, but semantic types also occur in
-  /// TypeAttrs nested in dictionaries and arrays. Keep an operation legal only
-  /// when both locations are free of source-dialect types.
-  bool isRecursivelyLegal(Operation *op) const {
-    if (!isLegal(op))
-      return false;
-    for (Region &region : op->getRegions()) {
-      if (!isLegal(&region))
-        return false;
-    }
-    for (NamedAttribute named : analysis::collectAttributes(op)) {
-      bool legal = true;
-      named.getValue().walk([&](Type type) {
-        if (!isLegal(type))
-          legal = false;
-      });
-      if (!legal)
-        return false;
-    }
-    return true;
-  }
 };
 
 template <typename Op>
@@ -460,48 +430,189 @@ inline constexpr bool isInvalidSemanticOp =
     std::is_same_v<Op, slangir::InvalidPatternOp> ||
     std::is_same_v<Op, slangir::ErrorTypeOp>;
 
-template <typename SourceOp, typename TargetOp>
-class ConcreteASTNodeConversion : public OpConversionPattern<SourceOp> {
+/// Converts the Slang AST mirror to Talos semantic IR in one pre-order walk.
+///
+/// Every Slang AST operation has a Talos twin with the same attributes and
+/// regions and with no operands or results, so converting one renames it and
+/// converts the semantic types inside its attributes. This keeps what a full
+/// dialect conversion of these operations would do: the same pre-order, the
+/// same legality rule (no Slang type may remain in an operand, result, block
+/// argument or attribute of any operation) and the same diagnostic for the
+/// first operation that breaks it. It skips the conversion driver's
+/// per-operation legalization and fold attempts, and because attributes are
+/// uniqued, it converts and checks each distinct attribute once.
+class SlangToTalosConversion {
 public:
-  using OpConversionPattern<SourceOp>::OpConversionPattern;
+  explicit SlangToTalosConversion(MLIRContext &context) : context(context) {
+    replacer.addReplacement(
+        [this](Type type) { return converter.convertType(type); });
+    registerConversions();
+  }
 
-  LogicalResult
-  matchAndRewrite(SourceOp op, typename SourceOp::Adaptor,
-                  ConversionPatternRewriter &rewriter) const override {
-    if constexpr (isInvalidSemanticOp<SourceOp>)
-      return rewriter.notifyMatchFailure(
-          op, "invalid semantic sentinels have no Talos representation");
+  LogicalResult run(ModuleOp module) {
+    // Module metadata can contain semantic types, including the frozen enum
+    // domains needed after the Slang AST has been released.
+    for (NamedAttribute attribute : module->getAttrs()) {
+      Attribute converted = convertAttribute(attribute.getValue());
+      if (!converted)
+        return module.emitError("module attribute type conversion failed");
+      module->setAttr(attribute.getName(), converted);
+    }
+    return convert(module);
+  }
 
-    if constexpr (std::is_same_v<SourceOp, slangir::GenerateBlockSymbolOp> ||
-                  std::is_same_v<SourceOp, slangir::InstanceSymbolOp>) {
-      if (auto inactive =
-              op->template getAttrOfType<BoolAttr>("is_uninstantiated");
+private:
+  /// Source operations whose conversion drops or erases something.
+  enum class SourceKind { Plain, GenerateBlock, Instance, CheckerInstance };
+  using Creator = Operation *(*)(OpBuilder &, Location,
+                                 ArrayRef<NamedAttribute>);
+  struct Conversion {
+    Creator create;
+    SourceKind kind;
+  };
+
+  template <typename TargetOp>
+  static Operation *createTarget(OpBuilder &builder, Location location,
+                                 ArrayRef<NamedAttribute> attributes) {
+    return TargetOp::create(builder, location, TypeRange{}, ValueRange{},
+                            attributes)
+        .getOperation();
+  }
+
+  template <typename SourceOp, typename TargetOp>
+  void add() {
+    // Invalid semantic sentinels have no Talos representation, so they stay
+    // without a conversion and fail to legalize.
+    if constexpr (!isInvalidSemanticOp<SourceOp>) {
+      SourceKind kind = SourceKind::Plain;
+      if constexpr (std::is_same_v<SourceOp, slangir::GenerateBlockSymbolOp>)
+        kind = SourceKind::GenerateBlock;
+      else if constexpr (std::is_same_v<SourceOp, slangir::InstanceSymbolOp>)
+        kind = SourceKind::Instance;
+      else if constexpr (std::is_same_v<SourceOp,
+                                        slangir::CheckerInstanceSymbolOp>)
+        kind = SourceKind::CheckerInstance;
+      conversions.try_emplace(
+          OperationName(SourceOp::getOperationName(), &context),
+          Conversion{&createTarget<TargetOp>, kind});
+    }
+  }
+
+  void registerConversions() {
+    add<slangir::PortConnectionOp, ir::SVPortConnectionOp>();
+    add<slangir::CoverageOptionOp, ir::SVCoverageOptionOp>();
+    add<slangir::SourceClassDefinitionSymbolOp,
+        ir::SVSourceClassDefinitionSymbolOp>();
+    add<slangir::SourceClassPropertySymbolOp,
+        ir::SVSourceClassPropertySymbolOp>();
+    add<slangir::SourceClassTypeAliasSymbolOp,
+        ir::SVSourceClassTypeAliasSymbolOp>();
+    add<slangir::SourceDeclaredTypeOp, ir::SVSourceDeclaredTypeOp>();
+    add<slangir::SourceDeclaredTypeReferenceOp,
+        ir::SVSourceDeclaredTypeReferenceOp>();
+    add<slangir::SourceUnavailableTypeOp, ir::SVSourceUnavailableTypeOp>();
+    add<slangir::SourceClassExtendsOp, ir::SVSourceClassExtendsOp>();
+    add<slangir::SourceParameterActualOp, ir::SVSourceParameterActualOp>();
+    add<slangir::SourceClassParameterActualOp,
+        ir::SVSourceClassParameterActualOp>();
+    add<slangir::SourceClassConstraintSymbolOp,
+        ir::SVSourceClassConstraintSymbolOp>();
+    add<slangir::SourceClassMethodSymbolOp, ir::SVSourceClassMethodSymbolOp>();
+    add<slangir::SourceValueParameterSymbolOp,
+        ir::SVSourceValueParameterSymbolOp>();
+    add<slangir::SourceValueDefaultOp, ir::SVSourceValueDefaultOp>();
+    add<slangir::SourceParameterReferenceOp,
+        ir::SVSourceParameterReferenceOp>();
+    add<slangir::SourceUnaryExpressionOp, ir::SVSourceUnaryExpressionOp>();
+    add<slangir::SourceBinaryExpressionOp, ir::SVSourceBinaryExpressionOp>();
+    add<slangir::SourceConditionalExpressionOp,
+        ir::SVSourceConditionalExpressionOp>();
+    add<slangir::SourceTypeParameterSymbolOp,
+        ir::SVSourceTypeParameterSymbolOp>();
+    add<slangir::SourceTypeDefaultOp, ir::SVSourceTypeDefaultOp>();
+    add<slangir::SourceTypeReferenceDefaultOp,
+        ir::SVSourceTypeReferenceDefaultOp>();
+    add<slangir::SourceUnsupportedDefaultOp,
+        ir::SVSourceUnsupportedDefaultOp>();
+    add<slangir::LetTemplateOp, ir::SVLetTemplateOp>();
+    add<slangir::AssertionBodyOp, ir::SVAssertionBodyOp>();
+    add<slangir::LetFormalReferenceOp, ir::SVLetFormalReferenceOp>();
+    add<slangir::SourceConcatenationOp, ir::SVSourceConcatenationOp>();
+#define SLANG_AST_NODE(Category, Kind, CppType)                                \
+  add<slangir::CppType##Op, ir::SV##CppType##Op>();
+#include "talos/Dialect/Slang/SlangASTNodes.def"
+#undef SLANG_AST_NODE
+  }
+
+  /// Converts `op`, then the operations nested in it.
+  LogicalResult convert(Operation *op) {
+    // Matched by namespace, as dialect conversion matches an illegal dialect,
+    // so an unregistered Slang operation fails to legalize too.
+    if (op->getName().getDialectNamespace() ==
+        slangir::SlangDialect::getDialectNamespace()) {
+      FailureOr<Operation *> target = replace(op);
+      if (failed(target))
+        return op->emitError()
+               << "failed to legalize operation '" << op->getName() << "'";
+      // An erased operation took its body with it.
+      if (!*target)
+        return success();
+      op = *target;
+    } else if (!isLegal(op)) {
+      return op->emitError()
+             << "failed to legalize operation '" << op->getName() << "'";
+    }
+    for (Region &region : op->getRegions())
+      for (Block &block : region)
+        for (Operation &nested : llvm::make_early_inc_range(block))
+          if (failed(convert(&nested)))
+            return failure();
+    return success();
+  }
+
+  /// Replaces the Slang operation `op` with its Talos twin, or erases it; the
+  /// result is the replacement, null when erased, and failure when `op` has no
+  /// Talos form. Fails before changing anything.
+  FailureOr<Operation *> replace(Operation *op) {
+    auto found = conversions.find(op->getName());
+    if (found == conversions.end())
+      return failure();
+    const Conversion &conversion = found->second;
+    if (conversion.kind == SourceKind::GenerateBlock ||
+        conversion.kind == SourceKind::Instance) {
+      if (auto inactive = op->getAttrOfType<BoolAttr>("is_uninstantiated");
           inactive && inactive.getValue()) {
         // Slang retains inactive generate arms and invalid instances for
         // semantic checking. Neither is part of the elaborated design. In
         // particular, IEEE 1800-2017 6.20 forbids implicitly instantiating a
         // design element whose parameter has no default, so its synthetic
         // instance can contain intentionally unset values and error types.
-        rewriter.eraseOp(op);
-        return success();
+        op->erase();
+        return static_cast<Operation *>(nullptr);
       }
     }
+    // The regions move as they are, so their block arguments must already be
+    // free of Slang types.
+    for (Region &region : op->getRegions())
+      if (!converter.isLegal(&region))
+        return failure();
 
-    const auto &converter =
-        *static_cast<const SlangTypeConverter *>(this->getTypeConverter());
-    NamedAttrList attrs;
-    for (NamedAttribute attr : op->getAttrs()) {
-      if constexpr (std::is_same_v<SourceOp, slangir::GenerateBlockSymbolOp>)
-        if (attr.getName() == "is_uninstantiated")
-          continue;
-      if constexpr (std::is_same_v<SourceOp, slangir::InstanceSymbolOp> ||
-                    std::is_same_v<SourceOp,
-                                   slangir::CheckerInstanceSymbolOp>) {
+    // Only inherent attributes are dropped below: every discardable attribute
+    // carries over. (A generate block's is_uninstantiated is discardable.)
+    DictionaryAttr discardable = op->getRawDictionaryAttrs();
+    SmallVector<NamedAttribute, 8> attributes;
+    for (NamedAttribute attribute : analysis::collectAttributes(op)) {
+      StringRef name = attribute.getName().getValue();
+      bool inherent = !discardable.get(attribute.getName());
+      if (inherent && conversion.kind == SourceKind::GenerateBlock &&
+          name == "is_uninstantiated")
+        continue;
+      if (inherent && (conversion.kind == SourceKind::Instance ||
+                       conversion.kind == SourceKind::CheckerInstance)) {
         // Binding provenance is an opt-in frontend report surface. The
         // selected hierarchy itself is already frozen in the semantic tree;
         // dropping its explanation here keeps executable Talos and
         // simulation IR identical to the pre-reporting pipeline.
-        StringRef name = attr.getName().getValue();
         if (name == "is_from_bind" || name == "is_below_bind" ||
             name == "is_bind_target" || name == "selected_cell" ||
             name == "configuration" || name == "configuration_root" ||
@@ -510,170 +621,77 @@ public:
             name == "configuration_rule_source_range")
           continue;
       }
-      FailureOr<Attribute> converted =
-          converter.convertAttribute(attr.getValue());
-      if (failed(converted))
-        return rewriter.notifyMatchFailure(op,
-                                           "attribute type conversion failed");
-      attrs.set(attr.getName(), *converted);
+      Attribute converted = convertAttribute(attribute.getValue());
+      if (!converted)
+        return failure();
+      attributes.emplace_back(attribute.getName(), converted);
     }
 
-    SmallVector<NamedAttribute> discardableAttrs;
-    for (NamedAttribute attr : op->getDiscardableAttrs()) {
-      FailureOr<Attribute> converted =
-          converter.convertAttribute(attr.getValue());
-      if (failed(converted))
-        return rewriter.notifyMatchFailure(
-            op, "discardable attribute type conversion failed");
-      discardableAttrs.emplace_back(attr.getName(), *converted);
-    }
-
-    TargetOp target = TargetOp::create(rewriter, op.getLoc(), TypeRange{},
-                                       ValueRange{}, attrs.getAttrs());
-    for (NamedAttribute attr : discardableAttrs)
-      target->setDiscardableAttr(attr.getName(), attr.getValue());
-    rewriter.inlineRegionBefore(op.getBody(), target.getBody(),
-                                target.getBody().end());
-    rewriter.replaceOp(op, target->getResults());
-    return success();
+    OpBuilder builder(op);
+    Operation *target = conversion.create(builder, op->getLoc(), attributes);
+    for (auto [from, to] : llvm::zip(op->getRegions(), target->getRegions()))
+      to.takeBody(from);
+    op->erase();
+    return target;
   }
-};
 
-class PortConnectionConversion
-    : public OpConversionPattern<slangir::PortConnectionOp> {
-public:
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(slangir::PortConnectionOp op, OpAdaptor,
-                  ConversionPatternRewriter &rewriter) const override {
-    const auto &converter =
-        *static_cast<const SlangTypeConverter *>(getTypeConverter());
-    NamedAttrList attrs;
-    for (NamedAttribute attr : op->getAttrs()) {
-      FailureOr<Attribute> converted =
-          converter.convertAttribute(attr.getValue());
-      if (failed(converted))
-        return rewriter.notifyMatchFailure(op,
-                                           "attribute type conversion failed");
-      attrs.set(attr.getName(), *converted);
-    }
-
-    auto target = ir::SVPortConnectionOp::create(
-        rewriter, op.getLoc(), TypeRange{}, ValueRange{}, attrs.getAttrs());
-    if (!op.getInternal().empty())
-      rewriter.inlineRegionBefore(op.getInternal(), target.getInternal(),
-                                  target.getInternal().end());
-    if (!op.getActual().empty())
-      rewriter.inlineRegionBefore(op.getActual(), target.getActual(),
-                                  target.getActual().end());
-    rewriter.eraseOp(op);
-    return success();
+  /// `attribute` with every semantic type converted, or null when one has no
+  /// Talos form.
+  Attribute convertAttribute(Attribute attribute) {
+    // None of these holds a type that could belong to the Slang dialect: an
+    // integer has a builtin integer or index type, and an untyped string has
+    // none.
+    if (isa<IntegerAttr, UnitAttr, FlatSymbolRefAttr>(attribute))
+      return attribute;
+    if (auto string = dyn_cast<StringAttr>(attribute);
+        string && isa<NoneType>(string.getType()))
+      return attribute;
+    auto [entry, inserted] = convertedAttributes.try_emplace(attribute);
+    if (inserted)
+      entry->second = replacer.replace(attribute);
+    return entry->second;
   }
+
+  /// Whether `op`, which is not a Slang operation, is free of Slang types.
+  bool isLegal(Operation *op) {
+    if (!converter.isLegal(op))
+      return false;
+    for (Region &region : op->getRegions())
+      if (!converter.isLegal(&region))
+        return false;
+    for (NamedAttribute attribute : analysis::collectAttributes(op))
+      if (!isLegal(attribute.getValue()))
+        return false;
+    return true;
+  }
+
+  bool isLegal(Attribute attribute) {
+    if (auto known = legalAttributes.find(attribute);
+        known != legalAttributes.end())
+      return known->second;
+    bool legal = true;
+    attribute.walk([&](Type type) {
+      if (!converter.isLegal(type))
+        legal = false;
+    });
+    legalAttributes.try_emplace(attribute, legal);
+    return legal;
+  }
+
+  MLIRContext &context;
+  SlangTypeConverter converter;
+  AttrTypeReplacer replacer;
+  DenseMap<OperationName, Conversion> conversions;
+  DenseMap<Attribute, Attribute> convertedAttributes;
+  DenseMap<Attribute, bool> legalAttributes;
 };
 
 class ConvertSlangToTalosPass
     : public impl::ConvertSlangToTalosPassBase<ConvertSlangToTalosPass> {
 public:
   void runOnOperation() override {
-    MLIRContext &context = getContext();
-    SlangTypeConverter converter;
-    // Module metadata can contain semantic types, including the frozen enum
-    // domains needed after the Slang AST has been released.
-    for (NamedAttribute attribute : getOperation()->getAttrs()) {
-      FailureOr<Attribute> converted =
-          converter.convertAttribute(attribute.getValue());
-      if (failed(converted)) {
-        getOperation().emitError("module attribute type conversion failed");
-        signalPassFailure();
-        return;
-      }
-      getOperation()->setAttr(attribute.getName(), *converted);
-    }
-    ConversionTarget target(context);
-    target.addIllegalDialect<slangir::SlangDialect>();
-    target.addDynamicallyLegalDialect<ir::TalosDialect>(
-        [&](Operation *op) { return converter.isRecursivelyLegal(op); });
-    target.addDynamicallyLegalOp<ModuleOp>(
-        [&](Operation *op) { return converter.isRecursivelyLegal(op); });
-    target.markUnknownOpDynamicallyLegal(
-        [&](Operation *op) { return converter.isRecursivelyLegal(op); });
-
-    RewritePatternSet patterns(&context);
-    patterns.add<PortConnectionConversion>(converter, &context);
-    patterns.add<ConcreteASTNodeConversion<slangir::CoverageOptionOp,
-                                           ir::SVCoverageOptionOp>>(converter,
-                                                                    &context);
-    patterns
-        .add<ConcreteASTNodeConversion<slangir::SourceClassDefinitionSymbolOp,
-                                       ir::SVSourceClassDefinitionSymbolOp>,
-             ConcreteASTNodeConversion<slangir::SourceClassPropertySymbolOp,
-                                       ir::SVSourceClassPropertySymbolOp>,
-             ConcreteASTNodeConversion<slangir::SourceClassTypeAliasSymbolOp,
-                                       ir::SVSourceClassTypeAliasSymbolOp>,
-             ConcreteASTNodeConversion<slangir::SourceDeclaredTypeOp,
-                                       ir::SVSourceDeclaredTypeOp>,
-             ConcreteASTNodeConversion<slangir::SourceDeclaredTypeReferenceOp,
-                                       ir::SVSourceDeclaredTypeReferenceOp>,
-             ConcreteASTNodeConversion<slangir::SourceUnavailableTypeOp,
-                                       ir::SVSourceUnavailableTypeOp>,
-             ConcreteASTNodeConversion<slangir::SourceClassExtendsOp,
-                                       ir::SVSourceClassExtendsOp>,
-             ConcreteASTNodeConversion<slangir::SourceParameterActualOp,
-                                       ir::SVSourceParameterActualOp>,
-             ConcreteASTNodeConversion<slangir::SourceClassParameterActualOp,
-                                       ir::SVSourceClassParameterActualOp>,
-             ConcreteASTNodeConversion<slangir::SourceClassConstraintSymbolOp,
-                                       ir::SVSourceClassConstraintSymbolOp>,
-             ConcreteASTNodeConversion<slangir::SourceClassMethodSymbolOp,
-                                       ir::SVSourceClassMethodSymbolOp>,
-             ConcreteASTNodeConversion<slangir::SourceValueParameterSymbolOp,
-                                       ir::SVSourceValueParameterSymbolOp>,
-             ConcreteASTNodeConversion<slangir::SourceValueDefaultOp,
-                                       ir::SVSourceValueDefaultOp>,
-             ConcreteASTNodeConversion<slangir::SourceParameterReferenceOp,
-                                       ir::SVSourceParameterReferenceOp>,
-             ConcreteASTNodeConversion<slangir::SourceUnaryExpressionOp,
-                                       ir::SVSourceUnaryExpressionOp>,
-             ConcreteASTNodeConversion<slangir::SourceBinaryExpressionOp,
-                                       ir::SVSourceBinaryExpressionOp>,
-             ConcreteASTNodeConversion<slangir::SourceConditionalExpressionOp,
-                                       ir::SVSourceConditionalExpressionOp>,
-             ConcreteASTNodeConversion<slangir::SourceTypeParameterSymbolOp,
-                                       ir::SVSourceTypeParameterSymbolOp>>(
-            converter, &context);
-    patterns.add<ConcreteASTNodeConversion<slangir::SourceTypeDefaultOp,
-                                           ir::SVSourceTypeDefaultOp>>(
-        converter, &context);
-    patterns
-        .add<ConcreteASTNodeConversion<slangir::SourceTypeReferenceDefaultOp,
-                                       ir::SVSourceTypeReferenceDefaultOp>>(
-            converter, &context);
-    patterns.add<ConcreteASTNodeConversion<slangir::SourceUnsupportedDefaultOp,
-                                           ir::SVSourceUnsupportedDefaultOp>>(
-        converter, &context);
-    patterns.add<
-        ConcreteASTNodeConversion<slangir::LetTemplateOp, ir::SVLetTemplateOp>,
-        ConcreteASTNodeConversion<slangir::AssertionBodyOp,
-                                  ir::SVAssertionBodyOp>,
-        ConcreteASTNodeConversion<slangir::LetFormalReferenceOp,
-                                  ir::SVLetFormalReferenceOp>,
-        ConcreteASTNodeConversion<slangir::SourceConcatenationOp,
-                                  ir::SVSourceConcatenationOp>>(converter,
-                                                                &context);
-#define SLANG_AST_NODE(Category, Kind, CppType)                                \
-  patterns.add<                                                                \
-      ConcreteASTNodeConversion<slangir::CppType##Op, ir::SV##CppType##Op>>(   \
-      converter, &context);
-#include "talos/Dialect/Slang/SlangASTNodes.def"
-#undef SLANG_AST_NODE
-
-    // Patterns fail only before mutating IR, so rollback is never needed.
-    // Disabling it drops the driver's undo bookkeeping.
-    ConversionConfig config;
-    config.allowPatternRollback = false;
-    if (failed(applyFullConversion(getOperation(), target, std::move(patterns),
-                                   config)))
+    SlangToTalosConversion conversion(getContext());
+    if (failed(conversion.run(getOperation())))
       signalPassFailure();
   }
 };
