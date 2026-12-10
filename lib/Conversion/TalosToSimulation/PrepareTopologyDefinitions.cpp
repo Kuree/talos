@@ -656,7 +656,7 @@ void DesignDescriptorMaterializer::resolveSemanticReferences() {
     // identity-bearing symbols.
     indexAlias(getSemanticSymbolReference(alias, true));
     indexAlias(getSemanticSymbolReference(alias));
-    aliases.push_back(alias);
+    typeAliases.push_back(alias);
   });
   auto collectAliases = [&](Operation *owner, ArrayAttr layers) {
     if (!layers)
@@ -698,7 +698,7 @@ void DesignDescriptorMaterializer::resolveSemanticReferences() {
   // `module.walk` is source order for the semantic inventory.  Do not rebuild
   // this list from the DenseSet: hand-authored IR may reuse source node IDs,
   // and declaration order is part of VPI traversal semantics.
-  for (auto [index, alias] : llvm::enumerate(aliases)) {
+  for (auto [index, alias] : llvm::enumerate(typeAliases)) {
     std::string name = "__talos_vpi_typespec_" + std::to_string(index);
     aliasSymbols[alias] = FlatSymbolRefAttr::get(builder.getContext(), name);
   }

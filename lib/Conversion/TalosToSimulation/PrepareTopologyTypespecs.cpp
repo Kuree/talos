@@ -75,7 +75,7 @@ void DesignDescriptorMaterializer::emitNettypeAndAliasTypespecs() {
                                      owner.getValue(), hierarchy, debug,
                                      *target, directAlias, resolutionFunction);
   }
-  for (semantic::SVTypeAliasTypeOp alias : aliases) {
+  for (semantic::SVTypeAliasTypeOp alias : typeAliases) {
     FlatSymbolRefAttr owner = ownerAnchorFor(alias);
     Operation *block = owner ? nullptr : proceduralOwnerFor(alias);
     if (!owner && !block)

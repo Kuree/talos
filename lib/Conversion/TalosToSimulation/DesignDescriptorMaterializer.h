@@ -369,7 +369,7 @@ private:
   llvm::DenseMap<mlir::Attribute, mlir::Operation *> anchorsBySemanticReference;
   llvm::DenseMap<mlir::Attribute, semantic::SVTypeAliasTypeOp>
       aliasesBySymbolReference;
-  llvm::SmallVector<semantic::SVTypeAliasTypeOp> aliases;
+  llvm::SmallVector<semantic::SVTypeAliasTypeOp> typeAliases;
   llvm::DenseMap<mlir::Operation *, mlir::FlatSymbolRefAttr> aliasSymbols;
 
   // A member's owner anchor and procedural owner, a symbol's semantic
