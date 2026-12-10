@@ -1046,6 +1046,79 @@ private:
   /// Records that the pass fails. The pass reports it after run() returns.
   void signalPassFailure() { passFailed = true; }
 
+  // The phases of run(), in the order it calls them.
+
+  /// Records in unsupportedDesign whether an override or foreign code may
+  /// access the design.
+  void findUnsupportedAccess();
+
+  /// Finds the design's root initializer.
+  void findRootInitializer();
+
+  /// Indexes the spawns of each function, the symbol uses that keep functions
+  /// alive, the graph fragments by function, and the schedule order of the
+  /// Active fragments.
+  void indexProcesses();
+
+  /// Collects each root's writers and watchers, the roots read, and the
+  /// accesses of unresolved targets, from the graph's fragments; an ordinary
+  /// callee's effects count through its callers' fragments only.
+  void collectWriters();
+
+  /// Joins the roots that proven copies connect into clock alias classes.
+  void formClockClasses();
+
+  /// Indexes the declared type of each storage and net root.
+  void indexRootTypes();
+
+  /// Collects the clocked members, the root-spawned edge-triggered processes a
+  /// kernel can run, grouped by clock class, edge and time-zero behavior;
+  /// counts the others as rejected by reason.
+  void collectMembers();
+
+  /// Builds the observer model of the design as it is and, for a design with an
+  /// arming counter, of the state once every armed block is armed; the latter
+  /// is then the primary model.
+  void buildObserverModels();
+
+  /// Finds the fragments that may end the simulation and the roots final
+  /// procedures read.
+  void findEndingFragments();
+
+  /// Collects every root of each clock alias class.
+  void collectClassMembers();
+
+  /// Collects every member's edge wait.
+  void collectMemberWaits();
+
+  /// Records the events of each multi-edge member.
+  void collectMultiEdgeEvents();
+
+  /// Collects the body blocks of the members on each edge of each clock class,
+  /// each class's clock roots, and the roots its net copy chains update.
+  void collectEdgeBodies();
+
+  /// Plans a kernel for each group that qualifies: its members' order, the
+  /// roots it stores directly in each arming state, whether it resumes in the
+  /// Inactive region, and its function's operands; counts the other groups as
+  /// rejected by reason.
+  void planKernels();
+
+  /// Records the reset polarities the members' reset arms suggest (ResetLayout)
+  /// when kernels are planned and the design has no VPI read access; a root a
+  /// timed always process writes counts as a clock.
+  void recordResetLayout();
+
+  /// Builds each planned kernel: a function that runs its members in order in
+  /// one activation, storing its eligible roots at their NBA statements,
+  /// through snapshots, or delayed to its end; counts what it forms. Fails if a
+  /// member has no context.
+  void buildKernels();
+
+  /// Reports the rejections by reason and the observers that keep the most
+  /// roots on their NBAs, if the pass reports its decisions.
+  void reportDiagnostics();
+
   sim::SimDesignOp design;
   /// Whether a kernel may resume in the Inactive region (the pass's option).
   bool defer;
@@ -1798,20 +1871,7 @@ ClockedKernelFusion::classSlotChanges(uint64_t classRoot) {
   return result;
 }
 
-void ClockedKernelFusion::run() {
-  module = design->getParentOfType<ModuleOp>();
-  report = module && native::has<native::DebugTiming>(module);
-  graph = design.getComputeGraphAttr();
-  readable = graph && graph.getVpi() == schedule::ComputeVPIMode::Read &&
-             module && native::has<native::ReadableEvalState>(module);
-  if (!graph ||
-      (graph.getVpi() != schedule::ComputeVPIMode::Off && !readable) ||
-      graph.getWorkers() != 1) {
-    if (report)
-      llvm::errs() << "talos clocked kernel: skipped design: graph\n";
-    return;
-  }
-
+void ClockedKernelFusion::findUnsupportedAccess() {
   // Force, procedural continuous assignment and foreign code can update or
   // observe any root outside the scheduler regions modeled below. Foreign
   // code reaches the design only through context exports (IEEE 1800-2023
@@ -1826,32 +1886,16 @@ void ClockedKernelFusion::run() {
     unsupportedDesign |= isa<sim::SimOverrideOp, sim::SimDynamicOverrideOp,
                              sim::SimReleaseOverrideOp>(operation);
   });
-  if (readable &&
-      design
-          .walk([](Operation *op) {
-            return isa<sim::SimProcessControlOp, sim::SimControlDisableOp,
-                       sim::SimControlDisableSelectedOp,
-                       sim::SimDisableChildrenOp>(op)
-                       ? WalkResult::interrupt()
-                       : WalkResult::advance();
-          })
-          .wasInterrupted())
-    return bail("external process control");
-  if (unsupportedDesign)
-    return bail("override or foreign call");
+}
 
-  symbols.emplace(design);
-  provenance.emplace(design);
-  provenance->prepare(design);
-  nodes = graph.getNodes();
-
+void ClockedKernelFusion::findRootInitializer() {
   for (sim::SimFuncOp function :
        design.getBody().front().getOps<sim::SimFuncOp>())
     if (function.getEntryKind() == sim::EntryKind::RootInitializer)
       rootInitializer = function;
-  if (!rootInitializer)
-    return bail("no root initializer");
+}
 
+void ClockedKernelFusion::indexProcesses() {
   design.walk([&](sim::SimSpawnOp spawn) {
     spawns[spawn.getCalleeAttr().getAttr()].push_back(spawn);
   });
@@ -1876,11 +1920,9 @@ void ClockedKernelFusion::run() {
           scheduleOrder.try_emplace(static_cast<uint32_t>(member), next++);
     }
   }
+}
 
-  phases.emplace(design, *provenance);
-  if (!phases->isValid())
-    return bail("phase analysis");
-
+void ClockedKernelFusion::collectWriters() {
   for (Attribute attribute : nodes) {
     auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute);
     if (!fragment)
@@ -1920,20 +1962,25 @@ void ClockedKernelFusion::run() {
       }
     }
   }
+}
 
-
-  // 1. Clock alias classes: roots connected by proven copies, which change
+void ClockedKernelFusion::formClockClasses() {
+  // Clock alias classes: roots connected by proven copies, which change
   // in exactly the phases of their source.
   for (auto &[destination, copy] : phases->getCopies())
     classes.join(copy.source, destination);
+}
 
+void ClockedKernelFusion::indexRootTypes() {
   for (auto declaration :
        design.getBody().front().getOps<sim::SimStorageDeclOp>())
     storageTypes[declaration.getId()] = declaration.getType();
   for (auto declaration : design.getBody().front().getOps<sim::SimNetDeclOp>())
     netTypes[declaration.getId()] = declaration.getType();
+}
 
-  // 2. Clocked members, grouped by clock class, edge, and time-zero
+void ClockedKernelFusion::collectMembers() {
+  // Clocked members, grouped by clock class, edge, and time-zero
   // behavior.
   DenseMap<GroupKey, unsigned> readGroupSizes;
   // Multi-edge signatures get variants beyond the single-edge startup
@@ -2229,7 +2276,9 @@ void ClockedKernelFusion::run() {
             static_cast<unsigned>(edge) | variant << 8}]
         .push_back(std::move(member));
   }
+}
 
+void ClockedKernelFusion::buildObserverModels() {
   buildModel(real, /*assumeArmed=*/false);
   armingCounter = schedule::get<schedule::Field::ArmingCounter>(design);
   if (armingCounter && armingCounter.size() == 2) {
@@ -2239,14 +2288,9 @@ void ClockedKernelFusion::run() {
   // The model that decides a kernel's shape: the state an armed design runs
   // in once every block is armed.
   primary = armed ? armed.get() : &real;
+}
 
-  // IEEE 1800-2023 20.2 and 9.2.3: `$finish` ends the simulation at once,
-  // and final procedures then read the state with no remaining scheduled
-  // event executed, including NBAs still pending. Find the activations that
-  // may end the simulation and the roots final procedures read.
-  ending.load<EndsSimulationAnalysis>(*symbols);
-  if (failed(ending.initializeAndRun(design)))
-    return bail("end-of-simulation analysis");
+void ClockedKernelFusion::findEndingFragments() {
   for (Attribute attribute : nodes) {
     auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute);
     if (!fragment)
@@ -2285,17 +2329,22 @@ void ClockedKernelFusion::run() {
         }))
       endingFragments.insert({name, fragment.getBlock()});
   }
+}
 
+void ClockedKernelFusion::collectClassMembers() {
   for (auto &[destination, copy] : phases->getCopies()) {
     classMembers[classes.find(destination)].push_back(destination);
     classMembers[classes.find(copy.source)].push_back(copy.source);
   }
+}
 
-
+void ClockedKernelFusion::collectMemberWaits() {
   for (auto &[key, members] : groups)
     for (Member &member : members)
       memberWaits.insert(member.wait->getTerminator());
+}
 
+void ClockedKernelFusion::collectMultiEdgeEvents() {
   for (auto &[key, members] : groups)
     for (const Member &member : members) {
       if (!member.eventSignature)
@@ -2308,6 +2357,9 @@ void ClockedKernelFusion::run() {
       for (int32_t edge : wait.getEdges())
         events.edges.push_back(static_cast<sim::EdgeKind>(edge));
     }
+}
+
+void ClockedKernelFusion::collectEdgeBodies() {
   for (auto &[key, members] : groups) {
     sim::EdgeKind edge = groupEdge(key);
     bool directed =
@@ -2333,10 +2385,12 @@ void ClockedKernelFusion::run() {
           classNetCopies[key.first].insert(root);
     }
   }
+}
 
-
-  // 3. Plan every kernel on the unmodified design: the analyses above
-  // describe the original processes and graph, which materialization erases.
+void ClockedKernelFusion::planKernels() {
+  // Plan every kernel on the unmodified design: the analyses of the earlier
+  // phases describe the original processes and graph, which materialization
+  // erases.
   // Deferral takes a whole-design analysis per kernel, and only a large kernel
   // repays it with more direct stores. A design with a clock class per instance
   // would otherwise make this pass quadratic.
@@ -3389,7 +3443,9 @@ void ClockedKernelFusion::run() {
                      std::move(inputTypes), std::move(argumentAttrs),
                      insertionSpawn});
   }
+}
 
+void ClockedKernelFusion::recordResetLayout() {
   if (!plans.empty() && !readable)
     resetLayout.record(
         design,
@@ -3410,8 +3466,10 @@ void ClockedKernelFusion::run() {
                  });
         },
         report);
+}
 
-  // 4. Build each planned kernel.
+void ClockedKernelFusion::buildKernels() {
+  // Build each planned kernel.
   for (Plan &plan : plans) {
     std::vector<Member> &members = *plan.members;
     size_t count = members.size();
@@ -3623,7 +3681,7 @@ void ClockedKernelFusion::run() {
       continue;
     }
 
-    // 5. Late reads. A read executed after an NBA site of its root must see
+    // Late reads. A read executed after an NBA site of its root must see
     // the incoming value (4.9.4); find them with a forward may-dataflow over
     // the activation CFG.
     SmallVector<uint64_t> rootList(plan.eligibleRoots.begin(),
@@ -3814,7 +3872,7 @@ void ClockedKernelFusion::run() {
         }
     }
 
-    // 6. Roots read late. Each NBA site of such a root may keep its value and
+    // Roots read late. Each NBA site of such a root may keep its value and
     // the operands of its target (4.9.4) in activation-local slots and set a
     // flag instead; the kernel then applies the flagged updates after its
     // last member, in execution order (4.6(b)), as Verilator's V3Delayed
@@ -4082,7 +4140,7 @@ void ClockedKernelFusion::run() {
       }
     }
 
-    // 7. Store at the NBA statements of every remaining root, or delay them.
+    // Store at the NBA statements of every remaining root, or delay them.
     for (Block *block : blocks)
       for (const Event &event : events[block]) {
         if (event.kind != EventKind::Enqueue || unsupported.test(event.root) ||
@@ -4233,6 +4291,9 @@ void ClockedKernelFusion::run() {
       llvm::errs() << " clock_reads=" << redirectedClockReads << '\n';
     }
   }
+}
+
+void ClockedKernelFusion::reportDiagnostics() {
   if (report) {
     for (auto &[reason, total] : rejections)
       llvm::errs() << "talos clocked kernel rejection: " << reason << " = "
@@ -4267,6 +4328,70 @@ void ClockedKernelFusion::run() {
                    << " reason=" << reason << '\n';
     }
   }
+}
+
+void ClockedKernelFusion::run() {
+  module = design->getParentOfType<ModuleOp>();
+  report = module && native::has<native::DebugTiming>(module);
+  graph = design.getComputeGraphAttr();
+  readable = graph && graph.getVpi() == schedule::ComputeVPIMode::Read &&
+             module && native::has<native::ReadableEvalState>(module);
+  if (!graph ||
+      (graph.getVpi() != schedule::ComputeVPIMode::Off && !readable) ||
+      graph.getWorkers() != 1) {
+    if (report)
+      llvm::errs() << "talos clocked kernel: skipped design: graph\n";
+    return;
+  }
+  findUnsupportedAccess();
+  if (readable &&
+      design
+          .walk([](Operation *op) {
+            return isa<sim::SimProcessControlOp, sim::SimControlDisableOp,
+                       sim::SimControlDisableSelectedOp,
+                       sim::SimDisableChildrenOp>(op)
+                       ? WalkResult::interrupt()
+                       : WalkResult::advance();
+          })
+          .wasInterrupted())
+    return bail("external process control");
+  if (unsupportedDesign)
+    return bail("override or foreign call");
+
+  symbols.emplace(design);
+  provenance.emplace(design);
+  provenance->prepare(design);
+  nodes = graph.getNodes();
+  findRootInitializer();
+  if (!rootInitializer)
+    return bail("no root initializer");
+  indexProcesses();
+  phases.emplace(design, *provenance);
+  if (!phases->isValid())
+    return bail("phase analysis");
+  collectWriters();
+  formClockClasses();
+  indexRootTypes();
+  collectMembers();
+  buildObserverModels();
+  // IEEE 1800-2023 20.2 and 9.2.3: `$finish` ends the simulation at once,
+  // and final procedures then read the state with no remaining scheduled
+  // event executed, including NBAs still pending. Find the activations that
+  // may end the simulation and the roots final procedures read.
+  ending.load<EndsSimulationAnalysis>(*symbols);
+  if (failed(ending.initializeAndRun(design)))
+    return bail("end-of-simulation analysis");
+  findEndingFragments();
+  collectClassMembers();
+  collectMemberWaits();
+  collectMultiEdgeEvents();
+  collectEdgeBodies();
+  planKernels();
+  recordResetLayout();
+  buildKernels();
+  if (hasFailed())
+    return;
+  reportDiagnostics();
   if (changed)
     design.removeComputeGraphAttr();
 }
