@@ -2050,7 +2050,7 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
       // Each distinct control state contributes at most once. X and Z
       // controls cannot match a two-state candidate; controls are reduced
       // to their low bit as required by 20.9.
-      auto emitControlSet = [&](bool state) -> LogicalResult {
+      auto emitControlSet = [&](bool controlBit) -> LogicalResult {
         emitLiteral(false);
         for (Operation *control : ArrayRef(nested).drop_front()) {
           if (auto spelling = getConstantSpelling(control)) {
@@ -2059,12 +2059,12 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
             if (failed(parsed))
               return failure();
             emitLiteral(parsed->unknown.isZero() &&
-                        parsed->value.getBoolValue() == state);
+                        parsed->value.getBoolValue() == controlBit);
           } else {
             if (failed(emitProgramExpression(control)))
               return failure();
             instruction(TALOS_RT_RANDOM_CAST_V1, 1, false);
-            emitLiteral(state);
+            emitLiteral(controlBit);
             instruction(TALOS_RT_RANDOM_EQ_V1, 1);
           }
           instruction(TALOS_RT_RANDOM_LOGICAL_OR_V1, 1);

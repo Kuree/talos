@@ -119,7 +119,7 @@ private:
   bool isReceiverChild(size_t index);
   mlir::FailureOr<mlir::Value>
   lowerSharedHelper(semantic::SVCallExpressionOp alternative,
-                    mlir::Value receiver, mlir::Type resultType);
+                    mlir::Value loweredReceiver, mlir::Type resultType);
 
   // Randomize hooks and the planned random properties.
   struct DomainPattern {
@@ -245,7 +245,7 @@ private:
   unsigned assignmentWidth;
   mlir::IntegerType assignmentType;
   mlir::APInt domainMask;
-  mlir::Value mask;
+  mlir::Value domainMaskConstant;
   mlir::Value relevantMode;
   mlir::Value randomizationEnabled;
   mlir::Value allPropertiesDisabled;
@@ -757,7 +757,7 @@ private:
                                     mlir::Value index);
   mlir::FailureOr<mlir::Value>
   materializeProposal(mlir::Value rawAssignment,
-                      mlir::ArrayRef<mlir::Value> sampledDomainIndices);
+                      mlir::ArrayRef<mlir::Value> domainIndices);
 
   // The sampler.
   // talos-sim-compile-random-plans appends the compiled sampling plan to
@@ -785,7 +785,7 @@ private:
   mlir::Block *commit;
   mlir::Block *postBlock;
   mlir::Block *failedBlock;
-  mlir::Block *done;
+  mlir::Block *doneBlock;
   mlir::Block *foreachRankEntry;
   mlir::Block *singleRandCLoop = nullptr;
   mlir::Block *singleRandCAdvance = nullptr;

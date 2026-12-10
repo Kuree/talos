@@ -176,8 +176,8 @@ void RandomizeLowering::emitSampler() {
           sim::RefType::get(function.getContext(),
                             sim::StringType::get(function.getContext())),
           field.domain);
-      Value inverseMask =
-          arith::XOrIOp::create(builder, location, field.mask, mask);
+      Value inverseMask = arith::XOrIOp::create(builder, location, field.mask,
+                                                domainMaskConstant);
       // The current field and all later random fields are free at this stage.
       cyclicMasks.push_back(remainingMask);
       remainingMask =
@@ -526,7 +526,7 @@ void RandomizeLowering::emitSampler() {
   commit = unit.addBlock();
   postBlock = unit.addBlock();
   failedBlock = elementFailure ? elementFailure : unit.addBlock();
-  done = unit.addBlock();
+  doneBlock = unit.addBlock();
   foreachRankEntry =
       useForeachRankSampler && !checkerOnly ? unit.addBlock() : nullptr;
   if (!useCyclicPlan && !checkerOnly && planned.size() == 1 &&
@@ -545,7 +545,7 @@ void RandomizeLowering::emitSampler() {
   modeAttempt = modeLoop->addArgument(i64, location);
   modeFallbackStart = modeFallbackBlock->addArgument(assignmentType, location);
   commitCounter = commit->addArgument(assignmentType, location);
-  doneResult = done->addArgument(builder.getI1Type(), location);
+  doneResult = doneBlock->addArgument(builder.getI1Type(), location);
 
   if (invalidCaptureBoundsBlock) {
     unit.setCurrent(invalidCaptureBoundsBlock);
@@ -947,25 +947,25 @@ RandomizeLowering::materializeConstraintCheck(Value assignment) {
                    builder, getSemanticLocation(constraint),
                    builder.getI1Type(), builder.getBoolAttr(true))
             .getResult();
-      SmallVector<Value> values;
+      SmallVector<Value> itemValues;
       for (Operation *item : nested) {
         FailureOr<SafeConstraintValue> value = safeConstraintValue(item);
         if (failed(value))
           return failure();
-        values.push_back(value->value);
+        itemValues.push_back(value->value);
       }
       Value result = arith::ConstantOp::create(
           builder, getSemanticLocation(constraint), builder.getI1Type(),
           builder.getBoolAttr(true));
-      for (size_t left = 0; left < values.size(); ++left)
-        for (size_t right = left + 1; right < values.size(); ++right) {
-          if (values[left].getType() != values[right].getType()) {
+      for (size_t left = 0; left < itemValues.size(); ++left)
+        for (size_t right = left + 1; right < itemValues.size(); ++right) {
+          if (itemValues[left].getType() != itemValues[right].getType()) {
             emitError(getSemanticLocation(constraint))
                 << "uniqueness operands do not have one normalized type";
             return failure();
           }
           FailureOr<Value> equal = unit.conditionalEqual(
-              values[left], values[right], values[left].getType(),
+              itemValues[left], itemValues[right], itemValues[left].getType(),
               getSemanticLocation(constraint), true);
           if (failed(equal))
             return failure();

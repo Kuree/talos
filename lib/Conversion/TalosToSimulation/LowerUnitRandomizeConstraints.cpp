@@ -749,14 +749,14 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
     // candidate can make it true: the solver retains every feasible
     // preference in priority order. The otherwise free size remains the
     // live size (18.4 and 18.5.13, lrm-2023.txt:34421–34426,35919–35933).
-    uint32_t current = programCaptures.size();
+    uint32_t currentSizeCapture = programCaptures.size();
     Value currentSize =
         arith::ExtUIOp::create(builder, location, i64, property.currentValue);
     programCaptures.push_back(currentSize);
     instruction(TALOS_RT_RANDOM_PUSH_VARIABLE_V1, property.width, false,
                 propertyOffsets[index]);
     instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, property.width, false,
-                current);
+                currentSizeCapture);
     instruction(TALOS_RT_RANDOM_EQ_V1, property.width);
     APInt references = propertyMasks[index];
     APInt arguments = APInt::getZero(assignmentWidth);

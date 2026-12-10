@@ -305,7 +305,7 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
       inputs.push_back(operand);
     }
   }
-  SmallVector<SafeConstraintValue> values;
+  SmallVector<SafeConstraintValue> safeValues;
   Value valid = guardConstant(true);
   Value errors = guardConstant(true);
   auto caseComparison = dyn_cast<semantic::SVBinaryExpressionOp>(expression);
@@ -342,7 +342,7 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
       FailureOr<SafeConstraintValue> value = safeConstraintValue(input);
       if (failed(value))
         return failure();
-      values.push_back(*value);
+      safeValues.push_back(*value);
       valid = guardAnd(valid, value->valid);
       errors = guardAnd(errors, value->errors);
     }
@@ -356,10 +356,10 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
     valid = errors;
   if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
       call && call.getIsSystemCall() && call.getCalleeName() == "$countbits" &&
-      !values.empty()) {
+      !safeValues.empty()) {
     // X/Z controls are legal constant symbol selectors, rather than
     // unknown data values. Their structural evaluation must still succeed.
-    valid = guardAnd(values.front().valid, errors);
+    valid = guardAnd(safeValues.front().valid, errors);
   }
   bool boundPath = sim::has<sim::metadata::RandomVariable>(expression) ||
                    sim::has<sim::metadata::RandomVariableBitOffset>(expression);
@@ -371,13 +371,13 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
                 : constantAssignment(sourceFunctionArguments(expression));
   bool dynamicInputs = false;
   if (graphNode && !boundPath) {
-    for (const SafeConstraintValue &value : values) {
+    for (const SafeConstraintValue &value : safeValues) {
       guardInputs = unionGuardInputs(guardInputs, value.inputs);
       guardArguments = unionGuardInputs(guardArguments, value.arguments);
       dynamicInputs |= value.dynamicInputs;
     }
   } else if (llvm::any_of(
-                 values,
+                 safeValues,
                  [](const auto &value) { return value.dynamicInputs; }) &&
              !sim::has<sim::metadata::RandomVariable>(expression) &&
              !sim::has<sim::metadata::RandomVariableBitOffset>(expression)) {
@@ -386,7 +386,7 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
     APInt remainingArguments = sourceFunctionArguments(expression);
     Value selectedInputs = constantAssignment64(0);
     Value selectedArguments = constantAssignment64(0);
-    for (auto [input, value] : llvm::zip_equal(inputs, values)) {
+    for (auto [input, value] : llvm::zip_equal(inputs, safeValues)) {
       // Rebuild every child contribution: an unselected element may overlap
       // a different, independently referenced sibling's static bit range.
       remainingInputs &= ~priorityInputs(input);
@@ -438,43 +438,45 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
           dyn_cast<semantic::SVConditionalExpressionOp>(expression);
       conditional && conditional.getConditionCount() == 1 &&
       conditional.getConditionPatternFlags().size() == 1 &&
-      conditional.getConditionPatternFlags().front() == 0 && !values.empty()) {
-    if (values.size() != 3)
+      conditional.getConditionPatternFlags().front() == 0 &&
+      !safeValues.empty()) {
+    if (safeValues.size() != 3)
       return failure();
     if (sim::has<sim::metadata::RandomFunctionConditional>(expression) &&
-        !matchPattern(values[0].random, m_Zero()) &&
-        (!matchPattern(values[1].errors, m_One()) ||
-         !matchPattern(values[2].errors, m_One()))) {
+        !matchPattern(safeValues[0].random, m_Zero()) &&
+        (!matchPattern(safeValues[1].errors, m_One()) ||
+         !matchPattern(safeValues[2].errors, m_One()))) {
       emitError(getSemanticLocation(expression))
           << "candidate-conditioned constraint function evaluation errors "
              "require staged function execution";
       return failure();
     }
-    FailureOr<Value> trueGuard = stateGuard(values[0], true);
-    FailureOr<Value> falseGuard = stateGuard(values[0], false);
+    FailureOr<Value> trueGuard = stateGuard(safeValues[0], true);
+    FailureOr<Value> falseGuard = stateGuard(safeValues[0], false);
     if (failed(trueGuard) || failed(falseGuard))
       return failure();
     Value yesEnabled = guardNot(*falseGuard);
     Value noEnabled = guardNot(*trueGuard);
     bool realData = static_cast<bool>(getRandomRealElementType(*resultType));
-    valid = guardAnd(realData ? values[0].errors : values[0].valid,
-                     guardAnd(guardOr(*falseGuard, values[1].valid),
-                              guardOr(*trueGuard, values[2].valid)));
-    errors = guardAnd(values[0].errors,
-                      guardAnd(guardOr(*falseGuard, values[1].errors),
-                               guardOr(*trueGuard, values[2].errors)));
-    random = guardAnd(valid,
-                      guardOr(values[0].random,
-                              guardOr(guardAnd(yesEnabled, values[1].random),
-                                      guardAnd(noEnabled, values[2].random))));
+    valid = guardAnd(realData ? safeValues[0].errors : safeValues[0].valid,
+                     guardAnd(guardOr(*falseGuard, safeValues[1].valid),
+                              guardOr(*trueGuard, safeValues[2].valid)));
+    errors = guardAnd(safeValues[0].errors,
+                      guardAnd(guardOr(*falseGuard, safeValues[1].errors),
+                               guardOr(*trueGuard, safeValues[2].errors)));
+    random = guardAnd(
+        valid, guardOr(safeValues[0].random,
+                       guardOr(guardAnd(yesEnabled, safeValues[1].random),
+                               guardAnd(noEnabled, safeValues[2].random))));
     guardInputs = unionGuardInputs(
-        values[0].inputs,
-        unionGuardInputs(selectGuardInputs(yesEnabled, values[1].inputs),
-                         selectGuardInputs(noEnabled, values[2].inputs)));
+        safeValues[0].inputs,
+        unionGuardInputs(selectGuardInputs(yesEnabled, safeValues[1].inputs),
+                         selectGuardInputs(noEnabled, safeValues[2].inputs)));
     guardArguments = unionGuardInputs(
-        values[0].arguments,
-        unionGuardInputs(selectGuardInputs(yesEnabled, values[1].arguments),
-                         selectGuardInputs(noEnabled, values[2].arguments)));
+        safeValues[0].arguments,
+        unionGuardInputs(
+            selectGuardInputs(yesEnabled, safeValues[1].arguments),
+            selectGuardInputs(noEnabled, safeValues[2].arguments)));
     dynamicInputs = true;
   }
 
@@ -485,22 +487,23 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
     auto count = sim::get<sim::metadata::RandomEvaluationInputs>(expression);
     if (count.getValue().isNegative() ||
         count.getValue().getActiveBits() > 64 ||
-        count.getValue().getZExtValue() + 1 != values.size())
+        count.getValue().getZExtValue() + 1 != safeValues.size())
       return failure();
     FailureOr<Value> converted =
-        unit.convert(values.back().value, *resultType,
+        unit.convert(safeValues.back().value, *resultType,
                      UnitLowering::isSignedNode(inputs.back()), location);
     if (failed(converted))
       return failure();
     result = *converted;
     // Expanded function evaluation retains errors in every executed input.
     // An unused four-state value does not taint a known function result.
-    valid = guardAnd(errors, values.back().valid);
+    valid = guardAnd(errors, safeValues.back().valid);
   } else if (sim::has<sim::metadata::RandomRealFinite>(expression)) {
-    if (values.size() != 1 || !isa<FloatType>(values.front().value.getType()))
+    if (safeValues.size() != 1 ||
+        !isa<FloatType>(safeValues.front().value.getType()))
       return failure();
     unsigned precision =
-        cast<FloatType>(values.front().value.getType()).getWidth();
+        cast<FloatType>(safeValues.front().value.getType()).getWidth();
     unsigned fraction = precision == 32 ? 23 : 52;
     uint64_t exponentMask = precision == 32 ? 255 : 2047;
     Type integer = builder.getIntegerType(precision);
@@ -509,7 +512,7 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
                                        builder.getIntegerAttr(integer, value));
     };
     Value payload = arith::BitcastOp::create(builder, location, integer,
-                                             values.front().value);
+                                             safeValues.front().value);
     Value exponent = arith::AndIOp::create(
         builder, location,
         arith::ShRUIOp::create(builder, location, payload, constant(fraction)),
@@ -521,34 +524,34 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
                             semantic::SVBinaryOperator::LogicalAnd ||
                         binary.getOperatorKind() ==
                             semantic::SVBinaryOperator::LogicalOr)) {
-    if (values.size() != 2)
+    if (safeValues.size() != 2)
       return failure();
     bool conjunction =
         binary.getOperatorKind() == semantic::SVBinaryOperator::LogicalAnd;
-    FailureOr<Value> lhsAbsorbs = stateGuard(values[0], !conjunction);
-    FailureOr<Value> rhsAbsorbs = stateGuard(values[1], !conjunction);
-    FailureOr<Value> lhs = unit.truthValue(values[0].value, location);
-    FailureOr<Value> rhs = unit.truthValue(values[1].value, location);
+    FailureOr<Value> lhsAbsorbs = stateGuard(safeValues[0], !conjunction);
+    FailureOr<Value> rhsAbsorbs = stateGuard(safeValues[1], !conjunction);
+    FailureOr<Value> lhs = unit.truthValue(safeValues[0].value, location);
+    FailureOr<Value> rhs = unit.truthValue(safeValues[1].value, location);
     if (failed(lhsAbsorbs) || failed(rhsAbsorbs) || failed(lhs) || failed(rhs))
       return failure();
     Value absorbs = guardOr(*lhsAbsorbs, *rhsAbsorbs);
     valid = guardOr(absorbs, valid);
     errors = guardOr(absorbs, errors);
-    random =
-        guardAnd(guardNot(absorbs),
-                 guardAnd(valid, guardOr(values[0].random, values[1].random)));
-    guardInputs =
-        selectGuardInputs(guardNot(absorbs),
-                          unionGuardInputs(values[0].inputs, values[1].inputs));
+    random = guardAnd(
+        guardNot(absorbs),
+        guardAnd(valid, guardOr(safeValues[0].random, safeValues[1].random)));
+    guardInputs = selectGuardInputs(
+        guardNot(absorbs),
+        unionGuardInputs(safeValues[0].inputs, safeValues[1].inputs));
     guardArguments = selectGuardInputs(
         guardNot(absorbs),
-        unionGuardInputs(values[0].arguments, values[1].arguments));
+        unionGuardInputs(safeValues[0].arguments, safeValues[1].arguments));
     Value predicate = conjunction ? guardAnd(*lhs, *rhs) : guardOr(*lhs, *rhs);
     if (isa<sim::LogicType>(*resultType)) {
       FailureOr<Value> left =
-          unit.conditionalPredicate(values[0].value, location);
+          unit.conditionalPredicate(safeValues[0].value, location);
       FailureOr<Value> right =
-          unit.conditionalPredicate(values[1].value, location);
+          unit.conditionalPredicate(safeValues[1].value, location);
       if (failed(left) || failed(right))
         return failure();
       predicate = sim::SimLogicLogicalOp::create(
@@ -563,18 +566,18 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
     result = *converted;
   } else if (unary &&
              unary.getOperatorKind() == semantic::SVUnaryOperator::LogicalNot) {
-    if (values.size() != 1)
+    if (safeValues.size() != 1)
       return failure();
-    FailureOr<Value> predicate = unit.truthValue(values[0].value, location);
+    FailureOr<Value> predicate = unit.truthValue(safeValues[0].value, location);
     if (failed(predicate))
       return failure();
-    random = values[0].random;
-    guardInputs = values[0].inputs;
-    guardArguments = values[0].arguments;
+    random = safeValues[0].random;
+    guardInputs = safeValues[0].inputs;
+    guardArguments = safeValues[0].arguments;
     Value negated = guardNot(*predicate);
     if (isa<sim::LogicType>(*resultType)) {
       FailureOr<Value> logical =
-          unit.conditionalPredicate(values[0].value, location);
+          unit.conditionalPredicate(safeValues[0].value, location);
       if (failed(logical))
         return failure();
       negated = sim::SimLogicUnaryOp::create(
@@ -600,25 +603,26 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
       errors = guardConstant(false);
     }
     if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
-        call && call.getHasThisClass() && !values.empty() &&
+        call && call.getHasThisClass() && !safeValues.empty() &&
         sim::has<sim::metadata::RandomNativeFunction>(call) &&
-        isa<sim::ClassHandleType>(values.front().value.getType()) &&
-        !nonNullReceivers.contains(values.front().value)) {
+        isa<sim::ClassHandleType>(safeValues.front().value.getType()) &&
+        !nonNullReceivers.contains(safeValues.front().value)) {
       Value missingReceiver = sim::SimManagedIsNullOp::create(
-          builder, location, builder.getI1Type(), values.front().value);
+          builder, location, builder.getI1Type(), safeValues.front().value);
       requireSafeRead(guardNot(missingReceiver));
     }
     if (isa<semantic::SVMemberAccessExpressionOp>(expression) &&
-        !values.empty() && sim::has<sim::metadata::ClassField>(expression) &&
-        isa<sim::ClassHandleType>(values.front().value.getType()) &&
-        !nonNullReceivers.contains(values.front().value)) {
+        !safeValues.empty() &&
+        sim::has<sim::metadata::ClassField>(expression) &&
+        isa<sim::ClassHandleType>(safeValues.front().value.getType()) &&
+        !nonNullReceivers.contains(safeValues.front().value)) {
       Value isNull = sim::SimManagedIsNullOp::create(
-          builder, location, builder.getI1Type(), values.front().value);
+          builder, location, builder.getI1Type(), safeValues.front().value);
       requireSafeRead(guardNot(isNull));
     }
     if (isa<semantic::SVMemberAccessExpressionOp>(expression) &&
-        !values.empty() && !dependsOnCandidate(inputs.front())) {
-      Type aggregate = values.front().value.getType();
+        !safeValues.empty() && !dependsOnCandidate(inputs.front())) {
+      Type aggregate = safeValues.front().value.getType();
       bool tagged = (isa<sim::PackedUnionType>(aggregate) &&
                      cast<sim::PackedUnionType>(aggregate).getIsTagged()) ||
                     (isa<sim::UnpackedUnionType>(aggregate) &&
@@ -631,15 +635,15 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
         // its arguments become state. Keep the consumer RANDOM meanwhile,
         // including when it is an enclosing constraint guard.
         Value active = sim::SimUnionIsActiveOp::create(
-            builder, location, builder.getI1Type(), values.front().value,
+            builder, location, builder.getI1Type(), safeValues.front().value,
             ordinal.getValue().getZExtValue());
-        readEnabled = guardNot(values.front().random);
-        requireSafeRead(guardOr(values.front().random, active));
+        readEnabled = guardNot(safeValues.front().random);
+        requireSafeRead(guardOr(safeValues.front().random, active));
       }
     }
     if (isa<semantic::SVElementSelectExpressionOp>(expression) &&
-        values.size() == 2) {
-      Type baseType = values[0].value.getType();
+        safeValues.size() == 2) {
+      Type baseType = safeValues[0].value.getType();
       Value left, right;
       if (auto array = dyn_cast<sim::UnpackedArrayType>(baseType)) {
         left = constant64(array.getLeft());
@@ -650,7 +654,7 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
       } else if (isa<sim::DynamicArrayType, sim::QueueType>(baseType)) {
         left = constant64(0);
         Value size = sim::SimContainerSizeOp::create(builder, location, i64,
-                                                     values[0].value);
+                                                     safeValues[0].value);
         right = arith::SubIOp::create(builder, location, size, constant64(1));
       } else if (auto width = sim::getPackedWidth(baseType)) {
         auto source = inputs[0]->getAttrOfType<TypeAttr>("semantic_type");
@@ -667,7 +671,7 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
       APInt constantIndex, leftBound, rightBound;
       if (left && right && matchPattern(left, m_ConstantInt(&leftBound)) &&
           matchPattern(right, m_ConstantInt(&rightBound)) &&
-          matchPattern(values[1].value, m_ConstantInt(&constantIndex))) {
+          matchPattern(safeValues[1].value, m_ConstantInt(&constantIndex))) {
         // A known constant address against static bounds is decided here,
         // so the guard algebra sees an error-free read as such (11.5.1).
         int64_t low =
@@ -686,7 +690,7 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
             guardConstant(address && *address >= low && *address <= high));
       } else if (left && right) {
         FailureOr<Value> index =
-            unit.toArrayIndex(values[1].value, signedIndex, location);
+            unit.toArrayIndex(safeValues[1].value, signedIndex, location);
         if (failed(index))
           return failure();
         Value known = guardConstant(true);
@@ -727,13 +731,13 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
       }
     }
     if (isa<semantic::SVRangeSelectExpressionOp>(expression) &&
-        values.size() == 3 &&
+        safeValues.size() == 3 &&
         !sim::has<sim::metadata::RandomEvaluationError>(expression)) {
       auto requireFixedIndex = [&](unsigned operand, int64_t first,
                                    int64_t last) -> LogicalResult {
         auto index = unit.toArrayIndex(
-            values[operand].value, UnitLowering::isSignedNode(inputs[operand]),
-            location);
+            safeValues[operand].value,
+            UnitLowering::isSignedNode(inputs[operand]), location);
         if (failed(index))
           return failure();
         Value known = guardConstant(true);
@@ -770,7 +774,7 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
         // unpacked IEEE slices and ranges wider than their source.
         if (failed(requireFixedIndex(1, window->first, window->last)))
           return failure();
-      } else if (isa<sim::UnpackedArrayType>(values[0].value.getType())) {
+      } else if (isa<sim::UnpackedArrayType>(safeValues[0].value.getType())) {
         auto layout = getRandomSelectionLayout(inputs[0]);
         if (!layout ||
             failed(requireFixedIndex(1, std::min(layout->left, layout->right),
@@ -779,7 +783,7 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
                                      std::max(layout->left, layout->right))))
           return failure();
       } else {
-        auto sourceWidth = sim::getPackedWidth(values[0].value.getType());
+        auto sourceWidth = sim::getPackedWidth(safeValues[0].value.getType());
         auto selectedWidth = sim::getPackedWidth(*resultType);
         if (sourceWidth && selectedWidth) {
           if (*selectedWidth > *sourceWidth) {
@@ -793,7 +797,7 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
             for (unsigned index = 1; index < inputs.size(); ++index) {
               previous.push_back(
                   {inputs[index], expressionCaptures.lookup(inputs[index])});
-              expressionCaptures[inputs[index]] = values[index].value;
+              expressionCaptures[inputs[index]] = safeValues[index].value;
             }
             auto restore = llvm::scope_exit([&] {
               for (auto [input, value] : llvm::reverse(previous)) {
@@ -804,7 +808,7 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
               }
             });
             auto address = unit.lowerPackedSelectionAddress(
-                expression, values[0].value.getType(), *resultType);
+                expression, safeValues[0].value.getType(), *resultType);
             if (failed(address))
               return failure();
             if (!address->constant) {
@@ -834,26 +838,26 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
         }
       }
     }
-    if (binary && values.size() == 2 && !isa<FloatType>(*resultType) &&
+    if (binary && safeValues.size() == 2 && !isa<FloatType>(*resultType) &&
         (binary.getOperatorKind() == semantic::SVBinaryOperator::Divide ||
          binary.getOperatorKind() == semantic::SVBinaryOperator::Mod)) {
       auto right =
-          unit.convert(values[1].value, *resultType,
+          unit.convert(safeValues[1].value, *resultType,
                        UnitLowering::isSignedNode(inputs[1]), location);
       auto nonzero = succeeded(right) ? unit.truthValue(*right, location)
                                       : FailureOr<Value>(failure());
       if (failed(nonzero))
         return failure();
-      valid = guardAnd(valid, guardOr(values[1].random, *nonzero));
+      valid = guardAnd(valid, guardOr(safeValues[1].random, *nonzero));
     }
-    if (binary && values.size() == 2 &&
+    if (binary && safeValues.size() == 2 &&
         binary.getOperatorKind() == semantic::SVBinaryOperator::Power &&
         UnitLowering::isSignedNode(inputs[1])) {
-      auto base = unit.convert(values[0].value, *resultType,
+      auto base = unit.convert(safeValues[0].value, *resultType,
                                UnitLowering::isSignedNode(inputs[0]), location);
       auto baseNonzero = succeeded(base) ? unit.truthValue(*base, location)
                                          : FailureOr<Value>(failure());
-      auto exponent = unit.toPackedScalar(values[1].value, location);
+      auto exponent = unit.toPackedScalar(safeValues[1].value, location);
       if (failed(baseNonzero) || failed(exponent))
         return failure();
       auto exponentWidth = sim::getPackedWidth(exponent->getType());
@@ -866,13 +870,13 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
           builder, location, arith::CmpIPredicate::slt, *signedExponent,
           arith::ConstantOp::create(builder, location, signedType,
                                     builder.getIntegerAttr(signedType, 0)));
-      valid =
-          guardAnd(valid, guardOr(guardOr(values[0].random, values[1].random),
-                                  guardOr(*baseNonzero, guardNot(negative))));
+      valid = guardAnd(
+          valid, guardOr(guardOr(safeValues[0].random, safeValues[1].random),
+                         guardOr(*baseNonzero, guardNot(negative))));
     }
     SmallVector<std::pair<Operation *, Value>> previous;
     auto captureOperands = graphNode ? getChildren(expression) : inputs;
-    for (auto [input, value] : llvm::zip_equal(captureOperands, values)) {
+    for (auto [input, value] : llvm::zip_equal(captureOperands, safeValues)) {
       previous.push_back({input, expressionCaptures.lookup(input)});
       expressionCaptures[input] = value.value;
     }
@@ -1015,7 +1019,7 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
   }
   // IEEE conversions consume integral X/Z bits as zero. Retain structural
   // evaluation errors, such as an invalid address, across that boundary.
-  if (values.size() == 1) {
+  if (safeValues.size() == 1) {
     auto inputType = getNormalizedSemanticType(inputs.front());
     auto realCall = dyn_cast<semantic::SVCallExpressionOp>(expression);
     if (succeeded(inputType) && !isa<FloatType>(*inputType) &&

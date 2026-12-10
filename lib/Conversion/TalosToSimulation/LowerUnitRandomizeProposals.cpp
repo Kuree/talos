@@ -45,10 +45,10 @@ unsigned RandomizeLowering::buildSolveBeforeTable(ArrayRef<APInt> rows,
   llvm::sort(groups, [](const auto &lhs, const auto &rhs) {
     return lhs.first.ult(rhs.first);
   });
-  SmallVector<unsigned> children;
+  SmallVector<unsigned> childNodes;
   for (const auto &group : groups)
-    children.push_back(buildSolveBeforeTable(group.second, layer + 1));
-  solveBeforeTableNodes[node].children = std::move(children);
+    childNodes.push_back(buildSolveBeforeTable(group.second, layer + 1));
+  solveBeforeTableNodes[node].children = std::move(childNodes);
   return node;
 }
 
@@ -129,8 +129,9 @@ LogicalResult RandomizeLowering::serializeProgram() {
   wideProgram =
       hasSequenceQueries || hasNativeFunctionStages || useCyclicPlan ||
       totalWidth > 64 ||
-      llvm::any_of(programInstructions,
-                   [](const EncodedInstruction &op) { return op.width > 64; });
+      llvm::any_of(programInstructions, [](const EncodedInstruction &encoded) {
+        return encoded.width > 64;
+      });
   append32(TALOS_RT_RANDOM_PROGRAM_MAGIC);
   append16(wideProgram ? TALOS_RT_RANDOM_PROGRAM_VERSION_V2
                        : TALOS_RT_RANDOM_PROGRAM_VERSION_V1);
@@ -420,7 +421,7 @@ Value RandomizeLowering::selectAssignmentTable(ArrayRef<APInt> assignments,
 
 FailureOr<Value>
 RandomizeLowering::materializeProposal(Value rawAssignment,
-                                       ArrayRef<Value> sampledDomainIndices) {
+                                       ArrayRef<Value> domainIndices) {
   size_t sampledDomainIndex = 0;
   if (sampledSolveBeforeAssignment)
     return sampledSolveBeforeAssignment;
@@ -457,7 +458,7 @@ RandomizeLowering::materializeProposal(Value rawAssignment,
           arith::AndIOp::create(builder, location, fieldBits,
                                 constantAssignment64(domain.cardinality - 1));
     } else {
-      fieldBits = sampledDomainIndices[sampledDomainIndex++];
+      fieldBits = domainIndices[sampledDomainIndex++];
     }
     if (domain.lower != 0)
       fieldBits = arith::AddIOp::create(builder, location, fieldBits,
@@ -481,7 +482,7 @@ RandomizeLowering::materializeProposal(Value rawAssignment,
         fieldBits);
   }
   for (const ProposalFiniteDomain &domain : proposalFiniteDomains) {
-    Value fieldIndex = sampledDomainIndices[sampledDomainIndex++];
+    Value fieldIndex = domainIndices[sampledDomainIndex++];
     Value fieldBits =
         materializePropertyDomainIndex(*domain.property, fieldIndex);
     if (fieldBits.getType() != assignmentType)
@@ -500,7 +501,7 @@ RandomizeLowering::materializeProposal(Value rawAssignment,
         fieldBits);
   }
   for (const ProposalCaptureDomain &bound : proposalCaptureDomains) {
-    Value fieldBits = sampledDomainIndices[sampledDomainIndex++];
+    Value fieldBits = domainIndices[sampledDomainIndex++];
     fieldBits =
         arith::AddIOp::create(builder, location, fieldBits, bound.lower);
     if (bound.isSigned)
@@ -673,12 +674,12 @@ RandomizeLowering::materializeProposal(Value rawAssignment,
                                                  builder.getBoolAttr(false))
                            .getResult();
           for (unsigned bit = 0; bit != input.width; ++bit) {
-            Value current = input.bits;
+            Value bitValue = input.bits;
             if (bit != 0)
-              current = arith::ShRUIOp::create(builder, location, current,
-                                               constantLike(current, bit));
-            current = arith::AndIOp::create(builder, location, current,
-                                            constantLike(current, 1));
+              bitValue = arith::ShRUIOp::create(builder, location, bitValue,
+                                                constantLike(bitValue, bit));
+            bitValue = arith::AndIOp::create(builder, location, bitValue,
+                                             constantLike(bitValue, 1));
             // IEEE 1800-2017 11.4.9: each step applies the operator between
             // the one-bit result of the prior step and the next bit of the
             // operand. The accumulator is a value of this program, which
@@ -686,7 +687,7 @@ RandomizeLowering::materializeProposal(Value rawAssignment,
             // joins it in that representation rather than as a bare i1.
             bits = arith::XOrIOp::create(
                 builder, location, bits,
-                definitionBooleanBits(definitionTruth(current)));
+                definitionBooleanBits(definitionTruth(bitValue)));
           }
           if (encoded.opcode == TALOS_RT_RANDOM_REDUCE_XNOR_V1)
             bits = arith::XOrIOp::create(
@@ -703,23 +704,23 @@ RandomizeLowering::materializeProposal(Value rawAssignment,
           // residual interpreters. Arithmetic shifts are unnecessary here.
           bits = definitionConstant(encoded.width, APInt(encoded.width, 0));
           for (unsigned bit = 0; bit != input.width; ++bit) {
-            Value current = input.bits;
+            Value bitValue = input.bits;
             if (encoded.opcode == TALOS_RT_RANDOM_COUNT_ONES_V1) {
               if (bit != 0)
-                current = arith::ShRUIOp::create(builder, location, current,
-                                                 constantLike(current, bit));
-              current = arith::AndIOp::create(builder, location, current,
-                                              constantLike(current, 1));
+                bitValue = arith::ShRUIOp::create(builder, location, bitValue,
+                                                  constantLike(bitValue, bit));
+              bitValue = arith::AndIOp::create(builder, location, bitValue,
+                                               constantLike(bitValue, 1));
               bits = arith::AddIOp::create(
                   builder, location, bits,
-                  resizeDefinitionValue({maskDefinitionValue(current, 1), 1},
+                  resizeDefinitionValue({maskDefinitionValue(bitValue, 1), 1},
                                         encoded.width, false));
             } else {
               Value threshold = definitionConstant(
                   input.width, APInt::getOneBitSet(input.width, bit));
               Value above = arith::CmpIOp::create(builder, location,
                                                   arith::CmpIPredicate::ugt,
-                                                  current, threshold);
+                                                  bitValue, threshold);
               bits = arith::SelectOp::create(
                   builder, location, above,
                   definitionConstant(encoded.width,

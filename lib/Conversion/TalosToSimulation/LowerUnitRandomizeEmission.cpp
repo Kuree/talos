@@ -832,16 +832,16 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
         auto readHistory = [&, &index = index](
                                Type type, ArrayRef<Value> references) -> Value {
           unsigned cursor = cyclicFieldRanges[index].first;
-          std::function<Value(Type)> build = [&](Type current) -> Value {
-            if (auto array = dyn_cast<sim::UnpackedArrayType>(current)) {
+          std::function<Value(Type)> build = [&](Type valueType) -> Value {
+            if (auto array = dyn_cast<sim::UnpackedArrayType>(valueType)) {
               SmallVector<Value> elements;
               for (unsigned ordinal = 0;
                    ordinal != sim::getAggregateNumElements(array); ++ordinal)
                 elements.push_back(build(array.getElementType()));
               return sim::SimAggregateConstructOp::create(builder, location,
-                                                          current, elements);
+                                                          valueType, elements);
             }
-            return sim::SimRefLoadOp::create(builder, location, current,
+            return sim::SimRefLoadOp::create(builder, location, valueType,
                                              references[cursor++]);
           };
           Value result = build(type);
@@ -1060,8 +1060,8 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
             builder, location, property.type, property.reference);
       }
     }
-    auto randomElement = [&, &property =
-                                 property](Value &state) -> FailureOr<Value> {
+    auto randomElement =
+        [&, &property = property](Value &randomState) -> FailureOr<Value> {
       Type scalarType =
           IntegerType::get(function.getContext(), property.elementWidth);
       // Draw every bit of the integral element (18.4,
@@ -1073,7 +1073,7 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
            offset += wordWidth) {
         unsigned width =
             std::min<uint64_t>(wordWidth, property.elementWidth - offset);
-        Value word = next64(state);
+        Value word = next64(randomState);
         if (width < wordWidth)
           word = arith::TruncIOp::create(builder, location,
                                          builder.getIntegerType(width), word);
@@ -1244,14 +1244,14 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
   }
   Value success = arith::ConstantOp::create(
       builder, location, builder.getI1Type(), builder.getBoolAttr(true));
-  cf::BranchOp::create(builder, location, done, ValueRange{success});
+  cf::BranchOp::create(builder, location, doneBlock, ValueRange{success});
 
   unit.setCurrent(failedBlock);
   Value noSolution = arith::ConstantOp::create(
       builder, location, builder.getI1Type(), builder.getBoolAttr(false));
-  cf::BranchOp::create(builder, location, done, ValueRange{noSolution});
+  cf::BranchOp::create(builder, location, doneBlock, ValueRange{noSolution});
 
-  unit.setCurrent(done);
+  unit.setCurrent(doneBlock);
   FailureOr<Type> resultType = getNormalizedSemanticType(op);
   if (failed(resultType))
     return failure();

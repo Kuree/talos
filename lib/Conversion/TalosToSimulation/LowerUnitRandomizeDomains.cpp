@@ -92,7 +92,7 @@ Value RandomizeLowering::nextAssignment(Value &streamState) {
     }
     propertyOffset += property.width;
   }
-  return arith::AndIOp::create(builder, location, result, mask);
+  return arith::AndIOp::create(builder, location, result, domainMaskConstant);
 }
 
 unsigned RandomizeLowering::countBits(uint64_t bits) {
@@ -407,7 +407,7 @@ LogicalResult RandomizeLowering::planPropertyDomains() {
   for (Property &property : planned) {
     propertyOffsets.push_back(static_cast<uint32_t>(currentOffset));
     Value nestedEnabled;
-    FailureOr<Value> current = [&]() -> FailureOr<Value> {
+    FailureOr<Value> propertyValue = [&]() -> FailureOr<Value> {
       if (property.nestedObjectReference) {
         FailureOr<Value> loadedObject =
             unit.loadReference(property.nestedObjectReference, location);
@@ -571,12 +571,12 @@ LogicalResult RandomizeLowering::planPropertyDomains() {
       return arith::TruncIOp::create(builder, location, property.type, size)
           .getResult();
     }();
-    if (failed(current))
+    if (failed(propertyValue))
       return failure();
-    property.currentValue = *current;
+    property.currentValue = *propertyValue;
     FailureOr<Value> scalar = [&]() -> FailureOr<Value> {
       if (getRandomRealElementType(property.type)) {
-        property.originalScalar = *current;
+        property.originalScalar = *propertyValue;
         // Sampling coordinates are wider than stored IEEE payloads. Keep
         // each leaf's original value so disabled elements, including NaNs
         // and signed zero, never round-trip through a numeric rank.
@@ -623,9 +623,9 @@ LogicalResult RandomizeLowering::planPropertyDomains() {
           }
           return result;
         };
-        return encode(*current, currentOffset);
+        return encode(*propertyValue, currentOffset);
       }
-      return toRandomScalar(*current, location);
+      return toRandomScalar(*propertyValue, location);
     }();
     if (succeeded(scalar) && !getRandomRealElementType(property.type))
       property.originalScalar = *scalar;
@@ -856,11 +856,11 @@ LogicalResult RandomizeLowering::planPropertyDomains() {
       property.currentValue = arith::SelectOp::create(
           builder, location, enabled, *cyclic, property.currentValue);
     }
-    APInt aggregateMask = valueMask;
+    APInt shiftedValueMask = valueMask;
     if (currentOffset != 0) {
       bits = arith::ShLIOp::create(builder, location, bits,
                                    constantAssignment64(currentOffset));
-      aggregateMask = aggregateMask.shl(currentOffset);
+      shiftedValueMask = shiftedValueMask.shl(currentOffset);
     }
     currentAssignment =
         arith::OrIOp::create(builder, location, currentAssignment, bits);
@@ -869,7 +869,7 @@ LogicalResult RandomizeLowering::planPropertyDomains() {
         property.isRandC
             ? constantAssignment64(0)
             : arith::SelectOp::create(builder, location, enabled,
-                                      constantAssignment(aggregateMask),
+                                      constantAssignment(shiftedValueMask),
                                       constantAssignment64(0))
                   .getResult();
     if (activeElementMask)
@@ -1107,7 +1107,8 @@ LogicalResult RandomizeLowering::planOrdering() {
   }
   fixedAssignment = arith::AndIOp::create(
       builder, location, currentAssignment,
-      arith::XOrIOp::create(builder, location, mutableMask, mask));
+      arith::XOrIOp::create(builder, location, mutableMask,
+                            domainMaskConstant));
   for (RealPropertyLeaf &leaf : realPropertyLeaves) {
     // Element modes and alias propagation have already formed the complete
     // mutable mask. A real leaf is enabled as one whole numeric coordinate.

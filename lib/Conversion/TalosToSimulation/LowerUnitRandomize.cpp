@@ -63,7 +63,7 @@ LogicalResult RandomizeLowering::prepareCall() {
 
 FailureOr<Value>
 RandomizeLowering::lowerSharedHelper(semantic::SVCallExpressionOp alternative,
-                                     Value receiver, Type resultType) {
+                                     Value loweredReceiver, Type resultType) {
   auto helper = sim::get<sim::metadata::RandomizeHelper>(alternative);
   auto planClass = sim::get<sim::metadata::RandomizePlanClass>(alternative);
   if (!helper || !planClass)
@@ -95,11 +95,12 @@ RandomizeLowering::lowerSharedHelper(semantic::SVCallExpressionOp alternative,
     }
   Type receiverType =
       sim::ClassHandleType::get(function.getContext(), planClass);
-  if (receiver.getType() != receiverType)
-    receiver =
-        sim::SimClassCastOp::create(builder, location, receiverType, receiver);
+  if (loweredReceiver.getType() != receiverType)
+    loweredReceiver = sim::SimClassCastOp::create(
+        builder, location, receiverType, loweredReceiver);
   auto invocation = sim::SimClassDirectCallOp::create(
-      builder, location, TypeRange{resultType}, helper, receiver, arguments);
+      builder, location, TypeRange{resultType}, helper, loweredReceiver,
+      arguments);
   if (failed(unit.emitTerminationPoll(location)))
     return failure();
   return invocation.getResult(0);
@@ -126,11 +127,11 @@ FailureOr<Value> RandomizeLowering::lowerNestedDispatch() {
     emitError(location) << "nested randomize dispatch has malformed metadata";
     return failure();
   }
-  unsigned receiverIndex =
+  unsigned dispatchReceiverIndex =
       static_cast<unsigned>(receiverIndexAttr.getValue().getZExtValue());
   FailureOr<Value> loweredReceiver =
       receiverOverride ? FailureOr<Value>(receiverOverride)
-                       : unit.lowerExpression(children[receiverIndex]);
+                       : unit.lowerExpression(children[dispatchReceiverIndex]);
   if (failed(loweredReceiver) ||
       !isa<sim::ClassHandleType>((*loweredReceiver).getType())) {
     emitError(location)
@@ -185,7 +186,7 @@ FailureOr<Value> RandomizeLowering::lowerNestedDispatch() {
     return failure();
   }
   Block *done = unit.addBlock();
-  Value doneResult = done->addArgument(*resultType, location);
+  Value dispatchResult = done->addArgument(*resultType, location);
   Block *nullBlock = unit.addBlock();
   Block *nonNullBlock = unit.addBlock();
   Value object;
@@ -286,7 +287,7 @@ FailureOr<Value> RandomizeLowering::lowerNestedDispatch() {
     return failure();
   cf::BranchOp::create(builder, location, done, ValueRange{*noPlan});
   unit.setCurrent(done);
-  return doneResult;
+  return dispatchResult;
 }
 
 FailureOr<Value> RandomizeLowering::lowerDispatch() {
@@ -299,11 +300,11 @@ FailureOr<Value> RandomizeLowering::lowerDispatch() {
     emitError(location) << "randomize dispatch has malformed metadata";
     return failure();
   }
-  unsigned receiverIndex =
+  unsigned dispatchReceiverIndex =
       static_cast<unsigned>(receiverIndexAttr.getValue().getZExtValue());
   FailureOr<Value> loweredReceiver =
       receiverOverride ? FailureOr<Value>(receiverOverride)
-                       : unit.lowerExpression(children[receiverIndex]);
+                       : unit.lowerExpression(children[dispatchReceiverIndex]);
   if (failed(loweredReceiver) ||
       !isa<sim::ClassHandleType>((*loweredReceiver).getType())) {
     emitError(location) << "randomize dispatch receiver is not a class object";
@@ -320,7 +321,7 @@ FailureOr<Value> RandomizeLowering::lowerDispatch() {
       alternatives.push_back(alternative);
 
   Block *done = unit.addBlock();
-  Value doneResult = done->addArgument(*resultType, location);
+  Value dispatchResult = done->addArgument(*resultType, location);
   for (semantic::SVCallExpressionOp alternative : alternatives) {
     auto planClass = sim::get<sim::metadata::RandomizePlanClass>(alternative);
     if (!planClass) {
@@ -351,7 +352,7 @@ FailureOr<Value> RandomizeLowering::lowerDispatch() {
     return failure();
   cf::BranchOp::create(builder, location, done, ValueRange{*noObject});
   unit.setCurrent(done);
-  return doneResult;
+  return dispatchResult;
 }
 
 LogicalResult RandomizeLowering::readCallMetadata() {

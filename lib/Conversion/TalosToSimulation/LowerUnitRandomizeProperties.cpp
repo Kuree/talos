@@ -1535,7 +1535,7 @@ LogicalResult RandomizeLowering::planElements() {
   assignmentWidth = std::max<uint64_t>(64, totalWidth);
   assignmentType = IntegerType::get(function.getContext(), assignmentWidth);
   domainMask = APInt::getLowBitsSet(assignmentWidth, totalWidth);
-  mask = arith::ConstantOp::create(
+  domainMaskConstant = arith::ConstantOp::create(
       builder, location, assignmentType,
       builder.getIntegerAttr(assignmentType, domainMask));
   uint64_t propertyModeMask = 0;
