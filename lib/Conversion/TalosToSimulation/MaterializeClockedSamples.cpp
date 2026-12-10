@@ -16,6 +16,8 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringMap.h"
 
+#include <optional>
+
 using namespace mlir;
 
 namespace talos {
@@ -52,6 +54,9 @@ public:
          design.getBody().front().getOps<sim::SimFuncOp>())
       cov::remove<cov::RetainedSymbols>(function);
     bool invalid = false;
+    // Requests only set attributes, so the design's symbols, indexed at the
+    // first request, stay as indexed.
+    std::optional<SymbolTable> symbols;
     for (sim::SimFuncOp function :
          design.getBody().front().getOps<sim::SimFuncOp>()) {
       auto propagateObserverRequest = [&](schedule::Field requestName,
@@ -70,8 +75,10 @@ public:
             requestInvalid = invalid = true;
             continue;
           }
-          sim::SimFuncOp evaluator =
-              design.lookupSymbol<sim::SimFuncOp>(evaluatorRef);
+          if (!symbols)
+            symbols.emplace(design);
+          auto evaluator =
+              symbols->lookup<sim::SimFuncOp>(evaluatorRef.getAttr());
           if (!evaluator) {
             function.emitError()
                 << "concurrent " << kind << " observer evaluator "
