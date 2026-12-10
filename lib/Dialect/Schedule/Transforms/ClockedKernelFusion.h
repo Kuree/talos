@@ -688,7 +688,7 @@ private:
   void buildModel(ObserverModel &model, bool assumeArmed);
 
   // The end-of-simulation analysis.
-  mlir::DataFlowSolver ending;
+  mlir::DataFlowSolver endingSolver;
 
   // The fragments that may end the simulation, the roots final procedures read,
   // and whether a final procedure reads an unresolved target.
@@ -780,7 +780,7 @@ private:
   void buildKernel(Plan &plan);
 
   // Whether a kernel was built: the compute graph is then stale.
-  bool changed = false;
+  bool builtKernel = false;
 };
 
 } // namespace talos

@@ -1333,7 +1333,7 @@ void ClockedKernelFusion::findEndingFragments() {
                 return endsSimulation(nested, *symbols,
                                       [&](sim::SimFuncOp callee) {
                                         return EndsSimulationAnalysis::ends(
-                                            ending, callee);
+                                            endingSolver, callee);
                                       })
                            ? WalkResult::interrupt()
                            : WalkResult::advance();
@@ -1485,8 +1485,8 @@ void ClockedKernelFusion::run() {
   // and final procedures then read the state with no remaining scheduled
   // event executed, including NBAs still pending. Find the activations that
   // may end the simulation and the roots final procedures read.
-  ending.load<EndsSimulationAnalysis>(*symbols);
-  if (failed(ending.initializeAndRun(design)))
+  endingSolver.load<EndsSimulationAnalysis>(*symbols);
+  if (failed(endingSolver.initializeAndRun(design)))
     return bail("end-of-simulation analysis");
   findEndingFragments();
   collectClassMembers();
@@ -1499,7 +1499,7 @@ void ClockedKernelFusion::run() {
   if (hasFailed())
     return;
   reportDiagnostics();
-  if (changed)
+  if (builtKernel)
     design.removeComputeGraphAttr();
 }
 

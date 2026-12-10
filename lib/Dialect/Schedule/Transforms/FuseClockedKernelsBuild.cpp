@@ -365,7 +365,7 @@ void ClockedKernelFusion::buildKernel(Plan &plan) {
     member.spawn.erase();
     symbols->erase(member.function);
   }
-  changed = true;
+  builtKernel = true;
   ++kernels;
   fusedMembers += count;
 
