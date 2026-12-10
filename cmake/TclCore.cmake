@@ -49,7 +49,7 @@ elseif(UNIX AND NOT EMSCRIPTEN AND NOT CMAKE_CROSSCOMPILING)
   else()
     set(_talos_tcl_source
       URL "https://codeload.github.com/tcltk/tcl/tar.gz/refs/tags/core-9-0-4"
-      URL_HASH SHA256=8c01bac92a9a8ce271b63d3aa28f09cde2c6762d6719ca671cdc8aee25391234
+      URL_HASH SHA256=fa2eb37e131e52bc8421d069f6ba755c81955b6bb8c42a2576369f0100c75c10
       DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
   endif()
   set(_talos_tcl_cflags "${CMAKE_C_FLAGS} -Os -fPIC -ffunction-sections -fdata-sections")
