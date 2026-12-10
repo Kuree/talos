@@ -2402,13 +2402,9 @@ struct ExplicitReenteredLocalInitialization final
   using OpRewritePattern::OpRewritePattern;
   LogicalResult matchAndRewrite(SimRefAllocOp op,
                                 PatternRewriter &rewriter) const override {
+    // No promotable slot means a reentered allocation without a reset.
     if (!getProvenanceSpan(op.getResult().getType().getElementType()) ||
         !op.getPromotableSlots().empty())
-      return failure();
-    Block *block = op->getBlock();
-    if (!llvm::any_of(block->getPredecessors(), [&](Block *predecessor) {
-          return block->isReachable(predecessor);
-        }))
       return failure();
     rewriter.setInsertionPointAfter(op);
     SimRefStoreOp::create(rewriter, op.getLoc(), op.getInitialValue(),
@@ -2547,9 +2543,8 @@ struct PackedLocalSubelement final : OpRewritePattern<SimRefSubelementOp> {
         break;
     }
     auto allocation = root.getDefiningOp<SimRefAllocOp>();
-    if (!allocation || allocation.getPromotableSlots().empty())
-      return failure();
-    if (getProvenanceSpan(allocation.getInitialValue().getType()) > 64)
+    if (!allocation ||
+        getProvenanceSpan(allocation.getInitialValue().getType()) > 64)
       return failure();
     Type type = op.getInput().getType().getElementType();
     if (!getPackedWidth(type))
@@ -2564,6 +2559,10 @@ struct PackedLocalSubelement final : OpRewritePattern<SimRefSubelementOp> {
       return failure();
     // A member whose state domain differs is FourStatePackedMember's.
     if (isa<LogicType>(parentScalar) != isa<LogicType>(memberScalar))
+      return failure();
+    // Last: promotability searches the CFG for a cycle through the
+    // allocation's block.
+    if (allocation.getPromotableSlots().empty())
       return failure();
     rewriter.replaceOpWithNewOp<SimRefExtractOp>(op, op.getResult().getType(),
                                                  op.getInput(), *low);
@@ -2616,7 +2615,7 @@ struct PromoteLocalArrayView final : OpRewritePattern<View> {
   LogicalResult matchAndRewrite(View op,
                                 PatternRewriter &rewriter) const override {
     auto allocation = op.getInput().template getDefiningOp<SimRefAllocOp>();
-    if (!allocation || allocation.getPromotableSlots().empty())
+    if (!allocation)
       return failure();
     Type rootType = allocation.getResult().getType().getElementType();
     // Whole-value promotion is cheap for a word with static selections.
@@ -2684,6 +2683,10 @@ struct PromoteLocalArrayView final : OpRewritePattern<View> {
       }
     }
     if ((*width > 64 || dynamicUnpackedElement) && !needsClipping)
+      return failure();
+    // Checked after the use walk: promotability searches the CFG for a cycle
+    // through the allocation's block.
+    if (allocation.getPromotableSlots().empty())
       return failure();
     SmallVector<Operation *> accesses;
     SmallVector<Operation *> selectedViews;

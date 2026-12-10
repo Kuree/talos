@@ -1944,11 +1944,23 @@ LogicalResult SimRefAllocOp::verify() {
   return success();
 }
 
+/// Whether the allocation's block lies on a cycle: some predecessor of it is
+/// reachable from it, which one search from its successors for the block
+/// itself decides.
 static bool isReenteredAllocation(SimRefAllocOp allocation) {
   Block *block = allocation->getBlock();
-  return llvm::any_of(block->getPredecessors(), [&](Block *predecessor) {
-    return block->isReachable(predecessor);
-  });
+  if (block->hasNoPredecessors())
+    return false;
+  SmallVector<Block *> worklist(block->getSuccessors());
+  SmallPtrSet<Block *, 16> visited;
+  while (!worklist.empty()) {
+    Block *next = worklist.pop_back_val();
+    if (next == block)
+      return true;
+    if (visited.insert(next).second)
+      llvm::append_range(worklist, next->getSuccessors());
+  }
+  return false;
 }
 
 static bool isResetBeforeFirstUse(SimRefAllocOp allocation) {
