@@ -20,6 +20,9 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 
+#include <optional>
+#include <vector>
+
 namespace talos::analysis {
 
 /// The callbacks of a scanner must not use that scanner.
@@ -47,7 +50,29 @@ public:
           callback,
       llvm::function_ref<void(mlir::Operation *)> nestedTable = nullptr);
 
+  /// Exactly `mlir::SymbolTable::getSymbolUses(from)`: the same uses in the
+  /// same order, or std::nullopt where it fails. Within one operation, its
+  /// uses come by attribute name, each reference once, as its walk of the
+  /// operation's attribute dictionary reports them.
+  std::optional<mlir::SymbolTable::UseRange>
+  getSymbolUses(mlir::Operation *from);
+  /// Exactly `mlir::SymbolTable::getSymbolUses(from)` for a region.
+  std::optional<mlir::SymbolTable::UseRange> getSymbolUses(mlir::Region *from);
+
 private:
+  /// The references a walk of `value` meets, in walk order, each once.
+  llvm::ArrayRef<mlir::SymbolRefAttr> referencesIn(mlir::Attribute value);
+  /// Calls `callback` with the uses `op`'s own attributes hold, in the order
+  /// of `getSymbolUses`.
+  void forEachOrderedOwnUse(mlir::Operation *op,
+                            llvm::function_ref<void(mlir::SymbolRefAttr)>
+                                callback);
+  /// Appends the uses within `regions`, as getSymbolUses lists them; fails
+  /// where it would.
+  mlir::LogicalResult
+  appendRegionUses(mlir::MutableArrayRef<mlir::Region> regions,
+                   std::vector<mlir::SymbolTable::SymbolUse> &uses);
+
   /// The references a walk of each attribute value meets, in walk order.
   llvm::DenseMap<mlir::Attribute, llvm::SmallVector<mlir::SymbolRefAttr, 1>>
       referencesByValue;

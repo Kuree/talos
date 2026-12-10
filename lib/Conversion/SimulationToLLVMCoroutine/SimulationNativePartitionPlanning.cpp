@@ -2,6 +2,7 @@
 
 #include "SimulationToLLVMCoroutinePrivate.h"
 #include "talos/Analysis/ParallelWalk.h"
+#include "talos/Analysis/SymbolUses.h"
 #include "talos/Conversion/Passes.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
@@ -363,7 +364,7 @@ struct NativePartitionInputs {
 
 struct NativeFunctionSymbolUses {
   explicit NativeFunctionSymbolUses(Operation *operation) {
-    auto uses = SymbolTable::getSymbolUses(operation);
+    auto uses = analysis::SymbolUseScanner().getSymbolUses(operation);
     if (!uses) {
       operation->emitError("cannot enumerate physical partition symbol uses");
       valid = false;
@@ -542,7 +543,8 @@ collectNativePartitionInventory(ModuleOp module) {
   analysis::parallelForChunked(
       module.getContext(), globals.size(), [&](size_t position) {
         unsigned index = globals[position];
-        auto uses = SymbolTable::getSymbolUses(symbols[index].operation);
+        auto uses = analysis::SymbolUseScanner().getSymbolUses(
+            symbols[index].operation);
         if (!uses) {
           unenumerable[index] = true;
           return;

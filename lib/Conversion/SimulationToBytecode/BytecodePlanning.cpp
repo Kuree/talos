@@ -15,6 +15,7 @@
 #include "talos/Analysis/SimulationEffectAnalysis.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
 #include "talos/Analysis/StaticSpecializationAnalysis.h"
+#include "talos/Analysis/SymbolUses.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/SAIF/SAIFDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
@@ -316,8 +317,9 @@ void pruneNativeFunctions(sim::SimDesignOp design,
            !::talos::schedule::has<::talos::schedule::Field::EvalContinuation>(
                function);
   };
+  analysis::SymbolUseScanner scanner;
   for (auto function : functions) {
-    auto uses = SymbolTable::getSymbolUses(function);
+    auto uses = scanner.getSymbolUses(function);
     if (!uses)
       return;
     for (const auto &use : *uses)

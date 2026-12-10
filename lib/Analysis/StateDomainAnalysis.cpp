@@ -4,6 +4,7 @@
 #include "talos/Analysis/ClassDispatchAnalysis.h"
 #include "talos/Analysis/LogicBitAnalysis.h"
 #include "talos/Analysis/SimulationAnalysis.h"
+#include "talos/Analysis/SymbolUses.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleEnums.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
@@ -1162,7 +1163,8 @@ ValueFactProgram::ValueFactProgram(sim::SimDesignOp design)
   std::atomic<bool> unknownUses = false;
   parallelFor(design.getContext(), 0, summaries.size(), [&](size_t position) {
     std::optional<SymbolTable::UseRange> uses =
-        SymbolTable::getSymbolUses(summaries[position].function);
+        analysis::SymbolUseScanner().getSymbolUses(
+            summaries[position].function);
     if (!uses) {
       unknownUses = true;
       return;

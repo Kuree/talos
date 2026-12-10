@@ -4,6 +4,8 @@
 
 #include "mlir/IR/SymbolTable.h"
 
+#include "llvm/ADT/SmallPtrSet.h"
+
 using namespace mlir;
 
 namespace talos::analysis {
@@ -14,6 +16,22 @@ static bool isPotentiallyUnknownSymbolTable(Operation *op) {
   return op->getNumRegions() == 1 && !op->getDialect();
 }
 
+ArrayRef<SymbolRefAttr> SymbolUseScanner::referencesIn(Attribute value) {
+  // Attributes without elements hold no reference.
+  if (isa<StringAttr, IntegerAttr, UnitAttr, FloatAttr, DenseArrayAttr>(
+          value))
+    return {};
+  auto [entry, inserted] = referencesByValue.try_emplace(value);
+  SmallVector<SymbolRefAttr, 1> &references = entry->second;
+  if (inserted)
+    value.walk<WalkOrder::PreOrder>([&](SymbolRefAttr reference) {
+      references.push_back(reference);
+      // The references nested in a reference are part of that use.
+      return WalkResult::skip();
+    });
+  return references;
+}
+
 void SymbolUseScanner::forEachOwnUse(
     Operation *op, function_ref<void(SymbolRefAttr)> callback) {
   auto visit = [&](Attribute value) {
@@ -21,19 +39,7 @@ void SymbolUseScanner::forEachOwnUse(
       callback(reference);
       return;
     }
-    // Attributes without elements hold no reference.
-    if (isa<StringAttr, IntegerAttr, UnitAttr, FloatAttr, DenseArrayAttr>(
-            value))
-      return;
-    auto [entry, inserted] = referencesByValue.try_emplace(value);
-    SmallVector<SymbolRefAttr, 1> &references = entry->second;
-    if (inserted)
-      value.walk<WalkOrder::PreOrder>([&](SymbolRefAttr reference) {
-        references.push_back(reference);
-        // The references nested in a reference are part of that use.
-        return WalkResult::skip();
-      });
-    for (SymbolRefAttr reference : references)
+    for (SymbolRefAttr reference : referencesIn(value))
       callback(reference);
   };
   // With properties, the raw dictionary holds only the discardable
@@ -84,6 +90,89 @@ LogicalResult SymbolUseScanner::forEachUse(
         worklist.push_back(&region);
     }
   return success();
+}
+
+void SymbolUseScanner::forEachOrderedOwnUse(
+    Operation *op, function_ref<void(SymbolRefAttr)> callback) {
+  // MLIR walks the dictionary of all attributes, discardable and inherent,
+  // which is sorted by name. One walk visits each attribute value once, so
+  // each reference is reported once, where the walk first meets it.
+  ArrayRef<NamedAttribute> discardable = op->getRawDictionaryAttrs().getValue();
+  SmallVector<NamedAttribute, 8> named;
+  std::optional<RegisteredOperationName> info = op->getRegisteredInfo();
+  if (op->getPropertiesStorageSize() && info) {
+    for (StringAttr name : info->getAttributeNames()) {
+      // Segment sizes are integer arrays, rebuilt as attributes on each read.
+      if (name.getValue() == "operandSegmentSizes" ||
+          name.getValue() == "resultSegmentSizes")
+        continue;
+      if (std::optional<Attribute> value = op->getInherentAttr(name.getValue());
+          value && *value)
+        named.emplace_back(name, *value);
+    }
+  }
+  if (!named.empty()) {
+    llvm::append_range(named, discardable);
+    llvm::sort(named);
+    discardable = named;
+  }
+  SmallPtrSet<Attribute, 8> reported;
+  for (NamedAttribute attribute : discardable) {
+    Attribute value = attribute.getValue();
+    if (auto reference = dyn_cast<SymbolRefAttr>(value)) {
+      if (reported.insert(reference).second)
+        callback(reference);
+      continue;
+    }
+    for (SymbolRefAttr reference : referencesIn(value))
+      if (reported.insert(reference).second)
+        callback(reference);
+  }
+}
+
+LogicalResult SymbolUseScanner::appendRegionUses(
+    MutableArrayRef<Region> regions,
+    std::vector<SymbolTable::SymbolUse> &uses) {
+  // As mlir::SymbolTable's walk: the operations of one region, then the
+  // regions they hold, the last pushed first; not into nested symbol tables.
+  SmallVector<Region *, 1> worklist(llvm::make_pointer_range(regions));
+  while (!worklist.empty())
+    for (Operation &op : worklist.pop_back_val()->getOps()) {
+      if (isPotentiallyUnknownSymbolTable(&op))
+        return failure();
+      forEachOrderedOwnUse(&op, [&](SymbolRefAttr reference) {
+        uses.emplace_back(&op, reference);
+      });
+      if (!op.hasTrait<OpTrait::SymbolTable>())
+        for (Region &region : op.getRegions())
+          worklist.push_back(&region);
+    }
+  return success();
+}
+
+std::optional<SymbolTable::UseRange>
+SymbolUseScanner::getSymbolUses(Operation *from) {
+  std::optional<SymbolTable::UseRange> result;
+  if (!isPotentiallyUnknownSymbolTable(from)) {
+    std::vector<SymbolTable::SymbolUse> uses;
+    forEachOrderedOwnUse(from, [&](SymbolRefAttr reference) {
+      uses.emplace_back(from, reference);
+    });
+    // A symbol table is a new scope: only its own attributes are uses here.
+    if (from->hasTrait<OpTrait::SymbolTable>() ||
+        succeeded(appendRegionUses(from->getRegions(), uses)))
+      result = SymbolTable::UseRange(std::move(uses));
+  }
+  return result;
+}
+
+std::optional<SymbolTable::UseRange>
+SymbolUseScanner::getSymbolUses(Region *from) {
+  std::optional<SymbolTable::UseRange> result;
+  std::vector<SymbolTable::SymbolUse> uses;
+  if (succeeded(appendRegionUses(MutableArrayRef<Region>(*from), uses)))
+    result = SymbolTable::UseRange(std::move(uses));
+  return result;
 }
 
 LogicalResult

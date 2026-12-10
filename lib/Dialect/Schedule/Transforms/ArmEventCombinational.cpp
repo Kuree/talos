@@ -46,6 +46,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "talos/Analysis/ParallelWalk.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
@@ -231,7 +232,7 @@ void TalosSimArmEventCombinationalPass::runOnOperation() {
     spawns[spawn.getCalleeAttr().getAttr()].push_back(spawn);
   });
   DenseMap<StringAttr, unsigned> symbolUses;
-  if (auto uses = SymbolTable::getSymbolUses(&design.getBody()))
+  if (auto uses = analysis::getSymbolUsesConcurrently(&design.getBody()))
     for (const SymbolTable::SymbolUse &use : *uses)
       ++symbolUses[use.getSymbolRef().getRootReference()];
 

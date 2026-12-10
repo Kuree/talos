@@ -3,6 +3,8 @@
 #ifndef TALOS_CONVERSION_SIMULATIONTOLLVM_NATIVE_SYMBOL_USES_H
 #define TALOS_CONVERSION_SIMULATIONTOLLVM_NATIVE_SYMBOL_USES_H
 
+#include "talos/Analysis/SymbolUses.h"
+
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Threading.h"
 #include "llvm/ADT/ArrayRef.h"
@@ -26,10 +28,11 @@ collectNativeSymbolUses(mlir::MLIRContext *context,
                         llvm::ArrayRef<mlir::Region *> regions) {
   llvm::SmallVector<std::optional<mlir::SymbolTable::UseRange>> results;
   if (!context->isMultithreadingEnabled()) {
+    talos::analysis::SymbolUseScanner scanner;
     if (regions.size() == 1)
-      return mlir::SymbolTable::getSymbolUses(regions.front());
+      return scanner.getSymbolUses(regions.front());
     for (auto *region : regions)
-      results.push_back(mlir::SymbolTable::getSymbolUses(region));
+      results.push_back(scanner.getSymbolUses(region));
   } else {
     llvm::SmallVector<mlir::Operation *> roots;
     for (auto *region : regions)
@@ -37,7 +40,8 @@ collectNativeSymbolUses(mlir::MLIRContext *context,
         roots.push_back(&operation);
     results.resize(roots.size());
     mlir::parallelFor(context, 0, roots.size(), [&](size_t index) {
-      results[index] = mlir::SymbolTable::getSymbolUses(roots[index]);
+      results[index] =
+          talos::analysis::SymbolUseScanner().getSymbolUses(roots[index]);
     });
   }
   std::vector<mlir::SymbolTable::SymbolUse> uses;

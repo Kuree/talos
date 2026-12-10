@@ -3,6 +3,8 @@
 #ifndef TALOS_ANALYSIS_PARALLELWALK_H
 #define TALOS_ANALYSIS_PARALLELWALK_H
 
+#include "talos/Analysis/SymbolUses.h"
+
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Threading.h"
@@ -177,11 +179,11 @@ getSymbolUsesConcurrently(mlir::Region *region) {
   for (mlir::Operation &child : region->getOps())
     children.push_back(&child);
   if (!walksConcurrently(region->getParentOp(), children.size()))
-    return mlir::SymbolTable::getSymbolUses(region);
+    return SymbolUseScanner().getSymbolUses(region);
   llvm::SmallVector<std::optional<mlir::SymbolTable::UseRange>> found(
       children.size());
   parallelForChunked(region->getContext(), children.size(), [&](size_t index) {
-    found[index] = mlir::SymbolTable::getSymbolUses(children[index]);
+    found[index] = SymbolUseScanner().getSymbolUses(children[index]);
   });
   std::vector<mlir::SymbolTable::SymbolUse> uses;
   for (auto [child, childUses] : llvm::zip_equal(children, found)) {
