@@ -46,17 +46,17 @@ private:
   IndexMap<std::pair<Root, uint32_t>, const Bits *> scaled;
   IndexMap<std::pair<Root, Magnitude>, Root> selections;
 
-  bool reserveState(size_t digits = 0) {
+  bool reserveState(size_t digitCount = 0) {
     if (exhausted() ||
-        counts.size() + scaled.size() + selections.size() +
-                this->digits.size() + digitStates >=
+        counts.size() + scaled.size() + selections.size() + digits.size() +
+                digitStates >=
             limit ||
-        digits > limit - counts.size() - scaled.size() - selections.size() -
-                     this->digits.size() - digitStates - 1) {
+        digitCount > limit - counts.size() - scaled.size() - selections.size() -
+                         digits.size() - digitStates - 1) {
       failed = true;
       return false;
     }
-    digitStates += digits;
+    digitStates += digitCount;
     return true;
   }
 

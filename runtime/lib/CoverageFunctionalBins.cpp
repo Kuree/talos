@@ -1416,7 +1416,7 @@ FunctionalTypeResolver::resolveBin(const talos::coverage::FunctionalBin *bin) {
         auto appendSlice = [&](const PendingAtom &source,
                                const FunctionalMagnitude &offset,
                                const FunctionalMagnitude &length,
-                               std::vector<PendingAtom> &destination) {
+                               std::vector<PendingAtom> &output) {
           if (length.empty())
             return true;
           if (source.atom.kind == FunctionalValueAtomKind::IntegralRange) {
@@ -1441,7 +1441,7 @@ FunctionalTypeResolver::resolveBin(const talos::coverage::FunctionalBin *bin) {
             for (uint32_t ordinal = 0; ordinal != limbCount; ++ordinal)
               slice.limbs.push_back(
                   {0, 0, ordinal, low[ordinal], 0, high[ordinal], 0, 0});
-            destination.push_back(std::move(slice));
+            output.push_back(std::move(slice));
             return true;
           }
 
@@ -1460,7 +1460,7 @@ FunctionalTypeResolver::resolveBin(const talos::coverage::FunctionalBin *bin) {
             if (functionalMagnitudeBit(wildcard, bitIndex))
               wildcardPositions.push_back(bitIndex);
           if (wildcardPositions.empty()) {
-            destination.push_back(source);
+            output.push_back(source);
             return length == FunctionalMagnitude{1};
           }
 
@@ -1510,7 +1510,7 @@ FunctionalTypeResolver::resolveBin(const talos::coverage::FunctionalBin *bin) {
                                                       << (signBit % 64);
               }
             }
-            destination.push_back(std::move(slice));
+            output.push_back(std::move(slice));
             FunctionalMagnitude block =
                 functionalPowerOfTwoMagnitude(blockPower);
             current = addFunctionalMagnitudes(current, block);
