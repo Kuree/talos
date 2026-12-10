@@ -1003,77 +1003,78 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design) {
   }
   DenseMap<Operation *, SmallVector<unsigned>> pendingTargets =
       resolvePendingTargets(design, functions, analysis);
-  // Handle facts are read-only per-function solves. Compute them
-  // concurrently, then summarize in name order.
-  SmallVector<analysis::HandleFacts> provenances(functions.size());
-  parallelFor(design.getContext(), 0, functions.size(), [&](size_t index) {
-    if (!functions[index].getBody().empty())
-      provenances[index] =
-          analysis.descriptorProvenance.derive(functions[index]);
-  });
-  for (auto [function, provenance] : llvm::zip_equal(functions, provenances)) {
+  // Each function's facts are read-only work on its own body: index the
+  // functions in name order, then summarize them concurrently.
+  analysis.functions.reserve(functions.size());
+  for (sim::SimFuncOp function : functions) {
     analysis.functionIndex[function.getSymName()] = analysis.functions.size();
     analysis.indexForFunction[function.getOperation()] =
         analysis.functions.size();
     analysis.functions.emplace_back(function);
-    FunctionInfo &info = analysis.functions.back();
+  }
+  parallelFor(design.getContext(), 0, functions.size(), [&](size_t index) {
+    FunctionInfo &info = analysis.functions[index];
+    sim::SimFuncOp function = info.getFunction();
     info.inExportClosure = exportClosure.contains(function);
+    // One walk gathers each kind of operation in walk order. Observer
+    // bindings keep their kinds' order: waits, clock sets, power NBAs,
+    // snapshot registrations, then power NBA views.
+    SmallVector<sim::SimObserverBindOp> observeBindings, clockBindings,
+        powerBindings, snapshotBindings, viewBindings;
+    auto addBinding = [](SmallVectorImpl<sim::SimObserverBindOp> &bindings,
+                         Value observer) {
+      if (auto binding = observer.getDefiningOp<sim::SimObserverBindOp>())
+        bindings.push_back(binding);
+    };
+    function.walk([&](Operation *operation) {
+      if (auto query = dyn_cast<sim::SimProcessEventPendingOp>(operation)) {
+        auto targets = pendingTargets.find(query);
+        if (targets != pendingTargets.end())
+          info.pendingTargets.insert({query, targets->second});
+      } else if (auto call = dyn_cast<sim::SimCallOp>(operation)) {
+        info.calls.push_back(call);
+      } else if (auto call = dyn_cast<sim::SimTaskCallOp>(operation)) {
+        info.taskCalls.push_back(call);
+      } else if (auto observe = dyn_cast<sim::SimSuspendObserveOp>(operation)) {
+        llvm::SetVector<Operation *> bindings;
+        for (Value observer : observe.getPrimaries())
+          if (auto binding = observer.getDefiningOp<sim::SimObserverBindOp>())
+            bindings.insert(binding);
+        for (Value observer : observe.getConditions())
+          if (auto binding = observer.getDefiningOp<sim::SimObserverBindOp>())
+            bindings.insert(binding);
+        for (Operation *binding : bindings)
+          observeBindings.push_back(cast<sim::SimObserverBindOp>(binding));
+      } else if (auto clocks = dyn_cast<sim::SimSuspendClockSetOp>(operation)) {
+        for (Value condition : clocks.getConditions())
+          addBinding(clockBindings, condition);
+      } else if (auto update = dyn_cast<sim::SimPowerNBAOp>(operation)) {
+        addBinding(powerBindings, update.getGuard());
+      } else if (auto registration =
+                     dyn_cast<sim::SimEventSnapshotRegisterOp>(operation)) {
+        for (Value observer : registration.getPrimaries())
+          addBinding(snapshotBindings, observer);
+        for (Value observer : registration.getConditions())
+          addBinding(snapshotBindings, observer);
+        addBinding(snapshotBindings, registration.getSampler());
+      } else if (auto update = dyn_cast<sim::SimPowerNBAViewOp>(operation)) {
+        addBinding(viewBindings, update.getGuard());
+      }
+    });
+    for (auto *bindings : {&observeBindings, &clockBindings, &powerBindings,
+                           &snapshotBindings, &viewBindings})
+      llvm::append_range(info.observerBindings, *bindings);
     if (function.getBody().empty()) {
       // A declaration may touch anything.
       info.baseEffects = {{schedule::ComputeEffectKind::Read},
                           {schedule::ComputeEffectKind::Write}};
     } else {
-      info.provenance = std::move(provenance);
-      function.walk([&](sim::SimProcessEventPendingOp query) {
-        auto targets = pendingTargets.find(query);
-        if (targets != pendingTargets.end())
-          info.pendingTargets.insert({query, targets->second});
-      });
+      info.provenance = analysis.descriptorProvenance.derive(function);
       info.baseEffects = collectDirectEffects(info);
       analysis.expandConnectivity(info.baseEffects);
     }
     info.summary = info.baseEffects;
-    function.walk([&](sim::SimCallOp call) { info.calls.push_back(call); });
-    function.walk(
-        [&](sim::SimTaskCallOp call) { info.taskCalls.push_back(call); });
-    function.walk([&](sim::SimSuspendObserveOp observe) {
-      llvm::SetVector<Operation *> bindings;
-      for (Value observer : observe.getPrimaries())
-        if (auto binding = observer.getDefiningOp<sim::SimObserverBindOp>())
-          bindings.insert(binding);
-      for (Value observer : observe.getConditions())
-        if (auto binding = observer.getDefiningOp<sim::SimObserverBindOp>())
-          bindings.insert(binding);
-      for (Operation *binding : bindings)
-        info.observerBindings.push_back(cast<sim::SimObserverBindOp>(binding));
-    });
-    function.walk([&](sim::SimSuspendClockSetOp clocks) {
-      for (Value condition : clocks.getConditions())
-        if (auto binding = condition.getDefiningOp<sim::SimObserverBindOp>())
-          info.observerBindings.push_back(binding);
-    });
-    function.walk([&](sim::SimPowerNBAOp update) {
-      if (auto binding =
-              update.getGuard().getDefiningOp<sim::SimObserverBindOp>())
-        info.observerBindings.push_back(binding);
-    });
-    function.walk([&](sim::SimEventSnapshotRegisterOp registration) {
-      for (Value observer : registration.getPrimaries())
-        if (auto binding = observer.getDefiningOp<sim::SimObserverBindOp>())
-          info.observerBindings.push_back(binding);
-      for (Value observer : registration.getConditions())
-        if (auto binding = observer.getDefiningOp<sim::SimObserverBindOp>())
-          info.observerBindings.push_back(binding);
-      if (auto binding =
-              registration.getSampler().getDefiningOp<sim::SimObserverBindOp>())
-        info.observerBindings.push_back(binding);
-    });
-    function.walk([&](sim::SimPowerNBAViewOp update) {
-      if (auto binding =
-              update.getGuard().getDefiningOp<sim::SimObserverBindOp>())
-        info.observerBindings.push_back(binding);
-    });
-  }
+  });
 
   SmallVector<SmallVector<unsigned>> callsFrom(analysis.functions.size());
   for (unsigned caller = 0; caller != analysis.functions.size(); ++caller) {
