@@ -562,7 +562,7 @@ LogicalResult RandomizeLowering::planProperties() {
     if (!property.storagePath || !property.isContainerSize ||
         property.hasUnconditionalSizeConstraint ||
         property.sizeConstraintMask ||
-        llvm::any_of(planned, [&](const Property &elements) {
+        llvm::any_of(planned, [&, &index = index](const Property &elements) {
           return elements.isContainerElements &&
                  elements.sizePropertyIndex == index;
         }))

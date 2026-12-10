@@ -738,9 +738,10 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
   }
   for (auto [index, property] : llvm::enumerate(planned)) {
     if (!property.isContainerSize ||
-        llvm::none_of(softSizeUses, [&](const SizeConstraintUse &use) {
-          return !(use.inputs & propertyMasks[index]).isZero();
-        }))
+        llvm::none_of(softSizeUses,
+                      [&, &index = index](const SizeConstraintUse &use) {
+                        return !(use.inputs & propertyMasks[index]).isZero();
+                      }))
       continue;
     discardAwareSizes.insert(index);
     // A candidate can resize this container if a hard size constraint
@@ -760,8 +761,8 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
     instruction(TALOS_RT_RANDOM_EQ_V1, property.width);
     APInt references = propertyMasks[index];
     APInt arguments = APInt::getZero(assignmentWidth);
-    auto emitResizePredicate = [&](const SizeConstraintUse &use,
-                                   bool soft) -> LogicalResult {
+    auto emitResizePredicate = [&, &index = index](const SizeConstraintUse &use,
+                                                   bool soft) -> LogicalResult {
       if ((use.inputs & propertyMasks[index]).isZero())
         return success();
       bool sizeInGuard = llvm::any_of(use.guards, [&](auto guard) {
