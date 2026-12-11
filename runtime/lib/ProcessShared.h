@@ -59,6 +59,24 @@ private:
   talos_rt_context *previous;
 };
 
+// Whether a VPI client can see a runtime publication or replay point. A
+// write-capable client can mutate state between any two updates. A read-only
+// client sees an update only through a cbValueChange delivery (IEEE 1800-2023
+// 38.36.1, lrm-2023.txt:74046) or a lease that runs the slot region by region
+// (cbNBASynch and the other observesRunningState reasons, 38.36.2,
+// lrm-2023.txt:74356-74357). With neither, and no slot capture holding NBA
+// events behind generated staging, no callback runs between the updates of a
+// replay, so a shortcut that publishes the same final values to the same
+// design waiters is exact. Without attached VPI runtime state this tests one
+// field, as before.
+bool talos_rt_vpi_client_may_observe_updates_unlocked(
+    const talos_rt_context *context);
+inline bool talos_rt_vpi_may_observe_updates_unlocked(
+    const talos_rt_context *context) {
+  return context->vpiState &&
+         talos_rt_vpi_client_may_observe_updates_unlocked(context);
+}
+
 // An attached reader can register a future boundary without introducing
 // work before this slot's NBA cut (4.4, 38.36.2). A scoped writer posts a
 // current-time deadline when it actually publishes a value change. Check

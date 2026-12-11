@@ -5283,7 +5283,8 @@ batchPrecedesCanonicalAccumulator(talos_rt_context *context,
       pending >= context->staticNBAAccumulators.size() ||
       context->staticNBAPendingAccumulatorCount != 1 ||
       !context->staticNBAAccumulators[pending].valid || context->powerNBAs ||
-      context->vpiState || context->vcdState || context->evcdState)
+      talos_rt_vpi_may_observe_updates_unlocked(context) ||
+      context->vcdState || context->evcdState)
     return false;
   // Canonical commit visits roots in increasing order. The generated prefix
   // therefore precedes this root in both executions (1800-2023 4.5, 4.6,

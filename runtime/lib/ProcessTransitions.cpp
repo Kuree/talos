@@ -2700,7 +2700,8 @@ size_t replayPackedFIFOPrefixUnlocked(talos_rt_context *context,
   const auto *plan = context->nativeSchedulePlan;
   if (context->scalarNBAFanoutMasks.empty() || !context->packedNBAChanges ||
       !plan || !plan->state_value || context->activeLogicalProcessToken ||
-      context->vpiState || context->powerNBAs || context->overridesActive() ||
+      talos_rt_vpi_may_observe_updates_unlocked(context) ||
+      context->powerNBAs || context->overridesActive() ||
       !context->stateValue.shared() ||
       plan->state_bit_count != context->nativeStateBitCount ||
       plan->state_value != context->nativeStateValue ||

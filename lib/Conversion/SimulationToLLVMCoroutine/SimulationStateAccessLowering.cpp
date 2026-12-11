@@ -837,10 +837,11 @@ public:
     std::optional<DirectStaticStateRange> directRange =
         resolveDirectStaticStateRange(adaptor.getReference().front(), *width,
                                       directLayout);
-    // Keep a framed subscriber writer as one publishing operation. Its
-    // generated eval body still owns the direct path. Expanding both sides
-    // of a per-store guard in the fallback duplicates the same plane loads,
-    // stores and transition code at every scalar assignment (4.10, 38.36.1).
+    // Keep a framed subscriber writer's store to an unguarded root as one
+    // publishing operation. Its generated eval body still owns the direct
+    // path. A guarded root instead gets the per-store guard below (fast plain
+    // store, slow publishing clone), which is why it is excluded there
+    // (4.10, 38.36.1).
     auto sourceOwner = schedule::get<schedule::metadata::evalSourceOwner>(op);
     bool ownSource =
         !sourceOwner ||
@@ -851,7 +852,24 @@ public:
       source = unflatten.getInput();
     bool fileWord =
         isa_and_nonnull<sim::SimFileReadMemTokenOp>(source.getDefiningOp());
-    if (!assumeClean && !nbaEquivalent && ownSource &&
+    // Guard the entire procedural store, including its publication. The clean
+    // path can use exact static fanout without canonical reloads; a live writer
+    // or observer invalidates the global flag before entering the slow path.
+    // Continuous assignments must retain their contribution for a later
+    // force/release (IEEE 1800-2023 10.6.2), even when currently unforced.
+    bool directContinuous =
+        continuous && directLayout && directLayout->directContinuous;
+    bool guardedSplit =
+        directRange && directRange->guarded && !assumeClean &&
+        (!continuous || directContinuous) && !runtimePublication &&
+        !native::has<native::GuardedRefStore>(op);
+    // A guarded root keeps a framed writer's clean stores plain under read
+    // VPI too: every watch, lease or runtime write clears the global flag
+    // before the next store (refreshNativeStaticSpecializationFastUnlocked),
+    // so the slow clone below publishes each change a callback can observe
+    // (IEEE 1800-2023 38.36.1, lrm-2023.txt:74046). Full VPI lowers the same
+    // stores this way.
+    if (!assumeClean && !nbaEquivalent && ownSource && !guardedSplit &&
         (entryKind != sim::EntryKind::Function || fileWord) &&
         !schedule::has<schedule::Field::EvalContinuation>(function) &&
         native::has<native::ReadableEvalState>(
@@ -867,16 +885,7 @@ public:
       rewriter.eraseOp(op);
       return success();
     }
-    // Guard the entire procedural store, including its publication. The clean
-    // path can use exact static fanout without canonical reloads; a live writer
-    // or observer invalidates the global flag before entering the slow path.
-    // Continuous assignments must retain their contribution for a later
-    // force/release (IEEE 1800-2023 10.6.2), even when currently unforced.
-    bool directContinuous =
-        continuous && directLayout && directLayout->directContinuous;
-    if (directRange && directRange->guarded && !assumeClean &&
-        (!continuous || directContinuous) && !runtimePublication &&
-        !native::has<native::GuardedRefStore>(op)) {
+    if (guardedSplit) {
       Block *head = rewriter.getInsertionBlock();
       Block *tail = rewriter.splitBlock(head, op->getIterator());
       Region *region = head->getParent();

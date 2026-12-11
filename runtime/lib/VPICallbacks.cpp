@@ -1893,6 +1893,28 @@ talos_rt_v1_vpi_capture_nba_commit(talos_rt_context *context, uint32_t last) {
   return TALOS_RT_OK;
 }
 
+bool talos_rt_vpi_client_may_observe_updates_unlocked(
+    const talos_rt_context *context) {
+  const auto *state = static_cast<const VPIState *>(context->vpiState);
+  if (!state)
+    return false;
+  const auto *execution = context->execution;
+  constexpr uint32_t readOnly = TALOS_RT_EXECUTION_VPI_READ |
+                                TALOS_RT_EXECUTION_VPI_PUBLISHING_WRITERS;
+  if (!execution ||
+      (execution->flags & (readOnly | TALOS_RT_EXECUTION_VPI_WRITE)) !=
+          readOnly)
+    return true;
+  // A slot capture (a watch registered this slot, possibly removed again)
+  // can hold later NBA events behind generated staging
+  // (followsGeneratedStaging, kVPINBACaptureHolding); a replay shortcut that
+  // skips or merges records must not pass over one, or a held update would
+  // lose its place in execution order (IEEE 1800-2023 4.6(b),
+  // lrm-2023.txt:3833).
+  return state->valueChanges.size() != 0 || context->vpiObservationDemand ||
+         context->observedWriters || context->vpiNBACapture != 0;
+}
+
 bool talos_rt_vpi_capture_change_unlocked(talos_rt_context *context,
                                           uint64_t alias) {
   auto *state = static_cast<VPIState *>(context->vpiState);

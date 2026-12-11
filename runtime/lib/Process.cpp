@@ -8208,7 +8208,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
                 context->schedulerApplyingNativeUpdate = true;
                 applyNative(context->scheduledNBAs[index], &held);
                 context->schedulerApplyingNativeUpdate = false;
-                if (plainScalar && held && !context->vpiState)
+                if (plainScalar && held &&
+                    !talos_rt_vpi_may_observe_updates_unlocked(context))
                   index = lastIdenticalHeldNBA(context->scheduledNBAs, index);
               }
               if (context->schedulerStatus != TALOS_RT_OK)
