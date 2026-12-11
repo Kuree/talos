@@ -7,6 +7,7 @@
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 
 #include "talos/Dialect/Runtime/RuntimeOps.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -30,8 +31,9 @@ namespace detail {
 struct RuntimeStatusInputs {
   explicit RuntimeStatusInputs(Operation *operation) {
     auto module = cast<ModuleOp>(operation);
-    module.walk(
-        [&](sim::SimFuncOp function) { orderedFunctions.push_back(function); });
+    sim::forEachDesignOp(module, [&](sim::SimFuncOp function) {
+      orderedFunctions.push_back(function);
+    });
 
     DenseMap<Operation *, llvm::StringMap<sim::SimFuncOp>> functionsByScope;
     for (sim::SimFuncOp function : orderedFunctions)

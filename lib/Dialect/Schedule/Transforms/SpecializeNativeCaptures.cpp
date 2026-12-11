@@ -7,6 +7,7 @@
 
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/StableHandle.h"
@@ -86,7 +87,7 @@ specializeNativeAOTCaptures(ModuleOp module,
                             const analysis::NativeAOTAnalysis &eligibility) {
   (void)eligibility;
   sim::SimFuncOp root;
-  module.walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(module, [&](sim::SimFuncOp function) {
     if (function.getEntryKind() == sim::EntryKind::RootInitializer)
       root = function;
   });

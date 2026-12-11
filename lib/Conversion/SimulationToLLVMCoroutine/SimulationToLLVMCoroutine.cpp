@@ -42,6 +42,7 @@
 #include "talos/Conversion/FunctionalCoverageSchemaVerification.h"
 #include "talos/Conversion/RuntimeToLLVM.h"
 #include "talos/Conversion/SimulationRuntime.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Runtime/OutputItemFlags.h"
 #include "talos/Runtime/Runtime.h"
@@ -1780,7 +1781,7 @@ LogicalResult NativePipelineAnalysis::initialize() {
   // bytecode-only or ordinary native path can erase its owner. String keys are
   // used because the design symbols themselves do not survive conversion.
   SmallVector<std::pair<std::string, ArrayAttr>> partitionManifests;
-  module.walk([&](sim::SimDesignOp design) {
+  sim::forEachDesignOp(module, [&](sim::SimDesignOp design) {
     if (ArrayAttr manifest = native::get<native::PartitionManifest>(design))
       partitionManifests.emplace_back(design.getSymName().str(), manifest);
   });
@@ -1811,7 +1812,7 @@ LogicalResult NativePipelineAnalysis::initialize() {
         "prepared native state layout disagrees with embedded execution "
         "metadata");
   markTiming("managed lowering and state layout");
-  module.walk([&](sim::SimDesignOp design) {
+  sim::forEachDesignOp(module, [&](sim::SimDesignOp design) {
     metadataDesign = design;
     staticSuperstep =
         ::talos::schedule::get<schedule::metadata::staticSuperstep>(design);
@@ -2176,7 +2177,7 @@ LogicalResult NativePipelineAnalysis::prepareFragments(
   // old/new snapshots and transition CFG. An active actor cannot wake its
   // own suppressed wait, and its borrowed evaluator has that same owner.
   // Any external owner, runtime observer or toggle probe retains publication.
-  module.walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(module, [&](sim::SimFuncOp function) {
     native::remove<native::NoTransitionRoots>(function);
   });
   bool hasEventSnapshots = false;
@@ -2185,7 +2186,7 @@ LogicalResult NativePipelineAnalysis::prepareFragments(
   if (!hasEventSnapshots && stateLayout->transitionHandlesExact &&
       staticFanoutPlan.exact) {
     DenseSet<uint32_t> observedRoots = staticFanoutPlan.runtimeTransitionStates;
-    module.walk([&](sim::SimStorageDeclOp storage) {
+    sim::forEachDesignOp(module, [&](sim::SimStorageDeclOp storage) {
       if (!sim::hasTransitionObservers(storage))
         return;
       auto handle = stateLayout->storage.find(storage.getId());
@@ -2194,7 +2195,7 @@ LogicalResult NativePipelineAnalysis::prepareFragments(
           talos_rt_stable_handle_decode(handle->second, &decoded))
         observedRoots.insert(decoded.id);
     });
-    module.walk([&](sim::SimNetDeclOp net) {
+    sim::forEachDesignOp(module, [&](sim::SimNetDeclOp net) {
       if (!sim::hasTransitionObservers(net))
         return;
       auto handle = stateLayout->nets.find(net.getId());
@@ -2246,7 +2247,7 @@ LogicalResult NativePipelineAnalysis::prepareFragments(
       native::set<native::NoTransitionRoots>(actor, attribute);
       bodyRoots.try_emplace(body.getValue(), attribute);
     }
-    module.walk([&](sim::SimFuncOp function) {
+    sim::forEachDesignOp(module, [&](sim::SimFuncOp function) {
       if (!schedule::has<schedule::Field::EvalRawCaptures>(function))
         return;
       StringRef name = function.getSymName();
@@ -2281,7 +2282,7 @@ LogicalResult NativePipelineAnalysis::prepareFragments(
           /*generatedPlanOwnsPlanes=*/useAOT, threadStatuses)))
     return failure();
   // Constructor edges were consumed when class allocation was lowered.
-  module.walk([](sim::SimClassDeclOp declaration) {
+  sim::forEachDesignOp(module, [](sim::SimClassDeclOp declaration) {
     declaration.removeImplicitConstructorAttr();
   });
   // An observer's scalar semantic result can expand to two native planes.
@@ -2335,7 +2336,7 @@ LogicalResult NativePipelineAnalysis::prepareFragments(
     call.erase();
   }
   SmallVector<std::pair<sim::SimClassMethodDeclOp, TypeAttr>> methods;
-  module.walk([&](sim::SimClassMethodDeclOp method) {
+  sim::forEachDesignOp(module, [&](sim::SimClassMethodDeclOp method) {
     methods.emplace_back(method, TypeAttr{});
   });
   // Resolve through one symbol index before replacing declarations. Drop the

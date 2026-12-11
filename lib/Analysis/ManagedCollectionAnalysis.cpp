@@ -5,6 +5,7 @@
 
 #include "talos/Analysis/ClassDispatchAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 #include "mlir/Analysis/DataFlowFramework.h"
@@ -164,7 +165,7 @@ struct CallGraph {
 };
 
 void CallGraph::build(Operation *root) {
-  root->walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(root, [&](sim::SimFuncOp function) {
     indices[function] = functions.size();
     functions.push_back({function});
   });

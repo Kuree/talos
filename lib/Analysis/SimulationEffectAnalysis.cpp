@@ -5,6 +5,7 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 using namespace mlir;
@@ -184,7 +185,7 @@ SimulationEffectAnalysis::SimulationEffectAnalysis(Operation *root) {
   solver.load<ClosureDataflow>();
   if (failed(solver.initializeAndRun(root)))
     return;
-  root->walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(root, [&](sim::SimFuncOp function) {
     if (auto *state = solver.lookupState<ClosureState>(
             solver.getProgramPointBefore(function)))
       effects.try_emplace(function, state->effects);

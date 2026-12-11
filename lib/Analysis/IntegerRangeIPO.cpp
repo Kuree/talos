@@ -7,6 +7,7 @@
 #include "mlir/IR/Threading.h"
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Analysis/ScopedIntegerRangeAnalysis.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/IR/ConstantRange.h"
@@ -249,7 +250,7 @@ void prepareIntegerRangeIPO(Operation *scope) {
   if (calls.empty())
     return;
   llvm::DenseMap<Operation *, unsigned> indices;
-  scope->walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(scope, [&](sim::SimFuncOp function) {
     if (function.isExternal() || function.getBody().empty())
       return;
     indices[function] = functions.size();

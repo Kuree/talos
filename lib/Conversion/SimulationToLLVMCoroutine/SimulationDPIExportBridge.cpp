@@ -4,6 +4,7 @@
 #include "talos/Conversion/SimulationToLLVMCoroutine.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/StableHash.h"
@@ -162,7 +163,7 @@ LogicalResult materializeDPIExportBridges(ModuleOp module) {
         if (std::optional<int64_t> id = function.getCodeUnitId(); id && *id > 0)
           codeUnitIDs.insert(static_cast<uint64_t>(*id));
       });
-  module.walk([&](sim::SimCodeUnitDeclOp declaration) {
+  sim::forEachDesignOp(module, [&](sim::SimCodeUnitDeclOp declaration) {
     if (declaration.getId() > 0) {
       codeUnitIDs.insert(static_cast<uint64_t>(declaration.getId()));
       codeUnitDeclarations.try_emplace(

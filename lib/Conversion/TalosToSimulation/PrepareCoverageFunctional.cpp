@@ -10,6 +10,7 @@
 
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Coverage/CoverageDatabase.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Talos/TalosOps.h"
 #include "talos/Runtime/StableHash.h"
@@ -208,7 +209,7 @@ void CoveragePreparation::indexFunctionalSources() {
   hasFunctionalIncludes = llvm::any_of(
       coverageConfiguration->includes,
       [](const CoverageRule &rule) { return rule.metrics.test(2); });
-  module.walk([&](sim::SimClassDeclOp declaration) {
+  sim::forEachDesignOp(module, [&](sim::SimClassDeclOp declaration) {
     runtimeClassIDs.try_emplace(declaration.getSymNameAttr(),
                                 declaration.getId());
   });
@@ -1145,7 +1146,7 @@ void CoveragePreparation::prepareCovergroups() {
 void CoveragePreparation::finishFunctionalRecords() {
   // One shared row per relevant elaborated instance, independent of the
   // number of covergroups or modport views that reference its specialization.
-  module.walk([&](sim::SimScopeDeclOp scope) {
+  sim::forEachDesignOp(module, [&](sim::SimScopeDeclOp scope) {
     auto found = interfaceTypeIDs.find(scope.getInterfaceTypeAttr());
     if (found != interfaceTypeIDs.end())
       schema.functionalVirtualInterfaceScopes.push_back(

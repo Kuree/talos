@@ -4,6 +4,7 @@
 
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/StableHandle.h"
 
@@ -388,7 +389,8 @@ NativeStateLayoutAnalysis::compute(ModuleOp module) {
   }
 
   SmallVector<sim::SimDesignOp> designs;
-  module.walk([&](sim::SimDesignOp design) { designs.push_back(design); });
+  sim::forEachDesignOp(
+      module, [&](sim::SimDesignOp design) { designs.push_back(design); });
   if (designs.size() > 1) {
     module.emitError("native layout requires at most one simulation design");
     return failure();

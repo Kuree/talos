@@ -8,6 +8,7 @@
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 #include "mlir/Analysis/DataFlow/ConstantPropagationAnalysis.h"
@@ -255,7 +256,7 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
     driversByNet[driver.netId].push_back(&driver);
   for (const auto &net : layout.netLayouts)
     netsByID[net.id] = &net;
-  module.walk([&](sim::SimDesignOp design) {
+  sim::forEachDesignOp(module, [&](sim::SimDesignOp design) {
     HandleDataflowAnalysis analysis(design);
     // Outlined activations are another representation of their owning actor,
     // not additional physical drivers. Ordinary subroutines still contribute

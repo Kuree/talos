@@ -1,5 +1,6 @@
 //===- PrepareSAIFLibrary.cpp - Resolve library forward SAIF by cell type -===//
 #include "PrepareSAIFLibrary.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
@@ -31,7 +32,7 @@ prepareSAIFLibrary(ModuleOp module, ArrayRef<saif::FileOp> files,
         relatedInputs[entry.second].insert(cast<saif::IdentifierAttr>(pin));
     });
   llvm::MapVector<saif::PathAttr, StringAttr> instances;
-  module.walk([&](sim::SimScopeDeclOp scope) {
+  sim::forEachDesignOp(module, [&](sim::SimScopeDeclOp scope) {
     if (auto definition = scope.getDefinitionNameAttr())
       if (declarations.count(definition.getValue()))
         if (auto found = scopePaths.find(scope.getId());

@@ -11,6 +11,7 @@
 #define TALOS_CONVERSION_FUNCTIONALCOVERAGESCHEMAVERIFICATION_H
 
 #include "talos/Coverage/CoverageDatabase.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
@@ -419,7 +420,7 @@ verifyFunctionalCoverageSchemaBeforeBackend(mlir::ModuleOp module) {
   bool invalid = false;
   llvm::DenseMap<uint64_t, uint64_t> expectedInterfaceScopes;
   if (!interfaceTypes.empty())
-    module.walk([&](sim::SimScopeDeclOp scope) {
+    sim::forEachDesignOp(module, [&](sim::SimScopeDeclOp scope) {
       if (auto name = scope.getInterfaceTypeAttr()) {
         uint64_t identity = interfaceTypeID(name);
         if (interfaceTypes.contains(identity))

@@ -7,6 +7,7 @@
 #include "talos/Dialect/Runtime/RuntimeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
@@ -225,7 +226,7 @@ void specializePrivateClassFields(ModuleOp module) {
     return;
   bool queueLayout = hasNativeQueueLayout(module);
   unsigned allocations = 0, methods = 0, fields = 0, slots = 0;
-  module.walk([&](sim::SimDesignOp design) {
+  sim::forEachDesignOp(module, [&](sim::SimDesignOp design) {
     if (queueLayout)
       slots += specializeSingleProcessQueues(design);
     specializeDesign(design, allocations, methods, fields, queueLayout);

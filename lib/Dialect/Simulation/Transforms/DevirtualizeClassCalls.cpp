@@ -1,6 +1,7 @@
 //===- DevirtualizeClassCalls.cpp - Resolve exact class dispatches -------===//
 
 #include "talos/Analysis/ClassDispatchAnalysis.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
 #include "talos/Dialect/Talos/TalosOps.h"
@@ -35,7 +36,7 @@ namespace semantic = ::talos::ir;
 /// is intentionally unaffected.
 void compactPreparedVirtualSlots(sim::SimDesignOp design) {
   llvm::StringMap<sim::SimClassDeclOp> classes;
-  design.walk([&](sim::SimClassDeclOp declaration) {
+  sim::forEachDesignOp(design, [&](sim::SimClassDeclOp declaration) {
     classes[declaration.getSymName()] = declaration;
   });
 
@@ -56,7 +57,7 @@ void compactPreparedVirtualSlots(sim::SimDesignOp design) {
 
   llvm::StringMap<SmallVector<uint64_t>> slotsByRoot;
   llvm::StringMap<sim::SimClassMethodDeclOp> methods;
-  design.walk([&](sim::SimClassMethodDeclOp method) {
+  sim::forEachDesignOp(design, [&](sim::SimClassMethodDeclOp method) {
     methods[method.getSymName()] = method;
     if (!method.getSlot() ||
         *method.getSlot() ==
@@ -646,7 +647,7 @@ public:
     // Preserve the surviving closed-world vtable entries across later DCE, then
     // discard the preparation-only call-graph edges before function lowering.
     SmallVector<sim::SimClassDispatchTargetsOp> markers;
-    design.walk([&](sim::SimClassMethodDeclOp method) {
+    sim::forEachDesignOp(design, [&](sim::SimClassMethodDeclOp method) {
       if (preserveAllMethods || method.getSlot())
         SymbolTable::setSymbolVisibility(method,
                                          SymbolTable::Visibility::Public);

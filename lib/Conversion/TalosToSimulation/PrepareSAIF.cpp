@@ -5,6 +5,7 @@
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Conversion/TalosToSimulation.h"
 #include "talos/Dialect/SAIF/SAIFOps.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -92,8 +93,9 @@ struct TalosSimPrepareSAIFPass
     DenseMap<uint64_t, PathAttr> scopePaths;
     DenseSet<uint64_t> pendingScopes;
     bool invalid = false;
-    module.walk(
-        [&](sim::SimScopeDeclOp scope) { scopes[scope.getId()] = scope; });
+    sim::forEachDesignOp(module, [&](sim::SimScopeDeclOp scope) {
+      scopes[scope.getId()] = scope;
+    });
     std::function<PathAttr(uint64_t)> scopePath = [&](uint64_t id) -> PathAttr {
       if (auto found = scopePaths.find(id); found != scopePaths.end())
         return found->second;

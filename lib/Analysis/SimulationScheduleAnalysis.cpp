@@ -5,6 +5,7 @@
 #include "talos/Analysis/ActivationRegionAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 
@@ -466,7 +467,8 @@ Block *ComputeGraphBlockIndex::lookup(sim::SimFuncOp function,
 FailureOr<SimulationScheduleAnalysis>
 SimulationScheduleAnalysis::compute(ModuleOp module) {
   sim::SimDesignOp design;
-  module.walk([&](sim::SimDesignOp candidate) { design = candidate; });
+  sim::forEachDesignOp(module,
+                       [&](sim::SimDesignOp candidate) { design = candidate; });
   if (!design)
     return SimulationScheduleAnalysis{};
   return compute(design);

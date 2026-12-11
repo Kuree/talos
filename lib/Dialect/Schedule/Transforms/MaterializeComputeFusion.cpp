@@ -28,6 +28,7 @@
 #include "talos/Analysis/NativeAOTAnalysis.h"
 #include "talos/Analysis/SimulationVPIAnalysis.h"
 #include "talos/Dialect/Schedule/Transforms/Passes.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
@@ -2173,7 +2174,7 @@ class LocalizePrivateEvalStoragePass final
     }
     // The canonical actor and its continuation identity are unchanged. Only
     // the evaluator's storage effects need to be recomputed.
-    getOperation().walk([](sim::SimFuncOp function) {
+    sim::forEachDesignOp(getOperation(), [](sim::SimFuncOp function) {
       if (schedule::has<schedule::Field::EvalBorrowedCaptures>(function)) {
         function.removeEffectSummaryAttr();
         function.removeFragmentAbiAttr();
@@ -5870,7 +5871,7 @@ void TalosSimMaterializeComputeFusionPass::runOnOperation() {
         sinks.emplace_back(schedule::ComputeResourceKind::Net, root);
       Influence influence(design, sinks);
       llvm::DenseSet<uint64_t> privateRoots;
-      design.walk([&](sim::SimStorageDeclOp storage) {
+      sim::forEachDesignOp(design, [&](sim::SimStorageDeclOp storage) {
         if (!influence.mayReachObserver(
                 {schedule::ComputeResourceKind::Storage, storage.getId()}))
           privateRoots.insert(storage.getId());
@@ -5904,7 +5905,7 @@ void TalosSimMaterializeComputeFusionPass::runOnOperation() {
         sinks.emplace_back(schedule::ComputeResourceKind::Net, root);
       Influence influence(design, sinks, true);
       SmallVector<int64_t> roots;
-      design.walk([&](sim::SimStorageDeclOp storage) {
+      sim::forEachDesignOp(design, [&](sim::SimStorageDeclOp storage) {
         if (!observers->changeWatched.contains(storage.getId()) &&
             !influence.mayReachObserver(
                 {schedule::ComputeResourceKind::Storage, storage.getId()}))
@@ -6014,7 +6015,7 @@ void TalosSimMaterializeComputeFusionPass::runOnOperation() {
   // publishing the first one (1800-2023 9.4.2, 16.12).
   DenseSet<uint64_t> assertionInputs;
   if (evalScheduler && !vpi.allowsWrite())
-    design.walk([&](sim::SimFuncOp function) {
+    sim::forEachDesignOp(design, [&](sim::SimFuncOp function) {
       if (!schedule::has<schedule::Field::ConcurrentCancelObserver>(function))
         return;
       if (auto effects = function.getEffectSummaryAttr())

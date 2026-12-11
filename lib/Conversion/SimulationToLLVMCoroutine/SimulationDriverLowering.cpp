@@ -9,6 +9,7 @@
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/Runtime.h"
 #include "talos/Runtime/StableHandle.h"
@@ -1588,7 +1589,7 @@ void annotateStaticDriverNets(ModuleOp module,
   // passes since then may have added slot readers, so prove the fact again on
   // this IR and elide only drives of drivers that keep it.
   DenseSet<uint64_t> mirrors;
-  module.walk([&](sim::SimDesignOp design) {
+  sim::forEachDesignOp(module, [&](sim::SimDesignOp design) {
     if (design.getBody().empty())
       return;
     DenseSet<uint64_t> proven =

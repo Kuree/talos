@@ -30,6 +30,7 @@
 #include "talos/Dialect/SAIF/SAIFDialect.h"
 #include "talos/Dialect/Schedule/Export.h"
 #include "talos/Dialect/Schedule/ScheduleDialect.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationDialect.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Slang/SlangDialect.h"
@@ -1725,10 +1726,11 @@ static int executeCompilation(const InputArgList &args,
   }
 
   bool hasDPI = false;
-  (*module)->walk([&](talos::sim::SimCodeUnitDeclOp declaration) {
-    hasDPI |= talos::dpi::has<talos::dpi::Import>(declaration) ||
-              talos::dpi::has<talos::dpi::Export>(declaration);
-  });
+  talos::sim::forEachDesignOp(
+      *module, [&](talos::sim::SimCodeUnitDeclOp declaration) {
+        hasDPI |= talos::dpi::has<talos::dpi::Import>(declaration) ||
+                  talos::dpi::has<talos::dpi::Export>(declaration);
+      });
   if (native && targetName == "wasm32") {
     if (hasDPI) {
       emitDriverError(

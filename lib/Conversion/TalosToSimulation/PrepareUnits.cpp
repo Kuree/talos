@@ -6,6 +6,7 @@
 #include "PrepareUnits.h"
 #include "UnitLoweringInputs.h"
 #include "talos/Dialect/NamedProcess.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/UPF/UPFOps.h"
 
 #include "mlir/IR/SymbolTable.h"
@@ -1517,7 +1518,7 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
       builder.getStringAttr("root initializer"), builder.getUnitAttr());
   std::set<std::pair<uint64_t, uint64_t>> reflectedPorts;
   if (powerIntent)
-    module.walk([&](sim::SimPortDeclOp port) {
+    sim::forEachDesignOp(module, [&](sim::SimPortDeclOp port) {
       reflectedPorts.emplace(port.getScopeId(), port.getOrdinal());
     });
   for (PreparedUnit &unit : result.units) {

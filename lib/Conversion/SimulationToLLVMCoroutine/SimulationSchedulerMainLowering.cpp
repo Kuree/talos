@@ -10,6 +10,7 @@
 #include "talos/Dialect/Runtime/RuntimeDialect.h"
 #include "talos/Dialect/SAIF/SAIFDialect.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/Runtime.h"
@@ -40,7 +41,8 @@ static LogicalResult bindWaveformAliases(ModuleOp module, OpBuilder &builder,
                                          const NativeStateLayout &layout,
                                          Value runtimeContext) {
   SmallVector<std::array<uint64_t, 3>> rows;
-  WalkResult result = module.walk([&](sim::SimStorageDeclOp storage) {
+  WalkResult result = sim::forEachDesignOp(module, [&](sim::SimStorageDeclOp
+                                                           storage) {
     auto alias = sim::get<sim::metadata::PostponedWaveformAlias>(storage);
     if (!alias)
       return WalkResult::advance();
@@ -168,7 +170,7 @@ LogicalResult makeSchedulerMain(ModuleOp module,
   // The time precision travels as femtoseconds per tick, matching the design
   // attribute, so a host can render ticks without knowing anything else.
   int64_t precisionFs = 1;
-  module.walk([&](sim::SimDesignOp design) {
+  sim::forEachDesignOp(module, [&](sim::SimDesignOp design) {
     if (auto attr = design->getAttrOfType<IntegerAttr>("time_precision_fs"))
       precisionFs = attr.getInt();
   });
@@ -577,7 +579,7 @@ LogicalResult makeSchedulerMain(ModuleOp module,
                                                    "__talos_current_context");
   LLVM::StoreOp::create(builder, location, runtimeContext, currentAddress, 8);
   SmallVector<sim::SimClassDeclOp> managedClasses;
-  module.walk([&](sim::SimClassDeclOp declaration) {
+  sim::forEachDesignOp(module, [&](sim::SimClassDeclOp declaration) {
     managedClasses.push_back(declaration);
   });
   llvm::sort(managedClasses,

@@ -14,6 +14,7 @@
 #include "talos/Analysis/StaticSpecializationAnalysis.h"
 #include "talos/Analysis/StorageWriteAnalysis.h"
 #include "talos/Conversion/SimulationRuntime.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Runtime/StableHandle.h"
 
@@ -165,7 +166,7 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
     plan.preArmingSites.erase(site);
 
   sim::SimDesignOp design;
-  module.walk([&](sim::SimDesignOp candidate) {
+  sim::forEachDesignOp(module, [&](sim::SimDesignOp candidate) {
     design = candidate;
     return WalkResult::interrupt();
   });
@@ -794,7 +795,7 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
     for (int64_t descriptor : sourceWriters.asArrayRef())
       completeWriters &= descriptor >= 0 && recordDescriptor(descriptor);
   if (design && !sourceWriters)
-    design.walk([&](sim::SimFuncOp function) {
+    sim::forEachDesignOp(design, [&](sim::SimFuncOp function) {
       if (function.getEntryKind() == sim::EntryKind::Function ||
           function.getEntryKind() == sim::EntryKind::RootInitializer)
         return;

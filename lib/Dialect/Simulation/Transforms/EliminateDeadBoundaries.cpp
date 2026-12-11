@@ -6,6 +6,7 @@
 #include "talos/Conversion/SimulationToSchedule/Utils.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
 
 #include "mlir/IR/SymbolTable.h"
@@ -347,7 +348,7 @@ LogicalResult BoundaryEliminator::run() {
     return failure();
   }
 
-  design.walk<WalkOrder::PreOrder>([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(design, [&](sim::SimFuncOp function) {
     unsigned index = functions.size();
     FunctionType type = function.getFunctionType();
     functions.push_back({function, llvm::BitVector(type.getNumInputs()),

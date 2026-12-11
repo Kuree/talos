@@ -7,6 +7,7 @@
 #include "talos/Frontend/UPF.h"
 
 #include "talos/Conversion/TalosToSimulation.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationResources.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
 
@@ -938,7 +939,8 @@ void TalosSimFinalizePass::runOnOperation() {
                                             definitionMembers,
                                             /*skipFunctions=*/true));
   SmallVector<sim::SimFuncOp> functions;
-  module.walk([&](sim::SimFuncOp function) { functions.push_back(function); });
+  sim::forEachDesignOp(
+      module, [&](sim::SimFuncOp function) { functions.push_back(function); });
 
   invalid |= failed(failableParallelForEach(
       module.getContext(), functions, [&](sim::SimFuncOp function) {

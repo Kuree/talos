@@ -13,6 +13,7 @@
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/Transforms/NativeTransforms.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -1126,7 +1127,7 @@ CombinationalFusionAnalysis::getRepeatableInputs(bool explainRejections) const {
     if (report)
       ++rejections[reason];
   };
-  design.walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(design, [&](sim::SimFuncOp function) {
     auto instances = spawns.find(function.getSymNameAttr());
     if (instances == spawns.end())
       return;
@@ -1218,7 +1219,7 @@ llvm::DenseSet<StringAttr> schedule::collectRepeatableCombinationalActivations(
   llvm::DenseSet<StringAttr> result;
   const auto &certified =
       combinational.getRepeatableInputs(/*explainRejections=*/true);
-  design.walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(design, [&](sim::SimFuncOp function) {
     StringAttr owner = function.getSymNameAttr();
     if (!certified.contains(owner)) {
       if (recordComplete)
@@ -2063,7 +2064,7 @@ static void collectNBAWriterFacts(sim::SimDesignOp design,
   }
   // Inspect callees too: instantiated summaries may omit an opaque mutation
   // in a task body. Such a mutation invalidates the whole writer certificate.
-  design.walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(design, [&](sim::SimFuncOp function) {
     if (function.getEntryKind() == sim::EntryKind::RootInitializer)
       return;
     function.walk([&](Operation *operation) {
@@ -2168,7 +2169,7 @@ computeNBATransientObservers(sim::SimDesignOp design, bool guardedVPI) {
   bool writersComplete = true;
   analysis::HandleDataflowAnalysis provenanceAnalysis(design);
   analysis::FormalEffectResolver formals(design, provenanceAnalysis);
-  design.walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(design, [&](sim::SimFuncOp function) {
     functions.push_back(function);
     ArrayAttr summary = function.getEffectSummaryAttr();
     if (!summary) {
@@ -2229,7 +2230,7 @@ computeNBATransientObservers(sim::SimDesignOp design, bool guardedVPI) {
   NBATransientObservers result;
   collectNBAWriterFacts(design, functions, formals, result);
   llvm::DenseSet<uint64_t> &observable = result.observable;
-  design.walk([&](sim::SimStorageDeclOp storage) {
+  sim::forEachDesignOp(design, [&](sim::SimStorageDeclOp storage) {
     if (sim::hasTransitionObservers(storage))
       observable.insert(storage.getId());
   });

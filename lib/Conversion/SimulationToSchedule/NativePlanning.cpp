@@ -12,6 +12,7 @@
 #include "talos/Analysis/ClockInferenceAnalysis.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/StableHandle.h"
@@ -40,7 +41,8 @@ FailureOr<SmallVector<NativePeriodicClock>> buildNativePeriodicClockPlan(
   // Dump operations may be in an untaken plusarg-controlled branch. Keep the
   // periodic plan: while waveform collection is active the generated loop ends
   // each slot in the runtime's postponed hook (IEEE 1800-2023 21.7).
-  WalkResult result = module.walk([&](sim::SimFuncOp function) {
+  WalkResult result = sim::forEachDesignOp(module, [&](sim::SimFuncOp
+                                                           function) {
     auto actor = actorSlots.find(function.getOperation());
     if (actor == actorSlots.end() || function.isExternal() ||
         function.getBody().empty())
@@ -350,7 +352,8 @@ buildNativePeriodicAliasPlan(ModuleOp module,
            });
   };
   std::unique_ptr<analysis::ClockInferenceAnalysis> copyProof;
-  WalkResult walked = module.walk([&](sim::SimFuncOp function) {
+  WalkResult walked = sim::forEachDesignOp(module, [&](sim::SimFuncOp
+                                                           function) {
     auto actor = actorSlots.find(function.getOperation());
     if (actor == actorSlots.end() || function.isExternal() ||
         function.getBody().empty())
@@ -673,7 +676,8 @@ buildNativeStaticActorRootPlan(
     SmallVectorImpl<uint32_t> &unscopedActors) {
   SmallVector<talos_rt_static_actor_root> plan;
   sim::SimDesignOp design;
-  module.walk([&](sim::SimDesignOp candidate) { design = candidate; });
+  sim::forEachDesignOp(module,
+                       [&](sim::SimDesignOp candidate) { design = candidate; });
   auto specialization =
       design ? ::talos::schedule::get<schedule::metadata::staticSpecialization>(
                    design)
@@ -775,7 +779,7 @@ buildNativeStaticActorRootPlan(
       }
       driverRoots[function].push_back(decoded.id);
     };
-    design.walk([&](sim::SimFuncOp function) {
+    sim::forEachDesignOp(design, [&](sim::SimFuncOp function) {
       if (function.isExternal())
         markOpaque(function);
       function.walk([&](Operation *op) {
@@ -929,7 +933,8 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
   if (!enabled)
     return plan;
   sim::SimDesignOp design;
-  module.walk([&](sim::SimDesignOp candidate) { design = candidate; });
+  sim::forEachDesignOp(module,
+                       [&](sim::SimDesignOp candidate) { design = candidate; });
   schedule::ComputeGraphAttr graph =
       design ? design.getComputeGraphAttr() : nullptr;
   if (!graph)
@@ -1375,7 +1380,8 @@ buildNativeThreeTierPlan(ModuleOp module,
                          const NativeStateLayout &stateLayout) {
   NativeThreeTierPlan result;
   sim::SimDesignOp design;
-  module.walk([&](sim::SimDesignOp candidate) { design = candidate; });
+  sim::forEachDesignOp(module,
+                       [&](sim::SimDesignOp candidate) { design = candidate; });
   if (!design)
     return result;
   auto schedule =

@@ -14,6 +14,7 @@
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationProcessFrameAnalysis.h"
 #include "talos/Analysis/SimulationVPIAnalysis.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/Runtime/Runtime.h"
 
@@ -87,7 +88,7 @@ collectSampledAccesses(sim::SimDesignOp design) {
   bool invalidSampledRange = false;
   std::optional<analysis::HandleDataflowAnalysis> provenanceAnalysis;
   std::optional<llvm::DenseSet<uint64_t>> scalarStringStorages;
-  design.walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(design, [&](sim::SimFuncOp function) {
     std::optional<analysis::HandleFacts> provenance;
     function.walk([&](sim::SimSampledReadOp sampled) {
       // Sampling is opt-in. Derive value provenance only for a body that
@@ -1108,7 +1109,8 @@ public:
       return signalPassFailure();
     }
     SmallVector<sim::SimDesignOp> designs;
-    module.walk([&](sim::SimDesignOp design) { designs.push_back(design); });
+    sim::forEachDesignOp(
+        module, [&](sim::SimDesignOp design) { designs.push_back(design); });
     if (designs.size() != 1) {
       module.emitError(
           "bytecode encoding requires exactly one simulation design");
@@ -1168,7 +1170,7 @@ public:
     else
       runtime::remove<runtime::DesignDatabase>(module);
     llvm::StringMap<sim::SimFuncOp> functions;
-    designs.front().walk([&](sim::SimFuncOp function) {
+    sim::forEachDesignOp(designs.front(), [&](sim::SimFuncOp function) {
       functions[function.getSymName()] = function;
       runtime::remove<runtime::BytecodeFunction>(function);
       runtime::remove<runtime::BytecodeNativeMethod>(function);

@@ -2,6 +2,7 @@
 #include "mlir/Analysis/DataFlowFramework.h"
 #include "mlir/IR/SymbolTable.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 using namespace mlir;
@@ -63,10 +64,10 @@ NBAInfluenceAnalysis::NBAInfluenceAnalysis(sim::SimDesignOp design,
   using Resource = schedule::ComputeResourceKind;
   using Effect = schedule::ComputeEffectKind;
   DenseMap<Root, Operation *> declarations;
-  design.walk([&](sim::SimStorageDeclOp op) {
+  sim::forEachDesignOp(design, [&](sim::SimStorageDeclOp op) {
     declarations[{Resource::Storage, op.getId()}] = op;
   });
-  design.walk([&](sim::SimNetDeclOp op) {
+  sim::forEachDesignOp(design, [&](sim::SimNetDeclOp op) {
     declarations[{Resource::Net, op.getId()}] = op;
   });
   Dependencies dependencies;
@@ -97,7 +98,7 @@ NBAInfluenceAnalysis::NBAInfluenceAnalysis(sim::SimDesignOp design,
     seeds.insert(found->second);
   }
   bool resolved = true;
-  design.walk([&](sim::SimNetConnectDeclOp connection) {
+  sim::forEachDesignOp(design, [&](sim::SimNetConnectDeclOp connection) {
     Operation *lhs =
         declarations.lookup({Resource::Net, connection.getLhsNetId()});
     Operation *rhs =
@@ -114,7 +115,7 @@ NBAInfluenceAnalysis::NBAInfluenceAnalysis(sim::SimDesignOp design,
   HandleDataflowAnalysis provenance(design);
   FormalEffectResolver formals(design, provenance);
   SymbolTable symbols(design);
-  design.walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(design, [&](sim::SimFuncOp function) {
     // Task-call scheduling edges do not instantiate the task's effects in
     // its caller summary. In particular, the implicit output copy-out reads
     // a static formal after its NBA has been captured. That formal persists

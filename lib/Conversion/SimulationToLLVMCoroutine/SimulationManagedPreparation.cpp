@@ -7,6 +7,7 @@
 #include "talos/Analysis/ManagedClassLayoutAnalysis.h"
 #include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Dialect/Native/NativeDialect.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/DescriptorMap.h"
@@ -127,13 +128,15 @@ prepareManagedClassInventory(ModuleOp module,
     if (descriptor)
       native::set<native::BoxTypeId>(op, descriptor.getIdAttr());
   });
-  module.walk([&](sim::SimClassDeclOp op) { classes.push_back(op); });
-  module.walk([&](sim::SimClassMethodDeclOp op) { methods.push_back(op); });
+  sim::forEachDesignOp(module,
+                       [&](sim::SimClassDeclOp op) { classes.push_back(op); });
+  sim::forEachDesignOp(
+      module, [&](sim::SimClassMethodDeclOp op) { methods.push_back(op); });
   if (classes.empty())
     return success();
 
   llvm::StringSet<> nativeDirectFunctions;
-  module.walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(module, [&](sim::SimFuncOp function) {
     if (runtime::has<runtime::BytecodeNativeMethod>(function))
       nativeDirectFunctions.insert(function.getSymName());
   });

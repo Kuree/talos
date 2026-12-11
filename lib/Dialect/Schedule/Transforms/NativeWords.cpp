@@ -19,6 +19,7 @@
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 #include "talos/Dialect/Schedule/Transforms/Passes.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 using namespace mlir;
@@ -1012,29 +1013,30 @@ private:
     uint64_t formed = 0;
     uint64_t predicationCandidates = 0, predicationSkipped = 0;
     bool diagnostics = native::has<native::DebugTiming>(getOperation());
-    WalkResult status = getOperation().walk([&](sim::SimDesignOp design) {
-      auto graph = design.getComputeGraphAttr();
-      if (!graph || graph.getVpi() != schedule::ComputeVPIMode::Off ||
-          !schedule::has<schedule::Field::NbaPrivateInfluence>(design))
-        return WalkResult::advance();
-      auto state = std::make_shared<WordDesignState>(
-          design, diagnostics, predicationOperationBudget);
-      OpPassManager pipeline(sim::SimDesignOp::getOperationName());
-      pipeline.addNestedPass<sim::SimFuncOp>(
-          std::make_unique<OptimizeNativeWordFunctionPass>(state));
-      if (failed(runPipeline(pipeline, design)))
-        return WalkResult::interrupt();
-      // Print in source order, without locking the function workers.
-      for (auto function : state->order) {
-        const auto &result = *state->results.find(function)->second;
-        formed += result.formed;
-        predicationCandidates += result.predicationCandidates;
-        predicationSkipped += result.predicationSkipped;
-        for (const auto &message : result.messages)
-          llvm::errs() << message;
-      }
-      return WalkResult::advance();
-    });
+    WalkResult status =
+        sim::forEachDesignOp(getOperation(), [&](sim::SimDesignOp design) {
+          auto graph = design.getComputeGraphAttr();
+          if (!graph || graph.getVpi() != schedule::ComputeVPIMode::Off ||
+              !schedule::has<schedule::Field::NbaPrivateInfluence>(design))
+            return WalkResult::advance();
+          auto state = std::make_shared<WordDesignState>(
+              design, diagnostics, predicationOperationBudget);
+          OpPassManager pipeline(sim::SimDesignOp::getOperationName());
+          pipeline.addNestedPass<sim::SimFuncOp>(
+              std::make_unique<OptimizeNativeWordFunctionPass>(state));
+          if (failed(runPipeline(pipeline, design)))
+            return WalkResult::interrupt();
+          // Print in source order, without locking the function workers.
+          for (auto function : state->order) {
+            const auto &result = *state->results.find(function)->second;
+            formed += result.formed;
+            predicationCandidates += result.predicationCandidates;
+            predicationSkipped += result.predicationSkipped;
+            for (const auto &message : result.messages)
+              llvm::errs() << message;
+          }
+          return WalkResult::advance();
+        });
     if (status.wasInterrupted()) {
       signalPassFailure();
       return;

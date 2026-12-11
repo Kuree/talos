@@ -1,6 +1,7 @@
 #include "PowerStateControls.h"
 #include "PowerState.h"
 #include "SupplyNetwork.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 
@@ -391,7 +392,7 @@ PowerStateControls planPowerStateControls(
     controls.try_emplace(name.getValue(),
                          PowerStateControl{name, {}, {}, {}, explanation});
   };
-  module.walk([&](sim::SimScopeDeclOp scope) {
+  sim::forEachDesignOp(module, [&](sim::SimScopeDeclOp scope) {
     auto definition = scope.getDefinitionNameAttr();
     auto path = scope.getHierarchicalNameAttr();
     if (!definition || !path)

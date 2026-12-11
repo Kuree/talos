@@ -6,6 +6,7 @@
 #include "talos/Conversion/RuntimeToLLVM.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/Runtime.h"
@@ -96,7 +97,7 @@ collectDPIExports(ModuleOp module, bool bytecodeOnly, Type pointer, Type i32,
             SymbolTable::getSymbolAttrName()))
       directSymbols.try_emplace(name.getValue(), &operation);
   llvm::StringMap<Operation *> importCIdentifiers;
-  module.walk([&](sim::SimCodeUnitDeclOp declaration) {
+  sim::forEachDesignOp(module, [&](sim::SimCodeUnitDeclOp declaration) {
     if (!dpi::has<dpi::Import>(declaration))
       return;
     if (auto identifier = dpi::get<dpi::CIdentifier>(declaration))
@@ -106,7 +107,7 @@ collectDPIExports(ModuleOp module, bool bytecodeOnly, Type pointer, Type i32,
     importCIdentifiers.try_emplace(call.getCIdentifier(), call);
   });
   bool invalid = false;
-  module.walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(module, [&](sim::SimFuncOp function) {
     if (!dpi::has<dpi::ExportBridge>(function))
       return;
     auto exportID = dpi::get<dpi::ExportId>(function);
@@ -575,7 +576,7 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
     std::optional<uint32_t> bytecodeFunction;
   };
   SmallVector<ActivationInfo> activations;
-  module.walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(module, [&](sim::SimFuncOp function) {
     if (function.getEntryKind() == sim::EntryKind::Function ||
         function.getEntryKind() == sim::EntryKind::Observer)
       return;
@@ -634,7 +635,7 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
           design, [](sim::SimDPICallOp) { return true; });
     return *found;
   };
-  module.walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(module, [&](sim::SimFuncOp function) {
     if (function.getEntryKind() != sim::EntryKind::Observer ||
         ::talos::schedule::has<::talos::schedule::Field::OverrideEvaluator>(
             function))
@@ -935,7 +936,8 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
   }
 
   SmallVector<sim::SimScopeDeclOp> scopes;
-  module.walk([&](sim::SimScopeDeclOp scope) { scopes.push_back(scope); });
+  sim::forEachDesignOp(
+      module, [&](sim::SimScopeDeclOp scope) { scopes.push_back(scope); });
   llvm::sort(scopes, [](sim::SimScopeDeclOp lhs, sim::SimScopeDeclOp rhs) {
     return lhs.getId() < rhs.getId();
   });

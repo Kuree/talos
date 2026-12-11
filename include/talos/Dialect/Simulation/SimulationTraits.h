@@ -6,6 +6,12 @@
 
 #include "mlir/IR/OpDefinition.h"
 
+namespace talos::sim::detail {
+/// Verifies that `operation` sits directly in a module or a design, if
+/// anywhere.
+::mlir::LogicalResult verifyDesignLevel(::mlir::Operation *operation);
+} // namespace talos::sim::detail
+
 namespace mlir::OpTrait {
 
 /// Marks a simulation operation that may allocate managed storage: a class
@@ -16,6 +22,18 @@ namespace mlir::OpTrait {
 template <typename ConcreteType>
 class AllocatesManagedStorage
     : public TraitBase<ConcreteType, AllocatesManagedStorage> {};
+
+/// Marks an operation that sits directly in a module or a design, if anywhere:
+/// a detached copy has no parent. Finding such operations therefore needs only
+/// the operations of module and design blocks, never those of a function body
+/// (talos::sim::forEachDesignOp).
+template <typename ConcreteType>
+class DesignLevel : public TraitBase<ConcreteType, DesignLevel> {
+public:
+  static LogicalResult verifyTrait(Operation *operation) {
+    return ::talos::sim::detail::verifyDesignLevel(operation);
+  }
+};
 
 } // namespace mlir::OpTrait
 

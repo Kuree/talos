@@ -8,6 +8,7 @@
 
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Conversion/SimulationRuntime.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Runtime/StableHandle.h"
 
@@ -31,7 +32,7 @@ LogicalResult markCleanStaticNBAsInGuardedBodies(
     ArrayRef<talos_rt_static_nba_root> staticNBARoots,
     const NativeStateLayout &stateLayout) {
   SmallVector<sim::SimFuncOp> functions;
-  module.walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(module, [&](sim::SimFuncOp function) {
     if (::talos::schedule::has<
             schedule::metadata::nativeGuardedSpecializationBody>(function))
       functions.push_back(function);

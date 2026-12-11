@@ -19,6 +19,7 @@
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/SAIF/SAIFDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Runtime/Runtime.h"
 
@@ -396,7 +397,7 @@ void pruneNativeFunctions(sim::SimDesignOp design,
 
 LogicalResult Encoder::planFunctions() {
   analysis::SimulationEffectAnalysis effects(design);
-  design.walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(design, [&](sim::SimFuncOp function) {
     sim::remove<sim::metadata::BytecodeReadOnly>(function);
     if (effects.isReadOnly(function))
       sim::mark<sim::metadata::BytecodeReadOnly>(function);

@@ -30,6 +30,7 @@
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 #include "talos/Dialect/Schedule/Transforms/NativeTransforms.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/StableHandle.h"
@@ -136,7 +137,7 @@ void limitOptionalPromotions(ModuleOp module,
 /// NBA lowering must not depend on its parent function still being present.
 void annotateCompactNBAMetadata(ModuleOp module) {
   MLIRContext *context = module.getContext();
-  module.walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(module, [&](sim::SimFuncOp function) {
     if (!::talos::schedule::has<::talos::schedule::Field::EvalSelectedTwoState>(
             function))
       return;

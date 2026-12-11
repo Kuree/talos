@@ -13,6 +13,7 @@
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Schedule/Transforms/NativeTransforms.h"
 
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Runtime/ActivationOrder.h"
 #include "talos/Runtime/StableHandle.h"
 
@@ -132,7 +133,7 @@ collectRankedNodes(ModuleOp module, const ResolvedNativeEvalPlan &plan,
     llvm::errs() << "talos sparse scheduling nets: " << sparseWires.size()
                  << '\n';
   llvm::StringMap<sim::SimFuncOp> functions;
-  module.walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(module, [&](sim::SimFuncOp function) {
     functions.try_emplace(function.getSymName(), function);
   });
   DenseMap<uint32_t, schedule::ComputeFragmentAttr> fragments;

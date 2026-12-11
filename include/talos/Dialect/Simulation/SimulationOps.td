@@ -28,6 +28,9 @@ include "talos/Dialect/Simulation/SimulationResources.td"
 // values eagerly it is a collection point; under polled collection it only
 // records allocation pressure, and a poll must bound it when it repeats.
 def SimAllocatesManagedStorage : NativeOpTrait<"AllocatesManagedStorage">;
+// Sits directly in a module or a design, if anywhere: forEachDesignOp finds
+// these operations without stepping into function bodies.
+def SimDesignLevel : NativeOpTrait<"DesignLevel">;
 
 class SimOp<string mnemonic, list<Trait> traits = []>
     : Op<TalosSimulationDialect, mnemonic, traits> {
@@ -53,6 +56,7 @@ class SimDriverElementMatches<string driver, string value>
 //===----------------------------------------------------------------------===//
 
 def SimDesignOp : SimOp<"design", [
+  SimDesignLevel,
   Symbol, SymbolTable, IsolatedFromAbove, NoTerminator, SingleBlock,
   RecursiveMemoryEffects
 ]> {
@@ -230,6 +234,7 @@ def SimVPIDefinitionMemberInstanceRelationOp
 }
 
 def SimScopeDeclOp : SimOp<"scope.decl", [
+    SimDesignLevel,
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
@@ -253,6 +258,7 @@ def SimScopeDeclOp : SimOp<"scope.decl", [
 }
 
 def SimCodeUnitDeclOp : SimOp<"code_unit.decl", [
+    SimDesignLevel,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
   let summary = "immutable process or zero-time function inventory record";
@@ -1017,7 +1023,9 @@ def SimVPIEnumConstDeclOp : SimOp<"vpi_enum_const.decl", [
   let hasVerifier = 1;
 }
 
-def SimStorageDeclOp : SimOp<"storage.decl", [MemoryEffects<[MemWrite<SimInventoryResource>]>]> {
+def SimStorageDeclOp : SimOp<"storage.decl", [
+    SimDesignLevel, MemoryEffects<[MemWrite<SimInventoryResource>]>
+  ]> {
   let summary = "immutable mutable-storage descriptor";
   let arguments = (ins I64Attr:$id, I64Attr:$scope_id, TypeAttr:$type,
                        SimLifetime:$lifetime,
@@ -1031,6 +1039,7 @@ def SimStorageDeclOp : SimOp<"storage.decl", [MemoryEffects<[MemWrite<SimInvento
 }
 
 def SimNetDeclOp : SimOp<"net.decl", [
+    SimDesignLevel,
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
@@ -1062,6 +1071,7 @@ def SimNetDeclOp : SimOp<"net.decl", [
 }
 
 def SimNetConnectDeclOp : SimOp<"net.connect.decl", [
+    SimDesignLevel,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
   let summary = "canonical static bitwise net equivalence run";
@@ -1173,7 +1183,9 @@ def SimDriverDeclOp : SimOp<"driver.decl", [MemoryEffects<[MemWrite<SimInventory
   let hasVerifier = 1;
 }
 
-def SimPortDeclOp : SimOp<"port.decl", [MemoryEffects<[MemWrite<SimInventoryResource>]>]> {
+def SimPortDeclOp : SimOp<"port.decl", [
+    SimDesignLevel, MemoryEffects<[MemWrite<SimInventoryResource>]>
+  ]> {
   let summary = "immutable module-port reflection descriptor";
   let description = [{
     Describes a source-level module port separately from its canonical storage
@@ -2012,6 +2024,7 @@ def SimFunctionalCoverageLoadDbOp
 //===----------------------------------------------------------------------===//
 
 def SimClassDeclOp : SimOp<"class.decl", [
+    SimDesignLevel,
     Symbol, DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
@@ -2040,6 +2053,7 @@ def SimClassDeclOp : SimOp<"class.decl", [
 }
 
 def SimClassFieldDeclOp : SimOp<"class.field", [
+    SimDesignLevel,
     Symbol, DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
@@ -2062,6 +2076,7 @@ def SimClassFieldDeclOp : SimOp<"class.field", [
 }
 
 def SimClassMethodDeclOp : SimOp<"class.method", [
+    SimDesignLevel,
     Symbol, DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
@@ -3743,6 +3758,7 @@ def SimClassRootBindOp : SimOp<"class.root_bind", [
 //===----------------------------------------------------------------------===//
 
 def SimFuncOp : SimOp<"func", [
+    SimDesignLevel,
     AutomaticAllocationScope, FunctionOpInterface, IsolatedFromAbove,
     RecursiveMemoryEffects
   ]> {

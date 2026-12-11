@@ -51,6 +51,7 @@
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/Transforms/Passes.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -246,7 +247,7 @@ void TalosSimArmEventCombinationalPass::runOnOperation() {
     codeUnits.insert(declaration.getId());
     codeUnitDecls[declaration.getId()] = declaration;
   }
-  design.walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(design, [&](sim::SimFuncOp function) {
     if (IntegerAttr unit = function.getCodeUnitIdAttr())
       codeUnits.insert(unit.getUInt());
   });

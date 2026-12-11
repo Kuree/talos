@@ -6,6 +6,7 @@
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Schedule/Transforms/Passes.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
@@ -60,7 +61,7 @@ void TalosSimPlanStaticSuperstepPass::runOnOperation() {
   if (graph.getWorkers() != 1)
     reject("static supersteps require one worker");
   bool hasRoot = false;
-  design.walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(design, [&](sim::SimFuncOp function) {
     hasRoot |= function.getEntryKind() == sim::EntryKind::RootInitializer;
   });
   if (!hasRoot)

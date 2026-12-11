@@ -20,6 +20,7 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Matchers.h"
@@ -43,6 +44,14 @@
 using namespace mlir;
 
 namespace talos::sim {
+
+LogicalResult detail::verifyDesignLevel(Operation *operation) {
+  Operation *parent = operation->getParentOp();
+  if (!parent || isa<ModuleOp, SimDesignOp>(parent))
+    return success();
+  return operation->emitOpError(
+      "expects parent op 'builtin.module' or 'simulation.design'");
+}
 
 uint32_t effectiveScopeVPIKind(SimScopeDeclOp scope) {
   using VPIKind = reflection::VPIObjectKind;

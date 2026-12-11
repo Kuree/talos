@@ -13,6 +13,7 @@
 #include "talos/Analysis/ScopedIntegerRangeAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/Transforms/Passes.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 using namespace mlir;
@@ -158,15 +159,16 @@ class PrepareNativeAggregatesPass final
     : public impl::PrepareNativeAggregatesPassBase<
           PrepareNativeAggregatesPass> {
   void runOnOperation() override {
-    WalkResult status = getOperation().walk([&](sim::SimDesignOp design) {
-      OpPassManager pipeline(sim::SimDesignOp::getOperationName());
-      OptimizeNativeAggregatesPassOptions options;
-      options.evalOnly = true;
-      pipeline.addNestedPass<sim::SimFuncOp>(
-          createOptimizeNativeAggregatesPass(options));
-      return failed(runPipeline(pipeline, design)) ? WalkResult::interrupt()
-                                                   : WalkResult::advance();
-    });
+    WalkResult status =
+        sim::forEachDesignOp(getOperation(), [&](sim::SimDesignOp design) {
+          OpPassManager pipeline(sim::SimDesignOp::getOperationName());
+          OptimizeNativeAggregatesPassOptions options;
+          options.evalOnly = true;
+          pipeline.addNestedPass<sim::SimFuncOp>(
+              createOptimizeNativeAggregatesPass(options));
+          return failed(runPipeline(pipeline, design)) ? WalkResult::interrupt()
+                                                       : WalkResult::advance();
+        });
     if (status.wasInterrupted())
       signalPassFailure();
     // Original resumable bodies retain their frozen frame/rematerialization

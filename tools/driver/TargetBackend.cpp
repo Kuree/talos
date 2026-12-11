@@ -35,6 +35,7 @@
 #include "talos/Conversion/SimulationToLLVMCoroutine.h"
 #include "talos/Dialect/Runtime/RuntimeDialect.h"
 #include "talos/Dialect/SAIF/SAIFDialect.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
@@ -1161,8 +1162,9 @@ LogicalResult lowerToLLVM(ModuleOp module, TargetMachine &targetMachine,
     manager.addPass(createEncodeTalosSimToBytecodePass(options));
   } else if (needsStandaloneStatePlan) {
     SmallVector<talos::sim::SimDesignOp> designs;
-    module.walk(
-        [&](talos::sim::SimDesignOp design) { designs.push_back(design); });
+    sim::forEachDesignOp(module, [&](talos::sim::SimDesignOp design) {
+      designs.push_back(design);
+    });
     if (designs.size() != 1)
       return module.emitError(
           "native-state planning requires exactly one simulation design");
@@ -1515,7 +1517,7 @@ LogicalResult emitTargetOutput(ModuleOp module,
 
   std::string targetError;
   bool graphRequiresBytecode = false;
-  module.walk([&](talos::sim::SimDesignOp design) {
+  sim::forEachDesignOp(module, [&](talos::sim::SimDesignOp design) {
     talos::schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
     if (!graph)
       return;
@@ -1594,7 +1596,7 @@ LogicalResult emitTargetOutput(ModuleOp module,
         errs() << "talos native eligibility without eval plan: fully_eligible="
                << completeAOT << '\n';
       bool plannedSupersteps = false;
-      module.walk([&](talos::sim::SimDesignOp design) {
+      sim::forEachDesignOp(module, [&](talos::sim::SimDesignOp design) {
         plannedSupersteps |=
             talos::schedule::has<talos::schedule::metadata::staticSuperstep>(
                 design);

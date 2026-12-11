@@ -1,5 +1,6 @@
 #include "CrossingSelection.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/UPF/UPFOps.h"
 #include "talos/Frontend/UPF.h"
@@ -38,8 +39,9 @@ LogicalResult validateUPFDesignAttributeBehavior(ModuleOp module) {
     }
     if (!sourceHierarchy) {
       std::map<uint64_t, sim::SimScopeDeclOp> scopes;
-      module.walk(
-          [&](sim::SimScopeDeclOp scope) { scopes[scope.getId()] = scope; });
+      sim::forEachDesignOp(module, [&](sim::SimScopeDeclOp scope) {
+        scopes[scope.getId()] = scope;
+      });
       for (auto [id, scope] : scopes) {
         if (++work > 1048576)
           return scope.emitError(

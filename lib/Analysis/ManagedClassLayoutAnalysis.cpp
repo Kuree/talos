@@ -3,6 +3,7 @@
 #include "talos/Analysis/ManagedClassLayoutAnalysis.h"
 #include "talos/Analysis/DescriptorOrdering.h"
 
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 
 #include "llvm/ADT/STLExtras.h"
@@ -34,10 +35,10 @@ ManagedClassLayoutAnalysis::compute(sim::SimDesignOp design,
   ManagedClassLayoutAnalysis result;
   llvm::StringMap<sim::SimClassDeclOp> declarations;
   llvm::StringMap<SmallVector<sim::SimClassFieldDeclOp>> fields;
-  design.walk([&](sim::SimClassDeclOp declaration) {
+  sim::forEachDesignOp(design, [&](sim::SimClassDeclOp declaration) {
     declarations[declaration.getSymName()] = declaration;
   });
-  design.walk([&](sim::SimClassFieldDeclOp field) {
+  sim::forEachDesignOp(design, [&](sim::SimClassFieldDeclOp field) {
     fields[field.getOwner()].push_back(field);
   });
   for (auto &entry : fields)

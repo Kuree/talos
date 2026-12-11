@@ -2,6 +2,7 @@
 
 #include "SimulationDPILowering.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 #include "talos/Runtime/Runtime.h"
@@ -694,7 +695,7 @@ LogicalResult materializeDPIThunk(ModuleOp module, const DPIThunkSpec &spec,
 LogicalResult materializeDPIThunks(ModuleOp module) {
   DenseSet<uint32_t> generated;
   SmallVector<sim::SimCodeUnitDeclOp> declarations;
-  module.walk([&](sim::SimCodeUnitDeclOp declaration) {
+  sim::forEachDesignOp(module, [&](sim::SimCodeUnitDeclOp declaration) {
     if (dpi::has<dpi::Import>(declaration))
       declarations.push_back(declaration);
   });

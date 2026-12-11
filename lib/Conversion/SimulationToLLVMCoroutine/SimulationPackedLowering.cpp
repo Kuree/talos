@@ -24,6 +24,7 @@
 #include "talos/Conversion/SimulationToRuntime.h"
 #include "talos/Conversion/SimulationToStandard.h"
 #include "talos/Dialect/Runtime/RuntimeOps.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/Runtime.h"
 #include "talos/Runtime/StableHandle.h"
@@ -383,7 +384,7 @@ void elideFreshConstructorStores(ModuleOp module) {
   if (native::has<native::ClosedExecutable>(module) &&
       !sim::has<sim::metadata::SnapshotPublications>(module)) {
     unsigned removed = 0;
-    module.walk([&](sim::SimDesignOp design) {
+    sim::forEachDesignOp(module, [&](sim::SimDesignOp design) {
       removed += elidePrivateConstructorStores(design);
     });
     if (native::has<native::DebugTiming>(module))
@@ -542,7 +543,7 @@ static void fenceSourcePublications(ModuleOp module) {
   SymbolTableCollection symbols;
   DenseMap<Operation *, SmallVector<Operation *>> cuts, callers;
   llvm::SetVector<Operation *> publishing;
-  module.walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(module, [&](sim::SimFuncOp function) {
     if (function.isExternal() || !function.getNumArguments() ||
         !isa<sim::ContextType>(function.getArgumentTypes().front()) ||
         schedule::has<schedule::Field::EvalContinuation>(function) ||
@@ -688,7 +689,7 @@ LogicalResult lowerPackedSimulationOperations(
   DenseMap<Operation *, size_t> proofIndices;
   DenseMap<Operation *, std::unique_ptr<analysis::HandleDataflowAnalysis>>
       designHandleInputs;
-  module.walk([&](sim::SimDesignOp design) {
+  sim::forEachDesignOp(module, [&](sim::SimDesignOp design) {
     designHandleInputs[design] =
         std::make_unique<analysis::HandleDataflowAnalysis>(design);
     for (auto function : design.getOps<sim::SimFuncOp>())
@@ -919,146 +920,153 @@ LogicalResult lowerPackedSimulationOperations(
       }
     });
   }
-  WalkResult stateDomainsComputed = module.walk([&](sim::SimDesignOp design) {
-    if (design.getBody().empty()) {
-      design.emitOpError("cannot analyze a design with no body");
-      return WalkResult::interrupt();
-    }
-    bool needsInductiveFacts = false;
-    bool needsKnownStateFacts = false;
-    uint64_t functionCount = 0;
-    for (sim::SimFuncOp function :
-         design.getBody().front().getOps<sim::SimFuncOp>()) {
-      if (function.isExternal())
-        continue;
-      ++functionCount;
-      bool guarded = ::talos::schedule::has<inductiveTwoStateAttr>(function);
-      bool conditional =
-          ::talos::schedule::has<conditionalTwoStateAttr>(function);
-      needsInductiveFacts |= guarded && !conditional;
-      needsKnownStateFacts |= conditional;
-    }
-    // Whole-design state-domain propagation is an optional code-size/runtime
-    // optimization. On very large library-heavy O3 inputs, retain exact
-    // four-state lowering instead of spending an unbounded cold-compile budget
-    // proving local unknown planes dead. Guarded native variants still require
-    // their proof and are never skipped.
-    if (!needsInductiveFacts && !needsKnownStateFacts &&
-        functionCount > *stateDomainFunctionLimit)
-      return WalkResult::advance();
-    FailureOr<StateDomainAnalysis> stateDomains = failure();
-    std::optional<StateDomainAnalysis> knownStateDomains;
-    if (needsKnownStateFacts) {
-      auto computed = StateDomainAnalysis::computeForSpecialization(
-          design, needsInductiveFacts);
-      if (failed(computed))
-        return WalkResult::interrupt();
-      stateDomains = std::move(computed->first);
-      knownStateDomains.emplace(std::move(computed->second));
-    } else {
-      stateDomains = StateDomainAnalysis::compute(design, needsInductiveFacts);
-      if (failed(stateDomains))
-        return WalkResult::interrupt();
-    }
-    for (sim::SimFuncOp function :
-         design.getBody().front().getOps<sim::SimFuncOp>()) {
-      if (function.isExternal())
-        continue;
-      bool guardedTwoState =
-          ::talos::schedule::has<inductiveTwoStateAttr>(function);
-      bool conditionalTwoState =
-          ::talos::schedule::has<conditionalTwoStateAttr>(function);
-      const StateDomainAnalysis &guardedDomains =
-          conditionalTwoState ? *knownStateDomains : *stateDomains;
-      auto isTwoState = [&](Value value) {
-        return experimentalTwoState ||
-               (guardedTwoState
-                    ? guardedDomains.isTwoStateWithInductiveRoots(value)
-                    : stateDomains->isTwoState(value));
-      };
-      const auto &handles = handleProofs[proofIndices.lookup(function)];
-      const auto &provenance = handles.facts;
-      auto isValidSelection = [&](Value handle) {
-        auto root = provenance.find(handle);
-        auto proof = handles.certificates.find(handle);
-        return root != provenance.end() &&
-               (!root->second.dynamic ||
-                (proof != handles.certificates.end() &&
-                 proof->second.inBounds && !proof->second.clipped));
-      };
-      auto isPromotableAccess = [&](Value handle, Value result) {
-        if (!guardedDomains.isTwoStateWithInductiveRoots(result))
-          return false;
-        auto root = provenance.find(handle);
-        return root != provenance.end() && root->second.descriptor &&
-               isValidSelection(handle) && root->second.width != 0 &&
-               guardedDomains.isInductivelyTwoState(root->second.resource,
-                                                    *root->second.descriptor);
-      };
-      for (Block &block : function.getBody()) {
-        for (BlockArgument argument : block.getArguments())
-          if (isa<sim::LogicType>(argument.getType()) && isTwoState(argument))
-            nativeTwoStateValues.insert(argument);
-        for (Operation &operation : block) {
-          for (Value result : operation.getResults())
-            // Preponed snapshots retain the source's four-state domain, and a
-            // history value has an IEEE default of X before its ring contains
-            // enough enabled clock ticks, even when live Active-region state
-            // is inductively two-state.
-            if (isa<sim::LogicType>(result.getType()) &&
-                !isa<sim::SimSampledReadOp, sim::SimSampledHistoryOp,
-                     sim::SimClockedSampleReadOp>(operation) &&
-                isTwoState(result))
-              nativeTwoStateValues.insert(result);
-          if (!guardedTwoState)
-            continue;
-          if (auto load = dyn_cast<sim::SimRefLoadOp>(operation)) {
-            if (isPromotableAccess(load.getReference(), load.getResult()))
-              schedule::set<inductiveTwoStateAccessAttr>(
-                  &operation, UnitAttr::get(context));
-            continue;
-          }
-          if (auto read = dyn_cast<sim::SimNetReadOp>(operation)) {
-            if (isPromotableAccess(read.getNet(), read.getResult()))
-              schedule::set<inductiveTwoStateAccessAttr>(
-                  &operation, UnitAttr::get(context));
-            continue;
-          }
-          Value destination;
-          Value stored;
-          if (auto store = dyn_cast<sim::SimRefStoreOp>(operation)) {
-            destination = store.getReference();
-            stored = store.getValue();
-          } else if (auto nba = dyn_cast<sim::SimNBAEnqueueOp>(operation)) {
-            destination = nba.getDestination();
-            stored = nba.getValue();
-          } else if (auto drive = dyn_cast<sim::SimDriverDriveOp>(operation)) {
-            // IEEE 1800-2023 6.3.1, 6.6.1: a known drive preserves a
-            // certified single-driver net's knownness. The lowering also
-            // checks isolation before omitting the net's unknown-plane work.
-            destination = drive.getDriver();
-            stored = drive.getValue();
-          } else if (auto drive =
-                         dyn_cast<sim::SimDriverDriveChangedOp>(operation)) {
-            destination = drive.getDriver();
-            stored = drive.getValue();
-          }
-          if (!destination ||
-              !guardedDomains.isTwoStateWithInductiveRoots(stored))
-            continue;
-          auto root = provenance.find(destination);
-          if (root == provenance.end() || !root->second.descriptor ||
-              !isValidSelection(destination) ||
-              !guardedDomains.isInductivelyTwoState(root->second.resource,
-                                                    *root->second.descriptor))
-            continue;
-          schedule::set<inductiveTwoStateAccessAttr>(&operation,
-                                                     UnitAttr::get(context));
+  WalkResult stateDomainsComputed =
+      sim::forEachDesignOp(module, [&](sim::SimDesignOp design) {
+        if (design.getBody().empty()) {
+          design.emitOpError("cannot analyze a design with no body");
+          return WalkResult::interrupt();
         }
-      }
-    }
-    return WalkResult::advance();
-  });
+        bool needsInductiveFacts = false;
+        bool needsKnownStateFacts = false;
+        uint64_t functionCount = 0;
+        for (sim::SimFuncOp function :
+             design.getBody().front().getOps<sim::SimFuncOp>()) {
+          if (function.isExternal())
+            continue;
+          ++functionCount;
+          bool guarded =
+              ::talos::schedule::has<inductiveTwoStateAttr>(function);
+          bool conditional =
+              ::talos::schedule::has<conditionalTwoStateAttr>(function);
+          needsInductiveFacts |= guarded && !conditional;
+          needsKnownStateFacts |= conditional;
+        }
+        // Whole-design state-domain propagation is an optional
+        // code-size/runtime optimization. On very large library-heavy O3
+        // inputs, retain exact four-state lowering instead of spending an
+        // unbounded cold-compile budget proving local unknown planes dead.
+        // Guarded native variants still require their proof and are never
+        // skipped.
+        if (!needsInductiveFacts && !needsKnownStateFacts &&
+            functionCount > *stateDomainFunctionLimit)
+          return WalkResult::advance();
+        FailureOr<StateDomainAnalysis> stateDomains = failure();
+        std::optional<StateDomainAnalysis> knownStateDomains;
+        if (needsKnownStateFacts) {
+          auto computed = StateDomainAnalysis::computeForSpecialization(
+              design, needsInductiveFacts);
+          if (failed(computed))
+            return WalkResult::interrupt();
+          stateDomains = std::move(computed->first);
+          knownStateDomains.emplace(std::move(computed->second));
+        } else {
+          stateDomains =
+              StateDomainAnalysis::compute(design, needsInductiveFacts);
+          if (failed(stateDomains))
+            return WalkResult::interrupt();
+        }
+        for (sim::SimFuncOp function :
+             design.getBody().front().getOps<sim::SimFuncOp>()) {
+          if (function.isExternal())
+            continue;
+          bool guardedTwoState =
+              ::talos::schedule::has<inductiveTwoStateAttr>(function);
+          bool conditionalTwoState =
+              ::talos::schedule::has<conditionalTwoStateAttr>(function);
+          const StateDomainAnalysis &guardedDomains =
+              conditionalTwoState ? *knownStateDomains : *stateDomains;
+          auto isTwoState = [&](Value value) {
+            return experimentalTwoState ||
+                   (guardedTwoState
+                        ? guardedDomains.isTwoStateWithInductiveRoots(value)
+                        : stateDomains->isTwoState(value));
+          };
+          const auto &handles = handleProofs[proofIndices.lookup(function)];
+          const auto &provenance = handles.facts;
+          auto isValidSelection = [&](Value handle) {
+            auto root = provenance.find(handle);
+            auto proof = handles.certificates.find(handle);
+            return root != provenance.end() &&
+                   (!root->second.dynamic ||
+                    (proof != handles.certificates.end() &&
+                     proof->second.inBounds && !proof->second.clipped));
+          };
+          auto isPromotableAccess = [&](Value handle, Value result) {
+            if (!guardedDomains.isTwoStateWithInductiveRoots(result))
+              return false;
+            auto root = provenance.find(handle);
+            return root != provenance.end() && root->second.descriptor &&
+                   isValidSelection(handle) && root->second.width != 0 &&
+                   guardedDomains.isInductivelyTwoState(
+                       root->second.resource, *root->second.descriptor);
+          };
+          for (Block &block : function.getBody()) {
+            for (BlockArgument argument : block.getArguments())
+              if (isa<sim::LogicType>(argument.getType()) &&
+                  isTwoState(argument))
+                nativeTwoStateValues.insert(argument);
+            for (Operation &operation : block) {
+              for (Value result : operation.getResults())
+                // Preponed snapshots retain the source's four-state domain, and
+                // a history value has an IEEE default of X before its ring
+                // contains enough enabled clock ticks, even when live
+                // Active-region state is inductively two-state.
+                if (isa<sim::LogicType>(result.getType()) &&
+                    !isa<sim::SimSampledReadOp, sim::SimSampledHistoryOp,
+                         sim::SimClockedSampleReadOp>(operation) &&
+                    isTwoState(result))
+                  nativeTwoStateValues.insert(result);
+              if (!guardedTwoState)
+                continue;
+              if (auto load = dyn_cast<sim::SimRefLoadOp>(operation)) {
+                if (isPromotableAccess(load.getReference(), load.getResult()))
+                  schedule::set<inductiveTwoStateAccessAttr>(
+                      &operation, UnitAttr::get(context));
+                continue;
+              }
+              if (auto read = dyn_cast<sim::SimNetReadOp>(operation)) {
+                if (isPromotableAccess(read.getNet(), read.getResult()))
+                  schedule::set<inductiveTwoStateAccessAttr>(
+                      &operation, UnitAttr::get(context));
+                continue;
+              }
+              Value destination;
+              Value stored;
+              if (auto store = dyn_cast<sim::SimRefStoreOp>(operation)) {
+                destination = store.getReference();
+                stored = store.getValue();
+              } else if (auto nba = dyn_cast<sim::SimNBAEnqueueOp>(operation)) {
+                destination = nba.getDestination();
+                stored = nba.getValue();
+              } else if (auto drive =
+                             dyn_cast<sim::SimDriverDriveOp>(operation)) {
+                // IEEE 1800-2023 6.3.1, 6.6.1: a known drive preserves a
+                // certified single-driver net's knownness. The lowering also
+                // checks isolation before omitting the net's unknown-plane
+                // work.
+                destination = drive.getDriver();
+                stored = drive.getValue();
+              } else if (auto drive = dyn_cast<sim::SimDriverDriveChangedOp>(
+                             operation)) {
+                destination = drive.getDriver();
+                stored = drive.getValue();
+              }
+              if (!destination ||
+                  !guardedDomains.isTwoStateWithInductiveRoots(stored))
+                continue;
+              auto root = provenance.find(destination);
+              if (root == provenance.end() || !root->second.descriptor ||
+                  !isValidSelection(destination) ||
+                  !guardedDomains.isInductivelyTwoState(
+                      root->second.resource, *root->second.descriptor))
+                continue;
+              schedule::set<inductiveTwoStateAccessAttr>(
+                  &operation, UnitAttr::get(context));
+            }
+          }
+        }
+        return WalkResult::advance();
+      });
   if (stateDomainsComputed.wasInterrupted())
     return failure();
   markTiming("state-domain analysis");
@@ -1587,8 +1595,8 @@ LogicalResult lowerPackedSimulationOperations(
   if (virtualTaskABI.wasInterrupted())
     return failure();
   ReferenceArgumentMap referenceArguments;
-  WalkResult lifetimeInputs = module.walk<
-      WalkOrder::PreOrder>([&](sim::SimFuncOp function) {
+  WalkResult lifetimeInputs = sim::forEachDesignOp(module, [&](sim::SimFuncOp
+                                                                   function) {
     if (function.getBody().empty())
       return WalkResult::skip();
     // Observer captures are borrowed from the persistent computed-wait

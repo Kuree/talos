@@ -41,6 +41,7 @@
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/Transforms/Passes.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/SimulationTypes.h"
 
@@ -209,7 +210,7 @@ public:
   EndsSimulationAnalysis(DataFlowSolver &solver, const SymbolTable &symbols)
       : DataFlowAnalysis(solver), symbols(symbols) {}
   LogicalResult initialize(Operation *top) override {
-    top->walk([&](sim::SimFuncOp function) {
+    sim::forEachDesignOp(top, [&](sim::SimFuncOp function) {
       if (!function.isExternal())
         (void)visit(getProgramPointBefore(&function.getBody().front()));
     });

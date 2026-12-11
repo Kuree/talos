@@ -30,6 +30,7 @@
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Runtime/StableHandle.h"
 #include "llvm/ADT/SmallPtrSet.h"
@@ -325,7 +326,7 @@ bool watchesPeriodicSource(const NativeStateLayout &layout,
 /// rather than relying on an incomplete interprocedural effect summary.
 bool hasOnlyConstantDPIQueryExports(ModuleOp module) {
   bool found = false, valid = true;
-  module.walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(module, [&](sim::SimFuncOp function) {
     if (!dpi::has<dpi::Export>(function))
       return;
     found = true;
@@ -572,7 +573,7 @@ LogicalResult NativePipelineAnalysis::planActors() {
   // lookup exposes a constant stable handle to direct-state lowering.  The
   // AOT analysis also records dynamic/duplicate actors, so the same proof is
   // safe for the generic scheduler.
-  module.walk([&](sim::SimFuncOp function) {
+  sim::forEachDesignOp(module, [&](sim::SimFuncOp function) {
     native::remove<native::RuntimePublicationCertified>(function);
     native::remove<native::RankedSignalWriter>(function);
   });
@@ -799,7 +800,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                 !schedule::has<schedule::Field::ForceGenericNBA>(module);
   }
   if (staticControl) {
-    module.walk([&](sim::SimFuncOp function) {
+    sim::forEachDesignOp(module, [&](sim::SimFuncOp function) {
       if (!aotEligibility.getActorSlots().contains(function.getOperation()))
         return;
       function.walk([&](Operation *operation) {
@@ -895,7 +896,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     DenseSet<uint64_t> assertionStorageInputs, assertionNetInputs;
     bool hasInactiveDelay = false;
     unsigned explainedObservers = 0, explainedDelays = 0;
-    metadataDesign.walk([&](sim::SimFuncOp function) {
+    sim::forEachDesignOp(metadataDesign, [&](sim::SimFuncOp function) {
       if (function.getEntryKind() == sim::EntryKind::Observer) {
         hasObserver = true;
         // A disable iff predicate reads the current publication image on
@@ -1593,7 +1594,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     for (const auto &bound : stateLayout->bounds)
       boundOffsets.try_emplace(bound.handleID, bound.offset);
     if (metadataDesign)
-      metadataDesign.walk([&](sim::SimFuncOp actor) {
+      sim::forEachDesignOp(metadataDesign, [&](sim::SimFuncOp actor) {
         std::optional<uint32_t> slot = aotActorSlotFor(actor);
         if (!slot)
           return;
@@ -2002,7 +2003,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       !aotEligibility.isFullyEligible() && staticFanoutPlan.exact) {
     llvm::DenseMap<uint32_t, sim::SimFuncOp> actorsBySlot;
     if (metadataDesign)
-      metadataDesign.walk([&](sim::SimFuncOp actor) {
+      sim::forEachDesignOp(metadataDesign, [&](sim::SimFuncOp actor) {
         if (std::optional<uint32_t> slot = aotActorSlotFor(actor))
           actorsBySlot.try_emplace(*slot, actor);
       });
@@ -2650,7 +2651,7 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
   if (evalScheduler) {
     SmallVector<sim::SimFuncOp> actorsBySlot(
         aotEligibility.getActorSlots().size());
-    metadataDesign.walk([&](sim::SimFuncOp actor) {
+    sim::forEachDesignOp(metadataDesign, [&](sim::SimFuncOp actor) {
       std::optional<uint32_t> slot = aotActorSlotFor(actor);
       if (slot && *slot < actorsBySlot.size())
         actorsBySlot[*slot] = actor;

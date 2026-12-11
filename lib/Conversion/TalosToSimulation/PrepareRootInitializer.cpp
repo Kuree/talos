@@ -15,6 +15,7 @@
 #include "PrepareTopology.h"
 #include "PrepareUnits.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 
 #include "talos/Analysis/ClassDispatchAnalysis.h"
@@ -643,7 +644,7 @@ void DesignPreparation::fillRootInitializer() {
   {
     analysis::ClassDispatchAnalysis dispatch(design);
     llvm::StringMap<sim::SimClassMethodDeclOp> methods;
-    design.walk([&](sim::SimClassMethodDeclOp method) {
+    sim::forEachDesignOp(design, [&](sim::SimClassMethodDeclOp method) {
       methods[method.getSymName()] = method;
     });
     llvm::StringMap<SmallVector<Attribute>> targetsByMethod;

@@ -1,18 +1,19 @@
-#include "../../../Conversion/SimulationToSchedule/NativePipeline.h"
 #include "../../../Conversion/SimulationToLLVMCoroutine/SimulationToLLVMCoroutinePrivate.h"
-#include "talos/Dialect/Native/FallbackReport.h"
+#include "../../../Conversion/SimulationToSchedule/NativePipeline.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "talos/Dialect/Native/FallbackReport.h"
 #include "talos/Dialect/Runtime/RuntimeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Schedule/Transforms/NativeTransforms.h"
 #include "talos/Dialect/Schedule/Transforms/Passes.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 
 using namespace mlir;
 namespace talos::detail {
@@ -160,7 +161,7 @@ LogicalResult NativePipelineAnalysis::specializeEval() {
   if (nativeScheduler == schedule::NativeSchedulerMode::Auto && evalScheduler &&
       !aotEligibility.isFullyEligible()) {
     sim::SimFuncOp unsupported;
-    metadataDesign.walk([&](sim::SimFuncOp function) {
+    sim::forEachDesignOp(metadataDesign, [&](sim::SimFuncOp function) {
       if (::talos::schedule::has<
               schedule::metadata::evalUnsupportedCheckpointOwner>(function))
         unsupported = function;

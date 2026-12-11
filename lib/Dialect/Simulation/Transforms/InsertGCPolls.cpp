@@ -1,6 +1,7 @@
 //===- InsertGCPolls.cpp - Managed-heap collection polls -----------------===//
 
 #include "talos/Analysis/ManagedCollectionAnalysis.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
 
@@ -24,7 +25,7 @@ public:
     ModuleOp module = getOperation();
     auto &collections = getAnalysis<analysis::ManagedCollectionAnalysis>();
     OpBuilder builder(module.getContext());
-    module.walk([&](sim::SimFuncOp function) {
+    sim::forEachDesignOp(module, [&](sim::SimFuncOp function) {
       if (function.isExternal())
         return;
       Value context = function.getBody().front().getArgument(0);

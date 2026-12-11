@@ -10,6 +10,7 @@
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/LLVM/ClockedGuardLayout.h"
@@ -574,7 +575,7 @@ void assignUnknownSummary(ModuleOp module, NativeStateLayout &layout) {
   layout.steadyUnknown.clear();
   if (native::get<native::TwoState>(module))
     return;
-  module.walk([&](sim::SimStorageDeclOp storage) {
+  sim::forEachDesignOp(module, [&](sim::SimStorageDeclOp storage) {
     auto ranges = sim::get<sim::metadata::SteadyUnknown>(storage);
     auto handle = layout.storage.find(storage.getId());
     talos_rt_stable_handle_v1 decoded{};
