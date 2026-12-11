@@ -75,8 +75,8 @@ NativeDialect::verifyOperationAttribute(Operation *operation,
              RankedSignalWriter, OwnerReleaseInstrumented, DriverId, DriverLow,
              NetId, ExactDriverRange, WholeDriver, MirrorContribution,
              GuardedBulkDrive, CleanBulkDrive, BulkCopySourceAssumeClean,
-             GuardedRefStore, PrivateClassField, PrivateQueue,
-             ManagedRootActivationPrologue, TransferredReferences,
+             GuardedRefStore, StateBasesPerIteration, PrivateClassField,
+             PrivateQueue, ManagedRootActivationPrologue, TransferredReferences,
              NoTransitionRoots, StringGlobal, SdfTableGlobal, SdfTableBytes,
              ScanPrefixGlobal,
              FileScanPrefixGlobal, AggregateBitstreamPlanGlobal,
@@ -108,6 +108,9 @@ NativeDialect::verifyOperationAttribute(Operation *operation,
                       name == FrameCheckpoint::getNameStr();
   if (moduleOption && !isa<ModuleOp>(operation))
     return error() << "belongs on a module";
+  if (name == StateBasesPerIteration::getNameStr() &&
+      !isa<LLVM::SwitchOp>(operation))
+    return error() << "belongs on an llvm.switch";
   if (name == RuntimeEntry::getNameStr()) {
     talos::NativeRuntimeEntry entry = cast<RuntimeEntryAttr>(value).getEntry();
     auto function = dyn_cast<LLVM::LLVMFuncOp>(operation);

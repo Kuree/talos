@@ -14,10 +14,12 @@
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Dominance.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Threading.h"
 #include "talos/Analysis/ParallelWalk.h"
+#include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 
@@ -270,8 +272,13 @@ LogicalResult addressNativeStateThroughBases(ModuleOp module) {
     bases[global.getSymNameAttr()] = {base.getSymNameAttr(),
                                       array.getNumElements()};
   }
-  if (bases.empty())
+  if (bases.empty()) {
+    // Without state planes no iteration has bases to derive again.
+    module.walk([](LLVM::SwitchOp dispatch) {
+      native::remove<native::StateBasesPerIteration>(dispatch);
+    });
     return success();
+  }
   DenseSet<StringAttr> metadataOnly;
   for (auto function : module.getOps<LLVM::LLVMFuncOp>())
     if (schedule::has<schedule::Field::EvalStateMetadataOnly>(function))
@@ -293,6 +300,7 @@ LogicalResult addressNativeStateThroughBases(ModuleOp module) {
     OpBuilder builder(context);
     // A coroutine would carry the base across its suspensions in the frame.
     llvm::MapVector<StringAttr, SmallVector<LLVM::AddressOfOp>> uses;
+    SmallVector<Operation *> iterations;
     bool coroutine = false;
     function.walk([&](Operation *operation) {
       if (isa<LLVM::CoroBeginOp>(operation))
@@ -300,7 +308,11 @@ LogicalResult addressNativeStateThroughBases(ModuleOp module) {
       else if (auto address = dyn_cast<LLVM::AddressOfOp>(operation))
         if (bases.count(address.getGlobalNameAttr().getAttr()))
           uses[address.getGlobalNameAttr().getAttr()].push_back(address);
+      if (native::has<native::StateBasesPerIteration>(operation))
+        iterations.push_back(operation);
     });
+    for (Operation *iteration : iterations)
+      native::remove<native::StateBasesPerIteration>(iteration);
     if (coroutine)
       return;
     // Within one block, code generation already folds the smallest offset
@@ -366,6 +378,27 @@ LogicalResult addressNativeStateThroughBases(ModuleOp module) {
       assume("separate_storage", loadedBases);
       assume("dereferenceable", left);
       assume("dereferenceable", right);
+    }
+    // An invariant base lets loop-invariant code motion compute every
+    // constant-offset address of a loop before it. In a loop that dispatches
+    // to one of many cases per iteration, each such address then stays live
+    // across all cases, and register allocation time grows with their number
+    // while the addresses spill anyway. Where an iteration starts, a laundered
+    // copy of each base, the same pointer the optimizer cannot prove invariant
+    // there, addresses the state the iteration's cases access.
+    if (!iterations.empty()) {
+      DominanceInfo dominance(function);
+      for (Operation *iteration : iterations) {
+        builder.setInsertionPoint(iteration);
+        for (Value base : loadedBases) {
+          auto copy = LLVM::LaunderInvariantGroupOp::create(
+              builder, iteration->getLoc(), base);
+          base.replaceUsesWithIf(copy, [&](OpOperand &use) {
+            return dominance.properlyDominates(copy.getOperation(),
+                                               use.getOwner());
+          });
+        }
+      }
     }
     for (auto &[plane, addresses] : uses)
       for (LLVM::AddressOfOp address : addresses)

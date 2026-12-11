@@ -122,6 +122,10 @@ def NativeDialect : Dialect {
     // State access and managed-root certificates.
     "::mlir::UnitAttr":$bulk_copy_source_assume_clean,
     "::mlir::UnitAttr":$guarded_ref_store,
+    // Starts each iteration of a loop that dispatches to one of many cases:
+    // the state accesses it dominates address the state planes through bases
+    // derived again at this operation.
+    "::mlir::UnitAttr":$state_bases_per_iteration,
     // Numeric instance property of an allocation used only by the current
     // activation and its statically bound receiver calls.
     "::mlir::UnitAttr":$private_class_field,

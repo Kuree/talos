@@ -226,12 +226,9 @@ void NativeEvalPlanBuilder::emitOrderedNBAQueueDrain() {
     queueOffset = field(8);
     queueValue = field(16);
     queueUnknown = field(24);
-    SmallVector<APInt> values;
-    SmallVector<Block *> destinations;
-    SmallVector<ValueRange> operands;
+    SmallVector<std::pair<uint64_t, Block *>> dispatchCases;
     llvm::MapVector<std::tuple<uint32_t, uint64_t, unsigned>, Block *>
         atomicCases;
-    bool adjacentChunkCases = false;
     for (const DynamicEvalNBA &entry : dynamicEvalNBAs)
       if (entry.queued) {
         if (entry.atomicWidth) {
@@ -245,9 +242,7 @@ void NativeEvalPlanBuilder::emitOrderedNBAQueueDrain() {
               nullptr);
           if (added)
             it->second = block();
-          values.emplace_back(64, entry.site);
-          destinations.push_back(it->second);
-          operands.push_back(ValueRange{});
+          dispatchCases.push_back({entry.site, it->second});
           continue;
         }
         // A record retains its site and position in the ordered queue. The
@@ -272,32 +267,10 @@ void NativeEvalPlanBuilder::emitOrderedNBAQueueDrain() {
           commit->second = block();
         Block *destination = commit->second;
         fixedQueueOffsets.try_emplace(destination, offset);
-        constexpr uint64_t nextChunk = uint64_t{1} << 48;
-        if ((entry.site >> 63) && ((entry.site >> 48) & 0x7fff) &&
-            queueCases.lookup(entry.site - nextChunk) == destination)
-          adjacentChunkCases = true;
         queueCases[entry.site] = destination;
-        values.emplace_back(64, entry.site);
-        destinations.push_back(destination);
-        operands.push_back(ValueRange{});
+        dispatchCases.push_back({entry.site, destination});
       }
-    Value dispatchKey = site;
-    if (adjacentChunkCases &&
-        schedule::has<schedule::Field::EvalRuntimeCalendar>(module)) {
-      // Put the chunk number next to the least significant bit so adjacent
-      // records of one source going to the same commit become one switch
-      // range. Rotation preserves all 64 bits and every invalid record.
-      dispatchKey = arith::OrIOp::create(
-          builder, location,
-          arith::ShLIOp::create(builder, location, site,
-                                llvmConstant(builder, location, i64, 16)),
-          arith::ShRUIOp::create(builder, location, site,
-                                 llvmConstant(builder, location, i64, 48)));
-      for (auto &key : values)
-        key = key.rotl(16);
-    }
-    LLVM::SwitchOp::create(builder, location, dispatchKey, invalid,
-                           ValueRange{}, values, destinations, operands);
+    emitOrderedNBADispatch(site, dispatchCases, invalid);
     if (native::has<native::DebugTiming>(module)) {
       unsigned fixed = llvm::count_if(fixedQueueOffsets, [](const auto &entry) {
         return entry.second.has_value();

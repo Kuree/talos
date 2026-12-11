@@ -78,6 +78,7 @@ using CleanBulkDrive = NativeDialect::CleanBulkDriveAttrHelper;
 using BulkCopySourceAssumeClean =
     NativeDialect::BulkCopySourceAssumeCleanAttrHelper;
 using GuardedRefStore = NativeDialect::GuardedRefStoreAttrHelper;
+using StateBasesPerIteration = NativeDialect::StateBasesPerIterationAttrHelper;
 using PrivateClassField = NativeDialect::PrivateClassFieldAttrHelper;
 using PrivateQueue = NativeDialect::PrivateQueueAttrHelper;
 using ManagedRootActivationPrologue =

@@ -20,7 +20,31 @@
 // CHECK-NEXT: llvm.store %{{.*}}, %{{.*}} {alignment = 1 : i64} : i128, !llvm.ptr
 // CHECK: llvm.call @talos_rt_v1_eval_nba_reserve_records(%{{.*}}, %[[QUEUE]], %{{.*}})
 // CHECK-LABEL: llvm.func @__talos_eval_dispatch_v1(
+// Every queued record here is a 64-bit chunk of a 128-bit site, so the switch
+// that starts each drain iteration has no exact site. A chunk record branches
+// on its source site (the low 48 bits), then on its chunk number (bits 48-62),
+// with a case for each of its two chunks.
 // CHECK-LABEL: llvm.func internal @__talos_eval_ordered_nba_commit_v1(
+// CHECK-DAG: %[[CHUNK_MASK:.*]] = llvm.mlir.constant(32767 : i64) : i64
+// CHECK-DAG: %[[CHUNK_SHIFT:.*]] = llvm.mlir.constant(48 : i64) : i64
+// CHECK-DAG: %[[SOURCE_MASK:.*]] = llvm.mlir.constant(281474976710655 : i64) : i64
+// CHECK-DAG: %[[ZERO:.*]] = llvm.mlir.constant(0 : i64) : i64
+// CHECK: llvm.switch %[[SITE:.*]] : i64, ^[[WIDE:bb[0-9]+]] [
+// CHECK-NEXT: ] {native.state_bases_per_iteration}
+// CHECK: ^[[WIDE]]:
+// CHECK-NEXT: %[[CHUNKED:.*]] = llvm.icmp "slt" %[[SITE]], %[[ZERO]] : i64
+// CHECK-NEXT: llvm.cond_br %[[CHUNKED]], ^[[SOURCES:bb[0-9]+]], ^[[INVALID:bb[0-9]+]]
+// CHECK-NEXT: ^[[SOURCES]]:
+// CHECK-NEXT: %[[SOURCE:.*]] = llvm.and %[[SITE]], %[[SOURCE_MASK]] : i64
+// CHECK-NEXT: %[[HIGH:.*]] = llvm.lshr %[[SITE]], %[[CHUNK_SHIFT]] : i64
+// CHECK-NEXT: %[[CHUNK:.*]] = llvm.and %[[HIGH]], %[[CHUNK_MASK]] : i64
+// CHECK-NEXT: llvm.switch %[[SOURCE]] : i64, ^[[INVALID]] [
+// CHECK-NEXT: 2: ^[[SOURCE2:bb[0-9]+]],
+// CHECK: ^[[SOURCE2]]:
+// CHECK-NEXT: llvm.switch %[[CHUNK]] : i64, ^[[INVALID]] [
+// CHECK-NEXT: 0: ^bb{{[0-9]+}},
+// CHECK-NEXT: 1: ^bb{{[0-9]+}}
+// CHECK-NEXT: ]
 // CHECK: llvm.call @talos_rt_v1_static_nba_commit_ordered(
 
 module native_tier1_partial_wide_payload_nba_ordered;

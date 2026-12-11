@@ -15,6 +15,15 @@ func.func private @option() attributes {native.debug_timing}
 
 // -----
 
+llvm.func @per_iteration(%key: i64) {
+  // expected-error @+1 {{attribute 'native.state_bases_per_iteration' belongs on an llvm.switch}}
+  llvm.br ^bb1 {native.state_bases_per_iteration}
+^bb1:
+  llvm.return
+}
+
+// -----
+
 // expected-error @+1 {{attribute 'native.physical_partition_manifest' must contain only #native.partition entries}}
 module attributes {native.physical_partition_manifest = [{id = "primary"}]} {}
 

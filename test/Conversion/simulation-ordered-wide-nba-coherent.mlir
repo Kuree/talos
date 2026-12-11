@@ -1,5 +1,6 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off prune-native=true},convert-talos-sim-processes-to-llvm-coroutines,materialize-runtime-byte-globals)' -o %t.mlir
 // RUN: FileCheck %s --check-prefix=IR < %t.mlir
+// RUN: FileCheck %s --check-prefix=DRAIN < %t.mlir
 
 // The assertion canceller watches the ends of a packed value for a mismatch.
 // Two whole-vector writes raise and clear both ends before it can resume.
@@ -12,6 +13,31 @@
 // IR-DAG: llvm.call @talos_rt_v1_eval_nba_reserve_records(
 // IR-DAG: llvm.call @talos_rt_v1_scheduler_enter_sampled_periodic_aot(
 // IR-DAG: llvm.func internal @__talos_sampled_plane_copy_v1(
+
+// The ordered drain keeps each packed site's exact key (tag 1 << 62 | source)
+// in the switch that starts an iteration. A chunk record branches on its
+// source site, then on its chunk number: the chunk of source 1 never meets
+// the packed site with the same low 48 bits.
+// DRAIN-LABEL: llvm.func internal @__talos_eval_ordered_nba_commit_v1(
+// DRAIN: llvm.switch %[[SITE:.*]] : i64, ^[[CHUNKED:bb[0-9]+]] [
+// DRAIN-NEXT: 4611686018427387905: ^bb{{[0-9]+}},
+// DRAIN-NEXT: 4611686018427387906: ^bb{{[0-9]+}}
+// DRAIN-NEXT: ] {native.state_bases_per_iteration}
+// DRAIN: ^[[CHUNKED]]:
+// DRAIN-NEXT: %[[ZERO:.*]] = llvm.mlir.constant(0 : i64) : i64
+// DRAIN-NEXT: llvm.icmp "slt" %[[SITE]], %[[ZERO]] : i64
+// DRAIN: %[[SOURCE_BITS:.*]] = llvm.mlir.constant(281474976710655 : i64) : i64
+// DRAIN-NEXT: %[[SOURCE:.*]] = llvm.and %[[SITE]], %[[SOURCE_BITS]] : i64
+// DRAIN-NEXT: %[[SHIFT:.*]] = llvm.mlir.constant(48 : i64) : i64
+// DRAIN-NEXT: %[[SHIFTED:.*]] = llvm.lshr %[[SITE]], %[[SHIFT]] : i64
+// DRAIN-NEXT: %[[CHUNK_BITS:.*]] = llvm.mlir.constant(32767 : i64) : i64
+// DRAIN-NEXT: %[[CHUNK:.*]] = llvm.and %[[SHIFTED]], %[[CHUNK_BITS]] : i64
+// DRAIN-NEXT: llvm.switch %[[SOURCE]] : i64, ^bb{{[0-9]+}} [
+// DRAIN-NEXT: 1: ^[[SOURCE1:bb[0-9]+]],
+// DRAIN: ^[[SOURCE1]]:
+// DRAIN-NEXT: llvm.switch %[[CHUNK]] : i64, ^bb{{[0-9]+}} [
+// DRAIN-NEXT: 0: ^bb{{[0-9]+}}
+// DRAIN-NEXT: ]
 
 !bit = !simulation.logic<1>
 !clock = !simulation.ref<!bit>

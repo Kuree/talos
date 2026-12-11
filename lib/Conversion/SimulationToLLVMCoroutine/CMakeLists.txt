@@ -18,6 +18,7 @@ add_mlir_library(TalosSimulationToLLVMCoroutine
   SimulationAOTMaterializationEvalBodies.cpp
   SimulationAOTMaterializationLegacy.cpp
   SimulationAOTMaterializationNBACommit.cpp
+  SimulationAOTMaterializationOrderedDispatch.cpp
   SimulationAOTMaterializationRunLoop.cpp
   SimulationAOTMaterializationTables.cpp
   SimulationAOTMaterializationTransitions.cpp

@@ -228,6 +228,12 @@ private:
   /// Emits the ordered queue drain: each record, in staging order, branches to
   /// its site's commit case; the drain then continues at the publication entry.
   void emitOrderedNBAQueueDrain();
+  /// Branches the ordered queue record of `site` to the block of its site in
+  /// `cases`, or to `invalid` when no case names it.
+  void emitOrderedNBADispatch(
+      mlir::Value site,
+      llvm::ArrayRef<std::pair<uint64_t, mlir::Block *>> cases,
+      mlir::Block *invalid);
   /// Emits the commit of each dynamic eval NBA (a fixed slot, or a queued
   /// record's commit case) and clears the dynamic NBA pending word.
   mlir::LogicalResult emitDynamicNBASlotCommits();
