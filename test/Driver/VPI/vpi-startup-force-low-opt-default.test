@@ -1,0 +1,9 @@
+// REQUIRES: native-elf
+// RUN: %split-file %S/vpi-startup-force-low-opt.sv %t
+// RUN: %target_clang -fPIC -shared -nostdlib %t/plugin.c -I%resource_dir/include -Wl,-soname,libforce.so -o %t/libforce.so
+// RUN: cd %t && talos -O0 --vpi=full design.sv libforce.so -o simulator
+// RUN: %t/simulator | FileCheck %S/vpi-startup-force-low-opt.sv
+
+// A VPI force before the first process (IEEE 1800-2023 38.34) under the
+// default -O0 build, whose scheduler now has the static specialization plans;
+// vpi-startup-force-low-opt.sv checks the same result without them.

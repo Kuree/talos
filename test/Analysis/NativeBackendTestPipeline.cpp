@@ -180,7 +180,8 @@ void buildNativeBackendTestPipeline(
   // itself, so the input stays independent of the simulation optimization
   // pipeline. With sim-opt-level, lowering instead matches a native driver
   // build at that level, which represents Auto as Eval plus auto_requested
-  // until the backend resolves it.
+  // until the backend resolves it, and requests the static specialization
+  // plans at every level for any scheduler but generic.
   std::string loweringAttributes = "schedule.native_scheduler = 1 : i32";
   std::string lowering = "lower-talos-to-sim{opt-level=0 " + vpi +
                          " static-specialization=off clocked-kernels=off "
@@ -196,7 +197,7 @@ void buildNativeBackendTestPipeline(
     lowering =
         "lower-talos-to-sim{opt-level=" + std::to_string(options.simOptLevel) +
         " " + vpi +
-        " static-specialization=" + std::string(*mode == 3 ? "on" : "auto") +
+        " static-specialization=" + std::string(*mode == 1 ? "auto" : "on") +
         " clocked-kernels=" + options.clockedKernels +
         " early-symbol-dce=true" + handoffs + "}";
   }

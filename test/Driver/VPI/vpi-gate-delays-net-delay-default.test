@@ -1,0 +1,7 @@
+// RUN: %target_clang %target_pic -c %S/Inputs/vpi-gate-delays.c -I%resource_dir/include -o %t.probe.o
+// RUN: talos --std=1800-2023 --top=top --vpi=full -O1 %S/vpi-gate-delays-net-delay.sv %t.probe.o -o %t.exe
+// RUN: %t.exe | FileCheck %S/vpi-gate-delays-net-delay.sv
+
+// With the default scheduler's static specialization plans, the native plan
+// produces the transitions vpi-gate-delays-net-delay.sv checks on the runtime
+// route.

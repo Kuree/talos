@@ -1,5 +1,5 @@
 // REQUIRES: native-elf
-// RUN: talos -O1 -fno-lto --top=top --vpi=off --two-state --mlir-timing %s -o %t 2> %t.log
+// RUN: talos -O1 -fno-lto --top=top --vpi=off --two-state --static-specialization=off --mlir-timing %s -o %t 2> %t.log
 // RUN: FileCheck %s --check-prefix=PARTITIONS < %t.log
 // RUN: %llvm_dist/bin/llvm-objdump -d %t | FileCheck %s --check-prefix=CODE --implicit-check-not='{{[[:space:]](b|bl|callq?|jmpq?)[[:space:]].*<.*_unit_(0|1|2|3)>}}'
 // RUN: %t | FileCheck %s --check-prefix=OUT
@@ -12,7 +12,9 @@
 // functions (wrapper, unit_3, calls inner, unit_2, which calls shared). The
 // two objects split that chain, so whichever is extracted first, a later copy
 // names a function that its new object defines. The owner still emits a
-// copied function out of line.
+// copied function out of line. Static specialization is off so that the
+// processes, not a generated eval form that keeps every call of mixed in one
+// object, call the functions.
 // PARTITIONS: talos backend timing: partition 0 LLVM optimization:
 // PARTITIONS: talos backend timing: partition 1 LLVM optimization:
 // CODE-DAG: <{{.*}}_unit_0>:

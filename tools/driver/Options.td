@@ -133,7 +133,7 @@ def native_scheduler_EQ : Joined<["--"], "native-scheduler=">,
 def static_specialization_EQ : Joined<["--"], "static-specialization=">,
   Group<Compilation_Group>, MetaVarName<"<auto|off|on>">,
   Values<"auto,off,on">,
-  HelpText<"Select direct static-state and narrow-NBA specialization">;
+  HelpText<"Select direct static-state and narrow-NBA specialization (auto: on for native output with the auto, eval or AOT native scheduler; otherwise on at -O2 and above)">;
 def nba_queue_EQ : Joined<["--"], "nba-queue=">,
   Group<Compilation_Group>, MetaVarName<"<auto|generic>">,
   Values<"auto,generic">,

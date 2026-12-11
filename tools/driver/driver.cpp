@@ -1703,11 +1703,15 @@ static int executeCompilation(const InputArgList &args,
     if (emitSim || emitSchedule || native)
       talos::buildTalosToSimulationPipeline(
           passManager, requestedWorkers.value_or(1), vpiMode, optLevel,
-          // Exact eval and AOT selection need the verified static-state/NBA
-          // and superstep plans even at O0. Auto otherwise follows optimization
-          // level; an explicit "off" remains authoritative.
+          // Eval and AOT selection need the verified static-state/NBA and
+          // superstep plans even at O0, whether the scheduler is requested
+          // explicitly or selected by the native backend's auto scheduler,
+          // which without the plans can never select eval. Other outputs
+          // follow optimization level; an explicit "off" remains
+          // authoritative.
           staticSpecialization == "auto" &&
-                  (nativeScheduler == "eval" || nativeScheduler == "aot") &&
+                  (nativeScheduler == "eval" || nativeScheduler == "aot" ||
+                   (native && nativeScheduler == "auto")) &&
                   executionTier != "bytecode"
               ? "on"
               : staticSpecialization,

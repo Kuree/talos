@@ -1,5 +1,5 @@
 // RUN: %target_clang %target_pic -c %S/Inputs/vpi-gate-delays.c -I%resource_dir/include -o %t.probe.o
-// RUN: talos --std=1800-2023 --top=top --vpi=full -O1 %s %t.probe.o -o %t.exe
+// RUN: talos --std=1800-2023 --top=top --vpi=full -O1 --static-specialization=off %s %t.probe.o -o %t.exe
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.exe > %t.out 2> %t.diag
 // RUN: FileCheck %s < %t.out
 // RUN: FileCheck %s --check-prefix=DIAG < %t.diag
@@ -10,7 +10,9 @@
 // own, 4, which a driver change takes on its way to the net (28.16,
 // lrm-2023.txt:56476). The first output, before the write, takes only the
 // net's delay; each later one takes the gate's delay for its transition
-// (Table 28-9, lrm-2023.txt:56495) and then the net's. The bytecode twin is
+// (Table 28-9, lrm-2023.txt:56495) and then the net's. Without static
+// specialization the default scheduler has no native plan, and the write
+// takes the runtime route (DIAG). The bytecode twin is
 // vpi-gate-delays-net-delay-bytecode.test.
 // CHECK: 4 y=1
 // CHECK-NEXT: 17 y=0

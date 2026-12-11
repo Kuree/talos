@@ -1,26 +1,36 @@
 # REQUIRES: upf
 # RUN: %split-file %s %t
 # RUN: %talos --top=top --upf %t/design.upf -O1 %t/design.sv -o %t/transitions
-# RUN: not %t/transitions 2>&1 | FileCheck %s
+# RUN: not %t/transitions > %t/out 2>&1
+# RUN: FileCheck %s < %t/out
+# RUN: FileCheck %s --check-prefix=PAIR < %t/out
 
 # IEEE 1801-2018 9.4 (upf.txt:14405-14409,14438-14441). ABANDONED begins
 # A -> B through A's abstraction. An ending in C cannot complete it even
 # if the catalog includes a separate legal root -> C edge. Repeating
 # the same path and reaching B is allowed.
-# SIBLING's middle refinement is neither endpoint's abstraction.
+# SIBLING's middle refinement is neither endpoint's abstraction. mode and
+# sibling_mode change in the same time step, 1801 gives no order between the
+# reports of different power state groups, and each group's monitor is its
+# own process, so the two reports before `end` may come in either order
+# (IEEE 1800-2023 4.7, lrm-2023.txt:3851-3854): CHECK takes exactly two
+# adjacent reports, PAIR one from each group.
 # CHECK-NOT: power state group
 # CHECK: start=00
 # CHECK-NEXT: UPF power state group /top/SIBLING: illegal power state transition outside the complete catalog
 # CHECK-NEXT: middle=01
-# CHECK-NEXT: UPF power state group /top/ABANDONED: illegal power state transition
-# CHECK-SAME: outside the complete catalog
-# CHECK-NEXT: UPF power state group /top/SIBLING: illegal power state transition
-# CHECK-SAME: outside the complete catalog
+# CHECK-NEXT: UPF power state group /top/{{ABANDONED|SIBLING}}: illegal power state transition outside the complete catalog
+# CHECK-NEXT: UPF power state group /top/{{ABANDONED|SIBLING}}: illegal power state transition outside the complete catalog
 # CHECK-NEXT: end=10
 # CHECK-NEXT: restart=00
 # CHECK-NEXT: valid-middle=01
 # CHECK-NEXT: listed=11
 # CHECK-NOT: power state group
+
+# PAIR: middle=01
+# PAIR-DAG: UPF power state group /top/ABANDONED: illegal power state transition outside the complete catalog
+# PAIR-DAG: UPF power state group /top/SIBLING: illegal power state transition outside the complete catalog
+# PAIR: end=10
 
 #--- design.sv
 module top;
