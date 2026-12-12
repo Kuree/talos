@@ -8,6 +8,7 @@
 #ifndef TALOS_DIALECT_SIMULATION_SIMULATIONVPI_H
 #define TALOS_DIALECT_SIMULATION_SIMULATIONVPI_H
 
+#include "talos/Dialect/Simulation/SimulationOps.h"
 #include "mlir/Support/LogicalResult.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
