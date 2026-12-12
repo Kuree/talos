@@ -1307,14 +1307,18 @@ struct DesignReadyCohortEntry {
   uint64_t insertionSequence = UINT64_MAX;
 };
 
+inline constexpr size_t minCachedDesignSignalCohort = 16;
+
 struct DesignReadyCohortState {
-  // Stored later-first so the exact next scheduler key is consumed from the
-  // back in O(1). Cohorts contain only ordinary direct CHANGE/EDGE resumes;
-  // every other readiness source stays on the exact general scan.
+  // Min-heap of ordinary starts and direct CHANGE/EDGE resumes. Every
+  // other readiness source stays on the general scan.
   std::vector<DesignReadyCohortEntry> ready;
   // Candidates outside the homogeneous direct-signal batch are rescanned
   // exactly on every cached selection and compared with the cached head.
   std::vector<uint64_t> slowCandidates;
+  // Direct wakes append to the poll set. Consume that suffix at selection.
+  size_t pendingWakes = 0;
+  bool canExtend = false;
   uint64_t selectionGeneration = 0;
   uint64_t schedulerTime = 0;
   uint64_t nextDesignTaskID = 0;
@@ -1322,7 +1326,9 @@ struct DesignReadyCohortState {
   bool runningFinals = false;
   bool valid = false;
   bool suppressed = false;
-  bool persistentSuppression = false;
+  // Once a batch with ready work is rejected, tie order follows the live poll
+  // set until structural invalidation, even while a later batch is indexed.
+  bool requiresLivePollOrder = false;
 };
 
 struct SignalSubscriptionBucketKey {
@@ -3059,8 +3065,8 @@ struct talos_rt_context {
   // has proved that no runtime Clause 31 primary is generated-writable.
   bool nativeStaticEvalIslandCertified = false;
   bool nativeScheduleDesignTaskFilterActive = false;
-  // A rejected slow-dominant bytecode shape stays on the exact scanner until
-  // a structural invalidation. Keep this beside the native filter booleans so
+  // Skip cohort construction while a rejected bytecode batch drains.
+  // Keep this beside the native filter booleans so
   // the hot dispatcher needs one byte test rather than re-reading the cold
   // cohort object on every arbitration.
   bool designReadyCohortExactScan = false;
@@ -3935,7 +3941,7 @@ inline void talos_rt_invalidate_design_ready_cohort(talos_rt_context *context) {
     return;
   context->designReadyCohort->valid = false;
   context->designReadyCohort->suppressed = false;
-  context->designReadyCohort->persistentSuppression = false;
+  context->designReadyCohort->requiresLivePollOrder = false;
 }
 
 // Caller holds the context lock and handles allocation failures. Only a new

@@ -1409,6 +1409,21 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
               talos_rt_record_native_ready_publication_unlocked(
                   context, subscription->waiterToken, inserted);
               recordedNativePublication = true;
+            } else if (inserted && context->designReadyCohort) {
+              auto &cohort = *context->designReadyCohort;
+              if (cohort.valid)
+                ++cohort.pendingWakes;
+              // Reconsider a rejected batch on growth or a fresh small
+              // wave. Its slow candidates still require live poll order.
+              // Name the set here: reading it through `candidates` keeps
+              // that address live on the path of native waiters.
+              size_t polled = context->designPollCandidates.size();
+              if (context->designReadyCohortExactScan &&
+                  (polled <= minCachedDesignSignalCohort ||
+                   polled > cohort.suppressedCandidateHighWater)) {
+                context->designReadyCohortExactScan = false;
+                cohort.suppressed = false;
+              }
             }
           }
           TALOS_RT_CATCH(const std::bad_alloc &) {

@@ -18779,6 +18779,156 @@ TEST_P(BytecodeDepositTest, SharedPutWatchAndForcedBytecodeStore) {
   EXPECT_EQ(changes, std::vector<int>({9, 7, 11}));
 }
 
+TEST(DesignBytecode, DirectWakeGrowthPreservesReactivePriorityTie) {
+  for (bool smallStart : {false, true}) {
+    SCOPED_TRACE(smallStart);
+    Fixture fixture;
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(
+        talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+        TALOS_RT_OK);
+    addReadyTerminatingDesignTasks(context, smallStart ? 25 : 20,
+                                   TALOS_RT_REGION_ACTIVE);
+    auto &tasks = context->scheduledDesignTasks;
+    unsigned last = smallStart ? 20 : 19;
+    for (unsigned i : {16u, last}) {
+      tasks[i].prioritySignal = true;
+      tasks[i].homeRegion = tasks[i].queuedRegion = TALOS_RT_REGION_REACTIVE;
+    }
+    tasks[14].homeRegion = tasks[14].queuedRegion = TALOS_RT_REGION_REACTIVE;
+    tasks[15].scheduleRank = 1;
+    tasks[0].scheduleRank = 2;
+    // Urgent work raises the initial rejected count to 21. Drain this wave
+    // below 16 so the next admission never needs to exceed 21.
+    if (smallStart) {
+      tasks[13].scheduleRank = 1;
+      for (unsigned i = 21; i != 25; ++i)
+        tasks[i].urgent = true;
+    }
+    struct {
+      talos_rt_wait_record_v1 wait;
+      talos_rt_wait_entry_v1 entry;
+    } record{{TALOS_RT_VERSION, TALOS_RT_SUSPEND_CHANGE, 0, 1, 0, 0},
+             {16, TALOS_RT_WAIT_EDGE_CHANGE, 1}};
+    for (unsigned i = last; i >= 17; --i) {
+      auto &task = tasks[i];
+      context->designPollCandidates.erase(task.id);
+      task.signalTriggered = false;
+      record.entry.stable_id = i;
+      ASSERT_TRUE(talos_rt_register_signal_wait_unlocked(
+          context, &record.wait, task.signalSubscriptions, task.signalLatch,
+          task.id, true));
+    }
+    auto step = [&] {
+      bool progress = false;
+      ASSERT_EQ(talos_rt_run_one_design_task(context, UINT32_MAX, UINT32_MAX,
+                                             UINT64_MAX, &progress),
+                TALOS_RT_OK);
+      ASSERT_TRUE(progress);
+    };
+    // Sixteen ordinary candidates leave the original batch on exact scans.
+    for (unsigned i = 0; i != (smallStart ? 6u : 1u); ++i)
+      step();
+    ASSERT_EQ(context->designPollCandidates.size(), smallStart ? 15u : 16u);
+    ASSERT_EQ(context->terminatedDesignTasks.count(115), 1u);
+    for (unsigned i = 17; i <= last; ++i)
+      talos_rt_v1_scheduler_signal(context, i, 1, TALOS_RT_SIGNAL_CHANGE);
+
+    // Erasing 100 moves the last arrival ahead of 116 in poll order.
+    // Priority ties are broken by the first candidate in that order.
+    for (unsigned i = 0; i != 16; ++i)
+      step();
+    ASSERT_EQ(context->designPollCandidates.size(), 3u);
+    ASSERT_EQ(*context->designPollCandidates.begin(), 100 + last);
+    step();
+    EXPECT_EQ(context->terminatedDesignTasks.count(100 + last), 1u);
+    EXPECT_EQ(context->terminatedDesignTasks.count(116), 0u);
+    talos_rt_v1_context_destroy(context);
+  }
+}
+
+TEST(DesignBytecode, DirectWakesJoinTheRankedQueueWithoutRescanningIt) {
+  Fixture fixture;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+            TALOS_RT_OK);
+  addReadyTerminatingDesignTasks(context, 20, TALOS_RT_REGION_ACTIVE);
+  struct {
+    talos_rt_wait_record_v1 wait;
+    talos_rt_wait_entry_v1 entry;
+  } record{{TALOS_RT_VERSION, TALOS_RT_SUSPEND_CHANGE, 0, 1, 0, 0},
+           {16, TALOS_RT_WAIT_EDGE_CHANGE, 8}};
+  for (unsigned i : {0u, 1u}) {
+    auto &task = context->scheduledDesignTasks[i];
+    context->designPollCandidates.erase(task.id);
+    task.signalTriggered = false;
+    task.scheduleRank = i == 0 ? 4 : 2;
+    ASSERT_TRUE(talos_rt_register_signal_wait_unlocked(
+        context, &record.wait, task.signalSubscriptions, task.signalLatch,
+        task.id, true));
+  }
+  auto run = [&](uint64_t expected) {
+    bool progress = false;
+    ASSERT_EQ(talos_rt_run_one_design_task(context, UINT32_MAX, UINT32_MAX,
+                                           UINT64_MAX, &progress),
+              TALOS_RT_OK);
+    ASSERT_TRUE(progress);
+    EXPECT_EQ(context->terminatedDesignTasks.count(expected), 1u);
+  };
+  run(119);
+  context->signalDiagnosticsEnabled = true;
+  talos_rt_v1_scheduler_signal(
+      context, 18, 1, TALOS_RT_SIGNAL_CHANGE | TALOS_RT_SIGNAL_POSEDGE);
+  // Publication just appends to the poll set. Neither key moves the
+  // existing batch until selection.
+  ASSERT_NE(context->designReadyCohort, nullptr);
+  EXPECT_EQ(context->designReadyCohort->ready.size(), 17u);
+  // The new rank 2 precedes all remaining rank 3 tasks. Rank 4 follows them.
+  run(101);
+  for (uint64_t id = 118; id >= 102; --id)
+    run(id);
+  run(100);
+  EXPECT_EQ(context->signalDiagnostics.candidateScans, 19u);
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(DesignBytecode, DirectWakesOutgrowRejectedQueue) {
+  Fixture fixture;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+            TALOS_RT_OK);
+  addReadyTerminatingDesignTasks(context, 20, TALOS_RT_REGION_ACTIVE);
+  struct {
+    talos_rt_wait_record_v1 wait;
+    talos_rt_wait_entry_v1 entry;
+  } record{{TALOS_RT_VERSION, TALOS_RT_SUSPEND_CHANGE, 0, 1, 0, 0},
+           {16, TALOS_RT_WAIT_EDGE_CHANGE, 8}};
+  for (unsigned i = 0; i < 4; ++i) {
+    auto &task = context->scheduledDesignTasks[i];
+    context->designPollCandidates.erase(task.id);
+    task.signalTriggered = false;
+    ASSERT_TRUE(talos_rt_register_signal_wait_unlocked(
+        context, &record.wait, task.signalSubscriptions, task.signalLatch,
+        task.id, true));
+  }
+  addBlockedForeverDesignTasks(context, 2);
+  bool progress = false;
+  ASSERT_EQ(talos_rt_run_one_design_task(context, UINT32_MAX, UINT32_MAX,
+                                         UINT64_MAX, &progress),
+            TALOS_RT_OK);
+  ASSERT_TRUE(progress);
+  ASSERT_TRUE(context->designReadyCohortExactScan);
+  talos_rt_v1_scheduler_signal(
+      context, 18, 1, TALOS_RT_SIGNAL_CHANGE | TALOS_RT_SIGNAL_POSEDGE);
+  ASSERT_EQ(talos_rt_run_one_design_task(context, UINT32_MAX, UINT32_MAX,
+                                         UINT64_MAX, &progress),
+            TALOS_RT_OK);
+  ASSERT_TRUE(progress);
+  EXPECT_EQ(context->terminatedDesignTasks.count(118), 1u);
+  EXPECT_TRUE(context->designReadyCohort->valid);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(DesignBytecode, SmallDirectSignalSetDoesNotAllocateCohort) {
   Fixture fixture;
   talos_rt_context *context = nullptr;
@@ -18862,7 +19012,7 @@ TEST(DesignBytecode, SlowDominantDirectSignalSetStaysOnExactScan) {
   ASSERT_NE(context->designReadyCohort, nullptr);
   EXPECT_FALSE(context->designReadyCohort->valid);
   EXPECT_TRUE(context->designReadyCohort->suppressed);
-  EXPECT_TRUE(context->designReadyCohort->persistentSuppression);
+  EXPECT_TRUE(context->designReadyCohort->requiresLivePollOrder);
   EXPECT_TRUE(context->designReadyCohortExactScan);
   talos_rt_v1_context_destroy(context);
 }
@@ -18937,7 +19087,7 @@ TEST(DesignBytecode, DesignTaskFilterTransitionsInvalidateCohortState) {
             TALOS_RT_OK);
   ASSERT_TRUE(progress);
   ASSERT_TRUE(context->designReadyCohort->suppressed);
-  ASSERT_TRUE(context->designReadyCohort->persistentSuppression);
+  ASSERT_TRUE(context->designReadyCohort->requiresLivePollOrder);
 
   uint64_t forcedTask = context->scheduledDesignTasks.front().id;
   talos_rt_set_design_task_filter_unlocked(context, true, forcedTask);
@@ -18948,12 +19098,12 @@ TEST(DesignBytecode, DesignTaskFilterTransitionsInvalidateCohortState) {
   // Model state produced while a nested filtered handoff is active. Exiting
   // the filter must discard it rather than reviving the old negative result.
   context->designReadyCohort->suppressed = true;
-  context->designReadyCohort->persistentSuppression = true;
+  context->designReadyCohort->requiresLivePollOrder = true;
   talos_rt_set_design_task_filter_unlocked(context, false, 0);
   EXPECT_FALSE(context->nativeScheduleDesignTaskFilterActive);
   EXPECT_FALSE(context->designReadyCohort->valid);
   EXPECT_FALSE(context->designReadyCohort->suppressed);
-  EXPECT_FALSE(context->designReadyCohort->persistentSuppression);
+  EXPECT_FALSE(context->designReadyCohort->requiresLivePollOrder);
   talos_rt_v1_context_destroy(context);
 }
 
@@ -18986,7 +19136,7 @@ TEST(DesignBytecode, AllocatedCohortSuppressesAfterSlowDominantShrink) {
             readyCount * (readyCount + 1) / 2);
   EXPECT_FALSE(context->designReadyCohort->valid);
   EXPECT_TRUE(context->designReadyCohort->suppressed);
-  EXPECT_TRUE(context->designReadyCohort->persistentSuppression);
+  EXPECT_TRUE(context->designReadyCohort->requiresLivePollOrder);
   EXPECT_TRUE(context->designReadyCohortExactScan);
   talos_rt_v1_context_destroy(context);
 }
@@ -19023,7 +19173,7 @@ TEST(DesignBytecode, CachedSlowMembershipFallbackCountsAllValidationWork) {
   ASSERT_TRUE(context->designReadyCohort->valid);
   ASSERT_EQ(context->designReadyCohort->slowCandidates.size(), 1u);
   uint64_t staleSlow = context->designReadyCohort->slowCandidates.front();
-  uint64_t expectedReady = context->designReadyCohort->ready.back().id;
+  uint64_t expectedReady = context->designReadyCohort->ready.front().id;
   ASSERT_EQ(context->designPollCandidates.erase(staleSlow), 1u);
   ASSERT_TRUE(context->designPollCandidates.insert(replacementID).second);
 
@@ -19069,7 +19219,7 @@ TEST(DesignBytecode, DirectSignalCohortPreservesBoundAndControlOrdering) {
   EXPECT_FALSE(progress);
   ASSERT_TRUE(context->designReadyCohort->valid);
   ASSERT_FALSE(context->designReadyCohort->ready.empty());
-  EXPECT_EQ(context->designReadyCohort->ready.back().insertionSequence, 2u);
+  EXPECT_EQ(context->designReadyCohort->ready.front().insertionSequence, 2u);
 
   // A rare process-control mutation explicitly invalidates the cached order;
   // the following arbitration therefore returns to the exact general scan.
@@ -19113,7 +19263,7 @@ TEST(DesignBytecode, DirectSignalCohortRevalidatesTimePhaseAndFinals) {
   ASSERT_TRUE(context->designReadyCohort->valid);
   EXPECT_EQ(context->designReadyCohort->schedulerTime, context->schedulerTime);
 
-  uint64_t finalPhaseID = context->designReadyCohort->ready.back().id;
+  uint64_t finalPhaseID = context->designReadyCohort->ready.front().id;
   auto indexed = context->scheduledDesignTaskIndices.find(finalPhaseID);
   ASSERT_NE(indexed, context->scheduledDesignTaskIndices.end());
   context->scheduledDesignTasks[indexed->second].phase = 1;
@@ -19134,7 +19284,7 @@ TEST(DesignBytecode, DirectSignalCohortRevalidatesTimePhaseAndFinals) {
   EXPECT_EQ(context->terminatedDesignTasks.count(finalPhaseID), 1u);
   EXPECT_FALSE(context->designReadyCohort->valid);
   EXPECT_TRUE(context->designReadyCohort->suppressed);
-  EXPECT_TRUE(context->designReadyCohort->persistentSuppression);
+  EXPECT_TRUE(context->designReadyCohort->requiresLivePollOrder);
   EXPECT_TRUE(context->designReadyCohortExactScan);
   EXPECT_TRUE(context->designReadyCohort->runningFinals);
   talos_rt_v1_context_destroy(context);
@@ -19205,7 +19355,7 @@ TEST(DesignBytecode, CachedDirectSignalCohortInvalidatesForPriorityWake) {
   ASSERT_TRUE(progress);
   ASSERT_TRUE(context->designReadyCohort->valid);
 
-  uint64_t priorityID = context->designReadyCohort->ready.front().id;
+  uint64_t priorityID = context->designReadyCohort->ready.back().id;
   auto indexed = context->scheduledDesignTaskIndices.find(priorityID);
   ASSERT_NE(indexed, context->scheduledDesignTaskIndices.end());
   context->scheduledDesignTasks[indexed->second].prioritySignal = true;

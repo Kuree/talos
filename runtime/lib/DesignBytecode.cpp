@@ -5462,6 +5462,48 @@ TALOS_RT_FEATURE_HELPER bool classifyDirectDesignReadyCohortMember(
   return true;
 }
 
+// Keep slow rescans within the leading R^2/2 cost of exact ready rescans.
+// R >= 2*S implies R*S <= R^2/2.
+static bool profitableDesignReadyCohort(size_t ready, size_t slow) {
+  return ready > minCachedDesignSignalCohort && slow <= ready / 2;
+}
+
+// A direct publication appends one poll ID and advances the generation
+// once. Check both deltas before using the suffix. A duplicate, a different
+// scheduler mutation or generation wrap requires a fresh selection.
+static bool extendDesignReadyCohort(talos_rt_context *context,
+                                    DesignReadyCohortState &cohort,
+                                    uint32_t activePhase) {
+  if (!cohort.canExtend ||
+      !talos_rt_unstarted_actors(context, activePhase).empty())
+    return false;
+  auto &ready = cohort.ready;
+  const auto &poll = context->designPollCandidates;
+  size_t count = ready.size() + cohort.pendingWakes;
+  // A fresh build would reject this shape and switch to live poll order.
+  if (poll.size() > minCachedDesignSignalCohort &&
+      !profitableDesignReadyCohort(count, cohort.slowCandidates.size()))
+    return false;
+  for (auto it = poll.end() - cohort.pendingWakes; it != poll.end(); ++it) {
+    auto indexed = context->scheduledDesignTaskIndices.find(*it);
+    if (indexed == context->scheduledDesignTaskIndices.end() ||
+        indexed->second >= context->scheduledDesignTasks.size())
+      return false;
+    const auto &task = context->scheduledDesignTasks[indexed->second];
+    DesignReadyCohortEntry entry;
+    if (task.id != *it ||
+        !schedulerRegionEligible(context, task.queuedRegion) ||
+        !classifyDirectDesignReadyCohortMember(task, activePhase, UINT32_MAX,
+                                               entry))
+      return false;
+    ready.push_back(entry);
+    std::push_heap(ready.begin(), ready.end(), designReadyCohortLater);
+  }
+  cohort.pendingWakes = 0;
+  cohort.selectionGeneration = context->schedulerSelectionGeneration;
+  return true;
+}
+
 TALOS_RT_FEATURE_TEXT bool trySelectCachedDesignReadyCohort(
     talos_rt_context *context, uint32_t activePhase,
     uint32_t unstartedActorRegion, size_t &candidateIndex,
@@ -5469,16 +5511,21 @@ TALOS_RT_FEATURE_TEXT bool trySelectCachedDesignReadyCohort(
   DesignReadyCohortState *cohort = context->designReadyCohort.get();
   if (!cohort || !cohort->valid ||
       context->nativeScheduleDesignTaskFilterActive ||
-      cohort->selectionGeneration != context->schedulerSelectionGeneration ||
+      cohort->selectionGeneration > context->schedulerSelectionGeneration ||
+      context->schedulerSelectionGeneration - cohort->selectionGeneration !=
+          cohort->pendingWakes ||
       cohort->schedulerTime != context->schedulerTime ||
       cohort->runningFinals != context->schedulerRunningFinals ||
       cohort->nextDesignTaskID != context->nextDesignTaskID ||
-      cohort->ready.size() + cohort->slowCandidates.size() !=
+      cohort->ready.size() + cohort->slowCandidates.size() +
+              cohort->pendingWakes !=
           context->designPollCandidates.size() ||
+      (cohort->pendingWakes &&
+       !extendDesignReadyCohort(context, *cohort, activePhase)) ||
       cohort->ready.empty())
     return false;
 
-  const DesignReadyCohortEntry &cached = cohort->ready.back();
+  const DesignReadyCohortEntry &cached = cohort->ready.front();
   auto indexed = context->scheduledDesignTaskIndices.find(cached.id);
   if (indexed == context->scheduledDesignTaskIndices.end() ||
       indexed->second >= context->scheduledDesignTasks.size() ||
@@ -5505,8 +5552,8 @@ TALOS_RT_FEATURE_TEXT bool trySelectCachedDesignReadyCohort(
 TALOS_RT_FEATURE_TEXT void
 installDesignReadyCohort(talos_rt_context *context,
                          std::vector<DesignReadyCohortEntry> ready,
-                         std::vector<uint64_t> slowCandidates) {
-  std::sort(ready.begin(), ready.end(), designReadyCohortLater);
+                         std::vector<uint64_t> slowCandidates, bool canExtend) {
+  std::make_heap(ready.begin(), ready.end(), designReadyCohortLater);
   if (!context->designReadyCohort)
     context->designReadyCohort = std::make_unique<DesignReadyCohortState>();
   DesignReadyCohortState &cohort = *context->designReadyCohort;
@@ -5519,7 +5566,10 @@ installDesignReadyCohort(talos_rt_context *context,
   cohort.runningFinals = context->schedulerRunningFinals;
   cohort.valid = true;
   cohort.suppressed = false;
-  cohort.persistentSuppression = false;
+  // Compaction after a kill rebuilds poll order, losing the append-only
+  // suffix. A later kill invalidates the cohort at process control.
+  cohort.canExtend = canExtend && !context->schedulerDeadDesignTaskCount;
+  cohort.pendingWakes = 0;
   context->designReadyCohortExactScan = false;
 }
 
@@ -5537,7 +5587,7 @@ TALOS_RT_FEATURE_TEXT void suppressDesignReadyCohort(talos_rt_context *context,
   cohort.runningFinals = context->schedulerRunningFinals;
   cohort.valid = false;
   cohort.suppressed = true;
-  cohort.persistentSuppression = persistent;
+  cohort.requiresLivePollOrder |= persistent;
   context->designReadyCohortExactScan = persistent;
 }
 
@@ -5548,11 +5598,9 @@ bool designReadyCohortSuppressed(const talos_rt_context *context) {
          cohort->nextDesignTaskID == context->nextDesignTaskID &&
          context->designPollCandidates.size() <=
              cohort->suppressedCandidateHighWater &&
-         (cohort->persistentSuppression ||
-          (cohort->selectionGeneration ==
-               context->schedulerSelectionGeneration &&
-           cohort->schedulerTime == context->schedulerTime &&
-           cohort->runningFinals == context->schedulerRunningFinals));
+         cohort->selectionGeneration == context->schedulerSelectionGeneration &&
+         cohort->schedulerTime == context->schedulerTime &&
+         cohort->runningFinals == context->schedulerRunningFinals;
 }
 
 void invalidateDesignReadyCohort(talos_rt_context *context) {
@@ -5560,6 +5608,9 @@ void invalidateDesignReadyCohort(talos_rt_context *context) {
 }
 
 void rebuildDesignSchedulerIndexUnlocked(talos_rt_context *context) {
+  if (auto *cohort = context->designReadyCohort.get();
+      cohort && cohort->pendingWakes)
+    cohort->valid = false;
   context->scheduledDesignTaskIndices.clear();
   context->designPollCandidates.clear();
   context->scheduledDesignTaskIndices.reserve(
@@ -8032,7 +8083,6 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
       uint32_t activePhase = context->schedulerRunningFinals ? 1u : 0u;
       uint32_t unstartedActorRegion =
           talos_rt_unstarted_actor_region(context, activePhase);
-      constexpr size_t minCachedDesignSignalCohort = 16;
       bool selectedFromReadyCohort = false;
       DesignReadyCohortState *readyCohort =
           EnableReadyCohort ? context->designReadyCohort.get() : nullptr;
@@ -8067,6 +8117,17 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
       struct DesignReadyCohortBuild {
         std::vector<DesignReadyCohortEntry> ready;
         std::vector<uint64_t> slow;
+        bool canExtend = true;
+
+        void addSlow(const ScheduledDesignTask &task) {
+          slow.push_back(task.id);
+          // These waits have no scan effects and use the unique ordinary
+          // insertion sequence. Their order cannot affect the winner.
+          canExtend &= !task.prioritySignal && !task.urgent &&
+                       (task.suspendKind == TALOS_RT_SUSPEND_NONE ||
+                        task.suspendKind == TALOS_RT_SUSPEND_DELAY ||
+                        task.suspendKind == TALOS_RT_SUSPEND_FOREVER);
+        }
       };
       std::optional<DesignReadyCohortBuild> readyCohortBuild;
       if (collectReadyCohort) {
@@ -8195,7 +8256,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
             return readinessStatus;
           if (!readiness.runnable) {
             if constexpr (collect)
-              readyCohortBuild->slow.push_back(candidateID);
+              readyCohortBuild->addSlow(*iterator);
             continue;
           }
           if constexpr (collect) {
@@ -8204,7 +8265,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
                     *iterator, activePhase, unstartedActorRegion, cached))
               readyCohortBuild->ready.push_back(cached);
             else
-              readyCohortBuild->slow.push_back(candidateID);
+              readyCohortBuild->addSlow(*iterator);
           }
           selectCandidate(iterator, readiness.signalTriggered);
         }
@@ -8238,14 +8299,16 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
         size_t slowCount = readyCohortBuild->slow.size();
         bool completeShape =
             readyCount + slowCount == context->designPollCandidates.size();
-        // Do not let cached slow work exceed the leading R^2/2 cost of exact
-        // ready rescans: R >= 2*S implies R*S <= R^2/2. Smaller or
-        // slow-dominant shapes stay on the exact scan for this generation.
-        bool profitable = readyCount > minCachedDesignSignalCohort &&
-                          slowCount <= readyCount / 2;
-        if (completeShape && profitable) {
+        bool profitable = profitableDesignReadyCohort(readyCount, slowCount);
+        // Normal cohorts retain the poll order at installation. After
+        // rejection the exact scan instead sees every swap-erase. Only
+        // index such a wave when its keys are independent of scan order.
+        bool liveOrder = readyCohort && readyCohort->requiresLivePollOrder;
+        if (completeShape && profitable &&
+            (!liveOrder || readyCohortBuild->canExtend)) {
           installDesignReadyCohort(context, std::move(readyCohortBuild->ready),
-                                   std::move(readyCohortBuild->slow));
+                                   std::move(readyCohortBuild->slow),
+                                   readyCohortBuild->canExtend);
           readyCohort = context->designReadyCohort.get();
         } else if (completeShape) {
           // Any observed ready work proves this is not the zero-ready startup
@@ -8324,10 +8387,11 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
       size_t selectedIndex =
           static_cast<size_t>(found - context->scheduledDesignTasks.begin());
       if (readyCohort && readyCohort->valid) {
-        if (!readyCohort->ready.empty() &&
-            readyCohort->ready.back().id == found->id)
-          readyCohort->ready.pop_back();
-        else
+        auto &ready = readyCohort->ready;
+        if (!ready.empty() && ready.front().id == found->id) {
+          std::pop_heap(ready.begin(), ready.end(), designReadyCohortLater);
+          ready.pop_back();
+        } else
           readyCohort->valid = false;
       }
       if (found->postObserved() &&
@@ -8930,22 +8994,10 @@ talos_rt_status talos_rt_run_one_design_task(
       !context->nativeScheduleDesignTaskFilterActive) {
     DesignReadyCohortState *cohort = context->designReadyCohort.get();
     if (!cohort)
-      enableReadyCohort = context->designPollCandidates.size() > 16;
-    else if (!cohort->suppressed)
-      enableReadyCohort = true;
-    else {
-      bool structuralChange =
-          cohort->nextDesignTaskID != context->nextDesignTaskID ||
-          context->designPollCandidates.size() >
-              cohort->suppressedCandidateHighWater;
-      bool transientReprobe =
-          !cohort->persistentSuppression &&
-          (cohort->selectionGeneration !=
-               context->schedulerSelectionGeneration ||
-           cohort->schedulerTime != context->schedulerTime ||
-           cohort->runningFinals != context->schedulerRunningFinals);
-      enableReadyCohort = structuralChange || transientReprobe;
-    }
+      enableReadyCohort =
+          context->designPollCandidates.size() > minCachedDesignSignalCohort;
+    else
+      enableReadyCohort = !designReadyCohortSuppressed(context);
   }
   if (enableReadyCohort)
     return runOneDesignTaskCohort(context, maximumRegion, maximumRank,
