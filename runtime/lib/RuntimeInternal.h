@@ -3082,6 +3082,10 @@ struct talos_rt_context {
   std::vector<uint32_t> nativePeriodicAliasContinuations;
   std::vector<uint32_t> nativePeriodicAliasSlots;
   uint64_t nativePeriodicPublicationHandle = 0;
+  // The signal range that generated code is publishing after it has arranged
+  // the wakes of every direct static reader itself. A subscription that the
+  // runtime restored for such a reader must not wake it a second time.
+  uint64_t nativeGeneratedWakeHandle = 0;
   // Derived solely from immutable installed-plan tables. Live subscriptions
   // and external overrides are still checked at every periodic re-entry.
   std::unordered_set<uint32_t> nativePeriodicGeneratedWritableStates;

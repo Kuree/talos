@@ -1112,37 +1112,28 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
             "runtime-owned periodic observer has an invalid static root");
       Value oldValue = arith::ExtUIOp::create(builder, location, i64, oldSet);
       Value newValue = arith::ExtUIOp::create(builder, location, i64, newSet);
-      if (sharedPeriodic && !periodicAliases.empty()) {
-        StringRef publication =
-            staticFanoutPlan.runtimeRoutedTransitionStates.contains(staticState)
-                ? getNativeRuntimeSymbol(
-                      NativeRuntimeEntry::SchedulerPeriodicRoutedTransition)
-                : getNativeRuntimeSymbol(
-                      NativeRuntimeEntry::SchedulerPeriodicTransition);
-        getOrDeclareGeneratedFunction(module, publication,
-                                      LLVM::LLVMVoidType::get(context),
-                                      {pointer, i32, i64, i64, i64});
-        LLVM::CallOp::create(
-            builder, location, TypeRange{},
-            SymbolRefAttr::get(context, publication),
-            ValueRange{runEntry->getArgument(1),
-                       llvmConstant(builder, location, i32, staticState),
-                       llvmConstant(builder, location, i64,
-                                    absoluteBit - bound->offset),
-                       oldValue, newValue});
-        return success();
-      }
+      // Always name the publication as the loop's own clock edge. The loop
+      // raises the ready bits of the direct readers below, and the runtime
+      // must not schedule those readers a second time.
+      StringRef publication =
+          sharedPeriodic && !periodicAliases.empty() &&
+                  staticFanoutPlan.runtimeRoutedTransitionStates.contains(
+                      staticState)
+              ? getNativeRuntimeSymbol(
+                    NativeRuntimeEntry::SchedulerPeriodicRoutedTransition)
+              : getNativeRuntimeSymbol(
+                    NativeRuntimeEntry::SchedulerPeriodicTransition);
+      getOrDeclareGeneratedFunction(module, publication,
+                                    LLVM::LLVMVoidType::get(context),
+                                    {pointer, i32, i64, i64, i64});
       LLVM::CallOp::create(
           builder, location, TypeRange{},
-          getNativeRuntimeCallee(context,
-                                 NativeRuntimeEntry::SchedulerStaticTransition),
+          SymbolRefAttr::get(context, publication),
           ValueRange{
               runEntry->getArgument(1),
               llvmConstant(builder, location, i32, staticState),
               llvmConstant(builder, location, i64, absoluteBit - bound->offset),
-              llvmConstant(builder, location, i64, 1), oldValue,
-              llvmConstant(builder, location, i64, 0), newValue,
-              llvmConstant(builder, location, i64, 0)});
+              oldValue, newValue});
       return success();
     };
     for (auto [clockIndex, clock] : llvm::enumerate(periodicClocks)) {

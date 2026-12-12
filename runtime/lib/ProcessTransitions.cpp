@@ -1248,6 +1248,10 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
                                 ClockMatches &&clockMatches,
                                 const ClockConditionPublicationView *sample,
                                 uint64_t *outSequence = nullptr) {
+  // Only this publication comes from generated code that wakes the direct
+  // static readers itself, not one that an observer makes in response to it.
+  const bool generatedWakes =
+      std::exchange(context->nativeGeneratedWakeHandle, 0) == stableID;
   // A change or edge must wake every process suspended on it (IEEE 1800-2023
   // 9.4.2, build/lrm-2023.txt:14750-14760,14778-14784). Before the runtime
   // walks its subscribers, restore waits whose static fanout became
@@ -1331,7 +1335,8 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
       if (subscription->target == SignalSubscription::NativeDirectWait &&
           subscription->latch && !subscription->latch->triggered &&
           context->nativeSchedulePlan &&
-          ((StaticFanoutPublished && !subscription->outsideStaticFanout) ||
+          ((!subscription->outsideStaticFanout &&
+            (StaticFanoutPublished || generatedWakes)) ||
            ((context->nativeSchedulePlan->flags &
              TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) &&
             canUseStaticAOTFanout(context)))) {
@@ -1365,7 +1370,11 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
                 context->nativeSchedulePlan->clock_kernels[entry.kernel];
             if (context->saif)
               talos_rt_saif_wake_actor_unlocked(context, entry.actor_slot);
-            talos::runtime::publishClockKernelReady(kernel, entry.merged_bit);
+            // Generated code has woken this reader, or will when the NBA
+            // region's updates are complete. One change of a signal runs a
+            // waiting process once, so the restored wait adds no request.
+            if (!generatedWakes || subscription->outsideStaticFanout)
+              talos::runtime::publishClockKernelReady(kernel, entry.merged_bit);
             context->nativeScheduleClockIngressPending = true;
             continue;
           }
@@ -3674,12 +3683,35 @@ void publishOverrideTransition(talos_rt_context *context, uint64_t bitOffset,
                             newValue, newUnknown, true);
 }
 
+namespace {
+uint64_t staticStateHandle(uint32_t state, uint64_t lowBit) {
+  return talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, state,
+                                       static_cast<int64_t>(lowBit));
+}
+
+// Sets a context field for the duration of one publication.
+struct ScopedHandle {
+  uint64_t &handle;
+  uint64_t saved;
+  ScopedHandle(uint64_t &handle, uint64_t value)
+      : handle(handle), saved(handle) {
+    handle = value;
+  }
+  ScopedHandle(const ScopedHandle &) = delete;
+  ~ScopedHandle() { handle = saved; }
+};
+} // namespace
+
 template <typename Publish>
 static void publishAsNativeActor(talos_rt_context *context, uint32_t actorSlot,
-                                 Publish publish) {
+                                 uint64_t handle, Publish publish) {
   if (!context)
     return;
   ContextMutexLock lock(context);
+  ScopedHandle wakes(context->nativeGeneratedWakeHandle, handle);
+  // A body that several processes share has no single source.
+  if (actorSlot == UINT32_MAX)
+    return publish();
   if (actorSlot >= context->nativeScheduleActorIndices.size()) {
     context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
     return;
@@ -3718,16 +3750,16 @@ talos_rt_v1_publish_read_clock(talos_rt_context *context, uint32_t actor,
   if (!context || activeNativeAOTContext != context ||
       lockedNativeAOTContext != context)
     return TALOS_RT_INVALID_LIFECYCLE;
+  uint64_t handle = staticStateHandle(state, low);
   if (context->observedWriters &&
       context->observedWriters->rootUsers.count(state)) {
     uint8_t previous = oldValue & 1, current = newValue & 1;
-    uint64_t handle = talos_rt_stable_handle_encode(
-        TALOS_RT_STABLE_HANDLE_STATIC, state, low);
-    publishAsNativeActor(context, actor, [&] {
+    publishAsNativeActor(context, actor, handle, [&] {
       talos_rt_v1_scheduler_signal_transition(context, handle, 1, &previous,
                                               nullptr, &current, nullptr);
     });
   } else if (staticPublication) {
+    ScopedHandle wakes(context->nativeGeneratedWakeHandle, handle);
     talos_rt_v1_scheduler_static_transition(context, state, low, 1, oldValue, 0,
                                             newValue, 0);
   }
@@ -3741,18 +3773,19 @@ extern "C" void talos_rt_v1_scheduler_static_transition_owned(
     talos_rt_context *context, uint32_t actorSlot, uint32_t staticState,
     uint64_t lowBit, uint64_t bitWidth, uint64_t oldValue, uint64_t oldUnknown,
     uint64_t newValue, uint64_t newUnknown) {
-  publishAsNativeActor(context, actorSlot, [&] {
-    talos_rt_v1_scheduler_static_transition(context, staticState, lowBit,
-                                            bitWidth, oldValue, oldUnknown,
-                                            newValue, newUnknown);
-  });
+  publishAsNativeActor(
+      context, actorSlot, staticStateHandle(staticState, lowBit), [&] {
+        talos_rt_v1_scheduler_static_transition(context, staticState, lowBit,
+                                                bitWidth, oldValue, oldUnknown,
+                                                newValue, newUnknown);
+      });
 }
 
 extern "C" void talos_rt_v1_scheduler_wide_transition_owned(
     talos_rt_context *context, uint32_t actorSlot, uint64_t handle,
     uint64_t width, const uint8_t *oldValue, const uint8_t *oldUnknown,
     const uint8_t *newValue, const uint8_t *newUnknown) {
-  publishAsNativeActor(context, actorSlot, [&] {
+  publishAsNativeActor(context, actorSlot, handle, [&] {
     talos_rt_v1_scheduler_signal_transition(context, handle, width, oldValue,
                                             oldUnknown, newValue, newUnknown);
   });
@@ -4162,14 +4195,9 @@ static void publishPeriodicTransition(talos_rt_context *context,
   if (!context || oldValue == newValue)
     return;
   ContextMutexLock lock(context);
-  struct RestoreHandle {
-    uint64_t &handle;
-    uint64_t saved;
-    ~RestoreHandle() { handle = saved; }
-  } restore{context->nativePeriodicPublicationHandle,
-            context->nativePeriodicPublicationHandle};
-  context->nativePeriodicPublicationHandle = talos_rt_stable_handle_encode(
-      TALOS_RT_STABLE_HANDLE_STATIC, staticState, lowBit);
+  uint64_t handle = staticStateHandle(staticState, lowBit);
+  ScopedHandle projection(context->nativePeriodicPublicationHandle, handle);
+  ScopedHandle wakes(context->nativeGeneratedWakeHandle, handle);
   if (!routedOnly) {
     TALOS_RT_TRY {
       if (publishPeriodicDirectWaits(context, staticState, lowBit, oldValue,
@@ -4196,8 +4224,7 @@ static void publishPeriodicTransition(talos_rt_context *context,
     // its intermediate publication (1800-2023 4.4.2, 9.4.2).
     uint8_t changed = 1, posedge = newValue != 0, negedge = oldValue != 0;
     delivered = publishStaticAOTSignalTransitionUnlockedImpl<false, true>(
-        context, context->nativePeriodicPublicationHandle, 1, &changed,
-        &posedge, &negedge, nullptr, false);
+        context, handle, 1, &changed, &posedge, &negedge, nullptr, false);
     if (delivered && ++context->schedulerEpoch == 0)
       context->schedulerEpoch = 1;
   }
@@ -4566,17 +4593,19 @@ extern "C" void talos_rt_v1_scheduler_static_transition_projected(
     talos_rt_context *context, uint32_t actorSlot, uint32_t staticState,
     uint64_t lowBit, uint64_t bitWidth, uint64_t oldValue, uint64_t oldUnknown,
     uint64_t newValue, uint64_t newUnknown) {
-  publishAsNativeActor(context, actorSlot, [&] {
-    schedulerStaticTransition(context, staticState, lowBit, bitWidth, oldValue,
-                              oldUnknown, newValue, newUnknown, true);
-  });
+  publishAsNativeActor(
+      context, actorSlot, staticStateHandle(staticState, lowBit), [&] {
+        schedulerStaticTransition(context, staticState, lowBit, bitWidth,
+                                  oldValue, oldUnknown, newValue, newUnknown,
+                                  true);
+      });
 }
 
 extern "C" void talos_rt_v1_scheduler_wide_transition_projected(
     talos_rt_context *context, uint32_t actorSlot, uint64_t handle,
     uint64_t width, const uint8_t *oldValue, const uint8_t *oldUnknown,
     const uint8_t *newValue, const uint8_t *newUnknown) {
-  publishAsNativeActor(context, actorSlot, [&] {
+  publishAsNativeActor(context, actorSlot, handle, [&] {
     schedulerSignalTransition(context, handle, width, oldValue, oldUnknown,
                               newValue, newUnknown, false, true);
   });

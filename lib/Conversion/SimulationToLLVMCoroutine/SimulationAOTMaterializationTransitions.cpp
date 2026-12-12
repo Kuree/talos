@@ -460,9 +460,18 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
                  failure();
         wholeOwners.try_emplace(whole, physicalSourceOwner->first);
         hasRuntimeOwnedObserver = false;
-      } else if (hasRuntimeOwnedObserver && physicalSourceOwner) {
-        ownedPublications.emplace_back(call, physicalSourceOwner->first);
       }
+      // The ready bits below wake every direct reader. A runtime publication
+      // that remains serves the other observers, and names this body as its
+      // source, so that the runtime wakes no direct reader a second time.
+      auto finishPublication = [&] {
+        if (hasRuntimeOwnedObserver)
+          ownedPublications.emplace_back(
+              call, physicalSourceOwner ? physicalSourceOwner->first
+                                        : std::numeric_limits<uint32_t>::max());
+        else
+          call.erase();
+      };
       OpBuilder transitionBuilder(call);
       Value oldValue = call.getOldValue();
       Value oldUnknown = call.getOldUnknown();
@@ -593,8 +602,7 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
           publishWake(transitionBuilder, call.getLoc(), entryHeld,
                       entry.merged_bit / 64, selected);
         }
-        if (!hasRuntimeOwnedObserver)
-          call.erase();
+        finishPublication();
         continue;
       }
       struct MergedPublication {
@@ -670,8 +678,7 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
           projectedSources.insert(call);
       }
       if (publications.empty()) {
-        if (!hasRuntimeOwnedObserver)
-          call.erase();
+        finishPublication();
         continue;
       }
       Value widthMask = llvmConstant(transitionBuilder, call.getLoc(), i64,
@@ -754,8 +761,7 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
         publishWake(transitionBuilder, call.getLoc(), publicationHeld,
                     publication.bit / 64, selected);
       }
-      if (!hasRuntimeOwnedObserver)
-        call.erase();
+      finishPublication();
     }
     if (!heldWords.empty()) {
       SmallVector<int32_t> words(heldWords.begin(), heldWords.end());
