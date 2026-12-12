@@ -149,4 +149,19 @@ STATE(PublishContinuous2, false, false, true, true)
 STATE(PublishContinuous4, false, true, true, true)
 #undef STATE
 
+OP(RestoreBindings, restoreBindings(p, data, loop))
+#define BOUND(Four, Suffix)                                                    \
+  OP(BoundLoad##Suffix, boundLoad<false, Four>(p, data, loop))                 \
+  OP(BoundSliceLoad##Suffix, boundLoad<true, Four>(p, data, loop))             \
+  OP(BoundStore##Suffix, storeState<Four, false, false, true>(p, data, loop, {})) \
+  OP(BoundSliceStore##Suffix, storeState<Four, false, false, true, true>(p, data, loop, {})) \
+  OP(BoundContinuous##Suffix, storeState<Four, false, true, true>(p, data, loop, {})) \
+  OP(BoundSliceContinuous##Suffix, storeState<Four, false, true, true, true>(p, data, loop, {}))
+BOUND(false, 2)
+BOUND(true, 4)
+#undef BOUND
+
+OP(ArrayIndex2, array_index::execute<false>(p, data))
+OP(ArrayIndex4, array_index::execute<true>(p, data))
+
 // clang-format on

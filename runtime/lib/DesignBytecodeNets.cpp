@@ -1704,9 +1704,9 @@ bool resolveDrivenNets(const Image &image, talos_rt_context *context,
 }
 
 // IEEE 1800-2023 Table 6-2 (L5352-5367). A lone strong wire contribution
-// is the resolved value, including X and Z. Image validation checks mirror
-// strengths but permits overlapping contributions. A driver slot overlapping
-// net storage would also seed other roots.
+// resolves to itself, including X and Z. Mirrors require an isolated target.
+// For an ordinary slot, prove the same property for every logical alias.
+// No slot may overlap net storage: that would seed additional roots.
 static DirectWire classifyDirectWire(const NetAliasCache &cache,
                                      const NetAliasRange &driver) {
   auto slot = firstOverlappingRange(cache.nets, driver.valueOffset);
@@ -1718,12 +1718,27 @@ static DirectWire classifyDirectWire(const NetAliasCache &cache,
     return DirectWire::General;
   for (uint64_t bit = 0; bit != driver.width; ++bit) {
     uint64_t root = cache.rootByBit.at(driver.targetOffset + bit);
-    if (cache.members.at(root).size() != 1 ||
-        cache.driverBits.at(root).size() != 1 ||
+    auto members = cache.members.at(root);
+    auto drivers = cache.driverBits.at(root);
+    if ((driver.mirrorsNet && members.size() != 1) || drivers.size() != 1 ||
         cache.passComponentByRoot.count(root) ||
         cache.delayedMosBySource.count(root) ||
         cache.delayedMosByDestination.count(root))
       return DirectWire::General;
+    // Image validation already checks mirror strength and resolution.
+    if (!driver.mirrorsNet) {
+      constexpr uint8_t strong = 6;
+      constexpr uint8_t lastWireResolution = 1;
+      if (cache.resolutionByRoot.at(root) > lastWireResolution ||
+          drivers.front().strength0 != strong ||
+          drivers.front().strength1 != strong)
+        return DirectWire::General;
+      for (uint64_t member : members) {
+        const auto *alias = cache.netContaining(member);
+        if (!alias || !alias->propagationDelays.empty())
+          return DirectWire::General;
+      }
+    }
   }
   return net->fourState ? DirectWire::FourState : DirectWire::TwoState;
 }
@@ -1735,7 +1750,7 @@ bool resolveBytecodeDriverStore(const Image &image, talos_rt_context *context,
     return resolveDrivenNets(image, context, changedBegin, changedEnd, changed);
   };
   // Overrides, holds and activity may change between stores. Only the
-  // topology of an entire mirror range can be cached.
+  // topology of an entire driver range can be cached.
   if (changedBegin < 0 || changedBegin >= changedEnd || context->saif ||
       !context->forceMask.empty() || !context->assignMask.empty() ||
       !context->netDepositHolds.empty())
@@ -1743,12 +1758,10 @@ bool resolveBytecodeDriverStore(const Image &image, talos_rt_context *context,
   NetAliasCache *cache = getNetAliasCache(image, context);
   if (!cache)
     return false;
-  if (!cache->hasMirrorDrivers)
-    return resolve();
   uint64_t begin = changedBegin, end = changedEnd;
   auto driver = firstOverlappingRange(cache->drivers, begin);
-  if (driver == cache->drivers.end() || !driver->mirrorsNet ||
-      begin < driver->valueOffset || end > driver->valueOffset + driver->width)
+  if (driver == cache->drivers.end() || begin < driver->valueOffset ||
+      end > driver->valueOffset + driver->width)
     return resolve();
   if (driver->directWire == DirectWire::Unchecked)
     driver->directWire = classifyDirectWire(*cache, *driver);
@@ -1762,9 +1775,20 @@ bool resolveBytecodeDriverStore(const Image &image, talos_rt_context *context,
     uint64_t dest = driver->targetOffset + (source - driver->valueOffset);
     bool unknown = bit(context->stateUnknown, source);
     bool value = bit(context->stateValue, source);
-    publications.push_back(
-        {dest, bit(context->stateValue, dest), bit(context->stateUnknown, dest),
-         value && (fourState || !unknown), fourState && unknown});
+    auto append = [&](uint64_t member) {
+      publications.push_back({member, bit(context->stateValue, member),
+                              bit(context->stateUnknown, member),
+                              value && (fourState || !unknown),
+                              fourState && unknown});
+    };
+    if (driver->mirrorsNet) {
+      append(dest);
+    } else {
+      // A second bit of this slot in the same root would have counted as
+      // another driver. Each member is therefore committed just once.
+      for (uint64_t member : cache->members.at(cache->rootByBit.at(dest)))
+        append(member);
+    }
   }
   return publishNetBits(context, *cache, publications, changed);
 }
@@ -1786,10 +1810,17 @@ void refreshMirrorDriverSlots(const Image &image, talos_rt_context *context,
       continue;
     uint64_t from = std::max(begin, driver->valueOffset);
     uint64_t to = std::min(end, driver->valueOffset + driver->width);
-    for (uint64_t slot = from; slot != to; ++slot) {
+    for (uint64_t slot = from; slot < to;) {
       uint64_t net = driver->targetOffset + (slot - driver->valueOffset);
-      setBit(context->stateValue, slot, bit(context->stateValue, net));
-      setBit(context->stateUnknown, slot, bit(context->stateUnknown, net));
+      uint64_t count = std::min<uint64_t>(64, to - slot);
+      // A source and slot can overlap in a validated image. Do not read
+      // past the next bit whose source depends on a preceding write.
+      if (slot > net)
+        count = std::min(count, slot - net);
+      for (auto *plane : {&context->stateValue, &context->stateUnknown})
+        storePackedBits(*plane, slot, count,
+                        loadPackedBits(*plane, net, count));
+      slot += count;
     }
   }
 }

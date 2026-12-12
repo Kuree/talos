@@ -604,6 +604,12 @@ struct Loop {
   const Instruction *instructions;
   bool plainReads = false, plainWrites = false, mirror = false;
   bool fullPlanes = false;
+  bool restored = false, boundReads = false, boundWrites = false;
+  bool publicationFences = false;
+  void checkBindings() {
+    boundReads = restored && fullPlanes && plainReads;
+    boundWrites = restored && fullPlanes && plainWrites;
+  }
   CanonicalLimb *values = nullptr, *unknown = nullptr;
   talos_rt_status status = TALOS_RT_OK;
 };
@@ -1072,9 +1078,8 @@ inline bool directWord(Loop *loop, const StaticView &view, FastHandle h,
   return (at & 63) + width <= 64;
 }
 
-inline Word directRead(const Loop *loop, uint64_t at, unsigned width) {
-  unsigned shift = at % 64;
-  uint64_t mask = fastMask(width);
+inline Word directRead(const Loop *loop, uint64_t at, unsigned shift,
+                       uint64_t mask) {
   return {(loop->values[at / 64] >> shift) & mask,
           loop->unknown ? (loop->unknown[at / 64] >> shift) & mask : 0};
 }
@@ -1097,7 +1102,8 @@ inline __attribute__((always_inline)) Cursor loadState(Cursor p, uint8_t *data,
   if (h.kind >= TALOS_RT_DESCRIPTOR_STORAGE &&
       h.kind <= TALOS_RT_DESCRIPTOR_DRIVER &&
       directWord(loop, view, h, p->width, at))
-    return writeWord<Four>(p, data, directRead(loop, at, p->width));
+    return writeWord<Four>(p, data,
+                           directRead(loop, at, at % 64, fastMask(p->width)));
   Access access;
   if (!resolveAccess(loop, view, h, p->width, access))
     return nullptr;
@@ -1150,6 +1156,7 @@ inline void checkPlanes(Loop *loop) {
       loop->values && c->execution &&
       c->execution->state_bit_count <= c->stateValue.size() * 64 &&
       c->execution->state_bit_count <= c->stateUnknown.size() * 64;
+  loop->checkBindings();
 }
 
 inline void recordEdges(PackedSignalTransitionBuffer &edges, unsigned bit,
@@ -1242,24 +1249,30 @@ inline Cursor storeWide(Cursor p, uint8_t *data, Loop *loop) {
   return p + 1;
 }
 
-template <bool Four, bool Publish, bool Continuous>
+template <bool Four, bool Publish, bool Continuous, bool Bound = false,
+          bool Slice = false>
 inline __attribute__((always_inline)) Cursor storeState(Cursor p, uint8_t *data,
                                                         Loop *loop,
                                                         FastHandle h) {
   auto *c = loop->context;
-  auto &s = p->state;
-  if (!loop->plainWrites ||
-      (h.kind & ~kAutomaticHandleKind) != TALOS_RT_DESCRIPTOR_STORAGE)
+  if constexpr (Bound) {
+    if (!loop->boundWrites)
+      return nullptr;
+  } else if (!loop->plainWrites ||
+             (h.kind & ~kAutomaticHandleKind) != TALOS_RT_DESCRIPTOR_STORAGE)
     return nullptr;
-  uint64_t at;
-  uint64_t mask = fastMask(p->width);
-  Word value = readWord<Four>(data, s.value, mask);
+  uint64_t at = 0;
+  uint64_t mask = Bound ? p->boundStore.mask : fastMask(p->width);
+  Word value =
+      readWord<Four>(data, Bound ? p->storeValue : p->state.value, mask);
   Word old;
   uint64_t differs, published;
-  auto &view = loop->views[s.cache];
-  if (h.kind == TALOS_RT_DESCRIPTOR_STORAGE &&
-      directWord(loop, view, h, p->width, at)) {
-    old = directRead(loop, at, p->width);
+  auto &view = loop->views[Bound ? p->boundStore.cache : p->state.cache];
+  if (Bound || (h.kind == TALOS_RT_DESCRIPTOR_STORAGE &&
+                directWord(loop, view, h, p->width, at))) {
+    if constexpr (Bound)
+      at = p->boundStore.bit;
+    old = directRead(loop, at, Bound ? p->shift : at % 64, mask);
     differs = (value.value ^ old.value) | (value.unknown ^ old.unknown);
     if constexpr (Continuous) {
       if (c->continuousMask.empty())
@@ -1274,7 +1287,8 @@ inline __attribute__((always_inline)) Cursor storeState(Cursor p, uint8_t *data,
       if (loop->unknown)
         directWrite(loop->unknown, at, mask, value.unknown);
     }
-    published = encodeStaticHandle(view.id, h.start);
+    published = encodeStaticHandle(
+        view.id, Bound ? static_cast<int64_t>(at - view.offset) : h.start);
   } else {
     Access access;
     if (!resolveAccess(loop, view, h, p->width, access))
@@ -1303,7 +1317,7 @@ inline __attribute__((always_inline)) Cursor storeState(Cursor p, uint8_t *data,
     }
     published = access.published;
   }
-  if (loop->mirror && h.kind == TALOS_RT_DESCRIPTOR_STORAGE) {
+  if (loop->mirror && (Bound || h.kind == TALOS_RT_DESCRIPTOR_STORAGE)) {
     if (!c->nativeSchedulePlan && !c->nativeUnknownSummary &&
         (c->nativeStateUnknown || c->twoState()) &&
         at + p->width <= c->nativeStateBitCount) {
@@ -1326,19 +1340,20 @@ inline __attribute__((always_inline)) Cursor storeState(Cursor p, uint8_t *data,
     if (loop->status != TALOS_RT_OK)
       return nullptr;
   }
-  if (s.flags & TALOS_RT_DB_STORE_STATE_CHANGED) {
+  if (!Bound && (p->state.flags & TALOS_RT_DB_STORE_STATE_CHANGED)) {
+    const auto &s = p->state;
     bool reported =
         differs && !(s.flags & TALOS_RT_DB_STORE_STATE_DEFER_NET_RESOLUTION);
     fastStoreWord(data, p->destination, reported);
     if (s.changeFour)
       fastStoreWord(data, p->destination + 8, 0);
   }
-  if constexpr (Publish)
+  if (Publish || (Bound && loop->publicationFences))
     if (talos_rt_v1_scheduler_termination_requested(c)) {
       loop->status = kFinishedPublication;
       return nullptr;
     }
-  return p + 1;
+  return p + (Slice ? 2 : 1);
 }
 
 inline bool containsFrame(const Loop *loop, uint32_t offset, uint32_t size) {
@@ -1378,19 +1393,25 @@ inline Cursor splitFrame(Cursor p, uint8_t *data, Loop *loop) {
 inline Cursor makeHandle(Cursor p, uint8_t *data, Loop *loop) {
   const auto &i = loop->instructions[p - loop->base];
   auto *c = loop->context;
-  uint64_t canonical =
-      talos_rt_canonical_state_handle_unlocked(c, i.immediate, i.source1);
-  uint64_t base = i.immediate;
-  uint64_t start = base;
-  uint32_t id;
-  int64_t offset;
-  if (decodeStaticHandle(canonical, id, offset) && offset == 0) {
-    auto &view = loop->views[p->handle.cache];
-    if (!fastStaticState(view, c, id) || view.width != i.source1)
-      return nullptr;
-    base = canonical;
-    start = 0;
+  auto &view = loop->views[p->handle.cache];
+  // The canonical id for these fixed coordinates can change only when a
+  // new registration overlaps them. Registration is append-only under the
+  // context lock. Before the first one the global coordinates are exact.
+  if (view.registrations != c->nativeStaticStates.size()) {
+    uint64_t canonical =
+        talos_rt_canonical_state_handle_unlocked(c, i.immediate, i.source1);
+    uint32_t id;
+    int64_t offset;
+    if (decodeStaticHandle(canonical, id, offset) && offset == 0) {
+      if (!fastStaticState(view, c, id) || view.width != i.source1)
+        return nullptr;
+    } else {
+      view.id = 0;
+    }
+    view.registrations = static_cast<uint32_t>(c->nativeStaticStates.size());
   }
+  uint64_t base = view.id ? encodeStaticHandle(view.id, 0) : i.immediate;
+  uint64_t start = view.id ? 0 : i.immediate;
   fastStoreWord(data, p->destination, i.source0);
   fastStoreWord(data, p->destination + 8, base);
   fastStoreWord(data, p->destination + 16, start);
@@ -1424,7 +1445,7 @@ inline __attribute__((always_inline)) Cursor loadHandle(Cursor p, uint8_t *data,
       auto it = loop->context->nativeStaticStates.find(id);
       if (it == loop->context->nativeStaticStates.end())
         return nullptr;
-      view = {id, it->second.bitOffset, it->second.bitWidth};
+      view = {id, 0, it->second.bitOffset, it->second.bitWidth};
     }
     if (start < 0 || view.width > INT64_MAX ||
         start + op.bits > static_cast<int64_t>(view.width))
@@ -1463,6 +1484,25 @@ inline Cursor loadHandles(Cursor p, uint8_t *data, Loop *loop) {
     return nullptr;
   std::memcpy(data + p->destination, p->bytes.data, p->bytes.size);
   return p + count;
+}
+
+// The expansion and key are immutable. A miss resumes the original frame
+// loads and disables all consumers until another whole restore succeeds.
+inline Cursor restoreBindings(Cursor p, uint8_t *data, Loop *loop) {
+  Cursor next = loadHandles(p, data, loop);
+  loop->restored = next != nullptr;
+  loop->checkBindings();
+  return next;
+}
+
+template <bool Slice, bool Four>
+inline Cursor boundLoad(Cursor p, uint8_t *data, Loop *loop) {
+  if (!loop->boundReads)
+    return nullptr;
+  auto index = p->boundLoad.limb;
+  Word value{loop->values[index] >> p->shift,
+             loop->unknown ? loop->unknown[index] >> p->shift : 0};
+  return writeWord<Four>(p, data, value, p->boundLoad.mask) + Slice;
 }
 
 inline Cursor storeHandle(Cursor p, uint8_t *data, Loop *loop) {
@@ -1570,6 +1610,56 @@ inline Cursor frameRun(Cursor p, uint8_t *data, Loop *loop) {
   std::memcpy(Load ? reg : slot, Load ? slot : reg, p->run.size);
   return p + p->run.count;
 }
+
+// The wide signed index sequence from Encoder::encodeArrayOffset. A packed
+// array inserts a constant and reverse subtraction before the common tail.
+namespace array_index {
+enum Step : unsigned {
+  Narrow,
+  Extend,
+  Fits,
+  Left,
+  Right,
+  Lower,
+  Upper,
+  Distance,
+  Inside,
+  Valid,
+  Scale,
+  Multiply,
+  Invalid,
+  Select,
+  Length
+};
+constexpr unsigned reverseSteps = 2;
+
+template <bool Four> inline Cursor execute(Cursor p, uint8_t *data) {
+  const auto &index = p->index;
+  auto input = index.input;
+  uint64_t coordinate = fastLoad(data, input);
+  uint64_t high = fastLoad(data, input + 8);
+  uint64_t sign = uint64_t{0} - (coordinate >> 63);
+  bool fits = !((sign ^ high) & index.highMask);
+  if constexpr (Four)
+    fits &= !(fastLoad(data, input + 16) |
+              (fastLoad(data, input + 24) & index.highMask));
+
+  // With ordered signed bounds the unsigned distance rejects both sides,
+  // even across zero. SUB and MUL on a 64-bit register wrap.
+  uint64_t left = p[Left].literal.value;
+  uint64_t right = p[Right].literal.value;
+  uint64_t ordinal = index.descending ? left - coordinate : coordinate - left;
+  uint64_t span = index.descending ? left - right : right - left;
+  bool valid = fits && ordinal <= span;
+  unsigned extra = index.packed ? reverseSteps : 0;
+  if (index.packed)
+    ordinal = p[Scale].literal.value - ordinal;
+  uint64_t result = valid ? ordinal * p[Scale + extra].literal.value
+                          : p[Invalid + extra].literal.value;
+  writeWord<Four>(p, data, {result, 0});
+  return p + Length + extra;
+}
+} // namespace array_index
 
 template <bool Limited>
 static Cursor runSwitch(Cursor p, uint8_t *data, Loop *loop,
@@ -2179,6 +2269,88 @@ static void cacheHandleRuns(Loop &loop, FastPlan &plan,
     ops[pc].bytes.data = reinterpret_cast<const uint8_t *>(runs.data() + start);
 }
 
+struct RegisterUse {
+  uint32_t block = 0;
+  uint8_t count = 0;
+  bool liveIn = false;
+  uint64_t writes = 0;
+};
+
+// Match only decoded, nontrapping scalar operations. The fixed use counts
+// below account for every reader of each intermediate, including map inputs.
+// Only the final index escapes. Other encodings use the ordinary handlers.
+static unsigned foldArrayIndex(FastOp *p, const Instruction *code,
+                               const uint8_t *entry, size_t remaining,
+                               const std::vector<RegisterUse> &uses) {
+  using namespace array_index;
+  bool four = p->kind == Kind::Window44;
+  if ((!four && p->kind != Kind::Window22) || remaining < Length ||
+      p->width != 64 || code[Narrow].immediate ||
+      p[Extend].kind != (four ? Kind::SignPair44 : Kind::SignPair22) ||
+      code[Extend].immediate ||
+      p[Fits].kind != (four ? Kind::EqualPair42 : Kind::EqualPair22))
+    return 0;
+
+  auto literal = [&](unsigned n) {
+    return p[n].kind == (four ? Kind::Constant4 : Kind::Constant2) &&
+           p[n].width == 64 && !p[n].literal.unknown;
+  };
+  Kind le = four ? Kind::CmpSLE42 : Kind::CmpSLE22;
+  Kind ge = four ? Kind::CmpSGE42 : Kind::CmpSGE22;
+  Kind sub = four ? Kind::SUB4 : Kind::SUB2;
+  bool descending = p[Lower].kind == le;
+  if (!literal(Left) || !literal(Right) ||
+      p[Lower].kind != (descending ? le : ge) ||
+      p[Upper].kind != (descending ? ge : le) || p[Distance].kind != sub ||
+      p[Inside].kind != Kind::AND2Mask || p[Valid].kind != Kind::AND2Mask ||
+      !literal(Scale))
+    return 0;
+  uint64_t left = p[Left].literal.value, right = p[Right].literal.value;
+  if (descending != (static_cast<int64_t>(left) >= static_cast<int64_t>(right)))
+    return 0;
+  bool packed = p[Scale + 1].kind == sub;
+  unsigned extra = packed ? reverseSteps : 0;
+  if (remaining < Length + extra || !literal(Scale + extra) ||
+      p[Multiply + extra].kind != (four ? Kind::MUL4 : Kind::MUL2) ||
+      !literal(Invalid + extra) ||
+      p[Select + extra].kind != (four ? Kind::Select24 : Kind::Select22) ||
+      std::any_of(
+          entry + 1, entry + Length + extra, [](uint8_t b) { return b != 0; }))
+    return 0;
+
+  auto dst = [&](unsigned n) { return code[n].destination; };
+  auto inputs = [&](unsigned n, unsigned a, unsigned b) {
+    return code[n].source0 == dst(a) && code[n].source1 == dst(b);
+  };
+  if (code[Extend].source0 != dst(Narrow) ||
+      code[Fits].source0 != code[Narrow].source0 ||
+      code[Fits].source1 != dst(Extend) || !inputs(Lower, Narrow, Left) ||
+      !inputs(Upper, Narrow, Right) ||
+      !inputs(Distance, descending ? Left : Narrow,
+              descending ? Narrow : Left) ||
+      !inputs(Inside, Lower, Upper) || !inputs(Valid, Inside, Fits) ||
+      dst(Valid) != dst(Inside) ||
+      (packed &&
+       (!inputs(Scale + 1, Scale, Distance) ||
+        dst(Scale + 1) != dst(Distance) || dst(Scale + extra) != dst(Scale))) ||
+      !inputs(Multiply + extra, Distance, Scale) ||
+      !inputs(Select + extra, Multiply + extra, Invalid + extra) ||
+      code[Select + extra].source2 != dst(Valid) ||
+      dst(Select + extra) != dst(Multiply + extra))
+    return 0;
+  auto reads = [&](unsigned n) { return uses[dst(n)].count; };
+  if (reads(Narrow) != 4 || reads(Extend) != 1 || reads(Fits) != 1 ||
+      reads(Left) != 2 || reads(Right) != 1 || reads(Lower) != 1 ||
+      reads(Upper) != 1 || reads(Distance) != 1 + packed ||
+      reads(Inside) != 2 || reads(Scale) != 1 + packed ||
+      reads(Invalid + extra) != 1)
+    return 0;
+  p->kind = four ? Kind::ArrayIndex4 : Kind::ArrayIndex2;
+  p->destination = p[Select + extra].destination;
+  p->index = {p->window.input, descending, packed, finalMask(p[Extend].width)};
+  return Length + extra;
+}
+
 // Track possible reads including operand maps and continuation entries. This
 // is a straight-line proof: after a join even a previously defined register
 // is treated as a live-in until it is written again. Never discard storage
@@ -2194,12 +2366,7 @@ static void foldRuns(const Image &image, const Function &fn,
     if (l.kind != TALOS_RT_DBREG_BITS && l.kind != TALOS_RT_DBREG_LOGIC &&
         l.kind != TALOS_RT_DBREG_BYTES && l.kind != TALOS_RT_DBREG_HANDLE)
       return;
-  struct Use {
-    uint32_t block = 0;
-    uint8_t count = 0;
-    bool liveIn = false;
-  };
-  std::vector<Use> uses(layouts.size());
+  std::vector<RegisterUse> uses(layouts.size());
   std::vector<uint8_t> entry(code.size());
   for (uint64_t k = 0; k < fn.continuationCount; ++k)
     entry[continuationAt(image, fn.firstContinuation + k).instruction -
@@ -2213,8 +2380,12 @@ static void foldRuns(const Image &image, const Function &fn,
       return;
     auto &u = uses[reg];
     u.liveIn |= u.block != block;
-    if (u.count < 2)
+    if (u.count != UINT8_MAX)
       ++u.count;
+  };
+  auto outputs = [&](uint64_t first, uint32_t count) {
+    for (uint32_t j = 0; j < count; ++j)
+      ++uses[operandAt(image, first + j).first].writes;
   };
   auto map = [&](uint64_t first, uint32_t count) {
     for (uint32_t j = 0; j < count; ++j)
@@ -2274,15 +2445,18 @@ static void foldRuns(const Image &image, const Function &fn,
       [[fallthrough]];
     case TALOS_RT_DB_JUMP:
       map(i.source0, i.source1);
+      outputs(i.source0, i.source1);
       if (pc + 1 < entry.size())
         entry[pc + 1] = 1;
       continue;
     case TALOS_RT_DB_CALL:
       map(i.source1, i.source2);
+      outputs(i.auxiliary, i.immediate);
       continue;
     case TALOS_RT_DB_INTRINSIC: {
       auto site = siteAt(image, i.immediate);
       map(site.firstOperand, site.inputCount);
+      outputs(site.firstOperand + site.inputCount, site.outputCount);
       continue;
     }
     case TALOS_RT_DB_STORE_FRAME:
@@ -2298,8 +2472,10 @@ static void foldRuns(const Image &image, const Function &fn,
     default:
       return;
     }
-    if (define)
+    if (define) {
+      ++uses[i.destination].writes;
       uses[i.destination].block = block;
+    }
   }
   cacheHandleRuns(loop, plan, entry, runs);
   plan.privateScratch = true;
@@ -2331,6 +2507,12 @@ static void foldRuns(const Image &image, const Function &fn,
     const auto &i = code[pc];
     const auto &j = code[pc + 1];
     auto &next = ops[pc + 1];
+    if (unsigned steps =
+            foldArrayIndex(&op, &i, entry.data() + pc, ops.size() - pc, uses)) {
+      plan.folded = true;
+      pc += steps;
+      continue;
+    }
     if (dead(pc)) {
       size_t end = pc + 1;
       while (end + 1 < ops.size() && !entry[end] && dead(end))
@@ -2422,6 +2604,101 @@ static void foldRuns(const Image &image, const Function &fn,
     }
     plan.folded = true;
     pc += 2;
+  }
+
+  // The same captured handles can be restored at several continuations.
+  // Bind the largest contiguous batch. A consumer is eligible only when
+  // every writer of its register belongs to an identical expansion, including
+  // writes through block arguments, call results and intrinsic output maps.
+  // No dominance assumption is needed: restored starts false on each entry.
+  FastOp *batch = nullptr;
+  for (auto &op : ops)
+    if (op.kind == Kind::LoadHandles &&
+        (!batch || op.bytes.size > batch->bytes.size))
+      batch = &op;
+  if (!batch)
+    return;
+  size_t restores = 0;
+  for (auto &op : ops)
+    if (op.kind == Kind::LoadHandles && op.destination == batch->destination &&
+        op.bytes.size == batch->bytes.size &&
+        !std::memcmp(op.bytes.data, batch->bytes.data, op.bytes.size)) {
+      op.kind = Kind::RestoreBindings;
+      ++restores;
+    }
+  // Register layouts are disjoint and ordered. An aligned handle within
+  // the selected byte range is one of its consecutive 32-byte registers.
+  for (size_t pc = 0; pc < ops.size(); ++pc) {
+    auto &op = ops[pc];
+    const auto &i = code[pc];
+    bool slice = i.opcode == TALOS_RT_DB_HANDLE_OFFSET;
+    if (slice &&
+        (pc + 1 == ops.size() || sliceKind(ops[pc + 1].kind) != op.kind ||
+         op.kind == Kind::General))
+      continue;
+    auto &word = ops[pc + slice];
+    auto &access = code[pc + slice];
+    bool load = access.opcode == TALOS_RT_DB_LOAD_STATE;
+    if ((!load && access.opcode != TALOS_RT_DB_STORE_STATE) ||
+        sliceKind(word.kind) == Kind::General ||
+        (access.flags & TALOS_RT_DB_STORE_STATE_CHANGED))
+      continue;
+    uint32_t reg = i.source0;
+    if (uses[reg].writes != restores)
+      continue;
+    if (layouts[reg].offset < batch->destination)
+      continue;
+    uint64_t offset = layouts[reg].offset - batch->destination;
+    if (offset >= batch->bytes.size || offset % handleBytes)
+      continue;
+    auto handle = fastHandle(batch->bytes.data, offset);
+    uint32_t id;
+    int64_t start;
+    if (handle.kind < TALOS_RT_DESCRIPTOR_STORAGE ||
+        handle.kind >
+            (load ? TALOS_RT_DESCRIPTOR_DRIVER : TALOS_RT_DESCRIPTOR_STORAGE) ||
+        !decodeStaticHandle(handle.base, id, start) || start < 0)
+      continue;
+    uint64_t low = slice ? op.slice.low : 0;
+    uint64_t size = slice ? op.slice.bits : word.width;
+    if (low + size > static_cast<uint64_t>(handle.end - start) ||
+        start + low > INT32_MAX)
+      continue;
+    auto &view = plan.views[word.state.cache];
+    if (!fastStaticState(view, loop.context, id))
+      continue;
+    uint64_t at = view.offset + start + low;
+    if (at > UINT32_MAX || at % 64 + word.width > 64)
+      continue;
+    op.width = word.width;
+    op.shift = at % 64;
+    if (load) {
+      op.kind = word.kind == Kind::LoadState4
+                    ? (slice ? Kind::BoundSliceLoad4 : Kind::BoundLoad4)
+                    : (slice ? Kind::BoundSliceLoad2 : Kind::BoundLoad2);
+      op.destination = word.destination;
+      op.boundLoad = {static_cast<uint32_t>(at / 64), fastMask(op.width)};
+    } else {
+      bool four = layouts[access.source1].kind == TALOS_RT_DBREG_LOGIC;
+      if (access.flags & TALOS_RT_DB_STORE_STATE_CONTINUOUS)
+        op.kind = four ? (slice ? Kind::BoundSliceContinuous4
+                                : Kind::BoundContinuous4)
+                       : (slice ? Kind::BoundSliceContinuous2
+                                : Kind::BoundContinuous2);
+      else
+        op.kind = four ? (slice ? Kind::BoundSliceStore4 : Kind::BoundStore4)
+                       : (slice ? Kind::BoundSliceStore2 : Kind::BoundStore2);
+      op.storeValue = word.state.value;
+      op.boundStore = {static_cast<uint32_t>(at), word.state.cache,
+                       fastMask(op.width)};
+      // On a failed restore the second instruction can run by itself on a
+      // different handle. Its mutable cache must not change this binding.
+      if (slice) {
+        word.state.cache = static_cast<uint32_t>(plan.views.size());
+        plan.views.emplace_back();
+      }
+    }
+    pc += slice;
   }
 }
 
@@ -2625,6 +2902,7 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
                 ? context->designBytecodeCopyRuns[frame.functionIndex].data()
                 : nullptr,
             instructions};
+  loop.publicationFences = publicationFences;
   while (pc >= begin && pc < end) {
     if (!budget.consume())
       return TALOS_RT_STEP_LIMIT;
@@ -8671,8 +8949,16 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
           break;
         }
         uint64_t waitSize = sizeof(talos_rt_wait_record_v1) + entries;
+        // A direct subscription was installed only after checking its
+        // entries. Matching all of them in order proves the same handle,
+        // width and edge checks again. Conditional and occurrence records
+        // have additional payloads that must still be inspected.
+        bool sameDirect = signalWait &&
+                          behaviorFlags != TALOS_RT_WAIT_CLOCK_OCCURRENCE &&
+                          hasSameDirectSignalWait(task, wait);
+        bool checked = sameDirect && behaviorFlags == TALOS_RT_WAIT_FLAGS_NONE;
         bool hasObserverCondition = false;
-        for (uint32_t index = 0; index != wait->count; ++index) {
+        for (uint32_t index = 0; !checked && index != wait->count; ++index) {
           bool validEdge =
               waitEntries[index].edge >= TALOS_RT_WAIT_EDGE_CHANGE &&
               waitEntries[index].edge <= TALOS_RT_WAIT_EDGE_BOTH;
@@ -8753,7 +9039,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
             signalWait && (behaviorFlags == TALOS_RT_WAIT_CLOCK_OCCURRENCE
                                ? talos_rt_same_clock_occurrence_wait_unlocked(
                                      context, wait, task.id, true)
-                               : hasSameDirectSignalWait(task, wait));
+                               : sameDirect);
         if (!signalWait &&
             (!task.signalSubscriptions.empty() ||
              task.computedObserverWaitRegistered ||

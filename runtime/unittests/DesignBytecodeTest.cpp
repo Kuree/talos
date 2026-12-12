@@ -5936,6 +5936,442 @@ TEST(DesignBytecode, PackedStateHandlersMatchGeneralPath) {
   }
 }
 
+TEST(DesignBytecode, MakeHandleRebindsAfterStaticRegistration) {
+  Fixture fixture;
+  auto &bytes = fixture.bytecode;
+  putLayout(bytes, get64(bytes, 56), 1, 0, TALOS_RT_DBREG_HANDLE, 256, 0, 32);
+  auto code = get64(bytes, 72);
+  instruction(bytes, code, 0, TALOS_RT_DB_MAKE_HANDLE, 0, 0,
+              TALOS_RT_DESCRIPTOR_STORAGE, 64, 0, 0, 64);
+  instruction(bytes, code, 1, TALOS_RT_DB_NOP);
+  put64(bytes, 32, imageChecksum(bytes));
+  fixture.execution.checksum = imageChecksum(bytes);
+  fixture.execution.state_bit_count = 192;
+  talos_rt_context *c = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &c),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      owner(c, talos_rt_v1_context_destroy);
+  std::array<uint64_t, 4> handle{};
+  auto execute = [&] {
+    talos_rt_fragment_action_v1 action{};
+    return talos_rt_execute_design_bytecode(fixture.entry, c, handle.data(),
+                                            sizeof(handle), 0, sizeof(handle),
+                                            0, 0, &action);
+  };
+  ASSERT_EQ(execute(), TALOS_RT_OK);
+  EXPECT_EQ(handle[1], 64u);
+  // A subrange of a larger registration keeps its global coordinates.
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(c, 8, 0, 128),
+            TALOS_RT_OK);
+  ASSERT_EQ(execute(), TALOS_RT_OK);
+  EXPECT_EQ(handle[1], 64u);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(c, 7, 64, 64),
+            TALOS_RT_OK);
+  ASSERT_EQ(execute(), TALOS_RT_OK);
+  EXPECT_EQ(handle[1], talos_rt_v1_native_state_static_handle(7));
+  EXPECT_EQ(handle[2], 0u);
+  EXPECT_EQ(handle[3], 64u);
+  // Drop the lazy range index. The bound instruction needs no lookup.
+  c->nativeStaticStateRangesValid = false;
+  ASSERT_EQ(execute(), TALOS_RT_OK);
+  EXPECT_FALSE(c->nativeStaticStateRangesValid);
+  EXPECT_EQ(handle[1], talos_rt_v1_native_state_static_handle(7));
+  // A lower id wins. A mismatched width must still fail on every attempt.
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(c, 6, 64, 65),
+            TALOS_RT_OK);
+  EXPECT_EQ(execute(), TALOS_RT_INVALID_HANDLE);
+  EXPECT_EQ(execute(), TALOS_RT_INVALID_HANDLE);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(c, 5, 64, 64),
+            TALOS_RT_OK);
+  ASSERT_EQ(execute(), TALOS_RT_OK);
+  EXPECT_EQ(handle[1], talos_rt_v1_native_state_static_handle(5));
+}
+
+TEST(DesignBytecode, BoundWordsFollowRestoresPlanesAndOverrides) {
+  constexpr size_t canonical = 128;
+  constexpr size_t scratch = 368;
+  constexpr size_t waitOffset = 64;
+  for (bool four : {false, true}) {
+    SCOPED_TRACE(four);
+    auto bytes = makeBlockCopyBytecode();
+    auto layouts = get64(bytes, 56);
+    auto code = get64(bytes, 72);
+    for (unsigned reg = 0; reg != 4; ++reg)
+      putLayout(bytes, layouts, 9, reg, TALOS_RT_DBREG_HANDLE, 256, 32 * reg,
+                32);
+    for (unsigned reg = 4; reg != 7; ++reg)
+      putLayout(bytes, layouts, 9, reg,
+                four ? TALOS_RT_DBREG_LOGIC : TALOS_RT_DBREG_BITS, 8,
+                128 + (reg - 4) * 16, four ? 16 : 8);
+    putLayout(bytes, layouts, 9, 7, TALOS_RT_DBREG_BITS, 64, 176, 8);
+    putLayout(bytes, layouts, 9, 8, TALOS_RT_DBREG_HANDLE, 256, 184, 32);
+    for (unsigned i = 0; i != 2; ++i)
+      instruction(bytes, code, i, TALOS_RT_DB_LOAD_FRAME,
+                  TALOS_RT_DESCRIPTOR_STORAGE, i, 0, 0, 0, 16, 8 * i);
+    instruction(bytes, code, 2, TALOS_RT_DB_LOAD_STATE, 0, 5, 0);
+    instruction(bytes, code, 3, TALOS_RT_DB_HANDLE_OFFSET, 0, 2, 0, UINT32_MAX,
+                0, 8, 3);
+    instruction(bytes, code, 4, TALOS_RT_DB_LOAD_STATE, 0, 4, 2);
+    instruction(bytes, code, 5, TALOS_RT_DB_HANDLE_OFFSET, 0, 3, 1, UINT32_MAX,
+                0, 8, 4);
+    instruction(bytes, code, 6, TALOS_RT_DB_STORE_STATE,
+                TALOS_RT_DB_STORE_STATE_CONTINUOUS, 0, 3, 4);
+    // This independent restore has no batch proof.
+    instruction(bytes, code, 7, TALOS_RT_DB_LOAD_FRAME,
+                TALOS_RT_DESCRIPTOR_STORAGE, 8, 0, 0, 0, 16, 16);
+    instruction(bytes, code, 8, TALOS_RT_DB_LOAD_STATE, 0, 6, 8);
+    instruction(bytes, code, 9, TALOS_RT_DB_STORE_FRAME, 0, 0, 5, 0, 0, 0, 24);
+    instruction(bytes, code, 10, TALOS_RT_DB_STORE_FRAME, 0, 0, 6, 0, 0, 0, 40);
+    instruction(bytes, code, 11, TALOS_RT_DB_CONSTANT, 0, 7);
+    instruction(bytes, code, 12, TALOS_RT_DB_SUSPEND, TALOS_RT_SUSPEND_DELAY, 0,
+                7);
+    for (unsigned pc = 13; pc != 16; ++pc)
+      instruction(bytes, code, pc, TALOS_RT_DB_NOP);
+    put64(bytes, get64(bytes, 104), waitOffset);
+    put64(bytes, 32, imageChecksum(bytes));
+    talos_rt_execution_descriptor_v1 execution{};
+    execution.version = TALOS_RT_VERSION;
+    execution.flags = TALOS_RT_EXECUTION_HAS_BYTECODE;
+    execution.bytecode = bytes.data();
+    execution.bytecode_size = bytes.size();
+    execution.state_bit_count = 192;
+    execution.checksum = imageChecksum(bytes);
+    talos_rt_context *c = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &c),
+              TALOS_RT_OK);
+    std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+        owner(c, talos_rt_v1_context_destroy);
+    for (unsigned id = 1; id <= 3; ++id)
+      ASSERT_EQ(
+          talos_rt_v1_native_state_register_static(c, id, 64 * (id - 1), 64),
+          TALOS_RT_OK);
+    ScheduledDesignTask task;
+    task.id = 1;
+    task.frame.resize(canonical + scratch);
+    task.scratchOffset = canonical;
+    task.scratchSize = scratch;
+    task.started = task.urgent = true;
+    task.queuedRegion = TALOS_RT_REGION_ACTIVE;
+    talos_rt_wait_record_v1 wait{};
+    wait.version = TALOS_RT_VERSION;
+    wait.kind = TALOS_RT_SUSPEND_DELAY;
+    wait.payload = 1;
+    std::memcpy(task.frame.data() + waitOffset, &wait, sizeof(wait));
+    c->scheduledDesignTaskIndices.emplace(task.id, 0);
+    c->designPollCandidates.insert(task.id);
+    c->scheduledDesignTasks.push_back(std::move(task));
+    c->continuousMask.assign(3, 0);
+    c->continuousValue.assign(3, 0);
+    c->continuousUnknown.assign(3, 0);
+    for (unsigned trial = 0; trial < 6; ++trial) {
+      SCOPED_TRACE(trial);
+      unsigned dest = trial == 1 ? 3 : 2;
+      auto &frame = c->scheduledDesignTasks.front().frame;
+      auto input = talos_rt_v1_native_state_static_handle(1);
+      auto target = talos_rt_v1_native_state_static_handle(dest);
+      put64(frame, 0, input);
+      put64(frame, 8, target);
+      put64(frame, 16, input);
+      // Replace both allocations after the plan has been built.
+      if (trial == 2) {
+        CanonicalPlane value, unknown;
+        value.assign(3, 0);
+        unknown.assign(3, 0);
+        c->stateValue.swap(value);
+        c->stateUnknown.swap(unknown);
+      }
+      uint64_t data = 0x39 + trial;
+      c->stateValue[0] = data << 3;
+      c->stateUnknown[0] = four ? uint64_t{1} << 8 : 0;
+      c->stateValue[dest - 1] = 0;
+      c->stateUnknown[dest - 1] = 0;
+      if (trial == 3)
+        c->forceMask.assign(3, UINT64_MAX);
+      else
+        c->forceMask.clear();
+      auto bit = talos_rt_v1_native_handle_offset(target, 4);
+      c->signalValueSnapshots[bit] = {1, false, false};
+      bool progress = false;
+      ASSERT_EQ(talos_rt_run_one_design_task(c, UINT32_MAX, UINT32_MAX,
+                                             UINT64_MAX, &progress),
+                TALOS_RT_OK);
+      ASSERT_TRUE(progress);
+      ASSERT_EQ(c->scheduledDesignTasks.size(), 1u);
+      auto &result = c->scheduledDesignTasks.front().frame;
+      EXPECT_EQ(get64(result, 24), get64(result, 40));
+      EXPECT_EQ(get64(result, 24), (data << 3) & 255);
+      EXPECT_EQ(c->stateValue[dest - 1], trial == 3 ? 0 : data << 4);
+      EXPECT_EQ(c->stateUnknown[dest - 1],
+                four && trial != 3 ? uint64_t{1} << 9 : 0);
+      if (trial != 3)
+        EXPECT_EQ(c->signalValueSnapshots.count(bit), 0u);
+      auto &plan = c->designBytecodePlans.front().code;
+      EXPECT_NE(plan[2].kind, plan[8].kind);
+      ++c->schedulerTime;
+    }
+  }
+}
+
+TEST(DesignBytecode, CheckedArrayIndexKeepsSignedRoundTrip) {
+  // A high plane mismatch, X, or either failed bound selects the invalid
+  // offset. An extra reader makes the narrow intermediate observable.
+  for (bool four : {false, true})
+    for (bool descending : {false, true})
+      for (bool packed : {false, true})
+        for (bool escapes : {false, true}) {
+          enum Reg : unsigned {
+            Input,
+            Index,
+            Wide,
+            Fits,
+            Left,
+            Right,
+            Lower,
+            Upper,
+            Ordinal,
+            Valid,
+            Scale,
+            Result,
+            Invalid,
+            Wait,
+            Count
+          };
+          auto bytes = makeBytecode();
+          size_t fn = get64(bytes, 40), layouts = get64(bytes, 56);
+          constexpr size_t steps = 21, scratch = Count * 32, canonical = 128,
+                           waitOffset = 80;
+          size_t code = layouts + layoutTableSize(Count);
+          size_t constants =
+              code + steps * TALOS_RT_DESIGN_BYTECODE_INSTRUCTION_SIZE;
+          size_t continuation = constants + 6 * 16;
+          bytes.resize(layouts);
+          bytes.resize(continuation + 24);
+          put64(bytes, 24, bytes.size());
+          put64(bytes, 64, Count);
+          put64(bytes, 72, code);
+          put64(bytes, 80, steps);
+          put64(bytes, 88, constants);
+          put64(bytes, 104, constants);
+          put64(bytes, 112, continuation - constants);
+          put64(bytes, 120, continuation);
+          for (size_t header : {136, 152, 168, 184})
+            put64(bytes, header, bytes.size());
+          put64(bytes, fn + 24, steps);
+          put64(bytes, fn + 40, Count);
+          put64(bytes, fn + 56, scratch);
+          putShapeTable(bytes, layouts, Count);
+          for (unsigned i = 0; i < Count; ++i) {
+            unsigned width =
+                (i == Input || i == Wide)                               ? 65
+                : (i == Fits || i == Lower || i == Upper || i == Valid) ? 1
+                                                                        : 64;
+            bool logic = four && width != 1 && i != Wait;
+            putLayout(bytes, layouts, Count, i,
+                      logic ? TALOS_RT_DBREG_LOGIC : TALOS_RT_DBREG_BITS, width,
+                      32 * i, (width == 65 ? 16 : 8) * (logic ? 2 : 1));
+          }
+          unsigned pc = 0;
+          auto literal = [&](unsigned reg, uint64_t val) {
+            auto pos = constants;
+            put64(bytes, pos, val);
+            instruction(bytes, code, pc++, TALOS_RT_DB_CONSTANT, 0, reg, 0, 0,
+                        0, 0, pos - get64(bytes, 104));
+            constants += 16;
+          };
+          instruction(bytes, code, pc++, TALOS_RT_DB_LOAD_FRAME, 0, Input);
+          instruction(bytes, code, pc++, TALOS_RT_DB_EXTRACT,
+                      TALOS_RT_DB_EXTRACT_SIGN_EXTEND, Index, Input,
+                      UINT32_MAX);
+          instruction(bytes, code, pc++, TALOS_RT_DB_EXTRACT,
+                      TALOS_RT_DB_EXTRACT_SIGN_EXTEND, Wide, Index, UINT32_MAX);
+          instruction(bytes, code, pc++, TALOS_RT_DB_COMPARE,
+                      TALOS_RT_DB_CMP_EQ, Fits, Input, Wide);
+          literal(Left, descending ? 3 : -4);
+          literal(Right, descending ? -4 : 3);
+          instruction(bytes, code, pc++, TALOS_RT_DB_COMPARE,
+                      descending ? TALOS_RT_DB_CMP_SLE : TALOS_RT_DB_CMP_SGE,
+                      Lower, Index, Left);
+          instruction(bytes, code, pc++, TALOS_RT_DB_COMPARE,
+                      descending ? TALOS_RT_DB_CMP_SGE : TALOS_RT_DB_CMP_SLE,
+                      Upper, Index, Right);
+          instruction(bytes, code, pc++, TALOS_RT_DB_SUB, 0, Ordinal,
+                      descending ? Left : Index, descending ? Index : Left);
+          instruction(bytes, code, pc++, TALOS_RT_DB_AND, 0, Valid, Lower,
+                      Upper);
+          instruction(bytes, code, pc++, TALOS_RT_DB_AND, 0, Valid, Valid,
+                      Fits);
+          if (packed) {
+            literal(Scale, 7);
+            instruction(bytes, code, pc++, TALOS_RT_DB_SUB, 0, Ordinal, Scale,
+                        Ordinal);
+          }
+          literal(Scale, 5);
+          instruction(bytes, code, pc++, TALOS_RT_DB_MUL, 0, Result, Ordinal,
+                      Scale);
+          literal(Invalid, 40);
+          instruction(bytes, code, pc++, TALOS_RT_DB_SELECT,
+                      TALOS_RT_DB_SELECT_BINARY, Result, Result, Invalid,
+                      Valid);
+          instruction(bytes, code, pc++, TALOS_RT_DB_STORE_FRAME, 0, 0, Result,
+                      0, 0, 0, 32);
+          if (escapes)
+            instruction(bytes, code, pc++, TALOS_RT_DB_STORE_FRAME, 0, 0, Index,
+                        0, 0, 0, 48);
+          literal(Wait, waitOffset);
+          instruction(bytes, code, pc++, TALOS_RT_DB_SUSPEND,
+                      TALOS_RT_SUSPEND_DELAY, 0, Wait);
+          ASSERT_LE(pc, steps);
+          put64(bytes, 32, imageChecksum(bytes));
+          talos_rt_execution_descriptor_v1 execution{};
+          execution.version = TALOS_RT_VERSION;
+          execution.flags = TALOS_RT_EXECUTION_HAS_BYTECODE;
+          execution.bytecode = bytes.data();
+          execution.bytecode_size = bytes.size();
+          execution.checksum = imageChecksum(bytes);
+          talos_rt_context *c = nullptr;
+          ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &c),
+                    TALOS_RT_OK);
+          std::unique_ptr<talos_rt_context,
+                          decltype(&talos_rt_v1_context_destroy)>
+              owner(c, talos_rt_v1_context_destroy);
+          ScheduledDesignTask task;
+          task.id = 1;
+          task.frame.resize(canonical + scratch);
+          task.scratchOffset = canonical;
+          task.scratchSize = scratch;
+          task.started = task.urgent = true;
+          task.queuedRegion = TALOS_RT_REGION_ACTIVE;
+          talos_rt_wait_record_v1 wait{};
+          wait.version = TALOS_RT_VERSION;
+          wait.kind = TALOS_RT_SUSPEND_DELAY;
+          wait.payload = 1;
+          std::memcpy(task.frame.data() + waitOffset, &wait, sizeof(wait));
+          c->scheduledDesignTaskIndices.emplace(task.id, 0);
+          c->designPollCandidates.insert(task.id);
+          c->scheduledDesignTasks.push_back(std::move(task));
+          constexpr uint64_t sentinel = 0x123456;
+          for (int index = -5; index <= 4; ++index)
+            for (unsigned mode = 0; mode < (four ? 4u : 2u); ++mode) {
+              auto &in = c->scheduledDesignTasks.front().frame;
+              put64(in, 0, index);
+              put64(in, 8, (index < 0) ^ (mode == 1));
+              put64(in, 16, mode == 2);
+              put64(in, 24, mode == 3);
+              put64(in, canonical + 32 * Index, sentinel);
+              bool progress = false;
+              ASSERT_EQ(talos_rt_run_one_design_task(c, UINT32_MAX, UINT32_MAX,
+                                                     UINT64_MAX, &progress),
+                        TALOS_RT_OK);
+              ASSERT_TRUE(progress);
+              ASSERT_EQ(c->scheduledDesignTasks.size(), 1u);
+              auto &out = c->scheduledDesignTasks.front().frame;
+              unsigned pos = descending ? 3 - index : index + 4;
+              EXPECT_EQ(get64(out, 32), mode || index < -4 || index > 3
+                                            ? 40
+                                            : 5 * (packed ? 7 - pos : pos));
+              if (four)
+                EXPECT_EQ(get64(out, 40), 0u);
+              if (escapes)
+                EXPECT_EQ(get64(out, 48), static_cast<uint64_t>(index));
+              else if (!mode && index == 0)
+                EXPECT_EQ(get64(out, canonical + 32 * Index), sentinel);
+              ++c->schedulerTime;
+            }
+        }
+}
+
+TEST(DesignBytecode, SingleDriverPublishesEveryWireAlias) {
+  using namespace talos::designbytecode;
+  enum Case {
+    Wire,
+    TwoState,
+    Mixed,
+    WeakZero,
+    WeakOne,
+    WiredAnd,
+    Unequal,
+    Delayed
+  };
+  for (auto mode : {Wire, TwoState, Mixed, WeakZero, WeakOne, WiredAnd, Unequal,
+                    Delayed}) {
+    SCOPED_TRACE(mode);
+    Fixture fixture;
+    fixture.bytecode = makeConnectedDriverBytecode();
+    auto &bytes = fixture.bytecode;
+    size_t net = get64(bytes, 168);
+    if (mode == TwoState || mode == Mixed)
+      put32(bytes, net + 4, 0);
+    if (mode == TwoState)
+      put32(bytes, net + 32 + 4, 0);
+    if (mode == WeakZero || mode == WeakOne)
+      put32(bytes, net + 64 + 4,
+            driverFlags(mode == WeakZero ? 3 : 6, mode == WeakOne ? 3 : 6));
+    if (mode == WiredAnd) {
+      constexpr uint8_t wiredAnd = 3;
+      put32(bytes, net + 4, 1 | resolutionFlags(wiredAnd, false));
+      put32(bytes, net + 32 + 4, 1 | resolutionFlags(wiredAnd, false));
+      put32(bytes, net + 64 + 4, 1 | resolutionFlags(wiredAnd, true));
+      auto edge = get64(bytes, 184);
+      bytes[edge + 24] = bytes[edge + 25] = wiredAnd;
+    }
+    if (mode == Delayed || mode == Unequal) {
+      constexpr unsigned delayed = 1u << 3;
+      put32(bytes, net + 4, 1 | delayed);
+      put64(bytes, net + 16, 0);
+      if (mode == Delayed) {
+        put32(bytes, net + 32 + 4, 1 | delayed);
+        put64(bytes, net + 32 + 16, 0);
+      }
+    }
+    put64(bytes, 32, imageChecksum(bytes));
+    fixture.execution.bytecode = bytes.data();
+    fixture.execution.bytecode_size = bytes.size();
+    fixture.execution.state_bit_count = 260;
+    fixture.execution.checksum = imageChecksum(bytes);
+    talos_rt_context *c = nullptr;
+    if (mode == Mixed || mode == Unequal) {
+      EXPECT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &c),
+                TALOS_RT_INVALID_DESIGN);
+      continue;
+    }
+    ASSERT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &c),
+              TALOS_RT_OK);
+    std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+        owner(c, talos_rt_v1_context_destroy);
+    Image image;
+    ASSERT_TRUE(loadValidatedImage(fixture.entry, c, image));
+    auto *cache = getNetAliasCache(image, c);
+    ASSERT_NE(cache, nullptr);
+    bool changed = false;
+    ASSERT_TRUE(resolveBytecodeDriverStore(image, c, 130, 131, changed));
+    EXPECT_EQ(cache->drivers.front().directWire,
+              mode == Wire       ? DirectWire::FourState
+              : mode == TwoState ? DirectWire::TwoState
+                                 : DirectWire::General);
+    if (mode != Wire && mode != TwoState)
+      continue;
+    for (unsigned value = 0; value != 4; ++value) {
+      for (unsigned index = 62; index < 65; ++index) {
+        setBit(c->stateValue, 130 + index, value & 1);
+        setBit(c->stateUnknown, 130 + index, value & 2);
+      }
+      for (unsigned rep = 0; rep < 2; ++rep) {
+        changed = false;
+        ASSERT_TRUE(resolveBytecodeDriverStore(image, c, 192, 195, changed));
+        if (rep)
+          EXPECT_FALSE(changed);
+        for (unsigned dest : {62, 63, 64, 127, 128, 129}) {
+          EXPECT_EQ(bit(c->stateValue, dest),
+                    bool(value & 1) && (mode == Wire || !(value & 2)));
+          EXPECT_EQ(bit(c->stateUnknown, dest),
+                    mode == Wire && bool(value & 2));
+        }
+      }
+    }
+  }
+}
+
 TEST(DesignBytecode, CachedHandleRunChecksEachActivation) {
   auto bytes = makeBlockCopyBytecode();
   auto layouts = get64(bytes, 56);

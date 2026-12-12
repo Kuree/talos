@@ -208,7 +208,10 @@ struct FastOp {
     uint8_t sourceWidth = 0;
     uint8_t shift;
   };
-  uint32_t destination = 0;
+  union {
+    uint32_t destination = 0;
+    uint32_t storeValue;
+  };
   union {
     struct {
       uint32_t lhs, rhs;
@@ -265,14 +268,29 @@ struct FastOp {
       uint16_t flags;
       bool changeFour;
     } state;
+    struct {
+      uint32_t limb;
+      uint64_t mask;
+    } boundLoad;
+    struct {
+      uint32_t bit, cache;
+      uint64_t mask;
+    } boundStore;
+    struct {
+      uint32_t input;
+      bool descending, packed;
+      uint64_t highMask;
+    } index;
   };
 };
 static_assert(sizeof(FastOp) <= 24);
 
-/// Only handle restores and state accesses need a static registration cache.
+/// Static registrations for handle construction, restores and state access.
 /// Registrations are immutable for the lifetime of the context.
 struct StaticView {
   uint32_t id = 0;
+  uint32_t registrations =
+      0; // MAKE_HANDLE only, bounded by the static id space.
   uint64_t offset = 0, width = 0;
 };
 
