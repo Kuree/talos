@@ -7,6 +7,7 @@
 #include "SimulationEvalNBAQueue.h"
 #include "SimulationEvalReadySet.h"
 #include "talos/Analysis/DPIEffectAnalysis.h"
+#include "talos/Dialect/Native/FallbackReport.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Runtime/RuntimeDialect.h"
 #include "talos/Dialect/Schedule/EvalRoles.h"
@@ -5132,11 +5133,14 @@ public:
         const bool detailedTiming = native::has<native::DebugTiming>(module);
         ScopedDiagnosticHandler silent(
             module.getContext(), [&](Diagnostic &diagnostic) {
-              if (detailedTiming) {
-                llvm::errs() << "talos native eval closure rejection: ";
-                diagnostic.print(llvm::errs());
-                llvm::errs() << '\n';
-              }
+              std::string reason = diagnostic.str();
+              if (detailedTiming)
+                llvm::errs() << "talos native eval closure rejection: "
+                             << reason << '\n';
+              native::reportFallback(module,
+                                     {"aot-disabled", "generic-scheduler-retry",
+                                      {}, diagnostic.getLocation(),
+                                      std::nullopt, std::move(reason)});
               return success();
             });
         closure = verifyGeneratedEvalCallClosures(module);
