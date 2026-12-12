@@ -487,8 +487,7 @@ using NativePeriodicClock = schedule::PeriodicClockAttr;
 /// a forwarding actor per edge. Driver planes are restored at runtime handoffs.
 using NativePeriodicAlias = schedule::PeriodicAliasAttr;
 
-llvm::DenseMap<analysis::ClockBit, analysis::ClockFact>
-buildNativeClockInferencePlan(
+analysis::ClockInferenceResult buildNativeClockInferencePlan(
     mlir::ModuleOp module, const NativeStateLayout &stateLayout,
     const mlir::DenseMap<mlir::Operation *, uint32_t> &actorSlots,
     llvm::ArrayRef<NativePeriodicClock> clocks);

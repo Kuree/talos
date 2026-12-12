@@ -51,6 +51,9 @@ TALOS_NATIVE_RUNTIME(VpiCaptureNbaCommit, talos_rt_v1_vpi_capture_nba_commit,
 TALOS_NATIVE_RUNTIME(SchedulerHandoffPending,
                      talos_rt_v1_scheduler_handoff_pending, SIG(I32, Ptr),
                      PendingTransparent)
+TALOS_NATIVE_RUNTIME(PeriodicHandoffPending,
+                     talos_rt_v1_periodic_handoff_pending, SIG(I32, Ptr),
+                     PendingTransparent)
 TALOS_NATIVE_RUNTIME(SchedulerSignalWaitArmed,
                      talos_rt_v1_scheduler_signal_wait_armed,
                      SIG(I32, Ptr, I32, I32),

@@ -1,6 +1,7 @@
 //===- ClockInferenceAnalysis.cpp - Physical clock data flow --------------===//
 
 #include "talos/Analysis/ClockInferenceAnalysis.h"
+#include "talos/Analysis/BoundedLoopAnalysis.h"
 #include "talos/Analysis/ClassDispatchAnalysis.h"
 #include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/OrderedDenseAnalysis.h"
@@ -146,6 +147,7 @@ SmallVector<bool> proveSingleWrites(
 struct Writer {
   Operation *owner;
   uint64_t low, width;
+  bool sameSlot = false;
 };
 struct Transfer {
   ClockBit source, target;
@@ -376,12 +378,14 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
         auto p = provenance.find(reference);
         return p == provenance.end() ? std::nullopt : getBit(p->second);
       };
-      auto recordWriter = [&](Value reference) {
+      auto recordWriter = [&](Value reference, bool sameSlot = false) {
         if (initializer)
           return;
         if (auto r = range(reference))
-          if (const auto *bound = boundAt(boundsByOffset, r->low))
+          if (const auto *bound = boundAt(boundsByOffset, r->low)) {
+            r->sameSlot = sameSlot;
             writers[bound->handleID].push_back(*r);
+          }
       };
       Value input, output;
       std::optional<bool> inverted;
@@ -441,7 +445,15 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
               existing = ClockFact::join(existing, fact);
             }
           }
-          recordWriter(destination);
+          bool sameSlot = isa<sim::SimRefStoreOp>(op);
+          if (auto nba = dyn_cast<sim::SimNBAEnqueueOp>(op)) {
+            auto delay = nba.getDelay();
+            auto time = delay ? delay.getDefiningOp<sim::SimTimeConstantOp>()
+                              : sim::SimTimeConstantOp{};
+            sameSlot = !nba.getClockingOutputAttr() &&
+                       (!delay || (time && !time.getValue()));
+          }
+          recordWriter(destination, sameSlot);
           auto [copied, complement] = stripClockTransfer(value);
           auto load = copied ? copied.getDefiningOp<sim::SimRefLoadOp>()
                              : sim::SimRefLoadOp{};
@@ -593,10 +605,20 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
                      bit.second - range.first < range.second;
             }));
   };
-  auto exclusive = [&](ClockBit bit, Operation *owner) {
+  // A nonsuspending initial procedure runs once (lrm-2023.txt:14011-14013).
+  // Its stores and same-slot NBAs settle in the initial drain. A delayed
+  // update can outlive the procedure (3534-3538).
+  auto startupStore = [](const Writer &writer) {
+    auto actor = cast<sim::SimFuncOp>(writer.owner);
+    return writer.sameSlot && actor.getEntryKind() == sim::EntryKind::Initial &&
+           hasFiniteControlFlow(actor.getBody());
+  };
+  auto exclusive = [&](ClockBit bit, Operation *owner,
+                       bool afterStartup = false) {
     return !mayWriteThroughDPI(bit) &&
            llvm::all_of(writers[bit.first], [&](const Writer &writer) {
-             return !overlaps(bit, writer) || writer.owner == owner;
+             return !overlaps(bit, writer) || writer.owner == owner ||
+                    (afterStartup && startupStore(writer));
            });
   };
   if (native::has<native::DebugTiming>(module))
@@ -607,6 +629,7 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
                        << seed.bit.first << " owner="
                        << cast<sim::SimFuncOp>(writer.owner).getSymName()
                        << '\n';
+  auto &facts = result.waveforms;
   DenseMap<ClockBit, SmallVector<unsigned>> dependents;
   llvm::DenseSet<ClockBit> modeled;
   llvm::SmallSetVector<ClockBit, 32> worklist;
@@ -632,6 +655,9 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
   }
   for (const auto &seed : seeds) {
     modeled.insert(seed.bit);
+    if (seed.halfPeriod &&
+        exclusive(seed.bit, seed.writer, /*afterStartup=*/true))
+      result.exclusiveAfterStartup.insert(seed.bit);
     join(seed.bit,
          seed.halfPeriod && exclusive(seed.bit, seed.writer)
              ? ClockFact{ClockFact::Kind::Periodic, seed.bit, seed.halfPeriod}
@@ -711,6 +737,7 @@ ClockInferenceAnalysis::getBit(const HandleFact &fact) const {
 }
 
 ClockFact ClockInferenceAnalysis::lookup(ClockBit bit) const {
+  const auto &facts = result.waveforms;
   auto found = facts.find(bit);
   return found == facts.end() ? ClockFact{ClockFact::Kind::Unknown}
                               : found->second;

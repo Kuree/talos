@@ -253,7 +253,7 @@ FailureOr<SmallVector<NativePeriodicClock>> buildNativePeriodicClockPlan(
   return clocks;
 }
 
-llvm::DenseMap<analysis::ClockBit, analysis::ClockFact>
+analysis::ClockInferenceResult
 buildNativeClockInferencePlan(ModuleOp module, const NativeStateLayout &layout,
                               const DenseMap<Operation *, uint32_t> &actorSlots,
                               ArrayRef<NativePeriodicClock> clocks) {
@@ -269,15 +269,17 @@ buildNativeClockInferencePlan(ModuleOp module, const NativeStateLayout &layout,
   }
   analysis::ClockInferenceAnalysis inference(module, layout, seeds);
   llvm::DenseSet<analysis::ClockBit> periodic;
-  for (const auto &[bit, fact] : inference.getFacts())
+  for (const auto &[bit, fact] : inference.getResult().waveforms)
     if (fact.hasTickBound())
       periodic.insert(bit);
   if (native::has<native::DebugTiming>(module))
     llvm::errs() << "talos periodic signal proof: clocks=" << clocks.size()
                  << " copies=" << inference.getCopyCount()
                  << " cadence-outputs=" << inference.getCadenceCount()
-                 << " periodic-bits=" << periodic.size() << '\n';
-  return inference.getFacts();
+                 << " periodic-bits=" << periodic.size()
+                 << " exclusive-after-startup="
+                 << inference.getResult().exclusiveAfterStartup.size() << '\n';
+  return inference.getResult();
 }
 
 FailureOr<SmallVector<NativePeriodicAlias>>
@@ -615,6 +617,10 @@ buildNativePeriodicAliasPlan(ModuleOp module,
   SmallVector<analysis::ClockBit> worklist;
   for (const auto &clock : periodicClocks) {
     analysis::ClockBit bit{clock.getStaticState(), clock.getBitOffset()};
+    // The generated loop projects only its own toggles. A second writer
+    // needs the real forwarding actor even while the loop owns the clock.
+    if (!stateLayout.clockFacts.exclusiveAfterStartup.contains(bit))
+      continue;
     roots.try_emplace(bit, bit);
     worklist.push_back(bit);
   }

@@ -2653,7 +2653,8 @@ static bool vpiPreNBASyncDueUnlocked(talos_rt_context *context) {
 /// lrm-2023.txt:3774), and the Post-NBA and Postponed points run after the NBA
 /// events (4.4.3.4, lrm-2023.txt:3634-3635; 4.4.3.10, lrm-2023.txt:3666-3668).
 /// The runtime runs them before time advances.
-[[gnu::cold]] static bool vpiHandoffPendingUnlocked(talos_rt_context *context) {
+[[gnu::cold]] static uint32_t
+vpiHandoffPendingUnlocked(talos_rt_context *context) {
   return talos_rt_vpi_signals_pending() ||
          (context->nextVPISyncCallback &&
           *context->nextVPISyncCallback <= context->schedulerTime &&
@@ -2719,15 +2720,20 @@ talos_rt_v1_scheduler_handoff_pending(talos_rt_context *context) {
   if (!context)
     return 1;
   ContextMutexLock lock(context);
+  return talos_rt_v1_periodic_handoff_pending(context);
+}
+
+extern "C" uint32_t
+talos_rt_v1_periodic_handoff_pending(talos_rt_context *context) {
   // VPI asks through one bit (kVPIHandoffSlotHook), so a run without VPI
   // tests one byte.
-  return context->schedulerStatus != TALOS_RT_OK ||
-                 talos_rt_covergroup_strobes_pending_unlocked(context) ||
-                 talos_rt_generated_deferred_reports_pending(context) ||
-                 ((context->preponedSlotHooks & kVPIHandoffSlotHook) &&
-                  vpiHandoffPendingUnlocked(context))
-             ? 1
-             : 0;
+  if (context->schedulerStatus != TALOS_RT_OK ||
+      talos_rt_covergroup_strobes_pending_unlocked(context) ||
+      talos_rt_generated_deferred_reports_pending(context))
+    return 1;
+  if (context->preponedSlotHooks & kVPIHandoffSlotHook) [[unlikely]]
+    return vpiHandoffPendingUnlocked(context);
+  return 0;
 }
 
 /// Whether `keys` holds a repeated value.
@@ -6763,16 +6769,16 @@ talos_rt_status runScheduler(talos_rt_context *context,
           break;
         }
       }
-      barrierRegion = nextDueNBABarrierRegionUnlocked(context);
-      // IEEE 1800-2023 4.4.2.4, 4.5, 10.4.2: the representation of an NBA
-      // capture does not change its place after Active/Inactive. A generated
-      // local capture participates in this calendar, without a dirty-index
-      // publication or a second region loop.
-      if (!context->schedulerRunningFinals &&
-          !context->schedulerDrainingReactive)
-        barrierRegion = std::min(barrierRegion, options.localPendingNBARegion);
-      covergroupStrobePending =
-          talos_rt_covergroup_strobes_pending_unlocked(context);
+      // The final phase runs its own processes, including Reactive assertion
+      // actions. Abandoned slot updates and strobes cannot arbitrate with them.
+      if (!context->schedulerRunningFinals) {
+        barrierRegion = nextDueNBABarrierRegionUnlocked(context);
+        if (!context->schedulerDrainingReactive)
+          barrierRegion =
+              std::min(barrierRegion, options.localPendingNBARegion);
+        covergroupStrobePending =
+            talos_rt_covergroup_strobes_pending_unlocked(context);
+      }
       if (context->nextVPISyncCallback &&
           *context->nextVPISyncCallback <= context->schedulerTime &&
           !context->vpiTimeCallbackActive && !context->schedulerRunningFinals) {

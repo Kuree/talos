@@ -674,9 +674,18 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
         });
     bool postponedHooks = ::talos::schedule::has<
         ::talos::schedule::Field::EvalPostponedObservers>(module);
+    // Another writer can change the level without a runtime checkpoint.
+    // We cannot assume the next edge is a fall or even that the bit stays
+    // known. The clock inference proof covers each physical bit separately.
+    SmallVector<analysis::ClockBit> mutableClocks;
+    for (const auto &clock : periodicClocks) {
+      analysis::ClockBit bit{clock.getStaticState(), clock.getBitOffset()};
+      if (!stateLayout.clockFacts.exclusiveAfterStartup.contains(bit))
+        mutableClocks.push_back(bit);
+    }
     bool canCompressSilentFall =
         !sharedPeriodic && periodicClocks.size() == 1 &&
-        clockMasks.front().second == 0 &&
+        mutableClocks.empty() && clockMasks.front().second == 0 &&
         clockDirectMasks.front().second == 0 && canSkipSilentSlot;
     if (canCompressSilentFall) {
       silentFall = new Block;
@@ -985,6 +994,29 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
     }
 
     builder.setInsertionPointToStart(loop);
+    // Hand back the entire calendar before changing time or any clock.
+    // Bitwise negation maps both X and Z to X (lrm-2023.txt:18186-18196).
+    for (auto [state, bit] : mutableClocks) {
+      if (!stateLayout.findBound(state)->fourState)
+        continue;
+      Value unknown = schedule::NativeStateLoadOp::create(
+                          builder, location, builder.getI8Type(), stateUnknown,
+                          Value{}, bit / 8, 1)
+                          ->getResult(0);
+      Value mask = llvmConstant(builder, location, builder.getI8Type(),
+                                uint8_t{1} << (bit % 8));
+      Value known = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq,
+          arith::AndIOp::create(builder, location, unknown, mask),
+          llvmConstant(builder, location, builder.getI8Type(), 0));
+      Block *next = new Block;
+      run.getBody().push_back(next);
+      cf::CondBranchOp::create(
+          builder, location, known, next, ValueRange{}, handoff,
+          ValueRange{
+              llvmConstant(builder, location, i32, TALOS_RT_TIER_UNAVAILABLE)});
+      builder.setInsertionPointToStart(next);
+    }
     Value nextTime = LLVM::LoadOp::create(builder, location, i64, nextEdges, 8);
     for (uint32_t index = 1; index != periodicClocks.size(); ++index) {
       Value candidate =
@@ -1957,11 +1989,13 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
       Value stepOK = arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::eq, completedStatus,
           llvmConstant(builder, location, i32, TALOS_RT_OK));
+      // Successful preparation owns the context lock for this entire loop.
+      declareNativeRuntime(module, NativeRuntimeEntry::PeriodicHandoffPending);
       Value handoffPending =
           LLVM::CallOp::create(
               builder, location, TypeRange{i32},
               getNativeRuntimeCallee(
-                  context, NativeRuntimeEntry::SchedulerHandoffPending),
+                  context, NativeRuntimeEntry::PeriodicHandoffPending),
               ValueRange{runEntry->getArgument(1)})
               .getResult();
       Value noRuntimeHandoff = arith::CmpIOp::create(

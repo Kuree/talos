@@ -5301,6 +5301,36 @@ TEST(Scheduler, FinalProceduresPollOnlyTheirOwnTerminationRequests) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, PendingNBAAllowsReactiveFinalAction) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  // A concurrent assertion's final coordinator spawns its report in Reactive.
+  SchedulerFixture coordinator(100);
+  coordinator.descriptor.native_execute =
+      [](talos_rt_process_instance_v1 *instance) {
+        static SchedulerFixture report(200);
+        EXPECT_EQ(talos_rt_v1_scheduler_add(
+                      instance->context, makeSchedulerInstance(report),
+                      TALOS_RT_SCHEDULE_HOME(TALOS_RT_REGION_REACTIVE)),
+                  TALOS_RT_OK);
+        return schedulerExecute(instance);
+      };
+  schedulerOrder.clear();
+  ASSERT_EQ(talos_rt_v1_scheduler_add(context,
+                                      makeSchedulerInstance(coordinator),
+                                      TALOS_RT_SCHEDULE_FINAL),
+            TALOS_RT_OK);
+  uint8_t plane = 0, next = 1;
+  ASSERT_EQ(talos_rt_v1_scheduler_nba(context, &plane, nullptr, 1, 0, 1, 0,
+                                      &next, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_finish(context, 0), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(schedulerOrder, (std::vector<uint64_t>{100, 200}));
+  EXPECT_EQ(plane, 0u);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, UnstartedPostponedActorsDoNotPreemptActiveResumes) {
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);

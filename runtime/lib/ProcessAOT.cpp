@@ -2260,6 +2260,21 @@ static talos_rt_status preparePeriodicClock(
       return status;
     if (context->schedulerFinishRequested.load(std::memory_order_relaxed))
       return TALOS_RT_TIER_UNAVAILABLE;
+    // The loop and its bootstrap both implement inversion by toggling a
+    // known bit. Check every source before projecting aliases or taking any
+    // edges. X and Z need the original process (lrm-2023.txt:18186-18196).
+    const auto *plan = context->nativeSchedulePlan;
+    auto clocksKnown = [&] {
+      for (uint32_t i = 0; i < clockCount; ++i)
+        if (byteBit(plan->state_unknown, clocks[i].bit_offset))
+          return false;
+      return true;
+    };
+    for (uint32_t i = 0; i < clockCount; ++i)
+      if (clocks[i].bit_offset >= plan->state_bit_count)
+        return TALOS_RT_INVALID_CONTINUATION;
+    if (!clocksKnown())
+      return TALOS_RT_TIER_UNAVAILABLE;
     if (useViews) {
       if (!sharedCalendar || !context->nativeScopedWrite)
         return TALOS_RT_INVALID_LIFECYCLE;
@@ -2606,11 +2621,18 @@ static talos_rt_status preparePeriodicClock(
       return false;
     };
     while (!sharedCalendar && missingPeriodicFanoutActive()) {
+      // A runtime slot or the preceding edge can install a clock watch or
+      // override. Leave the deadlines with the source processes in that case.
+      if (context->vpiState && !nativeAOTTransientBoundaryClean(context))
+        return TALOS_RT_TIER_UNAVAILABLE;
       if (periodicBootstrapSteps == maxPeriodicBootstrapSteps) {
         if (context->signalDiagnosticsEnabled)
           std::fprintf(stderr, "talos-periodic-reject=fanout-bootstrap\n");
         return TALOS_RT_TIER_UNAVAILABLE;
       }
+      // Runtime work since the last edge may have deposited X/Z.
+      if (!clocksKnown())
+        return TALOS_RT_TIER_UNAVAILABLE;
       uint64_t nextTime = UINT64_MAX;
       for (uint32_t clockIndex = 0; clockIndex != clockCount; ++clockIndex) {
         size_t processIndex =
@@ -2629,8 +2651,10 @@ static talos_rt_status preparePeriodicClock(
       // own deadline is earlier: the query skips a stale delay entry, and a
       // current one is at least nextTime.
       uint64_t runtimeDeadline = nextPeriodicRuntimeDeadlineUnlocked(context);
-      context->schedulerTime = std::min(nextTime, runtimeDeadline);
-      status = enterSchedulerTimeSlotUnlocked(context);
+      // A timer coincident with the edge runs before its Active toggle,
+      // just as in the shared loop (lrm-2023.txt:4026, 74378-74380).
+      status = talos_rt_v1_scheduler_enter_periodic_aot(
+          context, std::min(nextTime, runtimeDeadline));
       if (status != TALOS_RT_OK)
         return status;
       if (runtimeDeadline < nextTime) {
@@ -2945,6 +2969,8 @@ static talos_rt_status preparePeriodicClock(
       }
     }
 
+    if (!sharedCalendar && !clocksKnown())
+      return TALOS_RT_TIER_UNAVAILABLE;
     // Most designs have a handful of clocks among many thousands of actors.
     // A bounded scan avoids clearing an actor-sized table at every checkpoint.
     std::vector<uint8_t> claimed;
@@ -2979,8 +3005,6 @@ static talos_rt_status preparePeriodicClock(
           clock.bit_offset - state->bitOffset >= state->bitWidth ||
           (!context->nativeSchedulePlan->state_unknown &&
            !context->twoState()) ||
-          byteBit(context->nativeSchedulePlan->state_unknown,
-                  clock.bit_offset) ||
           scheduled.wakeTime < context->schedulerTime ||
           (scheduled.wakeTime > context->schedulerTime &&
            scheduled.wakeTime - context->schedulerTime > clock.half_period))
@@ -5001,6 +5025,15 @@ bool talos_rt_aot_external_deposit_unlocked(talos_rt_context *context,
                                             uint64_t bitWidth) {
   if (!context || bitWidth == 0 || bitOffset > UINT64_MAX - bitWidth)
     return false;
+  // Even a synchronized deposit can invalidate a shared loop's known
+  // source. Request a fresh clock plan before the next generated toggle.
+  if (auto *scope = context->nativeScopedWrite.get())
+    for (uint32_t i = 0; i < scope->clockCount; ++i) {
+      uint64_t bit = scope->clocks[i].bit_offset;
+      if (bit >= bitOffset && bit - bitOffset < bitWidth &&
+          (context->stateUnknown[bit / 64] & (uint64_t{1} << (bit % 64))))
+        scope->aliasReprepare = true;
+    }
   const talos_rt_native_schedule_plan *plan = context->nativeSchedulePlan;
   if (!plan || !context->execution || context->nativeScheduleDeoptimized ||
       context->nativeScheduleExternalWritePending ||

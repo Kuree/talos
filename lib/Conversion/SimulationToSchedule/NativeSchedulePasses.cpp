@@ -873,6 +873,10 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     if (failed(clocks))
       return failure();
     periodicClocks = std::move(*clocks);
+    // Both the calendar choice and the final projection use the same
+    // physical writers. Compute their proofs once, before either alias plan.
+    stateLayout->clockFacts = buildNativeClockInferencePlan(
+        module, *stateLayout, aotEligibility.getActorSlots(), periodicClocks);
   }
   // State, NBA, and fanout are independent capabilities. Direct access is
   // selected per operation by resolveDirectStaticStateRange; a wide or
@@ -1629,11 +1633,6 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     };
     SmallVector<sim::SimFuncOp> admittedBodies;
     SmallVector<bool> clockedBodies;
-    if (::talos::schedule::has<::talos::schedule::Field::EvalRuntimeCalendar>(
-            module)) {
-      stateLayout->clockFacts = buildNativeClockInferencePlan(
-          module, *stateLayout, aotEligibility.getActorSlots(), periodicClocks);
-    }
     llvm::SmallPtrSet<Operation *, 8> mixedTierBodies;
     // Fanout entries by actor slot and layout bounds by handle, so each actor
     // visits only its own entries.
@@ -2173,10 +2172,9 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     aotBytecodeContinuations.clear();
     periodicClocks.clear();
     periodicAliases.clear();
+    stateLayout->clockFacts.waveforms.clear();
+    stateLayout->clockFacts.exclusiveAfterStartup.clear();
   }
-  if (useAOT)
-    stateLayout->clockFacts = buildNativeClockInferencePlan(
-        module, *stateLayout, aotEligibility.getActorSlots(), periodicClocks);
   // Auto selects the generated eval form after the closed-world slot and
   // fanout proofs exist. A periodic clock enables run-until compression;
   // clockless designs retain calendar ownership in the trusted AOT node loop

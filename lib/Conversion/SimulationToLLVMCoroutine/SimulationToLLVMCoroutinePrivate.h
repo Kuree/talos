@@ -202,10 +202,9 @@ struct NativeStateLayout : analysis::NativeStateLayoutAnalysis {
   llvm::DenseSet<uint32_t> transitionHandles;
   // Inferred waveform, source domain, and update cadence, independent of
   // calendar ownership. Tick-driven signals need not have periodic waveforms.
-  llvm::DenseMap<analysis::ClockBit, analysis::ClockFact> clockFacts;
+  analysis::ClockInferenceResult clockFacts;
   bool hasClockTickBound(uint32_t state, uint64_t bit) const {
-    auto fact = clockFacts.find({state, bit});
-    return fact != clockFacts.end() && fact->second.hasTickBound();
+    return clockFacts.waveforms.lookup({state, bit}).hasTickBound();
   }
   bool transitionHandlesExact = false;
   bool directContinuous = false;

@@ -7,6 +7,7 @@
 #include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Analysis/NativeStateLayoutAnalysis.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 
 namespace mlir {
 class ModuleOp;
@@ -51,6 +52,13 @@ struct PeriodicClockSeed {
   uint64_t halfPeriod;
 };
 
+struct ClockInferenceResult {
+  llvm::DenseMap<ClockBit, ClockFact> waveforms;
+  /// Sources whose other writers finish in the initial time slot. This
+  /// weaker proof cannot establish the number of changes in that slot.
+  llvm::DenseSet<ClockBit> exclusiveAfterStartup;
+};
+
 /// Immutable inference result. Physical writer coverage is checked before
 /// monotone propagation through the signal graph. A dense forward CFG lattice
 /// bounds writes between suspension points, including joins and zero-time
@@ -69,7 +77,10 @@ public:
   std::optional<ClockOrigin> getCopySource(ClockBit bit) const;
   /// The physical clock bit a one-bit, constant-address handle denotes.
   std::optional<ClockBit> getBit(const HandleFact &fact) const;
-  const llvm::DenseMap<ClockBit, ClockFact> &getFacts() const { return facts; }
+  const llvm::DenseMap<ClockBit, ClockFact> &getFacts() const {
+    return result.waveforms;
+  }
+  const ClockInferenceResult &getResult() const { return result; }
   unsigned getCopyCount() const { return copyCount; }
   unsigned getCadenceCount() const { return cadenceCount; }
 
@@ -77,7 +88,7 @@ private:
   const NativeStateLayoutAnalysis &layout;
   llvm::SmallVector<const NativeStateLayoutAnalysis::Bound *> boundsByOffset;
   llvm::DenseMap<ClockBit, ClockOrigin> copies;
-  llvm::DenseMap<ClockBit, ClockFact> facts;
+  ClockInferenceResult result;
   unsigned copyCount = 0;
   unsigned cadenceCount = 0;
 };
