@@ -8356,6 +8356,355 @@ TEST(DesignBytecode, MirrorDriverQueriesReadTheNet) {
   EXPECT_EQ(mirrored.readUnknown, exact.readUnknown);
 }
 
+TEST(DesignBytecode, DirectWirePlanPublishesOnlyTheDrivenSlice) {
+  using namespace talos::designbytecode;
+  Fixture fixture;
+  fixture.bytecode = makeDriverBytecode();
+  auto &bytes = fixture.bytecode;
+  put32(bytes, get64(bytes, 168) + 32 + 4,
+        driverFlags(6, 6) | TALOS_RT_DB_DRIVER_MIRRORS_NET);
+  put64(bytes, 32, imageChecksum(bytes));
+  fixture.execution.bytecode = bytes.data();
+  fixture.execution.bytecode_size = bytes.size();
+  fixture.execution.checksum = imageChecksum(bytes);
+  fixture.execution.state_bit_count = 130;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+            TALOS_RT_OK);
+  Image image;
+  ASSERT_TRUE(loadValidatedImage(fixture.entry, context, image));
+  auto *cache = getNetAliasCache(image, context);
+  ASSERT_NE(cache, nullptr);
+  ASSERT_EQ(cache->drivers.size(), 1u);
+  // Even with a mirror, native resolution never enters the proof.
+  bool nativeChanged = false;
+  ASSERT_TRUE(resolveDrivenNets(image, context, 65, 66, nativeChanged,
+                                /*useNativeState=*/true));
+  EXPECT_EQ(cache->drivers.front().directWire, DirectWire::Unchecked);
+
+  // The four driven bits straddle a word boundary and include both X and Z.
+  context->stateValue[0] = 0;
+  context->stateUnknown[0] = 0;
+  context->stateValue[1] = UINT64_MAX;
+  context->stateUnknown[1] = 0;
+  context->stateValue[2] = 2;
+  context->stateUnknown[2] = 3;
+  bool changed = false;
+  ASSERT_TRUE(resolveBytecodeDriverStore(image, context, 126, 130, changed));
+  EXPECT_EQ(cache->drivers.front().directWire, DirectWire::FourState);
+  EXPECT_TRUE(changed);
+  EXPECT_EQ(context->stateValue[0], uint64_t{3} << 61);
+  EXPECT_EQ(context->stateUnknown[0], uint64_t{1} << 63);
+  EXPECT_EQ(context->stateValue[1] & 1, 1u);
+  EXPECT_EQ(context->stateUnknown[1] & 1, 1u);
+  changed = false;
+  ASSERT_TRUE(resolveBytecodeDriverStore(image, context, 126, 130, changed));
+  EXPECT_FALSE(changed);
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(DesignBytecode, DirectWireRechecksOverridesAfterFirstDrive) {
+  using namespace talos::designbytecode;
+  Fixture fixture;
+  fixture.bytecode = makeDriverBytecode();
+  auto &bytes = fixture.bytecode;
+  put32(bytes, get64(bytes, 168) + 32 + 4,
+        driverFlags(6, 6) | TALOS_RT_DB_DRIVER_MIRRORS_NET);
+  put64(bytes, 32, imageChecksum(bytes));
+  fixture.execution.bytecode = bytes.data();
+  fixture.execution.bytecode_size = bytes.size();
+  fixture.execution.checksum = imageChecksum(bytes);
+  fixture.execution.state_bit_count = 130;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+            TALOS_RT_OK);
+  Image image;
+  ASSERT_TRUE(loadValidatedImage(fixture.entry, context, image));
+  auto drive = [&](bool value) {
+    bool changed = false;
+    context->stateValue[1] = value ? 2 : 0;
+    context->stateUnknown[1] = 0;
+    EXPECT_TRUE(resolveBytecodeDriverStore(image, context, 65, 66, changed));
+    return changed;
+  };
+  drive(false);
+  ASSERT_EQ(getNetAliasCache(image, context)->drivers[0].directWire,
+            DirectWire::FourState);
+
+  for (auto *mask : {&context->assignMask, &context->forceMask}) {
+    mask->assign(context->stateValue.size(), 0);
+    (*mask)[0] = 1;
+    EXPECT_FALSE(drive(true));
+    EXPECT_EQ(context->stateValue[0] & 1, 0u);
+    mask->clear();
+    EXPECT_TRUE(drive(true));
+    EXPECT_TRUE(drive(false));
+  }
+  uint8_t one = 1;
+  ASSERT_EQ(talos_rt_deposit_design_nets(context, 0, 65, 0, 1, &one, nullptr),
+            TALOS_RT_OK);
+  EXPECT_FALSE(drive(false));
+  EXPECT_EQ(context->stateValue[0] & 1, 1u);
+  EXPECT_FALSE(context->netDepositHolds.empty());
+  EXPECT_FALSE(drive(true));
+  EXPECT_TRUE(context->netDepositHolds.empty());
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(DesignBytecode, DirectWireRejectsSecondDriverOnLastBit) {
+  using namespace talos::designbytecode;
+  Fixture fixture;
+  fixture.bytecode = makeDriverBytecode();
+  auto &bytes = fixture.bytecode;
+  put32(bytes, get64(bytes, 168) + 32 + 4,
+        driverFlags(6, 6) | TALOS_RT_DB_DRIVER_MIRRORS_NET);
+  size_t secondDriver = bytes.size();
+  bytes.resize(secondDriver + 32);
+  put32(bytes, secondDriver, UINT32_MAX);
+  put32(bytes, secondDriver + 4, driverFlags(6, 6));
+  put64(bytes, secondDriver + 8, 130);
+  put64(bytes, secondDriver + 16, 64);
+  put64(bytes, secondDriver + 24, 1);
+  put64(bytes, 24, bytes.size());
+  put64(bytes, 176, 3);
+  put64(bytes, 184, bytes.size());
+  put64(bytes, 32, imageChecksum(bytes));
+  fixture.execution.bytecode = bytes.data();
+  fixture.execution.bytecode_size = bytes.size();
+  fixture.execution.checksum = imageChecksum(bytes);
+  fixture.execution.state_bit_count = 131;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+            TALOS_RT_OK);
+  Image image;
+  ASSERT_TRUE(loadValidatedImage(fixture.entry, context, image));
+  bool changed = false;
+  ASSERT_TRUE(resolveBytecodeDriverStore(image, context, 65, 66, changed));
+  EXPECT_EQ(getNetAliasCache(image, context)->drivers[0].directWire,
+            DirectWire::General);
+  // Reuse the rejection for a different slice of the same slot.
+  // A strong 1 at 129 conflicts with the strong 0 at 130.
+  context->stateValue[2] = 2;
+  context->stateUnknown[2] = 0;
+  ASSERT_TRUE(resolveBytecodeDriverStore(image, context, 129, 130, changed));
+  EXPECT_EQ(context->stateValue[1] & 1, 0u);
+  EXPECT_EQ(context->stateUnknown[1] & 1, 1u);
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(DesignBytecode, DirectWireKeepsSwitchAndAliasResolution) {
+  using namespace talos::designbytecode;
+  constexpr unsigned pass = 8;
+  constexpr unsigned controlled = 32;
+  constexpr unsigned delayed = 64;
+  constexpr unsigned directed = 2;
+  constexpr unsigned reverse = 4;
+  constexpr unsigned delayedMos = pass | controlled | delayed | directed;
+  for (unsigned flags : {0u, pass, delayedMos, delayedMos | reverse}) {
+    SCOPED_TRACE(flags);
+    Fixture fixture;
+    fixture.bytecode = makeConnectedDriverBytecode();
+    auto &bytes = fixture.bytecode;
+    put32(bytes, get64(bytes, 168) + 64 + 4,
+          driverFlags(6, 6) | TALOS_RT_DB_DRIVER_MIRRORS_NET);
+    if (flags) {
+      size_t connection = get64(bytes, 184);
+      bytes[connection + 26] = flags;
+      put32(bytes, connection + 28, 1);
+    }
+    put64(bytes, 32, imageChecksum(bytes));
+    fixture.execution.bytecode = bytes.data();
+    fixture.execution.bytecode_size = bytes.size();
+    fixture.execution.checksum = imageChecksum(bytes);
+    fixture.execution.state_bit_count = 260;
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(
+        talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+        TALOS_RT_OK);
+    Image image;
+    ASSERT_TRUE(loadValidatedImage(fixture.entry, context, image));
+    bool changed = false;
+    ASSERT_TRUE(resolveBytecodeDriverStore(image, context, 130, 131, changed));
+    EXPECT_EQ(getNetAliasCache(image, context)->drivers[0].directWire,
+              DirectWire::General);
+    talos_rt_v1_context_destroy(context);
+  }
+}
+
+TEST(DesignBytecode, DirectWireCallbackSeesEachCompletedValueOnce) {
+  using namespace talos::designbytecode;
+  Fixture fixture;
+  fixture.bytecode = makeDriverBytecode();
+  auto &bytes = fixture.bytecode;
+  put32(bytes, get64(bytes, 168) + 32 + 4,
+        driverFlags(6, 6) | TALOS_RT_DB_DRIVER_MIRRORS_NET);
+  put64(bytes, 32, imageChecksum(bytes));
+  put32(fixture.database, 240,
+        designRecordKind(TALOS_RT_DESIGN_RECORD_NET, vpiNet));
+  put64(fixture.database, 32, imageChecksum(fixture.database));
+  fixture.execution.flags |= TALOS_RT_EXECUTION_REQUIRE_BYTECODE;
+  fixture.execution.bytecode = bytes.data();
+  fixture.execution.bytecode_size = bytes.size();
+  fixture.execution.checksum = imageChecksum(bytes);
+  fixture.execution.state_bit_count = 130;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+            TALOS_RT_OK);
+  Image image;
+  ASSERT_TRUE(loadValidatedImage(fixture.entry, context, image));
+  ASSERT_EQ(talos_rt_v1_vpi_startup(context, nullptr, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_end_compile(context), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_start_simulation(context), TALOS_RT_OK);
+  char name[] = "top.value";
+  std::vector<std::string> values;
+  s_vpi_time now{};
+  now.type = vpiSimTime;
+  s_vpi_value format{};
+  format.format = vpiBinStrVal;
+  s_cb_data cb{};
+  cb.reason = cbValueChange;
+  cb.obj = vpi_handle_by_name(name, nullptr);
+  ASSERT_NE(cb.obj, nullptr);
+  cb.time = &now;
+  cb.value = &format;
+  cb.user_data = reinterpret_cast<PLI_BYTE8 *>(&values);
+  cb.cb_rtn = [](p_cb_data data) -> PLI_INT32 {
+    reinterpret_cast<std::vector<std::string> *>(data->user_data)
+        ->emplace_back(data->value->value.str);
+    return 0;
+  };
+  ASSERT_NE(vpi_register_cb(&cb), nullptr);
+  for (char bit : std::string("0011xzz0")) {
+    ContextTransaction transaction(context);
+    ContextMutexLock lock(context);
+    bool value = bit == '1' || bit == 'z';
+    bool unknown = bit == 'x' || bit == 'z';
+    // Preserve destination bit 64. The contribution spans bits 65 to 129.
+    context->stateValue[1] =
+        (context->stateValue[1] & 1) | (value ? UINT64_MAX - 1 : 0);
+    context->stateValue[2] = value ? 3 : 0;
+    context->stateUnknown[1] =
+        (context->stateUnknown[1] & 1) | (unknown ? UINT64_MAX - 1 : 0);
+    context->stateUnknown[2] = unknown ? 3 : 0;
+    bool changed = false;
+    ASSERT_TRUE(resolveBytecodeDriverStore(image, context, 65, 130, changed));
+    ASSERT_TRUE(talos_rt_vpi_deliver_changes_unlocked(context));
+  }
+  EXPECT_EQ(getNetAliasCache(image, context)->drivers[0].directWire,
+            DirectWire::FourState);
+  std::vector<std::string> expected;
+  for (char bit : std::string("01xz0"))
+    expected.emplace_back(65, bit);
+  EXPECT_EQ(values, expected);
+  talos_rt_v1_vpi_shutdown(context);
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(DesignBytecode, DirectWireRangesUseDestinationStateKind) {
+  using namespace talos::designbytecode;
+  for (unsigned width : {1u, 64u, 65u, 4096u}) {
+    for (bool fourState : {true, false}) {
+      SCOPED_TRACE(width);
+      SCOPED_TRACE(fourState);
+      Fixture fixture;
+      fixture.bytecode = makeDriverBytecode();
+      auto &bytes = fixture.bytecode;
+      // Keep the fixture's 65-bit database object separate from the slot.
+      unsigned slot = std::max(width, 65u);
+      size_t net = get64(bytes, 168);
+      size_t driver = net + 32;
+      size_t handle = get64(bytes, 72) + 32;
+      put32(bytes, net + 4, fourState);
+      put64(bytes, net + 24, width);
+      put32(bytes, driver + 4,
+            driverFlags(6, 6) | TALOS_RT_DB_DRIVER_MIRRORS_NET);
+      put64(bytes, driver + 8, slot);
+      put64(bytes, driver + 24, width);
+      put32(bytes, handle + 12, width);
+      put64(bytes, handle + 24, slot);
+      put64(bytes, 32, imageChecksum(bytes));
+      fixture.execution.bytecode = bytes.data();
+      fixture.execution.bytecode_size = bytes.size();
+      fixture.execution.checksum = imageChecksum(bytes);
+      fixture.execution.state_bit_count = 2 * slot;
+      talos_rt_context *context = nullptr;
+      ASSERT_EQ(
+          talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+          TALOS_RT_OK);
+      Image image;
+      ASSERT_TRUE(loadValidatedImage(fixture.entry, context, image));
+      // Resolve only the top bit of the driver. A two-state destination
+      // stores zero for either X or Z.
+      unsigned source = slot + width - 1, dest = width - 1;
+      uint64_t mask = uint64_t{1} << (source % 64);
+      for (unsigned code : {0u, 1u, 2u, 3u}) {
+        auto set = [&](auto &plane, bool one) {
+          uint64_t word = plane[source / 64];
+          plane[source / 64] = one ? word | mask : word & ~mask;
+        };
+        set(context->stateValue, code & 1);
+        set(context->stateUnknown, code & 2);
+        bool changed = false;
+        ASSERT_TRUE(resolveBytecodeDriverStore(image, context, source,
+                                               source + 1, changed));
+        EXPECT_EQ((context->stateValue[dest / 64] >> (dest % 64)) & 1,
+                  (code & 1) && (fourState || !(code & 2)));
+        EXPECT_EQ((context->stateUnknown[dest / 64] >> (dest % 64)) & 1,
+                  fourState && (code & 2));
+      }
+      EXPECT_EQ(getNetAliasCache(image, context)->drivers[0].directWire,
+                fourState ? DirectWire::FourState : DirectWire::TwoState);
+      talos_rt_v1_context_destroy(context);
+    }
+  }
+}
+
+TEST(DesignBytecode, DirectWireRequiresUndelayedDisjointStorage) {
+  using namespace talos::designbytecode;
+  enum Scenario { Delayed, Overlapping, Activity, BeforeSlot, PastSlot };
+  for (auto scenario : {Delayed, Overlapping, Activity, BeforeSlot, PastSlot}) {
+    SCOPED_TRACE(scenario);
+    Fixture fixture;
+    fixture.bytecode = makeDriverBytecode();
+    auto &bytes = fixture.bytecode;
+    size_t net = get64(bytes, 168);
+    size_t driver = net + 32;
+    put32(bytes, driver + 4,
+          driverFlags(6, 6) | TALOS_RT_DB_DRIVER_MIRRORS_NET);
+    if (scenario == Delayed) {
+      constexpr uint32_t netDelay = 1u << 3;
+      put32(bytes, net + 4, 1u | netDelay);
+      put64(bytes, net + 16, 0);
+    }
+    if (scenario == Overlapping)
+      put64(bytes, driver + 8, 64);
+    put64(bytes, 32, imageChecksum(bytes));
+    fixture.execution.bytecode = bytes.data();
+    fixture.execution.bytecode_size = bytes.size();
+    fixture.execution.checksum = imageChecksum(bytes);
+    fixture.execution.state_bit_count = 131;
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(
+        talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+        TALOS_RT_OK);
+    Image image;
+    ASSERT_TRUE(loadValidatedImage(fixture.entry, context, image));
+    if (scenario == Activity)
+      context->saif = std::make_shared<SAIFState>();
+    bool changed = false;
+    unsigned begin = scenario == BeforeSlot ? 64 : 65;
+    unsigned end = scenario == PastSlot ? 131 : 66;
+    ASSERT_TRUE(
+        resolveBytecodeDriverStore(image, context, begin, end, changed));
+    EXPECT_EQ(getNetAliasCache(image, context)->drivers[0].directWire,
+              scenario == Delayed || scenario == Overlapping
+                  ? DirectWire::General
+                  : DirectWire::Unchecked);
+    context->saif.reset();
+    talos_rt_v1_context_destroy(context);
+  }
+}
+
 TEST(DesignBytecode, ResolvesIEEEAmbiguousStrengthRangesBeforeFourState) {
   Fixture fixture;
   fixture.bytecode = makeStrengthDriverBytecode();

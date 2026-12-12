@@ -1666,6 +1666,81 @@ bool resolveDrivenNets(const Image &image, talos_rt_context *context,
                          useNativeState);
 }
 
+// Net and driver ranges are sorted and disjoint within each table.
+template <typename Ranges>
+static auto firstOverlappingRange(Ranges &ranges, uint64_t begin) {
+  return std::upper_bound(ranges.begin(), ranges.end(), begin,
+                          [](uint64_t bit, const NetAliasRange &range) {
+                            return bit < range.valueOffset + range.width;
+                          });
+}
+
+// IEEE 1800-2023 Table 6-2 (L5352-5367). A lone strong wire contribution
+// is the resolved value, including X and Z. Image validation checks mirror
+// strengths but permits overlapping contributions. A driver slot overlapping
+// net storage would also seed other roots.
+static DirectWire classifyDirectWire(const NetAliasCache &cache,
+                                     const NetAliasRange &driver) {
+  auto slot = firstOverlappingRange(cache.nets, driver.valueOffset);
+  if (slot != cache.nets.end() &&
+      slot->valueOffset < driver.valueOffset + driver.width)
+    return DirectWire::General;
+  const auto *net = cache.netContaining(driver.targetOffset);
+  if (!net || !net->propagationDelays.empty())
+    return DirectWire::General;
+  for (uint64_t bit = 0; bit != driver.width; ++bit) {
+    uint64_t root = cache.rootByBit.at(driver.targetOffset + bit);
+    if (cache.members.at(root).size() != 1 ||
+        cache.driverBits.at(root).size() != 1 ||
+        cache.passComponentByRoot.count(root) ||
+        cache.delayedMosBySource.count(root) ||
+        cache.delayedMosByDestination.count(root))
+      return DirectWire::General;
+  }
+  return net->fourState ? DirectWire::FourState : DirectWire::TwoState;
+}
+
+bool resolveBytecodeDriverStore(const Image &image, talos_rt_context *context,
+                                int64_t changedBegin, int64_t changedEnd,
+                                bool &changed) {
+  auto resolve = [&] {
+    return resolveDrivenNets(image, context, changedBegin, changedEnd, changed);
+  };
+  // Overrides, holds and activity may change between stores. Only the
+  // topology of an entire mirror range can be cached.
+  if (changedBegin < 0 || changedBegin >= changedEnd || context->saif ||
+      !context->forceMask.empty() || !context->assignMask.empty() ||
+      !context->netDepositHolds.empty())
+    return resolve();
+  NetAliasCache *cache = getNetAliasCache(image, context);
+  if (!cache)
+    return false;
+  if (!cache->hasMirrorDrivers)
+    return resolve();
+  uint64_t begin = changedBegin, end = changedEnd;
+  auto driver = firstOverlappingRange(cache->drivers, begin);
+  if (driver == cache->drivers.end() || !driver->mirrorsNet ||
+      begin < driver->valueOffset || end > driver->valueOffset + driver->width)
+    return resolve();
+  if (driver->directWire == DirectWire::Unchecked)
+    driver->directWire = classifyDirectWire(*cache, *driver);
+  if (driver->directWire == DirectWire::General)
+    return resolve();
+
+  bool fourState = driver->directWire == DirectWire::FourState;
+  std::vector<NetPublication> publications;
+  publications.reserve(end - begin);
+  for (uint64_t source = begin; source != end; ++source) {
+    uint64_t dest = driver->targetOffset + (source - driver->valueOffset);
+    bool unknown = bit(context->stateUnknown, source);
+    bool value = bit(context->stateValue, source);
+    publications.push_back(
+        {dest, bit(context->stateValue, dest), bit(context->stateUnknown, dest),
+         value && (fourState || !unknown), fourState && unknown});
+  }
+  return publishNetBits(context, *cache, publications, changed);
+}
+
 void refreshMirrorDriverSlots(const Image &image, talos_rt_context *context,
                               uint64_t begin, uint64_t end) {
   if (begin >= end)
@@ -1677,10 +1752,7 @@ void refreshMirrorDriverSlots(const Image &image, talos_rt_context *context,
   // 6.6.1: a mirror is the lone strong contribution to bits nothing forces,
   // so the net bit is its contribution.
   const std::vector<NetAliasRange> &drivers = cache->drivers;
-  auto driver = std::upper_bound(drivers.begin(), drivers.end(), begin,
-                                 [](uint64_t bit, const NetAliasRange &range) {
-                                   return bit < range.valueOffset + range.width;
-                                 });
+  auto driver = firstOverlappingRange(drivers, begin);
   for (; driver != drivers.end() && driver->valueOffset < end; ++driver) {
     if (!driver->mirrorsNet)
       continue;

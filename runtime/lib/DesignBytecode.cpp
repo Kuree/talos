@@ -4677,7 +4677,7 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
             begin < end &&
             (instruction.flags &
              TALOS_RT_DB_STORE_STATE_DEFER_NET_RESOLUTION) == 0 &&
-            !resolveDrivenNets(
+            !resolveBytecodeDriverStore(
                 image, context,
                 boundedStatic
                     ? static_cast<int64_t>(staticState->bitOffset) + begin

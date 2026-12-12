@@ -1847,6 +1847,9 @@ extern decltype(&talos_rt_v1_dpi_aggregate_state_alloc)
 class ManagedHeap;
 struct ManagedClassValidationCache;
 
+// Topology proof for an interpreted store, local to this alias cache.
+enum class DirectWire : uint8_t { Unchecked, General, TwoState, FourState };
+
 struct NetAliasRange {
   uint64_t valueOffset = 0;
   uint64_t targetOffset = 0;
@@ -1857,6 +1860,7 @@ struct NetAliasRange {
   // A driver range with TALOS_RT_DB_DRIVER_MIRRORS_NET: its contribution is
   // the net bits at `targetOffset`, and native drives leave the slot stale.
   bool mirrorsNet = false;
+  DirectWire directWire = DirectWire::Unchecked;
 };
 
 struct NetDriverBit {
