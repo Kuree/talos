@@ -568,6 +568,7 @@ enum FastKind : uint8_t {
   kFastStoreFrame,
   kFastLoadFrameHandle,
   kFastStoreFrameHandle,
+  kFastHandleOffset,
   kFastHandleID,
   kFastLoadState,
   kFastStoreState,
@@ -952,6 +953,21 @@ FastOp decodeFastOp(const Image &image, const Function &function,
       op.kind = kFastStoreFrameHandle;
       op.source0 = handleOffset(instruction.source0);
       op.immediate = instruction.immediate;
+    }
+    break;
+  case TALOS_RT_DB_HANDLE_OFFSET:
+    if (handle(instruction.destination) && handle(instruction.source0) &&
+        instruction.auxiliary &&
+        (instruction.source1 == kInvalidRegister || source1.valid)) {
+      op.kind = kFastHandleOffset;
+      op.destination = handleOffset(instruction.destination);
+      op.source0 = handleOffset(instruction.source0);
+      op.immediate = instruction.immediate;
+      op.immediate2 = instruction.auxiliary;
+      if (source1.valid) {
+        use(source1, op.source1, kFastSource1FourState);
+        op.reserved = source1.width;
+      }
     }
     break;
   case TALOS_RT_DB_HANDLE_ID:
@@ -1736,6 +1752,44 @@ inline bool executeFastOp(const FastOp *&next, const FastOp *plan, uint8_t *data
     if (!encodeCanonicalHandle(data + op.source0, stable))
       return false;
     std::memcpy(canonicalFrame + op.immediate, &stable, 8);
+    break;
+  }
+  case kFastHandleOffset: {
+    // Only fully contained selects. The general path clips the view and
+    // preserves the requested start for a partially out-of-range select.
+    FastHandle handle = fastHandle(data, op.source0);
+    if (handle.start < 0 || handle.start >= handle.end)
+      return false;
+    uint64_t offset = op.immediate;
+    if (op.reserved) {
+      uint64_t unknown;
+      fastRead(data, op.source1, source1FourState, op.reserved, offset, unknown);
+      if (unknown || (offset >> (op.reserved - 1)))
+        return false;
+    }
+    uint64_t available = static_cast<uint64_t>(handle.end - handle.start);
+    if (offset >= available || op.immediate2 > available - offset)
+      return false;
+    int64_t start = handle.start + static_cast<int64_t>(offset);
+    int64_t begin = 0;
+    uint32_t id = 0;
+    uint64_t base;
+    if (handle.kind & kAutomaticHandleKind) {
+      if (!decodeAutomaticHandle(handle.base, id, begin))
+        return false;
+      base = encodeAutomaticHandle(id, start);
+    } else if (decodeStaticHandle(handle.base, id, begin)) {
+      base = encodeStaticHandle(id, start);
+    } else {
+      std::memcpy(&begin, &handle.base, sizeof(begin));
+      base = static_cast<uint64_t>(start);
+    }
+    if (start < begin || base == UINT64_MAX)
+      return false;
+    fastStoreWord(data, op.destination, fastLoad(data, op.source0));
+    fastStoreWord(data, op.destination + 8, base);
+    fastStoreWord(data, op.destination + 16, start);
+    fastStoreWord(data, op.destination + 24, start + op.immediate2);
     break;
   }
   case kFastHandleID: {
