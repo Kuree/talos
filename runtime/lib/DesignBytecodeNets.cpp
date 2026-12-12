@@ -782,21 +782,6 @@ bool scheduleNetBit(talos_rt_context *context, uint64_t root,
     cancelNetBit(context, destination);
     return true;
   }
-  // Preserve the first projected value that establishes a wire from its
-  // implicit high-impedance initialization. Once a value has matured, normal
-  // inertial pulse rejection replaces the older pending projection.
-  bool initialProjection = false;
-  if (!chargeDecay && currentValue && currentUnknown) {
-    initialProjection = std::none_of(
-        context->scheduledNBAs.begin(), context->scheduledNBAs.end(),
-        [&](const ScheduledNBA &update) {
-          return update.inertialNetBit == destination &&
-                 update.inertialNetInitialProjection && !update.cancelled;
-        });
-    cancelNetBit(context, destination, true);
-  } else {
-    cancelNetBit(context, destination);
-  }
   if (context->nextSchedulerSequence == 0 ||
       context->nextSchedulerSequence == UINT64_MAX) {
     context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
@@ -830,6 +815,19 @@ bool scheduleNetBit(talos_rt_context *context, uint64_t root,
   update.dueTime = delay > UINT64_MAX - context->schedulerTime
                        ? UINT64_MAX
                        : context->schedulerTime + delay;
+  // Keep the first propagation from Z only if it will arrive before
+  // this one (IEEE 1800-2023, lrm-2023.txt:56476-56482).
+  bool fromZ = !chargeDecay && currentValue && currentUnknown;
+  bool keepInitial =
+      fromZ &&
+      std::any_of(context->scheduledNBAs.begin(), context->scheduledNBAs.end(),
+                  [&](const ScheduledNBA &pending) {
+                    return pending.inertialNetBit == destination &&
+                           pending.inertialNetInitialProjection &&
+                           !pending.cancelled &&
+                           pending.dueTime < update.dueTime;
+                  });
+  cancelNetBit(context, destination, keepInitial);
   update.execRegion = TALOS_RT_REGION_ACTIVE;
   // Native/generic execution binds compiler-emitted planes during startup.
   // Write those planes as the scheduled destination while applyNative also
@@ -852,7 +850,7 @@ bool scheduleNetBit(talos_rt_context *context, uint64_t root,
   update.inertialNetBit = destination;
   update.inertialNetGroup = root;
   update.inertialNetCancelGroup = cancelGroup;
-  update.inertialNetInitialProjection = initialProjection;
+  update.inertialNetInitialProjection = fromZ && !keepInitial;
   update.inertialNetChargeDecay = chargeDecay;
   if (context->saif)
     talos_rt_saif_event_issued_unlocked(context, update);

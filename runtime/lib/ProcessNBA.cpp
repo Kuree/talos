@@ -1678,6 +1678,11 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
       return newValue ? turnoffDelay
                       : std::min({riseDelay, fallDelay, turnoffDelay});
     };
+    auto dueTime = [&](uint64_t delay) {
+      return delay > UINT64_MAX - context->schedulerTime
+                 ? UINT64_MAX
+                 : context->schedulerTime + delay;
+    };
     auto enqueue = [&](uint64_t first, uint64_t width, uint64_t delay,
                        bool initialProjection) {
       if (context->nextSchedulerSequence == 0 ||
@@ -1708,9 +1713,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
                                                                           : 0;
       update.execRegion = TALOS_RT_REGION_ACTIVE;
       update.sequence = context->nextSchedulerSequence++;
-      update.dueTime = delay > UINT64_MAX - context->schedulerTime
-                           ? UINT64_MAX
-                           : context->schedulerTime + delay;
+      update.dueTime = dueTime(delay);
       update.inertialSite = site;
       update.inertialDriverVector =
           (flags & TALOS_RT_INERTIAL_DRIVER_VECTOR_DELAY) != 0;
@@ -1772,28 +1775,32 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
         }
       }
       if (changed) {
+        uint64_t delay = realValue  ? riseDelay
+                         : newHighZ ? turnoffDelay
+                         : newZero  ? fallDelay
+                                    : riseDelay;
         // The first projected value of a continuous assignment starts from
-        // the net's implicit high-impedance state and must be allowed to
-        // establish that initial value. Later input pulses reject an older
-        // pending projection from the same assignment site.
-        bool hasInitialProjection = std::any_of(
-            context->scheduledNBAs.begin(), context->scheduledNBAs.end(),
-            [&](const ScheduledNBA &update) {
-              return update.inertialSite == site &&
-                     update.inertialDriverInitialProjection;
-            });
-        if (oldHighZ)
+        // the net's implicit high-impedance state. It establishes the net
+        // only if it arrives before this one; a later arrival would leave a
+        // value that the right-hand side no longer has (IEEE 1800-2023
+        // 10.3.3). Other pending projections of this site are rejected.
+        bool keepInitial =
+            oldHighZ &&
+            std::any_of(context->scheduledNBAs.begin(),
+                        context->scheduledNBAs.end(),
+                        [&](const ScheduledNBA &update) {
+                          return update.inertialSite == site &&
+                                 update.inertialDriverInitialProjection &&
+                                 update.dueTime < dueTime(delay);
+                        });
+        if (keepInitial)
           preserveInitialProjection();
         else
           cancelPending();
         if (context->nextSchedulerSequence == 0 ||
             context->nextSchedulerSequence == UINT64_MAX)
           return TALOS_RT_OUT_OF_RESOURCES;
-        uint64_t delay = realValue  ? riseDelay
-                         : newHighZ ? turnoffDelay
-                         : newZero  ? fallDelay
-                                    : riseDelay;
-        if (!enqueue(0, bitWidth, delay, oldHighZ && !hasInitialProjection))
+        if (!enqueue(0, bitWidth, delay, oldHighZ && !keepInitial))
           return TALOS_RT_OUT_OF_RESOURCES;
         scheduled = 1;
       } else
