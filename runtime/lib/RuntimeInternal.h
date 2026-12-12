@@ -10,6 +10,7 @@
 #include "DesignBytecodeImage.h"
 #include "ExceptionSupport.h"
 #include "FlatU64Table.h"
+#include "GeneratedWriteRanges.h"
 #include "NativeRangeSync.h"
 #include "NetBitTables.h"
 #include "PrivateEntries.h"
@@ -3088,7 +3089,7 @@ struct talos_rt_context {
   uint64_t nativeGeneratedWakeHandle = 0;
   // Derived solely from immutable installed-plan tables. Live subscriptions
   // and external overrides are still checked at every periodic re-entry.
-  std::unordered_set<uint32_t> nativePeriodicGeneratedWritableStates;
+  GeneratedWriteRanges nativePeriodicGeneratedWrites;
   talos::runtime::FlatU64Map<size_t> scheduledProcessIndices;
   // Active instances only: suspended task callers are reindexed on return.
   // Multiple registration retains the earliest scheduler token semantics.

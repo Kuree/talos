@@ -27,7 +27,7 @@ llvm.func @register(%context: !llvm.ptr) {
   llvm.return
 }
 
-llvm.mlir.global internal constant @__talos_aot_static_actor_roots_v1([[0 : i32, 0 : i32, 8 : i32, 0 : i32], [0 : i32, 1 : i32, 2 : i32, 0 : i32], [0 : i32, 2 : i32, 1 : i32, 0 : i32], [1 : i32, 0 : i32, 8 : i32, 0 : i32], [1 : i32, 2 : i32, 2 : i32, 0 : i32], [1 : i32, 3 : i32, 3 : i32, 0 : i32], [2 : i32, 0 : i32, 4 : i32, 0 : i32], [3 : i32, 0 : i32, 20 : i32, 0 : i32], [3 : i32, 1 : i32, 2 : i32, 0 : i32]]) : !llvm.array<9 x struct<(i32, i32, i32, i32)>>
+llvm.mlir.global internal constant @__talos_aot_static_actor_roots_v1([[0 : i32, 0 : i32, 8 : i32, 0 : i32, 0 : i64, 0 : i64], [0 : i32, 1 : i32, 2 : i32, 0 : i32, 0 : i64, 8 : i64], [0 : i32, 2 : i32, 1 : i32, 0 : i32, 0 : i64, 0 : i64], [1 : i32, 0 : i32, 8 : i32, 0 : i32, 0 : i64, 0 : i64], [1 : i32, 2 : i32, 2 : i32, 0 : i32, 0 : i64, 8 : i64], [1 : i32, 3 : i32, 3 : i32, 0 : i32, 0 : i64, 128 : i64], [2 : i32, 0 : i32, 4 : i32, 0 : i32, 0 : i64, 0 : i64], [3 : i32, 0 : i32, 20 : i32, 0 : i32, 0 : i64, 0 : i64], [3 : i32, 1 : i32, 2 : i32, 0 : i32, 0 : i64, 8 : i64]]) : !llvm.array<9 x struct<(i32, i32, i32, i32, i64, i64)>>
 
 // The spawn plan's field 7 is the actor slot; its descriptor's fields 6-8
 // are the native requirements, execute and destroy entries.
@@ -137,7 +137,7 @@ llvm.func @register(%context: !llvm.ptr) {
   llvm.return
 }
 
-llvm.mlir.global internal constant @__talos_aot_static_actor_roots_v1([[0 : i32, 0 : i32, 8 : i32, 0 : i32], [0 : i32, 1 : i32, 2 : i32, 0 : i32]]) : !llvm.array<2 x struct<(i32, i32, i32, i32)>>
+llvm.mlir.global internal constant @__talos_aot_static_actor_roots_v1([[0 : i32, 0 : i32, 8 : i32, 0 : i32, 0 : i64, 0 : i64], [0 : i32, 1 : i32, 2 : i32, 0 : i32, 0 : i64, 64 : i64]]) : !llvm.array<2 x struct<(i32, i32, i32, i32, i64, i64)>>
 
 llvm.mlir.global internal constant @slot0.__talos_spawn_plan() : !llvm.struct<(ptr, i64, ptr, ptr, ptr, i64, i32, i32)> {
   %0 = llvm.mlir.zero : !llvm.struct<(ptr, i64, ptr, ptr, ptr, i64, i32, i32)>
@@ -189,7 +189,7 @@ llvm.func @register(%context: !llvm.ptr) {
   llvm.return
 }
 
-llvm.mlir.global internal constant @__talos_aot_static_actor_roots_v1([[0 : i32, 0 : i32, 8 : i32, 0 : i32], [0 : i32, 1 : i32, 2 : i32, 0 : i32]]) : !llvm.array<2 x struct<(i32, i32, i32, i32)>>
+llvm.mlir.global internal constant @__talos_aot_static_actor_roots_v1([[0 : i32, 0 : i32, 8 : i32, 0 : i32, 0 : i64, 0 : i64], [0 : i32, 1 : i32, 2 : i32, 0 : i32, 0 : i64, 64 : i64]]) : !llvm.array<2 x struct<(i32, i32, i32, i32, i64, i64)>>
 
 llvm.mlir.global internal constant @slot0.__talos_spawn_plan() : !llvm.struct<(ptr, i64, ptr, ptr, ptr, i64, i32, i32)> {
   %0 = llvm.mlir.zero : !llvm.struct<(ptr, i64, ptr, ptr, ptr, i64, i32, i32)>
@@ -253,7 +253,7 @@ llvm.func @register(%context: !llvm.ptr) {
   llvm.return
 }
 
-llvm.mlir.global internal constant @__talos_aot_static_actor_roots_v1([[0 : i32, 0 : i32, 8 : i32, 0 : i32], [0 : i32, 1 : i32, 2 : i32, 0 : i32], [1 : i32, 0 : i32, 4 : i32, 0 : i32]]) : !llvm.array<3 x struct<(i32, i32, i32, i32)>>
+llvm.mlir.global internal constant @__talos_aot_static_actor_roots_v1([[0 : i32, 0 : i32, 8 : i32, 0 : i32, 0 : i64, 0 : i64], [0 : i32, 1 : i32, 2 : i32, 0 : i32, 0 : i64, 64 : i64], [1 : i32, 0 : i32, 4 : i32, 0 : i32, 0 : i64, 0 : i64]]) : !llvm.array<3 x struct<(i32, i32, i32, i32, i64, i64)>>
 
 llvm.mlir.global internal constant @slot0.__talos_spawn_plan() : !llvm.struct<(ptr, i64, ptr, ptr, ptr, i64, i32, i32)> {
   %0 = llvm.mlir.zero : !llvm.struct<(ptr, i64, ptr, ptr, ptr, i64, i32, i32)>

@@ -6,11 +6,11 @@
 // complete: its scope record carries WRITES_COMPLETE (4 | 16), and the range
 // sync copies only its WRITE rows after it runs. The other actors are
 // complete (8).
-// CHECK: @{{.*}}__talos_aot_static_actor_roots_v1 = {{.*}}{ i32 0, i32 0, i32 8, i32 0 }
-// CHECK-SAME: { i32 1, i32 0, i32 8, i32 0 }
-// CHECK-SAME: { i32 2, i32 0, i32 8, i32 0 }
-// CHECK-SAME: { i32 3, i32 0, i32 20, i32 0 }
-// CHECK-SAME: { i32 4, i32 0, i32 8, i32 0 }
+// CHECK: @{{.*}}__talos_aot_static_actor_roots_v1 = {{.*}}{ i32 0, i32 0, i32 8, i32 0, i64 0, i64 0 }
+// CHECK-SAME: { i32 1, i32 0, i32 8, i32 0, i64 0, i64 0 }
+// CHECK-SAME: { i32 2, i32 0, i32 8, i32 0, i64 0, i64 0 }
+// CHECK-SAME: { i32 3, i32 0, i32 20, i32 0, i64 0, i64 0 }
+// CHECK-SAME: { i32 4, i32 0, i32 8, i32 0, i64 0, i64 0 }
 
 module tb;
   bit clk;

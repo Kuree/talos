@@ -1329,12 +1329,95 @@ NativeActivationInputs collectNativeActivationInputs(sim::SimDesignOp design,
   return result;
 }
 
+// Before the exclusive clock loop takes the calendar, the runtime compares
+// its live subscriptions with the WRITE rows of the generated executors: such
+// an executor's write would not wake them (IEEE 1800-2023 9.4.2). The
+// specialization table covers only fixed storage accesses. Complete it from
+// the physical fragments that each executor owns, including fused members and
+// connected net publications. The runtime itself runs the activation of a
+// checkpoint, so a checkpoint needs no row.
+static LogicalResult
+addPeriodicWrites(ModuleOp module, const NativeStateLayout &layout,
+                  schedule::ComputeGraphAttr graph,
+                  const ResolvedNativeEvalPlan &plan,
+                  ArrayRef<SmallVector<uint32_t>> ownerFragments,
+                  SmallVectorImpl<talos_rt_static_actor_root> &roots) {
+  DenseMap<uint32_t, schedule::ComputeFragmentAttr> fragments;
+  for (Attribute node : graph.getNodes())
+    if (auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(node))
+      fragments.try_emplace(fragment.getId(), fragment);
+  // A row of any direction covers the write if its range does.
+  auto covered =
+      [existing = ArrayRef(roots)](const talos_rt_static_actor_root &write) {
+        auto key = [](const talos_rt_static_actor_root &row) {
+          return std::pair{row.actor_slot, row.static_state};
+        };
+        auto row = llvm::lower_bound(existing, write,
+                                     [&](const auto &lhs, const auto &rhs) {
+                                       return key(lhs) < key(rhs);
+                                     });
+        for (; row != existing.end() && key(*row) == key(write); ++row)
+          if ((row->flags & TALOS_RT_STATIC_ROOT_WRITE) &&
+              row->low_bit <= write.low_bit &&
+              write.low_bit + write.bit_width <= row->low_bit + row->bit_width)
+            return true;
+        return false;
+      };
+  SmallVector<talos_rt_static_actor_root> writes;
+  auto addWrite = [&](const talos_rt_static_actor_root &write) {
+    if (!covered(write))
+      writes.push_back(write);
+  };
+  bool everyRoot = false;
+  for (auto [record, ids] :
+       llvm::zip_equal(plan.mergedFragments, ownerFragments)) {
+    if (record.flags & TALOS_RT_MERGED_FRAGMENT_CHECKPOINT)
+      continue;
+    for (uint32_t id : ids) {
+      auto fragment = fragments.lookup(id);
+      if (!fragment)
+        return module.emitError("periodic writer has no compute fragment");
+      if (writesUnknownNativeRoot(fragment.getEffects())) {
+        // It may write any root. The rows of one such executor, which cover
+        // the whole state, stand for all of them.
+        if (!std::exchange(everyRoot, true))
+          for (const auto &root : layout.bounds)
+            addWrite(makeActorWriteRow(record.actor_slot, root.handleID,
+                                       TALOS_RT_STATIC_ROOT_WRITE, layout));
+        continue;
+      }
+      for (auto effect :
+           fragment.getEffects().getAsRange<schedule::ComputeEffectAttr>()) {
+        if (!writesNativeRoot(effect))
+          continue;
+        const auto &handles =
+            effect.getResource() == schedule::ComputeResourceKind::Net
+                ? layout.nets
+                : layout.storage;
+        talos_rt_stable_handle_v1 decoded{};
+        if (!talos_rt_stable_handle_decode(
+                handles.lookup(effect.getDescriptor()), &decoded) ||
+            decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC || decoded.offset)
+          return module.emitError("periodic write has no static root");
+        addWrite(makeActorWriteRow(record.actor_slot, decoded.id,
+                                   TALOS_RT_STATIC_ROOT_WRITE, layout, effect));
+      }
+    }
+  }
+  if (!writes.empty()) {
+    roots.append(writes);
+    joinActorRootRows(roots);
+  }
+  return success();
+}
+
 FailureOr<ResolvedNativeEvalPlan>
 resolveNativeEvalPlan(ModuleOp module,
                       ArrayRef<talos_rt_native_schedule_node> executableNodes,
                       const NativeStateLayout &stateLayout,
                       const NativeStaticNBAPlan &staticNBAPlan,
                       const NativeStaticFanoutPlan &staticFanoutPlan,
+                      SmallVectorImpl<talos_rt_static_actor_root> &actorRoots,
                       ArrayRef<NativeDirectFragment> directFragments,
                       const NativeEvalOwnershipPlan &evalOwnership,
                       schedule::ComputeGraphAttr computeGraph,
@@ -1611,6 +1694,9 @@ resolveNativeEvalPlan(ModuleOp module,
       if (found == candidates->second.end())
         continue;
       const NativeDirectFragment *direct = &directFragments[*found];
+      if (direct->runtimeCheckpoint)
+        result.mergedFragments[recordIndex].flags |=
+            TALOS_RT_MERGED_FRAGMENT_CHECKPOINT;
       ownerIsCoordinator[recordIndex] = direct->instanceCoordinator;
       ownerFusionGroups[recordIndex] = direct->fusionGroup;
       SmallVector<uint32_t> ownedFragments;
@@ -1621,6 +1707,10 @@ resolveNativeEvalPlan(ModuleOp module,
           ownedFragments.end());
       ownerFragments[recordIndex] = std::move(ownedFragments);
     }
+    if (!periodicClocks.empty() &&
+        failed(addPeriodicWrites(module, stateLayout, computeGraph, result,
+                                 ownerFragments, actorRoots)))
+      return failure();
 
     result.ownerSubsumptionMasks.assign(
         result.mergedFragments.size(),

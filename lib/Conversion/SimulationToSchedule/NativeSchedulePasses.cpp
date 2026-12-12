@@ -319,6 +319,54 @@ bool watchesPeriodicSource(const NativeStateLayout &layout,
                          alias.getTargetBitOffset());
          });
 }
+
+// Only follow a combinational transfer with one scalar output. A register
+// samples its data on the clock, and a process with multiple outputs may
+// also write unrelated data. Neither proves a derived clock. More complex
+// cones retain the ordinary runtime subscription check at handoff. The
+// runtime runs each drive of a net in `checkpointedNets` and wakes the waiter
+// in either loop, so such a net does not need the shared one.
+bool drivesWatchedEdge(const NativeStateLayout &layout,
+                       const NativeStaticFanoutPlan &fanout,
+                       const DenseSet<uint64_t> &checkpointedNets,
+                       sim::SimFuncOp actor) {
+  using Kind = schedule::ComputeEffectKind;
+  using Resource = schedule::ComputeResourceKind;
+  if (actor.getEntryKind() != sim::EntryKind::Continuous &&
+      actor.getEntryKind() != sim::EntryKind::AlwaysComb)
+    return false;
+  ArrayAttr effects = actor.getEffectSummaryAttr();
+  if (!effects)
+    return false;
+  schedule::ComputeEffectAttr output;
+  for (auto effect : effects.getAsRange<schedule::ComputeEffectAttr>()) {
+    if (effect.getEffect() != Kind::Write && effect.getEffect() != Kind::Drive)
+      continue;
+    if (output ||
+        effect.getTarget() != schedule::ComputeTargetKind::Descriptor ||
+        (effect.getResource() != Resource::Storage &&
+         effect.getResource() != Resource::Net) ||
+        effect.getDynamic() || effect.getDeferred() || effect.getWidth() != 1)
+      return false;
+    output = effect;
+  }
+  if (!output || (output.getResource() == Resource::Net &&
+                  checkpointedNets.contains(output.getDescriptor())))
+    return false;
+  const auto &handles =
+      output.getResource() == Resource::Net ? layout.nets : layout.storage;
+  talos_rt_stable_handle_v1 decoded{};
+  if (!talos_rt_stable_handle_decode(handles.lookup(output.getDescriptor()),
+                                     &decoded) ||
+      decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC || decoded.offset)
+    return false;
+  auto it = fanout.runtimeWatches.find(decoded.id);
+  return it != fanout.runtimeWatches.end() &&
+         llvm::any_of(it->second, [&](auto range) {
+           return range.edge && range.low == output.getLow();
+         });
+}
+
 /// Constant parameter queries cannot reach design state through an export
 /// (IEEE 1800-2023 35.5.1.3, 35.5.3). Keep the ordinary context/scope and VPI
 /// instrumentation: this proves only that the export body needs no publication
@@ -1041,16 +1089,30 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       // runtime subscriptions and later-region static fanout can keep the
       // exclusive loop in bootstrap forever. Look only at clock sources:
       // an unrelated data waiter should not force a drain on every edge.
-      DenseSet<uint32_t> watched = staticFanoutPlan.runtimeTransitionStates;
+      auto &watched = staticFanoutPlan.runtimeWatches;
       DenseMap<uint32_t, sim::SimFuncOp> actors;
       for (auto [op, slot] : aotEligibility.getActorSlots())
         actors.try_emplace(slot, cast<sim::SimFuncOp>(op));
       for (const auto &entry : staticFanoutPlan.entries)
         if (hasRuntimeRegionWait(actors.at(entry.actor_slot),
                                  entry.continuation))
-          watched.insert(entry.static_state);
+          watched[entry.static_state].push_back(
+              {entry.low_bit, entry.bit_width,
+               entry.edge != TALOS_RT_WAIT_EDGE_CHANGE});
+      auto watches = [&](uint32_t state, uint64_t offset) {
+        auto it = watched.find(state);
+        if (it == watched.end())
+          return false;
+        const auto *bound = stateLayout->findBound(state);
+        if (!bound || offset < bound->offset)
+          return true;
+        uint64_t bit = offset - bound->offset;
+        return llvm::any_of(it->second, [&](const auto &range) {
+          return bit >= range.low && bit - range.low < range.width;
+        });
+      };
       runtimeCalendar = llvm::any_of(periodicClocks, [&](auto clock) {
-        return watched.contains(clock.getStaticState());
+        return watches(clock.getStaticState(), clock.getBitOffset());
       });
       if (!runtimeCalendar && !watched.empty()) {
         // Only copies admitted without a shared calendar can keep the
@@ -1061,8 +1123,19 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
         if (failed(aliases))
           return failure();
         runtimeCalendar = llvm::any_of(*aliases, [&](auto alias) {
-          return watched.contains(alias.getTargetStaticState());
+          return watches(alias.getTargetStaticState(),
+                         alias.getTargetBitOffset());
         });
+        if (!runtimeCalendar)
+          runtimeCalendar =
+              llvm::any_of(staticFanoutPlan.entries, [&](const auto &entry) {
+                return entry.edge == TALOS_RT_WAIT_EDGE_CHANGE &&
+                       watchesPeriodicSource(*stateLayout, periodicClocks,
+                                             *aliases, entry) &&
+                       drivesWatchedEdge(*stateLayout, staticFanoutPlan,
+                                         runtimeObservedNets,
+                                         actors.at(entry.actor_slot));
+              });
       }
       staticEvalIsland |= runtimeCalendar;
     }
@@ -2981,7 +3054,7 @@ LogicalResult NativePipelineAnalysis::resolveEval(NativeRankTrial *trial) {
     if (evalScheduler) {
       resolvedEval = resolveNativeEvalPlan(
           module, executableNodes, *stateLayout, staticNBAPlan,
-          staticFanoutPlan, *directFragments, evalOwnership,
+          staticFanoutPlan, staticActorRoots, *directFragments, evalOwnership,
           threeTierPlan.sourceGraph, activationInputs, periodicClocks,
           sourceCalendarAliases(), hasLanguageOverride, trial);
       if (failed(resolvedEval))

@@ -564,7 +564,7 @@ initializeNativeAOTNodesUnlocked(talos_rt_context *context,
                                  uint32_t nodeCount);
 bool nativeClockOccurrencePrimaryReadsGeneratedState(
     const talos_rt_context *context,
-    const std::unordered_set<uint32_t> &generatedWritableStates);
+    const GeneratedWriteRanges &generatedWrites);
 
 //===----------------------------------------------------------------------===//
 // Non-blocking assignment staging and commit (ProcessNBA.cpp)

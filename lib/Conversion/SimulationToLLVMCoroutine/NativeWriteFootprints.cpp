@@ -251,7 +251,9 @@ LogicalResult FootprintVerifier::readActorRoots() {
   llvm::DenseMap<uint32_t, SmallVector<uint32_t>> written;
   std::map<uint32_t, bool> complete;
   for (Attribute row : rows) {
-    std::optional<SmallVector<uint64_t, 4>> fields = rowFields(row, 4);
+    // The footprint covers the words of the whole root, so the last two
+    // fields, the written bits, are not read here.
+    std::optional<SmallVector<uint64_t, 4>> fields = rowFields(row, 6);
     if (!fields || (*fields)[0] > UINT32_MAX || (*fields)[1] > UINT32_MAX)
       return table.emitError("static actor-root table has a malformed row");
     auto slot = static_cast<uint32_t>((*fields)[0]);

@@ -237,18 +237,19 @@ LogicalResult makeNativeAOTPlanLegacy(
                        ArrayAttr::get(context, rows));
   }
   Type actorRootType =
-      LLVM::LLVMStructType::getLiteral(context, {i32, i32, i32, i32});
+      LLVM::LLVMStructType::getLiteral(context, {i32, i32, i32, i32, i64, i64});
   if (!actorRoots.empty()) {
     Type entriesType =
         LLVM::LLVMArrayType::get(actorRootType, actorRoots.size());
     SmallVector<Attribute> rows;
     rows.reserve(actorRoots.size());
     for (const auto &entry : actorRoots)
-      rows.push_back(integerStructAttr(
-          cast<LLVM::LLVMStructType>(actorRootType),
-          {entry.actor_slot, entry.static_state, entry.flags, 0}));
+      rows.push_back(
+          integerStructAttr(cast<LLVM::LLVMStructType>(actorRootType),
+                            {entry.actor_slot, entry.static_state, entry.flags,
+                             0, entry.low_bit, entry.bit_width}));
     makeConstantGlobal(module, location, entriesType, actorRootsName,
-                       LLVM::Linkage::Internal, 4,
+                       LLVM::Linkage::Internal, 8,
                        ArrayAttr::get(context, rows));
   }
 

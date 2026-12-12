@@ -3029,8 +3029,9 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
                          TALOS_RT_NATIVE_SCHEDULE_STATIC_EVAL_ISLAND)) != 0);
     if (merged.actor_slot >= plan->actor_capacity ||
         merged.compute_node == UINT32_MAX || !directFragmentValid ||
-        (merged.flags & ~(TALOS_RT_MERGED_FRAGMENT_SHARED |
-                          TALOS_RT_MERGED_FRAGMENT_FALLBACK)) != 0 ||
+        (merged.flags &
+         ~(TALOS_RT_MERGED_FRAGMENT_SHARED | TALOS_RT_MERGED_FRAGMENT_FALLBACK |
+           TALOS_RT_MERGED_FRAGMENT_CHECKPOINT)) != 0 ||
         (merged.kernel < clockKernelCount &&
          merged.bit / 64 >= clockKernels[merged.kernel].ingress_word_count))
       return TALOS_RT_INVALID_ARGUMENT;
@@ -3059,20 +3060,32 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
                        (entry.flags == TALOS_RT_STATIC_ROOT_COMPLETE ||
                         (entry.flags & ~TALOS_RT_STATIC_ROOT_WRITES_COMPLETE) ==
                             TALOS_RT_STATIC_ROOT_UNSCOPED);
+    const NativeStaticState *state =
+        scopeRecord ? nullptr
+                    : findNativeStaticState(context, entry.static_state);
+    bool validRange = entry.low_bit == 0 && entry.bit_width == 0;
+    if (state && (entry.flags & TALOS_RT_STATIC_ROOT_WRITE))
+      validRange = entry.bit_width != 0 && entry.low_bit <= state->bitWidth &&
+                   entry.bit_width <= state->bitWidth - entry.low_bit;
+    // The rows ascend. Rows that differ only in their range are disjoint.
+    bool ordered = index == 0;
+    if (index != 0) {
+      const talos_rt_static_actor_root &last = actorRoots[index - 1];
+      auto lastKey = std::tie(last.actor_slot, last.static_state, last.flags);
+      auto key = std::tie(entry.actor_slot, entry.static_state, entry.flags);
+      ordered =
+          lastKey < key || (lastKey == key && last.bit_width != 0 &&
+                            last.low_bit + last.bit_width <= entry.low_bit);
+    }
     if (entry.actor_slot >= plan->actor_capacity || entry.reserved != 0 ||
-        entry.flags == 0 ||
-        (!scopeRecord &&
-         ((entry.flags &
-           ~(TALOS_RT_STATIC_ROOT_READ | TALOS_RT_STATIC_ROOT_WRITE)) != 0 ||
-          !findNativeStaticState(context, entry.static_state))) ||
+        entry.flags == 0 || !validRange ||
+        (!scopeRecord && ((entry.flags & ~(TALOS_RT_STATIC_ROOT_READ |
+                                           TALOS_RT_STATIC_ROOT_WRITE)) != 0 ||
+                          !state)) ||
         (scopeRecord && index != 0 &&
          actorRoots[index - 1].actor_slot == entry.actor_slot &&
          actorRoots[index - 1].static_state == 0) ||
-        (index != 0 &&
-         std::tuple{actorRoots[index - 1].actor_slot,
-                    actorRoots[index - 1].static_state,
-                    actorRoots[index - 1].flags} >=
-             std::tuple{entry.actor_slot, entry.static_state, entry.flags}))
+        !ordered)
       return TALOS_RT_INVALID_ARGUMENT;
     scopedActorCount += scopeRecord;
   }
@@ -3209,20 +3222,25 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
       // Periodic re-entry is frequent for trace-heavy models. The ownership
       // table is immutable, so build its write footprint once rather than
       // allocating one hash node per actor/root at every cold checkpoint.
-      auto &generatedWrites = context->nativePeriodicGeneratedWritableStates;
+      auto &generatedWrites = context->nativePeriodicGeneratedWrites;
       generatedWrites.clear();
       std::vector<uint8_t> generatedActors(plan->actor_capacity, 0);
       for (uint64_t index = 0; index != mergedFragmentCount; ++index)
-        if (mergedFragments[index].execute)
+        if (mergedFragments[index].execute &&
+            !(mergedFragments[index].flags &
+              TALOS_RT_MERGED_FRAGMENT_CHECKPOINT))
           generatedActors[mergedFragments[index].actor_slot] = 1;
       for (uint64_t index = 0; index != actorRootCount; ++index) {
         const auto &root = actorRoots[index];
         if ((root.flags & TALOS_RT_STATIC_ROOT_WRITE) != 0 &&
             generatedActors[root.actor_slot])
-          generatedWrites.insert(root.static_state);
+          generatedWrites.add(root.static_state, root.low_bit, root.bit_width);
       }
+      // An NBA root's commit writes the bits that any actor staged.
       for (uint32_t index = 0; index != nbaRootCount; ++index)
-        generatedWrites.insert(nbaRoots[index].static_state);
+        generatedWrites.add(nbaRoots[index].static_state, 0,
+                            nbaRoots[index].bit_width);
+      generatedWrites.finish();
       clearNativeAOTMergedFragmentIndexUnlocked(context);
       context->nativeScheduleNodes.clear();
       context->nativeScheduleNodeSource = nullptr;

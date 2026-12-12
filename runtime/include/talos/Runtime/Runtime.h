@@ -4025,6 +4025,9 @@ typedef struct talos_rt_native_clock_kernel {
 
 #define TALOS_RT_MERGED_FRAGMENT_SHARED UINT32_C(1)
 #define TALOS_RT_MERGED_FRAGMENT_FALLBACK UINT32_C(2)
+// `execute` only returns a checkpoint: the runtime runs the activation, so its
+// writes reach every runtime subscription in any calendar.
+#define TALOS_RT_MERGED_FRAGMENT_CHECKPOINT UINT32_C(4)
 typedef struct talos_rt_native_merged_fragment {
   uint32_t actor_slot;
   uint32_t continuation;
@@ -4047,11 +4050,17 @@ typedef struct talos_rt_native_merged_fragment {
 // contributions included, are complete.
 #define TALOS_RT_STATIC_ROOT_WRITES_COMPLETE UINT32_C(16)
 
+// A WRITE row covers the bits [low_bit, low_bit + bit_width) of its root, as
+// in a fanout entry. An actor that may write separate ranges of one root has a
+// row for each; a selection that is not known covers the whole root. Other
+// rows have no range (zeros).
 typedef struct talos_rt_static_actor_root {
   uint32_t actor_slot;
   uint32_t static_state;
   uint32_t flags;
   uint32_t reserved;
+  uint64_t low_bit;
+  uint64_t bit_width;
 } talos_rt_static_actor_root;
 
 // Immutable membership of a write-capable eval plan: one row per generated

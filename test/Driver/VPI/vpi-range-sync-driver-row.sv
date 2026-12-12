@@ -5,7 +5,7 @@
 // the net. Its actor (slot 3) declares writing that root, so the range sync
 // copies it after the actor runs, and its owner carries the same write row in
 // the revocation table.
-// CHECK-DAG: @__talos_aot_static_actor_roots_v1 = {{.*}}{ i32 3, i32 0, i32 8, i32 0 }, { i32, i32, i32, i32 } { i32 3, i32 2, i32 1, i32 0 }, { i32, i32, i32, i32 } { i32 3, i32 3, i32 1, i32 0 }, { i32, i32, i32, i32 } { i32 3, i32 5, i32 2, i32 0 }, { i32, i32, i32, i32 } { i32 3, i32 6, i32 2, i32 0 }
+// CHECK-DAG: @__talos_aot_static_actor_roots_v1 = {{.*}}{ i32 3, i32 0, i32 8, i32 0, i64 0, i64 0 }, { i32, i32, i32, i32, i64, i64 } { i32 3, i32 2, i32 1, i32 0, i64 0, i64 0 }, { i32, i32, i32, i32, i64, i64 } { i32 3, i32 3, i32 1, i32 0, i64 0, i64 0 }, { i32, i32, i32, i32, i64, i64 } { i32 3, i32 5, i32 2, i32 0, i64 0, i64 8 }, { i32, i32, i32, i32, i64, i64 } { i32 3, i32 6, i32 2, i32 0, i64 0, i64 8 }
 
 module tb;
   bit clk;

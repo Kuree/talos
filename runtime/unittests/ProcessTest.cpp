@@ -3063,19 +3063,60 @@ TEST(RuntimeInternals,
   primary->bitWidth = 1;
   context->clockOccurrences->subscriptions[token].push_back(std::move(primary));
 
-  std::unordered_set<uint32_t> generatedWritableStates{generatedState};
+  GeneratedWriteRanges generatedWrites;
+  generatedWrites.add(generatedState, 0, 1);
+  generatedWrites.finish();
   // Clause 31.7 condition reads do not wake the coordinator. A condition-only
   // overlap with generated state therefore leaves the dormant primary safe.
   EXPECT_FALSE(nativeClockOccurrencePrimaryReadsGeneratedState(
-      context, generatedWritableStates));
+      context, generatedWrites));
 
   context->clockOccurrences->subscriptions[token].front()->stableID =
       talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC,
                                     generatedState, 0);
-  EXPECT_TRUE(nativeClockOccurrencePrimaryReadsGeneratedState(
-      context, generatedWritableStates));
+  EXPECT_TRUE(nativeClockOccurrencePrimaryReadsGeneratedState(context,
+                                                              generatedWrites));
+
+  // A write of another bit of the same root reaches no primary either.
+  context->clockOccurrences->subscriptions[token].front()->stableID =
+      talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC,
+                                    generatedState, 1);
+  EXPECT_FALSE(nativeClockOccurrencePrimaryReadsGeneratedState(
+      context, generatedWrites));
 
   talos_rt_v1_context_destroy(context);
+}
+
+TEST(RuntimeInternals, GeneratedWriteRangesOverlapByBit) {
+  GeneratedWriteRanges ranges;
+  EXPECT_TRUE(ranges.empty());
+  EXPECT_FALSE(ranges.overlaps(1, 0, 1));
+  // Root 3 has two separate ranges, the second written by three actors with
+  // nested, touching and overlapping ranges. Root 5 is written up to the last
+  // representable bit.
+  ranges.add(3, 24, 8);
+  ranges.add(5, UINT64_MAX - 4, 4);
+  ranges.add(3, 2, 2);
+  ranges.add(3, 16, 8);
+  ranges.add(3, 18, 2);
+  ranges.finish();
+  EXPECT_FALSE(ranges.empty());
+  for (uint32_t state : {2u, 4u, 6u})
+    EXPECT_FALSE(ranges.overlaps(state, 0, UINT64_MAX)) << state;
+  for (uint64_t bit = 0; bit != 40; ++bit)
+    EXPECT_EQ(ranges.overlaps(3, bit, 1),
+              (bit >= 2 && bit < 4) || (bit >= 16 && bit < 32))
+        << bit;
+  EXPECT_FALSE(ranges.overlaps(3, 0, 2));
+  EXPECT_TRUE(ranges.overlaps(3, 0, 3));
+  EXPECT_FALSE(ranges.overlaps(3, 4, 12));
+  EXPECT_TRUE(ranges.overlaps(3, 4, 13));
+  EXPECT_TRUE(ranges.overlaps(3, 0, 64));
+  EXPECT_FALSE(ranges.overlaps(3, 32, UINT64_MAX));
+  EXPECT_TRUE(ranges.overlaps(5, UINT64_MAX - 1, 2));
+  EXPECT_FALSE(ranges.overlaps(5, 0, 64));
+  ranges.clear();
+  EXPECT_TRUE(ranges.empty());
 }
 
 TEST(RuntimeInternals, ClockConditionPublicationViewMergesOnlyCapturedOverlap) {
@@ -5584,9 +5625,9 @@ TEST(Scheduler, RangeSyncInstallOutOfMemoryCopiesWholePlanes) {
     uint8_t value = 0, unknown = 0;
     const talos_rt_static_actor_root roots[] = {
         {0, 0, TALOS_RT_STATIC_ROOT_COMPLETE, 0},
-        {0, 1, TALOS_RT_STATIC_ROOT_WRITE, 0},
+        {0, 1, TALOS_RT_STATIC_ROOT_WRITE, 0, 0, 1},
         {1, 0, TALOS_RT_STATIC_ROOT_COMPLETE, 0},
-        {1, 2, TALOS_RT_STATIC_ROOT_WRITE, 0},
+        {1, 2, TALOS_RT_STATIC_ROOT_WRITE, 0, 0, 1},
     };
     auto plan = makeAOTPlan(state);
     plan.actor_roots = roots;
@@ -5637,10 +5678,12 @@ TEST(Scheduler, PeriodicWriteFootprintTracksInstalledPlanOwnership) {
       {0, 1, 0, 0, 0, 0, generatedCheckpointCallback},
       {1, 1, 0, 1, 1, 0, nullptr},
   };
-  const talos_rt_static_actor_root roots[] = {
+  // The first actor writes bit 0 and the upper half of root 2.
+  talos_rt_static_actor_root roots[] = {
       {0, 1, TALOS_RT_STATIC_ROOT_READ, 0},
-      {0, 2, TALOS_RT_STATIC_ROOT_WRITE, 0},
-      {1, 3, TALOS_RT_STATIC_ROOT_WRITE, 0},
+      {0, 2, TALOS_RT_STATIC_ROOT_WRITE, 0, 0, 1},
+      {0, 2, TALOS_RT_STATIC_ROOT_WRITE, 0, 2, 2},
+      {1, 3, TALOS_RT_STATIC_ROOT_WRITE, 0, 0, 1},
   };
   const talos_rt_static_nba_root nba[] = {
       {2, sparseNBAState, 1, nullptr, nullptr, 0}};
@@ -5661,34 +5704,69 @@ TEST(Scheduler, PeriodicWriteFootprintTracksInstalledPlanOwnership) {
   plan.nba_root_count = std::size(nba);
   plan.state_value = &value;
   plan.state_unknown = &unknown;
-  plan.state_bit_count = 4;
+  plan.state_bit_count = 7;
   talos_rt_execution_descriptor_v1 execution{};
   execution.version = TALOS_RT_VERSION;
-  execution.state_bit_count = 4;
+  execution.state_bit_count = 7;
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
             TALOS_RT_OK);
-  for (uint32_t id = 1; id <= 3; ++id)
-    ASSERT_EQ(talos_rt_v1_native_state_register_static(context, id, id - 1, 1),
-              TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 1),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 2, 1, 4),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 3, 5, 1),
+            TALOS_RT_OK);
   ASSERT_EQ(
-      talos_rt_v1_native_state_register_static(context, sparseNBAState, 3, 1),
+      talos_rt_v1_native_state_register_static(context, sparseNBAState, 6, 1),
       TALOS_RT_OK);
+  auto writes = [&](uint32_t root, uint64_t low, uint64_t width) {
+    return context->nativePeriodicGeneratedWrites.overlaps(root, low, width);
+  };
+  // A range must lie in its root, and only a WRITE row has one. Two rows of
+  // one root are disjoint and ascend.
+  auto rejects = [&](unsigned row, uint64_t low, uint64_t width) {
+    talos_rt_static_actor_root kept = roots[row];
+    roots[row].low_bit = low;
+    roots[row].bit_width = width;
+    talos_rt_status status = talos_rt_v1_scheduler_install_aot(context, &plan);
+    roots[row] = kept;
+    return status == TALOS_RT_INVALID_ARGUMENT;
+  };
+  EXPECT_TRUE(rejects(2, 2, 3));
+  EXPECT_TRUE(rejects(2, 5, UINT64_MAX));
+  EXPECT_TRUE(rejects(2, 2, 0));
+  EXPECT_TRUE(rejects(2, 0, 1));
+  EXPECT_TRUE(rejects(1, 0, 3));
+  EXPECT_TRUE(rejects(0, 0, 1));
   ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
-  // Include direct-owner writes and all NBA roots, not read-only dependencies
-  // or runtime-only writers. Sparse IDs must not require a huge dense bitmap.
-  EXPECT_EQ(context->nativePeriodicGeneratedWritableStates,
-            (std::unordered_set<uint32_t>{2, sparseNBAState}));
+  // Include the bits of direct-owner writes and all NBA roots, not read-only
+  // dependencies or runtime-only writers. Sparse IDs must not require a huge
+  // dense bitmap.
+  EXPECT_FALSE(writes(1, 0, 1));
+  EXPECT_TRUE(writes(2, 0, 1));
+  EXPECT_FALSE(writes(2, 1, 1));
+  EXPECT_TRUE(writes(2, 1, 2));
+  EXPECT_FALSE(writes(3, 0, 1));
+  EXPECT_TRUE(writes(sparseNBAState, 0, 1));
   talos_rt_release_native_schedule_plan(context);
-  EXPECT_TRUE(context->nativePeriodicGeneratedWritableStates.empty());
+  EXPECT_TRUE(context->nativePeriodicGeneratedWrites.empty());
   // The image may be reused with new ownership only after release. Its cache
   // belongs to this installation, never to the plan pointer or process-global
   // mutable state address.
   merged[0].execute = nullptr;
   merged[1].execute = generatedCheckpointCallback;
   ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
-  EXPECT_EQ(context->nativePeriodicGeneratedWritableStates,
-            (std::unordered_set<uint32_t>{3, sparseNBAState}));
+  EXPECT_FALSE(writes(2, 0, 4));
+  EXPECT_TRUE(writes(3, 0, 1));
+  EXPECT_TRUE(writes(sparseNBAState, 0, 1));
+  talos_rt_release_native_schedule_plan(context);
+  // The runtime itself runs a checkpoint's activation.
+  merged[0].execute = generatedCheckpointCallback;
+  merged[1].flags = TALOS_RT_MERGED_FRAGMENT_CHECKPOINT;
+  ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+  EXPECT_TRUE(writes(2, 0, 4));
+  EXPECT_FALSE(writes(3, 0, 1));
   talos_rt_v1_context_destroy(context);
 }
 
@@ -6625,7 +6703,7 @@ TEST(Scheduler, GateWriteTransfersOwnersOnceAMovedFunctionMeetsPlanCode) {
   OwnerRevocationFixture fixture;
   // Actor slot 0 writes root 2, which owner 1 reads and writes.
   talos_rt_static_actor_root actorRoots[1] = {
-      {0, 2, TALOS_RT_STATIC_ROOT_WRITE, 0}};
+      {0, 2, TALOS_RT_STATIC_ROOT_WRITE, 0, 0, 8}};
   fixture.plan.actor_roots = actorRoots;
   fixture.plan.actor_root_count = 1;
   ASSERT_NO_FATAL_FAILURE(fixture.install());
@@ -7167,7 +7245,7 @@ TEST(Scheduler, StaticSpecializationGuardsIntersectOnlyDirtyRoots) {
   AOTTestState state;
   constexpr talos_rt_static_actor_root dependencies[] = {
       {0, 1, TALOS_RT_STATIC_ROOT_READ, 0},
-      {1, 2, TALOS_RT_STATIC_ROOT_WRITE, 0},
+      {1, 2, TALOS_RT_STATIC_ROOT_WRITE, 0, 0, 8},
   };
   talos_rt_native_schedule_plan plan = makeAOTPlan(state);
   uint8_t stateValue[2] = {};

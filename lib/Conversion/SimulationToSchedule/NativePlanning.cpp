@@ -563,6 +563,61 @@ buildNativePeriodicAliasPlan(ModuleOp module,
   return aliases;
 }
 
+bool writesNativeRoot(schedule::ComputeEffectAttr effect) {
+  using Kind = schedule::ComputeEffectKind;
+  using Resource = schedule::ComputeResourceKind;
+  return (effect.getEffect() == Kind::Write ||
+          effect.getEffect() == Kind::Drive ||
+          effect.getEffect() == Kind::NBA) &&
+         (effect.getResource() == Resource::Storage ||
+          effect.getResource() == Resource::Net ||
+          effect.getResource() == Resource::Unknown);
+}
+
+bool writesUnknownNativeRoot(ArrayAttr effects) {
+  return llvm::any_of(effects.getAsRange<schedule::ComputeEffectAttr>(),
+                      [](schedule::ComputeEffectAttr effect) {
+                        return writesNativeRoot(effect) &&
+                               effect.getTarget() !=
+                                   schedule::ComputeTargetKind::Descriptor;
+                      });
+}
+
+talos_rt_static_actor_root
+makeActorWriteRow(uint32_t actorSlot, uint32_t state, uint32_t flags,
+                  const NativeStateLayout &layout,
+                  schedule::ComputeEffectAttr effect) {
+  const auto *root = layout.findBound(state);
+  assert(root && "an actor-root row names a root of the layout");
+  assert((flags & TALOS_RT_STATIC_ROOT_WRITE) && "only a write has a range");
+  if (effect && !effect.getDynamic() && effect.getWidth() &&
+      effect.getLow() <= root->width &&
+      effect.getWidth() <= root->width - effect.getLow())
+    return {actorSlot, state, flags, 0, effect.getLow(), effect.getWidth()};
+  return {actorSlot, state, flags, 0, 0, root->width};
+}
+
+void joinActorRootRows(SmallVectorImpl<talos_rt_static_actor_root> &rows) {
+  auto key = [](const talos_rt_static_actor_root &row) {
+    return std::tuple{row.actor_slot, row.static_state, row.flags};
+  };
+  llvm::sort(rows, [&](const auto &lhs, const auto &rhs) {
+    return std::tuple_cat(key(lhs), std::tuple{lhs.low_bit, lhs.bit_width}) <
+           std::tuple_cat(key(rhs), std::tuple{rhs.low_bit, rhs.bit_width});
+  });
+  size_t count = 0;
+  for (const talos_rt_static_actor_root &row : rows) {
+    talos_rt_static_actor_root *last = count ? &rows[count - 1] : nullptr;
+    if (last && key(*last) == key(row) &&
+        row.low_bit <= last->low_bit + last->bit_width)
+      last->bit_width = std::max(last->bit_width,
+                                 row.low_bit + row.bit_width - last->low_bit);
+    else
+      rows[count++] = row;
+  }
+  rows.truncate(count);
+}
+
 FailureOr<SmallVector<talos_rt_static_actor_root>>
 buildNativeStaticActorRootPlan(
     ModuleOp module, const NativeStateLayout &stateLayout,
@@ -581,6 +636,22 @@ buildNativeStaticActorRootPlan(
   if (!design || (!specialization && !vpi.requiresPublicationGuards()))
     return plan;
   SymbolTable symbols(design);
+  // The bits of each storage that an actor writes, from its summary. An actor
+  // with a write of unknown target may write every bit (a null effect).
+  DenseMap<std::pair<Operation *, uint64_t>,
+           SmallVector<schedule::ComputeEffectAttr, 1>>
+      storageWrites;
+  if (specialization)
+    for (const auto &[operation, slot] : actorSlots) {
+      auto function = dyn_cast<sim::SimFuncOp>(operation);
+      ArrayAttr effects = function ? function.getEffectSummaryAttr() : nullptr;
+      if (!effects || writesUnknownNativeRoot(effects))
+        continue;
+      for (auto effect : effects.getAsRange<schedule::ComputeEffectAttr>())
+        if (writesNativeRoot(effect) &&
+            effect.getResource() == schedule::ComputeResourceKind::Storage)
+          storageWrites[{operation, effect.getDescriptor()}].push_back(effect);
+    }
   for (Attribute attribute : specialization
                                  ? specialization.getActorRoots().getValue()
                                  : ArrayRef<Attribute>{}) {
@@ -614,8 +685,21 @@ buildNativeStaticActorRootPlan(
              failure();
     uint32_t flags = (dependency.getRead() ? TALOS_RT_STATIC_ROOT_READ : 0) |
                      (dependency.getWrite() ? TALOS_RT_STATIC_ROOT_WRITE : 0);
-    if (flags != 0)
-      plan.push_back({actor->second, decoded.id, flags, 0});
+    if (flags == 0)
+      continue;
+    if (!dependency.getWrite()) {
+      plan.push_back({actor->second, decoded.id, flags, 0, 0, 0});
+      continue;
+    }
+    auto written = storageWrites.find(
+        {function.getOperation(), dependency.getDescriptor()});
+    if (written == storageWrites.end())
+      plan.push_back(
+          makeActorWriteRow(actor->second, decoded.id, flags, stateLayout));
+    else
+      for (schedule::ComputeEffectAttr effect : written->second)
+        plan.push_back(makeActorWriteRow(actor->second, decoded.id, flags,
+                                         stateLayout, effect));
   }
   if (vpi.requiresPublicationGuards()) {
     // IEEE 1800-2023 38.34, 10.6.2: mutation routing depends on the whole
@@ -731,6 +815,7 @@ buildNativeStaticActorRootPlan(
       auto summary = function ? function.getEffectSummaryAttr() : ArrayAttr{};
       bool complete = summary && !opaque.contains(operation);
       bool writesComplete = summary && !writeOpaque.contains(operation);
+      bool unknownWrite = summary && writesUnknownNativeRoot(summary);
       if (summary)
         for (auto effect : summary.getAsRange<schedule::ComputeEffectAttr>()) {
           const bool reads =
@@ -772,8 +857,12 @@ buildNativeStaticActorRootPlan(
               effect.getEffect() == schedule::ComputeEffectKind::Drive ||
               effect.getEffect() == schedule::ComputeEffectKind::NBA)
             flags |= TALOS_RT_STATIC_ROOT_WRITE;
-          if (flags)
-            plan.push_back({slot, decoded.id, flags, 0});
+          if (flags & TALOS_RT_STATIC_ROOT_WRITE)
+            plan.push_back(makeActorWriteRow(
+                slot, decoded.id, flags, stateLayout,
+                unknownWrite ? schedule::ComputeEffectAttr{} : effect));
+          else if (flags)
+            plan.push_back({slot, decoded.id, flags, 0, 0, 0});
         }
       if (writesComplete) {
         SmallVector<Operation *> pending{operation};
@@ -783,7 +872,8 @@ buildNativeStaticActorRootPlan(
           if (auto roots = driverRoots.find(current);
               roots != driverRoots.end())
             for (uint32_t root : roots->second)
-              plan.push_back({slot, root, TALOS_RT_STATIC_ROOT_WRITE, 0});
+              plan.push_back(makeActorWriteRow(
+                  slot, root, TALOS_RT_STATIC_ROOT_WRITE, stateLayout));
           if (auto next = callees.find(current); next != callees.end())
             for (Operation *callee : next->second)
               if (visited.insert(callee).second)
@@ -797,21 +887,11 @@ buildNativeStaticActorRootPlan(
               ? TALOS_RT_STATIC_ROOT_COMPLETE
               : TALOS_RT_STATIC_ROOT_UNSCOPED |
                     (writesComplete ? TALOS_RT_STATIC_ROOT_WRITES_COMPLETE : 0);
-      plan.push_back({slot, 0, scope, 0});
+      plan.push_back({slot, 0, scope, 0, 0, 0});
     }
     llvm::sort(unscopedActors);
   }
-  llvm::sort(plan, [](const auto &lhs, const auto &rhs) {
-    return std::tuple{lhs.actor_slot, lhs.static_state, lhs.flags} <
-           std::tuple{rhs.actor_slot, rhs.static_state, rhs.flags};
-  });
-  plan.erase(std::unique(plan.begin(), plan.end(),
-                         [](const auto &lhs, const auto &rhs) {
-                           return lhs.actor_slot == rhs.actor_slot &&
-                                  lhs.static_state == rhs.static_state &&
-                                  lhs.flags == rhs.flags;
-                         }),
-             plan.end());
+  joinActorRootRows(plan);
   return plan;
 }
 
@@ -857,6 +937,7 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
     plan.entries.clear();
     plan.fragments.clear();
     plan.runtimeTransitionStates.clear();
+    plan.runtimeWatches.clear();
     plan.exact = false;
   };
   auto resumeClosure = [&](uint32_t suspension) {
@@ -1010,6 +1091,8 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
               break;
             }
             plan.runtimeTransitionStates.insert(decoded.id);
+            plan.runtimeWatches[decoded.id].push_back(
+                {found->second.low, width, false});
           }
           if (!valid)
             break;
@@ -1056,6 +1139,12 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
         // Keep the watched root on the transition bridge so static and
         // periodic writers publish at the original point in the slot.
         plan.runtimeTransitionStates.insert(decoded.id);
+        using Trigger = schedule::ComputeTriggerKind;
+        bool edge = effect.getTrigger() == Trigger::Posedge ||
+                    effect.getTrigger() == Trigger::Negedge ||
+                    effect.getTrigger() == Trigger::Both;
+        plan.runtimeWatches[decoded.id].push_back(
+            {effect.getLow(), edge ? 1 : effect.getWidth(), edge});
       }
       // A source-ordered Active handoff keeps its canonical frame and rank.
       // The Watch ranges cover every operand of a fixed change wait. The

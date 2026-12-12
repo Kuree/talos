@@ -54,6 +54,13 @@ struct NativeStaticFanoutPlan {
   llvm::DenseMap<std::pair<uint32_t, uint32_t>, llvm::SmallVector<uint32_t>>
       fragments;
   llvm::DenseSet<uint32_t> runtimeTransitionStates;
+  // Publication needs the whole root. Calendar selection also needs the
+  // state-local ranges of subscriptions with no static fanout row.
+  struct Watch {
+    uint64_t low, width;
+    bool edge;
+  };
+  llvm::DenseMap<uint32_t, llvm::SmallVector<Watch, 1>> runtimeWatches;
   // Members of runtimeTransitionStates whose only runtime observers are
   // static fanout entries left without a generated owner.
   llvm::DenseSet<uint32_t> runtimeRoutedTransitionStates;
@@ -495,6 +502,21 @@ analysis::ClockInferenceResult buildNativeClockInferencePlan(
 mlir::LogicalResult
 specializeNativeAOTCaptures(mlir::ModuleOp module,
                             const analysis::NativeAOTAnalysis &eligibility);
+/// Whether `effect` may change a storage or net root. An effect with no
+/// descriptor target may change any of them.
+bool writesNativeRoot(schedule::ComputeEffectAttr effect);
+/// Whether one of `effects` may change a root that it does not name.
+bool writesUnknownNativeRoot(mlir::ArrayAttr effects);
+/// A WRITE row for the bits of root `state` that `effect` may change: the
+/// whole root if their selection is not known. A null effect stands for a
+/// write without a known range.
+talos_rt_static_actor_root
+makeActorWriteRow(uint32_t actorSlot, uint32_t state, uint32_t flags,
+                  const NativeStateLayout &layout,
+                  schedule::ComputeEffectAttr effect = {});
+/// Sort `rows` as the runtime expects them, and join rows of one actor, root
+/// and flags whose ranges overlap or touch.
+void joinActorRootRows(llvm::SmallVectorImpl<talos_rt_static_actor_root> &rows);
 mlir::FailureOr<llvm::SmallVector<talos_rt_static_actor_root>>
 buildNativeStaticActorRootPlan(
     mlir::ModuleOp module, const NativeStateLayout &stateLayout,
@@ -530,6 +552,7 @@ mlir::FailureOr<ResolvedNativeEvalPlan> resolveNativeEvalPlan(
     const NativeStateLayout &stateLayout,
     const NativeStaticNBAPlan &staticNBAPlan,
     const NativeStaticFanoutPlan &staticFanoutPlan,
+    mlir::SmallVectorImpl<talos_rt_static_actor_root> &actorRoots,
     mlir::ArrayRef<NativeDirectFragment> directFragments,
     const NativeEvalOwnershipPlan &evalOwnership,
     schedule::ComputeGraphAttr computeGraph,

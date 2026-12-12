@@ -194,24 +194,29 @@ bool canUseStaticAOTFanout(const talos_rt_context *context) {
                          nativeFanoutEnvironmentClean(context));
 }
 
+// Whether generated code may write a bit that `subscription` waits on.
+template <typename Subscription>
+static bool readsGeneratedWrite(const GeneratedWriteRanges &generatedWrites,
+                                const Subscription &subscription) {
+  uint32_t staticID = 0;
+  int64_t offset = 0;
+  return decodeNativeStatic(subscription.stableID, staticID, offset) &&
+         offset >= 0 &&
+         generatedWrites.overlaps(staticID, static_cast<uint64_t>(offset),
+                                  std::max<uint64_t>(subscription.bitWidth, 1));
+}
+
 bool nativeClockOccurrencePrimaryReadsGeneratedState(
     const talos_rt_context *context,
-    const std::unordered_set<uint32_t> &generatedWritableStates) {
-  if (!context || !context->clockOccurrences || generatedWritableStates.empty())
+    const GeneratedWriteRanges &generatedWrites) {
+  if (!context || !context->clockOccurrences || generatedWrites.empty())
     return false;
   for (const auto &[logicalToken, subscriptions] :
        context->clockOccurrences->subscriptions) {
     (void)logicalToken;
-    for (const auto &subscription : subscriptions) {
-      uint32_t staticID = 0;
-      int64_t offset = 0;
-      if (subscription &&
-          decodeNativeStatic(subscription->stableID, staticID, offset) &&
-          offset >= 0 &&
-          generatedWritableStates.find(staticID) !=
-              generatedWritableStates.end())
+    for (const auto &subscription : subscriptions)
+      if (subscription && readsGeneratedWrite(generatedWrites, *subscription))
         return true;
-    }
   }
   return false;
 }
@@ -2417,14 +2422,10 @@ static talos_rt_status preparePeriodicClock(
     // after its last edge and pays only this cold-prefix cost.
     // LRM 4.5, 9.4.2, 10.4.2: a generated activation can also drive a
     // clock copy through an NBA rather than a forwarding alias. Drain live
-    // runtime waits on generated writable roots before claiming the calendar;
+    // runtime waits on generated writable bits before claiming the calendar;
     // otherwise removing that writer's checkpoint would strand its consumer.
-    const auto &generatedWritableStates =
-        context->nativePeriodicGeneratedWritableStates;
-    auto generatedWritesState = [&](uint32_t staticState) {
-      return generatedWritableStates.find(staticState) !=
-             generatedWritableStates.end();
-    };
+    const GeneratedWriteRanges &generatedWrites =
+        context->nativePeriodicGeneratedWrites;
     // Index immutable clock copies by root and bit so subscriptions to
     // runtime-only roots do not need to scan the complete alias inventory.
     std::vector<std::pair<uint32_t, uint64_t>> aliasBits;
@@ -2442,14 +2443,15 @@ static talos_rt_status preparePeriodicClock(
           if (!decodeNativeStatic(subscription.stableID, staticID, offset) ||
               offset < 0)
             return false;
-          if (generatedWritesState(staticID))
+          uint64_t width = std::max<uint64_t>(subscription.bitWidth, 1);
+          if (generatedWrites.overlaps(staticID, static_cast<uint64_t>(offset),
+                                       width))
             return true;
           const NativeStaticState *state =
               findNativeStaticState(context, staticID);
           if (!state)
             return false;
           uint64_t begin = state->bitOffset + static_cast<uint64_t>(offset);
-          uint64_t width = std::max<uint64_t>(subscription.bitWidth, 1);
           uint64_t end =
               width > UINT64_MAX - begin ? UINT64_MAX : begin + width;
           for (uint32_t index = 0; index != clockCount; ++index)
@@ -2895,8 +2897,8 @@ static talos_rt_status preparePeriodicClock(
     // observer captures are deliberately absent from this primary-only index:
     // reading generated state cannot create a wakeup or invalidate the eval
     // closure by itself.
-    if (nativeClockOccurrencePrimaryReadsGeneratedState(
-            context, generatedWritableStates)) {
+    if (nativeClockOccurrencePrimaryReadsGeneratedState(context,
+                                                        generatedWrites)) {
       if (context->signalDiagnosticsEnabled)
         std::fprintf(stderr,
                      "talos-periodic-reject=clock-occurrence-primary\n");
@@ -2927,13 +2929,6 @@ static talos_rt_status preparePeriodicClock(
         std::fprintf(stderr, "talos-periodic-reject=transferred-owner\n");
       return TALOS_RT_TIER_UNAVAILABLE;
     }
-    auto subscriptionReadsGeneratedState =
-        [&](const SignalSubscription &subscription) {
-          uint32_t staticID = 0;
-          int64_t offset = 0;
-          return decodeNativeStatic(subscription.stableID, staticID, offset) &&
-                 offset >= 0 && generatedWritesState(staticID);
-        };
     // Only an indexed subscription can wake its waiter, and each one has a
     // slot-zero entry in the subscription buckets. Walk that index rather
     // than every actor, so the check costs the live runtime waiters, not the
@@ -2944,7 +2939,7 @@ static talos_rt_status preparePeriodicClock(
         for (const auto &entry : bucket) {
           const SignalSubscription *subscription = entry.subscription;
           if (!subscription || entry.slotIndex != 0 ||
-              !subscriptionReadsGeneratedState(*subscription))
+              !readsGeneratedWrite(generatedWrites, *subscription))
             continue;
           const ScheduledProcess *scheduled =
               findScheduledProcess(context, subscription->waiterToken);
@@ -2967,7 +2962,7 @@ static talos_rt_status preparePeriodicClock(
         continue;
       for (const auto &subscription : task.signalSubscriptions)
         if (!sharedCalendar && subscription &&
-            subscriptionReadsGeneratedState(*subscription)) {
+            readsGeneratedWrite(generatedWrites, *subscription)) {
           if (context->signalDiagnosticsEnabled)
             std::fprintf(stderr, "talos-periodic-reject=task-subscription\n");
           return TALOS_RT_TIER_UNAVAILABLE;
@@ -2979,7 +2974,9 @@ static talos_rt_status preparePeriodicClock(
     // reached while run_until owns the calendar and must not pessimize it.
     for (uint64_t index : context->nativeScheduleRuntimeFanoutIndices) {
       const auto &entry = context->nativeScheduleFanoutEntries[index];
-      if (sharedCalendar || !generatedWritesState(entry.static_state) ||
+      if (sharedCalendar ||
+          !generatedWrites.overlaps(entry.static_state, entry.low_bit,
+                                    entry.bit_width) ||
           entry.actor_slot >= context->nativeScheduleActors.size())
         continue;
       talos_rt_process_instance_v1 *actor =
@@ -4532,7 +4529,7 @@ void talos_rt_release_native_schedule_plan(talos_rt_context *context) noexcept {
   context->nativeScheduleActorRootCount = 0;
   context->nativeScheduleActorRootRanges.clear();
   context->nativeScopedWrite.reset();
-  context->nativePeriodicGeneratedWritableStates.clear();
+  context->nativePeriodicGeneratedWrites.clear();
   context->nativeScheduleNBASiteIndex.clear();
   context->nativeScheduleNBARootIndex.clear();
   context->nativeScheduleActors.clear();
