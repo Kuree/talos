@@ -798,7 +798,7 @@ FastOp decodeFastOp(const Image &image, const Function &function,
       use(destination, op.destination, kFastDestinationFourState);
       use(source0, op.source0, kFastSource0FourState);
       use(source1, op.source1, kFastSource1FourState);
-      op.reserved = static_cast<uint16_t>(source1.width);
+      op.extra = static_cast<uint16_t>(source1.width);
     }
     break;
   case TALOS_RT_DB_REDUCE:
@@ -845,10 +845,10 @@ FastOp decodeFastOp(const Image &image, const Function &function,
         op.source2 = static_cast<uint32_t>(planeBytes);
         op.immediate = instruction.immediate;
         op.immediate2 = input.width;
-        op.reserved = 0;
+        op.extra = 0;
         if (source1.valid) {
           use(source1, op.source1, kFastSource1FourState);
-          op.reserved = source1.width;
+          op.extra = source1.width;
         }
       }
     }
@@ -966,7 +966,7 @@ FastOp decodeFastOp(const Image &image, const Function &function,
       op.immediate2 = instruction.auxiliary;
       if (source1.valid) {
         use(source1, op.source1, kFastSource1FourState);
-        op.reserved = source1.width;
+        op.extra = source1.width;
       }
     }
     break;
@@ -1082,9 +1082,9 @@ FastOp decodeFastOp(const Image &image, const Function &function,
     op.source0 = static_cast<uint32_t>(framePlane);
     op.source1 = static_cast<uint32_t>(displacement);
     op.source2 = static_cast<uint32_t>(registerPlane);
-    op.reserved = load && transfer != layout.size
-                      ? static_cast<uint16_t>(layout.size)
-                      : 0;
+    op.extra = load && transfer != layout.size
+                   ? static_cast<uint16_t>(layout.size)
+                   : 0;
     op.immediate = instruction.immediate;
     op.immediate2 = transfer;
     break;
@@ -1372,7 +1372,7 @@ inline bool executeFastOp(const FastOp *&next, const FastOp *plan, uint8_t *data
   case kFastAshr: {
     uint64_t value, unknown, amount, amountUnknown;
     fastRead(data, op.source0, source0FourState, op.width, value, unknown);
-    fastRead(data, op.source1, source1FourState, op.reserved, amount,
+    fastRead(data, op.source1, source1FourState, op.extra, amount,
              amountUnknown);
     if (amountUnknown != 0) {
       fastWrite(data, op, 0, UINT64_MAX);
@@ -1458,11 +1458,11 @@ inline bool executeFastOp(const FastOp *&next, const FastOp *plan, uint8_t *data
     // Extract directly from the register's limb planes. A dynamic packed
     // element read should not construct and copy two whole aggregate vectors.
     uint64_t low = op.immediate;
-    if (op.reserved) {
+    if (op.extra) {
       uint64_t indexUnknown;
-      fastRead(data, op.source1, source1FourState, op.reserved, low,
+      fastRead(data, op.source1, source1FourState, op.extra, low,
                indexUnknown);
-      if (indexUnknown || (low >> (op.reserved - 1)))
+      if (indexUnknown || (low >> (op.extra - 1)))
         return false;
     }
     if (low >= op.immediate2 || op.width > op.immediate2 - low)
@@ -1761,10 +1761,10 @@ inline bool executeFastOp(const FastOp *&next, const FastOp *plan, uint8_t *data
     if (handle.start < 0 || handle.start >= handle.end)
       return false;
     uint64_t offset = op.immediate;
-    if (op.reserved) {
+    if (op.extra) {
       uint64_t unknown;
-      fastRead(data, op.source1, source1FourState, op.reserved, offset, unknown);
-      if (unknown || (offset >> (op.reserved - 1)))
+      fastRead(data, op.source1, source1FourState, op.extra, offset, unknown);
+      if (unknown || (offset >> (op.extra - 1)))
         return false;
     }
     uint64_t available = static_cast<uint64_t>(handle.end - handle.start);
@@ -1867,8 +1867,8 @@ inline bool executeFastOp(const FastOp *&next, const FastOp *plan, uint8_t *data
       if (op.source2 != 0)
         fastCopyBytes(slot + op.source1, value + op.source2, op.source0);
     } else {
-      if (op.reserved != 0)
-        std::memset(value, 0, op.reserved);
+      if (op.extra != 0)
+        std::memset(value, 0, op.extra);
       fastCopyBytes(value, slot, op.source0);
       if (op.source2 != 0)
         fastCopyBytes(value + op.source2, slot + op.source1, op.source0);
@@ -7583,6 +7583,41 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
         readyCohortBuild.emplace();
         readyCohortBuild->ready.reserve(context->designPollCandidates.size());
       }
+      // Keep the runnable candidate that goes first: an urgent one by insertion,
+      // otherwise the lowest region, rank and insertion. The first one scanned
+      // wins a tie between triggered priority signals.
+      auto selectCandidate =
+          [&](auto iterator, bool signalTriggered)
+              __attribute__((always_inline)) {
+        if (iterator->urgent) {
+          if (!foundUrgent ||
+              iterator->insertionSequence < foundUrgentSequence) {
+            found = iterator;
+            foundUrgent = true;
+            foundUrgentSequence = iterator->insertionSequence;
+            selectedRegion = 0;
+            selectedRank = 0;
+            selectedInsertionSequence = 0;
+          }
+          return;
+        }
+        if (foundUrgent)
+          return;
+        uint32_t orderingRegion =
+            designTaskOrderingRegion(*iterator, signalTriggered);
+        auto key = iterator->prioritySignal && signalTriggered
+                       ? std::tuple{orderingRegion, uint32_t{0}, uint64_t{0}}
+                       : std::tuple{orderingRegion,
+                                    talos_rt_scheduler_rank(*iterator),
+                                    iterator->insertionSequence};
+        if (key < std::tuple{selectedRegion, selectedRank,
+                             selectedInsertionSequence}) {
+          found = iterator;
+          selectedRegion = std::get<0>(key);
+          selectedRank = std::get<1>(key);
+          selectedInsertionSequence = std::get<2>(key);
+        }
+      };
       bool directExactScan = !selectedFromReadyCohort && !collectReadyCohort;
       auto scanExactDesignCandidates =
           [&](const auto &candidates)
@@ -7605,36 +7640,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
             return readinessStatus;
           if (!readiness.runnable)
             continue;
-          bool signalTriggered = readiness.signalTriggered;
-          uint32_t orderingRegion =
-              designTaskOrderingRegion(*iterator, signalTriggered);
-          auto key = iterator->prioritySignal && signalTriggered
-                         ? std::tuple{orderingRegion, uint32_t{0}, uint64_t{0}}
-                         : std::tuple{orderingRegion,
-                                      talos_rt_scheduler_rank(*iterator),
-                                      iterator->insertionSequence};
-          auto selectedKey = std::tuple{selectedRegion, selectedRank,
-                                        selectedInsertionSequence};
-          if (iterator->urgent) {
-            if (!foundUrgent ||
-                iterator->insertionSequence < foundUrgentSequence) {
-              found = iterator;
-              foundUrgent = true;
-              foundUrgentSequence = iterator->insertionSequence;
-              selectedRegion = 0;
-              selectedRank = 0;
-              selectedInsertionSequence = 0;
-            }
-            continue;
-          }
-          if (foundUrgent)
-            continue;
-          if (key < selectedKey) {
-            found = iterator;
-            selectedRegion = std::get<0>(key);
-            selectedRank = std::get<1>(key);
-            selectedInsertionSequence = std::get<2>(key);
-          }
+          selectCandidate(iterator, readiness.signalTriggered);
         }
         return TALOS_RT_OK;
       };
@@ -7702,7 +7708,6 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
               readyCohortBuild->slow.push_back(candidateID);
             continue;
           }
-          bool signalTriggered = readiness.signalTriggered;
           if constexpr (collect) {
             DesignReadyCohortEntry cached;
             if (classifyDirectDesignReadyCohortMember(
@@ -7711,35 +7716,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
             else
               readyCohortBuild->slow.push_back(candidateID);
           }
-          uint32_t orderingRegion =
-              designTaskOrderingRegion(*iterator, signalTriggered);
-          auto key = iterator->prioritySignal && signalTriggered
-                         ? std::tuple{orderingRegion, uint32_t{0}, uint64_t{0}}
-                         : std::tuple{orderingRegion,
-                                      talos_rt_scheduler_rank(*iterator),
-                                      iterator->insertionSequence};
-          auto selectedKey = std::tuple{selectedRegion, selectedRank,
-                                        selectedInsertionSequence};
-          if (iterator->urgent) {
-            if (!foundUrgent ||
-                iterator->insertionSequence < foundUrgentSequence) {
-              found = iterator;
-              foundUrgent = true;
-              foundUrgentSequence = iterator->insertionSequence;
-              selectedRegion = 0;
-              selectedRank = 0;
-              selectedInsertionSequence = 0;
-            }
-            continue;
-          }
-          if (foundUrgent)
-            continue;
-          if (key < selectedKey) {
-            found = iterator;
-            selectedRegion = std::get<0>(key);
-            selectedRank = std::get<1>(key);
-            selectedInsertionSequence = std::get<2>(key);
-          }
+          selectCandidate(iterator, readiness.signalTriggered);
         }
         return TALOS_RT_OK;
       };

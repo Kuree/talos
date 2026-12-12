@@ -197,10 +197,11 @@ struct Instruction {
 };
 
 /// One instruction decoded for the interpreter's fast path: its scalar
-/// operands (two- or four-state registers of at most 64 bits) resolved to frame
-/// byte offsets once, so executing it decodes neither the instruction nor its
-/// layouts. A four-state register keeps its unknown plane eight bytes after
-/// its value. Kind 0 runs the general implementation instead.
+/// operands (two- or four-state registers) resolved to frame byte offsets once,
+/// so executing it decodes neither the instruction nor its layouts. Operands
+/// have at most 64 bits, except in the two-limb kinds (65 to 128 bits). A
+/// four-state register keeps its unknown plane right after its value: 8 bytes
+/// on for one limb, 16 for two. Kind 0 runs the general implementation instead.
 struct FastOp {
   uint8_t kind = 0;
   /// Bit 0..3: destination, source0, source1, source2 are four-state.
@@ -208,7 +209,9 @@ struct FastOp {
   uint8_t width = 0;       // destination (or transferred register) width
   uint8_t sourceWidth = 0; // first source width
   uint16_t flags = 0;      // the instruction's flags
-  uint16_t reserved = 0;
+  /// The width of a dynamic shift amount, bit index or handle offset (source1),
+  /// or the bytes a partial frame load clears first. Zero when there is none.
+  uint16_t extra = 0;
   uint32_t destination = 0, source0 = 0, source1 = 0, source2 = 0;
   uint64_t immediate = 0, immediate2 = 0;
   /// The last static state an operand resolved to. Static registrations are
