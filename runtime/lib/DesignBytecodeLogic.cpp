@@ -445,17 +445,23 @@ std::pair<Logic, Logic> divide(const Logic &dividend, const Logic &divisor,
                  LimbVector(dividend.value.size()),
                  LimbVector(dividend.value.size())};
   Logic remainder = quotient;
-  for (uint64_t index = dividend.width; index != 0; --index) {
-    uint64_t carry = bit(numerator.value, index - 1);
-    for (uint64_t &limb : remainder.value) {
-      uint64_t next = limb >> 63;
-      limb = (limb << 1) | carry;
-      carry = next;
-    }
-    mask(remainder);
-    if (compareUnsigned(remainder.value, denominator.value) >= 0) {
-      remainder = add(remainder, denominator, true);
-      setBit(quotient.value, index - 1, true);
+  if (numerator.value.size() == 1 && denominator.value[0] != 0) {
+    // Unsigned magnitudes also cover the most negative signed value.
+    quotient.value[0] = numerator.value[0] / denominator.value[0];
+    remainder.value[0] = numerator.value[0] % denominator.value[0];
+  } else {
+    for (uint64_t index = dividend.width; index != 0; --index) {
+      uint64_t carry = bit(numerator.value, index - 1);
+      for (uint64_t &limb : remainder.value) {
+        uint64_t next = limb >> 63;
+        limb = (limb << 1) | carry;
+        carry = next;
+      }
+      mask(remainder);
+      if (compareUnsigned(remainder.value, denominator.value) >= 0) {
+        remainder = add(remainder, denominator, true);
+        setBit(quotient.value, index - 1, true);
+      }
     }
   }
   if (dividendNegative != divisorNegative)
