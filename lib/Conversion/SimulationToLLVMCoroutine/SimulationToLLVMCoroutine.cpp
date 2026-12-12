@@ -5235,7 +5235,7 @@ public:
       // each constant edge to its successor before canonicalization drops
       // the bypassed blocks.
       functions.addPass(createTalosThreadConstantBranchesPass());
-      functions.addPass(createCanonicalizerPass());
+      functions.addPass(createTalosCanonicalizePass());
       functions.addPass(createCSEPass());
       functions.addPass(createWeightNativeClockedGuardsPass());
     }

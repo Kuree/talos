@@ -6,6 +6,7 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "talos/Analysis/NativeWordAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Transforms/GreedyRewrite.h"
 #include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/SetVector.h"
 #include <functional>
@@ -542,6 +543,6 @@ bool predicateNativeWordLoop(analysis::BoundedLoop loop) {
   GreedyRewriteConfig config;
   config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Normal);
   return succeeded(
-      applyPatternsGreedily(function, std::move(simplifyCFG), config));
+      applyReachablePatternsGreedily(function, std::move(simplifyCFG), config));
 }
 } // namespace talos

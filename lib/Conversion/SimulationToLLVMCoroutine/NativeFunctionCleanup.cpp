@@ -12,6 +12,7 @@
 
 #include "talos/Conversion/Passes.h"
 #include "talos/Dialect/Native/NativeDialect.h"
+#include "talos/Transforms/GreedyRewrite.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Dominance.h"
@@ -65,8 +66,8 @@ public:
     config.setUseTopDownTraversal(true).setRegionSimplificationLevel(
         GreedySimplifyRegionLevel::Normal);
     bool changed = false;
-    (void)applyPatternsGreedily(function.getOperation(), *patterns, config,
-                                &changed);
+    (void)applyReachablePatternsGreedily(function.getOperation(), *patterns,
+                                         config, &changed);
     // Canonicalization may have erased blocks; build dominance afresh.
     DominanceInfo dominance(function);
     IRRewriter rewriter(&getContext());

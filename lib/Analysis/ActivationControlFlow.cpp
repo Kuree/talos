@@ -19,6 +19,7 @@
 #include "talos/Analysis/GraphAlgorithms.h"
 #include "talos/Analysis/OrderedDenseAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Transforms/GreedyRewrite.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/SetVector.h"
@@ -119,7 +120,7 @@ LogicalResult canonicalizeActivationControlFlow(Operation *operation) {
   // and lose the per-lane publication proofs. Keep edge-specific blocks.
   GreedyRewriteConfig config;
   config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Normal);
-  return applyPatternsGreedily(operation, std::move(patterns), config);
+  return applyReachablePatternsGreedily(operation, std::move(patterns), config);
 }
 
 ControlActivationAnalysis::ControlActivationAnalysis(sim::SimDesignOp design) {

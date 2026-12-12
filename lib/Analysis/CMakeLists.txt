@@ -65,6 +65,7 @@ add_mlir_library(TalosSimulationAnalysis
   TalosSimulationIR
   TalosScheduleIR
   TalosNativeIR
+  TalosTransforms
   MLIRAnalysis
   MLIRArithDialect
   MLIRControlFlowDialect

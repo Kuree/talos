@@ -9,6 +9,7 @@
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
+#include "talos/Transforms/GreedyRewrite.h"
 
 #include "mlir/Analysis/CFGLoopInfo.h"
 #include "mlir/Analysis/DataFlow/ConstantPropagationAnalysis.h"
@@ -439,7 +440,7 @@ LogicalResult simplifyCandidate(sim::SimFuncOp function,
   // roots from scheduling and undoing the purpose of exposing static indices.
   GreedyRewriteConfig config;
   config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Normal);
-  if (failed(applyPatternsGreedily(function, patterns, config)))
+  if (failed(applyReachablePatternsGreedily(function, patterns, config)))
     return failure();
   OpBuilder builder(function.getContext());
   SmallVector<DestructurableAllocationOpInterface> aggregates;
@@ -452,7 +453,7 @@ LogicalResult simplifyCandidate(sim::SimFuncOp function,
       [&](PromotableAllocationOpInterface op) { slots.push_back(op); });
   DominanceInfo dominance(function);
   (void)tryToPromoteMemorySlots(slots, builder, layout, dominance);
-  if (failed(applyPatternsGreedily(function, patterns, config)))
+  if (failed(applyReachablePatternsGreedily(function, patterns, config)))
     return failure();
   IRRewriter rewriter(function.getContext());
   dominance.invalidate();

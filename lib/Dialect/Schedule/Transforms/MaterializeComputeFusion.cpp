@@ -31,6 +31,8 @@
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Transforms/GreedyRewrite.h"
+#include "talos/Transforms/Passes.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -314,13 +316,13 @@ public:
   void runOnOperation() override;
   static OpPassManager buildKernelSimplification() {
     OpPassManager pipeline(sim::SimFuncOp::getOperationName());
-    GreedyRewriteConfig config;
     // Keep storage identities until native scheduling has consumed them.
-    // Identical-block merging can join different reference/net handles and
-    // turn their stores into unknown writes, revoking model-wide proofs.
-    // LLVM can merge the concrete native blocks after scheduling is frozen.
-    config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Normal);
-    pipeline.addPass(createCanonicalizerPass(config));
+    // Identical-block merging, which this pass leaves out, can join different
+    // reference/net handles and turn their stores into unknown writes,
+    // revoking model-wide proofs. LLVM can merge the concrete native blocks
+    // after scheduling is frozen.
+    pipeline.addPass(createTalosCanonicalizePass(
+        TalosCanonicalizePassOptions{/*topDown=*/false}));
     pipeline.addPass(createCSEPass());
     // Disposable activation slices may already contain joined handles.
     // Restore each executed access's concrete root without moving the access
@@ -1100,7 +1102,8 @@ static std::optional<HandoffEvalBodies> materializeHandoffEvalBodies(
     RewritePatternSet patterns(context);
     cf::BranchOp::getCanonicalizationPatterns(patterns, context);
     cf::CondBranchOp::getCanonicalizationPatterns(patterns, context);
-    (void)applyPatternsGreedily(shell.body.getOperation(), std::move(patterns));
+    (void)applyReachablePatternsGreedily(shell.body.getOperation(),
+                                         std::move(patterns));
   }
   for (sim::SimSuspendDelayOp handoff : handoffs)
     schedule::set<schedule::Field::EvalHandoffBody>(
@@ -2349,18 +2352,18 @@ public:
     SpecializeReferenceJoinsPassOptions joins;
     joins.nativeBodiesOnly = true;
     pipeline.addPass(createSpecializeReferenceJoinsPass(joins));
-    // Preserve separate static reference identities. Aggressive block merging
-    // can introduce reference phis that later NBA lowering cannot resolve.
-    GreedyRewriteConfig config;
-    config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Normal);
-    pipeline.addPass(createCanonicalizerPass(config));
+    // Preserve separate static reference identities. Merging identical blocks,
+    // which this pass leaves out, can introduce reference phis that later NBA
+    // lowering cannot resolve.
+    TalosCanonicalizePassOptions bottomUp{/*topDown=*/false};
+    pipeline.addPass(createTalosCanonicalizePass(bottomUp));
     // Promote whole values before splitting slots. Packed words and aggregate
     // copies can already be SSA; decomposing them first creates field phis and
     // reconstructs values that were available as one reaching definition.
     pipeline.addPass(createMem2Reg());
     pipeline.addPass(std::make_unique<DestructureEvalFieldsPass>());
     pipeline.addPass(createMem2Reg());
-    pipeline.addPass(createCanonicalizerPass(config));
+    pipeline.addPass(createTalosCanonicalizePass(bottomUp));
     pipeline.addPass(createCSEPass());
     return pipeline;
   }

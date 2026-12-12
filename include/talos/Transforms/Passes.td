@@ -5,6 +5,20 @@
 
 include "mlir/Pass/PassBase.td"
 
+def TalosCanonicalizePass : Pass<"talos-canonicalize"> {
+  let summary = "Canonicalize reachable operations";
+  let description = [{
+    MLIR's canonicalizer, except that it skips the operations of unreachable
+    blocks, whose values can depend on themselves (see GreedyRewrite.h).
+    Identical blocks do not merge: that would turn references to different
+    storage into block arguments.
+  }];
+  let options = [
+    Option<"topDown", "top-down", "bool", /*default=*/"true",
+           "Seed the worklist in general top-down order">
+  ];
+}
+
 def TalosThreadConstantBranchesPass
     : Pass<"talos-thread-constant-branches"> {
   let summary = "Branch past blocks that only test constant block arguments";

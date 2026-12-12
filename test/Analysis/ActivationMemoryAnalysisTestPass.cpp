@@ -15,6 +15,7 @@
 #include "talos/Analysis/SSAValueAnalysis.h"
 #include "talos/Analysis/SourceMemoryAnalysis.h"
 #include "talos/Dialect/Schedule/Transforms/NativeTransforms.h"
+#include "talos/Transforms/GreedyRewrite.h"
 #include <memory>
 
 using namespace mlir;
@@ -112,7 +113,8 @@ public:
           if (name.getDialectNamespace() == "arith" ||
               name.getDialectNamespace() == "cf")
             name.getCanonicalizationPatterns(patterns, function.getContext());
-        if (failed(applyPatternsGreedily(*copy, std::move(patterns))) ||
+        if (failed(talos::applyReachablePatternsGreedily(
+                *copy, std::move(patterns))) ||
             failed(verify(*copy))) {
           signalPassFailure();
           return;

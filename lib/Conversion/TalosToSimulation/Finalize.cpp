@@ -10,6 +10,7 @@
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationResources.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
+#include "talos/Transforms/Passes.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
@@ -1009,12 +1010,12 @@ static void buildTalosToSimulationPipelineImpl(
   // worker can replace a sibling function's attribute dictionary.
   manager.addPass(createTalosSimPrepareUnitLoweringPass());
   auto addEarlyCleanup = [](OpPassManager &functionManager) {
-    functionManager.addPass(createCanonicalizerPass());
+    functionManager.addPass(createTalosCanonicalizePass());
     functionManager.addPass(createCSEPass());
     // Promote direct local cells. Keep aggregate field accesses addressable;
     // native lowering exposes them to LLVM's target-aware SROA pipeline.
     functionManager.addPass(createMem2Reg());
-    functionManager.addPass(createCanonicalizerPass());
+    functionManager.addPass(createTalosCanonicalizePass());
     functionManager.addPass(createCSEPass());
   };
   auto addDesignMaterialization = [&](OpPassManager &designManager) {
@@ -1076,7 +1077,7 @@ static void buildTalosToSimulationPipelineImpl(
   designManager.addPass(createTalosSimSCCPPass(std::move(firstSCCPOptions)));
   {
     OpPassManager &functionManager = designManager.nest<sim::SimFuncOp>();
-    functionManager.addPass(createCanonicalizerPass());
+    functionManager.addPass(createTalosCanonicalizePass());
     functionManager.addPass(createCSEPass());
   }
 
@@ -1098,9 +1099,9 @@ static void buildTalosToSimulationPipelineImpl(
     // IEEE 1800-2023 6.21: inlining removes local-reference escapes without
     // changing automatic initialization or lifetime. Expose whole-value
     // updates before promoting newly private cells (7.4.6, 11.5.1).
-    functionManager.addPass(createCanonicalizerPass());
+    functionManager.addPass(createTalosCanonicalizePass());
     functionManager.addPass(createMem2Reg());
-    functionManager.addPass(createCanonicalizerPass());
+    functionManager.addPass(createTalosCanonicalizePass());
     functionManager.addPass(createCSEPass());
   }
   if (optLevel > 0)
@@ -1110,7 +1111,7 @@ static void buildTalosToSimulationPipelineImpl(
   designManager.addPass(createTalosSimSCCPPass(std::move(secondSCCPOptions)));
   {
     OpPassManager &functionManager = designManager.nest<sim::SimFuncOp>();
-    functionManager.addPass(createCanonicalizerPass());
+    functionManager.addPass(createTalosCanonicalizePass());
     functionManager.addPass(createCSEPass());
   }
   if (optLevel > 0)
@@ -1123,7 +1124,7 @@ static void buildTalosToSimulationPipelineImpl(
     designManager.addPass(createTalosSimEliminateDeadCapturesPass());
   {
     OpPassManager &functionManager = designManager.nest<sim::SimFuncOp>();
-    functionManager.addPass(createCanonicalizerPass());
+    functionManager.addPass(createTalosCanonicalizePass());
     functionManager.addPass(createCSEPass());
   }
   designManager.addPass(createTalosSimSymbolDCEPass());
@@ -1187,7 +1188,7 @@ static void buildTalosToSimulationPipelineImpl(
     simplifyOptions.vpi = vpiMode.str();
     designManager.addPass(createTalosSimSimplifyBodiesPass(simplifyOptions));
     auto &functions = designManager.nest<sim::SimFuncOp>();
-    functions.addPass(createCanonicalizerPass());
+    functions.addPass(createTalosCanonicalizePass());
     functions.addPass(createMem2Reg());
     functions.addPass(createCSEPass());
   }
@@ -1199,7 +1200,7 @@ static void buildTalosToSimulationPipelineImpl(
       // induction step in order; only a proved finite recurrence is eligible.
       if (optLevel >= 3)
         functionManager.addPass(createTalosSimUnrollBoundedLoopsPass());
-      functionManager.addPass(createCanonicalizerPass());
+      functionManager.addPass(createTalosCanonicalizePass());
       functionManager.addPass(createCSEPass());
     }
   }
@@ -1211,7 +1212,7 @@ static void buildTalosToSimulationPipelineImpl(
     cleanupOptions.vpi = vpiMode.str();
     designManager.addPass(createTalosSimSCCPPass(std::move(cleanupOptions)));
     auto &functions = designManager.nest<sim::SimFuncOp>();
-    functions.addPass(createCanonicalizerPass());
+    functions.addPass(createTalosCanonicalizePass());
     functions.addPass(createCSEPass());
   }
   if (optLevel > 0) {
@@ -1219,7 +1220,7 @@ static void buildTalosToSimulationPipelineImpl(
     simplifyOptions.vpi = vpiMode.str();
     designManager.addPass(createTalosSimSimplifyBodiesPass(simplifyOptions));
     auto &functions = designManager.nest<sim::SimFuncOp>();
-    functions.addPass(createCanonicalizerPass());
+    functions.addPass(createTalosCanonicalizePass());
     functions.addPass(createMem2Reg());
     functions.addPass(createCSEPass());
   }

@@ -29,6 +29,7 @@
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
+#include "talos/Transforms/GreedyRewrite.h"
 
 using namespace mlir;
 namespace talos {
@@ -212,7 +213,7 @@ void simplifyTerminationPolls(
   RewritePatternSet patterns(function.getContext());
   cf::CondBranchOp::getCanonicalizationPatterns(patterns,
                                                 function.getContext());
-  (void)applyOpPatternsGreedily(branches, std::move(patterns));
+  (void)applyReachableOpPatternsGreedily(branches, std::move(patterns));
   IRRewriter rewriter(function.getContext());
   (void)eraseUnreachableBlocks(rewriter, function.getBody());
 }
