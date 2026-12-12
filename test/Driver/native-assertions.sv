@@ -1,6 +1,6 @@
 // RUN: talos -O3 %s -o %t.native
 // RUN: not %t.native > %t.native.out 2>&1
-// RUN: FileCheck %s < %t.native.out
+// RUN: FileCheck %s --match-full-lines < %t.native.out
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.bytecode
 // RUN: not %t.bytecode 2>&1 | diff -u %t.native.out -
 
@@ -39,8 +39,8 @@ module native_assertions;
     repeat (2)
       assert #0 (1'b0);
     repeat (2) begin
-      assert #0 (value) $display("replacement-pass=%0d", value); else
-        $display("wrong");
+      assert #0 (value) $display("queued-pass=%0d", value); else
+        $display("queued-fail");
       value = !value;
     end
     assert #0 (value) $display("wrong"); else
@@ -60,25 +60,33 @@ module native_assertions;
   end
 endmodule
 
-// CHECK-COUNT-3: ERROR: {{.*}}native-assertions.sv:{{[0-9]+}}: native_assertions: simulation time {{[0-9]+}}: immediate assertion failed.
-// CHECK-COUNT-1: assert-pass
-// CHECK-COUNT-1: assert-fail
-// CHECK-COUNT-1: assume-pass
-// CHECK-COUNT-1: assume-fail
-// CHECK-COUNT-1: cover-match
-// CHECK-COUNT-1: z-fail
+// CHECK-NOT: {{.}}
+// CHECK: ERROR: {{.*}}native-assertions.sv:{{[0-9]+}}: native_assertions: simulation time {{[0-9]+}}: immediate assertion failed.
+// CHECK-NEXT: ERROR: {{.*}}native-assertions.sv:{{[0-9]+}}: native_assertions: simulation time {{[0-9]+}}: immediate assertion failed.
+// CHECK-NEXT: ERROR: {{.*}}native-assertions.sv:{{[0-9]+}}: native_assertions: simulation time {{[0-9]+}}: immediate assertion failed.
+// CHECK-NEXT: ERROR: {{.*}}native-assertions.sv:{{[0-9]+}}: native_assertions: simulation time {{[0-9]+}}: immediate assertion failed.
+// CHECK-NEXT: $finish: {{.*}}native-assertions.sv:{{[0-9]+}}: simulation time 1
+// CHECK-NEXT: assert-pass
+// CHECK-NEXT: assert-fail
+// CHECK-NEXT: assume-pass
+// CHECK-NEXT: assume-fail
+// CHECK-NEXT: cover-match
+// CHECK-NEXT: z-fail
 // The expression is evaluated when encountered, so changing value later does
 // not turn the first site's selected failure into a pass.
-// CHECK-COUNT-1: deferred-fail
-// Repeated reports from one site/process are replaced by the last report, and
-// pass-by-value action inputs retain their encounter-time value.
-// CHECK-COUNT-1: replacement-pass=1
+// CHECK-NEXT: deferred-fail
+// CHECK-NEXT: deferred-fail
+// IEEE 1800-2023 16.4.1 (LRM 25111–25121, 25130–25135). Both iterations
+// queue reports. The pass action retains its encounter-time input.
+// CHECK-NEXT: queued-pass=1
+// CHECK-NEXT: queued-fail
 // Output arguments remain live references while the input argument is the
 // value captured when the report was queued.
-// CHECK-COUNT-1: mutating-action=0
-// CHECK-COUNT-1: captured-unknown=x
-// CHECK-COUNT-1: mutating-action=x
-// CHECK-COUNT-1: final-pass
-// CHECK-COUNT-1: action-result=0
-// CHECK-COUNT-1: unknown-action-result=x
-// CHECK-NOT: wrong
+// CHECK-NEXT: mutating-action=0
+// CHECK-NEXT: captured-unknown=x
+// CHECK-NEXT: mutating-action=x
+// CHECK-NEXT: final-pass
+// CHECK-NEXT: final-pass
+// CHECK-NEXT: action-result=0
+// CHECK-NEXT: unknown-action-result=x
+// CHECK-NOT: {{.}}

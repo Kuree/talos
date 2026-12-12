@@ -1,7 +1,7 @@
 // RUN: rm -rf %t && mkdir -p %t && cd %t
 // RUN: talos -O3 %s -o %t/finish.sim
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t/finish.sim > %t/out.txt 2>&1
-// RUN: FileCheck %s < %t/out.txt
+// RUN: FileCheck %s --implicit-check-not='edge t=' < %t/out.txt
 
 // IEEE 1800-2023 9.2.3, 20.2: $finish runs the final procedures and ends the
 // simulation; nothing of the slot runs after them. The testbench waits on

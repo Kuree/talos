@@ -3,8 +3,11 @@
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top -O3 --execution-tier=%tier %s -o %t.exe
 // RUN: %t.exe
 // Pins 12.4.2.1: the overlapping unique-if is reported once; the glitch in always_comb a1 is flushed and not reported.
+// CHECK-NOT: violation
 // CHECK: unique if violation
+// CHECK-NOT: violation
 // CHECK: out=1
+// CHECK-NOT: violation
 // CHECK: z=1
 // CHECK-NOT: violation
 

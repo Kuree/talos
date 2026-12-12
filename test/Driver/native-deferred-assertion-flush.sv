@@ -1,6 +1,7 @@
 // RUN: talos -O3 %s -o %t.native
 // RUN: %t.native > %t.native.out 2>&1
 // RUN: FileCheck %s < %t.native.out
+// RUN: FileCheck %s --check-prefix=CLEAN < %t.native.out
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.bytecode
 // RUN: %t.bytecode 2>&1 | diff -u %t.native.out -
 
@@ -17,9 +18,11 @@ module native_deferred_assertion_flush;
     comb_value <= 1;
   end
 
+  // IEEE 1800-2023 16.4.2 (LRM 25139–25145). Resuming after a delay
+  // leaves the first report pending. Resuming at @wake below flushes it.
   initial begin : delay_resume
     assert #0 (1'b0) $display("BAD-delay-pass"); else
-      $display("BAD-delay-stale");
+      $display("delay-before");
     #0;
     assert #0 (1'b1) $display("delay-current"); else
       $display("BAD-delay-fail");
@@ -64,7 +67,9 @@ module native_deferred_assertion_flush;
 endmodule
 
 // CHECK-DAG: comb-current
+// CHECK-DAG: delay-before
 // CHECK-DAG: delay-current
 // CHECK-DAG: event-current
 // CHECK-DAG: nested-kept
-// CHECK-NOT: BAD-
+// Check the entire stream, including gaps between unordered matches.
+// CLEAN-NOT: BAD-
