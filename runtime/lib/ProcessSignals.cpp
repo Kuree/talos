@@ -2316,8 +2316,7 @@ bool talos_rt_append_signal_event_unlocked(talos_rt_context *context,
   if (edges == 0)
     return true;
   uint64_t sequence = 0;
-  if (context->nativeSchedulePlan && !context->clockOccurrences &&
-      canUseStaticAOTFanout(context)) {
+  if (context->nativeSchedulePlan && canUseStaticAOTFanout(context)) {
     // The AOT publisher consumes packed byte planes. A scalar transition is
     // represented by one byte per plane, with bit zero populated.
     const uint8_t changedBits = 1;
