@@ -542,7 +542,6 @@ enum FastKind : uint8_t {
   kFastGeneric = 0,
   kFastConstant,
   kFastMove,
-  // Control transfers stay contiguous (fastTransfersControl).
   kFastJump,
   kFastBranch,
   kFastJumpMap,
@@ -754,7 +753,7 @@ FastOp decodeFastOp(const Image &image, const Function &function,
     // fastPlan resolves the copy run or falls back to the general path.
     if (instruction.source0 <= image.operandCount) {
       op.kind = instruction.source1 == 0 ? kFastJump : kFastJumpMap;
-      op.immediate = instruction.immediate;
+      op.immediate = instruction.immediate - function.firstInstruction;
       op.source0 = instruction.source0;
       op.source1 = instruction.source1;
     }
@@ -763,7 +762,7 @@ FastOp decodeFastOp(const Image &image, const Function &function,
     if (instruction.source0 <= image.operandCount && destination.valid) {
       op.kind = instruction.source1 == 0 ? kFastBranch : kFastBranchMap;
       use(destination, op.destination, kFastDestinationFourState);
-      op.immediate = instruction.immediate;
+      op.immediate = instruction.immediate - function.firstInstruction;
       op.source0 = instruction.source0;
       op.source1 = instruction.source1;
     }
@@ -1234,13 +1233,12 @@ inline bool fastStoreState(const FastOp &op, uint8_t *data,
   return true;
 }
 
-/// Runs a decoded instruction. Returns false, with nothing changed, when its
-/// dynamic precondition fails; the caller then runs the general path. A
-/// failure after an instruction took effect returns true and sets `status`.
-inline bool executeFastOp(const FastOp &op, uint8_t *data,
+/// Advance the cursor on success. Stop on a declined op (unchanged, status
+/// OK) or a store that must return to the caller (non-OK status).
+inline bool executeFastOp(const FastOp *&next, const FastOp *plan, uint8_t *data,
                           uint8_t *canonicalFrame, uint64_t canonicalFrameSize,
-                          talos_rt_context *context, uint64_t &pc,
-                          talos_rt_status &status) {
+                          talos_rt_context *context, talos_rt_status &status) {
+  const FastOp &op = *next;
   bool source0FourState = (op.fourState & kFastSource0FourState) != 0;
   bool source1FourState = (op.fourState & kFastSource1FourState) != 0;
   switch (op.kind) {
@@ -1257,11 +1255,11 @@ inline bool executeFastOp(const FastOp &op, uint8_t *data,
       fastStoreWord(data, op.destination + 8, fastLoad(data, op.source0 + 8));
     break;
   case kFastJump:
-    pc = op.immediate;
+    next = plan + op.immediate;
     return true;
   case kFastJumpMap:
     fastCopyRun(data, op);
-    pc = op.immediate;
+    next = plan + op.immediate;
     return true;
   case kFastBranch:
   case kFastBranchMap: {
@@ -1272,7 +1270,7 @@ inline bool executeFastOp(const FastOp &op, uint8_t *data,
     if (unknown != 0 || value != 0) {
       if (op.kind == kFastBranchMap)
         fastCopyRun(data, op);
-      pc = op.immediate;
+      next = plan + op.immediate;
       return true;
     }
     break;
@@ -1711,15 +1709,14 @@ inline bool executeFastOp(const FastOp &op, uint8_t *data,
     break;
   }
   case kFastStoreState:
-    if (!fastStoreState(op, data, context, status))
-      return false;
-    break;
   case kFastPublishingStoreState:
-    if (!fastStoreState(op, data, context, status))
+    if (!fastStoreState(op, data, context, status) || status != TALOS_RT_OK)
       return false;
-    if (status == TALOS_RT_OK &&
-        talos_rt_v1_scheduler_termination_requested(context))
+    if (op.kind == kFastPublishingStoreState &&
+        talos_rt_v1_scheduler_termination_requested(context)) {
       status = kFinishedPublication;
+      return false;
+    }
     break;
   case kFastConstantBytes:
     fastCopyBytes(data + op.destination,
@@ -1751,15 +1748,8 @@ inline bool executeFastOp(const FastOp &op, uint8_t *data,
     // decodeFastOp produces only the kinds above.
     __builtin_unreachable();
   }
-  ++pc;
+  ++next;
   return true;
-}
-
-/// Whether a fast op may move pc anywhere but the next instruction. fastPlan
-/// keeps every other fast op off a function's last instruction, so such an op
-/// leaves pc inside the function (two-tier B3).
-inline bool fastTransfersControl(uint8_t kind) {
-  return static_cast<uint8_t>(kind - kFastJump) <= kFastBranchMap - kFastJump;
 }
 
 /// Resolve parallel block arguments once. Validated registers are disjoint.
@@ -1897,12 +1887,10 @@ const FastOp *fastPlan(const Image &image, const Frame &frame,
       copyRuns.assign(static_cast<size_t>(image.functionCount), {});
     resolveFastCopyRuns(image, frame.function, plan,
                         copyRuns[frame.functionIndex]);
-    // The fast loop checks pc only after control transfers; every other fast
-    // op must have a successor in the function. Code validation guarantees
-    // that only for functions whose initialization it analyzes, so a last
-    // instruction that would fall off the end runs on the general path, whose
-    // loop guard rejects the fall-off.
-    if (!fastTransfersControl(plan.back().kind))
+    // Validation bounds every jump target. Only an unconditional jump
+    // cannot fall through. Leave any other final instruction (including a
+    // branch) to the general loop, which checks for a fall off the end.
+    if (plan.back().kind != kFastJump && plan.back().kind != kFastJumpMap)
       plan.back() = FastOp{};
     auto &layouts = context->designBytecodeLayouts;
     if (layouts.size() != image.functionCount)
@@ -2011,23 +1999,10 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
       uint8_t *const data = frame.data;
       const uint64_t limit = budget.limit;
       uint64_t used = budget.used;
-      bool declined = false;
-      for (;;) {
-        talos_rt_status fastStatus = TALOS_RT_OK;
-        const FastOp &op = plan[pc - begin];
-        if (!executeFastOp(op, data, canonicalFrame, canonicalFrameSize,
-                           context, pc, fastStatus)) {
-          declined = true;
-          break;
-        }
-        if (fastStatus != TALOS_RT_OK) {
-          budget.used = used;
-          if (fastStatus == kFinishedPublication)
-            return finishPublication();
-          return fastStatus;
-        }
-        if (fastTransfersControl(op.kind) && (pc < begin || pc >= end))
-          break;
+      talos_rt_status fastStatus = TALOS_RT_OK;
+      const FastOp *next = plan + (pc - begin);
+      while (executeFastOp(next, plan, data, canonicalFrame, canonicalFrameSize,
+                           context, fastStatus)) {
         // StepBudget::consume.
         if (limit != 0 && ++used > limit) {
           budget.used = used;
@@ -2035,8 +2010,11 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
         }
       }
       budget.used = used;
-      if (!declined)
-        continue;
+      if (fastStatus == kFinishedPublication)
+        return finishPublication();
+      if (fastStatus != TALOS_RT_OK)
+        return fastStatus;
+      pc = begin + (next - plan);
     }
     Instruction instruction =
         instructions ? instructions[pc - begin] : instructionAt(image, pc);
