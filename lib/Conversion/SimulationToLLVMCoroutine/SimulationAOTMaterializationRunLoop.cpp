@@ -1112,17 +1112,14 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
             "runtime-owned periodic observer has an invalid static root");
       Value oldValue = arith::ExtUIOp::create(builder, location, i64, oldSet);
       Value newValue = arith::ExtUIOp::create(builder, location, i64, newSet);
-      // Always name the publication as the loop's own clock edge. The loop
-      // raises the ready bits of the direct readers below, and the runtime
-      // must not schedule those readers a second time.
-      StringRef publication =
-          sharedPeriodic && !periodicAliases.empty() &&
-                  staticFanoutPlan.runtimeRoutedTransitionStates.contains(
-                      staticState)
-              ? getNativeRuntimeSymbol(
-                    NativeRuntimeEntry::SchedulerPeriodicRoutedTransition)
-              : getNativeRuntimeSymbol(
-                    NativeRuntimeEntry::SchedulerPeriodicTransition);
+      // The loop wakes every direct reader, even without forwarded copies.
+      // Keep the existing off-mode choice for identical generated objects.
+      bool routed =
+          sharedPeriodic && (vpi.allowsRead() || !periodicAliases.empty()) &&
+          staticFanoutPlan.runtimeRoutedTransitionStates.contains(staticState);
+      StringRef publication = getNativeRuntimeSymbol(
+          routed ? NativeRuntimeEntry::SchedulerPeriodicRoutedTransition
+                 : NativeRuntimeEntry::SchedulerPeriodicTransition);
       getOrDeclareGeneratedFunction(module, publication,
                                     LLVM::LLVMVoidType::get(context),
                                     {pointer, i32, i64, i64, i64});

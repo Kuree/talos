@@ -1,0 +1,6 @@
+// REQUIRES: native-elf
+// RUN: %split-file %S/vpi-periodic-covered.sv %t
+// RUN: %target_clang -O2 -shared -fPIC -nostdlib -I%resource_dir/include %t/client.c -o %t/client.so
+// RUN: talos -O3 -fno-lto --two-state --vpi=full %t/top.sv %t/client.so -o %t/native
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t/native 2>%t/diag | FileCheck %S/vpi-periodic-covered.sv
+// RUN: FileCheck %S/vpi-periodic-covered.sv --check-prefix=FULL < %t/diag

@@ -4082,11 +4082,8 @@ extern "C" void talos_rt_v1_native_frame_store_wide(
   }
 }
 
-// A periodic edge can have both generated readers and ordinary testbench
-// waits. When the live subscriptions cover exactly this one bit, the known
-// edge and the armed latches are the complete match (LRM 9.4.2). Validate
-// that before publishing anything: an iff, computed event, or other observer
-// must see the original publication through the ordinary path.
+// A prepared edge may also have ordinary testbench waits. Check the live
+// subscriptions before publishing anything so other observers can fall back.
 static bool publishPeriodicDirectWaits(talos_rt_context *context,
                                        uint32_t stateID, uint64_t lowBit,
                                        uint64_t oldValue, uint64_t newValue) {
@@ -4096,7 +4093,7 @@ static bool publishPeriodicDirectWaits(talos_rt_context *context,
   if (!plan || (plan->flags & required) != required || oldValue > 1 ||
       newValue > 1 || lockedNativeAOTContext != context ||
       activeNativeAOTContext != context || context->activeLogicalProcessToken ||
-      context->powerNBAs || context->vpiState || context->destroyPending ||
+      context->powerNBAs || context->destroyPending ||
       context->schedulerStatus != TALOS_RT_OK ||
       publicationBatchContext == context ||
       !staticOnlyPublicationEnvironment(context) ||
@@ -4111,8 +4108,7 @@ static bool publishPeriodicDirectWaits(talos_rt_context *context,
   const auto *state = findNativeStaticState(context, stateID);
   const auto *pages = talos_rt_static_signal_bucket_pages(
       context, TALOS_RT_STABLE_HANDLE_STATIC, stateID);
-  if (!state || lowBit >= state->bitWidth || !pages || pages->size() != 1 ||
-      pages->front().bucket->size() > 64)
+  if (!state || lowBit >= state->bitWidth || !pages)
     return false;
   uint64_t bit = state->bitOffset + lowBit;
   if (bit >= plan->state_bit_count ||
@@ -4120,6 +4116,36 @@ static bool publishPeriodicDirectWaits(talos_rt_context *context,
       loadPackedBits(context->stateUnknown, bit, 1) != 0)
     return false;
   uint64_t handle = context->nativePeriodicPublicationHandle;
+  if (context->vpiState) {
+    // The loop owns direct wakes, including restored waits. Only this
+    // signal's subscriptions can make its publication observable.
+    for (const auto &page : *pages)
+      for (const auto &entry : *page.bucket)
+        if (!entry.subscription ||
+            entry.subscription->target != SignalSubscription::NativeDirectWait)
+          return false;
+    uint8_t changed = 1, posedge = newValue, negedge = oldValue;
+    if (!publishStaticAOTSignalTransitionUnlockedImpl<false, true>(
+            context, handle, 1, &changed, &posedge, &negedge, nullptr, false))
+      return false;
+    // The index may already have woken a frame. Never replay on error.
+    if (context->schedulerStatus != TALOS_RT_OK)
+      return true;
+    if (!pages->empty()) {
+      auto matches = [=](const auto &sub) {
+        return signalTransitionBatchMatches(sub, handle, 1, &changed, &posedge,
+                                            &negedge, 0, true);
+      };
+      if (!publishSignalOccurrenceUnlocked<true>(context, handle, 1, matches,
+                                                 matches, nullptr))
+        return true;
+    }
+    if (++context->schedulerEpoch == 0)
+      context->schedulerEpoch = 1;
+    return true;
+  }
+  if (pages->size() != 1 || pages->front().bucket->size() > 64)
+    return false;
   const auto &bucket = *pages->front().bucket;
   uint64_t wake = 0;
   for (size_t index = 0; index < bucket.size(); ++index) {

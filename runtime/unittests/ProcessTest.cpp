@@ -8687,6 +8687,145 @@ TEST(Scheduler, IndexedFanoutWindowsKeepLongOverlapsAndUnsortedPlans) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, PeriodicVPIClockKeepsRuntimeRowAndSubscriber) {
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.flags = TALOS_RT_EXECUTION_VPI_READ | TALOS_RT_EXECUTION_VPI_WRITE;
+  execution.state_bit_count = 64;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  alignas(uint64_t) uint8_t value[8]{}, unknown[8]{};
+  ASSERT_EQ(talos_rt_v1_native_state_bind_shared(context, value, unknown, 64),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 8),
+            TALOS_RT_OK);
+
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 2, 8, 1),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_vpi_startup(context, nullptr, 0), TALOS_RT_OK);
+
+  // The generated edge selects bit 3. A frame and an independent dynamic
+  // waiter both need its rising edge. Another continuation is not armed.
+  uint64_t ready = 0;
+  talos_rt_native_clock_kernel kernel{
+      1, TALOS_RT_WAIT_EDGE_BOTH, 3, 1, &ready, 1, 0, nullptr};
+  const talos_rt_static_fanout_entry rows[] = {
+      {1, 0, 1, TALOS_RT_WAIT_EDGE_BOTH, 0, TALOS_RT_FANOUT_DIRECT, 3, 1, 0, 0},
+      {1, 1, 1, TALOS_RT_WAIT_EDGE_POSEDGE, 1, TALOS_RT_FANOUT_RUNTIME, 3, 1, 0,
+       0},
+      {1, 1, 2, TALOS_RT_WAIT_EDGE_POSEDGE, 2, TALOS_RT_FANOUT_RUNTIME, 3, 1, 0,
+       0}};
+  talos_rt_native_schedule_plan plan{};
+  plan.flags = TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL |
+               TALOS_RT_NATIVE_SCHEDULE_SHARED_PERIODIC |
+               TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT;
+  plan.state_value = value;
+  plan.state_unknown = unknown;
+  plan.state_bit_count = 64;
+  plan.clock_kernels = &kernel;
+  plan.clock_kernel_count = 1;
+  context->nativeSchedulePlan = &plan;
+  context->nativeScheduleFanoutEntries = rows;
+  context->nativeScheduleFanoutEntryCount = std::size(rows);
+  context->nativeScheduleIngressMask = TALOS_RT_FANOUT_ROUTE_MASK;
+  context->nativeScheduleRuntimeFanoutIndices = {1, 2};
+  context->nativePeriodicRuntimeFanoutRanges = {{0, 0}, {0, 2}};
+  context->nativeScheduleNodes = {
+      {0, 1, UINT32_MAX}, {1, 1, UINT32_MAX}, {1, 2, UINT32_MAX}};
+  context->nativeScheduleReadyNodes.resize(3);
+  talos_rt_process_instance_v1 actors[2]{};
+  for (auto &actor : actors) {
+    actor.continuation = 1;
+    context->nativeScheduleActors.push_back(&actor);
+    context->nativeScheduleActorIndices.push_back(
+        context->scheduledProcesses.size());
+    auto &process = context->scheduledProcesses.emplace_back();
+    process.instance = &actor;
+    process.started = true;
+    process.token = context->scheduledProcesses.size();
+    process.suspendKind = TALOS_RT_SUSPEND_EDGE;
+  }
+  struct {
+    talos_rt_wait_record_v1 wait;
+    talos_rt_wait_entry_v1 entry;
+  } watch{{TALOS_RT_VERSION, TALOS_RT_SUSPEND_EDGE, 0, 1, 0, 0},
+          {talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, 1, 3),
+           TALOS_RT_WAIT_EDGE_POSEDGE, 1}};
+  // The restored direct subscription and the generated mask share one wake.
+  context->nativeScheduleActorNodes = {{{1, 0}}};
+  context->nativeScheduleNodeIngress = {0};
+  context->nativeFannedOutSubscriptionsStale = true;
+  auto &direct = context->scheduledProcesses[0];
+  direct.aotActorSlot = 0;
+  ASSERT_TRUE(talos_rt_register_signal_wait_unlocked(
+      context, &watch.wait, direct.signalSubscriptions, direct.signalLatch,
+      direct.token, false));
+  ScheduledProcess subscriber;
+  ASSERT_TRUE(talos_rt_register_signal_wait_unlocked(
+      context, &watch.wait, subscriber.signalSubscriptions,
+      subscriber.signalLatch, 3, false));
+  context->observedWriters = std::make_unique<NativeObservedWriters>();
+  context->observedWriters->rootUsers[2] = 1;
+  {
+    NativeAOTContextScope executing(context);
+    NativeAOTMutexScope locked(context);
+    value[0] = 8;
+    talos_rt_v1_scheduler_periodic_transition(context, 1, 3, 0, 1);
+    EXPECT_EQ(context->signalDiagnostics.aotFanoutEntries, 2u);
+    EXPECT_EQ(ready, 0u);
+    EXPECT_FALSE(direct.signalLatch->triggered);
+    EXPECT_EQ(context->nativeScheduleReadyNodes.findFirst(), 1u);
+    EXPECT_TRUE(context->scheduledProcesses[1].signalTriggered);
+    EXPECT_TRUE(subscriber.signalLatch->triggered);
+    EXPECT_EQ(context->nativePollCandidates.count(3), 1u);
+
+    // A write to a different root leaves the same indexed delivery.
+    context->observedWriters.reset();
+    context->nativeScheduleDirtyRootsPresent = true;
+    context->nativeScheduleTransientDirtyRoots.insert(2);
+    value[0] = 0;
+    talos_rt_v1_scheduler_periodic_transition(context, 1, 3, 1, 0);
+    EXPECT_EQ(context->signalDiagnostics.aotFanoutEntries, 4u);
+    EXPECT_EQ(ready, 0u);
+    EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+
+    // With static fanout unavailable the restored wait still belongs to
+    // this edge. The independent subscriber must see it through fallback.
+    context->nativeScheduleDeoptimized = true;
+    subscriber.signalLatch->triggered = false;
+    value[0] = 8;
+    talos_rt_v1_scheduler_periodic_transition(context, 1, 3, 0, 1);
+    EXPECT_FALSE(direct.signalLatch->triggered);
+    EXPECT_TRUE(subscriber.signalLatch->triggered);
+    EXPECT_EQ(ready, 0u);
+    EXPECT_EQ(context->nativeGeneratedWakeHandle, 0u);
+    EXPECT_EQ(context->nativePeriodicPublicationHandle, 0u);
+    EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+
+    // Exhaust the sequence after the runtime row but before the subscriber.
+    context->nativeScheduleDeoptimized = false;
+    context->scheduledProcesses[1].signalTriggered = false;
+    subscriber.signalLatch->triggered = false;
+    context->nextSchedulerSequence = UINT64_MAX;
+    talos_rt_v1_scheduler_periodic_transition(context, 1, 3, 0, 1);
+    EXPECT_EQ(context->schedulerStatus, TALOS_RT_OUT_OF_RESOURCES);
+    EXPECT_TRUE(context->scheduledProcesses[1].signalTriggered);
+    EXPECT_FALSE(subscriber.signalLatch->triggered);
+    EXPECT_EQ(context->signalDiagnostics.aotFanoutEntries, 6u);
+    EXPECT_EQ(context->nativeGeneratedWakeHandle, 0u);
+    EXPECT_EQ(context->nativePeriodicPublicationHandle, 0u);
+  }
+  talos_rt_unregister_signal_wait_unlocked(
+      context, subscriber.signalSubscriptions, 3, false);
+  talos_rt_unregister_signal_wait_unlocked(context, direct.signalSubscriptions,
+                                           direct.token, false);
+  context->scheduledProcesses.clear();
+  context->nativeSchedulePlan = nullptr;
+  talos_rt_v1_vpi_shutdown(context);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, AOTStaticFanoutMatchesRangeAndFourStateEdgeExactly) {
   AOTTestState state;
   const talos_rt_static_fanout_entry fanout[] = {
