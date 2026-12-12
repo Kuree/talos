@@ -321,7 +321,7 @@ LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
       if (isa<SimManagedStoreOp, SimManagedNBAEnqueueOp,
               SimManagedNBAEnqueueMaskedOp, SimReferencePathNBAEnqueueOp,
               SimArgumentRefStoreOp, SimRefStoreOp, SimRefCopyOp,
-              SimDriverDriveOp, SimDriverDriveInertialOp,
+              SimContinuousUpdateOp, SimDriverDriveOp, SimDriverDriveInertialOp,
               SimDriverDriveInertialPathOp, SimRefStoreInertialPathOp,
               SimDriverDriveInertialStrengthPairOp,
               SimDriverDriveInertialPathStrengthPairOp,

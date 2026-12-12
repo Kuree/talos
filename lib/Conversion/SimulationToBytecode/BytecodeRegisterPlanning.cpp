@@ -84,6 +84,16 @@ planTwoStateRegisters(sim::SimDesignOp design) {
             force(result);
         }
 
+        // The continuous update ABI uses both planes of a logic destination
+        // to initialize its retained contribution to X, even if the first
+        // value is known. Do not narrow it to the source's bit layout.
+        if (auto update = dyn_cast<sim::SimContinuousUpdateOp>(operation)) {
+          for (Value value : update.getValues())
+            force(value);
+          for (Value value : update.getIgnored())
+            force(value);
+        }
+
         // Automatic logic storage remains four-state for its full lifetime,
         // even when its initializer is known. Later stores through escaped
         // references must retain X/Z rather than inheriting the initializer's

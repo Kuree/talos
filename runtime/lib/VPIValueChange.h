@@ -9,6 +9,15 @@
 
 struct SignalSubscription;
 
+// Hold only the drain. Each sibling still captures its own event value.
+class VPIChangeBatch {
+  talos_rt_context *owner = nullptr;
+
+public:
+  explicit VPIChangeBatch(talos_rt_context *context);
+  ~VPIChangeBatch();
+};
+
 // Caller holds the context mutex. Register a packed-root watch in the existing
 // signal index without creating a SystemVerilog process or wait record.
 bool talos_rt_register_vpi_signal_subscription_unlocked(

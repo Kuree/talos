@@ -1519,6 +1519,304 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_driver_nba(
                       NBAPayload::Packed, UINT64_MAX, true);
 }
 
+// Only a delayed put needs to find overlapping targets. Prepare all splits
+// before removing any event, so allocation failure leaves the calendar intact.
+void talos_rt_context::cancelContinuousTarget(uint64_t start, uint64_t width,
+                                              std::optional<uint64_t> after) {
+  if (!width || continuousAssignments.empty())
+    return;
+  std::vector<std::pair<ContinuousAssignmentState *, std::vector<ScheduledNBA>>>
+      edits;
+  for (auto &[key, first] : scheduledInertialPathNBAs) {
+    if (!first.continuousUpdate || (after && first.dueTime <= *after))
+      continue;
+    auto &pending = continuousAssignments.at(first.inertialSite);
+    auto overlaps = [&](const ScheduledNBA &leaf) {
+      return !leaf.driver && leaf.packedPlaneBit < start + width &&
+             start < leaf.packedPlaneBit + leaf.bitWidth;
+    };
+    if (!overlaps(first) && std::none_of(pending.additional.begin(),
+                                         pending.additional.end(), overlaps))
+      continue;
+    auto &remaining =
+        edits.emplace_back(&pending, std::vector<ScheduledNBA>{}).second;
+    auto keep = [&](const ScheduledNBA &leaf) {
+      if (!overlaps(leaf)) {
+        remaining.push_back(leaf);
+        return;
+      }
+      auto slice = [&](uint64_t low, uint64_t size) {
+        auto &part = remaining.emplace_back(leaf);
+        part.bitOffset = nativeHandleOffset(leaf.bitOffset, low);
+        part.packedPlaneBit += low;
+        part.bitWidth = size;
+        part.inlinePacked = size <= 64;
+        if (leaf.inlinePacked) {
+          part.inlineValue = (leaf.inlineValue >> low) & packedWidthMask(size);
+          part.inlineUnknown =
+              (leaf.inlineUnknown >> low) & packedWidthMask(size);
+        } else {
+          auto slicePlane = [&](std::vector<uint8_t> &plane, uint64_t &word) {
+            if (plane.empty())
+              return;
+            if (part.inlinePacked) {
+              word = loadPackedBytes(plane.data(), low, size);
+              plane.clear();
+              return;
+            }
+            // The surviving interval moves toward bit zero.
+            for (uint64_t bit = 0; bit < size; bit += 64) {
+              auto n = std::min<uint64_t>(64, size - bit);
+              storePackedBytes(plane.data(), bit, n,
+                               loadPackedBytes(plane.data(), bit + low, n));
+            }
+            plane.resize((size + 7) / 8);
+          };
+          slicePlane(part.value, part.inlineValue);
+          slicePlane(part.unknown, part.inlineUnknown);
+        }
+      };
+      if (leaf.packedPlaneBit < start)
+        slice(0, start - leaf.packedPlaneBit);
+      if (leaf.packedPlaneBit + leaf.bitWidth > start + width) {
+        auto low = start + width - leaf.packedPlaneBit;
+        slice(low, leaf.bitWidth - low);
+      }
+    };
+    keep(first);
+    for (auto &leaf : pending.additional)
+      keep(leaf);
+  }
+  for (auto &[pending, remaining] : edits) {
+    if (remaining.empty()) {
+      scheduledInertialPathNBAs.erase(*pending->event);
+      pending->event.reset();
+      pending->additional.clear();
+      continue;
+    }
+    auto &first = (*pending->event)->second;
+    auto &replacement = remaining.front();
+    replacement.execRegion = first.execRegion;
+    replacement.dueTime = first.dueTime;
+    replacement.sequence = first.sequence;
+    replacement.inertialSite = first.inertialSite;
+    first = std::move(replacement);
+    remaining.erase(remaining.begin());
+    pending->additional = std::move(remaining);
+  }
+}
+
+// Establish the unforced contribution without touching visible state (a
+// startup callback may already have deposited a value or forced the target).
+static void seedContinuousHistory(talos_rt_context *context, uint64_t at,
+                                  uint64_t width, bool fourState) {
+  context->ensureContinuousHistory();
+  uint64_t mask = packedWidthMask(width);
+  uint64_t retained = loadPackedBits(context->continuousMask, at, width);
+  if (retained == mask)
+    return;
+  if (fourState)
+    storePackedBits(context->continuousUnknown, at, width,
+                    loadPackedBits(context->continuousUnknown, at, width) |
+                        (mask & ~retained));
+  storePackedBits(context->continuousMask, at, width, mask);
+}
+
+static uint32_t inertialRealWidth(uint32_t flags) {
+  return flags & TALOS_RT_INERTIAL_DRIVER_REAL32   ? 32
+         : flags & TALOS_RT_INERTIAL_DRIVER_REAL64 ? 64
+                                                   : 0;
+}
+
+static bool validRealFlags(uint32_t flags, uint64_t width) {
+  return (!(flags & TALOS_RT_INERTIAL_DRIVER_REAL32) || width == 32) &&
+         (!(flags & TALOS_RT_INERTIAL_DRIVER_REAL64) || width == 64);
+}
+
+static const NativeStaticState *inertialState(const talos_rt_context *context,
+                                              uint32_t id, uint64_t bits) {
+  const auto *state = findNativeStaticState(context, id);
+  if (!state || state->bitOffset > bits ||
+      state->bitWidth > bits - state->bitOffset)
+    return nullptr;
+  return state;
+}
+
+static uint64_t inertialDeadline(uint64_t now, uint64_t delay) {
+  return delay > UINT64_MAX - now ? UINT64_MAX : now + delay;
+}
+
+// The last converted RHS survives both delivery and VPI cancellation. A
+// release can explicitly invalidate a dormant sample before reevaluation.
+extern "C" talos_rt_status talos_rt_v1_scheduler_continuous_update(
+    talos_rt_context *context, uint8_t *valuePlane, uint8_t *unknownPlane,
+    uint64_t planeBitCount, uint64_t codeUnit, uint32_t component,
+    uint32_t homeRegion, uint64_t delay,
+    const talos_rt_continuous_leaf_v1 *leaves, uint64_t count) {
+  if (!context || !context->execution || !leaves || !count ||
+      codeUnit == UINT64_MAX || !valuePlane ||
+      (homeRegion != TALOS_RT_REGION_ACTIVE &&
+       homeRegion != TALOS_RT_REGION_REACTIVE) ||
+      planeBitCount != context->execution->state_bit_count)
+    return TALOS_RT_INVALID_ARGUMENT;
+  TALOS_RT_TRY {
+    ContextTransaction transaction(context);
+    ContextMutexLock lock(context);
+    InertialDriverSite site{codeUnit, component};
+    auto &assignment = context->continuousAssignments[site];
+    auto &sample = assignment.sample;
+    bool same = !sample.empty();
+    if (!same)
+      sample.resize(count);
+    if (sample.size() != count)
+      return TALOS_RT_INVALID_ARGUMENT;
+    bool changed = false;
+    uint64_t targets = 0;
+    for (uint64_t i = 0; i < count; ++i) {
+      const auto &input = leaves[i];
+      bool ignored = input.handle == UINT64_MAX;
+      if (!ignored)
+        ++targets;
+      if (!targets || (!ignored && targets != i + 1))
+        return TALOS_RT_INVALID_ARGUMENT;
+      auto &leaf = sample[i];
+      uint32_t flags = input.flags;
+      leaf.continuousUpdate = true;
+      leaf.driver = flags & TALOS_RT_CONTINUOUS_DRIVER;
+      leaf.deferDriverResolution =
+          flags & TALOS_RT_INERTIAL_DRIVER_DEFER_RESOLUTION;
+      leaf.publishDriverTransition =
+          flags & TALOS_RT_INERTIAL_DRIVER_PUBLISH_RAW;
+      leaf.realWidth = inertialRealWidth(flags);
+      if (!input.value || !input.width || (input.unknown && !unknownPlane) ||
+          (flags & ~(TALOS_RT_CONTINUOUS_DRIVER |
+                     TALOS_RT_INERTIAL_DRIVER_DEFER_RESOLUTION |
+                     TALOS_RT_INERTIAL_DRIVER_PUBLISH_RAW |
+                     TALOS_RT_INERTIAL_DRIVER_REAL32 |
+                     TALOS_RT_INERTIAL_DRIVER_REAL64)) ||
+          (!leaf.driver &&
+           (leaf.deferDriverResolution || leaf.publishDriverTransition)) ||
+          (ignored && leaf.driver) || (leaf.realWidth && input.unknown) ||
+          !validRealFlags(flags, input.width))
+        return TALOS_RT_INVALID_ARGUMENT;
+      // Static references have an invariant layout. Resolve and seed each
+      // new window once, while refreshing the plane bindings on every call.
+      bool known =
+          leaf.bitOffset == input.handle && leaf.bitWidth == input.width;
+      same &= known;
+      uint64_t start = leaf.packedPlaneBit;
+      if (ignored) {
+        leaf.bitOffset = input.handle;
+        leaf.bitWidth = input.width;
+      } else if (!known || leaf.driver) {
+        uint32_t id;
+        int64_t offset;
+        if (!decodeNativeStatic(input.handle, id, offset) || offset < 0)
+          return TALOS_RT_INVALID_HANDLE;
+        const auto *state = inertialState(context, id, planeBitCount);
+        if (!state || uint64_t(offset) > state->bitWidth ||
+            input.width > state->bitWidth - uint64_t(offset))
+          return TALOS_RT_INVALID_HANDLE;
+        start = state->bitOffset + offset;
+        leaf.bitOffset = input.handle;
+        leaf.bitWidth = input.width;
+        leaf.packedPlaneBit = start;
+      }
+      leaf.valuePlane = valuePlane;
+      leaf.unknownPlane = unknownPlane;
+      leaf.planeBitCount = planeBitCount;
+      leaf.inlinePacked = input.width <= 64;
+      if (!leaf.inlinePacked) {
+        leaf.value.resize((input.width + 7) / 8);
+        if (input.unknown)
+          leaf.unknown.resize(leaf.value.size());
+      }
+      for (uint64_t bit = 0; bit < input.width; bit += 64) {
+        uint64_t width = std::min<uint64_t>(64, input.width - bit);
+        uint64_t at = start + bit;
+        uint64_t value = loadPackedBytes(input.value, bit, width);
+        uint64_t unknown = loadPackedBytes(input.unknown, bit, width);
+        auto equal = [&](uint64_t v, uint64_t u) {
+          return equalInertialBits(v, value, leaf.realWidth) && u == unknown;
+        };
+        if (leaf.inlinePacked) {
+          same = same && equal(leaf.inlineValue, leaf.inlineUnknown);
+          leaf.inlineValue = value;
+          leaf.inlineUnknown = unknown;
+        } else {
+          same =
+              same && equal(loadPackedBytes(leaf.value.data(), bit, width),
+                            loadPackedBytes(leaf.unknown.data(), bit, width));
+          storePackedBytes(leaf.value.data(), bit, width, value);
+          if (input.unknown)
+            storePackedBytes(leaf.unknown.data(), bit, width, unknown);
+        }
+        if (ignored)
+          continue;
+        uint64_t v = loadPackedBits(context->stateValue, at, width);
+        uint64_t u = loadPackedBits(context->stateUnknown, at, width);
+        if (!leaf.driver) {
+          if (!known)
+            seedContinuousHistory(context, at, width, input.unknown != nullptr);
+          // Deposits change the effective LHS. Only overridden bits need
+          // the hidden contribution instead of the current visible value.
+          uint64_t held = 0;
+          if (!context->forceMask.empty())
+            held |= loadPackedBits(context->forceMask, at, width);
+          if (!context->assignMask.empty())
+            held |= loadPackedBits(context->assignMask, at, width);
+          if (held) {
+            v = (v & ~held) |
+                (loadPackedBits(context->continuousValue, at, width) & held);
+            u = (u & ~held) |
+                (loadPackedBits(context->continuousUnknown, at, width) & held);
+          }
+        }
+        changed |= !equal(v, u);
+      }
+    }
+    auto &calendar = context->scheduledInertialPathNBAs;
+    auto &event = assignment.event;
+    auto decision = decideInertial(event.has_value(), same, changed);
+    if (decision == InertialDecision::Keep)
+      return TALOS_RT_OK;
+    if (decision == InertialDecision::Reject) {
+      if (event) {
+        calendar.erase(*event);
+        event.reset();
+        assignment.additional.clear();
+      }
+      return TALOS_RT_OK;
+    }
+    if (!context->nextSchedulerSequence ||
+        context->nextSchedulerSequence == UINT64_MAX)
+      return TALOS_RT_OUT_OF_RESOURCES;
+    auto &first = sample.front();
+    first.inertialSite = site;
+    first.sequence = context->nextSchedulerSequence++;
+    first.execRegion = homeRegion;
+    first.dueTime = inertialDeadline(context->schedulerTime,
+                                     context->saifReferenceModel ? 0 : delay);
+    if (targets > 1 || !assignment.additional.empty())
+      assignment.additional.assign(sample.begin() + 1,
+                                   sample.begin() + targets);
+    InertialKey key{first.dueTime, first.sequence, homeRegion};
+    auto next = calendar.emplace(key, first).first;
+    // Activity belongs to the issued event, never to the reusable RHS sample.
+    if (context->saif) {
+      talos_rt_saif_event_issued_unlocked(context, next->second);
+      for (auto &leaf : assignment.additional)
+        talos_rt_saif_event_issued_unlocked(context, leaf);
+    }
+    if (decision == InertialDecision::Replace)
+      calendar.erase(*event);
+    event = next;
+    return TALOS_RT_OK;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
+}
+
 extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
     talos_rt_context *context, uint8_t *valuePlane, uint8_t *unknownPlane,
     uint64_t planeBitCount, uint64_t bitOffset, uint64_t bitWidth,
@@ -1534,11 +1832,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
                  TALOS_RT_INERTIAL_DRIVER_PUBLISH_RAW |
                  TALOS_RT_INERTIAL_DRIVER_REAL32 |
                  TALOS_RT_INERTIAL_DRIVER_REAL64)) != 0 ||
-      ((flags & TALOS_RT_INERTIAL_DRIVER_REAL32) != 0 && bitWidth != 32) ||
-      ((flags & TALOS_RT_INERTIAL_DRIVER_REAL64) != 0 && bitWidth != 64) ||
-      (flags &
-       (TALOS_RT_INERTIAL_DRIVER_REAL32 | TALOS_RT_INERTIAL_DRIVER_REAL64)) ==
-          (TALOS_RT_INERTIAL_DRIVER_REAL32 | TALOS_RT_INERTIAL_DRIVER_REAL64) ||
+      !validRealFlags(flags, bitWidth) ||
       ((flags & (TALOS_RT_INERTIAL_DRIVER_REAL32 |
                  TALOS_RT_INERTIAL_DRIVER_REAL64)) != 0 &&
        ((flags & TALOS_RT_INERTIAL_DRIVER_VECTOR_DELAY) == 0 ||
@@ -1590,7 +1884,8 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
     if (!boundedStatic && !decodeNativeGlobal(bitOffset, offset))
       return TALOS_RT_INVALID_HANDLE;
     const NativeStaticState *state =
-        boundedStatic ? findNativeStaticState(context, staticID) : nullptr;
+        boundedStatic ? inertialState(context, staticID, planeBitCount)
+                      : nullptr;
     if (boundedStatic && !state)
       return TALOS_RT_INVALID_HANDLE;
     uint64_t availableWidth = boundedStatic ? state->bitWidth : planeBitCount;
@@ -1615,7 +1910,9 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
       return TALOS_RT_INVALID_HANDLE;
     int64_t selectedOffset = static_cast<int64_t>(selectedOffsetWide);
     uint64_t selectedHandle =
-        nativeHandleOffset(rootHandle, static_cast<int64_t>(sourceFirst));
+        sourceFirst
+            ? nativeHandleOffset(rootHandle, static_cast<int64_t>(sourceFirst))
+            : rootHandle;
     if (selectedHandle == UINT64_MAX)
       return TALOS_RT_INVALID_HANDLE;
     uint64_t byteCount = (bitWidth - 1) / 8 + 1;
@@ -1637,30 +1934,22 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
     bitOffset = selectedHandle;
     bitWidth = selectedWidth;
     offset = selectedOffset;
-    auto realBitsAreNaN = [&](const std::vector<uint8_t> &bytes) {
-      if (!realValue)
+    auto pending = context->inertialDriverPending.find(site);
+    bool hasPending = pending != context->inertialDriverPending.end();
+    auto matches = [&](const InertialDriverPending &previous) {
+      if (previous.destination != bitOffset || previous.width != bitWidth ||
+          previous.unknown != targetUnknown)
         return false;
-      if ((flags & TALOS_RT_INERTIAL_DRIVER_REAL32) != 0) {
-        float value = 0.0f;
-        std::memcpy(&value, bytes.data(), sizeof(value));
-        return std::isnan(value);
-      }
-      double value = 0.0;
-      std::memcpy(&value, bytes.data(), sizeof(value));
-      return std::isnan(value);
+      if (!realValue)
+        return previous.value == targetValue;
+      return equalInertialBits(
+          loadPackedBytes(previous.value.data(), 0, bitWidth),
+          loadPackedBytes(targetValue.data(), 0, bitWidth),
+          inertialRealWidth(flags));
     };
-    if (auto pending = context->inertialDriverPending.find(site);
-        pending != context->inertialDriverPending.end() &&
-        pending->second.destination == bitOffset &&
-        pending->second.width == bitWidth &&
-        pending->second.value == targetValue &&
-        pending->second.unknown == targetUnknown &&
-        !realBitsAreNaN(targetValue))
+    if (hasPending && matches(pending->second))
       return TALOS_RT_OK;
 
-    auto sourceBit = [](const std::vector<uint8_t> &plane, uint64_t bit) {
-      return bit / 8 < plane.size() && byteBit(plane.data(), bit);
-    };
     auto currentBit = [&](bool unknownBit, uint64_t bit) {
       uint64_t absolute = (boundedStatic ? state->bitOffset : 0) +
                           static_cast<uint64_t>(offset) + bit;
@@ -1677,11 +1966,6 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
         return newValue ? riseDelay : fallDelay;
       return newValue ? turnoffDelay
                       : std::min({riseDelay, fallDelay, turnoffDelay});
-    };
-    auto dueTime = [&](uint64_t delay) {
-      return delay > UINT64_MAX - context->schedulerTime
-                 ? UINT64_MAX
-                 : context->schedulerTime + delay;
     };
     auto enqueue = [&](uint64_t first, uint64_t width, uint64_t delay,
                        bool initialProjection) {
@@ -1708,25 +1992,24 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
           (flags & TALOS_RT_INERTIAL_DRIVER_DEFER_RESOLUTION) != 0;
       update.publishDriverTransition =
           (flags & TALOS_RT_INERTIAL_DRIVER_PUBLISH_RAW) != 0;
-      update.realWidth = (flags & TALOS_RT_INERTIAL_DRIVER_REAL32) != 0   ? 32
-                         : (flags & TALOS_RT_INERTIAL_DRIVER_REAL64) != 0 ? 64
-                                                                          : 0;
+      update.realWidth = inertialRealWidth(flags);
       update.execRegion = TALOS_RT_REGION_ACTIVE;
       update.sequence = context->nextSchedulerSequence++;
-      update.dueTime = dueTime(delay);
+      update.dueTime = inertialDeadline(context->schedulerTime, delay);
       update.inertialSite = site;
       update.inertialDriverVector =
           (flags & TALOS_RT_INERTIAL_DRIVER_VECTOR_DELAY) != 0;
       update.inertialDriverInitialProjection = initialProjection;
-      uint64_t bytes = (width - 1) / 8 + 1;
-      update.value.assign(static_cast<size_t>(bytes), 0);
-      if (unknownPlane)
-        update.unknown.assign(static_cast<size_t>(bytes), 0);
-      for (uint64_t bit = 0; bit != width; ++bit) {
-        if (sourceBit(targetValue, first + bit))
-          setByteBit(update.value.data(), bit, true);
-        if (unknownPlane && sourceBit(targetUnknown, first + bit))
-          setByteBit(update.unknown.data(), bit, true);
+      // Vector events already have a clipped, zero-padded capture. Only
+      // independently delayed bits need a projection from it.
+      if (update.inertialDriverVector) {
+        update.value = targetValue;
+        if (unknownPlane)
+          update.unknown = targetUnknown;
+      } else {
+        update.inlinePacked = true;
+        update.inlineValue = byteBit(targetValue.data(), first);
+        update.inlineUnknown = byteBit(targetUnknown.data(), first);
       }
       if (context->saif)
         talos_rt_saif_event_issued_unlocked(context, update);
@@ -1742,39 +2025,25 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
       bool newHighZ = true;
       if (realValue) {
         uint64_t oldBits = 0;
-        uint64_t newBits = 0;
-        for (uint64_t bit = 0; bit != bitWidth; ++bit) {
+        uint64_t newBits = loadPackedBytes(targetValue.data(), 0, bitWidth);
+        for (uint64_t bit = 0; bit != bitWidth; ++bit)
           oldBits |= static_cast<uint64_t>(currentBit(false, bit)) << bit;
-          newBits |= static_cast<uint64_t>(sourceBit(targetValue, bit)) << bit;
-        }
-        if ((flags & TALOS_RT_INERTIAL_DRIVER_REAL32) != 0) {
-          uint32_t oldNarrow = static_cast<uint32_t>(oldBits);
-          uint32_t newNarrow = static_cast<uint32_t>(newBits);
-          float oldReal = 0.0f;
-          float newReal = 0.0f;
-          std::memcpy(&oldReal, &oldNarrow, sizeof(oldReal));
-          std::memcpy(&newReal, &newNarrow, sizeof(newReal));
-          changed = oldReal != newReal || std::isnan(newReal);
-        } else {
-          double oldReal = 0.0;
-          double newReal = 0.0;
-          std::memcpy(&oldReal, &oldBits, sizeof(oldReal));
-          std::memcpy(&newReal, &newBits, sizeof(newReal));
-          changed = oldReal != newReal || std::isnan(newReal);
-        }
+        changed =
+            !equalInertialBits(oldBits, newBits, inertialRealWidth(flags));
       } else {
         for (uint64_t bit = 0; bit != bitWidth; ++bit) {
           bool oldValue = currentBit(false, bit);
           bool oldUnknown = currentBit(true, bit);
-          bool newValue = sourceBit(targetValue, bit);
-          bool newUnknown = sourceBit(targetUnknown, bit);
+          bool newValue = byteBit(targetValue.data(), bit);
+          bool newUnknown = byteBit(targetUnknown.data(), bit);
           changed |= oldValue != newValue || oldUnknown != newUnknown;
           oldHighZ &= oldUnknown && oldValue;
           newZero &= !newUnknown && !newValue;
           newHighZ &= newUnknown && newValue;
         }
       }
-      if (changed) {
+      auto decision = decideInertial(hasPending, /*same=*/false, changed);
+      if (decision != InertialDecision::Reject) {
         uint64_t delay = realValue  ? riseDelay
                          : newHighZ ? turnoffDelay
                          : newZero  ? fallDelay
@@ -1784,6 +2053,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
         // only if it arrives before this one; a later arrival would leave a
         // value that the right-hand side no longer has (IEEE 1800-2023
         // 10.3.3). Other pending projections of this site are rejected.
+        uint64_t due = inertialDeadline(context->schedulerTime, delay);
         bool keepInitial =
             oldHighZ &&
             std::any_of(context->scheduledNBAs.begin(),
@@ -1791,15 +2061,13 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
                         [&](const ScheduledNBA &update) {
                           return update.inertialSite == site &&
                                  update.inertialDriverInitialProjection &&
-                                 update.dueTime < dueTime(delay);
+                                 update.dueTime < due;
                         });
         if (keepInitial)
           preserveInitialProjection();
-        else
+        else if (decision == InertialDecision::Replace ||
+                 !context->scheduledNBAs.empty())
           cancelPending();
-        if (context->nextSchedulerSequence == 0 ||
-            context->nextSchedulerSequence == UINT64_MAX)
-          return TALOS_RT_OUT_OF_RESOURCES;
         if (!enqueue(0, bitWidth, delay, oldHighZ && !keepInitial))
           return TALOS_RT_OUT_OF_RESOURCES;
         scheduled = 1;
@@ -1808,8 +2076,8 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
     } else {
       cancelPending();
       for (uint64_t bit = 0; bit != bitWidth; ++bit) {
-        bool newValue = sourceBit(targetValue, bit);
-        bool newUnknown = sourceBit(targetUnknown, bit);
+        bool newValue = byteBit(targetValue.data(), bit);
+        bool newUnknown = byteBit(targetUnknown.data(), bit);
         scheduled += currentBit(false, bit) != newValue ||
                      currentBit(true, bit) != newUnknown;
       }
@@ -1819,8 +2087,8 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
                                      context->nextSchedulerSequence))
         return TALOS_RT_OUT_OF_RESOURCES;
       for (uint64_t bit = 0; bit != bitWidth; ++bit) {
-        bool newValue = sourceBit(targetValue, bit);
-        bool newUnknown = sourceBit(targetUnknown, bit);
+        bool newValue = byteBit(targetValue.data(), bit);
+        bool newUnknown = byteBit(targetUnknown.data(), bit);
         if (currentBit(false, bit) == newValue &&
             currentBit(true, bit) == newUnknown)
           continue;
@@ -2065,16 +2333,16 @@ static talos_rt_status schedulerInertialPath(
       update.inlinePacked = true;
       update.inlineValue = targetValue ? 1 : 0;
       update.inlineUnknown = targetUnknown ? 1 : 0;
-      auto key = std::make_pair(update.dueTime, update.sequence);
+      InertialKey key{update.dueTime, update.sequence};
       if (context->saif)
         talos_rt_saif_event_issued_unlocked(context, update);
       if (!context->scheduledInertialPathNBAs.emplace(key, std::move(update))
                .second)
         return false;
-      pending.scheduledDueTime[static_cast<size_t>(bit)] = key.first;
-      pending.scheduledSequence[static_cast<size_t>(bit)] = key.second;
+      pending.scheduledDueTime[static_cast<size_t>(bit)] = key.time;
+      pending.scheduledSequence[static_cast<size_t>(bit)] = key.sequence;
       if (pending.pulseControlled)
-        pending.liveSequences[static_cast<size_t>(bit)].push_back(key.second);
+        pending.liveSequences[static_cast<size_t>(bit)].push_back(key.sequence);
       return true;
     };
     auto enqueue = [&](uint64_t bit, uint64_t delay) {
@@ -2887,7 +3155,7 @@ static talos_rt_status schedulerInertialPathStrengthPair(
           talos_rt_saif_event_issued_unlocked(context, update);
         uint64_t sequence = update.sequence;
         if (!context->scheduledInertialPathNBAs
-                 .emplace(std::make_pair(due, sequence), std::move(update))
+                 .emplace(InertialKey{due, sequence}, std::move(update))
                  .second)
           return std::nullopt;
         return sequence;

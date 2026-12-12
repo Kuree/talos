@@ -542,8 +542,32 @@ void DesignPreparation::prepareDriverDelays() {
         for (auto [own, other] : llvm::zip_equal(larger, driver))
           effective.push_back(std::max(own, other));
       }
-      spans.front().unit->setAttr("delay_fs",
-                                  builder.getDenseI64ArrayAttr(effective));
+      // A path on one concatenation member must not change the statement
+      // delay for its siblings (LRM 58410-58418).
+      auto &span = spans.front();
+      Operation *leaf = nullptr;
+      if (span.nodeID && isa<semantic::SVContinuousAssignSymbolOp>(span.unit))
+        span.unit->walk([&](Operation *node) {
+          auto id = node->getAttrOfType<IntegerAttr>("node_id");
+          if (!id || id.getUInt() != *span.nodeID)
+            return;
+          while (isa<semantic::SVElementSelectExpressionOp,
+                     semantic::SVRangeSelectExpressionOp,
+                     semantic::SVMemberAccessExpressionOp>(node->getParentOp()))
+            node = node->getParentOp();
+          if (!isa<semantic::SVAssignmentExpressionOp>(node->getParentOp()))
+            leaf = node;
+        });
+      if (leaf) {
+        auto ticks = delayTicks(effective);
+        if (!ticks) {
+          leaf->emitError("path delay is incompatible with design precision");
+          invalid = true;
+          continue;
+        }
+        sim::set<sim::metadata::PropagationDelays>(leaf, ticks);
+      } else
+        span.unit->setAttr("delay_fs", builder.getDenseI64ArrayAttr(effective));
       mergedPathDrivers.insert(spans.front().unit);
       if (paths.size() == 1 && !hasExplicitDriverDelay &&
           failed(addSDFDelayCells(path, spans.front().unit, effective)))

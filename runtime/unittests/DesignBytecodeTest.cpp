@@ -16659,7 +16659,7 @@ TEST(VPI, IteratesCanonicalSchedulerTimeQueuesOnDemand) {
   context->enqueueNBA(ScheduledNBA(cancelledNBA));
   ScheduledNBA inertial;
   inertial.dueTime = 70;
-  context->scheduledInertialPathNBAs.emplace(std::pair{70u, 1u}, inertial);
+  context->scheduledInertialPathNBAs.emplace(InertialKey{70u, 1u}, inertial);
   ScheduledManagedNBA managed;
   managed.dueTime = 60;
   context->scheduledManagedNBAs.push_back(std::move(managed));

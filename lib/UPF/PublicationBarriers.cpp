@@ -167,8 +167,8 @@ bool deferredOrInspected(Operation *operation) {
              sim::SimManagedNBAEnqueueMaskedOp,
              sim::SimReferencePathNBAEnqueueOp, sim::SimPowerNBAOp,
              sim::SimPowerNBAViewOp, sim::SimEventSnapshotRegisterOp,
-             sim::SimEventSnapshotFlushOp, sim::SimRefStoreInertialPathOp>(
-      operation);
+             sim::SimEventSnapshotFlushOp, sim::SimContinuousUpdateOp,
+             sim::SimRefStoreInertialPathOp>(operation);
 }
 
 struct PrepareUPFSnapshotPublicationsPass

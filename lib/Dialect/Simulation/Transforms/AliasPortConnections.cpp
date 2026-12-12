@@ -470,7 +470,8 @@ void TalosSimAliasPortConnectionsPass::runOnOperation() {
             continue;
           if (isa<sim::SimRefStoreOp, sim::SimRefCopyOp, sim::SimOverrideOp,
                   sim::SimDynamicOverrideOp, sim::SimReleaseOverrideOp,
-                  sim::SimRefStoreInertialPathOp>(operation))
+                  sim::SimRefStoreInertialPathOp, sim::SimContinuousUpdateOp>(
+                  operation))
             continue;
           if (auto call = dyn_cast<sim::SimCallOp>(operation)) {
             auto callee = symbols.lookup<sim::SimFuncOp>(call.getCallee());

@@ -2131,7 +2131,8 @@ uint64_t nextPeriodicRuntimeDeadlineUnlocked(talos_rt_context *context) {
     if (!update.cancelled)
       considerDeadline(update.dueTime);
   if (!context->scheduledInertialPathNBAs.empty())
-    considerDeadline(context->scheduledInertialPathNBAs.begin()->first.first);
+    considerDeadline(
+        earliestInertial(context->scheduledInertialPathNBAs)->first.time);
   for (uint32_t region : {TALOS_RT_REGION_NBA, TALOS_RT_REGION_RE_NBA})
     if (const ScheduledManagedNBA *update =
             context->scheduledManagedNBAs.front(region))

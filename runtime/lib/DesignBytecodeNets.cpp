@@ -566,43 +566,55 @@ static inline bool storeNetBits(talos_rt_context *context,
   return true;
 }
 
+SnapshotCollection::SnapshotCollection(talos_rt_context *context, bool changed)
+    : callbacks(context), context(context) {
+  auto *events = context->exactEvents.get();
+  if (!changed || !events || events->collectingSnapshotNotifications)
+    return;
+  if (events->flushingSnapshots || !events->snapshots.empty()) {
+    context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+    return;
+  }
+  feature = events;
+  feature->collectingSnapshotNotifications = true;
+  feature->groupedExactSequence = 0;
+  feature->snapshotOccurrences.clear();
+}
+
+SnapshotCollection::~SnapshotCollection() {
+  if (!feature)
+    return;
+  feature->collectingSnapshotNotifications = false;
+  feature->groupedExactSequence = 0;
+  feature->snapshotOccurrences.clear();
+  if (!feature->dispatchDepth && feature->registrations.empty() &&
+      feature->snapshots.empty())
+    context->exactEvents.reset();
+}
+
+bool SnapshotCollection::capture() {
+  if (!feature || feature->snapshotOccurrences.empty())
+    return true;
+  auto occurrences = std::move(feature->snapshotOccurrences);
+  return captureEventSnapshotsUnlocked(context, occurrences, nullptr);
+}
+
 bool publishNetBits(talos_rt_context *context, const NetAliasCache &cache,
                     std::vector<NetPublication> &publications, bool &changed) {
-  // A resolved component is one publication, even when its logical aliases
-  // occupy distinct observer ranges. Qualify clauses against the completed
-  // component, then sample their union once, outside the per-range overlays.
   auto *feature = context->exactEvents.get();
-  bool collect =
-      feature && feature->snapshotFlush &&
-      !feature->collectingSnapshotNotifications &&
-      std::any_of(publications.begin(), publications.end(),
-                  [](const NetPublication &publication) {
-                    return publication.oldValue != publication.value ||
-                           publication.oldUnknown != publication.unknown;
-                  });
-  if (collect) {
-    if (feature->flushingSnapshots || !feature->snapshots.empty()) {
-      context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+  std::optional<SnapshotCollection> collection;
+  // A callback on one alias can write another before its watch is captured.
+  if ((feature && !feature->collectingSnapshotNotifications) ||
+      (context->vpiState && publications.size() > 1)) {
+    collection.emplace(
+        context, !feature || std::any_of(publications.begin(),
+                                         publications.end(), [](const auto &p) {
+                                           return p.oldValue != p.value ||
+                                                  p.oldUnknown != p.unknown;
+                                         }));
+    if (context->schedulerStatus != TALOS_RT_OK)
       return false;
-    }
-    feature->collectingSnapshotNotifications = true;
-    feature->groupedExactSequence = 0;
-    feature->snapshotOccurrences.clear();
   }
-  struct CollectionGuard {
-    talos_rt_context *context;
-    ExactEventFeatureState *feature;
-    ~CollectionGuard() {
-      if (!feature)
-        return;
-      feature->collectingSnapshotNotifications = false;
-      feature->groupedExactSequence = 0;
-      feature->snapshotOccurrences.clear();
-      if (!feature->dispatchDepth && feature->registrations.empty() &&
-          feature->snapshots.empty())
-        context->exactEvents.reset();
-    }
-  } collection{context, collect ? feature : nullptr};
   std::sort(publications.begin(), publications.end(),
             [](const NetPublication &lhs, const NetPublication &rhs) {
               return lhs.destination < rhs.destination;
@@ -662,12 +674,12 @@ bool publishNetBits(talos_rt_context *context, const NetAliasCache &cache,
     routed.push_back({publicationHandle, publicationWidth, signalHandle, index,
                       different});
   }
-  std::stable_sort(
-      routed.begin(), routed.end(),
-      [](const RoutedPublication &lhs, const RoutedPublication &rhs) {
-        return std::tie(lhs.observerHandle, lhs.observerWidth) <
-               std::tie(rhs.observerHandle, rhs.observerWidth);
-      });
+  auto before = [](const RoutedPublication &lhs, const RoutedPublication &rhs) {
+    return std::tie(lhs.observerHandle, lhs.observerWidth) <
+           std::tie(rhs.observerHandle, rhs.observerWidth);
+  };
+  if (!std::is_sorted(routed.begin(), routed.end(), before))
+    std::stable_sort(routed.begin(), routed.end(), before);
   for (size_t groupBegin = 0; groupBegin != routed.size();) {
     size_t groupEnd = groupBegin + 1;
     while (groupEnd != routed.size() &&
@@ -700,14 +712,7 @@ bool publishNetBits(talos_rt_context *context, const NetAliasCache &cache,
   }
   if (context->schedulerStatus != TALOS_RT_OK)
     return false;
-  if (collect) {
-    auto occurrences = std::move(feature->snapshotOccurrences);
-    feature->snapshotOccurrences.clear();
-    if (!occurrences.empty() &&
-        !captureEventSnapshotsUnlocked(context, occurrences, nullptr))
-      return false;
-  }
-  return true;
+  return !collection || collection->capture();
 }
 
 void cancelNetBit(talos_rt_context *context, uint64_t destination,
@@ -1300,10 +1305,10 @@ static talos_rt_status readNetDelay(talos_rt_context *context,
       ticks.data(), unknown.data(), ticks.size());
 }
 
-static bool resolveNetRootsFromDrivers(const NetAliasCache &cache,
-                                       talos_rt_context *context,
-                                       std::vector<uint64_t> affectedRoots,
-                                       bool &changed, bool useNativeState) {
+static bool resolveNetRootsFromDrivers(
+    const NetAliasCache &cache, talos_rt_context *context,
+    std::vector<uint64_t> affectedRoots, bool &changed, bool useNativeState,
+    const std::vector<uint64_t> *releasedRoots) {
   if (affectedRoots.empty())
     return false;
   expandResolutionRoots(cache, affectedRoots);
@@ -1491,7 +1496,11 @@ static bool resolveNetRootsFromDrivers(const NetAliasCache &cache,
           net->propagationDelays.empty()
               ? noDelay
               : net->propagationDelays[destination - net->valueOffset];
-      if (delays) {
+      // Release reveals the driver immediately (LRM 16495-16497). Remote
+      // switch nodes and charge decay still have their own delays.
+      if (delays && !(releasedRoots && resolution != 9 &&
+                      std::binary_search(releasedRoots->begin(),
+                                         releasedRoots->end(), root))) {
         const auto *dynamic = cache.dynamicDelays.get();
         const auto *evaluator = dynamic ? dynamic->forRoot(root) : nullptr;
         if (resolution == 9 && resolvedZ) {
@@ -1598,17 +1607,19 @@ static bool resolveNetRootsFromDrivers(const NetAliasCache &cache,
 // Resolving a root from its drivers ends any deposit hold on it.
 bool resolveNetRoots(const NetAliasCache &cache, talos_rt_context *context,
                      std::vector<uint64_t> affectedRoots, bool &changed,
-                     bool useNativeState) {
+                     bool useNativeState,
+                     const std::vector<uint64_t> *releasedRoots) {
   if (context->netDepositHolds.empty())
     return resolveNetRootsFromDrivers(cache, context, std::move(affectedRoots),
-                                      changed, useNativeState);
+                                      changed, useNativeState, releasedRoots);
   if (affectedRoots.empty())
     return false;
   expandResolutionRoots(cache, affectedRoots);
   std::vector<uint64_t> released;
   endDepositHolds(cache, context, affectedRoots, released);
-  bool resolved = resolveNetRootsFromDrivers(
-      cache, context, std::move(affectedRoots), changed, useNativeState);
+  bool resolved =
+      resolveNetRootsFromDrivers(cache, context, std::move(affectedRoots),
+                                 changed, useNativeState, releasedRoots);
   // As after a release, the bits return to the clean native path only once
   // their drivers' value is published.
   for (uint64_t bit : released)
@@ -1616,17 +1627,18 @@ bool resolveNetRoots(const NetAliasCache &cache, talos_rt_context *context,
   return resolved;
 }
 
-bool resolveNetRoots(const NetAliasCache &cache, talos_rt_context *context,
-                     std::vector<uint64_t> affectedRoots, bool &changed) {
-  return resolveNetRoots(cache, context, std::move(affectedRoots), changed,
-                         false);
-}
-
 bool resolveDrivenNets(const Image &image, talos_rt_context *context,
                        int64_t changedBegin, int64_t changedEnd, bool &changed,
                        bool useNativeState) {
   if (!context || changedBegin < 0 || changedEnd < changedBegin)
     return false;
+  DriverRange range{uint64_t(changedBegin), uint64_t(changedEnd)};
+  return resolveDrivenNets(image, context, &range, 1, changed, useNativeState);
+}
+
+bool resolveDrivenNets(const Image &image, talos_rt_context *context,
+                       const DriverRange *ranges, size_t count, bool &changed,
+                       bool useNativeState) {
   NetAliasCache *cache = getNetAliasCache(image, context);
   std::vector<uint64_t> affectedRoots;
   auto affect = [&](uint64_t root) {
@@ -1634,16 +1646,6 @@ bool resolveDrivenNets(const Image &image, talos_rt_context *context,
         affectedRoots.end())
       affectedRoots.push_back(root);
   };
-  // A net force release names resolved-net state rather than a driver slot.
-  // Seed the same component roots from an overlapping net range so release
-  // can republish from all current drivers even when no driver just changed.
-  visitOverlappingNetRanges(
-      cache->nets, changedBegin, changedEnd,
-      [&](const NetAliasRange &, uint64_t overlapBegin, uint64_t overlapEnd) {
-        for (uint64_t netBit = overlapBegin; netBit < overlapEnd; ++netBit) {
-          affect(cache->rootByBit.at(netBit));
-        }
-      });
   // IEEE 1800-2023 38.34: a put on a net holds while every driver of the net
   // keeps the value it had at the put; once one changes, the whole net (each
   // root the put wrote) is resolved again. A driver re-evaluated to the same
@@ -1667,21 +1669,34 @@ bool resolveDrivenNets(const Image &image, talos_rt_context *context,
     return hold != context->netDepositHolds.end() &&
            heldGroups.at(hold->second);
   };
-  visitOverlappingNetRanges(
-      cache->drivers, changedBegin, changedEnd,
-      [&](const NetAliasRange &driver, uint64_t overlapBegin,
-          uint64_t overlapEnd) {
-        for (uint64_t driverBit = overlapBegin; driverBit < overlapEnd;
-             ++driverBit) {
-          uint64_t root = cache->rootByBit.at(driver.targetOffset + driverBit -
-                                              driver.valueOffset);
-          if (!context->netDepositHolds.empty() && keepsDeposit(root)) {
-            keptDeposit = true;
-            continue;
+  // Collect every changed contribution before resolving any net.
+  for (size_t i = 0; i < count; ++i) {
+    auto [changedBegin, changedEnd] = ranges[i];
+    // A net force release names resolved-net state rather than a driver slot.
+    // Seed the same component roots from an overlapping net range so release
+    // can republish from all current drivers even when no driver just changed.
+    visitOverlappingNetRanges(
+        cache->nets, changedBegin, changedEnd,
+        [&](const NetAliasRange &, uint64_t overlapBegin, uint64_t overlapEnd) {
+          for (uint64_t netBit = overlapBegin; netBit < overlapEnd; ++netBit)
+            affect(cache->rootByBit.at(netBit));
+        });
+    visitOverlappingNetRanges(
+        cache->drivers, changedBegin, changedEnd,
+        [&](const NetAliasRange &driver, uint64_t overlapBegin,
+            uint64_t overlapEnd) {
+          for (uint64_t driverBit = overlapBegin; driverBit < overlapEnd;
+               ++driverBit) {
+            uint64_t root = cache->rootByBit.at(driver.targetOffset +
+                                                driverBit - driver.valueOffset);
+            if (!context->netDepositHolds.empty() && keepsDeposit(root)) {
+              keptDeposit = true;
+              continue;
+            }
+            affect(root);
           }
-          affect(root);
-        }
-      });
+        });
+  }
   if (affectedRoots.empty() && keptDeposit)
     return true;
   return resolveNetRoots(*cache, context, std::move(affectedRoots), changed,
@@ -3141,7 +3156,7 @@ talos_rt_status talos_rt_release_design_nets(talos_rt_context *context,
     std::sort(roots.begin(), roots.end());
     roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
     std::vector<uint64_t> releasedBits;
-    std::vector<uint64_t> resolvedRoots;
+    std::vector<uint64_t> resolvedRoots, releasedRoots;
     for (uint64_t root : roots) {
       auto members = cache->members.find(root);
       if (members == cache->members.end())
@@ -3156,6 +3171,8 @@ talos_rt_status talos_rt_release_design_nets(talos_rt_context *context,
         }
       // IEEE 1800-2023 38.34: a release frees a net from a forced value; a
       // put held on a net that was not forced stays until a driver changes.
+      if (forced)
+        releasedRoots.push_back(root);
       if (forced || !context->netDepositHolds.count(root))
         resolvedRoots.push_back(root);
     }
@@ -3164,7 +3181,8 @@ talos_rt_status talos_rt_release_design_nets(talos_rt_context *context,
         !resolveNetRoots(*cache, context, std::move(resolvedRoots), changed,
                          /*useNativeState=*/context->nativeStateValue !=
                                  nullptr ||
-                             !cache->passComponents.empty()))
+                             !cache->passComponents.empty(),
+                         &releasedRoots))
       return context->schedulerStatus == TALOS_RT_OK ? TALOS_RT_INVALID_HANDLE
                                                      : context->schedulerStatus;
     if (changed && ++context->schedulerEpoch == 0)

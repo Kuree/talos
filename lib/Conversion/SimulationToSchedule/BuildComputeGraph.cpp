@@ -60,14 +60,10 @@ static bool isProceduralProcess(sim::EntryKind kind) {
          kind == sim::EntryKind::AlwaysLatch || kind == sim::EntryKind::Fork;
 }
 
-/// Whether two writes to one descriptor can reach the same bits. Distinct
-/// elements of an unpacked array and disjoint parts of a packed one are
-/// separate drivers of the same variable, which IEEE 1800-2017 10.3.2 allows.
-/// A dynamic range is unresolved, so it has to be assumed to cover everything.
+// A dynamic selector can reach any bit of its last static parent. The
+// handle analysis retains that interval (LRM 5228-5230, 19217-19225).
 static bool writesOverlap(schedule::ComputeEffectAttr lhs,
                           schedule::ComputeEffectAttr rhs) {
-  if (lhs.getDynamic() || rhs.getDynamic())
-    return true;
   constexpr uint64_t maximum = std::numeric_limits<uint64_t>::max();
   if (lhs.getLow() > maximum - lhs.getWidth() ||
       rhs.getLow() > maximum - rhs.getWidth())
@@ -118,6 +114,13 @@ static bool isContinuousTarget(sim::SimFuncOp function,
   return false;
 }
 
+static bool isStorageWrite(schedule::ComputeEffectAttr effect) {
+  return effect.getResource() == schedule::ComputeResourceKind::Storage &&
+         effect.getTarget() == schedule::ComputeTargetKind::Descriptor &&
+         (effect.getEffect() == schedule::ComputeEffectKind::Write ||
+          effect.getEffect() == schedule::ComputeEffectKind::NBA);
+}
+
 static LogicalResult
 verifyVariableWriters(sim::SimDesignOp design,
                       const simlowering::ComputeGraphResult &derived) {
@@ -136,14 +139,23 @@ verifyVariableWriters(sim::SimDesignOp design,
     bool procedural = isProceduralProcess(function.getEntryKind());
     if (!continuous && !procedural)
       continue;
+    // A scheduled assignment explicitly identifies its outputs. Its other
+    // writes are side effects, even if a net binding has the same numeric ID.
+    bool scheduled =
+        continuous &&
+        llvm::any_of(
+            summary.getAsRange<schedule::ComputeEffectAttr>(), [](auto effect) {
+              return effect.getDeferred() &&
+                     (effect.getEffect() ==
+                          schedule::ComputeEffectKind::Write ||
+                      effect.getEffect() == schedule::ComputeEffectKind::Drive);
+            });
     for (Attribute attribute : summary) {
       auto effect = cast<schedule::ComputeEffectAttr>(attribute);
-      if (effect.getResource() != schedule::ComputeResourceKind::Storage ||
-          effect.getTarget() != schedule::ComputeTargetKind::Descriptor ||
-          (effect.getEffect() != schedule::ComputeEffectKind::Write &&
-           effect.getEffect() != schedule::ComputeEffectKind::NBA))
+      if (!isStorageWrite(effect))
         continue;
-      if (continuous && !isContinuousTarget(function, effect))
+      if (scheduled ? !effect.getDeferred()
+                    : continuous && !isContinuousTarget(function, effect))
         continue;
       auto &writes = continuous ? continuousWrites[effect.getDescriptor()]
                                 : proceduralWrites[effect.getDescriptor()];
@@ -162,6 +174,10 @@ verifyVariableWriters(sim::SimDesignOp design,
     return (Twine("storage descriptor ") + Twine(descriptor)).str();
   };
 
+  // The ordinary scheduling summary merges adjacent writes, including
+  // force/release. Only a potential conflict needs the exact assignment
+  // ranges, with overrides excluded before ranges are merged.
+  std::optional<llvm::MapVector<Operation *, ArrayAttr>> assignments;
   bool invalid = false;
   for (auto &[descriptor, continuous] : continuousWrites) {
     // A subroutine's own storage is written by whichever processes call it,
@@ -186,6 +202,19 @@ verifyVariableWriters(sim::SimDesignOp design,
       continue;
     for (DescriptorWrite &write : procedural->second) {
       std::optional<DescriptorWrite> conflict = findOverlap(continuous, write);
+      if (conflict && conflict->effect.getDeferred()) {
+        if (!assignments)
+          assignments = simlowering::deriveAssignmentEffects(design);
+        auto summary = assignments->lookup(write.function.getOperation());
+        conflict.reset();
+        for (auto effect : summary.getAsRange<schedule::ComputeEffectAttr>()) {
+          if (!isStorageWrite(effect) || effect.getDescriptor() != descriptor)
+            continue;
+          conflict = findOverlap(continuous, {write.function, effect});
+          if (conflict)
+            break;
+        }
+      }
       if (!conflict)
         continue;
       write.function.emitOpError()

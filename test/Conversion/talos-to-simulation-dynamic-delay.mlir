@@ -37,12 +37,9 @@ module {
   }
 }
 
-// IEEE 1800-2023 9.4.1: a negative delay is the unsigned value of its 64-bit
-// two's complement, so the signed amount sign-extends and then saturates.
-// CHECK-DAG: %[[MAX:.*]] = arith.constant 9223372036854775807 : i64
+// Sign-extend to the full unsigned time width (LRM 14730-14737).
 // CHECK: %[[AMOUNT:.*]] = simulation.ref.load {{.*}} -> i32
 // CHECK: %[[WIDENED:.*]] = arith.extsi %[[AMOUNT]] : i32 to i64
-// CHECK: %[[CLAMPED_HIGH:.*]] = arith.minui %[[WIDENED]], %[[MAX]] : i64
-// CHECK: %[[DELAY:.*]] = simulation.time.scale %[[CLAMPED_HIGH]] by 1 signed = false : i64
+// CHECK: %[[DELAY:.*]] = simulation.time.scale %[[WIDENED]] by 1 signed = false : i64
 // CHECK: simulation.suspend.delay %[[DELAY]]
 // CHECK-NOT: talos.sv.

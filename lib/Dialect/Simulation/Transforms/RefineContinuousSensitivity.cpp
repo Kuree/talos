@@ -205,7 +205,8 @@ struct TalosSimRefineContinuousSensitivityPass
               unknownWrite = true;
             if (!isa<sim::StorageResource>(effect.getResource()) ||
                 isa<sim::SimRefStoreOp, sim::SimRefCopyOp,
-                    sim::SimRefStoreInertialPathOp>(op))
+                    sim::SimRefStoreInertialPathOp, sim::SimContinuousUpdateOp>(
+                    op))
               continue;
             bool localFree = isa<sim::SimRefReleaseOwnerOp>(op) &&
                              llvm::all_of(op->getOperands(), [&](Value value) {

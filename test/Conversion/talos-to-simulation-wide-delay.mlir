@@ -36,8 +36,7 @@ module {
   }
 }
 
-// CHECK-DAG: %[[MAX_WIDE:.*]] = arith.constant 9223372036854775807 : i128
-// CHECK-DAG: %[[MAX:.*]] = arith.constant 9223372036854775807 : i64
+// CHECK-DAG: %[[MAX_WIDE:.*]] = arith.constant 18446744073709551615 : i128
 // CHECK: %[[RAW:.*]] = simulation.ref.load
 // CHECK: %[[AMOUNT:.*]] = simulation.packed.flatten %[[RAW]]
 // CHECK: %[[BITS:.*]] = simulation.logic.to_bits %[[AMOUNT]] : !simulation.logic<128> -> i128
@@ -45,6 +44,5 @@ module {
 // CHECK: %[[NORMALIZED:.*]] = arith.select %[[KNOWN]], %[[BITS]], {{.*}} : i128
 // CHECK: %[[BOUNDED_WIDE:.*]] = arith.minui %[[NORMALIZED]], %[[MAX_WIDE]] : i128
 // CHECK: %[[TRUNCATED:.*]] = arith.trunci %[[BOUNDED_WIDE]] : i128 to i64
-// CHECK: %[[BOUNDED:.*]] = arith.minui %[[TRUNCATED]], %[[MAX]] : i64
-// CHECK: %[[DELAY:.*]] = simulation.time.scale %[[BOUNDED]] by 1 signed = false : i64
+// CHECK: %[[DELAY:.*]] = simulation.time.scale %[[TRUNCATED]] by 1 signed = false : i64
 // CHECK: simulation.suspend.delay %[[DELAY]]

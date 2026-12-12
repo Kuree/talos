@@ -1417,6 +1417,7 @@ enum {
   TALOS_RT_INTRINSIC_V1_CONTROL_BIND_ASSERTION_EPOCH = UINT32_C(0x0001025a),
   TALOS_RT_INTRINSIC_V1_NET_ATTACH_DELAY_EVALUATOR = UINT32_C(0x0001025b),
   TALOS_RT_INTRINSIC_V1_UPF_ASSERTION_CONTROL = UINT32_C(0x0001025c),
+  TALOS_RT_INTRINSIC_V1_CONTINUOUS_UPDATE = UINT32_C(0x0001025d),
   TALOS_RT_INTRINSIC_V1_IMPORT = UINT32_C(0x00010300),
   TALOS_RT_INTRINSIC_V1_DPI_IMPORT = UINT32_C(0x00010301),
   TALOS_RT_INTRINSIC_V1_CLASS_ALLOC = UINT32_C(0x00010400),
@@ -4826,6 +4827,24 @@ talos_rt_status talos_rt_v1_scheduler_driver_nba(
 #define TALOS_RT_INERTIAL_PATH_ON_DETECT UINT32_C(32)
 #define TALOS_RT_INERTIAL_PATH_SHOW_CANCELLED UINT32_C(64)
 #define TALOS_RT_INERTIAL_PATH_EXACT_TRANSITIONS UINT32_C(128)
+// A converted destination of a continuous assignment. A null unknown
+// pointer denotes a two-state value. Driver leaves can also request deferred
+// resolution and raw publication using the inertial driver flags above.
+#define TALOS_RT_CONTINUOUS_DRIVER UINT32_C(1)
+typedef struct talos_rt_continuous_leaf_v1 {
+  // Trailing comparison-only values have no destination (UINT64_MAX).
+  uint64_t handle;
+  uint64_t width;
+  uint32_t flags;
+  const uint8_t *value;
+  const uint8_t *unknown;
+} talos_rt_continuous_leaf_v1;
+
+talos_rt_status talos_rt_v1_scheduler_continuous_update(
+    talos_rt_context *context, uint8_t *value_plane, uint8_t *unknown_plane,
+    uint64_t plane_bit_count, uint64_t code_unit, uint32_t component,
+    uint32_t home_region, uint64_t delay,
+    const talos_rt_continuous_leaf_v1 *leaves, uint64_t count);
 // Schedule an IEEE inertial gate or continuous-assignment driver update.
 // Re-evaluating the same site cancels a distinct pending target; an identical
 // target retains its original deadline. UINT64_MAX denotes a suppressed
@@ -4923,6 +4942,13 @@ talos_rt_status talos_rt_v1_scheduler_inertial_path_strength_pair(
 talos_rt_status talos_rt_v1_scheduler_resolve_drivers(talos_rt_context *context,
                                                       uint64_t begin,
                                                       uint64_t end);
+// Compiled code publishes each connected net of one drive by itself. Hold the
+// value-change callbacks until all of them are published, so no callback runs
+// between two. Each net still captures its own change. The result goes to the
+// matching release, which delivers the captured changes unless an enclosing
+// group holds them (IEEE 1800-2023 38.36.1).
+uint32_t talos_rt_v1_vpi_changes_hold(talos_rt_context *context);
+void talos_rt_v1_vpi_changes_release(talos_rt_context *context, uint32_t held);
 talos_rt_status talos_rt_v1_net_attach_delay_evaluator(
     talos_rt_context *context, uint64_t net_handle, uint64_t code_unit_id);
 // Resolve only nets reached by drivers whose bytecode descriptors carry

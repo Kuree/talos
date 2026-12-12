@@ -1135,6 +1135,10 @@ TALOS_NATIVE_RUNTIME(SchedulerExecuteReadGuardedActor,
 TALOS_NATIVE_RUNTIME(SchedulerHandoffPeriodicAot,
                      talos_rt_v1_scheduler_handoff_periodic_aot,
                      SIG(I32, Ptr, Ptr, I32, Ptr), None)
+TALOS_NATIVE_RUNTIME(SchedulerContinuousUpdate,
+                     talos_rt_v1_scheduler_continuous_update,
+                     SIG(I32, Ptr, Ptr, Ptr, I64, I64, I32, I32, I64, Ptr, I64),
+                     None)
 TALOS_NATIVE_RUNTIME(SchedulerInertialDriver,
                      talos_rt_v1_scheduler_inertial_driver,
                      SIG(I32, Ptr, Ptr, Ptr, I64, I64, I64, I64, I32, I32, I64,
@@ -1374,6 +1378,10 @@ TALOS_NATIVE_RUNTIME(VpiCallFinish, talos_rt_v1_vpi_call_finish,
                      SIG(I32, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(VpiCallPrepare, talos_rt_v1_vpi_call_prepare,
                      SIG(I32, Ptr, I64, Ptr), None)
+TALOS_NATIVE_RUNTIME(VpiChangesHold, talos_rt_v1_vpi_changes_hold,
+                     SIG(I32, Ptr), None)
+TALOS_NATIVE_RUNTIME(VpiChangesRelease, talos_rt_v1_vpi_changes_release,
+                     SIG(V, Ptr, I32), None)
 TALOS_NATIVE_RUNTIME(VpiEndCompile, talos_rt_v1_vpi_end_compile, SIG(I32, Ptr),
                      None)
 TALOS_NATIVE_RUNTIME(VpiEndSimulation, talos_rt_v1_vpi_end_simulation,

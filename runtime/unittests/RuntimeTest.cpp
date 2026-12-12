@@ -1,10 +1,11 @@
 //===- RuntimeTest.cpp - Tests for the Talos native runtime -------------===//
 
 #include "talos/Runtime/Runtime.h"
-#include "talos/Runtime/SDFDecimal.h"
 #include "svdpi.h"
 #include "talos/Runtime/DescriptorMap.h"
 #include "talos/Runtime/LiteralFormat.h"
+#include "talos/Runtime/SDFDecimal.h"
+#include "talos/Runtime/TimingPathDelays.h"
 
 #include "gtest/gtest.h"
 
@@ -512,6 +513,16 @@ protected:
 // runtime/lib/ABI.cpp do.
 static constexpr size_t abiPtr(size_t wide, size_t narrow) {
   return sizeof(void *) == 8 ? wide : narrow;
+}
+
+TEST(TimingPathDelaysTest, RoundBeforeSaturatingTheTickProduct) {
+  using talos::timing::realDelayTicks;
+  EXPECT_EQ(realDelayTicks(0.49999999999999994, 1, 1), 0u);
+  EXPECT_EQ(realDelayTicks(0.5, 1, 1), 1u);
+  EXPECT_EQ(realDelayTicks(4503599627370497.0, 1, 1),
+            UINT64_C(4503599627370497));
+  EXPECT_EQ(realDelayTicks(1.0e18, 10, 10), UINT64_C(10000000000000000000));
+  EXPECT_EQ(realDelayTicks(1.0e19, 10, 10), UINT64_MAX);
 }
 
 TEST(SDFDecimalTest, ExactProductsAcrossLimbsAndRoundingOverflow) {

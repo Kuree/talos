@@ -1,9 +1,7 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// IEEE 1800-2023 9.4.1: a negative delay is the unsigned value of its 64-bit
-// two's complement. Such a time lies past the simulation time range, so it
-// saturates and never matures; a signed delay sign-extends to 64 bits, and a
-// negative real saturates as well.
+// Sign-extend a negative delay to unsigned time (LRM 14730-14737).
+// Negative reals saturate at the same unsigned limit as positive overflow.
 //
 // module top;
 //   int n;
@@ -93,12 +91,12 @@ module attributes {coverage.language_version = 2023 : i32} {
 
 
 // CHECK-LABEL: simulation.func private @unit_0(
-// CHECK: %[[NEVER:.*]] = simulation.time.constant 9223372036854775807{{$}}
-// CHECK: simulation.suspend.delay %[[NEVER]]
+// CHECK: %[[BITS:.*]] = arith.constant -1 : i64
+// CHECK: %[[LAST:.*]] = simulation.time.scale %[[BITS]] by 1 signed = false : i64
+// CHECK: simulation.suspend.delay %[[LAST]]
 // CHECK: %[[N:.*]] = simulation.ref.load %arg1 : !simulation.ref<i32>
 // CHECK: %[[N64:.*]] = arith.extsi %[[N]] : i32 to i64
-// CHECK: %[[TICKS:.*]] = arith.minui %[[N64]]
-// CHECK: simulation.time.scale %[[TICKS]] by 1
+// CHECK: simulation.time.scale %[[N64]] by 1 signed = false : i64
 // CHECK: %[[R:.*]] = simulation.ref.load %arg2 : !simulation.ref<f64>
 // CHECK: %[[NEGATIVE:.*]] = arith.cmpf olt, %[[R]]
 // CHECK: %[[REAL:.*]] = arith.select %[[NEGATIVE]], %{{.*}}, %[[R]] : f64

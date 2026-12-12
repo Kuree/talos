@@ -130,6 +130,8 @@ private:
     /// left-to-right result order.
     ::mlir::SmallVector<::mlir::Value> indices;
     uint64_t lowBit = 0;
+    /// Offset of the in-bounds bits in a delayed packed assignment.
+    unsigned sourceLow = 0;
     /// Out-of-range bits added on either side of a packed slice's base so that
     /// a select wider than the base still names one contiguous window.
     uint64_t padding = 0;
@@ -139,6 +141,8 @@ private:
 
   struct PackedSelectionAddress {
     ::mlir::Type scalarResultType;
+    // A constant write may have only a partial view of the requested bits.
+    unsigned sourceLow = 0, selectedWidth = 0;
     bool constant = false;
     uint64_t lowBit = 0;
     ::mlir::Value dynamicLow;
@@ -163,7 +167,8 @@ private:
   bool recordStaticReadWindow(::mlir::Operation *op);
   ::mlir::FailureOr<PackedSelectionAddress> lowerPackedSelectionAddress(
       ::mlir::Operation *op, ::mlir::Type sourceValueType,
-      ::mlir::Type resultType, bool constantOnly = false);
+      ::mlir::Type resultType, bool constantOnly = false,
+      bool clipWrite = false);
   /// Surround `scalar` with `padding` out-of-range bits on either side. Reads
   /// of the padding see x, matching what IEEE 1800-2023 11.5.1 requires of a
   /// select position outside the value.
@@ -861,7 +866,7 @@ private:
   lowerDelayExpression(::mlir::Operation *expression,
                        ::mlir::Location location, bool propagation = false);
   ::mlir::FailureOr<std::array<::mlir::Value, 3>>
-  lowerRuntimePropagationDelays(unsigned limit = 3);
+  lowerRuntimePropagationDelays(unsigned limit = 3, bool netDelay = true);
   ::mlir::LogicalResult lowerWait(semantic::SVWaitStatementOp op);
   ::mlir::LogicalResult
   lowerEventTrigger(semantic::SVEventTriggerStatementOp op);
@@ -1341,6 +1346,16 @@ private:
   ::mlir::Value unboundedPlaceholder;
   ::mlir::Value lvalueReferencePlaceholder;
   bool continuousStore = false;
+  // While projecting a delayed continuous assignment, collect converted
+  // leaves instead of emitting independent stores and drives.
+  struct ContinuousProjection {
+    ::mlir::SmallVector<std::pair<::mlir::Value, ::mlir::Value>> stores;
+    ::mlir::SmallVector<::mlir::Value> ignored;
+  };
+  ContinuousProjection *continuousProjection = nullptr;
+  ::mlir::LogicalResult
+  scheduleContinuousUpdate(ContinuousProjection &projection,
+                           ::mlir::Location location, bool netDelay);
   bool sampleAssertionValues = false;
   /// The home of the assertion monitor being lowered, and where its waits
   /// resume.

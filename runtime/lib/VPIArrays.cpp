@@ -789,7 +789,7 @@ extern "C" TALOS_VPI_EXPORT void vpi_put_value_array(vpiHandle opaque,
         if (!writeSelection(state, array->cursor, offset,
                             decodedValues.data() + source,
                             decodedUnknowns.data() + source, width, propagation,
-                            VPINetDepositScope::ArrayElement))
+                            VPINetWord{offset, width}))
           return;
       }
       return;

@@ -4,6 +4,7 @@
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
+#include "talos/Runtime/TimingPathDelays.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -86,15 +87,29 @@ FailureOr<Value> UnitLowering::lowerDelayValue(Operation *control) {
 FailureOr<Value> UnitLowering::lowerDelayExpression(Operation *expression,
                                                      Location location,
                                                      bool propagation) {
-  // Talos interprets negative distributed delays as zero for frozen and
-  // variable expressions. IEEE 1800-2023 leaves this case unspecified.
-  // Its procedural delay clause 9.4.1 uses two's-complement unsigned
-  // conversion (lrm-2023.txt:14733–14735).
+  // Only net and gate propagation clamps negatives. Variable assignments
+  // use delay_control (LRM 15834-15836, 14730-14737).
   auto scaleAttr = sim::get<sim::metadata::DelayScale>(function);
-  if (!scaleAttr) {
+  if (!scaleAttr || scaleAttr.getValue().isZero()) {
     function.emitError("code unit has no frozen delay scale");
     return failure();
   }
+
+  uint64_t scale = scaleAttr.getValue().getZExtValue();
+  auto time = sim::TimeType::get(function.getContext());
+  auto asTime = [&](Value ticks) -> Value {
+    return sim::SimTimeScaleOp::create(builder, location, time, ticks,
+                                       builder.getI64IntegerAttr(1),
+                                       builder.getBoolAttr(false));
+  };
+  auto constantTime = [&](uint64_t ticks) -> Value {
+    auto value = builder.getI64IntegerAttr(ticks);
+    // time.constant requires a nonnegative signed attribute. Keep bit 63
+    // in an unsigned tick operand when the delay exceeds that range.
+    if (ticks > INT64_MAX)
+      return asTime(arith::ConstantOp::create(builder, location, value));
+    return sim::SimTimeConstantOp::create(builder, location, time, value);
+  };
 
   Operation *realLiteral = expression;
   bool negateRealLiteral = false;
@@ -137,57 +152,28 @@ FailureOr<Value> UnitLowering::lowerDelayExpression(Operation *expression,
       amount = -amount;
     if (propagation && amount < 0)
       amount = 0;
-    uint64_t scale = scaleAttr.getValue().getZExtValue();
     uint64_t quantum = quantumAttr.getValue().getZExtValue();
     if (scale == 0 || quantum == 0 || scale % quantum != 0) {
       function.emitError("code unit has invalid real-delay scaling metadata");
       return failure();
     }
-    // Slang has already expressed a time literal in the lexical timeunit.
-    // Round the real value to the lexical timeprecision before converting to
-    // the design-wide precision, matching TimeScale::apply's std::round rule.
-    // IEEE 1800-2023 9.4.1: a negative delay is a two's-complement unsigned
-    // time, which lies beyond every reachable time, as does an overflow.
-    constexpr long double maximumTicks =
-        static_cast<long double>(std::numeric_limits<int64_t>::max());
-    double precisionSteps = amount * static_cast<double>(scale / quantum);
-    double roundedSteps = std::round(precisionSteps);
-    long double ticks = static_cast<long double>(roundedSteps) * quantum;
-    // On Windows long double is binary64, which rounds INT64_MAX to 2^63.
-    // Keep saturation in integer form instead of casting that rounded limit.
-    uint64_t delayTicks =
-        amount < 0 || !std::isfinite(roundedSteps) || ticks >= maximumTicks
-            ? static_cast<uint64_t>(std::numeric_limits<int64_t>::max())
-            : static_cast<uint64_t>(ticks);
-    return sim::SimTimeConstantOp::create(
-               builder, location, sim::TimeType::get(function.getContext()),
-               builder.getI64IntegerAttr(delayTicks))
-        .getResult();
+    return constantTime(amount < 0
+                            ? UINT64_MAX
+                            : timing::realDelayTicks(amount, scale, quantum));
   }
 
-  if (getConstantSpelling(expression)) {
-    FailureOr<ParsedConstant> parsed =
-        parseSVInteger(*getConstantSpelling(expression), 64, location);
+  if (auto spelling = getConstantSpelling(expression)) {
+    auto parsed = parseConstantIndex(expression, *spelling, location);
     if (failed(parsed))
       return failure();
-    // IEEE 1800-2023 9.4.1: an X/Z delay is zero, and a negative one is the
-    // unsigned value of its 64-bit two's complement. A delay past the time
-    // range never matures, so it saturates. This happens before scaling so
-    // native and bytecode tiers see the same time value.
-    bool known = parsed->unknown.isZero();
-    if (propagation && isSignedNode(expression) && parsed->value.isNegative())
-      known = false;
-    APInt amount(128, known ? parsed->value.sextOrTrunc(64).getZExtValue()
-                            : 0);
-    APInt scaled = amount * APInt(128, scaleAttr.getValue().getZExtValue());
-    APInt maximum(128,
-                  static_cast<uint64_t>(std::numeric_limits<int64_t>::max()));
-    if (scaled.ugt(maximum))
-      scaled = maximum;
-    return sim::SimTimeConstantOp::create(
-               builder, location, sim::TimeType::get(function.getContext()),
-               builder.getI64IntegerAttr(scaled.getZExtValue()))
-        .getResult();
+    if (!*parsed)
+      return constantTime(0);
+    const APInt &value = **parsed;
+    // Only negative controls use the low time-sized bits (LRM 14730-14737).
+    uint64_t amount = value.isNegative()
+                          ? (propagation ? 0 : value.trunc(64).getZExtValue())
+                          : value.getLimitedValue();
+    return constantTime(timing::scaledDelayTicks(amount, scale));
   }
 
   FailureOr<Value> amount = lowerExpression(expression);
@@ -242,44 +228,38 @@ FailureOr<Value> UnitLowering::lowerDelayExpression(Operation *expression,
     normalized = arith::SelectOp::create(builder, location, negative, zero,
                                          normalized);
   }
-  uint64_t scale = scaleAttr.getValue().getZExtValue();
-  uint64_t maximumInput =
-      static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) / scale;
   if (integer.getWidth() > 64) {
-    Value maximumWide = arith::ConstantOp::create(
+    Value maximum = arith::ConstantOp::create(
         builder, location, integer,
-        builder.getIntegerAttr(integer,
-                               APInt(integer.getWidth(), maximumInput)));
-    Value inRange = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::ule, normalized, maximumWide);
-    normalized = arith::SelectOp::create(builder, location, inRange, normalized,
-                                         maximumWide);
+        builder.getIntegerAttr(integer, APInt(integer.getWidth(), UINT64_MAX)));
+    auto predicate =
+        signedInput ? arith::CmpIPredicate::sle : arith::CmpIPredicate::ule;
+    Value fits = arith::CmpIOp::create(builder, location, predicate, normalized,
+                                       maximum);
+    normalized =
+        arith::SelectOp::create(builder, location, fits, normalized, maximum);
   }
-  // IEEE 1800-2023 9.4.1: a negative delay is the unsigned value of its
-  // 64-bit two's complement, so a signed delay sign-extends to a time.
-  FailureOr<Value> normalized64 =
+  auto amount64 =
       convert(normalized, builder.getI64Type(), signedInput, location);
-  if (failed(normalized64))
+  if (failed(amount64))
     return failure();
+  if (scale == 1)
+    return asTime(*amount64);
 
-  // Keep the multiplication in the supported nonnegative signed-time range
-  // on every backend; a later time never matures, so it saturates.
-  Value maximum =
-      arith::ConstantOp::create(builder, location, builder.getI64Type(),
-                                builder.getI64IntegerAttr(maximumInput));
-  Value inRange = arith::CmpIOp::create(
-      builder, location, arith::CmpIPredicate::ule, *normalized64, maximum);
-  Value checked = arith::SelectOp::create(builder, location, inRange,
-                                          *normalized64, maximum);
-  return sim::SimTimeScaleOp::create(builder, location,
-                                     sim::TimeType::get(function.getContext()),
-                                     checked, scaleAttr,
-                                     /*is_signed=*/builder.getBoolAttr(false))
-      .getResult();
+  // Saturate the product, including the remainder above the last whole unit.
+  Value limit =
+      arith::ConstantIntOp::create(builder, location, UINT64_MAX / scale, 64);
+  Value fits = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::ule, *amount64, limit);
+  Value unit = arith::ConstantOp::create(builder, location, scaleAttr);
+  Value product = arith::MulIOp::create(builder, location, *amount64, unit);
+  Value maximum = arith::ConstantIntOp::create(builder, location, -1, 64);
+  return asTime(
+      arith::SelectOp::create(builder, location, fits, product, maximum));
 }
 
 FailureOr<std::array<Value, 3>>
-UnitLowering::lowerRuntimePropagationDelays(unsigned limit) {
+UnitLowering::lowerRuntimePropagationDelays(unsigned limit, bool netDelay) {
   Location location = getSemanticLocation(runtimePropagationControl);
   SmallVector<Operation *> expressions = getChildren(runtimePropagationControl);
   if (expressions.empty() || expressions.size() > limit)
@@ -304,7 +284,7 @@ UnitLowering::lowerRuntimePropagationDelays(unsigned limit) {
   SmallVector<Value, 3> values;
   for (Operation *expression : expressions) {
     FailureOr<Value> ticks =
-        lowerDelayExpression(expression, location, /*propagation=*/true);
+        lowerDelayExpression(expression, location, netDelay);
     if (failed(ticks))
       return failure();
     if (precision) {

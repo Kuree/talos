@@ -204,6 +204,16 @@ private:
 
   /// Records that the pass fails. The pass reports it after run() returns.
   void signalPassFailure() { passFailed = true; }
+  /// Every frozen delay must be a whole number of design ticks.
+  mlir::DenseI64ArrayAttr delayTicks(llvm::ArrayRef<int64_t> values) {
+    llvm::SmallVector<int64_t, 12> ticks;
+    for (int64_t fs : values) {
+      if (fs < 0 || uint64_t(fs) % designPrecisionFs)
+        return {};
+      ticks.push_back(uint64_t(fs) / designPrecisionFs);
+    }
+    return builder.getDenseI64ArrayAttr(ticks);
+  }
   /// The field of an unpacked structure type with the given index, or null.
   mlir::Operation *getRandomStructureField(mlir::Type type, unsigned ordinal);
   /// Erases the partially built design and fails the pass. Any failure after

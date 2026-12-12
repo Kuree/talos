@@ -583,6 +583,13 @@ struct ParsedConstant {
                                                  unsigned width,
                                                  ::mlir::Location location);
 
+/// Preserve unknowns and leave room for signed range arithmetic.
+::mlir::FailureOr<std::optional<::llvm::APInt>>
+parseConstantIndex(::mlir::Operation *index, ::llvm::StringRef spelling,
+                   ::mlir::Location location);
+std::optional<unsigned> arrayOrdinal(::mlir::Type type,
+                                     const std::optional<::llvm::APInt> &index);
+
 /// Freeze the elaborated value and normalized type of a constant symbol.
 /// The symbol must carry semantic_type and constant_value attributes.
 ::mlir::FailureOr<sim::FrozenConstantAttr>

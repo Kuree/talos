@@ -83,3 +83,15 @@ func.func @integers() -> (f64, f64, f64, f64) {
   %large = simulation.real.from_integer %wide signed = false : i128 -> f64
   return %signed, %unsigned, %even, %large : f64, f64, f64, f64
 }
+
+// CHECK-LABEL: func.func @boundaries
+// CHECK-DAG: %[[LOW:.*]] = simulation.time.constant 0
+// CHECK-DAG: %[[ODD:.*]] = simulation.time.constant 4503599627370497
+// CHECK: return %[[LOW]], %[[ODD]]
+func.func @boundaries() -> (!simulation.time, !simulation.time) {
+  %low = arith.constant 0x3FDFFFFFFFFFFFFF : f64
+  %odd = arith.constant 4503599627370497.0 : f64
+  %a = simulation.time.from_real %low by 1 quantum 1
+  %b = simulation.time.from_real %odd by 1 quantum 1
+  return %a, %b : !simulation.time, !simulation.time
+}

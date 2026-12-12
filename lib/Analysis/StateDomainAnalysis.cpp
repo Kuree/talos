@@ -1682,6 +1682,12 @@ StateDomainAnalysis::computeInductiveOnly(const ValueFactProgram &program) {
         writes.push_back({pair.getHighDriver(), pair.getHighValue()});
         return;
       }
+      if (auto update = dyn_cast<sim::SimContinuousUpdateOp>(operation)) {
+        for (auto [target, value] :
+             llvm::zip_equal(update.getTargets(), update.getValues()))
+          writes.push_back({target, value});
+        return;
+      }
       if (auto pair = dyn_cast<sim::SimPowerNBAOp>(operation)) {
         writes.push_back({pair.getBacking(), pair.getValue()});
         writes.push_back({pair.getVisible(), pair.getValue()});

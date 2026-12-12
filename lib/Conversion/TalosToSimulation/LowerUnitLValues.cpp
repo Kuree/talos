@@ -11,8 +11,9 @@
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/Matchers.h"
 
-#include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/Support/SaveAndRestore.h"
 
@@ -304,9 +305,53 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
       FailureOr<Value> base = lowerExpression(selection.front(), true);
       if (failed(base))
         return failure();
+      if (continuousProjection && !*base)
+        return captured;
       bool reference = isa<sim::RefType>((*base).getType());
       bool driver = isa<sim::DriverType>((*base).getType());
       unsigned count = sim::getAggregateNumElements(resultArray);
+      if ((continuousProjection || driver) && (reference || driver)) {
+        if (auto spelling = getElaboratedConstantSpelling(selection[1])) {
+          auto index = parseConstantIndex(selection[1], *spelling, location);
+          if (failed(index))
+            return failure();
+          captured.kind = CapturedLValue::Kind::AggregateSlice;
+          bool down = sourceArray.getLeft() >= sourceArray.getRight();
+          auto kind = range.getSelectionKind();
+          // Indexed slices keep the array's declaration order.
+          if (*index && kind != semantic::SVRangeSelectionKind::Simple &&
+              down == (kind == semantic::SVRangeSelectionKind::IndexedUp))
+            **index +=
+                APInt((**index).getBitWidth(),
+                      down ? int64_t(count - 1) : -int64_t(count - 1), true);
+          for (unsigned i = 0; i < count; ++i) {
+            auto &element = captured.children.emplace_back();
+            element.semanticNode = destination;
+            element.type = sourceArray.getElementType();
+            auto ordinal = arrayOrdinal(sourceArray, *index);
+            if (*index) {
+              if (down)
+                --**index;
+              else
+                ++**index;
+            }
+            if (!ordinal)
+              continue;
+            auto path = builder.getDenseI64ArrayAttr({*ordinal});
+            if (driver)
+              element.reference = sim::SimDriverSubelementOp::create(
+                  builder, location,
+                  sim::DriverType::get(function.getContext(), element.type),
+                  *base, path);
+            else
+              element.reference = sim::SimRefSubelementOp::create(
+                  builder, location,
+                  sim::RefType::get(function.getContext(), element.type), *base,
+                  path);
+          }
+          return captured;
+        }
+      }
       FailureOr<SmallVector<Value>> indices =
           unpackedSliceIndices(range, ArrayRef(selection).drop_front(),
                                sourceArray, count, location);
@@ -436,33 +481,20 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
           getConstantSpelling(selection[1]).has_value() &&
           (isContainerElementSubvalue(selection.front()) ||
            isClassPropertySubvalue(selection.front()))) {
-        FailureOr<Type> indexType = getNormalizedSemanticType(selection[1]);
-        std::optional<unsigned> indexWidth =
-            succeeded(indexType) ? sim::getPackedWidth(*indexType)
-                                 : std::nullopt;
-        if (failed(indexType) || !indexWidth)
+        auto index = parseConstantIndex(
+            selection[1], *getConstantSpelling(selection[1]), location);
+        if (failed(index))
           return failure();
-        FailureOr<ParsedConstant> parsed = parseSVInteger(
-            *getConstantSpelling(selection[1]), *indexWidth, location);
-        if (failed(parsed) || !parsed->unknown.isZero())
-          return failure();
-        APInt index = isSignedNode(selection[1])
-                          ? parsed->value.sextOrTrunc(65)
-                          : parsed->value.zextOrTrunc(65);
-        if (!index.isSignedIntN(64))
-          return failure();
-        std::optional<unsigned> ordinal =
-            sim::getArrayElementOrdinal(*baseType, index.getSExtValue());
-        if (!ordinal)
-          return failure();
-        FailureOr<CapturedLValue> base =
-            captureLValue(selection.front(), location);
-        if (failed(base))
-          return failure();
-        captured.kind = CapturedLValue::Kind::AggregateElement;
-        captured.ordinal = *ordinal;
-        captured.children.push_back(std::move(*base));
-        return captured;
+        if (auto ordinal = arrayOrdinal(*baseType, *index)) {
+          FailureOr<CapturedLValue> base =
+              captureLValue(selection.front(), location);
+          if (failed(base))
+            return failure();
+          captured.kind = CapturedLValue::Kind::AggregateElement;
+          captured.ordinal = *ordinal;
+          captured.children.push_back(std::move(*base));
+          return captured;
+        }
       }
 
       // IEEE 1800-2017 7.4.6 makes one element of an unpacked array an
@@ -472,7 +504,6 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
       // replaces the addressed element, and stores the array back -- the same
       // treatment the constant index above gets.
       if (isa<sim::UnpackedArrayType>(*baseType) &&
-          !getConstantSpelling(selection[1]).has_value() &&
           sim::getAggregateElementType(*baseType, 0) == *destinationType &&
           (isContainerElementSubvalue(selection.front()) ||
            isClassPropertySubvalue(selection.front()))) {
@@ -581,6 +612,55 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
             captureLValue(selection.front(), location);
         if (failed(base))
           return failure();
+        if (continuousProjection &&
+            base->kind == CapturedLValue::Kind::Reference &&
+            (!base->reference ||
+             isa<sim::RefType, sim::DriverType>(base->reference.getType()))) {
+          auto address = lowerPackedSelectionAddress(
+              destination, *baseType, *destinationType, /*constantOnly=*/true,
+              /*clipWrite=*/true);
+          if (failed(address) || !address->constant) {
+            emitError(location)
+                << "delayed continuous assignment requires a constant select";
+            return failure();
+          }
+          // Keep the original type for assignment conversion and concatenation
+          // widths. Only the final store uses the narrower reference.
+          if (!address->selectedWidth || !base->reference)
+            return captured;
+          bool driver = isa<sim::DriverType>(base->reference.getType());
+          auto reference = base->reference;
+          Type storage =
+              driver
+                  ? cast<sim::DriverType>(reference.getType()).getElementType()
+                  : getReferenceElementType(reference);
+          uint64_t begin = std::max<uint64_t>(address->lowBit, base->sourceLow);
+          uint64_t end = std::min<uint64_t>(
+              address->lowBit + address->selectedWidth,
+              uint64_t(base->sourceLow) + *sim::getPackedWidth(storage));
+          if (begin >= end)
+            return captured;
+          uint64_t offset = begin - base->sourceLow;
+          unsigned width = end - begin;
+          Type scalar = address->scalarResultType;
+          Type part =
+              width == *sim::getPackedWidth(*destinationType) ? *destinationType
+              : isa<sim::LogicType>(scalar)
+                  ? Type(sim::LogicType::get(function.getContext(), width))
+                  : Type(builder.getIntegerType(width));
+          captured.sourceLow = address->sourceLow + begin - address->lowBit;
+          if (driver)
+            captured.reference = sim::SimDriverExtractOp::create(
+                builder, location,
+                sim::DriverType::get(function.getContext(), part), reference,
+                offset);
+          else
+            captured.reference = sim::SimRefExtractOp::create(
+                builder, location,
+                sim::RefType::get(function.getContext(), part), reference,
+                offset);
+          return captured;
+        }
         // A select wider than the storage it names reaches outside it, so no
         // subreference describes it. IEEE 1800-2023 11.5.1 keeps only the bits
         // that are in range, which the read-modify-write path below does by
@@ -624,6 +704,8 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
   FailureOr<Value> reference = lowerExpression(destination, true);
   if (failed(reference))
     return failure();
+  if (continuousProjection && !*reference)
+    return captured; // Empty constant selection, still consumes its RHS bits.
   Type elementType = getReferenceElementType(*reference);
   if (!elementType) {
     if (auto driver = dyn_cast<sim::DriverType>((*reference).getType()))
@@ -1256,6 +1338,9 @@ UnitLowering::enqueueClassBackedSelectionNBA(const CapturedLValue &destination,
   return success();
 }
 
+static Value extractBitStreamWindow(OpBuilder &builder, Location location,
+                                    Value packed, unsigned low, unsigned width);
+
 LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                                                 Value value, bool sourceSigned,
                                                 bool nonblocking,
@@ -1318,6 +1403,65 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     Value published = stored == StoredValue::Owned
                           ? *converted
                           : cloneSequentialValue(*converted, location);
+    auto pathDelays = destination.semanticNode
+                          ? sim::get<sim::metadata::PropagationDelays>(
+                                destination.semanticNode)
+                          : DenseI64ArrayAttr{};
+    if (continuousProjection && pathDelays)
+      continuousProjection->ignored.push_back(published);
+    if (continuousProjection && !pathDelays) {
+      Value target = destination.reference;
+      Type type = destination.type;
+      bool driver = target && isa<sim::DriverType>(target.getType());
+      if (driver)
+        type = cast<sim::DriverType>(target.getType()).getElementType();
+      else if (target) {
+        if (!isa<sim::RefType>(target.getType()))
+          return emitError(location)
+                 << "delayed assignment requires static storage";
+        type = getReferenceElementType(target);
+      }
+      if (isa<sim::UnpackedArrayType, sim::UnpackedStructType>(type)) {
+        for (unsigned i = 0; i < sim::getAggregateNumElements(type); ++i) {
+          CapturedLValue field;
+          field.type = sim::getAggregateElementType(type, i);
+          field.semanticNode = destination.semanticNode;
+          auto path = builder.getDenseI64ArrayAttr({i});
+          if (driver)
+            field.reference = sim::SimDriverSubelementOp::create(
+                builder, location,
+                sim::DriverType::get(function.getContext(), field.type), target,
+                path);
+          else if (target)
+            field.reference = sim::SimRefSubelementOp::create(
+                builder, location,
+                sim::RefType::get(function.getContext(), field.type), target,
+                path);
+          Value part = sim::SimAggregateExtractOp::create(
+              builder, location, field.type, published, i);
+          if (failed(writeCapturedLValue(field, part, false, false, location,
+                                         {}, StoredValue::Owned)))
+            return failure();
+        }
+        return success();
+      }
+      // The complete converted sample determines the deadline (LRM
+      // 15988-15993).
+      if (!target || type != published.getType())
+        continuousProjection->ignored.push_back(published);
+      if (!target)
+        return success();
+      if (type != published.getType()) {
+        auto scalar = toPackedScalar(published, location);
+        if (failed(scalar))
+          return failure();
+        published = extractBitStreamWindow(builder, location, *scalar,
+                                           destination.sourceLow,
+                                           *sim::getPackedWidth(type));
+      }
+      continuousProjection->stores.emplace_back(target, published);
+      return success();
+    }
     Type referenceType = destination.reference.getType();
     if (isa<sim::ManagedRefType>(referenceType)) {
       if (nonblocking)
@@ -1601,7 +1745,9 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         return failure();
       }
       bool userRaw = isUserNetDriver(destination.reference);
-      auto delays = sim::get<sim::metadata::PropagationDelays>(function);
+      auto delays = pathDelays
+                        ? pathDelays
+                        : sim::get<sim::metadata::PropagationDelays>(function);
       TimingPathMaskedPlan *maskedPlan = nullptr;
       Operation *driverNode = destination.semanticNode;
       while (
@@ -2681,6 +2827,10 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         sim::getAggregateNumElements(destination.type))
       return failure();
     for (auto [ordinal, child] : llvm::enumerate(destination.children)) {
+      // A clipped net slice still consumes its original RHS positions.
+      if (!continuousProjection &&
+          child.kind == CapturedLValue::Kind::Reference && !child.reference)
+        continue;
       propagatePreviousContainers(destination.children, ordinal);
       Type elementType =
           sim::getAggregateElementType(destination.type, ordinal);
@@ -4515,7 +4665,14 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
 
       // Keep the sign of a source index and leave room for computing either
       // endpoint of an indexed range before checking it against the array.
-      constexpr unsigned indexWidth = std::numeric_limits<uint64_t>::digits + 2;
+      unsigned indexWidth = std::numeric_limits<uint64_t>::digits;
+      for (auto *bound : ArrayRef(children).drop_front()) {
+        auto type = getNormalizedSemanticType(bound);
+        if (failed(type) || !sim::getPackedWidth(*type))
+          return failure();
+        indexWidth = std::max(indexWidth, *sim::getPackedWidth(*type));
+      }
+      indexWidth += 2;
       auto indexType = IntegerType::get(function.getContext(), indexWidth);
       auto makeIndex = [&](int64_t value) -> Value {
         return arith::ConstantOp::create(
@@ -4591,6 +4748,33 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
               "streaming with range consumes more bits than the source")))
         return failure();
 
+      auto checkBounds = [&] {
+        int64_t minIndex =
+            std::min(fixedArray.getLeft(), fixedArray.getRight());
+        int64_t maxIndex =
+            std::max(fixedArray.getLeft(), fixedArray.getRight());
+        Value lowerInBounds =
+            compare(arith::CmpIPredicate::sge, lower, makeIndex(minIndex));
+        Value upperInBounds =
+            compare(arith::CmpIPredicate::sle, upper, makeIndex(maxIndex));
+        Value inBounds = arith::AndIOp::create(builder, targetLocation,
+                                               lowerInBounds, upperInBounds);
+        return requireRuntime(
+            inBounds, "streaming with fixed array range is out of bounds");
+      };
+      if (continuousProjection) {
+        // The select is already an lvalue. Rebuilding its parent would
+        // schedule stale writes to the unselected elements (LRM 18911-18912).
+        auto type = getNormalizedSemanticType(info.withRange);
+        if (failed(type) || failed(checkBounds()))
+          return failure();
+        auto value =
+            readBitStreamTarget(reordered, cursor, *type, targetLocation);
+        if (failed(value) ||
+            failed(writeTarget(info.withRange, *value, targetLocation)))
+          return failure();
+        continue;
+      }
       FailureOr<CapturedLValue> target =
           captureLValue(info.node, targetLocation);
       if (failed(target))
@@ -4704,16 +4888,7 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
                                             false, false, targetLocation))) {
         return failure();
       }
-      int64_t minIndex = std::min(fixedArray.getLeft(), fixedArray.getRight());
-      int64_t maxIndex = std::max(fixedArray.getLeft(), fixedArray.getRight());
-      Value lowerInBounds =
-          compare(arith::CmpIPredicate::sge, lower, makeIndex(minIndex));
-      Value upperInBounds =
-          compare(arith::CmpIPredicate::sle, upper, makeIndex(maxIndex));
-      Value inBounds = arith::AndIOp::create(builder, targetLocation,
-                                             lowerInBounds, upperInBounds);
-      if (failed(requireRuntime(
-              inBounds, "streaming with fixed array range is out of bounds")))
+      if (failed(checkBounds()))
         return failure();
       cursor = arith::AddIOp::create(
           builder, targetLocation, cursor,
@@ -5413,6 +5588,103 @@ LogicalResult UnitLowering::emitDeferredEventAction(
   return success();
 }
 
+LogicalResult
+UnitLowering::scheduleContinuousUpdate(ContinuousProjection &projection,
+                                       Location location, bool netDelay) {
+  auto &stores = projection.stores;
+  if (stores.empty())
+    return success();
+  if (!function.getCodeUnitIdAttr() || nextInertialDriveComponent > UINT32_MAX)
+    return function.emitError("invalid delayed continuous assignment site");
+
+  // Coalesce adjacent slices of the same SSA reference. The runtime
+  // groups remaining windows by storage, including distinct references
+  // to the same array element and pieces split by a later VPI put.
+  struct Slice {
+    unsigned index;
+    uint64_t low, width;
+  };
+  llvm::MapVector<Value, SmallVector<Slice>> groups;
+  for (auto [i, pair] : llvm::enumerate(stores)) {
+    auto part = pair.first.getDefiningOp<sim::SimRefExtractOp>();
+    if (part)
+      groups[part.getInput()].push_back(
+          {unsigned(i), part.getLowBit(),
+           *sim::getPackedWidth(pair.second.getType())});
+  }
+  for (auto &[base, slices] : groups) {
+    llvm::sort(slices, [](Slice a, Slice b) { return a.low < b.low; });
+    for (ArrayRef<Slice> rest(slices); !rest.empty();) {
+      unsigned count = 1;
+      auto first = rest.front();
+      uint64_t end = first.low + first.width;
+      while (count < rest.size() && rest[count].low == end)
+        end += rest[count++].width;
+      auto run = rest.take_front(count);
+      rest = rest.drop_front(count);
+      if (count == 1)
+        continue;
+      SmallVector<Value> parts;
+      for (auto slice : llvm::reverse(run)) {
+        auto &[target, value] = stores[slice.index];
+        auto part = toLogic(value, location);
+        if (failed(part))
+          return failure();
+        parts.push_back(*part);
+        target = {};
+      }
+      uint64_t width = end - first.low;
+      Type scalar = sim::getPackedScalarType(getReferenceElementType(base));
+      Value view = createReadWindowView(base, scalar, first.low, width);
+      Value combined = sim::SimLogicConcatOp::create(
+          builder, location, sim::LogicType::get(function.getContext(), width),
+          parts);
+      auto converted =
+          convert(combined, getReferenceElementType(view), false, location);
+      if (failed(converted))
+        return failure();
+      stores[first.index] = {view, *converted};
+    }
+  }
+  SmallVector<Value> targets, outputs;
+  SmallVector<bool> rawDrivers;
+  for (auto [target, value] : stores) {
+    if (!target)
+      continue;
+    targets.push_back(target);
+    outputs.push_back(value);
+    rawDrivers.push_back(isa<sim::DriverType>(target.getType()) &&
+                         isUserNetDriver(target));
+  }
+  Value delay;
+  if (runtimePropagationControl) {
+    // Delay operands are sampled once per RHS activation. Neither direct
+    // reads nor dependencies of a delay function contribute to the wait.
+    llvm::SaveAndRestore<bool> exclude(sensitivityExcluded, true);
+    // As for nets, this evaluates a delay function even if the runtime later
+    // rejects the pulse.
+    auto dynamic = lowerRuntimePropagationDelays(/*limit=*/1, netDelay);
+    if (failed(dynamic))
+      return failure();
+    delay = dynamic->front();
+  } else {
+    auto delays = sim::get<sim::metadata::PropagationDelays>(function);
+    if (!delays || delays.size() != 1)
+      return function.emitError(
+          "continuous variable assignment requires one delay");
+    delay = sim::SimTimeConstantOp::create(
+        builder, location, sim::TimeType::get(builder.getContext()),
+        builder.getI64IntegerAttr(delays[0]));
+  }
+  sim::SimContinuousUpdateOp::create(
+      builder, location, delay, targets, outputs, projection.ignored,
+      function.getCodeUnitIdAttr(),
+      builder.getI32IntegerAttr(nextInertialDriveComponent++),
+      builder.getDenseBoolArrayAttr(rawDrivers),
+      builder.getBoolAttr(deferDriverResolution));
+  return success();
+}
+
 FailureOr<Value>
 UnitLowering::lowerAssignment(semantic::SVAssignmentExpressionOp op) {
   Location location = getSemanticLocation(op);
@@ -5460,13 +5732,90 @@ UnitLowering::lowerAssignment(semantic::SVAssignmentExpressionOp op) {
   }
   if (failed(rhs))
     return failure();
+  // Split targets with a single delay share a sample. A net with distinct
+  // rise/fall/turn-off delays keeps the individual driver rules.
+  bool variable = false, split = false;
+  Type unsupportedType;
+  auto inspect = [&](auto &&self, Operation *node) -> void {
+    if (auto path = node->getAttrOfType<StringAttr>("referenced_path"))
+      if (Value base = values.lookup(path.getValue())) {
+        if (auto ref = dyn_cast<sim::RefType>(base.getType())) {
+          variable = true;
+          if (!hasFixedBitLayout(ref.getElementType()))
+            unsupportedType = ref.getElementType();
+        }
+        return;
+      }
+    auto children = getChildren(node);
+    if (isa<semantic::SVConcatenationExpressionOp,
+            semantic::SVSimpleAssignmentPatternExpressionOp,
+            semantic::SVStreamingConcatenationExpressionOp>(node)) {
+      split = true;
+      for (auto *child : children)
+        self(self, child);
+    } else if (!children.empty()) {
+      if (isa<semantic::SVRangeSelectExpressionOp>(node)) {
+        auto input = getNormalizedSemanticType(children.front());
+        auto result = getNormalizedSemanticType(node);
+        if (succeeded(input) && succeeded(result)) {
+          split |= isa<sim::UnpackedArrayType>(*input);
+          if (!split && sim::getPackedWidth(*input) &&
+              sim::getPackedWidth(*result)) {
+            auto window = lowerPackedSelectionAddress(node, *input, *result,
+                                                      /*constantOnly=*/true,
+                                                      /*clipWrite=*/true);
+            split = succeeded(window) && window->constant &&
+                    window->selectedWidth != *sim::getPackedWidth(*result);
+          }
+        }
+      }
+      self(self, children.front());
+    }
+  };
+  auto delays = sim::get<sim::metadata::PropagationDelays>(function);
+  if (op->getParentOp() == function &&
+      function.getEntryKind() == sim::EntryKind::Continuous &&
+      (runtimePropagationControl ||
+       (delays && (delays.size() != 1 || delays[0] != 0))))
+    inspect(inspect, destination);
+  bool singleDelay = runtimePropagationControl
+                         ? getChildren(runtimePropagationControl).size() == 1
+                         : delays && delays.size() == 1;
+  bool delayed = variable || (split && singleDelay);
+  if (unsupportedType) {
+    emitWarning(location) << "continuous assignment delay is ignored for "
+                          << unsupportedType;
+    delayed = false;
+  }
+  auto schedule = [&](Value result, auto write) -> FailureOr<Value> {
+    ContinuousProjection projection;
+    {
+      llvm::SaveAndRestore collect(continuousProjection, &projection);
+      if (failed(write()))
+        return failure();
+    }
+    if (failed(scheduleContinuousUpdate(projection, location,
+                                        /*netDelay=*/!variable)))
+      return failure();
+    return result;
+  };
   if (auto streaming = dyn_cast<semantic::SVStreamingConcatenationExpressionOp>(
           destination)) {
     if (compound)
       return emitError(location)
                  << "a streaming target requires a simple assignment",
              failure();
-    return lowerStreamingAssignment(streaming, *rhs, op, control, nonblocking);
+    auto write = [&] {
+      return lowerStreamingAssignment(streaming, *rhs, op, control,
+                                      nonblocking);
+    };
+    if (delayed && !streaming.getIsFixedSize() &&
+        llvm::is_contained(streaming.getStreamWithFlags(), 1)) {
+      emitWarning(location) << "continuous assignment delay is ignored for a "
+                               "dynamic streaming range";
+      delayed = false;
+    }
+    return delayed ? schedule(*rhs, write) : write();
   }
   FailureOr<Type> destinationType = getNormalizedSemanticType(destination);
   if (failed(destinationType))
@@ -5503,6 +5852,10 @@ UnitLowering::lowerAssignment(semantic::SVAssignmentExpressionOp op) {
       return failure();
     return *value;
   }
+  if (delayed)
+    return schedule(*value, [&] {
+      return writeLValue(destination, *value, false, false, location);
+    });
   if (!timed) {
     LogicalResult written =
         compound

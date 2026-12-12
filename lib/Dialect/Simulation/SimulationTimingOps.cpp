@@ -11,6 +11,7 @@
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/OutputItemFlags.h"
 #include "talos/Runtime/StableHash.h"
+#include "talos/Runtime/TimingPathDelays.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -598,25 +599,8 @@ OpFoldResult SimTimeFromRealOp::fold(FoldAdaptor adaptor) {
   auto input = dyn_cast_or_null<FloatAttr>(adaptor.getInput());
   if (!input)
     return {};
-  using llvm::APFloat;
-  uint64_t scale = getScale();
-  uint64_t quantum = getQuantum();
-  APFloat value = input.getValue();
-  if (!(value >= APFloat::getZero(value.getSemantics())))
-    value = APFloat::getZero(value.getSemantics());
-  value.multiply(
-      APFloat(static_cast<double>(scale) / static_cast<double>(quantum)),
-      APFloat::rmNearestTiesToEven);
-  value.add(APFloat(0.5), APFloat::rmNearestTiesToEven);
-  uint64_t maximumSteps = UINT64_MAX / quantum;
-  uint64_t steps = maximumSteps;
-  if (value.isFinite() && value < APFloat(0x1p64)) {
-    llvm::APSInt integer(64, /*isUnsigned=*/true);
-    bool exact = false;
-    value.convertToInteger(integer, APFloat::rmTowardZero, &exact);
-    steps = std::min(integer.getZExtValue(), maximumSteps);
-  }
-  uint64_t ticks = steps * quantum;
+  uint64_t ticks = timing::realDelayTicks(input.getValueAsDouble(), getScale(),
+                                          getQuantum());
   // Time constants are nonnegative i64 values.
   if (ticks > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
     return {};

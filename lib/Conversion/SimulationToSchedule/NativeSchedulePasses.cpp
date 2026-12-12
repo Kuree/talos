@@ -120,7 +120,8 @@ bool assertionInputsAreCopies(
                    ? WalkResult::advance()
                    : WalkResult::interrupt();
       }
-      if (!isa<sim::SimDriverDriveInertialOp, sim::SimDriverDriveInertialPathOp,
+      if (!isa<sim::SimContinuousUpdateOp, sim::SimDriverDriveInertialOp,
+               sim::SimDriverDriveInertialPathOp,
                sim::SimDriverDriveInertialStrengthPairOp,
                sim::SimDriverDriveInertialPathStrengthPairOp,
                sim::SimDriverDriveDelayedNetOp>(op))

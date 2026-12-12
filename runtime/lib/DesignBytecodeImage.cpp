@@ -626,6 +626,23 @@ bool validIntrinsic(const Image &image, const Function &function,
            (numeric(input(0)) || floating(input(0)) || string(input(0)) ||
             managed(input(0))) &&
            handle(input(1)) && bits(input(2), 64);
+  case TALOS_RT_INTRINSIC_V1_CONTINUOUS_UPDATE: {
+    // Target/value/flag triples precede any comparison-only samples.
+    if (signature.flags || site.outputCount || site.inputCount < 6 ||
+        !bits(input(0), 64) || !bits(input(1), 64) || !bits(input(2), 64) ||
+        !handle(input(3)))
+      return false;
+    unsigned i = 3;
+    for (; i < site.inputCount && handle(input(i)); i += 3)
+      if (site.inputCount - i < 3 ||
+          (!numeric(input(i + 1)) && !floating(input(i + 1))) ||
+          !bits(input(i + 2), 64))
+        return false;
+    for (; i < site.inputCount; ++i)
+      if (!numeric(input(i)) && !floating(input(i)))
+        return false;
+    return true;
+  }
   case TALOS_RT_INTRINSIC_V1_INERTIAL_DRIVER:
     return signature.flags == 0 && site.inputCount == 8 &&
            site.outputCount == 0 && (numeric(input(0)) || floating(input(0))) &&

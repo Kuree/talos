@@ -5,6 +5,7 @@
 #include "BytecodeSerialization.h"
 #include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Analysis/SimulationAnalysis.h"
+#include "talos/Conversion/SimulationRuntime.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Simulation/SimulationSDF.h"
 
@@ -442,21 +443,33 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
     return emitIntrinsicRegisters(plan, kIntrinsicStaticNBA, inputRegisters,
                                   {});
   }
+  if (auto op = dyn_cast<sim::SimContinuousUpdateOp>(operation)) {
+    SmallVector<uint32_t> inputs{emitU64Constant(plan, op.getCodeUnitId()),
+                                 emitU64Constant(plan, op.getComponent()),
+                                 reg(plan, op.getDelay())};
+    for (auto [target, value, raw] :
+         llvm::zip_equal(op.getTargets(), op.getValues(), op.getRawDrivers())) {
+      uint32_t flags =
+          getContinuousLeafFlags(isa<sim::DriverType>(target.getType()), raw,
+                                 op.getDeferResolution(), value.getType());
+      inputs.append(
+          {reg(plan, target), reg(plan, value), emitU64Constant(plan, flags)});
+    }
+    for (Value value : op.getIgnored())
+      inputs.push_back(reg(plan, value));
+    if (llvm::is_contained(inputs, kInvalidRegister))
+      return op.emitOpError("cannot encode continuous update");
+    return emitIntrinsicRegisters(plan, TALOS_RT_INTRINSIC_V1_CONTINUOUS_UPDATE,
+                                  inputs, {});
+  }
   if (auto op = dyn_cast<sim::SimDriverDriveInertialOp>(operation)) {
     uint32_t codeUnit = emitU64Constant(plan, op.getCodeUnitId());
     uint32_t component = emitU64Constant(plan, op.getComponent());
     uint32_t flags = emitU64Constant(
         plan,
-        (op.getVectorDelay() ? TALOS_RT_INERTIAL_DRIVER_VECTOR_DELAY : 0) |
-            (op.getDeferResolution() ? TALOS_RT_INERTIAL_DRIVER_DEFER_RESOLUTION
-                                     : 0) |
-            (sim::has<sim::metadata::UserNetRawDrive>(op)
-                 ? TALOS_RT_INERTIAL_DRIVER_PUBLISH_RAW
-                 : 0) |
-            (op.getValue().getType().isF32() ? TALOS_RT_INERTIAL_DRIVER_REAL32
-                                             : 0) |
-            (op.getValue().getType().isF64() ? TALOS_RT_INERTIAL_DRIVER_REAL64
-                                             : 0));
+        getInertialDriverFlags(op.getValue().getType(),
+                               sim::has<sim::metadata::UserNetRawDrive>(op),
+                               op.getDeferResolution(), op.getVectorDelay()));
     if (codeUnit == kInvalidRegister || component == kInvalidRegister ||
         flags == kInvalidRegister)
       return op.emitOpError("cannot encode inertial driver identity");

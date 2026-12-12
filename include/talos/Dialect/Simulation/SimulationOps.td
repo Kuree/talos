@@ -5740,6 +5740,30 @@ def SimDriverDriveOp : SimOp<"driver.drive", [
   let assemblyFormat = "$driver `=` $value prop-dict attr-dict `:` qualified(type($driver)) `,` type($value)";
 }
 
+def SimContinuousUpdateOp
+    : SimOp<"continuous.update", [AttrSizedOperandSegments,
+                                  MemoryEffects<[MemWrite<SimSchedulerResource>,
+                                                 MemWrite<SimStorageResource>,
+                                                 MemWrite<SimNetResource>]>]> {
+  let summary = "schedule a continuous assignment as one inertial update";
+  let description = [{
+    Each target is a variable reference or a driver. Values have already
+    undergone assignment conversion, including unpacking and selection.
+    All pairs share one deadline in the enclosing function's home region.
+    Ignored values participate in comparison but have no storage window.
+  }];
+  let arguments = (ins SimTimeType:$delay, Variadic<AnyType>:$targets,
+      Variadic<AnyType>:$values, Variadic<AnyType>:$ignored,
+      I64Attr:$code_unit_id, I32Attr:$component,
+      DenseBoolArrayAttr:$raw_drivers, BoolAttr:$defer_resolution);
+  let assemblyFormat = [{
+    $values `to` $targets `after` $delay `site` $code_unit_id `:` $component
+    (`compare` $ignored^ `:` type($ignored))?
+    prop-dict attr-dict `:` type($values) `to` type($targets)
+  }];
+  let hasVerifier = 1;
+}
+
 def SimDriverDriveInertialOp : SimOp<"driver.drive_inertial", [
     MemoryEffects<[MemWrite<SimSchedulerResource>, MemWrite<SimNetResource>]>,
     SimDriverElementMatches<"driver", "value">
@@ -6556,7 +6580,7 @@ def SimTimeFromRealOp : SimOp<"time.from_real", [Pure]> {
     Rounds a nonnegative delay to the nearest source-precision quantum, with
     ties rounded upward, and then expresses it in design-precision ticks. NaN
     and negative inputs produce zero. Positive infinity and finite overflow
-    saturate to the largest quantum-aligned value representable in 64 bits.
+    saturate to the largest unsigned 64-bit tick.
   }];
   let arguments = (ins F64:$input, I64Attr:$scale, I64Attr:$quantum);
   let results = (outs SimTimeType:$result);
@@ -6590,7 +6614,7 @@ def SimTimeScaleOp : SimOp<"time.scale", [Pure]> {
   let summary = "scale a dynamic packed delay into design-precision ticks";
   let description = [{
     The input is normalized to an unsigned i64 before this operation. Frontend
-    lowering is responsible for mapping unknown and negative values to zero
+    lowering is responsible for interpreting unknown and negative values
     and for proving that multiplication by the positive scale cannot overflow
     the supported simulation-time range.
   }];

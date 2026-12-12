@@ -1445,8 +1445,8 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
                sim::SimPowerNBAOp, sim::SimPowerNBAViewOp,
                sim::SimProcessEventPendingOp, sim::SimSchedulerCohortOp,
                sim::SimDPICallOp, sim::SimDynamicOverrideOp,
-               sim::SimRefStoreInertialPathOp, sim::SimDriverDriveInertialOp,
-               sim::SimDriverDriveInertialPathOp,
+               sim::SimRefStoreInertialPathOp, sim::SimContinuousUpdateOp,
+               sim::SimDriverDriveInertialOp, sim::SimDriverDriveInertialPathOp,
                sim::SimDriverDriveInertialStrengthPairOp,
                sim::SimDriverDriveInertialPathStrengthPairOp,
                sim::SimPassSwitchControlOp, sim::SimPassSwitchControlDelayedOp,
@@ -1533,7 +1533,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
       requireBytecodeFragment(operation,
                               "procedural path scheduling is runtime-owned");
       excludeBytecodeActor(operation);
-    } else if (isa<sim::SimDriverDriveInertialOp,
+    } else if (isa<sim::SimContinuousUpdateOp, sim::SimDriverDriveInertialOp,
                    sim::SimDriverDriveInertialPathOp,
                    sim::SimDriverDriveInertialStrengthPairOp,
                    sim::SimDriverDriveInertialPathStrengthPairOp>(operation) &&
@@ -1541,7 +1541,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
                    sim::EntryKind::Continuous) {
       // An explicit delayed continuous assignment evaluates once at time
       // zero, before it becomes event-driven (IEEE 1800-2023 10.3.3, 4.9.1),
-      // and its update is an inertial calendar event on the net. Keep only
+      // and its update is an inertial calendar event. Keep only
       // that continuous process runtime-owned: the runtime runs its time-zero
       // evaluation and every later one, and its delayed update reaches tier-1
       // readers as an ordinary publication (ready bits). The rest of the

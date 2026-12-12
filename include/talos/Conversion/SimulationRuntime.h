@@ -17,6 +17,29 @@
 
 namespace talos {
 
+inline uint32_t getInertialDriverFlags(mlir::Type type, bool raw,
+                                       bool deferResolution, bool vectorDelay) {
+  uint32_t flags = 0;
+  if (vectorDelay)
+    flags |= TALOS_RT_INERTIAL_DRIVER_VECTOR_DELAY;
+  if (deferResolution)
+    flags |= TALOS_RT_INERTIAL_DRIVER_DEFER_RESOLUTION;
+  if (raw)
+    flags |= TALOS_RT_INERTIAL_DRIVER_PUBLISH_RAW;
+  if (type.isF32())
+    flags |= TALOS_RT_INERTIAL_DRIVER_REAL32;
+  if (type.isF64())
+    flags |= TALOS_RT_INERTIAL_DRIVER_REAL64;
+  return flags;
+}
+
+inline uint32_t getContinuousLeafFlags(bool driver, bool raw,
+                                       bool deferResolution, mlir::Type type) {
+  return (driver ? TALOS_RT_CONTINUOUS_DRIVER : 0) |
+         getInertialDriverFlags(type, raw, driver && (raw || deferResolution),
+                                /*vectorDelay=*/false);
+}
+
 inline uint32_t getRuntimeEventRegion(sim::EventRegion region) {
   switch (region) {
   case sim::EventRegion::Active:

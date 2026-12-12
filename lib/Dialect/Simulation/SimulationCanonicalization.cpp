@@ -975,6 +975,28 @@ LogicalResult SimDriverDriveInertialPathOp::verify() {
   return success();
 }
 
+LogicalResult SimContinuousUpdateOp::verify() {
+  if (getTargets().empty() || getTargets().size() != getValues().size() ||
+      getTargets().size() != getRawDrivers().size())
+    return emitOpError("requires one value and raw-driver flag per target");
+  for (auto type : getIgnored().getTypes())
+    if (!getPackedWidth(type) && !isa<Float32Type, Float64Type>(type))
+      return emitOpError("comparison requires packed or real values");
+  // The variable in a mixed LHS can disappear after bounds clipping.
+  for (auto [target, value, raw] :
+       llvm::zip_equal(getTargets(), getValues(), getRawDrivers())) {
+    Type element;
+    if (auto driver = dyn_cast<DriverType>(target.getType()))
+      element = driver.getElementType();
+    else if (auto ref = dyn_cast<RefType>(target.getType()); ref && !raw)
+      element = ref.getElementType();
+    if (!element || element != value.getType() ||
+        (!getPackedWidth(element) && !isa<Float32Type, Float64Type>(element)))
+      return emitOpError("requires matching packed or real target/value pairs");
+  }
+  return success();
+}
+
 LogicalResult SimRefStoreInertialPathOp::verify() {
   std::optional<unsigned> width = getPackedWidth(getValue().getType());
   auto sameWidth = [&](Value mask) {

@@ -5,6 +5,7 @@
 #include "ProcessContext.h"
 #include "ProcessPacking.h"
 #include "ProcessShared.h"
+#include "VPIValueChange.h"
 
 #include <algorithm>
 #include <new>
@@ -176,6 +177,7 @@ talos_rt_v1_event_snapshot_flush(talos_rt_context *context) {
       return TALOS_RT_INVALID_LIFECYCLE;
     if (context->nativeSchedulePlan)
       return TALOS_RT_TIER_UNAVAILABLE;
+    VPIChangeBatch callbacks(context);
     struct FlushGuard {
       talos_rt_context *context;
       const ClockConditionPublicationView *publication;

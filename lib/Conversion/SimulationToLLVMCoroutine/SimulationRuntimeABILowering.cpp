@@ -32,6 +32,7 @@ void declareNativeRuntimeABI(ModuleOp module) {
   bool hasSDFLog = false;
   bool hasUPFAssertionControl = false;
   bool hasNetDelayEvaluator = false;
+  bool hasContinuousUpdate = false;
   bool hasSDFAnnotate = false;
   module.walk([&](Operation *op) {
     guardedVisibility |=
@@ -40,6 +41,7 @@ void declareNativeRuntimeABI(ModuleOp module) {
     if (auto control = dyn_cast<sim::SimAssertionControlOp>(op))
       hasUPFAssertionControl |=
           control.getAction() >= sim::AssertionControlAction::UPFResume;
+    hasContinuousUpdate |= isa<sim::SimContinuousUpdateOp>(op);
     hasNetDelayEvaluator |= isa<sim::SimNetAttachDelayEvaluatorOp>(op);
     hasSDFAnnotate |= isa<sim::SimSDFAnnotateOp>(op);
   });
@@ -51,6 +53,8 @@ void declareNativeRuntimeABI(ModuleOp module) {
     declareNativeRuntime(module, Entry::SDFAnnotationLog);
   if (hasUPFAssertionControl)
     declareNativeRuntime(module, Entry::UPFAssertionControl);
+  if (hasContinuousUpdate)
+    declareNativeRuntime(module, Entry::SchedulerContinuousUpdate);
   if (hasNetDelayEvaluator)
     declareNativeRuntime(module, Entry::NetAttachDelayEvaluator);
   declareNativeRuntimes(module, {Entry::SchedulerEvent,
@@ -89,6 +93,8 @@ void declareNativeRuntimeABI(ModuleOp module) {
                                  Entry::SchedulerInertialPathStrengthPair,
                                  Entry::SchedulerInertialPathStrengthPairPulse,
                                  Entry::SchedulerResolveDrivers,
+                                 Entry::VpiChangesHold,
+                                 Entry::VpiChangesRelease,
                                  Entry::SchedulerClockingNba,
                                  Entry::SchedulerClockingDriverNba,
                                  Entry::SchedulerStaticNba,

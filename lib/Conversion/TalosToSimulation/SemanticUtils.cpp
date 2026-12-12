@@ -692,6 +692,29 @@ PatternResult patternBits(Operation *operation, unsigned width) {
 }
 } // namespace
 
+FailureOr<std::optional<APInt>>
+parseConstantIndex(Operation *index, StringRef spelling, Location location) {
+  auto width = packedSemanticWidth(index);
+  if (!width)
+    return failure();
+  auto parsed = parseSVInteger(spelling, *width, location);
+  if (failed(parsed))
+    return failure();
+  if (!parsed->unknown.isZero())
+    return std::optional<APInt>{};
+  unsigned bits = std::max(64u, *width) + 2;
+  return std::optional<APInt>(isSignedExpression(index)
+                                  ? parsed->value.sext(bits)
+                                  : parsed->value.zext(bits));
+}
+
+std::optional<unsigned> arrayOrdinal(Type type,
+                                     const std::optional<APInt> &index) {
+  if (!index || !index->isSignedIntN(64))
+    return std::nullopt;
+  return sim::getArrayElementOrdinal(type, index->getSExtValue());
+}
+
 FailureOr<std::optional<TwoStatePattern>>
 getTwoStatePattern(Operation *operation, unsigned width) {
   PatternResult bits = patternBits(operation, width);

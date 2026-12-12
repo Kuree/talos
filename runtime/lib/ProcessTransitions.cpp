@@ -780,7 +780,7 @@ bool evaluateExactEventsUnlocked(talos_rt_context *context, uint64_t sequence,
   ExactEventFeatureState *feature = context->exactEvents.get();
   if (!feature)
     return true;
-  if (feature->collectingSnapshotNotifications) {
+  if (feature->collectingSnapshotNotifications && !context->observerDepth) {
     // Atomic packed/alias publications retain one exact-event identity even
     // when their low-level signal routing visits multiple ranges or bits.
     // Ordinary covergroup `or` events must sample only once as well.
@@ -788,7 +788,8 @@ bool evaluateExactEventsUnlocked(talos_rt_context *context, uint64_t sequence,
       feature->groupedExactSequence = sequence;
     sequence = feature->groupedExactSequence;
   }
-  if ((feature->flushingSnapshots || feature->collectingSnapshotNotifications ||
+  if (feature->snapshotFlush &&
+      (feature->flushingSnapshots || feature->collectingSnapshotNotifications ||
        !feature->snapshots.empty()) &&
       context->observerDepth != 0) {
     // Explicit snapshot transactions admit read-only notification callbacks.

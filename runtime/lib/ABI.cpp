@@ -1421,6 +1421,9 @@ ABI_FUNCTION(talos_rt_v1_vpi_end_compile,
              talos_rt_status (*)(talos_rt_context *));
 ABI_FUNCTION(talos_rt_v1_vpi_user_system_task,
              talos_rt_status (*)(talos_rt_context *, uint32_t));
+ABI_FUNCTION(talos_rt_v1_vpi_changes_hold, uint32_t (*)(talos_rt_context *));
+ABI_FUNCTION(talos_rt_v1_vpi_changes_release,
+             void (*)(talos_rt_context *, uint32_t));
 ABI_FUNCTION(talos_rt_v1_vpi_start_simulation,
              talos_rt_status (*)(talos_rt_context *));
 ABI_FUNCTION(talos_rt_v1_vpi_end_simulation,
@@ -1855,6 +1858,11 @@ ABI_FUNCTION(talos_rt_v1_scheduler_driver_nba,
              talos_rt_status (*)(talos_rt_context *, uint8_t *, uint8_t *,
                                  uint64_t, uint64_t, uint64_t, uint64_t,
                                  const uint8_t *, const uint8_t *));
+ABI_FUNCTION(talos_rt_v1_scheduler_continuous_update,
+             talos_rt_status (*)(talos_rt_context *, uint8_t *, uint8_t *,
+                                 uint64_t, uint64_t, uint32_t, uint32_t,
+                                 uint64_t, const talos_rt_continuous_leaf_v1 *,
+                                 uint64_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_inertial_driver,
              talos_rt_status (*)(talos_rt_context *, uint8_t *, uint8_t *,
                                  uint64_t, uint64_t, uint64_t, uint64_t,

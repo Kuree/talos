@@ -375,13 +375,23 @@ void appendEffect(
 }
 
 SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
-                                                Block *onlyBlock = nullptr) {
+                                                Block *onlyBlock = nullptr,
+                                                bool includeForces = true) {
   SmallVector<ComputeEffect> effects;
   auto visit = [&](Operation *operation) {
     llvm::TypeSwitch<Operation *>(operation)
         .Case<sim::SimRefLoadOp>([&](auto op) {
           appendEffect(info, schedule::ComputeEffectKind::Read,
                        op.getReference(), effects);
+        })
+        .Case<sim::SimContinuousUpdateOp>([&](auto op) {
+          for (Value target : op.getTargets())
+            appendEffect(info,
+                         isa<sim::DriverType>(target.getType())
+                             ? schedule::ComputeEffectKind::Drive
+                             : schedule::ComputeEffectKind::Write,
+                         target, effects, schedule::ComputeTriggerKind::None,
+                         /*deferred=*/true);
         })
         .Case<sim::SimRefStoreOp>([&](auto op) {
           appendEffect(info, schedule::ComputeEffectKind::Write,
@@ -408,6 +418,12 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
         })
         .Case<sim::SimOverrideOp, sim::SimDynamicOverrideOp,
               sim::SimReleaseOverrideOp>([&](auto op) {
+          // Only installing a procedural assign counts as a writer.
+          // Force, release and deassign still publish (LRM 5272-5275,
+          // 16423-16426).
+          if (!includeForces &&
+              (!op.getIsAssign() || isa<sim::SimReleaseOverrideOp>(op)))
+            return;
           // An override can publish a new target value, as can releasing a
           // net to its drivers (IEEE 1800-2023 10.6.2, lines 16495–16497).
           appendEffect(info, schedule::ComputeEffectKind::Write, op.getTarget(),
@@ -983,7 +999,8 @@ resolvePendingTargets(sim::SimDesignOp design,
   return resolved;
 }
 
-ProgramAnalysis analyzeProgram(sim::SimDesignOp design) {
+ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
+                               bool includeForces = true) {
   ProgramAnalysis analysis(design);
 
   SmallVector<sim::SimFuncOp> functions(
@@ -1077,7 +1094,7 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design) {
                           {schedule::ComputeEffectKind::Write}};
     } else {
       info.provenance = analysis.descriptorProvenance.derive(function);
-      info.baseEffects = collectDirectEffects(info);
+      info.baseEffects = collectDirectEffects(info, nullptr, includeForces);
       analysis.expandConnectivity(info.baseEffects);
     }
     info.summary = info.baseEffects;
@@ -1842,7 +1859,8 @@ void ComputeGraphBuilder::orderStartupSpawns() {
         break;
       case schedule::ComputeEffectKind::Write:
       case schedule::ComputeEffectKind::Drive:
-        flow.writes.push_back(*provenance.descriptor);
+        if (isActiveProducer(effect))
+          flow.writes.push_back(*provenance.descriptor);
         break;
       default:
         break;
@@ -2777,6 +2795,17 @@ ComputeGraphResult::observabilityOf(Operation *declaration) const {
   return sim::has<sim::metadata::InternalState>(declaration)
              ? schedule::ComputeObservabilityKind::Invisible
              : observability;
+}
+
+llvm::MapVector<Operation *, ArrayAttr>
+deriveAssignmentEffects(sim::SimDesignOp design) {
+  Builder builder(design.getContext());
+  llvm::MapVector<Operation *, ArrayAttr> effects;
+  auto analysis = analyzeProgram(design, /*includeForces=*/false);
+  for (const FunctionInfo &info : analysis.functions)
+    effects[info.getFunction().getOperation()] =
+        getEffectArrayAttr(builder, info.summary);
+  return effects;
 }
 
 FailureOr<ComputeGraphResult> deriveComputeGraph(sim::SimDesignOp design,

@@ -24,10 +24,6 @@ using namespace mlir;
 namespace talos::simlowering {
 namespace {
 
-bool isIntegerConstant(Operation *operation) {
-  return getConstantSpelling(operation).has_value();
-}
-
 bool containsUnboundedLiteral(Operation *operation) {
   bool found = false;
   operation->walk([&](semantic::SVUnboundedLiteralOp) {
@@ -4029,7 +4025,7 @@ UnitLowering::getStaticReadWindow(Operation *op) {
   } else {
     // A dynamic suffix leaves its base as the longest static prefix. The
     // ordinary recursive lowering records that base and the index reads.
-    if (!llvm::all_of(ArrayRef(children).drop_front(), isIntegerConstant))
+    if (!llvm::all_of(ArrayRef(children).drop_front(), getConstantSpelling))
       return std::nullopt;
     auto address = lowerPackedSelectionAddress(op, *sourceType, *resultType,
                                                /*constantOnly=*/true);
@@ -4165,6 +4161,8 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
       lvalue || selectsSampledReferences(children.front()) || structMember);
   if (failed(resultType) || failed(input))
     return failure();
+  if (continuousProjection && lvalue && !*input)
+    return Value{};
   Type inputValueType = (*input).getType();
   if (auto reference = dyn_cast<sim::RefType>(inputValueType)) {
     Type aggregateType = reference.getElementType();
@@ -5150,7 +5148,8 @@ FailureOr<Value> UnitLowering::lowerNewArray(Operation *op) {
 
 FailureOr<UnitLowering::PackedSelectionAddress>
 UnitLowering::lowerPackedSelectionAddress(Operation *op, Type sourceValueType,
-                                          Type resultType, bool constantOnly) {
+                                          Type resultType, bool constantOnly,
+                                          bool clipWrite) {
   Location location = getSemanticLocation(op);
   SmallVector<Operation *> children = getChildren(op);
   bool element = isa<semantic::SVElementSelectExpressionOp>(op);
@@ -5257,88 +5256,81 @@ UnitLowering::lowerPackedSelectionAddress(Operation *op, Type sourceValueType,
                                          sim::BinaryKind::Mul, lhs, rhs);
   };
 
-  unsigned constantOffsetWidth = 66 + scaleBits;
-  auto sourceOffset = [&](const APInt &index) -> APInt {
-    APInt boundary(constantOffsetWidth, static_cast<uint64_t>(sourceRight),
-                   true);
-    APInt ordinal = descending ? index - boundary : boundary - index;
-    return ordinal * APInt(constantOffsetWidth, elementWidth);
-  };
-  auto extendLiteral = [&](const ParsedConstant &literal, Operation *source,
-                           Type sourceType) -> APInt {
-    APInt value = literal.value;
-    if (std::optional<unsigned> sourceWidth = sim::getPackedWidth(sourceType);
-        sourceWidth && *sourceWidth < value.getBitWidth())
-      value = value.trunc(*sourceWidth);
-    return isSignedNode(source) ? value.sextOrTrunc(constantOffsetWidth)
-                                : value.zextOrTrunc(constantOffsetWidth);
-  };
-
   bool fixedBounds =
       !element && selectionKind == semantic::SVRangeSelectionKind::Simple;
   auto indexSpelling = [&](Operation *index) {
-    return fixedBounds ? getElaboratedConstantSpelling(index)
-                       : getConstantSpelling(index);
+    return (fixedBounds || clipWrite) ? getElaboratedConstantSpelling(index)
+                                      : getConstantSpelling(index);
   };
-  bool literalIndex = indexSpelling(children[1]).has_value();
-  if (literalIndex) {
-    FailureOr<Type> firstIndexType = getNormalizedSemanticType(children[1]);
-    if (failed(firstIndexType))
-      return failure();
-    FailureOr<ParsedConstant> first =
-        parseSVInteger(*indexSpelling(children[1]), 64, location);
+  if (auto spelling = indexSpelling(children[1])) {
+    auto first = parseConstantIndex(children[1], *spelling, location);
     if (failed(first))
       return failure();
-    std::optional<APInt> knownLow;
-    if (first->unknown.isZero())
-      knownLow =
-          sourceOffset(extendLiteral(*first, children[1], *firstIndexType));
-    if (knownLow && !element) {
-      if (selectionKind == semantic::SVRangeSelectionKind::Simple) {
-        if (!indexSpelling(children[2])) {
-          unsupported(op) << " (mixed constant and dynamic selection bounds)";
-          return failure();
-        }
-        FailureOr<ParsedConstant> second =
-            parseSVInteger(*indexSpelling(children[2]), 64, location);
-        if (failed(second))
-          return failure();
-        if (second->unknown.isZero()) {
-          FailureOr<Type> secondIndexType =
-              getNormalizedSemanticType(children[2]);
-          if (failed(secondIndexType))
-            return failure();
-          APInt secondLow = sourceOffset(
-              extendLiteral(*second, children[2], *secondIndexType));
-          if (secondLow.slt(*knownLow))
-            knownLow = secondLow;
-        } else {
-          knownLow.reset();
-        }
-      } else {
-        bool baseNamesHighBit =
-            (descending &&
-             selectionKind == semantic::SVRangeSelectionKind::IndexedDown) ||
-            (!descending &&
-             selectionKind == semantic::SVRangeSelectionKind::IndexedUp);
-        if (baseNamesHighBit && *resultWidth > elementWidth)
-          *knownLow -= APInt(constantOffsetWidth, *resultWidth - elementWidth);
+    std::optional<APInt> index = std::move(*first);
+    if (fixedBounds) {
+      auto end = indexSpelling(children[2]);
+      if (!end) {
+        unsupported(op) << " (mixed constant and dynamic selection bounds)";
+        return failure();
+      }
+      auto second = parseConstantIndex(children[2], *end, location);
+      if (failed(second))
+        return failure();
+      if (!index || !*second)
+        index.reset();
+      else {
+        auto bits = std::max(index->getBitWidth(), (*second)->getBitWidth());
+        *index = index->sextOrTrunc(bits);
+        auto other = (*second)->sextOrTrunc(bits);
+        if (descending ? other.slt(*index) : other.sgt(*index))
+          *index = other;
       }
     }
-    bool inRange =
-        knownLow && !knownLow->isNegative() && *resultWidth <= *sourceWidth &&
-        knownLow->ule(
-            APInt(constantOffsetWidth,
-                  static_cast<uint64_t>(*sourceWidth - *resultWidth)));
+    // Reserve a sign bit for the difference, then scale the element ordinal.
+    std::optional<APInt> knownLow;
+    if (index) {
+      unsigned bits = index->getBitWidth() + scaleBits;
+      APInt boundary(bits, sourceRight, true);
+      APInt extended = index->sextOrTrunc(bits);
+      APInt ordinal = descending ? extended - boundary : boundary - extended;
+      knownLow = ordinal * APInt(bits, elementWidth);
+      if ((descending &&
+           selectionKind == semantic::SVRangeSelectionKind::IndexedDown) ||
+          (!descending &&
+           selectionKind == semantic::SVRangeSelectionKind::IndexedUp))
+        *knownLow -= APInt(bits, *resultWidth - elementWidth);
+    }
+    // Preserve the intersection before an out-of-range literal becomes a
+    // dynamic index. IEEE 1800-2023 11.5.1, lines 19057-19061.
+    if (clipWrite) {
+      address.constant = true;
+      if (knownLow && knownLow->slt(*sourceWidth) &&
+          knownLow->sgt(-int64_t(*resultWidth))) {
+        int64_t low = knownLow->getSExtValue();
+        address.lowBit = std::max<int64_t>(0, low);
+        address.sourceLow = std::max<int64_t>(0, -low);
+        address.selectedWidth = std::min<uint64_t>(
+            *sourceWidth - address.lowBit, *resultWidth - address.sourceLow);
+      }
+      return address;
+    }
+    bool inRange = knownLow && !knownLow->isNegative() &&
+                   *resultWidth <= *sourceWidth &&
+                   knownLow->ule(*sourceWidth - *resultWidth);
     if (inRange) {
       address.constant = true;
       address.lowBit = knownLow->getZExtValue();
     } else if (knownLow) {
       if (constantOnly)
         return address;
+      auto firstIndexType = getNormalizedSemanticType(children[1]);
+      if (failed(firstIndexType))
+        return failure();
       FailureOr<Type> arithmeticType = getIndexArithmeticType(*firstIndexType);
       if (failed(arithmeticType))
         return failure();
+      if (!knownLow->isSignedIntN(*sim::getPackedWidth(*arithmeticType)))
+        *knownLow = APInt(knownLow->getBitWidth(), *sourceWidth);
       address.dynamicLow = createKnownIndex(*arithmeticType, *knownLow);
     }
   }
@@ -5456,7 +5448,14 @@ FailureOr<Value> UnitLowering::unpadSelectionWindow(Value padded,
 FailureOr<SmallVector<Value>> UnitLowering::unpackedSliceIndices(
     semantic::SVRangeSelectExpressionOp range, ArrayRef<Operation *> bounds,
     sim::UnpackedArrayType source, unsigned count, Location location) {
-  auto indexType = IntegerType::get(function.getContext(), 65);
+  unsigned width = 65;
+  for (auto *bound : bounds) {
+    auto type = getNormalizedSemanticType(bound);
+    if (failed(type) || !sim::getPackedWidth(*type))
+      return failure();
+    width = std::max(width, *sim::getPackedWidth(*type) + 2);
+  }
+  auto indexType = IntegerType::get(function.getContext(), width);
   auto lowerIndex = [&](Operation *index) -> FailureOr<Value> {
     FailureOr<Value> value = lowerExpression(index);
     if (failed(value))
@@ -5657,7 +5656,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
   if (!lvalue && !clockedHistoryRead && !sampleAssertionDefaults &&
       !fixedArrayElement &&
       isa<semantic::SVNamedValueExpressionOp>(children.front()) &&
-      llvm::all_of(ArrayRef(children).drop_front(), isIntegerConstant))
+      llvm::all_of(ArrayRef(children).drop_front(), getConstantSpelling))
     if (auto path =
             children.front()->getAttrOfType<StringAttr>("referenced_path"))
       if (!coverageInputs.lookup(path.getValue()).formal)
@@ -5678,6 +5677,8 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
   }
   if (failed(resultType) || failed(input))
     return failure();
+  if (continuousProjection && lvalue && !*input)
+    return Value{};
 
   Type sourceValueType = (*input).getType();
   if (Type elementType = getReferenceElementType(*input)) {
@@ -5699,21 +5700,11 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
   // The provenance offset of a constant element of an array, if it names one.
   auto constantElementOffset =
       [&]() -> FailureOr<std::optional<std::pair<uint64_t, uint64_t>>> {
-    FailureOr<Type> indexType = getNormalizedSemanticType(children[1]);
-    std::optional<unsigned> indexWidth =
-        succeeded(indexType) ? sim::getPackedWidth(*indexType) : std::nullopt;
-    if (!indexWidth)
+    auto index = parseConstantIndex(
+        children[1], *getConstantSpelling(children[1]), location);
+    if (failed(index))
       return failure();
-    FailureOr<ParsedConstant> parsed = parseSVInteger(
-        *getConstantSpelling(children[1]), *indexWidth, location);
-    if (failed(parsed))
-      return failure();
-    APInt index = isSignedNode(children[1]) ? parsed->value.sextOrTrunc(65)
-                                            : parsed->value.zextOrTrunc(65);
-    std::optional<unsigned> ordinal;
-    if (parsed->unknown.isZero() && index.isSignedIntN(64))
-      ordinal =
-          sim::getArrayElementOrdinal(sourceValueType, index.getSExtValue());
+    auto ordinal = arrayOrdinal(sourceValueType, *index);
     if (!ordinal ||
         sim::getAggregateElementType(sourceValueType, *ordinal) != *resultType)
       return std::optional<std::pair<uint64_t, uint64_t>>{};
@@ -6105,27 +6096,15 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
              "index";
       return failure();
     }
-    FailureOr<Type> indexType = getNormalizedSemanticType(children[1]);
-    std::optional<unsigned> indexWidth =
-        succeeded(indexType) ? sim::getPackedWidth(*indexType) : std::nullopt;
-    if (failed(indexType) || !indexWidth)
+    auto index = parseConstantIndex(children[1], *spelling, location);
+    if (failed(index))
       return failure();
-    FailureOr<ParsedConstant> parsed =
-        parseSVInteger(*spelling, *indexWidth, location);
-    if (failed(parsed))
-      return failure();
-    if (!parsed->unknown.isZero()) {
+    if (!*index) {
       emitError(location)
-          << "an addressable fixed net-array selection requires a known "
-             "index";
+          << "an addressable fixed net-array selection requires a known index";
       return failure();
     }
-    APInt index = isSignedNode(children[1]) ? parsed->value.sextOrTrunc(65)
-                                            : parsed->value.zextOrTrunc(65);
-    std::optional<unsigned> ordinal;
-    if (index.isSignedIntN(64))
-      ordinal =
-          sim::getArrayElementOrdinal(sourceValueType, index.getSExtValue());
+    auto ordinal = arrayOrdinal(sourceValueType, *index);
     if (!ordinal) {
       emitError(location)
           << "an addressable fixed net-array selection requires an in-range "
@@ -6156,23 +6135,20 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
   if (element && !netAggregateSelect &&
       isa<sim::PackedArrayType, sim::UnpackedArrayType>(sourceValueType)) {
     std::optional<unsigned> ordinal;
-    if (isIntegerConstant(children[1])) {
-      FailureOr<Type> indexType = getNormalizedSemanticType(children[1]);
-      std::optional<unsigned> indexWidth =
-          succeeded(indexType) ? sim::getPackedWidth(*indexType) : std::nullopt;
-      if (failed(indexType) || !indexWidth)
+    bool delayedArray = continuousProjection && lvalue &&
+                        isa<sim::UnpackedArrayType>(sourceValueType);
+    auto spelling = delayedArray ? getElaboratedConstantSpelling(children[1])
+                                 : getConstantSpelling(children[1]);
+    if (spelling) {
+      auto index = parseConstantIndex(children[1], *spelling, location);
+      if (failed(index))
         return failure();
-      FailureOr<ParsedConstant> parsed = parseSVInteger(
-          *getConstantSpelling(children[1]), *indexWidth, location);
-      if (failed(parsed))
-        return failure();
-      if (parsed->unknown.isZero()) {
-        APInt index = isSignedNode(children[1]) ? parsed->value.sextOrTrunc(65)
-                                                : parsed->value.zextOrTrunc(65);
-        if (index.isSignedIntN(64))
-          ordinal = sim::getArrayElementOrdinal(sourceValueType,
-                                                index.getSExtValue());
-      }
+      ordinal = arrayOrdinal(sourceValueType, *index);
+      // A delayed update requires a real storage window. Represent an
+      // invalid index as an empty lvalue through enclosing selections
+      // (IEEE 1800-2023 7.4.5, lines 9652-9657).
+      if (delayedArray && !ordinal)
+        return Value{};
     }
     if (ordinal) {
       if (isa<sim::RefType>((*input).getType())) {

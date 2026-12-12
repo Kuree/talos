@@ -104,8 +104,8 @@ bool hasReferenceEffects(sim::SimFuncOp function,
             sim::SimDriverDriveInertialPathOp,
             sim::SimDriverDriveInertialStrengthPairOp,
             sim::SimDriverDriveInertialPathStrengthPairOp,
-            sim::SimRefStoreInertialPathOp, sim::SimGCSafepointOp,
-            sim::SimTerminationRequestedOp>(op))
+            sim::SimRefStoreInertialPathOp, sim::SimContinuousUpdateOp,
+            sim::SimGCSafepointOp, sim::SimTerminationRequestedOp>(op))
       return;
     pure = false;
   });
@@ -215,7 +215,15 @@ bool isSAIFReference(sim::SimFuncOp function,
     auto drive = [&](Value driver, Value value) {
       sim::SimDriverDriveOp::create(builder, op->getLoc(), driver, value);
     };
-    if (auto delayed = dyn_cast<sim::SimDriverDriveInertialOp>(op))
+    if (auto update = dyn_cast<sim::SimContinuousUpdateOp>(op)) {
+      for (auto [target, value] :
+           llvm::zip_equal(update.getTargets(), update.getValues())) {
+        if (isa<sim::DriverType>(target.getType()))
+          drive(target, value);
+        else
+          sim::SimRefStoreOp::create(builder, op->getLoc(), value, target);
+      }
+    } else if (auto delayed = dyn_cast<sim::SimDriverDriveInertialOp>(op))
       drive(delayed.getDriver(), delayed.getValue());
     else if (auto delayed = dyn_cast<sim::SimDriverDriveInertialPathOp>(op))
       drive(delayed.getDriver(), delayed.getValue());

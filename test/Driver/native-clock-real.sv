@@ -102,7 +102,7 @@ endmodule
 // CHECK-NEXT: later time=3 realtime=3.2 local=1.6 nba=1.6
 // CHECK-NEXT: compare-ok
 // CHECK-NEXT: wrap time=4294967297 stime=1 realtime=4294967297.2
-// CHECK-NEXT: coarse-overflow time=1844674407370955161
+// CHECK-NEXT: coarse-overflow time=1844674407370955162
 // CHECK-NEXT: infinite-delay time=1844674407370955162
 // CHECK-NEXT: overflow-delay time=1844674407370955162
 

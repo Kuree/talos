@@ -753,6 +753,7 @@ struct VPIState {
   std::unordered_map<uint64_t, std::unique_ptr<VPIValueChangeRoot>>
       valueChangeRoots;
   bool valueChangeFencePending = false;
+  bool collectingValueChanges = false;
   s_vpi_value callbackValueScratch{};
   std::vector<uint64_t> callbackOrder;
   // Scheduled time, start/next callbacks before after-delay, then registration
@@ -1917,13 +1918,15 @@ bool selectsTaggedUnionMember(__vpiHandle *handle);
 void depositBits(std::vector<uint64_t> &to, uint64_t offset,
                  const uint64_t *from, uint64_t width);
 
-enum class VPINetDepositScope { Declaration, ArrayElement };
+struct VPINetWord {
+  uint64_t offset, width;
+};
 
 bool writeSelection(
     VPIState *state, talos_rt_design_cursor_v1 storage, uint64_t offset,
     const uint64_t *value, const uint64_t *unknown, uint64_t width,
     DesignWritePropagation propagation = DesignWritePropagation::Notify,
-    VPINetDepositScope scope = VPINetDepositScope::Declaration);
+    std::optional<VPINetWord> word = std::nullopt);
 
 // A pending put lands where the Pre-NBA callbacks (cbNBASynch) run
 // (applyScheduledPuts), a point generated code passes by when it runs a

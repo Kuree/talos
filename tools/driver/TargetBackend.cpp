@@ -1037,6 +1037,7 @@ LogicalResult lowerToLLVM(ModuleOp module, TargetMachine &targetMachine,
   bool hasDriverNBA = false;
   bool hasDelayedNet = false;
   bool hasInertialDriver = false;
+  bool hasContinuousUpdate = false;
   bool hasPassSwitch = false;
   bool hasClockOccurrenceCondition = false;
   bool hasEventSnapshots = false;
@@ -1049,6 +1050,16 @@ LogicalResult lowerToLLVM(ModuleOp module, TargetMachine &targetMachine,
           mlir::isa<talos::sim::DriverType>(enqueue.getDestination().getType());
     if (auto net = mlir::dyn_cast<talos::sim::SimNetDeclOp>(operation))
       hasDelayedNet |= static_cast<bool>(net.getPropagationDelays());
+    if (auto update =
+            mlir::dyn_cast<talos::sim::SimContinuousUpdateOp>(operation)) {
+      // Inertial comparisons read canonical state even in a native-only
+      // design. A mixed target also needs the runtime's net topology.
+      hasContinuousUpdate = true;
+      hasInertialDriver |=
+          llvm::any_of(update.getTargets(), [](mlir::Value target) {
+            return mlir::isa<talos::sim::DriverType>(target.getType());
+          });
+    }
     hasInertialDriver |=
         mlir::isa<talos::sim::SimDriverDriveInertialOp,
                   talos::sim::SimDriverDriveInertialPathOp,
@@ -1062,7 +1073,8 @@ LogicalResult lowerToLLVM(ModuleOp module, TargetMachine &targetMachine,
         mlir::isa<talos::sim::SimEventSnapshotRegisterOp>(operation);
   });
   bool requiresStateSync = vpi != "off" || hasLanguageOverride ||
-                           hasDriverNBA || hasDelayedNet || hasInertialDriver ||
+                           hasContinuousUpdate || hasDriverNBA ||
+                           hasDelayedNet || hasInertialDriver ||
                            hasClockOccurrenceCondition || hasEventSnapshots;
   bool resolveInitialDrivers = hasInertialDriver;
   ::talos::schedule::set<::talos::schedule::Field::NativeScheduler>(

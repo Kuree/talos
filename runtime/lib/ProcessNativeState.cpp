@@ -1998,14 +1998,8 @@ static talos_rt_status nativeStateStorePlane(
           unknownPlane ? &context->stateUnknown : &context->stateValue;
       if (canonicalPlane->size() != (globalBitCount + 63) / 64)
         return TALOS_RT_INVALID_DESIGN;
-      if (continuous && context->continuousMask.empty()) {
-        context->continuousMask.assign(canonicalPlane->size(), 0);
-        context->continuousValue.assign(canonicalPlane->size(), 0);
-        if (context->twoState())
-          context->continuousUnknown.assignZero(canonicalPlane->size());
-        else
-          context->continuousUnknown.assign(canonicalPlane->size(), 0);
-      }
+      if (continuous)
+        context->ensureContinuousHistory();
       // Bound generated planes hold the current value of every clean root.
       // While the runtime keeps a copy of its own (a VPI observer, SAIF or
       // coverage), that copy is a mirror the next import refreshes and the
@@ -2043,6 +2037,13 @@ static talos_rt_status nativeStateStorePlane(
       }
       markNativeUnknownBitsUnlocked(context, destination, width, next);
     };
+    auto retain = [&](uint64_t destination, uint64_t width, uint64_t next) {
+      auto &plane =
+          unknownPlane ? context->continuousUnknown : context->continuousValue;
+      storePackedBits(plane, destination, width, next);
+      storePackedBits(context->continuousMask, destination, width,
+                      packedWidthMask(width));
+    };
     // IEEE 1800-2023 9.4.2: an event observes a change in the expression's
     // value. Keep one changed result for the complete write: its caller
     // publishes one transition, even for a multi-word payload. This changes
@@ -2062,13 +2063,8 @@ static talos_rt_status nativeStateStorePlane(
                 ? loadPackedBits(*canonicalPlane, destination + bit, width)
                 : loadPackedBytes(globalPlane, destination + bit, width);
         *outChanged |= old != next;
-        if (canonical && continuous) {
-          auto &retained = unknownPlane ? context->continuousUnknown
-                                        : context->continuousValue;
-          storePackedBits(retained, destination + bit, width, next);
-          storePackedBits(context->continuousMask, destination + bit, width,
-                          packedWidthMask(width));
-        }
+        if (canonical && continuous)
+          retain(destination + bit, width, next);
         publishKnownness(destination + bit, width, next);
         storePackedBytes(globalPlane, destination + bit, width, next);
         if (canonical)
@@ -2093,13 +2089,8 @@ static talos_rt_status nativeStateStorePlane(
       for (uint64_t byte = 0; byte != byteCount; ++byte)
         next |= uint64_t{value[byte]} << (byte * 8);
       next &= packedWidthMask(bitWidth);
-      if (continuous) {
-        auto &retained = unknownPlane ? context->continuousUnknown
-                                      : context->continuousValue;
-        storePackedBits(retained, destination, bitWidth, next);
-        storePackedBits(context->continuousMask, destination, bitWidth,
-                        packedWidthMask(bitWidth));
-      }
+      if (continuous)
+        retain(destination, bitWidth, next);
       if (!masked) {
         uint64_t old =
             isStaticControlAOT(context)

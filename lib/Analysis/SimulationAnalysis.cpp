@@ -42,8 +42,9 @@ uint64_t getSimulationOperationCost(Operation &operation) {
       operation.hasTrait<OpTrait::ConstantLike>())
     return 0;
   if (isa<sim::SimRefLoadOp, sim::SimRefStoreOp, sim::SimNetReadOp,
-          sim::SimDriverDriveOp, sim::SimDriverDriveInertialOp,
-          sim::SimDriverDriveInertialPathOp, sim::SimRefStoreInertialPathOp,
+          sim::SimContinuousUpdateOp, sim::SimDriverDriveOp,
+          sim::SimDriverDriveInertialOp, sim::SimDriverDriveInertialPathOp,
+          sim::SimRefStoreInertialPathOp,
           sim::SimDriverDriveInertialStrengthPairOp,
           sim::SimDriverDriveInertialPathStrengthPairOp,
           sim::SimMosDriveDelayedOp, sim::SimDriverDriveDelayedNetOp,

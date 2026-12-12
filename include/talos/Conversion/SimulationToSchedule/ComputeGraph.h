@@ -62,6 +62,12 @@ struct ComputeGraphResult {
 ::mlir::FailureOr<ComputeGraphResult>
 deriveComputeGraph(sim::SimDesignOp design, ComputeGraphOptions options);
 
+/// Recompute the assignment effects without force/release when a writer
+/// conflict might be due to an override. Use the same call and capture
+/// substitution as the scheduling summary.
+::llvm::MapVector<::mlir::Operation *, ::mlir::ArrayAttr>
+deriveAssignmentEffects(sim::SimDesignOp design);
+
 /// Validate representation invariants that every consumer of a persisted
 /// compute graph relies on. This is intentionally independent of schedule
 /// derivation: re-derivation detects stale metadata, while this catches a

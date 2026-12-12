@@ -317,12 +317,11 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
               spelling = constant.getValue();
       if (!spelling)
         return std::nullopt;
-      FailureOr<ParsedConstant> value =
-          parseSVInteger(*spelling, 64, getSemanticLocation(node));
-      if (failed(value) || !value->unknown.isZero() ||
-          !value->value.isSignedIntN(64))
+      auto value =
+          parseConstantIndex(node, *spelling, getSemanticLocation(node));
+      if (failed(value) || !*value || !(**value).isSignedIntN(64))
         return std::nullopt;
-      return value->value.getSExtValue();
+      return (**value).getSExtValue();
     };
     std::optional<int64_t> first = literalValue(children[1]);
     if (!first)

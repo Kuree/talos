@@ -20,6 +20,7 @@
 #include "../lib/ProcessSignals.h"
 #include "../lib/ProcessValidation.h"
 #include "../lib/RuntimeInternal.h"
+#include "../lib/SAIFInternal.h"
 #include "../lib/StaticSpecializationGuard.h"
 #include "../lib/VPIGateDelays.h"
 
@@ -15293,8 +15294,7 @@ TEST(Scheduler, InertialPathsCancelReturnToPublishedFourStateValue) {
           };
           ASSERT_EQ(schedule(nextValue, nextUnknown, 1, 0, 1), TALOS_RT_OK);
           ASSERT_EQ(context->scheduledInertialPathNBAs.size(), 1u);
-          EXPECT_EQ(context->scheduledInertialPathNBAs.begin()->first.first,
-                    5u);
+          EXPECT_EQ(context->scheduledInertialPathNBAs.begin()->first.time, 5u);
           context->schedulerTime = 1;
           ASSERT_EQ(schedule(oldValue, oldUnknown, returnMask, 0, 2),
                     TALOS_RT_OK);
@@ -16209,6 +16209,214 @@ TEST(Scheduler, BitwiseDominatingNetDelaysPreserveImmediateVectorBits) {
   ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
   EXPECT_EQ(context->stateUnknown[0] & 3, 0u);
   talos_rt_v1_context_destroy(context);
+}
+
+struct ContinuousAssignment : testing::Test {
+  talos_rt_execution_descriptor_v1 execution{};
+  talos_rt_context *context = nullptr;
+  uint64_t handle = talos_rt_v1_native_state_static_handle(1);
+
+  void SetUp() override {
+    execution.version = TALOS_RT_VERSION;
+    execution.state_bit_count = 64;
+    ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 64),
+              TALOS_RT_OK);
+    context->stateUnknown[0] = 0;
+  }
+  void TearDown() override { talos_rt_v1_context_destroy(context); }
+
+  void drive(uint8_t value, uint32_t region = TALOS_RT_REGION_ACTIVE,
+             uint32_t offset = 0) {
+    talos_rt_continuous_leaf_v1 leaf{
+        talos_rt_v1_native_handle_offset(handle, offset), 8, 0, &value,
+        nullptr};
+    ASSERT_EQ(talos_rt_v1_scheduler_continuous_update(
+                  context,
+                  reinterpret_cast<uint8_t *>(context->stateValue.data()),
+                  nullptr, 64, 1, offset, region, 5, &leaf, 1),
+              TALOS_RT_OK);
+  }
+};
+
+TEST_F(ContinuousAssignment, ContinuousUpdateKeepsOneDeadlineForAllLeaves) {
+  uint8_t hi = 1, lo = 0;
+  talos_rt_continuous_leaf_v1 leaves[] = {
+      {handle, 1, 0, &hi, nullptr},
+      {talos_rt_v1_native_handle_offset(handle, 1), 1, 0, &lo, nullptr}};
+  auto evaluate = [&](uint64_t delay) {
+    return talos_rt_v1_scheduler_continuous_update(
+        context, reinterpret_cast<uint8_t *>(context->stateValue.data()),
+        nullptr, 64, 42, 0, TALOS_RT_REGION_ACTIVE, delay, leaves, 2);
+  };
+  ASSERT_EQ(evaluate(5), TALOS_RT_OK);
+  context->schedulerTime = 2;
+  lo = 1;
+  ASSERT_EQ(evaluate(5), TALOS_RT_OK);
+  context->schedulerTime = 3;
+  ASSERT_EQ(evaluate(20), TALOS_RT_OK);
+  ASSERT_EQ(context->scheduledInertialPathNBAs.size(), 1u);
+  EXPECT_EQ(context->scheduledInertialPathNBAs.begin()->first.time, 7u);
+  EXPECT_EQ(context->stateValue[0], 0u);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(context->stateValue[0], 3u);
+  EXPECT_FALSE(context->continuousAssignments.at({42, 0}).event);
+  hi = lo = 0;
+  ASSERT_EQ(evaluate(10), TALOS_RT_OK);
+  hi = lo = 1;
+  ASSERT_EQ(evaluate(0), TALOS_RT_OK);
+  EXPECT_TRUE(context->scheduledInertialPathNBAs.empty());
+  EXPECT_FALSE(context->continuousAssignments.at({42, 0}).event);
+}
+
+TEST_F(ContinuousAssignment,
+       ContinuousUpdateZeroDelayIsActiveAndRetainedUnderForce) {
+  context->forceMask.assign(1, 1);
+  context->stateValue[0] = 1;
+  uint8_t one = 1, zero = 0;
+  talos_rt_continuous_leaf_v1 leaf{handle, 1, 0, &one, &zero};
+  ASSERT_EQ(talos_rt_v1_scheduler_continuous_update(
+                context,
+                reinterpret_cast<uint8_t *>(context->stateValue.data()),
+                reinterpret_cast<uint8_t *>(context->stateUnknown.data()), 64,
+                42, 0, TALOS_RT_REGION_ACTIVE, 0, &leaf, 1),
+            TALOS_RT_OK);
+  ASSERT_EQ(context->scheduledInertialPathNBAs.size(), 1u);
+  const auto &update = context->scheduledInertialPathNBAs.begin()->second;
+  EXPECT_EQ(update.dueTime, 0u);
+  EXPECT_EQ(update.execRegion, TALOS_RT_REGION_ACTIVE);
+  EXPECT_EQ(context->continuousUnknown[0], 1u);
+  EXPECT_EQ(context->stateValue[0], 1u);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(context->continuousUnknown[0], 0u);
+  EXPECT_EQ(context->continuousValue[0], 1u);
+  EXPECT_FALSE(context->continuousAssignments.at({42, 0}).event);
+}
+
+TEST_F(ContinuousAssignment, CalendarIndexesRegionBeforeDeadline) {
+  drive(1, TALOS_RT_REGION_REACTIVE);
+  context->schedulerTime = 1;
+  drive(2, TALOS_RT_REGION_ACTIVE, 8);
+  auto &calendar = context->scheduledInertialPathNBAs;
+  ASSERT_EQ(calendar.size(), 2u);
+  EXPECT_EQ(calendar.begin()->second.execRegion, TALOS_RT_REGION_ACTIVE);
+  EXPECT_EQ(calendar.rbegin()->second.execRegion, TALOS_RT_REGION_REACTIVE);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(context->stateValue[0], 0x201u);
+}
+
+TEST_F(ContinuousAssignment, ReactiveHeadDoesNotBlockActive) {
+  drive(1, TALOS_RT_REGION_REACTIVE);
+  drive(2, TALOS_RT_REGION_ACTIVE, 8);
+  auto &calendar = context->scheduledInertialPathNBAs;
+  ASSERT_EQ(calendar.size(), 2u);
+  EXPECT_EQ(earliestInertial(calendar)->second.execRegion,
+            TALOS_RT_REGION_REACTIVE);
+  context->schedulerTime = 5;
+  EXPECT_EQ(nextDueNBABarrierRegionUnlocked(context), TALOS_RT_REGION_ACTIVE);
+  context->schedulerDrainingReactive = true;
+  EXPECT_EQ(nextDueNBABarrierRegionUnlocked(context), TALOS_RT_REGION_REACTIVE);
+  context->schedulerDrainingReactive = false;
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(context->stateValue[0], 0x201u);
+  EXPECT_TRUE(calendar.empty());
+}
+
+TEST_F(ContinuousAssignment, CancelOverlappingBitsStrictlyAfterPut) {
+  drive(0xff);
+  drive(0xff, TALOS_RT_REGION_ACTIVE, 8);
+  context->cancelContinuousTarget(0, 16, 5);
+  EXPECT_EQ(context->scheduledInertialPathNBAs.size(), 2u);
+  context->cancelContinuousTarget(2, 2, 4);
+  context->cancelContinuousTarget(6, 5, std::nullopt);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(context->stateValue[0], 0xf833u);
+}
+
+TEST_F(ContinuousAssignment, UnchangedRhsAfterDeliveryAndCancellation) {
+  drive(3);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  ASSERT_EQ(context->stateValue[0], 3u);
+  context->stateValue[0] = 1; // Deposit.
+  drive(3);
+  EXPECT_FALSE(context->continuousAssignments.at({1, 0}).event);
+  drive(2);
+  context->cancelContinuousTarget(0, 8, std::nullopt);
+  ASSERT_FALSE(context->continuousAssignments.at({1, 0}).event);
+  drive(2);
+  EXPECT_FALSE(context->continuousAssignments.at({1, 0}).event);
+}
+
+TEST_F(ContinuousAssignment, ReplacementTakesNewActivityCause) {
+  context->saif = std::make_shared<SAIFState>();
+  auto &cause = context->saif->publicationCause;
+  auto &calendar = context->scheduledInertialPathNBAs;
+  cause = std::make_shared<SAIFCause>();
+  drive(1);
+  ASSERT_EQ(calendar.size(), 1u);
+  EXPECT_EQ(calendar.begin()->second.saifCause, cause);
+  context->schedulerTime = 2;
+  cause = std::make_shared<SAIFCause>();
+  drive(3);
+  ASSERT_EQ(calendar.size(), 1u);
+  EXPECT_EQ(calendar.begin()->second.saifInputTime, 2u);
+  EXPECT_EQ(calendar.begin()->second.saifCause, cause);
+  context->saif.reset();
+}
+
+TEST_F(ContinuousAssignment, ReleaseInvalidatesOnlyDormantSample) {
+  drive(1);
+  context->schedulerTime = 2;
+  context->invalidateContinuousSample({1, 0});
+  drive(1);
+  auto &calendar = context->scheduledInertialPathNBAs;
+  ASSERT_EQ(calendar.size(), 1u);
+  EXPECT_EQ(calendar.begin()->first.time, 5u);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  context->stateValue[0] = 0;
+  context->invalidateContinuousSample({1, 0});
+  drive(1);
+  ASSERT_EQ(calendar.size(), 1u);
+  EXPECT_EQ(calendar.begin()->first.time, 10u);
+}
+
+TEST_F(ContinuousAssignment, RealNetAndVariableUseSameInertialDecision) {
+  double one = 1.0;
+  std::memcpy(context->stateValue.data(), &one, sizeof(one));
+  for (bool net : {true, false}) {
+    auto sample = [&](double value, uint64_t time) {
+      context->schedulerTime = time;
+      auto *bits = reinterpret_cast<uint8_t *>(&value);
+      auto *plane = reinterpret_cast<uint8_t *>(context->stateValue.data());
+      if (net)
+        return talos_rt_v1_scheduler_inertial_driver(
+            context, plane, nullptr, 64, handle, 64, 2, 0,
+            TALOS_RT_INERTIAL_DRIVER_REAL64 |
+                TALOS_RT_INERTIAL_DRIVER_VECTOR_DELAY |
+                TALOS_RT_INERTIAL_DRIVER_DEFER_RESOLUTION,
+            5, 5, 5, bits, nullptr);
+      talos_rt_continuous_leaf_v1 leaf{
+          handle, 64, TALOS_RT_INERTIAL_DRIVER_REAL64, bits, nullptr};
+      return talos_rt_v1_scheduler_continuous_update(
+          context, plane, nullptr, 64, 1, 0, TALOS_RT_REGION_ACTIVE, 5, &leaf,
+          1);
+    };
+    auto deadline = [&] {
+      return net ? context->scheduledNBAs.front().dueTime
+                 : context->scheduledInertialPathNBAs.begin()->first.time;
+    };
+    ASSERT_EQ(sample(0.0, 0), TALOS_RT_OK);
+    ASSERT_EQ(sample(-0.0, 1), TALOS_RT_OK);
+    EXPECT_EQ(deadline(), 5u);
+    double nan = std::numeric_limits<double>::quiet_NaN();
+    ASSERT_EQ(sample(nan, 2), TALOS_RT_OK);
+    ASSERT_EQ(sample(nan, 3), TALOS_RT_OK);
+    EXPECT_EQ(deadline(), 8u);
+    ASSERT_EQ(sample(one, 4), TALOS_RT_OK);
+    EXPECT_TRUE(context->scheduledNBAs.empty());
+    EXPECT_TRUE(context->scheduledInertialPathNBAs.empty());
+  }
 }
 
 TEST(Scheduler, InertialVectorDriversRejectPulsesAndKeepStableDeadlines) {
@@ -20567,10 +20775,15 @@ protected:
     return status;
   }
   talos_rt_status probe(uint64_t primary, uint64_t owner = 4) {
+    return probeClauses({primary}, owner);
+  }
+  talos_rt_status probeClauses(std::vector<uint64_t> primaries,
+                               uint64_t owner) {
     context->coverage = std::make_unique<CoverageState>();
     context->coverage->instances.emplace(42, FunctionalCoverageInstanceState{});
-    auto plan = makeCovergroupClockEventPlan({primary}, {UINT64_MAX},
-                                             {TALOS_RT_WAIT_EDGE_CHANGE});
+    auto plan = makeCovergroupClockEventPlan(
+        primaries, std::vector<uint64_t>(primaries.size(), UINT64_MAX),
+        std::vector<uint32_t>(primaries.size(), TALOS_RT_WAIT_EDGE_CHANGE));
     talos_rt_computed_capture_v1 capture{42, 0, 0, 0};
     activate(owner);
     auto status = talos_rt_v1_covergroup_clock_event_register(
@@ -20703,6 +20916,60 @@ TEST_F(EventSnapshotRuntime,
   EXPECT_TRUE(context->powerNBAs->conditions.empty());
 }
 
+TEST_F(EventSnapshotRuntime, ContinuousUpdateSamplesAllLeavesAtDelivery) {
+  for (auto &process : context->scheduledProcesses)
+    process.suspendKind = TALOS_RT_SUSPEND_FOREVER;
+  uint8_t one = 1;
+  talos_rt_continuous_leaf_v1 leaves[2];
+  for (unsigned i = 0; i < 2; ++i) {
+    ASSERT_EQ(
+        talos_rt_v1_native_state_register_static(context, i + 1, i * 80, 1),
+        TALOS_RT_OK);
+    leaves[i] = {talos_rt_v1_native_state_static_handle(i + 1), 1, 0, &one,
+                 nullptr};
+  }
+  ASSERT_EQ(install(1, 80, {{224, 1, 1}}, {0, 80}, {80, 0},
+                    {TALOS_RT_WAIT_EDGE_POSEDGE, TALOS_RT_WAIT_EDGE_POSEDGE}),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_continuous_update(
+                context, reinterpret_cast<uint8_t *>(nativeValue.data()),
+                nullptr, 256, 1, 0, TALOS_RT_REGION_ACTIVE, 5, leaves, 2),
+            TALOS_RT_OK);
+  EXPECT_TRUE(eventSnapshotMasks.empty());
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(context->schedulerTime, 5u);
+  EXPECT_EQ(eventSnapshotMasks, (std::vector<uint64_t>{3}));
+  EXPECT_EQ(loadPackedBits(context->stateValue, 224, 1), 1u);
+}
+
+TEST_F(EventSnapshotRuntime, OneExactEventPerContinuousUpdate) {
+  for (auto &process : context->scheduledProcesses)
+    process.suspendKind = TALOS_RT_SUSPEND_FOREVER;
+  uint8_t one = 1;
+  talos_rt_continuous_leaf_v1 leaves[4];
+  for (unsigned i = 0; i < 4; ++i) {
+    ASSERT_EQ(talos_rt_v1_native_state_register_static(context, i + 1, i, 1),
+              TALOS_RT_OK);
+    leaves[i] = {talos_rt_v1_native_state_static_handle(i + 1), 1, 0, &one,
+                 nullptr};
+  }
+  std::vector<uint64_t> primaries;
+  for (unsigned i = 0; i < 4; ++i)
+    primaries.push_back(talos_rt_v1_native_state_static_handle(i + 1));
+  ASSERT_EQ(probeClauses(primaries, 4), TALOS_RT_OK);
+  // One two-leaf delivery and two independent deliveries at the same tick.
+  for (unsigned i : {0u, 2u, 3u})
+    ASSERT_EQ(talos_rt_v1_scheduler_continuous_update(
+                  context, reinterpret_cast<uint8_t *>(nativeValue.data()),
+                  nullptr, 256, i + 1, 0, TALOS_RT_REGION_ACTIVE, 5, leaves + i,
+                  i ? 1 : 2),
+              TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(context->schedulerTime, 5u);
+  EXPECT_EQ(nativeValue[0], 15u);
+  EXPECT_EQ(eventSnapshotAtomicSamples, (std::vector<uint32_t>{1, 3, 3}));
+}
+
 TEST_F(EventSnapshotRuntime, DelayedAliasGroupUnionsClausesBeforeNextNBA) {
   // A delayed resolved component can occupy different canonical objects.
   // Both iff predicates and the single sampler must see its completed state.
@@ -20771,7 +21038,7 @@ TEST_F(EventSnapshotRuntime, GroupFlushReselectsAfterCallbackChangesQueues) {
   ScheduledNBA pending = std::move(context->scheduledNBAs.back());
   context->scheduledNBAs.pop_back();
   pending.execRegion = TALOS_RT_REGION_ACTIVE;
-  auto key = std::make_pair(pending.dueTime, pending.sequence);
+  InertialKey key{pending.dueTime, pending.sequence};
   context->scheduledInertialPathNBAs.emplace(key, std::move(pending));
   eventSnapshotMutateQueues = true;
   ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);

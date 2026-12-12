@@ -139,9 +139,7 @@ public:
         rewriter, location, f64, rewriter.getF64FloatAttr(factor));
     Value steps =
         arith::MulFOp::create(rewriter, location, clamped, factorValue);
-    Value half = arith::ConstantOp::create(rewriter, location, f64,
-                                           rewriter.getF64FloatAttr(0.5));
-    Value rounded = arith::AddFOp::create(rewriter, location, steps, half);
+    Value rounded = math::RoundOp::create(rewriter, location, steps);
     Value upperBound = arith::ConstantOp::create(
         rewriter, location, f64,
         rewriter.getF64FloatAttr(kSimulationTimeUpperBound));
@@ -150,23 +148,22 @@ public:
     Value safeRounded = arith::SelectOp::create(rewriter, location,
                                                 representable, rounded, zero);
     Value ticks = arith::FPToUIOp::create(rewriter, location, i64, safeRounded);
-    uint64_t maximumSteps = UINT64_MAX / op.getQuantum();
-    Value maximum = arith::ConstantOp::create(
-        rewriter, location, i64,
-        rewriter.getIntegerAttr(i64,
-                                APInt(kSimulationTimeWidth, maximumSteps)));
-    Value exceedsMaximum = arith::CmpIOp::create(
-        rewriter, location, arith::CmpIPredicate::ugt, ticks, maximum);
-    ticks = arith::SelectOp::create(rewriter, location, representable, ticks,
-                                    maximum);
-    ticks = arith::SelectOp::create(rewriter, location, exceedsMaximum, maximum,
-                                    ticks);
+    Value maximum = arith::ConstantIntOp::create(rewriter, location, -1,
+                                                 kSimulationTimeWidth);
     if (op.getQuantum() != 1) {
-      Value quantum = arith::ConstantOp::create(
-          rewriter, location, i64, rewriter.getI64IntegerAttr(op.getQuantum()));
+      Value limit = arith::ConstantIntOp::create(rewriter, location,
+                                                 UINT64_MAX / op.getQuantum(),
+                                                 kSimulationTimeWidth);
+      Value fits = arith::CmpIOp::create(
+          rewriter, location, arith::CmpIPredicate::ule, ticks, limit);
+      representable =
+          arith::AndIOp::create(rewriter, location, representable, fits);
+      Value quantum = arith::ConstantIntOp::create(
+          rewriter, location, op.getQuantum(), kSimulationTimeWidth);
       ticks = arith::MulIOp::create(rewriter, location, ticks, quantum);
     }
-    rewriter.replaceOp(op, ticks);
+    rewriter.replaceOpWithNewOp<arith::SelectOp>(op, representable, ticks,
+                                                 maximum);
     return success();
   }
 };

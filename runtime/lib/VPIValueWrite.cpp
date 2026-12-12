@@ -413,7 +413,7 @@ bool vpi::writeSelection(VPIState *state, talos_rt_design_cursor_v1 storage,
                          uint64_t offset, const uint64_t *value,
                          const uint64_t *unknown, uint64_t width,
                          DesignWritePropagation propagation,
-                         VPINetDepositScope scope) {
+                         std::optional<VPINetWord> word) {
   talos_rt_context *context = state->context;
   talos_rt_design_info_v1 root{};
   if (talos_rt_cached_design_info(context, storage, &root) != TALOS_RT_OK ||
@@ -442,12 +442,9 @@ bool vpi::writeSelection(VPIState *state, talos_rt_design_cursor_v1 storage,
     // against its drivers. Rewriting sibling bits would replace their
     // existing holds and could give them a different release condition.
     if (status == TALOS_RT_OK && connected) {
-      // A bulk put holds each net array element until one of that
-      // element's drivers changes (lrm-2023.txt:73880–73881,73896–73897).
-      const bool arrayElement = scope == VPINetDepositScope::ArrayElement;
+      auto net = word.value_or(VPINetWord{0, root.bit_width});
       status = talos_rt_deposit_design_nets(
-          context, arrayElement ? stateOffset + offset : stateOffset,
-          arrayElement ? width : root.bit_width, arrayElement ? 0 : offset,
+          context, stateOffset + net.offset, net.width, offset - net.offset,
           width, reinterpret_cast<const uint8_t *>(value),
           reinterpret_cast<const uint8_t *>(unknown), propagation);
     }
@@ -668,8 +665,16 @@ void writeDecodedValue(__vpiHandle *handle, talos_rt_design_cursor_v1 storage,
                        const uint64_t *unknown, PLI_INT32 flags,
                        DepositStage stage) {
   if (selection && flags != vpiForceFlag) {
+    // Packed selections still watch every driver of the containing word.
+    std::optional<VPINetWord> word;
+    const auto &steps = handle->selectionSteps;
+    for (auto it = steps.rbegin(); it != steps.rend(); ++it)
+      if (it->arrayDimension && !it->packed) {
+        word = VPINetWord{it->bitOffset, it->bitWidth};
+        break;
+      }
     writeSelection(handle->owner, storage, selectionOffset, value, unknown,
-                   info.bit_width);
+                   info.bit_width, DesignWritePropagation::Notify, word);
     return;
   }
   talos_rt_context *context = handle->owner->context;
@@ -842,6 +847,28 @@ vpiHandle makeScheduledEventHandle(VPIState *state, uint64_t id) {
 // including one with a zero delay, which lands in the current time slot.
 talos_rt_status applyScheduledPuts(VPIState *state, uint64_t before);
 
+// Resolve storage only when a pending continuous event could overlap.
+static bool cancelOverlappingContinuousUpdates(VPIState *state, PLI_INT32 mode,
+                                               uint64_t id) {
+  auto *context = state->context;
+  if (mode == vpiPureTransportDelay || context->continuousAssignments.empty())
+    return true;
+  const auto &put = state->scheduledPuts.at(id);
+  if (put.target.namedEvent || put.info.kind != TALOS_RT_DESIGN_RECORD_STORAGE)
+    return true;
+  uint64_t start;
+  if (talos_rt_design_state_offset(context, put.storage, put.target.bitOffset,
+                                   &start) != TALOS_RT_OK) {
+    setError(state, "invalid VPI scheduled storage target", vpiInternal);
+    return false;
+  }
+  context->cancelContinuousTarget(start, put.target.bitWidth,
+                                  mode == vpiInertialDelay
+                                      ? std::nullopt
+                                      : std::optional<uint64_t>(put.dueTime));
+  return true;
+}
+
 vpiHandle schedulePut(VPIState *state, PLI_INT32 mode, VPIScheduledPut put,
                       bool returnEvent) {
   // The callback identifier space, so that the ID also orders the event
@@ -851,7 +878,7 @@ vpiHandle schedulePut(VPIState *state, PLI_INT32 mode, VPIScheduledPut put,
     return nullptr;
   }
   const uint64_t id = state->nextCallbackId++;
-  const VPIPutTarget target = put.target;
+  const auto &target = put.target;
   const uint64_t dueTime = put.dueTime;
   const bool leased = scheduledPutNeedsLease(state, dueTime);
   put.leased = leased;
@@ -887,12 +914,15 @@ vpiHandle schedulePut(VPIState *state, PLI_INT32 mode, VPIScheduledPut put,
           canShareDepositUnlocked(state, put.storage, put.info,
                                   put.value.data(), put.unknown.data(),
                                   DepositStage::Enqueue);
-      state->scheduledPuts.emplace(id, std::move(put));
+      const auto &queued =
+          state->scheduledPuts.emplace(id, std::move(put)).first->second;
       state->leasedScheduledPuts += leased;
       state->scheduledPutQueue.emplace(dueTime, id);
-      state->scheduledPutTargets.emplace(target, dueTime, id);
+      state->scheduledPutTargets.emplace(queued.target, dueTime, id);
       // On failure retain the older events and the existing deadline.
-      if (!sharedDeposit && !prepareVPIMutationUnlocked(state)) {
+      if ((!sharedDeposit && !prepareVPIMutationUnlocked(state)) ||
+          (!state->context->scheduledInertialPathNBAs.empty() &&
+           !cancelOverlappingContinuousUpdates(state, mode, id))) {
         eraseScheduledPut(state, id);
         if (event)
           state->handles.erase(reinterpret_cast<uintptr_t>(event));

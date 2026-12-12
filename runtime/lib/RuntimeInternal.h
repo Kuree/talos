@@ -841,6 +841,34 @@ struct InertialDriverSiteHash {
   }
 };
 
+// Compare real values numerically, so signed zeros match and NaNs never do.
+inline bool equalInertialBits(uint64_t a, uint64_t b, uint32_t realWidth) {
+  if (!realWidth)
+    return a == b;
+  if (realWidth == 32) {
+    float x, y;
+    uint32_t lowA = a, lowB = b;
+    std::memcpy(&x, &lowA, sizeof(x));
+    std::memcpy(&y, &lowB, sizeof(y));
+    return x == y;
+  }
+  double x, y;
+  std::memcpy(&x, &a, sizeof(x));
+  std::memcpy(&y, &b, sizeof(y));
+  return x == y;
+}
+
+enum class InertialDecision { Keep, Replace, Reject, Schedule };
+
+// IEEE 1800-2023 10.3.3, lines 15988-15993, 16007-16010.
+inline InertialDecision decideInertial(bool pending, bool same, bool changed) {
+  if (same)
+    return InertialDecision::Keep;
+  if (!changed)
+    return InertialDecision::Reject;
+  return pending ? InertialDecision::Replace : InertialDecision::Schedule;
+}
+
 struct InertialDriverPending {
   uint64_t destination = UINT64_MAX;
   uint64_t width = 0;
@@ -1064,12 +1092,58 @@ struct ScheduledNBA {
   // made before the watch: it commits after that staging
   // (kVPINBACaptureHolding; IEEE 1800-2023 4.6(b), 10.4.2).
   bool followsGeneratedStaging = false;
+  bool continuousUpdate = false;
 
   uint8_t powerGuardHalf() const {
     return commitGuard >= NBACommitGuard::PowerFirst
                ? static_cast<uint8_t>(commitGuard) - 1
                : 0;
   }
+};
+
+// Path events enter through Active even when their commit is an NBA.
+struct InertialKey {
+  uint64_t time, sequence;
+  uint32_t region = TALOS_RT_REGION_ACTIVE;
+
+  bool operator<(const InertialKey &other) const {
+    if (region != other.region)
+      return region < other.region;
+    return time != other.time ? time < other.time : sequence < other.sequence;
+  }
+};
+using InertialCalendar = std::map<InertialKey, ScheduledNBA>;
+
+template <typename Calendar>
+inline auto firstInRegion(Calendar &calendar, uint32_t region) {
+  auto it = region == TALOS_RT_REGION_ACTIVE
+                ? calendar.begin()
+                : calendar.lower_bound({0, 0, region});
+  return it != calendar.end() && it->first.region == region ? it
+                                                            : calendar.end();
+}
+
+// Time advancement must consider both queues, regardless of eligibility.
+inline auto earliestInertial(const InertialCalendar &calendar) {
+  auto first = calendar.begin();
+  if (first != calendar.end() &&
+      first->first.region == TALOS_RT_REGION_ACTIVE &&
+      calendar.rbegin()->first.region == TALOS_RT_REGION_REACTIVE) {
+    auto reactive = firstInRegion(calendar, TALOS_RT_REGION_REACTIVE);
+    if (reactive->first.time < first->first.time ||
+        (reactive->first.time == first->first.time &&
+         reactive->first.sequence < first->first.sequence))
+      return reactive;
+  }
+  return first;
+}
+
+// The converted RHS survives cancellation and delivery. The calendar owns
+// the first leaf of a pending update, including the common scalar case.
+struct ContinuousAssignmentState {
+  std::vector<ScheduledNBA> sample;
+  std::optional<InertialCalendar::iterator> event;
+  std::vector<ScheduledNBA> additional;
 };
 
 // IEEE 1801-2018 9.7.3: qualify a retained update at its actual NBA commit,
@@ -3212,8 +3286,7 @@ struct talos_rt_context {
   // in an ordered keyed calendar lets pulse rejection remove a superseded
   // long-delay event directly instead of leaving a tombstone in the generic
   // NBA vector for every transition.
-  std::map<std::pair<uint64_t, uint64_t>, ScheduledNBA>
-      scheduledInertialPathNBAs;
+  InertialCalendar scheduledInertialPathNBAs;
   std::unordered_map<InertialDriverSite, InertialDriverPending,
                      InertialDriverSiteHash>
       inertialDriverPending;
@@ -3562,6 +3635,17 @@ struct talos_rt_context {
   CanonicalPlane continuousMask;
   CanonicalPlane continuousValue;
   CanonicalPlane continuousUnknown;
+  void ensureContinuousHistory() {
+    if (!continuousMask.empty())
+      return;
+    size_t limbs = stateValue.size();
+    continuousValue.assign(limbs, 0);
+    if (twoState())
+      continuousUnknown.assignZero(limbs);
+    else
+      continuousUnknown.assign(limbs, 0);
+    continuousMask.assign(limbs, 0);
+  }
   // Built once from the immutable execution image and shared by net
   // resolution, force/release, deposits, and reflection connectivity checks.
   NetAliasCache netAliases;
@@ -3869,6 +3953,19 @@ struct talos_rt_context {
     uint64_t nextSerial = 1;
   };
   NativeObserverWaiters nativeObserverWaiters;
+  // Keep the offsets of the scheduler's hot fields unchanged.
+  std::unordered_map<InertialDriverSite, ContinuousAssignmentState,
+                     InertialDriverSiteHash>
+      continuousAssignments;
+  // Release wakes the original evaluator. Keep an identical pending drive's
+  // deadline, but allow an otherwise unchanged dormant RHS to propagate.
+  void invalidateContinuousSample(InertialDriverSite site) {
+    auto found = continuousAssignments.find(site);
+    if (found != continuousAssignments.end() && !found->second.event)
+      found->second.sample.clear();
+  }
+  void cancelContinuousTarget(uint64_t start, uint64_t width,
+                              std::optional<uint64_t> after);
   talos_rt_context();
   ~talos_rt_context();
 };

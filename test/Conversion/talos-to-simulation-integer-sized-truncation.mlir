@@ -40,10 +40,10 @@ module {
     // CHECK: arith.constant 31 : i64
     // CHECK: %[[FIFTEEN:.*]] = simulation.time.constant 15
     // CHECK: simulation.suspend.delay %[[FIFTEEN]]
-    // IEEE 1800-2023 9.4.1: the signed delay 4'sh1f is -1, an unsigned
-    // two's-complement time past the simulation range.
-    // CHECK: %[[NEVER:.*]] = simulation.time.constant 9223372036854775807
-    // CHECK: simulation.suspend.delay %[[NEVER]]
+    // The signed delay 4'sh1f is -1, so all 64 bits are set (LRM 14730-14737).
+    // CHECK: %[[BITS:.*]] = arith.constant -1 : i64
+    // CHECK: %[[LAST:.*]] = simulation.time.scale %[[BITS]] by 1 signed = false : i64
+    // CHECK: simulation.suspend.delay %[[LAST]]
     // CHECK: simulation.return
     simulation.func @process(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})

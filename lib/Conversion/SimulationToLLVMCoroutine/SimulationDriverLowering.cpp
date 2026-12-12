@@ -4,7 +4,9 @@
 #include "talos/Analysis/ContributionMirrorAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Dialect/Native/NativeDialect.h"
+#include "talos/Dialect/Runtime/RuntimeDialect.h"
 #include "talos/Dialect/SAIF/SAIFDialect.h"
+#include "talos/Dialect/Schedule/EvalRoles.h"
 #include "talos/Dialect/Schedule/ScheduleEnums.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
@@ -590,47 +592,9 @@ public:
       return success();
     }
 
-    if constexpr (!std::is_same_v<DriveOp, sim::SimDriverDriveDelayedNetOp>) {
-      if (layout.hasPassSwitch) {
-        auto driverID = native::get<native::DriverId>(op);
-        const NativeStateLayout::Driver *driver = getDriver(driverID);
-        if (!driver)
-          return failure();
-        uint64_t begin = driver->offset + driver->drivenLow;
-        uint64_t end = begin + driver->drivenWidth;
-        Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
-        Type i32 = rewriter.getI32Type();
-        Type i64 = rewriter.getI64Type();
-        Value contextAddress = LLVM::AddressOfOp::create(
-            rewriter, op.getLoc(), pointer, "__talos_current_context");
-        Value runtimeContext = LLVM::LoadOp::create(rewriter, op.getLoc(),
-                                                    pointer, contextAddress, 8);
-        Value status =
-            LLVM::CallOp::create(
-                rewriter, op.getLoc(), TypeRange{i32},
-                getNativeRuntimeCallee(
-                    rewriter.getContext(),
-                    NativeRuntimeEntry::SchedulerResolveDrivers),
-                ValueRange{runtimeContext,
-                           llvmConstant(rewriter, op.getLoc(), i64, begin),
-                           llvmConstant(rewriter, op.getLoc(), i64, end)})
-                .getResult();
-        LLVM::CallOp::create(
-            rewriter, op.getLoc(), TypeRange{},
-            getNativeRuntimeCallee(rewriter.getContext(),
-                                   NativeRuntimeEntry::SchedulerFail),
-            ValueRange{runtimeContext, status});
-        if constexpr (std::is_same_v<DriveOp, sim::SimDriverDriveChangedOp>)
-          rewriter.replaceOp(op, rawChanged);
-        else
-          rewriter.eraseOp(op);
-        return success();
-      }
-    }
-
-    if constexpr (std::is_same_v<DriveOp, sim::SimDriverDriveDelayedNetOp>) {
-      auto driverID = native::get<native::DriverId>(op);
-      const NativeStateLayout::Driver *driver = getDriver(driverID);
+    if (std::is_same_v<DriveOp, sim::SimDriverDriveDelayedNetOp> ||
+        layout.hasPassSwitch) {
+      const auto *driver = affectedDriver;
       if (!driver)
         return failure();
       uint64_t begin = driver->offset + driver->drivenLow;
@@ -657,9 +621,54 @@ public:
           getNativeRuntimeCallee(rewriter.getContext(),
                                  NativeRuntimeEntry::SchedulerFail),
           ValueRange{runtimeContext, status});
-      rewriter.eraseOp(op);
+      if constexpr (std::is_same_v<DriveOp, sim::SimDriverDriveChangedOp>)
+        rewriter.replaceOp(op, rawChanged);
+      else
+        rewriter.eraseOp(op);
       return success();
     }
+    // A store below can end a held put and publish the rest of that put, and
+    // each transition call can run the callbacks of its net. With writable
+    // VPI, a callback in between would see a part of the new values, or write
+    // a connected net whose own change is not captured yet, and that change
+    // would be lost. Hold the callbacks until every net of the component is
+    // published (IEEE 1800-2023 38.34, 38.36.1). An eval body needs no hold:
+    // watching any net of the component moves the body's owner to bytecode.
+    bool holdCallbacks =
+        affectedDriver &&
+        lookup.connectedNets.contains(affectedDriver->netId) &&
+        !schedule::hasEvalRoles(
+            op->template getParentOfType<FunctionOpInterface>(),
+            schedule::EvalRole::EvalBody) &&
+        runtime::bitEnumContainsAny(
+            runtime::getExecutionFlags(
+                op->template getParentOfType<ModuleOp>()),
+            runtime::ExecutionFlags::VPIWrite);
+    auto publishTogether = [&](size_t count, auto publish) {
+      if (!holdCallbacks || count < 2) {
+        publish();
+        return;
+      }
+      Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
+      Value runtimeContext = LLVM::LoadOp::create(
+          rewriter, op.getLoc(), pointer,
+          LLVM::AddressOfOp::create(rewriter, op.getLoc(), pointer,
+                                    "__talos_current_context"),
+          8);
+      Value held =
+          LLVM::CallOp::create(
+              rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
+              getNativeRuntimeCallee(rewriter.getContext(),
+                                     NativeRuntimeEntry::VpiChangesHold),
+              ValueRange{runtimeContext})
+              .getResult();
+      publish();
+      LLVM::CallOp::create(
+          rewriter, op.getLoc(), TypeRange{},
+          getNativeRuntimeCallee(rewriter.getContext(),
+                                 NativeRuntimeEntry::VpiChangesRelease),
+          ValueRange{runtimeContext, held});
+    };
     std::optional<uint64_t> affectedNet;
     if (auto netID = native::get<native::NetId>(op))
       affectedNet = netID.getInt();
@@ -789,35 +798,38 @@ public:
         bulkPublications.push_back({net, netHandle, oldValue, oldUnknown,
                                     publishValue, publishUnknown, known});
       }
-      // Publish every collapsed-net member before notifying any observer, just
-      // like the scalar resolver below, so an alias transition is atomic.
-      for (const BulkPublication &publication : bulkPublications) {
-        Value valueChanged = storeStatePlane(
-            rewriter, op.getLoc(), publication.handle, publication.value,
-            schedule::StatePlane::Value, layout.bitCount, &layout);
-        // A two-state net's unknown plane is permanently zero. A certified
-        // four-state net stays known for this activation; its fallback still
-        // publishes X/Z transitions and invalidates the certificate.
-        Value unknownChanged =
-            !publication.known
-                ? storeStatePlane(rewriter, op.getLoc(), publication.handle,
-                                  publication.unknown,
-                                  schedule::StatePlane::Unknown,
-                                  layout.bitCount, &layout)
-                : boolean(false);
-        changed = arith::OrIOp::create(
-            rewriter, op.getLoc(), changed,
-            arith::OrIOp::create(rewriter, op.getLoc(), valueChanged,
-                                 unknownChanged));
-      }
-      for (const BulkPublication &publication : bulkPublications)
-        notifySignal(
-            rewriter, op.getLoc(), publication.handle, publication.net->width,
-            publication.oldValue, publication.oldUnknown, publication.value,
-            publication.net->fourState ? publication.unknown : Value{},
-            resolveDirectStaticStateRange(publication.handle,
-                                          publication.net->width, &layout),
-            ::talos::schedule::get<schedule::metadata::evalSourceOwner>(op));
+      publishTogether(bulkPublications.size(), [&] {
+        // Publish every collapsed-net member before notifying any observer,
+        // just like the scalar resolver below, so an alias transition is
+        // atomic.
+        for (const BulkPublication &publication : bulkPublications) {
+          Value valueChanged = storeStatePlane(
+              rewriter, op.getLoc(), publication.handle, publication.value,
+              schedule::StatePlane::Value, layout.bitCount, &layout);
+          // A two-state net's unknown plane is permanently zero. A certified
+          // four-state net stays known for this activation; its fallback still
+          // publishes X/Z transitions and invalidates the certificate.
+          Value unknownChanged =
+              !publication.known
+                  ? storeStatePlane(rewriter, op.getLoc(), publication.handle,
+                                    publication.unknown,
+                                    schedule::StatePlane::Unknown,
+                                    layout.bitCount, &layout)
+                  : boolean(false);
+          changed = arith::OrIOp::create(
+              rewriter, op.getLoc(), changed,
+              arith::OrIOp::create(rewriter, op.getLoc(), valueChanged,
+                                   unknownChanged));
+        }
+        for (const BulkPublication &publication : bulkPublications)
+          notifySignal(
+              rewriter, op.getLoc(), publication.handle, publication.net->width,
+              publication.oldValue, publication.oldUnknown, publication.value,
+              publication.net->fourState ? publication.unknown : Value{},
+              resolveDirectStaticStateRange(publication.handle,
+                                            publication.net->width, &layout),
+              ::talos::schedule::get<schedule::metadata::evalSourceOwner>(op));
+      });
       if constexpr (std::is_same_v<DriveOp, sim::SimDriverDriveChangedOp>)
         rewriter.replaceOp(op, changed);
       else
@@ -1492,22 +1504,6 @@ public:
     if (readsMirrorSlot)
       return op.emitOpError(
           "mirror contribution drive would resolve from its unstored slot");
-    // Publish every component affected by this vector drive before emitting
-    // any transition notification. This matches bytecode atomic publication
-    // and prevents observers from seeing a partially updated topology.
-    for (const Publication &publication : publications) {
-      changed = arith::OrIOp::create(
-          rewriter, op.getLoc(), changed,
-          storeStatePlane(rewriter, op.getLoc(), publication.handle,
-                          publication.value, schedule::StatePlane::Value,
-                          layout.bitCount, &layout));
-      if (publication.storeUnknown)
-        changed = arith::OrIOp::create(
-            rewriter, op.getLoc(), changed,
-            storeStatePlane(rewriter, op.getLoc(), publication.handle,
-                            publication.unknown, schedule::StatePlane::Unknown,
-                            layout.bitCount, &layout));
-    }
     auto packBits = [&](ArrayRef<Publication> run, Value Publication::*member) {
       Value packed = llvmConstant(rewriter, op.getLoc(), rewriter.getI64Type(),
                                   uint64_t{0});
@@ -1522,45 +1518,64 @@ public:
       }
       return packed;
     };
-    for (size_t begin = 0; begin < publications.size();) {
-      size_t end = begin + 1;
-      const std::optional<DirectStaticStateRange> &firstRange =
-          publications[begin].directRange;
-      if (firstRange && publications[begin].width == 1) {
-        while (end < publications.size() && end - begin < 64) {
-          const std::optional<DirectStaticStateRange> &nextRange =
-              publications[end].directRange;
-          uint64_t relativeOffset = end - begin;
-          if (publications[end].width != 1 || !nextRange ||
-              nextRange->staticID != firstRange->staticID ||
-              nextRange->guarded != firstRange->guarded ||
-              nextRange->offset != firstRange->offset + relativeOffset ||
-              nextRange->localOffset !=
-                  firstRange->localOffset + relativeOffset)
-            break;
-          ++end;
+    publishTogether(publications.size(), [&] {
+      // Publish every component affected by this vector drive before emitting
+      // any transition notification. This matches bytecode atomic publication
+      // and prevents observers from seeing a partially updated topology.
+      for (const Publication &publication : publications) {
+        changed = arith::OrIOp::create(
+            rewriter, op.getLoc(), changed,
+            storeStatePlane(rewriter, op.getLoc(), publication.handle,
+                            publication.value, schedule::StatePlane::Value,
+                            layout.bitCount, &layout));
+        if (publication.storeUnknown)
+          changed = arith::OrIOp::create(
+              rewriter, op.getLoc(), changed,
+              storeStatePlane(rewriter, op.getLoc(), publication.handle,
+                              publication.unknown,
+                              schedule::StatePlane::Unknown, layout.bitCount,
+                              &layout));
+      }
+      for (size_t begin = 0; begin < publications.size();) {
+        size_t end = begin + 1;
+        const std::optional<DirectStaticStateRange> &firstRange =
+            publications[begin].directRange;
+        if (firstRange && publications[begin].width == 1) {
+          while (end < publications.size() && end - begin < 64) {
+            const std::optional<DirectStaticStateRange> &nextRange =
+                publications[end].directRange;
+            uint64_t relativeOffset = end - begin;
+            if (publications[end].width != 1 || !nextRange ||
+                nextRange->staticID != firstRange->staticID ||
+                nextRange->guarded != firstRange->guarded ||
+                nextRange->offset != firstRange->offset + relativeOffset ||
+                nextRange->localOffset !=
+                    firstRange->localOffset + relativeOffset)
+              break;
+            ++end;
+          }
         }
+        ArrayRef<Publication> run(publications.data() + begin, end - begin);
+        if (run.size() == 1) {
+          const Publication &publication = run.front();
+          notifySignal(
+              rewriter, op.getLoc(), publication.handle, publication.width,
+              publication.oldValue, publication.oldUnknown, publication.value,
+              publication.fourState ? publication.unknown : Value{},
+              publication.directRange,
+              ::talos::schedule::get<schedule::metadata::evalSourceOwner>(op));
+        } else {
+          notifySignal(
+              rewriter, op.getLoc(), run.front().handle, run.size(),
+              packBits(run, &Publication::oldValue),
+              packBits(run, &Publication::oldUnknown),
+              packBits(run, &Publication::value),
+              packBits(run, &Publication::unknown), firstRange,
+              ::talos::schedule::get<schedule::metadata::evalSourceOwner>(op));
+        }
+        begin = end;
       }
-      ArrayRef<Publication> run(publications.data() + begin, end - begin);
-      if (run.size() == 1) {
-        const Publication &publication = run.front();
-        notifySignal(
-            rewriter, op.getLoc(), publication.handle, publication.width,
-            publication.oldValue, publication.oldUnknown, publication.value,
-            publication.fourState ? publication.unknown : Value{},
-            publication.directRange,
-            ::talos::schedule::get<schedule::metadata::evalSourceOwner>(op));
-      } else {
-        notifySignal(
-            rewriter, op.getLoc(), run.front().handle, run.size(),
-            packBits(run, &Publication::oldValue),
-            packBits(run, &Publication::oldUnknown),
-            packBits(run, &Publication::value),
-            packBits(run, &Publication::unknown), firstRange,
-            ::talos::schedule::get<schedule::metadata::evalSourceOwner>(op));
-      }
-      begin = end;
-    }
+    });
     if constexpr (std::is_same_v<DriveOp, sim::SimDriverDriveChangedOp>)
       rewriter.replaceOp(op, changed);
     else

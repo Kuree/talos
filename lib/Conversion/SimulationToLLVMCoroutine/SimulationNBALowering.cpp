@@ -144,9 +144,9 @@ preparePowerNBAArguments(Op op, Adaptor &adaptor, ConversionPatternRewriter &r,
                            unknown, spec};
 }
 
-static void finishPowerNBAConversion(Operation *op, Value context,
-                                     StringRef function, ValueRange arguments,
-                                     ConversionPatternRewriter &r) {
+static void finishUpdateConversion(Operation *op, Value context,
+                                   StringRef function, ValueRange arguments,
+                                   ConversionPatternRewriter &r) {
   Value status = LLVM::CallOp::create(
                      r, op->getLoc(), TypeRange{r.getI32Type()},
                      SymbolRefAttr::get(r.getContext(), function), arguments)
@@ -179,7 +179,7 @@ public:
     if (!adaptor.getDelay().empty())
       arguments.push_back(adaptor.getDelay().front());
     arguments.append({prepared->value, prepared->unknown, prepared->guard});
-    finishPowerNBAConversion(
+    finishUpdateConversion(
         op, adaptor.getExecutionContext().front(),
         adaptor.getDelay().empty()
             ? getNativeRuntimeSymbol(NativeRuntimeEntry::PowerNba)
@@ -225,7 +225,7 @@ public:
          adaptor.getDelay().empty() ? llvmConstant(r, loc, i64, 0)
                                     : adaptor.getDelay().front(),
          prepared->value, prepared->unknown, prepared->guard});
-    finishPowerNBAConversion(
+    finishUpdateConversion(
         op, adaptor.getExecutionContext().front(),
         getNativeRuntimeSymbol(NativeRuntimeEntry::PowerNbaView), arguments, r);
     return success();
@@ -265,6 +265,102 @@ public:
   }
 };
 
+static Value loadRuntimeContext(OpBuilder &r, Location loc) {
+  Type pointer = LLVM::LLVMPointerType::get(r.getContext());
+  Value address =
+      LLVM::AddressOfOp::create(r, loc, pointer, "__talos_current_context");
+  return LLVM::LoadOp::create(r, loc, pointer, address, 8);
+}
+
+static Value spillPlane(OpBuilder &r, Location loc, Value plane) {
+  Value address = entryAlloca(r, loc, plane.getType(), 1, 1);
+  LLVM::StoreOp::create(r, loc, plane, address, 1);
+  return address;
+}
+
+class ContinuousUpdateConversion final
+    : public OpConversionPattern<sim::SimContinuousUpdateOp> {
+public:
+  ContinuousUpdateConversion(const TypeConverter &converter,
+                             MLIRContext *context, uint64_t stateBitCount)
+      : OpConversionPattern(converter, context), stateBitCount(stateBitCount) {}
+
+  LogicalResult matchAndRewrite(sim::SimContinuousUpdateOp op,
+                                OneToNOpAdaptor adaptor,
+                                ConversionPatternRewriter &r) const override {
+    Location loc = op.getLoc();
+    Type pointer = LLVM::LLVMPointerType::get(r.getContext());
+    Type i32 = r.getI32Type(), i64 = r.getI64Type();
+    Value null = LLVM::ZeroOp::create(r, loc, pointer);
+    Value context = loadRuntimeContext(r, loc);
+    // Match talos_rt_continuous_leaf_v1 using the target's pointer layout.
+    Type leaf = LLVM::LLVMStructType::getLiteral(
+        r.getContext(), {i64, i64, i32, pointer, pointer});
+    uint64_t count = op.getTargets().size() + op.getIgnored().size();
+    if (adaptor.getDelay().size() != 1)
+      return failure();
+    Value leaves = entryAlloca(r, loc, leaf, count, 8);
+    bool fourState = false;
+    auto emitLeaf = [&](unsigned index, Value handle, ValueRange planes,
+                        Type type, uint32_t flags) -> LogicalResult {
+      auto width = nativeStateWidth(type);
+      if (!width || planes.empty() || planes.size() > 2)
+        return failure();
+      SmallVector<Value> fields{
+          handle, llvmConstant(r, loc, i64, *width),
+          llvmConstant(r, loc, i32, flags), spillPlane(r, loc, planes.front()),
+          planes.size() == 2 ? spillPlane(r, loc, planes[1]) : null};
+      Value row = llvmConstant(r, loc, i64, index);
+      for (auto [column, field] : llvm::enumerate(fields)) {
+        auto address = LLVM::GEPOp::create(
+            r, loc, pointer, leaf, leaves,
+            ArrayRef<LLVM::GEPArg>{row, static_cast<int32_t>(column)});
+        LLVM::StoreOp::create(r, loc, field, address);
+      }
+      fourState |= planes.size() == 2;
+      return success();
+    };
+    for (auto [index, target] : llvm::enumerate(op.getTargets())) {
+      ValueRange handle = adaptor.getTargets()[index];
+      Type type = op.getValues()[index].getType();
+      uint32_t flags = getContinuousLeafFlags(
+          isa<sim::DriverType>(target.getType()), op.getRawDrivers()[index],
+          op.getDeferResolution(), type);
+      if (handle.size() != 1 ||
+          failed(emitLeaf(index, handle.front(), adaptor.getValues()[index],
+                          type, flags)))
+        return failure();
+    }
+    for (auto [i, value] : llvm::enumerate(op.getIgnored())) {
+      Type type = value.getType();
+      if (failed(emitLeaf(op.getTargets().size() + i,
+                          llvmConstant(r, loc, i64, UINT64_MAX),
+                          adaptor.getIgnored()[i], type,
+                          getContinuousLeafFlags(false, false, false, type))))
+        return failure();
+    }
+    Value unknown = fourState ? detail::createStatePlaneAddress(
+                                    r, loc, schedule::StatePlane::Unknown)
+                              : null;
+    auto region = op->getParentOfType<sim::SimFuncOp>().getHomeRegion();
+    Value value =
+        detail::createStatePlaneAddress(r, loc, schedule::StatePlane::Value);
+    finishUpdateConversion(
+        op, context,
+        getNativeRuntimeSymbol(NativeRuntimeEntry::SchedulerContinuousUpdate),
+        {context, value, unknown, llvmConstant(r, loc, i64, stateBitCount),
+         llvmConstant(r, loc, i64, op.getCodeUnitId()),
+         llvmConstant(r, loc, i32, op.getComponent()),
+         llvmConstant(r, loc, i32, getRuntimeEventRegion(region)),
+         adaptor.getDelay().front(), leaves, llvmConstant(r, loc, i64, count)},
+        r);
+    return success();
+  }
+
+private:
+  uint64_t stateBitCount;
+};
+
 class InertialDriverConversion final
     : public OpConversionPattern<sim::SimDriverDriveInertialOp> {
 public:
@@ -288,34 +384,18 @@ public:
     Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
     Type i32 = rewriter.getI32Type();
     Type i64 = rewriter.getI64Type();
-    Value contextAddress = LLVM::AddressOfOp::create(
-        rewriter, location, pointer, "__talos_current_context");
-    Value runtimeContext =
-        LLVM::LoadOp::create(rewriter, location, pointer, contextAddress, 8);
-    auto savePlane = [&](Value value) {
-      Value address = entryAlloca(rewriter, location, value.getType(), 1, 1);
-      LLVM::StoreOp::create(rewriter, location, value, address, 1);
-      return address;
-    };
-    Value value = savePlane(adaptor.getValue().front());
+    Value runtimeContext = loadRuntimeContext(rewriter, location);
+    Value value = spillPlane(rewriter, location, adaptor.getValue().front());
     Value unknown = LLVM::ZeroOp::create(rewriter, location, pointer);
     Value unknownPlane = LLVM::ZeroOp::create(rewriter, location, pointer);
     if (adaptor.getValue().size() == 2) {
-      unknown = savePlane(adaptor.getValue()[1]);
+      unknown = spillPlane(rewriter, location, adaptor.getValue()[1]);
       unknownPlane = detail::createStatePlaneAddress(
           rewriter, location, schedule::StatePlane::Unknown);
     }
-    uint32_t flags = 0;
-    if (op.getVectorDelay())
-      flags |= TALOS_RT_INERTIAL_DRIVER_VECTOR_DELAY;
-    if (op.getDeferResolution())
-      flags |= TALOS_RT_INERTIAL_DRIVER_DEFER_RESOLUTION;
-    if (sim::has<sim::metadata::UserNetRawDrive>(op))
-      flags |= TALOS_RT_INERTIAL_DRIVER_PUBLISH_RAW;
-    if (op.getValue().getType().isF32())
-      flags |= TALOS_RT_INERTIAL_DRIVER_REAL32;
-    if (op.getValue().getType().isF64())
-      flags |= TALOS_RT_INERTIAL_DRIVER_REAL64;
+    uint32_t flags = getInertialDriverFlags(
+        op.getValue().getType(), sim::has<sim::metadata::UserNetRawDrive>(op),
+        op.getDeferResolution(), op.getVectorDelay());
     Value status =
         LLVM::CallOp::create(
             rewriter, location, TypeRange{i32},
@@ -376,20 +456,12 @@ public:
     Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
     Type i32 = rewriter.getI32Type();
     Type i64 = rewriter.getI64Type();
-    Value contextAddress = LLVM::AddressOfOp::create(
-        rewriter, location, pointer, "__talos_current_context");
-    Value runtimeContext =
-        LLVM::LoadOp::create(rewriter, location, pointer, contextAddress, 8);
-    auto savePlane = [&](Value value) {
-      Value address = entryAlloca(rewriter, location, value.getType(), 1, 1);
-      LLVM::StoreOp::create(rewriter, location, value, address, 1);
-      return address;
-    };
-    Value value = savePlane(adaptor.getValue().front());
+    Value runtimeContext = loadRuntimeContext(rewriter, location);
+    Value value = spillPlane(rewriter, location, adaptor.getValue().front());
     Value unknown = LLVM::ZeroOp::create(rewriter, location, pointer);
     Value unknownPlane = LLVM::ZeroOp::create(rewriter, location, pointer);
     if (adaptor.getValue().size() == 2) {
-      unknown = savePlane(adaptor.getValue()[1]);
+      unknown = spillPlane(rewriter, location, adaptor.getValue()[1]);
       unknownPlane = detail::createStatePlaneAddress(
           rewriter, location, schedule::StatePlane::Unknown);
     }
@@ -429,12 +501,17 @@ public:
     }
     arguments.push_back(value);
     arguments.push_back(unknown);
-    arguments.push_back(savePlane(adaptor.getActiveMask().front()));
-    arguments.push_back(savePlane(adaptor.getRiseMask().front()));
-    arguments.push_back(savePlane(adaptor.getFallMask().front()));
-    arguments.push_back(savePlane(adaptor.getTurnoffMask().front()));
+    arguments.push_back(
+        spillPlane(rewriter, location, adaptor.getActiveMask().front()));
+    arguments.push_back(
+        spillPlane(rewriter, location, adaptor.getRiseMask().front()));
+    arguments.push_back(
+        spillPlane(rewriter, location, adaptor.getFallMask().front()));
+    arguments.push_back(
+        spillPlane(rewriter, location, adaptor.getTurnoffMask().front()));
     if (pulseControlled)
-      arguments.push_back(savePlane(adaptor.getPulseTransitionMasks().front()));
+      arguments.push_back(spillPlane(
+          rewriter, location, adaptor.getPulseTransitionMasks().front()));
     Value status =
         LLVM::CallOp::create(
             rewriter, location, TypeRange{i32},
@@ -488,20 +565,12 @@ public:
     Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
     Type i32 = rewriter.getI32Type();
     Type i64 = rewriter.getI64Type();
-    Value contextAddress = LLVM::AddressOfOp::create(
-        rewriter, location, pointer, "__talos_current_context");
-    Value runtimeContext =
-        LLVM::LoadOp::create(rewriter, location, pointer, contextAddress, 8);
-    auto savePlane = [&](Value value) {
-      Value address = entryAlloca(rewriter, location, value.getType(), 1, 1);
-      LLVM::StoreOp::create(rewriter, location, value, address, 1);
-      return address;
-    };
-    Value value = savePlane(adaptor.getValue().front());
+    Value runtimeContext = loadRuntimeContext(rewriter, location);
+    Value value = spillPlane(rewriter, location, adaptor.getValue().front());
     Value unknown = LLVM::ZeroOp::create(rewriter, location, pointer);
     Value unknownPlane = LLVM::ZeroOp::create(rewriter, location, pointer);
     if (adaptor.getValue().size() == 2) {
-      unknown = savePlane(adaptor.getValue()[1]);
+      unknown = spillPlane(rewriter, location, adaptor.getValue()[1]);
       unknownPlane = detail::createStatePlaneAddress(
           rewriter, location, schedule::StatePlane::Unknown);
     }
@@ -541,13 +610,19 @@ public:
     }
     arguments.push_back(value);
     arguments.push_back(unknown);
-    arguments.push_back(savePlane(adaptor.getWriteMask().front()));
-    arguments.push_back(savePlane(adaptor.getActiveMask().front()));
-    arguments.push_back(savePlane(adaptor.getRiseMask().front()));
-    arguments.push_back(savePlane(adaptor.getFallMask().front()));
-    arguments.push_back(savePlane(adaptor.getTurnoffMask().front()));
+    arguments.push_back(
+        spillPlane(rewriter, location, adaptor.getWriteMask().front()));
+    arguments.push_back(
+        spillPlane(rewriter, location, adaptor.getActiveMask().front()));
+    arguments.push_back(
+        spillPlane(rewriter, location, adaptor.getRiseMask().front()));
+    arguments.push_back(
+        spillPlane(rewriter, location, adaptor.getFallMask().front()));
+    arguments.push_back(
+        spillPlane(rewriter, location, adaptor.getTurnoffMask().front()));
     if (pulseControlled)
-      arguments.push_back(savePlane(adaptor.getPulseTransitionMasks().front()));
+      arguments.push_back(spillPlane(
+          rewriter, location, adaptor.getPulseTransitionMasks().front()));
     Value status =
         LLVM::CallOp::create(
             rewriter, location, TypeRange{i32},
@@ -599,24 +674,18 @@ public:
       return failure();
 
     Location location = op.getLoc();
-    Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
     Type i32 = rewriter.getI32Type();
     Type i64 = rewriter.getI64Type();
-    Value contextAddress = LLVM::AddressOfOp::create(
-        rewriter, location, pointer, "__talos_current_context");
-    Value runtimeContext =
-        LLVM::LoadOp::create(rewriter, location, pointer, contextAddress, 8);
-    auto savePlane = [&](Value value) {
-      Value address = entryAlloca(rewriter, location, value.getType(), 1, 1);
-      LLVM::StoreOp::create(rewriter, location, value, address, 1);
-      return address;
-    };
-    Value lowValue = savePlane(adaptor.getLowValue()[0]);
-    Value lowUnknown = savePlane(adaptor.getLowValue()[1]);
-    Value highValue = savePlane(adaptor.getHighValue()[0]);
-    Value highUnknown = savePlane(adaptor.getHighValue()[1]);
-    Value transitionValue = savePlane(adaptor.getTransitionValue()[0]);
-    Value transitionUnknown = savePlane(adaptor.getTransitionValue()[1]);
+    Value runtimeContext = loadRuntimeContext(rewriter, location);
+    Value lowValue = spillPlane(rewriter, location, adaptor.getLowValue()[0]);
+    Value lowUnknown = spillPlane(rewriter, location, adaptor.getLowValue()[1]);
+    Value highValue = spillPlane(rewriter, location, adaptor.getHighValue()[0]);
+    Value highUnknown =
+        spillPlane(rewriter, location, adaptor.getHighValue()[1]);
+    Value transitionValue =
+        spillPlane(rewriter, location, adaptor.getTransitionValue()[0]);
+    Value transitionUnknown =
+        spillPlane(rewriter, location, adaptor.getTransitionValue()[1]);
     Value status =
         LLVM::CallOp::create(
             rewriter, location, TypeRange{i32},
@@ -682,18 +751,9 @@ public:
     if (!width)
       return failure();
     Location location = op.getLoc();
-    Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
     Type i32 = rewriter.getI32Type();
     Type i64 = rewriter.getI64Type();
-    Value contextAddress = LLVM::AddressOfOp::create(
-        rewriter, location, pointer, "__talos_current_context");
-    Value runtimeContext =
-        LLVM::LoadOp::create(rewriter, location, pointer, contextAddress, 8);
-    auto savePlane = [&](Value value) {
-      Value address = entryAlloca(rewriter, location, value.getType(), 1, 1);
-      LLVM::StoreOp::create(rewriter, location, value, address, 1);
-      return address;
-    };
+    Value runtimeContext = loadRuntimeContext(rewriter, location);
     SmallVector<Value> arguments{
         runtimeContext,
         detail::createStatePlaneAddress(rewriter, location,
@@ -727,19 +787,22 @@ public:
       arguments.push_back(
           llvmConstant(rewriter, location, i64, op.getPulseError()));
     }
-    llvm::append_range(arguments,
-                       ValueRange{savePlane(adaptor.getLowValue()[0]),
-                                  savePlane(adaptor.getLowValue()[1]),
-                                  savePlane(adaptor.getHighValue()[0]),
-                                  savePlane(adaptor.getHighValue()[1]),
-                                  savePlane(adaptor.getTransitionValue()[0]),
-                                  savePlane(adaptor.getTransitionValue()[1]),
-                                  savePlane(adaptor.getActiveMask().front()),
-                                  savePlane(adaptor.getRiseMask().front()),
-                                  savePlane(adaptor.getFallMask().front()),
-                                  savePlane(adaptor.getTurnoffMask().front())});
+    llvm::append_range(
+        arguments,
+        ValueRange{
+            spillPlane(rewriter, location, adaptor.getLowValue()[0]),
+            spillPlane(rewriter, location, adaptor.getLowValue()[1]),
+            spillPlane(rewriter, location, adaptor.getHighValue()[0]),
+            spillPlane(rewriter, location, adaptor.getHighValue()[1]),
+            spillPlane(rewriter, location, adaptor.getTransitionValue()[0]),
+            spillPlane(rewriter, location, adaptor.getTransitionValue()[1]),
+            spillPlane(rewriter, location, adaptor.getActiveMask().front()),
+            spillPlane(rewriter, location, adaptor.getRiseMask().front()),
+            spillPlane(rewriter, location, adaptor.getFallMask().front()),
+            spillPlane(rewriter, location, adaptor.getTurnoffMask().front())});
     if (pulseControlled)
-      arguments.push_back(savePlane(adaptor.getPulseTransitionMasks().front()));
+      arguments.push_back(spillPlane(
+          rewriter, location, adaptor.getPulseTransitionMasks().front()));
     StringRef function =
         pulseControlled
             ? getNativeRuntimeSymbol(
@@ -2118,6 +2181,8 @@ void populateNBAToLLVMConversionPatterns(
                                    stateBitCount);
   patterns.add<PowerNBAViewConversion>(converter, patterns.getContext(),
                                        stateBitCount);
+  patterns.add<ContinuousUpdateConversion>(converter, patterns.getContext(),
+                                           stateBitCount);
   patterns.add<InertialDriverConversion>(converter, patterns.getContext(),
                                          stateBitCount);
   patterns.add<InertialPathDriverConversion>(converter, patterns.getContext(),

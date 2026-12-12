@@ -15,6 +15,7 @@
 #include "SignalSemantics.h"
 #include "StaticSpecializationGuard.h"
 #include "VPIGateDelays.h"
+#include "VPIValueChange.h"
 #include "talos/Runtime/ClockKernelReadySet.h"
 #include "talos/Runtime/StableHandle.h"
 #include "talos/Runtime/StableHash.h"
@@ -1451,7 +1452,7 @@ talos_rt_snapshot_future_time_queues_unlocked(const talos_rt_context *context,
       if (!update.cancelled)
         append(update.dueTime);
     for (const auto &entry : context->scheduledInertialPathNBAs)
-      append(entry.first.first);
+      append(entry.first.time);
     for (const ScheduledManagedNBA &update : context->scheduledManagedNBAs)
       append(update.dueTime);
     for (const ScheduledDesignNBA &update : context->scheduledDesignNBAs)
@@ -1517,7 +1518,7 @@ bool talos_rt_current_time_queue_pending_unlocked(talos_rt_context *context) {
         update.execRegion < TALOS_RT_REGION_POSTPONED)
       return true;
   if (!context->scheduledInertialPathNBAs.empty() &&
-      context->scheduledInertialPathNBAs.begin()->first.first <= now)
+      earliestInertial(context->scheduledInertialPathNBAs)->first.time <= now)
     return true;
   auto hasDueBeforeReadOnly = [now](const auto &entries) {
     return std::any_of(
@@ -4716,12 +4717,16 @@ uint32_t nextDueNBABarrierRegionUnlocked(const talos_rt_context *context,
         break;
     }
   }
-  if (!context->schedulerDrainingReactive &&
-      !context->scheduledInertialPathNBAs.empty() &&
-      context->scheduledInertialPathNBAs.begin()->first.first <=
-          context->schedulerTime)
-    barrierRegion =
-        std::min(barrierRegion, static_cast<uint32_t>(TALOS_RT_REGION_ACTIVE));
+  if (const auto &calendar = context->scheduledInertialPathNBAs;
+      !calendar.empty()) {
+    for (uint32_t region : {TALOS_RT_REGION_ACTIVE, TALOS_RT_REGION_REACTIVE}) {
+      if (region >= barrierRegion || !schedulerRegionEligible(context, region))
+        continue;
+      auto it = firstInRegion(calendar, region);
+      if (it != calendar.end() && it->first.time <= context->schedulerTime)
+        barrierRegion = region;
+    }
+  }
   for (uint32_t region : {TALOS_RT_REGION_NBA, TALOS_RT_REGION_RE_NBA})
     if (const ScheduledManagedNBA *entry =
             context->scheduledManagedNBAs.front(region);
@@ -5484,6 +5489,152 @@ generatedOldUnknown(const talos_rt_context *context,
   if (plan->state_unknown && plan->state_unknown == updateUnknown)
     return loadPackedBytes(plan->state_unknown, bit, width);
   return std::nullopt;
+}
+
+static void publishRealChange(talos_rt_context *context,
+                              const ScheduledNBA &update) {
+  if (!talos_rt_publish_signal_occurrence_unlocked(
+          context, update.bitOffset, update.bitWidth, TALOS_RT_SIGNAL_CHANGE))
+    return;
+  talos_rt_invalidate_signal_snapshots_unlocked(context, update.bitOffset,
+                                                update.bitWidth);
+  if (!talos_rt_latch_conditional_signal_range_unlocked(
+          context, update.bitOffset, update.bitWidth, TALOS_RT_SIGNAL_CHANGE))
+    return;
+  if (!talos_rt_notify_observer_signal_unlocked(context, update.bitOffset,
+                                                update.bitWidth))
+    return;
+  if (++context->schedulerEpoch == 0)
+    context->schedulerEpoch = 1;
+}
+
+// Capture the delivered contribution before the ordinary commit masks
+// forced bits. A later release can then recover even a fully hidden update.
+static void retainContinuousValue(talos_rt_context *context,
+                                  ScheduledNBA &leaf) {
+  if (leaf.driver)
+    return;
+  for (uint64_t bit = 0; bit < leaf.bitWidth; bit += 64) {
+    uint64_t width = std::min<uint64_t>(64, leaf.bitWidth - bit);
+    uint64_t at = leaf.packedPlaneBit + bit;
+    storePackedBits(context->continuousValue, at, width,
+                    leaf.inlinePacked
+                        ? leaf.inlineValue
+                        : loadPackedBytes(leaf.value.data(), bit, width));
+    storePackedBits(context->continuousUnknown, at, width,
+                    leaf.inlinePacked
+                        ? leaf.inlineUnknown
+                        : loadPackedBytes(leaf.unknown.data(), bit, width));
+  }
+}
+
+// Delay observer evaluation until every leaf of this assignment is stored.
+template <typename Apply>
+static void commitContinuous(talos_rt_context *context,
+                             InertialCalendar::iterator event, bool &changed,
+                             Apply apply) {
+  auto &assignment =
+      context->continuousAssignments.at(event->second.inertialSite);
+  assignment.event.reset();
+  auto additional = std::move(assignment.additional);
+  auto node = context->scheduledInertialPathNBAs.extract(event);
+  auto &first = node.mapped();
+  NativeNBAUpdateScope updateScope(*context);
+  if (additional.empty()) {
+    retainContinuousValue(context, first);
+    apply(first);
+    return;
+  }
+  SAIFExecutionScope activity(context, first.saifCause);
+  std::vector<talos::designbytecode::DriverRange> drivers;
+  std::vector<ScheduledNBA *> reals;
+  struct Change {
+    ScheduledNBA *part;
+    PackedSignalTransitionBuffer edges;
+  };
+  std::map<uint32_t, std::vector<Change>> groups;
+  auto store = [&](ScheduledNBA &leaf) {
+    if (context->schedulerStatus != TALOS_RT_OK)
+      return;
+    retainContinuousValue(context, leaf);
+    apply(leaf, nullptr, [&](PackedSignalTransitionBuffer &edges) {
+      if (leaf.driver && !leaf.deferDriverResolution) {
+        drivers.push_back(
+            {leaf.packedPlaneBit, leaf.packedPlaneBit + leaf.bitWidth});
+      } else if (leaf.realWidth) {
+        reals.push_back(&leaf);
+      } else {
+        uint32_t id;
+        int64_t offset;
+        if (!decodeNativeStatic(leaf.bitOffset, id, offset)) {
+          context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
+          return;
+        }
+        groups[id].push_back({&leaf, std::move(edges)});
+      }
+    });
+  };
+  store(first);
+  for (auto &leaf : additional)
+    store(leaf);
+  if (context->schedulerStatus != TALOS_RT_OK)
+    return;
+  talos::designbytecode::SnapshotCollection snapshots(context);
+  if (context->schedulerStatus != TALOS_RT_OK)
+    return;
+  if (!drivers.empty()) {
+    bool resolved = false;
+    if (!talos::designbytecode::resolveDrivenNets(
+            context->designBytecodeImage, context, drivers.data(),
+            drivers.size(), resolved, /*useNativeState=*/true)) {
+      context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
+      return;
+    }
+    changed |= resolved;
+  }
+  for (auto *leaf : reals) {
+    publishRealChange(context, *leaf);
+    if (context->schedulerStatus != TALOS_RT_OK)
+      return;
+  }
+  // Include holes in the published image, without writing through them.
+  for (auto &[id, parts] : groups) {
+    auto *base = parts.front().part;
+    uint64_t end = 0;
+    for (auto &[part, edges] : parts) {
+      if (part->packedPlaneBit < base->packedPlaneBit)
+        base = part;
+      end = std::max(end, part->packedPlaneBit + part->bitWidth);
+    }
+    uint64_t start = base->packedPlaneBit, width = end - start;
+    PackedSignalTransitionBuffer batch(width);
+    for (auto &[part, edges] : parts) {
+      uint64_t low = part->packedPlaneBit - start;
+      for (uint64_t bit = 0; bit < part->bitWidth; bit += 64) {
+        auto n = std::min<uint64_t>(64, part->bitWidth - bit);
+        auto append = [&](uint8_t *to, const uint8_t *from) {
+          storePackedBytes(to, low + bit, n, loadPackedBytes(from, bit, n));
+        };
+        append(batch.changed(), edges.changed());
+        append(batch.posedge(), edges.posedge());
+        append(batch.negedge(), edges.negedge());
+      }
+    }
+    std::vector<uint8_t> value((width + 7) / 8), unknown(value.size());
+    for (uint64_t bit = 0; bit < width; bit += 64) {
+      auto n = std::min<uint64_t>(64, width - bit);
+      storePackedBytes(value.data(), bit, n,
+                       loadPackedBits(context->stateValue, start + bit, n));
+      storePackedBytes(unknown.data(), bit, n,
+                       loadPackedBits(context->stateUnknown, start + bit, n));
+    }
+    if (!publishCommittedSignalTransitionUnlocked(
+            context, base->bitOffset, width, batch.changed(), batch.posedge(),
+            batch.negedge(), nullptr, nullptr, value.data(), unknown.data()))
+      return;
+  }
+  if (!snapshots.capture() && context->schedulerStatus == TALOS_RT_OK)
+    context->schedulerStatus = TALOS_RT_INVALID_DESIGN;
 }
 
 static bool commitSharedScalarNBA(talos_rt_context *context,
@@ -7272,6 +7423,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
           // Detach this complete publication before callbacks can append or
           // cancel queued work. Both power-NBA roots and every delayed net
           // alias have already reached their final canonical values.
+          // Cancellation must leave the draining FIFO's indices intact.
+          NativeNBAUpdateScope updateScope(*context);
           auto publications = std::move(delayedNetPublications);
           publicationFlushed = true;
           delayedNetPublications.clear();
@@ -7303,19 +7456,24 @@ talos_rt_status runScheduler(talos_rt_context *context,
           }
           if (netBit == UINT64_MAX)
             return flushDelayedNetPublications();
-          if (delayedNetGroup != UINT64_MAX &&
-              (delayedNetGroup != group || delayedNetDueTime != dueTime ||
-               delayedNetCause != update.saifCause) &&
-              !flushDelayedNetPublications())
+          if (delayedNetGroup == group && delayedNetDueTime == dueTime &&
+              delayedNetCause == update.saifCause)
+            return true;
+          auto cause = update.saifCause;
+          if (delayedNetGroup != UINT64_MAX && !flushDelayedNetPublications())
             return false;
           delayedNetGroup = group;
           delayedNetDueTime = dueTime;
-          delayedNetCause = update.saifCause;
+          delayedNetCause = std::move(cause);
           return true;
         };
-        auto applyNative = [&](ScheduledNBA &update, bool *held = nullptr) {
-          if (commitSharedScalarNBA(context, update, changed, held))
-            return;
+        // Only disjoint slices supply a collector. Ordinary NBA commits
+        // retain the scalar shortcut and publish their own transitions.
+        auto applyNative = [&](ScheduledNBA &update, bool *held = nullptr,
+                               auto... collect) {
+          if constexpr (sizeof...(collect) == 0)
+            if (commitSharedScalarNBA(context, update, changed, held))
+              return;
           SAIFExecutionScope activity(context, update.saifCause);
           bool powerSnapshot = update.powerGuardHalf() &&
                                snapshotPublications && context->exactEvents &&
@@ -7330,22 +7488,6 @@ talos_rt_status runScheduler(talos_rt_context *context,
           bool publicationChanged = false;
           uint64_t oldRealBits = 0;
           uint64_t newRealBits = 0;
-          auto realBitsChanged = [&](uint64_t oldBits, uint64_t newBits) {
-            if (update.realWidth == 32) {
-              uint32_t oldNarrow = static_cast<uint32_t>(oldBits);
-              uint32_t newNarrow = static_cast<uint32_t>(newBits);
-              float oldReal = 0.0f;
-              float newReal = 0.0f;
-              std::memcpy(&oldReal, &oldNarrow, sizeof(oldReal));
-              std::memcpy(&newReal, &newNarrow, sizeof(newReal));
-              return oldReal != newReal || std::isnan(newReal);
-            }
-            double oldReal = 0.0;
-            double newReal = 0.0;
-            std::memcpy(&oldReal, &oldBits, sizeof(oldReal));
-            std::memcpy(&newReal, &newBits, sizeof(newReal));
-            return oldReal != newReal || std::isnan(newReal);
-          };
           uint32_t automaticID = 0;
           uint32_t staticID = 0;
           int64_t baseOffset = 0;
@@ -7679,9 +7821,11 @@ talos_rt_status runScheduler(talos_rt_context *context,
                 }
               source += width;
             }
-            publicationChanged = update.realWidth != 0
-                                     ? realBitsChanged(oldRealBits, newRealBits)
-                                     : valueChanged;
+            publicationChanged =
+                update.realWidth != 0
+                    ? !equalInertialBits(oldRealBits, newRealBits,
+                                         update.realWidth)
+                    : valueChanged;
             if (!update.driver)
               changed |= publicationChanged;
           } else
@@ -7833,7 +7977,15 @@ talos_rt_status runScheduler(talos_rt_context *context,
               }
             }
           if (update.realWidth != 0)
-            publicationChanged = realBitsChanged(oldRealBits, newRealBits);
+            publicationChanged =
+                !equalInertialBits(oldRealBits, newRealBits, update.realWidth);
+          if constexpr (sizeof...(collect)) {
+            if (publicationChanged &&
+                (!update.driver || update.publishDriverTransition ||
+                 !update.deferDriverResolution))
+              (collect(transitions), ...);
+            return;
+          }
           if (publicationChanged &&
               (!update.driver || update.publishDriverTransition)) {
             // One collapsed simulated net can occupy several logical state
@@ -7843,21 +7995,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
             if (update.inertialNetBit != UINT64_MAX || powerSnapshot)
               return;
             if (update.realWidth != 0) {
-              if (!talos_rt_publish_signal_occurrence_unlocked(
-                      context, update.bitOffset, update.bitWidth,
-                      TALOS_RT_SIGNAL_CHANGE))
-                return;
-              talos_rt_invalidate_signal_snapshots_unlocked(
-                  context, update.bitOffset, update.bitWidth);
-              if (!talos_rt_latch_conditional_signal_range_unlocked(
-                      context, update.bitOffset, update.bitWidth,
-                      TALOS_RT_SIGNAL_CHANGE))
-                return;
-              if (!talos_rt_notify_observer_signal_unlocked(
-                      context, update.bitOffset, update.bitWidth))
-                return;
-              if (++context->schedulerEpoch == 0)
-                context->schedulerEpoch = 1;
+              publishRealChange(context, update);
               return;
             }
             uint64_t sequence = 0;
@@ -7933,10 +8071,13 @@ talos_rt_status runScheduler(talos_rt_context *context,
               uint64_t end =
                   staticState->bitOffset + static_cast<uint64_t>(last);
               bool resolvedChanged = false;
+              // A mixed assignment shares the bound state planes with
+              // direct native peers. Other NBA drivers use canonical state.
               if (!talos::designbytecode::resolveDrivenNets(
                       context->designBytecodeImage, context,
                       static_cast<int64_t>(begin), static_cast<int64_t>(end),
-                      resolvedChanged)) {
+                      resolvedChanged,
+                      /*useNativeState=*/update.continuousUpdate)) {
                 context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
                 return;
               }
@@ -8179,6 +8320,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
           }
           for (;; ++index) {
             if (index == context->scheduledNBAs.size()) {
+              if (delayedNetPublications.empty())
+                break;
               if (!flushDelayedNetPublications())
                 return context->schedulerStatus;
               if (index == context->scheduledNBAs.size())
@@ -8205,16 +8348,15 @@ talos_rt_status runScheduler(talos_rt_context *context,
             }
             uint32_t retainedAutomaticID = update.retainedAutomaticID;
             if (!update.cancelled) {
-              // A tagged scalar is a plain zero-delay event captured into
-              // this FIFO. Only a preceding net or power publication could
-              // require a flush before its turn (1800-2023 4.6(b), 10.4.2).
-              bool plainScalar = update.packedPlaneBit != UINT64_MAX &&
-                                 delayedNetGroup == UINT64_MAX &&
-                                 powerPublication == UINT64_MAX &&
-                                 delayedNetPublications.empty();
+              // This FIFO has no snapshot owners. Only delayed nets can
+              // leave publications pending across entries.
+              bool netBatch = delayedNetGroup != UINT64_MAX ||
+                              update.inertialNetBit != UINT64_MAX;
+              bool plainScalar =
+                  update.packedPlaneBit != UINT64_MAX && !netBatch;
               bool apply = true;
               if (!plainScalar) {
-                if (!prepareDelayedNetBatch(update))
+                if (netBatch && !prepareDelayedNetBatch(update))
                   return context->schedulerStatus;
                 if (context->vpiState &&
                     (context->schedulerFinishRequested.load(
@@ -8321,14 +8463,15 @@ talos_rt_status runScheduler(talos_rt_context *context,
                 update && update->dueTime <= context->schedulerTime)
               managedSequence = update->sequence;
             uint64_t pathSequence = UINT64_MAX;
-            auto pathUpdate = context->scheduledInertialPathNBAs.end();
-            if (barrierRegion == TALOS_RT_REGION_ACTIVE &&
-                !context->scheduledInertialPathNBAs.empty()) {
-              auto candidate = context->scheduledInertialPathNBAs.begin();
-              if (candidate->first.first <= context->schedulerTime) {
-                pathSequence = candidate->second.sequence;
-                pathUpdate = candidate;
-              }
+            auto &calendar = context->scheduledInertialPathNBAs;
+            auto pathUpdate = calendar.end();
+            if (!calendar.empty() &&
+                (barrierRegion == TALOS_RT_REGION_ACTIVE ||
+                 barrierRegion == TALOS_RT_REGION_REACTIVE)) {
+              pathUpdate = firstInRegion(calendar, barrierRegion);
+              if (pathUpdate != calendar.end() &&
+                  pathUpdate->first.time <= context->schedulerTime)
+                pathSequence = pathUpdate->first.sequence;
             }
             uint64_t sequence = std::min(
                 std::min(std::min(nativeSequence, managedSequence),
@@ -8399,6 +8542,13 @@ talos_rt_status runScheduler(talos_rt_context *context,
                 }
               }
             } else if (sequence == pathSequence) {
+              if (pathUpdate->second.continuousUpdate) {
+                commitContinuous(context, pathUpdate, changed, applyNative);
+                if (context->schedulerStatus != TALOS_RT_OK ||
+                    !flushSnapshots())
+                  return context->schedulerStatus;
+                continue;
+              }
               ScheduledNBA update = std::move(pathUpdate->second);
               context->scheduledInertialPathNBAs.erase(pathUpdate);
               if (update.execRegion != TALOS_RT_REGION_ACTIVE) {
@@ -8641,7 +8791,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
           if (!update.cancelled && update.dueTime > context->schedulerTime)
             considerTime(update.dueTime);
         if (!context->scheduledInertialPathNBAs.empty())
-          considerTime(context->scheduledInertialPathNBAs.begin()->first.first);
+          considerTime(
+              earliestInertial(context->scheduledInertialPathNBAs)->first.time);
         for (uint32_t region : {TALOS_RT_REGION_NBA, TALOS_RT_REGION_RE_NBA})
           if (const ScheduledManagedNBA *update =
                   context->scheduledManagedNBAs.front(region))

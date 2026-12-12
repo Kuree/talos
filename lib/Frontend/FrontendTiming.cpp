@@ -9,6 +9,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "SlangASTImporter.h"
+#include "talos/Runtime/TimingPathDelays.h"
 
 using namespace mlir;
 
@@ -1212,33 +1213,30 @@ bool SlangASTImporter::addStaticPropagationDelay(
       [&](const slang::ConstantValue &value) -> std::optional<int64_t> {
     if (!value)
       return std::nullopt;
-    long double amount = 0;
+    bool assignment =
+        contextSymbol.kind == slang::ast::SymbolKind::ContinuousAssign;
     if (value.isInteger()) {
-      const slang::SVInt &integer = value.integer();
-      if (!integer.hasUnknown() &&
-          !(integer.isSigned() && integer.isNegative())) {
-        std::optional<uint64_t> converted = integer.as<uint64_t>();
-        if (!converted)
-          return std::nullopt;
-        amount = static_cast<long double>(*converted);
-      }
-    } else if (value.isReal()) {
-      amount = static_cast<long double>(value.real());
-    } else if (value.isShortReal()) {
-      amount = static_cast<long double>(value.shortReal());
-    } else {
-      return std::nullopt;
+      const auto &integer = value.integer();
+      if (integer.hasUnknown())
+        return 0;
+      // Lowering distinguishes delay_control from net propagation.
+      if (integer.isSigned() && integer.isNegative())
+        return assignment ? std::nullopt : std::optional<int64_t>(0);
+      auto amount = integer.as<uint64_t>();
+      if (!amount || *amount > INT64_MAX / unitFs)
+        return std::nullopt;
+      return *amount * unitFs;
     }
-    if (!std::isfinite(amount))
+    if (!value.isReal() && !value.isShortReal())
       return std::nullopt;
-    if (amount < 0)
-      amount = 0;
-    long double steps = amount * static_cast<long double>(unitFs / precisionFs);
-    long double femtoseconds = std::round(steps) * precisionFs;
-    if (!std::isfinite(femtoseconds) || femtoseconds < 0 ||
-        femtoseconds >= 0x1p63L)
+    double amount =
+        value.isReal() ? double(value.real()) : double(value.shortReal());
+    if (!std::isfinite(amount) || (assignment && amount < 0))
       return std::nullopt;
-    return static_cast<int64_t>(femtoseconds);
+    auto fs = timing::realDelayTicks(amount, unitFs, precisionFs);
+    if (fs > INT64_MAX)
+      return std::nullopt;
+    return fs;
   };
   // Annex E names the delay modes and leaves their meaning to the established
   // convention of its source tool: path mode ignores the distributed delays

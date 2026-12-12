@@ -5,6 +5,7 @@
 
 #include "DesignBytecodeImage.h"
 #include "SignalSemantics.h"
+#include "VPIValueChange.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -13,6 +14,7 @@ struct SAIFCause;
 #include <vector>
 
 struct NetAliasCache;
+struct ExactEventFeatureState;
 struct talos_rt_context;
 
 talos_rt_status talos_rt_count_design_drivers(
@@ -104,10 +106,27 @@ bool isComplementaryDriverPair(const Image &image, talos_rt_context *context,
 bool publishNetBits(talos_rt_context *context, const NetAliasCache &cache,
                     std::vector<NetPublication> &publications, bool &changed);
 bool resolveNetRoots(const NetAliasCache &cache, talos_rt_context *context,
-                     std::vector<uint64_t> roots, bool &changed);
-bool resolveNetRoots(const NetAliasCache &cache, talos_rt_context *context,
                      std::vector<uint64_t> roots, bool &changed,
-                     bool useNativeState);
+                     bool useNativeState = false,
+                     const std::vector<uint64_t> *releasedRoots = nullptr);
+// One update may reach more than one exact-event clause.
+class SnapshotCollection {
+  VPIChangeBatch callbacks;
+  talos_rt_context *context;
+  ExactEventFeatureState *feature = nullptr;
+
+public:
+  explicit SnapshotCollection(talos_rt_context *context, bool changed = true);
+  ~SnapshotCollection();
+  bool capture();
+};
+
+struct DriverRange {
+  uint64_t begin, end;
+};
+bool resolveDrivenNets(const Image &image, talos_rt_context *context,
+                       const DriverRange *ranges, size_t count, bool &changed,
+                       bool useNativeState);
 bool resolveDrivenNets(const Image &image, talos_rt_context *context,
                        int64_t changedBegin, int64_t changedEnd, bool &changed);
 /// Resolve a store to a canonical driver slot by the interpreter.

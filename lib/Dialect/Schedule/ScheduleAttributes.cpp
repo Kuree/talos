@@ -57,9 +57,16 @@ LogicalResult ComputeEffectAttr::verify(
   bool watches = effect == ComputeEffectKind::Watch;
   if (watches != (trigger != ComputeTriggerKind::None))
     return emitError() << "watch effects require exactly one trigger kind";
+  // Timed continuous assignments are writers for legality checking, but
+  // only the runtime calendar publishes their storage and net effects.
+  bool continuous = (effect == ComputeEffectKind::Write &&
+                     resource == ComputeResourceKind::Storage) ||
+                    (effect == ComputeEffectKind::Drive &&
+                     resource == ComputeResourceKind::Net);
   if (deferred && effect != ComputeEffectKind::NBA &&
-      effect != ComputeEffectKind::Trigger)
-    return emitError() << "only NBA and trigger effects may be deferred";
+      effect != ComputeEffectKind::Trigger && !continuous)
+    return emitError()
+           << "only NBA, trigger and continuous output effects may be deferred";
   return success();
 }
 

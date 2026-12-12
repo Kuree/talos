@@ -18,6 +18,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <new>
 
 using namespace talos::runtime::vpi;
@@ -1763,13 +1764,57 @@ struct WideCallbackValue {
 
 } // namespace
 
+VPIChangeBatch::VPIChangeBatch(talos_rt_context *context) {
+  auto *state = static_cast<VPIState *>(context->vpiState);
+  if (state && !state->collectingValueChanges) {
+    state->collectingValueChanges = true;
+    owner = context;
+  }
+}
+
+VPIChangeBatch::~VPIChangeBatch() {
+  if (!owner)
+    return;
+  auto *state = static_cast<VPIState *>(owner->vpiState);
+  state->collectingValueChanges = false;
+  if (state->valueChanges.pendingCount() &&
+      owner->schedulerStatus == TALOS_RT_OK && !std::uncaught_exceptions())
+    deliverValueChanges(state, false);
+}
+
+extern "C" uint32_t talos_rt_v1_vpi_changes_hold(talos_rt_context *context) {
+  auto *state = context ? static_cast<VPIState *>(context->vpiState) : nullptr;
+  // Callbacks are registered and delivered on the simulation thread only.
+  if (!state || state->collectingValueChanges)
+    return 0;
+  state->collectingValueChanges = true;
+  return 1;
+}
+
+extern "C" void talos_rt_v1_vpi_changes_release(talos_rt_context *context,
+                                                uint32_t held) {
+  if (!held)
+    return;
+  auto *state = static_cast<VPIState *>(context->vpiState);
+  state->collectingValueChanges = false;
+  if (!state->valueChanges.pendingCount())
+    return;
+  ContextMutexLock lock(context);
+  if (context->schedulerStatus == TALOS_RT_OK)
+    deliverValueChanges(state, false);
+}
+
 bool vpi::deliverValueChanges(VPIState *state, bool applicationReturned) {
   if (!state || state != currentState())
     return true;
   state->valueChangeFencePending = false;
   auto *context = state->context;
-  if (state->callDepth || state->callbackDepth || context->observerDepth ||
+  if (state->collectingValueChanges || state->callDepth ||
+      state->callbackDepth || context->observerDepth ||
       (!applicationReturned && activeDpiCall))
+    return true;
+  // The snapshot flush resumes delivery after retention commits its image.
+  if (context->exactEvents && !context->exactEvents->snapshots.empty())
     return true;
   TALOS_RT_TRY {
     state->valueChanges.drain(
@@ -2052,7 +2097,9 @@ bool talos_rt_vpi_capture_change_unlocked(talos_rt_context *context,
     root.unknown = unknown;
     refreshCallbackIngress(state);
     context->nextVPITimeCallback = context->schedulerTime;
-    if (!state->valueChangeFencePending) {
+    // A batch or an active callback already owns the next drain.
+    if (!state->valueChangeFencePending && !state->collectingValueChanges &&
+        !state->callbackDepth) {
       // Zero is reserved in the existing observer-fence queue. It is never
       // looked up as a SystemVerilog task or given process identity.
       context->pendingDesignComputedWaiters.push_back(0);

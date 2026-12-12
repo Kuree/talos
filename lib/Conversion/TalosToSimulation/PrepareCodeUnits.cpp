@@ -1068,24 +1068,15 @@ void DesignPreparation::materializeCodeUnits() {
         invalid = true;
         continue;
       }
-      SmallVector<int64_t, 3> ticks;
-      bool delayInvalid = false;
-      for (int64_t femtoseconds : delays.asArrayRef()) {
-        if (femtoseconds < 0 ||
-            static_cast<uint64_t>(femtoseconds) % designPrecisionFs != 0) {
-          emitError(getSemanticLocation(unit.source))
-              << "propagation delay is incompatible with design precision";
-          invalid = true;
-          delayInvalid = true;
-          break;
-        }
-        ticks.push_back(static_cast<int64_t>(
-            static_cast<uint64_t>(femtoseconds) / designPrecisionFs));
-      }
-      if (delayInvalid)
+      auto ticks = delayTicks(delays.asArrayRef());
+      if (!ticks) {
+        emitError(getSemanticLocation(unit.source))
+            << "propagation delay is incompatible with design precision";
+        invalid = true;
         continue;
-      functionAttrs.push_back(sim::named<sim::metadata::PropagationDelays>(
-          builder.getDenseI64ArrayAttr(ticks)));
+      }
+      functionAttrs.push_back(
+          sim::named<sim::metadata::PropagationDelays>(ticks));
     }
     if (auto udp = unit.source->getAttrOfType<DictionaryAttr>(
             udpSemanticMetadataAttrName)) {
@@ -1101,28 +1092,17 @@ void DesignPreparation::materializeCodeUnits() {
     }
     if (auto rules =
             unit.source->getAttrOfType<ArrayAttr>("talos.timing_path_rules")) {
-      // Delays and pulse limits are whole design precision ticks.
-      auto toTicks = [&](DenseI64ArrayAttr femtoseconds) -> DenseI64ArrayAttr {
-        SmallVector<int64_t, 12> ticks;
-        for (int64_t value : femtoseconds.asArrayRef()) {
-          if (value < 0 ||
-              static_cast<uint64_t>(value) % designPrecisionFs != 0)
-            return {};
-          ticks.push_back(static_cast<int64_t>(static_cast<uint64_t>(value) /
-                                               designPrecisionFs));
-        }
-        return builder.getDenseI64ArrayAttr(ticks);
-      };
       SmallVector<Attribute> tickRules;
       bool rulesInvalid = false;
       for (auto rule : rules.getAsRange<sim::TimingPathRuleAttr>()) {
-        DenseI64ArrayAttr delays = toTicks(rule.getDelays());
-        DenseI64ArrayAttr reject = rule.getPulseReject()
-                                       ? toTicks(rule.getPulseReject())
-                                       : DenseI64ArrayAttr{};
-        DenseI64ArrayAttr error = rule.getPulseError()
-                                      ? toTicks(rule.getPulseError())
-                                      : DenseI64ArrayAttr{};
+        DenseI64ArrayAttr delays = delayTicks(rule.getDelays().asArrayRef());
+        DenseI64ArrayAttr reject =
+            rule.getPulseReject()
+                ? delayTicks(rule.getPulseReject().asArrayRef())
+                : DenseI64ArrayAttr{};
+        DenseI64ArrayAttr error =
+            rule.getPulseError() ? delayTicks(rule.getPulseError().asArrayRef())
+                                 : DenseI64ArrayAttr{};
         if (!delays || !reject || !error ||
             llvm::any_of(llvm::zip(reject.asArrayRef(), error.asArrayRef()),
                          [](auto pair) {

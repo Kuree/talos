@@ -12,6 +12,7 @@
 #include "VPIValueChange.h"
 #include "talos/Runtime/OutputItemFlags.h"
 #include "talos/Runtime/StableHash.h"
+#include "talos/Runtime/TimingPathDelays.h"
 
 #include <algorithm>
 #include <array>
@@ -404,6 +405,71 @@ talos_rt_status driveVPIGateSite(const Image &image, talos_rt_context *context,
   }
   return scheduleInertialDrive(context, value, handleBytes, delays, codeUnit,
                                static_cast<uint32_t>(component), 0);
+}
+
+static talos_rt_status scheduleContinuousUpdate(const Image &image,
+                                                Frame &frame,
+                                                talos_rt_context *context,
+                                                const IntrinsicSite &site) {
+  if (!context || !context->execution)
+    return TALOS_RT_INVALID_ARGUMENT;
+  auto input = [&](uint32_t i) {
+    return operandAt(image, site.firstOperand + i).second;
+  };
+  auto scalar = [&](uint32_t i) { return readScalar(image, frame, input(i)); };
+  auto codeUnit = scalar(0), component = scalar(1), delay = scalar(2);
+  if (!codeUnit || !component || *component > UINT32_MAX || !delay)
+    return TALOS_RT_INVALID_BYTECODE;
+  // Validation separates target triples from the comparison-only tail.
+  talos_rt_continuous_leaf_v1 single;
+  std::vector<talos_rt_continuous_leaf_v1> multiple;
+  bool one = site.inputCount == 6;
+  if (!one)
+    multiple.reserve((site.inputCount - 3) / 3);
+  for (uint32_t i = 3; i < site.inputCount;) {
+    Layout value = layoutAt(image, frame.function, input(i++));
+    uint64_t stable = UINT64_MAX;
+    uint32_t flags;
+    if (value.kind == TALOS_RT_DBREG_HANDLE) {
+      auto handle = readDriverHandle(frame.data + value.offset);
+      value = layoutAt(image, frame.function, input(i++));
+      auto encoded = scalar(i++);
+      if (!encoded || *encoded > UINT32_MAX)
+        return TALOS_RT_INVALID_BYTECODE;
+      flags = static_cast<uint32_t>(*encoded);
+      uint32_t id;
+      int64_t begin;
+      bool driver = flags & TALOS_RT_CONTINUOUS_DRIVER;
+      if (handle.kind != (driver ? TALOS_RT_DESCRIPTOR_DRIVER
+                                 : TALOS_RT_DESCRIPTOR_STORAGE) ||
+          !decodeStaticHandle(handle.objectBase, id, begin) ||
+          handle.start < begin || handle.start > handle.end ||
+          handle.end - handle.start < static_cast<int64_t>(value.width))
+        return TALOS_RT_INVALID_HANDLE;
+      stable = encodeStaticHandle(id, handle.start);
+      if (stable == UINT64_MAX)
+        return TALOS_RT_INVALID_HANDLE;
+    } else {
+      flags = value.kind == TALOS_RT_DBREG_REAL32
+                  ? TALOS_RT_INERTIAL_DRIVER_REAL32
+              : value.kind == TALOS_RT_DBREG_REAL64
+                  ? TALOS_RT_INERTIAL_DRIVER_REAL64
+                  : 0;
+    }
+    const uint8_t *data = frame.data + value.offset;
+    const uint8_t *unknown =
+        value.kind == TALOS_RT_DBREG_LOGIC
+            ? data + limbCount(value.width) * sizeof(uint64_t)
+            : nullptr;
+    auto &leaf = one ? single : multiple.emplace_back();
+    leaf = {stable, value.width, flags, data, unknown};
+  }
+  auto [value, unknown] =
+      referenceStatePlanes(context, context->execution->state_bit_count);
+  return talos_rt_v1_scheduler_continuous_update(
+      context, value, unknown, context->execution->state_bit_count, *codeUnit,
+      *component, functionHomeRegion(frame.function), *delay,
+      one ? &single : multiple.data(), one ? 1 : multiple.size());
 }
 
 talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
@@ -3551,6 +3617,8 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     std::memcpy(address + 24, &end, 8);
     return TALOS_RT_OK;
   }
+  case TALOS_RT_INTRINSIC_V1_CONTINUOUS_UPDATE:
+    return scheduleContinuousUpdate(image, frame, context, site);
   case TALOS_RT_INTRINSIC_V1_INERTIAL_DRIVER: {
     if (!context || !context->execution)
       return TALOS_RT_INVALID_ARGUMENT;
@@ -6046,16 +6114,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     if (!value || !scale || !quantum || *scale == 0 || *quantum == 0 ||
         *scale % *quantum != 0)
       return TALOS_RT_INVALID_BYTECODE;
-    double nonnegative = *value >= 0.0 ? *value : 0.0;
-    double steps = nonnegative * (static_cast<double>(*scale) /
-                                  static_cast<double>(*quantum));
-    double rounded = steps + 0.5;
-    uint64_t maximumSteps = UINT64_MAX / *quantum;
-    uint64_t tickSteps =
-        !std::isfinite(rounded) || rounded >= std::ldexp(1.0, 64)
-            ? maximumSteps
-            : std::min(static_cast<uint64_t>(rounded), maximumSteps);
-    return sentinel(0, tickSteps * *quantum);
+    return sentinel(0, timing::realDelayTicks(*value, *scale, *quantum));
   }
   case TALOS_RT_INTRINSIC_V1_REAL_FROM_INTEGER: {
     Layout input = layoutAt(image, frame.function, inputRegister(0));
