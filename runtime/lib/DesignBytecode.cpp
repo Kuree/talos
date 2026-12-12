@@ -3690,8 +3690,17 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
             }
           }
         }
-        // An automatic variable's planes are bytes. A fully bounded load of
-        // one reads them a word at a time too.
+        // A two-state automatic has no unknown plane. The packed helpers
+        // read zero and discard writes for nullptr, just as automaticBit
+        // and setAutomaticBit do for an empty plane.
+        uint8_t *automaticUnknown =
+            automaticState && !automaticState->unknown.empty()
+                ? automaticState->unknown.data()
+                : nullptr;
+        auto hasAutomaticBytes = [&](uint64_t bytes) {
+          return bytes <= automaticState->value.size() &&
+                 (!automaticUnknown || bytes <= automaticState->unknown.size());
+        };
         bool packedAutomaticLoad =
             isLoad && automatic && start >= 0 && start >= begin &&
             start <= end && value.width <= static_cast<uint64_t>(end - start);
@@ -3701,16 +3710,15 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
               value.width > automaticState->bitWidth - absolute)
             return TALOS_RT_INVALID_HANDLE;
           uint64_t bytes = (absolute + value.width + 7) / 8;
-          packedAutomaticLoad = bytes <= automaticState->value.size() &&
-                                bytes <= automaticState->unknown.size();
+          packedAutomaticLoad = hasAutomaticBytes(bytes);
           if (packedAutomaticLoad)
             for (uint64_t bitIndex = 0; bitIndex < value.width;
                  bitIndex += 64) {
               uint64_t width = std::min<uint64_t>(64, value.width - bitIndex);
               value.value[bitIndex / 64] = loadPackedBytes(
                   automaticState->value.data(), absolute + bitIndex, width);
-              value.unknown[bitIndex / 64] = loadPackedBytes(
-                  automaticState->unknown.data(), absolute + bitIndex, width);
+              value.unknown[bitIndex / 64] =
+                  loadPackedBytes(automaticUnknown, absolute + bitIndex, width);
             }
         }
         // Native drives leave a mirror driver's slot stale (IEEE 1800-2023
@@ -3742,8 +3750,7 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
           packedStoreBit = absolute;
           packedStore = absolute <= automaticState->bitWidth &&
                         value.width <= automaticState->bitWidth - absolute &&
-                        bytes <= automaticState->value.size() &&
-                        bytes <= automaticState->unknown.size();
+                        hasAutomaticBytes(bytes);
         } else if (packedStore) {
           uint64_t absolute = static_cast<uint64_t>(start);
           uint64_t available = boundedStatic ? staticState->bitWidth
@@ -3785,12 +3792,10 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
             if (automatic) {
               oldValue =
                   loadPackedBytes(automaticState->value.data(), at, width);
-              oldUnknown =
-                  loadPackedBytes(automaticState->unknown.data(), at, width);
+              oldUnknown = loadPackedBytes(automaticUnknown, at, width);
               storePackedBytes(automaticState->value.data(), at, width,
                                newValue);
-              storePackedBytes(automaticState->unknown.data(), at, width,
-                               newUnknown);
+              storePackedBytes(automaticUnknown, at, width, newUnknown);
             } else {
               oldValue = loadPackedBits(context->stateValue, at, width);
               oldUnknown = loadPackedBits(context->stateUnknown, at, width);
