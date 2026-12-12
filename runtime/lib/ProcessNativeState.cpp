@@ -117,14 +117,24 @@ talos_rt_status talos_rt_vpi_state_read(talos_rt_context *context,
       return talos_rt_vpi_automatic_read(context, reference, 0, bitWidth,
                                          outValue, outUnknown);
     const uint64_t bits = context->execution->state_bit_count;
-    const uint8_t *value =
-        context->nativeStateValue
-            ? context->nativeStateValue
-            : reinterpret_cast<const uint8_t *>(context->stateValue.data());
-    const uint8_t *unknown =
-        context->nativeStateUnknown
-            ? context->nativeStateUnknown
-            : reinterpret_cast<const uint8_t *>(context->stateUnknown.data());
+    const uint8_t *value = context->nativeStateValue;
+    const uint8_t *unknown = context->nativeStateUnknown;
+    if (context->nativeSchedulePlan) {
+      // Validation above checked the selected static or global range under
+      // this lock. Keep the native loader's publication overlay, but give it
+      // the same current image as a read of the referenced declaration.
+      uint64_t offset = static_cast<uint64_t>(decoded.offset);
+      if (decoded.kind == TALOS_RT_STABLE_HANDLE_STATIC)
+        offset += findNativeStaticState(context, decoded.id)->bitOffset;
+      const auto *plan =
+          selectCanonicalReadPlanesUnlocked(context, offset, bitWidth);
+      value = plan ? plan->state_value : nullptr;
+      unknown = plan ? plan->state_unknown : nullptr;
+    }
+    if (!value)
+      value = reinterpret_cast<const uint8_t *>(context->stateValue.data());
+    if (!unknown)
+      unknown = reinterpret_cast<const uint8_t *>(context->stateUnknown.data());
     status = talos_rt_v1_native_state_load_plane(
         context, value, bits, reference, bitWidth, 0, 0, outValue);
     if (status == TALOS_RT_OK)
@@ -601,6 +611,18 @@ bool validNativeStatePlanesUnlocked(const talos_rt_context *context,
                           context->stateUnknown.data())));
 }
 
+const talos_rt_native_schedule_plan *
+directStateReadPlanUnlocked(const talos_rt_context *context) {
+  const auto *plan = context->nativeSchedulePlan;
+  if (!plan || !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_DIRECT_STATE) ||
+      context->nativeScheduleDeoptimized ||
+      !validNativeStatePlanesUnlocked(context, plan->state_value,
+                                      plan->state_unknown,
+                                      plan->state_bit_count))
+    return nullptr;
+  return plan;
+}
+
 static bool executionHasBytecodeState(const talos_rt_context *context) {
   return context->execution &&
          (context->execution->flags & TALOS_RT_EXECUTION_HAS_BYTECODE) != 0;
@@ -954,6 +976,72 @@ bool importGeneratedPlanesUnlocked(talos_rt_context *context) {
                                          plan->state_bit_count);
 }
 
+// A selected word can straddle clean and dirty roots, including aliases.
+// Copy only clean bits. A range read neither reconciles dirty roots nor
+// consumes any NativeRangeSync marks: suspended writers can still have
+// pending stores elsewhere and running writers can store again on return.
+void refreshCleanStateRangeUnlocked(talos_rt_context *context,
+                                    const uint8_t *value,
+                                    const uint8_t *unknown, uint64_t offset,
+                                    uint64_t width) {
+  if (context->stateValue.shared())
+    return;
+  const uint64_t end = offset + width;
+  while (offset < end) {
+    const uint64_t count = std::min<uint64_t>(64, end - offset);
+    uint64_t dirty = 0;
+    if (context->nativeScheduleDirtyRootsPresent) {
+      auto protect = [&](const auto &roots) {
+        for (uint32_t id : roots) {
+          const auto *root = findNativeStaticState(context, id);
+          if (!root)
+            continue;
+          const uint64_t first = std::max(offset, root->bitOffset);
+          const uint64_t last =
+              std::min(offset + count, root->bitOffset + root->bitWidth);
+          if (first < last)
+            dirty |= packedWidthMask(last - first) << (first - offset);
+        }
+      };
+      protect(context->nativeScheduleTransientDirtyRoots);
+      protect(context->nativeSchedulePersistentDirtyRoots);
+    }
+    auto refresh = [&](CanonicalPlane &plane, const uint8_t *source) {
+      uint64_t bits = loadPackedBytes(source, offset, count);
+      if (dirty)
+        bits = (bits & ~dirty) | (loadPackedBits(plane, offset, count) & dirty);
+      storePackedBits(plane, offset, count, bits);
+    };
+    if (dirty != packedWidthMask(count)) {
+      refresh(context->stateValue, value);
+      refresh(context->stateUnknown, unknown);
+    }
+    offset += count;
+  }
+}
+
+// Timers in both scheduler loops can precede the next import, even after a
+// silent generated clock edge. Reads and initial watch snapshots need the
+// current simulation value (IEEE 1800-2023 38.15, 38.36.1, lrm-2023.txt:
+// 71845-71849, 74040-74048). A lease takes over publication, but splitting
+// an already private image copies nothing. Materialize its requested range
+// here, under the mutex, even if the lease began inside this callback.
+const talos_rt_native_schedule_plan *
+selectCanonicalReadPlanesUnlocked(talos_rt_context *context, uint64_t offset,
+                                  uint64_t width) {
+  const auto *plan = directStateReadPlanUnlocked(context);
+  if (!plan)
+    return nullptr;
+  if (context->vpiObservationDemand ||
+      context->nativeScheduleDirtyRootsPresent) {
+    refreshCleanStateRangeUnlocked(context, plan->state_value,
+                                   plan->state_unknown, offset, width);
+    return nullptr;
+  }
+  // A null unknown plane in a two-state plan represents all zeros.
+  return plan;
+}
+
 // IEEE 1800-2023 38.34, 9.4.2: a VPI put compares with the object's current
 // value, and a deposit then hands its whole root back to the generated planes
 // (talos_rt_aot_external_deposit_unlocked). Bound generated planes hold the
@@ -964,57 +1052,52 @@ bool importGeneratedPlanesUnlocked(talos_rt_context *context) {
 // in the runtime copy. A watch alone does not change that authority: the
 // publishing barrier must read any earlier staged generated NBA from the
 // generated planes (10.4.2, 38.36.1, lrm-2023.txt:16255-16258, 74042-74048).
-void refreshCleanRootsFromGeneratedPlanesUnlocked(talos_rt_context *context,
-                                                  uint64_t bitOffset,
-                                                  uint64_t bitWidth) {
-  if (!context || !context->execution || context->stateValue.shared() ||
-      !hasBoundNativeStatePlanes(context, context->execution->state_bit_count))
+void refreshCleanRootsFromGeneratedPlanesUnlocked(
+    talos_rt_context *context, uint64_t bitOffset, uint64_t bitWidth,
+    const talos_rt_native_schedule_plan *plan) {
+  if (!context || !context->execution || context->stateValue.shared())
     return;
-  uint64_t stateBitCount = context->execution->state_bit_count;
-  __int128 end = static_cast<__int128>(bitOffset) + bitWidth;
-  auto refresh = [&](uint32_t id, const NativeStaticState &state) {
-    if (state.bitOffset > stateBitCount ||
-        state.bitWidth > stateBitCount - state.bitOffset ||
-        static_cast<__int128>(state.bitOffset) >= end ||
-        static_cast<__int128>(bitOffset) >=
-            static_cast<__int128>(state.bitOffset) + state.bitWidth ||
-        nativeStaticRootMarkedDirty(context, id))
-      return;
-    for (uint64_t local = 0; local < state.bitWidth; local += 64) {
-      uint64_t absolute = state.bitOffset + local;
-      uint64_t width = std::min<uint64_t>(64, state.bitWidth - local);
-      storePackedBits(
-          context->stateValue, absolute, width,
-          loadPackedBytes(context->nativeStateValue, absolute, width));
-      storePackedBits(
-          context->stateUnknown, absolute, width,
-          context->nativeStateUnknown
-              ? loadPackedBytes(context->nativeStateUnknown, absolute, width)
-              : 0);
+  const uint64_t stateBitCount = context->execution->state_bit_count;
+  if (!bitWidth || bitOffset > stateBitCount ||
+      bitWidth > stateBitCount - bitOffset)
+    return;
+  if (!plan && !hasBoundNativeStatePlanes(context, stateBitCount))
+    return;
+
+  // Each root intersects the original selection, so their union with it
+  // is one interval. Include even bits without a static handle, and visit
+  // aliased bits just once. Never expand the search to adjacent roots.
+  const uint64_t end = bitOffset + bitWidth;
+  uint64_t first = bitOffset, last = end;
+  auto include = [&](uint64_t begin, uint64_t limit) {
+    if (begin < end && bitOffset < limit && limit <= stateBitCount) {
+      first = std::min(first, begin);
+      last = std::max(last, limit);
     }
   };
   if (!context->nativeStaticStateRangesValid) {
-    for (const auto &[id, state] : context->nativeStaticStates)
-      refresh(id, state);
-    return;
+    for (const auto &entry : context->nativeStaticStates) {
+      const auto &state = entry.second;
+      include(state.bitOffset, state.bitOffset + state.bitWidth);
+    }
+  } else {
+    const auto &ranges = context->nativeStaticStateRanges;
+    auto upper = std::lower_bound(
+        ranges.begin(), ranges.end(), end,
+        [](const NativeStaticStateRange &range, uint64_t limit) {
+          return range.bitOffset < limit;
+        });
+    while (upper != ranges.begin()) {
+      const auto &range = *--upper;
+      if (range.prefixEnd <= bitOffset)
+        break;
+      include(range.bitOffset, range.bitEnd);
+    }
   }
-  // The roots that start before the range's end, walked back while one may
-  // still reach into it.
-  const auto &ranges = context->nativeStaticStateRanges;
-  auto upper = std::lower_bound(
-      ranges.begin(), ranges.end(), end,
-      [](const NativeStaticStateRange &range, __int128 rangeEnd) {
-        return static_cast<__int128>(range.bitOffset) < rangeEnd;
-      });
-  for (size_t index = static_cast<size_t>(upper - ranges.begin());
-       index != 0;) {
-    const NativeStaticStateRange &range = ranges[--index];
-    if (auto found = context->nativeStaticStates.find(range.id);
-        found != context->nativeStaticStates.end())
-      refresh(range.id, found->second);
-    if (index != 0 && ranges[index - 1].prefixEnd <= bitOffset)
-      break;
-  }
+  refreshCleanStateRangeUnlocked(
+      context, plan ? plan->state_value : context->nativeStateValue,
+      plan ? plan->state_unknown : context->nativeStateUnknown, first,
+      last - first);
 }
 
 bool reconcileNativeDirtyRootsToPlanesUnlocked(

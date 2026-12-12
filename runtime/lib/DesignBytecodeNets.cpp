@@ -835,6 +835,8 @@ bool scheduleNetBit(talos_rt_context *context, uint64_t root,
 // canonical context state until their pending update is synchronized.
 class DriverStateReader {
 public:
+  // SAIF and native formatting retain the original schedule selection
+  // and bound-plane fallback. Neither needs VPI's additional validation.
   DriverStateReader(talos_rt_context *context, bool useNativeState,
                     bool useSchedulePlan)
       : context(context) {
@@ -846,10 +848,7 @@ public:
             context->execution->state_bit_count &&
         context->nativeSchedulePlan->state_value &&
         context->nativeSchedulePlan->state_unknown) {
-      nativeValue = context->nativeSchedulePlan->state_value;
-      nativeUnknown = context->nativeSchedulePlan->state_unknown;
-      nativeBits = context->nativeSchedulePlan->state_bit_count;
-      schedulePlanState = true;
+      usePlan(context->nativeSchedulePlan);
     } else if (useNativeState && context->execution &&
                context->nativeStateBitCount ==
                    context->execution->state_bit_count) {
@@ -857,6 +856,15 @@ public:
       nativeUnknown = context->nativeStateUnknown;
       nativeBits = context->nativeStateBitCount;
     }
+  }
+
+  // VPI selects a validated plan at entry. It can have a null two-state
+  // unknown plane and still needs the per-bit dirty checks below.
+  DriverStateReader(talos_rt_context *context, bool useNativeState,
+                    const talos_rt_native_schedule_plan *plan)
+      : DriverStateReader(context, useNativeState, /*useSchedulePlan=*/false) {
+    if (plan)
+      usePlan(plan);
   }
 
   bool operator()(bool unknownPlane, uint64_t offset) const {
@@ -883,6 +891,13 @@ public:
   }
 
 private:
+  void usePlan(const talos_rt_native_schedule_plan *plan) {
+    nativeValue = plan->state_value;
+    nativeUnknown = plan->state_unknown;
+    nativeBits = plan->state_bit_count;
+    schedulePlanState = true;
+  }
+
   talos_rt_context *context;
   const uint8_t *nativeValue = nullptr;
   const uint8_t *nativeUnknown = nullptr;
@@ -913,14 +928,15 @@ static uint16_t storedChargeStrengths(bool value, bool unknown,
 // leave that slot stale. Queries are the strength format (IEEE 1800-2023
 // 21.2.1.4), VPI strength values and delayed MOS sources; resolution after a
 // store reads the slot it just wrote.
+template <typename Schedule>
 static bool computeResolvedStrengths(const NetAliasCache &cache,
                                      talos_rt_context *context, uint64_t root,
-                                     bool useNativeState, bool useSchedulePlan,
+                                     bool useNativeState, Schedule schedule,
                                      bool query, uint16_t &resolvedStrengths) {
   auto members = cache.members.find(root);
   if (members == cache.members.end())
     return false;
-  DriverStateReader stateBit(context, useNativeState, useSchedulePlan);
+  DriverStateReader stateBit(context, useNativeState, schedule);
   uint8_t resolution = cache.resolutionByRoot.at(root);
   auto component = cache.passComponentByRoot.find(root);
   resolvedStrengths = strengthBit(0);
@@ -1736,10 +1752,21 @@ extern "C" uint16_t talos_rt_v1_strength_resolve(uint16_t lhs, uint16_t rhs) {
   return combineStrengthRanges(lhs, rhs);
 }
 
-talos_rt_status talos_rt_design_net_strength(talos_rt_context *context,
-                                             uint64_t netHandle,
-                                             uint16_t *outStrengths,
-                                             bool useNativeState) noexcept {
+// Dispatch by caller at compile time. Only VPI needs a fully checked
+// plan, selected while holding the lock that protects the strength read.
+template <bool VPI>
+static auto strengthSchedule(const talos_rt_context *context,
+                             bool useNativeState) {
+  if constexpr (VPI)
+    return directStateReadPlanUnlocked(context);
+  else
+    return useNativeState;
+}
+
+template <bool VPI>
+static talos_rt_status
+designNetStrength(talos_rt_context *context, uint64_t netHandle,
+                  uint16_t *outStrengths, bool useNativeState) noexcept {
   if (!context || !context->execution || !outStrengths)
     return TALOS_RT_INVALID_ARGUMENT;
   *outStrengths = 0;
@@ -1760,8 +1787,9 @@ talos_rt_status talos_rt_design_net_strength(talos_rt_context *context,
     auto root = cache->rootByBit.find(absolute);
     if (root == cache->rootByBit.end())
       return TALOS_RT_INVALID_HANDLE;
+    const auto schedule = strengthSchedule<VPI>(context, useNativeState);
     if (!computeResolvedStrengths(*cache, context, root->second, useNativeState,
-                                  /*useSchedulePlan=*/useNativeState,
+                                  schedule,
                                   /*query=*/true, *outStrengths))
       return TALOS_RT_INVALID_HANDLE;
     // IEEE 1800-2023 28.15.2: a trireg in the charge storage state drives its
@@ -1769,7 +1797,7 @@ talos_rt_status talos_rt_design_net_strength(talos_rt_context *context,
     if (*outStrengths == strengthBit(0))
       if (auto charge = cache->chargeStrengthByBit.find(absolute);
           charge != cache->chargeStrengthByBit.end()) {
-        DriverStateReader stateBit(context, useNativeState, useNativeState);
+        DriverStateReader stateBit(context, useNativeState, schedule);
         *outStrengths = storedChargeStrengths(stateBit(false, absolute),
                                               stateBit(true, absolute),
                                               charge->second);
@@ -1778,6 +1806,21 @@ talos_rt_status talos_rt_design_net_strength(talos_rt_context *context,
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_BYTECODE; }
+}
+
+talos_rt_status talos_rt_design_net_strength(talos_rt_context *context,
+                                             uint64_t netHandle,
+                                             uint16_t *outStrengths,
+                                             bool useNativeState) noexcept {
+  return designNetStrength<false>(context, netHandle, outStrengths,
+                                  useNativeState);
+}
+
+talos_rt_status talos_rt_vpi_net_strength(talos_rt_context *context,
+                                          uint64_t netHandle,
+                                          uint16_t *outStrengths) noexcept {
+  return designNetStrength<true>(context, netHandle, outStrengths,
+                                 /*useNativeState=*/false);
 }
 
 talos_rt_status talos_rt_overlay_mirror_driver_read(
@@ -1873,11 +1916,11 @@ talos_rt_status talos_rt_design_net_drivers(
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_BYTECODE; }
 }
 
-talos_rt_status talos_rt_design_driver_strength(talos_rt_context *context,
-                                                uint64_t lowOffset,
-                                                uint64_t highOffset,
-                                                uint16_t *outStrengths,
-                                                bool useNativeState) noexcept {
+template <bool VPI>
+static talos_rt_status
+designDriverStrength(talos_rt_context *context, uint64_t lowOffset,
+                     uint64_t highOffset, uint16_t *outStrengths,
+                     bool useNativeState) noexcept {
   if (!context || !context->execution || !outStrengths)
     return TALOS_RT_INVALID_ARGUMENT;
   *outStrengths = 0;
@@ -1924,8 +1967,8 @@ talos_rt_status talos_rt_design_driver_strength(talos_rt_context *context,
          highOffset != high.valueOffset + (lowOffset - low.valueOffset)))
       return TALOS_RT_INVALID_HANDLE;
 
-    DriverStateReader stateBit(context, useNativeState,
-                               /*useSchedulePlan=*/useNativeState);
+    const auto schedule = strengthSchedule<VPI>(context, useNativeState);
+    DriverStateReader stateBit(context, useNativeState, schedule);
     auto readStrengths = [&](const CaptureRecord &driver, uint64_t offset) {
       // Native drives leave a mirror driver's slot stale; its contribution is
       // the net bit it drives.
@@ -1944,6 +1987,23 @@ talos_rt_status talos_rt_design_driver_strength(talos_rt_context *context,
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_BYTECODE; }
+}
+
+talos_rt_status talos_rt_design_driver_strength(talos_rt_context *context,
+                                                uint64_t lowOffset,
+                                                uint64_t highOffset,
+                                                uint16_t *outStrengths,
+                                                bool useNativeState) noexcept {
+  return designDriverStrength<false>(context, lowOffset, highOffset,
+                                     outStrengths, useNativeState);
+}
+
+talos_rt_status talos_rt_vpi_driver_strength(talos_rt_context *context,
+                                             uint64_t lowOffset,
+                                             uint64_t highOffset,
+                                             uint16_t *outStrengths) noexcept {
+  return designDriverStrength<true>(context, lowOffset, highOffset,
+                                    outStrengths, /*useNativeState=*/false);
 }
 
 talos_rt_status talos_rt_count_design_drivers(

@@ -7,8 +7,10 @@
 #include "../lib/ProcessShared.h"
 #include "../lib/ProcessSignals.h"
 #include "../lib/RuntimeInternal.h"
+#include "../lib/VPIDesignForce.h"
 #include "../lib/VPIHandleToken.h"
 #include "../lib/VPIStaticChangeTarget.h"
+#include "../lib/VPIValueChange.h"
 #include "talos/Reflection/DesignReflection.h"
 #include "talos/Reflection/VPIObjectModel.h"
 #include "talos/Runtime/Runtime.h"
@@ -16549,6 +16551,458 @@ TEST(DesignBytecode, SplitPlaneStaticNBACommitsAfterRejoin) {
     context->nativeSchedulePlan = nullptr;
     talos_rt_v1_context_destroy(context);
   }
+}
+
+// Exercise the public VPI API at a real timer dispatch and at the Pre-NBA
+// delivery point. Only the generated plan and its stores are simulated here.
+class BoundaryDepositTest : public testing::TestWithParam<bool> {
+protected:
+  Fixture fixture;
+  talos_rt_context *context = nullptr;
+  std::array<uint64_t, 2> value{}, unknown{};
+  talos_rt_native_schedule_plan plan{};
+  vpiHandle object = nullptr;
+  std::vector<int> changes;
+
+  void SetUp() override {
+    if (GetParam())
+      fixture.execution.flags |= TALOS_RT_EXECUTION_TWO_STATE;
+    fixture.execution.flags |= TALOS_RT_EXECUTION_VPI_PUBLISHING_WRITERS;
+    ASSERT_EQ(
+        talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+        TALOS_RT_OK);
+    plan.flags = TALOS_RT_NATIVE_SCHEDULE_DIRECT_STATE |
+                 TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT;
+    plan.state_value = reinterpret_cast<uint8_t *>(value.data());
+    plan.state_unknown =
+        GetParam() ? nullptr : reinterpret_cast<uint8_t *>(unknown.data());
+    plan.state_bit_count = fixture.execution.state_bit_count;
+    ASSERT_EQ(talos_rt_v1_native_state_bind_shared(context, plan.state_value,
+                                                   plan.state_unknown,
+                                                   plan.state_bit_count),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 65),
+              TALOS_RT_OK);
+    context->nativeSchedulePlan = &plan;
+    context->nativeScheduleNodes.resize(1);
+    context->nativeScheduleReadyNodes.resize(1);
+    ASSERT_EQ(talos_rt_v1_vpi_startup(context, nullptr, 0), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_vpi_end_compile(context), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_vpi_start_simulation(context), TALOS_RT_OK);
+    char name[] = "top.value";
+    object = vpi_handle_by_name(name, nullptr);
+    ASSERT_NE(object, nullptr);
+  }
+
+  void TearDown() override {
+    if (context) {
+      talos_rt_v1_vpi_shutdown(context);
+      context->scheduledProcesses.clear();
+      context->nativeSchedulePlan = nullptr;
+      talos_rt_v1_context_destroy(context);
+    }
+  }
+
+  void timer(std::function<void()> body, bool periodic = false) {
+    s_vpi_time now{};
+    now.type = vpiSimTime;
+    s_cb_data cb{};
+    cb.reason = cbAfterDelay;
+    cb.time = &now;
+    cb.user_data = reinterpret_cast<PLI_BYTE8 *>(&body);
+    cb.cb_rtn = [](p_cb_data data) -> PLI_INT32 {
+      (*reinterpret_cast<std::function<void()> *>(data->user_data))();
+      return 0;
+    };
+    ASSERT_NE(vpi_register_cb(&cb), nullptr);
+    ContextTransaction transaction(context);
+    if (periodic) {
+      NativeAOTContextScope active(context);
+      NativeAOTMutexScope lock(context);
+      // The callback takes a lease, so the loop hands the slot back.
+      ASSERT_EQ(talos_rt_v1_scheduler_enter_periodic_aot(
+                    context, context->schedulerTime),
+                TALOS_RT_TIER_UNAVAILABLE);
+    } else {
+      ContextMutexLock lock(context);
+      ASSERT_EQ(talos_rt_vpi_dispatch_time_callbacks_unlocked(context),
+                TALOS_RT_OK);
+    }
+    EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+  }
+
+  void deliver() {
+    ContextTransaction transaction(context);
+    ContextMutexLock lock(context);
+    ASSERT_TRUE(
+        talos_rt_vpi_sync_due_unlocked(context, TALOS_RT_VPI_SYNC_PRE_NBA));
+    ASSERT_EQ(talos_rt_vpi_dispatch_sync_callbacks_unlocked(
+                  context, TALOS_RT_VPI_SYNC_PRE_NBA),
+              TALOS_RT_OK);
+    ASSERT_TRUE(talos_rt_vpi_deliver_changes_unlocked(context));
+    EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+  }
+
+  void watch() {
+    s_vpi_time now{};
+    now.type = vpiSimTime;
+    s_vpi_value format{};
+    format.format = vpiIntVal;
+    s_cb_data cb{};
+    cb.reason = cbValueChange;
+    cb.time = &now;
+    cb.obj = object;
+    cb.value = &format;
+    cb.user_data = reinterpret_cast<PLI_BYTE8 *>(&changes);
+    cb.cb_rtn = [](p_cb_data data) -> PLI_INT32 {
+      reinterpret_cast<std::vector<int> *>(data->user_data)
+          ->push_back(data->value->value.integer);
+      return 0;
+    };
+    ASSERT_NE(vpi_register_cb(&cb), nullptr);
+  }
+
+  int read() {
+    s_vpi_value data{};
+    data.format = vpiIntVal;
+    vpi_get_value(object, &data);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    return data.value.integer;
+  }
+
+  int release() {
+    s_vpi_value data{};
+    data.format = vpiIntVal;
+    vpi_put_value(object, &data, nullptr, vpiReleaseFlag);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    return data.value.integer;
+  }
+
+  // Change only the high bit's value in two-state mode, or only its
+  // unknown bit in four-state mode (1 to Z).
+  vpiHandle put(PLI_INT32 mode, bool changeHigh = false, unsigned delay = 0) {
+    s_vpi_vecval bits[3]{};
+    bits[0].aval = 7;
+    bits[2].aval = !changeHigh;
+    bits[2].bval = changeHigh && !GetParam();
+    s_vpi_value data{};
+    data.format = vpiVectorVal;
+    data.value.vector = bits;
+    s_vpi_time now{};
+    now.type = vpiSimTime;
+    now.low = delay;
+    auto event = vpi_put_value(object, &data, &now, mode);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    return event;
+  }
+
+  void expectSplitHighBit() {
+    EXPECT_FALSE(context->stateValue.shared());
+    EXPECT_TRUE(context->nativeStateSharingRevokedByVPI);
+    EXPECT_EQ(value[0], 7u);
+    EXPECT_EQ(value[1], GetParam() ? 0u : 1u);
+    EXPECT_EQ(unknown[1], GetParam() ? 0u : 1u);
+  }
+};
+
+INSTANTIATE_TEST_SUITE_P(PlaneModes, BoundaryDepositTest, testing::Bool());
+
+TEST_P(BoundaryDepositTest, R2ReadWordFirst) {
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 2, 59, 3),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 3, 63, 2),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_aot_prepare_vpi_mutation_unlocked(context), TALOS_RT_OK);
+  constexpr uint64_t lo = 0x1234;
+  constexpr uint64_t outside = 0x4321;
+  // Selection [64:57], low to high: clean 0:1, transient 2:4,
+  // clean 5, persistent 6:7. Each dirty source disagrees with generated.
+  value[0] = lo | (uint64_t{0x23} << 57);
+  value[1] = 0;
+  unknown[0] = GetParam() ? 0 : uint64_t{0x02} << 57;
+  context->stateValue[0] = outside | (uint64_t{0x5c} << 57);
+  context->stateValue[1] = 1;
+  context->stateUnknown[0] = GetParam() ? 0 : uint64_t{0x58} << 57;
+  context->stateUnknown[1] = GetParam() ? 0 : 1;
+  markNativeDirtyRootUnlocked(context, 2, false);
+  markNativeDirtyRootUnlocked(context, 3, true);
+  uint64_t x = 0, b = 0;
+  ASSERT_EQ(talos_rt_read_state_word(context, 57, 8, true, &b, &x),
+            TALOS_RT_OK);
+  EXPECT_EQ(b, 0xffu);
+  EXPECT_EQ(x, GetParam() ? 0u : 0xdau);
+  EXPECT_EQ(context->stateValue[0] & ((uint64_t{1} << 57) - 1), outside);
+  EXPECT_EQ(value[0], lo | (uint64_t{0x23} << 57));
+  EXPECT_EQ(value[1], 0u);
+  // Subsequent generated store, followed by a subrange reference.
+  value[0] ^= uint64_t{1} << 62;
+  uint8_t rv = 0, rx = 0;
+  ASSERT_EQ(talos_rt_vpi_state_read(context,
+                                    talos_rt_v1_native_state_static_handle(1),
+                                    57, 8, &rv, &rx),
+            TALOS_RT_OK);
+  EXPECT_EQ(rv, 0xdfu);
+  EXPECT_EQ(rx, GetParam() ? 0u : 0xdau);
+
+  // A partial hand-back crosses the limb boundary. Releasing the high
+  // three bits can export the entire enclosing root, including the clean
+  // low bits neither reader touched. Exercise the internal range API here.
+  talos_rt_design_cursor_v1 cursor{};
+  constexpr std::string_view name = "top.value";
+  ASSERT_EQ(
+      talos_rt_v1_design_lookup(&fixture.execution,
+                                reinterpret_cast<const uint8_t *>(name.data()),
+                                name.size(), &cursor),
+      TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_release_design_slice(context, cursor, 62, 3), TALOS_RT_OK);
+  EXPECT_EQ(value[0], lo | (uint64_t{0x5f} << 57));
+  EXPECT_EQ(value[1], 1u);
+  EXPECT_EQ(unknown[0], GetParam() ? 0u : uint64_t{0x5a} << 57);
+  EXPECT_EQ(unknown[1], GetParam() ? 0u : 1u);
+}
+
+TEST_P(BoundaryDepositTest, R2ScopedPartial) {
+  context->nativeScopedWrite = std::make_unique<NativeScopedWriteState>();
+  ASSERT_EQ(talos_rt_aot_prepare_vpi_mutation_unlocked(context), TALOS_RT_OK);
+  // Release takes the first generated store. The scoped watch must then
+  // seed its publication image again after the next silent store.
+  value = {7, 0};
+  timer([&] {
+    EXPECT_EQ(release(), 7);
+    EXPECT_EQ(context->stateValue[0], 7u);
+  });
+  value = {0, 0};
+  timer([&] { watch(); });
+  EXPECT_EQ(context->stateValue[0], 0u);
+  // Simulate only bit 3 being published to both images.
+  {
+    ContextTransaction tx(context);
+    ContextMutexLock lock(context);
+    value[0] |= 8;
+    context->stateValue[0] |= 8;
+    ASSERT_TRUE(talos_rt_vpi_capture_change_unlocked(context, 0));
+    ASSERT_TRUE(talos_rt_vpi_deliver_changes_unlocked(context));
+  }
+  EXPECT_EQ(changes, std::vector<int>({8}));
+}
+
+TEST_P(BoundaryDepositTest, R2Release) {
+  // A procedural variable keeps its current value even on a release
+  // with no remaining force (IEEE 1800-2023 10.6.2 and 38.34,
+  // lrm-2023.txt:16488-16493,73569-73573,73601-73603,73617-73618).
+  value = {1, 0};
+  ASSERT_EQ(talos_rt_aot_prepare_vpi_mutation_unlocked(context), TALOS_RT_OK);
+  value = {0, 0};
+  timer([&] {
+    EXPECT_EQ(read(), 0);
+    EXPECT_EQ(release(), 0);
+    EXPECT_EQ(value[0], 0u);
+    EXPECT_EQ(read(), 0);
+  });
+}
+
+TEST_P(BoundaryDepositTest, SplitReadAndWatchAfterSilentStore) {
+  // A timer observes the fall even before the ordinary scheduler import.
+  // A lease acquired here must preserve that value for the watch baseline
+  // (IEEE 1800-2023 38.15, 38.36.1, lrm-2023.txt:71845-71849,74040-74048).
+  value = {7, 1};
+  ASSERT_EQ(talos_rt_aot_prepare_vpi_mutation_unlocked(context), TALOS_RT_OK);
+  ASSERT_FALSE(context->stateValue.shared());
+  value = {};
+  timer(
+      [&] {
+        EXPECT_EQ(read(), 0);
+        s_vpi_time now{};
+        now.type = vpiSimTime;
+        s_cb_data cb{};
+        cb.reason = cbNBASynch;
+        cb.time = &now;
+        cb.cb_rtn = [](p_cb_data) -> PLI_INT32 { return 0; };
+        ASSERT_NE(vpi_register_cb(&cb), nullptr);
+        ASSERT_TRUE(context->vpiObservationDemand);
+        EXPECT_EQ(read(), 0);
+        // Check the leased image before the watch can seed it independently.
+        EXPECT_EQ(context->stateValue[0], 0u);
+        EXPECT_EQ(context->stateValue[1], 0u);
+        watch();
+      },
+      /*periodic=*/true);
+  deliver();
+  timer([&] { put(vpiNoDelay); });
+  EXPECT_EQ(changes, std::vector<int>({7}));
+}
+
+TEST_P(BoundaryDepositTest, SplitWatchTakesOwnershipBeforeFirstRead) {
+  value = {7, 1};
+  ASSERT_EQ(talos_rt_aot_prepare_vpi_mutation_unlocked(context), TALOS_RT_OK);
+  value = {};
+  timer([&] {
+    watch();
+    ASSERT_TRUE(nativeStaticRootMarkedDirty(context, 1));
+    EXPECT_EQ(read(), 0);
+    put(vpiNoDelay);
+  });
+  EXPECT_EQ(changes, std::vector<int>({7}));
+}
+
+TEST_P(BoundaryDepositTest, SplitReadProtectsDirtyBitsAndSuspendedWriter) {
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 2, 1, 1),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 3, 3, 1),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_aot_prepare_vpi_mutation_unlocked(context), TALOS_RT_OK);
+  context->nativeRangeSync = std::make_unique<NativeRangeSync>(65);
+  auto &sync = *context->nativeRangeSync;
+  sync.synchronized();
+  sync.enter(NativeRangeSync::whole);
+  value = {5, 1};
+  if (!GetParam())
+    unknown[0] = 4;
+  auto previous = sync.suspend(true);
+  context->stateValue[0] = 10;
+  markNativeDirtyRootUnlocked(context, 2, false);
+  markNativeDirtyRootUnlocked(context, 3, true);
+  // A static reference in a VPI frame and a cached word see the same
+  // mixture of clean and runtime-owned bits.
+  uint8_t ref = 0, refUnknown = 0;
+  EXPECT_EQ(talos_rt_vpi_state_read(context,
+                                    talos_rt_v1_native_state_static_handle(1),
+                                    0, 4, &ref, &refUnknown),
+            TALOS_RT_OK);
+  EXPECT_EQ(ref, 15u);
+  EXPECT_EQ(refUnknown, GetParam() ? 0u : 4u);
+  uint64_t bits = 0, x = 0;
+  EXPECT_EQ(talos_rt_read_state_word(context, 0, 4, true, &bits, &x),
+            TALOS_RT_OK);
+  EXPECT_EQ(bits, 15u);
+  EXPECT_EQ(x, GetParam() ? 0u : 4u);
+  EXPECT_EQ(value[0], 5u);
+  EXPECT_EQ(context->stateValue[1], 0u);
+  EXPECT_EQ(sync.statistics().wholeImports, 0u);
+  EXPECT_FALSE(sync.runningUnsuspended());
+  EXPECT_TRUE(importGeneratedPlanesUnlocked(context));
+  EXPECT_EQ(context->stateValue[1], 1u);
+  EXPECT_EQ(value[0], 15u);
+  sync.resume(previous);
+  sync.leave(true);
+}
+
+TEST_P(BoundaryDepositTest, ChangingDepositPublishesOnceToArmedReceiver) {
+  talos_rt_process_instance_v1 actor{};
+  const talos_rt_static_fanout_entry rising{
+      1, 0, 0, TALOS_RT_WAIT_EDGE_POSEDGE, 0, TALOS_RT_FANOUT_RUNTIME, 0,
+      1, 0, 0};
+  context->nativeScheduleFanoutEntries = &rising;
+  context->nativeScheduleFanoutEntryCount = 1;
+  context->nativeScheduleActors = {&actor};
+  context->nativeScheduleActorIndices = {0};
+  auto &receiver = context->scheduledProcesses.emplace_back();
+  receiver.instance = &actor;
+  receiver.started = true;
+  receiver.token = 1;
+  receiver.suspendKind = TALOS_RT_SUSPEND_EDGE;
+  context->signalDiagnosticsEnabled = true;
+  timer([&] {
+    const auto epoch = context->schedulerEpoch;
+    const auto publications = context->signalDiagnostics.publications;
+    EXPECT_FALSE(context->nativeScheduleReadyNodes.test(0));
+    put(vpiNoDelay);
+    EXPECT_EQ(read(), 7);
+    EXPECT_EQ(value, (std::array<uint64_t, 2>{7, 1}));
+    EXPECT_TRUE(context->stateValue.shared());
+    EXPECT_TRUE(context->stateUnknown.shared());
+    EXPECT_FALSE(context->nativeScheduleDirtyRootsPresent);
+    EXPECT_FALSE(context->nativeScheduleExternalWritePending);
+    EXPECT_TRUE(receiver.signalTriggered);
+    EXPECT_TRUE(context->nativeScheduleReadyNodes.test(0));
+    EXPECT_EQ(context->schedulerEpoch, epoch + 1);
+    EXPECT_EQ(context->signalDiagnostics.publications, publications + 1);
+    put(vpiNoDelay);
+    EXPECT_EQ(context->schedulerEpoch, epoch + 1);
+    EXPECT_EQ(context->signalDiagnostics.publications, publications + 1);
+  });
+  context->scheduledProcesses.clear();
+}
+
+TEST_P(BoundaryDepositTest, PeriodicClockRequiresEqualImmediateDeposit) {
+  value = {7, 1};
+  context->nativePeriodicClockActorSlots.push_back(0);
+  timer([&] {
+    auto epoch = context->schedulerEpoch;
+    put(vpiNoDelay);
+    EXPECT_TRUE(context->stateValue.shared());
+    EXPECT_EQ(context->schedulerEpoch, epoch);
+    put(vpiNoDelay, true);
+    expectSplitHighBit();
+  });
+}
+
+TEST_P(BoundaryDepositTest, YieldedCoordinatorRequiresEqualityAtDelivery) {
+  value = {7, 1};
+  auto epoch = context->schedulerEpoch;
+  timer([&] { ASSERT_NE(put(vpiInertialDelay | vpiReturnEvent), nullptr); });
+  context->nativeScheduleCoordinatorYielded = true;
+  deliver();
+  EXPECT_TRUE(context->stateValue.shared());
+  EXPECT_EQ(context->schedulerEpoch, epoch);
+  context->nativeScheduleCoordinatorYielded = false;
+  timer([&] {
+    ASSERT_NE(put(vpiInertialDelay | vpiReturnEvent, true), nullptr);
+  });
+  EXPECT_TRUE(context->stateValue.shared());
+  context->nativeScheduleCoordinatorYielded = true;
+  deliver();
+  expectSplitHighBit();
+}
+
+TEST_P(BoundaryDepositTest, EnqueueRechecksWatchBeforeDelivery) {
+  context->nativeScopedWrite = std::make_unique<NativeScopedWriteState>();
+  vpiHandle event = nullptr;
+  timer([&] {
+    event = put(vpiInertialDelay | vpiReturnEvent);
+    ASSERT_NE(event, nullptr);
+    EXPECT_EQ(vpi_get(vpiScheduled, event), 1);
+    EXPECT_TRUE(context->stateValue.shared());
+    EXPECT_EQ(read(), 0);
+    watch();
+    EXPECT_TRUE(context->stateValue.shared());
+    EXPECT_FALSE(context->vpiObservationDemand);
+    EXPECT_FALSE(context->nativeScheduleDirtyRootsPresent);
+  });
+  EXPECT_TRUE(changes.empty());
+  deliver();
+  EXPECT_EQ(vpi_get(vpiScheduled, event), 0);
+  EXPECT_TRUE(context->nativeStateSharingRevokedByVPI);
+  EXPECT_EQ(read(), 7);
+  EXPECT_EQ(changes, std::vector<int>({7}));
+}
+
+TEST_P(BoundaryDepositTest, PeriodicReservationAllowsOnlySameSlotEnqueue) {
+  context->nativePeriodicClockActorSlots.push_back(0);
+  timer([&] {
+    auto sameSlot = put(vpiInertialDelay | vpiReturnEvent);
+    ASSERT_NE(sameSlot, nullptr);
+    EXPECT_TRUE(context->stateValue.shared());
+    EXPECT_EQ(read(), 0);
+    // Cancellation frees the handle (38.34, lrm-2023.txt:73582-73588).
+    EXPECT_EQ(vpi_get(vpiScheduled, sameSlot), 1);
+    vpi_put_value(sameSlot, nullptr, nullptr, vpiCancelEvent);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    EXPECT_FALSE(context->nextVPISyncCallback);
+    EXPECT_EQ(read(), 0);
+    EXPECT_TRUE(context->stateValue.shared());
+    auto future = put(vpiInertialDelay | vpiReturnEvent, false, 1);
+    ASSERT_NE(future, nullptr);
+    EXPECT_TRUE(context->vpiObservationDemand);
+    EXPECT_FALSE(context->stateValue.shared());
+    EXPECT_TRUE(context->nativeStateSharingRevokedByVPI);
+    EXPECT_EQ(read(), 0);
+    vpi_put_value(future, nullptr, nullptr, vpiCancelEvent);
+    EXPECT_EQ(vpi_chk_error(nullptr), 0);
+    EXPECT_FALSE(context->nextVPISyncCallback);
+    EXPECT_FALSE(context->vpiObservationDemand);
+    EXPECT_FALSE(context->stateValue.shared());
+  });
 }
 
 TEST(DesignBytecode, SplitDesignWriteStartsFromGeneratedPlanes) {

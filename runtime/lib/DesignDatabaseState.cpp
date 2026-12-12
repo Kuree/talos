@@ -72,46 +72,6 @@ void setPackedByte(uint8_t *bytes, uint64_t bit, bool value) {
     bytes[bit / 8] &= static_cast<uint8_t>(~mask);
 }
 
-// The authoritative planes a read of [stateOffset, stateOffset + width) uses:
-// a generated plan's own planes while they are direct and clean for that
-// range, else the context's canonical store (both null). Caller holds the
-// context mutex.
-static void selectCanonicalReadPlanesUnlocked(const talos_rt_context *context,
-                                              uint64_t stateOffset,
-                                              uint64_t width,
-                                              const uint8_t *&valuePlane,
-                                              const uint8_t *&unknownPlane) {
-  valuePlane = nullptr;
-  unknownPlane = nullptr;
-  const talos_rt_native_schedule_plan *plan = context->nativeSchedulePlan;
-  if (plan && !context->vpiObservationDemand &&
-      (plan->flags & TALOS_RT_NATIVE_SCHEDULE_DIRECT_STATE) != 0 &&
-      !context->nativeScheduleDeoptimized &&
-      plan->state_bit_count == context->execution->state_bit_count &&
-      plan->state_value && plan->state_unknown) {
-    bool dirty = context->nativeScheduleDirtyRootsPresent;
-    if (dirty) {
-      dirty = false;
-      __int128 accessEnd = static_cast<__int128>(stateOffset) + width;
-      for (const auto &[id, state] : context->nativeStaticStates)
-        if (static_cast<__int128>(state.bitOffset) < accessEnd &&
-            static_cast<__int128>(stateOffset) <
-                static_cast<__int128>(state.bitOffset) + state.bitWidth &&
-            (context->nativeScheduleTransientDirtyRoots.find(id) !=
-                 context->nativeScheduleTransientDirtyRoots.end() ||
-             context->nativeSchedulePersistentDirtyRoots.find(id) !=
-                 context->nativeSchedulePersistentDirtyRoots.end())) {
-          dirty = true;
-          break;
-        }
-    }
-    if (!dirty) {
-      valuePlane = plan->state_value;
-      unknownPlane = plan->state_unknown;
-    }
-  }
-}
-
 static talos_rt_status accessStateRange(
     talos_rt_context *context, uint32_t kind, uint64_t stateOffset,
     uint64_t width, bool fourState, uint64_t *value, uint64_t *unknown,
@@ -177,23 +137,19 @@ static talos_rt_status accessStateRange(
           context->setForceBits(bit / 64, uint64_t{1} << (bit % 64));
       }
     }
-    const uint8_t *canonicalValuePlane = nullptr;
-    const uint8_t *canonicalUnknownPlane = nullptr;
-    if (!write)
-      selectCanonicalReadPlanesUnlocked(context, stateOffset, width,
-                                        canonicalValuePlane,
-                                        canonicalUnknownPlane);
+    const auto *readPlan =
+        write ? nullptr
+              : selectCanonicalReadPlanesUnlocked(context, stateOffset, width);
     if (!write && width <= 64) {
-      value[0] = canonicalValuePlane
-                     ? loadPackedBytes(canonicalValuePlane, stateOffset, width)
-                     : loadPackedState(context->stateValue, stateOffset, width);
+      value[0] =
+          readPlan ? loadPackedBytes(readPlan->state_value, stateOffset, width)
+                   : loadPackedState(context->stateValue, stateOffset, width);
       if (unknown)
-        unknown[0] = fourState ? (canonicalUnknownPlane
-                                      ? loadPackedBytes(canonicalUnknownPlane,
-                                                        stateOffset, width)
-                                      : loadPackedState(context->stateUnknown,
-                                                        stateOffset, width))
-                               : 0;
+        unknown[0] =
+            !fourState ? 0
+            : readPlan
+                ? loadPackedBytes(readPlan->state_unknown, stateOffset, width)
+                : loadPackedState(context->stateUnknown, stateOffset, width);
       return TALOS_RT_OK;
     }
     if (write && width <= 64) {
@@ -309,16 +265,11 @@ static talos_rt_status accessStateRange(
           setPackedByte(publishedValue, bit, newValue);
           setPackedByte(publishedUnknown, bit, newUnknown);
         } else {
-          bool readValue =
-              canonicalValuePlane
-                  ? ((canonicalValuePlane[absolute / 8] >> (absolute % 8)) &
-                     1) != 0
-                  : (stateValue & stateMask) != 0;
-          bool readUnknown =
-              canonicalUnknownPlane
-                  ? ((canonicalUnknownPlane[absolute / 8] >> (absolute % 8)) &
-                     1) != 0
-                  : (stateUnknown & stateMask) != 0;
+          bool readValue = readPlan ? byteBit(readPlan->state_value, absolute)
+                                    : (stateValue & stateMask) != 0;
+          bool readUnknown = readPlan
+                                 ? byteBit(readPlan->state_unknown, absolute)
+                                 : (stateUnknown & stateMask) != 0;
           value[sourceLimb] =
               (value[sourceLimb] & ~sourceMask) | (readValue ? sourceMask : 0);
           if (unknown && fourState)
@@ -503,25 +454,19 @@ talos_rt_status talos_rt_read_design_slice(talos_rt_context *context,
   uint64_t selectedOffset = stateOffset + bitOffset;
 
   std::lock_guard<TalosContextMutex> lock(context->mutex);
-  const uint8_t *canonicalValuePlane = nullptr;
-  const uint8_t *canonicalUnknownPlane = nullptr;
-  selectCanonicalReadPlanesUnlocked(context, selectedOffset, bitWidth,
-                                    canonicalValuePlane, canonicalUnknownPlane);
-
+  const auto *plan =
+      selectCanonicalReadPlanesUnlocked(context, selectedOffset, bitWidth);
   uint64_t limbs = (bitWidth - 1) / 64 + 1;
   for (uint64_t limb = 0; limb != limbs; ++limb) {
     uint64_t width = std::min<uint64_t>(64, bitWidth - limb * 64);
     uint64_t offset = selectedOffset + limb * 64;
-    value[limb] = canonicalValuePlane
-                      ? loadPackedBytes(canonicalValuePlane, offset, width)
-                      : loadPackedState(context->stateValue, offset, width);
+    value[limb] = plan ? loadPackedBytes(plan->state_value, offset, width)
+                       : loadPackedState(context->stateValue, offset, width);
     if (unknown)
       unknown[limb] =
-          fourState
-              ? (canonicalUnknownPlane
-                     ? loadPackedBytes(canonicalUnknownPlane, offset, width)
-                     : loadPackedState(context->stateUnknown, offset, width))
-              : 0;
+          !fourState ? 0
+          : plan     ? loadPackedBytes(plan->state_unknown, offset, width)
+                     : loadPackedState(context->stateUnknown, offset, width);
   }
   return TALOS_RT_OK;
 }
@@ -586,20 +531,15 @@ talos_rt_status talos_rt_read_state_word(talos_rt_context *context,
     return TALOS_RT_INVALID_HANDLE;
   ContextTransaction transaction(context);
   std::lock_guard<TalosContextMutex> lock(context->mutex);
-  const uint8_t *valuePlane = nullptr;
-  const uint8_t *unknownPlane = nullptr;
-  selectCanonicalReadPlanesUnlocked(context, stateOffset, width, valuePlane,
-                                    unknownPlane);
-  *value = valuePlane
-               ? loadPackedBytes(valuePlane, stateOffset, width)
-               : loadPackedState(context->stateValue, stateOffset, width);
+  const auto *plan =
+      selectCanonicalReadPlanesUnlocked(context, stateOffset, width);
+  *value = plan ? loadPackedBytes(plan->state_value, stateOffset, width)
+                : loadPackedState(context->stateValue, stateOffset, width);
   if (unknown)
-    *unknown =
-        fourState
-            ? (unknownPlane
-                   ? loadPackedBytes(unknownPlane, stateOffset, width)
-                   : loadPackedState(context->stateUnknown, stateOffset, width))
-            : 0;
+    *unknown = !fourState ? 0
+               : plan
+                   ? loadPackedBytes(plan->state_unknown, stateOffset, width)
+                   : loadPackedState(context->stateUnknown, stateOffset, width);
   return TALOS_RT_OK;
 }
 
@@ -836,6 +776,12 @@ releaseDesignState(talos_rt_context *context, talos_rt_design_cursor_v1 cursor,
                                                           bitWidth);
     if (signalBase == UINT64_MAX)
       return TALOS_RT_INVALID_HANDLE;
+    // Release retains the current procedural value and compares any
+    // reinstated assignment against it (IEEE 1800-2023 10.6.2, 38.34,
+    // lrm-2023.txt:16488-16493,73569-73573). Even an unchanged slice
+    // can hand entire roots back to generated code below.
+    refreshCleanRootsFromGeneratedPlanesUnlocked(
+        context, stateOffset, bitWidth, directStateReadPlanUnlocked(context));
     for (uint64_t bit = 0; bit != bitWidth; ++bit) {
       uint64_t absolute = stateOffset + bit;
       uint64_t limb = absolute / 64;

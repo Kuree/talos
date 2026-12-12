@@ -1200,7 +1200,8 @@ namespace {
 
 // Read `width` (at most 64) state bits at absolute bit `offset`.
 bool readValueChangeSpan(VPIState *state, uint64_t offset, uint64_t width,
-                         uint64_t &value, uint64_t &unknown) {
+                         uint64_t &value, uint64_t &unknown,
+                         bool fourState = true) {
   auto *context = state->context;
   if (!context->execution || !width || width > 64 ||
       offset > context->execution->state_bit_count ||
@@ -1223,13 +1224,15 @@ bool readValueChangeSpan(VPIState *state, uint64_t offset, uint64_t width,
   };
   unknown = 0;
   return read(context->stateValue, value) &&
-         (context->twoState() || read(context->stateUnknown, unknown));
+         (!fourState || context->twoState() ||
+          read(context->stateUnknown, unknown));
 }
 
 // Read `width` (above 64) state bits at absolute bit `offset` into `value`
 // and `unknown` (each (width + 63) / 64 words, bits above the width clear).
 bool readWideValueChangeSpan(VPIState *state, uint64_t offset, uint64_t width,
-                             uint64_t *value, uint64_t *unknown) {
+                             uint64_t *value, uint64_t *unknown,
+                             bool fourState = true) {
   auto *context = state->context;
   if (!context->execution || width <= 64 ||
       offset > context->execution->state_bit_count ||
@@ -1256,7 +1259,7 @@ bool readWideValueChangeSpan(VPIState *state, uint64_t offset, uint64_t width,
   };
   if (!read(context->stateValue, value))
     return false;
-  if (context->twoState())
+  if (!fourState || context->twoState())
     std::fill(unknown, unknown + count, uint64_t{0});
   else if (!read(context->stateUnknown, unknown))
     return false;
@@ -1274,21 +1277,36 @@ void resetValueChangeSpan(VPIValueChangeRoot &root) {
 // Bits the span already covered restart from their current value too; the
 // caller captures the old span first, so the old snapshot equals it.
 bool snapshotValueChangeSpan(VPIState *state, VPIValueChangeRoot &root,
-                             const talos_rt_design_cursor_v1 &object,
-                             uint64_t start, uint64_t end) {
+                             bool fourState, uint64_t start, uint64_t end) {
   const uint64_t width = end - start;
+  // Later partial publications capture the span from the runtime image.
+  // Seed it before handing the writers over. An unscoped watch also marks
+  // every overlapping static root dirty, taking ownership of the entire
+  // root (IEEE 1800-2023 38.36.1, lrm-2023.txt:74040-74048).
+  auto *context = state->context;
+  const uint64_t offset = root.offset + start;
+  if (const auto *plan = directStateReadPlanUnlocked(context)) {
+    if (!context->nativeScopedWrite && !root.registrations)
+      refreshCleanRootsFromGeneratedPlanesUnlocked(context, root.offset,
+                                                   root.width, plan);
+    else
+      refreshCleanStateRangeUnlocked(context, plan->state_value,
+                                     plan->state_unknown, offset, width);
+  }
+
+  // Binding validated the object and span under this same lock. Snapshot
+  // the seeded image just as a subsequent partial publication will.
   if (width > 64) {
     const size_t count = (width + 63) / 64;
     std::vector<uint64_t> planes(4 * count, 0);
-    if (talos_rt_read_design_slice(state->context, object, start, width,
-                                   planes.data() + 2 * count,
-                                   planes.data() + 3 * count) != TALOS_RT_OK)
+    if (!readWideValueChangeSpan(state, offset, width,
+                                 planes.data() + 2 * count,
+                                 planes.data() + 3 * count, fourState))
       return false;
     std::copy(planes.begin() + 2 * count, planes.end(), planes.begin());
     root.wide = std::move(planes);
-  } else if (talos_rt_read_design_slice(state->context, object, start, width,
-                                        &root.value,
-                                        &root.unknown) != TALOS_RT_OK) {
+  } else if (!readValueChangeSpan(state, offset, width, root.value,
+                                  root.unknown, fourState)) {
     return false;
   }
   root.spanStart = start;
@@ -1516,7 +1534,7 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
       setError(state, "callback root state is unavailable");
       return nullptr;
     }
-    if (newSpan && !snapshotValueChangeSpan(state, root, target.object,
+    if (newSpan && !snapshotValueChangeSpan(state, root, target.fourState,
                                             spanStart, spanEnd)) {
       setError(state, "callback root state is unavailable");
       return nullptr;
@@ -1537,7 +1555,7 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
     rollback.token = stored->publicToken = reinterpret_cast<uintptr_t>(result);
     const bool handsOff = observedRun && root.registrations == 1 &&
                           state->phase == VPIPhase::Running &&
-                          !callbackAtRegionBoundary(state);
+                          callbackBoundary(state) == CallbackBoundary::None;
     if (handsOff) {
       if (state->watchHandoffTime != state->context->schedulerTime) {
         state->watchHandoffRoots.clear();

@@ -846,13 +846,13 @@ struct VPIState {
 };
 
 bool deliverValueChanges(VPIState *state, bool applicationReturned);
-/// Whether the running callback runs at a region boundary of the time slot,
-/// with no generated continuation on the stack: a time callback
-/// (cbAfterDelay, cbNextSimTime, cbAtStartOfSimTime) in Pre-Active, before
-/// the slot's Active events, a cbReadWriteSynch callback in Post-NBA, or a
-/// cbAtEndOfSimTime callback in Pre-Postponed (IEEE 1800-2023 Table 4-1,
-/// 4.4.3.2, 4.4.3.4, 4.4.3.9).
-bool callbackAtRegionBoundary(const VPIState *state);
+/// These callbacks run at writable region boundaries. Talos uses Post-NBA
+/// for ReadWrite and Pre-Postponed for end-of-time. A Pre-Active timer
+/// can still have a generated periodic edge reserved beneath it. Region
+/// membership alone says nothing about observation leases (IEEE 1800-2023
+/// Table 4-1, 38.36.2, lrm-2023.txt:4026-4038,74354-74363,74377-74380).
+enum class CallbackBoundary { None, PreActive, Settled };
+CallbackBoundary callbackBoundary(const VPIState *state);
 
 void shutdownValueChangeCallbacks(VPIState *state);
 
@@ -1964,16 +1964,17 @@ bool writeSelection(
 // serve nothing. A worker thread acting for the simulation inside such a
 // callback (docs/vpi.md) makes its put from the same point, which
 // activeTimeReason records.
-inline bool callbackAtRegionBoundary(const VPIState *state) {
+inline CallbackBoundary callbackBoundary(const VPIState *state) {
   switch (state->activeTimeReason) {
   case cbAfterDelay:
   case cbNextSimTime:
   case cbAtStartOfSimTime:
+    return CallbackBoundary::PreActive;
   case cbReadWriteSynch:
   case cbAtEndOfSimTime:
-    return true;
+    return CallbackBoundary::Settled;
   default:
-    return false;
+    return CallbackBoundary::None;
   }
 }
 

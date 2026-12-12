@@ -1624,15 +1624,6 @@ void decodeStrengthRange(uint16_t range, PLI_INT32 &strength0,
   strength1 = strengthCode(high <= 7 ? 7 - high : high - 7);
 }
 
-bool useDirectStateForValue(const talos_rt_context *context) {
-  const talos_rt_native_schedule_plan *plan = context->nativeSchedulePlan;
-  return plan && !context->vpiObservationDemand &&
-         (plan->flags & TALOS_RT_NATIVE_SCHEDULE_DIRECT_STATE) != 0 &&
-         !context->nativeScheduleDeoptimized && context->execution &&
-         plan->state_bit_count == context->execution->state_bit_count &&
-         plan->state_value && plan->state_unknown;
-}
-
 bool readNetStrength(__vpiHandle *handle, talos_rt_design_cursor_v1 cursor,
                      uint64_t bitOffset, uint16_t &range) {
   uint64_t stateOffset = 0;
@@ -1642,9 +1633,8 @@ bool readNetStrength(__vpiHandle *handle, talos_rt_design_cursor_v1 cursor,
              vpiInternal);
     return false;
   }
-  const bool useDirectState = useDirectStateForValue(handle->owner->context);
-  if (talos_rt_design_net_strength(handle->owner->context, stateOffset, &range,
-                                   useDirectState) == TALOS_RT_OK)
+  if (talos_rt_vpi_net_strength(handle->owner->context, stateOffset, &range) ==
+      TALOS_RT_OK)
     return true;
   setError(handle->owner, "could not retrieve VPI net strength", vpiInternal);
   return false;
@@ -2420,9 +2410,9 @@ bool vpi::preparePrimitiveValue(__vpiHandle *handle, VPIValueSource &source) {
     VPITerminalDriverBinding binding{};
     if (talos_rt_cached_vpi_terminal_driver(context, terminal, &binding) !=
             TALOS_RT_OK ||
-        talos_rt_design_driver_strength(
-            context, binding.lowStateOffset, binding.highStateOffset, &strength,
-            useDirectStateForValue(context)) != TALOS_RT_OK)
+        talos_rt_vpi_driver_strength(context, binding.lowStateOffset,
+                                     binding.highStateOffset,
+                                     &strength) != TALOS_RT_OK)
       return unavailable();
   } else if (source.exactType == vpiPrimTerm &&
              direction(terminal) == vpiInput) {

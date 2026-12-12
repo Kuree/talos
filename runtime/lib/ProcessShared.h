@@ -211,12 +211,25 @@ bool reconcileNativeDirtyRootsToPlanesUnlocked(
 // planes, bring the runtime's own planes current when they are not shared
 // with it, as the native-plan loop does at each step.
 bool importGeneratedPlanesUnlocked(talos_rt_context *context);
-// Bring the runtime's own copy of every clean static root that
-// [bitOffset, bitOffset + bitWidth) overlaps current from the bound generated
-// planes, before a write compares with and merges into it.
-void refreshCleanRootsFromGeneratedPlanesUnlocked(talos_rt_context *context,
-                                                  uint64_t bitOffset,
-                                                  uint64_t bitWidth);
+// A direct schedule's generated planes own clean bits even while a VPI
+// lease requires the runtime to publish changes from a private copy.
+const talos_rt_native_schedule_plan *
+directStateReadPlanUnlocked(const talos_rt_context *context);
+// Return the current direct planes or null to read the context's image
+// after refreshing its requested clean bits. The caller validates the range.
+const talos_rt_native_schedule_plan *
+selectCanonicalReadPlanesUnlocked(talos_rt_context *context, uint64_t offset,
+                                  uint64_t width);
+// Refresh just the requested bits, excluding every runtime-dirty overlap.
+void refreshCleanStateRangeUnlocked(talos_rt_context *context,
+                                    const uint8_t *value,
+                                    const uint8_t *unknown, uint64_t offset,
+                                    uint64_t width);
+// Refresh the selection and the clean portions of every overlapping
+// static root before a write, release or transfer of publication ownership.
+void refreshCleanRootsFromGeneratedPlanesUnlocked(
+    talos_rt_context *context, uint64_t bitOffset, uint64_t bitWidth,
+    const talos_rt_native_schedule_plan *plan = nullptr);
 bool nativeStaticRootDirty(const talos_rt_context *context,
                            uint32_t staticState);
 bool nativeStaticRootMarkedDirty(const talos_rt_context *context,

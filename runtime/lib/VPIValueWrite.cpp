@@ -11,6 +11,7 @@
 
 #include "VPIShared.h"
 
+#include "ProcessPacking.h"
 #include "ProcessShared.h"
 #include "VPIDesignForce.h"
 #include "VPIHandleToken.h"
@@ -535,12 +536,86 @@ vpiHandle triggerNamedEvent(__vpiHandle *handle, PLI_INT32 flags) {
   return nullptr;
 }
 
+enum class DepositStage { Immediate, Enqueue, Delivery, LeasedDelivery };
+
+// Keep an existing shared image only when the ordinary design write can
+// synchronize the root and publish through indexed static fanout alone.
+// Never rebind a split image or cache permission across callbacks.
+bool canShareDepositUnlocked(const VPIState *state,
+                             talos_rt_design_cursor_v1 storage,
+                             const talos_rt_design_info_v1 &info,
+                             const uint64_t *value, const uint64_t *unknown,
+                             DepositStage stage) {
+  const auto boundary = callbackBoundary(state);
+  if (stage == DepositStage::LeasedDelivery ||
+      (stage == DepositStage::Immediate && boundary == CallbackBoundary::None))
+    return false;
+  talos_rt_context *context = state->context;
+  const auto *plan = directStateReadPlanUnlocked(context);
+  if (!plan || !context->nativeStateSharingAllowed ||
+      !context->stateValue.shared() || !context->stateUnknown.shared() ||
+      context->schedulerStatus != TALOS_RT_OK || state->callbackDepth != 1 ||
+      !context->vpiTimeCallbackActive || context->activeNativeProcess ||
+      context->nativeScheduleCoordinatorRunning || context->vpiNBACapture ||
+      context->observedWriters || context->overridesActive() ||
+      !nativeAOTTransientBoundaryClean(context) ||
+      !canUseIndexedExternalAOTFanout(context))
+    return false;
+
+  uint64_t offset = 0;
+  if ((info.kind != TALOS_RT_DESIGN_RECORD_STORAGE &&
+       info.kind != TALOS_RT_DESIGN_RECORD_NET) ||
+      !(info.capabilities & TALOS_RT_DESIGN_CAP_WRITE) ||
+      talos_rt_design_state_offset(context, storage, 0, &offset) !=
+          TALOS_RT_OK ||
+      info.bit_width > plan->state_bit_count - offset)
+    return false;
+  // Even an equal deposit on a connected net can establish a hold
+  // (IEEE 1800-2023 38.34, lrm-2023.txt:73592-73595).
+  if (info.kind == TALOS_RT_DESIGN_RECORD_NET) {
+    bool connected = false;
+    if (talos_rt_design_net_is_connected(context, offset,
+                                         offset + info.bit_width,
+                                         &connected) != TALOS_RT_OK ||
+        connected)
+      return false;
+  }
+  uint64_t handle =
+      talos_rt_canonical_state_handle_unlocked(context, offset, info.bit_width);
+  if (!context->nativeStaticStateRangesValid ||
+      !talos_rt_transition_unconsumed_unlocked(context, handle))
+    return false;
+
+  // Both periodic loops record detached sources before reserving an
+  // edge. An empty inventory rules out a reservation for this immediate
+  // Pre-Active write only. Enqueue publishes nothing and delivery checks
+  // again at Pre-NBA. Keep the yielded-coordinator guard at both points:
+  // a yield can retain staged updates. Under either restriction require
+  // exact equality of both planes, including the final partial word
+  // (IEEE 1800-2023 4.5, 9.4.2, lrm-2023.txt:3771-3799,14752-14760).
+  const bool preActive = stage == DepositStage::Immediate &&
+                         boundary == CallbackBoundary::PreActive;
+  if (!context->nativeScheduleCoordinatorYielded &&
+      (!preActive || context->nativePeriodicClockActorSlots.empty()))
+    return true;
+  for (uint64_t bit = 0; bit < info.bit_width; bit += 64) {
+    const uint64_t width = std::min<uint64_t>(64, info.bit_width - bit);
+    if (loadPackedBits(context->stateValue, offset + bit, width) !=
+            value[bit / 64] ||
+        loadPackedBits(context->stateUnknown, offset + bit, width) !=
+            unknown[bit / 64])
+      return false;
+  }
+  return true;
+}
+
 // The vpiNoDelay or vpiForceFlag write of a decoded value to a variable, net
 // or selection. A scheduled put lands through this same write.
 void writeDecodedValue(__vpiHandle *handle, talos_rt_design_cursor_v1 storage,
                        const talos_rt_design_info_v1 &info, bool selection,
                        uint64_t selectionOffset, const uint64_t *value,
-                       const uint64_t *unknown, PLI_INT32 flags) {
+                       const uint64_t *unknown, PLI_INT32 flags,
+                       DepositStage stage) {
   if (selection && flags != vpiForceFlag) {
     writeSelection(handle->owner, storage, selectionOffset, value, unknown,
                    info.bit_width);
@@ -550,7 +625,11 @@ void writeDecodedValue(__vpiHandle *handle, talos_rt_design_cursor_v1 storage,
   ContextTransaction transaction(context);
   {
     ContextMutexLock lock(context);
-    if (!prepareVPIMutationUnlocked(handle->owner))
+    const bool sharedDeposit =
+        flags == vpiNoDelay &&
+        canShareDepositUnlocked(handle->owner, storage, info, value, unknown,
+                                stage);
+    if (!sharedDeposit && !prepareVPIMutationUnlocked(handle->owner))
       return;
   }
   talos_rt_status status;
@@ -674,7 +753,7 @@ void eraseScheduledPut(VPIState *state, uint64_t id) {
 
 bool scheduledPutNeedsLease(const VPIState *state, uint64_t dueTime) {
   return dueTime != state->context->schedulerTime ||
-         !callbackAtRegionBoundary(state);
+         callbackBoundary(state) == CallbackBoundary::None;
 }
 
 // Holds the observation demand while any pending put needs it
@@ -748,13 +827,21 @@ vpiHandle schedulePut(VPIState *state, PLI_INT32 mode, VPIScheduledPut put,
              ++entry)
           removed.push_back(std::get<2>(*entry));
       }
+      // A same-slot boundary event owns its decoded payload and holds no
+      // plane pointer. Recheck at landing since earlier events can acquire
+      // a lease or an override.
+      const bool sharedDeposit =
+          !leased && !target.selection && !target.namedEvent &&
+          !put.stringValue &&
+          canShareDepositUnlocked(state, put.storage, put.info,
+                                  put.value.data(), put.unknown.data(),
+                                  DepositStage::Enqueue);
       state->scheduledPuts.emplace(id, std::move(put));
       state->leasedScheduledPuts += leased;
       state->scheduledPutQueue.emplace(dueTime, id);
       state->scheduledPutTargets.emplace(target, dueTime, id);
-      // Keep the enqueue private under the mutex until the backing has been
-      // split. On failure, retain the older events and the existing deadline.
-      if (!prepareVPIMutationUnlocked(state)) {
+      // On failure retain the older events and the existing deadline.
+      if (!sharedDeposit && !prepareVPIMutationUnlocked(state)) {
         eraseScheduledPut(state, id);
         if (event)
           state->handles.erase(reinterpret_cast<uintptr_t>(event));
@@ -865,7 +952,9 @@ talos_rt_status applyScheduledPuts(VPIState *state, uint64_t before) {
       else
         writeDecodedValue(&put.object, put.storage, put.info,
                           put.target.selection, put.target.bitOffset,
-                          put.value.data(), put.unknown.data(), vpiNoDelay);
+                          put.value.data(), put.unknown.data(), vpiNoDelay,
+                          put.leased ? DepositStage::LeasedDelivery
+                                     : DepositStage::Delivery);
       if (context->destroyPending ||
           context->schedulerFinishRequested.load(std::memory_order_relaxed))
         break;
@@ -1247,6 +1336,7 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
     return schedulePut(handle->owner, flags, std::move(put), returnEvent);
   }
   writeDecodedValue(handle, storage, info, selection, selectionOffset,
-                    value.data(), unknown.data(), flags);
+                    value.data(), unknown.data(), flags,
+                    DepositStage::Immediate);
   return nullptr;
 }

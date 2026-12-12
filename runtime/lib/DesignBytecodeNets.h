@@ -23,6 +23,9 @@ talos_rt_status talos_rt_design_net_strength(talos_rt_context *context,
                                              uint64_t netHandle,
                                              uint16_t *outStrengths,
                                              bool useNativeState) noexcept;
+talos_rt_status talos_rt_vpi_net_strength(talos_rt_context *context,
+                                          uint64_t netHandle,
+                                          uint16_t *outStrengths) noexcept;
 
 // Read one logical driver's exact published strength range. highOffset is
 // UINT64_MAX for a single driver, or the matching bit in the explicitly
@@ -33,6 +36,10 @@ talos_rt_status talos_rt_design_driver_strength(talos_rt_context *context,
                                                 uint64_t highOffset,
                                                 uint16_t *outStrengths,
                                                 bool useNativeState) noexcept;
+talos_rt_status talos_rt_vpi_driver_strength(talos_rt_context *context,
+                                             uint64_t lowOffset,
+                                             uint64_t highOffset,
+                                             uint16_t *outStrengths) noexcept;
 
 /// One logical driver bit of a net root and its published strengths.
 struct talos_rt_net_driver_bit {
