@@ -449,6 +449,16 @@ LogicalResult verifyUnitBindings(SimFuncOp function,
   return success();
 }
 
+// A function pass may verify its own body while another worker rewrites a
+// callee. Checking postponed callees and VPI locals needs the symbol table
+// owner and all of its functions at a consistent revision.
+LogicalResult SimFuncOp::verifySymbolUses(SymbolTableCollection &symbols) {
+  if (getHomeRegion() == EventRegion::Postponed &&
+      failed(verifyPostponedReadOnly(*this)))
+    return failure();
+  return verifyUnitBindings(*this, symbols);
+}
+
 LogicalResult SimFuncOp::verify() {
   FunctionType type = getFunctionType();
   if (getDomain() == ExecutionDomain::Program &&
@@ -466,9 +476,6 @@ LogicalResult SimFuncOp::verify() {
     return emitOpError(
         "design-domain code units must have active, observed, reactive, or "
         "postponed home region");
-  if (getHomeRegion() == EventRegion::Postponed &&
-      failed(verifyPostponedReadOnly(*this)))
-    return failure();
   if (getHomeRegion() == EventRegion::Observed) {
     WalkResult noDelay = getBody().walk([&](SimSuspendDelayOp operation) {
       operation.emitOpError("is not permitted in an observed-region code unit");
@@ -505,8 +512,6 @@ LogicalResult SimFuncOp::verify() {
         integer && !integer.isSignless())
       return emitOpError("builtin integer results must be signless");
   }
-  if (failed(verifyUnitBindings(*this)))
-    return failure();
 
   bool zeroTimeResultEntry = getEntryKind() == EntryKind::Function ||
                              getEntryKind() == EntryKind::Observer;
@@ -770,13 +775,15 @@ FailureOr<uint64_t> vpiResolutionTarget(Operation *operation, uint64_t id) {
 }
 } // namespace
 
-LogicalResult SimVPIResolutionPrepareOp::verify() {
+LogicalResult
+SimVPIResolutionPrepareOp::verifySymbolUses(SymbolTableCollection &) {
   if (getNetIdAttr().getValue().isNegative())
     return emitOpError("net ID must be nonnegative");
   return success(succeeded(vpiResolutionTarget(*this, getNetId())));
 }
 
-LogicalResult SimVPIFrameEnterPreparedOp::verify() {
+LogicalResult
+SimVPIFrameEnterPreparedOp::verifySymbolUses(SymbolTableCollection &) {
   if (failed(verifyPositive(*this, getCodeUnitIdAttr(), "code-unit ID")))
     return failure();
   auto owner = vpiProbeOwner(*this);
@@ -790,7 +797,7 @@ LogicalResult SimVPIFrameEnterPreparedOp::verify() {
   return success();
 }
 
-LogicalResult SimVPIFrameEnterOp::verify() {
+LogicalResult SimVPIFrameEnterOp::verifySymbolUses(SymbolTableCollection &) {
   if (failed(verifyPositive(*this, getCodeUnitIdAttr(), "code-unit ID")))
     return failure();
   auto owner = vpiProbeOwner(*this);
@@ -834,7 +841,8 @@ LogicalResult SimVPICallObservationOp::verify() {
   return success();
 }
 
-LogicalResult SimVPIFrameCheckpointOp::verify() {
+LogicalResult
+SimVPIFrameCheckpointOp::verifySymbolUses(SymbolTableCollection &) {
   if (failed(verifyNonnegative(*this, getStatementIdAttr(), "statement ID")))
     return failure();
   if (!getStatementId())

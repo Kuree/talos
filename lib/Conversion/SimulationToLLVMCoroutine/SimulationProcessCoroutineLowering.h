@@ -21,6 +21,11 @@ struct PreparedSuspendableProcess {
   std::optional<NativeTableProcess> tableProcess;
   // native.virtual_owner: the descriptor offers only the bytecode body.
   bool virtualOwner = false;
+  // Only interface dispatch needs operands beyond the call's own slot.
+  struct InterfaceTask {
+    uint64_t ownerID, ordinal;
+  };
+  llvm::DenseMap<mlir::Operation *, InterfaceTask> interfaceTasks;
 };
 
 mlir::FailureOr<PreparedSuspendableProcess>

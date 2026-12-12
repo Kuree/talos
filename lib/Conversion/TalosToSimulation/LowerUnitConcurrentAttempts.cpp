@@ -103,23 +103,13 @@ Value ConcurrentAssertionLowering::gateActionResult(Value condition,
 }
 
 Value ConcurrentAssertionLowering::makeDisableActor(
-    sim::SimDesignOp design, Operation *disableExpression,
-    sim::SimObserverBindOp observerBinding, Value initialValue, StringRef role,
-    sim::EventRegion home, ArrayRef<Value> extra,
+    Operation *disableExpression, sim::SimObserverBindOp observerBinding,
+    Value initialValue, StringRef role, sim::EventRegion home,
+    ArrayRef<Value> extra,
     llvm::function_ref<void(OpBuilder &, Block &)> onTransition) {
   auto nodeAttr = op->getAttrOfType<IntegerAttr>("node_id");
   uint64_t node = nodeAttr ? nodeAttr.getValue().getZExtValue() : 0;
-  uint64_t scopeID = 0;
-  std::string parentHierarchy = function.getSymName().str();
-  uint64_t parentID = function.getCodeUnitId().value_or(0);
-  for (sim::SimCodeUnitDeclOp declaration :
-       design.getBody().front().getOps<sim::SimCodeUnitDeclOp>()) {
-    if (declaration.getId() != parentID)
-      continue;
-    scopeID = declaration.getScopeId();
-    parentHierarchy = declaration.getHierarchicalName().str();
-    break;
-  }
+  auto [scopeID, parentHierarchy] = unit.getCodeUnit();
   Value context = function.getBody().front().getArgument(0);
   std::string symbol =
       (function.getSymName() + ".$concurrent_" + role + "." + Twine(node))
@@ -160,8 +150,7 @@ Value ConcurrentAssertionLowering::makeDisableActor(
     argumentAttrs.push_back(builder.getDictionaryAttr(metadata));
   }
 
-  OpBuilder outlineBuilder(function);
-  outlineBuilder.setInsertionPoint(function);
+  OpBuilder outlineBuilder = unit.getOutlineBuilder();
   sim::SimCodeUnitDeclOp::create(
       outlineBuilder, getSemanticLocation(disableExpression), codeUnitID,
       scopeID, sim::EntryKind::Fork, outlineBuilder.getStringAttr(hierarchy),
@@ -336,7 +325,7 @@ LogicalResult ConcurrentAssertionLowering::outlineDisableObserver(
     ArrayRef<Value> stateStorages) {
   if (!disable)
     return success();
-  if (!disableDesign || !disableObserverBinding)
+  if (!unit.designOp || !disableObserverBinding)
     return function.emitError(
                "concurrent disable outlining requires a design and "
                "observer"),
@@ -355,7 +344,7 @@ LogicalResult ConcurrentAssertionLowering::outlineDisableObserver(
   //    reports of attempts started after it intact.
   unsigned extraBegin = 1 + disableObserverBinding.getValues().size() + 1;
   Value canceller = makeDisableActor(
-      disableDesign, disable, disableObserverBinding, initialDisable, "cancel",
+      disable, disableObserverBinding, initialDisable, "cancel",
       sim::EventRegion::Active, stateStorages,
       [&](OpBuilder &cancelBuilder, Block &entry) {
         Value cancelZero = arith::ConstantOp::create(
@@ -367,7 +356,7 @@ LogicalResult ConcurrentAssertionLowering::outlineDisableObserver(
                                      entry.getArgument(extraBegin + index));
       });
   makeDisableActor(
-      disableDesign, disable, disableObserverBinding, initialDisable, "revoke",
+      disable, disableObserverBinding, initialDisable, "revoke",
       sim::EventRegion::Reactive, ArrayRef<Value>{disableEpoch, canceller},
       [&](OpBuilder &revokeBuilder, Block &entry) {
         Location at = getSemanticLocation(disable);
@@ -613,7 +602,6 @@ LogicalResult ConcurrentAssertionLowering::prepareMonitorState() {
                    << "disable iff cannot asynchronously observe an "
                       "automatic variable",
                failure();
-    disableDesign = function->getParentOfType<sim::SimDesignOp>();
     appendObserverRequest(function, concurrentCancelObserverRequestAttrName,
                           disableObserverBinding.getEvaluatorAttr());
     disableEpoch = sim::SimRefAllocOp::create(
@@ -803,23 +791,13 @@ LogicalResult ConcurrentAssertionLowering::outlineCountedEndOfSimulation(
   if ((countStorages.empty() && bitsetStorages.empty()) || !report)
     return success();
 
-  auto design = function->getParentOfType<sim::SimDesignOp>();
+  auto design = unit.designOp;
   if (!design)
     return function.emitError("counted end-of-simulation completion requires a "
                               "simulation design"),
            failure();
 
-  uint64_t scopeID = 0;
-  std::string parentHierarchy = function.getSymName().str();
-  uint64_t parentID = function.getCodeUnitId().value_or(0);
-  for (sim::SimCodeUnitDeclOp declaration :
-       design.getBody().front().getOps<sim::SimCodeUnitDeclOp>()) {
-    if (declaration.getId() != parentID)
-      continue;
-    scopeID = declaration.getScopeId();
-    parentHierarchy = declaration.getHierarchicalName().str();
-    break;
-  }
+  auto [scopeID, parentHierarchy] = unit.getCodeUnit();
 
   Value context = function.getBody().front().getArgument(0);
   SmallVector<Value> captures{context};
@@ -883,8 +861,7 @@ LogicalResult ConcurrentAssertionLowering::outlineCountedEndOfSimulation(
   std::string hierarchy = (Twine(parentHierarchy) + ".$concurrent_eos_count." +
                            Twine(nodeID) + "." + identityTag)
                               .str();
-  OpBuilder outlineBuilder(function);
-  outlineBuilder.setInsertionPoint(function);
+  OpBuilder outlineBuilder = unit.getOutlineBuilder();
   sim::SimCodeUnitDeclOp::create(
       outlineBuilder, getSemanticLocation(source), codeUnitID, scopeID,
       sim::EntryKind::Final, outlineBuilder.getStringAttr(hierarchy),
@@ -1037,7 +1014,7 @@ ConcurrentAssertionLowering::preparePersistentAbort(
                "persistent property abort requires aggregate monitor state"),
            failure();
 
-  auto design = function->getParentOfType<sim::SimDesignOp>();
+  auto design = unit.designOp;
   if (!design)
     return function.emitError(
                "persistent property abort requires a simulation design"),
@@ -1097,17 +1074,7 @@ ConcurrentAssertionLowering::preparePersistentAbort(
       {sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
           function.getContext(), sim::CaptureKind::Formal))}));
 
-  uint64_t scopeID = 0;
-  std::string parentHierarchy = function.getSymName().str();
-  uint64_t parentID = function.getCodeUnitId().value_or(0);
-  for (sim::SimCodeUnitDeclOp declaration :
-       design.getBody().front().getOps<sim::SimCodeUnitDeclOp>()) {
-    if (declaration.getId() != parentID)
-      continue;
-    scopeID = declaration.getScopeId();
-    parentHierarchy = declaration.getHierarchicalName().str();
-    break;
-  }
+  auto [scopeID, parentHierarchy] = unit.getCodeUnit();
 
   StringRef action = accepted ? "accept" : "reject";
   std::string symbol = (function.getSymName() + ".$concurrent_abort_count." +
@@ -1122,8 +1089,7 @@ ConcurrentAssertionLowering::preparePersistentAbort(
       (Twine(parentHierarchy) + ".$concurrent_abort_count." + Twine(nodeID) +
        "." + action)
           .str();
-  OpBuilder outlineBuilder(function);
-  outlineBuilder.setInsertionPoint(function);
+  OpBuilder outlineBuilder = unit.getOutlineBuilder();
   sim::SimCodeUnitDeclOp::create(
       outlineBuilder, getSemanticLocation(abort), codeUnitID, scopeID,
       sim::EntryKind::Function, outlineBuilder.getStringAttr(hierarchy),
@@ -1530,23 +1496,13 @@ LogicalResult ConcurrentAssertionLowering::outlineEndOfSimulationReports(
   if ((pendingCount ||
        (horizon > firstLiveAge && !liveStateStorages.empty())) &&
       *selectedReport) {
-    auto design = function->getParentOfType<sim::SimDesignOp>();
+    auto design = unit.designOp;
     if (!design)
       return function.emitError(
                  "strong/weak finalization requires a simulation design"),
              failure();
 
-    uint64_t scopeID = 0;
-    std::string parentHierarchy = function.getSymName().str();
-    uint64_t parentID = function.getCodeUnitId().value_or(0);
-    for (sim::SimCodeUnitDeclOp declaration :
-         design.getBody().front().getOps<sim::SimCodeUnitDeclOp>()) {
-      if (declaration.getId() != parentID)
-        continue;
-      scopeID = declaration.getScopeId();
-      parentHierarchy = declaration.getHierarchicalName().str();
-      break;
-    }
+    auto [scopeID, parentHierarchy] = unit.getCodeUnit();
 
     ReportCallback &report = **selectedReport;
     StringRef spelling =
@@ -1570,8 +1526,7 @@ LogicalResult ConcurrentAssertionLowering::outlineEndOfSimulationReports(
          "." + spelling + suffix)
             .str();
 
-    OpBuilder outlineBuilder(function);
-    outlineBuilder.setInsertionPoint(function);
+    OpBuilder outlineBuilder = unit.getOutlineBuilder();
     sim::SimCodeUnitDeclOp::create(
         outlineBuilder, getSemanticLocation(endStrengthSource),
         reportCodeUnitID, scopeID, sim::EntryKind::Fork,
@@ -1898,7 +1853,7 @@ LogicalResult ConcurrentAssertionLowering::prepareStrengthAndAbort() {
                       "automatic variable",
                failure();
 
-    auto design = function->getParentOfType<sim::SimDesignOp>();
+    auto design = unit.designOp;
     appendObserverRequest(function, concurrentAbortObserverRequestAttrName,
                           observerBinding.getEvaluatorAttr());
     if (!design || !stateStorage)
@@ -1915,17 +1870,7 @@ LogicalResult ConcurrentAssertionLowering::prepareStrengthAndAbort() {
         (function.getSymName() + ".$concurrent_abort_observer." + Twine(node))
             .str();
     uint64_t codeUnitID = stableCodeUnitID(identity);
-    uint64_t scopeID = 0;
-    std::string parentHierarchy = function.getSymName().str();
-    uint64_t parentID = function.getCodeUnitId().value_or(0);
-    for (sim::SimCodeUnitDeclOp declaration :
-         design.getBody().front().getOps<sim::SimCodeUnitDeclOp>()) {
-      if (declaration.getId() != parentID)
-        continue;
-      scopeID = declaration.getScopeId();
-      parentHierarchy = declaration.getHierarchicalName().str();
-      break;
-    }
+    auto [scopeID, parentHierarchy] = unit.getCodeUnit();
     std::string hierarchy =
         (Twine(parentHierarchy) + ".$concurrent_abort." + Twine(node)).str();
 
@@ -1977,8 +1922,7 @@ LogicalResult ConcurrentAssertionLowering::prepareStrengthAndAbort() {
       argumentAttrs.push_back(builder.getDictionaryAttr(metadata));
     }
 
-    OpBuilder outlineBuilder(function);
-    outlineBuilder.setInsertionPoint(function);
+    OpBuilder outlineBuilder = unit.getOutlineBuilder();
     sim::SimCodeUnitDeclOp::create(
         outlineBuilder, getSemanticLocation(abort), codeUnitID, scopeID,
         sim::EntryKind::Fork, outlineBuilder.getStringAttr(hierarchy),

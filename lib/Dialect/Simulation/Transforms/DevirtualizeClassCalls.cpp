@@ -275,8 +275,20 @@ struct ClassCallTarget {
   FlatSymbolRefAttr symbol;
 };
 struct ClassCallTargets {
+  // The dispatch index returns typed classes and methods. Build it over a
+  // private inventory so following a method to its implementation never
+  // dereferences a live sibling, even on the exact-class path.
+  static OwningOpRef<sim::SimDesignOp> snapshot(Operation *operation) {
+    auto copy = cast<sim::SimDesignOp>(operation->cloneWithoutRegions());
+    Block &body = copy.getBody().emplaceBlock();
+    for (Operation &op : cast<sim::SimDesignOp>(operation).getBody().front())
+      if (isa<sim::SimClassDeclOp, sim::SimClassMethodDeclOp>(op))
+        body.push_back(op.clone());
+    return copy;
+  }
+
   explicit ClassCallTargets(Operation *operation)
-      : dispatch(cast<sim::SimDesignOp>(operation)) {
+      : declarations(snapshot(operation)), dispatch(*declarations) {
     auto design = cast<sim::SimDesignOp>(operation);
     for (sim::SimFuncOp function : design.getBody().getOps<sim::SimFuncOp>())
       functions.try_emplace(
@@ -289,6 +301,7 @@ struct ClassCallTargets {
     auto found = functions.find(name);
     return found == functions.end() ? nullptr : &found->second;
   }
+  OwningOpRef<sim::SimDesignOp> declarations;
   analysis::ClassDispatchAnalysis dispatch;
   llvm::StringMap<ClassCallTarget> functions;
 };

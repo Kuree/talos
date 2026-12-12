@@ -37,23 +37,6 @@ bool containsUnboundedLiteral(Operation *operation) {
   return found;
 }
 
-// Whether `object`'s class, or one of its base classes, declares `field`.
-bool classDeclares(const UnitLoweringInputs &loweringInputs, Operation *from,
-                   sim::ClassHandleType object, FlatSymbolRefAttr owner) {
-  llvm::SmallPtrSet<Operation *, 8> visited;
-  auto current = loweringInputs.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-      from, object.getClassName());
-  while (current && visited.insert(current).second) {
-    if (current.getSymNameAttr() == owner.getAttr())
-      return true;
-    if (!current.getBaseAttr())
-      break;
-    current = loweringInputs.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-        current, current.getBaseAttr());
-  }
-  return false;
-}
-
 bool isTaggedUnionType(Type type) {
   if (auto packed = dyn_cast<sim::PackedUnionType>(type))
     return packed.getIsTagged();
@@ -545,9 +528,20 @@ UnitLowering::lowerNamedValue(semantic::SVNamedValueExpressionOp op,
       auto handle = dyn_cast<sim::ClassHandleType>(candidate.getType());
       auto declaration =
           lookupNearestSymbolFrom<sim::SimClassFieldDeclOp>(function, field);
-      return handle && declaration &&
-             classDeclares(loweringInputs, function, handle,
-                           declaration.getOwnerAttr());
+      if (!handle || !declaration)
+        return false;
+      llvm::SmallPtrSet<Operation *, 8> visited;
+      auto current = lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+          function, handle.getClassName());
+      while (current && visited.insert(current).second) {
+        if (current.getSymNameAttr() == declaration.getOwnerAttr().getAttr())
+          return true;
+        if (!current.getBaseAttr())
+          break;
+        current = lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+            function, current.getBaseAttr());
+      }
+      return false;
     };
     Value object = thisObject;
     if (enclosingThisObject && !ownsClassProperty(thisObject) &&
@@ -2775,8 +2769,7 @@ FailureOr<Value> UnitLowering::lowerSampledDynamicValue(Operation *expression) {
         (function.getSymName() + ".$sampled_value." + Twine(siteID)).str();
     std::string hierarchy =
         (Twine(parentName) + ".$sampled_value." + Twine(siteID)).str();
-    OpBuilder outlineBuilder(function);
-    outlineBuilder.setInsertionPoint(function);
+    OpBuilder outlineBuilder = getOutlineBuilder();
     SmallVector<Type> inputs{sim::ContextType::get(context)};
     SmallVector<DictionaryAttr> argumentAttrs{
         captureMetadata(outlineBuilder, sim::CaptureKind::Context)};
@@ -3012,8 +3005,7 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
               .str();
       std::string commitSymbol = monitorSymbol + ".commit";
       uint64_t commitID = stableCodeUnitID(commitSymbol);
-      OpBuilder outlineBuilder(function);
-      outlineBuilder.setInsertionPoint(function);
+      OpBuilder outlineBuilder = getOutlineBuilder();
 
       sim::SimCodeUnitDeclOp::create(
           outlineBuilder, location, commitID, uint64_t{0}, sim::EntryKind::Fork,
@@ -3231,8 +3223,7 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
         parentHierarchy ? parentHierarchy.getValue() : function.getSymName();
     std::string hierarchy =
         (Twine(parentName) + ".$clocking_input." + Twine(siteID)).str();
-    OpBuilder outlineBuilder(function);
-    outlineBuilder.setInsertionPoint(function);
+    OpBuilder outlineBuilder = getOutlineBuilder();
     SmallVector<Type> inputs{function.getArgumentTypes().front()};
     SmallVector<DictionaryAttr> argumentAttrs{
         captureMetadata(outlineBuilder, sim::CaptureKind::Context)};

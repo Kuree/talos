@@ -33,6 +33,10 @@ private:
 /// plans are built. A target-independent module retains its existing layout.
 mlir::FailureOr<mlir::Type> encodeNativeStorageLayout(mlir::Type type,
                                                       mlir::Operation *scope);
+/// For detached code, use the data layout captured from the source module.
+mlir::FailureOr<mlir::Type> encodeNativeStorageLayout(mlir::Type type,
+                                                      mlir::Operation *scope,
+                                                      mlir::StringAttr target);
 
 /// Default X bits of an aggregate, excluding two-state fields and LLVM padding.
 /// Padding is always initialized to zero in both execution tiers.

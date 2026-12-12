@@ -176,13 +176,33 @@ private:
       setToExitState(getLatticeElement(value));
   }
 };
+
+// Sparse backward dataflow resolves a call and asks for the callee region
+// even with interprocedural propagation disabled. Restrict lookup to the
+// analysis root. Calls out of this function demand all operands, just like
+// the external-call transfer above.
+class LocalSymbols final : public SymbolTableCollection {
+public:
+  explicit LocalSymbols(Operation *root) : root(root) {}
+
+  Operation *lookupNearestSymbolFrom(Operation *from,
+                                     SymbolRefAttr ref) override {
+    auto *table = SymbolTable::getNearestSymbolTable(from);
+    return table && root->isAncestor(table) ? lookupSymbolIn(table, ref)
+                                            : nullptr;
+  }
+  Operation *lookupNearestSymbolFrom(Operation *from,
+                                     StringAttr name) override {
+    return lookupNearestSymbolFrom(from, FlatSymbolRefAttr::get(name));
+  }
+
+private:
+  Operation *root;
+};
 } // namespace
+
 DemandedBitAnalysis::DemandedBitAnalysis(Operation *function) {
-  SymbolTableCollection symbols;
-  *this = DemandedBitAnalysis(function, symbols);
-}
-DemandedBitAnalysis::DemandedBitAnalysis(Operation *function,
-                                         SymbolTableCollection &symbols) {
+  LocalSymbols symbols(function);
   DataFlowSolver solver(DataFlowConfig().setInterprocedural(false));
   solver.load<dataflow::DeadCodeAnalysis>();
   solver.load<dataflow::SparseConstantPropagation>();

@@ -38,7 +38,6 @@
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/IRMapping.h"
-#include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/PassManager.h"
@@ -1122,14 +1121,6 @@ private:
 };
 
 /// Versions one function. Each worker reads and rewrites only its own body.
-/// Callee resolution shared by the function workers of one design. Workers
-/// rewrite only function bodies, and only the design is a symbol table, so
-/// one locked table serves every worker.
-struct SharedSymbols {
-  SymbolTableCollection tables;
-  LockedSymbolTableCollection locked{tables};
-};
-
 class VersionKnownActivationsFunctionPass final
     : public PassWrapper<VersionKnownActivationsFunctionPass,
                          OperationPass<sim::SimFuncOp>> {
@@ -1137,12 +1128,10 @@ public:
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(
       VersionKnownActivationsFunctionPass)
   VersionKnownActivationsFunctionPass(
-      std::shared_ptr<const DesignInputs> inputs,
-      std::shared_ptr<SharedSymbols> symbols, uint64_t minimumBenefit,
+      std::shared_ptr<const DesignInputs> inputs, uint64_t minimumBenefit,
       uint64_t segmentSize, bool variants, bool checkedReads, bool diagnostics,
       std::shared_ptr<const FrozenRewritePatternSet> valuePatterns)
-      : inputs(std::move(inputs)), symbols(std::move(symbols)),
-        minimumBenefit(minimumBenefit),
+      : inputs(std::move(inputs)), minimumBenefit(minimumBenefit),
         segmentSize(segmentSize), variants(variants),
         checkedReads(checkedReads), diagnostics(diagnostics),
         valuePatterns(std::move(valuePatterns)) {}
@@ -1196,8 +1185,7 @@ public:
         LocalUnknownAnalysis::Options{&segments.segmentation, &inputs->callees,
                                       false, provenKnown, checkedReads,
                                       staysUnknown, provenKnownStore,
-                                      large ? 1u : 0u, inputs->topology.get(),
-                                      &symbols->locked});
+                                      large ? 1u : 0u, inputs->topology.get()});
     // A large kernel's two-state variant also gets one copy of its whole body
     // under one check (below). Plan it on the untouched body too. The segment
     // plan is then applied to the original operations after that copy, so
@@ -1209,14 +1197,11 @@ public:
     if (large && !checkedReads &&
         schedule::has<schedule::Field::EvalInductiveTwoState>(function)) {
       wholeSegments.emplace(cut(function, 0));
-      wholeAnalysis.emplace(
-          function, handles,
-          LocalUnknownAnalysis::Options{&wholeSegments->segmentation,
-                                        &inputs->callees, false, provenKnown,
-                                        checkedReads, staysUnknown,
-                                        provenKnownStore, 0u,
-                                        inputs->topology.get(),
-                                        &symbols->locked});
+      wholeAnalysis.emplace(function, handles,
+                            LocalUnknownAnalysis::Options{
+                                &wholeSegments->segmentation, &inputs->callees,
+                                false, provenKnown, checkedReads, staysUnknown,
+                                provenKnownStore, 0u, inputs->topology.get()});
     }
     // A copy must save clearly more than its checks cost: about three
     // instructions per tested summary word, slot or live-in and two per
@@ -1348,7 +1333,6 @@ public:
 
 private:
   std::shared_ptr<const DesignInputs> inputs;
-  std::shared_ptr<SharedSymbols> symbols;
   uint64_t minimumBenefit;
   uint64_t segmentSize;
   bool variants;
@@ -1380,9 +1364,8 @@ public:
       OpPassManager designs(sim::SimDesignOp::getOperationName());
       designs.addNestedPass<sim::SimFuncOp>(
           std::make_unique<VersionKnownActivationsFunctionPass>(
-              inputs, std::make_shared<SharedSymbols>(), minimumBenefit,
-              segmentSize, variants, checkedReads, diagnostics,
-              valuePatterns));
+              inputs, minimumBenefit, segmentSize, variants, checkedReads,
+              diagnostics, valuePatterns));
       if (failed(runPipeline(designs, design)))
         return signalPassFailure();
     }

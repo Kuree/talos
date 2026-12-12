@@ -2958,10 +2958,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         operands.push_back(capture);
       }
   bool dpiTask = dpi::has<dpi::Task>(op);
-  sim::SimFuncOp directCallee =
-      lookupNearestSymbolFrom<sim::SimFuncOp>(op, callee);
-  const UnitLoweringInputs::Callable *callable =
-      loweringInputs.getCallable(directCallee);
+  const auto *callable = snapshot.getCallable(callee);
   bool voidFunction = callable && callable->voidFunction;
   bool hasFunctionResult = !dpiTask && !directTask && !voidFunction;
   SmallVector<Type> callResultTypes;
@@ -3082,10 +3079,9 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
     else if (failed(dispatchVirtualCall(
                  [&](sim::VirtualInterfaceCalleeAttr candidate)
                      -> FailureOr<ResultRange> {
-                   auto target = lookupNearestSymbolFrom<sim::SimFuncOp>(
-                       op, candidate.getCallee());
-                   auto scope =
-                       target ? dpi::get<dpi::ScopeId>(target) : IntegerAttr{};
+                   const auto *signature =
+                       snapshot.getCallable(candidate.getCallee());
+                   auto scope = signature ? signature->dpiScope : IntegerAttr{};
                    if (!scope)
                      return emitError(
                                 location,
@@ -3496,9 +3492,7 @@ UnitLowering::lowerNewClass(semantic::SVNewClassExpressionOp op) {
       }
       arguments.push_back(capture);
     }
-  auto constructor = lookupNearestSymbolFrom<sim::SimFuncOp>(function, callee);
-  const UnitLoweringInputs::Callable *signature =
-      loweringInputs.getCallable(constructor);
+  const auto *signature = snapshot.getCallable(callee);
   if (!signature || signature->type.getNumInputs() < 2 ||
       !isa<sim::ClassHandleType>(signature->type.getInput(1))) {
     emitError(location) << "constructor implementation has no this parameter";

@@ -1230,12 +1230,13 @@ def SimCovergroupDeclOp : SimOp<"covergroup.decl", [
   let hasVerifier = 1;
 }
 
-def SimCovergroupNullOp : SimOp<"covergroup.null", [Pure, ConstantLike]> {
+def SimCovergroupNullOp : SimOp<"covergroup.null", [
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>,
+    Pure, ConstantLike]> {
   let summary = "typed null functional coverage handle";
   let results = (outs SimCovergroupHandleType:$result);
   let assemblyFormat = "attr-dict `:` qualified(type($result))";
   let hasFolder = 1;
-  let hasVerifier = 1;
 }
 
 def SimCovergroupCastOp : SimOp<"covergroup.cast", [
@@ -1452,6 +1453,7 @@ def SimCovergroupClockingSpawnOp
 
 def SimCovergroupClockEventRegisterOp
     : SimOp<"covergroup.clock_event.register", [
+        DeclareOpInterfaceMethods<SymbolUserOpInterface>,
         MemoryEffects<[MemRead<SimCoverageResource>,
                        MemWrite<SimSchedulerResource>,
                        MemWrite<SimProcessResource>]>
@@ -1526,6 +1528,7 @@ def SimCovergroupBlockEventPlanOp
 
 def SimCovergroupBlockEventRegisterOp
     : SimOp<"covergroup.block_event.register", [
+        DeclareOpInterfaceMethods<SymbolUserOpInterface>,
         MemoryEffects<[MemRead<SimCoverageResource>,
                        MemWrite<SimCoverageResource>,
                        MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>
@@ -1623,6 +1626,7 @@ def SimCoverageControlDefinitionOp
 
 def SimCoverageControlInstanceOp
     : SimOp<"coverage.control_instance", [
+        DeclareOpInterfaceMethods<SymbolUserOpInterface>,
         MemoryEffects<[MemRead<SimCoverageResource>,
                        MemWrite<SimCoverageResource>]>
       ]> {
@@ -1634,7 +1638,6 @@ def SimCoverageControlInstanceOp
     $execution_context `control` $control `metric` $metric `scope` $scope
     `instance` $coverage_scope_id attr-dict `:` type($execution_context)
   }];
-  let hasVerifier = 1;
 }
 
 def SimCoverageQueryDefinitionOp
@@ -1654,6 +1657,7 @@ def SimCoverageQueryDefinitionOp
 
 def SimCoverageQueryInstanceOp
     : SimOp<"coverage.query_instance", [
+        DeclareOpInterfaceMethods<SymbolUserOpInterface>,
         MemoryEffects<[MemRead<SimCoverageResource>]>
       ]> {
   let summary = "query code coverage selected by elaborated instance";
@@ -1664,7 +1668,6 @@ def SimCoverageQueryInstanceOp
     $execution_context `metric` $metric `scope` $scope `instance` $coverage_scope_id
     `maximum` $maximum attr-dict `:` type($execution_context)
   }];
-  let hasVerifier = 1;
 }
 
 class SimCoverageDatabaseOp<string mnemonic, list<Trait> effects>
@@ -1697,16 +1700,17 @@ def SimCoverageMergeOp
 }
 
 def SimCovergroupSampleEnabledOp : SimOp<"covergroup.sample_enabled", [
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemRead<SimCoverageResource>]>
   ]> {
   let summary = "test whether a covergroup instance currently samples";
   let arguments = (ins SimContextType:$execution_context,
                        SimCovergroupHandleType:$handle);
   let results = (outs I1:$result);
-  let hasVerifier = 1;
 }
 
 def SimCovergroupFormalReadOp : SimOp<"covergroup.formal_read", [
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     SimAllocatesManagedStorage,
     MemoryEffects<[MemRead<SimCoverageResource>, MemRead<SimStorageResource>,
                    MemRead<SimHeapResource>, MemAlloc<SimHeapResource>,
@@ -1736,6 +1740,7 @@ def SimCovergroupFormalReadOp : SimOp<"covergroup.formal_read", [
 }
 
 def SimCovergroupSampleOp : SimOp<"covergroup.sample", [
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemRead<SimCoverageResource>,
                    MemWrite<SimCoverageResource>]>
   ]> {
@@ -1786,6 +1791,7 @@ def SimCovergroupSampleOp : SimOp<"covergroup.sample", [
 
 class SimCovergroupControlOp<string mnemonic>
     : SimOp<mnemonic, [
+        DeclareOpInterfaceMethods<SymbolUserOpInterface>,
         MemoryEffects<[MemRead<SimCoverageResource>,
                        MemWrite<SimCoverageResource>]>
       ]> {
@@ -1796,7 +1802,6 @@ class SimCovergroupControlOp<string mnemonic>
     $execution_context `,` $handle `item` $item attr-dict `:`
     type($execution_context) `,` qualified(type($handle))
   }];
-  let hasVerifier = 1;
 }
 
 def SimCovergroupStartOp
@@ -1810,6 +1815,7 @@ def SimCovergroupStopOp
 }
 
 def SimCovergroupSetNameOp : SimOp<"covergroup.set_name", [
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemRead<SimHeapResource>,
                    MemRead<SimCoverageResource>,
                    MemWrite<SimCoverageResource>]>
@@ -1822,11 +1828,11 @@ def SimCovergroupSetNameOp : SimOp<"covergroup.set_name", [
     $execution_context `,` $handle `name` $name attr-dict `:`
     type($execution_context) `,` qualified(type($handle))
   }];
-  let hasVerifier = 1;
 }
 
 def SimCovergroupSetIntegerOptionOp
     : SimOp<"covergroup.set_integer_option", [
+        DeclareOpInterfaceMethods<SymbolUserOpInterface>,
         MemoryEffects<[MemRead<SimCoverageResource>,
                        MemWrite<SimCoverageResource>]>
       ]> {
@@ -1851,6 +1857,7 @@ def SimCovergroupSetIntegerOptionOp
 
 def SimCovergroupGetIntegerOptionOp
     : SimOp<"covergroup.get_integer_option", [
+        DeclareOpInterfaceMethods<SymbolUserOpInterface>,
         MemoryEffects<[MemRead<SimCoverageResource>]>
       ]> {
   let summary = "read an integral option from a covergroup instance owner";
@@ -1874,6 +1881,7 @@ def SimCovergroupGetIntegerOptionOp
 
 def SimCovergroupGetStringOptionOp
     : SimOp<"covergroup.get_string_option", [
+        DeclareOpInterfaceMethods<SymbolUserOpInterface>,
         SimAllocatesManagedStorage,
         MemoryEffects<[MemRead<SimCoverageResource>,
                        MemAlloc<SimHeapResource>, MemWrite<SimHeapResource>]>
@@ -1898,6 +1906,7 @@ def SimCovergroupGetStringOptionOp
 
 def SimCovergroupSetStringOptionOp
     : SimOp<"covergroup.set_string_option", [
+        DeclareOpInterfaceMethods<SymbolUserOpInterface>,
         MemoryEffects<[MemRead<SimHeapResource>,
                        MemRead<SimCoverageResource>,
                        MemWrite<SimCoverageResource>]>
@@ -1960,6 +1969,7 @@ def SimCovergroupSetTypeStringOptionOp
 }
 
 def SimCovergroupInstanceQueryOp : SimOp<"covergroup.instance_query", [
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemRead<SimCoverageResource>]>
   ]> {
   let summary = "query per-instance covergroup or functional-item coverage";
@@ -1972,7 +1982,6 @@ def SimCovergroupInstanceQueryOp : SimOp<"covergroup.instance_query", [
     type($execution_context) `,` qualified(type($handle)) `->` `(` type($percentage) `,`
     type($covered) `,` type($total) `)`
   }];
-  let hasVerifier = 1;
 }
 
 def SimCovergroupTypeQueryOp : SimOp<"covergroup.type_query", [
@@ -3395,6 +3404,7 @@ def SimReferencePathNBAEnqueueOp : SimOp<"reference_path.nba.enqueue", [
 
 def SimCovergroupOptionReferenceOp
     : SimOp<"covergroup.option_reference", [
+        DeclareOpInterfaceMethods<SymbolUserOpInterface>,
         SimAllocatesManagedStorage,
         MemoryEffects<[MemRead<SimCoverageResource>, MemRead<SimHeapResource>,
                        MemAlloc<SimHeapResource>, MemWrite<SimHeapResource>]>
@@ -3758,6 +3768,7 @@ def SimClassRootBindOp : SimOp<"class.root_bind", [
 //===----------------------------------------------------------------------===//
 
 def SimFuncOp : SimOp<"func", [
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     SimDesignLevel,
     AutomaticAllocationScope, FunctionOpInterface, IsolatedFromAbove,
     RecursiveMemoryEffects
@@ -4781,8 +4792,10 @@ def SimVPIFrameEnterForeignOp : SimOp<"vpi.frame.enter_foreign", [
 }
 
 def SimVPIResolutionPrepareOp
-    : SimOp<"vpi.resolution.prepare",
-            [MemoryEffects<[MemWrite<SimProcessResource>]>]> {
+    : SimOp<"vpi.resolution.prepare", [
+        DeclareOpInterfaceMethods<SymbolUserOpInterface>,
+        MemoryEffects<[MemWrite<SimProcessResource>]>
+      ]> {
   let summary = "prepare the exact net-origin activation of its resolver";
   let description = [{
     The net's retained nettype and resolution-function binding determine the
@@ -4792,23 +4805,25 @@ def SimVPIResolutionPrepareOp
   let arguments = (ins SimContextType:$runtime_context, I64Attr:$net_id);
   let results = (outs I64:$ticket);
   let assemblyFormat = "$runtime_context `net` $net_id attr-dict";
-  let hasVerifier = 1;
 }
 
 def SimVPIFrameEnterPreparedOp
-    : SimOp<"vpi.frame.enter_prepared",
-            [MemoryEffects<[MemWrite<SimProcessResource>]>]> {
+    : SimOp<"vpi.frame.enter_prepared", [
+        DeclareOpInterfaceMethods<SymbolUserOpInterface>,
+        MemoryEffects<[MemWrite<SimProcessResource>]>
+      ]> {
   let summary = "enter the prepared activation from its callee prologue";
   let arguments = (ins SimContextType:$runtime_context, I64Attr:$code_unit_id,
       DefaultValuedAttr<BoolAttr, "false">:$is_task);
   let results = (outs I64:$activation);
   let assemblyFormat = "$runtime_context `unit` $code_unit_id prop-dict attr-dict";
-  let hasVerifier = 1;
 }
 
 def SimVPIFrameEnterOp
-    : SimOp<
-          "vpi.frame.enter", [MemoryEffects<[MemWrite<SimProcessResource>]>]> {
+    : SimOp<"vpi.frame.enter", [
+        DeclareOpInterfaceMethods<SymbolUserOpInterface>,
+        MemoryEffects<[MemWrite<SimProcessResource>]>
+      ]> {
   let summary = "enter an exact root or nested statement scope";
   let arguments = (ins SimContextType:$runtime_context, I64Attr:$code_unit_id,
       OptionalAttr<I64Attr>:$statement_id);
@@ -4816,12 +4831,13 @@ def SimVPIFrameEnterOp
   let assemblyFormat = [{
     $runtime_context `unit` $code_unit_id (`within` $statement_id^)? attr-dict
   }];
-  let hasVerifier = 1;
 }
 
 def SimVPIFrameCheckpointOp
-    : SimOp<"vpi.frame.checkpoint",
-            [MemoryEffects<[MemWrite<SimProcessResource>]>]> {
+    : SimOp<"vpi.frame.checkpoint", [
+        DeclareOpInterfaceMethods<SymbolUserOpInterface>,
+        MemoryEffects<[MemWrite<SimProcessResource>]>
+      ]> {
   let summary = "record the exact current source statement or its unavailability";
   let description = [{
     Positive IDs identify exact statements in the current lexical code unit.
@@ -4831,7 +4847,6 @@ def SimVPIFrameCheckpointOp
   }];
   let arguments = (ins SimContextType:$runtime_context, I64Attr:$statement_id);
   let assemblyFormat = "$runtime_context `statement` $statement_id attr-dict";
-  let hasVerifier = 1;
 }
 
 def SimVPICallObservationOp : SimOp<"vpi.call.observation", [
@@ -6614,6 +6629,7 @@ def SimTimeTicksOp : SimOp<"time.ticks", [Pure]> {
 }
 
 def SimNetAttachDelayEvaluatorOp : SimOp<"net.attach_delay_evaluator", [
+    DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimSchedulerResource>]>
   ]> {
   let summary = "bind a static net to its transition-time delay evaluator";
@@ -6623,7 +6639,6 @@ def SimNetAttachDelayEvaluatorOp : SimOp<"net.attach_delay_evaluator", [
     $execution_context `,` $net `using` $evaluator `id` $code_unit_id
     attr-dict `:` qualified(type($net))
   }];
-  let hasVerifier = 1;
 }
 
 //===----------------------------------------------------------------------===//

@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --talos-sim-prepare | FileCheck %s --check-prefix=PREPARE
-// RUN: talos-opt %s --pass-pipeline='builtin.module(talos-sim-prepare,talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit)))' | FileCheck %s --check-prefix=LOWER
-// RUN: talos-opt %s --pass-pipeline='builtin.module(talos-sim-prepare,talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit)))' | FileCheck %s --check-prefix=NO-PARENT-AWAIT
+// RUN: talos-opt %s --pass-pipeline='builtin.module(talos-sim-prepare,talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit),talos-sim-merge-unit-outlines))' | FileCheck %s --check-prefix=LOWER
+// RUN: talos-opt %s --pass-pipeline='builtin.module(talos-sim-prepare,talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit),talos-sim-merge-unit-outlines))' | FileCheck %s --check-prefix=NO-PARENT-AWAIT
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=3' -o /dev/null
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=3' '--encode-talos-sim-to-bytecode=vpi=off' -o /dev/null
 

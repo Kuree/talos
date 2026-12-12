@@ -33,6 +33,7 @@ public:
   /// the order of a post-order walk, without walking the module again.
   SemanticTypeIndex(mlir::Operation *module,
                     llvm::ArrayRef<::talos::ir::SVClassTypeOp> classTypes);
+  mlir::StringAttr getDataLayout() const { return dataLayout; }
   const Mailbox *lookupMailbox(mlir::Type type) const;
   std::optional<mlir::Type> lookupNormalizedType(mlir::Type type,
                                                  bool allowRealScalar) const;
@@ -40,6 +41,7 @@ public:
   bool hasFailed() const { return reportedError; }
 
 private:
+  mlir::StringAttr dataLayout;
   void addMailbox(::talos::ir::SVClassTypeOp candidate);
   void prepareMailboxes(mlir::Operation *module);
 
@@ -54,6 +56,9 @@ public:
   ~ScopedSemanticTypeIndex();
   ScopedSemanticTypeIndex(const ScopedSemanticTypeIndex &) = delete;
   ScopedSemanticTypeIndex &operator=(const ScopedSemanticTypeIndex &) = delete;
+  /// A detached fork or deferred action has no module ancestor. It uses
+  /// the same target as the captures prepared before outlining.
+  static mlir::StringAttr getDataLayout(mlir::Operation *scope);
   static const SemanticTypeIndex::Mailbox *lookupMailbox(mlir::Type type);
   static std::optional<mlir::Type> lookupNormalizedType(mlir::Type type,
                                                         bool allowRealScalar);

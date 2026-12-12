@@ -47,7 +47,7 @@ UnitLowering::lowerDumpSystemCall(semantic::SVCallExpressionOp op) {
   };
   auto timescaleExponent = [&]() -> Value {
     int32_t exponent = -9;
-    if (auto design = function->getParentOfType<sim::SimDesignOp>())
+    if (auto design = designOp)
       if (IntegerAttr precisionFs = design.getTimePrecisionFsAttr()) {
         exponent = -15;
         for (uint64_t scale = precisionFs.getValue().getZExtValue(); scale > 1;
@@ -190,7 +190,7 @@ UnitLowering::lowerDumpSystemCall(semantic::SVCallExpressionOp op) {
   // The header carries the elaborated design precision as a decimal exponent
   // in seconds; the runtime cannot recover it from the state image.
   auto declareTimescale = [&]() {
-    auto design = function->getParentOfType<sim::SimDesignOp>();
+    auto design = designOp;
     if (!design)
       return;
     IntegerAttr precisionFs = design.getTimePrecisionFsAttr();

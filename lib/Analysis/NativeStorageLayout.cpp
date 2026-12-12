@@ -283,6 +283,11 @@ FailureOr<Type> encodeNativeStorageLayout(Type type, Operation *scope) {
     module = scope->getParentOfType<ModuleOp>();
   auto target = module ? module->getAttrOfType<StringAttr>("llvm.data_layout")
                        : StringAttr{};
+  return encodeNativeStorageLayout(type, scope, target);
+}
+
+FailureOr<Type> encodeNativeStorageLayout(Type type, Operation *scope,
+                                          StringAttr target) {
   if (!target)
     return type;
   // Avoid constructing LLVM caches for the overwhelmingly common scalar case.

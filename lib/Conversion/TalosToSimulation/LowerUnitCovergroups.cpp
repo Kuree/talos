@@ -95,7 +95,7 @@ UnitLowering::findSemanticCovergroup(Operation *operation) {
     if (auto method =
             loweringInputs
                 .lookupNearestSymbolFrom<semantic::SVSubroutineSymbolOp>(
-                    function->getParentOfType<ModuleOp>(), referenced))
+                    designOp->getParentOfType<ModuleOp>(), referenced))
       if (auto group = method->getParentOfType<semantic::SVCovergroupTypeOp>())
         return group;
     for (FlatSymbolRefAttr nested : referenced.getNestedReferences())
@@ -250,7 +250,7 @@ UnitLowering::captureCovergroupOption(
         optionExpression->getAttrOfType<SymbolRefAttr>("referenced_symbol");
     auto property =
         reference ? lookupNearestSymbolFrom<semantic::SVClassPropertySymbolOp>(
-                        function->getParentOfType<ModuleOp>(), reference)
+                        designOp->getParentOfType<ModuleOp>(), reference)
                   : semantic::SVClassPropertySymbolOp{};
     if (!property || property.getName() != "type_option")
       return std::optional<CapturedLValue>{};
@@ -1948,6 +1948,7 @@ LogicalResult materializeCovergroupClockingSamplers(
                                   evaluatorLowering.builder.getBoolAttr(true));
     sim::SimReturnOp::create(evaluatorLowering.builder, plan.getLoc(),
                              ValueRange{evaluatorSucceeded});
+    evaluatorLowering.outlines.publish(evaluator);
     sim::mark<sim::metadata::Lowered>(evaluator);
 
     sim::SimFuncOp sampler = sim::SimFuncOp::create(
@@ -2029,6 +2030,7 @@ LogicalResult materializeCovergroupClockingSamplers(
         schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, parked);
     nested.setCurrent(parked);
     sim::SimReturnOp::create(nested.builder, plan.getLoc(), ValueRange{});
+    nested.outlines.publish(sampler);
     sim::mark<sim::metadata::Lowered>(sampler);
 
     OpBuilder declarationBuilder(sampler);
@@ -2181,6 +2183,7 @@ LogicalResult materializeCovergroupClockingSamplers(
                                   evaluatorLowering.builder.getBoolAttr(true));
     sim::SimReturnOp::create(evaluatorLowering.builder, plan.getLoc(),
                              ValueRange{evaluatorSucceeded});
+    evaluatorLowering.outlines.publish(evaluator);
     sim::mark<sim::metadata::Lowered>(evaluator);
 
     OpBuilder declarationBuilder(evaluator);

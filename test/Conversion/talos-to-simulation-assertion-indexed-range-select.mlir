@@ -1,8 +1,8 @@
 // RUN: %split-file %s %t
 // RUN: talos-opt %t/up.mlir --talos-sim-prepare -o %t.up.prepared
-// RUN: talos-opt %t.up.prepared --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit)))' | FileCheck %s
+// RUN: talos-opt %t.up.prepared --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit),talos-sim-merge-unit-outlines))' | FileCheck %s
 // RUN: talos-opt %t/down.mlir --talos-sim-prepare -o %t.down.prepared
-// RUN: talos-opt %t.down.prepared --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit)))' | FileCheck %s
+// RUN: talos-opt %t.down.prepared --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit),talos-sim-merge-unit-outlines))' | FileCheck %s
 // Both indexed-up and indexed-down assertion slices sample the whole base
 // and index before extracting a value, never a dynamically addressed reference.
 

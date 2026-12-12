@@ -223,7 +223,7 @@ LogicalResult ConcurrentAssertionLowering::lowerBranchingAntecedent() {
     if (!emitPass && !emitFail)
       return success();
 
-    auto design = function->getParentOfType<sim::SimDesignOp>();
+    auto design = unit.designOp;
     if (!design)
       return function.emitError(
                  "branching antecedent finalization requires a simulation "
@@ -236,17 +236,7 @@ LogicalResult ConcurrentAssertionLowering::lowerBranchingAntecedent() {
     sim::set<sim::metadata::BranchingAntecedentConsequentEosStrength>(
         function, builder.getStringAttr(strengthSpelling));
 
-    uint64_t scopeID = 0;
-    std::string parentHierarchy = function.getSymName().str();
-    uint64_t parentID = function.getCodeUnitId().value_or(0);
-    for (sim::SimCodeUnitDeclOp declaration :
-         design.getBody().front().getOps<sim::SimCodeUnitDeclOp>()) {
-      if (declaration.getId() != parentID)
-        continue;
-      scopeID = declaration.getScopeId();
-      parentHierarchy = declaration.getHierarchicalName().str();
-      break;
-    }
+    auto parent = unit.getCodeUnit();
 
     Value context = function.getBody().front().getArgument(0);
     SmallVector<Value> captures{context};
@@ -318,8 +308,7 @@ LogicalResult ConcurrentAssertionLowering::lowerBranchingAntecedent() {
       argumentAttrs.push_back(builder.getDictionaryAttr(metadata));
     }
 
-    OpBuilder outlineBuilder(function);
-    outlineBuilder.setInsertionPoint(function);
+    OpBuilder outlineBuilder = unit.getOutlineBuilder();
     auto outlineFinalReport = [&](FinalReportInfo &info,
                                   StringRef resultSpelling) {
       std::string symbol =
@@ -332,11 +321,11 @@ LogicalResult ConcurrentAssertionLowering::lowerBranchingAntecedent() {
               .str();
       uint64_t codeUnitID = stableCodeUnitID(identity);
       std::string hierarchy =
-          (Twine(parentHierarchy) + ".$concurrent_eos_branch_report." +
+          (Twine(parent.hierarchy) + ".$concurrent_eos_branch_report." +
            Twine(nodeID) + "." + resultSpelling)
               .str();
       sim::SimCodeUnitDeclOp::create(
-          outlineBuilder, finalLocation, codeUnitID, scopeID,
+          outlineBuilder, finalLocation, codeUnitID, parent.scopeID,
           sim::EntryKind::Fork, outlineBuilder.getStringAttr(hierarchy),
           outlineBuilder.getStringAttr(
               "branching antecedent end-of-simulation report"),
@@ -375,10 +364,10 @@ LogicalResult ConcurrentAssertionLowering::lowerBranchingAntecedent() {
             .str();
     uint64_t coordinatorCodeUnitID = stableCodeUnitID(coordinatorIdentity);
     std::string coordinatorHierarchy =
-        (Twine(parentHierarchy) + ".$concurrent_eos_branch." + Twine(nodeID))
+        (Twine(parent.hierarchy) + ".$concurrent_eos_branch." + Twine(nodeID))
             .str();
     sim::SimCodeUnitDeclOp::create(
-        outlineBuilder, finalLocation, coordinatorCodeUnitID, scopeID,
+        outlineBuilder, finalLocation, coordinatorCodeUnitID, parent.scopeID,
         sim::EntryKind::Final,
         outlineBuilder.getStringAttr(coordinatorHierarchy),
         outlineBuilder.getStringAttr(

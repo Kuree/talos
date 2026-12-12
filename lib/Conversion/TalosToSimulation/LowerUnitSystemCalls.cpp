@@ -302,8 +302,7 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
         parentHierarchy ? parentHierarchy.getValue() : function.getSymName();
     std::string hierarchy =
         (Twine(parentName) + ".$clocked_sample." + Twine(siteID)).str();
-    OpBuilder outlineBuilder(function);
-    outlineBuilder.setInsertionPoint(function);
+    OpBuilder outlineBuilder = getOutlineBuilder();
     SmallVector<NamedAttribute> attributes{
         outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
         outlineBuilder.getNamedAttr(
@@ -612,8 +611,7 @@ UnitLowering::lowerUserSystemTask(semantic::SVCallExpressionOp op) {
   Value context = function.getBody().front().getArgument(0);
   auto site = sim::get<sim::metadata::VpiCallSite>(op);
   auto call =
-      site ? loweringInputs.lookupNearestSymbolFrom<sim::SimVPICallDeclOp>(
-                 function, site)
+      site ? lookupNearestSymbolFrom<sim::SimVPICallDeclOp>(function, site)
            : sim::SimVPICallDeclOp{};
   if (!call || !call.getUserTaskSlotAttr())
     return emitError(location)
@@ -658,7 +656,7 @@ UnitLowering::lowerUserSystemTask(semantic::SVCallExpressionOp op) {
     FlatSymbolRefAttr declaration;
   };
   SmallVector<AutomaticName> automaticNames;
-  auto module = function->getParentOfType<ModuleOp>();
+  auto module = designOp->getParentOfType<ModuleOp>();
   for (auto [named, path] : names) {
     if (auto local = vpiLocalDeclarations.lookup(path)) {
       automaticNames.push_back({named, path, local});
@@ -688,8 +686,7 @@ UnitLowering::lowerUserSystemTask(semantic::SVCallExpressionOp op) {
     for (auto [named, path, symbol] : automaticNames) {
       Value reference = lvalues.lookup(path);
       auto local =
-          loweringInputs.lookupNearestSymbolFrom<sim::SimVPILocalDeclOp>(
-              function, symbol);
+          lookupNearestSymbolFrom<sim::SimVPILocalDeclOp>(function, symbol);
       if (!local || !reference || !isa<sim::RefType>(reference.getType()) ||
           reference.getParentRegion() != &function.getBody())
         return emitError(getSemanticLocation(named))
@@ -902,21 +899,11 @@ UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
       emitError(location) << name << " has no elaborated target scope";
       return failure();
     }
-    sim::SimDesignOp design = function->getParentOfType<sim::SimDesignOp>();
-    sim::SimScopeDeclOp targetScope;
-    if (design)
-      for (sim::SimScopeDeclOp scope :
-           design.getBody().front().getOps<sim::SimScopeDeclOp>())
-        if (scope.getHierarchicalName() &&
-            *scope.getHierarchicalName() == targetPath.getValue()) {
-          targetScope = scope;
-          break;
-        }
+    auto targetScope = snapshot.scopes.find(targetPath);
     IntegerAttr scale;
-    if (targetScope) {
-      StringRef scaleName = name == "$timeunit" ? "dpi_unit_femtoseconds"
-                                                : "dpi_precision_femtoseconds";
-      scale = targetScope->getAttrOfType<IntegerAttr>(scaleName);
+    if (targetScope != snapshot.scopes.end()) {
+      scale = name == "$timeunit" ? targetScope->second.unit
+                                  : targetScope->second.precision;
     } else if (!children.empty()) {
       // The frontend froze the time scale of a $unit target.
       StringRef scaleName = name == "$timeunit" ? "target_time_unit_fs"
@@ -3286,8 +3273,7 @@ UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
               dyn_cast<semantic::SVArbitrarySymbolExpressionOp>(target)) {
         std::optional<StringRef> path = symbol.getReferencedPath();
         auto instance =
-            path ? loweringInputs.getCoverageInstanceID(
-                       function->getParentOfType<sim::SimDesignOp>(), *path)
+            path ? loweringInputs.getCoverageInstanceID(designOp, *path)
                  : std::nullopt;
         if (!instance) {
           emitError(getSemanticLocation(target))

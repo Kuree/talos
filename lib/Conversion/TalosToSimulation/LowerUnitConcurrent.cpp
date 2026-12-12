@@ -3255,7 +3255,12 @@ LogicalResult UnitLowering::lowerConcurrentAssertion(
   Block *startBlock = builder.getInsertionBlock();
   Operation *lastInBlock = startBlock->empty() ? nullptr : &startBlock->back();
   Block *lastBlock = &function.getBody().back();
-  Operation *beforeFunction = function->getPrevNode();
+  Operation *lastBefore = outlines.before && !outlines.before->empty()
+                              ? &outlines.before->back()
+                              : nullptr;
+  Operation *firstAfter = outlines.after && !outlines.after->empty()
+                              ? &outlines.after->front()
+                              : nullptr;
   DictionaryAttr attributes = function->getAttrDictionary();
   SmallVector<std::pair<Location, std::string>> boundedErrors;
   {
@@ -3289,13 +3294,12 @@ LogicalResult UnitLowering::lowerConcurrentAssertion(
   }
   for (Block *block : llvm::reverse(addedBlocks))
     block->erase();
-  for (Operation *outlined = beforeFunction ? beforeFunction->getNextNode()
-                                            : &function->getBlock()->front();
-       outlined != function.getOperation();) {
-    Operation *next = outlined->getNextNode();
-    outlined->erase();
-    outlined = next;
-  }
+  while (outlines.before && !outlines.before->empty() &&
+         &outlines.before->back() != lastBefore)
+    outlines.before->back().erase();
+  while (outlines.after && !outlines.after->empty() &&
+         &outlines.after->front() != firstAfter)
+    outlines.after->front().erase();
   function->setAttrs(attributes);
   setCurrent(startBlock);
 
@@ -3802,9 +3806,8 @@ LogicalResult ConcurrentAssertionLowering::lowerGlobalFutureCalls() {
                             binding.getEvaluatorAttr());
       size_t payloadIndex = binding.getValues().size() + 2;
       makeDisableActor(
-          function->getParentOfType<sim::SimDesignOp>(), disable, binding,
-          *initial, "future_cancel", sim::EventRegion::Active, {pending},
-          [&](OpBuilder &actor, Block &entry) {
+          disable, binding, *initial, "future_cancel", sim::EventRegion::Active,
+          {pending}, [&](OpBuilder &actor, Block &entry) {
             Value cleared = arith::ConstantIntOp::create(actor, at, 0, 1);
             sim::SimRefStoreOp::create(actor, at, cleared,
                                        entry.getArgument(payloadIndex));
@@ -4069,27 +4072,16 @@ LogicalResult ConcurrentAssertionLowering::scheduleMatchCalls(
                           Twine(node) + "." + Twine(occurrence))
                              .str();
   uint64_t codeUnitID = stableCodeUnitID(identity);
-  uint64_t parentID = function.getCodeUnitId().value_or(0);
-  uint64_t scopeID = 0;
-  std::string parentHierarchy = function.getSymName().str();
-  auto design = function->getParentOfType<sim::SimDesignOp>();
+  auto design = unit.designOp;
   if (!design)
     return function.emitError(
         "ordered assertion match calls require a simulation design");
-  for (sim::SimCodeUnitDeclOp declaration :
-       design.getBody().front().getOps<sim::SimCodeUnitDeclOp>()) {
-    if (declaration.getId() != parentID)
-      continue;
-    scopeID = declaration.getScopeId();
-    parentHierarchy = declaration.getHierarchicalName().str();
-    break;
-  }
+  auto [scopeID, parentHierarchy] = unit.getCodeUnit();
   std::string hierarchy =
       (Twine(parentHierarchy) + ".$concurrent_match_chain." + Twine(occurrence))
           .str();
 
-  OpBuilder outlineBuilder(function);
-  outlineBuilder.setInsertionPoint(function);
+  OpBuilder outlineBuilder = unit.getOutlineBuilder();
   sim::SimCodeUnitDeclOp::create(
       outlineBuilder, calls.front().location, codeUnitID, scopeID,
       sim::EntryKind::Fork, outlineBuilder.getStringAttr(hierarchy),

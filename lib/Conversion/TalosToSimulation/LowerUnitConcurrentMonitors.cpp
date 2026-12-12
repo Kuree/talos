@@ -249,23 +249,12 @@ LogicalResult ConcurrentAssertionLowering::lowerAutomaton() {
       argumentAttrs.push_back(builder.getDictionaryAttr(metadata));
     }
 
-    auto design = function->getParentOfType<sim::SimDesignOp>();
-    uint64_t scopeID = 0;
-    std::string parentHierarchy = function.getSymName().str();
-    uint64_t parentID = function.getCodeUnitId().value_or(0);
-    for (sim::SimCodeUnitDeclOp declaration :
-         design.getBody().front().getOps<sim::SimCodeUnitDeclOp>())
-      if (declaration.getId() == parentID) {
-        scopeID = declaration.getScopeId();
-        parentHierarchy = declaration.getHierarchicalName().str();
-        break;
-      }
+    auto [scopeID, parentHierarchy] = unit.getCodeUnit();
     std::string suffix = (".$property_abort." + Twine(nodeID)).str();
-    std::string hierarchy = parentHierarchy + suffix;
+    std::string hierarchy = (parentHierarchy + suffix).str();
     uint64_t actorID =
         stableCodeUnitID((function.getSymName() + suffix + ".identity").str());
-    OpBuilder outlineBuilder(function);
-    outlineBuilder.setInsertionPoint(function);
+    OpBuilder outlineBuilder = unit.getOutlineBuilder();
     sim::SimCodeUnitDeclOp::create(
         outlineBuilder, at, actorID, scopeID, sim::EntryKind::Fork,
         outlineBuilder.getStringAttr(hierarchy),

@@ -119,10 +119,11 @@ LogicalResult storeFrameValue(OpBuilder &builder, Location location,
   return success();
 }
 
-LogicalResult
-lowerSuspendTerminator(Operation *operation, Value instance, Value handle,
-                       const SimulationProcessFrameAnalysis &analysis,
-                       const RampBlocks &blocks) {
+LogicalResult lowerSuspendTerminator(Operation *operation, Value instance,
+                                     Value handle,
+                                     const PreparedSuspendableProcess &process,
+                                     const RampBlocks &blocks) {
+  const auto &analysis = *process.analysis;
   IRRewriter builder(operation->getContext());
   builder.setInsertionPoint(operation);
   Location location = operation->getLoc();
@@ -426,24 +427,14 @@ lowerSuspendTerminator(Operation *operation, Value instance, Value handle,
         lane, managedObjectPointer(builder, location, task.getReceiver())};
     StringRef activationName =
         getNativeRuntimeSymbol(NativeRuntimeEntry::MethodTaskActivate);
-    auto method =
-        SymbolTable::lookupNearestSymbolFrom<schedule::NativeMethodOp>(
-            task, task.getMethodAttr());
-    auto owner =
-        method ? SymbolTable::lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-                     method, method.getOwnerAttr())
-               : sim::SimClassDeclOp{};
-    if (!method || !owner)
-      return task.emitOpError("virtual task descriptor is missing");
-    if (owner.getIsInterface()) {
-      if (!method.getInterfaceOrdinalAttr())
-        return task.emitOpError("interface task has no dispatch ordinal");
+    auto target = process.interfaceTasks.find(operation);
+    if (target != process.interfaceTasks.end()) {
       activationName = getNativeRuntimeSymbol(
           NativeRuntimeEntry::InterfaceMethodTaskActivate);
       activationArguments.push_back(
-          llvmConstant(builder, location, i64, owner.getId()));
+          llvmConstant(builder, location, i64, target->second.ownerID));
       activationArguments.push_back(
-          llvmConstant(builder, location, i64, *method.getInterfaceOrdinal()));
+          llvmConstant(builder, location, i64, target->second.ordinal));
     } else {
       activationArguments.push_back(
           llvmConstant(builder, location, i64, task.getSlot()));
@@ -809,7 +800,38 @@ FailureOr<PreparedSuspendableProcess> prepareSuspendableProcess(
   }
 
   bool taskCaller = false;
-  function.walk([&](schedule::NativeTaskCallOp) { taskCaller = true; });
+  // Resolve class and method declarations while the module still owns the
+  // block. The parallel ramp workers only need the two interface operands.
+  DenseMap<Operation *, PreparedSuspendableProcess::InterfaceTask>
+      interfaceTasks;
+  auto calls = function.walk([&](Operation *op) {
+    if (isa<schedule::NativeTaskCallOp>(op))
+      taskCaller = true;
+    auto task = dyn_cast<schedule::NativeClassVirtualTaskCallOp>(op);
+    if (!task)
+      return WalkResult::advance();
+    auto method =
+        SymbolTable::lookupNearestSymbolFrom<schedule::NativeMethodOp>(
+            task, task.getMethodAttr());
+    auto owner =
+        method ? SymbolTable::lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+                     method, method.getOwnerAttr())
+               : sim::SimClassDeclOp{};
+    if (!method || !owner) {
+      task.emitOpError("virtual task descriptor is missing");
+      return WalkResult::interrupt();
+    }
+    if (owner.getIsInterface()) {
+      if (!method.getInterfaceOrdinalAttr()) {
+        task.emitOpError("interface task has no dispatch ordinal");
+        return WalkResult::interrupt();
+      }
+      interfaceTasks[task] = {owner.getId(), *method.getInterfaceOrdinal()};
+    }
+    return WalkResult::advance();
+  });
+  if (calls.wasInterrupted())
+    return failure();
   // A certified copy has no native state between activations. Its fallback
   // can use the same canonical continuation even when an eval body exists.
   // A generated region body with one suspension reconstructs its
@@ -886,7 +908,8 @@ FailureOr<PreparedSuspendableProcess> prepareSuspendableProcess(
                                     unmanagedNative,
                                     directActivation,
                                     std::move(tableProcess),
-                                    virtualOwner};
+                                    virtualOwner,
+                                    std::move(interfaceTasks)};
 }
 
 LogicalResult
@@ -1320,7 +1343,7 @@ lowerPreparedSuspendableProcess(PreparedSuspendableProcess &process) {
   });
   for (Operation *operation : terminators) {
     if (sim::isSuspensionOp(operation)) {
-      if (failed(lowerSuspendTerminator(operation, instance, handle, analysis,
+      if (failed(lowerSuspendTerminator(operation, instance, handle, process,
                                         blocks)))
         return failure();
     } else if (failed(lowerFinalReturn(cast<sim::SimReturnOp>(operation),

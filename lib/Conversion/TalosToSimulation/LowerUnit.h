@@ -44,12 +44,23 @@ public:
 
   ::mlir::LogicalResult lower(::mlir::ArrayRef<::mlir::Operation *> roots);
 
+  UnitOutlines outlines;
+
   friend class ConcurrentAssertionLowering;
   friend class RandomizeLowering;
   friend ::mlir::LogicalResult materializeCovergroupClockingSamplers(
       sim::SimDesignOp design, const UnitLoweringInputs &loweringInputs);
 
 private:
+  UnitLowering(sim::SimFuncOp function,
+               const UnitLoweringInputs &loweringInputs,
+               sim::SimDesignOp design, sim::SimCodeUnitDeclOp declaration);
+
+  UnitLoweringInputs::CodeUnit getCodeUnit();
+  ::mlir::OpBuilder getOutlineBuilder(bool after = false) {
+    return outlines.builder(function.getContext(), after);
+  }
+
   ::mlir::LogicalResult lowerRoots(::mlir::ArrayRef<::mlir::Operation *> roots);
   ::mlir::LogicalResult materializeProceduralAssertionFlushPoints();
 
@@ -62,6 +73,11 @@ private:
     auto *scope = ::mlir::SymbolTable::getNearestSymbolTable(from);
     if (scope && function->isAncestor(scope))
       return localSymbols.lookupNearestSymbolFrom<T>(from, symbol);
+    // A detached outline has no enclosing symbol table. Its design and
+    // module are the ones captured by the outer worker.
+    if (!scope || scope == designOp)
+      return ::mlir::dyn_cast_or_null<T>(
+          snapshot.symbols.lookup(symbol.getRootReference()));
     return loweringInputs.lookupNearestSymbolFrom<T>(from, symbol);
   }
 
@@ -1079,6 +1095,9 @@ private:
 
   sim::SimFuncOp function;
   const UnitLoweringInputs &loweringInputs;
+  sim::SimDesignOp designOp;
+  const UnitLoweringInputs::Design &snapshot;
+  sim::SimCodeUnitDeclOp outlinedDeclaration;
   ::mlir::SymbolTableCollection localSymbols;
   ::mlir::OpBuilder builder;
   ::mlir::Block *current;
@@ -1233,7 +1252,6 @@ private:
   ::llvm::StringMap<::mlir::Value> copyOutDestinations;
   ::llvm::StringMap<::mlir::Value> iteratorIndices;
   bool virtualInterfaceInventoryReady = false;
-  ::llvm::StringMap<uint64_t> scopeIDs;
   using VirtualMemberTargets =
       ::mlir::SmallVector<std::pair<uint64_t, uint64_t>>;
   ::llvm::StringMap<VirtualMemberTargets> virtualInterfaceInstanceMembers;

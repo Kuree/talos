@@ -950,7 +950,7 @@ UnitLowering::outlineForkBranch(
     SmallVectorImpl<MonitorObservation> *outlinedMonitorObservations,
     bool *outlinedMonitorObservationComplete,
     ArrayRef<StringRef> liveReferencePaths) {
-  auto design = function->getParentOfType<sim::SimDesignOp>();
+  auto design = designOp;
   if (!design)
     return function.emitError("fork outlining requires a simulation design"),
            failure();
@@ -1232,17 +1232,7 @@ UnitLowering::outlineForkBranch(
   std::string symbol = (function.getSymName() + ".fork." + Twine(forkNode) +
                         "." + Twine(ordinal) + "." + Twine(branchIndex))
                            .str();
-  uint64_t parentID = function.getCodeUnitId().value_or(0);
-  uint64_t scopeID = 0;
-  std::string parentHierarchy = function.getSymName().str();
-  for (sim::SimCodeUnitDeclOp declaration :
-       design.getBody().front().getOps<sim::SimCodeUnitDeclOp>()) {
-    if (declaration.getId() != parentID)
-      continue;
-    scopeID = declaration.getScopeId();
-    parentHierarchy = declaration.getHierarchicalName().str();
-    break;
-  }
+  auto [scopeID, parentHierarchy] = getCodeUnit();
   std::string hierarchy = (Twine(parentHierarchy) + ".$fork." +
                            Twine(forkNode) + "." + Twine(branchIndex))
                               .str();
@@ -1252,13 +1242,12 @@ UnitLowering::outlineForkBranch(
            failure();
   uint64_t codeUnitID = codeUnitIDAttr.getValue().getZExtValue();
 
-  OpBuilder outlineBuilder(function);
-  outlineBuilder.setInsertionPoint(function);
-  sim::SimCodeUnitDeclOp::create(outlineBuilder, location, codeUnitID, scopeID,
-                                 sim::EntryKind::Fork,
-                                 outlineBuilder.getStringAttr(hierarchy),
-                                 outlineBuilder.getStringAttr("fork branch"),
-                                 outlineBuilder.getUnitAttr());
+  OpBuilder outlineBuilder = getOutlineBuilder();
+  auto declaration = sim::SimCodeUnitDeclOp::create(
+      outlineBuilder, location, codeUnitID, scopeID, sim::EntryKind::Fork,
+      outlineBuilder.getStringAttr(hierarchy),
+      outlineBuilder.getStringAttr("fork branch"),
+      outlineBuilder.getUnitAttr());
 
   SmallVector<NamedAttribute> attributes{
       sim::named<sim::metadata::Bindings>(
@@ -1319,7 +1308,7 @@ UnitLowering::outlineForkBranch(
   OpBuilder bodyBuilder = OpBuilder::atBlockEnd(&outlined.getBody().front());
   IRMapping mapping;
   Operation *root = bodyBuilder.clone(*branch, mapping);
-  UnitLowering nested(outlined, loweringInputs);
+  UnitLowering nested(outlined, loweringInputs, designOp, declaration);
   nested.outlinedLexicalScope = getLexicalScope(branch);
   for (auto [expression, argument] : expressionCaptureArguments) {
     Operation *cloned = mapping.lookupOrNull(expression);
@@ -1345,6 +1334,7 @@ UnitLowering::outlineForkBranch(
     outlined.erase();
     return failure();
   }
+  nested.outlines.publish(outlined);
   if (outlinedMonitorObservations)
     llvm::append_range(*outlinedMonitorObservations,
                        nested.monitorObservations);

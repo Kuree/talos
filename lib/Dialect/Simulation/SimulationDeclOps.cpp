@@ -2822,8 +2822,9 @@ LogicalResult SimStorageDeclOp::verify() {
   return success();
 }
 
-LogicalResult SimNetAttachDelayEvaluatorOp::verify() {
-  auto evaluator = SymbolTable::lookupNearestSymbolFrom<SimFuncOp>(
+LogicalResult
+SimNetAttachDelayEvaluatorOp::verifySymbolUses(SymbolTableCollection &symbols) {
+  auto evaluator = symbols.lookupNearestSymbolFrom<SimFuncOp>(
       getOperation(), getEvaluatorAttr());
   if (!evaluator || evaluator.getEntryKind() != EntryKind::Observer ||
       evaluator.getCodeUnitId() != getCodeUnitId() ||
@@ -3021,16 +3022,11 @@ LogicalResult SimPortDeclOp::verify() {
       reflectionProperties(*this), reflectionDefinitionLoc(*this));
 }
 
-static SimCovergroupDeclOp lookupCovergroup(Operation *operation,
-                                            SymbolRefAttr symbol) {
-  return symbol ? SymbolTable::lookupNearestSymbolFrom<SimCovergroupDeclOp>(
-                      operation, symbol)
-                : SimCovergroupDeclOp{};
-}
-
-static LogicalResult verifyCovergroupHandle(Operation *operation,
+static LogicalResult verifyCovergroupHandle(SymbolTableCollection &symbols,
+                                            Operation *operation,
                                             CovergroupHandleType handle) {
-  if (!lookupCovergroup(operation, handle.getCovergroupName()))
+  if (!symbols.lookupNearestSymbolFrom<SimCovergroupDeclOp>(
+          operation, handle.getCovergroupName()))
     return operation->emitOpError(
         "handle type references an unknown covergroup declaration");
   return success();
@@ -3070,16 +3066,19 @@ SimCovergroupDeclOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
   return success();
 }
 
-LogicalResult SimCovergroupNullOp::verify() {
-  return verifyCovergroupHandle(*this, getResult().getType());
+LogicalResult
+SimCovergroupNullOp::verifySymbolUses(SymbolTableCollection &symbols) {
+  return verifyCovergroupHandle(symbols, *this, getResult().getType());
 }
 
 LogicalResult
 SimCovergroupCastOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
   SimCovergroupDeclOp source =
-      lookupCovergroup(*this, getInput().getType().getCovergroupName());
+      symbolTable.lookupNearestSymbolFrom<SimCovergroupDeclOp>(
+          *this, getInput().getType().getCovergroupName());
   SimCovergroupDeclOp target =
-      lookupCovergroup(*this, getResult().getType().getCovergroupName());
+      symbolTable.lookupNearestSymbolFrom<SimCovergroupDeclOp>(
+          *this, getResult().getType().getCovergroupName());
   if (!source || !target)
     return emitOpError("references an unknown covergroup declaration");
   if (!covergroupDerivesFrom(symbolTable, *this, source, target) &&
@@ -3276,21 +3275,27 @@ static LogicalResult verifyCoverageScopeTarget(Operation *operation,
          << "references unknown coverage scope ID " << id;
 }
 
-LogicalResult SimCoverageControlInstanceOp::verify() {
+LogicalResult
+SimCoverageControlInstanceOp::verifySymbolUses(SymbolTableCollection &) {
   return verifyCoverageScopeTarget(getOperation(), getCoverageScopeIdAttr());
 }
 
-LogicalResult SimCoverageQueryInstanceOp::verify() {
+LogicalResult
+SimCoverageQueryInstanceOp::verifySymbolUses(SymbolTableCollection &) {
   return verifyCoverageScopeTarget(getOperation(), getCoverageScopeIdAttr());
 }
 
-LogicalResult SimCovergroupSampleEnabledOp::verify() {
-  return verifyCovergroupHandle(*this, getHandle().getType());
+LogicalResult
+SimCovergroupSampleEnabledOp::verifySymbolUses(SymbolTableCollection &symbols) {
+  return verifyCovergroupHandle(symbols, *this, getHandle().getType());
+}
+
+LogicalResult
+SimCovergroupFormalReadOp::verifySymbolUses(SymbolTableCollection &symbols) {
+  return verifyCovergroupHandle(symbols, *this, getHandle().getType());
 }
 
 LogicalResult SimCovergroupFormalReadOp::verify() {
-  if (failed(verifyCovergroupHandle(*this, getHandle().getType())))
-    return failure();
   if (getFormalId() <= 0)
     return emitOpError(
         "FunctionalFormal ID must be a positive signed 64-bit value");
@@ -3312,10 +3317,12 @@ LogicalResult SimCovergroupFormalReadOp::verify() {
   return success();
 }
 
+LogicalResult
+SimCovergroupSampleOp::verifySymbolUses(SymbolTableCollection &symbols) {
+  return verifyCovergroupHandle(symbols, *this, getHandle().getType());
+}
+
 LogicalResult SimCovergroupSampleOp::verify() {
-  if (!lookupCovergroup(*this, getHandle().getType().getCovergroupName()))
-    return emitOpError(
-        "handle type references an unknown covergroup declaration");
   ArrayRef<int64_t> ids = getExpressionIds();
   if (ids.size() != getValues().size())
     return emitOpError() << "requires one FunctionalExpression ID for each "
@@ -3358,21 +3365,27 @@ LogicalResult SimCovergroupSampleOp::verify() {
   return success();
 }
 
-LogicalResult SimCovergroupStartOp::verify() {
-  return verifyCovergroupHandle(*this, getHandle().getType());
+LogicalResult
+SimCovergroupStartOp::verifySymbolUses(SymbolTableCollection &symbols) {
+  return verifyCovergroupHandle(symbols, *this, getHandle().getType());
 }
 
-LogicalResult SimCovergroupStopOp::verify() {
-  return verifyCovergroupHandle(*this, getHandle().getType());
+LogicalResult
+SimCovergroupStopOp::verifySymbolUses(SymbolTableCollection &symbols) {
+  return verifyCovergroupHandle(symbols, *this, getHandle().getType());
 }
 
-LogicalResult SimCovergroupSetNameOp::verify() {
-  return verifyCovergroupHandle(*this, getHandle().getType());
+LogicalResult
+SimCovergroupSetNameOp::verifySymbolUses(SymbolTableCollection &symbols) {
+  return verifyCovergroupHandle(symbols, *this, getHandle().getType());
+}
+
+LogicalResult SimCovergroupSetIntegerOptionOp::verifySymbolUses(
+    SymbolTableCollection &symbols) {
+  return verifyCovergroupHandle(symbols, *this, getHandle().getType());
 }
 
 LogicalResult SimCovergroupSetIntegerOptionOp::verify() {
-  if (failed(verifyCovergroupHandle(*this, getHandle().getType())))
-    return failure();
   if (getOption() != CovergroupInstanceOptionKind::Weight &&
       getOption() != CovergroupInstanceOptionKind::Goal &&
       getOption() != CovergroupInstanceOptionKind::AtLeast &&
@@ -3381,9 +3394,12 @@ LogicalResult SimCovergroupSetIntegerOptionOp::verify() {
   return success();
 }
 
+LogicalResult SimCovergroupGetIntegerOptionOp::verifySymbolUses(
+    SymbolTableCollection &symbols) {
+  return verifyCovergroupHandle(symbols, *this, getHandle().getType());
+}
+
 LogicalResult SimCovergroupGetIntegerOptionOp::verify() {
-  if (failed(verifyCovergroupHandle(*this, getHandle().getType())))
-    return failure();
   if (getOption() == CovergroupInstanceOptionKind::Comment ||
       getOption() == CovergroupInstanceOptionKind::Name ||
       getOption() == CovergroupInstanceOptionKind::MergeInstances ||
@@ -3395,18 +3411,24 @@ LogicalResult SimCovergroupGetIntegerOptionOp::verify() {
   return success();
 }
 
+LogicalResult SimCovergroupGetStringOptionOp::verifySymbolUses(
+    SymbolTableCollection &symbols) {
+  return verifyCovergroupHandle(symbols, *this, getHandle().getType());
+}
+
 LogicalResult SimCovergroupGetStringOptionOp::verify() {
-  if (failed(verifyCovergroupHandle(*this, getHandle().getType())))
-    return failure();
   if (getOption() != CovergroupInstanceOptionKind::Comment &&
       (getOption() != CovergroupInstanceOptionKind::Name || getItem()))
     return emitOpError("requires a comment or group-name option kind");
   return success();
 }
 
+LogicalResult SimCovergroupSetStringOptionOp::verifySymbolUses(
+    SymbolTableCollection &symbols) {
+  return verifyCovergroupHandle(symbols, *this, getHandle().getType());
+}
+
 LogicalResult SimCovergroupSetStringOptionOp::verify() {
-  if (failed(verifyCovergroupHandle(*this, getHandle().getType())))
-    return failure();
   if (getOption() != CovergroupInstanceOptionKind::Comment)
     return emitOpError("requires the comment option kind");
   return success();
@@ -3445,9 +3467,12 @@ static LogicalResult verifyOptionReference(Operation *op, Type result,
   return success();
 }
 
+LogicalResult SimCovergroupOptionReferenceOp::verifySymbolUses(
+    SymbolTableCollection &symbols) {
+  return verifyCovergroupHandle(symbols, *this, getHandle().getType());
+}
+
 LogicalResult SimCovergroupOptionReferenceOp::verify() {
-  if (failed(verifyCovergroupHandle(*this, getHandle().getType())))
-    return failure();
   using Kind = CovergroupInstanceOptionKind;
   if (getOption() != Kind::Weight && getOption() != Kind::Goal &&
       getOption() != Kind::AtLeast && getOption() != Kind::Comment &&
@@ -3483,8 +3508,9 @@ LogicalResult SimCovergroupTypeOptionReferenceOp::verify() {
                                getCharacter());
 }
 
-LogicalResult SimCovergroupInstanceQueryOp::verify() {
-  return verifyCovergroupHandle(*this, getHandle().getType());
+LogicalResult
+SimCovergroupInstanceQueryOp::verifySymbolUses(SymbolTableCollection &symbols) {
+  return verifyCovergroupHandle(symbols, *this, getHandle().getType());
 }
 
 LogicalResult

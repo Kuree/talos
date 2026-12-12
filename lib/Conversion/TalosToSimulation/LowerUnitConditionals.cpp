@@ -54,8 +54,7 @@ StringAttr UnitLowering::getUnitDisplayScope() {
   if (!scope)
     return scope;
   llvm::SmallString<128> storage;
-  StringRef display = sim::getDisplayPath(
-      function->getParentOfType<sim::SimDesignOp>(), scope.getValue(), storage);
+  StringRef display = snapshot.displayPaths.resolve(scope.getValue(), storage);
   unitDisplayScope = display == scope.getValue()
                          ? scope
                          : StringAttr::get(scope.getContext(), display);
@@ -1160,22 +1159,12 @@ void UnitLowering::emitQualifierWarning(
     Value capturedEpoch = armDeferredAssertionEpoch(builder, location, context,
                                                     *deferredAssertionEpoch);
 
-    auto design = function->getParentOfType<sim::SimDesignOp>();
-    uint64_t parentID = function.getCodeUnitId().value_or(0);
-    uint64_t scopeID = 0;
-    std::string parentHierarchy = function.getSymName().str();
-    for (sim::SimCodeUnitDeclOp declaration :
-         design.getBody().front().getOps<sim::SimCodeUnitDeclOp>())
-      if (declaration.getId() == parentID) {
-        scopeID = declaration.getScopeId();
-        parentHierarchy = declaration.getHierarchicalName().str();
-        break;
-      }
+    auto [scopeID, parentHierarchy] = getCodeUnit();
     std::string hierarchy = (Twine(parentHierarchy) + ".$violation." +
                              Twine(node) + "." + Twine(ordinal))
                                 .str();
     uint64_t codeUnitID = stableCodeUnitID(identity + ".report");
-    OpBuilder outlineBuilder(function);
+    OpBuilder outlineBuilder = getOutlineBuilder();
     sim::SimCodeUnitDeclOp::create(
         outlineBuilder, location, codeUnitID, scopeID, sim::EntryKind::Fork,
         outlineBuilder.getStringAttr(hierarchy),

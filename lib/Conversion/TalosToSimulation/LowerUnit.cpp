@@ -28,6 +28,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/Matchers.h"
+#include "mlir/Pass/PassManager.h"
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
@@ -221,8 +222,28 @@ describeContainerElement(Type type, Location location) {
 
 UnitLowering::UnitLowering(sim::SimFuncOp function,
                            const UnitLoweringInputs &loweringInputs)
-    : function(function), loweringInputs(loweringInputs),
-      builder(function.getContext()), current(&function.getBody().front()) {
+    : UnitLowering(function, loweringInputs,
+                   function->getParentOfType<sim::SimDesignOp>(), {}) {}
+
+UnitLoweringInputs::CodeUnit UnitLowering::getCodeUnit() {
+  if (outlinedDeclaration)
+    return {outlinedDeclaration.getScopeId(),
+            outlinedDeclaration.getHierarchicalName()};
+  auto found = snapshot.codeUnits.find(function.getCodeUnitId().value_or(0));
+  if (found != snapshot.codeUnits.end())
+    return found->second;
+  // Standalone IR may omit a code unit declaration.
+  return {0, function.getSymName()};
+}
+
+UnitLowering::UnitLowering(sim::SimFuncOp function,
+                           const UnitLoweringInputs &loweringInputs,
+                           sim::SimDesignOp design,
+                           sim::SimCodeUnitDeclOp declaration)
+    : function(function), loweringInputs(loweringInputs), designOp(design),
+      snapshot(loweringInputs.getDesign(design)),
+      outlinedDeclaration(declaration), builder(function.getContext()),
+      current(&function.getBody().front()) {
   builder.setInsertionPointToStart(current);
   if (auto argument = sim::get<sim::metadata::ThisArgument>(function)) {
     uint64_t index = argument.getValue().getZExtValue();
@@ -511,9 +532,8 @@ bool UnitLowering::enterVPIStatementFrame(Operation *statement) {
         sim::get<sim::metadata::VpiStatementId>(block) == id)
       return false;
   }
-  auto metadata = loweringInputs.getVPIStatement(
-      function->getParentOfType<sim::SimDesignOp>(),
-      id.getValue().getZExtValue());
+  auto metadata =
+      loweringInputs.getVPIStatement(designOp, id.getValue().getZExtValue());
   if (!metadata || !metadata->isScope)
     return false;
   Value activation = sim::SimVPIFrameEnterOp::create(
@@ -556,15 +576,9 @@ void UnitLowering::ensureVirtualInterfaceInventory() {
     return;
   virtualInterfaceInventoryReady = true;
 
-  sim::SimDesignOp design = function->getParentOfType<sim::SimDesignOp>();
   DenseMap<uint64_t, StringAttr> interfaceScopes;
-  // Unit-lowering passes may run concurrently for sibling functions. The
-  // design declarations are immutable here, but recursively walking the whole
-  // design would also traverse bodies while sibling passes rewrite them.
-  for (Operation &operation : design.getBody().front())
+  for (auto *operation : snapshot.interfaceMembers)
     if (auto scope = dyn_cast<sim::SimScopeDeclOp>(operation)) {
-      if (std::optional<StringRef> hierarchy = scope.getHierarchicalName())
-        scopeIDs[*hierarchy] = scope.getId();
       if (StringAttr identity = scope.getInterfaceTypeAttr()) {
         interfaceScopes[scope.getId()] = identity;
         virtualInterfaceInstanceTypes.insert(identity.getValue());
@@ -574,7 +588,7 @@ void UnitLowering::ensureVirtualInterfaceInventory() {
   auto memberKey = [](StringRef identity, StringRef member) {
     return (Twine(identity) + "\n" + member).str();
   };
-  for (Operation &operation : design.getBody().front()) {
+  for (auto *operation : snapshot.interfaceMembers) {
     if (auto scope = dyn_cast<sim::SimScopeDeclOp>(operation)) {
       StringAttr identity = scope.getInterfaceTypeAttr();
       std::optional<uint64_t> parent = scope.getParent();
@@ -647,7 +661,7 @@ void UnitLowering::ensureVirtualInterfaceInventory() {
 // delay the scheduler can use.
 FailureOr<uint64_t>
 UnitLowering::designTimePrecisionFemtoseconds(Location location) {
-  auto design = function->getParentOfType<sim::SimDesignOp>();
+  auto design = designOp;
   IntegerAttr precisionFs = design ? design.getTimePrecisionFsAttr() : nullptr;
   if (!precisionFs || !precisionFs.getValue().isStrictlyPositive())
     return emitError(location) << "design has no frozen time precision",
@@ -1290,7 +1304,7 @@ FailureOr<Value> UnitLowering::rematerializeManagedWatch(Value dependency) {
 
 void UnitLowering::recordObjectPropertyReads(Value object, Location location) {
   auto handle = dyn_cast<sim::ClassHandleType>(object.getType());
-  auto design = function->getParentOfType<sim::SimDesignOp>();
+  auto design = designOp;
   if (!observedDependencies || !handle || !design)
     return;
   llvm::SmallPtrSet<Attribute, 8> owners;
@@ -1302,8 +1316,7 @@ void UnitLowering::recordObjectPropertyReads(Value object, Location location) {
                                function, declaration.getBaseAttr())
                          : sim::SimClassDeclOp{})
     ;
-  for (auto field :
-       design.getBody().front().getOps<sim::SimClassFieldDeclOp>()) {
+  for (auto field : snapshot.fields) {
     // Compiler-owned fields carry no source-visible value.
     std::optional<StringRef> name = field.getDebugName();
     if (field.getIsStatic() || (name && name->starts_with("__talos_")) ||
@@ -3145,14 +3158,13 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
     FailureOr<Type> type = getNormalizedSemanticType(op);
     if (failed(type))
       return failure();
-    ensureVirtualInterfaceInventory();
     Location location = getSemanticLocation(op);
     auto lowerInterfaceReference = [&](auto &&self, StringRef path,
                                        Type referenceType) -> FailureOr<Value> {
       if (auto virtualType =
               dyn_cast<sim::VirtualInterfaceType>(referenceType)) {
-        auto scope = scopeIDs.find(path);
-        if (scope == scopeIDs.end() || scope->second == 0) {
+        auto scope = snapshot.scopes.find(builder.getStringAttr(path));
+        if (scope == snapshot.scopes.end() || scope->second.id == 0) {
           emitError(location)
               << "interface reference has no executable elaborated scope: "
               << path;
@@ -3160,7 +3172,7 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
         }
         return sim::SimVirtualInterfaceBindOp::create(
                    builder, location, virtualType,
-                   builder.getI64IntegerAttr(scope->second))
+                   builder.getI64IntegerAttr(scope->second.id))
             .getResult();
       }
 
@@ -4897,7 +4909,7 @@ LogicalResult UnitLowering::lowerStatement(Operation *op) {
     sim::SimRefStoreOp::create(builder, location, *converted, destination);
     if (auto owner = sim::get<sim::metadata::InitializeTypeOptionOwner>(op)) {
       auto kind = sim::get<sim::metadata::InitializeTypeOptionKind>(op);
-      auto module = function->getParentOfType<ModuleOp>();
+      auto module = designOp->getParentOfType<ModuleOp>();
       // Semantic declarations are siblings of the isolated simulation design.
       // Resolve its qualified reference through the shared module tables.
       auto group =
@@ -5222,28 +5234,15 @@ LogicalResult UnitLowering::lowerStatement(Operation *op) {
            Twine(nodeID.getValue().getZExtValue()))
               .str();
       uint64_t evaluatorCodeUnitID = stableCodeUnitID(identity);
-      uint64_t scopeID = 0;
-      auto design = function->getParentOfType<sim::SimDesignOp>();
-      if (!design)
-        return emitError(location) << "dynamic override has no design",
-               failure();
-      if (auto parentID = function.getCodeUnitId())
-        for (sim::SimCodeUnitDeclOp declaration :
-             design.getBody().front().getOps<sim::SimCodeUnitDeclOp>())
-          if (declaration.getId() == *parentID) {
-            scopeID = declaration.getScopeId();
-            break;
-          }
+      uint64_t scopeID = getCodeUnit().scopeID;
       MLIRContext *context = function.getContext();
-      OpBuilder declarationBuilder(function);
-      declarationBuilder.setInsertionPoint(function);
+      OpBuilder declarationBuilder = getOutlineBuilder();
       sim::SimCodeUnitDeclOp::create(
           declarationBuilder, location, evaluatorCodeUnitID, scopeID,
           sim::EntryKind::Fork, declarationBuilder.getStringAttr(identity),
           declarationBuilder.getStringAttr("dynamic override evaluator"),
           declarationBuilder.getUnitAttr());
-      OpBuilder outlineBuilder(function);
-      outlineBuilder.setInsertionPointAfter(function);
+      OpBuilder outlineBuilder = getOutlineBuilder(/*after=*/true);
       SmallVector<Type> inputs{sim::ContextType::get(context)};
       SmallVector<DictionaryAttr> argumentAttrs{
           captureMetadata(outlineBuilder, sim::CaptureKind::Context)};
@@ -7424,16 +7423,31 @@ namespace {
 class TalosSimLowerUnitPass
     : public impl::TalosSimLowerUnitPassBase<TalosSimLowerUnitPass> {
 public:
+  TalosSimLowerUnitPass() = default;
+  explicit TalosSimLowerUnitPass(OpPassManager cleanup)
+      : cleanup(std::move(cleanup)) {}
+
+  void getDependentDialects(DialectRegistry &registry) const override {
+    TalosSimLowerUnitPassBase::getDependentDialects(registry);
+    if (cleanup)
+      cleanup->getDependentDialects(registry);
+  }
+
   void runOnOperation() override {
     sim::SimFuncOp function = getOperation();
-    if (sim::has<sim::metadata::Lowered>(function))
+    // Only the original units run the fused pipeline. An outlined unit is
+    // already lowered by its creator and joins the design after cleanup.
+    if (sim::has<sim::metadata::Lowered>(function) ||
+        function.getEntryKind() == sim::EntryKind::RootInitializer ||
+        function.getBody().empty()) {
+      if (cleanup && failed(runPipeline(*cleanup, function)))
+        return signalPassFailure();
       return;
-    if (function.getEntryKind() == sim::EntryKind::RootInitializer)
-      return;
-    // Imported DPI declarations deliberately have no executable body. Their
-    // call sites lower to simulation.dpi.call in the caller instead.
-    if (function.getBody().empty())
-      return;
+    }
+    if (!isa_and_nonnull<sim::SimDesignOp>(function->getParentOp())) {
+      function.emitError("unit lowering requires an enclosing design");
+      return signalPassFailure();
+    }
     auto inputs = getCachedParentAnalysis<simlowering::UnitLoweringInputs>(
         function->getParentOfType<ModuleOp>());
     if (!inputs) {
@@ -7441,14 +7455,22 @@ public:
           "unit lowering requires talos-sim-prepare-unit-lowering");
       return signalPassFailure();
     }
-    simlowering::ScopedSemanticTypeIndex semanticTypeScope(
-        inputs->get().semanticTypes);
-    if (failed(sim::verifyUnitBindings(function,
-                                       inputs->get().getSymbolTables()))) {
-      signalPassFailure();
-      return;
-    }
+    simlowering::UnitOutlines outlines;
+    if (failed(lower(function, inputs->get(), outlines)) ||
+        (cleanup && failed(runPipeline(*cleanup, function))))
+      return signalPassFailure();
+    if (outlines.before || outlines.after)
+      inputs->get().saveOutlines(function, std::move(outlines));
+  }
 
+private:
+  std::optional<OpPassManager> cleanup;
+
+  LogicalResult lower(sim::SimFuncOp function,
+                      const simlowering::UnitLoweringInputs &inputs,
+                      simlowering::UnitOutlines &outlines) {
+    simlowering::ScopedSemanticTypeIndex semanticTypeScope(
+        inputs.semanticTypes);
     Block &entry = function.getBody().front();
     SmallVector<Operation *> sourceRoots;
     for (Operation &op : entry)
@@ -7464,18 +7486,24 @@ public:
       if (sim::has<sim::metadata::Placeholder>(&op))
         op.erase();
 
-    simlowering::UnitLowering lowering(function, inputs->get());
+    simlowering::UnitLowering lowering(function, inputs);
     LogicalResult result = lowering.lower(sourceRoots);
     // Prepared defaults use SSA values within each ordered fragment. Drop
     // their stores before their value/ref producers after cloning the roots.
     for (Operation *source : llvm::reverse(sourceRoots))
       source->erase();
     if (failed(result))
-      signalPassFailure();
-    else
-      sim::mark<sim::metadata::Lowered>(function);
+      return failure();
+    outlines = std::move(lowering.outlines);
+    sim::mark<sim::metadata::Lowered>(function);
+    return success();
   }
 };
 
 } // namespace
+
+std::unique_ptr<Pass> simlowering::createLowerUnitPass(OpPassManager cleanup) {
+  return std::make_unique<TalosSimLowerUnitPass>(std::move(cleanup));
+}
+
 } // namespace talos

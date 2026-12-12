@@ -354,28 +354,19 @@ FailureOr<Value> RandomizeLowering::materializeTemplateReference(
   }
   case sim::RandomValueReferenceKind::Storage: {
     uint64_t storageID = reference.getStorage().getValue().getZExtValue();
-    sim::SimStorageDeclOp storage;
-    sim::SimDesignOp design = function->getParentOfType<sim::SimDesignOp>();
-    if (design)
-      for (Operation &candidate : design.getBody().front())
-        if (auto declaration = dyn_cast<sim::SimStorageDeclOp>(candidate);
-            declaration && declaration.getId() == storageID) {
-          storage = declaration;
-          break;
-        }
-    if (!storage) {
+    Type storageType = unit.snapshot.storageTypes.lookup(storageID);
+    if (!storageType) {
       emitError(valueOp.getLoc())
           << "random constraint template storage does not resolve";
       return failure();
     }
-    Type referenceType =
-        sim::RefType::get(function.getContext(), storage.getType());
+    Type referenceType = sim::RefType::get(function.getContext(), storageType);
     Value storageReference = sim::SimContextStorageOp::create(
         builder, valueOp.getLoc(), referenceType,
         function.getBody().front().getArgument(0),
         builder.getI64IntegerAttr(storageID));
-    Value loaded = sim::SimRefLoadOp::create(
-        builder, valueOp.getLoc(), storage.getType(), storageReference);
+    Value loaded = sim::SimRefLoadOp::create(builder, valueOp.getLoc(),
+                                             storageType, storageReference);
     return sliceTemplateValue(loaded, reference.getLow(), reference.getWidth(),
                               valueOp.getLoc());
   }

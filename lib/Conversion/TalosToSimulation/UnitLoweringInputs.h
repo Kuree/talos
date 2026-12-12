@@ -8,6 +8,7 @@
 #include "SemanticTypeIndex.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
+#include "mlir/IR/Builders.h"
 #include "mlir/IR/SymbolTable.h"
 
 #include "llvm/ADT/ArrayRef.h"
@@ -20,7 +21,15 @@
 #include <memory>
 #include <optional>
 
+namespace mlir {
+class OpPassManager;
+class Pass;
+} // namespace mlir
+
 namespace talos::simlowering {
+
+/// Run the normal per-function cleanup before staging a completed body.
+std::unique_ptr<mlir::Pass> createLowerUnitPass(mlir::OpPassManager cleanup);
 
 /// Whether the driver executed UPF against this module. executeUPF leaves its
 /// declarations at module scope until ElaborateUPF consumes them. Lowering
@@ -30,6 +39,16 @@ inline bool hasPowerIntent(mlir::Operation *module) {
     return op.getName().getDialectNamespace() == "upf";
   });
 }
+
+/// Detached operations for a single function. Appending before and prepending
+/// after reproduce successive insertions at the same anchor. No allocation is
+/// needed for units that do not outline.
+struct UnitOutlines {
+  std::unique_ptr<mlir::Block> before, after;
+
+  mlir::OpBuilder builder(mlir::MLIRContext *context, bool insertAfter = false);
+  void publish(sim::SimFuncOp anchor);
+};
 
 /// Shared metadata captured before parallel function lowering. Workers use
 /// these snapshots instead of reading sibling symbol names, signatures, and
@@ -41,7 +60,56 @@ public:
   struct Callable {
     mlir::FunctionType type;
     bool voidFunction;
+    mlir::IntegerAttr dpiScope;
+    unsigned ordinal;
   };
+
+  struct CodeUnit {
+    uint64_t scopeID;
+    llvm::StringRef hierarchy;
+  };
+
+  struct Scope {
+    uint64_t id;
+    bool root;
+    mlir::IntegerAttr unit, precision;
+  };
+
+  struct Design {
+    explicit Design(sim::SimDesignOp design);
+
+    sim::DisplayPathResolver displayPaths;
+    llvm::DenseMap<uint64_t, CodeUnit> codeUnits;
+    llvm::DenseMap<mlir::StringAttr, Scope> scopes;
+    llvm::DenseMap<uint64_t, mlir::Type> storageTypes;
+    // A detached copy keeps typed declaration accessors (including constraint
+    // template regions) usable without reading any sibling operation.
+    mlir::Block declarations;
+    llvm::SmallVector<mlir::Operation *> interfaceMembers;
+    llvm::DenseMap<mlir::StringAttr, mlir::Operation *> symbols;
+    llvm::SmallVector<sim::SimClassFieldDeclOp> fields;
+    llvm::DenseMap<mlir::StringAttr, Callable> callables;
+    const Callable *getCallable(mlir::FlatSymbolRefAttr symbol) const;
+
+    // Fixed before dispatch. Only the worker at this ordinal writes its
+    // slot. The design pass consumes the slots in original function order.
+    llvm::SmallVector<sim::SimFuncOp> functions;
+    struct Result {
+      mlir::Region body;
+      mlir::StringAttr visibility;
+      UnitOutlines outlines;
+    };
+    llvm::SmallVector<std::unique_ptr<Result>> outputs;
+#ifndef NDEBUG
+    llvm::SmallVector<mlir::Operation *> originalOrder;
+#endif
+  };
+
+  const Design &getDesign(sim::SimDesignOp design) const {
+    return *designs.find(design)->second;
+  }
+  void mergeOutlines(sim::SimDesignOp design);
+  void saveOutlines(sim::SimFuncOp function, UnitOutlines outlines);
 
   struct VPIStatement {
     uint64_t lexicalCodeUnitID;
@@ -62,7 +130,6 @@ public:
 
   explicit UnitLoweringInputs(mlir::Operation *module);
 
-  const Callable *getCallable(sim::SimFuncOp function) const;
   /// Semantic handle paths describe elaborated types and may omit instance
   /// wrappers in the symbol tree. Resolve the complete type identity directly.
   mlir::Operation *getCovergroup(mlir::Type handle) const;
@@ -86,12 +153,11 @@ public:
     return lockedSymbols.lookupNearestSymbolFrom<T>(from, symbol);
   }
 
-  /// The same frozen tables, for helpers that take a collection. Function
-  /// workers may share them: every design table was built before they ran.
-  /// Symbols a worker creates while lowering are not in them.
+  /// Used by the binding verifier before running the function pipeline.
   mlir::SymbolTableCollection &getSymbolTables() const { return lockedSymbols; }
 
 private:
+  llvm::DenseMap<mlir::Operation *, std::unique_ptr<Design>> designs;
   // Call signatures and coverage indexes are frozen once before workers run.
   // Other symbol tables belong to immutable semantic declarations; MLIR's
   // locked collection synchronizes their lazy construction, without rescanning
@@ -101,7 +167,6 @@ private:
   llvm::DenseMap<mlir::Type, AggregateMembers> aggregateMembers;
   mutable mlir::SymbolTableCollection symbols;
   mutable mlir::LockedSymbolTableCollection lockedSymbols;
-  llvm::DenseMap<mlir::Operation *, Callable> callables;
   llvm::DenseMap<mlir::Operation *, llvm::DenseMap<uint64_t, VPIStatement>>
       vpiStatements;
   llvm::DenseMap<mlir::Type, mlir::Operation *> covergroups;

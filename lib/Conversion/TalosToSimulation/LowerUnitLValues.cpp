@@ -3399,20 +3399,9 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
   uint64_t clockingOutputID = stableCodeUnitID(
       (Twine("clocking-output-resolution|") + clockingOutputPath.getValue())
           .str());
-  uint64_t scopeID = 0;
-  if (auto parentID = function.getCodeUnitId())
-    for (sim::SimCodeUnitDeclOp declaration :
-         function->getParentOfType<sim::SimDesignOp>()
-             .getBody()
-             .front()
-             .getOps<sim::SimCodeUnitDeclOp>())
-      if (declaration.getId() == *parentID) {
-        scopeID = declaration.getScopeId();
-        break;
-      }
+  uint64_t scopeID = getCodeUnit().scopeID;
 
-  OpBuilder outlineBuilder(function);
-  outlineBuilder.setInsertionPoint(function);
+  OpBuilder outlineBuilder = getOutlineBuilder();
   sim::SimCodeUnitDeclOp::create(
       outlineBuilder, location, codeUnitID, scopeID, sim::EntryKind::Fork,
       outlineBuilder.getStringAttr(identity),
@@ -5144,7 +5133,7 @@ LogicalResult UnitLowering::emitDeferredEventAction(
     Operation *owner, Operation *control, ArrayRef<DeferredPayload> payload,
     Location location,
     function_ref<LogicalResult(UnitLowering &, ValueRange)> action) {
-  auto design = function->getParentOfType<sim::SimDesignOp>();
+  auto design = designOp;
   if (!design)
     return function.emitError(
         "deferred event action requires a simulation design");
@@ -5313,19 +5302,11 @@ LogicalResult UnitLowering::emitDeferredEventAction(
     return emitError(location)
            << "deferred event action has no prepared code-unit identity";
   uint64_t codeUnitID = codeUnitIDAttr.getValue().getZExtValue();
-  uint64_t parentID = function.getCodeUnitId().value_or(0);
-  uint64_t scopeID = 0;
-  for (sim::SimCodeUnitDeclOp declaration :
-       design.getBody().front().getOps<sim::SimCodeUnitDeclOp>())
-    if (declaration.getId() == parentID) {
-      scopeID = declaration.getScopeId();
-      break;
-    }
+  uint64_t scopeID = getCodeUnit().scopeID;
 
   std::string symbol =
       (function.getSymName() + ".$nba_event." + Twine(codeUnitID)).str();
-  OpBuilder outlineBuilder(function);
-  outlineBuilder.setInsertionPoint(function);
+  OpBuilder outlineBuilder = getOutlineBuilder();
   auto declaration = sim::SimCodeUnitDeclOp::create(
       outlineBuilder, location, codeUnitID, scopeID, sim::EntryKind::Fork,
       hierarchyAttr, outlineBuilder.getStringAttr("deferred NBA event"),
@@ -5361,7 +5342,7 @@ LogicalResult UnitLowering::emitDeferredEventAction(
   OpBuilder bodyBuilder = OpBuilder::atBlockEnd(&entry);
   IRMapping mapping;
   Operation *clonedControl = bodyBuilder.clone(*control, mapping);
-  UnitLowering nested(deferred, loweringInputs);
+  UnitLowering nested(deferred, loweringInputs, designOp, declaration);
   if (repeatArgument) {
     Operation *clonedCount = mapping.lookupOrNull(controlChildren[0]);
     if (!clonedCount) {
@@ -5393,6 +5374,7 @@ LogicalResult UnitLowering::emitDeferredEventAction(
       !nested.current->back().hasTrait<OpTrait::IsTerminator>())
     sim::SimReturnOp::create(nested.builder, location, ValueRange{});
   clonedControl->erase();
+  nested.outlines.publish(deferred);
   sim::mark<sim::metadata::Lowered>(deferred);
 
   auto spawn = [&]() {

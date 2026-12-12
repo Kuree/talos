@@ -4,6 +4,7 @@
 #include "UnitLoweringInputs.h"
 #include "Detail.h"
 #include "talos/Conversion/TalosToSimulation.h"
+#include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Talos/TalosOps.h"
 #include "llvm/Support/MathExtras.h"
 
@@ -14,9 +15,118 @@ using namespace mlir;
 namespace talos {
 
 #define GEN_PASS_DEF_TALOSSIMPREPAREUNITLOWERINGPASS
+#define GEN_PASS_DEF_TALOSSIMMERGEUNITOUTLINESPASS
 #include "talos/Conversion/Passes.h.inc"
 
 namespace simlowering {
+
+OpBuilder UnitOutlines::builder(MLIRContext *context, bool insertAfter) {
+  auto &block = insertAfter ? after : before;
+  if (!block)
+    block = std::make_unique<Block>();
+  OpBuilder builder(context);
+  builder.setInsertionPoint(block.get(),
+                            insertAfter ? block->begin() : block->end());
+  return builder;
+}
+
+void UnitOutlines::publish(sim::SimFuncOp anchor) {
+  auto &ops = anchor->getBlock()->getOperations();
+  if (before)
+    ops.splice(anchor->getIterator(), before->getOperations());
+  if (after)
+    ops.splice(std::next(anchor->getIterator()), after->getOperations());
+}
+
+UnitLoweringInputs::Design::Design(sim::SimDesignOp design)
+    : displayPaths(design) {
+  auto addInterfaceMember = [this](Operation &op) {
+    Operation *copy = op.clone();
+    declarations.push_back(copy);
+    interfaceMembers.push_back(copy);
+  };
+  for (Operation &op : design.getBody().front()) {
+#ifndef NDEBUG
+    originalOrder.push_back(&op);
+#endif
+    if (auto unit = dyn_cast<sim::SimCodeUnitDeclOp>(op))
+      codeUnits.try_emplace(unit.getId(), CodeUnit{unit.getScopeId(),
+                                                   unit.getHierarchicalName()});
+    else if (auto scope = dyn_cast<sim::SimScopeDeclOp>(op)) {
+      if (scope.getInterfaceTypeAttr())
+        addInterfaceMember(op);
+      if (auto name = scope.getHierarchicalNameAttr())
+        scopes.try_emplace(name, Scope{scope.getId(), !scope.getParent(),
+                                       scope->getAttrOfType<IntegerAttr>(
+                                           "dpi_unit_femtoseconds"),
+                                       scope->getAttrOfType<IntegerAttr>(
+                                           "dpi_precision_femtoseconds")});
+    } else if (auto storage = dyn_cast<sim::SimStorageDeclOp>(op)) {
+      storageTypes.try_emplace(storage.getId(), storage.getType());
+      if (sim::has<sim::metadata::VirtualInterfaceMember>(storage))
+        addInterfaceMember(op);
+    } else if (isa<sim::SimNetDeclOp, sim::SimDriverDeclOp>(op)) {
+      if (sim::has<sim::metadata::VirtualInterfaceMember>(&op))
+        addInterfaceMember(op);
+    } else if (auto function = dyn_cast<sim::SimFuncOp>(op)) {
+      callables.try_emplace(
+          function.getSymNameAttr(),
+          Callable{function.getFunctionType(),
+                   sim::has<sim::metadata::VoidFunction>(function),
+                   dpi::get<dpi::ScopeId>(function),
+                   static_cast<unsigned>(functions.size())});
+      functions.push_back(function);
+    } else if (isa<sim::SimClassDeclOp, sim::SimClassFieldDeclOp,
+                   sim::SimClassMethodDeclOp, sim::SimCovergroupDeclOp,
+                   sim::SimRandomConstraintTemplateOp, sim::SimVPICallDeclOp,
+                   sim::SimVPILocalDeclOp>(op)) {
+      Operation *copy = op.clone();
+      declarations.push_back(copy);
+      symbols.try_emplace(SymbolTable::getSymbolName(copy), copy);
+      if (auto field = dyn_cast<sim::SimClassFieldDeclOp>(copy))
+        fields.push_back(field);
+    }
+  }
+  outputs.resize(functions.size());
+}
+
+void UnitLoweringInputs::saveOutlines(sim::SimFuncOp function,
+                                      UnitOutlines outlines) {
+  auto &design = *designs.find(function->getParentOp())->second;
+  const auto &callables = design.callables;
+  unsigned ordinal = callables.find(function.getSymNameAttr())->second.ordinal;
+  // The nested pass adaptor verifies the design before the next design
+  // pass runs. Leave a valid declaration until we can publish the body
+  // and every symbol it references together.
+  auto result = std::make_unique<Design::Result>();
+  result->outlines = std::move(outlines);
+  result->body.takeBody(function.getBody());
+  result->visibility = function.getSymVisibilityAttr();
+  SymbolTable::setSymbolVisibility(function, SymbolTable::Visibility::Private);
+  design.outputs[ordinal] = std::move(result);
+}
+
+void UnitLoweringInputs::mergeOutlines(sim::SimDesignOp design) {
+  Design &snapshot = *designs.find(design)->second;
+#ifndef NDEBUG
+  assert(llvm::equal(snapshot.originalOrder,
+                     llvm::map_range(design.getBody().front(),
+                                     [](Operation &op) { return &op; })) &&
+         "a unit worker changed the shared design block");
+#endif
+  for (auto [function, result] :
+       llvm::zip_equal(snapshot.functions, snapshot.outputs)) {
+    if (!result)
+      continue;
+    result->outlines.publish(function);
+    function.getBody().takeBody(result->body);
+    if (result->visibility)
+      function.setSymVisibilityAttr(result->visibility);
+    else
+      function.removeSymVisibilityAttr();
+    result.reset();
+  }
+}
 
 const UnitLoweringInputs::VPIStatement *
 UnitLoweringInputs::getVPIStatement(sim::SimDesignOp design,
@@ -34,8 +144,10 @@ UnitLoweringInputs::UnitLoweringInputs(Operation *module)
   ScopedSemanticTypeIndex semanticTypeScope(semanticTypes);
   symbols.getSymbolTable(module);
   module->walk<WalkOrder::PreOrder>([&](Operation *operation) {
-    if (auto design = dyn_cast<sim::SimDesignOp>(operation))
+    if (auto design = dyn_cast<sim::SimDesignOp>(operation)) {
       symbols.getSymbolTable(design);
+      designs.try_emplace(design, std::make_unique<Design>(design));
+    }
     if (auto statement = dyn_cast<sim::SimStatementDeclOp>(operation))
       if (auto owner = statement.getCodeUnitId())
         vpiStatements[statement->getParentOp()].try_emplace(
@@ -48,12 +160,6 @@ UnitLoweringInputs::UnitLoweringInputs(Operation *module)
       if (design && hierarchy && coverageID &&
           (scope.getId() == 0 || scope.getDefinitionName()))
         coverageInstances[design].try_emplace(*hierarchy, *coverageID);
-    }
-    if (auto function = dyn_cast<sim::SimFuncOp>(operation)) {
-      callables.try_emplace(
-          function, Callable{function.getFunctionType(),
-                             sim::has<sim::metadata::VoidFunction>(function)});
-      return WalkResult::advance();
     }
     if (auto member = dyn_cast<ir::SVMemberAccessExpressionOp>(operation)) {
       auto children = getChildren(member);
@@ -151,8 +257,8 @@ UnitLoweringInputs::getAggregateMembers(Type type) const {
 }
 
 const UnitLoweringInputs::Callable *
-UnitLoweringInputs::getCallable(sim::SimFuncOp function) const {
-  auto found = callables.find(function);
+UnitLoweringInputs::Design::getCallable(FlatSymbolRefAttr symbol) const {
+  auto found = callables.find(symbol.getAttr());
   return found == callables.end() ? nullptr : &found->second;
 }
 
@@ -194,8 +300,32 @@ class TalosSimPrepareUnitLoweringPass
           TalosSimPrepareUnitLoweringPass> {
 public:
   void runOnOperation() override {
-    getAnalysis<simlowering::UnitLoweringInputs>();
+    auto &inputs = getAnalysis<simlowering::UnitLoweringInputs>();
+    // The VPI binding verifier can follow lexical owners through design
+    // declarations. Check these while we still own the whole module.
+    for (auto design : getOperation().getOps<sim::SimDesignOp>())
+      for (auto function : inputs.getDesign(design).functions)
+        if (!sim::has<sim::metadata::Lowered>(function) &&
+            function.getEntryKind() != sim::EntryKind::RootInitializer &&
+            !function.getBody().empty() &&
+            failed(sim::verifyUnitBindings(function, inputs.getSymbolTables())))
+          return signalPassFailure();
     markAllAnalysesPreserved();
+  }
+};
+
+class TalosSimMergeUnitOutlinesPass
+    : public impl::TalosSimMergeUnitOutlinesPassBase<
+          TalosSimMergeUnitOutlinesPass> {
+public:
+  void runOnOperation() override {
+    auto inputs = getCachedParentAnalysis<simlowering::UnitLoweringInputs>(
+        getOperation()->getParentOfType<ModuleOp>());
+    if (!inputs) {
+      getOperation().emitError("missing talos-sim-prepare-unit-lowering");
+      return signalPassFailure();
+    }
+    inputs->get().mergeOutlines(getOperation());
   }
 };
 

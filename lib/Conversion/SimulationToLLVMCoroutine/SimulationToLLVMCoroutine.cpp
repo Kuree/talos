@@ -101,6 +101,8 @@ using namespace mlir;
 
 namespace talos {
 
+static void populateNativeBodyPatterns(const LLVMTypeConverter &converter,
+                                       RewritePatternSet &patterns);
 static void populateSimulationCoroutineBodyToLLVMPatterns(
     const LLVMTypeConverter &converter, RewritePatternSet &patterns,
     SymbolTableCollection *symbolTables = nullptr);
@@ -4681,7 +4683,7 @@ LogicalResult materializeEvalTwoStateNBACommit(ModuleOp module) {
 
 struct NativeBodyConversionInputs {
   NativeBodyConversionInputs(Operation *operation, AnalysisManager &)
-      : symbols(), lockedSymbols(symbols), layout("") {
+      : layout("") {
     auto attribute = operation->getAttrOfType<StringAttr>("llvm.data_layout");
     if (attribute) {
       auto parsed = llvm::DataLayout::parse(attribute.getValue());
@@ -4692,10 +4694,7 @@ struct NativeBodyConversionInputs {
         llvm::consumeError(parsed.takeError());
       }
     }
-    symbols.getSymbolTable(cast<ModuleOp>(operation));
   }
-  SymbolTableCollection symbols;
-  LockedSymbolTableCollection lockedSymbols;
   llvm::DataLayout layout;
   bool valid = false;
 };
@@ -4766,8 +4765,9 @@ public:
       });
       addRuntimeToLLVMTypeConversions(*converter);
       RewritePatternSet localPatterns(&getContext());
-      populateSimulationCoroutineBodyToLLVMPatterns(*converter, localPatterns,
-                                                    &inputs.lockedSymbols);
+      // The module pass already converted the entire func dialect. Its
+      // call patterns look up ABI attributes on sibling functions.
+      populateNativeBodyPatterns(*converter, localPatterns);
       patterns.emplace(std::move(localPatterns));
       target = std::make_unique<ConversionTarget>(getContext());
       target->addLegalDialect<LLVM::LLVMDialect>();
@@ -5300,6 +5300,12 @@ void populateSimulationCoroutineToLLVMPatterns(
 static void populateSimulationCoroutineBodyToLLVMPatterns(
     const LLVMTypeConverter &converter, RewritePatternSet &patterns,
     SymbolTableCollection *symbolTables) {
+  populateNativeBodyPatterns(converter, patterns);
+  populateFuncToLLVMConversionPatterns(converter, patterns, symbolTables);
+}
+
+static void populateNativeBodyPatterns(const LLVMTypeConverter &converter,
+                                       RewritePatternSet &patterns) {
   populateContextRuntimeToLLVMConversionPattern(patterns, converter);
   arith::populateArithToLLVMConversionPatterns(converter, patterns);
   cf::populateControlFlowToLLVMConversionPatterns(converter, patterns);
@@ -5310,7 +5316,6 @@ static void populateSimulationCoroutineBodyToLLVMPatterns(
   // them, and so the expansions that would displace an intrinsic stay out.
   math::populateExpansionPatterns(patterns, {"asinh", "acosh", "atanh"});
   populateSCFToControlFlowConversionPatterns(patterns);
-  populateFuncToLLVMConversionPatterns(converter, patterns, symbolTables);
 }
 
 } // namespace talos

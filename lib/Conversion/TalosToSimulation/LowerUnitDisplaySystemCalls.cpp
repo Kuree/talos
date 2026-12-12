@@ -75,7 +75,7 @@ bool needsSourcePattern(Type type) {
 // The decimal exponent, in seconds, of one design-precision tick. %t needs it
 // to rescale when $timeformat has overridden the display units.
 IntegerAttr UnitLowering::designTimePrecisionExponent() {
-  auto design = function->getParentOfType<sim::SimDesignOp>();
+  auto design = designOp;
   IntegerAttr precisionFs = design ? design.getTimePrecisionFsAttr() : nullptr;
   if (!precisionFs)
     return {};
@@ -1329,22 +1329,12 @@ UnitLowering::lowerDisplaySystemCall(semantic::SVCallExpressionOp op) {
       return failure();
     }
 
-    sim::SimDesignOp design = function->getParentOfType<sim::SimDesignOp>();
-    sim::SimScopeDeclOp targetScope;
-    if (design)
-      for (sim::SimScopeDeclOp scope :
-           design.getBody().front().getOps<sim::SimScopeDeclOp>())
-        if (scope.getHierarchicalName() &&
-            *scope.getHierarchicalName() == targetPath.getValue()) {
-          targetScope = scope;
-          break;
-        }
+    auto targetScope = snapshot.scopes.find(targetPath);
     IntegerAttr unit;
     IntegerAttr precision;
-    if (targetScope) {
-      unit = targetScope->getAttrOfType<IntegerAttr>("dpi_unit_femtoseconds");
-      precision =
-          targetScope->getAttrOfType<IntegerAttr>("dpi_precision_femtoseconds");
+    if (targetScope != snapshot.scopes.end()) {
+      unit = targetScope->second.unit;
+      precision = targetScope->second.precision;
     } else if (!children.empty()) {
       // The frontend froze the time scale of a $unit target.
       unit = op->getAttrOfType<IntegerAttr>("target_time_unit_fs");
@@ -1379,9 +1369,10 @@ UnitLowering::lowerDisplaySystemCall(semantic::SVCallExpressionOp op) {
     };
     // IEEE 1800-2023 20.4.2 names a $root target "$root", not by the
     // escaped hierarchical name of the root scope.
-    StringRef targetName = targetScope && !targetScope.getParent()
-                               ? StringRef("$root")
-                               : targetPath.getValue();
+    StringRef targetName =
+        targetScope != snapshot.scopes.end() && targetScope->second.root
+            ? StringRef("$root")
+            : targetPath.getValue();
     std::string text = (Twine("Time scale of (") + targetName + ") is " +
                         formatScale(unit.getValue().getZExtValue()) + " / " +
                         formatScale(precision.getValue().getZExtValue()))
@@ -1638,7 +1629,7 @@ UnitLowering::lowerDisplaySystemCall(semantic::SVCallExpressionOp op) {
     // the display units, so the site carries that precision as a decimal
     // exponent in seconds.
     IntegerAttr timePrecision;
-    if (auto design = function->getParentOfType<sim::SimDesignOp>()) {
+    if (auto design = designOp) {
       if (IntegerAttr precisionFs = design.getTimePrecisionFsAttr()) {
         int32_t exponent = -15;
         for (uint64_t scale = precisionFs.getValue().getZExtValue(); scale > 1;

@@ -177,6 +177,30 @@ template <typename Op> static LogicalResult verifyExactEventInventory(Op op) {
   return success();
 }
 
+LogicalResult SimCovergroupClockEventRegisterOp::verifySymbolUses(
+    SymbolTableCollection &symbols) {
+  Value sampler = getSampler();
+  auto binding = sampler ? sampler.getDefiningOp<SimObserverBindOp>()
+                         : SimObserverBindOp{};
+  if (!binding)
+    return success(); // The local verifier diagnoses malformed bindings.
+  auto evaluator = symbols.lookupNearestSymbolFrom<SimFuncOp>(
+      binding, binding.getEvaluatorAttr());
+  if (!evaluator || evaluator.getEntryKind() != EntryKind::Observer ||
+      SymbolTable::getSymbolVisibility(evaluator) !=
+          SymbolTable::Visibility::Private ||
+      !sim::has<sim::metadata::CovergroupEventSampleEvaluator>(evaluator))
+    return emitOpError(
+        "sampler must name a private covergroup event sample evaluator");
+  if (getStrobe() !=
+      sim::has<sim::metadata::CovergroupStrobeSampleEvaluator>(evaluator))
+    return emitOpError(
+        "strobe policy must match the covergroup sample evaluator");
+  if (getStrobe() && failed(verifyPostponedReadOnly(evaluator)))
+    return failure();
+  return success();
+}
+
 LogicalResult SimCovergroupClockEventRegisterOp::verify() {
   if (failed(verifyExactEventInventory(*this)))
     return failure();
@@ -193,21 +217,6 @@ LogicalResult SimCovergroupClockEventRegisterOp::verify() {
       binding.getCaptures().front() != getHandle())
     return emitOpError(
         "sampler observer must capture the registered covergroup handle first");
-  auto evaluator = SymbolTable::lookupNearestSymbolFrom<SimFuncOp>(
-      binding, binding.getEvaluatorAttr());
-  if (!evaluator || evaluator.getEntryKind() != EntryKind::Observer ||
-      SymbolTable::getSymbolVisibility(evaluator) !=
-          SymbolTable::Visibility::Private ||
-      !sim::has<sim::metadata::CovergroupEventSampleEvaluator>(evaluator))
-    return emitOpError(
-        "sampler must name a private covergroup event sample evaluator");
-  if (getStrobe() !=
-      sim::has<sim::metadata::CovergroupStrobeSampleEvaluator>(evaluator))
-    return emitOpError(
-        "strobe policy must match the covergroup sample evaluator");
-  if (getStrobe() && failed(verifyPostponedReadOnly(evaluator)))
-    return failure();
-
   SimFuncOp function = (*this)->getParentOfType<SimFuncOp>();
   if (!function || function.getEntryKind() != EntryKind::Fork ||
       SymbolTable::getSymbolVisibility(function) !=
@@ -473,6 +482,24 @@ SimEventSnapshotRegisterOp::verifySymbolUses(SymbolTableCollection &symbols) {
   return success();
 }
 
+LogicalResult SimCovergroupBlockEventRegisterOp::verifySymbolUses(
+    SymbolTableCollection &symbols) {
+  Value sampler = getSampler();
+  auto binding = sampler ? sampler.getDefiningOp<SimObserverBindOp>()
+                         : SimObserverBindOp{};
+  if (!binding)
+    return success(); // The local verifier diagnoses malformed bindings.
+  auto evaluator = symbols.lookupNearestSymbolFrom<SimFuncOp>(
+      binding, binding.getEvaluatorAttr());
+  if (!evaluator || evaluator.getEntryKind() != EntryKind::Observer ||
+      SymbolTable::getSymbolVisibility(evaluator) !=
+          SymbolTable::Visibility::Private ||
+      !sim::has<sim::metadata::CovergroupBlockEventSampleEvaluator>(evaluator))
+    return emitOpError(
+        "sampler must name a private covergroup block-event sample evaluator");
+  return success();
+}
+
 LogicalResult SimCovergroupBlockEventRegisterOp::verify() {
   if (getTargetIds().empty() || getTargetIds().size() > UINT32_MAX)
     return emitOpError("requires between one and UINT32_MAX block events");
@@ -494,14 +521,6 @@ LogicalResult SimCovergroupBlockEventRegisterOp::verify() {
       binding.getCaptures().front() != getHandle())
     return emitOpError(
         "sampler observer must capture the registered covergroup handle first");
-  auto evaluator = SymbolTable::lookupNearestSymbolFrom<SimFuncOp>(
-      binding, binding.getEvaluatorAttr());
-  if (!evaluator || evaluator.getEntryKind() != EntryKind::Observer ||
-      SymbolTable::getSymbolVisibility(evaluator) !=
-          SymbolTable::Visibility::Private ||
-      !sim::has<sim::metadata::CovergroupBlockEventSampleEvaluator>(evaluator))
-    return emitOpError(
-        "sampler must name a private covergroup block-event sample evaluator");
   return success();
 }
 

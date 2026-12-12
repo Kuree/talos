@@ -1,5 +1,5 @@
 // RUN: talos-opt %s --talos-sim-prepare -o %t.prepared.mlir
-// RUN: talos-opt %t.prepared.mlir --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit)))' | FileCheck %s
+// RUN: talos-opt %t.prepared.mlir --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit),talos-sim-merge-unit-outlines))' | FileCheck %s
 
 // A sampled constant part-select must load its subreference; an indexed
 // part-select must sample the whole base before dynamic extraction.

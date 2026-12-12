@@ -114,7 +114,9 @@ def TalosSimLowerUnitPass
   let description = [{
     Requires talos-sim-prepare-unit-lowering at the enclosing module anchor.
     Workers resolve external symbols through the cached parent analysis and
-    never read mutable sibling function attribute dictionaries.
+    never read mutable sibling function attribute dictionaries. Follow the
+    nested pipeline with talos-sim-merge-unit-outlines on simulation.design
+    to publish any functions and declarations produced by workers.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -122,6 +124,11 @@ def TalosSimLowerUnitPass
     "mlir::cf::ControlFlowDialect",
     "mlir::math::MathDialect"
   ];
+}
+
+def TalosSimMergeUnitOutlinesPass
+    : Pass<"talos-sim-merge-unit-outlines", "talos::sim::SimDesignOp"> {
+  let summary = "Insert worker-owned outlines around their original code units";
 }
 
 def TalosSimMaterializeClockedSamplesPass

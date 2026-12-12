@@ -1,10 +1,23 @@
-// RUN: talos-opt %s --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit)))' > %t.threaded
-// RUN: talos-opt %s --mlir-disable-threading --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit)))' > %t.serial
+// RUN: talos-opt %s --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit)))' | FileCheck %s --check-prefix=WORKER
+// RUN: talos-opt %s --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit),talos-sim-merge-unit-outlines))' > %t.threaded
+// RUN: talos-opt %s --mlir-disable-threading --pass-pipeline='builtin.module(talos-sim-prepare-unit-lowering,simulation.design(simulation.func(talos-sim-lower-unit),talos-sim-merge-unit-outlines))' > %t.serial
 // RUN: diff -u %t.serial %t.threaded
 // RUN: FileCheck %s < %t.threaded
 
 // Already-prepared inputs isolate function lowering from semantic preparation.
 // The clocking output expression has frozen captures for top.a and top.b.
+// The worker leaves a declaration. Its body and both clocking outputs
+// become visible together at the design barrier.
+// WORKER-NOT: debug "clocking output drive"
+// WORKER-NOT: simulation.func private @unit_0.$clocking_output.
+// WORKER: simulation.func private @unit_0(!simulation.context
+// WORKER-NOT: simulation.spawn @unit_0.$clocking_output.
+// WORKER-NOT: debug "clocking output drive"
+// WORKER-NOT: simulation.func private @unit_0.$clocking_output.
+// CHECK: simulation.code_unit.decl {{.*}} in 1 fork hierarchy "unit_0.$clocking_output.22.1"
+// CHECK-NEXT: simulation.func private @unit_0.$clocking_output.22.1(
+// CHECK: simulation.code_unit.decl {{.*}} in 1 fork hierarchy "unit_0.$clocking_output.22.2"
+// CHECK-NEXT: simulation.func private @unit_0.$clocking_output.22.2(
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK-COUNT-2: simulation.ref.subelement
 // CHECK: simulation.spawn @unit_0.$clocking_output.22.1

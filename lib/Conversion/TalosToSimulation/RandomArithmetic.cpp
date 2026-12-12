@@ -160,9 +160,8 @@ struct RandomArithmetic::Impl {
     state.addRegion();
     Operation *node = Operation::create(state);
     bindOperands(node, operands);
-    if (auto module = source->getParentOfType<ModuleOp>())
-      if (auto layout = module->getAttr("llvm.data_layout"))
-        expressions->getOperation()->setAttr("llvm.data_layout", layout);
+    if (auto layout = ScopedSemanticTypeIndex::getDataLayout(source))
+      expressions->getOperation()->setAttr("llvm.data_layout", layout);
     expressions->getBody()->push_back(node);
     nodes.push_back(node);
     return node;

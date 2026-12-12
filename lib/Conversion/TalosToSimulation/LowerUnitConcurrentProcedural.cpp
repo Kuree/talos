@@ -442,7 +442,7 @@ LogicalResult ConcurrentAssertionLowering::lowerExpectMonitor() {
         arith::ConstantOp::create(
             builder, location, builder.getI1Type(),
             builder.getBoolAttr(pendingOuterResult(!followedBy))));
-  auto design = function->getParentOfType<sim::SimDesignOp>();
+  auto design = unit.designOp;
   if (!design)
     return function.emitError(
                "expect end-of-simulation completion requires a design"),
@@ -480,9 +480,8 @@ LogicalResult ConcurrentAssertionLowering::lowerExpectMonitor() {
     // An unsampled pulse kills only an attempt already started. The
     // caller checks this marker before taking a queued result in Reactive.
     watcher = makeDisableActor(
-        design, disable, binding, *disabled, "expect_cancel",
-        sim::EventRegion::Active, {expectStartedStorage, cancelled},
-        [&](OpBuilder &actor, Block &entry) {
+        disable, binding, *disabled, "expect_cancel", sim::EventRegion::Active,
+        {expectStartedStorage, cancelled}, [&](OpBuilder &actor, Block &entry) {
           Type bit = actor.getI1Type();
           Value startedRef = entry.getArgument(extraBegin);
           Value cancelledRef = entry.getArgument(extraBegin + 1);
@@ -504,17 +503,7 @@ LogicalResult ConcurrentAssertionLowering::lowerExpectMonitor() {
   uint64_t expectNode = 0;
   if (auto nodeAttr = op->getAttrOfType<IntegerAttr>("node_id"))
     expectNode = nodeAttr.getValue().getZExtValue();
-  uint64_t scopeID = 0;
-  std::string parentHierarchy = function.getSymName().str();
-  uint64_t parentID = function.getCodeUnitId().value_or(0);
-  for (sim::SimCodeUnitDeclOp declaration :
-       design.getBody().front().getOps<sim::SimCodeUnitDeclOp>()) {
-    if (declaration.getId() != parentID)
-      continue;
-    scopeID = declaration.getScopeId();
-    parentHierarchy = declaration.getHierarchicalName().str();
-    break;
-  }
+  auto [scopeID, parentHierarchy] = unit.getCodeUnit();
 
   std::string finalSymbol =
       (function.getSymName() + ".$expect_eos." + Twine(expectNode)).str();
@@ -556,8 +545,7 @@ LogicalResult ConcurrentAssertionLowering::lowerExpectMonitor() {
     finalArgumentAttrs.push_back(builder.getDictionaryAttr(metadata));
   }
 
-  OpBuilder finalBuilder(function);
-  finalBuilder.setInsertionPointAfter(function);
+  OpBuilder finalBuilder = unit.getOutlineBuilder(/*after=*/true);
   sim::SimCodeUnitDeclOp::create(
       finalBuilder, location, finalCodeUnitID, scopeID, sim::EntryKind::Final,
       finalBuilder.getStringAttr(finalHierarchy),

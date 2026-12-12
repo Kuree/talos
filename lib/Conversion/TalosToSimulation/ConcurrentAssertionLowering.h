@@ -334,7 +334,7 @@ private:
   mlir::Value gateActionResult(mlir::Value condition, mlir::Value actionState,
                                bool reportedPassed, bool vacuous);
   mlir::Value makeDisableActor(
-      sim::SimDesignOp design, mlir::Operation *disableExpression,
+      mlir::Operation *disableExpression,
       sim::SimObserverBindOp observerBinding, mlir::Value initialValue,
       mlir::StringRef role, sim::EventRegion home,
       mlir::ArrayRef<mlir::Value> extra,
@@ -418,7 +418,6 @@ private:
   mlir::Value disableEpoch;
   mlir::Value initialDisable;
   sim::SimObserverBindOp disableObserverBinding;
-  sim::SimDesignOp disableDesign;
   struct ReportCallback {
     sim::SimFuncOp function;
     mlir::SmallVector<mlir::Value> captures;

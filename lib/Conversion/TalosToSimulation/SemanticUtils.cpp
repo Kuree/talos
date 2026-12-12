@@ -1333,6 +1333,17 @@ ScopedSemanticTypeIndex::ScopedSemanticTypeIndex(const SemanticTypeIndex &index)
   current = &index;
 }
 ScopedSemanticTypeIndex::~ScopedSemanticTypeIndex() { current = previous; }
+
+StringAttr ScopedSemanticTypeIndex::getDataLayout(Operation *scope) {
+  if (current)
+    return current->getDataLayout();
+  auto module = dyn_cast<ModuleOp>(scope);
+  if (!module)
+    module = scope->getParentOfType<ModuleOp>();
+  return module ? module->getAttrOfType<StringAttr>("llvm.data_layout")
+                : StringAttr{};
+}
+
 const SemanticTypeIndex::Mailbox *
 ScopedSemanticTypeIndex::lookupMailbox(Type type) {
   return current ? current->lookupMailbox(type) : nullptr;
@@ -1353,14 +1364,16 @@ SemanticTypeIndex::lookupMailbox(Type type) const {
   auto found = mailboxes.find(type);
   return found == mailboxes.end() ? nullptr : &found->second;
 }
-SemanticTypeIndex::SemanticTypeIndex(Operation *module) {
+SemanticTypeIndex::SemanticTypeIndex(Operation *module)
+    : dataLayout(module->getAttrOfType<StringAttr>("llvm.data_layout")) {
   module->walk(
       [&](semantic::SVClassTypeOp candidate) { addMailbox(candidate); });
   prepareMailboxes(module);
 }
 
 SemanticTypeIndex::SemanticTypeIndex(
-    Operation *module, ArrayRef<semantic::SVClassTypeOp> classTypes) {
+    Operation *module, ArrayRef<semantic::SVClassTypeOp> classTypes)
+    : dataLayout(module->getAttrOfType<StringAttr>("llvm.data_layout")) {
   for (semantic::SVClassTypeOp candidate : classTypes)
     addMailbox(candidate);
   prepareMailboxes(module);
@@ -2335,7 +2348,8 @@ FailureOr<Type> normalizeSemanticType(Type type, Location location,
   FailureOr<Type> normalized = normalizeType(type, location);
   if (failed(normalized))
     return failure();
-  return analysis::encodeNativeStorageLayout(*normalized, scope);
+  return analysis::encodeNativeStorageLayout(
+      *normalized, scope, ScopedSemanticTypeIndex::getDataLayout(scope));
 }
 
 FailureOr<DPIABIKind> getDPIABIKind(Type type, Location location) {

@@ -410,20 +410,9 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
         (function.getSymName() + ".$clocking_event_primary." + Twine(node))
             .str();
     uint64_t codeUnitID = stableCodeUnitID(identity);
-    uint64_t scopeID = 0;
-    if (auto parentID = function.getCodeUnitId())
-      for (sim::SimCodeUnitDeclOp declaration :
-           function->getParentOfType<sim::SimDesignOp>()
-               .getBody()
-               .front()
-               .getOps<sim::SimCodeUnitDeclOp>())
-        if (declaration.getId() == *parentID) {
-          scopeID = declaration.getScopeId();
-          break;
-        }
+    uint64_t scopeID = getCodeUnit().scopeID;
 
-    OpBuilder outlineBuilder(function);
-    outlineBuilder.setInsertionPoint(function);
+    OpBuilder outlineBuilder = getOutlineBuilder();
     sim::SimCodeUnitDeclOp::create(
         outlineBuilder, location, codeUnitID, scopeID, sim::EntryKind::Observer,
         outlineBuilder.getStringAttr(identity),

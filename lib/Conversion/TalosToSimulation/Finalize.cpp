@@ -1,6 +1,7 @@
 //===- Finalize.cpp - Verify the executable simulation boundary ---------===//
 
 #include "Detail.h"
+#include "UnitLoweringInputs.h"
 #include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Conversion/SimulationToSchedule.h"
 #include "talos/Dialect/Schedule/Transforms/Passes.h"
@@ -1029,16 +1030,17 @@ static void buildTalosToSimulationPipelineImpl(
   };
   OpPassManager *loweredDesignManager = &manager.nest<sim::SimDesignOp>();
   {
-    OpPassManager &functionManager =
-        loweredDesignManager->nest<sim::SimFuncOp>();
-    functionManager.addPass(createTalosSimLowerUnitPass());
+    OpPassManager cleanup(sim::SimFuncOp::getOperationName());
 #ifdef TALOS_ENABLE_Z3
     // Exact random solves sample a plan compiled from their residual program.
-    functionManager.addPass(createTalosSimCompileRandomPlansPass());
+    cleanup.addPass(createTalosSimCompileRandomPlansPass());
 #endif
     if (!enableUPF)
-      addEarlyCleanup(functionManager);
+      addEarlyCleanup(cleanup);
+    loweredDesignManager->nest<sim::SimFuncOp>().addPass(
+        simlowering::createLowerUnitPass(std::move(cleanup)));
   }
+  loweredDesignManager->addPass(createTalosSimMergeUnitOutlinesPass());
   if (enableUPF) {
     // These materializers consume the frozen parent UnitLoweringInputs. Run
     // them before a modifying module pass invalidates that analysis, and

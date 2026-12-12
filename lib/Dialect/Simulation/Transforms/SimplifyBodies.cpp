@@ -730,6 +730,7 @@ struct TalosSimSimplifyBodiesPass
     // summaries and entry proofs above are fixed, and removing polls changes
     // no symbol.
     SymbolTableCollection terminationTables;
+    terminationTables.getSymbolTable(design);
     LockedSymbolTableCollection terminationSymbols(terminationTables);
     SmallVector<sim::SimFuncOp> pollFunctions(
         design.getBody().front().getOps<sim::SimFuncOp>());
@@ -759,11 +760,6 @@ struct TalosSimSimplifyBodiesPass
     }
     // Promotion and forwarding rewrite storage and function bodies, never
     // drivers or nets, so the driver index above still serves every function.
-    // They add or remove no symbols, so call resolution shares one table. Each
-    // worker solves and rewrites only its own function, and call operations
-    // resolve their callee's symbol without reading its body.
-    SymbolTableCollection symbolTables;
-    LockedSymbolTableCollection symbols(symbolTables);
     SmallVector<sim::SimFuncOp> functions(
         design.getBody().front().getOps<sim::SimFuncOp>());
     parallelFor(design.getContext(), 0, functions.size(), [&](size_t index) {
@@ -771,7 +767,7 @@ struct TalosSimSimplifyBodiesPass
       analysis::forwardSourceMemoryLoads(function, canonicalWrites,
                                          /*canForward=*/{}, &provenance);
       LogicBitAnalysis bits(function);
-      analysis::DemandedBitAnalysis demanded(function, symbols);
+      analysis::DemandedBitAnalysis demanded(function);
       SmallVector<Operation *> constants;
       function.walk([&](Operation *op) {
         if (op->getNumResults() == 1 && isMemoryEffectFree(op) &&
