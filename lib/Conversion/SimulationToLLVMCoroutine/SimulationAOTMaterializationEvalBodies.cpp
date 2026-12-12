@@ -13,6 +13,7 @@
 #include "NativeHandleChain.h"
 #include "NativeRuntimeCalls.h"
 #include "SimulationAOTPlanning.h"
+#include "SimulationEvalNBAQueue.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Analysis/StorageWriteAnalysis.h"
@@ -503,8 +504,8 @@ proveDynamicEvalNBA(schedule::NativeNBAStageOp stage,
   // edges separately (IEEE 1800-2023 9.4.2), so every bit sees the same single
   // old-to-new transition as one update would give it (4.6(b), 10.4.2).
   bool chunkedPayload =
-      site && *site < (uint64_t{1} << 48) && width && *width > 64 &&
-      (*width + 63) / 64 < (uint64_t{1} << 15) &&
+      site && *site <= evalNBASourceMask && width && *width > 64 &&
+      (*width + 63) / 64 <= evalNBAChunkIndexMask &&
       root != staticNBAPlan.siteRoots.end() &&
       root->second < staticNBAPlan.roots.size() &&
       *width <= staticNBAPlan.roots[root->second].bit_width &&

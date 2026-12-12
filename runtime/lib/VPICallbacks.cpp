@@ -1864,15 +1864,19 @@ bool vpi::deliverValueChanges(VPIState *state, bool applicationReturned) {
   return context->schedulerStatus == TALOS_RT_OK;
 }
 
-extern "C" talos_rt_status
-talos_rt_v1_vpi_capture_nba_commit(talos_rt_context *context, uint32_t last) {
-  if (!context)
-    return TALOS_RT_INVALID_ARGUMENT;
-  ContextMutexLock lock(context);
+/// Captures the changes the NBA barrier made to the roots first watched in
+/// this slot after their updates were staged (VPIState::watchHandoffRoots),
+/// and delivers them when `deliver`. `last`: the staging that preceded the
+/// watches has committed.
+static talos_rt_status captureNBAHandoffUnlocked(talos_rt_context *context,
+                                                 bool last, bool deliver) {
   auto *state = static_cast<VPIState *>(context->vpiState);
   if (!(context->vpiNBACapture & kVPINBACapturePending) || !state ||
       state->watchHandoffTime != context->schedulerTime)
     return TALOS_RT_OK;
+  // Use offset 0, width 1 only when a fence was already pending on entry.
+  // In that case no root in this scan installs a new marker.
+  uint64_t published = 0, publishedWidth = 1;
   for (uint64_t alias : state->watchHandoffRoots) {
     auto found = state->valueChangeRoots.find(alias);
     if (found == state->valueChangeRoots.end() || !found->second)
@@ -1882,15 +1886,71 @@ talos_rt_v1_vpi_capture_nba_commit(talos_rt_context *context, uint32_t last) {
     const auto &root = *found->second;
     refreshCleanRootsFromGeneratedPlanesUnlocked(
         context, root.offset + root.spanStart, root.spanEnd - root.spanStart);
+    const bool fenced = state->valueChangeFencePending;
     if (!talos_rt_vpi_capture_change_unlocked(context, alias))
       return context->schedulerStatus;
+    if (!fenced && state->valueChangeFencePending) {
+      published = root.offset;
+      publishedWidth = root.width;
+    }
   }
   if (last) {
     // The staging that preceded the watches has committed.
     state->watchHandoffRoots.clear();
     clearVPINBACaptureUnlocked(context);
   }
+  if (!deliver || !state->valueChangeFencePending)
+    return TALOS_RT_OK;
+  // The first root that sets the fence supplies the signal range. One zero
+  // marker drains all captured VPI changes regardless of range. Native and
+  // design computed waiters still check overlap and requeue nonmatches for
+  // their own signal publications.
+  if (!talos_rt_notify_observer_signal_unlocked(
+          context,
+          talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_GLOBAL, 0,
+                                        static_cast<int64_t>(published)),
+          publishedWidth))
+    return context->schedulerStatus;
   return TALOS_RT_OK;
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_vpi_capture_nba_commit(talos_rt_context *context, uint32_t last) {
+  if (!context)
+    return TALOS_RT_INVALID_ARGUMENT;
+  ContextMutexLock lock(context);
+  // Each NBA update is its own update event, performed in execution order
+  // (IEEE 1800-2023 4.6(b), lrm-2023.txt:3833), and a value-change callback
+  // is executed immediately when its change occurs (4.10,
+  // lrm-2023.txt:4002-4005; 38.36.1 cbValueChange, lrm-2023.txt:74046). So
+  // the change reaches a read-only client after the complete assignment
+  // and before generated code starts the next one. As in the generic
+  // drain's observer fence (runScheduler), a live read in the
+  // callback must not see a later update. The handoff vector is not iterated
+  // while client code runs, since a registration there can grow it. A
+  // callback can register a first watch on a root with records still
+  // pending: that root joins the handoff set with its registration snapshot,
+  // and the next capture call reports those records.
+  //
+  // FIXME: Full mode still queues delivery until after the barrier. Live
+  // reads can see later updates and vpiFinish can arrive too late (38.15,
+  // lrm-2023.txt:71845-71849 and 38.4, lrm-2023.txt:71263-71266). Immediate
+  // delivery needs exact replay of the remaining assignments after client
+  // writes. Generated stores ignore override masks and could overwrite a
+  // callback's force before release (10.6.2, lrm-2023.txt:16472-16473).
+  const auto *execution = context->execution;
+  const bool terminating = talos_rt_v1_scheduler_termination_requested(context);
+  talos_rt_status status = captureNBAHandoffUnlocked(
+      context, last != 0,
+      execution && !(execution->flags & TALOS_RT_EXECUTION_VPI_WRITE));
+  // A callback that ended the simulation (vpi_control(vpiFinish) or
+  // vpiStop, 38.4, lrm-2023.txt:71259-71266) ends it before a later update is
+  // committed, as the generic drain stops between records: the barrier
+  // returns where it stands with the coordinator's stopped status.
+  if (status == TALOS_RT_OK && !terminating &&
+      talos_rt_v1_scheduler_termination_requested(context))
+    return TALOS_RT_TIER_UNAVAILABLE;
+  return status;
 }
 
 bool talos_rt_vpi_client_may_observe_updates_unlocked(

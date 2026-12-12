@@ -652,6 +652,11 @@ bool activationRangeCovered(ArrayRef<ActivationRange> ranges,
 } // namespace
 
 std::string CombinationalFusionFailure::getMessage() const {
+  auto rootName = [&] {
+    constexpr uint64_t tag = analysis::ActivationMemoryAnalysis::netRootTag;
+    return (Twine(storage & tag ? "net " : "storage ") + Twine(storage & ~tag))
+        .str();
+  };
   switch (reason) {
   case Reason::None:
     return {};
@@ -670,7 +675,7 @@ std::string CombinationalFusionFailure::getMessage() const {
   case Reason::ImpreciseSensitivity:
     return "imprecise sensitivity";
   case Reason::UnwatchedLiveIn:
-    return (Twine("unwatched live-in on storage ") + Twine(storage)).str();
+    return "unwatched live-in on " + rootName();
   case Reason::IncomingOutputState:
     return "incoming output state";
   case Reason::MissingWriterInventory:
@@ -688,18 +693,17 @@ std::string CombinationalFusionFailure::getMessage() const {
   case Reason::UnresolvedWatchedStorage:
     return "unresolved watched storage";
   case Reason::ToggleCoverage:
-    return (Twine("toggle coverage on storage ") + Twine(storage)).str();
+    return "toggle coverage on " + rootName();
   case Reason::OutsideWatch:
-    return (Twine("outside watch in ") + owner.getValue() +
-            " on repeated storage " + Twine(storage))
+    return (Twine("outside watch in ") + owner.getValue() + " on repeated " +
+            rootName())
         .str();
   case Reason::ObservableState:
-    return (Twine("observable storage ") + Twine(storage) +
+    return (Twine("observable ") + rootName() +
             (owner ? Twine(" via ") + owner.getValue() : Twine()))
         .str();
   case Reason::OutsideObserver:
-    return (Twine("outside watch in ") + owner.getValue() + " on storage " +
-            Twine(storage))
+    return (Twine("outside watch in ") + owner.getValue() + " on " + rootName())
         .str();
   }
   llvm_unreachable("unknown combinational fusion failure");
@@ -1372,6 +1376,21 @@ CombinationalFusionAnalysis::getInterleaveIndex() const {
   auto graph = design.getComputeGraphAttr();
   if (!graph)
     return index;
+  if (graph.getVpi() != schedule::ComputeVPIMode::Off) {
+    auto observable = [](std::optional<schedule::ComputeObservabilityKind>
+                             observability) {
+      return observability &&
+             *observability != schedule::ComputeObservabilityKind::Invisible;
+    };
+    for (auto storage : design.getOps<sim::SimStorageDeclOp>())
+      if (observable(storage.getObservability()))
+        index.observableRoots.insert(static_cast<uint64_t>(storage.getId()));
+    for (auto net : design.getOps<sim::SimNetDeclOp>())
+      if (observable(net.getObservability()))
+        if (auto root = analysis::ActivationMemoryAnalysis::getRoot(
+                schedule::ComputeResourceKind::Net, net.getId()))
+          index.observableRoots.insert(*root);
+  }
   for (Attribute raw : graph.getNodes()) {
     auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(raw);
     if (!fragment)
@@ -1436,6 +1455,16 @@ bool CombinationalFusionAnalysis::canInterleave(
   for (const auto &range : repeated)
     if (index.toggleRoots.contains(range.root))
       return reject({Reason::ToggleCoverage, {}, range.root});
+  // A fused kernel can rerun an always_comb or @* writer on a change
+  // outside its sensitivity list (IEEE 1800-2023 4.5, 9.2.2.2.1 and 9.4.2.2,
+  // lrm-2023.txt:3797-3799,14101-14106,14877-14890). Repeated stores can
+  // then cause spurious cbValueChange calls (38.36.1, lines 74042-74048).
+  // Native link inputs can supply a VPI reader even without DPI imports.
+  // Keep these writers separate in read mode until bytecode standby (P15)
+  // can take over when a watch is registered.
+  for (const auto &range : repeated)
+    if (index.observableRoots.contains(range.root))
+      return reject({Reason::ObservableState, {}, range.root});
   if (!repeated.empty() && index.unknownWatch)
     return reject({Reason::UnknownWatchedResource});
   if (index.unresolvedWatch)

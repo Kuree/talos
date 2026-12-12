@@ -198,34 +198,34 @@ void NativeEvalPlanBuilder::emitOrderedNBAQueueDrain() {
     LLVM::ReturnOp::create(builder, location, error);
     builder.setInsertionPointToStart(head);
     Value count = evalNBAQueueSize(builder, location);
-    if (vpi.allowsRead())
-      ::talos::schedule::set<::talos::schedule::Field::EvalNbaRecordBoundary>(
-          count.getDefiningOp(), builder.getUnitAttr());
+    if (vpi.allowsRead()) {
+      bool chunked = llvm::any_of(dynamicEvalNBAs, [](const auto &entry) {
+        return entry.queued && !entry.atomicWidth &&
+               (entry.site & evalNBAChunkTag);
+      });
+      if (chunked)
+        schedule::set<schedule::Field::EvalNbaChunkBoundary>(
+            count.getDefiningOp(), builder.getUnitAttr());
+      else
+        schedule::set<schedule::Field::EvalNbaRecordBoundary>(
+            count.getDefiningOp(), builder.getUnitAttr());
+    }
     Value pending =
         arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ult,
                               head->getArgument(0), count);
     cf::CondBranchOp::create(builder, location, pending, select, ValueRange{},
                              done, ValueRange{});
     builder.setInsertionPointToStart(select);
-    Value data = LLVM::LoadOp::create(builder, location, pointer,
-                                      evalNBAQueueField(builder, location, 0));
+    EvalNBARecords queueRecords(builder, location);
     Value index =
         arith::ExtUIOp::create(builder, location, i64, head->getArgument(0));
-    Value record = LLVM::GEPOp::create(builder, location, pointer,
-                                       LLVM::LLVMArrayType::get(i64, 4), data,
-                                       ValueRange{index});
-    auto field = [&](unsigned offset) -> Value {
-      // A two-state route may still enqueue an explicit X/Z literal. Keep
-      // each record's unknown bits in every commit clone; only the compact
-      // accumulator's unknown load is proven zero by promotion.
-      return LLVM::LoadOp::create(builder, location, i64,
-                                  byteGEP(builder, location, record, offset),
-                                  8);
-    };
-    Value site = field(0);
-    queueOffset = field(8);
-    queueValue = field(16);
-    queueUnknown = field(24);
+    Value record = queueRecords.at(index);
+    Value site = queueRecords.loadSite(record);
+    queueOffset = queueRecords.loadOffset(record);
+    queueValue = queueRecords.loadValue(record);
+    // A two-state route may still enqueue an explicit X/Z literal. Only the
+    // compact accumulator's unknown load is proven zero by promotion.
+    queueUnknown = queueRecords.loadUnknown(record);
     SmallVector<std::pair<uint64_t, Block *>> dispatchCases;
     llvm::MapVector<std::tuple<uint32_t, uint64_t, unsigned>, Block *>
         atomicCases;
@@ -235,7 +235,7 @@ void NativeEvalPlanBuilder::emitOrderedNBAQueueDrain() {
           // Only the first chunk starts an assignment. Its executor
           // consumes every consecutive chunk before any observer can run.
           bool packed = runtime::isPackedWideNBASite(entry.site);
-          if (!packed && ((entry.site >> 48) & 0x7fff) != 0)
+          if (!packed && evalNBAChunkIndex(entry.site) != 0)
             continue;
           auto [it, added] = atomicCases.try_emplace(
               std::tuple{entry.rootIndex, entry.atomicWidth, unsigned(packed)},
@@ -253,12 +253,11 @@ void NativeEvalPlanBuilder::emitOrderedNBAQueueDrain() {
         // the same site. Other sites load the offset from their record. Both
         // RHS planes always come from the individual record. Share executable
         // preparation, never records or event history.
-        constexpr uint64_t sourceMask = (uint64_t{1} << 48) - 1;
         std::optional<uint64_t> offset;
-        if (auto target =
-                staticNBAPlan.siteFixedOffsets.find(entry.site & sourceMask);
+        if (auto target = staticNBAPlan.siteFixedOffsets.find(
+                entry.site & evalNBASourceMask);
             target != staticNBAPlan.siteFixedOffsets.end())
-          offset = target->second + ((entry.site >> 48) & 0x7fff) * 64;
+          offset = target->second + evalNBAChunkIndex(entry.site) * 64;
         auto [commit, inserted] = commitCases.try_emplace(
             std::tuple{entry.rootIndex, entry.width,
                        offset.value_or(dynamicQueueOffset)},
@@ -406,9 +405,10 @@ LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
                                                entry.validName);
       auto valid =
           LLVM::LoadOp::create(builder, location, i32, validAddress, 4);
-      // Each latch holds one site's update (siteExecutesAtMostOnce): a
-      // publishing barrier captures the change of each one.
-      if (vpi.allowsRead())
+      // The latches of a wide site are consecutive and share one valid
+      // condition. Only its first latch starts an assignment (4.9.4,
+      // lrm-2023.txt:3924-3929).
+      if (vpi.allowsRead() && !(entry.site & evalNBAChunkMask))
         ::talos::schedule::set<::talos::schedule::Field::EvalNbaRecordBoundary>(
             valid, builder.getUnitAttr());
       active =

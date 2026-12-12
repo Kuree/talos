@@ -2492,7 +2492,7 @@ materializeNativeEvalDispatch(ModuleOp module,
   // watched root, receives each change those updates make when they commit.
   // The runtime then answers the NBA cut with TALOS_RT_RUNTIME_WORK_PUBLISH,
   // and the staging commits through the publishing barrier, which captures
-  // after each record; HDL fanout is that of the four-state barrier.
+  // after each assignment. HDL fanout is that of the four-state barrier.
   // Placed after the blocks of the commit, which runs in every slot.
   Block *publishCommit = plan.publishingNBACommit ? new Block : nullptr;
   {

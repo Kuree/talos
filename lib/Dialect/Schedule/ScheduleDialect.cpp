@@ -91,6 +91,14 @@ ScheduleDialect::verifyOperationAttribute(Operation *operation,
            << attribute.getName().strref() << "' ";
   };
   switch (*field) {
+  case Field::EvalNbaChunkBoundary:
+    if (!isa<LLVM::LoadOp>(operation) ||
+        !operation->getResult(0).getType().isInteger(32) ||
+        !operation->getBlock() ||
+        operation->getBlock()->getNumArguments() != 1 ||
+        !operation->getBlock()->getArgument(0).getType().isInteger(32))
+      return error() << "requires an i32 size load and an i32 queue cursor";
+    [[fallthrough]];
   case Field::EvalNbaRecordBoundary:
     if (!isa<UnitAttr>(value))
       return error() << "has the wrong payload kind";

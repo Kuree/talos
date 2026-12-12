@@ -562,6 +562,35 @@ bool nativeClockOccurrencePrimaryReadsGeneratedState(
 uint32_t nextDueNativeNBABarrierRegionUnlocked(const talos_rt_context *context,
                                                bool includeGenerated);
 
+// Plan installation indexes the first root for each static state. Sparse
+// state IDs skip the reverse index, so search in the same order.
+struct StaticNBARootLookup {
+  const talos_rt_context *context;
+  uint32_t state;
+
+  uint32_t indexed() const {
+    const auto &index = context->nativeScheduleNBARootIndex;
+    return state < index.size() ? index[state] : UINT32_MAX;
+  }
+
+  // Preserve the indexed result when the plan has a reverse index.
+  __attribute__((always_inline)) bool findSparse(uint32_t &root) const {
+    if (context->nativeScheduleNBARootIndex.empty()) {
+      for (root = 0; root != context->nativeScheduleNBARootCount; ++root)
+        if (context->nativeScheduleNBARoots[root].static_state == state)
+          return true;
+      root = UINT32_MAX;
+    }
+    return false;
+  }
+
+  __attribute__((always_inline)) uint32_t find() const {
+    uint32_t root = indexed();
+    findSparse(root);
+    return root;
+  }
+};
+
 bool hasGeneratedNBAStages(const GeneratedNBAStorage &generated);
 bool hasGeneratedNBASlots(const talos_rt_static_nba_root &root);
 void markStaticNBAAccumulatorPending(talos_rt_context *context,

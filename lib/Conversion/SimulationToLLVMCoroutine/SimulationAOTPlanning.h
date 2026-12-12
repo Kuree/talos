@@ -333,10 +333,9 @@ inline constexpr llvm::StringLiteral staticNBACommitTwoStateName =
     "__talos_aot_static_nba_commit_two_state_v1";
 inline constexpr llvm::StringLiteral staticNBACommitFastName =
     "__talos_aot_static_nba_commit_two_state_fast_v1";
-// The four-state barrier with a VPI value-change capture at each ordered
-// record boundary (schedule.eval.nba_record_boundary) and none other: the
-// coordinator commits through it when the runtime asks at its NBA cut
-// (TALOS_RT_RUNTIME_WORK_PUBLISH).
+// The four-state barrier with a VPI value-change capture between ordered
+// assignments, including those spanning several chunks. The coordinator
+// selects it on TALOS_RT_RUNTIME_WORK_PUBLISH at the NBA cut.
 inline constexpr llvm::StringLiteral staticNBACommitPublishingName =
     "__talos_aot_static_nba_commit_publishing_v1";
 inline constexpr llvm::StringLiteral staticNBAPublicationName =

@@ -4516,11 +4516,56 @@ LogicalResult materializeEvalNBACommitVariants(
   return success();
 }
 
-/// Defines the coordinator's publishing NBA barrier, when it calls one: a copy
-/// of the four-state barrier that captures VPI value changes before each
-/// ordered record or latch it commits (talos_rt_v1_vpi_capture_nba_commit,
-/// IEEE 1800-2023 38.36.1, 10.4.2). The copy takes the source before its
-/// two-state variants exist; the boundaries are then removed everywhere.
+/// A single indexed part-select is one update event (IEEE 1800-2023
+/// 11.5.1, lrm-2023.txt:19012-19013,19022-19035 and 4.9.4, 3924-3929).
+/// In the publishing copy only, bypass capture and the termination poll
+/// between its chunks. Sparse staging can omit even the first or last
+/// lane. Within a group the site is constant and lane numbers increase.
+/// A later execution of the same site finds the root pending and stages
+/// every lane starting at zero (pendingBeforeCapture).
+static Block *guardNBAChunkBoundary(OpBuilder &builder, LLVM::LoadOp size,
+                                    Block *resume) {
+  Location loc = size.getLoc();
+  Block *head = size->getBlock();
+  Value cursor = head->getArgument(0);
+  Block *compare = builder.createBlock(resume);
+  Block *capture = builder.createBlock(resume);
+  builder.setInsertionPointToEnd(head);
+  Value zero = detail::llvmConstant(builder, loc, builder.getI32Type(), 0);
+  Value first = arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::eq,
+                                      cursor, zero);
+  Value end = arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::uge,
+                                    cursor, size);
+  cf::CondBranchOp::create(builder, loc,
+                           arith::OrIOp::create(builder, loc, first, end),
+                           capture, compare);
+
+  builder.setInsertionPointToStart(compare);
+  Type i64 = builder.getI64Type();
+  detail::EvalNBARecords records(builder, loc);
+  Value index = arith::ExtUIOp::create(builder, loc, i64, cursor);
+  Value prior = arith::SubIOp::create(
+      builder, loc, index, detail::llvmConstant(builder, loc, i64, 1));
+  Value previous = records.loadSite(records.at(prior));
+  Value next = records.loadSite(records.at(index));
+  // Compare the source and chunk tag together. Two scalar records of
+  // the same site have equal keys, so they always start separate updates.
+  Value mask =
+      detail::llvmConstant(builder, loc, i64, ~detail::evalNBAChunkMask);
+  Value same =
+      arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::eq,
+                            arith::AndIOp::create(builder, loc, previous, mask),
+                            arith::AndIOp::create(builder, loc, next, mask));
+  Value advances = arith::CmpIOp::create(
+      builder, loc, arith::CmpIPredicate::ult, previous, next);
+  cf::CondBranchOp::create(builder, loc,
+                           arith::AndIOp::create(builder, loc, same, advances),
+                           resume, capture);
+  return capture;
+}
+
+/// Only the publishing copy captures changes between assignments (38.36.1,
+/// lrm-2023.txt:74042-74048). Remove the markers before cloning other variants.
 static LogicalResult materializeEvalPublishingNBACommit(ModuleOp module) {
   auto source =
       module.lookupSymbol<LLVM::LLVMFuncOp>(detail::staticNBACommitName);
@@ -4540,18 +4585,24 @@ static LogicalResult materializeEvalPublishingNBACommit(ModuleOp module) {
     LLVM::LLVMFuncOp capture = declareNativeRuntime(
         module, NativeRuntimeEntry::VpiCaptureNbaCommit);
     Value context = publishing.getBody().front().getArgument(1);
-    SmallVector<Operation *> boundaries;
-    publishing.walk([&](Operation *operation) {
-      if (schedule::remove<schedule::Field::EvalNbaRecordBoundary>(operation))
-        boundaries.push_back(operation);
+    SmallVector<LLVM::LoadOp> boundaries;
+    publishing.walk([&](LLVM::LoadOp load) {
+      if (schedule::remove<schedule::Field::EvalNbaRecordBoundary>(load) ||
+          schedule::has<schedule::Field::EvalNbaChunkBoundary>(load))
+        boundaries.push_back(load);
     });
     // A failed capture stops the barrier where it stands, as a failed record
     // commit does: no later record is applied past a lost publication.
     Type i32 = builder.getI32Type();
-    for (Operation *boundary : boundaries) {
+    for (LLVM::LoadOp boundary : boundaries) {
       Location location = boundary->getLoc();
       Block *before = boundary->getBlock();
-      Block *rest = before->splitBlock(boundary);
+      bool chunked = bool(
+          schedule::remove<schedule::Field::EvalNbaChunkBoundary>(boundary));
+      Block *rest = before->splitBlock(chunked ? boundary->getNextNode()
+                                               : boundary.getOperation());
+      if (chunked)
+        before = guardNBAChunkBoundary(builder, boundary, rest);
       auto *failed = new Block;
       publishing.getBody().getBlocks().insert(Region::iterator(rest), failed);
       builder.setInsertionPointToEnd(before);
@@ -4577,6 +4628,7 @@ static LogicalResult materializeEvalPublishingNBACommit(ModuleOp module) {
   if (source)
     source.walk([](LLVM::LoadOp load) {
       schedule::remove<schedule::Field::EvalNbaRecordBoundary>(load);
+      schedule::remove<schedule::Field::EvalNbaChunkBoundary>(load);
     });
   return success();
 }

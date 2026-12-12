@@ -87,13 +87,16 @@ struct CombinationalFusionFailure {
   std::string getMessage() const;
 };
 
-/// Design-wide facts canInterleave needs: toggle-observable roots, watch
-/// resolvability and the change watchers per root. Built once; the planner
-/// asks per owner for thousands of growth candidates. Declared outside the
-/// analysis so its default member initializers are complete where the
+/// Design-wide facts canInterleave needs: toggle- and VPI-observable roots,
+/// watch resolvability and the change watchers per root. Built once; the
+/// planner asks per owner for thousands of growth candidates. Declared outside
+/// the analysis so its default member initializers are complete where the
 /// analysis's std::optional member checks default constructibility (MSVC STL).
 struct CombinationalFusionInterleaveIndex {
   llvm::DenseSet<uint64_t> toggleRoots;
+  /// Roots a VPI application may name and watch (declared observability other
+  /// than Invisible) when the graph admits VPI reads.
+  llvm::DenseSet<uint64_t> observableRoots;
   bool unknownWatch = false;
   bool unresolvedWatch = false;
   llvm::DenseMap<

@@ -1235,9 +1235,12 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
           // Capture one assignment as an ordered group. The earlier root
           // membership decides every sparse lane before this group changes
           // it. Reserve enough space before writing its first record, then
-          // publish the new tail and dirty bit once (1800-2023 4.6(b),
-          // 4.9.4, 10.4.2). An equal later assignment can still restore
-          // lanes overwritten by earlier records of this same root.
+          // publish the new tail and dirty bit once (IEEE 1800-2023 4.6(b),
+          // 4.9.4, 10.4.2, lrm-2023.txt:3833,3924-3929,16255-16258).
+          // Only the first group on a root can be sparse. Later groups
+          // start at lane zero to restore any lanes an earlier assignment
+          // overwrote. The publishing drain relies on that restart to
+          // distinguish consecutive executions of the same source site.
           Location loc = nbaStage.getLoc();
           Block *check = block(), *grow = block(), *stage = block();
           Block *failed = block();
@@ -1311,25 +1314,20 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
               ValueRange{nbaStage.getRuntimeContext(), status});
           cf::BranchOp::create(nbaBuilder, loc, continuation);
           nbaBuilder.setInsertionPointToStart(stage);
-          Value data = LLVM::LoadOp::create(
-              nbaBuilder, loc, pointer, evalNBAQueueField(nbaBuilder, loc, 0));
-          auto recordType = LLVM::LLVMArrayType::get(i64, 4);
+          EvalNBARecords records(nbaBuilder, loc);
           Value cursor = size;
           if (packed) {
-            Value first = LLVM::GEPOp::create(
-                nbaBuilder, loc, pointer, recordType, data,
-                ValueRange{arith::ExtUIOp::create(nbaBuilder, loc, i64, size)});
-            auto field = [&](uint64_t word, Value value) {
-              LLVM::StoreOp::create(nbaBuilder, loc, value,
-                                    byteGEP(nbaBuilder, loc, first, word * 8),
-                                    8);
-            };
-            field(0, llvmConstant(nbaBuilder, loc, i64,
-                                  runtime::packedWideNBATag | site));
-            field(1, requestedStart);
+            Value first =
+                records.at(arith::ExtUIOp::create(nbaBuilder, loc, i64, size));
+            records.storeWord(first, 0,
+                              llvmConstant(nbaBuilder, loc, i64,
+                                           runtime::packedWideNBATag | site));
+            records.storeWord(first, 1, requestedStart);
             for (uint64_t lane = 0; lane != chunks; ++lane) {
-              field(2 + lane, loadChunk(nbaStage.getValue(), lane));
-              field(2 + chunks + lane, loadUnknownChunk(lane));
+              records.storeWord(first, 2 + lane,
+                                loadChunk(nbaStage.getValue(), lane));
+              records.storeWord(first, 2 + chunks + lane,
+                                loadUnknownChunk(lane));
             }
           } else {
             for (uint64_t lane = 0; lane < chunks; ++lane) {
@@ -1351,9 +1349,7 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
                     arith::ExtUIOp::create(nbaBuilder, loc, i64, size),
                     llvmConstant(nbaBuilder, loc, i64, lane));
               }
-              Value record =
-                  LLVM::GEPOp::create(nbaBuilder, loc, pointer, recordType,
-                                      data, ValueRange{recordIndex});
+              Value record = records.at(recordIndex);
               Value value =
                   chunks == 1 ? staged64 : loadChunk(nbaStage.getValue(), lane);
               Value unknown =
@@ -1364,9 +1360,7 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
               for (auto [field, operand] : llvm::enumerate(SmallVector<Value>{
                        llvmConstant(nbaBuilder, loc, i64, chunkSite(lane)),
                        start, value, unknown}))
-                LLVM::StoreOp::create(
-                    nbaBuilder, loc, operand,
-                    byteGEP(nbaBuilder, loc, record, field * 8), 8);
+                records.storeWord(record, field, operand);
               if (next) {
                 Value incremented = arith::AddIOp::create(
                     nbaBuilder, loc, cursor,
@@ -2190,13 +2184,13 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
         staticNBAPlan.roots.size());
     for (const DynamicEvalNBA &entry : dynamicEvalNBAs)
       if (!entry.queued &&
-          (!(entry.site & (uint64_t{1} << 63)) ||
-           ((entry.site >> 48) & 0x7fff) == 0) &&
+          (!(entry.site & evalNBAChunkTag) ||
+           evalNBAChunkIndex(entry.site) == 0) &&
           ((!dynamicRoots.insert(entry.rootIndex).second &&
             !staticNBAPlan.independentSiteWrites[entry.rootIndex]) ||
            !dynamicOrigins[entry.rootIndex]
                 .insert(staticNBAPlan.siteSemanticOrigins.lookup(
-                    entry.site & ((uint64_t{1} << 48) - 1)))
+                    entry.site & evalNBASourceMask))
                 .second))
         return module.emitError("runtime-free eval has multiple ordered "
                                 "dynamic NBA sites for "

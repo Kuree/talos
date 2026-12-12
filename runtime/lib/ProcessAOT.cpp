@@ -4685,6 +4685,35 @@ talos_rt_status talos_rt_bind_observed_net_writer_unlocked(
   return TALOS_RT_OK;
 }
 
+// A first watch can arrive after an NBA was staged. Its writer will
+// publish future updates, but the pending accumulator already belongs to
+// the barrier. Include this subscriber in the existing transition decision
+// (staticNBARootNeedsTransitions) so it receives the change at commit
+// (IEEE 1800-2023 4.4.2.4, lrm-2023.txt:3534-3538 and 38.36.1, 74042-74048).
+static void setObservedNBAFanout(talos_rt_context *context, uint32_t state,
+                                 bool observed) {
+  uint32_t root = StaticNBARootLookup{context, state}.find();
+  if (root >= context->nativeScheduleNBARootCount)
+    return;
+  // Plan installation owns bit zero. Only the last observer releases ours.
+  constexpr uint8_t watchFanout = 1u << 1;
+  auto &fanout = context->staticNBARootHasFanout[root];
+  if (!observed) {
+    fanout &= ~watchFanout;
+    return;
+  }
+  fanout |= watchFanout;
+  // A staged generated scalar can otherwise bypass the transition decision
+  // via the static-only commit. The barrier releases this slow route.
+  GeneratedNBAStorage generated(
+      context->nativeScheduleNBARoots[root].generated_accumulator,
+      context->twoState());
+  if (generated && hasGeneratedNBAStages(generated)) {
+    context->staticNBASlowRoots[root] = 1;
+    context->staticNBASlowRootsPresent = true;
+  }
+}
+
 talos_rt_status
 talos_rt_observe_writers_unlocked(talos_rt_context *context, uint64_t offset,
                                   uint64_t width, bool resolvedNet,
@@ -4758,7 +4787,8 @@ talos_rt_observe_writers_unlocked(talos_rt_context *context, uint64_t offset,
     if (plan)
       observed.actorUsers.resize(plan->actor_capacity);
     for (uint32_t root : roots) {
-      ++observed.rootUsers[root];
+      if (++observed.rootUsers[root] == 1)
+        setObservedNBAFanout(context, root, true);
       ++acquired;
       if (!context->nativeScopedWrite)
         markNativeDirtyRootUnlocked(context, root, true);
@@ -4846,6 +4876,7 @@ void talos_rt_unobserve_writers_unlocked(talos_rt_context *context,
     if (--it->second != 0)
       continue;
     observed.rootUsers.erase(it);
+    setObservedNBAFanout(context, root, false);
     talos_rt_owner_revocation_root_changed_unlocked(context, root, "unwatch");
     refreshStateSlowRootUnlocked(context, root);
     if (context->nativeScopedWrite)

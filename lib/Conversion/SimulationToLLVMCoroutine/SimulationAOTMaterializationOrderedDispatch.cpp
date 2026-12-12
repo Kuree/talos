@@ -7,6 +7,7 @@
 
 #include "NativeEvalPlanBuilder.h"
 
+#include "SimulationEvalNBAQueue.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 
@@ -52,12 +53,12 @@ void NativeEvalPlanBuilder::emitOrderedNBADispatch(
   // source that share a commit become one range. Every other site keeps its
   // exact 64-bit key in the first switch, and every record no case names
   // still reaches `invalid`.
-  constexpr uint64_t sourceMask = (uint64_t{1} << 48) - 1;
   SmallVector<std::pair<uint64_t, Block *>> sites;
   llvm::MapVector<uint64_t, SmallVector<std::pair<uint64_t, Block *>>> chunks;
   for (auto [key, destination] : cases)
-    if (key >> 63)
-      chunks[key & sourceMask].push_back({(key >> 48) & 0x7fff, destination});
+    if (key & evalNBAChunkTag)
+      chunks[key & evalNBASourceMask].push_back(
+          {evalNBAChunkIndex(key), destination});
     else
       sites.push_back({key, destination});
   Block *chunked = chunks.empty() ? invalid : block();
@@ -78,11 +79,11 @@ void NativeEvalPlanBuilder::emitOrderedNBADispatch(
   cf::CondBranchOp::create(builder, location, isChunk, bySource, ValueRange{},
                            invalid, ValueRange{});
   builder.setInsertionPointToStart(bySource);
-  Value sourceBits = llvmConstant(builder, location, i64, sourceMask);
+  Value sourceBits = llvmConstant(builder, location, i64, evalNBASourceMask);
   Value source = arith::AndIOp::create(builder, location, site, sourceBits);
-  Value chunkShift = llvmConstant(builder, location, i64, 48);
+  Value chunkShift = llvmConstant(builder, location, i64, evalNBAChunkShift);
   Value shifted = arith::ShRUIOp::create(builder, location, site, chunkShift);
-  Value chunkBits = llvmConstant(builder, location, i64, 0x7fff);
+  Value chunkBits = llvmConstant(builder, location, i64, evalNBAChunkIndexMask);
   Value chunk = arith::AndIOp::create(builder, location, shifted, chunkBits);
   SmallVector<std::pair<uint64_t, Block *>> sources;
   for (auto &entry : chunks)

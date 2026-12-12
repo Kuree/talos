@@ -13339,6 +13339,52 @@ TEST(Scheduler, GeneratedNBA256CommitsDirectlyWithoutFanout) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, WatchAcquiresAndReleasesNBAFanout) {
+  AOTTestState state;
+  talos_rt_generated_nba_accumulator_256 generated{};
+  const talos_rt_static_nba_root roots[] = {
+      {17, 1, 256, &generated, nullptr, 0}};
+  std::array<uint8_t, 32> value{}, unknown{};
+  auto plan = makeAOTPlan(state, 1);
+  plan.flags = TALOS_RT_NATIVE_SCHEDULE_FULLY_STATIC |
+               TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT;
+  plan.state_value = value.data();
+  plan.state_unknown = unknown.data();
+  plan.state_bit_count = 256;
+  plan.nba_roots = roots;
+  plan.nba_root_count = std::size(roots);
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 256;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 256),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+  ASSERT_EQ(context->staticNBARootHasFanout.size(), 1u);
+  ASSERT_FALSE(context->staticNBARootHasFanout[0]);
+  generated.value[0] = 1;
+  generated.write_mask[0] = UINT32_MAX;
+  generated.exec_region = TALOS_RT_REGION_NBA;
+  generated.valid = 1;
+  std::vector<uint32_t> first, second, actors, otherActors;
+  ASSERT_EQ(
+      talos_rt_observe_writers_unlocked(context, 0, 1, false, first, actors),
+      TALOS_RT_OK);
+  EXPECT_TRUE(context->staticNBARootHasFanout[0]);
+  EXPECT_TRUE(context->staticNBASlowRoots[0]);
+  EXPECT_TRUE(context->staticNBASlowRootsPresent);
+  ASSERT_EQ(talos_rt_observe_writers_unlocked(context, 1, 1, false, second,
+                                              otherActors),
+            TALOS_RT_OK);
+  talos_rt_unobserve_writers_unlocked(context, false, first, actors);
+  EXPECT_TRUE(context->staticNBARootHasFanout[0]);
+  talos_rt_unobserve_writers_unlocked(context, false, second, otherActors);
+  EXPECT_FALSE(context->staticNBARootHasFanout[0]);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, GeneratedNBA256BatchRejectsRootsThatNeedTransitions) {
   AOTTestState state;
   talos_rt_generated_nba_accumulator_256 generated{};

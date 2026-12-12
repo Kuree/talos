@@ -654,20 +654,20 @@ static talos_rt_status schedulerNBA(
           *context->nativeSchedulePlan->specialization_fast = 0;
         return TALOS_RT_OK;
       };
-      uint32_t root = staticID < context->nativeScheduleNBARootIndex.size()
-                          ? context->nativeScheduleNBARootIndex[staticID]
-                          : UINT32_MAX;
+      // Resolve the destination even when the ordered update has no static
+      // site. An earlier generated accumulator can still belong to this root.
+      // Keep the indexed hit separate from the sparse search so the common
+      // path reaches markSlowRoot directly. Joining the two paths before
+      // that call changes register allocation throughout schedulerNBA, which
+      // is also linked into executables with VPI off.
+      StaticNBARootLookup lookup{context, staticID};
+      uint32_t root = lookup.indexed();
       if (root != UINT32_MAX) {
         if (talos_rt_status status = markSlowRoot(root); status != TALOS_RT_OK)
           return status;
-      } else if (context->nativeScheduleNBARootIndex.empty()) {
-        for (root = 0; root != context->nativeScheduleNBARootCount; ++root)
-          if (context->nativeScheduleNBARoots[root].static_state == staticID) {
-            if (talos_rt_status status = markSlowRoot(root);
-                status != TALOS_RT_OK)
-              return status;
-            break;
-          }
+      } else if (lookup.findSparse(root)) {
+        if (talos_rt_status status = markSlowRoot(root); status != TALOS_RT_OK)
+          return status;
       }
     }
     // Payload representation is independent of the scheduling tier and the
