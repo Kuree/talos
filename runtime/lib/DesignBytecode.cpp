@@ -31,6 +31,15 @@
 decltype(&talos_rt_v1_dpi_aggregate_state_alloc)
     designBytecodeDpiAggregateStateAlloc = nullptr;
 
+namespace talos::designbytecode {
+enum class FastKind : uint16_t {
+#define OP(Name, ...) Name,
+#include "DesignBytecodeOps.def"
+#undef OP
+  Count
+};
+} // namespace talos::designbytecode
+
 namespace {
 
 using namespace talos::designbytecode;
@@ -531,61 +540,9 @@ talos_rt_status prepareTaskActivation(
   return TALOS_RT_OK;
 }
 
-// The interpreter's fast path. Most instructions in typical process bodies
-// operate on scalar two- or four-state registers. Decoding such an
-// instruction once into a FastOp lets the loop execute it on frame words
-// directly; every other instruction, and any fast instruction whose dynamic
-// precondition fails, runs the general implementation below. Each handler
-// reproduces that implementation's result bit for bit, including the
-// four-state rules of IEEE 1800-2023 11.4 and readLogic/writeLogic's masking.
-enum FastKind : uint8_t {
-  kFastGeneric = 0,
-  kFastConstant,
-  kFastMove,
-  kFastJump,
-  kFastBranch,
-  kFastJumpMap,
-  kFastBranchMap,
-  kFastNot,
-  kFastAnd,
-  kFastOr,
-  kFastXor,
-  kFastAdd,
-  kFastSub,
-  kFastShl,
-  kFastLshr,
-  kFastAshr,
-  kFastExtract,
-  kFastExtractWindow,
-  kFastExtendPair,
-  kFastEqualPair,
-  kFastReduce,
-  kFastConcat,
-  kFastCompare,
-  kFastSelect,
-  kFastSelectBitwise,
-  kFastLoadFrame,
-  kFastStoreFrame,
-  kFastLoadFrameHandle,
-  kFastStoreFrameHandle,
-  kFastHandleOffset,
-  kFastHandleID,
-  kFastLoadState,
-  kFastStoreState,
-  kFastConstantBytes,
-  kFastLoadFrameBytes,
-  kFastStoreFrameBytes,
-  kFastPublishingStoreState,
-};
-
-/// The largest register or transfer the byte-copy fast ops handle.
+// Threaded interpretation of validated word operations. The image format,
+// PC numbering and the general interpreter remain independent of the plan.
 constexpr uint64_t kFastWideBytes = 256;
-
-constexpr uint8_t kFastDestinationFourState = 1;
-constexpr uint8_t kFastSource0FourState = 2;
-constexpr uint8_t kFastSource1FourState = 4;
-constexpr uint8_t kFastSource2FourState = 8;
-
 inline uint64_t fastMask(uint32_t width) {
   return width >= 64 ? UINT64_MAX : (uint64_t{1} << width) - 1;
 }
@@ -600,29 +557,6 @@ inline void fastStoreWord(uint8_t *data, uint32_t offset, uint64_t word) {
   std::memcpy(data + offset, &word, sizeof(word));
 }
 
-/// Reads a scalar register's planes, masked to its width as readLogic does.
-inline void fastRead(const uint8_t *data, uint32_t offset, bool fourState,
-                     uint32_t width, uint64_t &value, uint64_t &unknown) {
-  uint64_t mask = fastMask(width);
-  value = fastLoad(data, offset) & mask;
-  unknown = fourState ? fastLoad(data, offset + 8) & mask : 0;
-}
-
-/// Writes a result as writeLogic does: masked to the destination width, and
-/// X/Z mapped to zero in a two-state destination.
-inline void fastWrite(uint8_t *data, const FastOp &op, uint64_t value,
-                      uint64_t unknown) {
-  uint64_t mask = fastMask(op.width);
-  value &= mask;
-  unknown &= mask;
-  if (op.fourState & kFastDestinationFourState) {
-    fastStoreWord(data, op.destination, value);
-    fastStoreWord(data, op.destination + 8, unknown);
-  } else {
-    fastStoreWord(data, op.destination, value & ~unknown);
-  }
-}
-
 /// Copies `size` bytes in words, then the tail.
 inline void fastCopyBytes(uint8_t *to, const uint8_t *from, uint64_t size) {
   for (; size >= 8; size -= 8, to += 8, from += 8)
@@ -633,466 +567,353 @@ inline void fastCopyBytes(uint8_t *to, const uint8_t *from, uint64_t size) {
 
 /// A run starts with the required snapshot size, followed by triples of
 /// destination offset, source offset and byte count.
-__attribute__((noinline)) void fastCopyRun(uint8_t *data, const FastOp &op) {
-  const uint32_t *run = reinterpret_cast<const uint32_t *>(op.immediate2);
+__attribute__((noinline)) void fastCopyRun(uint8_t *data, const uint32_t *run,
+                                           uint32_t count) {
   uint32_t snapshotBytes = *run++;
   if (!snapshotBytes) {
-    for (uint32_t index = 0; index != op.source1; ++index, run += 3)
+    for (uint32_t index = 0; index != count; ++index, run += 3)
       copyRegisterBytes(data + run[0], data + run[1], run[2]);
     return;
   }
   assert(snapshotBytes <= kFastWideBytes);
   alignas(8) uint8_t values[kFastWideBytes];
   uint64_t offset = 0;
-  for (uint32_t index = 0; index != op.source1; ++index) {
+  for (uint32_t index = 0; index != count; ++index) {
     fastCopyBytes(values + offset, data + run[3 * index + 1],
                   run[3 * index + 2]);
     offset += run[3 * index + 2];
   }
   offset = 0;
-  for (uint32_t index = 0; index != op.source1; ++index) {
+  for (uint32_t index = 0; index != count; ++index) {
     fastCopyBytes(data + run[3 * index], values + offset, run[3 * index + 2]);
     offset += run[3 * index + 2];
   }
 }
 
-/// A frame transfer of 1 to 8 bytes; larger transfers stay generic.
-inline void fastCopy(uint8_t *to, const uint8_t *from, uint64_t size) {
-  switch (size) {
-  case 1:
-    *to = *from;
-    return;
-  case 2:
-    std::memcpy(to, from, 2);
-    return;
-  case 4:
-    std::memcpy(to, from, 4);
-    return;
-  case 8:
-    std::memcpy(to, from, 8);
-    return;
-  default:
-    std::memcpy(to, from, static_cast<size_t>(size));
-  }
+// The dispatch table is also the list of valid decoded opcodes. A handler
+// either returns the next cursor or declines before writing anything.
+using Kind = FastKind;
+using Cursor = const FastOp *;
+struct Loop {
+  Cursor base;
+  talos_rt_context *context;
+  uint8_t *frame;
+  uint64_t frameSize;
+  StaticView *views;
+  const uint32_t *runs;
+  const Instruction *instructions;
+  bool plainReads = false, plainWrites = false, mirror = false;
+  bool fullPlanes = false;
+  CanonicalLimb *values = nullptr, *unknown = nullptr;
+  talos_rt_status status = TALOS_RT_OK;
+};
+
+struct Word {
+  uint64_t value, unknown;
+};
+
+template <bool Four>
+inline Word readWord(const uint8_t *data, uint32_t offset,
+                     uint64_t mask = UINT64_MAX) {
+  return {fastLoad(data, offset) & mask,
+          Four ? fastLoad(data, offset + 8) & mask : 0};
 }
 
-FastOp decodeFastOp(const Image &image, const Function &function,
-                    const Instruction &instruction) {
-  FastOp op;
-  struct Scalar {
-    bool valid = false, fourState = false;
-    uint32_t offset = 0, width = 0;
-  };
-  auto scalar = [&](uint32_t reg, uint32_t limbs = 1) {
-    Scalar result;
-    if (!validRegister(function, reg))
-      return result;
-    Layout layout = layoutAt(image, function, reg);
-    bool fourState = layout.kind == TALOS_RT_DBREG_LOGIC;
-    if ((layout.kind != TALOS_RT_DBREG_BITS && !fourState) ||
-        limbCount(layout.width) != limbs ||
-        layout.size != limbs * (fourState ? 16u : 8u) ||
-        layout.offset > UINT32_MAX - layout.size)
-      return result;
-    result = {true, fourState, static_cast<uint32_t>(layout.offset),
-              layout.width};
+// IEEE 1800-2023 L6556-6557. Conversion to two states clears both X and Z.
+template <bool Four>
+inline Cursor writeWord(Cursor p, uint8_t *data, Word w,
+                        uint64_t mask = UINT64_MAX) {
+  if constexpr (Four) {
+    fastStoreWord(data, p->destination, w.value & mask);
+    fastStoreWord(data, p->destination + 8, w.unknown & mask);
+  } else {
+    fastStoreWord(data, p->destination, w.value & ~w.unknown & mask);
+  }
+  return p + 1;
+}
+
+template <bool Four> inline Cursor constant(Cursor p, uint8_t *data) {
+  fastStoreWord(data, p->destination, p->literal.value);
+  if constexpr (Four)
+    fastStoreWord(data, p->destination + 8, p->literal.unknown);
+  return p + 1;
+}
+
+inline Cursor constantBytes(Cursor p, uint8_t *data) {
+  std::memcpy(data + p->destination, p->bytes.data, p->bytes.size);
+  return p + 1;
+}
+
+template <bool Four> inline Cursor moveWord(Cursor p, uint8_t *data) {
+  return writeWord<Four>(p, data, readWord<Four>(data, p->words.lhs));
+}
+
+template <bool Conditional, bool Four, bool Map>
+inline Cursor jump(Cursor p, uint8_t *data, Loop *loop) {
+  if constexpr (Conditional) {
+    Word test = readWord<Four>(data, p->jump.condition);
+    if (!((test.value | test.unknown) & 1))
+      return p + 1;
+  }
+  if constexpr (Map)
+    fastCopyRun(data, loop->runs + p->jump.first, p->jump.count);
+  return loop->base + p->jump.target;
+}
+
+// IEEE 1800-2023 L18079-18198. Compute the two known sets independently.
+// Only arithmetic needs to propagate an unknown to the entire word.
+enum class Input { Registers, Immediate, Forward };
+template <unsigned Op, bool Four, bool Masked, Input source = Input::Registers>
+inline Cursor binary(Cursor p, uint8_t *data) {
+  Cursor result = source == Input::Registers ? p : p + 1;
+  uint64_t mask = Masked ? result->words.mask : UINT64_MAX;
+  Word a, b;
+  if constexpr (source == Input::Immediate) {
+    a = readWord<Four>(data, p->immediate.input);
+    b = {p->immediate.value, 0};
+  } else {
+    a = readWord<Four>(data, p->words.lhs,
+                       source == Input::Forward ? fastMask(p->sourceWidth)
+                                                : UINT64_MAX);
+    b = Op == TALOS_RT_DB_NOT ? Word{} : readWord<Four>(data, p->words.rhs);
+  }
+  p = result;
+  uint64_t x = a.unknown | b.unknown;
+  if constexpr (Op == TALOS_RT_DB_NOT)
+    return writeWord<Four>(p, data, {~a.value & ~x, x}, mask);
+  if constexpr (Op == TALOS_RT_DB_XOR)
+    return writeWord<Four>(p, data, {(a.value ^ b.value) & ~x, x}, mask);
+  if constexpr (Op == TALOS_RT_DB_AND || Op == TALOS_RT_DB_OR) {
+    uint64_t a1 = a.value & ~a.unknown, b1 = b.value & ~b.unknown;
+    uint64_t a0 = ~a.value & ~a.unknown, b0 = ~b.value & ~b.unknown;
+    uint64_t ones = Op == TALOS_RT_DB_AND ? a1 & b1 : a1 | b1;
+    uint64_t zeros = Op == TALOS_RT_DB_AND ? a0 | b0 : a0 & b0;
+    return writeWord<Four>(p, data, {ones, ~(ones | zeros)}, mask);
+  }
+  if (x & mask)
+    return writeWord<Four>(p, data, {0, mask});
+  uint64_t v = Op == TALOS_RT_DB_ADD   ? a.value + b.value
+               : Op == TALOS_RT_DB_SUB ? a.value - b.value
+                                       : a.value * b.value;
+  return writeWord<Four>(p, data, {v, 0}, mask);
+}
+
+template <unsigned Op, bool Four, bool IndexFour>
+inline Cursor shiftWord(Cursor p, uint8_t *data) {
+  uint64_t mask = p->words.mask;
+  Word a = readWord<Four>(data, p->words.lhs, mask);
+  Word b = readWord<IndexFour>(data, p->words.rhs, fastMask(p->sourceWidth));
+  if (b.unknown)
+    return writeWord<Four>(p, data, {0, mask});
+  auto shift = [&](uint64_t value) {
+    bool over = b.value >= p->width;
+    if constexpr (Op == TALOS_RT_DB_SHL)
+      return over ? uint64_t{0} : (value << b.value) & mask;
+    uint64_t result = over ? 0 : value >> b.value;
+    if constexpr (Op == TALOS_RT_DB_ASHR)
+      if (value >> (p->width - 1))
+        result |= over ? mask : mask & ~(mask >> b.value);
     return result;
   };
-  auto use = [&](const Scalar &value, uint32_t &offset, uint8_t bit) {
-    offset = value.offset;
-    if (value.fourState)
-      op.fourState |= bit;
+  return writeWord<Four>(p, data, {shift(a.value), shift(a.unknown)});
+}
+
+template <bool Sign, bool Pair, bool SourceFour, bool Four>
+inline Cursor extractWord(Cursor p, uint8_t *data) {
+  Word a = readWord<SourceFour>(data, p->extract.input);
+  if constexpr (!Four)
+    a.value &= ~a.unknown;
+  auto extend = [&](uint64_t bits, uint32_t offset) {
+    uint64_t result = (bits >> p->extract.low) & p->extract.mask;
+    bool negative = Sign && ((bits >> (p->sourceWidth - 1)) & 1);
+    if (negative)
+      result |= ~p->extract.mask & (Pair ? UINT64_MAX : fastMask(p->width));
+    fastStoreWord(data, offset, result);
+    if constexpr (Pair)
+      fastStoreWord(data, offset + 8, negative ? finalMask(p->width) : 0);
   };
-  auto same = [](const Scalar &left, const Scalar &right) {
-    return left.valid && right.valid && left.fourState == right.fourState &&
-           left.width == right.width;
+  extend(a.value, p->destination);
+  if constexpr (Four)
+    extend(a.unknown, p->destination + (Pair ? 16 : 8));
+  return p + 1;
+}
+
+template <bool Dynamic, bool IndexFour, bool SourceFour, bool Four>
+inline Cursor window(Cursor p, uint8_t *data) {
+  uint32_t first = p->window.input;
+  unsigned shift = 0;
+  if constexpr (Dynamic) {
+    Word index =
+        readWord<IndexFour>(data, p->window.index, fastMask(p->sourceWidth));
+    if (index.unknown || (index.value >> (p->sourceWidth - 1)) ||
+        index.value >= p->window.inputWidth ||
+        p->width > p->window.inputWidth - index.value)
+      return nullptr; // The reference pads clipped selections.
+    first += static_cast<uint32_t>(index.value / 64 * 8);
+    shift = index.value % 64;
+  } else {
+    shift = p->shift;
+  }
+  auto load = [&](uint32_t offset) {
+    uint64_t bits = fastLoad(data, offset) >> shift;
+    if (p->width > 64 - shift)
+      bits |= fastLoad(data, offset + 8) << (64 - shift);
+    return bits;
   };
-  Scalar destination = scalar(instruction.destination);
-  Scalar source0 = scalar(instruction.source0);
-  Scalar source1 = scalar(instruction.source1);
-  op.flags = instruction.flags;
-  op.width = static_cast<uint8_t>(destination.width);
-  op.sourceWidth = static_cast<uint8_t>(source0.width);
-  auto unary = [&](uint8_t kind) {
-    if (!same(destination, source0))
-      return;
-    op.kind = kind;
-    use(destination, op.destination, kFastDestinationFourState);
-    use(source0, op.source0, kFastSource0FourState);
+  return writeWord<Four>(
+      p, data,
+      {load(first), SourceFour ? load(first + p->window.planeBytes) : 0},
+      fastMask(p->width));
+}
+
+template <bool Four> inline Cursor concatWord(Cursor p, uint8_t *data) {
+  Word a = readWord<Four>(data, p->words.lhs);
+  Word b = readWord<Four>(data, p->words.rhs, fastMask(p->sourceWidth));
+  return writeWord<Four>(p, data,
+                         {(a.value << p->sourceWidth) | b.value,
+                          (a.unknown << p->sourceWidth) | b.unknown},
+                         p->words.mask);
+}
+
+template <bool Dynamic, bool IndexFour, bool Four>
+inline Cursor insertWord(Cursor p, uint8_t *data) {
+  Word a = readWord<Four>(data, p->insert.base, fastMask(p->width));
+  Word b = readWord<Four>(data, p->insert.part, fastMask(p->sourceWidth));
+  unsigned low = p->insert.low;
+  if constexpr (Dynamic) {
+    Word index = readWord<IndexFour>(data, p->insert.index,
+                                     fastMask(p->insert.indexWidth));
+    if (index.unknown || (index.value >> (p->insert.indexWidth - 1)))
+      return nullptr;
+    if (index.value >= p->width)
+      return writeWord<Four>(p, data, a);
+    low = static_cast<unsigned>(index.value);
+  }
+  uint64_t keep = ~(fastMask(p->sourceWidth) << low);
+  return writeWord<Four>(p, data,
+                         {(a.value & keep) | (b.value << low),
+                          (a.unknown & keep) | (b.unknown << low)},
+                         fastMask(p->width));
+}
+
+template <unsigned Mode, bool ConditionFour, bool Four>
+inline Cursor selectWord(Cursor p, uint8_t *data) {
+  Word c = readWord<ConditionFour>(data, p->select.condition);
+  if constexpr (Mode != TALOS_RT_DB_SELECT_BITWISE) {
+    if (!(c.unknown & 1))
+      return writeWord<Four>(
+          p, data,
+          readWord<Four>(data, c.value & 1 ? p->select.lhs : p->select.rhs));
+    if constexpr (Mode == TALOS_RT_DB_SELECT_BINARY)
+      return writeWord<Four>(p, data, {0, fastMask(p->width)});
+    c.unknown = UINT64_MAX;
+  }
+  Word a = readWord<Four>(data, p->select.lhs);
+  Word b = readWord<Four>(data, p->select.rhs);
+  uint64_t mismatch = a.unknown | b.unknown | (a.value ^ b.value);
+  uint64_t pick = c.value & ~c.unknown, other = ~c.value & ~c.unknown;
+  return writeWord<Four>(
+      p, data,
+      {(pick & a.value) | (other & b.value) | (c.unknown & a.value & ~mismatch),
+       (pick & a.unknown) | (other & b.unknown) | (c.unknown & mismatch)},
+      fastMask(p->width));
+}
+
+template <unsigned Op, bool SourceFour, bool Four>
+inline Cursor reduceWord(Cursor p, uint8_t *data) {
+  Word a = readWord<SourceFour>(data, p->words.lhs, p->words.mask);
+  bool one = (a.value & ~a.unknown) != 0;
+  bool zero = (~a.value & ~a.unknown & p->words.mask) != 0;
+  bool result, x;
+  if constexpr (Op == TALOS_RT_DB_REDUCE_AND || Op == TALOS_RT_DB_REDUCE_NAND) {
+    x = !zero && a.unknown;
+    result = zero == (Op == TALOS_RT_DB_REDUCE_NAND);
+  } else if constexpr (Op == TALOS_RT_DB_REDUCE_XOR ||
+                       Op == TALOS_RT_DB_REDUCE_XNOR) {
+    x = a.unknown != 0;
+    result =
+        bool(__builtin_parityll(a.value)) != (Op == TALOS_RT_DB_REDUCE_XNOR);
+  } else {
+    x = Op != TALOS_RT_DB_REDUCE_IS_TRUE && !one && a.unknown;
+    result = one != (Op == TALOS_RT_DB_REDUCE_NOR ||
+                     Op == TALOS_RT_DB_REDUCE_LOGICAL_NOT);
+  }
+  return writeWord<Four>(p, data, {!x && result, x});
+}
+
+// A known mismatch decides logical equality even when other bits are X/Z
+// (IEEE 1800-2023 L17964-17970).
+template <bool Invert, bool SourceFour, bool Four>
+inline Cursor equalPair(Cursor p, uint8_t *data) {
+  auto difference = [&](unsigned offset, uint64_t mask) {
+    unsigned a = p->words.lhs + offset, b = p->words.rhs + offset;
+    uint64_t diff = (fastLoad(data, a) ^ fastLoad(data, b)) & mask;
+    uint64_t x = SourceFour
+                     ? (fastLoad(data, a + 16) | fastLoad(data, b + 16)) & mask
+                     : 0;
+    return Word{diff & ~x, x};
   };
-  auto binary = [&](uint8_t kind) {
-    if (!same(destination, source0) || !same(destination, source1))
-      return;
-    unary(kind);
-    use(source1, op.source1, kFastSource1FourState);
-  };
-  switch (instruction.opcode) {
-  case TALOS_RT_DB_CONSTANT: {
-    if (!destination.valid)
-      break;
-    uint64_t size = destination.fourState ? 16 : 8;
-    if (instruction.immediate > image.constantSize ||
-        size > image.constantSize - instruction.immediate)
-      break;
-    const uint8_t *constant =
-        image.data + image.constants + instruction.immediate;
-    op.kind = kFastConstant;
-    use(destination, op.destination, kFastDestinationFourState);
-    op.immediate = fastLoad(constant, 0) & fastMask(destination.width);
-    op.immediate2 = destination.fourState
-                        ? fastLoad(constant, 8) & fastMask(destination.width)
-                        : 0;
-    break;
+  Word lo = difference(0, UINT64_MAX), hi = difference(8, p->words.mask);
+  bool mismatch = (lo.value | hi.value) != 0;
+  bool x = !mismatch && (lo.unknown | hi.unknown);
+  return writeWord<Four>(p, data, {!x && mismatch == Invert, x});
+}
+
+template <unsigned Op> inline Word compare(Word a, Word b, unsigned width) {
+  uint64_t x = a.unknown | b.unknown;
+  uint64_t diff = a.value ^ b.value;
+  if constexpr (Op == TALOS_RT_DB_CMP_CASE_EQ || Op == TALOS_RT_DB_CMP_CASE_NE)
+    return {(diff == 0 && a.unknown == b.unknown) ==
+                (Op == TALOS_RT_DB_CMP_CASE_EQ),
+            0};
+  if constexpr (Op == TALOS_RT_DB_CMP_CASEZ_EQ ||
+                Op == TALOS_RT_DB_CMP_CASEXZ_EQ) {
+    uint64_t ignore = Op == TALOS_RT_DB_CMP_CASEZ_EQ
+                          ? (a.unknown & a.value) | (b.unknown & b.value)
+                          : x;
+    return {((diff | (a.unknown ^ b.unknown)) & ~ignore) == 0, 0};
   }
-  case TALOS_RT_DB_MOVE:
-    if (validRegister(function, instruction.destination) &&
-        validRegister(function, instruction.source0) &&
-        compatible(layoutAt(image, function, instruction.destination),
-                   layoutAt(image, function, instruction.source0)))
-      unary(kFastMove);
-    break;
-  case TALOS_RT_DB_JUMP:
-    // Block arguments (source1 != 0) are copied in parallel like copyMap;
-    // fastPlan resolves the copy run or falls back to the general path.
-    if (instruction.source0 <= image.operandCount) {
-      op.kind = instruction.source1 == 0 ? kFastJump : kFastJumpMap;
-      op.immediate = instruction.immediate - function.firstInstruction;
-      op.source0 = instruction.source0;
-      op.source1 = instruction.source1;
-    }
-    break;
-  case TALOS_RT_DB_BRANCH:
-    if (instruction.source0 <= image.operandCount && destination.valid) {
-      op.kind = instruction.source1 == 0 ? kFastBranch : kFastBranchMap;
-      use(destination, op.destination, kFastDestinationFourState);
-      op.immediate = instruction.immediate - function.firstInstruction;
-      op.source0 = instruction.source0;
-      op.source1 = instruction.source1;
-    }
-    break;
-  case TALOS_RT_DB_NOT:
-    unary(kFastNot);
-    break;
-  case TALOS_RT_DB_AND:
-    binary(kFastAnd);
-    break;
-  case TALOS_RT_DB_OR:
-    binary(kFastOr);
-    break;
-  case TALOS_RT_DB_XOR:
-    binary(kFastXor);
-    break;
-  case TALOS_RT_DB_ADD:
-    binary(kFastAdd);
-    break;
-  case TALOS_RT_DB_SUB:
-    binary(kFastSub);
-    break;
-  case TALOS_RT_DB_SHL:
-  case TALOS_RT_DB_LSHR:
-  case TALOS_RT_DB_ASHR:
-    if (same(destination, source0) && source1.valid) {
-      op.kind = instruction.opcode == TALOS_RT_DB_SHL    ? kFastShl
-                : instruction.opcode == TALOS_RT_DB_LSHR ? kFastLshr
-                                                         : kFastAshr;
-      use(destination, op.destination, kFastDestinationFourState);
-      use(source0, op.source0, kFastSource0FourState);
-      use(source1, op.source1, kFastSource1FourState);
-      op.extra = static_cast<uint16_t>(source1.width);
-    }
-    break;
-  case TALOS_RT_DB_REDUCE:
-    if (destination.valid && destination.width == 1 && source0.valid &&
-        instruction.flags <= TALOS_RT_DB_REDUCE_LOGICAL_VALUE) {
-      op.kind = kFastReduce;
-      use(destination, op.destination, kFastDestinationFourState);
-      use(source0, op.source0, kFastSource0FourState);
-    }
-    break;
-  case TALOS_RT_DB_EXTRACT:
-    if (destination.valid && source0.valid &&
-        instruction.source1 == kInvalidRegister &&
-        instruction.flags != TALOS_RT_DB_AGGREGATE_MANAGED) {
-      op.kind = kFastExtract;
-      use(destination, op.destination, kFastDestinationFourState);
-      use(source0, op.source0, kFastSource0FourState);
-      op.immediate = instruction.immediate;
-    } else if (source0.valid && instruction.source1 == kInvalidRegister &&
-               instruction.immediate == 0 &&
-               instruction.flags <= TALOS_RT_DB_EXTRACT_SIGN_EXTEND) {
-      Scalar pair = scalar(instruction.destination, 2);
-      if (pair.valid) {
-        op.kind = kFastExtendPair;
-        use(pair, op.destination, kFastDestinationFourState);
-        use(source0, op.source0, kFastSource0FourState);
-        op.immediate = finalMask(pair.width);
-      }
-    } else if (destination.valid &&
-               validRegister(function, instruction.source0) &&
-               instruction.flags != TALOS_RT_DB_AGGREGATE_MANAGED &&
-               (instruction.source1 == kInvalidRegister || source1.valid)) {
-      Layout input = layoutAt(image, function, instruction.source0);
-      bool fourState = input.kind == TALOS_RT_DBREG_LOGIC;
-      uint64_t planeBytes = limbCount(input.width) * sizeof(uint64_t);
-      if ((fourState || input.kind == TALOS_RT_DBREG_BITS) && input.width &&
-          input.size == planeBytes * (fourState ? 2 : 1) &&
-          input.size <= UINT32_MAX && input.offset <= UINT32_MAX - input.size) {
-        op.kind = kFastExtractWindow;
-        use(destination, op.destination, kFastDestinationFourState);
-        if (fourState)
-          op.fourState |= kFastSource0FourState;
-        op.source0 = static_cast<uint32_t>(input.offset);
-        op.source2 = static_cast<uint32_t>(planeBytes);
-        op.immediate = instruction.immediate;
-        op.immediate2 = input.width;
-        op.extra = 0;
-        if (source1.valid) {
-          use(source1, op.source1, kFastSource1FourState);
-          op.extra = source1.width;
-        }
-      }
-    }
-    break;
-  case TALOS_RT_DB_CONCAT:
-    if (destination.valid && source0.valid && source1.valid &&
-        destination.fourState == source0.fourState &&
-        destination.fourState == source1.fourState &&
-        source0.width + source1.width == destination.width) {
-      op.kind = kFastConcat;
-      use(destination, op.destination, kFastDestinationFourState);
-      use(source0, op.source0, kFastSource0FourState);
-      use(source1, op.source1, kFastSource1FourState);
-      op.immediate = source1.width;
-    }
-    break;
-  case TALOS_RT_DB_COMPARE:
-    if (destination.valid && destination.width == 1 && same(source0, source1) &&
-        instruction.flags <= TALOS_RT_DB_CMP_CASEXZ_EQ) {
-      op.kind = kFastCompare;
-      use(destination, op.destination, kFastDestinationFourState);
-      use(source0, op.source0, kFastSource0FourState);
-      use(source1, op.source1, kFastSource1FourState);
-    } else if (destination.valid && destination.width == 1 &&
-               (instruction.flags == TALOS_RT_DB_CMP_EQ ||
-                instruction.flags == TALOS_RT_DB_CMP_NE)) {
-      Scalar lhs = scalar(instruction.source0, 2);
-      Scalar rhs = scalar(instruction.source1, 2);
-      if (same(lhs, rhs)) {
-        op.kind = kFastEqualPair;
-        use(destination, op.destination, kFastDestinationFourState);
-        use(lhs, op.source0, kFastSource0FourState);
-        use(rhs, op.source1, kFastSource1FourState);
-        op.immediate = finalMask(lhs.width);
-      }
-    }
-    break;
-  case TALOS_RT_DB_SELECT: {
-    Scalar condition = scalar(instruction.source2);
-    bool bitwise = instruction.flags == TALOS_RT_DB_SELECT_BITWISE;
-    if (same(destination, source0) && same(destination, source1) &&
-        condition.valid &&
-        condition.width == (bitwise ? destination.width : 1)) {
-      binary(bitwise ? kFastSelectBitwise : kFastSelect);
-      use(condition, op.source2, kFastSource2FourState);
-    }
-    break;
+  if constexpr (Op == TALOS_RT_DB_CMP_EQ || Op == TALOS_RT_DB_CMP_NE ||
+                Op == TALOS_RT_DB_CMP_WILD_EQ ||
+                Op == TALOS_RT_DB_CMP_WILD_NE) {
+    constexpr bool wild =
+        Op == TALOS_RT_DB_CMP_WILD_EQ || Op == TALOS_RT_DB_CMP_WILD_NE;
+    constexpr bool invert =
+        Op == TALOS_RT_DB_CMP_NE || Op == TALOS_RT_DB_CMP_WILD_NE;
+    bool mismatch = (diff & ~x) != 0;
+    bool ambiguous = !mismatch && (wild ? a.unknown & ~b.unknown : x);
+    return {!ambiguous && mismatch == invert, ambiguous};
   }
-  case TALOS_RT_DB_LOAD_FRAME:
-  case TALOS_RT_DB_STORE_FRAME: {
-    // A scalar register's planes are each one limb; the canonical frame packs
-    // each plane at the transfer size (half of it per plane when four-state).
-    const Scalar &value =
-        instruction.opcode == TALOS_RT_DB_LOAD_FRAME ? destination : source0;
-    if (!value.valid)
-      break;
-    uint64_t size = value.fourState ? 16 : 8;
-    uint64_t transfer =
-        instruction.auxiliary != 0 ? instruction.auxiliary : size;
-    uint64_t plane = value.fourState ? transfer / 2 : transfer;
-    uint64_t displacement =
-        instruction.source1 != 0 ? instruction.source1 : plane;
-    if (plane == 0 || plane > 8 || (value.fourState && transfer % 2 != 0) ||
-        displacement > UINT32_MAX)
-      break;
-    op.kind = instruction.opcode == TALOS_RT_DB_LOAD_FRAME ? kFastLoadFrame
-                                                           : kFastStoreFrame;
-    use(value, op.destination, kFastDestinationFourState);
-    op.width = static_cast<uint8_t>(value.width);
-    op.source1 = static_cast<uint32_t>(displacement);
-    op.immediate = instruction.immediate;
-    op.immediate2 = (transfer << 8) | plane;
-    break;
+  if (x)
+    return {0, 1};
+  if constexpr (Op >= TALOS_RT_DB_CMP_SLT && Op <= TALOS_RT_DB_CMP_SGE) {
+    a.value ^= uint64_t{1} << (width - 1);
+    b.value ^= uint64_t{1} << (width - 1);
   }
-  default:
-    break;
-  }
-  if (op.kind != kFastGeneric)
-    return op;
-  // Handle transfers and scalar state accesses.
-  auto handle = [&](uint32_t reg) {
-    if (!validRegister(function, reg))
-      return false;
-    Layout layout = layoutAt(image, function, reg);
-    return layout.kind == TALOS_RT_DBREG_HANDLE && layout.size == 32 &&
-           layout.offset <= UINT32_MAX - 32;
-  };
-  auto handleOffset = [&](uint32_t reg) {
-    return static_cast<uint32_t>(layoutAt(image, function, reg).offset);
-  };
-  switch (instruction.opcode) {
-  case TALOS_RT_DB_LOAD_FRAME:
-    if (handle(instruction.destination)) {
-      op.kind = kFastLoadFrameHandle;
-      op.destination = handleOffset(instruction.destination);
-      op.immediate = instruction.immediate;
-      op.immediate2 = instruction.auxiliary;
-    }
-    break;
-  case TALOS_RT_DB_STORE_FRAME:
-    if (handle(instruction.source0)) {
-      op.kind = kFastStoreFrameHandle;
-      op.source0 = handleOffset(instruction.source0);
-      op.immediate = instruction.immediate;
-    }
-    break;
-  case TALOS_RT_DB_HANDLE_OFFSET:
-    if (handle(instruction.destination) && handle(instruction.source0) &&
-        instruction.auxiliary &&
-        (instruction.source1 == kInvalidRegister || source1.valid)) {
-      op.kind = kFastHandleOffset;
-      op.destination = handleOffset(instruction.destination);
-      op.source0 = handleOffset(instruction.source0);
-      op.immediate = instruction.immediate;
-      op.immediate2 = instruction.auxiliary;
-      if (source1.valid) {
-        use(source1, op.source1, kFastSource1FourState);
-        op.extra = source1.width;
-      }
-    }
-    break;
-  case TALOS_RT_DB_HANDLE_ID:
-    if (destination.valid && handle(instruction.source0)) {
-      op.kind = kFastHandleID;
-      use(destination, op.destination, kFastDestinationFourState);
-      op.source0 = handleOffset(instruction.source0);
-    }
-    break;
-  case TALOS_RT_DB_LOAD_STATE:
-    if (destination.valid && handle(instruction.source0)) {
-      op.kind = kFastLoadState;
-      use(destination, op.destination, kFastDestinationFourState);
-      op.source0 = handleOffset(instruction.source0);
-    }
-    break;
-  case TALOS_RT_DB_STORE_STATE: {
-    bool reportsChange =
-        (instruction.flags & TALOS_RT_DB_STORE_STATE_CHANGED) != 0;
-    if (source1.valid && handle(instruction.source0) &&
-        (instruction.flags & ~(TALOS_RT_DB_STORE_STATE_CHANGED |
-                               TALOS_RT_DB_STORE_STATE_CONTINUOUS |
-                               TALOS_RT_DB_STORE_STATE_DEFER_NET_RESOLUTION)) ==
-            0 &&
-        (!reportsChange || destination.valid)) {
-      op.kind = kFastStoreState;
-      op.width = static_cast<uint8_t>(source1.width);
-      op.source0 = handleOffset(instruction.source0);
-      use(source1, op.source1, kFastSource1FourState);
-      if (reportsChange) {
-        op.destination = destination.offset;
-        if (destination.fourState)
-          op.fourState |= kFastDestinationFourState;
-        op.sourceWidth = static_cast<uint8_t>(destination.width);
-      }
-    }
-    break;
-  }
-  default:
-    break;
-  }
-  if (op.kind != kFastGeneric)
-    return op;
-  // Wide value registers: constants and canonical-frame transfers are byte
-  // copies of a size fixed at decode (wait records, wide constants, handles
-  // built from constants). Each reproduces the general implementation.
-  auto wide = [&](uint32_t reg, bool allowHandle, Layout &layout) {
-    if (!validRegister(function, reg))
-      return false;
-    layout = layoutAt(image, function, reg);
-    bool valueKind = layout.kind == TALOS_RT_DBREG_BITS ||
-                     layout.kind == TALOS_RT_DBREG_LOGIC ||
-                     layout.kind == TALOS_RT_DBREG_BYTES;
-    return (valueKind ||
-            (allowHandle && layout.kind == TALOS_RT_DBREG_HANDLE)) &&
-           layout.size != 0 && layout.size % 8 == 0 &&
-           layout.size <= kFastWideBytes && layout.offset <= UINT32_MAX - 256;
-  };
-  Layout layout;
-  switch (instruction.opcode) {
-  case TALOS_RT_DB_CONSTANT: {
-    if (!wide(instruction.destination, /*allowHandle=*/true, layout) ||
-        instruction.immediate > image.constantSize ||
-        layout.size > image.constantSize - instruction.immediate)
-      break;
-    const uint8_t *constant =
-        image.data + image.constants + instruction.immediate;
-    // The general path masks the final limb of each plane of a partial-limb
-    // value; a constant already masked there needs no masking.
-    if ((layout.kind == TALOS_RT_DBREG_BITS ||
-         layout.kind == TALOS_RT_DBREG_LOGIC) &&
-        layout.width % 64 != 0) {
-      uint64_t limbs = limbCount(layout.width);
-      uint64_t outside = ~finalMask(layout.width);
-      uint64_t planes = layout.kind == TALOS_RT_DBREG_LOGIC ? 2 : 1;
-      if (planes * limbs * 8 > layout.size)
-        break;
-      bool masked = true;
-      for (uint64_t plane = 0; plane != planes; ++plane)
-        masked &= (fastLoad(constant, (plane * limbs + limbs - 1) * 8) &
-                   outside) == 0;
-      if (!masked)
-        break;
-    }
-    op.kind = kFastConstantBytes;
-    op.destination = static_cast<uint32_t>(layout.offset);
-    op.immediate = reinterpret_cast<uintptr_t>(constant);
-    op.immediate2 = layout.size;
-    break;
-  }
-  case TALOS_RT_DB_LOAD_FRAME:
-  case TALOS_RT_DB_STORE_FRAME: {
-    bool load = instruction.opcode == TALOS_RT_DB_LOAD_FRAME;
-    if (!wide(load ? instruction.destination : instruction.source0,
-              /*allowHandle=*/false, layout))
-      break;
-    uint64_t transfer =
-        instruction.auxiliary != 0 ? instruction.auxiliary : layout.size;
-    uint64_t registerPlane = layout.kind == TALOS_RT_DBREG_LOGIC
-                                 ? limbCount(layout.width) * sizeof(uint64_t)
-                                 : 0;
-    uint64_t framePlane = registerPlane != 0 ? transfer / 2 : transfer;
-    uint64_t displacement =
-        instruction.source1 != 0 ? instruction.source1 : framePlane;
-    // Malformed plane geometry keeps the general path's error.
-    if (transfer > kFastWideBytes || displacement > UINT32_MAX ||
-        (registerPlane != 0 &&
-         (transfer % 2 != 0 || framePlane > registerPlane)))
-      break;
-    op.kind = load ? kFastLoadFrameBytes : kFastStoreFrameBytes;
-    op.destination = static_cast<uint32_t>(layout.offset);
-    op.source0 = static_cast<uint32_t>(framePlane);
-    op.source1 = static_cast<uint32_t>(displacement);
-    op.source2 = static_cast<uint32_t>(registerPlane);
-    op.extra = load && transfer != layout.size
-                   ? static_cast<uint16_t>(layout.size)
-                   : 0;
-    op.immediate = instruction.immediate;
-    op.immediate2 = transfer;
-    break;
-  }
-  default:
-    break;
-  }
-  return op;
+  if constexpr (Op == TALOS_RT_DB_CMP_ULT || Op == TALOS_RT_DB_CMP_SLT)
+    return {a.value < b.value, 0};
+  if constexpr (Op == TALOS_RT_DB_CMP_ULE || Op == TALOS_RT_DB_CMP_SLE)
+    return {a.value <= b.value, 0};
+  if constexpr (Op == TALOS_RT_DB_CMP_UGT || Op == TALOS_RT_DB_CMP_SGT)
+    return {a.value > b.value, 0};
+  return {a.value >= b.value, 0};
+}
+
+template <unsigned Op, bool SourceFour, bool Four>
+inline Cursor compareWord(Cursor p, uint8_t *data) {
+  Word a = readWord<SourceFour>(data, p->words.lhs, p->words.mask);
+  Word b = readWord<SourceFour>(data, p->words.rhs, p->words.mask);
+  return writeWord<Four>(p, data, compare<Op>(a, b, p->sourceWidth));
+}
+
+template <unsigned Op, bool SourceFour, bool Four>
+inline Cursor compareBranch(Cursor p, uint8_t *data, Loop *loop) {
+  Word a = readWord<SourceFour>(data, p->words.lhs, p->words.mask);
+  Word b = readWord<SourceFour>(data, p->words.rhs, p->words.mask);
+  Word result = compare<Op>(a, b, p->sourceWidth);
+  if (result.value || (Four && result.unknown))
+    return loop->base + p[1].jump.target;
+  return p + 2;
 }
 
 /// The handle register fields: kind, base, start, end.
@@ -1121,12 +942,12 @@ inline bool vpiGateSiteWritten(const talos_rt_context *context, uint64_t site) {
          gates->writtenSites[site];
 }
 
-/// Resolves a static state for `op`, caching the result. The caller holds
-/// the context mutex. Returns false when the state is unknown or out of the
-/// execution's state planes (the general path reports the error).
-inline bool fastStaticState(const FastOp &op, talos_rt_context *context,
+/// Resolves a static state for this access, caching the result. The caller
+/// holds the context mutex. Returns false when the state is unknown or out of
+/// the execution's state planes (the general path reports the error).
+inline bool fastStaticState(StaticView &view, talos_rt_context *context,
                             uint32_t id) {
-  if (op.staticID == id && id != 0)
+  if (view.id == id && id != 0)
     return true;
   auto found = context->nativeStaticStates.find(id);
   if (found == context->nativeStaticStates.end() || !context->execution ||
@@ -1134,16 +955,16 @@ inline bool fastStaticState(const FastOp &op, talos_rt_context *context,
       found->second.bitWidth >
           context->execution->state_bit_count - found->second.bitOffset)
     return false;
-  op.staticID = id;
-  op.staticOffset = found->second.bitOffset;
-  op.staticWidth = found->second.bitWidth;
+  view.id = id;
+  view.offset = found->second.bitOffset;
+  view.width = found->second.bitWidth;
   return true;
 }
 
 /// Resolves a canonical (not local, not automatic) state view of `width`
 /// bits for a scalar access: its first bit in the canonical planes and the
 /// handle the access publishes under. The caller holds the context mutex.
-inline bool fastCanonicalView(const FastOp &op, talos_rt_context *context,
+inline bool fastCanonicalView(StaticView &view, talos_rt_context *context,
                               const FastHandle &handle, uint64_t width,
                               uint64_t &storageBit, uint64_t &published) {
   uint32_t id = 0;
@@ -1159,10 +980,10 @@ inline bool fastCanonicalView(const FastOp &op, talos_rt_context *context,
   uint64_t available = context->stateValue.size() * 64;
   storageBit = absolute;
   if (boundedStatic) {
-    if (!fastStaticState(op, context, id))
+    if (!fastStaticState(view, context, id))
       return false;
-    available = op.staticWidth;
-    storageBit = op.staticOffset + absolute;
+    available = view.width;
+    storageBit = view.offset + absolute;
   }
   if (absolute > available || width > available - absolute ||
       storageBit + width > context->stateValue.size() * 64 ||
@@ -1185,702 +1006,960 @@ static bool canPublishToVPI(const talos_rt_context *context) {
           !(flags & TALOS_RT_EXECUTION_DPI_EXPORTS));
 }
 
-inline bool fastStoreState(const FastOp &op, uint8_t *data,
-                           talos_rt_context *context, talos_rt_status &status) {
-  FastHandle handle = fastHandle(data, op.source0);
-  if (!context || handle.kind != TALOS_RT_DESCRIPTOR_STORAGE ||
-      context->activeExecRegion == TALOS_RT_REGION_POSTPONED)
+// A run holds the context lock through consecutive register operations,
+// releasing it before any general instruction. Plane pointers are never
+// cached across a publication or a return to the general interpreter.
+struct Access {
+  uint64_t at, published;
+  NativeAutomaticState *automatic = nullptr;
+};
+
+inline bool resolveAccess(Loop *loop, StaticView &view, FastHandle h,
+                          uint32_t width, Access &access) {
+  if (h.start < 0 || h.start > h.end ||
+      width > static_cast<uint64_t>(h.end - h.start))
     return false;
-  uint64_t newValue, newUnknown;
-  fastRead(data, op.source1, (op.fourState & kFastSource1FourState) != 0,
-           op.width, newValue, newUnknown);
-  std::lock_guard<TalosContextMutex> lock(context->mutex);
-  uint64_t at = 0, published = 0;
-  if (talos_rt_has_conditional_signal_waiters(context) ||
-      !fastCanonicalView(op, context, handle, op.width, at, published))
-    return false;
-  // A force or procedural assign owning any stored bit takes the general
-  // path, which skips those bits.
-  for (const std::vector<uint64_t> *mask :
-       {&context->forceMask, &context->assignMask})
-    if (!mask->empty() && (mask->size() * 64 < at + op.width ||
-                           loadPackedBits(*mask, at, op.width) != 0))
+  auto *context = loop->context;
+  if (h.kind == (TALOS_RT_DESCRIPTOR_STORAGE | kAutomaticHandleKind)) {
+    uint32_t id;
+    int64_t begin;
+    if (!decodeAutomaticHandle(h.base, id, begin) || h.start < begin)
       return false;
-  uint64_t oldValue = loadPackedBits(context->stateValue, at, op.width);
-  uint64_t oldUnknown = loadPackedBits(context->stateUnknown, at, op.width);
-  if (op.flags & TALOS_RT_DB_STORE_STATE_CONTINUOUS) {
-    if (context->continuousMask.empty()) {
-      size_t limbs = context->stateValue.size();
-      context->continuousMask.assign(limbs, 0);
-      context->continuousValue.assign(limbs, 0);
-      if (context->twoState())
-        context->continuousUnknown.assignZero(limbs);
-      else
-        context->continuousUnknown.assign(limbs, 0);
-    }
-    storePackedBits(context->continuousValue, at, op.width, newValue);
-    storePackedBits(context->continuousUnknown, at, op.width, newUnknown);
-    storePackedBits(context->continuousMask, at, op.width, UINT64_MAX);
+    auto it = context->nativeAutomaticStates.find(id);
+    if (it == context->nativeAutomaticStates.end())
+      return false;
+    auto &state = it->second;
+    uint64_t end = static_cast<uint64_t>(h.start) + width;
+    uint64_t bytes = (end + 7) / 8;
+    if (end > state.bitWidth || bytes > state.value.size() ||
+        (!state.unknown.empty() && bytes > state.unknown.size()))
+      return false;
+    access.automatic = &state;
+    access.at = static_cast<uint64_t>(h.start);
+    access.published =
+        (h.base & ~uint64_t{UINT32_MAX}) | static_cast<uint32_t>(h.start);
+    return true;
   }
-  uint64_t differs = (oldValue ^ newValue) | (oldUnknown ^ newUnknown);
-  if (differs) {
-    storePackedBits(context->stateValue, at, op.width, newValue);
-    storePackedBits(context->stateUnknown, at, op.width, newUnknown);
-  }
-  // A plain native mirror needs the stored bits even if the canonical
-  // value was unchanged. Reuse the masked words instead of reading them
-  // back. A zero-backed plane discards writes and always reads as zero.
-  if (!context->nativeSchedulePlan && !context->nativeUnknownSummary &&
-      context->nativeStateValue &&
-      (context->nativeStateUnknown || context->twoState()) &&
-      at + op.width <= context->nativeStateBitCount) {
-    storePackedBytes(context->nativeStateValue, at, op.width,
-                     context->stateValue.data() ? newValue : 0);
-    storePackedBytes(context->nativeStateUnknown, at, op.width,
-                     context->stateUnknown.data() ? newUnknown : 0);
-  } else {
-    talos_rt_sync_native_state_range_unlocked(context, at, op.width);
-  }
-  // A change nothing consumes is only its new value, already stored (IEEE
-  // 1800-2023 4.3; two-tier B2 Q4). The masks were checked above.
-  // Signal diagnostics count publications, so they keep the full path.
-  if (differs != 0 && !context->nativeSchedulePlan &&
-      !context->signalDiagnosticsEnabled &&
-      talos_rt_transition_unconsumed_unlocked(context, published)) {
-    if (++context->schedulerEpoch == 0)
-      context->schedulerEpoch = 1;
-  } else if (differs != 0) {
-    // transitionEdges, a word at a time.
-    uint64_t oldZero = ~oldUnknown & ~oldValue;
-    uint64_t oldOne = ~oldUnknown & oldValue;
-    uint64_t newZero = ~newUnknown & ~newValue;
-    uint64_t newOne = ~newUnknown & newValue;
-    PackedSignalTransitionBuffer edges(op.width);
-    storePackedBytes(edges.changed(), 0, op.width, differs);
-    storePackedBytes(edges.posedge(), 0, op.width,
-                     differs & ((oldZero & ~newZero) | (oldUnknown & newOne)));
-    storePackedBytes(edges.negedge(), 0, op.width,
-                     differs & ((oldOne & ~newOne) | (oldUnknown & newZero)));
-    uint64_t sequence = 0;
-    if (!talos_rt_publish_signal_transition_batch_unlocked(
-            context, published, op.width, edges.changed(), edges.posedge(),
-            edges.negedge(), 0, &sequence)) {
-      status = context->schedulerStatus;
-      return true;
-    }
-    talos_rt_invalidate_signal_snapshots_unlocked(context, published, op.width);
-    if (!talos_rt_notify_observer_signal_unlocked(context, published,
-                                                  op.width)) {
-      status = context->schedulerStatus;
-      return true;
-    }
-    if (++context->schedulerEpoch == 0)
-      context->schedulerEpoch = 1;
-  }
-  if (op.flags & TALOS_RT_DB_STORE_STATE_CHANGED) {
-    FastOp changedOp = op;
-    changedOp.width = op.sourceWidth;
-    bool reported =
-        differs != 0 &&
-        (op.flags & TALOS_RT_DB_STORE_STATE_DEFER_NET_RESOLUTION) == 0;
-    fastWrite(data, changedOp, reported, 0);
-  }
-  return true;
+  if (h.kind < TALOS_RT_DESCRIPTOR_STORAGE ||
+      h.kind > TALOS_RT_DESCRIPTOR_DRIVER)
+    return false;
+  return fastCanonicalView(view, context, h, width, access.at,
+                           access.published);
 }
 
-/// Advance the cursor on success. Stop on a declined op (unchanged, status
-/// OK) or a store that must return to the caller (non-OK status).
-inline bool executeFastOp(const FastOp *&next, const FastOp *plan, uint8_t *data,
-                          uint8_t *canonicalFrame, uint64_t canonicalFrameSize,
-                          talos_rt_context *context, talos_rt_status &status) {
-  const FastOp &op = *next;
-  bool source0FourState = (op.fourState & kFastSource0FourState) != 0;
-  bool source1FourState = (op.fourState & kFastSource1FourState) != 0;
-  switch (op.kind) {
-  case kFastGeneric:
+inline Word readStateWord(const talos_rt_context *context, const Access &access,
+                          uint64_t at, unsigned bits) {
+  if (auto *a = access.automatic)
+    return {loadPackedBytes(a->value.data(), at, bits),
+            a->unknown.empty() ? 0
+                               : loadPackedBytes(a->unknown.data(), at, bits)};
+  return {loadPackedBits(context->stateValue, at, bits),
+          loadPackedBits(context->stateUnknown, at, bits)};
+}
+
+// The common state reference starts at offset zero in an immutable
+// registration. A frame restore may substitute another object on the next
+// activation. Check the actual base and bounds before using the cached
+// coordinates. No pointer into either plane survives a publication.
+inline bool directWord(Loop *loop, const StaticView &view, FastHandle h,
+                       unsigned width, uint64_t &at) {
+  if (!loop->fullPlanes || !view.id ||
+      h.base != encodeStaticHandle(view.id, 0) || h.start < 0 ||
+      h.start > h.end || width > static_cast<uint64_t>(h.end - h.start) ||
+      static_cast<uint64_t>(h.start) + width > view.width)
     return false;
-  case kFastConstant:
-    fastStoreWord(data, op.destination, op.immediate);
-    if (op.fourState & kFastDestinationFourState)
-      fastStoreWord(data, op.destination + 8, op.immediate2);
-    break;
-  case kFastMove:
-    fastStoreWord(data, op.destination, fastLoad(data, op.source0));
-    if (op.fourState & kFastDestinationFourState)
-      fastStoreWord(data, op.destination + 8, fastLoad(data, op.source0 + 8));
-    break;
-  case kFastJump:
-    next = plan + op.immediate;
-    return true;
-  case kFastJumpMap:
-    fastCopyRun(data, op);
-    next = plan + op.immediate;
-    return true;
-  case kFastBranch:
-  case kFastBranchMap: {
-    uint64_t value, unknown;
-    fastRead(data, op.destination,
-             (op.fourState & kFastDestinationFourState) != 0, op.width, value,
-             unknown);
-    if (unknown != 0 || value != 0) {
-      if (op.kind == kFastBranchMap)
-        fastCopyRun(data, op);
-      next = plan + op.immediate;
-      return true;
-    }
-    break;
+  at = view.offset + static_cast<uint64_t>(h.start);
+  return (at & 63) + width <= 64;
+}
+
+inline Word directRead(const Loop *loop, uint64_t at, unsigned width) {
+  unsigned shift = at % 64;
+  uint64_t mask = fastMask(width);
+  return {(loop->values[at / 64] >> shift) & mask,
+          loop->unknown ? (loop->unknown[at / 64] >> shift) & mask : 0};
+}
+
+inline void directWrite(CanonicalLimb *plane, uint64_t at, uint64_t mask,
+                        uint64_t value) {
+  unsigned shift = at % 64;
+  auto &word = plane[at / 64];
+  word = (word & ~(mask << shift)) | (value << shift);
+}
+
+template <bool Four>
+inline __attribute__((always_inline)) Cursor loadState(Cursor p, uint8_t *data,
+                                                       Loop *loop,
+                                                       FastHandle h) {
+  if (!loop->plainReads)
+    return nullptr;
+  auto &view = loop->views[p->state.cache];
+  uint64_t at;
+  if (h.kind >= TALOS_RT_DESCRIPTOR_STORAGE &&
+      h.kind <= TALOS_RT_DESCRIPTOR_DRIVER &&
+      directWord(loop, view, h, p->width, at))
+    return writeWord<Four>(p, data, directRead(loop, at, p->width));
+  Access access;
+  if (!resolveAccess(loop, view, h, p->width, access))
+    return nullptr;
+  return writeWord<Four>(
+      p, data, readStateWord(loop->context, access, access.at, p->width));
+}
+
+template <bool Four>
+inline Cursor loadWide(Cursor p, uint8_t *data, Loop *loop) {
+  const auto &w = p->wide;
+  FastHandle h = fastHandle(data, w.handle);
+  Access access;
+  if (!loop->plainReads ||
+      !resolveAccess(loop, loop->views[w.cache], h, w.bits, access))
+    return nullptr;
+  uint64_t plane = limbCount(w.bits) * 8;
+  for (uint64_t bit = 0; bit < w.bits; bit += 64) {
+    Word word = readStateWord(loop->context, access, access.at + bit,
+                              std::min<uint64_t>(64, w.bits - bit));
+    auto offset = p->destination + bit / 8;
+    fastStoreWord(data, offset, Four ? word.value : word.value & ~word.unknown);
+    if constexpr (Four)
+      fastStoreWord(data, offset + plane, word.unknown);
   }
-  case kFastNot: {
-    uint64_t value, unknown;
-    fastRead(data, op.source0, source0FourState, op.width, value, unknown);
-    fastWrite(data, op, ~value & ~unknown, unknown);
-    break;
+  return p + 1;
+}
+
+// The mirror can be stale even on an equal write. A shared plane with
+// neither schedule nor unknown summary already contains the stored value.
+inline bool needsMirror(const talos_rt_context *c) {
+  return c->nativeStateValue &&
+         (c->nativeSchedulePlan || c->nativeUnknownSummary ||
+          reinterpret_cast<const uint8_t *>(c->stateValue.data()) !=
+              c->nativeStateValue ||
+          reinterpret_cast<const uint8_t *>(c->stateUnknown.data()) !=
+              c->nativeStateUnknown);
+}
+
+inline void checkPlanes(Loop *loop) {
+  auto *c = loop->context;
+  loop->plainReads =
+      !(c->observerForcesCanonicalPlane && c->conditionPublication);
+  loop->plainWrites = c->activeExecRegion != TALOS_RT_REGION_POSTPONED &&
+                      !talos_rt_has_conditional_signal_waiters(c) &&
+                      c->forceMask.empty() && c->assignMask.empty();
+  loop->mirror = needsMirror(c);
+  loop->values = c->stateValue.data();
+  loop->unknown = c->stateUnknown.data();
+  loop->fullPlanes =
+      loop->values && c->execution &&
+      c->execution->state_bit_count <= c->stateValue.size() * 64 &&
+      c->execution->state_bit_count <= c->stateUnknown.size() * 64;
+}
+
+inline void recordEdges(PackedSignalTransitionBuffer &edges, unsigned bit,
+                        unsigned bits, Word old, Word value, uint64_t differs) {
+  uint64_t oldZero = ~old.unknown & ~old.value;
+  uint64_t oldOne = ~old.unknown & old.value;
+  uint64_t newZero = ~value.unknown & ~value.value;
+  uint64_t newOne = ~value.unknown & value.value;
+  storePackedBytes(edges.changed(), bit, bits, differs);
+  storePackedBytes(edges.posedge(), bit, bits,
+                   differs & ((oldZero & ~newZero) | (old.unknown & newOne)));
+  storePackedBytes(edges.negedge(), bit, bits,
+                   differs & ((oldOne & ~newOne) | (old.unknown & newZero)));
+}
+
+static void publishEdges(Loop *loop, uint64_t published, unsigned width,
+                         PackedSignalTransitionBuffer &edges) {
+  auto *c = loop->context;
+  uint64_t sequence = 0;
+  if (!talos_rt_publish_signal_transition_batch_unlocked(
+          c, published, width, edges.changed(), edges.posedge(),
+          edges.negedge(), 0, &sequence)) {
+    loop->status = c->schedulerStatus;
+    return;
   }
-  case kFastAnd:
-  case kFastOr:
-  case kFastXor: {
-    uint64_t lv, lu, rv, ru;
-    fastRead(data, op.source0, source0FourState, op.width, lv, lu);
-    fastRead(data, op.source1, source1FourState, op.width, rv, ru);
-    uint64_t lk = ~lu, rk = ~ru;
-    if (op.kind == kFastAnd) {
-      uint64_t knownZero = (~lv & lk) | (~rv & rk);
-      uint64_t knownOne = (lv & lk) & (rv & rk);
-      fastWrite(data, op, knownOne, ~(knownZero | knownOne));
-    } else if (op.kind == kFastOr) {
-      uint64_t knownOne = (lv & lk) | (rv & rk);
-      uint64_t knownZero = (~lv & lk) & (~rv & rk);
-      fastWrite(data, op, knownOne, ~(knownZero | knownOne));
+  talos_rt_invalidate_signal_snapshots_unlocked(c, published, width);
+  if (!talos_rt_notify_observer_signal_unlocked(c, published, width)) {
+    loop->status = c->schedulerStatus;
+    return;
+  }
+  checkPlanes(loop);
+  if (++c->schedulerEpoch == 0)
+    c->schedulerEpoch = 1;
+}
+
+// All words belong to one assignment. Compute the complete transition
+// before notifying observers. This bound keeps all three masks inline.
+template <bool Four, bool Continuous>
+inline Cursor storeWide(Cursor p, uint8_t *data, Loop *loop) {
+  auto *c = loop->context;
+  auto &s = p->state;
+  FastHandle h = fastHandle(data, s.handle);
+  Access access;
+  if (!loop->plainWrites ||
+      (h.kind & ~kAutomaticHandleKind) != TALOS_RT_DESCRIPTOR_STORAGE ||
+      !resolveAccess(loop, loop->views[s.cache], h, p->width, access))
+    return nullptr;
+  if constexpr (Continuous)
+    if (!access.automatic && c->continuousMask.empty())
+      return nullptr;
+  PackedSignalTransitionBuffer edges(p->width);
+  uint32_t plane = limbCount(p->width) * 8;
+  bool changed = false;
+  for (uint32_t bit = 0; bit < p->width; bit += 64) {
+    unsigned bits = std::min<unsigned>(64, p->width - bit);
+    uint64_t mask = fastMask(bits);
+    uint64_t at = access.at + bit;
+    uint32_t offset = s.value + bit / 8;
+    Word value = {fastLoad(data, offset) & mask,
+                  Four ? fastLoad(data, offset + plane) & mask : 0};
+    Word old = readStateWord(c, access, at, bits);
+    if constexpr (Continuous)
+      if (!access.automatic) {
+        storePackedBits(c->continuousValue, at, bits, value.value);
+        storePackedBits(c->continuousUnknown, at, bits, value.unknown);
+        storePackedBits(c->continuousMask, at, bits, mask);
+      }
+    uint64_t differs =
+        (old.value ^ value.value) | (old.unknown ^ value.unknown);
+    if (!differs)
+      continue;
+    if (auto *a = access.automatic) {
+      storePackedBytes(a->value.data(), at, bits, value.value);
+      if (!a->unknown.empty())
+        storePackedBytes(a->unknown.data(), at, bits, value.unknown);
     } else {
-      fastWrite(data, op, (lv ^ rv) & ~(lu | ru), lu | ru);
+      storePackedBits(c->stateValue, at, bits, value.value);
+      storePackedBits(c->stateUnknown, at, bits, value.unknown);
     }
-    break;
+    changed = true;
+    recordEdges(edges, bit, bits, old, value, differs);
   }
-  case kFastAdd:
-  case kFastSub: {
-    uint64_t lv, lu, rv, ru;
-    fastRead(data, op.source0, source0FourState, op.width, lv, lu);
-    fastRead(data, op.source1, source1FourState, op.width, rv, ru);
-    if (lu | ru)
-      fastWrite(data, op, 0, UINT64_MAX);
-    else
-      fastWrite(data, op, op.kind == kFastAdd ? lv + rv : lv - rv, 0);
-    break;
+  if (!access.automatic && loop->mirror)
+    talos_rt_sync_native_state_range_unlocked(c, access.at, p->width);
+  if (changed) {
+    publishEdges(loop, access.published, p->width, edges);
+    if (loop->status != TALOS_RT_OK)
+      return nullptr;
   }
-  case kFastShl:
-  case kFastLshr:
-  case kFastAshr: {
-    uint64_t value, unknown, amount, amountUnknown;
-    fastRead(data, op.source0, source0FourState, op.width, value, unknown);
-    fastRead(data, op.source1, source1FourState, op.extra, amount,
-             amountUnknown);
-    if (amountUnknown != 0) {
-      fastWrite(data, op, 0, UINT64_MAX);
-      break;
+  return p + 1;
+}
+
+template <bool Four, bool Publish, bool Continuous>
+inline __attribute__((always_inline)) Cursor storeState(Cursor p, uint8_t *data,
+                                                        Loop *loop,
+                                                        FastHandle h) {
+  auto *c = loop->context;
+  auto &s = p->state;
+  if (!loop->plainWrites ||
+      (h.kind & ~kAutomaticHandleKind) != TALOS_RT_DESCRIPTOR_STORAGE)
+    return nullptr;
+  uint64_t at;
+  uint64_t mask = fastMask(p->width);
+  Word value = readWord<Four>(data, s.value, mask);
+  Word old;
+  uint64_t differs, published;
+  auto &view = loop->views[s.cache];
+  if (h.kind == TALOS_RT_DESCRIPTOR_STORAGE &&
+      directWord(loop, view, h, p->width, at)) {
+    old = directRead(loop, at, p->width);
+    differs = (value.value ^ old.value) | (value.unknown ^ old.unknown);
+    if constexpr (Continuous) {
+      if (c->continuousMask.empty())
+        return nullptr;
+      directWrite(c->continuousValue.data(), at, mask, value.value);
+      if (auto *x = c->continuousUnknown.data())
+        directWrite(x, at, mask, value.unknown);
+      c->continuousMask[at / 64] |= mask << (at % 64);
     }
-    bool oversized = amount >= op.width;
-    if (op.kind == kFastShl) {
-      fastWrite(data, op, oversized ? 0 : value << amount,
-                oversized ? 0 : unknown << amount);
+    if (differs) {
+      directWrite(loop->values, at, mask, value.value);
+      if (loop->unknown)
+        directWrite(loop->unknown, at, mask, value.unknown);
+    }
+    published = encodeStaticHandle(view.id, h.start);
+  } else {
+    Access access;
+    if (!resolveAccess(loop, view, h, p->width, access))
+      return nullptr;
+    at = access.at;
+    old = readStateWord(c, access, at, p->width);
+    differs = (value.value ^ old.value) | (value.unknown ^ old.unknown);
+    if (auto *a = access.automatic) {
+      if (differs) {
+        storePackedBytes(a->value.data(), at, p->width, value.value);
+        if (!a->unknown.empty())
+          storePackedBytes(a->unknown.data(), at, p->width, value.unknown);
+      }
     } else {
-      bool arithmetic = op.kind == kFastAshr;
-      uint64_t mask = fastMask(op.width);
-      uint64_t fill = oversized ? mask : mask & ~(mask >> amount);
-      uint64_t signValue =
-          arithmetic && ((value >> (op.width - 1)) & 1) ? fill : 0;
-      uint64_t signUnknown =
-          arithmetic && ((unknown >> (op.width - 1)) & 1) ? fill : 0;
-      fastWrite(data, op, (oversized ? 0 : value >> amount) | signValue,
-                (oversized ? 0 : unknown >> amount) | signUnknown);
+      if constexpr (Continuous) {
+        if (c->continuousMask.empty())
+          return nullptr;
+        storePackedBits(c->continuousValue, at, p->width, value.value);
+        storePackedBits(c->continuousUnknown, at, p->width, value.unknown);
+        storePackedBits(c->continuousMask, at, p->width, mask);
+      }
+      if (differs) {
+        storePackedBits(c->stateValue, at, p->width, value.value);
+        storePackedBits(c->stateUnknown, at, p->width, value.unknown);
+      }
     }
-    break;
+    published = access.published;
   }
-  case kFastExtract: {
-    uint64_t value, unknown;
-    fastRead(data, op.source0, source0FourState, op.sourceWidth, value,
-             unknown);
-    uint64_t low = op.immediate;
-    uint64_t count = low < op.sourceWidth
-                         ? std::min<uint64_t>(op.width, op.sourceWidth - low)
-                         : 0;
-    uint64_t kept = fastMask(static_cast<uint32_t>(count));
-    // A static resize may sign extend; its padding is never X otherwise.
-    bool signExtend = (op.flags & 1) != 0;
-    uint64_t pad = fastMask(op.width) & ~kept;
-    uint64_t padValue =
-        signExtend && ((value >> (op.sourceWidth - 1)) & 1) ? pad : 0;
-    uint64_t padUnknown =
-        signExtend && ((unknown >> (op.sourceWidth - 1)) & 1) ? pad : 0;
-    uint64_t shiftedValue = count ? (value >> low) & kept : 0;
-    uint64_t shiftedUnknown = count ? (unknown >> low) & kept : 0;
-    fastWrite(data, op, shiftedValue | padValue, shiftedUnknown | padUnknown);
-    break;
+  if (loop->mirror && h.kind == TALOS_RT_DESCRIPTOR_STORAGE) {
+    if (!c->nativeSchedulePlan && !c->nativeUnknownSummary &&
+        (c->nativeStateUnknown || c->twoState()) &&
+        at + p->width <= c->nativeStateBitCount) {
+      storePackedBytes(c->nativeStateValue, at, p->width,
+                       loop->values ? value.value : 0);
+      storePackedBytes(c->nativeStateUnknown, at, p->width,
+                       loop->unknown ? value.unknown : 0);
+    } else
+      talos_rt_sync_native_state_range_unlocked(c, at, p->width);
   }
-  case kFastExtendPair: {
-    // Extend both planes from their own sign bit. For a two-state result,
-    // clearing unknown bits first also clears an unknown sign extension.
-    uint64_t value, unknown;
-    fastRead(data, op.source0, source0FourState, op.sourceWidth, value,
-             unknown);
-    auto extend = [&](uint32_t offset, uint64_t bits) {
-      bool fill = op.flags == TALOS_RT_DB_EXTRACT_SIGN_EXTEND &&
-                  (bits >> (op.sourceWidth - 1)) != 0;
-      fastStoreWord(data, offset,
-                    fill ? bits | ~fastMask(op.sourceWidth) : bits);
-      fastStoreWord(data, offset + 8, fill ? op.immediate : 0);
-    };
-    if (op.fourState & kFastDestinationFourState) {
-      extend(op.destination, value);
-      extend(op.destination + 16, unknown);
-    } else {
-      extend(op.destination, value & ~unknown);
+
+  if (differs && !c->nativeSchedulePlan && !c->signalDiagnosticsEnabled &&
+      talos_rt_transition_unconsumed_unlocked(c, published)) {
+    if (++c->schedulerEpoch == 0)
+      c->schedulerEpoch = 1;
+  } else if (differs) {
+    PackedSignalTransitionBuffer edges(p->width);
+    recordEdges(edges, 0, p->width, old, value, differs);
+    publishEdges(loop, published, p->width, edges);
+    if (loop->status != TALOS_RT_OK)
+      return nullptr;
+  }
+  if (s.flags & TALOS_RT_DB_STORE_STATE_CHANGED) {
+    bool reported =
+        differs && !(s.flags & TALOS_RT_DB_STORE_STATE_DEFER_NET_RESOLUTION);
+    fastStoreWord(data, p->destination, reported);
+    if (s.changeFour)
+      fastStoreWord(data, p->destination + 8, 0);
+  }
+  if constexpr (Publish)
+    if (talos_rt_v1_scheduler_termination_requested(c)) {
+      loop->status = kFinishedPublication;
+      return nullptr;
     }
-    break;
+  return p + 1;
+}
+
+inline bool containsFrame(const Loop *loop, uint32_t offset, uint32_t size) {
+  return loop->frame && uint64_t{offset} + size <= loop->frameSize;
+}
+
+template <bool Load, bool Partial = false>
+inline Cursor frameCopy(Cursor p, uint8_t *data, Loop *loop) {
+  auto &f = p->frame;
+  if (!containsFrame(loop, f.offset, f.size))
+    return nullptr;
+  uint8_t *slot = loop->frame + f.offset;
+  uint8_t *value = data + p->destination;
+  if constexpr (Partial)
+    std::memset(value + f.size, 0, f.registerSize - f.size);
+  std::memcpy(Load ? value : slot, Load ? slot : value, f.size);
+  return p + 1;
+}
+
+template <bool Load>
+inline Cursor splitFrame(Cursor p, uint8_t *data, Loop *loop) {
+  auto &f = p->frame;
+  if (!containsFrame(loop, f.offset, f.size))
+    return nullptr;
+  uint8_t *slot = loop->frame + f.offset;
+  uint8_t *value = data + p->destination;
+  if constexpr (Load)
+    std::memset(value, 0, f.registerSize);
+  for (unsigned plane = 0; plane != 2; ++plane) {
+    auto *to = value + plane * (f.registerSize / 2);
+    auto *from = slot + static_cast<uint64_t>(plane) * f.displacement;
+    std::memcpy(Load ? to : from, Load ? from : to, f.size / 2);
   }
-  case kFastEqualPair: {
-    uint64_t low = fastLoad(data, op.source0) ^ fastLoad(data, op.source1);
-    uint64_t high = (fastLoad(data, op.source0 + 8) ^
-                     fastLoad(data, op.source1 + 8)) & op.immediate;
-    uint64_t lowX = 0, highX = 0;
-    if (source0FourState) {
-      lowX = fastLoad(data, op.source0 + 16) | fastLoad(data, op.source1 + 16);
-      highX = (fastLoad(data, op.source0 + 24) |
-               fastLoad(data, op.source1 + 24)) & op.immediate;
+  return p + 1;
+}
+
+inline Cursor makeHandle(Cursor p, uint8_t *data, Loop *loop) {
+  const auto &i = loop->instructions[p - loop->base];
+  auto *c = loop->context;
+  uint64_t canonical =
+      talos_rt_canonical_state_handle_unlocked(c, i.immediate, i.source1);
+  uint64_t base = i.immediate;
+  uint64_t start = base;
+  uint32_t id;
+  int64_t offset;
+  if (decodeStaticHandle(canonical, id, offset) && offset == 0) {
+    auto &view = loop->views[p->handle.cache];
+    if (!fastStaticState(view, c, id) || view.width != i.source1)
+      return nullptr;
+    base = canonical;
+    start = 0;
+  }
+  fastStoreWord(data, p->destination, i.source0);
+  fastStoreWord(data, p->destination + 8, base);
+  fastStoreWord(data, p->destination + 16, start);
+  fastStoreWord(data, p->destination + 24, start + i.source1);
+  return p + 1;
+}
+
+// Keep the cache hit in the threaded handler. An out-of-line call here
+// would spill the cursor, frame, loop and dispatch table on every restore.
+inline __attribute__((always_inline)) Cursor loadHandle(Cursor p, uint8_t *data,
+                                                        Loop *loop) {
+  auto &op = p->handle;
+  if (!containsFrame(loop, op.offset, 8))
+    return nullptr;
+  uint64_t stable = fastLoad(loop->frame, op.offset);
+  uint32_t kind = op.descriptor;
+  uint32_t id;
+  int64_t start;
+  uint64_t base;
+  int64_t end;
+  StaticView &view = loop->views[op.cache];
+  if (view.id && stable == encodeStaticHandle(view.id, 0) &&
+      op.bits <= view.width && view.width <= INT64_MAX) {
+    base = stable;
+    start = 0;
+    end = op.bits;
+  } else if (decodeStaticHandle(stable, id, start)) {
+    if (kind > TALOS_RT_DESCRIPTOR_DRIVER)
+      return nullptr;
+    if (view.id != id) {
+      auto it = loop->context->nativeStaticStates.find(id);
+      if (it == loop->context->nativeStaticStates.end())
+        return nullptr;
+      view = {id, it->second.bitOffset, it->second.bitWidth};
     }
-    // One known mismatch decides the comparison even with X/Z elsewhere.
-    bool mismatch = ((low & ~lowX) | (high & ~highX)) != 0;
-    bool ambiguous = !mismatch && (lowX | highX);
-    bool result = mismatch == (op.flags == TALOS_RT_DB_CMP_NE);
-    fastWrite(data, op, !ambiguous && result, ambiguous);
-    break;
+    if (start < 0 || view.width > INT64_MAX ||
+        start + op.bits > static_cast<int64_t>(view.width))
+      return nullptr;
+    base = stable;
+    end = start + op.bits;
+  } else if (!isDynamicEventHandle(kind, stable) &&
+             decodeGlobalHandle(stable, start)) {
+    base = stable;
+    end = start + (kind <= TALOS_RT_DESCRIPTOR_DRIVER ? op.bits : 1);
+    if (kind <= TALOS_RT_DESCRIPTOR_DRIVER &&
+        (!loop->context->execution ||
+         static_cast<uint64_t>(end) >
+             loop->context->execution->state_bit_count))
+      return nullptr;
+  } else {
+    return nullptr;
   }
-  case kFastExtractWindow: {
-    // Extract directly from the register's limb planes. A dynamic packed
-    // element read should not construct and copy two whole aggregate vectors.
-    uint64_t low = op.immediate;
-    if (op.extra) {
-      uint64_t indexUnknown;
-      fastRead(data, op.source1, source1FourState, op.extra, low,
-               indexUnknown);
-      if (indexUnknown || (low >> (op.extra - 1)))
-        return false;
+  fastStoreWord(data, p->destination, kind);
+  fastStoreWord(data, p->destination + 8, base);
+  fastStoreWord(data, p->destination + 16, start);
+  fastStoreWord(data, p->destination + 24, end);
+  return p + 1;
+}
+
+// Canonical frames store one word per handle, scratch stores four.
+// A run owns an immutable expansion followed by the exact input words
+// which produced it. A miss resumes at the original LOAD_FRAME.
+constexpr unsigned handleBytes = 4 * sizeof(uint64_t);
+inline Cursor loadHandles(Cursor p, uint8_t *data, Loop *loop) {
+  auto offset = loop->instructions[p - loop->base].immediate;
+  unsigned count = p->bytes.size / handleBytes;
+  unsigned size = count * sizeof(uint64_t);
+  if (!containsFrame(loop, offset, size) ||
+      std::memcmp(loop->frame + offset, p->bytes.data + p->bytes.size, size))
+    return nullptr;
+  std::memcpy(data + p->destination, p->bytes.data, p->bytes.size);
+  return p + count;
+}
+
+inline Cursor storeHandle(Cursor p, uint8_t *data, Loop *loop) {
+  uint64_t stable;
+  if (!containsFrame(loop, p->handle.offset, 8) ||
+      !encodeCanonicalHandle(data + p->destination, stable))
+    return nullptr;
+  fastStoreWord(loop->frame, p->handle.offset, stable);
+  return p + 1;
+}
+
+template <bool Dynamic, bool IndexFour>
+inline __attribute__((always_inline)) Cursor offsetHandle(Cursor p,
+                                                          uint8_t *data) {
+  auto &s = p->slice;
+  FastHandle handle = fastHandle(data, s.base);
+  uint64_t offset = s.low;
+  if constexpr (Dynamic) {
+    Word index = readWord<IndexFour>(data, s.index, fastMask(p->sourceWidth));
+    if (index.unknown || (index.value >> (p->sourceWidth - 1)))
+      return nullptr;
+    offset = index.value;
+  }
+  if (handle.start < 0 || handle.start >= handle.end)
+    return nullptr;
+  uint64_t available = handle.end - handle.start;
+  if (offset >= available || s.bits > available - offset)
+    return nullptr;
+  int64_t start = handle.start + static_cast<int64_t>(offset);
+  int64_t begin = 0;
+  uint32_t id;
+  uint64_t base;
+  if (handle.kind & kAutomaticHandleKind) {
+    if (!decodeAutomaticHandle(handle.base, id, begin))
+      return nullptr;
+    base = encodeAutomaticHandle(id, start);
+  } else if (decodeStaticHandle(handle.base, id, begin)) {
+    base = encodeStaticHandle(id, start);
+  } else {
+    begin = static_cast<int64_t>(handle.base);
+    base = static_cast<uint64_t>(start);
+  }
+  if (start < begin || base == UINT64_MAX)
+    return nullptr;
+  fastStoreWord(data, p->destination, fastLoad(data, s.base));
+  fastStoreWord(data, p->destination + 8, base);
+  fastStoreWord(data, p->destination + 16, start);
+  fastStoreWord(data, p->destination + 24, start + s.bits);
+  return p + 1;
+}
+
+template <bool Four, bool Export>
+inline __attribute__((always_inline)) Cursor handleID(Cursor p, uint8_t *data,
+                                                      Loop *loop) {
+  FastHandle h = fastHandle(data, p->words.lhs);
+  uint64_t stable;
+  if (h.start == kInvalidHandleStart ||
+      !encodeCanonicalHandle(data + p->words.lhs, stable))
+    return nullptr;
+  if constexpr (Export) {
+    const auto &slot = p[1].frame;
+    if (!containsFrame(loop, slot.offset, slot.size))
+      return nullptr;
+    auto *address = loop->frame + slot.offset;
+    fastStoreWord(address, 0, stable);
+    if constexpr (Four)
+      fastStoreWord(address, 8, 0);
+    return p + 2;
+  }
+  return writeWord<Four>(p, data, {stable, 0});
+}
+
+template <bool Slice, bool Load, bool Four, bool Publish = false,
+          bool Continuous = false>
+inline __attribute__((always_inline)) Cursor stateWord(Cursor p, uint8_t *data,
+                                                       Loop *loop) {
+  FastHandle h;
+  if constexpr (Slice) {
+    const auto &s = p->slice;
+    h = fastHandle(data, s.base);
+    if (h.start < 0 || h.start > h.end ||
+        uint64_t{s.low} + s.bits > static_cast<uint64_t>(h.end - h.start))
+      return nullptr;
+    h.start += s.low;
+    if (h.start > INT32_MAX)
+      return nullptr;
+    // A complete slice has the same storage coordinates as the parent.
+    // Failure leaves both instructions to the reference path, in order.
+    ++p;
+  } else {
+    h = fastHandle(data, p->state.handle);
+  }
+  if constexpr (Load)
+    return loadState<Four>(p, data, loop, h);
+  else
+    return storeState<Four, Publish, Continuous>(p, data, loop, h);
+}
+
+template <bool Load>
+inline Cursor frameRun(Cursor p, uint8_t *data, Loop *loop) {
+  if (!containsFrame(loop, p->run.offset, p->run.size))
+    return nullptr;
+  uint8_t *reg = data + p->destination;
+  uint8_t *slot = loop->frame + p->run.offset;
+  std::memcpy(Load ? reg : slot, Load ? slot : reg, p->run.size);
+  return p + p->run.count;
+}
+
+template <bool Limited>
+static Cursor runSwitch(Cursor p, uint8_t *data, Loop *loop,
+                        StepBudget &budget) {
+  do {
+    Cursor next = nullptr;
+    switch (p->kind) {
+#define OP(Name, ...)                                                          \
+  case Kind::Name:                                                             \
+    next = __VA_ARGS__;                                                        \
+    break;
+#include "DesignBytecodeOps.def"
+#undef OP
+    case Kind::Count:
+      __builtin_unreachable();
     }
-    if (low >= op.immediate2 || op.width > op.immediate2 - low)
-      return false; // The general operation pads clipped or sign-extended
-                    // results.
-    const uint32_t first = op.source0 + static_cast<uint32_t>(low / 64 * 8);
-    const unsigned shift = low % 64;
-    auto window = [&](uint32_t offset) {
-      uint64_t bits = fastLoad(data, offset) >> shift;
-      if (shift && op.width > 64 - shift)
-        bits |= fastLoad(data, offset + 8) << (64 - shift);
-      return bits;
-    };
-    uint64_t value = window(first);
-    uint64_t unknown = source0FourState ? window(first + op.source2) : 0;
-    fastWrite(data, op, value, unknown);
-    break;
+    if (!next)
+      return p;
+    p = next;
+  } while (!Limited || budget.consume());
+  loop->status = TALOS_RT_STEP_LIMIT;
+  return p;
+}
+
+// Clang guarantees a true tail jump here, including in unoptimized builds.
+// Keep the switch on targets without a tail-call ABI, including baseline
+// WebAssembly. Limited execution uses the same table one instruction at a
+// time, so a decline never consumes a second step.
+#if defined(__clang__) && !defined(__wasm__) && !defined(_WIN32) &&            \
+    (defined(__aarch64__) || defined(__x86_64__))
+struct Handlers;
+using Handler = Cursor (*)(Cursor, uint8_t *, Loop *, const Handlers *);
+struct Handlers {
+  Handler entries[static_cast<size_t>(Kind::Count)];
+  Handler get(Cursor p) const { return entries[static_cast<size_t>(p->kind)]; }
+};
+
+#define OP(Name, ...)                                                          \
+  static Cursor run##Name(Cursor p, uint8_t *data, Loop *loop,                 \
+                          const Handlers *table) {                             \
+    Cursor next = __VA_ARGS__;                                                 \
+    if (!next)                                                                 \
+      return p;                                                                \
+    [[clang::musttail]] return table->get(next)(next, data, loop, table);      \
   }
-  case kFastReduce: {
-    uint64_t bits, unknown;
-    fastRead(data, op.source0, source0FourState, op.sourceWidth, bits, unknown);
-    bool one = (bits & ~unknown) != 0;
-    bool zero = (~bits & ~unknown & fastMask(op.sourceWidth)) != 0;
-    bool value = false, x = false;
-    switch (op.flags) {
-    case TALOS_RT_DB_REDUCE_AND:
-    case TALOS_RT_DB_REDUCE_NAND:
-      x = !zero && unknown;
-      value = !x && (zero == (op.flags == TALOS_RT_DB_REDUCE_NAND));
-      break;
-    case TALOS_RT_DB_REDUCE_OR:
-    case TALOS_RT_DB_REDUCE_LOGICAL_VALUE:
-    case TALOS_RT_DB_REDUCE_NOR:
-    case TALOS_RT_DB_REDUCE_LOGICAL_NOT:
-      x = !one && unknown;
-      value = !x && (one != (op.flags == TALOS_RT_DB_REDUCE_NOR ||
-                             op.flags == TALOS_RT_DB_REDUCE_LOGICAL_NOT));
-      break;
-    case TALOS_RT_DB_REDUCE_XOR:
-    case TALOS_RT_DB_REDUCE_XNOR:
-      x = unknown != 0;
-      value = !x && (bool(__builtin_parityll(bits)) !=
-                     (op.flags == TALOS_RT_DB_REDUCE_XNOR));
-      break;
-    case TALOS_RT_DB_REDUCE_IS_TRUE:
-      value = one;
-      break;
-    default:
-      return false;
-    }
-    fastWrite(data, op, value, x);
-    break;
+#include "DesignBytecodeOps.def"
+#undef OP
+static constexpr Handlers handlers = {{
+#define OP(Name, ...) run##Name,
+#include "DesignBytecodeOps.def"
+#undef OP
+}};
+#define TALOS_BYTECODE_TAIL_DISPATCH 1
+#else
+#define TALOS_BYTECODE_TAIL_DISPATCH 0
+#endif
+
+static Cursor runFast(Cursor p, uint8_t *data, Loop *loop, StepBudget &budget) {
+  std::unique_lock<TalosContextMutex> lock;
+  if (loop->views) {
+    lock = std::unique_lock<TalosContextMutex>(loop->context->mutex);
+    checkPlanes(loop);
   }
-  case kFastConcat: {
-    uint64_t lv, lu, rv, ru;
-    uint32_t rightWidth = static_cast<uint32_t>(op.immediate);
-    fastRead(data, op.source0, source0FourState, op.width - rightWidth, lv, lu);
-    fastRead(data, op.source1, source1FourState, rightWidth, rv, ru);
-    fastWrite(data, op, rv | (rightWidth < 64 ? lv << rightWidth : 0),
-              ru | (rightWidth < 64 ? lu << rightWidth : 0));
-    break;
-  }
-  case kFastCompare: {
-    uint64_t lv, lu, rv, ru;
-    fastRead(data, op.source0, source0FourState, op.sourceWidth, lv, lu);
-    fastRead(data, op.source1, source1FourState, op.sourceWidth, rv, ru);
-    uint16_t predicate = op.flags;
-    bool deterministic = predicate == TALOS_RT_DB_CMP_CASE_EQ ||
-                         predicate == TALOS_RT_DB_CMP_CASE_NE ||
-                         predicate == TALOS_RT_DB_CMP_CASEZ_EQ ||
-                         predicate == TALOS_RT_DB_CMP_CASEXZ_EQ;
-    bool wildcard = predicate == TALOS_RT_DB_CMP_WILD_EQ ||
-                    predicate == TALOS_RT_DB_CMP_WILD_NE;
-    bool value = false, unknownResult = false;
-    if (!deterministic && !wildcard && (lu | ru)) {
-      if (predicate == TALOS_RT_DB_CMP_EQ || predicate == TALOS_RT_DB_CMP_NE) {
-        if (((lv ^ rv) & ~(lu | ru)) != 0) {
-          fastWrite(data, op, predicate == TALOS_RT_DB_CMP_NE, 0);
+  if (budget.limit)
+    return runSwitch<true>(p, data, loop, budget);
+#if TALOS_BYTECODE_TAIL_DISPATCH
+  return handlers.get(p)(p, data, loop, &handlers);
+#else
+  return runSwitch<false>(p, data, loop, budget);
+#endif
+}
+#undef TALOS_BYTECODE_TAIL_DISPATCH
+
+/// Decode validated operands against the already expanded layout table.
+FastOp decodeFastOp(const Image &image, const Function &function,
+                    const Layout *layouts, const Instruction &i, FastPlan &plan,
+                    bool publish) {
+  FastOp op{};
+  auto layout = [&](uint32_t reg) {
+    return validRegister(function, reg) ? layouts[reg] : Layout{};
+  };
+  auto numeric = [](Layout r) {
+    return (r.kind == TALOS_RT_DBREG_BITS || r.kind == TALOS_RT_DBREG_LOGIC) &&
+           r.width && r.size <= UINT32_MAX && r.offset <= UINT32_MAX - r.size &&
+           r.size ==
+               limbCount(r.width) * (r.kind == TALOS_RT_DBREG_LOGIC ? 16 : 8);
+  };
+  auto scalar = [&](Layout r) { return numeric(r) && r.width <= 64; };
+  auto handle = [](Layout r) {
+    return r.kind == TALOS_RT_DBREG_HANDLE && r.size == 32 &&
+           r.offset <= UINT32_MAX - 32;
+  };
+  auto cache = [&]() {
+    plan.views.emplace_back();
+    return static_cast<uint32_t>(plan.views.size() - 1);
+  };
+  Layout dst = layout(i.destination), a = layout(i.source0),
+         b = layout(i.source1);
+  bool four = dst.kind == TALOS_RT_DBREG_LOGIC;
+  bool leftFour = a.kind == TALOS_RT_DBREG_LOGIC;
+  bool rightFour = b.kind == TALOS_RT_DBREG_LOGIC;
+  uint32_t lhs = static_cast<uint32_t>(a.offset);
+  uint32_t rhs = static_cast<uint32_t>(b.offset);
+  op.destination = static_cast<uint32_t>(dst.offset);
+  op.width = static_cast<uint8_t>(dst.width);
+  op.sourceWidth = static_cast<uint8_t>(a.width);
+  auto words = [&](Kind kind, uint64_t mask) {
+    op.kind = kind;
+    op.words = {lhs, rhs, mask};
+  };
+#define PLANES(Name, Source, Result)                                           \
+  ((Source) ? ((Result) ? Kind::Name##44 : Kind::Name##42)                     \
+            : ((Result) ? Kind::Name##24 : Kind::Name##22))
+  switch (i.opcode) {
+  case TALOS_RT_DB_CONSTANT: {
+    auto *bytes = image.data + image.constants + i.immediate;
+    if (scalar(dst)) {
+      op.kind = four ? Kind::Constant4 : Kind::Constant2;
+      Word w = readWord<false>(bytes, 0, fastMask(dst.width));
+      op.literal = {w.value,
+                    four ? fastLoad(bytes, 8) & fastMask(dst.width) : 0};
+    } else if (dst.size <= UINT32_MAX && dst.offset <= UINT32_MAX - dst.size) {
+      if ((dst.kind == TALOS_RT_DBREG_BITS || four) && dst.width % 64) {
+        if (!numeric(dst))
           break;
-        }
+        uint32_t plane = limbCount(dst.width) * 8;
+        uint64_t top = fastLoad(bytes, plane - 8);
+        if (four)
+          top |= fastLoad(bytes, 2 * plane - 8);
+        if (top & ~finalMask(dst.width))
+          break;
       }
-      fastWrite(data, op, 0, 1);
+      op.kind = Kind::Bytes;
+      op.bytes = {bytes, static_cast<uint32_t>(dst.size)};
+    }
+    break;
+  }
+  case TALOS_RT_DB_MOVE:
+    if (scalar(dst) && scalar(a))
+      words(four ? Kind::Move4 : Kind::Move2, UINT64_MAX);
+    break;
+  case TALOS_RT_DB_JUMP:
+  case TALOS_RT_DB_BRANCH:
+    if ((i.opcode == TALOS_RT_DB_JUMP || scalar(dst)) &&
+        i.immediate - function.firstInstruction <= UINT32_MAX) {
+      op.kind = i.opcode == TALOS_RT_DB_JUMP ? Kind::Jump
+                : four                       ? Kind::Branch4
+                                             : Kind::Branch2;
+      op.jump = {op.destination,
+                 static_cast<uint32_t>(i.immediate - function.firstInstruction),
+                 i.source1, i.source0};
+    }
+    break;
+#define BINARY(Name)                                                           \
+  case TALOS_RT_DB_##Name:                                                     \
+    if (scalar(dst) && scalar(a) &&                                            \
+        (i.opcode == TALOS_RT_DB_NOT || scalar(b)))                            \
+      words(four ? (dst.width == 64 ? Kind::Name##4 : Kind::Name##4Mask)       \
+                 : (dst.width == 64 ? Kind::Name##2 : Kind::Name##2Mask),      \
+            fastMask(dst.width));                                              \
+    break
+    BINARY(NOT);
+    BINARY(AND);
+    BINARY(OR);
+    BINARY(XOR);
+    BINARY(ADD);
+    BINARY(SUB);
+    BINARY(MUL);
+#undef BINARY
+  case TALOS_RT_DB_SHL:
+  case TALOS_RT_DB_LSHR:
+  case TALOS_RT_DB_ASHR:
+    if (scalar(dst) && scalar(a) && scalar(b)) {
+      op.sourceWidth = b.width;
+      words(i.opcode == TALOS_RT_DB_SHL    ? PLANES(Shl, four, rightFour)
+            : i.opcode == TALOS_RT_DB_LSHR ? PLANES(Lshr, four, rightFour)
+                                           : PLANES(Ashr, four, rightFour),
+            fastMask(dst.width));
+    }
+    break;
+  case TALOS_RT_DB_COMPARE:
+    if (!scalar(dst) || !numeric(a) || !numeric(b))
+      break;
+    if (a.width <= 64) {
+#define CMP(Name)                                                              \
+  case TALOS_RT_DB_CMP_##Name:                                                 \
+    words(PLANES(Cmp##Name, leftFour, four), fastMask(a.width));               \
+    break
+      switch (i.flags) {
+        CMP(EQ);
+        CMP(NE);
+        CMP(ULT);
+        CMP(ULE);
+        CMP(UGT);
+        CMP(UGE);
+        CMP(SLT);
+        CMP(SLE);
+        CMP(SGT);
+        CMP(SGE);
+        CMP(CASE_EQ);
+        CMP(CASE_NE);
+        CMP(WILD_EQ);
+        CMP(WILD_NE);
+        CMP(CASEZ_EQ);
+        CMP(CASEXZ_EQ);
+      }
+#undef CMP
+    } else if (a.width <= 128 && (i.flags == TALOS_RT_DB_CMP_EQ ||
+                                  i.flags == TALOS_RT_DB_CMP_NE)) {
+      words(i.flags == TALOS_RT_DB_CMP_EQ ? PLANES(EqualPair, leftFour, four)
+                                          : PLANES(UnequalPair, leftFour, four),
+            finalMask(a.width));
+    }
+    break;
+  case TALOS_RT_DB_REDUCE:
+    if (scalar(dst) && scalar(a)) {
+#define REDUCE(Name)                                                           \
+  case TALOS_RT_DB_REDUCE_##Name:                                              \
+    words(PLANES(Reduce##Name, leftFour, four), fastMask(a.width));            \
+    break
+      switch (i.flags) {
+        REDUCE(AND);
+        REDUCE(OR);
+        REDUCE(XOR);
+        REDUCE(NAND);
+        REDUCE(NOR);
+        REDUCE(XNOR);
+        REDUCE(IS_TRUE);
+        REDUCE(LOGICAL_NOT);
+        REDUCE(LOGICAL_VALUE);
+      }
+#undef REDUCE
+    }
+    break;
+  case TALOS_RT_DB_EXTRACT: {
+    if (!numeric(dst) || !numeric(a) ||
+        i.flags == TALOS_RT_DB_AGGREGATE_MANAGED)
+      break;
+    bool sign = i.flags == TALOS_RT_DB_EXTRACT_SIGN_EXTEND;
+    if (i.source1 == kInvalidRegister && scalar(a) && dst.width <= 128) {
+      if (dst.width > 64)
+        op.kind = sign ? PLANES(SignPair, leftFour, four)
+                       : PLANES(ExtendPair, leftFour, four);
+      else
+        op.kind = sign ? PLANES(Sign, leftFour, four)
+                       : PLANES(Extract, leftFour, four);
+      uint32_t low =
+          i.immediate < a.width ? static_cast<uint32_t>(i.immediate) : 0;
+      uint32_t count =
+          i.immediate < a.width ? std::min(dst.width, a.width - low) : 0;
+      op.extract = {lhs, low, fastMask(count)};
+    } else if (scalar(dst)) {
+      uint32_t plane = limbCount(a.width) * 8;
+      if (i.source1 == kInvalidRegister && i.immediate < a.width &&
+          dst.width <= a.width - i.immediate) {
+        op.kind = PLANES(Window, leftFour, four);
+        op.window = {lhs + static_cast<uint32_t>(i.immediate / 64 * 8), 0,
+                     a.width, plane};
+        op.shift = static_cast<uint8_t>(i.immediate % 64);
+      } else if (scalar(b)) {
+        op.kind = rightFour ? PLANES(Index4, leftFour, four)
+                            : PLANES(Index2, leftFour, four);
+        op.window = {lhs, rhs, a.width, plane};
+        op.sourceWidth = b.width;
+      }
+    }
+    break;
+  }
+  case TALOS_RT_DB_CONCAT:
+    if (scalar(dst) && scalar(a) && scalar(b)) {
+      op.sourceWidth = b.width;
+      words(four ? Kind::Concat4 : Kind::Concat2, fastMask(dst.width));
+    }
+    break;
+  case TALOS_RT_DB_SELECT: {
+    Layout c = layout(i.source2);
+    if (!scalar(dst) || !scalar(a) || !scalar(b) || !scalar(c))
+      break;
+    bool conditionFour = c.kind == TALOS_RT_DBREG_LOGIC;
+    op.kind = i.flags == TALOS_RT_DB_SELECT_FOUR_STATE ? Kind::Merge
+              : i.flags == TALOS_RT_DB_SELECT_BITWISE
+                  ? PLANES(Bitwise, conditionFour, four)
+                  : PLANES(Select, conditionFour, four);
+    op.select = {lhs, rhs, static_cast<uint32_t>(c.offset)};
+    break;
+  }
+  case TALOS_RT_DB_INSERT: {
+    if (!scalar(dst) || !scalar(a) || !scalar(b) || four != rightFour)
+      break;
+    op.sourceWidth = b.width;
+    if (i.flags == TALOS_RT_DB_INSERT_DYNAMIC) {
+      Layout c = layout(i.source2);
+      if (!scalar(c))
+        break;
+      op.kind = PLANES(InsertIndex, c.kind == TALOS_RT_DBREG_LOGIC, four);
+      op.insert = {lhs, rhs, static_cast<uint32_t>(c.offset), 0,
+                   static_cast<uint8_t>(c.width)};
+    } else if (!i.flags) {
+      op.kind = four ? Kind::Insert4 : Kind::Insert2;
+      op.insert = {lhs, rhs, 0, static_cast<uint8_t>(i.immediate), 0};
+    }
+    break;
+  }
+  case TALOS_RT_DB_LOAD_FRAME:
+  case TALOS_RT_DB_STORE_FRAME: {
+    bool load = i.opcode == TALOS_RT_DB_LOAD_FRAME;
+    Layout r = load ? dst : a;
+    if (i.immediate > UINT32_MAX || r.size > UINT32_MAX ||
+        r.offset > UINT32_MAX - r.size)
+      break;
+    op.destination = static_cast<uint32_t>(r.offset);
+    uint32_t offset = static_cast<uint32_t>(i.immediate);
+    if (handle(r)) {
+      op.kind = load ? Kind::LoadHandle : Kind::StoreHandle;
+      op.handle = {offset, i.flags, i.auxiliary, load ? cache() : 0};
       break;
     }
-    bool negativeLeft = (lv >> (op.sourceWidth - 1)) & 1;
-    bool negativeRight = (rv >> (op.sourceWidth - 1)) & 1;
-    bool signedOrder =
-        predicate >= TALOS_RT_DB_CMP_SLT && predicate <= TALOS_RT_DB_CMP_SGE;
-    int compared = lv == rv ? 0 : lv < rv ? -1 : 1;
-    if (signedOrder && negativeLeft != negativeRight)
-      compared = negativeLeft ? -1 : 1;
-    switch (predicate) {
-    case TALOS_RT_DB_CMP_EQ:
-      value = compared == 0;
+    uint32_t size = i.auxiliary ? i.auxiliary : static_cast<uint32_t>(r.size);
+    bool split = r.kind == TALOS_RT_DBREG_LOGIC;
+    uint32_t displacement = split ? (i.source1 ? i.source1 : size / 2) : 0;
+    if (split && (!numeric(r) || size % 2))
       break;
-    case TALOS_RT_DB_CMP_NE:
-      value = compared != 0;
-      break;
-    case TALOS_RT_DB_CMP_ULT:
-    case TALOS_RT_DB_CMP_SLT:
-      value = compared < 0;
-      break;
-    case TALOS_RT_DB_CMP_ULE:
-    case TALOS_RT_DB_CMP_SLE:
-      value = compared <= 0;
-      break;
-    case TALOS_RT_DB_CMP_UGT:
-    case TALOS_RT_DB_CMP_SGT:
-      value = compared > 0;
-      break;
-    case TALOS_RT_DB_CMP_UGE:
-    case TALOS_RT_DB_CMP_SGE:
-      value = compared >= 0;
-      break;
-    case TALOS_RT_DB_CMP_CASE_EQ:
-    case TALOS_RT_DB_CMP_CASE_NE:
-      value = (lv == rv && lu == ru) == (predicate == TALOS_RT_DB_CMP_CASE_EQ);
-      break;
-    case TALOS_RT_DB_CMP_CASEZ_EQ:
-    case TALOS_RT_DB_CMP_CASEXZ_EQ: {
-      uint64_t ignored = predicate == TALOS_RT_DB_CMP_CASEZ_EQ
-                             ? (lu & lv) | (ru & rv)
-                             : lu | ru;
-      value = (~ignored & ((lu ^ ru) | (lv ^ rv))) == 0;
-      break;
-    }
-    default: {
-      // Wildcard equality: X/Z bits of the right operand match anything.
-      uint64_t compared = ~ru;
-      bool mismatch = ((lv ^ rv) & ~lu & compared) != 0;
-      unknownResult = !mismatch && (lu & compared) != 0;
-      value = !mismatch == (predicate == TALOS_RT_DB_CMP_WILD_EQ);
-      break;
-    }
-    }
-    if (unknownResult)
-      fastWrite(data, op, 0, 1);
+    if (size == r.size && (!split || displacement == size / 2))
+      op.kind = load ? Kind::LoadFrame : Kind::StoreFrame;
+    else if (split)
+      op.kind = load ? Kind::LoadSplit : Kind::StoreSplit;
     else
-      fastWrite(data, op, value, 0);
+      op.kind = load ? Kind::LoadPartial : Kind::StoreFrame;
+    op.frame = {offset, size, displacement, static_cast<uint32_t>(r.size)};
     break;
   }
-  case kFastSelect: {
-    uint64_t cv, cu;
-    fastRead(data, op.source2, (op.fourState & kFastSource2FourState) != 0, 1,
-             cv, cu);
-    if (cu == 0) {
-      uint32_t source = cv != 0 ? op.source0 : op.source1;
-      fastStoreWord(data, op.destination, fastLoad(data, source));
-      if (op.fourState & kFastDestinationFourState)
-        fastStoreWord(data, op.destination + 8, fastLoad(data, source + 8));
-      break;
-    }
-    if (op.flags != TALOS_RT_DB_SELECT_FOUR_STATE) {
-      fastWrite(data, op, 0, UINT64_MAX);
-      break;
-    }
-    uint64_t lv, lu, rv, ru;
-    fastRead(data, op.source0, source0FourState, op.width, lv, lu);
-    fastRead(data, op.source1, source1FourState, op.width, rv, ru);
-    uint64_t mismatch = lu | ru | (lv ^ rv);
-    fastWrite(data, op, ~mismatch & lv, mismatch);
-    break;
-  }
-  case kFastSelectBitwise: {
-    uint64_t cv, cu, lv, lu, rv, ru;
-    fastRead(data, op.source2, (op.fourState & kFastSource2FourState) != 0,
-             op.width, cv, cu);
-    fastRead(data, op.source0, source0FourState, op.width, lv, lu);
-    fastRead(data, op.source1, source1FourState, op.width, rv, ru);
-    uint64_t mismatch = lu | ru | (lv ^ rv);
-    uint64_t pick = cv & ~cu, other = ~cv & ~cu;
-    fastWrite(data, op, (pick & lv) | (other & rv) | (cu & lv & ~mismatch),
-              (pick & lu) | (other & ru) | (cu & mismatch));
-    break;
-  }
-  case kFastLoadFrame:
-  case kFastStoreFrame: {
-    uint64_t transfer = op.immediate2 >> 8;
-    uint64_t plane = op.immediate2 & 0xff;
-    if (!canonicalFrame || op.immediate > canonicalFrameSize ||
-        transfer > canonicalFrameSize - op.immediate)
-      return false;
-    bool fourState = (op.fourState & kFastDestinationFourState) != 0;
-    uint8_t *frameValue = canonicalFrame + op.immediate;
-    uint8_t *registerValue = data + op.destination;
-    if (op.kind == kFastLoadFrame) {
-      uint64_t value = 0, unknown = 0;
-      fastCopy(reinterpret_cast<uint8_t *>(&value), frameValue, plane);
-      if (fourState)
-        fastCopy(reinterpret_cast<uint8_t *>(&unknown), frameValue + op.source1,
-                 plane);
-      // A transfer narrower than the register zero-fills the rest of it.
-      fastStoreWord(registerValue, 0, value);
-      if (fourState)
-        fastStoreWord(registerValue, 8, unknown);
-    } else {
-      fastCopy(frameValue, registerValue, plane);
-      if (fourState)
-        fastCopy(frameValue + op.source1, registerValue + 8, plane);
+  case TALOS_RT_DB_MAKE_HANDLE:
+    if (handle(dst) && i.source0 <= TALOS_RT_DESCRIPTOR_DRIVER &&
+        i.immediate < TALOS_RT_STABLE_HANDLE_DYNAMIC_EVENT_TAG) {
+      op.kind = Kind::MakeHandle;
+      op.handle = {0, i.source0, i.source1, cache()};
     }
     break;
-  }
-  case kFastLoadFrameHandle: {
-    if (!canonicalFrame || op.immediate > canonicalFrameSize ||
-        8 > canonicalFrameSize - op.immediate)
-      return false;
-    uint64_t stable = fastLoad(canonicalFrame + op.immediate, 0);
-    uint32_t kind = op.flags;
-    int64_t width = static_cast<int64_t>(op.immediate2);
-    uint32_t id = 0;
-    int64_t offset = 0;
-    // Null and dynamic events and automatic views take the general path.
-    if ((kind == TALOS_RT_DESCRIPTOR_EVENT && stable == UINT64_MAX) ||
-        isDynamicEventHandle(kind, stable) ||
-        decodeAutomaticHandle(stable, id, offset))
-      return false;
-    int64_t begin = 0, start = kInvalidHandleStart, end = 0;
-    uint64_t base = 0;
-    if (decodeStaticHandle(stable, id, offset)) {
-      if (!context || kind > TALOS_RT_DESCRIPTOR_DRIVER)
-        return false;
-      {
-        // Registration rejects ID zero, so it never names a cached state.
-        std::lock_guard<TalosContextMutex> lock(context->mutex);
-        if (op.staticID != id || id == 0) {
-          auto found = context->nativeStaticStates.find(id);
-          if (found == context->nativeStaticStates.end())
-            return false;
-          op.staticID = id;
-          op.staticOffset = found->second.bitOffset;
-          op.staticWidth = found->second.bitWidth;
-        }
+  case TALOS_RT_DB_HANDLE_OFFSET:
+    if (handle(dst) && handle(a)) {
+      if (i.source1 == kInvalidRegister && i.immediate <= UINT32_MAX) {
+        op.kind = Kind::Offset;
+        op.slice = {lhs, i.auxiliary, static_cast<uint32_t>(i.immediate), 0};
+      } else if (scalar(b)) {
+        op.kind = rightFour ? Kind::Offset4 : Kind::Offset2;
+        op.slice = {lhs, i.auxiliary, 0, rhs};
+        op.sourceWidth = b.width;
       }
-      if (width <= 0 || op.staticWidth > uint64_t{INT64_MAX} ||
-          offset > INT64_MAX - width)
-        return false;
-      start = offset;
-      int64_t available = static_cast<int64_t>(op.staticWidth);
-      int64_t requestedEnd = start + width;
-      if (requestedEnd <= 0) {
-        begin = end = 0;
-      } else if (start >= available) {
-        begin = end = available;
-      } else {
-        begin = std::max<int64_t>(0, start);
-        end = std::min<int64_t>(available, requestedEnd);
-      }
-      base = encodeStaticHandle(id, begin);
-      if (base == UINT64_MAX)
-        return false;
-    } else if (decodeGlobalHandle(stable, start)) {
-      if (kind <= TALOS_RT_DESCRIPTOR_DRIVER) {
-        int64_t available =
-            context && context->execution &&
-                    context->execution->state_bit_count <= uint64_t{INT64_MAX}
-                ? static_cast<int64_t>(context->execution->state_bit_count)
-                : 0;
-        if (width <= 0 || start > INT64_MAX - width) {
-          start = kInvalidHandleStart;
-        } else {
-          begin = std::max<int64_t>(0, start);
-          end = std::min<int64_t>(available, start + width);
-          if (begin > end)
-            begin = end;
-        }
-      } else {
-        begin = start;
-        end = start == INT64_MAX ? start : start + 1;
-      }
-      std::memcpy(&base, &begin, 8);
-    } else {
-      return false;
-    }
-    uint8_t *address = data + op.destination;
-    std::memset(address, 0, 32);
-    std::memcpy(address, &kind, 4);
-    std::memcpy(address + 8, &base, 8);
-    std::memcpy(address + 16, &start, 8);
-    std::memcpy(address + 24, &end, 8);
-    break;
-  }
-  case kFastStoreFrameHandle: {
-    if (!canonicalFrame || op.immediate > canonicalFrameSize ||
-        8 > canonicalFrameSize - op.immediate)
-      return false;
-    uint64_t stable = UINT64_MAX;
-    if (!encodeCanonicalHandle(data + op.source0, stable))
-      return false;
-    std::memcpy(canonicalFrame + op.immediate, &stable, 8);
-    break;
-  }
-  case kFastHandleOffset: {
-    // Only fully contained selects. The general path clips the view and
-    // preserves the requested start for a partially out-of-range select.
-    FastHandle handle = fastHandle(data, op.source0);
-    if (handle.start < 0 || handle.start >= handle.end)
-      return false;
-    uint64_t offset = op.immediate;
-    if (op.extra) {
-      uint64_t unknown;
-      fastRead(data, op.source1, source1FourState, op.extra, offset, unknown);
-      if (unknown || (offset >> (op.extra - 1)))
-        return false;
-    }
-    uint64_t available = static_cast<uint64_t>(handle.end - handle.start);
-    if (offset >= available || op.immediate2 > available - offset)
-      return false;
-    int64_t start = handle.start + static_cast<int64_t>(offset);
-    int64_t begin = 0;
-    uint32_t id = 0;
-    uint64_t base;
-    if (handle.kind & kAutomaticHandleKind) {
-      if (!decodeAutomaticHandle(handle.base, id, begin))
-        return false;
-      base = encodeAutomaticHandle(id, start);
-    } else if (decodeStaticHandle(handle.base, id, begin)) {
-      base = encodeStaticHandle(id, start);
-    } else {
-      std::memcpy(&begin, &handle.base, sizeof(begin));
-      base = static_cast<uint64_t>(start);
-    }
-    if (start < begin || base == UINT64_MAX)
-      return false;
-    fastStoreWord(data, op.destination, fastLoad(data, op.source0));
-    fastStoreWord(data, op.destination + 8, base);
-    fastStoreWord(data, op.destination + 16, start);
-    fastStoreWord(data, op.destination + 24, start + op.immediate2);
-    break;
-  }
-  case kFastHandleID: {
-    FastHandle handle = fastHandle(data, op.source0);
-    uint32_t descriptorKind =
-        handle.kind & ~(kLocalHandleKind | kAutomaticHandleKind);
-    bool nullEvent =
-        handle.kind == TALOS_RT_DESCRIPTOR_EVENT && handle.start == -1;
-    if (handle.start == kInvalidHandleStart)
-      return false;
-    uint64_t raw = nullEvent ? UINT64_MAX : static_cast<uint64_t>(handle.start);
-    bool dynamicEvent = isDynamicEventHandle(descriptorKind, raw);
-    uint64_t stable = nullEvent      ? UINT64_MAX
-                      : dynamicEvent ? raw
-                                     : encodeGlobalHandle(handle.start);
-    uint32_t id = 0;
-    int64_t begin = 0;
-    if (!nullEvent && !dynamicEvent &&
-        (handle.kind & kAutomaticHandleKind) != 0) {
-      if (!decodeAutomaticHandle(handle.base, id, begin))
-        return false;
-      stable = encodeAutomaticHandle(id, handle.start);
-    } else if (!nullEvent && !dynamicEvent &&
-               decodeStaticHandle(handle.base, id, begin)) {
-      stable = encodeStaticHandle(id, handle.start);
-    }
-    if (stable == UINT64_MAX && !nullEvent)
-      return false;
-    fastWrite(data, op, stable, 0);
-    break;
-  }
-  case kFastLoadState: {
-    FastHandle handle = fastHandle(data, op.source0);
-    if (!context || handle.kind < TALOS_RT_DESCRIPTOR_STORAGE ||
-        handle.kind > TALOS_RT_DESCRIPTOR_DRIVER)
-      return false;
-    std::lock_guard<TalosContextMutex> lock(context->mutex);
-    uint64_t storageBit = 0, published = 0;
-    // Clock-condition publications overlay canonical reads per bit.
-    if ((context->observerForcesCanonicalPlane &&
-         context->conditionPublication) ||
-        !fastCanonicalView(op, context, handle, op.width, storageBit,
-                           published))
-      return false;
-    fastWrite(data, op,
-              loadPackedBits(context->stateValue, storageBit, op.width),
-              loadPackedBits(context->stateUnknown, storageBit, op.width));
-    break;
-  }
-  case kFastStoreState:
-  case kFastPublishingStoreState:
-    if (!fastStoreState(op, data, context, status) || status != TALOS_RT_OK)
-      return false;
-    if (op.kind == kFastPublishingStoreState &&
-        talos_rt_v1_scheduler_termination_requested(context)) {
-      status = kFinishedPublication;
-      return false;
     }
     break;
-  case kFastConstantBytes:
-    fastCopyBytes(data + op.destination,
-                  reinterpret_cast<const uint8_t *>(op.immediate),
-                  op.immediate2);
+  case TALOS_RT_DB_HANDLE_ID:
+    if (scalar(dst) && handle(a))
+      words(four ? Kind::HandleID4 : Kind::HandleID2, UINT64_MAX);
     break;
-  case kFastLoadFrameBytes:
-  case kFastStoreFrameBytes: {
-    // The general path's bounds failure is an error it reports itself.
-    if (!canonicalFrame || op.immediate > canonicalFrameSize ||
-        op.immediate2 > canonicalFrameSize - op.immediate)
-      return false;
-    uint8_t *slot = canonicalFrame + op.immediate;
-    uint8_t *value = data + op.destination;
-    if (op.kind == kFastStoreFrameBytes) {
-      fastCopyBytes(slot, value, op.source0);
-      if (op.source2 != 0)
-        fastCopyBytes(slot + op.source1, value + op.source2, op.source0);
-    } else {
-      if (op.extra != 0)
-        std::memset(value, 0, op.extra);
-      fastCopyBytes(value, slot, op.source0);
-      if (op.source2 != 0)
-        fastCopyBytes(value + op.source2, slot + op.source1, op.source0);
+  case TALOS_RT_DB_LOAD_STATE:
+    if (scalar(dst) && handle(a)) {
+      op.kind = four ? Kind::LoadState4 : Kind::LoadState2;
+      op.state = {lhs, 0, cache(), 0, false};
+    } else if (numeric(dst) && handle(a)) {
+      op.kind = four ? Kind::LoadWide4 : Kind::LoadWide2;
+      op.wide = {lhs, dst.width, cache()};
+    }
+    break;
+  case TALOS_RT_DB_STORE_STATE:
+    if (handle(a) && scalar(b) &&
+        (!(i.flags & TALOS_RT_DB_STORE_STATE_CHANGED) || scalar(dst)) &&
+        !(i.flags & ~(TALOS_RT_DB_STORE_STATE_CHANGED |
+                      TALOS_RT_DB_STORE_STATE_CONTINUOUS |
+                      TALOS_RT_DB_STORE_STATE_DEFER_NET_RESOLUTION))) {
+      op.kind = publish ? (rightFour ? Kind::Publish4 : Kind::Publish2)
+                        : (rightFour ? Kind::StoreState4 : Kind::StoreState2);
+      if (i.flags & TALOS_RT_DB_STORE_STATE_CONTINUOUS)
+        op.kind = publish ? (rightFour ? Kind::PublishContinuous4
+                                       : Kind::PublishContinuous2)
+                          : (rightFour ? Kind::Continuous4 : Kind::Continuous2);
+      op.width = b.width;
+      op.state = {lhs, rhs, cache(), i.flags, four};
+    } else if (!publish && handle(a) && numeric(b) && b.width > 64 &&
+               b.width <= UINT8_MAX &&
+               !(i.flags & ~TALOS_RT_DB_STORE_STATE_CONTINUOUS)) {
+      op.width = b.width;
+      op.state = {lhs, rhs, cache(), i.flags, false};
+      op.kind =
+          i.flags ? (rightFour ? Kind::ContinuousWide4 : Kind::ContinuousWide2)
+                  : (rightFour ? Kind::StoreWide4 : Kind::StoreWide2);
     }
     break;
   }
-  default:
-    // decodeFastOp produces only the kinds above.
-    __builtin_unreachable();
-  }
-  ++next;
-  return true;
+#undef PLANES
+  return op;
 }
 
 /// Resolve parallel block arguments once. Validated registers are disjoint.
@@ -1888,15 +1967,16 @@ inline bool executeFastOp(const FastOp *&next, const FastOp *plan, uint8_t *data
 void resolveFastCopyRuns(const Image &image, const Function &function,
                          std::vector<FastOp> &plan,
                          std::vector<uint32_t> &runs) {
-  std::vector<std::pair<size_t, size_t>> starts;
   std::vector<size_t> lastWrite;
   for (size_t index = 0; index != plan.size(); ++index) {
     FastOp &op = plan[index];
-    if (op.kind != kFastJumpMap && op.kind != kFastBranchMap)
+    if ((op.kind != Kind::Jump && op.kind != Kind::Branch2 &&
+         op.kind != Kind::Branch4) ||
+        !op.jump.count)
       continue;
-    uint64_t first = op.source0, count = op.source1;
-    bool valid = first <= image.operandCount &&
-                 count <= image.operandCount - first;
+    uint64_t first = op.jump.first, count = op.jump.count;
+    bool valid =
+        first <= image.operandCount && count <= image.operandCount - first;
     size_t start = runs.size();
     runs.push_back(0);
     if (count > 1 && lastWrite.empty())
@@ -1949,16 +2029,400 @@ void resolveFastCopyRuns(const Image &image, const Function &function,
       op = FastOp{};
       continue;
     }
-    op.source1 = static_cast<uint32_t>(kept);
-    if (kept == 0) {
+    if (!kept) {
       runs.resize(start);
-      op.kind = op.kind == kFastJumpMap ? kFastJump : kFastBranch;
       continue;
     }
-    starts.emplace_back(index, start);
+    if (start > UINT32_MAX) {
+      runs.resize(start);
+      op = FastOp{};
+      continue;
+    }
+    op.jump.first = static_cast<uint32_t>(start);
+    op.jump.count = static_cast<uint32_t>(kept);
+    op.kind = op.kind == Kind::Jump      ? Kind::JumpMap
+              : op.kind == Kind::Branch2 ? Kind::BranchMap2
+                                         : Kind::BranchMap4;
   }
-  for (auto [index, start] : starts)
-    plan[index].immediate2 = reinterpret_cast<uintptr_t>(runs.data() + start);
+}
+
+static Kind sliceKind(Kind kind) {
+  switch (kind) {
+#define SLICE(Name)                                                            \
+  case Kind::Name:                                                             \
+    return Kind::Slice##Name
+    SLICE(LoadState2);
+    SLICE(LoadState4);
+    SLICE(StoreState2);
+    SLICE(StoreState4);
+    SLICE(Continuous2);
+    SLICE(Continuous4);
+    SLICE(Publish2);
+    SLICE(Publish4);
+    SLICE(PublishContinuous2);
+    SLICE(PublishContinuous4);
+#undef SLICE
+  default:
+    return Kind::General;
+  }
+}
+
+static Kind binaryKind(Kind kind, bool immediate) {
+  switch (kind) {
+#define FOLD(Name)                                                             \
+  case Kind::Name:                                                             \
+  case Kind::Name##Mask:                                                       \
+    return immediate ? Kind::Imm##Name : Kind::Forward##Name
+    FOLD(AND2);
+    FOLD(AND4);
+    FOLD(OR2);
+    FOLD(OR4);
+    FOLD(XOR2);
+    FOLD(XOR4);
+    FOLD(ADD2);
+    FOLD(ADD4);
+    FOLD(SUB2);
+    FOLD(SUB4);
+    FOLD(MUL2);
+    FOLD(MUL4);
+#undef FOLD
+  default:
+    return Kind::General;
+  }
+}
+
+static Kind branchKind(Kind kind) {
+  switch (kind) {
+#define BRANCH(Name)                                                           \
+  case Kind::Cmp##Name:                                                        \
+    return Kind::BranchCmp##Name
+#define PREDICATE(Name)                                                        \
+  BRANCH(Name##22);                                                            \
+  BRANCH(Name##24);                                                            \
+  BRANCH(Name##42);                                                            \
+  BRANCH(Name##44)
+    PREDICATE(EQ);
+    PREDICATE(NE);
+    PREDICATE(ULT);
+    PREDICATE(ULE);
+    PREDICATE(UGT);
+    PREDICATE(UGE);
+    PREDICATE(SLT);
+    PREDICATE(SLE);
+    PREDICATE(SGT);
+    PREDICATE(SGE);
+    PREDICATE(CASE_EQ);
+    PREDICATE(CASE_NE);
+    PREDICATE(WILD_EQ);
+    PREDICATE(WILD_NE);
+    PREDICATE(CASEZ_EQ);
+    PREDICATE(CASEXZ_EQ);
+#undef PREDICATE
+#undef BRANCH
+  default:
+    return Kind::General;
+  }
+}
+
+// Build immutable copies for adjacent handle restores. The same decoder
+// checks each input as for a single restore. Automatic, clipped, invalid
+// and dynamic handles cannot enter the cache. Bind pointers after the
+// last growth of the copy-run storage.
+static void cacheHandleRuns(Loop &loop, FastPlan &plan,
+                            const std::vector<uint8_t> &entry,
+                            std::vector<uint32_t> &runs) {
+  auto &ops = plan.code;
+  std::vector<std::pair<size_t, size_t>> batches;
+  for (size_t pc = 0; pc + 1 < ops.size();) {
+    const auto &first = ops[pc];
+    if (first.kind != Kind::LoadHandle) {
+      ++pc;
+      continue;
+    }
+    size_t end = pc + 1;
+    while (end < ops.size() && !entry[end] &&
+           ops[end].kind == Kind::LoadHandle &&
+           first.handle.offset + (end - pc) * sizeof(uint64_t) ==
+               ops[end].handle.offset &&
+           first.destination + (end - pc) * handleBytes == ops[end].destination)
+      ++end;
+    size_t count = end - pc;
+    if (count > 1 && count <= UINT32_MAX / handleBytes &&
+        containsFrame(&loop, first.handle.offset, count * sizeof(uint64_t))) {
+      size_t start = runs.size();
+      size_t size = count * handleBytes;
+      size_t keys = count * sizeof(uint64_t);
+      runs.resize(start + (size + keys) / sizeof(uint32_t));
+      auto *bytes = reinterpret_cast<uint8_t *>(runs.data() + start);
+      bool valid = true;
+      for (size_t k = 0; k < count; ++k) {
+        FastOp op = ops[pc + k];
+        op.destination = static_cast<uint32_t>(k * handleBytes);
+        if (!loadHandle(&op, bytes, &loop)) {
+          valid = false;
+          break;
+        }
+      }
+      if (valid) {
+        std::memcpy(bytes + size, loop.frame + first.handle.offset, keys);
+        batches.emplace_back(pc, start);
+        ops[pc].kind = Kind::LoadHandles;
+        ops[pc].bytes = {nullptr, static_cast<uint32_t>(size)};
+        plan.folded = true;
+      } else {
+        runs.resize(start);
+      }
+    }
+    pc = end;
+  }
+  for (auto [pc, start] : batches)
+    ops[pc].bytes.data = reinterpret_cast<const uint8_t *>(runs.data() + start);
+}
+
+// Track possible reads including operand maps and continuation entries. This
+// is a straight-line proof: after a join even a previously defined register
+// is treated as a live-in until it is written again. Never discard storage
+// that could be observed indirectly through a local reference or a GC scan.
+static void foldRuns(const Image &image, const Function &fn,
+                     const std::vector<Instruction> &code,
+                     const std::vector<Layout> &layouts, FastPlan &plan,
+                     Loop &loop, std::vector<uint32_t> &runs) {
+  if (!(fn.flags & TALOS_RT_DESIGN_FUNCTION_PROCESS) ||
+      fn.scratchSize > UINT32_MAX || code.size() > UINT32_MAX)
+    return;
+  for (auto &l : layouts)
+    if (l.kind != TALOS_RT_DBREG_BITS && l.kind != TALOS_RT_DBREG_LOGIC &&
+        l.kind != TALOS_RT_DBREG_BYTES && l.kind != TALOS_RT_DBREG_HANDLE)
+      return;
+  struct Use {
+    uint32_t block = 0;
+    uint8_t count = 0;
+    bool liveIn = false;
+  };
+  std::vector<Use> uses(layouts.size());
+  std::vector<uint8_t> entry(code.size());
+  for (uint64_t k = 0; k < fn.continuationCount; ++k)
+    entry[continuationAt(image, fn.firstContinuation + k).instruction -
+          fn.firstInstruction] = 1;
+  for (auto &i : code)
+    if (i.opcode == TALOS_RT_DB_JUMP || i.opcode == TALOS_RT_DB_BRANCH)
+      entry[i.immediate - fn.firstInstruction] = 1;
+  uint32_t block = 0;
+  auto read = [&](uint32_t reg) {
+    if (reg == kInvalidRegister)
+      return;
+    auto &u = uses[reg];
+    u.liveIn |= u.block != block;
+    if (u.count < 2)
+      ++u.count;
+  };
+  auto map = [&](uint64_t first, uint32_t count) {
+    for (uint32_t j = 0; j < count; ++j)
+      read(operandAt(image, first + j).second);
+  };
+  for (size_t pc = 0; pc < code.size(); ++pc) {
+    if (!pc || entry[pc])
+      block = static_cast<uint32_t>(pc + 1);
+    auto &i = code[pc];
+    bool define = true;
+    switch (i.opcode) {
+    case TALOS_RT_DB_CONSTANT:
+    case TALOS_RT_DB_LOAD_FRAME:
+    case TALOS_RT_DB_MAKE_HANDLE:
+      break;
+    case TALOS_RT_DB_MOVE:
+    case TALOS_RT_DB_NOT:
+    case TALOS_RT_DB_REDUCE:
+    case TALOS_RT_DB_REPLICATE:
+    case TALOS_RT_DB_POPCOUNT:
+    case TALOS_RT_DB_HANDLE_ID:
+    case TALOS_RT_DB_LOAD_STATE:
+      read(i.source0);
+      break;
+    case TALOS_RT_DB_STORE_STATE:
+      define = i.flags & TALOS_RT_DB_STORE_STATE_CHANGED;
+      [[fallthrough]];
+    case TALOS_RT_DB_HANDLE_OFFSET:
+    case TALOS_RT_DB_EXTRACT:
+    case TALOS_RT_DB_AND:
+    case TALOS_RT_DB_OR:
+    case TALOS_RT_DB_XOR:
+    case TALOS_RT_DB_ADD:
+    case TALOS_RT_DB_SUB:
+    case TALOS_RT_DB_MUL:
+    case TALOS_RT_DB_UDIV:
+    case TALOS_RT_DB_SDIV:
+    case TALOS_RT_DB_UREM:
+    case TALOS_RT_DB_SREM:
+    case TALOS_RT_DB_POWER:
+    case TALOS_RT_DB_SHL:
+    case TALOS_RT_DB_LSHR:
+    case TALOS_RT_DB_ASHR:
+    case TALOS_RT_DB_CONCAT:
+    case TALOS_RT_DB_COMPARE:
+    case TALOS_RT_DB_SELECT:
+    case TALOS_RT_DB_INSERT:
+      read(i.source0);
+      read(i.source1);
+      if (i.opcode == TALOS_RT_DB_SELECT ||
+          (i.opcode == TALOS_RT_DB_INSERT &&
+           (i.flags & TALOS_RT_DB_INSERT_DYNAMIC)))
+        read(i.source2);
+      break;
+    case TALOS_RT_DB_BRANCH:
+      read(i.destination);
+      [[fallthrough]];
+    case TALOS_RT_DB_JUMP:
+      map(i.source0, i.source1);
+      if (pc + 1 < entry.size())
+        entry[pc + 1] = 1;
+      continue;
+    case TALOS_RT_DB_CALL:
+      map(i.source1, i.source2);
+      continue;
+    case TALOS_RT_DB_INTRINSIC: {
+      auto site = siteAt(image, i.immediate);
+      map(site.firstOperand, site.inputCount);
+      continue;
+    }
+    case TALOS_RT_DB_STORE_FRAME:
+    case TALOS_RT_DB_SUSPEND:
+    case TALOS_RT_DB_FAIL:
+      read(i.source0);
+      continue;
+    case TALOS_RT_DB_NOP:
+    case TALOS_RT_DB_TERMINATE:
+    case TALOS_RT_DB_CONTINUE:
+    case TALOS_RT_DB_VPI_PUBLICATION_FENCE:
+      continue;
+    default:
+      return;
+    }
+    if (define)
+      uses[i.destination].block = block;
+  }
+  cacheHandleRuns(loop, plan, entry, runs);
+  plan.privateScratch = true;
+  for (size_t i = 0; i < uses.size(); ++i) {
+    if (!uses[i].liveIn)
+      continue;
+    auto &l = layouts[i];
+    if (!plan.clear.empty() &&
+        plan.clear.back().first + plan.clear.back().second == l.offset)
+      plan.clear.back().second += l.size;
+    else
+      plan.clear.emplace_back(l.offset, l.size);
+  }
+
+  // Keep original PC indices for fallbacks. No branch or continuation
+  // enters the interior of a folded run. With a limit, use the reference
+  // instructions so an early exit can expose every intermediate result.
+  auto &ops = plan.code;
+  auto dead = [&](size_t pc) {
+    const auto &i = code[pc];
+    if (ops[pc].kind == Kind::General)
+      return false;
+    bool pure =
+        (i.opcode >= TALOS_RT_DB_CONSTANT && i.opcode <= TALOS_RT_DB_INSERT);
+    return pure && !uses[i.destination].count;
+  };
+  for (size_t pc = 0; pc + 1 < ops.size();) {
+    auto &op = ops[pc];
+    const auto &i = code[pc];
+    const auto &j = code[pc + 1];
+    auto &next = ops[pc + 1];
+    if (dead(pc)) {
+      size_t end = pc + 1;
+      while (end + 1 < ops.size() && !entry[end] && dead(end))
+        ++end;
+      op.kind = Kind::Skip;
+      op.skip = {static_cast<uint32_t>(end - pc)};
+      pc = end;
+      plan.folded = true;
+      continue;
+    }
+    if (entry[pc + 1] || op.kind == Kind::General ||
+        next.kind == Kind::General) {
+      ++pc;
+      continue;
+    }
+    if (op.kind == Kind::LoadFrame || op.kind == Kind::StoreFrame) {
+      size_t end = pc + 1;
+      uint64_t size = op.frame.size;
+      while (end < ops.size() && !entry[end] && ops[end].kind == op.kind &&
+             op.destination + size == ops[end].destination &&
+             op.frame.offset + size == ops[end].frame.offset &&
+             size + ops[end].frame.size <= UINT32_MAX) {
+        size += ops[end].frame.size;
+        ++end;
+      }
+      if (end != pc + 1) {
+        op.kind = op.kind == Kind::LoadFrame ? Kind::LoadRun : Kind::StoreRun;
+        op.run = {op.frame.offset, static_cast<uint32_t>(size),
+                  static_cast<uint32_t>(end - pc)};
+        plan.folded = true;
+      }
+      pc = end;
+      continue;
+    }
+    if (i.destination >= uses.size() || uses[i.destination].count != 1) {
+      ++pc;
+      continue;
+    }
+    if ((op.kind == Kind::HandleID2 || op.kind == Kind::HandleID4) &&
+        next.kind == Kind::StoreFrame && j.source0 == i.destination &&
+        next.frame.size == next.frame.registerSize) {
+      op.kind = op.kind == Kind::HandleID2 ? Kind::Export2 : Kind::Export4;
+    } else if (i.opcode == TALOS_RT_DB_COMPARE &&
+               j.opcode == TALOS_RT_DB_BRANCH &&
+               j.destination == i.destination && !j.source1 &&
+               op.sourceWidth <= 64 && branchKind(op.kind) != Kind::General) {
+      op.kind = branchKind(op.kind);
+    } else if (i.opcode == TALOS_RT_DB_HANDLE_OFFSET &&
+               i.destination == j.source0 && op.kind == Kind::Offset &&
+               sliceKind(next.kind) != Kind::General &&
+               i.auxiliary >= next.width &&
+               (j.opcode == TALOS_RT_DB_LOAD_STATE ||
+                j.opcode == TALOS_RT_DB_STORE_STATE)) {
+      op.kind = sliceKind(next.kind);
+    } else if ((op.kind == Kind::Constant2 || op.kind == Kind::Constant4) &&
+               !op.literal.unknown &&
+               (i.destination == j.source1 ||
+                (i.destination == j.source0 && j.opcode != TALOS_RT_DB_SUB))) {
+      Kind kind = binaryKind(next.kind, true);
+      if (kind != Kind::General) {
+        op.kind = kind;
+        op.immediate = {i.destination == j.source1 ? next.words.lhs
+                                                   : next.words.rhs,
+                        op.literal.value};
+      } else {
+        ++pc;
+        continue;
+      }
+    } else if ((op.kind == Kind::Move2 || op.kind == Kind::Move4 ||
+                ((op.kind == Kind::Extract22 || op.kind == Kind::Extract44) &&
+                 !i.immediate && op.sourceWidth <= op.width)) &&
+               (i.destination == j.source0 ||
+                (i.destination == j.source1 && j.opcode != TALOS_RT_DB_SUB)) &&
+               binaryKind(next.kind, true) != Kind::General) {
+      // Read through the move or zero-extension. A raw frame load can
+      // carry nonzero padding, so retain the width of the original input.
+      uint32_t input = static_cast<uint32_t>(layouts[i.source0].offset);
+      op.kind = binaryKind(next.kind, false);
+      op.words = next.words;
+      if (i.destination == j.source0)
+        op.words.lhs = input;
+      else
+        op.words.rhs = input;
+      if (i.destination == j.source1)
+        std::swap(op.words.lhs, op.words.rhs);
+    } else {
+      ++pc;
+      continue;
+    }
+    plan.folded = true;
+    pc += 2;
+  }
 }
 
 /// The fast-path plan of `frame`'s function, decoded on its first execution,
@@ -1967,11 +2431,12 @@ void resolveFastCopyRuns(const Image &image, const Function &function,
 /// execution of a function also validates its instructions; `invalid` then
 /// reports malformed code before any of it runs. Standalone images were
 /// validated whole when loaded.
-const FastOp *fastPlan(const Image &image, const Frame &frame,
-                       talos_rt_context *context, bool &invalid,
-                       int *managedFrame = nullptr,
-                       const Layout **decodedLayouts = nullptr,
-                       const Instruction **decodedInstructions = nullptr) {
+FastPlan *fastPlan(const Image &image, const Frame &frame,
+                   talos_rt_context *context, bool &invalid, bool scheduled,
+                   uint8_t *canonicalFrame, uint64_t canonicalFrameSize,
+                   int *managedFrame = nullptr,
+                   const Layout **decodedLayouts = nullptr,
+                   const Instruction **decodedInstructions = nullptr) {
   invalid = false;
   if (!context || !context->designBytecodeImageValidated ||
       context->designBytecodeImage.data != image.data)
@@ -1986,8 +2451,16 @@ const FastOp *fastPlan(const Image &image, const Frame &frame,
   if (states.size() != image.functionCount)
     states.assign(static_cast<size_t>(image.functionCount), 0);
   uint8_t &state = states[frame.functionIndex];
-  if (state == 0)
-    state = validateFunctionCode(image, frame.functionIndex) ? 1 : 2;
+  auto &instructions = context->designBytecodeInstructions;
+  if (instructions.size() != image.functionCount)
+    instructions.resize(static_cast<size_t>(image.functionCount));
+  auto &decodedCode = instructions[frame.functionIndex];
+  if (state == 0) {
+    std::vector<Instruction> checked;
+    state = validateFunctionCode(image, frame.functionIndex, &checked) ? 1 : 2;
+    if (state == 1)
+      decodedCode = std::move(checked);
+  }
   if (state != 1) {
     invalid = true;
     return nullptr;
@@ -1995,41 +2468,51 @@ const FastOp *fastPlan(const Image &image, const Frame &frame,
   auto &plans = context->designBytecodePlans;
   if (plans.size() != image.functionCount)
     plans.assign(static_cast<size_t>(image.functionCount), {});
-  std::vector<FastOp> &plan = plans[frame.functionIndex];
-  if (plan.empty()) {
-    auto &instructions = context->designBytecodeInstructions;
-    if (instructions.size() != image.functionCount)
-      instructions.assign(static_cast<size_t>(image.functionCount), {});
-    std::vector<Instruction> &decodedCode = instructions[frame.functionIndex];
-    decodedCode.reserve(static_cast<size_t>(frame.function.instructionCount));
-    for (uint64_t index = 0; index != frame.function.instructionCount; ++index)
-      decodedCode.push_back(
-          instructionAt(image, frame.function.firstInstruction + index));
-    plan.reserve(static_cast<size_t>(frame.function.instructionCount));
-    const bool publicationFences = canPublishToVPI(context);
-    for (const Instruction &instruction : decodedCode) {
-      FastOp decoded = decodeFastOp(image, frame.function, instruction);
-      if (decoded.kind == kFastStoreState && publicationFences)
-        decoded.kind = kFastPublishingStoreState;
-      plan.push_back(decoded);
+  auto &compiled = plans[frame.functionIndex];
+  if (compiled.code.empty()) {
+    // Install a complete plan only after all allocations have succeeded.
+    FastPlan building;
+    auto &plan = building.code;
+    // Some callers validate code ahead of the first activation.
+    if (decodedCode.empty()) {
+      decodedCode.reserve(frame.function.instructionCount);
+      for (uint64_t index = 0; index != frame.function.instructionCount;
+           ++index)
+        decodedCode.push_back(
+            instructionAt(image, frame.function.firstInstruction + index));
     }
-    auto &copyRuns = context->designBytecodeCopyRuns;
-    if (copyRuns.size() != image.functionCount)
-      copyRuns.assign(static_cast<size_t>(image.functionCount), {});
-    resolveFastCopyRuns(image, frame.function, plan,
-                        copyRuns[frame.functionIndex]);
-    // Validation bounds every jump target. Only an unconditional jump
-    // cannot fall through. Leave any other final instruction (including a
-    // branch) to the general loop, which checks for a fall off the end.
-    if (plan.back().kind != kFastJump && plan.back().kind != kFastJumpMap)
-      plan.back() = FastOp{};
     auto &layouts = context->designBytecodeLayouts;
     if (layouts.size() != image.functionCount)
-      layouts.assign(static_cast<size_t>(image.functionCount), {});
-    std::vector<Layout> &decoded = layouts[frame.functionIndex];
+      layouts.resize(static_cast<size_t>(image.functionCount));
+    std::vector<Layout> decoded;
     decoded.reserve(frame.function.layoutCount);
     for (uint32_t index = 0; index != frame.function.layoutCount; ++index)
       decoded.push_back(layoutAt(image, frame.function, index));
+    plan.reserve(decodedCode.size());
+    const bool publish = canPublishToVPI(context);
+    for (const Instruction &i : decodedCode)
+      plan.push_back(decodeFastOp(image, frame.function, decoded.data(), i,
+                                  building, publish));
+    auto &copyRuns = context->designBytecodeCopyRuns;
+    if (copyRuns.size() != image.functionCount)
+      copyRuns.assign(static_cast<size_t>(image.functionCount), {});
+    std::vector<uint32_t> runs;
+    resolveFastCopyRuns(image, frame.function, plan, runs);
+    // Validation bounds every jump target. Only an unconditional jump
+    // cannot fall through. Leave any other final instruction (including a
+    // branch) to the general loop, which checks for a fall off the end.
+    if (plan.back().kind != Kind::Jump && plan.back().kind != Kind::JumpMap)
+      plan.back() = FastOp{};
+    if (scheduled) {
+      Loop loop{
+          plan.data(),           context, canonicalFrame,    canonicalFrameSize,
+          building.views.data(), nullptr, decodedCode.data()};
+      foldRuns(image, frame.function, decodedCode, decoded, building, loop,
+               runs);
+    }
+    copyRuns[frame.functionIndex] = std::move(runs);
+    layouts[frame.functionIndex] = std::move(decoded);
+    compiled = std::move(building);
   }
   // Answer the frame-roots question under the lock this lookup already
   // holds, so the activation's ScopedBytecodeFrameRoots need not take it
@@ -2061,7 +2544,7 @@ const FastOp *fastPlan(const Image &image, const Frame &frame,
             ? decoded.data()
             : nullptr;
   }
-  return plan.data();
+  return &compiled;
 }
 
 std::optional<uint64_t> continuationPC(const Image &image,
@@ -2103,8 +2586,22 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
   int managedFrame = -1;
   const Layout *layouts = nullptr;
   const Instruction *instructions = nullptr;
-  const FastOp *plan = fastPlan(image, frame, context, invalidCode,
-                                &managedFrame, &layouts, &instructions);
+  const bool scheduled = pendingActivation && !budget.limit && !caller;
+  FastPlan *compiled =
+      fastPlan(image, frame, context, invalidCode, scheduled, canonicalFrame,
+               canonicalFrameSize, &managedFrame, &layouts, &instructions);
+  if (pendingActivation && !caller) {
+    if (scheduled && compiled && compiled->privateScratch) {
+      for (auto [offset, size] : compiled->clear)
+        std::memset(frame.data + offset, 0, size);
+    } else {
+      std::memset(frame.data, 0,
+                  static_cast<size_t>(frame.function.scratchSize));
+    }
+  }
+  // A public caller can inspect scratch, and a limit can stop inside a pair.
+  if (!scheduled && compiled && compiled->folded)
+    compiled = nullptr;
   ScopedBytecodeFrameRoots managedRoots(image, frame, context, managedFrame);
   if (managedRoots.getStatus() != TALOS_RT_OK)
     return managedRoots.getStatus();
@@ -2118,33 +2615,25 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
   };
   if (invalidCode)
     return TALOS_RT_INVALID_BYTECODE;
+  Cursor plan = compiled ? compiled->code.data() : nullptr;
+  Loop loop{plan,
+            context,
+            canonicalFrame,
+            canonicalFrameSize,
+            compiled ? compiled->views.data() : nullptr,
+            compiled
+                ? context->designBytecodeCopyRuns[frame.functionIndex].data()
+                : nullptr,
+            instructions};
   while (pc >= begin && pc < end) {
     if (!budget.consume())
       return TALOS_RT_STEP_LIMIT;
-    if (plan) {
-      // Run consecutive fast ops in one tight loop (two-tier B3); each step
-      // still counts against a step limit. An op the fast path declines
-      // falls through to the general path below with its step consumed.
-      // The loop's state stays in locals: no fast op moves the frame data
-      // or touches the budget.
-      uint8_t *const data = frame.data;
-      const uint64_t limit = budget.limit;
-      uint64_t used = budget.used;
-      talos_rt_status fastStatus = TALOS_RT_OK;
-      const FastOp *next = plan + (pc - begin);
-      while (executeFastOp(next, plan, data, canonicalFrame, canonicalFrameSize,
-                           context, fastStatus)) {
-        // StepBudget::consume.
-        if (limit != 0 && ++used > limit) {
-          budget.used = used;
-          return TALOS_RT_STEP_LIMIT;
-        }
-      }
-      budget.used = used;
-      if (fastStatus == kFinishedPublication)
+    if (plan && plan[pc - begin].kind != Kind::General) {
+      Cursor next = runFast(plan + (pc - begin), frame.data, &loop, budget);
+      if (loop.status == kFinishedPublication)
         return finishPublication();
-      if (fastStatus != TALOS_RT_OK)
-        return fastStatus;
+      if (loop.status != TALOS_RT_OK)
+        return loop.status;
       pc = begin + (next - plan);
     }
     Instruction instruction =
@@ -5739,7 +6228,8 @@ static talos_rt_status executeDesignBytecode(
     if (!pc)
       return TALOS_RT_INVALID_CONTINUATION;
     uint8_t *scratch = static_cast<uint8_t *>(frame) + scratchOffset;
-    std::memset(scratch, 0, static_cast<size_t>(function.scratchSize));
+    if (!pendingActivation)
+      std::memset(scratch, 0, static_cast<size_t>(function.scratchSize));
     Frame top{function, entry.function, scratch, 1};
     ExecutionState state;
     state.frames[top.id] = &top;

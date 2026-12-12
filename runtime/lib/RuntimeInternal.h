@@ -3569,7 +3569,7 @@ struct talos_rt_context {
   std::vector<uint8_t> designBytecodeFunctionState;
   // Fast-path plans of designBytecodeImage's functions, indexed by function
   // and decoded on first execution (empty: not decoded yet).
-  std::vector<std::vector<talos::designbytecode::FastOp>> designBytecodePlans;
+  std::vector<talos::designbytecode::FastPlan> designBytecodePlans;
   // Whether a frame of each of designBytecodeImage's functions can hold
   // managed values (0 not computed, 1 no, 2 yes): activations push frame
   // roots only then, without rescanning the register layouts each time.

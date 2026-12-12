@@ -2044,7 +2044,8 @@ static bool validNativeMethodSite(const Image &image, const Function &function,
 }
 
 bool validateInitialization(const Image &image, const Function &function,
-                            uint32_t functionIndex) {
+                            uint32_t functionIndex,
+                            const Instruction *decoded) {
   const uint64_t begin = function.firstInstruction;
   const uint64_t count = function.instructionCount;
   const uint64_t registerCount = function.layoutCount;
@@ -2114,7 +2115,8 @@ bool validateInitialization(const Image &image, const Function &function,
     uint64_t pc = worklist.front();
     worklist.pop_front();
     State state = *incoming[static_cast<size_t>(pc - begin)];
-    Instruction instruction = instructionAt(image, pc);
+    Instruction instruction =
+        decoded ? decoded[pc - begin] : instructionAt(image, pc);
     auto defineDestination = [&] {
       return setInitialized(state, instruction.destination);
     };
@@ -2263,7 +2265,8 @@ bool validateInitialization(const Image &image, const Function &function,
     if (!incoming[static_cast<size_t>(offset)])
       continue;
     const State &state = *incoming[static_cast<size_t>(offset)];
-    Instruction instruction = instructionAt(image, begin + offset);
+    Instruction instruction =
+        decoded ? decoded[offset] : instructionAt(image, begin + offset);
     uninitializedRegister = kInvalidRegister;
     auto sources = [&](std::initializer_list<uint32_t> registers) {
       for (uint32_t reg : registers)
@@ -2407,7 +2410,8 @@ bool validateInitialization(const Image &image, const Function &function,
 // validateImage has already checked. Contexts run it on a function's first
 // execution (fastPlan in DesignBytecode.cpp); standalone entries
 // validate every function up front.
-bool validateFunctionCode(const Image &image, uint32_t functionIndex) {
+bool validateFunctionCode(const Image &image, uint32_t functionIndex,
+                          std::vector<Instruction> *decoded) {
   auto reject = [](unsigned line, const char *reason,
                    uint64_t functionIndex = UINT64_MAX,
                    uint64_t pc = UINT64_MAX, uint32_t opcode = UINT32_MAX) {
@@ -2423,8 +2427,14 @@ bool validateFunctionCode(const Image &image, uint32_t functionIndex) {
   auto hasContinuation = [&](uint64_t ordinal) {
     return ordinal < function.continuationCount;
   };
+  // The interpreter keeps these instructions for general operations and
+  // GC. Reuse the same decode for the initialization checks as well.
+  if (decoded)
+    decoded->reserve(static_cast<size_t>(function.instructionCount));
   for (uint64_t pc = function.firstInstruction; pc != codeEnd; ++pc) {
     Instruction instruction = instructionAt(image, pc);
+    if (decoded)
+      decoded->push_back(instruction);
     auto reg = [&](uint32_t index) { return validRegister(function, index); };
     auto numeric = [&](uint32_t index) {
       if (!reg(index))
@@ -2465,6 +2475,13 @@ bool validateFunctionCode(const Image &image, uint32_t functionIndex) {
       if (instruction.immediate > image.constantSize ||
           layout.size > image.constantSize - instruction.immediate)
         return reject(__LINE__, "invalid instruction encoding or operands",
+                      functionIndex, pc, instruction.opcode);
+      // MAKE_LOCAL_HANDLE is the only source of a view of a frame's registers.
+      // It marks its function, so decoding keeps those registers in memory.
+      if (layout.kind == TALOS_RT_DBREG_HANDLE &&
+          (read32(image.data + image.constants + instruction.immediate) &
+           kLocalHandleKind))
+        return reject(__LINE__, "handle constant refers to a call frame",
                       functionIndex, pc, instruction.opcode);
       break;
     }
@@ -3205,7 +3222,8 @@ bool validateFunctionCode(const Image &image, uint32_t functionIndex) {
   // coordinators can have irreducible CFGs beyond this model; instruction
   // encodings and operands are still validated above.
   if (function.instructionCount <= 2000 &&
-      !validateInitialization(image, function, functionIndex))
+      !validateInitialization(image, function, functionIndex,
+                              decoded ? decoded->data() : nullptr))
     return false;
   return true;
 }

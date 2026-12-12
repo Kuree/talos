@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <utility>
+#include <vector>
 
 namespace talos::designbytecode {
 
@@ -196,28 +197,93 @@ struct Instruction {
   uint64_t immediate = 0;
 };
 
-/// One instruction decoded for the interpreter's fast path: its scalar
-/// operands (two- or four-state registers) resolved to frame byte offsets once,
-/// so executing it decodes neither the instruction nor its layouts. Operands
-/// have at most 64 bits, except in the two-limb kinds (65 to 128 bits). A
-/// four-state register keeps its unknown plane right after its value: 8 bytes
-/// on for one limb, 16 for two. Kind 0 runs the general implementation instead.
+/// The opcode selects a single operand record. Offsets are bytes from the
+/// start of scratch, except frame offsets (from the canonical frame) and
+/// branch targets (instruction indices relative to the function).
+enum class FastKind : uint16_t;
 struct FastOp {
-  uint8_t kind = 0;
-  /// Bit 0..3: destination, source0, source1, source2 are four-state.
-  uint8_t fourState = 0;
-  uint8_t width = 0;       // destination (or transferred register) width
-  uint8_t sourceWidth = 0; // first source width
-  uint16_t flags = 0;      // the instruction's flags
-  /// The width of a dynamic shift amount, bit index or handle offset (source1),
-  /// or the bytes a partial frame load clears first. Zero when there is none.
-  uint16_t extra = 0;
-  uint32_t destination = 0, source0 = 0, source1 = 0, source2 = 0;
-  uint64_t immediate = 0, immediate2 = 0;
-  /// The last static state an operand resolved to. Static registrations are
-  /// insert-only and immutable, so a match stays valid for the context.
-  mutable uint32_t staticID = 0;
-  mutable uint64_t staticOffset = 0, staticWidth = 0;
+  FastKind kind{};
+  uint8_t width = 0;
+  union {
+    uint8_t sourceWidth = 0;
+    uint8_t shift;
+  };
+  uint32_t destination = 0;
+  union {
+    struct {
+      uint32_t lhs, rhs;
+      uint64_t mask;
+    } words;
+    struct {
+      uint32_t input;
+      uint64_t value;
+    } immediate;
+    struct {
+      uint32_t count;
+    } skip;
+    struct {
+      uint32_t offset, size, count;
+    } run;
+    struct {
+      uint32_t handle, bits, cache;
+    } wide;
+    struct {
+      uint64_t value, unknown;
+    } literal;
+    struct {
+      const uint8_t *data;
+      uint32_t size;
+    } bytes;
+    struct {
+      uint32_t input, low;
+      uint64_t mask;
+    } extract;
+    struct {
+      uint32_t input, index, inputWidth, planeBytes;
+    } window;
+    struct {
+      uint32_t lhs, rhs, condition;
+    } select;
+    struct {
+      uint32_t base, part, index;
+      uint8_t low, indexWidth;
+    } insert;
+    struct {
+      uint32_t condition, target, count, first;
+    } jump;
+    struct {
+      uint32_t offset, size, displacement, registerSize;
+    } frame;
+    struct {
+      uint32_t offset, descriptor, bits, cache;
+    } handle;
+    struct {
+      uint32_t base, bits, low, index;
+    } slice;
+    struct {
+      uint32_t handle, value, cache;
+      uint16_t flags;
+      bool changeFour;
+    } state;
+  };
+};
+static_assert(sizeof(FastOp) <= 24);
+
+/// Only handle restores and state accesses need a static registration cache.
+/// Registrations are immutable for the lifetime of the context.
+struct StaticView {
+  uint32_t id = 0;
+  uint64_t offset = 0, width = 0;
+};
+
+struct FastPlan {
+  std::vector<FastOp> code;
+  std::vector<StaticView> views;
+  // Byte ranges whose first read may precede a definition. External
+  // scratch and managed frames always retain full initialization.
+  std::vector<std::pair<uint32_t, uint32_t>> clear;
+  bool privateScratch = false;
+  bool folded = false;
 };
 
 struct Continuation {
@@ -356,7 +422,8 @@ bool parseImage(const talos_rt_design_bytecode_entry_v1 &entry, Image &image,
 /// A context validates instructions per function on first execution instead
 /// (validateFunctionCode, through fastPlan in the interpreter).
 bool validateImage(const Image &image, bool validateCode = true);
-bool validateFunctionCode(const Image &image, uint32_t functionIndex);
+bool validateFunctionCode(const Image &image, uint32_t functionIndex,
+                          std::vector<Instruction> *decoded = nullptr);
 Function functionAt(const Image &image, uint32_t index);
 Continuation continuationAt(const Image &image, uint64_t index);
 IntrinsicSignature intrinsicAt(const Image &image, uint32_t index);

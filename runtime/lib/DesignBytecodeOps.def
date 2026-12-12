@@ -1,0 +1,152 @@
+//===- DesignBytecodeOps.def - Decoded register operations ----*- C++ -*-===//
+//
+// OP(name, implementation) defines both dispatchers. A handler returns the
+// next cursor or nullptr to stop at this instruction. The digits in a name
+// denote planes in source, then destination order (2-state or 4-state).
+// clang-format off
+
+OP(General, nullptr)
+OP(Constant2, constant<false>(p, data))
+OP(Constant4, constant<true>(p, data))
+OP(Bytes, constantBytes(p, data))
+OP(Move2, moveWord<false>(p, data))
+OP(Move4, moveWord<true>(p, data))
+OP(Jump, jump<false, false, false>(p, data, loop))
+OP(JumpMap, jump<false, false, true>(p, data, loop))
+OP(Branch2, jump<true, false, false>(p, data, loop))
+OP(Branch4, jump<true, true, false>(p, data, loop))
+OP(BranchMap2, jump<true, false, true>(p, data, loop))
+OP(BranchMap4, jump<true, true, true>(p, data, loop))
+
+#define BINARY(NAME)                                                          \
+  OP(NAME##2, binary<TALOS_RT_DB_##NAME, false, false>(p, data))             \
+  OP(NAME##2Mask, binary<TALOS_RT_DB_##NAME, false, true>(p, data))          \
+  OP(NAME##4, binary<TALOS_RT_DB_##NAME, true, false>(p, data))              \
+  OP(NAME##4Mask, binary<TALOS_RT_DB_##NAME, true, true>(p, data))
+BINARY(NOT)
+BINARY(AND)
+BINARY(OR)
+BINARY(XOR)
+BINARY(ADD)
+BINARY(SUB)
+BINARY(MUL)
+#undef BINARY
+
+#define PLANES(NAME, FN, ...)                                                 \
+  OP(NAME##22, FN<__VA_ARGS__, false, false>(p, data))                      \
+  OP(NAME##24, FN<__VA_ARGS__, false, true>(p, data))                       \
+  OP(NAME##42, FN<__VA_ARGS__, true, false>(p, data))                       \
+  OP(NAME##44, FN<__VA_ARGS__, true, true>(p, data))
+PLANES(Shl, shiftWord, TALOS_RT_DB_SHL)
+PLANES(Lshr, shiftWord, TALOS_RT_DB_LSHR)
+PLANES(Ashr, shiftWord, TALOS_RT_DB_ASHR)
+PLANES(Extract, extractWord, false, false)
+PLANES(Sign, extractWord, true, false)
+PLANES(ExtendPair, extractWord, false, true)
+PLANES(SignPair, extractWord, true, true)
+PLANES(Window, window, false, false)
+PLANES(Index2, window, true, false)
+PLANES(Index4, window, true, true)
+PLANES(EqualPair, equalPair, false)
+PLANES(UnequalPair, equalPair, true)
+PLANES(Select, selectWord, TALOS_RT_DB_SELECT_BINARY)
+PLANES(Bitwise, selectWord, TALOS_RT_DB_SELECT_BITWISE)
+OP(Merge, selectWord<TALOS_RT_DB_SELECT_FOUR_STATE, true, true>(p, data))
+OP(Concat2, concatWord<false>(p, data))
+OP(Concat4, concatWord<true>(p, data))
+OP(Insert2, insertWord<false, false, false>(p, data))
+OP(Insert4, insertWord<false, false, true>(p, data))
+PLANES(InsertIndex, insertWord, true)
+
+#define COMPARE(NAME) \
+  PLANES(Cmp##NAME, compareWord, TALOS_RT_DB_CMP_##NAME) \
+  OP(BranchCmp##NAME##22, compareBranch<TALOS_RT_DB_CMP_##NAME,false,false>(p,data,loop)) \
+  OP(BranchCmp##NAME##24, compareBranch<TALOS_RT_DB_CMP_##NAME,false,true>(p,data,loop)) \
+  OP(BranchCmp##NAME##42, compareBranch<TALOS_RT_DB_CMP_##NAME,true,false>(p,data,loop)) \
+  OP(BranchCmp##NAME##44, compareBranch<TALOS_RT_DB_CMP_##NAME,true,true>(p,data,loop))
+COMPARE(EQ)
+COMPARE(NE)
+COMPARE(ULT)
+COMPARE(ULE)
+COMPARE(UGT)
+COMPARE(UGE)
+COMPARE(SLT)
+COMPARE(SLE)
+COMPARE(SGT)
+COMPARE(SGE)
+COMPARE(CASE_EQ)
+COMPARE(CASE_NE)
+COMPARE(WILD_EQ)
+COMPARE(WILD_NE)
+COMPARE(CASEZ_EQ)
+COMPARE(CASEXZ_EQ)
+#undef COMPARE
+
+#define REDUCE(NAME) PLANES(Reduce##NAME, reduceWord, TALOS_RT_DB_REDUCE_##NAME)
+REDUCE(AND)
+REDUCE(OR)
+REDUCE(XOR)
+REDUCE(NAND)
+REDUCE(NOR)
+REDUCE(XNOR)
+REDUCE(IS_TRUE)
+REDUCE(LOGICAL_NOT)
+REDUCE(LOGICAL_VALUE)
+#undef REDUCE
+#undef PLANES
+
+OP(LoadFrame, frameCopy<true>(p, data, loop))
+OP(LoadPartial, frameCopy<true, true>(p, data, loop))
+OP(StoreFrame, frameCopy<false>(p, data, loop))
+OP(LoadSplit, splitFrame<true>(p, data, loop))
+OP(StoreSplit, splitFrame<false>(p, data, loop))
+OP(LoadHandles, loadHandles(p, data, loop))
+OP(LoadHandle, loadHandle(p, data, loop))
+OP(StoreHandle, storeHandle(p, data, loop))
+OP(Offset, offsetHandle<false, false>(p, data))
+OP(Offset2, offsetHandle<true, false>(p, data))
+OP(Offset4, offsetHandle<true, true>(p, data))
+OP(HandleID2, handleID<false, false>(p, data, loop))
+OP(HandleID4, handleID<true, false>(p, data, loop))
+OP(Export2, handleID<false, true>(p, data, loop))
+OP(Export4, handleID<true, true>(p, data, loop))
+OP(Skip, p + p->skip.count)
+OP(LoadRun, frameRun<true>(p, data, loop))
+OP(StoreRun, frameRun<false>(p, data, loop))
+OP(MakeHandle, makeHandle(p, data, loop))
+OP(StoreWide2, storeWide<false, false>(p, data, loop))
+OP(StoreWide4, storeWide<true, false>(p, data, loop))
+OP(ContinuousWide2, storeWide<false, true>(p, data, loop))
+OP(ContinuousWide4, storeWide<true, true>(p, data, loop))
+OP(LoadWide2, loadWide<false>(p, data, loop))
+OP(LoadWide4, loadWide<true>(p, data, loop))
+
+#define FOLD_BINARY(NAME)                                                     \
+  OP(Imm##NAME##2, binary<TALOS_RT_DB_##NAME, false, true, Input::Immediate>(p, data)) \
+  OP(Imm##NAME##4, binary<TALOS_RT_DB_##NAME, true, true, Input::Immediate>(p, data)) \
+  OP(Forward##NAME##2, binary<TALOS_RT_DB_##NAME, false, true, Input::Forward>(p, data)) \
+  OP(Forward##NAME##4, binary<TALOS_RT_DB_##NAME, true, true, Input::Forward>(p, data))
+FOLD_BINARY(AND)
+FOLD_BINARY(OR)
+FOLD_BINARY(XOR)
+FOLD_BINARY(ADD)
+FOLD_BINARY(SUB)
+FOLD_BINARY(MUL)
+#undef FOLD_BINARY
+
+#define STATE(NAME, ...)                                                      \
+  OP(NAME, stateWord<false, __VA_ARGS__>(p, data, loop))                     \
+  OP(Slice##NAME, stateWord<true, __VA_ARGS__>(p, data, loop))
+STATE(LoadState2, true, false)
+STATE(LoadState4, true, true)
+STATE(StoreState2, false, false)
+STATE(StoreState4, false, true)
+STATE(Publish2, false, false, true)
+STATE(Publish4, false, true, true)
+STATE(Continuous2, false, false, false, true)
+STATE(Continuous4, false, true, false, true)
+STATE(PublishContinuous2, false, false, true, true)
+STATE(PublishContinuous4, false, true, true, true)
+#undef STATE
+
+// clang-format on
