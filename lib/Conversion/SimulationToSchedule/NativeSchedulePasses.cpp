@@ -866,6 +866,14 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       });
     }
   }
+  if (useAOT) {
+    FailureOr<SmallVector<NativePeriodicClock>> clocks =
+        buildNativePeriodicClockPlan(module, *stateLayout,
+                                     aotEligibility.getActorSlots());
+    if (failed(clocks))
+      return failure();
+    periodicClocks = std::move(*clocks);
+  }
   // State, NBA, and fanout are independent capabilities. Direct access is
   // selected per operation by resolveDirectStaticStateRange; a wide or
   // otherwise generic root does not prevent an independent narrow root from
@@ -894,6 +902,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     bool hasObserver = false;
     bool assertionObservers = true;
     DenseSet<uint64_t> assertionStorageInputs, assertionNetInputs;
+    bool hasStartupDelay = false;
     bool hasInactiveDelay = false;
     unsigned explainedObservers = 0, explainedDelays = 0;
     sim::forEachDesignOp(metadataDesign, [&](sim::SimFuncOp function) {
@@ -980,7 +989,22 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
         // after the Observed region, so no Inactive region intervenes
         // (1800-2023 14.10, 14.11). The runtime owns it (hasRuntimeRegionWait).
         bool lateResume = constant && !analysis::resumesInEvalRegion(delay);
-        hasInactiveDelay |= !ranked && !runtimeFrameDelay && !lateResume;
+        // An initial's only suspension, reached once, sets its deadline
+        // during startup. A zero delay settles in the bootstrap drain,
+        // before the clock loop takes ownership. A positive delay is an
+        // ordinary runtime deadline. Keep the exclusive loop when no
+        // signal waiter needs the runtime (IEEE 1800-2023 4.4.2.3, 9.2.1,
+        // 9.4.1, lrm-2023.txt:3524-3530, 14011-14013, 14730-14736).
+        auto frame = analyses.find(actor);
+        bool startupDelay =
+            !constant && actor.getEntryKind() == sim::EntryKind::Initial &&
+            aotEligibility.getActorSlots().contains(actor) &&
+            frame != analyses.end() &&
+            frame->second->getSuspensions().size() == 1 &&
+            classifyInitialBootstrapWait(delay) == InitialBootstrap::Once;
+        hasStartupDelay |= startupDelay;
+        hasInactiveDelay |=
+            !ranked && !runtimeFrameDelay && !lateResume && !startupDelay;
         if (detailedTiming && explainedDelays++ < 3)
           llvm::errs() << "talos eval runtime-calendar delay: actor="
                        << delay->getParentOfType<sim::SimFuncOp>().getSymName()
@@ -1002,11 +1026,42 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     // A coordinator currently drains its NBA queue as one transaction. A
     // zero/dynamic delay outside the supported runtime cases above could
     // require an intervening Inactive region (LRM 4.4-4.5).
-    bool runtimeCalendar =
-        staticEvalIsland && staticFanoutPlan.exact && assertionObservers &&
+    bool canShare =
+        cleanSuperstep && staticFanoutPlan.exact && assertionObservers &&
         !hasInactiveDelay && (!hasDPIExports || constantDPIQueryExports) &&
         !runtime::bitEnumContainsAny(flags,
                                      runtime::ExecutionFlags::CoverageSchema);
+    bool runtimeCalendar = canShare && staticEvalIsland && !hasStartupDelay;
+    if (canShare && !runtimeCalendar && !periodicClocks.empty()) {
+      // An AOT frame need not have a generated eval body. Both dynamic
+      // runtime subscriptions and later-region static fanout can keep the
+      // exclusive loop in bootstrap forever. Look only at clock sources:
+      // an unrelated data waiter should not force a drain on every edge.
+      DenseSet<uint32_t> watched = staticFanoutPlan.runtimeTransitionStates;
+      DenseMap<uint32_t, sim::SimFuncOp> actors;
+      for (auto [op, slot] : aotEligibility.getActorSlots())
+        actors.try_emplace(slot, cast<sim::SimFuncOp>(op));
+      for (const auto &entry : staticFanoutPlan.entries)
+        if (hasRuntimeRegionWait(actors.at(entry.actor_slot),
+                                 entry.continuation))
+          watched.insert(entry.static_state);
+      runtimeCalendar = llvm::any_of(periodicClocks, [&](auto clock) {
+        return watched.contains(clock.getStaticState());
+      });
+      if (!runtimeCalendar && !watched.empty()) {
+        // Only copies admitted without a shared calendar can keep the
+        // exclusive loop in bootstrap. Read projections are chosen later.
+        auto aliases = buildNativePeriodicAliasPlan(
+            module, *stateLayout, aotEligibility.getActorSlots(),
+            periodicClocks);
+        if (failed(aliases))
+          return failure();
+        runtimeCalendar = llvm::any_of(*aliases, [&](auto alias) {
+          return watched.contains(alias.getTargetStaticState());
+        });
+      }
+      staticEvalIsland |= runtimeCalendar;
+    }
     if (detailedTiming)
       llvm::errs() << "talos eval runtime-calendar eligibility: island="
                    << staticEvalIsland << " exact=" << staticFanoutPlan.exact
@@ -1576,12 +1631,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     SmallVector<bool> clockedBodies;
     if (::talos::schedule::has<::talos::schedule::Field::EvalRuntimeCalendar>(
             module)) {
-      auto clocks = buildNativePeriodicClockPlan(
-          module, *stateLayout, aotEligibility.getActorSlots());
-      if (failed(clocks))
-        return failure();
       stateLayout->clockFacts = buildNativeClockInferencePlan(
-          module, *stateLayout, aotEligibility.getActorSlots(), *clocks);
+          module, *stateLayout, aotEligibility.getActorSlots(), periodicClocks);
     }
     llvm::SmallPtrSet<Operation *, 8> mixedTierBodies;
     // Fanout entries by actor slot and layout bounds by handle, so each actor
@@ -1978,12 +2029,6 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     }
   }
   if (useAOT) {
-    FailureOr<SmallVector<NativePeriodicClock>> clocks =
-        buildNativePeriodicClockPlan(module, *stateLayout,
-                                     aotEligibility.getActorSlots());
-    if (failed(clocks))
-      return failure();
-    periodicClocks = std::move(*clocks);
     FailureOr<SmallVector<NativePeriodicAlias>> aliases =
         buildNativePeriodicAliasPlan(module, *stateLayout,
                                      aotEligibility.getActorSlots(),

@@ -3,6 +3,9 @@
 // RUN: FileCheck %s < %t.out
 // RUN: FileCheck %s --check-prefix=DIAG < %t.err
 
+// The intervening #0 at time 7 requires Inactive arbitration. This keeps
+// the test on the exclusive bootstrap path. The companion test
+// eval-periodic-reactive-calendar.sv covers the same clock without that cut.
 // The program's event control on clk resumes in the Reactive region (IEEE
 // 1800-2023 24.3.1), so its waiter stays runtime-owned. Before the generated
 // loop owns the clock, the runtime steps the clock edges itself until that
@@ -24,7 +27,8 @@ module top;
   always @(posedge clk) edges++;
   p u(clk);
   initial begin
-    #7 $display("%0t edges=%0d hits=%0d", $time, edges, hits);
+    #7;
+    #0 $display("%0t edges=%0d hits=%0d", $time, edges, hits);
     #50000 $display("%0t edges=%0d hits=%0d", $time, edges, hits);
     $finish;
   end
