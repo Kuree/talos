@@ -162,9 +162,16 @@ void normalizeEffects(SmallVectorImpl<ComputeEffect> &effects) {
   // but represent ordinary dependency/publication effects as maximal ranges.
   // Graph aliasing is range based, so this preserves all conflicts while
   // avoiding 32 or 64 copies of the same edge and downstream fanout work.
+  // An edge is detected only on the least significant bit of its expression
+  // (IEEE 1800-2023 9.4.2), so a range must not hide the low bit of another
+  // edge watch.
   auto compatible = [](const ComputeEffect &left, const ComputeEffect &right) {
     const HandleFact &lhs = left.target;
     const HandleFact &rhs = right.target;
+    if (left.kind == schedule::ComputeEffectKind::Watch &&
+        left.trigger != schedule::ComputeTriggerKind::Change &&
+        lhs.low != rhs.low)
+      return false;
     return left.kind == right.kind &&
            left.kind != schedule::ComputeEffectKind::NBA &&
            left.kind != schedule::ComputeEffectKind::Trigger &&

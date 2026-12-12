@@ -1362,15 +1362,24 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
            std::tuple{rhs.static_state, rhs.low_bit,    rhs.bit_width,
                       rhs.edge,         rhs.actor_slot, rhs.continuation};
   });
-  if (std::adjacent_find(plan.entries.begin(), plan.entries.end(),
-                         [](const auto &lhs, const auto &rhs) {
-                           return lhs.static_state == rhs.static_state &&
-                                  lhs.actor_slot == rhs.actor_slot &&
-                                  lhs.continuation == rhs.continuation &&
-                                  lhs.edge == rhs.edge &&
-                                  lhs.low_bit == rhs.low_bit &&
-                                  lhs.bit_width == rhs.bit_width;
-                         }) != plan.entries.end())
+  auto sameWake = [](const auto &lhs, const auto &rhs) {
+    return lhs.static_state == rhs.static_state &&
+           lhs.actor_slot == rhs.actor_slot &&
+           lhs.continuation == rhs.continuation && lhs.edge == rhs.edge &&
+           lhs.low_bit == rhs.low_bit && lhs.bit_width == rhs.bit_width;
+  };
+  // Edge watches of different widths with the same low bit, such as
+  // `posedge v or posedge v[0]`, are one event (IEEE 1800-2023 9.4.2).
+  plan.entries.erase(std::unique(plan.entries.begin(), plan.entries.end(),
+                                 [&](const auto &lhs, const auto &rhs) {
+                                   return lhs.edge !=
+                                              TALOS_RT_WAIT_EDGE_CHANGE &&
+                                          lhs.reserved == rhs.reserved &&
+                                          sameWake(lhs, rhs);
+                                 }),
+                     plan.entries.end());
+  if (std::adjacent_find(plan.entries.begin(), plan.entries.end(), sameWake) !=
+      plan.entries.end())
     return module.emitError("static fanout entry is duplicated"), failure();
   return plan;
 }
