@@ -637,10 +637,19 @@ std::pair<uint64_t, uint64_t> Encoder::addMap(FunctionPlan &destinationPlan,
                                               ValueRange source) {
   uint64_t first = operandMaps.size();
   for (auto [destinationValue, sourceValue] :
-       llvm::zip_equal(destination, source))
-    operandMaps.push_back(
-        {reg(destinationPlan, destinationValue), reg(sourcePlan, sourceValue)});
-  return {internOperandRun(first), destination.size()};
+       llvm::zip_equal(destination, source)) {
+    uint32_t to = reg(destinationPlan, destinationValue);
+    uint32_t from = reg(sourcePlan, sourceValue);
+    // A recursive call also has identical plans, but writes the entry
+    // arguments of a different frame. Only a CFG transfer can be elided.
+    if (options.requireBytecode && &destinationPlan == &sourcePlan &&
+        to == from && destinationValue.getParentBlock() !=
+                          &destinationPlan.function.getBody().front())
+      continue;
+    operandMaps.push_back({to, from});
+  }
+  uint64_t count = operandMaps.size() - first;
+  return {internOperandRun(first), count};
 }
 
 std::pair<uint64_t, uint64_t>

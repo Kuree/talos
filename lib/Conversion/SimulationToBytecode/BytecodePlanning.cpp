@@ -8,6 +8,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Transforms/RegionUtils.h"
 #include "talos/Analysis/ActivationRegionAnalysis.h"
@@ -395,6 +396,29 @@ void pruneNativeFunctions(sim::SimDesignOp design,
 
 } // namespace
 
+// A handle forwarded through ordinary CFG edges is still the same SSA
+// value when every edge supplies the same register. Inspect edges, not
+// predecessor blocks: the two arms of a conditional may differ. A resume
+// restores its own arguments from the frame, so never alias across it.
+static std::optional<uint32_t> forwardedHandle(const FunctionPlan &plan,
+                                               BlockArgument argument) {
+  std::optional<uint32_t> common;
+  for (BlockOperand &edge : argument.getOwner()->getUses()) {
+    if (!isa<cf::BranchOp, cf::CondBranchOp, cf::SwitchOp>(edge.getOwner()))
+      return std::nullopt;
+    auto branch = cast<BranchOpInterface>(edge.getOwner());
+    auto operands = branch.getSuccessorOperands(edge.getOperandNumber());
+    auto found = plan.registers.find(operands[argument.getArgNumber()]);
+    // An unallocated input (including a backedge) needs a real copy.
+    if (found == plan.registers.end() ||
+        (common && *common != found->second) ||
+        plan.layouts[found->second].kind != Handle)
+      return std::nullopt;
+    common = found->second;
+  }
+  return common;
+}
+
 LogicalResult Encoder::planFunctions() {
   analysis::SimulationEffectAnalysis effects(design);
   sim::forEachDesignOp(design, [&](sim::SimFuncOp function) {
@@ -494,6 +518,12 @@ LogicalResult Encoder::planFunctions() {
     for (Block &block : plan.function.getBody()) {
       if (&block != &entry)
         for (BlockArgument argument : block.getArguments()) {
+          // Keep the native fallback image and its scratch ABI unchanged.
+          if (options.requireBytecode)
+            if (auto source = forwardedHandle(plan, argument)) {
+              plan.registers.insert({argument, *source});
+              continue;
+            }
           FailureOr<uint32_t> reg = allocateValue(argument);
           if (failed(reg))
             return plan.function.emitOpError()
