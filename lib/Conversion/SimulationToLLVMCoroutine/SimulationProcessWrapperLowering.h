@@ -5,6 +5,8 @@
 
 #include "SimulationToLLVMCoroutinePrivate.h"
 
+#include "talos/Dialect/Simulation/SimulationOps.h"
+
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/DenseMap.h"

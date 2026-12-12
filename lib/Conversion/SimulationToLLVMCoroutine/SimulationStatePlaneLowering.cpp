@@ -10,6 +10,7 @@
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
+#include "talos/Dialect/Simulation/SimulationOps.h"
 
 #include "talos/Runtime/Runtime.h"
 #include "talos/Runtime/StableHandle.h"

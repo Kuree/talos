@@ -3,6 +3,7 @@
 #ifndef TALOS_LIB_CONVERSION_SIMULATIONTOLLVMCOROUTINE_SIMULATIONDPILOWERING_H
 #define TALOS_LIB_CONVERSION_SIMULATIONTOLLVMCOROUTINE_SIMULATIONDPILOWERING_H
 
+#include "talos/Dialect/DPI/DPIAttrs.h"
 #include "talos/Dialect/Simulation/SimulationAttrs.h"
 
 #include "mlir/IR/Diagnostics.h"
