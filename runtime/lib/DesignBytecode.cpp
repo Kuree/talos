@@ -7101,16 +7101,26 @@ inspectDesignTaskReadiness(talos_rt_context *context,
   bool eventOrderReady = task.waitOrderReady;
   bool mailboxReady = false;
   bool semaphoreReady = false;
-  result.signalTriggered =
-      task.signalTriggered || ((task.suspendKind == TALOS_RT_SUSPEND_CHANGE ||
-                                task.suspendKind == TALOS_RT_SUSPEND_EDGE) &&
-                               task.signalLatch && task.signalLatch->triggered);
-  if (recordSchedulerEffects && context->signalDiagnosticsEnabled &&
-      task.started &&
-      (task.suspendKind == TALOS_RT_SUSPEND_CHANGE ||
-       task.suspendKind == TALOS_RT_SUSPEND_EDGE ||
-       task.suspendKind == TALOS_RT_SUSPEND_OBSERVER))
-    ++context->signalDiagnostics.readinessCalls;
+  bool directSignal = task.suspendKind == TALOS_RT_SUSPEND_CHANGE ||
+                      task.suspendKind == TALOS_RT_SUSPEND_EDGE;
+  result.signalTriggered = task.signalTriggered ||
+                           (directSignal && task.signalLatch &&
+                            task.signalLatch->triggered);
+  auto finish = [&](bool ready) {
+    result.runnable = ready && !task.terminated && !task.explicitlySuspended;
+    if (result.runnable && result.signalTriggered &&
+        task.queuedRegion >= unstartedActorRegion && !task.urgent &&
+        !task.prioritySignal)
+      result.runnable = false;
+    return TALOS_RT_OK;
+  };
+  // Signal and observer waits already record their wake at publication.
+  if (directSignal || task.suspendKind == TALOS_RT_SUSPEND_OBSERVER) {
+    if (recordSchedulerEffects && context->signalDiagnosticsEnabled &&
+        task.started)
+      ++context->signalDiagnostics.readinessCalls;
+    return finish(!task.started || result.signalTriggered || eventOrderReady);
+  }
 
   if (task.started &&
       (task.suspendKind == TALOS_RT_SUSPEND_EVENT ||
@@ -7206,29 +7216,20 @@ inspectDesignTaskReadiness(talos_rt_context *context,
                                              host.parent, thread);
   }
 
-  result.runnable =
-      !task.terminated && !task.explicitlySuspended &&
-      (!task.started || awaited || eventTriggered || eventOrderReady ||
-       mailboxReady || semaphoreReady || result.signalTriggered ||
-       childrenDone || task.suspendKind == TALOS_RT_SUSPEND_NONE ||
-       (task.suspendKind == TALOS_RT_SUSPEND_DELAY
-            ? task.wakeTime <= context->schedulerTime
-            : (task.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
-               task.suspendKind != TALOS_RT_SUSPEND_EDGE &&
-               task.suspendKind != TALOS_RT_SUSPEND_EVENT &&
-               task.suspendKind != TALOS_RT_SUSPEND_EVENT_ORDER &&
-               task.suspendKind != TALOS_RT_SUSPEND_MAILBOX &&
-               task.suspendKind != TALOS_RT_SUSPEND_SEMAPHORE &&
-               task.suspendKind != TALOS_RT_SUSPEND_AWAIT &&
-               task.suspendKind != TALOS_RT_SUSPEND_JOIN &&
-               task.suspendKind != TALOS_RT_SUSPEND_FOREVER &&
-               task.suspendKind != TALOS_RT_SUSPEND_CHILDREN &&
-               task.suspendKind != TALOS_RT_SUSPEND_OBSERVER &&
-               task.observedEpoch != context->schedulerEpoch)));
-  if (result.runnable && task.queuedRegion >= unstartedActorRegion &&
-      result.signalTriggered && !task.urgent && !task.prioritySignal)
-    result.runnable = false;
-  return TALOS_RT_OK;
+  return finish(!task.started || awaited || eventTriggered || eventOrderReady ||
+                mailboxReady || semaphoreReady || result.signalTriggered ||
+                childrenDone || task.suspendKind == TALOS_RT_SUSPEND_NONE ||
+                (task.suspendKind == TALOS_RT_SUSPEND_DELAY
+                     ? task.wakeTime <= context->schedulerTime
+                     : (task.suspendKind != TALOS_RT_SUSPEND_EVENT &&
+                        task.suspendKind != TALOS_RT_SUSPEND_EVENT_ORDER &&
+                        task.suspendKind != TALOS_RT_SUSPEND_MAILBOX &&
+                        task.suspendKind != TALOS_RT_SUSPEND_SEMAPHORE &&
+                        task.suspendKind != TALOS_RT_SUSPEND_AWAIT &&
+                        task.suspendKind != TALOS_RT_SUSPEND_JOIN &&
+                        task.suspendKind != TALOS_RT_SUSPEND_FOREVER &&
+                        task.suspendKind != TALOS_RT_SUSPEND_CHILDREN &&
+                        task.observedEpoch != context->schedulerEpoch)));
 }
 
 PostObservedPromotion
@@ -7493,7 +7494,8 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
               unstartedActorRegion, true, readiness);
           if (readinessStatus != TALOS_RT_OK)
             return readinessStatus;
-          bool runnable = readiness.runnable;
+          if (!readiness.runnable)
+            continue;
           bool signalTriggered = readiness.signalTriggered;
           uint32_t orderingRegion =
               designTaskOrderingRegion(*iterator, signalTriggered);
@@ -7504,7 +7506,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
                                       iterator->insertionSequence};
           auto selectedKey = std::tuple{selectedRegion, selectedRank,
                                         selectedInsertionSequence};
-          if (runnable && iterator->urgent) {
+          if (iterator->urgent) {
             if (!foundUrgent ||
                 iterator->insertionSequence < foundUrgentSequence) {
               found = iterator;
@@ -7518,7 +7520,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
           }
           if (foundUrgent)
             continue;
-          if (runnable && key < selectedKey) {
+          if (key < selectedKey) {
             found = iterator;
             selectedRegion = std::get<0>(key);
             selectedRank = std::get<1>(key);
@@ -7586,12 +7588,15 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
                                          unstartedActorRegion, true, readiness);
           if (readinessStatus != TALOS_RT_OK)
             return readinessStatus;
-          bool runnable = readiness.runnable;
+          if (!readiness.runnable) {
+            if constexpr (collect)
+              readyCohortBuild->slow.push_back(candidateID);
+            continue;
+          }
           bool signalTriggered = readiness.signalTriggered;
           if constexpr (collect) {
             DesignReadyCohortEntry cached;
-            if (runnable &&
-                classifyDirectDesignReadyCohortMember(
+            if (classifyDirectDesignReadyCohortMember(
                     *iterator, activePhase, unstartedActorRegion, cached))
               readyCohortBuild->ready.push_back(cached);
             else
@@ -7606,7 +7611,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
                                       iterator->insertionSequence};
           auto selectedKey = std::tuple{selectedRegion, selectedRank,
                                         selectedInsertionSequence};
-          if (runnable && iterator->urgent) {
+          if (iterator->urgent) {
             if (!foundUrgent ||
                 iterator->insertionSequence < foundUrgentSequence) {
               found = iterator;
@@ -7620,7 +7625,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
           }
           if (foundUrgent)
             continue;
-          if (runnable && key < selectedKey) {
+          if (key < selectedKey) {
             found = iterator;
             selectedRegion = std::get<0>(key);
             selectedRank = std::get<1>(key);
