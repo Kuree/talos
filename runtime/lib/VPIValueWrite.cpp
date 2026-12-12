@@ -13,6 +13,7 @@
 
 #include "ProcessPacking.h"
 #include "ProcessShared.h"
+#include "ProcessSignals.h"
 #include "VPIDesignForce.h"
 #include "VPIHandleToken.h"
 
@@ -538,9 +539,62 @@ vpiHandle triggerNamedEvent(__vpiHandle *handle, PLI_INT32 flags) {
 
 enum class DepositStage { Immediate, Enqueue, Delivery, LeasedDelivery };
 
-// Keep an existing shared image only when the ordinary design write can
-// synchronize the root and publish through indexed static fanout alone.
-// Never rebind a split image or cache permission across callbacks.
+// Whether publishing a change of [offset, offset + width) reaches every
+// consumer while generated code and the runtime share one image.
+bool canShareDepositTransitionUnlocked(const talos_rt_context *context,
+                                       uint64_t offset, uint64_t width) {
+  const auto handle =
+      talos_rt_canonical_state_handle_unlocked(context, offset, width);
+  uint32_t id = 0;
+  int64_t low = 0;
+  if (!context->nativeStaticStateRangesValid ||
+      !decodeNativeStatic(handle, id, low) ||
+      !staticOnlyPublicationEnvironment(context))
+    return false;
+  if (context->signalSubscriptionBuckets.empty())
+    return true;
+
+  // A deposit publishes this one handle, so refuse storage that another root
+  // also names. Its neighbors in the sorted layout decide that without
+  // visiting unrelated roots.
+  const auto &ranges = context->nativeStaticStateRanges;
+  auto next = std::upper_bound(
+      ranges.begin(), ranges.end(), offset,
+      [](uint64_t bit, const auto &range) { return bit < range.bitOffset; });
+  if (next != ranges.end() && next->bitOffset < offset + width)
+    return false;
+  auto own = std::prev(next);
+  if (own->id != id ||
+      (own != ranges.begin() && std::prev(own)->prefixEnd > offset))
+    return false;
+
+  const auto *pages = talos_rt_static_signal_bucket_pages(
+      context, TALOS_RT_STABLE_HANDLE_STATIC, id);
+  if (!pages)
+    return talos_rt_transition_unconsumed_unlocked(context, handle);
+  if (pages->empty())
+    return true;
+
+  // Only the runtime calendar guarantees the subscription walk after
+  // static fanout. Direct waits match the saved change/edge masks and set
+  // readiness for later evaluation. They never sample the publication
+  // image (IEEE 1800-2023 4.5, 9.4.2, lrm-2023.txt:3797-3802,14752-14784).
+  if (!(context->nativeSchedulePlan->flags &
+        TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL))
+    return false;
+  for (const auto &page : *pages)
+    for (const auto &entry : *page.bucket) {
+      const auto *sub = entry.subscription;
+      if (!sub || sub->target != SignalSubscription::NativeDirectWait ||
+          !sub->waiterToken || !sub->latch || sub->outsideStaticFanout ||
+          sub->edge > TALOS_RT_WAIT_EDGE_BOTH)
+        return false;
+    }
+  return true;
+}
+
+// Keep an existing shared image. The publisher independently decides whether
+// static fanout suffices. Never cache permission across callbacks.
 bool canShareDepositUnlocked(const VPIState *state,
                              talos_rt_design_cursor_v1 storage,
                              const talos_rt_design_info_v1 &info,
@@ -557,9 +611,8 @@ bool canShareDepositUnlocked(const VPIState *state,
       context->schedulerStatus != TALOS_RT_OK || state->callbackDepth != 1 ||
       !context->vpiTimeCallbackActive || context->activeNativeProcess ||
       context->nativeScheduleCoordinatorRunning || context->vpiNBACapture ||
-      context->observedWriters || context->overridesActive() ||
-      !nativeAOTTransientBoundaryClean(context) ||
-      !canUseIndexedExternalAOTFanout(context))
+      context->overridesActive() || !nativeAOTTransientBoundaryClean(context) ||
+      (context->exactEvents && !context->exactEvents->snapshots.empty()))
     return false;
 
   uint64_t offset = 0;
@@ -568,6 +621,7 @@ bool canShareDepositUnlocked(const VPIState *state,
       !(info.capabilities & TALOS_RT_DESIGN_CAP_WRITE) ||
       talos_rt_design_state_offset(context, storage, 0, &offset) !=
           TALOS_RT_OK ||
+      offset > plan->state_bit_count ||
       info.bit_width > plan->state_bit_count - offset)
     return false;
   // Even an equal deposit on a connected net can establish a hold
@@ -580,24 +634,21 @@ bool canShareDepositUnlocked(const VPIState *state,
         connected)
       return false;
   }
-  uint64_t handle =
-      talos_rt_canonical_state_handle_unlocked(context, offset, info.bit_width);
-  if (!context->nativeStaticStateRangesValid ||
-      !talos_rt_transition_unconsumed_unlocked(context, handle))
-    return false;
-
   // Both periodic loops record detached sources before reserving an
   // edge. An empty inventory rules out a reservation for this immediate
   // Pre-Active write only. Enqueue publishes nothing and delivery checks
   // again at Pre-NBA. Keep the yielded-coordinator guard at both points:
-  // a yield can retain staged updates. Under either restriction require
-  // exact equality of both planes, including the final partial word
-  // (IEEE 1800-2023 4.5, 9.4.2, lrm-2023.txt:3771-3799,14752-14760).
+  // a yield can retain staged updates.
   const bool preActive = stage == DepositStage::Immediate &&
                          boundary == CallbackBoundary::PreActive;
   if (!context->nativeScheduleCoordinatorYielded &&
-      (!preActive || context->nativePeriodicClockActorSlots.empty()))
+      (!preActive || context->nativePeriodicClockActorSlots.empty()) &&
+      !context->observedWriters && canUseIndexedExternalAOTFanout(context) &&
+      canShareDepositTransitionUnlocked(context, offset, info.bit_width))
     return true;
+  // Equal planes produce no transition even for a watched object. Still
+  // enqueue the event and check again at delivery (IEEE 1800-2023 9.4.2,
+  // 38.34, lrm-2023.txt:14752-14760,73558-73565).
   for (uint64_t bit = 0; bit < info.bit_width; bit += 64) {
     const uint64_t width = std::min<uint64_t>(64, info.bit_width - bit);
     if (loadPackedBits(context->stateValue, offset + bit, width) !=

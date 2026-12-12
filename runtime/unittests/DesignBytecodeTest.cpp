@@ -7,6 +7,7 @@
 #include "../lib/ProcessShared.h"
 #include "../lib/ProcessSignals.h"
 #include "../lib/RuntimeInternal.h"
+#include "../lib/SAIFInternal.h"
 #include "../lib/VPIDesignForce.h"
 #include "../lib/VPIHandleToken.h"
 #include "../lib/VPIStaticChangeTarget.h"
@@ -16698,6 +16699,17 @@ protected:
     return event;
   }
 
+  void expectEnqueue(bool split) {
+    timer([&] {
+      auto event = put(vpiInertialDelay | vpiReturnEvent);
+      ASSERT_NE(event, nullptr);
+      EXPECT_EQ(context->nativeStateSharingRevokedByVPI, split);
+      vpi_put_value(event, nullptr, nullptr, vpiCancelEvent);
+    });
+  }
+  void expectSharedAtEnqueue() { expectEnqueue(/*split=*/false); }
+  void expectSplitAtEnqueue() { expectEnqueue(/*split=*/true); }
+
   void expectSplitHighBit() {
     EXPECT_FALSE(context->stateValue.shared());
     EXPECT_TRUE(context->nativeStateSharingRevokedByVPI);
@@ -16924,6 +16936,291 @@ TEST_P(BoundaryDepositTest, ChangingDepositPublishesOnceToArmedReceiver) {
     EXPECT_EQ(context->signalDiagnostics.publications, publications + 1);
   });
   context->scheduledProcesses.clear();
+}
+
+// Register through the runtime's ordinary wait indexes, including the shared
+// latch of an event OR (IEEE 1800-2023 9.4.2.1, lrm-2023.txt:14841-14846).
+struct DepositWait {
+  talos_rt_context *context;
+  uint64_t token;
+  bool design = false;
+  std::vector<std::unique_ptr<SignalSubscription>> subscriptions{};
+  std::unique_ptr<SignalWaitLatch> latch{};
+
+  ~DepositWait() {
+    talos_rt_unregister_signal_wait_unlocked(context, subscriptions, token,
+                                             design);
+  }
+
+  bool arm(talos_rt_wait_entry_v1 first, talos_rt_wait_entry_v1 second = {},
+           uint32_t flags = 0) {
+    struct {
+      talos_rt_wait_record_v1 wait;
+      talos_rt_wait_entry_v1 entries[2];
+    } record{{TALOS_RT_VERSION,
+              first.edge == TALOS_RT_WAIT_EDGE_CHANGE ? TALOS_RT_SUSPEND_CHANGE
+                                                      : TALOS_RT_SUSPEND_EDGE,
+              flags, second.reserved ? 2u : 1u,
+              flags & TALOS_RT_WAIT_CLOCK_OCCURRENCE ? 1u : 0u, 0},
+             {first, second}};
+    return talos_rt_register_signal_wait_unlocked(
+        context, &record.wait, subscriptions, latch, token, design);
+  }
+};
+
+TEST_P(BoundaryDepositTest, DirectWaitsKeepBothPlanesAndEveryPublication) {
+  plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+  context->signalDiagnosticsEnabled = true;
+  auto low = talos_rt_v1_native_state_static_handle(1);
+  auto high = talos_rt_stable_handle_offset(low, 64);
+  DepositWait either{context, 1}, falling{context, 2}, both{context, 3},
+      change{context, 4};
+  ASSERT_TRUE(either.arm({low, TALOS_RT_WAIT_EDGE_POSEDGE, 1},
+                         {high, TALOS_RT_WAIT_EDGE_NEGEDGE, 1}));
+  ASSERT_TRUE(falling.arm({high, TALOS_RT_WAIT_EDGE_NEGEDGE, 1}));
+  ASSERT_TRUE(both.arm({high, TALOS_RT_WAIT_EDGE_BOTH, 1}));
+  ASSERT_TRUE(change.arm({low, TALOS_RT_WAIT_EDGE_CHANGE, 65}));
+  timer([&] {
+    put(vpiNoDelay);
+    EXPECT_TRUE(context->stateValue.shared());
+    EXPECT_TRUE(either.latch->triggered);
+    EXPECT_FALSE(falling.latch->triggered);
+    EXPECT_TRUE(both.latch->triggered);
+    EXPECT_TRUE(change.latch->triggered);
+    EXPECT_EQ(context->nativePollCandidates.size(), 3u);
+    // 1 -> 0 or 1 -> Z on the last bit, with the first wait still latched.
+    auto generation = context->schedulerSelectionGeneration;
+    put(vpiNoDelay, true);
+    EXPECT_TRUE(context->stateUnknown.shared());
+    EXPECT_TRUE(falling.latch->triggered);
+    EXPECT_EQ(context->schedulerSelectionGeneration, generation + 1);
+    EXPECT_EQ(context->signalDiagnostics.subscribersExamined, 10u);
+    EXPECT_FALSE(context->nativeStateSharingRevokedByVPI);
+  });
+}
+
+TEST_P(BoundaryDepositTest, ScheduledPutWakesWaitInstalledAfterEnqueue) {
+  plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+  auto low = talos_rt_v1_native_state_static_handle(1);
+  DepositWait first{context, 1}, late{context, 2};
+  ASSERT_TRUE(first.arm({low, TALOS_RT_WAIT_EDGE_POSEDGE, 1}));
+  timer([&] {
+    ASSERT_NE(put(vpiInertialDelay | vpiReturnEvent), nullptr);
+    EXPECT_TRUE(context->stateValue.shared());
+    EXPECT_FALSE(first.latch->triggered);
+  });
+  ASSERT_TRUE(late.arm({low, TALOS_RT_WAIT_EDGE_CHANGE, 1}));
+  deliver();
+  EXPECT_TRUE(context->stateValue.shared());
+  EXPECT_TRUE(first.latch->triggered);
+  EXPECT_TRUE(late.latch->triggered);
+  EXPECT_EQ(context->nativePollCandidates.size(), 2u);
+}
+
+TEST_P(BoundaryDepositTest, EqualWatchedPutRechecksBothPlanesAtDelivery) {
+  value = {7, 1};
+  context->nativeScopedWrite = std::make_unique<NativeScopedWriteState>();
+  timer([&] {
+    watch();
+    ASSERT_TRUE(context->stateValue.shared());
+    auto epoch = context->schedulerEpoch;
+    put(vpiNoDelay);
+    EXPECT_TRUE(context->stateValue.shared());
+    EXPECT_EQ(context->schedulerEpoch, epoch);
+    ASSERT_NE(put(vpiInertialDelay | vpiReturnEvent), nullptr);
+    EXPECT_TRUE(context->stateValue.shared());
+  });
+  deliver();
+  EXPECT_TRUE(context->stateValue.shared());
+  EXPECT_TRUE(changes.empty());
+  timer([&] { put(vpiNoDelay, true); });
+  expectSplitHighBit();
+}
+
+TEST_P(BoundaryDepositTest, DirectWaitCannotHideDesignWaitAtDelivery) {
+  plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+  auto low = talos_rt_v1_native_state_static_handle(1);
+  DepositWait native{context, 1}, design{context, 2, true};
+  ASSERT_TRUE(native.arm({low, TALOS_RT_WAIT_EDGE_POSEDGE, 1}));
+  timer([&] {
+    ASSERT_NE(put(vpiInertialDelay | vpiReturnEvent), nullptr);
+    EXPECT_TRUE(context->stateValue.shared());
+  });
+  ASSERT_TRUE(design.arm({low, TALOS_RT_WAIT_EDGE_CHANGE, 1}));
+  deliver();
+  EXPECT_TRUE(context->nativeStateSharingRevokedByVPI);
+  EXPECT_TRUE(native.latch->triggered);
+  EXPECT_TRUE(design.latch->triggered);
+}
+
+static void registerComputedWait(DepositWait &computed, uint64_t low) {
+  struct {
+    talos_rt_computed_wait_record_v1 wait{};
+    talos_rt_computed_dependency_v1 dependency{};
+  } record;
+  record.wait.dependency_count = 1;
+  record.wait.dependencies_offset = sizeof(record.wait);
+  record.dependency = {low, TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL, 1};
+  ASSERT_TRUE(talos_rt_register_computed_signal_wait_unlocked(
+      computed.context, &record.wait, computed.token, computed.design,
+      computed.subscriptions, computed.latch));
+}
+
+TEST_P(BoundaryDepositTest, DirectWaitCannotHideComputedWait) {
+  plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL |
+                TALOS_RT_NATIVE_SCHEDULE_FORWARDED_ASSERTION_INPUTS |
+                TALOS_RT_NATIVE_SCHEDULE_ASSERTION_OBSERVERS;
+  auto low = talos_rt_v1_native_state_static_handle(1);
+  DepositWait direct{context, 1}, computed{context, 2};
+  ASSERT_TRUE(direct.arm({low, TALOS_RT_WAIT_EDGE_CHANGE, 1}));
+  expectSharedAtEnqueue();
+  registerComputedWait(computed, low);
+  expectSplitAtEnqueue();
+}
+
+TEST_P(BoundaryDepositTest, EqualPutWithDesignObserverCanBecomeAChange) {
+  plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+  value = {7, 1};
+  DepositWait computed{context, 1, true};
+  registerComputedWait(computed, talos_rt_v1_native_state_static_handle(1));
+  timer([&] {
+    ASSERT_NE(put(vpiInertialDelay | vpiReturnEvent), nullptr);
+    EXPECT_TRUE(context->stateValue.shared());
+  });
+  // The event still owes a write. A generated store intervenes.
+  value[1] = 0;
+  deliver();
+  EXPECT_TRUE(context->nativeStateSharingRevokedByVPI);
+  EXPECT_EQ(value[1], 1u);
+}
+
+TEST_P(BoundaryDepositTest, DirectWaitRequiresRuntimeCalendarWalk) {
+  DepositWait wait{context, 1};
+  ASSERT_TRUE(wait.arm({talos_rt_v1_native_state_static_handle(1),
+                        TALOS_RT_WAIT_EDGE_POSEDGE, 1}));
+  plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+  expectSharedAtEnqueue();
+  plan.flags &= ~TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+  expectSplitAtEnqueue();
+}
+
+TEST_P(BoundaryDepositTest, LevelWaitNeedsPublicationValue) {
+  plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+  expectSharedAtEnqueue();
+  DepositWait wait{context, 1};
+  ASSERT_TRUE(wait.arm(
+      {talos_rt_v1_native_state_static_handle(1), TALOS_RT_WAIT_EDGE_CHANGE, 1},
+      {}, TALOS_RT_WAIT_LEVEL_TRUE));
+  expectSplitAtEnqueue();
+}
+
+TEST_P(BoundaryDepositTest, ConditionalWaitNeedsPublicationValue) {
+  plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+  expectSharedAtEnqueue();
+  auto low = talos_rt_v1_native_state_static_handle(1);
+  DepositWait wait{context, 1};
+  ASSERT_TRUE(wait.arm(
+      {low, TALOS_RT_WAIT_EDGE_POSEDGE, 1},
+      {talos_rt_stable_handle_offset(low, 1), TALOS_RT_WAIT_EDGE_NONE, 1},
+      TALOS_RT_WAIT_EDGE_IFF));
+  timer([&] { put(vpiNoDelay); });
+  EXPECT_TRUE(context->nativeStateSharingRevokedByVPI);
+}
+
+TEST_P(BoundaryDepositTest, ClockOccurrenceNeedsSeparateHistory) {
+  plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+  auto low = talos_rt_v1_native_state_static_handle(1);
+  talos_rt_process_instance_v1 actor{};
+  auto &receiver = context->scheduledProcesses.emplace_back();
+  receiver.instance = &actor;
+  receiver.started = true;
+  receiver.token = 1;
+  context->scheduledProcessIndices[receiver.token] = 0;
+  expectSharedAtEnqueue();
+  DepositWait wait{context, receiver.token};
+  ASSERT_TRUE(wait.arm({low, TALOS_RT_WAIT_EDGE_POSEDGE, 1}, {},
+                       TALOS_RT_WAIT_CLOCK_OCCURRENCE));
+  timer([&] { put(vpiNoDelay); });
+  EXPECT_TRUE(context->nativeStateSharingRevokedByVPI);
+  EXPECT_TRUE(receiver.signalTriggered);
+}
+
+TEST_P(BoundaryDepositTest, WatchedOverlapHasAnotherPublicationIdentity) {
+  plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 2, 64, 1),
+            TALOS_RT_OK);
+  DepositWait wait{context, 1};
+  ASSERT_TRUE(wait.arm({talos_rt_v1_native_state_static_handle(2),
+                        TALOS_RT_WAIT_EDGE_CHANGE, 1}));
+  expectSplitAtEnqueue();
+}
+
+TEST_P(BoundaryDepositTest, NeighboringRootDoesNotOverlap) {
+  plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+  auto low = talos_rt_v1_native_state_static_handle(1);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 2, 65, 1),
+            TALOS_RT_OK);
+  DepositWait wait{context, 1}, neighbor{context, 2};
+  ASSERT_TRUE(wait.arm({low, TALOS_RT_WAIT_EDGE_CHANGE, 65}));
+  ASSERT_TRUE(neighbor.arm({talos_rt_v1_native_state_static_handle(2),
+                            TALOS_RT_WAIT_EDGE_CHANGE, 1}));
+  timer([&] { put(vpiNoDelay); });
+  EXPECT_TRUE(context->stateValue.shared());
+  EXPECT_TRUE(wait.latch->triggered);
+  EXPECT_FALSE(neighbor.latch->triggered);
+}
+
+// These observe a change outside the signal's own subscriptions, so a direct
+// wait beside them must not hide them.
+TEST_P(BoundaryDepositTest, IndependentConsumerRefusesSharing) {
+  const auto low = talos_rt_v1_native_state_static_handle(1);
+  const std::pair<const char *, std::function<void()>> consumers[] = {
+      {"none", [] {}},
+      {"saif", [&] { context->saif = std::make_shared<SAIFState>(); }},
+      {"coverage",
+       [&] { context->coverage = std::make_unique<CoverageState>(); }},
+      {"exact event",
+       [&] {
+         context->exactEvents = std::make_unique<ExactEventFeatureState>();
+       }},
+      {"observed writer",
+       [&] {
+         context->observedWriters = std::make_unique<NativeObservedWriters>();
+       }},
+      {"observer", [&] { context->observerDepth = 1; }},
+      {"canonical plane",
+       [&] { context->observerForcesCanonicalPlane = true; }},
+      {"snapshot", [&] { context->signalValueSnapshots[low] = {1, 0, 0}; }},
+      {"native computed",
+       [&] { context->pendingNativeComputedWaiters.push_back(1); }},
+      {"design computed",
+       [&] { context->pendingDesignComputedWaiters.push_back(1); }}};
+  for (const auto &[name, install] : consumers) {
+    SCOPED_TRACE(name);
+    // A split lasts for the context, so every consumer gets its own.
+    TearDown();
+    SetUp();
+    plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+    DepositWait wait{context, 1};
+    ASSERT_TRUE(wait.arm({low, TALOS_RT_WAIT_EDGE_POSEDGE, 1}));
+    timer([&, &install = install] {
+      install();
+      auto event = put(vpiInertialDelay | vpiReturnEvent);
+      ASSERT_NE(event, nullptr);
+      EXPECT_EQ(context->nativeStateSharingRevokedByVPI,
+                name != consumers[0].first);
+      vpi_put_value(event, nullptr, nullptr, vpiCancelEvent);
+      context->saif.reset();
+      context->coverage.reset();
+      context->exactEvents.reset();
+      context->observedWriters.reset();
+      context->observerDepth = 0;
+      context->observerForcesCanonicalPlane = false;
+      context->signalValueSnapshots.clear();
+      context->pendingNativeComputedWaiters.clear();
+      context->pendingDesignComputedWaiters.clear();
+    });
+  }
 }
 
 TEST_P(BoundaryDepositTest, PeriodicClockRequiresEqualImmediateDeposit) {

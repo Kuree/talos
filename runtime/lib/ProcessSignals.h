@@ -3,12 +3,9 @@
 #ifndef TALOS_RUNTIME_LIB_PROCESSSIGNALS_H
 #define TALOS_RUNTIME_LIB_PROCESSSIGNALS_H
 
-#include "talos/Runtime/Runtime.h"
+#include "RuntimeInternal.h"
 
 #include <cstdint>
-
-struct talos_rt_context;
-struct talos_rt_wait_record_v1;
 
 constexpr int64_t kSignalSubscriptionPageBits = 256;
 constexpr int64_t kWideSignalSubscriptionPage = INT64_MIN;
@@ -17,6 +14,19 @@ constexpr __int128 kMaximumIndexedSignalPages = 64;
 bool signalSubscriptionBucketRange(uint64_t stableID, uint64_t bitWidth,
                                    uint32_t &kind, uint32_t &id,
                                    int64_t &firstPage, int64_t &lastPage);
+
+// Independent consumers outside the ordinary per-object signal buckets.
+// Both static-only publication and shared deposits must exclude them.
+static inline __attribute__((always_inline)) bool
+staticOnlyPublicationEnvironment(const talos_rt_context *context) {
+  return !context->coverage && !context->saif && !context->clockOccurrences &&
+         !context->exactEvents && !context->vpiObservationDemand &&
+         !context->observerDepth && !context->observerForcesCanonicalPlane &&
+         context->signalValueSnapshots.empty() &&
+         context->pendingNativeComputedWaiters.empty() &&
+         context->pendingDesignComputedWaiters.empty() &&
+         !talos_rt_has_conditional_signal_waiters(context);
+}
 
 bool talos_rt_notify_managed_waiters_unlocked(talos_rt_context *context,
                                               uint64_t token);

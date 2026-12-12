@@ -2462,17 +2462,6 @@ extern "C" void talos_rt_v1_scheduler_signal(talos_rt_context *context,
   }
 }
 
-static inline __attribute__((always_inline)) bool
-staticOnlyPublicationEnvironment(const talos_rt_context *context) {
-  return !context->coverage && !context->saif && !context->clockOccurrences &&
-         !context->exactEvents && !context->vpiObservationDemand &&
-         !context->observerDepth && !context->observerForcesCanonicalPlane &&
-         context->signalValueSnapshots.empty() &&
-         context->pendingNativeComputedWaiters.empty() &&
-         context->pendingDesignComputedWaiters.empty() &&
-         !talos_rt_has_conditional_signal_waiters(context);
-}
-
 bool talos_rt_transition_unconsumed_unlocked(const talos_rt_context *context,
                                              uint64_t stableID) {
   uint32_t staticID = 0;
