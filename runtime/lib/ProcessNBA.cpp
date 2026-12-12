@@ -4274,7 +4274,13 @@ talos_rt_status commitStaticNBARootUnlocked(talos_rt_context *context,
        context->stateUnknown.size() != context->stateValue.size()))
     return TALOS_RT_INVALID_DESIGN;
   auto *workingValue = accumulator.valuePlane;
-  auto *workingUnknown = accumulator.unknownPlane;
+  // A known right-hand side stages no unknown plane, also into a four-state
+  // root. The old X/Z bits still decide the edges and the bits outside the
+  // write mask (IEEE 1800-2023 9.4.2, lrm-2023.txt:14752-14760). A two-state
+  // design may have no unknown plane at all.
+  auto *workingUnknown = accumulator.unknownPlane
+                             ? accumulator.unknownPlane
+                             : context->nativeSchedulePlan->state_unknown;
   if (!workingValue)
     return TALOS_RT_INVALID_DESIGN;
   auto loadMask = [&](const std::vector<uint64_t> &plane, uint64_t offset,
@@ -4307,10 +4313,8 @@ talos_rt_status commitStaticNBARootUnlocked(talos_rt_context *context,
         accumulator.writeMask.data(), accumulator.changed.data(),
         accumulator.posedge.data(), accumulator.negedge.data(),
         staticState->bitOffset, accumulator.planeBitCount, workingValue,
-        workingUnknown ? workingUnknown
-                       : context->nativeSchedulePlan->state_unknown,
-        context->stateValue.data(), context->stateUnknown.data(), true,
-        trackTransitions, true);
+        workingUnknown, context->stateValue.data(),
+        context->stateUnknown.data(), true, trackTransitions, true);
     auto *canonicalValue =
         reinterpret_cast<uint8_t *>(context->stateValue.data());
     auto *canonicalUnknown =
