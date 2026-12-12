@@ -1510,6 +1510,42 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
           prefix, executeStep);
       builder.setInsertionPointToStart(prefix);
     }
+    if (sharedPeriodic && vpi.requiresPublicationGuards() &&
+        vpi.allowsWrite() && !directOwnerRecords.empty()) {
+      // The direct sequence calls clean bodies. Leave a slot with a revoked
+      // owner to the dispatcher, which finds every owner still in the ingress
+      // set and sends the revoked ones to their source routes. The runtime
+      // does not enter an exclusive loop while an owner is revoked.
+      APInt directRecords(mergedFragments.size(), 0);
+      for (unsigned recordIndex : directOwnerRecords)
+        directRecords.setBit(recordIndex);
+      Value revokedTable = LLVM::AddressOfOp::create(builder, location, pointer,
+                                                     evalRevokedOwnersName);
+      Value revoked = llvmConstant(builder, location, i64, 0);
+      for (unsigned word = 0; word != directRecords.getNumWords(); ++word) {
+        uint64_t mask = directRecords.getRawData()[word];
+        if (!mask)
+          continue;
+        Value bits =
+            LLVM::LoadOp::create(builder, location, i64,
+                                 byteGEP(builder, location, revokedTable,
+                                         uint64_t{word} * sizeof(uint64_t)),
+                                 8);
+        revoked = arith::OrIOp::create(
+            builder, location, revoked,
+            arith::AndIOp::create(builder, location, bits,
+                                  llvmConstant(builder, location, i64, mask)));
+      }
+      Value guarded = arith::AndIOp::create(
+          builder, location, hasIngress,
+          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
+                                revoked,
+                                llvmConstant(builder, location, i64, 0)));
+      Block *direct = new Block;
+      run.getBody().push_back(direct);
+      cf::CondBranchOp::create(builder, location, guarded, executeStep, direct);
+      builder.setInsertionPointToStart(direct);
+    }
 
     auto handoffPrioritySignal = [&] {
       if (!prioritySignalHandoff)

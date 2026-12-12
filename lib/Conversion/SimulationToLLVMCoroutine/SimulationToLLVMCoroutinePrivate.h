@@ -109,6 +109,10 @@ inline constexpr llvm::StringLiteral evalCheckpointMutableStateName =
     "__talos_eval_checkpoint_mutable_state_v1";
 inline constexpr llvm::StringLiteral evalDispatchName =
     "__talos_eval_dispatch_v1";
+/// One bit per owner whose clean body must not run
+/// (talos_rt_native_owner_revocation.revoked), in a write-capable VPI plan.
+inline constexpr llvm::StringLiteral evalRevokedOwnersName =
+    "__talos_eval_revoked_owners_v1";
 /// The coordinator's yield word (talos_rt_native_schedule_plan.runtime_yield).
 inline constexpr llvm::StringLiteral evalRuntimeYieldName =
     "__talos_eval_runtime_yield_v1";

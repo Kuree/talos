@@ -37,8 +37,6 @@ constexpr StringLiteral evalFourStateNBAHandoffName =
     "__talos_eval_four_state_nba_handoff_v1";
 constexpr StringLiteral evalWriteRootsGuardName =
     "__talos_eval_write_guard_roots_v1";
-constexpr StringLiteral evalRevokedOwnersName =
-    "__talos_eval_revoked_owners_v1";
 constexpr StringLiteral evalMixedUnitsName = "__talos_eval_mixed_units_v1";
 constexpr StringLiteral evalOwnerRootsName = "__talos_eval_owner_roots_v1";
 constexpr StringLiteral evalOwnerUnitStartsName =
