@@ -1,6 +1,8 @@
 //===- ExtractPeriodicClocks.cpp - Normalize uniform delay processes
 //-------===//
 
+#include "talos/Analysis/ClockInferenceAnalysis.h"
+#include "talos/Analysis/PeriodicClock.h"
 #include "talos/Analysis/ThreadObservationAnalysis.h"
 #include "talos/Conversion/Passes.h"
 #include "talos/Dialect/Native/NativeDialect.h"
@@ -12,8 +14,10 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Transforms/RegionUtils.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 
@@ -32,6 +36,101 @@ public:
   void runOnOperation() override;
 };
 
+// Preserve the first assignment, including its delay and any X-to-known
+// edge (lrm-2023.txt:14756-14760, 18186-18196). From there, an exclusive
+// variable alternates by inversion. Only use this rewrite without VPI
+// writes, overrides or thread control. A deposit or force would break
+// the equivalence.
+void normalizeAlternatingClock(analysis::PeriodicClock clock) {
+  sim::SimRefStoreOp first = clock.store;
+  auto function = first->getParentOfType<sim::SimFuncOp>();
+  auto period = clock.delay.getDelay().getDefiningOp<sim::SimTimeConstantOp>();
+  Location loc = clock.delay.getLoc();
+  Value reference = first.getReference();
+  Type type = first.getValue().getType();
+  IRRewriter builder(first.getContext());
+  Block *prefix = first->getBlock();
+  builder.splitBlock(prefix, std::next(first->getIterator()));
+  auto *wait = builder.createBlock(&function.getBody());
+  auto *toggle = builder.createBlock(&function.getBody());
+  builder.setInsertionPointToEnd(prefix);
+  cf::BranchOp::create(builder, loc, wait);
+  builder.setInsertionPointToEnd(wait);
+  Value delay = sim::SimTimeConstantOp::create(builder, loc, period.getValue());
+  sim::SimSuspendDelayOp::create(
+      builder, loc, delay, clock.delay.getTimingAttr(), ValueRange{},
+      schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, toggle);
+  builder.setInsertionPointToEnd(toggle);
+  Value old = sim::SimRefLoadOp::create(builder, loc, type, reference);
+  Value next;
+  if (type.isInteger(1)) {
+    Value one = arith::ConstantIntOp::create(builder, loc, 1, 1);
+    next = arith::XOrIOp::create(builder, loc, old, one);
+  } else {
+    next = sim::SimLogicUnaryOp::create(builder, loc, type,
+                                        sim::UnaryKind::BitNot, old);
+  }
+  sim::SimRefStoreOp::create(builder, loc, next, reference);
+  cf::BranchOp::create(builder, loc, wait);
+  (void)eraseUnreachableBlocks(builder, function.getBody());
+  function.removeEffectSummaryAttr();
+}
+
+// Use the same physical writer analysis as native clock planning, before
+// rewriting any body. When the first level is written at time zero, another
+// initial store could still run after it, so require exclusivity there too.
+// A first level that follows a delay only needs the later slots.
+void normalizeAlternatingClocks(sim::SimDesignOp design,
+                                ArrayRef<analysis::PeriodicClock> candidates) {
+  if (candidates.empty())
+    return;
+  ModuleOp module = design->getParentOfType<ModuleOp>();
+  FailureOr<analysis::NativeStateLayoutAnalysis> layout;
+  {
+    // A failed optional layout proof leaves the original clock intact.
+    // Backends that require a native layout diagnose it in their own pass.
+    ScopedDiagnosticHandler quiet(design.getContext(),
+                                  [](Diagnostic &) { return success(); });
+    layout = analysis::NativeStateLayoutAnalysis::compute(module);
+  }
+  if (failed(layout))
+    return;
+  SmallVector<analysis::PeriodicClockSeed> seeds;
+  SmallVector<analysis::PeriodicClock> sources;
+  for (auto clock : candidates) {
+    auto ref = dyn_cast<BlockArgument>(clock.store.getReference());
+    auto function = clock.store->getParentOfType<sim::SimFuncOp>();
+    if (!ref || ref.getOwner() != &function.getBody().front())
+      continue;
+    auto descriptor = function.getArgAttrOfType<IntegerAttr>(
+        ref.getArgNumber(), sim::metadata::DescriptorId::getNameStr());
+    if (!descriptor)
+      continue;
+    auto offset = layout->storageOffsets.find(descriptor.getUInt());
+    if (offset == layout->storageOffsets.end())
+      continue;
+    auto bound = llvm::find_if(layout->bounds, [&](const auto &b) {
+      return b.offset == offset->second && b.width == 1;
+    });
+    if (bound == layout->bounds.end())
+      continue;
+    auto period =
+        clock.delay.getDelay().getDefiningOp<sim::SimTimeConstantOp>();
+    seeds.push_back(
+        {{bound->handleID, bound->offset}, function, period.getValue()});
+    sources.push_back(clock);
+  }
+  if (seeds.empty())
+    return;
+  analysis::ClockInferenceAnalysis inference(module, *layout, seeds);
+  for (auto [source, seed] : llvm::zip_equal(sources, seeds))
+    if (source.startupStore == source.store
+            ? inference.lookup(seed.bit).kind ==
+                  analysis::ClockFact::Kind::Periodic
+            : inference.getResult().exclusiveAfterStartup.contains(seed.bit))
+      normalizeAlternatingClock(source);
+}
+
 // IEEE 1800-2023 9.4.1-9.4.2: replace a positive constant delay only when
 // each private clock edge resumes the source at that same simulation time.
 // Cutting every delay edge must leave an acyclic CFG with no terminal paths.
@@ -40,7 +139,6 @@ public:
 bool hasUniformCadence(sim::SimFuncOp function,
                        SmallVectorImpl<sim::SimSuspendDelayOp> &delays) {
   uint64_t period = 0;
-  unsigned stores = 0, loads = 0, inversions = 0;
   bool hasClockWrite = false;
   DenseMap<Block *, unsigned> predecessors;
   for (Block &block : function.getBody()) {
@@ -68,21 +166,13 @@ bool hasUniformCadence(sim::SimFuncOp function,
       Value written;
       if (auto store = dyn_cast<sim::SimRefStoreOp>(operation)) {
         written = store.getValue();
-        ++stores;
       } else if (auto nba = dyn_cast<sim::SimNBAEnqueueOp>(operation)) {
         if (nba.getDelay() || nba.getClockingOutputAttr())
           return false;
         written = nba.getValue();
-      } else if (isa<sim::SimRefLoadOp>(operation)) {
-        ++loads;
-      } else if (isa<sim::SimNetReadOp>(operation)) {
-        // A net read, like a variable load, may run whenever the source
-        // resumes: the private clock resumes it in the same time step's
-        // Active region, whose events "can be processed in any order" (IEEE
-        // 1800-2023 4.4.2.2). It is not a load of the clock itself, so it
-        // does not count toward the blocking toggle below.
-      } else if (!isMemoryEffectFree(&operation) ||
-                 operation.hasTrait<OpTrait::IsTerminator>()) {
+      } else if (!isa<sim::SimRefLoadOp, sim::SimNetReadOp>(operation) &&
+                 (!isMemoryEffectFree(&operation) ||
+                  operation.hasTrait<OpTrait::IsTerminator>())) {
         return false;
       }
       if (written) {
@@ -90,16 +180,12 @@ bool hasUniformCadence(sim::SimFuncOp function,
         hasClockWrite |=
             written.getType().isInteger(1) || (logic && logic.getWidth() == 1);
       }
-      inversions += isa<sim::SimLogicUnaryOp, arith::XOrIOp>(operation);
     }
     if (!isa<sim::SimSuspendDelayOp>(block.getTerminator()))
       for (Block *successor : block.getSuccessors())
         ++predecessors[successor];
   }
   if (delays.empty() || !hasClockWrite)
-    return false;
-  // Leave the already-recognized blocking toggle alone.
-  if (delays.size() == 1 && stores == 1 && loads == 1 && inversions == 1)
     return false;
   SmallVector<Block *> ready;
   for (auto [block, count] : predecessors)
@@ -125,9 +211,12 @@ void TalosSimExtractPeriodicClocksPass::runOnOperation() {
     return;
   // IEEE 1800-2023 9.6.2, 9.7: an extra timer must not survive a source
   // killed/suspended by another process. Exclude process control and disable.
-  bool controlled = false;
+  bool controlled = false, overrides = false;
+  SmallVector<analysis::PeriodicClock> alternating;
   DenseMap<StringAttr, SmallVector<sim::SimSpawnOp>> spawns;
   design.walk([&](Operation *operation) {
+    overrides |= isa<sim::SimOverrideOp, sim::SimDynamicOverrideOp,
+                     sim::SimReleaseOverrideOp>(operation);
     controlled |= isa<sim::SimProcessControlOp, sim::SimControlDisableOp,
                       sim::SimDisableChildrenOp>(operation);
     if (auto spawn = dyn_cast<sim::SimSpawnOp>(operation))
@@ -151,6 +240,12 @@ void TalosSimExtractPeriodicClocksPass::runOnOperation() {
   SymbolTable symbols(design);
   SmallVector<sim::SimFuncOp> functions(
       design.getBody().front().getOps<sim::SimFuncOp>());
+  struct Source {
+    sim::SimFuncOp function;
+    sim::SimSpawnOp spawn;
+    uint64_t scope;
+  };
+  SmallVector<Source> sources;
   for (sim::SimFuncOp function : functions) {
     if (function.isExternal() ||
         (function.getEntryKind() != sim::EntryKind::Initial &&
@@ -174,8 +269,13 @@ void TalosSimExtractPeriodicClocksPass::runOnOperation() {
     auto scope = scopes.find(function.getCodeUnitId().value_or(0));
     if (scope == scopes.end())
       continue;
+    // Keep a direct source in its own frame. A private timer is only
+    // needed for periodic work the generated toggle loop cannot express.
+    auto clock = analysis::matchPeriodicClock(function);
+    if (clock && !clock->alternating)
+      continue;
     SmallVector<sim::SimSuspendDelayOp> delays;
-    if (!hasUniformCadence(function, delays))
+    if (!clock && !hasUniformCadence(function, delays))
       continue;
     auto uses = SymbolTable::getSymbolUses(function, &design.getBody());
     if (!uses || llvm::any_of(*uses, [&](const SymbolTable::SymbolUse &use) {
@@ -184,14 +284,27 @@ void TalosSimExtractPeriodicClocksPass::runOnOperation() {
         }))
       continue;
 
+    if (clock && !overrides)
+      alternating.push_back(*clock);
+    sources.push_back({function, spawn, scope->second});
+  }
+  normalizeAlternatingClocks(design, alternating);
+
+  for (auto [function, spawn, scope] : sources) {
+    // An alternating source that could not become a toggle uses a timer.
+    auto clock = analysis::matchPeriodicClock(function);
+    SmallVector<sim::SimSuspendDelayOp> delays;
+    if ((clock && !clock->alternating) || !hasUniformCadence(function, delays))
+      continue;
+    Block &entry = function.getBody().front();
     Location loc = function.getLoc();
     OpBuilder builder = OpBuilder::atBlockEnd(&design.getBody().front());
     Type bit = builder.getI1Type();
     Type referenceType = sim::RefType::get(design.getContext(), bit);
     uint64_t storage = nextStorage++;
     auto stateDeclaration = sim::SimStorageDeclOp::create(
-        builder, loc, storage, scope->second, bit, sim::Lifetime::Design,
-        StringAttr{}, StringAttr{},
+        builder, loc, storage, scope, bit, sim::Lifetime::Design, StringAttr{},
+        StringAttr{},
         schedule::ComputeObservabilityKindAttr::get(
             design.getContext(), schedule::ComputeObservabilityKind::Invisible),
         sim::VPITypeSemanticsAttr{});
@@ -220,7 +333,7 @@ void TalosSimExtractPeriodicClocksPass::runOnOperation() {
     symbols.insert(tick);
     SymbolTable::setSymbolVisibility(tick, SymbolTable::Visibility::Private);
     sim::SimCodeUnitDeclOp::create(
-        builder, loc, codeUnit, scope->second, sim::EntryKind::Always,
+        builder, loc, codeUnit, scope, sim::EntryKind::Always,
         tick.getSymNameAttr(), StringAttr{}, builder.getUnitAttr());
     Block *tickEntry = &tick.getBody().front();
     auto *wait = new Block;

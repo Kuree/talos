@@ -700,7 +700,9 @@ private:
   llvm::DenseMap<uint64_t, llvm::SmallVector<uint64_t>> classMembers;
   /// A process that suspends only on positive constant delays runs at most
   /// once per time slot (9.4.1): a delay always resumes in a later slot.
-  bool isPeriodic(mlir::StringAttr name);
+  // A bound on activations per slot. Even a process that never waits
+  // can qualify, independently of periodic clock recognition.
+  bool hasOnlyPositiveDelays(mlir::StringAttr name);
 
   // Waits of every planned member, which a deferred kernel resumes after.
   llvm::DenseSet<mlir::Operation *> memberWaits;

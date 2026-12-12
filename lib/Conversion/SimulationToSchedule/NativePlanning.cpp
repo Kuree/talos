@@ -10,6 +10,7 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Interfaces/ViewLikeInterface.h"
 #include "talos/Analysis/ClockInferenceAnalysis.h"
+#include "talos/Analysis/PeriodicClock.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
@@ -48,65 +49,15 @@ FailureOr<SmallVector<NativePeriodicClock>> buildNativePeriodicClockPlan(
         function.getBody().empty())
       return WalkResult::advance();
 
-    SmallVector<sim::SimSuspendDelayOp> delays;
-    SmallVector<sim::SimRefLoadOp> loads;
-    SmallVector<sim::SimRefStoreOp> stores;
-    SmallVector<sim::SimLogicUnaryOp> unaries;
-    SmallVector<arith::XOrIOp> xors;
-    function.walk([&](Operation *operation) {
-      if (auto op = dyn_cast<sim::SimSuspendDelayOp>(operation))
-        delays.push_back(op);
-      else if (auto op = dyn_cast<sim::SimRefLoadOp>(operation))
-        loads.push_back(op);
-      else if (auto op = dyn_cast<sim::SimRefStoreOp>(operation))
-        stores.push_back(op);
-      else if (auto op = dyn_cast<sim::SimLogicUnaryOp>(operation))
-        unaries.push_back(op);
-      else if (auto op = dyn_cast<arith::XOrIOp>(operation))
-        xors.push_back(op);
-    });
-    if (delays.size() != 1 || loads.size() != 1 || stores.size() != 1 ||
-        unaries.size() + xors.size() != 1 ||
-        (!unaries.empty() && !unaries.front().isBitwiseNegation()))
+    auto clock = analysis::matchClockToggle(function);
+    if (!clock)
       return WalkResult::advance();
-
-    sim::SimSuspendDelayOp delay = delays.front();
+    auto delay = clock->delay;
     auto period = delay.getDelay().getDefiningOp<sim::SimTimeConstantOp>();
-    if (!period || period.getValue() == 0 || !delay.getTimingAttr() ||
-        delay.getTimingAttr().getKind() !=
-            schedule::ComputeTimingKind::Calendar ||
-        delay.getContinuationOperands().size() != 0)
-      return WalkResult::advance();
-    sim::SimRefLoadOp load = loads.front();
-    sim::SimRefStoreOp store = stores.front();
-    Operation *toggleOperation = unaries.empty()
-                                     ? xors.front().getOperation()
-                                     : unaries.front().getOperation();
-    if (store.getValue().getDefiningOp() != toggleOperation ||
-        load.getReference() != store.getReference())
-      return WalkResult::advance();
-    if (!unaries.empty() && unaries.front().getInput() != load.getResult())
-      return WalkResult::advance();
-    if (!xors.empty()) {
-      arith::XOrIOp xorOp = xors.front();
-      Value other;
-      if (xorOp.getLhs() == load.getResult())
-        other = xorOp.getRhs();
-      else if (xorOp.getRhs() == load.getResult())
-        other = xorOp.getLhs();
-      else
-        return WalkResult::advance();
-      auto one = other.getDefiningOp<arith::ConstantOp>();
-      auto integer =
-          one ? dyn_cast<IntegerAttr>(one.getValue()) : IntegerAttr{};
-      if (!integer || integer.getValue().getBitWidth() != 1 ||
-          !integer.getValue().isOne())
-        return WalkResult::advance();
-    }
     // Resolve a fixed packed subelement back to its physical root. Multiple
     // periodic generators may occupy distinct bits of the same descriptor;
     // the clock identity therefore includes this exact packed offset.
-    Value physicalReference = load.getReference();
+    Value physicalReference = clock->store.getReference();
     uint64_t localBitOffset = 0;
     while (auto view =
                physicalReference.getDefiningOp<sim::SimRefSubelementOp>()) {
@@ -133,67 +84,6 @@ FailureOr<SmallVector<NativePeriodicClock>> buildNativePeriodicClockPlan(
         (function.getBody().front().getNumArguments() == 0 ||
          storage.getExecutionContext() != function.getBody().front().getArgument(0)))
       return WalkResult::advance();
-    auto refType = dyn_cast<sim::RefType>(load.getReference().getType());
-    Type elementType = refType ? refType.getElementType() : Type{};
-    auto logicType = dyn_cast_if_present<sim::LogicType>(elementType);
-    auto integerType = dyn_cast_if_present<IntegerType>(elementType);
-    if ((!logicType || logicType.getWidth() != 1) &&
-        (!integerType || integerType.getWidth() != 1))
-      return WalkResult::advance();
-
-    // Accept only the canonical delay -> toggle -> delay recurrence.  This is
-    // intentionally stricter than merely finding the four operations: any
-    // side branch, second effect, or phase-dependent delay stays in Tier 3.
-    Block *wait = delay->getBlock();
-    Block *toggle = delay.getContinuation();
-    auto back = dyn_cast<cf::BranchOp>(toggle->getTerminator());
-    if (!back || back.getDest() != wait || wait->getNumSuccessors() != 1 ||
-        wait->getSuccessor(0) != toggle)
-      return WalkResult::advance();
-    SmallVector<Operation *> toggleOperations;
-    for (Operation &operation : toggle->without_terminator())
-      // Fixed-capture specialization projects the physical clock reference
-      // from the context in this block. It is addressing metadata, not an
-      // extra clock action; the executable sequence must still be exactly
-      // load -> not -> store.
-      if (!isa<sim::SimContextStorageOp, sim::SimRefSubelementOp,
-               arith::ConstantOp, sim::SimCoveragePointHitOp>(operation))
-        toggleOperations.push_back(&operation);
-    if (toggleOperations.size() != 3 || toggleOperations[0] != load ||
-        toggleOperations[1] != toggleOperation || toggleOperations[2] != store)
-      return WalkResult::advance();
-    bool unsupported = false;
-    SmallVector<uint64_t> coveragePoints;
-    function.walk([&](Operation *operation) {
-      if (operation == function.getOperation())
-        return;
-      if (auto hit = dyn_cast<sim::SimCoveragePointHitOp>(operation)) {
-        if (hit->getBlock() != wait && hit->getBlock() != toggle) {
-          // Entry instrumentation runs once in the bootstrap coroutine.
-          unsupported |= hit->getBlock() != &function.getBody().front();
-          return;
-        }
-        auto enabled = hit.getEnabled().getDefiningOp<arith::ConstantOp>();
-        auto value =
-            enabled ? dyn_cast<IntegerAttr>(enabled.getValue()) : IntegerAttr{};
-        if (!value) {
-          unsupported = true;
-        } else if (!value.getValue().isZero()) {
-          coveragePoints.push_back(hit.getPoint());
-        }
-        return;
-      }
-      if (isa<sim::SimSuspendDelayOp, sim::SimRefLoadOp, sim::SimRefStoreOp,
-              sim::SimLogicUnaryOp, sim::SimTimeConstantOp,
-              sim::SimContextStorageOp, arith::XOrIOp, arith::ConstantOp,
-              cf::BranchOp>(operation))
-        return;
-      if (!isMemoryEffectFree(operation))
-        unsupported = true;
-    });
-    if (unsupported)
-      return WalkResult::advance();
-
     std::optional<uint64_t> descriptor;
     if (reference) {
       auto attribute = function.getArgAttrOfType<IntegerAttr>(
@@ -231,7 +121,7 @@ FailureOr<SmallVector<NativePeriodicClock>> buildNativePeriodicClockPlan(
              WalkResult::interrupt();
     clocks.push_back(NativePeriodicClock::get(
         module.getContext(), actor->second, site.getId(), bound->handleID,
-        bitOffset, period.getValue(), coveragePoints));
+        bitOffset, period.getValue(), clock->coveragePoints));
     return WalkResult::advance();
   });
   if (result.wasInterrupted())

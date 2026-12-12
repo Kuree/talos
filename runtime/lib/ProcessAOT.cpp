@@ -2260,6 +2260,46 @@ static talos_rt_status preparePeriodicClock(
       return status;
     if (context->schedulerFinishRequested.load(std::memory_order_relaxed))
       return TALOS_RT_TIER_UNAVAILABLE;
+    constexpr uint32_t maxPeriodicBootstrapSteps = 4096;
+    uint32_t periodicBootstrapSteps = 0;
+    auto advanceBootstrap = [&]() -> talos_rt_status {
+      talos_rt_status status;
+      {
+        NativeScheduleStepScope step(context, UINT32_MAX, false);
+        status = runScheduler(context);
+      }
+      if (status != TALOS_RT_OK)
+        return status;
+      // The one-action restriction ends before draining the slot.
+      // A resumed child can release a join or enqueue another ready waiter;
+      // those Active events must complete before the next clock deadline.
+      status = drainNativeAOTCurrentSlotUnlocked(context);
+      if (status != TALOS_RT_OK)
+        return status;
+      return context->schedulerFinishRequested.load(std::memory_order_relaxed)
+                 ? TALOS_RT_TIER_UNAVAILABLE
+                 : TALOS_RT_OK;
+    };
+    // A clock may still be suspended in its one-time prefix. Let the
+    // ordinary scheduler reach the recurring delay, retaining all intervening
+    // events (lrm-2023.txt:14732-14736), before inspecting the clock levels.
+    for (uint32_t i = 0; i < clockCount; ++i) {
+      const auto &clock = clocks[i];
+      if (clock.actor_slot >= context->nativeScheduleActors.size())
+        return TALOS_RT_INVALID_ARGUMENT;
+      for (;;) {
+        auto *actor = context->nativeScheduleActors[clock.actor_slot];
+        if (!actor)
+          return TALOS_RT_TIER_UNAVAILABLE;
+        if (actor->continuation == clock.continuation)
+          break;
+        if (periodicBootstrapSteps++ == maxPeriodicBootstrapSteps)
+          return TALOS_RT_TIER_UNAVAILABLE;
+        status = advanceBootstrap();
+        if (status != TALOS_RT_OK)
+          return status;
+      }
+    }
     // The loop and its bootstrap both implement inversion by toggling a
     // known bit. Check every source before projecting aliases or taking any
     // edges. X and Z need the original process (lrm-2023.txt:18186-18196).
@@ -2520,8 +2560,6 @@ static talos_rt_status preparePeriodicClock(
       }
       return false;
     };
-    constexpr uint32_t maxPeriodicBootstrapSteps = 4096;
-    uint32_t periodicBootstrapSteps = 0;
     // A shared coordinator preserves runtime publications and drains their
     // subscribers in every slot; persistent consumers no longer need to
     // disappear during bootstrap (LRM 4.5, 9.4.2).
@@ -2531,26 +2569,10 @@ static talos_rt_status preparePeriodicClock(
           std::fprintf(stderr, "talos-periodic-reject=tier3-bootstrap\n");
         return TALOS_RT_TIER_UNAVAILABLE;
       }
-      {
-        NativeScheduleStepScope step(context, UINT32_MAX, false);
-        status = runScheduler(context);
-      }
+      status = advanceBootstrap();
       if (status != TALOS_RT_OK)
         return status;
-      // LRM 4.5: the one-action restriction ends before draining the slot.
-      // A resumed child can release a join or enqueue another ready waiter;
-      // those Active events must complete before the next clock deadline.
-      status = drainNativeAOTCurrentSlotUnlocked(context);
-      if (status != TALOS_RT_OK)
-        return status;
-      if (context->schedulerFinishRequested.load(std::memory_order_relaxed))
-        break;
     }
-    // A runtime-owned bootstrap actor may request $finish before the periodic
-    // handoff. The generated loop has no work left to claim; return control to
-    // the scheduler so it can complete final callbacks and terminate.
-    if (context->schedulerFinishRequested.load(std::memory_order_relaxed))
-      return TALOS_RT_TIER_UNAVAILABLE;
 
     auto periodicFanoutMatches =
         [&](const talos_rt_static_fanout_entry &entry,

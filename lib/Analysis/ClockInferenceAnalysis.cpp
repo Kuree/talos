@@ -5,6 +5,7 @@
 #include "talos/Analysis/ClassDispatchAnalysis.h"
 #include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/OrderedDenseAnalysis.h"
+#include "talos/Analysis/PeriodicClock.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
@@ -245,6 +246,7 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
   DenseMap<uint32_t, SmallVector<std::pair<uint64_t, uint64_t>>> exportWriters;
   bool unknownExportWriter = false;
   DenseMap<ClockBit, ClockFact> initialConstants;
+  DenseSet<ClockBit> startingClocks;
   for (const auto &bound : layout.bounds)
     if (bound.width)
       boundsByOffset.push_back(&bound);
@@ -543,6 +545,16 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
       });
       if (initializer || function.getEntryKind() == sim::EntryKind::Function)
         continue;
+      // A copy evaluates once on its own at time zero (lrm-2023.txt:
+      // 3895-3901). If the oscillator also writes in its first activation,
+      // the copy can change twice. Keep its original startup owner and
+      // withhold the tick bound, even for an otherwise exclusive source.
+      if (destinations.size() > 1)
+        if (auto clock = matchClockToggle(function);
+            clock && clock->startupStore)
+          if (auto initial = bit(clock->startupStore.getReference());
+              initial && initial == bit(clock->store.getReference()))
+            startingClocks.insert(*initial);
       auto source = input ? bit(input) : std::nullopt;
       auto target = output ? bit(output) : std::nullopt;
       if (pure && waits == 1 && source && target &&
@@ -646,7 +658,8 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
     dependents[transfer.source].push_back(index);
     facts.try_emplace(transfer.source);
     facts.try_emplace(transfer.target);
-    if (!exclusive(transfer.target, transfer.owner))
+    if ((!transfer.cadence && startingClocks.contains(transfer.source)) ||
+        !exclusive(transfer.target, transfer.owner))
       join(transfer.target, {ClockFact::Kind::Unknown});
     else if (!transfer.cadence && transfer.exact &&
              !mayWriteThroughDPI(transfer.source))

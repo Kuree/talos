@@ -531,7 +531,7 @@ void ClockedKernelFusion::planKernel(
           continue;
         if (write.kind == schedule::ComputeEffectKind::NBA)
           continue;
-        if (!isPeriodic(write.function)) {
+        if (!hasOnlyPositiveDelays(write.function)) {
           auto copy = phases->getClockCopies().find(root);
           if (copy == phases->getClockCopies().end() ||
               copy->second.process != write.function ||
@@ -1316,7 +1316,7 @@ void ClockedKernelFusion::recordResetLayout() {
                        symbols->lookup<sim::SimFuncOp>(writer.function);
                    return function &&
                           function.getEntryKind() == sim::EntryKind::Always &&
-                          isPeriodic(writer.function) &&
+                          hasOnlyPositiveDelays(writer.function) &&
                           function
                               .walk([](sim::SimSuspendDelayOp) {
                                 return WalkResult::interrupt();

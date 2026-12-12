@@ -723,7 +723,7 @@ void ClockedKernelFusion::buildModel(ObserverModel &model, bool assumeArmed) {
   }
 }
 
-bool ClockedKernelFusion::isPeriodic(StringAttr name) {
+bool ClockedKernelFusion::hasOnlyPositiveDelays(StringAttr name) {
   auto function = symbols->lookup<sim::SimFuncOp>(name);
   if (!function || function.isExternal() || !rootSpawn(function) ||
       symbolUseCounts.lookup(name) != 1)
@@ -792,7 +792,7 @@ ClockedKernelFusion::classSlotChanges(uint64_t classRoot) {
           continue;
         if (write.kind == schedule::ComputeEffectKind::NBA)
           return "nba writer";
-        if (!isPeriodic(write.function)) {
+        if (!hasOnlyPositiveDelays(write.function)) {
           // A clock copied from a statically initialized source has an
           // extra startup evaluation, so it is not a value-sequence alias.
           // It still changes at most once per later slot when its source

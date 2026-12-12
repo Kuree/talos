@@ -4,6 +4,7 @@
 
 #include "talos/Analysis/NativeAOTAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
+#include "talos/Analysis/PeriodicClock.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
@@ -18,6 +19,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Matchers.h"
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
@@ -197,6 +199,149 @@ bool isCovergroupClockingSamplerActorImpl(sim::SimFuncOp function) {
 }
 
 } // namespace
+
+std::optional<PeriodicClock> matchPeriodicClock(sim::SimFuncOp function) {
+  // Program delays resume in Reactive (lrm-2023.txt:51159-51161).
+  // The generated Active calendar needs a root design process.
+  if (function.isExternal() || function.getBody().empty() ||
+      (function.getEntryKind() != sim::EntryKind::Initial &&
+       function.getEntryKind() != sim::EntryKind::Always) ||
+      function.getDomain() != sim::ExecutionDomain::Design ||
+      function.getHomeRegion() != sim::EventRegion::Active)
+    return std::nullopt;
+
+  // Follow the unique control path from entry. The first repeated block
+  // starts the cycle. Everything before it executes in the source frame.
+  SmallVector<Block *, 4> blocks;
+  llvm::SmallDenseMap<Block *, unsigned, 4> order;
+  Block *block = &function.getBody().front();
+  while (order.try_emplace(block, blocks.size()).second) {
+    blocks.push_back(block);
+    Operation *term = block->getTerminator();
+    if (auto br = dyn_cast<cf::BranchOp>(term)) {
+      if (!br.getDestOperands().empty())
+        return std::nullopt;
+      block = br.getDest();
+      continue;
+    }
+    auto delay = dyn_cast<sim::SimSuspendDelayOp>(term);
+    if (!delay || !delay.getContinuationOperands().empty() ||
+        (delay.getResumeRegionAttr() &&
+         delay.getResumeRegionAttr().getValue() != sim::EventRegion::Active))
+      return std::nullopt;
+    auto period = delay.getDelay().getDefiningOp<sim::SimTimeConstantOp>();
+    if (!period || !period.getValue() ||
+        (delay.getTimingAttr() && delay.getTimingAttr().getKind() !=
+                                      schedule::ComputeTimingKind::Calendar))
+      return std::nullopt;
+    block = delay.getContinuation();
+  }
+
+  PeriodicClock clock;
+  bool instrumented = false;
+  SmallVector<Operation *, 4> cycle;
+  unsigned first = order.lookup(block);
+  bool initialSlot = true;
+  unsigned startupStores = 0;
+  for (auto [index, current] : llvm::enumerate(blocks)) {
+    for (Operation &op : *current) {
+      if (isa<cf::BranchOp, sim::SimContextStorageOp, sim::SimRefSubelementOp,
+              sim::SimTimeConstantOp, sim::SimLogicConstantOp,
+              arith::ConstantOp>(op))
+        continue;
+      if (auto hit = dyn_cast<sim::SimCoveragePointHitOp>(op)) {
+        instrumented = true;
+        if (index < first)
+          continue;
+        auto enabled = hit.getEnabled().getDefiningOp<arith::ConstantOp>();
+        auto value =
+            enabled ? dyn_cast<IntegerAttr>(enabled.getValue()) : IntegerAttr{};
+        if (!value)
+          return std::nullopt;
+        if (!value.getValue().isZero())
+          clock.coveragePoints.push_back(hit.getPoint());
+        continue;
+      }
+      // At most one initial store preserves the one-change-per-slot proof.
+      if (index < first) {
+        if (isa<sim::SimSuspendDelayOp>(op)) {
+          initialSlot = false;
+          startupStores = 0;
+          continue;
+        }
+        if (auto store = dyn_cast<sim::SimRefStoreOp>(op);
+            store && ++startupStores == 1) {
+          if (initialSlot)
+            clock.startupStore = store;
+          continue;
+        }
+        return std::nullopt;
+      }
+      cycle.push_back(&op);
+    }
+  }
+  if (cycle.size() != 4)
+    return std::nullopt;
+  // The first level may be written on entry or after the first wait.
+  // A same-slot pair cannot be combined into one change.
+  if (!instrumented && (isa<sim::SimRefStoreOp>(cycle[0]) ||
+                        isa<sim::SimRefStoreOp>(cycle[1]))) {
+    bool startsWithStore = isa<sim::SimRefStoreOp>(cycle.front());
+    if (startsWithStore && startupStores)
+      return std::nullopt;
+    if (!startsWithStore)
+      std::rotate(cycle.begin(), cycle.begin() + 1, cycle.end());
+    clock.store = cast<sim::SimRefStoreOp>(cycle[0]);
+    clock.delay = dyn_cast<sim::SimSuspendDelayOp>(cycle[1]);
+    auto other = dyn_cast<sim::SimRefStoreOp>(cycle[2]);
+    auto next = dyn_cast<sim::SimSuspendDelayOp>(cycle[3]);
+    auto level = [](Value value) -> std::optional<bool> {
+      if (auto c = value.getDefiningOp<sim::SimLogicConstantOp>();
+          c && c.getValue().getBitWidth() == 1 && c.getUnknown().isZero())
+        return c.getValue().isOne();
+      if (value.getType().isInteger(1))
+        if (auto c = value.getDefiningOp<arith::ConstantOp>())
+          return cast<IntegerAttr>(c.getValue()).getValue().isOne();
+      return std::nullopt;
+    };
+    if (!clock.delay || !other || !next ||
+        clock.store.getReference() != other.getReference() ||
+        clock.delay.getDelay()
+                .getDefiningOp<sim::SimTimeConstantOp>()
+                .getValue() !=
+            next.getDelay().getDefiningOp<sim::SimTimeConstantOp>().getValue())
+      return std::nullopt;
+    auto a = level(clock.store.getValue()), b = level(other.getValue());
+    if (!a || !b || *a == *b)
+      return std::nullopt;
+    if (startsWithStore && initialSlot)
+      clock.startupStore = clock.store;
+    clock.alternating = true;
+    return clock;
+  }
+
+  clock.delay = dyn_cast<sim::SimSuspendDelayOp>(cycle[0]);
+  auto load = dyn_cast<sim::SimRefLoadOp>(cycle[1]);
+  clock.store = dyn_cast<sim::SimRefStoreOp>(cycle[3]);
+  if (!clock.delay || !load || !clock.store ||
+      load.getReference() != clock.store.getReference() ||
+      clock.store.getValue().getDefiningOp() != cycle[2] ||
+      sim::getPackedWidth(load.getResult().getType()) != 1)
+    return std::nullopt;
+  if (auto invert = dyn_cast<sim::SimLogicUnaryOp>(cycle[2])) {
+    if (!invert.isBitwiseNegation() || invert.getInput() != load.getResult())
+      return std::nullopt;
+  } else if (auto invert = dyn_cast<arith::XOrIOp>(cycle[2])) {
+    Value other = invert.getLhs() == load.getResult()   ? invert.getRhs()
+                  : invert.getRhs() == load.getResult() ? invert.getLhs()
+                                                        : Value{};
+    if (!other || !matchPattern(other, m_One()))
+      return std::nullopt;
+  } else {
+    return std::nullopt;
+  }
+  return clock;
+}
 
 bool isCovergroupClockingSamplerActor(sim::SimFuncOp function) {
   return isCovergroupClockingSamplerActorImpl(function);
@@ -552,78 +697,10 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
       design = candidate;
   });
 
-  // Backend selection needs to distinguish arbitrary calendar delays from a
-  // free-running clock before physical state layout exists.  This is a
-  // conservative structural prefilter; native lowering repeats the proof,
-  // resolves the exact packed bit, checks all effects, and rejects duplicate
-  // drivers before generated run-until is materialized.
-  auto findPeriodicClock = [&](sim::SimFuncOp function) {
-    if (result.periodicClockCandidate || function.isExternal() ||
-        function.getBody().empty())
-      return;
-    SmallVector<sim::SimSuspendDelayOp> delays;
-    SmallVector<sim::SimRefLoadOp> loads;
-    SmallVector<sim::SimRefStoreOp> stores;
-    SmallVector<sim::SimLogicUnaryOp> unaries;
-    SmallVector<arith::XOrIOp> xors;
-    // Only a body with exactly one of each qualifies; stop at a second.
-    WalkResult scan = function.walk([&](Operation *operation) {
-      if (auto op = dyn_cast<sim::SimSuspendDelayOp>(operation))
-        delays.push_back(op);
-      else if (auto op = dyn_cast<sim::SimRefLoadOp>(operation))
-        loads.push_back(op);
-      else if (auto op = dyn_cast<sim::SimRefStoreOp>(operation))
-        stores.push_back(op);
-      else if (auto op = dyn_cast<sim::SimLogicUnaryOp>(operation))
-        unaries.push_back(op);
-      else if (auto op = dyn_cast<arith::XOrIOp>(operation))
-        xors.push_back(op);
-      return delays.size() > 1 || loads.size() > 1 || stores.size() > 1 ||
-                     unaries.size() + xors.size() > 1
-                 ? WalkResult::interrupt()
-                 : WalkResult::advance();
-    });
-    if (scan.wasInterrupted() || delays.size() != 1 || loads.size() != 1 ||
-        stores.size() != 1 || unaries.size() + xors.size() != 1)
-      return;
-    sim::SimSuspendDelayOp delay = delays.front();
-    auto period = delay.getDelay().getDefiningOp<sim::SimTimeConstantOp>();
-    if (!period || period.getValue() == 0 || !delay.getTimingAttr() ||
-        delay.getTimingAttr().getKind() !=
-            schedule::ComputeTimingKind::Calendar ||
-        !delay.getContinuationOperands().empty())
-      return;
-    sim::SimRefLoadOp load = loads.front();
-    sim::SimRefStoreOp store = stores.front();
-    Operation *toggle = unaries.empty() ? xors.front().getOperation()
-                                        : unaries.front().getOperation();
-    if (store.getValue().getDefiningOp() != toggle ||
-        load.getReference() != store.getReference())
-      return;
-    if (!unaries.empty() && (!unaries.front().isBitwiseNegation() ||
-                             unaries.front().getInput() != load.getResult()))
-      return;
-    if (!xors.empty()) {
-      arith::XOrIOp xorOp = xors.front();
-      Value other = xorOp.getLhs() == load.getResult()   ? xorOp.getRhs()
-                    : xorOp.getRhs() == load.getResult() ? xorOp.getLhs()
-                                                         : Value{};
-      auto one = other ? other.getDefiningOp<arith::ConstantOp>() : nullptr;
-      auto integer =
-          one ? dyn_cast<IntegerAttr>(one.getValue()) : IntegerAttr{};
-      if (!integer || integer.getValue().getBitWidth() != 1 ||
-          !integer.getValue().isOne())
-        return;
-    }
-    Block *wait = delay->getBlock();
-    Block *body = delay.getContinuation();
-    auto back = dyn_cast<cf::BranchOp>(body->getTerminator());
-    result.periodicClockCandidate = back && back.getDest() == wait &&
-                                    wait->getNumSuccessors() == 1 &&
-                                    wait->getSuccessor(0) == body;
-  };
-  for (sim::SimFuncOp function : functions)
-    findPeriodicClock(function);
+  // Native planning resolves the same recurrence to a physical bit.
+  result.periodicClockCandidate = llvm::any_of(functions, [](auto function) {
+    return matchClockToggle(function).has_value();
+  });
 
   if (!design || !design.getComputeGraphAttr()) {
     rejectPlan("missing compute-graph metadata");
