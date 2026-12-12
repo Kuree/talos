@@ -97,6 +97,17 @@ planTwoStateRegisters(sim::SimDesignOp design) {
         // all zero. This is an ABI boundary, not an arithmetic scratch value.
         if (auto write = dyn_cast<sim::SimContainerWriteOp>(operation))
           force(write.getValue());
+        // push_back lowers to a size query and the same container write.
+        if (auto push = dyn_cast<sim::SimQueuePushBackOp>(operation))
+          force(push.getValue());
+        if (auto insert = dyn_cast<sim::SimQueueInsertOp>(operation))
+          force(insert.getValue());
+        if (auto write = dyn_cast<sim::SimAssocWriteOp>(operation))
+          force(write.getValue());
+        if (auto fallback = dyn_cast<sim::SimAssocSetDefaultOp>(operation))
+          force(fallback.getValue());
+        if (auto put = dyn_cast<sim::SimMailboxTryPutOp>(operation))
+          force(put.getValue());
         // A class field has both planes too. A known value has to overwrite the
         // unknown plane there, or a prior X or Z in the field survives the
         // store.
