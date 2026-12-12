@@ -7506,6 +7506,27 @@ TEST(DesignBytecode, SharedPlaneAOTNodeInvalidatesOnlyWrittenRanges) {
   }
 }
 
+TEST(DesignBytecode, DynamicOverrideRequiresInitializedOwner) {
+  auto bytes = makeSchedulerBytecode();
+  constexpr size_t code =
+      TALOS_RT_DESIGN_BYTECODE_HEADER_SIZE + 96 + layoutTableSize(4);
+  // The first two instructions define the value and target. Register 2
+  // holds the 64-bit owner. Check both claim and reevaluation.
+  for (bool claim : {false, true}) {
+    auto flags =
+        TALOS_RT_DB_OVERRIDE_DYNAMIC | (claim ? TALOS_RT_DB_OVERRIDE_CLAIM : 0);
+    for (bool initialized : {true, false}) {
+      instruction(bytes, code, initialized ? 2 : 3, TALOS_RT_DB_CONSTANT, 0, 2,
+                  0, 0, 0, 0, 16);
+      instruction(bytes, code, initialized ? 3 : 2, TALOS_RT_DB_OVERRIDE_STATE,
+                  flags, 0, 1, 0, 2);
+      put64(bytes, 32, imageChecksum(bytes));
+      EXPECT_EQ(validateStandalone(bytes),
+                initialized ? TALOS_RT_OK : TALOS_RT_INVALID_BYTECODE);
+    }
+  }
+}
+
 // IEEE 1800-2023 10.6.2: releasing a forced variable reveals its procedural
 // assign value. The bytecode release reports that write like any store, so a
 // bound native plane and the generated unknown summary see it (two-tier B1).

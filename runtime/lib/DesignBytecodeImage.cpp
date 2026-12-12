@@ -2307,7 +2307,6 @@ bool validateInitialization(const Image &image, const Function &function,
     case TALOS_RT_DB_COMPARE:
     case TALOS_RT_DB_CONCAT:
     case TALOS_RT_DB_STORE_STATE:
-    case TALOS_RT_DB_OVERRIDE_STATE:
     case TALOS_RT_DB_FADD:
     case TALOS_RT_DB_FSUB:
     case TALOS_RT_DB_FMUL:
@@ -2315,6 +2314,11 @@ bool validateInitialization(const Image &image, const Function &function,
     case TALOS_RT_DB_FCOMPARE:
     case TALOS_RT_DB_FPOW:
       valid = sources({instruction.source0, instruction.source1});
+      break;
+    case TALOS_RT_DB_OVERRIDE_STATE:
+      valid = sources({instruction.source0, instruction.source1}) &&
+              ((instruction.flags & TALOS_RT_DB_OVERRIDE_DYNAMIC) == 0 ||
+               sources({instruction.source2}));
       break;
     case TALOS_RT_DB_INSERT:
       valid = sources({instruction.source0, instruction.source1}) &&
