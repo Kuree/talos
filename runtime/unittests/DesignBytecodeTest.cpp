@@ -8356,6 +8356,118 @@ TEST(DesignBytecode, MirrorDriverQueriesReadTheNet) {
   EXPECT_EQ(mirrored.readUnknown, exact.readUnknown);
 }
 
+TEST(DesignBytecode, ResolutionVisitsOnlyOverlappingRangesInOrder) {
+  using namespace talos::designbytecode;
+  std::vector<NetAliasRange> ranges;
+  for (uint64_t start : {0, 8, 12, 24}) {
+    NetAliasRange range;
+    range.valueOffset = start;
+    range.width = 4;
+    ranges.push_back(range);
+  }
+  using Slice = std::pair<uint64_t, uint64_t>;
+  auto visited = [&](uint64_t begin, uint64_t end) {
+    std::vector<Slice> visits;
+    visitOverlappingNetRanges(ranges, begin, end,
+                              [&](const NetAliasRange &, uint64_t first,
+                                  uint64_t limit) {
+                                visits.emplace_back(first, limit);
+                              });
+    return visits;
+  };
+  EXPECT_TRUE(visited(4, 8).empty());
+  EXPECT_TRUE(visited(9, 9).empty());
+  EXPECT_TRUE(visited(28, 30).empty());
+  EXPECT_EQ(visited(11, 12), (std::vector<Slice>{{11, 12}}));
+  EXPECT_EQ(visited(12, 13), (std::vector<Slice>{{12, 13}}));
+  EXPECT_EQ(visited(3, 25),
+            (std::vector<Slice>{{3, 4}, {8, 12}, {12, 16}, {24, 25}}));
+  ranges.clear();
+  EXPECT_TRUE(visited(1, 2).empty());
+}
+
+TEST(DesignBytecode, EqualNetWritesRepairMirrorsWithoutRouting) {
+  using namespace talos::designbytecode;
+  Fixture fixture;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      owner(context, talos_rt_v1_context_destroy);
+  NetAliasCache cache;
+  std::array<uint8_t, 9> value{}, unknown{};
+  value[0] = unknown[0] = 1;
+  context->nativeStateBitCount = 65;
+  context->nativeStateValue = value.data();
+  context->nativeStateUnknown = unknown.data();
+  std::vector<NetPublication> writes{{0, false, false, false, false}};
+  bool changed = false;
+  ASSERT_TRUE(publishNetBits(context, cache, writes, changed));
+  EXPECT_FALSE(changed);
+  EXPECT_EQ(value[0], 0u);
+  EXPECT_EQ(unknown[0], 0u);
+  // The first canonical lookup would have built the range index.
+  EXPECT_FALSE(context->nativeStaticStateRangesValid);
+
+  context->signalValueSnapshots[0] = {1, false, false};
+  ASSERT_TRUE(publishNetBits(context, cache, writes, changed));
+  EXPECT_FALSE(changed);
+  EXPECT_TRUE(context->signalValueSnapshots.empty());
+  EXPECT_TRUE(context->nativeStaticStateRangesValid);
+
+  writes[0].value = true;
+  ASSERT_TRUE(publishNetBits(context, cache, writes, changed));
+  EXPECT_TRUE(changed);
+  EXPECT_EQ(value[0], 1u);
+  writes[0].oldValue = true;
+  ASSERT_TRUE(publishNetBits(context, cache, writes, changed));
+  EXPECT_TRUE(changed);
+  context->nativeStateBitCount = 0;
+  context->nativeStateValue = context->nativeStateUnknown = nullptr;
+
+  writes.clear();
+  changed = false;
+  EXPECT_TRUE(publishNetBits(context, cache, writes, changed));
+  // A zero plane can represent a large range without allocating it. The
+  // last bit has no encodable offset relative to its static registration.
+  constexpr uint64_t last = uint64_t{INT32_MAX} + 1;
+  context->stateValue.assignZero(last / 64 + 1);
+  context->stateUnknown.assignZero(last / 64 + 1);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, last + 1),
+            TALOS_RT_OK);
+  writes.push_back({last, false, false, false, false});
+  EXPECT_FALSE(publishNetBits(context, cache, writes, changed));
+}
+
+TEST(DesignBytecode, UnchangedNetBitWithAnEarlierChangeNeedsNoRoute) {
+  using namespace talos::designbytecode;
+  Fixture fixture;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+            TALOS_RT_OK);
+  std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+      owner(context, talos_rt_v1_context_destroy);
+  NetAliasCache cache;
+  std::vector<NetPublication> writes{{0, false, false, false, false}};
+  bool changed = true;
+  ASSERT_TRUE(publishNetBits(context, cache, writes, changed));
+  EXPECT_TRUE(changed);
+  EXPECT_FALSE(context->nativeStaticStateRangesValid);
+
+  context->saif = std::make_shared<SAIFState>();
+  ASSERT_TRUE(publishNetBits(context, cache, writes, changed));
+  EXPECT_TRUE(context->nativeStaticStateRangesValid);
+  context->saif.reset();
+
+  // A mix of changed and unchanged bits still commits all four-state data.
+  writes.push_back({1, false, false, true, true});
+  changed = false;
+  ASSERT_TRUE(publishNetBits(context, cache, writes, changed));
+  EXPECT_TRUE(changed);
+  EXPECT_EQ(context->stateValue[0] & 3, 2u);
+  EXPECT_EQ(context->stateUnknown[0] & 3, 2u);
+}
+
 TEST(DesignBytecode, DirectWirePlanPublishesOnlyTheDrivenSlice) {
   using namespace talos::designbytecode;
   Fixture fixture;

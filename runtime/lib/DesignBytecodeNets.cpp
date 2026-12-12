@@ -531,17 +531,36 @@ bool isComplementaryDriverPair(const Image &image, talos_rt_context *context,
 static inline bool storeNetBits(talos_rt_context *context,
                                 const std::vector<NetPublication> &publications,
                                 bool &changed) {
-  for (const NetPublication &publication : publications) {
-    changed |= publication.oldValue != publication.value ||
-               publication.oldUnknown != publication.unknown;
-    setBit(context->stateValue, publication.destination, publication.value);
-    setBit(context->stateUnknown, publication.destination, publication.unknown);
-    talos_rt_sync_native_state_range_unlocked(context, publication.destination,
-                                              1);
-    // Keep the generated plane coherent with the canonical image.
-    if (!storeNativeScheduleStateUnlocked(context, publication.destination, 1,
-                                          publication.value ? 1 : 0,
-                                          publication.unknown ? 1 : 0))
+  // The caller commits the whole component before any notifications.
+  // A bound plan or unknown summary still needs per-bit promotion reports.
+  // With a short or malformed mirror keep the exact failing write and prefix.
+  uint64_t packEnd = 0;
+  if (!context->nativeSchedulePlan && !context->nativeUnknownSummary) {
+    if (context->nativeStateValue &&
+        (context->nativeStateUnknown || context->twoState()))
+      packEnd = context->nativeStateBitCount;
+    else if (!context->nativeStateValue && !context->nativeStateUnknown &&
+             !context->nativeStateBitCount)
+      packEnd = UINT64_MAX;
+  }
+  for (size_t i = 0; i < publications.size();) {
+    uint64_t start = publications[i].destination;
+    uint64_t value = 0, unknown = 0;
+    unsigned width = 0;
+    do {
+      const auto &bit = publications[i++];
+      changed |= bit.oldValue != bit.value || bit.oldUnknown != bit.unknown;
+      value |= uint64_t{bit.value} << width;
+      unknown |= uint64_t{bit.unknown} << width;
+      ++width;
+    } while (width < 64 && i < publications.size() &&
+             publications[i].destination < packEnd &&
+             publications[i].destination == start + width);
+    storePackedBits(context->stateValue, start, width, value);
+    storePackedBits(context->stateUnknown, start, width, unknown);
+    talos_rt_sync_native_state_range_unlocked(context, start, width);
+    if (!storeNativeScheduleStateUnlocked(context, start, width, value,
+                                          unknown))
       return false;
   }
   return true;
@@ -590,6 +609,13 @@ bool publishNetBits(talos_rt_context *context, const NetAliasCache &cache,
             });
   if (!storeNetBits(context, publications, changed))
     return false;
+  // Equal stores still repair native mirrors above. There is no group to
+  // notify, but an existing snapshot must still be invalidated. A destination
+  // fitting a signed static offset also fits every covering registration,
+  // so omitting the handle lookups cannot mask an unrepresentable offset.
+  if (!changed && context->signalValueSnapshots.empty() &&
+      !publications.empty() && publications.back().destination <= INT32_MAX)
+    return context->schedulerStatus == TALOS_RT_OK;
   // Commit every logical alias first. Route occurrences by observer range so
   // each range is published and evaluated exactly once against the completed
   // component state.
@@ -604,6 +630,13 @@ bool publishNetBits(talos_rt_context *context, const NetAliasCache &cache,
   routed.reserve(publications.size());
   for (size_t index = 0; index != publications.size(); ++index) {
     const NetPublication &publication = publications[index];
+    bool different = publication.oldValue != publication.value ||
+                     publication.oldUnknown != publication.unknown;
+    // An equal bit cannot contribute an edge. It can still owe a snapshot
+    // invalidation or an activity scope in a group that has other changes.
+    if (!different && !context->saif && context->signalValueSnapshots.empty() &&
+        publication.destination <= INT32_MAX)
+      continue;
     uint64_t signalHandle = talos_rt_canonical_state_handle_unlocked(
         context, publication.destination, 1);
     if (signalHandle == UINT64_MAX)
@@ -627,8 +660,7 @@ bool publishNetBits(talos_rt_context *context, const NetAliasCache &cache,
     }
     talos_rt_invalidate_signal_snapshots_unlocked(context, signalHandle, 1);
     routed.push_back({publicationHandle, publicationWidth, signalHandle, index,
-                      publication.oldValue != publication.value ||
-                          publication.oldUnknown != publication.unknown});
+                      different});
   }
   std::stable_sort(
       routed.begin(), routed.end(),
@@ -1599,27 +1631,21 @@ bool resolveDrivenNets(const Image &image, talos_rt_context *context,
     return false;
   NetAliasCache *cache = getNetAliasCache(image, context);
   std::vector<uint64_t> affectedRoots;
-  // A net force release names resolved-net state rather than a driver slot.
-  // Seed the same component roots from an overlapping net range so release
-  // can republish from all current drivers even when no driver just changed.
-  for (const NetAliasRange &net : cache->nets) {
-    uint64_t netEnd = net.valueOffset + net.width;
-    uint64_t overlapBegin = std::max<uint64_t>(
-        static_cast<uint64_t>(changedBegin), net.valueOffset);
-    uint64_t overlapEnd =
-        std::min<uint64_t>(static_cast<uint64_t>(changedEnd), netEnd);
-    for (uint64_t netBit = overlapBegin; netBit < overlapEnd; ++netBit) {
-      uint64_t root = cache->rootByBit.at(netBit);
-      if (std::find(affectedRoots.begin(), affectedRoots.end(), root) ==
-          affectedRoots.end())
-        affectedRoots.push_back(root);
-    }
-  }
   auto affect = [&](uint64_t root) {
     if (std::find(affectedRoots.begin(), affectedRoots.end(), root) ==
         affectedRoots.end())
       affectedRoots.push_back(root);
   };
+  // A net force release names resolved-net state rather than a driver slot.
+  // Seed the same component roots from an overlapping net range so release
+  // can republish from all current drivers even when no driver just changed.
+  visitOverlappingNetRanges(
+      cache->nets, changedBegin, changedEnd,
+      [&](const NetAliasRange &, uint64_t overlapBegin, uint64_t overlapEnd) {
+        for (uint64_t netBit = overlapBegin; netBit < overlapEnd; ++netBit) {
+          affect(cache->rootByBit.at(netBit));
+        }
+      });
   // IEEE 1800-2023 38.34: a put on a net holds while every driver of the net
   // keeps the value it had at the put; once one changes, the whole net (each
   // root the put wrote) is resolved again. A driver re-evaluated to the same
@@ -1643,36 +1669,25 @@ bool resolveDrivenNets(const Image &image, talos_rt_context *context,
     return hold != context->netDepositHolds.end() &&
            heldGroups.at(hold->second);
   };
-  for (const NetAliasRange &driver : cache->drivers) {
-    uint64_t driverEnd = driver.valueOffset + driver.width;
-    uint64_t overlapBegin = std::max<uint64_t>(
-        static_cast<uint64_t>(changedBegin), driver.valueOffset);
-    uint64_t overlapEnd =
-        std::min<uint64_t>(static_cast<uint64_t>(changedEnd), driverEnd);
-    for (uint64_t driverBit = overlapBegin; driverBit < overlapEnd;
-         ++driverBit) {
-      uint64_t root = cache->rootByBit.at(driver.targetOffset + driverBit -
-                                          driver.valueOffset);
-      if (!context->netDepositHolds.empty() && keepsDeposit(root)) {
-        keptDeposit = true;
-        continue;
-      }
-      affect(root);
-    }
-  }
+  visitOverlappingNetRanges(
+      cache->drivers, changedBegin, changedEnd,
+      [&](const NetAliasRange &driver, uint64_t overlapBegin,
+          uint64_t overlapEnd) {
+        for (uint64_t driverBit = overlapBegin; driverBit < overlapEnd;
+             ++driverBit) {
+          uint64_t root = cache->rootByBit.at(driver.targetOffset + driverBit -
+                                              driver.valueOffset);
+          if (!context->netDepositHolds.empty() && keepsDeposit(root)) {
+            keptDeposit = true;
+            continue;
+          }
+          affect(root);
+        }
+      });
   if (affectedRoots.empty() && keptDeposit)
     return true;
   return resolveNetRoots(*cache, context, std::move(affectedRoots), changed,
                          useNativeState);
-}
-
-// Net and driver ranges are sorted and disjoint within each table.
-template <typename Ranges>
-static auto firstOverlappingRange(Ranges &ranges, uint64_t begin) {
-  return std::upper_bound(ranges.begin(), ranges.end(), begin,
-                          [](uint64_t bit, const NetAliasRange &range) {
-                            return bit < range.valueOffset + range.width;
-                          });
 }
 
 // IEEE 1800-2023 Table 6-2 (L5352-5367). A lone strong wire contribution

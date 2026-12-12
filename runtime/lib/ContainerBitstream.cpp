@@ -1,6 +1,7 @@
 //===- ContainerBitstream.cpp - Feature-local bit-stream export -----------===//
 
 #include "ContainerStorageInternal.h"
+#include "ProcessPacking.h"
 #include "RuntimeInternal.h"
 
 #include <array>
@@ -43,19 +44,21 @@ copyBits(uint8_t *destination, uint64_t destinationOffset,
       std::memcpy(outputUnknown + destinationOffset / 8, sourceUnknown, bytes);
     return;
   }
-  for (uint64_t bit = 0; bit != width; ++bit) {
-    uint64_t sourceBit = sourceOffset + bit;
-    uint8_t sourceMask = static_cast<uint8_t>(1u << (sourceBit & 7));
-    uint64_t destinationBit = destinationOffset + bit;
-    uint8_t destinationMask = static_cast<uint8_t>(1u << (destinationBit & 7));
-    uint8_t &output = destination[destinationBit / 8];
-    bool unknown = sourceUnknown && (sourceUnknown[sourceBit / 8] & sourceMask);
-    if ((source[sourceBit / 8] & sourceMask) && (!unknown || outputFourState))
-      output |= destinationMask;
-    else
-      output &= static_cast<uint8_t>(~destinationMask);
+  // Unaligned fields can straddle both bytes and limbs. Transfer only the
+  // selected bits, leaving adjacent fields and existing unknowns intact.
+  while (width) {
+    uint64_t count = std::min<uint64_t>(width, 64);
+    uint64_t value = loadPackedBytes(source, sourceOffset, count);
+    uint64_t unknown = loadPackedBytes(sourceUnknown, sourceOffset, count);
+    storePackedBytes(destination, destinationOffset, count,
+                     outputFourState ? value : value & ~unknown);
     if (outputFourState && unknown)
-      outputUnknown[destinationBit / 8] |= destinationMask;
+      storePackedBytes(outputUnknown, destinationOffset, count,
+                       loadPackedBytes(outputUnknown, destinationOffset, count) |
+                           unknown);
+    sourceOffset += count;
+    destinationOffset += count;
+    width -= count;
   }
 }
 

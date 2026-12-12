@@ -5,6 +5,7 @@
 #include "DesignBytecodeExecution.h"
 #include "DesignBytecodeNets.h"
 #include "OwnerRevocation.h"
+#include "ProcessPacking.h"
 #include "ProcessShared.h"
 #include "ProcessValidation.h"
 #include "RuntimeInternal.h"
@@ -4163,13 +4164,14 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         update.value.assign(static_cast<size_t>(bytes), 0);
         if (value.fourState)
           update.unknown.assign(static_cast<size_t>(bytes), 0);
-        for (uint64_t bitIndex = 0; bitIndex != update.bitWidth; ++bitIndex) {
-          uint64_t source = static_cast<uint64_t>(first) + bitIndex;
-          uint8_t mask = static_cast<uint8_t>(1u << (bitIndex % 8));
-          if (bit(value.value, source))
-            update.value[bitIndex / 8] |= mask;
-          if (value.fourState && bit(value.unknown, source))
-            update.unknown[bitIndex / 8] |= mask;
+        for (uint64_t offset = 0; offset < update.bitWidth; offset += 64) {
+          uint64_t count = std::min<uint64_t>(64, update.bitWidth - offset);
+          uint64_t source = static_cast<uint64_t>(first) + offset;
+          storePackedBytes(update.value.data(), offset, count,
+                           extractScalarBits(value.value, source, count));
+          if (value.fourState)
+            storePackedBytes(update.unknown.data(), offset, count,
+                             extractScalarBits(value.unknown, source, count));
         }
       }
       if (!driver && staticSiteID != UINT64_MAX && !stringValue &&

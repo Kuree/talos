@@ -6,6 +6,7 @@
 #include "DesignBytecodeImage.h"
 #include "SignalSemantics.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 struct SAIFCause;
@@ -61,6 +62,28 @@ namespace talos::designbytecode {
 using talos::runtime::rangesOverlap;
 using talos::runtime::signalEdgeMatches;
 using talos::runtime::transitionEdges;
+
+// Net and driver ranges are sorted and disjoint within each table.
+template <typename Ranges>
+auto firstOverlappingRange(Ranges &ranges, uint64_t begin) {
+  return std::upper_bound(ranges.begin(), ranges.end(), begin,
+                          [](uint64_t bit, const auto &range) {
+                            return bit < range.valueOffset + range.width;
+                          });
+}
+
+// Like the range tables, both the changed slice and each overlap are
+// half-open. Keep the original record order when a write spans slots.
+template <typename Ranges, typename Visit>
+void visitOverlappingNetRanges(const Ranges &ranges, uint64_t begin,
+                               uint64_t end, Visit visit) {
+  if (begin == end)
+    return;
+  for (auto it = firstOverlappingRange(ranges, begin);
+       it != ranges.end() && it->valueOffset < end; ++it)
+    visit(*it, std::max(begin, it->valueOffset),
+          std::min(end, it->valueOffset + it->width));
+}
 
 struct NetPublication {
   uint64_t destination;
