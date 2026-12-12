@@ -1206,10 +1206,25 @@ inline bool fastStoreState(const FastOp &op, uint8_t *data,
     storePackedBits(context->continuousUnknown, at, op.width, newUnknown);
     storePackedBits(context->continuousMask, at, op.width, UINT64_MAX);
   }
-  storePackedBits(context->stateValue, at, op.width, newValue);
-  storePackedBits(context->stateUnknown, at, op.width, newUnknown);
-  talos_rt_sync_native_state_range_unlocked(context, at, op.width);
   uint64_t differs = (oldValue ^ newValue) | (oldUnknown ^ newUnknown);
+  if (differs) {
+    storePackedBits(context->stateValue, at, op.width, newValue);
+    storePackedBits(context->stateUnknown, at, op.width, newUnknown);
+  }
+  // A plain native mirror needs the stored bits even if the canonical
+  // value was unchanged. Reuse the masked words instead of reading them
+  // back. A zero-backed plane discards writes and always reads as zero.
+  if (!context->nativeSchedulePlan && !context->nativeUnknownSummary &&
+      context->nativeStateValue &&
+      (context->nativeStateUnknown || context->twoState()) &&
+      at + op.width <= context->nativeStateBitCount) {
+    storePackedBytes(context->nativeStateValue, at, op.width,
+                     context->stateValue.data() ? newValue : 0);
+    storePackedBytes(context->nativeStateUnknown, at, op.width,
+                     context->stateUnknown.data() ? newUnknown : 0);
+  } else {
+    talos_rt_sync_native_state_range_unlocked(context, at, op.width);
+  }
   // A change nothing consumes is only its new value, already stored (IEEE
   // 1800-2023 4.3; two-tier B2 Q4). The masks were checked above.
   // Signal diagnostics count publications, so they keep the full path.
