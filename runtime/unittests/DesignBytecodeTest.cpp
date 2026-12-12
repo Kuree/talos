@@ -541,11 +541,14 @@ std::vector<uint8_t> makeFallOffBytecode() {
 /// 96-byte registers (288 bytes, beyond the fast snapshot).
 std::vector<uint8_t> makeBlockCopyBytecode() {
   constexpr size_t count = 16;
+  constexpr uint32_t pairs[][2] = {{0, 1}, {1, 1}, {0, 1}, {1, 0}, {0, 1},
+                                   {1, 0}, {4, 0}, {5, 6}, {6, 7}, {7, 5},
+                                   {4, 0}, {0, 0}, {4, 1}, {4, 4}};
   constexpr size_t functionOffset = TALOS_RT_DESIGN_BYTECODE_HEADER_SIZE;
   constexpr size_t layoutOffset = functionOffset + 96;
   constexpr size_t codeOffset = layoutOffset + layoutTableSize(9);
   constexpr size_t operandOffset = codeOffset + count * 32;
-  constexpr size_t constantOffset = operandOffset + 12 * 8;
+  constexpr size_t constantOffset = operandOffset + sizeof(pairs);
   constexpr size_t continuationOffset = constantOffset + 352;
   std::vector<uint8_t> bytes(continuationOffset + 24, 0);
   std::memcpy(bytes.data(), "OBBCDS1\0", 8);
@@ -560,7 +563,7 @@ std::vector<uint8_t> makeBlockCopyBytecode() {
   put64(bytes, 72, codeOffset);
   put64(bytes, 80, count);
   put64(bytes, 88, operandOffset);
-  put64(bytes, 96, 12);
+  put64(bytes, 96, std::size(pairs));
   put64(bytes, 104, constantOffset);
   put64(bytes, 112, 352);
   put64(bytes, 120, continuationOffset);
@@ -595,10 +598,7 @@ std::vector<uint8_t> makeBlockCopyBytecode() {
 
   putLayout(bytes, layoutOffset, 9, 8, TALOS_RT_DBREG_LOGIC, 1, 352, 16);
 
-  const uint32_t pairs[12][2] = {{0, 1}, {1, 1}, {0, 1}, {1, 0},
-                                 {0, 1}, {1, 0}, {4, 0}, {5, 6},
-                                 {6, 7}, {7, 5}, {4, 0}, {0, 0}};
-  for (size_t index = 0; index != 12; ++index) {
+  for (size_t index = 0; index != std::size(pairs); ++index) {
     put32(bytes, operandOffset + index * 8, pairs[index][0]);
     put32(bytes, operandOffset + index * 8 + 4, pairs[index][1]);
   }
@@ -621,7 +621,8 @@ std::vector<uint8_t> makeBlockCopyBytecode() {
   // An X condition is taken (one copy); a run of only a self-copy.
   instruction(bytes, codeOffset, 12, TALOS_RT_DB_BRANCH, 0, 8, 10, 1, 0, 0, 13);
   instruction(bytes, codeOffset, 13, TALOS_RT_DB_JUMP, 0, 0, 11, 1, 0, 0, 14);
-  instruction(bytes, codeOffset, 14, TALOS_RT_DB_TERMINATE);
+  // The last copy restores the snapshot of r4 after r4 <- r1.
+  instruction(bytes, codeOffset, 14, TALOS_RT_DB_JUMP, 0, 0, 12, 2, 0, 0, 15);
   instruction(bytes, codeOffset, 15, TALOS_RT_DB_TERMINATE);
   put64(bytes, constantOffset, 0x11);
   put64(bytes, constantOffset + 16, 0x22);

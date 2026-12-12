@@ -289,9 +289,8 @@ struct ExecutionState {
   std::array<Frame *, kMaxFrameCount> frames;
 };
 
-/// Copies a register's bytes. Scalar logic registers are one or two limbs;
-/// copy those with fixed-size moves instead of a library call. The ranges
-/// may be the same register but never partially overlap.
+/// Copy one register or a contiguous run, including overlapping ranges.
+/// Scalar logic registers are one or two limbs, copied with fixed-size moves.
 void copyRegisterBytes(uint8_t *to, const uint8_t *from, uint64_t size) {
   if (to == from)
     return;
@@ -630,15 +629,17 @@ inline void fastCopyBytes(uint8_t *to, const uint8_t *from, uint64_t size) {
     *to++ = *from++;
 }
 
-/// Runs a resolved block-argument copy run: sources are snapshot first, so
-/// the assignment is parallel (copyMap).
+/// A run starts with the required snapshot size, followed by triples of
+/// destination offset, source offset and byte count.
 __attribute__((noinline)) void fastCopyRun(uint8_t *data, const FastOp &op) {
   const uint32_t *run = reinterpret_cast<const uint32_t *>(op.immediate2);
-  if (op.source1 == 1) {
-    // Registers never partially overlap.
-    fastCopyBytes(data + run[0], data + run[1], run[2]);
+  uint32_t snapshotBytes = *run++;
+  if (!snapshotBytes) {
+    for (uint32_t index = 0; index != op.source1; ++index, run += 3)
+      copyRegisterBytes(data + run[0], data + run[1], run[2]);
     return;
   }
+  assert(snapshotBytes <= kFastWideBytes);
   alignas(8) uint8_t values[kFastWideBytes];
   uint64_t offset = 0;
   for (uint32_t index = 0; index != op.source1; ++index) {
@@ -1761,22 +1762,25 @@ inline bool fastTransfersControl(uint8_t kind) {
   return static_cast<uint8_t>(kind - kFastJump) <= kFastBranchMap - kFastJump;
 }
 
-/// Resolves the copy runs of `plan`'s jumps and branches with block arguments
-/// into `runs` ({destination offset, source offset, size} per copy), with
-/// copyMap's checks; an op whose run copyMap would reject, or whose sources
-/// exceed the fast snapshot, runs on the general path.
+/// Resolve parallel block arguments once. Validated registers are disjoint.
+/// A run can copy directly if no earlier destination is a later source.
 void resolveFastCopyRuns(const Image &image, const Function &function,
                          std::vector<FastOp> &plan,
                          std::vector<uint32_t> &runs) {
   std::vector<std::pair<size_t, size_t>> starts;
+  std::vector<size_t> lastWrite;
   for (size_t index = 0; index != plan.size(); ++index) {
     FastOp &op = plan[index];
     if (op.kind != kFastJumpMap && op.kind != kFastBranchMap)
       continue;
     uint64_t first = op.source0, count = op.source1;
     bool valid = first <= image.operandCount &&
-                 count <= image.operandCount - first && count <= kFastWideBytes;
+                 count <= image.operandCount - first;
     size_t start = runs.size();
+    runs.push_back(0);
+    if (count > 1 && lastWrite.empty())
+      lastWrite.resize(function.layoutCount, SIZE_MAX);
+    bool snapshot = false;
     uint64_t total = 0, kept = 0;
     for (uint64_t copy = 0; valid && copy != count; ++copy) {
       auto [destinationRegister, sourceRegister] =
@@ -1788,28 +1792,45 @@ void resolveFastCopyRuns(const Image &image, const Function &function,
       }
       Layout destination = layoutAt(image, function, destinationRegister);
       Layout source = layoutAt(image, function, sourceRegister);
-      total += source.size;
-      if (destination.size != source.size || total > kFastWideBytes ||
+      if (destination.size != source.size || source.size > UINT32_MAX ||
           destination.offset > UINT32_MAX || source.offset > UINT32_MAX) {
         valid = false;
         break;
       }
-      // A register copied to itself keeps its value (the snapshot holds it
-      // for the other copies).
-      if (destination.offset == source.offset)
+      // A self-copy after a write restores the original source.
+      bool overwritten = count > 1 && lastWrite[sourceRegister] == index;
+      if (destinationRegister == sourceRegister && !overwritten)
         continue;
+      if (count > 1)
+        lastWrite[destinationRegister] = index;
+      snapshot |= overwritten;
+      total += source.size;
+      if (kept) {
+        uint32_t *previous = runs.data() + runs.size() - 3;
+        uint64_t length = previous[2];
+        if (previous[0] + length == destination.offset &&
+            previous[1] + length == source.offset &&
+            length + source.size <= UINT32_MAX) {
+          previous[2] += static_cast<uint32_t>(source.size);
+          continue;
+        }
+      }
       runs.push_back(static_cast<uint32_t>(destination.offset));
       runs.push_back(static_cast<uint32_t>(source.offset));
       runs.push_back(static_cast<uint32_t>(source.size));
       ++kept;
     }
-    if (!valid) {
+    // One memmove already snapshots its whole source, even for a shift.
+    if (snapshot && kept > 1 && total <= kFastWideBytes)
+      runs[start] = static_cast<uint32_t>(total);
+    if (!valid || (snapshot && kept > 1 && total > kFastWideBytes)) {
       runs.resize(start);
       op = FastOp{};
       continue;
     }
     op.source1 = static_cast<uint32_t>(kept);
     if (kept == 0) {
+      runs.resize(start);
       op.kind = op.kind == kFastJumpMap ? kFastJump : kFastBranch;
       continue;
     }
