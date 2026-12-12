@@ -557,6 +557,8 @@ enum FastKind : uint8_t {
   kFastAshr,
   kFastExtract,
   kFastExtractWindow,
+  kFastExtendPair,
+  kFastEqualPair,
   kFastReduce,
   kFastConcat,
   kFastCompare,
@@ -680,16 +682,16 @@ FastOp decodeFastOp(const Image &image, const Function &function,
     bool valid = false, fourState = false;
     uint32_t offset = 0, width = 0;
   };
-  auto scalar = [&](uint32_t reg) {
+  auto scalar = [&](uint32_t reg, uint32_t limbs = 1) {
     Scalar result;
     if (!validRegister(function, reg))
       return result;
     Layout layout = layoutAt(image, function, reg);
     bool fourState = layout.kind == TALOS_RT_DBREG_LOGIC;
     if ((layout.kind != TALOS_RT_DBREG_BITS && !fourState) ||
-        layout.width == 0 || layout.width > 64 ||
-        layout.size != (fourState ? 16u : 8u) ||
-        layout.offset > UINT32_MAX - 16)
+        limbCount(layout.width) != limbs ||
+        layout.size != limbs * (fourState ? 16u : 8u) ||
+        layout.offset > UINT32_MAX - layout.size)
       return result;
     result = {true, fourState, static_cast<uint32_t>(layout.offset),
               layout.width};
@@ -814,6 +816,16 @@ FastOp decodeFastOp(const Image &image, const Function &function,
       use(destination, op.destination, kFastDestinationFourState);
       use(source0, op.source0, kFastSource0FourState);
       op.immediate = instruction.immediate;
+    } else if (source0.valid && instruction.source1 == kInvalidRegister &&
+               instruction.immediate == 0 &&
+               instruction.flags <= TALOS_RT_DB_EXTRACT_SIGN_EXTEND) {
+      Scalar pair = scalar(instruction.destination, 2);
+      if (pair.valid) {
+        op.kind = kFastExtendPair;
+        use(pair, op.destination, kFastDestinationFourState);
+        use(source0, op.source0, kFastSource0FourState);
+        op.immediate = finalMask(pair.width);
+      }
     } else if (destination.valid &&
                validRegister(function, instruction.source0) &&
                instruction.flags != TALOS_RT_DB_AGGREGATE_MANAGED &&
@@ -859,6 +871,18 @@ FastOp decodeFastOp(const Image &image, const Function &function,
       use(destination, op.destination, kFastDestinationFourState);
       use(source0, op.source0, kFastSource0FourState);
       use(source1, op.source1, kFastSource1FourState);
+    } else if (destination.valid && destination.width == 1 &&
+               (instruction.flags == TALOS_RT_DB_CMP_EQ ||
+                instruction.flags == TALOS_RT_DB_CMP_NE)) {
+      Scalar lhs = scalar(instruction.source0, 2);
+      Scalar rhs = scalar(instruction.source1, 2);
+      if (same(lhs, rhs)) {
+        op.kind = kFastEqualPair;
+        use(destination, op.destination, kFastDestinationFourState);
+        use(lhs, op.source0, kFastSource0FourState);
+        use(rhs, op.source1, kFastSource1FourState);
+        op.immediate = finalMask(lhs.width);
+      }
     }
     break;
   case TALOS_RT_DB_SELECT: {
@@ -1359,6 +1383,44 @@ inline bool executeFastOp(const FastOp *&next, const FastOp *plan, uint8_t *data
     uint64_t shiftedValue = count ? (value >> low) & kept : 0;
     uint64_t shiftedUnknown = count ? (unknown >> low) & kept : 0;
     fastWrite(data, op, shiftedValue | padValue, shiftedUnknown | padUnknown);
+    break;
+  }
+  case kFastExtendPair: {
+    // Extend both planes from their own sign bit. For a two-state result,
+    // clearing unknown bits first also clears an unknown sign extension.
+    uint64_t value, unknown;
+    fastRead(data, op.source0, source0FourState, op.sourceWidth, value,
+             unknown);
+    auto extend = [&](uint32_t offset, uint64_t bits) {
+      bool fill = op.flags == TALOS_RT_DB_EXTRACT_SIGN_EXTEND &&
+                  (bits >> (op.sourceWidth - 1)) != 0;
+      fastStoreWord(data, offset,
+                    fill ? bits | ~fastMask(op.sourceWidth) : bits);
+      fastStoreWord(data, offset + 8, fill ? op.immediate : 0);
+    };
+    if (op.fourState & kFastDestinationFourState) {
+      extend(op.destination, value);
+      extend(op.destination + 16, unknown);
+    } else {
+      extend(op.destination, value & ~unknown);
+    }
+    break;
+  }
+  case kFastEqualPair: {
+    uint64_t low = fastLoad(data, op.source0) ^ fastLoad(data, op.source1);
+    uint64_t high = (fastLoad(data, op.source0 + 8) ^
+                     fastLoad(data, op.source1 + 8)) & op.immediate;
+    uint64_t lowX = 0, highX = 0;
+    if (source0FourState) {
+      lowX = fastLoad(data, op.source0 + 16) | fastLoad(data, op.source1 + 16);
+      highX = (fastLoad(data, op.source0 + 24) |
+               fastLoad(data, op.source1 + 24)) & op.immediate;
+    }
+    // One known mismatch decides the comparison even with X/Z elsewhere.
+    bool mismatch = ((low & ~lowX) | (high & ~highX)) != 0;
+    bool ambiguous = !mismatch && (lowX | highX);
+    bool result = mismatch == (op.flags == TALOS_RT_DB_CMP_NE);
+    fastWrite(data, op, !ambiguous && result, ambiguous);
     break;
   }
   case kFastExtractWindow: {
