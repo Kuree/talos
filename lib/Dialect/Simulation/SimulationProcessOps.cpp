@@ -2771,6 +2771,17 @@ LogicalResult SimRefDynExtractOp::verify() {
   return success();
 }
 
+LogicalResult SimDriverReadOp::verify() {
+  Type element = getDriver().getType().getElementType();
+  Type result = getResult().getType();
+  if (element == result)
+    return success();
+  auto logic = dyn_cast<LogicType>(result);
+  if (logic && getPackedWidth(element) == logic.getWidth())
+    return success();
+  return emitOpError("expected driver element type or its packed logic type");
+}
+
 LogicalResult SimDriverExtractOp::verify() {
   Type inputType = getInput().getType().getElementType();
   Type resultType = getResult().getType().getElementType();

@@ -5722,10 +5722,14 @@ def SimNetWriteOp : SimOp<"net.write", [
 }
 
 def SimDriverReadOp : SimOp<"driver.read", [
-    MemoryEffects<[MemRead<SimNetResource>]>,
-    SimDriverElementMatches<"driver", "result">
+    MemoryEffects<[MemRead<SimNetResource>]>
   ]> {
-  let summary = "read one raw user-defined net driver contribution";
+  let summary = "read one raw net driver contribution";
+  let description = [{
+    The result has the driver element type, or its packed four-state logic
+    representation for timing checks that observe the physical contribution.
+  }];
+  let hasVerifier = 1;
   let arguments = (ins SimDriverType:$driver);
   let results = (outs AnyType:$result);
   let assemblyFormat = "$driver attr-dict `:` qualified(type($driver)) `->` type($result)";

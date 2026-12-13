@@ -1786,8 +1786,6 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         uint32_t component =
             static_cast<uint32_t>(nextInertialDriveComponent++);
         uint32_t groupCount = static_cast<uint32_t>(maskedPlan->groups.size());
-        Value previous = sim::SimDriverReadOp::create(
-            builder, location, published.getType(), destination.reference);
         auto logicType =
             sim::LogicType::get(function.getContext(), *drivenWidth);
         auto toLogic = [&](Value value) -> FailureOr<Value> {
@@ -1802,9 +1800,12 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
           return Value(sim::SimLogicFromBitsOp::create(builder, location,
                                                        logicType, value));
         };
-        FailureOr<Value> previousLogic = toLogic(previous);
+        // A two-state member can still be an undriven contribution to a
+        // four-state net. Classify the transition before member conversion.
+        Value previousLogic = sim::SimDriverReadOp::create(
+            builder, location, logicType, destination.reference);
         FailureOr<Value> publishedLogic = toLogic(published);
-        if (failed(previousLogic) || failed(publishedLogic))
+        if (failed(publishedLogic))
           return function.emitError(
               "timing path driver value is not a packed scalar");
         APInt zero = APInt::getZero(*drivenWidth);
@@ -1865,7 +1866,7 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         };
         if (maskedPlan->transitionIndependent) {
           Value consumed = sim::SimLogicCaseDifferenceMaskOp::create(
-              builder, location, maskType, *previousLogic, *publishedLogic);
+              builder, location, maskType, previousLogic, *publishedLogic);
           consumeEdgePending(consumed);
           for (auto [index, group] : llvm::enumerate(maskedPlan->groups)) {
             Value mask = group.masks.front();
@@ -1915,7 +1916,7 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
               return arith::XOrIOp::create(builder, location, difference,
                                            onesMask);
             };
-            previousSymbols[symbol] = symbolMask(*previousLogic);
+            previousSymbols[symbol] = symbolMask(previousLogic);
             publishedSymbols[symbol] = symbolMask(*publishedLogic);
           }
           auto remainingSymbol = [&](const std::array<Value, 4> &symbols) {
