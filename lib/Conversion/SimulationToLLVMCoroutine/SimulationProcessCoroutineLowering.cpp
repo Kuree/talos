@@ -268,8 +268,6 @@ LogicalResult lowerSuspendTerminator(Operation *operation, Value instance,
         getNativeRuntimeCallee(builder.getContext(),
                                NativeRuntimeEntry::SchedulerFail),
         ValueRange{context, failed->getArgument(0)});
-    if (!blocks.terminate)
-      return control.emitOpError("has no coroutine termination block");
     LLVM::BrOp::create(builder, location, blocks.terminate);
 
     builder.setInsertionPointToStart(yield);
@@ -493,8 +491,6 @@ LogicalResult lowerSuspendTerminator(Operation *operation, Value instance,
         getNativeRuntimeCallee(builder.getContext(),
                                NativeRuntimeEntry::SchedulerFail),
         ValueRange{context, failed->getArgument(0)});
-    if (!blocks.terminate)
-      return task.emitOpError("has no coroutine termination block");
     LLVM::BrOp::create(builder, location, blocks.terminate);
 
     builder.setInsertionPointToStart(activated);
@@ -1047,15 +1043,9 @@ lowerPreparedSuspendableProcess(PreparedSuspendableProcess &process) {
         makeCoroutineReturnBlock(ramp.getBody(), location, handle);
   }
   blocks.cleanup = new Block;
-  bool canTerminate = false;
-  ramp.walk([&](Operation *operation) {
-    canTerminate |= isa<sim::SimReturnOp, sim::SimStatusCheckOp,
-                        schedule::NativeProcessControlOp>(operation);
-  });
-  blocks.terminate = canTerminate ? new Block : nullptr;
+  blocks.terminate = new Block;
   ramp.getBody().push_back(blocks.cleanup);
-  if (blocks.terminate)
-    ramp.getBody().push_back(blocks.terminate);
+  ramp.getBody().push_back(blocks.terminate);
 
   Block *activation = execute;
   if (!process.directActivation) {
@@ -1296,41 +1286,6 @@ lowerPreparedSuspendableProcess(PreparedSuspendableProcess &process) {
     }
   }
 
-  if (blocks.terminate) {
-    // LLVM permits exactly one final suspend per switched-resume coroutine.
-    // Funnel every semantic process return through this shared block.
-    builder.setInsertionPointToStart(blocks.terminate);
-    if (!process.tableProcess)
-      publishAction(builder, location, instance, TALOS_RT_FRAGMENT_TERMINATE,
-                    TALOS_RT_SUSPEND_NONE, 0, TALOS_RT_FRAGMENT_FLAGS_NONE,
-                    llvmConstant(builder, location, i64, 0), 0);
-    if (process.directActivation) {
-      LLVM::ReturnOp::create(
-          builder, location,
-          process.tableProcess
-              ? ValueRange{llvmConstant(builder, location, i32,
-                                        TALOS_RT_TABLE_TERMINATE)}
-              : ValueRange{});
-    } else {
-      Value final = llvmConstant(builder, location, builder.getI1Type(), 1);
-      Value save = LLVM::CoroSaveOp::create(
-          builder, location, TokenType::get(context), handle);
-      Value finalState = LLVM::CoroSuspendOp::create(
-          builder, location, builder.getI8Type(), save, final);
-      Block *invalidFinalResume = new Block;
-      ramp.getBody().push_back(invalidFinalResume);
-      builder.setInsertionPointToStart(invalidFinalResume);
-      LLVM::UnreachableOp::create(builder, location);
-      builder.setInsertionPointToEnd(blocks.terminate);
-      SmallVector<Block *> destinations{invalidFinalResume, blocks.cleanup};
-      SmallVector<ValueRange> destinationOperands(2);
-      SmallVector<APInt> caseValues{APInt(8, 0), APInt(8, 1)};
-      LLVM::SwitchOp::create(
-          builder, location, finalState, blocks.suspendReturn, ValueRange{},
-          caseValues, destinations, destinationOperands, ArrayRef<int32_t>{});
-    }
-  }
-
   builder.setInsertionPointToStart(blocks.cleanup);
   storeAt(builder, location, instance, kInstanceNativeHandleField,
           LLVM::ZeroOp::create(builder, location, pointer), 0);
@@ -1395,6 +1350,43 @@ lowerPreparedSuspendableProcess(PreparedSuspendableProcess &process) {
       emitManagedRootRangePop(builder, location, ramp, rootRecord);
     cf::BranchOp::create(builder, location, blocks.terminate);
   }
+  if (blocks.terminate->hasNoPredecessors()) {
+    blocks.terminate->erase();
+  } else {
+    // LLVM permits exactly one final suspend per switched-resume coroutine.
+    // Funnel returns and exceptional exits through this shared block.
+    builder.setInsertionPointToStart(blocks.terminate);
+    if (!process.tableProcess)
+      publishAction(builder, location, instance, TALOS_RT_FRAGMENT_TERMINATE,
+                    TALOS_RT_SUSPEND_NONE, 0, TALOS_RT_FRAGMENT_FLAGS_NONE,
+                    llvmConstant(builder, location, i64, 0), 0);
+    if (process.directActivation) {
+      LLVM::ReturnOp::create(
+          builder, location,
+          process.tableProcess
+              ? ValueRange{llvmConstant(builder, location, i32,
+                                        TALOS_RT_TABLE_TERMINATE)}
+              : ValueRange{});
+    } else {
+      Value final = llvmConstant(builder, location, builder.getI1Type(), 1);
+      Value save = LLVM::CoroSaveOp::create(
+          builder, location, TokenType::get(context), handle);
+      Value finalState = LLVM::CoroSuspendOp::create(
+          builder, location, builder.getI8Type(), save, final);
+      Block *invalidFinalResume = new Block;
+      ramp.getBody().push_back(invalidFinalResume);
+      builder.setInsertionPointToStart(invalidFinalResume);
+      LLVM::UnreachableOp::create(builder, location);
+      builder.setInsertionPointToEnd(blocks.terminate);
+      SmallVector<Block *> destinations{invalidFinalResume, blocks.cleanup};
+      SmallVector<ValueRange> destinationOperands(2);
+      SmallVector<APInt> caseValues{APInt(8, 0), APInt(8, 1)};
+      LLVM::SwitchOp::create(
+          builder, location, finalState, blocks.suspendReturn, ValueRange{},
+          caseValues, destinations, destinationOperands, ArrayRef<int32_t>{});
+    }
+  }
+
   return success();
 }
 
