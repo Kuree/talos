@@ -1,4 +1,5 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-fuse-compute-fragments{body-fusion=true primitive-only=true max-straight-line-members=2},talos-sim-materialize-compute-fusion))' | FileCheck %s
+// RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph{vpi=full},talos-sim-fuse-compute-fragments{body-fusion=true primitive-only=true max-straight-line-members=2},talos-sim-materialize-compute-fusion))' | FileCheck %s --check-prefix=GUARDED
 
 // IEEE 1800-2023 38.32: VPI may give a gate without a delay specification
 // delays (28.16). Its output drive stays plain and carries the mark its
@@ -11,7 +12,14 @@
 // CHECK: simulation.driver.drive_changed %[[D0]] = %{{[0-9]+}}  {simulation.vpi_delay_site = #simulation.vpi_delay_site<>}
 // CHECK: simulation.driver.drive_changed %[[D1]] = %{{[0-9]+}}  {simulation.vpi_delay_site = #simulation.vpi_delay_site<>}
 // CHECK-NOT: simulation.func private @g
-module {
+// The guarded evaluator is cloned before lowering the canonical actor. It
+// keeps both source owners when the replacement wait inherits its code unit.
+// GUARDED-LABEL: simulation.func private @__talos_region_kernel_0_0(
+// GUARDED-SAME: schedule.eval.body = @[[BODY:[A-Za-z0-9_.]+]]
+// GUARDED-SAME: schedule.eval.source_owners = [#schedule.source_owner<codeUnit = 1 : i64, continuation = [[FIRST:[0-9]+]] : i32>, #schedule.source_owner<codeUnit = 2 : i64, continuation = [[SECOND:[0-9]+]] : i32>]
+// GUARDED: simulation.func private @[[BODY]](
+// GUARDED-SAME: schedule.eval.source_owners = [#schedule.source_owner<codeUnit = 1 : i64, continuation = [[FIRST]] : i32>, #schedule.source_owner<codeUnit = 2 : i64, continuation = [[SECOND]] : i32>]
+module attributes {schedule.native_scheduler = 3 : i32} {
   simulation.design @gates {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 continuous hierarchy "gates.g0"

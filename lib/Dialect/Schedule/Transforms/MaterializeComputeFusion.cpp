@@ -709,7 +709,8 @@ static void setEvalBodyContinuation(sim::SimFuncOp function,
   // Carry a typed source identity from the first eval-body clone onward.
   // Later body/module-instance fusion can then combine continuations without
   // preserving graph-generation-specific fragment ordinals.
-  if (IntegerAttr codeUnit = function.getCodeUnitIdAttr())
+  if (IntegerAttr codeUnit = function.getCodeUnitIdAttr();
+      codeUnit && !schedule::has<schedule::Field::EvalSourceOwners>(evalBody))
     ::talos::schedule::set<::talos::schedule::Field::EvalSourceOwners>(
         evalBody, builder.getArrayAttr({schedule::SourceOwnerAttr::get(
                       builder.getContext(), codeUnit,
@@ -2966,7 +2967,7 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
     const DenseMap<int64_t, int64_t> &resumeTargets,
     const DenseMap<StringAttr, SmallVector<sim::SimSpawnOp>> &spawnsByCallee,
     llvm::function_ref<LogicalResult(sim::SimFuncOp)> simplifyKernel,
-    llvm::StringMap<uint64_t> &rejections) {
+    llvm::StringMap<uint64_t> &rejections, bool needsCleanEvalBody) {
   auto reject = [&](StringRef reason) -> FailureOr<sim::SimFuncOp> {
     ++rejections[reason];
     return failure();
@@ -3226,6 +3227,10 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
       kernel, builder.getUnitAttr());
   ::talos::schedule::set<::talos::schedule::Field::EvalFusionGroup>(
       kernel, builder.getI32IntegerAttr(fusion.getId()));
+  // A publication guard needs a separate clean evaluator before guarded
+  // state accesses are lowered in the canonical actor. Its clone names the
+  // inherited code unit's wait; the next graph renumbers the continuation.
+  schedule::ContinuationSiteAttr ownerSite;
   SmallVector<Attribute> sourceOwners;
   sourceOwners.reserve(candidates.size());
   llvm::SetVector<Attribute> originalOwners;
@@ -3244,6 +3249,8 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
       symbols.erase(kernel);
       return reject("region: missing source owner");
     }
+    if (needsCleanEvalBody && candidate.function == semanticOwner)
+      ownerSite = site;
     sourceOwners.push_back(schedule::SourceOwnerAttr::get(
         builder.getContext(), codeUnit,
         builder.getI32IntegerAttr(site.getId())));
@@ -3702,7 +3709,7 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
                                static_cast<int32_t>(sim::EdgeKind::Change));
     auto unionWait = sim::SimSuspendAnyOp::create(
         builder, kernel.getLoc(), watched, builder.getDenseI32ArrayAttr(edges),
-        schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, body);
+        ownerSite, sim::EventRegionAttr{}, body);
     if (ordered) {
       if (failed(simplifyKernel(kernel)))
         return bail("region: kernel simplification");
@@ -3841,7 +3848,7 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
     builder.setInsertionPointToStart(wait);
     sim::SimSuspendAnyOp::create(
         builder, kernel.getLoc(), watched, builder.getDenseI32ArrayAttr(edges),
-        schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, body);
+        ownerSite, sim::EventRegionAttr{}, body);
 
     builder.setInsertionPoint(insertionSpawn);
     sim::SimSpawnOp::create(builder, kernel.getLoc(), kernel.getSymNameAttr(),
@@ -4508,8 +4515,7 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
   llvm::append_range(waitOperands, currentStates);
   sim::SimSuspendAnyOp::create(builder, kernel.getLoc(), waitOperands,
                                builder.getDenseI32ArrayAttr(edges),
-                               schedule::ContinuationSiteAttr{},
-                               sim::EventRegionAttr{}, body);
+                               ownerSite, sim::EventRegionAttr{}, body);
 
   builder.setInsertionPoint(insertionSpawn);
   sim::SimSpawnOp::create(builder, kernel.getLoc(), kernel.getSymNameAttr(),
@@ -6146,7 +6152,7 @@ void TalosSimMaterializeComputeFusionPass::runOnOperation() {
           [&](sim::SimFuncOp kernel) {
             return runPipeline(kernelSimplification, kernel);
           },
-          fusionRejections);
+          fusionRejections, cloneEvaluators && vpi.requiresPublicationGuards());
       // This path can also outline shared member helpers. Rebuild lazily if a
       // later clocked cohort needs storage proofs; do not retain erased owners
       // or overlook accessors introduced by a different transformation.
