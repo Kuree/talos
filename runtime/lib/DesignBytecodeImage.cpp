@@ -651,24 +651,20 @@ bool validIntrinsic(const Image &image, const Function &function,
            bits(input(7), 64);
   case TALOS_RT_INTRINSIC_V1_INERTIAL_DRIVER_STRENGTH_PAIR: {
     auto low = input(0);
-    auto high = input(2);
-    auto transition = input(4);
     return signature.flags == 0 && site.inputCount == 10 &&
            site.outputCount == 0 && numeric(low) && handle(input(1)) &&
-           numeric(high) && handle(input(3)) && numeric(transition) &&
-           compatible(*low, *high) && low->width == transition->width &&
-           bits(input(5), 64) && bits(input(6), 64) && bits(input(7), 64) &&
-           bits(input(8), 64) && bits(input(9), 64);
+           bits(input(2), low->width) && handle(input(3)) &&
+           bits(input(4), low->width) && bits(input(5), 64) &&
+           bits(input(6), 64) && bits(input(7), 64) && bits(input(8), 64) &&
+           bits(input(9), 64);
   }
   case TALOS_RT_INTRINSIC_V1_INERTIAL_PATH_STRENGTH_PAIR: {
     auto low = input(0);
-    auto high = input(2);
-    auto transition = input(4);
     if (signature.flags != 0 ||
         (site.inputCount != 16 && site.inputCount != 20) ||
         site.outputCount != 0 || !numeric(low) || !handle(input(1)) ||
-        !numeric(high) || !handle(input(3)) || !numeric(transition) ||
-        !compatible(*low, *high) || low->width != transition->width)
+        !bits(input(2), low->width) || !handle(input(3)) ||
+        !bits(input(4), low->width))
       return false;
     for (unsigned index = 5; index != 9; ++index) {
       auto mask = input(index);
