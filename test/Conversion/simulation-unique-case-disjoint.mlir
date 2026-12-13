@@ -257,6 +257,26 @@ module {
     }
   }
 // CHECK: multiple matches
+  // Two-state execution spells the wildcard of `2'b1?` as 0 and keeps it as the
+  // label's pattern. The label still matches 2'b11.
+  simulation.design @casez_two_state_pattern {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : !simulation.packed_array<1 : 0 x i1> design
+    simulation.code_unit.decl 5 in 0 always_comb hierarchy "casez_two_state_pattern"
+    // CHECK-LABEL: simulation.func @casez_two_state_pattern
+    simulation.func @casez_two_state_pattern(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %selector: !simulation.ref<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.selector", argument = 1, kind = direct, copyOut = false>]} {
+      talos.sv.statement.case <{check_kind = 1 : i32, condition_kind = 2 : i32, has_default = true, item_count = 2 : i64, item_label_counts = array<i64: 1, 1>, node_id = 1 : i64}> {
+        talos.sv.expression.named_value <{node_id = 2 : i64, referenced_path = "top.selector", referenced_symbol = @selector, semantic_type = !bit2}> {}
+        talos.sv.expression.integer_literal <{constant_value = "2'b10", node_id = 3 : i64, semantic_type = !logic2}> attributes {two_state_pattern = "2'b1z"} {}
+        talos.sv.expression.integer_literal <{constant_value = "2'b11", node_id = 4 : i64, semantic_type = !logic2}> {}
+        talos.sv.statement.empty <{node_id = 5 : i64}> {}
+        talos.sv.statement.empty <{node_id = 6 : i64}> {}
+        talos.sv.statement.empty <{node_id = 7 : i64}> {}
+      }
+      simulation.return
+    }
+  }
+// CHECK: multiple matches
   simulation.design @casez_two_state_no_default {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.packed_array<1 : 0 x i1> design

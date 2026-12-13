@@ -1524,7 +1524,8 @@ LogicalResult UnitLowering::lowerCase(semantic::SVCaseStatementOp op) {
   // compare exactly when every label has only 0/1 bits (12.5.1). Retain the
   // general checked path for a four-state wildcard selector: its Z bits can
   // match distinct 0/1 labels. Unknown label bits, dynamic, real, string, and
-  // width-changing cases also retain the general path. This proves a report
+  // width-changing cases also retain the general path, and so does a label
+  // whose unknown bits two-state execution spells as 0. This proves a report
   // unreachable; a unique qualifier never authorizes assuming it cannot fail.
   auto selectorWidth = sim::getPackedWidth((*selector).getType());
   DenseMap<std::pair<APInt, APInt>, size_t> constantItems;
@@ -1539,7 +1540,9 @@ LogicalResult UnitLowering::lowerCase(semantic::SVCaseStatementOp op) {
       }
       auto value =
           parseSVInteger(*spelling, *selectorWidth, getSemanticLocation(label));
-      if (failed(value) ||
+      auto pattern = getTwoStatePattern(label, *selectorWidth);
+      if (failed(value) || failed(pattern) ||
+          (*pattern && value->unknown.isZero()) ||
           (!value->unknown.isZero() &&
            (isa<IntegerType>(sim::getPackedScalarType(*labelType)) ||
             isa<IntegerType>(

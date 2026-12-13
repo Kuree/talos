@@ -38,8 +38,9 @@ module native_tier1_forward_wire_tree;
     $finish;
   end
 endmodule
-// TREE: talos eval refined convergence: owners=7
-// TREE-NEXT: talos eval executor inventory: tier1=16 tier2=0 runtime_checkpoints=1
+// Each inner node watches only the two lanes it reads, so one group holds all.
+// TREE: talos fusion planning: {{.*}} groups=1 members=7
+// TREE: talos eval executor inventory: tier1=16 tier2=0 runtime_checkpoints=1
 // PLAN: "kind":"checkpoint"
 // RING: talos eval executor inventory: tier1={{[0-9]+}} tier2={{[1-9][0-9]*}} runtime_checkpoints=1
 // BACK: "kind":"tier2"

@@ -114,6 +114,33 @@ bool containsDirectBoundInstance(const slang::ast::Symbol &symbol) {
   }
 }
 
+/// Finds what can make a two-state value differ from Slang's four-state fold:
+/// an unknown operand or intermediate result, whose constants Slang keeps on
+/// every subexpression it evaluated, or a user function, which can meet either
+/// inside its body.
+struct StateDependenceFinder
+    : slang::ast::ASTVisitor<StateDependenceFinder,
+                             slang::ast::VisitFlags::Expressions> {
+  bool found = false;
+
+  template <std::derived_from<slang::ast::Expression> T>
+  void handle(const T &node) {
+    if (const slang::ConstantValue *value = node.getConstant())
+      found |= value->hasUnknown();
+    if constexpr (std::same_as<T, slang::ast::CallExpression>)
+      found |= !node.isSystemCall();
+    if (!found)
+      visitDefault(node);
+  }
+};
+
+/// Whether Slang's four-state fold of `expression` is also its two-state value.
+bool foldsAlikeInTwoState(const slang::ast::Expression &expression) {
+  StateDependenceFinder finder;
+  expression.visit(finder);
+  return !finder.found;
+}
+
 } // namespace
 
 std::string formatConstant(const slang::ConstantValue &value) {
@@ -2046,10 +2073,13 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
                 !carriesOwnLiteralValue) {
     if (const slang::ConstantValue *folded = node.getConstant();
         folded && folded->isInteger())
-      // Slang evaluated this using the source four-state semantics. Keep
-      // it for elaboration-only bounds/counts, but let executable expressions
-      // be folded again after their operands enter the two-state domain.
-      attrs.set(twoState ? "elaborated_constant" : foldedConstantAttrName,
+      // Slang evaluated this using the source four-state semantics. When the
+      // two-state value can differ, keep it for elaboration-only bounds/counts,
+      // but let executable expressions be folded again after their operands
+      // enter the two-state domain.
+      attrs.set(twoState && !foldsAlikeInTwoState(node)
+                    ? "elaborated_constant"
+                    : foldedConstantAttrName,
                 getFoldedIntegerString(folded->integer()));
   }
 
