@@ -16275,6 +16275,51 @@ struct ContinuousAssignment : testing::Test {
   }
 };
 
+TEST_F(ContinuousAssignment, DriverSampleAndKnownnessUseTheirOwnPlanes) {
+  uint64_t issuingValue = 0, issuingUnknown = 1;
+  talos_rt_native_schedule_plan plan{};
+  plan.state_bit_count = 64;
+  plan.state_value = reinterpret_cast<uint8_t *>(context->stateValue.data());
+  plan.state_unknown =
+      reinterpret_cast<uint8_t *>(context->stateUnknown.data());
+  static uint64_t lost, recovered;
+  lost = recovered = 0;
+  plan.promotion_invalidate_range = [](uint64_t bit, uint64_t width) {
+    lost |= packedWidthMask(width) << bit;
+  };
+  plan.promotion_recheck_range = [](uint64_t bit, uint64_t width) {
+    recovered |= packedWidthMask(width) << bit;
+  };
+  uint8_t value = 0, unknown = 0;
+  talos_rt_continuous_leaf_v1 leaf{
+      handle, 2,
+      TALOS_RT_CONTINUOUS_DRIVER | TALOS_RT_INERTIAL_DRIVER_DEFER_RESOLUTION,
+      &value, &unknown};
+  auto sample = [&] {
+    return talos_rt_v1_scheduler_continuous_update(
+        context, reinterpret_cast<uint8_t *>(&issuingValue),
+        reinterpret_cast<uint8_t *>(&issuingUnknown), 64, 1, 0,
+        TALOS_RT_REGION_ACTIVE, 5, &leaf, 1);
+  };
+  // Only the issuing driver holds X. Driving zero must schedule a change.
+  ASSERT_EQ(sample(), TALOS_RT_OK);
+  ASSERT_EQ(context->scheduledInertialPathNBAs.size(), 1u);
+  // Bit 1 was already X in the issuing plane, but the plan still knows it.
+  // Delivery must invalidate that proof and leave the proof for bit 0 alone.
+  issuingUnknown = 3;
+  unknown = 2;
+  ASSERT_EQ(sample(), TALOS_RT_OK);
+  context->nativeSchedulePlan = &plan;
+  auto status = talos_rt_v1_scheduler_run(context);
+  context->nativeSchedulePlan = nullptr;
+  ASSERT_EQ(status, TALOS_RT_OK);
+  EXPECT_EQ(context->schedulerTime, 5u);
+  EXPECT_EQ(issuingUnknown, 2u);
+  EXPECT_EQ(context->stateUnknown[0], 2u);
+  EXPECT_EQ(lost, 2u);
+  EXPECT_EQ(recovered, 0u);
+}
+
 TEST_F(ContinuousAssignment, ContinuousUpdateKeepsOneDeadlineForAllLeaves) {
   uint8_t hi = 1, lo = 0;
   talos_rt_continuous_leaf_v1 leaves[] = {
