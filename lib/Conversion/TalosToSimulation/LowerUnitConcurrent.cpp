@@ -3743,6 +3743,7 @@ LogicalResult ConcurrentAssertionLowering::lowerGlobalFutureCalls() {
     sim::mark<sim::metadata::GlobalFutureResolver>(op);
     FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> resolver =
         unit.outlineForkBranch(op, node, vacuous ? 33 : 32,
+                               /*proceduralFork=*/false,
                                /*captureReferences=*/true, operandCaptures,
                                futureCurrentCaptures, vacuityCapture);
     sim::remove<sim::metadata::GlobalFutureResolver>(op);
@@ -4231,6 +4232,7 @@ ConcurrentAssertionLowering::outlineSampledMatchCall(
       item, builder.getI64IntegerAttr(stableCodeUnitID(identity)));
   FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> callback =
       unit.outlineForkBranch(item, node, 3 + static_cast<unsigned>(occurrence),
+                             /*proceduralFork=*/false,
                              /*captureReferences=*/false, sampledArguments);
   if (previousCodeUnit)
     sim::set<sim::metadata::ForkCodeUnitId>(item, previousCodeUnit);

@@ -1418,6 +1418,7 @@ enum {
   TALOS_RT_INTRINSIC_V1_NET_ATTACH_DELAY_EVALUATOR = UINT32_C(0x0001025b),
   TALOS_RT_INTRINSIC_V1_UPF_ASSERTION_CONTROL = UINT32_C(0x0001025c),
   TALOS_RT_INTRINSIC_V1_CONTINUOUS_UPDATE = UINT32_C(0x0001025d),
+  TALOS_RT_INTRINSIC_V1_SPAWN_INHERIT_HOME = UINT32_C(0x0001025e),
   TALOS_RT_INTRINSIC_V1_IMPORT = UINT32_C(0x00010300),
   TALOS_RT_INTRINSIC_V1_DPI_IMPORT = UINT32_C(0x00010301),
   TALOS_RT_INTRINSIC_V1_CLASS_ALLOC = UINT32_C(0x00010400),
@@ -2636,6 +2637,8 @@ talos_rt_v1_table_process_execute(talos_rt_process_instance_v1 *instance);
 // assignment, including for explicit frame access. Other virtual owners use
 // their retained bytecode entry.
 #define TALOS_RT_SPAWN_VIRTUAL UINT32_C(8)
+// Use the issuing thread's scheduling region for this child.
+#define TALOS_RT_SPAWN_INHERIT_HOME UINT32_C(16)
 // A started process whose first activation is its continuation's activation
 // (always_comb, always_latch, continuous assignment): the runtime activates it
 // once at time zero, after all procedures have started (9.2.2.2, 9.2.2.3,
@@ -4980,6 +4983,8 @@ talos_rt_status talos_rt_v1_scheduler_static_nba_packed(
     talos_rt_context *context, uint32_t root, uint8_t *value_plane,
     uint8_t *unknown_plane, uint64_t plane_bit_count, uint64_t root_offset,
     uint64_t bit_width, uint64_t value, uint64_t unknown);
+// Commit region of an immediate NBA issued by the current activation.
+uint32_t talos_rt_v1_nba_commit_region(talos_rt_context *context);
 // Revision-coupled generated staging for a compiler-proven fixed wide root in
 // a VPI-off static-control schedule. Lifecycle, root bounds, and plane layout
 // are established by the installed plan, so this avoids redundant hot checks.

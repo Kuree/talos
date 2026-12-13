@@ -415,6 +415,8 @@ def NativeStartedAt : ScheduleField<"NativeStartedAt", "schedule.native.started_
 // (always_comb/always_latch/continuous shape). It is activated once at time
 // zero, after all procedures have started (9.2.2.2, 9.2.2.3, 4.9.1).
 def NativeTimeZeroActivation : ScheduleField<"NativeTimeZeroActivation", "schedule.native.time_zero_activation", "::mlir::UnitAttr">;
+// This activation takes its procedural scheduling region from its caller.
+def InheritHome : ScheduleField<"InheritHome", "schedule.inherit_home", "::mlir::UnitAttr">;
 def PrimeOnSpawn : ScheduleField<"PrimeOnSpawn", "schedule.prime_on_spawn", "::mlir::UnitAttr">;
 def DetachedControls : ScheduleField<"DetachedControls", "schedule.detached_controls", "::mlir::UnitAttr">;
 def PrioritySignalResume : ScheduleField<"PrioritySignalResume", "schedule.priority_signal_resume", "::mlir::UnitAttr">;

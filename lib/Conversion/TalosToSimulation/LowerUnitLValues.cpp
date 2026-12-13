@@ -5532,6 +5532,7 @@ LogicalResult UnitLowering::emitDeferredEventAction(
       sim::SimFuncOp::create(outlineBuilder, location, symbol,
                              FunctionType::get(context, inputs, TypeRange{}),
                              sim::EntryKind::Fork, attributes, argumentAttrs);
+  inheritProceduralRegion(deferred);
   SymbolTable::setSymbolVisibility(deferred, SymbolTable::Visibility::Private);
 
   Block &entry = deferred.getBody().front();

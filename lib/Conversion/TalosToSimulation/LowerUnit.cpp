@@ -5359,6 +5359,7 @@ LogicalResult UnitLowering::lowerStatement(Operation *op) {
           outlineBuilder, location, identity,
           FunctionType::get(context, inputs, TypeRange{}), sim::EntryKind::Fork,
           attributes, argumentAttrs);
+      inheritProceduralRegion(evaluator);
       SymbolTable::setSymbolVisibility(evaluator,
                                        SymbolTable::Visibility::Private);
       Block &entry = evaluator.getBody().front();

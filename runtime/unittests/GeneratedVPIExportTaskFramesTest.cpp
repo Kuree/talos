@@ -26,6 +26,7 @@ namespace {
 struct NativeDescriptor;
 struct Probe {
   bool bytecode, implicitReturn, escapedChild, killExport, nested;
+  uint32_t callerHome = TALOS_RT_REGION_ACTIVE;
   unsigned phases = 0, unrelated = 0, escaped = 0;
   uint64_t activation = 0, sourceToken = 0, executor = 0, nestedTicket = 0;
   const NativeDescriptor *task = nullptr, *child = nullptr, *callee = nullptr;
@@ -90,6 +91,7 @@ struct NativeDescriptor {
 };
 void inspectTask(talos_rt_context *context, Probe &probe, unsigned phase,
                  uint64_t activation) {
+  EXPECT_EQ(context->activeHomeRegion, probe.callerHome);
   EXPECT_EQ(phase, probe.phases++);
   auto frame = vpi_handle(vpiFrame, nullptr);
   ASSERT_NE(frame, nullptr);
@@ -391,7 +393,8 @@ talos_rt_status inspectImport(talos_rt_context *context, uint32_t,
 }
 
 void testTask(bool bytecode, bool implicitReturn, bool escapedChild = false,
-              bool killExport = false, bool nested = false) {
+              bool killExport = false, bool nested = false,
+              uint32_t callerHome = TALOS_RT_REGION_ACTIVE) {
   talos_rt_v1_dpi_import_bytecode_link_anchor();
   const char *input = std::getenv("TALOS_TEST_INPUT");
   ASSERT_NE(input, nullptr);
@@ -460,6 +463,7 @@ void testTask(bool bytecode, bool implicitReturn, bool escapedChild = false,
   std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
       runtime(raw, talos_rt_v1_context_destroy);
   Probe probe{bytecode, implicitReturn, escapedChild, killExport, nested};
+  probe.callerHome = callerHome;
   NativeDescriptor outer(44, &execution), task(46, &execution),
       driver(48, &execution), child(49, &execution), callee(47, &execution);
   probe.task = &task;
@@ -475,7 +479,8 @@ void testTask(bool bytecode, bool implicitReturn, bool escapedChild = false,
   ASSERT_EQ(talos_rt_v1_vpi_start_simulation(raw), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_scheduler_add(raw, driver.create(probe), 0),
             TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_scheduler_add(raw, outer.create(probe), 0),
+  ASSERT_EQ(talos_rt_v1_scheduler_add(raw, outer.create(probe),
+                                      TALOS_RT_SCHEDULE_HOME(callerHome)),
             TALOS_RT_OK);
   auto status = talos_rt_v1_scheduler_run(raw);
   EXPECT_EQ(probe.phases, killExport ? 1u : 2u);
@@ -488,6 +493,9 @@ TEST(GeneratedDesignDatabase, DPIExportTaskFramesNative) {
 }
 TEST(GeneratedDesignDatabase, DPIExportTaskFramesBytecode) {
   testTask(true, false);
+}
+TEST(GeneratedDesignDatabase, DPIExportTaskFramesReactiveCaller) {
+  testTask(true, false, false, false, false, TALOS_RT_REGION_REACTIVE);
 }
 TEST(GeneratedDesignDatabase, DPIExportTaskFramesUnwind) {
   testTask(false, true);

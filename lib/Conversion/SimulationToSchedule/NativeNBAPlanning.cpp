@@ -170,6 +170,7 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
     design = candidate;
     return WalkResult::interrupt();
   });
+  plan.recordSourceRegions(design);
   analysis::HandleDataflowAnalysis handleAnalysis(design);
   DenseMap<Operation *, std::unique_ptr<analysis::StorageWriteAnalysis>> writes;
   auto writesFor =
@@ -693,12 +694,7 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
       plan.siteFixedOffsets.erase(site.getId());
       nonFixedSites.insert(site.getId());
     }
-    uint32_t homeRegion =
-        function ? getRuntimeEventRegion(function.getHomeRegion()) : UINT32_MAX;
-    uint32_t commitRegion = homeRegion == TALOS_RT_REGION_ACTIVE ||
-                                    homeRegion == TALOS_RT_REGION_REACTIVE
-                                ? homeRegion + 2
-                                : UINT32_MAX;
+    uint32_t commitRegion = plan.getStaticNBACommitRegion(function);
     // A whole fixed unpacked array/struct of plain bits also captures both
     // planes by value (1800-2023 7.4, 7.6, 4.9.4). Its captured width is the
     // native storage span, including every element. Managed elements keep

@@ -60,6 +60,7 @@ private:
                const UnitLoweringInputs &loweringInputs,
                sim::SimDesignOp design, sim::SimCodeUnitDeclOp declaration);
 
+  void inheritProceduralRegion(sim::SimFuncOp child);
   UnitLoweringInputs::CodeUnit getCodeUnit();
   ::mlir::OpBuilder getOutlineBuilder(bool after = false) {
     return outlines.builder(function.getContext(), after);
@@ -792,7 +793,7 @@ private:
       std::pair<sim::SimFuncOp, ::mlir::SmallVector<::mlir::Value>>>
   outlineForkBranch(
       ::mlir::Operation *branch, uint64_t forkNode, unsigned branchIndex,
-      bool captureReferences = false,
+      bool proceduralFork, bool captureReferences = false,
       ::mlir::ArrayRef<std::pair<::mlir::Operation *, ::mlir::Value>>
           expressionCaptures = {},
       ::mlir::ArrayRef<std::pair<::mlir::Operation *, ::mlir::Value>>

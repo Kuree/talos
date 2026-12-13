@@ -1460,4 +1460,9 @@ TALOS_NATIVE_RUNTIME(NetAttachDelayEvaluator,
 TALOS_NATIVE_RUNTIME(UPFAssertionControl, talos_rt_v1_upf_assertion_control,
                      SIG(I32, Ptr, I32, I64), None)
 
+TALOS_NATIVE_RUNTIME(NbaCommitRegion, talos_rt_v1_nba_commit_region,
+                     SIG(I32, Ptr), EvalInline | PendingTransparent |
+                     ReadinessTransparent | QueueStable | CutQuiet |
+                     ObservesThread)
+
 #undef TALOS_NATIVE_RUNTIME

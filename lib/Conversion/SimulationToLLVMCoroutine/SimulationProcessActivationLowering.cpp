@@ -296,6 +296,9 @@ FailureOr<LLVM::LLVMFuncOp> makeProcessSpawnHelper(
       function);
   uint32_t options = (primeOnSpawn ? TALOS_RT_SPAWN_PRIME : 0) |
                      (owner ? TALOS_RT_SPAWN_PROGRAM_OWNER : 0);
+  if (entryKind == sim::EntryKind::Fork &&
+      ::talos::schedule::has<::talos::schedule::Field::InheritHome>(function))
+    options |= TALOS_RT_SPAWN_INHERIT_HOME;
   // An admitted eval owner is created already waiting at its one
   // continuation (NativeStartAdmission.cpp); its wait record is data.
   std::string startName = (function.getSymName() + ".__talos_start").str();

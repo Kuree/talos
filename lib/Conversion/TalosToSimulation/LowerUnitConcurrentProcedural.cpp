@@ -154,6 +154,7 @@ LogicalResult ConcurrentAssertionLowering::lowerProceduralStatement() {
   }
   FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> attempt =
       unit.outlineForkBranch(op, node, /*branchIndex=*/48,
+                             /*proceduralFork=*/false,
                              /*captureReferences=*/true, frozenExpressions,
                              /*globalFutureCurrentCaptures=*/{}, epochCaptures);
   sim::remove<sim::metadata::ProceduralAssertionAttempt>(op);
@@ -255,9 +256,9 @@ LogicalResult ConcurrentAssertionLowering::lowerExpect() {
   values[donePath] = completed;
   lvalues[resultPath] = resultStorage;
   FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> monitor =
-      unit.outlineForkBranch(op, node, /*branchIndex=*/16,
-                             /*captureReferences=*/true, {}, {},
-                             cancellationCaptures);
+      unit.outlineForkBranch(
+          op, node, /*branchIndex=*/16, /*proceduralFork=*/false,
+          /*captureReferences=*/true, {}, {}, cancellationCaptures);
   if (previousDoneValue)
     values[donePath] = previousDoneValue;
   else

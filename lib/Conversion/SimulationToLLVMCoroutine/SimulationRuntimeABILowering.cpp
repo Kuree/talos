@@ -28,6 +28,7 @@ void declareNativeRuntimeABI(ModuleOp module) {
        Entry::SchedulerHandoffPending, Entry::SchedulerRealTransition,
        Entry::StaticSpecializationGuard, Entry::ObservedWriterGuard,
        Entry::ObservedWriterGuardCached, Entry::StaticNbaSpecializationGuard});
+  bool inheritsHome = false;
   bool guardedVisibility = false;
   bool hasSDFLog = false;
   bool hasUPFAssertionControl = false;
@@ -35,6 +36,7 @@ void declareNativeRuntimeABI(ModuleOp module) {
   bool hasContinuousUpdate = false;
   bool hasSDFAnnotate = false;
   module.walk([&](Operation *op) {
+    inheritsHome |= schedule::has<schedule::Field::InheritHome>(op);
     guardedVisibility |=
         schedule::has<schedule::Field::NbaGuardedPrivateInfluence>(op);
     hasSDFLog |= isa<sim::SimSDFAnnotationLogOp>(op);
@@ -45,6 +47,8 @@ void declareNativeRuntimeABI(ModuleOp module) {
     hasNetDelayEvaluator |= isa<sim::SimNetAttachDelayEvaluatorOp>(op);
     hasSDFAnnotate |= isa<sim::SimSDFAnnotateOp>(op);
   });
+  if (inheritsHome)
+    declareNativeRuntime(module, Entry::NbaCommitRegion);
   if (guardedVisibility)
     declareNativeRuntime(module, Entry::StaticNbaSpecializationGuardWrite);
   if (hasSDFAnnotate)

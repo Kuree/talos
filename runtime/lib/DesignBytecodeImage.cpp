@@ -462,6 +462,7 @@ bool validIntrinsic(const Image &image, const Function &function,
       signature.outputCount != site.outputCount)
     return false;
   if (signature.id != TALOS_RT_INTRINSIC_V1_SPAWN &&
+      signature.id != TALOS_RT_INTRINSIC_V1_SPAWN_INHERIT_HOME &&
       signature.id != TALOS_RT_INTRINSIC_V1_EVENT_TRIGGER &&
       signature.id != TALOS_RT_INTRINSIC_V1_IMPORT &&
       signature.id != TALOS_RT_INTRINSIC_V1_CONTROL_ENTER &&
@@ -563,7 +564,8 @@ bool validIntrinsic(const Image &image, const Function &function,
     return bits(layout, 64);
   };
   switch (signature.id) {
-  case TALOS_RT_INTRINSIC_V1_SPAWN: {
+  case TALOS_RT_INTRINSIC_V1_SPAWN:
+  case TALOS_RT_INTRINSIC_V1_SPAWN_INHERIT_HOME: {
     uint32_t calleeIndex =
         signature.flags & TALOS_RT_INTRINSIC_SPAWN_FUNCTION_MASK;
     if (calleeIndex >= image.functionCount || site.outputCount != 1 ||

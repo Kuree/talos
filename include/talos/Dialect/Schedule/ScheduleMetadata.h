@@ -132,6 +132,7 @@ inline bool pinsOperationBoundary(Field field) {
   case Field::StartsWithoutWaiting:
   case Field::NativeStartedAt:
   case Field::NativeTimeZeroActivation:
+  case Field::InheritHome:
   case Field::PrimeOnSpawn:
   case Field::DetachedControls:
   case Field::PrioritySignalResume:

@@ -27,6 +27,11 @@ namespace talos::detail {
 struct NativeStateLayout;
 
 struct NativeStaticNBAPlan {
+  void recordSourceRegions(sim::SimDesignOp design);
+  /// UINT32_MAX when staging must consult the executing thread.
+  uint32_t getStaticNBACommitRegion(sim::SimFuncOp function) const;
+  // Eval bodies carry the IDs of the source activations they implement.
+  llvm::DenseMap<uint64_t, uint32_t> sourceCommitRegions;
   llvm::SmallVector<talos_rt_static_nba_root> roots;
   llvm::SmallVector<uint64_t> rootDescriptors;
   bool completeSourceWriters = false;

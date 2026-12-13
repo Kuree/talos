@@ -1946,6 +1946,7 @@ ABI_FUNCTION(talos_rt_v1_scheduler_static_nba_packed,
              talos_rt_status (*)(talos_rt_context *, uint32_t, uint8_t *,
                                  uint8_t *, uint64_t, uint64_t, uint64_t,
                                  uint64_t, uint64_t));
+ABI_FUNCTION(talos_rt_v1_nba_commit_region, uint32_t (*)(talos_rt_context *));
 ABI_FUNCTION(talos_rt_v1_static_nba_stage_wide,
              void (*)(talos_rt_context *, uint32_t, uint64_t, uint64_t,
                       uint64_t, uint64_t, uint32_t));

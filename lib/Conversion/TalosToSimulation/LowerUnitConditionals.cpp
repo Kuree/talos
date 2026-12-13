@@ -352,7 +352,7 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
       // A variable read as an input and also passed by reference keeps its
       // snapshot for reads and binds its live storage for the reference.
       FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> callback =
-          outlineForkBranch(op, node, passed ? 0 : 1,
+          outlineForkBranch(op, node, passed ? 0 : 1, /*proceduralFork=*/false,
                             /*captureReferences=*/false, {}, {}, {}, nullptr,
                             nullptr, referencePaths.getArrayRef());
       op->setAttr("is_deferred", previousDeferred);
@@ -502,9 +502,9 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
     sim::set<sim::metadata::ForkCodeUnitId>(
         action, builder.getI64IntegerAttr(stableCodeUnitID(identity)));
     FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> callback =
-        outlineForkBranch(action, node, branch, /*captureReferences=*/true, {},
-                          {}, {}, nullptr, nullptr,
-                          liveReferencePaths.getArrayRef());
+        outlineForkBranch(action, node, branch, /*proceduralFork=*/false,
+                          /*captureReferences=*/true, {}, {}, {}, nullptr,
+                          nullptr, liveReferencePaths.getArrayRef());
     if (previousCodeUnit)
       sim::set<sim::metadata::ForkCodeUnitId>(action, previousCodeUnit);
     else
@@ -532,7 +532,8 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
     sim::set<sim::metadata::ForkCodeUnitId>(
         op, builder.getI64IntegerAttr(stableCodeUnitID(identity)));
     FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> callback =
-        outlineForkBranch(op, node, 3, /*captureReferences=*/true);
+        outlineForkBranch(op, node, 3, /*proceduralFork=*/false,
+                          /*captureReferences=*/true);
     sim::remove<sim::metadata::DefaultAssertionFailure>(op);
     if (previousCodeUnit)
       sim::set<sim::metadata::ForkCodeUnitId>(op, previousCodeUnit);

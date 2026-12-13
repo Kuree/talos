@@ -5,6 +5,11 @@
 // RUN:   --convert-talos-sim-processes-to-llvm-coroutines \
 // RUN:   -o %t.llvm.mlir
 // RUN: FileCheck %s < %t.llvm.mlir
+// RUN: talos-opt %t.planned.mlir '--test-talos-edit-attributes=op=simulation.func has=schedule.eval.raw_captures set={schedule.inherit_home}' --convert-talos-sim-processes-to-llvm-coroutines | FileCheck %s --check-prefix=INHERITED --implicit-check-not='llvm.mlir.global internal @__talos_eval_nba_valid_'
+
+// The periodic latch commits only in NBA. A caller-relative writer can
+// instead enqueue in Re-NBA, even if its outlined body has an Active default.
+// INHERITED: llvm.func @update.__talos_eval_body_0(
 
 // Feed preplanned Simulation IR to only the coroutine conversion pass. The
 // array element of a captured root is addressable, and no event control

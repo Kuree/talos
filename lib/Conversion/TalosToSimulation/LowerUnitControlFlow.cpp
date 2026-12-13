@@ -964,7 +964,7 @@ UnitLowering::lowerVariableDeclaration(semantic::SVVariableDeclStatementOp op) {
 FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>>
 UnitLowering::outlineForkBranch(
     Operation *branch, uint64_t forkNode, unsigned branchIndex,
-    bool captureReferences,
+    bool proceduralFork, bool captureReferences,
     ArrayRef<std::pair<Operation *, Value>> expressionCaptures,
     ArrayRef<std::pair<Operation *, Value>> globalFutureCurrentCaptures,
     ArrayRef<std::pair<StringRef, Value>> explicitCaptures,
@@ -1300,6 +1300,8 @@ UnitLowering::outlineForkBranch(
                              FunctionType::get(context, inputs, TypeRange{}),
                              sim::EntryKind::Fork, attributes, argumentAttrs);
   SymbolTable::setSymbolVisibility(outlined, SymbolTable::Visibility::Private);
+  if (proceduralFork)
+    inheritProceduralRegion(outlined);
   // Future sampled-value calls are only legal while lowering the detached
   // resolver.  Make that context visible before lowering the cloned branch;
   // the caller cannot attach the marker after outlineForkBranch returns
@@ -1376,6 +1378,7 @@ UnitLowering::outlinePostponedDisplay(semantic::SVCallExpressionOp call,
   bool observationComplete = false;
   FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> outlined =
       outlineForkBranch(call, node, static_cast<unsigned>(ordinal),
+                        /*proceduralFork=*/false,
                         /*captureReferences=*/true, {}, {}, {},
                         persistent ? &observations : nullptr,
                         persistent ? &observationComplete : nullptr);
@@ -1530,6 +1533,7 @@ UnitLowering::outlineAsyncPla(semantic::SVCallExpressionOp call,
   call->setAttr("callee_name", builder.getStringAttr(synchronousName));
   FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> outlined =
       outlineForkBranch(call, node, static_cast<unsigned>(ordinal),
+                        /*proceduralFork=*/false,
                         /*captureReferences=*/true);
   call->setAttr("callee_name", previousName);
   if (previousForkID)
@@ -1610,6 +1614,14 @@ UnitLowering::outlineAsyncPla(semantic::SVCallExpressionOp call,
   return outlined;
 }
 
+void UnitLowering::inheritProceduralRegion(sim::SimFuncOp child) {
+  if (function.getDomain() != sim::ExecutionDomain::Program &&
+      (function.getEntryKind() == sim::EntryKind::Task ||
+       function.getEntryKind() == sim::EntryKind::Function ||
+       schedule::has<schedule::Field::InheritHome>(function)))
+    schedule::set<schedule::Field::InheritHome>(child, builder.getUnitAttr());
+}
+
 LogicalResult UnitLowering::lowerFork(semantic::SVBlockStatementOp op) {
   Location location = getSemanticLocation(op);
   if (function.getEntryKind() == sim::EntryKind::Function &&
@@ -1652,7 +1664,7 @@ LogicalResult UnitLowering::lowerFork(semantic::SVBlockStatementOp op) {
   SmallVector<Value> processes;
   for (auto [index, branch] : llvm::enumerate(branches)) {
     FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> outlined =
-        outlineForkBranch(branch, forkNode, index);
+        outlineForkBranch(branch, forkNode, index, /*proceduralFork=*/true);
     if (failed(outlined))
       return failure();
     // The branch retains its lexical statement owner. Only the explicit

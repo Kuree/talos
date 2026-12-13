@@ -2,6 +2,13 @@
 // RUN: talos-opt %s '--test-talos-edit-attributes=match={extern_implementation_count = 2 : i64} set={extern_implementation_count = 0 : i64, extern_implementation_paths = [], extern_implementation_symbols = []}' '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=ZERO
 // RUN: not talos-opt %s '--test-talos-edit-attributes=match={extern_implementation_count = 2 : i64} set={extern_implementation_count = 3 : i64}' '--lower-talos-to-sim=opt-level=0' 2>&1 | FileCheck %s --check-prefix=METADATA
 
+// RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' --mlir-print-ir-before=talos-sim-resolve-caller-regions -o /dev/null 2>&1 | FileCheck %s --check-prefix=REGION
+
+// REGION: simulation.func private @{{[^ (]+}}.extern_forkjoin.0(
+// REGION-SAME: schedule.inherit_home
+// REGION: simulation.func private @{{[^ (]+}}.extern_forkjoin.1(
+// REGION-SAME: schedule.inherit_home
+
 // A fork/join extern task statically spawns every provider through the
 // ordinary task-call ABI. Output and inout retain completion-only copy-out,
 // while ref stays live. A legal zero-provider instance reports a runtime error

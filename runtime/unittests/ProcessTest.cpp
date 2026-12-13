@@ -17888,6 +17888,22 @@ TEST(ProcessSpawn, BatchPreservesCapturesOrderRanksAndFailureOwnership) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(ProcessSpawn, InheritedHomeUsesTheIssuingActivation) {
+  Fixture fixture;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  talos_rt_process_spawn_plan_v1 plan{};
+  plan.descriptor = &fixture.descriptor;
+  plan.actor_slot = UINT32_MAX;
+  plan.options = TALOS_RT_SPAWN_INHERIT_HOME;
+  context->activeHomeRegion = TALOS_RT_REGION_REACTIVE;
+  ASSERT_NE(talos_rt_v1_process_spawn(context, &plan, nullptr), 0u);
+  const auto &child = context->scheduledProcesses.back();
+  EXPECT_EQ(child.homeRegion, TALOS_RT_REGION_REACTIVE);
+  EXPECT_EQ(child.queuedRegion, TALOS_RT_REGION_REACTIVE);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(ProcessSpawn, RejectsInvalidCaptureAndDescriptorBeforeInsertion) {
   Fixture fixture;
   for (unsigned failure = 0; failure != 4; ++failure) {

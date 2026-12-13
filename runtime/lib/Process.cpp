@@ -2334,7 +2334,8 @@ talos_rt_v1_process_spawn(talos_rt_context *context,
       plan->capture_size > plan->descriptor->frame_layout->frame_size ||
       (plan->capture_size && !captures) ||
       (plan->options & ~(TALOS_RT_SPAWN_PRIME | TALOS_RT_SPAWN_PROGRAM_OWNER |
-                         TALOS_RT_SPAWN_STARTED | TALOS_RT_SPAWN_VIRTUAL)) ||
+                         TALOS_RT_SPAWN_STARTED | TALOS_RT_SPAWN_VIRTUAL |
+                         TALOS_RT_SPAWN_INHERIT_HOME)) ||
       started != (plan->start != nullptr) ||
       ((plan->options & TALOS_RT_SPAWN_VIRTUAL) &&
        (!started ||
@@ -2348,6 +2349,13 @@ talos_rt_v1_process_spawn(talos_rt_context *context,
         plan->actor_slot == UINT32_MAX ||
         !validProcessStart(*plan->descriptor->frame_layout, *plan->start))))
     return fail(TALOS_RT_INVALID_ARGUMENT);
+  uint32_t scheduleFlags = plan->schedule_flags;
+  if (plan->options & TALOS_RT_SPAWN_INHERIT_HOME) {
+    if (!talos_rt_is_process_home_region(context->activeHomeRegion))
+      return fail(TALOS_RT_INVALID_LIFECYCLE);
+    scheduleFlags = (scheduleFlags & ~TALOS_RT_SCHEDULE_HOME_MASK) |
+                    TALOS_RT_SCHEDULE_HOME(context->activeHomeRegion);
+  }
   talos_rt_process_instance_v1 *instance = nullptr;
   bool virtualOwner = (plan->options & TALOS_RT_SPAWN_VIRTUAL) != 0;
   talos_rt_status status =
@@ -2382,14 +2390,14 @@ talos_rt_v1_process_spawn(talos_rt_context *context,
   }
   if (plan->actor_slot == UINT32_MAX)
     status = talos_rt_v1_scheduler_add_planned(
-        context, instance, plan->schedule_flags, plan->initial_rank,
+        context, instance, scheduleFlags, plan->initial_rank,
         plan->continuations, plan->ranks, plan->continuation_count);
   else
     status = addAOTProcess(
-        context, instance, plan->schedule_flags, plan->actor_slot,
-        plan->initial_rank, plan->continuations, plan->ranks,
-        plan->continuation_count, plan->bytecode_continuations,
-        plan->bytecode_continuation_count, started ? plan->start : nullptr);
+        context, instance, scheduleFlags, plan->actor_slot, plan->initial_rank,
+        plan->continuations, plan->ranks, plan->continuation_count,
+        plan->bytecode_continuations, plan->bytecode_continuation_count,
+        started ? plan->start : nullptr);
   if (status != TALOS_RT_OK) {
     talos_rt_v1_process_instance_destroy(instance);
     return fail(status);

@@ -6482,7 +6482,9 @@ talos_rt_status talos_rt_execute_design_export_task(
       task.id = id;
       task.phase =
           context->activeDesignTaskID != 0 ? context->activeDesignTaskPhase : 0;
-      task.homeRegion = functionHomeRegion(function);
+      task.homeRegion = talos_rt_is_process_home_region(context->activeHomeRegion)
+                            ? context->activeHomeRegion
+                            : functionHomeRegion(function);
       task.queuedRegion = task.homeRegion;
       task.controls = context->activeControls;
       task.insertionSequence = context->nextProcessInsertionSequence++;

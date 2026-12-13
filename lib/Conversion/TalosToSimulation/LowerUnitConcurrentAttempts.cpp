@@ -652,9 +652,9 @@ LogicalResult ConcurrentAssertionLowering::prepareMonitorState() {
         if (Value value = expressionCaptures.lookup(nested))
           frozenActionExpressions.emplace_back(nested, value);
       });
-      return unit.outlineForkBranch(outlined, nodeID, ordinal,
-                                    /*captureReferences=*/true,
-                                    frozenActionExpressions);
+      return unit.outlineForkBranch(
+          outlined, nodeID, ordinal, /*proceduralFork=*/false,
+          /*captureReferences=*/true, frozenActionExpressions);
     }();
     if (defaultFailure)
       sim::remove<sim::metadata::DefaultAssertionFailure>(op);

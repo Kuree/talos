@@ -1072,6 +1072,7 @@ static void buildTalosToSimulationPipelineImpl(
   // symbol pruning before graph construction so its nested references can
   // never become stale.
   designManager.addPass(createTalosSimSymbolDCEPass());
+  designManager.addPass(createTalosSimResolveCallerRegionsPass());
   designManager.addPass(
       std::make_unique<PruneUnusedInitializationBindingsPass>());
   TalosSimSCCPPassOptions firstSCCPOptions;

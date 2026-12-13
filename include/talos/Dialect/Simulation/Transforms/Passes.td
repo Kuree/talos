@@ -164,6 +164,11 @@ def TalosSimThreadSuspensionPass
   ];
 }
 
+def TalosSimResolveCallerRegionsPass
+    : Pass<"talos-sim-resolve-caller-regions", "talos::sim::SimDesignOp"> {
+  let summary = "Resolve the executing thread's region for subroutines and their procedural children";
+}
+
 def TalosSimSymbolDCEPass
     : Pass<"talos-sim-symbol-dce", "talos::sim::SimDesignOp"> {
   let summary = "Erase the symbols of a design that nothing uses";

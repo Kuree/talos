@@ -1308,6 +1308,9 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
       (*codeUnitScopes)[nextCodeUnit] = scope;
       ++nextCodeUnit;
       designSymbols.insert(body);
+      body.setHomeRegion(actor.getHomeRegion());
+      if (schedule::has<schedule::Field::InheritHome>(actor))
+        schedule::set<schedule::Field::InheritHome>(body, builder.getUnitAttr());
       detail::copyNativePartition(actor, body);
       ::talos::schedule::set<::talos::schedule::Field::EvalBorrowedCaptures>(
           body, UnitAttr::get(context));

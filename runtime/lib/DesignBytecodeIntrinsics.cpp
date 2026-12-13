@@ -3406,7 +3406,8 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     talos_rt_gc_lane_v1 *lane = talos_rt_v1_gc_current_lane(context);
     return lane ? talos_rt_v1_gc_safepoint(lane) : TALOS_RT_INVALID_LIFECYCLE;
   }
-  case TALOS_RT_INTRINSIC_V1_SPAWN: {
+  case TALOS_RT_INTRINSIC_V1_SPAWN:
+  case TALOS_RT_INTRINSIC_V1_SPAWN_INHERIT_HOME: {
     if (!context)
       return TALOS_RT_INVALID_ARGUMENT;
     uint32_t function =
@@ -3514,6 +3515,11 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       task.id = id;
       task.phase = (callee.flags & TALOS_RT_DESIGN_FUNCTION_FINAL) != 0 ? 1 : 0;
       task.homeRegion = functionHomeRegion(callee);
+      if (signature.id == TALOS_RT_INTRINSIC_V1_SPAWN_INHERIT_HOME) {
+        if (!talos_rt_is_process_home_region(context->activeHomeRegion))
+          return TALOS_RT_INVALID_LIFECYCLE;
+        task.homeRegion = context->activeHomeRegion;
+      }
       task.queuedRegion = task.homeRegion;
       if (task.phase == 0 && context->activeDesignTaskID != 0)
         task.phase = context->activeDesignTaskPhase;

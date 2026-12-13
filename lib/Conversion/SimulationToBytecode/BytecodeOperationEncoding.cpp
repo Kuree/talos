@@ -342,7 +342,12 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
         return op.emitOpError("cannot encode program instance identity");
       inputs.push_back(owner);
     }
-    return emitIntrinsicRegisters(plan, kIntrinsicSpawn, inputs,
+    uint32_t intrinsic =
+        entryKind == sim::EntryKind::Fork &&
+                schedule::has<schedule::Field::InheritHome>(callee.function)
+            ? TALOS_RT_INTRINSIC_V1_SPAWN_INHERIT_HOME
+            : kIntrinsicSpawn;
+    return emitIntrinsicRegisters(plan, intrinsic, inputs,
                                   {reg(plan, op.getProcess())}, flags);
   }
   if (auto op = dyn_cast<sim::SimEventSnapshotMaskOp>(operation)) {

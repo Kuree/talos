@@ -166,9 +166,7 @@ struct DynamicEvalNBAProofContext {
   ArrayRef<NativePeriodicClock> periodicClocks;
   ArrayRef<NativePeriodicAlias> periodicAliases;
   ArrayRef<GeneratedTransitionRange> generatedTransitionRanges;
-  schedule::ComputeGraphAttr computeGraph;
   ArrayRef<uint8_t> orderedRootClosed;
-  const DenseMap<std::pair<Operation *, uint64_t>, uint32_t> &sourceRegions;
 };
 
 // The native pipeline owns one immutable proof inventory after fanout and
@@ -345,73 +343,6 @@ struct DynamicEvalNBAProofAnalysis {
   DenseMap<std::pair<Operation *, uint64_t>, unsigned> semanticSiteCalls;
 };
 
-static uint32_t
-getDynamicNBACommitRegion(sim::SimFuncOp function,
-                          const DynamicEvalNBAProofContext &proofContext) {
-  if (auto identity =
-          ::talos::schedule::get<::talos::schedule::Field::EvalDirectFragment>(
-              function);
-      identity && identity.getInt() >= 0 &&
-      static_cast<uint64_t>(identity.getInt()) <
-          proofContext.directFragments.size() &&
-      proofContext.computeGraph) {
-    uint32_t graphRegion = UINT32_MAX;
-    const NativeDirectFragment &direct =
-        proofContext.directFragments[identity.getUInt()];
-    for (uint32_t fragmentID : direct.fragmentIDs) {
-      if (fragmentID >= proofContext.computeGraph.getNodes().size())
-        return UINT32_MAX;
-      auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(
-          proofContext.computeGraph.getNodes()[fragmentID]);
-      if (!fragment)
-        continue;
-      uint32_t region = UINT32_MAX;
-      if (fragment.getRegion() == schedule::ComputeRegionKind::Active)
-        region = TALOS_RT_REGION_ACTIVE;
-      else if (fragment.getRegion() == schedule::ComputeRegionKind::Reactive)
-        region = TALOS_RT_REGION_REACTIVE;
-      if (region == UINT32_MAX)
-        return UINT32_MAX;
-      if (graphRegion != UINT32_MAX && graphRegion != region)
-        return UINT32_MAX;
-      graphRegion = region;
-    }
-    if (graphRegion != UINT32_MAX)
-      return graphRegion + 2;
-  }
-
-  uint32_t homeRegion = getRuntimeEventRegion(function.getHomeRegion());
-  ArrayAttr owners =
-      ::talos::schedule::get<::talos::schedule::Field::EvalSourceOwners>(
-          function);
-  sim::SimDesignOp design = function->getParentOfType<sim::SimDesignOp>();
-  if (!owners || !design)
-    return homeRegion == TALOS_RT_REGION_ACTIVE ||
-                   homeRegion == TALOS_RT_REGION_REACTIVE
-               ? homeRegion + 2
-               : UINT32_MAX;
-
-  uint32_t semanticRegion = UINT32_MAX;
-  for (Attribute attribute : owners) {
-    auto owner = dyn_cast<schedule::SourceOwnerAttr>(attribute);
-    auto codeUnit = owner ? owner.getCodeUnit() : IntegerAttr{};
-    if (!codeUnit || codeUnit.getInt() < 0)
-      return UINT32_MAX;
-    auto source = proofContext.sourceRegions.find({design, codeUnit.getUInt()});
-    uint32_t sourceRegion = source == proofContext.sourceRegions.end()
-                                ? UINT32_MAX
-                                : source->second;
-    if (sourceRegion != TALOS_RT_REGION_ACTIVE &&
-        sourceRegion != TALOS_RT_REGION_REACTIVE)
-      return UINT32_MAX;
-    sourceRegion += 2;
-    if (semanticRegion != UINT32_MAX && semanticRegion != sourceRegion)
-      return UINT32_MAX;
-    semanticRegion = sourceRegion;
-  }
-  return semanticRegion;
-}
-
 static FailureOr<DynamicEvalNBAProof>
 proveDynamicEvalNBA(schedule::NativeNBAStageOp stage,
                     const DynamicEvalNBAProofContext &proofContext,
@@ -430,9 +361,7 @@ proveDynamicEvalNBA(schedule::NativeNBAStageOp stage,
 
   DynamicEvalNBAProof proof;
   sim::SimFuncOp enclosing = stage->getParentOfType<sim::SimFuncOp>();
-  proof.commitRegion = enclosing
-                           ? getDynamicNBACommitRegion(enclosing, proofContext)
-                           : UINT32_MAX;
+  proof.commitRegion = staticNBAPlan.getStaticNBACommitRegion(enclosing);
   if (enclosing)
     if (auto identity = ::talos::schedule::get<
             ::talos::schedule::Field::EvalDirectFragment>(enclosing);
@@ -973,15 +902,6 @@ FailureOr<bool> NativeEvalPlanBuilder::normalizeClockKernelEvalBodies() {
       if (root < staticNBAPlan.runtimeQueueRoots.size() &&
           staticNBAPlan.runtimeQueueRoots[root])
         orderedRootClosed[root] = 1;
-    DenseMap<std::pair<Operation *, uint64_t>, uint32_t> sourceRegions;
-    ::talos::detail::walkNativeFunctions<sim::SimFuncOp>(
-        module, [&](sim::SimFuncOp function) {
-          auto design = function->getParentOfType<sim::SimDesignOp>();
-          if (design && function.getCodeUnitIdAttr())
-            sourceRegions.try_emplace(
-                {design, function.getCodeUnitIdAttr().getUInt()},
-                getRuntimeEventRegion(function.getHomeRegion()));
-        });
     DynamicEvalNBAProofContext proofContext{
         stateLayout,
         staticNBAPlan,
@@ -995,9 +915,7 @@ FailureOr<bool> NativeEvalPlanBuilder::normalizeClockKernelEvalBodies() {
             ? ArrayRef<NativePeriodicAlias>{}
             : periodicAliases,
         generatedTransitionRanges,
-        computeGraph,
-        orderedRootClosed,
-        sourceRegions};
+        orderedRootClosed};
     const DynamicEvalNBAProofAnalysis proofAnalysis(proofContext, evalClosure);
     llvm::SmallPtrSet<Operation *, 16> evalClosureSet;
     for (sim::SimFuncOp function : evalClosure)

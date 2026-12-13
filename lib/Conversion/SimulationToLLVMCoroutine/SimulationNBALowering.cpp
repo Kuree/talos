@@ -30,6 +30,67 @@
 using namespace mlir;
 
 namespace talos::detail {
+
+static uint32_t lexicalCommitRegion(sim::SimFuncOp function) {
+  if (!function || schedule::has<schedule::Field::InheritHome>(function))
+    return UINT32_MAX;
+  switch (function.getHomeRegion()) {
+  case sim::EventRegion::Active:
+    return TALOS_RT_REGION_NBA;
+  case sim::EventRegion::Reactive:
+    return TALOS_RT_REGION_RE_NBA;
+  default:
+    return UINT32_MAX;
+  }
+}
+
+void NativeStaticNBAPlan::recordSourceRegions(sim::SimDesignOp design) {
+  if (!design || roots.empty())
+    return;
+  for (auto function : design.getOps<sim::SimFuncOp>()) {
+    uint32_t region = lexicalCommitRegion(function);
+    auto record = [&](uint64_t id) {
+      auto [entry, inserted] = sourceCommitRegions.try_emplace(id, region);
+      if (!inserted && entry->second != region)
+        entry->second = UINT32_MAX;
+    };
+    auto owners = schedule::get<schedule::Field::EvalSourceOwners>(function);
+    if (!owners) {
+      if (auto id = function.getCodeUnitId())
+        record(*id);
+    } else if (function.getEntryKind() != sim::EntryKind::Function) {
+      // Fusion replaces actors only after proving a common domain and home.
+      // Their source identities can outlive the original executable bodies.
+      for (Attribute attr : owners)
+        if (auto owner = dyn_cast<schedule::SourceOwnerAttr>(attr))
+          if (auto id = owner.getCodeUnit(); id && id.getInt() >= 0)
+            record(id.getUInt());
+    }
+  }
+}
+
+uint32_t NativeStaticNBAPlan::getStaticNBACommitRegion(
+    sim::SimFuncOp function) const {
+  if (!function || schedule::has<schedule::Field::InheritHome>(function))
+    return UINT32_MAX;
+  if (auto owners = schedule::get<schedule::Field::EvalSourceOwners>(function)) {
+    std::optional<uint32_t> common;
+    for (Attribute attr : owners) {
+      auto owner = dyn_cast<schedule::SourceOwnerAttr>(attr);
+      auto id = owner ? owner.getCodeUnit() : IntegerAttr{};
+      if (!id || id.getInt() < 0)
+        return UINT32_MAX;
+      auto source = sourceCommitRegions.find(id.getUInt());
+      if (source == sourceCommitRegions.end() ||
+          (common && *common != source->second))
+        return UINT32_MAX;
+      common = source->second;
+    }
+    return common.value_or(UINT32_MAX);
+  }
+  return lexicalCommitRegion(function);
+}
+
 // A guarded two-state body can still produce X/Z at an individual capture
 // (for example, from a four-state temporary or an invalid read). Its NBA
 // barrier must preserve those captured bits even when the destination has a
@@ -270,6 +331,20 @@ static Value loadRuntimeContext(OpBuilder &r, Location loc) {
   Value address =
       LLVM::AddressOfOp::create(r, loc, pointer, "__talos_current_context");
   return LLVM::LoadOp::create(r, loc, pointer, address, 8);
+}
+
+// Root-wide and periodic optimizations still require a single proven region.
+// A direct producer can instead write the issuing thread's region alongside
+// its value and mask. The dispatcher reads that field at the barrier.
+static Value stageCommitRegion(OpBuilder &b, Location loc, uint32_t region) {
+  if (region != UINT32_MAX)
+    return llvmConstant(b, loc, b.getI32Type(), region);
+  return LLVM::CallOp::create(
+             b, loc, TypeRange{b.getI32Type()},
+             getNativeRuntimeCallee(b.getContext(),
+                                    NativeRuntimeEntry::NbaCommitRegion),
+             ValueRange{loadRuntimeContext(b, loc)})
+      .getResult();
 }
 
 static Value spillPlane(OpBuilder &r, Location loc, Value plane) {
@@ -994,12 +1069,8 @@ public:
                              ? staticPlan->roots[rootIndex].bit_width
                              : 0;
     sim::SimFuncOp function = op->getParentOfType<sim::SimFuncOp>();
-    uint32_t homeRegion =
-        function ? getRuntimeEventRegion(function.getHomeRegion()) : UINT32_MAX;
-    uint32_t commitRegion = homeRegion == TALOS_RT_REGION_ACTIVE ||
-                                    homeRegion == TALOS_RT_REGION_REACTIVE
-                                ? homeRegion + 2
-                                : UINT32_MAX;
+    uint32_t commitRegion =
+        staticPlan ? staticPlan->getStaticNBACommitRegion(function) : UINT32_MAX;
     bool scalarValue =
         llvm::all_of(
             adaptor.getValue(),
@@ -1010,7 +1081,9 @@ public:
         staticallyStaged && rootIndex != UINT32_MAX &&
         !generatedAccumulator.empty() && rootWidth <= 64 && viewOffset &&
         *viewOffset <= rootWidth && *baseWidth <= rootWidth - *viewOffset &&
-        commitRegion != UINT32_MAX && scalarValue && exactDestinationValidity;
+        (commitRegion != UINT32_MAX ||
+         schedule::has<schedule::Field::InheritHome>(function)) &&
+        scalarValue && exactDestinationValidity;
 
     auto widen = [&](Value value) {
       if (isa<LLVM::LLVMPointerType>(value.getType()))
@@ -1144,7 +1217,7 @@ public:
           accumulator, NBAField::Valid, 0, 4);
       schedule::NativeNBAAccumulatorStoreOp::create(
           rewriter, location,
-          llvmConstant(rewriter, location, i32, commitRegion), accumulator,
+          stageCommitRegion(rewriter, location, commitRegion), accumulator,
           NBAField::ExecRegion, 0, 4);
       Value dirtyBit =
           arith::SelectOp::create(rewriter, location, overlaps,
@@ -1505,24 +1578,22 @@ public:
           adaptor.getValue().size() == 2)
         markGeneratedNBAUnknown(rewriter, op, staticRoot->second, unknown);
       Value value = widen(adaptor.getValue().front());
-      uint32_t homeRegion =
-          function ? getRuntimeEventRegion(function.getHomeRegion())
-                   : UINT32_MAX;
-      uint32_t commitRegion = homeRegion == TALOS_RT_REGION_ACTIVE ||
-                                      homeRegion == TALOS_RT_REGION_REACTIVE
-                                  ? homeRegion + 2
-                                  : UINT32_MAX;
+      uint32_t commitRegion = staticPlan->getStaticNBACommitRegion(function);
       uint64_t rootWidth = staticPlan->roots[staticRoot->second].bit_width;
       bool directLaneStage = !generatedAccumulator.empty() && *width == 32 &&
                              adaptor.getValue().size() == 1 &&
                              (decoded.offset & 31) == 0;
       bool directPartialScalarStage =
           !generatedAccumulator.empty() && rootWidth <= 64;
-      bool directGeneratedStage = commitRegion != UINT32_MAX &&
-                                  (directPartialScalarStage || directLaneStage);
+      bool directGeneratedStage =
+          (commitRegion != UINT32_MAX ||
+           schedule::has<schedule::Field::InheritHome>(function)) &&
+          (directPartialScalarStage || directLaneStage);
       // The certified target of this capture: root, static state, width,
       // mask, commit region and source site.
       auto captureSpec = [&] {
+        if (commitRegion == UINT32_MAX)
+          return DenseI64ArrayAttr{};
         uint64_t origin = site.getId();
         if (auto source = schedule::get<schedule::Field::EvalOriginNbaSite>(op))
           origin = source.getValue().getZExtValue();
@@ -1718,7 +1789,7 @@ public:
               base, NBAField::Valid, 0, 4);
           schedule::NativeNBAAccumulatorStoreOp::create(
               rewriter, location,
-              llvmConstant(rewriter, location, i32, commitRegion), base,
+              stageCommitRegion(rewriter, location, commitRegion), base,
               NBAField::ExecRegion, 0, 4);
         }
         uint32_t dirtyWordIndex = staticRoot->second / 64;

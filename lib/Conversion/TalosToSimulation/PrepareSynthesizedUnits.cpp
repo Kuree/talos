@@ -240,6 +240,8 @@ void DesignPreparation::synthesizeCodeUnits() {
               sim::EntryKind::Fork, attributes, argumentAttrs);
           SymbolTable::setSymbolVisibility(branch,
                                            SymbolTable::Visibility::Private);
+          schedule::set<schedule::Field::InheritHome>(
+              branch, aggregateBuilder.getUnitAttr());
           Block &entry = branch.getBody().front();
           auto aggregateControlID =
               sim::get<sim::metadata::ControlTargetId>(aggregate);

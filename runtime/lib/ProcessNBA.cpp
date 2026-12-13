@@ -3785,6 +3785,15 @@ talos_rt_status materializeGeneratedNBAAccumulatorUnlocked(
   return TALOS_RT_OK;
 }
 
+extern "C" uint32_t talos_rt_v1_nba_commit_region(talos_rt_context *context) {
+  uint32_t region = talos_rt_commit_region(
+      context->activeHomeRegion == UINT32_MAX ? uint32_t(TALOS_RT_REGION_ACTIVE)
+                                              : context->activeHomeRegion);
+  if (region == UINT32_MAX)
+    context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+  return region;
+}
+
 extern "C" void talos_rt_v1_static_nba_stage_wide(
     talos_rt_context *context, uint32_t rootIndex, uint64_t rootOffset,
     uint64_t bitWidth, uint64_t value, uint64_t unknown, uint32_t hasUnknown) {
@@ -3803,14 +3812,9 @@ extern "C" void talos_rt_v1_static_nba_stage_wide(
     talos_rt_v1_scheduler_fail(context, TALOS_RT_LAYOUT_MISMATCH);
     return;
   }
-  uint32_t execRegion =
-      talos_rt_commit_region(context->activeHomeRegion == UINT32_MAX
-                                 ? static_cast<uint32_t>(TALOS_RT_REGION_ACTIVE)
-                                 : context->activeHomeRegion);
-  if (execRegion == UINT32_MAX) {
-    context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+  uint32_t execRegion = talos_rt_v1_nba_commit_region(context);
+  if (execRegion == UINT32_MAX)
     return;
-  }
   if (talos_rt_status status = materializeGeneratedNBAAccumulatorUnlocked(
           context, rootIndex, execRegion);
       status != TALOS_RT_OK) {

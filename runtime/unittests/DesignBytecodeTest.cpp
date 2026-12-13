@@ -2059,7 +2059,9 @@ std::vector<uint8_t> makeArgumentRefBytecode(bool store) {
   return bytes;
 }
 
-std::vector<uint8_t> makeAutomaticSpawnBytecode(uint32_t childRank = 0) {
+std::vector<uint8_t>
+makeAutomaticSpawnBytecode(uint32_t childRank = 0,
+                           uint32_t spawnIntrinsic = TALOS_RT_INTRINSIC_V1_SPAWN) {
   constexpr size_t functionOffset = TALOS_RT_DESIGN_BYTECODE_HEADER_SIZE;
   constexpr size_t layoutOffset = functionOffset + 2 * 96;
   constexpr size_t codeOffset = layoutOffset + layoutTableSize(5);
@@ -2155,7 +2157,7 @@ std::vector<uint8_t> makeAutomaticSpawnBytecode(uint32_t childRank = 0) {
     put64(bytes, continuation + 8, index == 0 ? 0 : 3);
     put32(bytes, continuation + 16, index == 0 ? 0 : childRank);
   }
-  put32(bytes, intrinsicOffset, TALOS_RT_INTRINSIC_V1_SPAWN);
+  put32(bytes, intrinsicOffset, spawnIntrinsic);
   put32(bytes, intrinsicOffset + 4, 1);
   put32(bytes, intrinsicOffset + 8, 1);
   put32(bytes, intrinsicOffset + 12, 1);
@@ -2182,8 +2184,10 @@ std::vector<uint8_t> makeAutomaticSpawnBytecode(uint32_t childRank = 0) {
   return bytes;
 }
 
-std::vector<uint8_t> makePreponedEventSpawnBytecode() {
-  std::vector<uint8_t> bytes = makeAutomaticSpawnBytecode();
+std::vector<uint8_t> makePreponedEventSpawnBytecode(bool inheritHome) {
+  auto intrinsic = inheritHome ? TALOS_RT_INTRINSIC_V1_SPAWN_INHERIT_HOME
+                               : TALOS_RT_INTRINSIC_V1_SPAWN;
+  std::vector<uint8_t> bytes = makeAutomaticSpawnBytecode(0, intrinsic);
   size_t codeOffset = get64(bytes, 72);
   // The root reconstructs the canonical event capture and passes it through a
   // bytecode spawn. The child reconstructs the same capture and terminates.
@@ -18941,8 +18945,8 @@ TEST(DesignBytecode, SpawnRetainsStableAutomaticHandlesAndReclaimsTaskState) {
   talos_rt_v1_context_destroy(context);
 }
 
-TEST(DesignBytecode, SpawnRoundTripsReservedPreponedEventHandle) {
-  std::vector<uint8_t> bytecode = makePreponedEventSpawnBytecode();
+void checkEventSpawn(bool inheritHome) {
+  std::vector<uint8_t> bytecode = makePreponedEventSpawnBytecode(inheritHome);
   talos_rt_execution_descriptor_v1 execution{TALOS_RT_VERSION,
                                              TALOS_RT_EXECUTION_HAS_BYTECODE,
                                              0,
@@ -18993,14 +18997,30 @@ TEST(DesignBytecode, SpawnRoundTripsReservedPreponedEventHandle) {
   uint64_t preponed = TALOS_RT_STABLE_HANDLE_PREPONED_EVENT;
   std::memcpy(frame, &preponed, sizeof(preponed));
 
+  context->activeHomeRegion = TALOS_RT_REGION_REACTIVE;
   talos_rt_fragment_action_v1 action{};
   ASSERT_EQ(talos_rt_v1_process_instance_execute(
                 instance, context, TALOS_RT_TIER_BYTECODE, &action),
             TALOS_RT_OK);
   EXPECT_EQ(action.kind, TALOS_RT_FRAGMENT_TERMINATE);
+  ASSERT_EQ(context->scheduledDesignTasks.size(), 1u);
+  const auto &child = context->scheduledDesignTasks.front();
+  auto expected =
+      inheritHome ? TALOS_RT_REGION_REACTIVE : TALOS_RT_REGION_ACTIVE;
+  EXPECT_EQ(child.homeRegion, expected);
+  EXPECT_EQ(child.queuedRegion, expected);
+  context->activeHomeRegion = UINT32_MAX;
   EXPECT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
   EXPECT_EQ(talos_rt_v1_process_instance_destroy(instance), TALOS_RT_OK);
   talos_rt_v1_context_destroy(context);
+}
+
+TEST(DesignBytecode, SpawnRoundTripsReservedPreponedEventHandle) {
+  checkEventSpawn(false);
+}
+
+TEST(DesignBytecode, SpawnInheritsIssuingHome) {
+  checkEventSpawn(true);
 }
 
 TEST(DesignBytecode, ScheduledSignalWaitUsesDirectSubscriptions) {

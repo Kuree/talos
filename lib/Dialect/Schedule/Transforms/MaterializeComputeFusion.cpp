@@ -4746,6 +4746,8 @@ FailureOr<sim::SimFuncOp> materializeFusion(
       builder, first.getLoc(), name,
       FunctionType::get(design.getContext(), inputTypes, TypeRange{}),
       first.getEntryKind(), fusedAttributes, argumentAttrs);
+  fused.setHomeRegion(first.getHomeRegion());
+  fused.setDomain(first.getDomain());
   symbols.insert(fused);
   SymbolTable::setSymbolVisibility(fused, SymbolTable::Visibility::Private);
   schedule::addEvalRoles(fused, schedule::EvalRole::FusedKernel);
