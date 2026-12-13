@@ -3053,11 +3053,15 @@ LogicalResult NativePipelineAnalysis::resolveEval(NativeRankTrial *trial) {
                  entry.second == 0;
         });
     if (evalScheduler) {
+      // The physical fragments describe this graph even when no three-tier
+      // schedule was materialized.
+      auto graph =
+          metadataDesign ? metadataDesign.getComputeGraphAttr() : nullptr;
       resolvedEval = resolveNativeEvalPlan(
           module, executableNodes, *stateLayout, staticNBAPlan,
           staticFanoutPlan, staticActorRoots, *directFragments, evalOwnership,
-          threeTierPlan.sourceGraph, activationInputs, periodicClocks,
-          sourceCalendarAliases(), hasLanguageOverride, trial);
+          graph, activationInputs, periodicClocks, sourceCalendarAliases(),
+          hasLanguageOverride, trial);
       if (failed(resolvedEval))
         return failure();
       const bool refineForwardPublications =
