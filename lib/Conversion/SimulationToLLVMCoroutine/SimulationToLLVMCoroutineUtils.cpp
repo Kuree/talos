@@ -15,6 +15,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Transforms/DialectConversion.h"
 
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/DataLayout.h"
@@ -99,6 +100,38 @@ uint64_t getNativeOwnerRevocationSize(const llvm::DataLayout &targetLayout) {
   return dataLayout.getTypeAllocSize(type).getFixedValue();
 }
 
+Value getIncomingHandleOperand(BlockArgument argument,
+                               SuccessorOperands operands,
+                               const TypeConverter *converter) {
+  unsigned index = argument.getArgNumber();
+  unsigned produced = operands.getProducedOperandCount();
+  if (index < produced)
+    return {};
+  OperandRange forwarded = operands.getForwardedOperands();
+  ValueRange arguments =
+      argument.getOwner()->getArguments().drop_front(produced);
+  if (forwarded.getTypes() == arguments.getTypes())
+    return operands[index];
+
+  // Dialect conversion replaces block signatures before retiring their
+  // semantic predecessors. Locate a forwarded handle in the same plane
+  // numbering used by the suspension or branch adaptor. Only the conversion
+  // worker knows that mapping; a proof on physical IR needs matching types.
+  if (!converter || produced)
+    return {};
+  for (Value value : forwarded) {
+    SmallVector<Type, 2> planes;
+    if (failed(converter->convertType(value, planes)))
+      return {};
+    if (index < planes.size())
+      return planes.size() == 1 && planes.front() == argument.getType()
+                 ? value
+                 : Value{};
+    index -= planes.size();
+  }
+  return {};
+}
+
 namespace {
 // A sparse lattice on the queried SSA/CFG slice: bottom -> constant -> unknown.
 // Dependencies are registered with MLIR's solver. Diamonds and cycles share
@@ -159,12 +192,12 @@ public:
             if (terminator->getSuccessor(successor) != block)
               continue;
             auto operands = branch.getSuccessorOperands(successor);
-            unsigned index = argument.getArgNumber();
-            if (index >= operands.size() || operands.isOperandProduced(index)) {
+            Value incoming = getIncomingHandleOperand(argument, operands);
+            if (!incoming) {
               node.leaf = true;
               break;
             }
-            node.incoming.push_back(operands[index]);
+            node.incoming.push_back(incoming);
           }
           if (node.leaf)
             break;

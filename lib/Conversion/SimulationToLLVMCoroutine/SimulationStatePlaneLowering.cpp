@@ -700,13 +700,11 @@ Value storeDirectPackedPlane(OpBuilder &builder, Location location, Value input,
 
 namespace detail {
 
-Value tryLoadSelectedStaticStatePlane(OpBuilder &builder, Location location,
-                                      Value handle, IntegerType resultType,
-                                      schedule::StatePlane statePlane,
-                                      const NativeStateLayout *directLayout,
-                                      bool assumeClean, bool knownZero,
-                                      llvm::function_ref<Value(Value)> remap,
-                                      uint64_t additionalOffset) {
+Value tryLoadSelectedStaticStatePlane(
+    OpBuilder &builder, Location location, Value handle, IntegerType resultType,
+    schedule::StatePlane statePlane, const NativeStateLayout *directLayout,
+    bool assumeClean, bool knownZero, llvm::function_ref<Value(Value)> remap,
+    uint64_t additionalOffset, const TypeConverter *converter) {
   // CFG canonicalization can merge reads into selects or block arguments of
   // distinct handles. Every incoming leaf must be in bounds and free of
   // runtime overlays before its read can be speculated. Keep the loads at the
@@ -784,12 +782,12 @@ Value tryLoadSelectedStaticStatePlane(OpBuilder &builder, Location location,
             if (terminator->getSuccessor(successor) != block)
               continue;
             auto operands = branch.getSuccessorOperands(successor);
-            unsigned index = argument.getArgNumber();
-            if (index >= operands.size() || operands.isOperandProduced(index)) {
+            Value incoming = getIncomingHandleOperand(argument, operands, converter);
+            if (!incoming) {
               direct = false;
               break;
             }
-            pending.push_back(operands[index]);
+            pending.push_back(incoming);
           }
           if (!direct)
             break;
@@ -825,7 +823,8 @@ Value tryLoadSelectedStaticStatePlane(OpBuilder &builder, Location location,
   return {};
 }
 
-Value loadStatePlane(ConversionPatternRewriter &rewriter, Location location,
+Value loadStatePlane(ConversionPatternRewriter &rewriter,
+                     const TypeConverter &converter, Location location,
                      Value handle, IntegerType resultType,
                      schedule::StatePlane statePlane, bool unknownFallback,
                      uint64_t stateBitCount,
@@ -845,7 +844,8 @@ Value loadStatePlane(ConversionPatternRewriter &rewriter, Location location,
   if (Value selected = tryLoadSelectedStaticStatePlane(
           rewriter, location, handle, resultType, statePlane, directLayout,
           assumeClean, false,
-          [&](Value value) { return rewriter.getRemappedValue(value); }))
+          [&](Value value) { return rewriter.getRemappedValue(value); }, 0,
+          &converter))
     return selected;
   std::optional<DirectDynamicStateRange> dynamicRange =
       resolveDirectDynamicStateRange(handle, resultType.getWidth(),

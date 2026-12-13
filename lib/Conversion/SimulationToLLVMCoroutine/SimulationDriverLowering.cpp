@@ -423,12 +423,14 @@ public:
     if (isa<sim::StringType>(sourceType)) {
       if (mirror)
         return op.emitOpError("string drive has no driver slot to compare");
-      Value held = loadStatePlane(
-          rewriter, op.getLoc(), adaptor.getDriver().front(), driveType,
-          schedule::StatePlane::Value, false, layout.bitCount, storeLayout);
+      Value held = loadStatePlane(rewriter, *this->getTypeConverter(),
+                                  op.getLoc(), adaptor.getDriver().front(),
+                                  driveType, schedule::StatePlane::Value, false,
+                                  layout.bitCount, storeLayout);
       Value heldUnknown = loadStatePlane(
-          rewriter, op.getLoc(), adaptor.getDriver().front(), driveType,
-          schedule::StatePlane::Unknown, true, layout.bitCount, storeLayout);
+          rewriter, *this->getTypeConverter(), op.getLoc(),
+          adaptor.getDriver().front(), driveType, schedule::StatePlane::Unknown,
+          true, layout.bitCount, storeLayout);
       Value driven = arith::CmpIOp::create(
           rewriter, op.getLoc(), arith::CmpIPredicate::eq, heldUnknown,
           integerConstant(APInt::getZero(driveType.getWidth())));
@@ -506,12 +508,14 @@ public:
     Value oldRawValue;
     Value oldRawUnknown;
     if (userRaw) {
-      oldRawValue = loadStatePlane(
-          rewriter, op.getLoc(), adaptor.getDriver().front(), driveType,
-          schedule::StatePlane::Value, false, layout.bitCount, storeLayout);
-      oldRawUnknown = loadStatePlane(
-          rewriter, op.getLoc(), adaptor.getDriver().front(), driveType,
-          schedule::StatePlane::Unknown, true, layout.bitCount, storeLayout);
+      oldRawValue = loadStatePlane(rewriter, *this->getTypeConverter(),
+                                   op.getLoc(), adaptor.getDriver().front(),
+                                   driveType, schedule::StatePlane::Value,
+                                   false, layout.bitCount, storeLayout);
+      oldRawUnknown = loadStatePlane(rewriter, *this->getTypeConverter(),
+                                     op.getLoc(), adaptor.getDriver().front(),
+                                     driveType, schedule::StatePlane::Unknown,
+                                     true, layout.bitCount, storeLayout);
     }
     Value driveValueChanged =
         mirror ? boolean(false)
@@ -775,11 +779,13 @@ public:
             rewriter, op.getLoc(), rewriter.getI64Type(),
             rewriter.getI64IntegerAttr(
                 encodeNativeStaticHandle(net->handleID)));
-        Value oldValue = loadStatePlane(rewriter, op.getLoc(), netHandle,
-                                        driveType, schedule::StatePlane::Value,
-                                        false, layout.bitCount, &layout);
+        Value oldValue =
+            loadStatePlane(rewriter, *this->getTypeConverter(), op.getLoc(),
+                           netHandle, driveType, schedule::StatePlane::Value,
+                           false, layout.bitCount, &layout);
         Value oldUnknown =
-            !known ? loadStatePlane(rewriter, op.getLoc(), netHandle, driveType,
+            !known ? loadStatePlane(rewriter, *this->getTypeConverter(),
+                                    op.getLoc(), netHandle, driveType,
                                     schedule::StatePlane::Unknown, true,
                                     layout.bitCount, &layout)
                    : integerConstant(APInt::getZero(driveType.getWidth()));
@@ -1041,16 +1047,16 @@ public:
           }
           readsMirrorSlot |= mirror && &driver == affectedDriver;
           Value handle = handleAt(driver.handleID, offset);
-          planes.push_back(
-              inRunOrder(contribution.member,
-                         loadStatePlane(rewriter, op.getLoc(), handle, type,
-                                        schedule::StatePlane::Value, false,
-                                        layout.bitCount, &layout)));
-          planes.push_back(
-              inRunOrder(contribution.member,
-                         loadStatePlane(rewriter, op.getLoc(), handle, type,
-                                        schedule::StatePlane::Unknown, true,
-                                        layout.bitCount, &layout)));
+          planes.push_back(inRunOrder(
+              contribution.member,
+              loadStatePlane(rewriter, *this->getTypeConverter(), op.getLoc(),
+                             handle, type, schedule::StatePlane::Value, false,
+                             layout.bitCount, &layout)));
+          planes.push_back(inRunOrder(
+              contribution.member,
+              loadStatePlane(rewriter, *this->getTypeConverter(), op.getLoc(),
+                             handle, type, schedule::StatePlane::Unknown, true,
+                             layout.bitCount, &layout)));
         }
         // Project the constant planes out of the tables, so the expansion
         // below sees every remaining independence: known inputs cost nothing.
@@ -1139,9 +1145,9 @@ public:
           const NativeStateLayout::Net &memberNet =
               *lookup.netByID.lookup(member.net);
           Value netHandle = handleAt(memberNet.handleID, sliceLow(memberIndex));
-          Value oldValue = loadStatePlane(rewriter, op.getLoc(), netHandle,
-                                          type, schedule::StatePlane::Value,
-                                          false, layout.bitCount, &layout);
+          Value oldValue = loadStatePlane(
+              rewriter, *this->getTypeConverter(), op.getLoc(), netHandle, type,
+              schedule::StatePlane::Value, false, layout.bitCount, &layout);
           // IEEE 1800-2023 6.3.1, 6.6.1: a certified known drive preserves
           // knownness on its exclusive bits. Other disjoint drivers do not
           // participate in this slice's resolution. The entry certificate
@@ -1158,7 +1164,8 @@ public:
                         first.contributions.size() == 1 &&
                         first.contributions.front().driver == affectedDriver);
           Value oldUnknown =
-              !known ? loadStatePlane(rewriter, op.getLoc(), netHandle, type,
+              !known ? loadStatePlane(rewriter, *this->getTypeConverter(),
+                                      op.getLoc(), netHandle, type,
                                       schedule::StatePlane::Unknown, true,
                                       layout.bitCount, &layout)
                      : zero;
@@ -1288,11 +1295,11 @@ public:
                 rewriter, op.getLoc(), rewriter.getI64Type(),
                 rewriter.getI64IntegerAttr(encodeNativeStaticHandle(
                     driver.handleID, static_cast<int32_t>(member.offset))));
-            Value driverValue = loadStatePlane(rewriter, op.getLoc(), handle,
-                                               i1, schedule::StatePlane::Value,
-                                               false, layout.bitCount, &layout);
+            Value driverValue = loadStatePlane(
+                rewriter, *this->getTypeConverter(), op.getLoc(), handle, i1,
+                schedule::StatePlane::Value, false, layout.bitCount, &layout);
             Value driverUnknown = loadStatePlane(
-                rewriter, op.getLoc(), handle, i1,
+                rewriter, *this->getTypeConverter(), op.getLoc(), handle, i1,
                 schedule::StatePlane::Unknown, true, layout.bitCount, &layout);
             unsigned strength0 = static_cast<unsigned>(driver.strength0);
             unsigned strength1 = static_cast<unsigned>(driver.strength1);
@@ -1401,12 +1408,14 @@ public:
                 rewriter, op.getLoc(), rewriter.getI64Type(),
                 rewriter.getI64IntegerAttr(encodeNativeStaticHandle(
                     memberNet->handleID, static_cast<int32_t>(member.offset))));
-            Value memberValue = loadStatePlane(
-                rewriter, op.getLoc(), memberHandle, i1,
-                schedule::StatePlane::Value, false, layout.bitCount, &layout);
-            Value memberUnknown = loadStatePlane(
-                rewriter, op.getLoc(), memberHandle, i1,
-                schedule::StatePlane::Unknown, true, layout.bitCount, &layout);
+            Value memberValue =
+                loadStatePlane(rewriter, *this->getTypeConverter(), op.getLoc(),
+                               memberHandle, i1, schedule::StatePlane::Value,
+                               false, layout.bitCount, &layout);
+            Value memberUnknown =
+                loadStatePlane(rewriter, *this->getTypeConverter(), op.getLoc(),
+                               memberHandle, i1, schedule::StatePlane::Unknown,
+                               true, layout.bitCount, &layout);
             unsigned strength =
                 static_cast<unsigned>(*memberNet->chargeStrength);
             uint16_t zeroMask = strengthIndexBit(7 - strength);
@@ -1469,12 +1478,13 @@ public:
               rewriter.getI64IntegerAttr(encodeNativeStaticHandle(
                   memberNet->handleID, static_cast<int32_t>(member.offset))));
           Value oldResolvedValue = loadStatePlane(
-              rewriter, op.getLoc(), netHandle, i1, schedule::StatePlane::Value,
-              false, layout.bitCount, &layout);
+              rewriter, *this->getTypeConverter(), op.getLoc(), netHandle, i1,
+              schedule::StatePlane::Value, false, layout.bitCount, &layout);
           // The unknown plane of an integer net is permanently zero.
           Value oldResolvedUnknown =
               memberNet->fourState
-                  ? loadStatePlane(rewriter, op.getLoc(), netHandle, i1,
+                  ? loadStatePlane(rewriter, *this->getTypeConverter(),
+                                   op.getLoc(), netHandle, i1,
                                    schedule::StatePlane::Unknown, true,
                                    layout.bitCount, &layout)
                   : boolean(false);

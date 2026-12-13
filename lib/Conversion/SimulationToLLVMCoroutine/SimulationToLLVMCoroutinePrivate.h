@@ -701,6 +701,9 @@ staticNBASpecializationGuard(mlir::ConversionPatternRewriter &rewriter,
 std::optional<DirectStaticStateRange>
 resolveDirectStaticStateRange(mlir::Value handle, unsigned width,
                               const NativeStateLayout *layout);
+mlir::Value getIncomingHandleOperand(
+    mlir::BlockArgument argument, mlir::SuccessorOperands operands,
+    const mlir::TypeConverter *converter = nullptr);
 std::optional<uint64_t> resolveCFGConstantInteger(mlir::Value value);
 // Load a finite selection of certified static handles, or return null without
 // emitting loads. A conversion caller remaps incoming CFG values; knownZero
@@ -712,8 +715,10 @@ mlir::Value tryLoadSelectedStaticStatePlane(
     const NativeStateLayout *directLayout, bool assumeClean,
     bool knownZero = false,
     llvm::function_ref<mlir::Value(mlir::Value)> remap = {},
-    uint64_t additionalOffset = 0);
+    uint64_t additionalOffset = 0,
+    const mlir::TypeConverter *converter = nullptr);
 mlir::Value loadStatePlane(mlir::ConversionPatternRewriter &rewriter,
+                           const mlir::TypeConverter &converter,
                            mlir::Location location, mlir::Value handle,
                            mlir::IntegerType resultType,
                            schedule::StatePlane plane, bool unknownFallback,

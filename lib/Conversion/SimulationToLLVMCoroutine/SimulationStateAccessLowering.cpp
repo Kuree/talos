@@ -746,8 +746,9 @@ public:
       guardedPermission = staticSpecializationGuard(
           rewriter, op.getLoc(), range->staticID, TALOS_RT_STATIC_ROOT_READ);
     Value value =
-        loadStatePlane(rewriter, op.getLoc(), adaptor.getReference().front(),
-                       plane, schedule::StatePlane::Value, false, stateBitCount,
+        loadStatePlane(rewriter, *getTypeConverter(), op.getLoc(),
+                       adaptor.getReference().front(), plane,
+                       schedule::StatePlane::Value, false, stateBitCount,
                        directLayout, guardedPermission, assumeClean, access);
     value = maskStoragePlane(rewriter, op.getLoc(), value, resultType, false);
     if (isa<FloatType>(resultType))
@@ -763,10 +764,11 @@ public:
                         plane, knownReadUnknown(
                                    op, adaptor.getReference().front(), *width)))
                     .getResult()
-              : loadStatePlane(
-                    rewriter, op.getLoc(), adaptor.getReference().front(),
-                    plane, schedule::StatePlane::Unknown, true, stateBitCount,
-                    directLayout, guardedPermission, assumeClean, access);
+              : loadStatePlane(rewriter, *getTypeConverter(), op.getLoc(),
+                               adaptor.getReference().front(), plane,
+                               schedule::StatePlane::Unknown, true,
+                               stateBitCount, directLayout, guardedPermission,
+                               assumeClean, access);
       converted.push_back(
           maskStoragePlane(rewriter, op.getLoc(), unknown, resultType, true));
     }
@@ -1047,18 +1049,19 @@ public:
       return success();
     }
     Value oldValue =
-        loadStatePlane(rewriter, op.getLoc(), adaptor.getReference().front(),
-                       plane, schedule::StatePlane::Value, false, stateBitCount,
+        loadStatePlane(rewriter, *getTypeConverter(), op.getLoc(),
+                       adaptor.getReference().front(), plane,
+                       schedule::StatePlane::Value, false, stateBitCount,
                        directLayout, guardedPermission, assumeClean, access);
     Value oldUnknown;
     if (containsLogic(valueType))
-      oldUnknown = twoState
-                       ? llvmConstant(rewriter, op.getLoc(), plane, 0)
-                       : loadStatePlane(rewriter, op.getLoc(),
-                                        adaptor.getReference().front(), plane,
-                                        schedule::StatePlane::Unknown, true,
-                                        stateBitCount, directLayout,
-                                        guardedPermission, assumeClean, access);
+      oldUnknown =
+          twoState ? llvmConstant(rewriter, op.getLoc(), plane, 0)
+                   : loadStatePlane(rewriter, *getTypeConverter(), op.getLoc(),
+                                    adaptor.getReference().front(), plane,
+                                    schedule::StatePlane::Unknown, true,
+                                    stateBitCount, directLayout,
+                                    guardedPermission, assumeClean, access);
     Value notificationValue = storedValue;
     Value notificationUnknown = adaptor.getValue().size() == 2 && !twoState
                                     ? adaptor.getValue()[1]
@@ -1160,18 +1163,20 @@ public:
          !directLayout || !directRange ||
          (directRange->guarded && !assumeClean));
     if (needsVisibleReload) {
-      notificationValue = loadStatePlane(
-          rewriter, op.getLoc(), adaptor.getReference().front(), plane,
-          schedule::StatePlane::Value, false, stateBitCount, directLayout,
-          guardedPermission, assumeClean, access);
+      notificationValue =
+          loadStatePlane(rewriter, *getTypeConverter(), op.getLoc(),
+                         adaptor.getReference().front(), plane,
+                         schedule::StatePlane::Value, false, stateBitCount,
+                         directLayout, guardedPermission, assumeClean, access);
       if (containsLogic(valueType))
         notificationUnknown =
-            twoState ? llvmConstant(rewriter, op.getLoc(), plane, 0)
-                     : loadStatePlane(rewriter, op.getLoc(),
-                                      adaptor.getReference().front(), plane,
-                                      schedule::StatePlane::Unknown, true,
-                                      stateBitCount, directLayout,
-                                      guardedPermission, assumeClean, access);
+            twoState
+                ? llvmConstant(rewriter, op.getLoc(), plane, 0)
+                : loadStatePlane(rewriter, *getTypeConverter(), op.getLoc(),
+                                 adaptor.getReference().front(), plane,
+                                 schedule::StatePlane::Unknown, true,
+                                 stateBitCount, directLayout, guardedPermission,
+                                 assumeClean, access);
     }
     if (isa<FloatType>(valueType)) {
       Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
@@ -1242,8 +1247,8 @@ public:
       return failure();
     IntegerType plane = rewriter.getIntegerType(*width);
     Value value = loadStatePlane(
-        rewriter, op.getLoc(), adaptor.getNet().front(), plane,
-        schedule::StatePlane::Value, false, stateBitCount, directLayout);
+        rewriter, *getTypeConverter(), op.getLoc(), adaptor.getNet().front(),
+        plane, schedule::StatePlane::Value, false, stateBitCount, directLayout);
     value = maskStoragePlane(rewriter, op.getLoc(), value, resultType, false);
     if (isa<FloatType>(resultType))
       value =
@@ -1251,11 +1256,11 @@ public:
     SmallVector<Value> converted{value};
     if (containsLogic(resultType)) {
       Value unknown =
-          twoState
-              ? llvmConstant(rewriter, op.getLoc(), plane, 0)
-              : loadStatePlane(rewriter, op.getLoc(), adaptor.getNet().front(),
-                               plane, schedule::StatePlane::Unknown, true,
-                               stateBitCount, directLayout);
+          twoState ? llvmConstant(rewriter, op.getLoc(), plane, 0)
+                   : loadStatePlane(rewriter, *getTypeConverter(), op.getLoc(),
+                                    adaptor.getNet().front(), plane,
+                                    schedule::StatePlane::Unknown, true,
+                                    stateBitCount, directLayout);
       converted.push_back(
           maskStoragePlane(rewriter, op.getLoc(), unknown, resultType, true));
     }
@@ -1292,20 +1297,20 @@ public:
       return failure();
     IntegerType plane = rewriter.getIntegerType(*width);
     Value value = loadStatePlane(
-        rewriter, op.getLoc(), adaptor.getDriver().front(), plane,
-        schedule::StatePlane::Value, false, stateBitCount, directLayout);
+        rewriter, *getTypeConverter(), op.getLoc(), adaptor.getDriver().front(),
+        plane, schedule::StatePlane::Value, false, stateBitCount, directLayout);
     value = maskStoragePlane(rewriter, op.getLoc(), value, resultType, false);
     if (isa<FloatType>(resultType))
       value =
           arith::BitcastOp::create(rewriter, op.getLoc(), resultType, value);
     SmallVector<Value> converted{value};
     if (containsLogic(resultType)) {
-      Value unknown = twoState
-                          ? llvmConstant(rewriter, op.getLoc(), plane, 0)
-                          : loadStatePlane(rewriter, op.getLoc(),
-                                           adaptor.getDriver().front(), plane,
-                                           schedule::StatePlane::Unknown, true,
-                                           stateBitCount, directLayout);
+      Value unknown =
+          twoState ? llvmConstant(rewriter, op.getLoc(), plane, 0)
+                   : loadStatePlane(rewriter, *getTypeConverter(), op.getLoc(),
+                                    adaptor.getDriver().front(), plane,
+                                    schedule::StatePlane::Unknown, true,
+                                    stateBitCount, directLayout);
       converted.push_back(
           maskStoragePlane(rewriter, op.getLoc(), unknown, resultType, true));
     }
@@ -1341,16 +1346,16 @@ public:
       return failure();
     IntegerType plane = rewriter.getIntegerType(*width);
     Value handle = adaptor.getNet().front();
-    Value oldValue = loadStatePlane(rewriter, op.getLoc(), handle, plane,
-                                    schedule::StatePlane::Value, false,
-                                    stateBitCount, directLayout);
+    Value oldValue = loadStatePlane(rewriter, *getTypeConverter(), op.getLoc(),
+                                    handle, plane, schedule::StatePlane::Value,
+                                    false, stateBitCount, directLayout);
     Value oldUnknown;
     if (containsLogic(valueType))
-      oldUnknown = twoState
-                       ? llvmConstant(rewriter, op.getLoc(), plane, 0)
-                       : loadStatePlane(rewriter, op.getLoc(), handle, plane,
-                                        schedule::StatePlane::Unknown, true,
-                                        stateBitCount, directLayout);
+      oldUnknown = twoState ? llvmConstant(rewriter, op.getLoc(), plane, 0)
+                            : loadStatePlane(rewriter, *getTypeConverter(),
+                                             op.getLoc(), handle, plane,
+                                             schedule::StatePlane::Unknown,
+                                             true, stateBitCount, directLayout);
     Value newValue = adaptor.getValue().front();
     if (isa<FloatType>(valueType))
       newValue =
