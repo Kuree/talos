@@ -54,6 +54,9 @@ struct PreparedCaptures {
   // Transitive code-unit summary used where reentrant scheduler publication
   // is semantically observable, such as covergroup event-instant evaluation.
   llvm::DenseSet<mlir::Operation *> mayPublishSchedulerState;
+  // Transitive summary of the units that pass an actual to a ref formal the
+  // subroutine may write (IEEE 1800-2023 13.5.2).
+  llvm::DenseSet<mlir::Operation *> passesWritableReference;
   // Transitive code-unit summary of the units whose execution may run foreign
   // code that can call VPI: a context import (IEEE 1800-2023 35.5.3,
   // lrm-2023.txt:64300) or the calltf of a user-defined system task (36.8.3,

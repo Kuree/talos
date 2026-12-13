@@ -854,6 +854,16 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
       if (writtenDescriptors[unit.source].contains(path.getKey()))
         result.readDescriptors[unit.source].erase(path.getKey());
 
+  auto hasWritableReference = [](Operation *callee) {
+    return isa_and_nonnull<semantic::SVSubroutineSymbolOp>(callee) &&
+           llvm::any_of(getChildren(callee), [](Operation *child) {
+             auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(child);
+             return formal &&
+                    formal.getDirection() ==
+                        semantic::SVArgumentDirection::Ref &&
+                    !formal.getIsConst().value_or(false);
+           });
+  };
   llvm::DenseMap<Operation *, SmallVector<Operation *>> callEdges;
   for (const PreparedUnit &unit : analysisUnits.units) {
     llvm::SmallDenseSet<Operation *> targets;
@@ -867,6 +877,10 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
       for (const PreparedVirtualInterfaceCallee *candidate : candidates)
         if (targets.insert(candidate->source).second)
           callEdges[unit.source].push_back(candidate->source);
+      if (hasWritableReference(target) ||
+          (!candidates.empty() &&
+           hasWritableReference(candidates.front()->source)))
+        result.passesWritableReference.insert(unit.source);
       // A resolved subroutine runs foreign code only through its own calls,
       // which the closure below propagates; a built-in system call or method
       // runs none.
@@ -1252,6 +1266,9 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
         changed = true;
       if (result.mayRunForeignCode.contains(source) &&
           result.mayRunForeignCode.insert(destination).second)
+        changed = true;
+      if (result.passesWritableReference.contains(source) &&
+          result.passesWritableReference.insert(destination).second)
         changed = true;
       if (changed)
         enqueue(destination);

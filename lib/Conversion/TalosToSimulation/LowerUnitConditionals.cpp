@@ -2267,10 +2267,11 @@ LogicalResult UnitLowering::lowerRandSequenceProduction(
                << "randsequence ref actual must be an equivalent variable "
                   "reference";
       }
-      FailureOr<Value> reference =
-          isa<sim::RefType>(argument.reference.getType())
-              ? FailureOr<Value>(argument.reference)
-              : toArgumentReference(argument.reference, *type, location);
+      FailureOr<Value> reference = argument.reference;
+      if (isa<sim::RefType>(argument.reference.getType()))
+        recordReferenceRead(argument.reference);
+      else
+        reference = toArgumentReference(argument.reference, *type, location);
       if (failed(reference))
         return emitError(location)
                << "randsequence ref actual is not addressable";
@@ -3233,7 +3234,7 @@ LogicalResult UnitLowering::lowerRecursiveProductionCall(
       if (getReferenceElementType(*reference) != type)
         return emitError(location) << "randsequence ref actual must be an "
                                       "equivalent variable reference";
-      auto alias = toArgumentReference(*reference, type, location);
+      auto alias = bindReferenceArgument(*reference, type, location);
       if (failed(alias))
         return failure();
       initial.push_back(*alias);

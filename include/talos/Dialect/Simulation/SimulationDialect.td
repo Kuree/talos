@@ -600,6 +600,9 @@ def TalosSimulationDialect : Dialect {
     // call receiver, as `#simulation.virtual_interface_member` entries.
     "::mlir::ArrayAttr":$virtual_interface_receiver_members,
     "::mlir::UnitAttr":$void_function,
+    // An always_comb or always_latch that passes a variable by ref to a
+    // subroutine that may write it, directly or through the ones it calls.
+    "::mlir::UnitAttr":$passes_writable_reference,
 
     // Descriptors, hierarchy and VPI identity.
 

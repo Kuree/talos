@@ -2221,7 +2221,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
           return failure();
         }
         FailureOr<Value> argument =
-            toArgumentReference(*destinationRef, formalType, location);
+            bindReferenceArgument(*destinationRef, formalType, location);
         if (failed(argument)) {
           emitError(location)
               << "class method ref actual type must exactly match the formal "
@@ -2856,11 +2856,12 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
           emitError(location) << "task ref actual must be directly addressable";
           return failure();
         }
+        recordReferenceRead(*destination);
         operands.push_back(*destination);
         continue;
       }
       FailureOr<Value> argument =
-          toArgumentReference(*destination, formalType, location);
+          bindReferenceArgument(*destination, formalType, location);
       if (failed(argument)) {
         emitError(location)
             << "ref actual type must exactly match the formal type";
@@ -3446,7 +3447,7 @@ UnitLowering::lowerNewClass(semantic::SVNewClassExpressionOp op) {
                    << "constructor ref actuals must be variable references",
                failure();
       FailureOr<Value> argument =
-          toArgumentReference(*destinationRef, formalType, location);
+          bindReferenceArgument(*destinationRef, formalType, location);
       if (failed(argument))
         return emitError(location)
                    << "constructor ref actual type must exactly match the "

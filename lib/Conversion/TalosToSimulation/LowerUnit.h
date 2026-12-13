@@ -1045,6 +1045,10 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   toArgumentReference(::mlir::Value reference, ::mlir::Type elementType,
                       ::mlir::Location location);
+  /// Convert the actual of a ref formal, which the subroutine may read.
+  ::mlir::FailureOr<::mlir::Value>
+  bindReferenceArgument(::mlir::Value actual, ::mlir::Type formalType,
+                        ::mlir::Location location);
   ::mlir::LogicalResult
   emitFunctionReturn(::mlir::Location location,
                      std::optional<::mlir::Value> explicitResult,
@@ -1088,7 +1092,17 @@ private:
   void emitVPICheckpoint(::mlir::Operation *statement);
 
   ::mlir::InFlightDiagnostic unsupported(::mlir::Operation *op);
+  /// The variable a reference is a view of, and the bits of it the reference
+  /// names: all of them when an index is dynamic.
+  struct ReferenceWindow {
+    ::mlir::Value root;
+    uint64_t offset;
+    uint64_t width;
+  };
+  static ReferenceWindow getReferenceWindow(::mlir::Value reference);
   void recordImplicitWrite(::mlir::Value value, bool nonblocking = false);
+  /// Record a read of what `reference` names, for a subroutine that reads it.
+  void recordReferenceRead(::mlir::Value reference);
   /// A view of bits [offset, offset + width) of a packed declaration whose
   /// packed scalar type is `scalar`, created at the current insertion point.
   ::mlir::Value createReadWindowView(::mlir::Value reference,
@@ -1349,6 +1363,8 @@ private:
   ::llvm::MapVector<::mlir::Value, ReferenceWindows> *observedWrites = nullptr;
   /// The variables among them that a nonblocking assignment writes.
   ::llvm::DenseSet<::mlir::Value> observedNonblockingWrites;
+  /// The variables of which the process passes a part by ref.
+  ::llvm::DenseSet<::mlir::Value> referenceActuals;
   ::llvm::DenseMap<::mlir::Value, ReferenceWindows> sensitivityReadWindows;
   /// Set while lowering the root of a constant selection, which records its
   /// own read window instead of the whole reference.

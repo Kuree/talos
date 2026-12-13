@@ -705,7 +705,8 @@ UnitLowering::lowerNewCovergroup(semantic::SVNewCovergroupExpressionOp op,
       if (failed(destination))
         return failure();
       FailureOr<Value> reference =
-          toArgumentReference(*destination, *type, getSemanticLocation(actual));
+          bindReferenceArgument(*destination, *type,
+                                getSemanticLocation(actual));
       if (failed(reference)) {
         emitError(getSemanticLocation(actual))
             << "covergroup ref actual type must exactly match its formal";
@@ -2349,7 +2350,8 @@ FailureOr<Value> UnitLowering::lowerCovergroupSample(
       if (failed(destination))
         return failure();
       FailureOr<Value> reference =
-          toArgumentReference(*destination, *type, getSemanticLocation(actual));
+          bindReferenceArgument(*destination, *type,
+                                getSemanticLocation(actual));
       if (failed(reference)) {
         emitError(getSemanticLocation(actual))
             << "covergroup sample ref actual type must exactly match its "

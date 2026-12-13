@@ -41,6 +41,7 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/Compiler.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <cmath>
@@ -1038,6 +1039,14 @@ FailureOr<Value> UnitLowering::loadReference(Value reference,
   return failure();
 }
 
+FailureOr<Value> UnitLowering::bindReferenceArgument(Value actual,
+                                                     Type formalType,
+                                                     Location location) {
+  recordReferenceRead(actual);
+  llvm::SaveAndRestore recorded(sensitivityExcluded, true);
+  return toArgumentReference(actual, formalType, location);
+}
+
 /// The most views always_comb watches in one unpacked variable it also writes.
 /// Above it the process watches the whole variable and ignores the changes it
 /// makes itself, which only works for blocking assignments: the update of a
@@ -1369,11 +1378,7 @@ void UnitLowering::recordContainerSizeRead(Value container, Location location) {
   recordSensitivity(watch);
 }
 
-void UnitLowering::recordImplicitWrite(Value value, bool nonblocking) {
-  if (!observedWrites || !value)
-    return;
-  // Match a write through a view with reads of the captured declaration-level
-  // reference.
+UnitLowering::ReferenceWindow UnitLowering::getReferenceWindow(Value value) {
   std::optional<uint64_t> width = sim::getElementStorageSpan(value.getType());
   uint64_t offset = 0;
   bool whole = !width;
@@ -1416,13 +1421,36 @@ void UnitLowering::recordImplicitWrite(Value value, bool nonblocking) {
     }
     break;
   }
-  if (!isa<sim::RefType>(value.getType()))
+  if (whole)
+    return {value, 0, UINT64_MAX};
+  return {value, offset, *width};
+}
+
+void UnitLowering::recordImplicitWrite(Value value, bool nonblocking) {
+  if (!observedWrites || !value)
     return;
-  (*observedWrites)[value].push_back(
-      whole ? std::pair<uint64_t, uint64_t>{0, UINT64_MAX}
-            : std::pair<uint64_t, uint64_t>{offset, *width});
+  // Match a write through a view with reads of the captured declaration-level
+  // reference.
+  ReferenceWindow window = getReferenceWindow(value);
+  if (!isa<sim::RefType>(window.root.getType()))
+    return;
+  (*observedWrites)[window.root].push_back({window.offset, window.width});
   if (nonblocking)
-    observedNonblockingWrites.insert(value);
+    observedNonblockingWrites.insert(window.root);
+}
+
+void UnitLowering::recordReferenceRead(Value reference) {
+  // A wait watches the captured declaration: a view made to pass a reference
+  // need not dominate it.
+  ReferenceWindow window = getReferenceWindow(reference);
+  if (sensitivityExcluded || !isa<sim::RefType>(window.root.getType()))
+    return;
+  referenceActuals.insert(window.root);
+  llvm::SaveAndRestore recordsWindow(selectionRecordsReadWindow, true);
+  recordSensitivity(window.root);
+  if (!recordsWindow.get())
+    sensitivityReadWindows[window.root].push_back(
+        {window.offset, window.width});
 }
 
 Value UnitLowering::createReadWindowView(Value reference, Type scalar,
@@ -7344,7 +7372,12 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
   // not write the declaration. Watching the whole input in that case wakes
   // on unrelated packed fields and can create false combinational feedback
   // through other processes (9.2.2.2.1, 11.5.3).
-  bool watchesOwnWrites = false;
+  //
+  // A subroutine may write what it gets by ref (13.5.2), and which part it
+  // writes is not known here. Such a variable stays watched, for what it only
+  // reads, and the process's own stores must not wake it.
+  bool watchesOwnWrites =
+      sim::has<sim::metadata::PassesWritableReference>(function);
   SmallVector<Value> originalSensitivity(sensitivity.getArrayRef());
   for (Value watched : originalSensitivity) {
     auto writes = implicitProcessWrites.find(watched);
@@ -7358,7 +7391,10 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
         sensitivity.remove(watched);
       continue;
     }
-    if (!written && !sim::getPackedWidth(reference.getElementType()))
+    // Processes that each pass their own element by ref must not wake each
+    // other: the subroutine may write it.
+    if (!written && !referenceActuals.contains(watched) &&
+        !sim::getPackedWidth(reference.getElementType()))
       continue;
     // Merge the read and written windows within the declaration, then keep
     // the read bits no write covers.

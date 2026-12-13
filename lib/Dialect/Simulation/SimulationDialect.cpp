@@ -876,6 +876,7 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::VirtualInterfaceClockingOutput,
       metadata::VirtualInterfaceMember, metadata::VirtualInterfaceParentMember,
       metadata::VirtualInterfaceReceiverMembers, metadata::VoidFunction,
+      metadata::PassesWritableReference,
       metadata::ActivationDefaultSlot, metadata::BytecodeReadOnly,
       metadata::DescriptorAggregateType, metadata::DescriptorId,
       metadata::DescriptorIndices, metadata::DescriptorLow,
