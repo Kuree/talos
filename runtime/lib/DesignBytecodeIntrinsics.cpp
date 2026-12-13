@@ -311,10 +311,9 @@ static Logic strengthPairTransition(const Logic &low, const Logic &high) {
   return transition;
 }
 
-talos_rt_status driveVPIGateSite(const Image &image, talos_rt_context *context,
-                                 const Logic &value, const uint8_t *handleBytes,
-                                 uint16_t flags, uint64_t siteIndex,
-                                 bool &scheduled) {
+talos_rt_status driveVPIGateSite(talos_rt_context *context, const Logic &value,
+                                 const uint8_t *handleBytes, uint16_t flags,
+                                 uint64_t siteIndex, bool &scheduled) {
   scheduled = false;
   VPIGateDelayState &gates = *context->vpiGateDelays;
   DriverHandle handle = readDriverHandle(handleBytes);
@@ -328,7 +327,6 @@ talos_rt_status driveVPIGateSite(const Image &image, talos_rt_context *context,
       context->vpiGateSites + siteIndex * TALOS_RT_VPI_GATE_SITE_WORDS;
   uint64_t codeUnit = site[2];
   auto component = static_cast<uint32_t>(site[3]);
-  uint64_t rootBit = 0;
   std::array<uint64_t, 3> delays{};
   bool idle = true;
   {
@@ -338,8 +336,7 @@ talos_rt_status driveVPIGateSite(const Image &image, talos_rt_context *context,
     const NativeStaticState *root = findNativeStaticState(context, staticID);
     if (!root)
       return TALOS_RT_INVALID_HANDLE;
-    rootBit = root->bitOffset;
-    uint64_t driverBit = rootBit + static_cast<uint64_t>(begin);
+    uint64_t driverBit = root->bitOffset + static_cast<uint64_t>(begin);
     if (driverBit < site[0] || driverBit - site[0] >= site[1])
       return TALOS_RT_INVALID_HANDLE;
     if (auto found = gates.delays.find(codeUnit); found != gates.delays.end())
@@ -372,17 +369,8 @@ talos_rt_status driveVPIGateSite(const Image &image, talos_rt_context *context,
     return TALOS_RT_OK;
   if (stash.pending)
     return TALOS_RT_INVALID_LIFECYCLE;
-  // A native drive of a mirror driver leaves its slot stale
-  // (refreshMirrorDriverSlots): refresh the bits this drive addresses, so the
-  // transition the inertial site compares against is the driver's current
-  // value.
-  if (handle.start != kInvalidHandleStart && handle.start >= 0 &&
-      handle.start < handle.end)
-    refreshMirrorDriverSlots(
-        image, context, rootBit + static_cast<uint64_t>(handle.start),
-        rootBit + std::min<uint64_t>(static_cast<uint64_t>(handle.end),
-                                     static_cast<uint64_t>(handle.start) +
-                                         value.width));
+  // Writable VPI keeps the driver's own slot (MarkContributionMirrors).
+  // The inertial comparison reads it from the issuing state planes.
   scheduled = true;
   ++gates.siteStores;
   if (flags & TALOS_RT_DB_STORE_STATE_VPI_GATE_LOW_BANK) {

@@ -22,10 +22,9 @@ Logic readLogic(const uint8_t *frame, const Layout &layout);
 /// output of a gate VPI gave delays: sets `scheduled` when the gate's
 /// inertial site took `value` for the driver `handle` addresses
 /// (DesignBytecodeIntrinsics.cpp); otherwise the caller stores plainly.
-talos_rt_status driveVPIGateSite(const Image &image, talos_rt_context *context,
-                                 const Logic &value, const uint8_t *handle,
-                                 uint16_t flags, uint64_t site,
-                                 bool &scheduled);
+talos_rt_status driveVPIGateSite(talos_rt_context *context, const Logic &value,
+                                 const uint8_t *handle, uint16_t flags,
+                                 uint64_t site, bool &scheduled);
 void writeLogic(uint8_t *frame, const Layout &layout, const Logic &value);
 
 talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,

@@ -4048,7 +4048,7 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
       } else if (gateSite) {
         bool scheduled = false;
         talos_rt_status gateStatus = driveVPIGateSite(
-            image, context, read(instruction.source1),
+            context, read(instruction.source1),
             frame.data + layout(instruction.source0).offset, instruction.flags,
             instruction.immediate, scheduled);
         if (gateStatus != TALOS_RT_OK)
