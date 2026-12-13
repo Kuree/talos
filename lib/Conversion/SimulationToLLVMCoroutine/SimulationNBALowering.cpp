@@ -21,6 +21,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/Transforms/DialectConversion.h"
 
 #include "llvm/ADT/STLExtras.h"
@@ -144,8 +145,10 @@ bool canDropUnreadNBA(sim::SimNBAEnqueueOp op,
 static void markGeneratedNBAUnknown(ConversionPatternRewriter &r,
                                      sim::SimNBAEnqueueOp op, uint32_t root,
                                      Value unknown) {
-  sim::SimFuncOp function = op->getParentOfType<sim::SimFuncOp>();
-  if (!function ||
+  auto function = op->getParentOfType<sim::SimFuncOp>();
+  // The dispatcher marks a full four-state eval body on entry. A coroutine
+  // can stage into the same accumulator before the dispatcher runs any owner.
+  if (function && schedule::has<schedule::Field::EvalRawCaptures>(function) &&
       !schedule::has<schedule::Field::EvalInductiveTwoState>(function))
     return;
   Block *head = r.getInsertionBlock();
@@ -1575,7 +1578,8 @@ public:
       // stages unknown bits, send its step to the four-state commit and mark
       // the root so it is not committed as fast two-state data.
       if (!inductiveTwoStateAccess && !generatedAccumulator.empty() &&
-          adaptor.getValue().size() == 2)
+          adaptor.getValue().size() == 2 &&
+          !matchPattern(adaptor.getValue()[1], m_Zero()))
         markGeneratedNBAUnknown(rewriter, op, staticRoot->second, unknown);
       Value value = widen(adaptor.getValue().front());
       uint32_t commitRegion = staticPlan->getStaticNBACommitRegion(function);
