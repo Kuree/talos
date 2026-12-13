@@ -90,24 +90,6 @@ struct Root {
   }
 };
 
-/// Project a physical bit range through fixed unpacked arrays. The entire
-/// range must fit within one packed element, excluding its alignment padding.
-Type packedArrayLeaf(Type type, uint64_t &low, uint64_t width,
-                     SmallVectorImpl<int64_t> *path = nullptr) {
-  while (auto array = dyn_cast<sim::UnpackedArrayType>(type)) {
-    auto stride = sim::getArrayElementStorageStride(array);
-    if (!stride || !*stride ||
-        low / *stride >= sim::getAggregateNumElements(array))
-      return {};
-    if (path)
-      path->push_back(low / *stride);
-    low %= *stride;
-    type = array.getElementType();
-  }
-  auto bits = sim::getPackedWidth(type);
-  return bits && low < *bits && width <= *bits - low ? type : Type{};
-}
-
 struct SourceRead {
   Operation *read; // ref.load / net.read inside the copy
   Root root;
@@ -568,7 +550,7 @@ summarize(sim::SimFuncOp function,
     uint64_t low = copy->sourceLow;
     Type leaf = source == types.end()
                     ? Type{}
-                    : packedArrayLeaf(source->second, low, copy->width);
+                    : sim::getPackedArrayLeaf(source->second, low, copy->width);
     // A two-state member read from a four-state source converts X/Z to zero.
     // Its expression must be cloned before any reader reinterprets the bits.
     if (leaf && isa<sim::LogicType>(sim::getPackedScalarType(leaf)) &&
@@ -1981,7 +1963,7 @@ unsigned TalosSimForwardCopyProcessesPass::round(sim::SimDesignOp design,
       if (leaf && !sim::getPackedScalarType(leaf)) {
         uint64_t low = copy->sourceLow;
         leaf = copy->relocation && !state.waveforms
-                   ? packedArrayLeaf(leaf, low, copy->width)
+                   ? sim::getPackedArrayLeaf(leaf, low, copy->width)
                    : Type{};
       }
       if (!leaf || !sim::getPackedScalarType(leaf))
@@ -2838,7 +2820,7 @@ unsigned TalosSimForwardCopyProcessesPass::round(sim::SimDesignOp design,
     Type element = types[root];
     if (!sim::getPackedScalarType(element)) {
       SmallVector<int64_t> path;
-      Type leaf = packedArrayLeaf(element, low, width, &path);
+      Type leaf = sim::getPackedArrayLeaf(element, low, width, &path);
       assert(leaf && "forwarded slice must stay within its proven leaf");
       if (root.net) {
         for (int64_t ordinal : path) {

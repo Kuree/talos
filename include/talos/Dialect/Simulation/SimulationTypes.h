@@ -81,6 +81,12 @@ getAggregateProvenanceSubelement(::mlir::Type type, unsigned index);
 /// Unlike an element's value width, an unpacked stride includes tail padding.
 std::optional<uint64_t> getArrayElementStorageStride(::mlir::Type type);
 
+/// Project a physical bit range through fixed unpacked arrays. The entire
+/// range must fit within one packed element, excluding its alignment padding.
+::mlir::Type
+getPackedArrayLeaf(::mlir::Type type, uint64_t &low, uint64_t width,
+                   ::llvm::SmallVectorImpl<int64_t> *path = nullptr);
+
 /// Build the compact, versioned runtime plan for one legal fixed aggregate
 /// bit-stream source. Array extents are represented by REPEAT records.
 std::optional<::llvm::SmallVector<uint64_t>>

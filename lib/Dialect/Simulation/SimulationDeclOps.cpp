@@ -2476,14 +2476,15 @@ LogicalResult SimVPITerminalDriverBindingOp::verifySymbolUses(
       high = driver;
   }
   auto valid = [&](SimDriverDeclOp driver) {
-    auto width = driver ? getPackedWidth(driver.getType()) : std::nullopt;
-    uint64_t begin = driver ? driver.getDrivenLow().value_or(0) : 0;
-    uint64_t extent =
-        driver ? driver.getDrivenWidth().value_or(width.value_or(0)) : 0;
-    return driver && width && driver.getLifetime() == Lifetime::Design &&
-           driver.getScopeId() == terminal.getEnclosingScopeId() &&
-           getBitOffset() < *width && getBitOffset() >= begin &&
-           getBitOffset() - begin < extent;
+    if (!driver || driver.getLifetime() != Lifetime::Design ||
+        driver.getScopeId() != terminal.getEnclosingScopeId())
+      return false;
+    uint64_t bit = getBitOffset();
+    uint64_t begin = driver.getDrivenLow().value_or(0);
+    if (auto width = driver.getDrivenWidth())
+      if (bit < begin || bit - begin >= *width)
+        return false;
+    return bool(getPackedArrayLeaf(driver.getType(), bit, 1));
   };
   if (!valid(low) || (getHighDriverId() && (!valid(high) || low == high)))
     return emitOpError("drivers must contain the selected bit in the "

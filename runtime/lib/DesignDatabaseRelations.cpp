@@ -2000,12 +2000,28 @@ bool DatabaseValidator::checkTerminalDrivers() {
           read64(record + 16) != scope || !isTypeOffset(database, type) ||
           binding.getBitOffset() >= read64(record + 56))
         return nullptr;
-      const uint8_t *physical = database.data + type;
-      uint32_t encodedType = read32(physical + 4);
-      if ((encodedType & UINT32_C(0xff)) != TALOS_RT_DESIGN_TYPE_SCALAR &&
-          !((encodedType >> 8) & TALOS_RT_DESIGN_TYPE_PACKED))
-        return nullptr;
-      return record;
+      // The offset is relative to the driver root. Each unpacked dimension
+      // uses declaration-order storage strides, which can include padding.
+      uint64_t bit = binding.getBitOffset();
+      for (uint64_t depth = 0; depth < database.typeCount; ++depth) {
+        const uint8_t *physical = database.data + type;
+        uint32_t encoded = read32(physical + 4);
+        uint32_t kind = encoded & UINT32_C(0xff);
+        uint64_t width = read64(physical + 8);
+        if (bit >= width)
+          return nullptr;
+        if (kind == TALOS_RT_DESIGN_TYPE_SCALAR ||
+            ((encoded >> 8) & TALOS_RT_DESIGN_TYPE_PACKED))
+          return record;
+        uint64_t extent = 0;
+        if (kind != TALOS_RT_DESIGN_TYPE_ARRAY ||
+            !rangeExtent(physical, extent))
+          return nullptr;
+        // checkTypes proved that the stride is integral and nonzero.
+        bit %= width / extent;
+        type = read64(physical + 32);
+      }
+      return nullptr;
     };
     const uint8_t *low = driver(binding.getLowDriverIndex());
     if (!low)

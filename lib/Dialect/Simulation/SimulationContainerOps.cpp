@@ -393,6 +393,21 @@ std::optional<uint64_t> getArrayElementStorageStride(Type type) {
   return *span / count;
 }
 
+Type getPackedArrayLeaf(Type type, uint64_t &low, uint64_t width,
+                        SmallVectorImpl<int64_t> *path) {
+  while (auto array = dyn_cast<UnpackedArrayType>(type)) {
+    auto stride = getArrayElementStorageStride(array);
+    if (!stride || !*stride || low / *stride >= getAggregateNumElements(array))
+      return {};
+    if (path)
+      path->push_back(low / *stride);
+    low %= *stride;
+    type = array.getElementType();
+  }
+  auto bits = getPackedWidth(type);
+  return bits && low < *bits && width <= *bits - low ? type : Type{};
+}
+
 static std::optional<SmallVector<uint64_t>>
 getFixedBitStreamPlanImpl(Type type, bool importing, bool provenanceLayout) {
   if (!isa<UnpackedArrayType, UnpackedStructType>(type))
