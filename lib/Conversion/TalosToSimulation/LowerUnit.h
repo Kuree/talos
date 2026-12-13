@@ -793,7 +793,7 @@ private:
       std::pair<sim::SimFuncOp, ::mlir::SmallVector<::mlir::Value>>>
   outlineForkBranch(
       ::mlir::Operation *branch, uint64_t forkNode, unsigned branchIndex,
-      bool proceduralFork, bool captureReferences = false,
+      std::optional<sim::EventRegion> fixedRegion, bool captureReferences = false,
       ::mlir::ArrayRef<std::pair<::mlir::Operation *, ::mlir::Value>>
           expressionCaptures = {},
       ::mlir::ArrayRef<std::pair<::mlir::Operation *, ::mlir::Value>>

@@ -964,7 +964,7 @@ UnitLowering::lowerVariableDeclaration(semantic::SVVariableDeclStatementOp op) {
 FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>>
 UnitLowering::outlineForkBranch(
     Operation *branch, uint64_t forkNode, unsigned branchIndex,
-    bool proceduralFork, bool captureReferences,
+    std::optional<sim::EventRegion> fixedRegion, bool captureReferences,
     ArrayRef<std::pair<Operation *, Value>> expressionCaptures,
     ArrayRef<std::pair<Operation *, Value>> globalFutureCurrentCaptures,
     ArrayRef<std::pair<StringRef, Value>> explicitCaptures,
@@ -1300,8 +1300,12 @@ UnitLowering::outlineForkBranch(
                              FunctionType::get(context, inputs, TypeRange{}),
                              sim::EntryKind::Fork, attributes, argumentAttrs);
   SymbolTable::setSymbolVisibility(outlined, SymbolTable::Visibility::Private);
-  if (proceduralFork)
+  if (fixedRegion) {
+    outlined.setHomeRegion(*fixedRegion);
+    outlined.setDomain(sim::ExecutionDomain::Design);
+  } else {
     inheritProceduralRegion(outlined);
+  }
   // Future sampled-value calls are only legal while lowering the detached
   // resolver.  Make that context visible before lowering the cloned branch;
   // the caller cannot attach the marker after outlineForkBranch returns
@@ -1378,7 +1382,7 @@ UnitLowering::outlinePostponedDisplay(semantic::SVCallExpressionOp call,
   bool observationComplete = false;
   FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> outlined =
       outlineForkBranch(call, node, static_cast<unsigned>(ordinal),
-                        /*proceduralFork=*/false,
+                        sim::EventRegion::Postponed,
                         /*captureReferences=*/true, {}, {}, {},
                         persistent ? &observations : nullptr,
                         persistent ? &observationComplete : nullptr);
@@ -1395,12 +1399,6 @@ UnitLowering::outlinePostponedDisplay(semantic::SVCallExpressionOp call,
     return failure();
 
   sim::SimFuncOp callback = outlined->first;
-  callback->setAttr("home_region",
-                    sim::EventRegionAttr::get(function.getContext(),
-                                              sim::EventRegion::Postponed));
-  callback->setAttr(
-      "domain", sim::ExecutionDomainAttr::get(function.getContext(),
-                                              sim::ExecutionDomain::Design));
   if (!persistent)
     return outlined;
   sim::mark<sim::metadata::PersistentMonitor>(callback);
@@ -1533,7 +1531,7 @@ UnitLowering::outlineAsyncPla(semantic::SVCallExpressionOp call,
   call->setAttr("callee_name", builder.getStringAttr(synchronousName));
   FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> outlined =
       outlineForkBranch(call, node, static_cast<unsigned>(ordinal),
-                        /*proceduralFork=*/false,
+                        sim::EventRegion::Active,
                         /*captureReferences=*/true);
   call->setAttr("callee_name", previousName);
   if (previousForkID)
@@ -1544,12 +1542,6 @@ UnitLowering::outlineAsyncPla(semantic::SVCallExpressionOp call,
     return failure();
 
   sim::SimFuncOp callback = outlined->first;
-  callback->setAttr("home_region",
-                    sim::EventRegionAttr::get(function.getContext(),
-                                              sim::EventRegion::Active));
-  callback->setAttr(
-      "domain", sim::ExecutionDomainAttr::get(function.getContext(),
-                                              sim::ExecutionDomain::Design));
   // An async PLA call must not lose a source transition made later in the
   // same activation. Priming executes this internal detached child only as
   // far as its initial wait, atomically installing the subscriptions before
@@ -1664,7 +1656,7 @@ LogicalResult UnitLowering::lowerFork(semantic::SVBlockStatementOp op) {
   SmallVector<Value> processes;
   for (auto [index, branch] : llvm::enumerate(branches)) {
     FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> outlined =
-        outlineForkBranch(branch, forkNode, index, /*proceduralFork=*/true);
+        outlineForkBranch(branch, forkNode, index, std::nullopt);
     if (failed(outlined))
       return failure();
     // The branch retains its lexical statement owner. Only the explicit

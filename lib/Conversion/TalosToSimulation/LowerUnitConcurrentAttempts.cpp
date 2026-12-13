@@ -653,7 +653,7 @@ LogicalResult ConcurrentAssertionLowering::prepareMonitorState() {
           frozenActionExpressions.emplace_back(nested, value);
       });
       return unit.outlineForkBranch(
-          outlined, nodeID, ordinal, /*proceduralFork=*/false,
+          outlined, nodeID, ordinal, sim::EventRegion::Reactive,
           /*captureReferences=*/true, frozenActionExpressions);
     }();
     if (defaultFailure)
@@ -680,12 +680,6 @@ LogicalResult ConcurrentAssertionLowering::prepareMonitorState() {
                                           sim::CoveragePointKind::Assertion));
     }
 
-    callback->first->setAttr(
-        "home_region", sim::EventRegionAttr::get(function.getContext(),
-                                                 sim::EventRegion::Reactive));
-    callback->first->setAttr(
-        "domain", sim::ExecutionDomainAttr::get(function.getContext(),
-                                                sim::ExecutionDomain::Design));
     ::talos::schedule::set<::talos::schedule::Field::ConcurrentReport>(
         callback->first, builder.getUnitAttr());
     ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(

@@ -3743,7 +3743,7 @@ LogicalResult ConcurrentAssertionLowering::lowerGlobalFutureCalls() {
     sim::mark<sim::metadata::GlobalFutureResolver>(op);
     FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> resolver =
         unit.outlineForkBranch(op, node, vacuous ? 33 : 32,
-                               /*proceduralFork=*/false,
+                               monitorHomeRegion,
                                /*captureReferences=*/true, operandCaptures,
                                futureCurrentCaptures, vacuityCapture);
     sim::remove<sim::metadata::GlobalFutureResolver>(op);
@@ -3762,9 +3762,6 @@ LogicalResult ConcurrentAssertionLowering::lowerGlobalFutureCalls() {
         resolver->first, builder.getUnitAttr());
     ::talos::schedule::set<::talos::schedule::Field::PrimeOnSpawn>(
         resolver->first, builder.getUnitAttr());
-    resolver->first->setAttr(
-        "home_region",
-        sim::EventRegionAttr::get(function.getContext(), monitorHomeRegion));
     sim::SimSpawnOp::create(builder, location, resolver->first.getSymNameAttr(),
                             resolver->second, ArrayAttr{}, ArrayAttr{});
     return success();
@@ -4232,7 +4229,7 @@ ConcurrentAssertionLowering::outlineSampledMatchCall(
       item, builder.getI64IntegerAttr(stableCodeUnitID(identity)));
   FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> callback =
       unit.outlineForkBranch(item, node, 3 + static_cast<unsigned>(occurrence),
-                             /*proceduralFork=*/false,
+                             sim::EventRegion::Reactive,
                              /*captureReferences=*/false, sampledArguments);
   if (previousCodeUnit)
     sim::set<sim::metadata::ForkCodeUnitId>(item, previousCodeUnit);
@@ -4240,12 +4237,6 @@ ConcurrentAssertionLowering::outlineSampledMatchCall(
     sim::remove<sim::metadata::ForkCodeUnitId>(item);
   if (failed(callback))
     return failure();
-  callback->first->setAttr(
-      "home_region", sim::EventRegionAttr::get(function.getContext(),
-                                               sim::EventRegion::Reactive));
-  callback->first->setAttr(
-      "domain", sim::ExecutionDomainAttr::get(function.getContext(),
-                                              sim::ExecutionDomain::Design));
   sim::mark<sim::metadata::ConcurrentMatchCall>(callback->first);
   ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
       callback->first, builder.getUnitAttr());

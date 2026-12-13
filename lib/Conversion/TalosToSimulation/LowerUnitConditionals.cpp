@@ -351,8 +351,10 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
       op->setAttr("is_deferred", builder.getBoolAttr(false));
       // A variable read as an input and also passed by reference keeps its
       // snapshot for reads and binds its live storage for the reference.
+      sim::EventRegion region = op.getIsFinal() ? sim::EventRegion::Postponed
+                                                : sim::EventRegion::Observed;
       FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> callback =
-          outlineForkBranch(op, node, passed ? 0 : 1, /*proceduralFork=*/false,
+          outlineForkBranch(op, node, passed ? 0 : 1, region,
                             /*captureReferences=*/false, {}, {}, {}, nullptr,
                             nullptr, referencePaths.getArrayRef());
       op->setAttr("is_deferred", previousDeferred);
@@ -430,13 +432,6 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
       OpBuilder staleBuilder = OpBuilder::atBlockEnd(stale);
       sim::SimReturnOp::create(staleBuilder, location, ValueRange{});
 
-      sim::EventRegion region = op.getIsFinal() ? sim::EventRegion::Postponed
-                                                : sim::EventRegion::Observed;
-      evaluator->setAttr("home_region", sim::EventRegionAttr::get(
-                                            function.getContext(), region));
-      evaluator->setAttr(
-          "domain", sim::ExecutionDomainAttr::get(
-                        function.getContext(), sim::ExecutionDomain::Design));
       // A report is canceled by its ticket rules, not by treating its
       // evaluator as an ordinary child of every currently active named scope.
       ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
@@ -502,7 +497,7 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
     sim::set<sim::metadata::ForkCodeUnitId>(
         action, builder.getI64IntegerAttr(stableCodeUnitID(identity)));
     FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> callback =
-        outlineForkBranch(action, node, branch, /*proceduralFork=*/false,
+        outlineForkBranch(action, node, branch, sim::EventRegion::Reactive,
                           /*captureReferences=*/true, {}, {}, {}, nullptr,
                           nullptr, liveReferencePaths.getArrayRef());
     if (previousCodeUnit)
@@ -511,9 +506,6 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
       sim::remove<sim::metadata::ForkCodeUnitId>(action);
     if (failed(callback))
       return failure();
-    callback->first->setAttr(
-        "home_region", sim::EventRegionAttr::get(function.getContext(),
-                                                 sim::EventRegion::Reactive));
     sim::SimSpawnOp::create(builder, getSemanticLocation(action),
                             callback->first.getSymNameAttr(), callback->second,
                             ArrayAttr{}, ArrayAttr{});
@@ -532,7 +524,7 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
     sim::set<sim::metadata::ForkCodeUnitId>(
         op, builder.getI64IntegerAttr(stableCodeUnitID(identity)));
     FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> callback =
-        outlineForkBranch(op, node, 3, /*proceduralFork=*/false,
+        outlineForkBranch(op, node, 3, sim::EventRegion::Reactive,
                           /*captureReferences=*/true);
     sim::remove<sim::metadata::DefaultAssertionFailure>(op);
     if (previousCodeUnit)
@@ -541,12 +533,6 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
       sim::remove<sim::metadata::ForkCodeUnitId>(op);
     if (failed(callback))
       return failure();
-    callback->first->setAttr(
-        "home_region", sim::EventRegionAttr::get(function.getContext(),
-                                                 sim::EventRegion::Reactive));
-    callback->first->setAttr(
-        "domain", sim::ExecutionDomainAttr::get(function.getContext(),
-                                                sim::ExecutionDomain::Design));
     sim::SimSpawnOp::create(builder, location, callback->first.getSymNameAttr(),
                             callback->second, ArrayAttr{}, ArrayAttr{});
     return success();

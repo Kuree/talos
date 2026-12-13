@@ -12,7 +12,7 @@ module {
       talos.sv.symbol.instance_body @s4.p <{hierarchical_name = "p", name = "p", node_id = 4 : i64}> {
         talos.sv.symbol.variable @s5.clk <{hierarchical_name = "p.clk", lifetime = 1 : i32, name = "clk", node_id = 5 : i64, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {}
         talos.sv.symbol.procedural_block @s6 <{hierarchical_name = "p", node_id = 6 : i64, procedure_kind = 2 : i32}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
-          talos.sv.statement.concurrent_assertion <{assertion_kind = 0 : i32, has_default_disable = false, has_fail_action = false, has_pass_action = false, node_id = 7 : i64}> {
+          talos.sv.statement.concurrent_assertion <{assertion_kind = 0 : i32, has_default_disable = false, has_fail_action = true, has_pass_action = false, node_id = 7 : i64}> {
             talos.sv.assertion.clocking <{node_id = 8 : i64}> {
               talos.sv.timing.signal_event <{edge_kind = 1 : i32, has_iff = false, node_id = 9 : i64}> {
                 talos.sv.expression.named_value <{node_id = 10 : i64, referenced_path = "p.clk", referenced_symbol = @s1.$root::@s3.p::@s4.p::@s5.clk, semantic_type = !talos.integral<1, false, true, 0 : 0, logic>}> {}
@@ -21,6 +21,9 @@ module {
                 talos.sv.expression.integer_literal <{constant_value = "0", is_declared_unsized = true, node_id = 12 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> attributes {is_signed = true} {}
               }
             }
+            talos.sv.statement.block <{block_kind = 3 : i32, node_id = 13 : i64}> {
+              talos.sv.statement.empty <{node_id = 14 : i64}> {}
+            }
           }
         }
       }
@@ -28,6 +31,8 @@ module {
   }
 }
 
+// CHECK-LABEL: simulation.func private @unit_0.fork.7.0.1.fork.13.0.0(
+// CHECK-SAME: home_region = 10 : i32
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK-SAME: domain = 0 : i32
 // CHECK-SAME: home_region = 8 : i32

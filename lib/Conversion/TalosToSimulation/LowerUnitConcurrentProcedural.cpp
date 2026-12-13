@@ -154,7 +154,7 @@ LogicalResult ConcurrentAssertionLowering::lowerProceduralStatement() {
   }
   FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> attempt =
       unit.outlineForkBranch(op, node, /*branchIndex=*/48,
-                             /*proceduralFork=*/false,
+                             monitorHomeRegion,
                              /*captureReferences=*/true, frozenExpressions,
                              /*globalFutureCurrentCaptures=*/{}, epochCaptures);
   sim::remove<sim::metadata::ProceduralAssertionAttempt>(op);
@@ -174,12 +174,6 @@ LogicalResult ConcurrentAssertionLowering::lowerProceduralStatement() {
     sim::remove<sim::metadata::ForkCodeUnitId>(op);
   if (failed(attempt))
     return failure();
-  attempt->first->setAttr(
-      "home_region",
-      sim::EventRegionAttr::get(function.getContext(), monitorHomeRegion));
-  attempt->first->setAttr(
-      "domain", sim::ExecutionDomainAttr::get(function.getContext(),
-                                              sim::ExecutionDomain::Design));
   // IEEE 1800-2023 16.14.6.4: once matured, an attempt is not affected by
   // any disable, and it is no child of the queuing process for wait fork.
   // A pending instance is flushed through its queue epoch instead.
@@ -257,7 +251,7 @@ LogicalResult ConcurrentAssertionLowering::lowerExpect() {
   lvalues[resultPath] = resultStorage;
   FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> monitor =
       unit.outlineForkBranch(
-          op, node, /*branchIndex=*/16, /*proceduralFork=*/false,
+          op, node, /*branchIndex=*/16, monitorHomeRegion,
           /*captureReferences=*/true, {}, {}, cancellationCaptures);
   if (previousDoneValue)
     values[donePath] = previousDoneValue;
