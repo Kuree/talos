@@ -48,6 +48,49 @@ module {
 
 // -----
 
+// The members of an untagged union share their bits. One view, through the
+// first member that names the whole window, watches the 8 bits at offset 8: a
+// real has no parts.
+!pair = !simulation.unpacked_struct<[
+  #simulation.field<name = "first", type = i8, ordinal = 0, packedOffset = 0>,
+  #simulation.field<name = "second", type = i8, ordinal = 1, packedOffset = 0>]>
+!union = !simulation.unpacked_union<fields = [
+  #simulation.field<name = "number", type = f64, ordinal = 0, packedOffset = 0>,
+  #simulation.field<name = "pair", type = !pair, ordinal = 1, packedOffset = 0>,
+  #simulation.field<name = "word", type = i32, ordinal = 2, packedOffset = 0>], isTagged = false>
+module {
+  simulation.design @union_member {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : !union design
+    simulation.storage.decl 1 in 0 : i8 design
+    simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
+    simulation.code_unit.decl 2 in 0 continuous hierarchy "copy"
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
+      %input = simulation.context.storage %ctx[0] : !simulation.ref<!union>
+      %output = simulation.context.storage %ctx[1] : !simulation.ref<i8>
+      %copy = simulation.spawn @copy(%ctx, %input, %output) : !simulation.context, !simulation.ref<!union>, !simulation.ref<i8> -> !simulation.process
+      simulation.return
+    }
+    // CHECK-LABEL: simulation.design @union_member
+    // CHECK: simulation.func private @copy(
+    // CHECK: %[[UNION:.*]] = simulation.context.storage %arg0[0]
+    // CHECK: %[[SECOND:.*]] = simulation.ref.subelement %[[UNION]]{{\[\[}}1, 1]]
+    // CHECK-NEXT: simulation.suspend.any %[[SECOND]] edges [0] to
+    // KEEP-LABEL: simulation.design @union_member
+    // KEEP: simulation.suspend.change %arg1 to
+    simulation.func private @copy(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !simulation.ref<!union> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %output: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
+      cf.br ^body
+    ^body:
+      %second = simulation.ref.subelement %input[[1, 1]] : !simulation.ref<!union> -> !simulation.ref<i8>
+      %value = simulation.ref.load %second : !simulation.ref<i8> -> i8
+      simulation.ref.store %value to %output : i8, !simulation.ref<i8>
+      simulation.suspend.change %input to ^body : !simulation.ref<!union>
+    }
+  }
+}
+
+// -----
+
 // CHECK-LABEL: simulation.design @procedural
 // CHECK: simulation.func private @copy(
 // CHECK: simulation.suspend.any %arg1, %arg2

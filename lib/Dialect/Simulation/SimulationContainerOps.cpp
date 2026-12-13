@@ -327,8 +327,9 @@ std::optional<uint64_t> getProvenanceAlignment(Type type) {
 std::optional<std::pair<uint64_t, uint64_t>>
 getAggregateProvenanceSubelement(Type type, unsigned index) {
   Type element = getAggregateElementType(type, index);
-  std::optional<uint64_t> span = getElementStorageSpan(element);
-  if (!element || !span)
+  std::optional<uint64_t> span =
+      element ? getElementStorageSpan(element) : std::nullopt;
+  if (!span)
     return std::nullopt;
   if (auto layout = getStorageLayout(type)) {
     uint64_t offset = isa<UnpackedArrayType>(type) ? index * layout.getStride()
@@ -381,6 +382,95 @@ getAggregateProvenanceSubelement(Type type, unsigned index) {
     return std::nullopt;
   }
   return std::pair<uint64_t, uint64_t>{offset, *span};
+}
+
+/// Plan the views of a window and return how many of its bits they cover. The
+/// rest is padding.
+static std::optional<uint64_t>
+planStorageViews(Type type, uint64_t low, uint64_t width, unsigned limit,
+                 SmallVector<int64_t> &path,
+                 SmallVectorImpl<StorageView> &views) {
+  auto span = getElementStorageSpan(type);
+  if (!span || !width || low >= *span || width > *span - low ||
+      views.size() >= limit)
+    return std::nullopt;
+  auto watchWhole = [&] {
+    views.push_back({path, type, 0, *getProvenanceSpan(type)});
+    return width;
+  };
+  // The tag of a tagged union belongs to every member.
+  auto unionType = dyn_cast<UnpackedUnionType>(type);
+  if (width == *span || (unionType && unionType.getIsTagged()))
+    return watchWhole();
+  if (getPackedWidth(type)) {
+    views.push_back({path, type, low, width});
+    return width;
+  }
+  if (!isAggregateType(type))
+    return std::nullopt;
+  unsigned first = 0, endIndex = getAggregateNumElements(type);
+  // Array provenance has a fixed stride. Visit only intersecting children,
+  // including when a small window comes from a very large array.
+  if (isa<UnpackedArrayType>(type) && endIndex > 1) {
+    auto second = getAggregateProvenanceSubelement(type, 1);
+    if (!second || !second->first)
+      return std::nullopt;
+    first = low / second->first;
+    endIndex =
+        std::min<uint64_t>(endIndex, (low + width - 1) / second->first + 1);
+  }
+  uint64_t covered = 0;
+  for (unsigned i = first; i != endIndex; ++i) {
+    auto child = getAggregateProvenanceSubelement(type, i);
+    if (!child)
+      return std::nullopt;
+    uint64_t begin = std::max(low, child->first);
+    uint64_t end = std::min(low + width, child->first + child->second);
+    if (begin >= end)
+      continue;
+    size_t previous = views.size();
+    path.push_back(i);
+    auto bits = planStorageViews(getAggregateElementType(type, i),
+                                 begin - child->first, end - begin, limit,
+                                 path, views);
+    path.pop_back();
+    if (unionType) {
+      // The members share their bits: one that names the whole window is enough.
+      if (bits == width)
+        return width;
+      views.truncate(previous);
+      continue;
+    }
+    if (!bits)
+      return std::nullopt;
+    covered += *bits;
+  }
+  if (unionType)
+    return watchWhole();
+  return covered;
+}
+
+bool planStorageViews(Type type, uint64_t low, uint64_t width, unsigned limit,
+                      SmallVectorImpl<StorageView> &views) {
+  SmallVector<int64_t> path;
+  return planStorageViews(type, low, width, limit, path, views).has_value();
+}
+
+Value createStorageView(OpBuilder &builder, Location location, Value reference,
+                        const StorageView &view) {
+  MLIRContext *context = builder.getContext();
+  if (!view.path.empty())
+    reference = SimRefSubelementOp::create(
+        builder, location, RefType::get(context, view.type), reference,
+        builder.getDenseI64ArrayAttr(view.path));
+  if (view.width == *getProvenanceSpan(view.type))
+    return reference;
+  Type selected = isa<LogicType>(getPackedScalarType(view.type))
+                      ? Type(LogicType::get(context, view.width))
+                      : Type(builder.getIntegerType(view.width));
+  return SimRefExtractOp::create(builder, location,
+                                 RefType::get(context, selected), reference,
+                                 view.low);
 }
 
 std::optional<uint64_t> getArrayElementStorageStride(Type type) {

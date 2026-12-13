@@ -353,6 +353,24 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
           return captured;
         }
       }
+      // A constant slice names its elements statically, as a constant element
+      // select does, so that only they count as written (IEEE 1800-2023
+      // 9.2.2.2.1, 11.5.3).
+      if (reference)
+        if (auto first =
+                getConstantElement(destination, sourceArray, resultArray)) {
+          captured.kind = CapturedLValue::Kind::AggregateSlice;
+          for (unsigned i = 0; i < count; ++i) {
+            auto &element = captured.children.emplace_back();
+            element.semanticNode = destination;
+            element.type = sourceArray.getElementType();
+            element.reference = sim::SimRefSubelementOp::create(
+                builder, location,
+                sim::RefType::get(function.getContext(), element.type), *base,
+                builder.getDenseI64ArrayAttr({int64_t(*first + i)}));
+          }
+          return captured;
+        }
       FailureOr<SmallVector<Value>> indices =
           unpackedSliceIndices(range, ArrayRef(selection).drop_front(),
                                sourceArray, count, location);
@@ -1348,7 +1366,7 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                                                 Location location, Value delay,
                                                 StoredValue stored) {
   if (!nonblocking || observeNonblockingWrites)
-    recordImplicitWrite(destination.reference);
+    recordImplicitWrite(destination.reference, nonblocking);
   switch (destination.kind) {
   case CapturedLValue::Kind::CovergroupOption:
     if (nonblocking) {

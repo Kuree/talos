@@ -19,21 +19,27 @@ module {
         !simulation.unpacked_array<2 : 0 x i1>
         design hierarchy "top.replacement"
 
+    // Elements are stored in the order of the array: destination[5:3] starts at
+    // index 5, and destination[4 +: 3] at index 6 (IEEE 1800-2023 11.5.1).
     // CHECK-LABEL: simulation.func @unit
-    // CHECK-COUNT-3: simulation.ref.array_element %arg1
-    // CHECK: simulation.aggregate.extract
-    // CHECK: simulation.ref.store
-    // CHECK: simulation.aggregate.extract
-    // CHECK: simulation.ref.store
-    // CHECK: simulation.aggregate.extract
-    // CHECK: simulation.ref.store
-    // CHECK-COUNT-3: simulation.ref.array_element %arg1
-    // CHECK: simulation.aggregate.extract
-    // CHECK: simulation.ref.store
-    // CHECK: simulation.aggregate.extract
-    // CHECK: simulation.ref.store
-    // CHECK: simulation.aggregate.extract
-    // CHECK: simulation.ref.store
+    // CHECK: %[[A5:.*]] = simulation.ref.subelement %arg1{{\[}}[2]]
+    // CHECK-NEXT: %[[A4:.*]] = simulation.ref.subelement %arg1{{\[}}[3]]
+    // CHECK-NEXT: %[[A3:.*]] = simulation.ref.subelement %arg1{{\[}}[4]]
+    // CHECK-NEXT: %[[S0:.*]] = simulation.aggregate.extract %{{.*}}[0]
+    // CHECK-NEXT: simulation.ref.store %[[S0]] to %[[A5]]
+    // CHECK-NEXT: %[[S1:.*]] = simulation.aggregate.extract %{{.*}}[1]
+    // CHECK-NEXT: simulation.ref.store %[[S1]] to %[[A4]]
+    // CHECK-NEXT: %[[S2:.*]] = simulation.aggregate.extract %{{.*}}[2]
+    // CHECK-NEXT: simulation.ref.store %[[S2]] to %[[A3]]
+    // CHECK: %[[B6:.*]] = simulation.ref.subelement %arg1{{\[}}[1]]
+    // CHECK-NEXT: %[[B5:.*]] = simulation.ref.subelement %arg1{{\[}}[2]]
+    // CHECK-NEXT: %[[B4:.*]] = simulation.ref.subelement %arg1{{\[}}[3]]
+    // CHECK-NEXT: %[[T0:.*]] = simulation.aggregate.extract %{{.*}}[0]
+    // CHECK-NEXT: simulation.ref.store %[[T0]] to %[[B6]]
+    // CHECK-NEXT: %[[T1:.*]] = simulation.aggregate.extract %{{.*}}[1]
+    // CHECK-NEXT: simulation.ref.store %[[T1]] to %[[B5]]
+    // CHECK-NEXT: %[[T2:.*]] = simulation.aggregate.extract %{{.*}}[2]
+    // CHECK-NEXT: simulation.ref.store %[[T2]] to %[[B4]]
     simulation.func @unit(
         %ctx: !simulation.context
             {simulation.capture_kind = 0 : i32},

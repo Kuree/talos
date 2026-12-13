@@ -178,6 +178,12 @@ inline constexpr auto startupWithoutSuspensionAttrName =
 inline constexpr auto computedEventStartupAttrName =
     ::talos::schedule::Field::ComputedEventStartup;
 
+/// Create the reference a planned view names inside `reference`.
+::mlir::Value createStorageView(::mlir::OpBuilder &builder,
+                                ::mlir::Location location,
+                                ::mlir::Value reference,
+                                const StorageView &view);
+
 /// Number of ordinary wait entries required by a suspension operation.
 /// Computed-observer waits use their own variable-sized record.
 uint32_t getWaitEntryCount(::mlir::Operation *operation);

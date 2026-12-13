@@ -77,6 +77,23 @@ bool containsFourStateLeaf(::mlir::Type type);
 std::optional<std::pair<uint64_t, uint64_t>>
 getAggregateProvenanceSubelement(::mlir::Type type, unsigned index);
 
+/// One typed view into storage: the declaration-order path to a subobject and
+/// the window of that subobject's bits, whole or a slice of a packed value.
+struct StorageView {
+  ::llvm::SmallVector<int64_t> path;
+  ::mlir::Type type;
+  uint64_t low;
+  uint64_t width;
+};
+
+/// Cover the provenance bits [low, low + width) of `type` with typed views, in
+/// declaration order. Unpacked provenance can contain padding, so the plan
+/// descends through the declared children and never casts it to a packed value.
+/// Fails without a complete plan when more than `limit` views are needed.
+bool planStorageViews(::mlir::Type type, uint64_t low, uint64_t width,
+                      unsigned limit,
+                      ::llvm::SmallVectorImpl<StorageView> &views);
+
 /// Distance in canonical storage bits between successive fixed array elements.
 /// Unlike an element's value width, an unpacked stride includes tail padding.
 std::optional<uint64_t> getArrayElementStorageStride(::mlir::Type type);

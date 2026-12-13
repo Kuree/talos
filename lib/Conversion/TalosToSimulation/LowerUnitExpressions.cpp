@@ -3973,6 +3973,39 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
       .getResult();
 }
 
+std::optional<unsigned>
+UnitLowering::getConstantElement(Operation *op, sim::UnpackedArrayType array,
+                                 Type resultType) {
+  SmallVector<Operation *> children = getChildren(op);
+  auto spelling = getConstantSpelling(children[1]);
+  if (!spelling)
+    return std::nullopt;
+  auto index =
+      parseConstantIndex(children[1], *spelling, getSemanticLocation(op));
+  if (failed(index) || !*index)
+    return std::nullopt;
+  unsigned count = 1;
+  if (auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(op)) {
+    auto slice = dyn_cast<sim::UnpackedArrayType>(resultType);
+    if (!slice)
+      return std::nullopt;
+    count = sim::getAggregateNumElements(slice);
+    // A slice keeps the order of its array: b[15 -: 8] is b[8:15] for an
+    // ascending b (IEEE 1800-2023 11.5.1). An indexed slice that grows against
+    // that order therefore starts at its far end.
+    bool down = array.getLeft() >= array.getRight();
+    auto kind = range.getSelectionKind();
+    if (kind != semantic::SVRangeSelectionKind::Simple &&
+        down == (kind == semantic::SVRangeSelectionKind::IndexedUp))
+      **index += APInt((**index).getBitWidth(),
+                       down ? int64_t(count - 1) : -int64_t(count - 1), true);
+  }
+  auto first = arrayOrdinal(array, *index);
+  if (!first || !count || count > sim::getAggregateNumElements(array) - *first)
+    return std::nullopt;
+  return first;
+}
+
 std::optional<UnitLowering::StaticReadWindow>
 UnitLowering::getStaticReadWindow(Operation *op) {
   if (getConstantSpelling(op))
@@ -3989,7 +4022,7 @@ UnitLowering::getStaticReadWindow(Operation *op) {
     if (!argument || argument.getOwner() != &function.getBody().front() ||
         !type)
       return std::nullopt;
-    auto width = sim::getPackedWidth(type.getElementType());
+    auto width = sim::getProvenanceSpan(type);
     if (width)
       return StaticReadWindow{reference, 0, *width};
     return std::nullopt;
@@ -4008,7 +4041,7 @@ UnitLowering::getStaticReadWindow(Operation *op) {
   auto resultType = getNormalizedSemanticType(op);
   if (failed(sourceType) || failed(resultType))
     return std::nullopt;
-  auto width = sim::getPackedWidth(*resultType);
+  auto width = sim::getElementStorageSpan(*resultType);
   if (!width)
     return std::nullopt;
   uint64_t offset;
@@ -4026,6 +4059,18 @@ UnitLowering::getStaticReadWindow(Operation *op) {
     // A dynamic suffix leaves its base as the longest static prefix. The
     // ordinary recursive lowering records that base and the index reads.
     if (!llvm::all_of(ArrayRef(children).drop_front(), getConstantSpelling))
+      return std::nullopt;
+    if (auto array = dyn_cast<sim::UnpackedArrayType>(*sourceType)) {
+      auto first = getConstantElement(op, array, *resultType);
+      if (!first)
+        return std::nullopt;
+      auto selected = sim::getAggregateProvenanceSubelement(array, *first);
+      if (!selected)
+        return std::nullopt;
+      return StaticReadWindow{base->reference, base->offset + selected->first,
+                              *width};
+    }
+    if (!sim::getPackedWidth(*sourceType) || !sim::getPackedWidth(*resultType))
       return std::nullopt;
     auto address = lowerPackedSelectionAddress(op, *sourceType, *resultType,
                                                /*constantOnly=*/true);

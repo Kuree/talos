@@ -38,54 +38,8 @@ bool overlaps(const HandleFact &a, const HandleFact &b) {
          (a.low <= b.low ? b.low - a.low < a.width : a.low - b.low < b.width);
 }
 
-// Plan a typed view before mutating IR. Unpacked provenance can contain
-// padding; descend through its declared children, never invent a packed cast of
-// it.
-struct View {
-  SmallVector<int64_t> path;
-  Type type;
-  uint64_t low, width;
-};
-bool planViews(Type type, uint64_t low, uint64_t width,
-               SmallVector<int64_t> &path, SmallVector<View> &views) {
-  auto span = sim::getProvenanceSpan(type);
-  if (!span || !width || low >= *span || width > *span - low ||
-      views.size() >= 64)
-    return false;
-  if (width == *span || sim::getPackedWidth(type)) {
-    views.push_back({path, type, low, width});
-    return true;
-  }
-  if (!sim::isAggregateType(type))
-    return false;
-  unsigned first = 0, endIndex = sim::getAggregateNumElements(type);
-  // Array provenance has a fixed stride. Visit only intersecting children,
-  // including when a small RHS slice comes from a very large array.
-  if (isa<sim::UnpackedArrayType>(type) && endIndex > 1) {
-    auto second = sim::getAggregateProvenanceSubelement(type, 1);
-    if (!second || !second->first)
-      return false;
-    first = low / second->first;
-    endIndex =
-        std::min<uint64_t>(endIndex, (low + width - 1) / second->first + 1);
-  }
-  for (unsigned i = first; i != endIndex; ++i) {
-    auto child = sim::getAggregateProvenanceSubelement(type, i);
-    if (!child)
-      return false;
-    uint64_t begin = std::max(low, child->first);
-    uint64_t end = std::min(low + width, child->first + child->second);
-    if (begin >= end)
-      continue;
-    path.push_back(i);
-    bool valid = planViews(sim::getAggregateElementType(type, i),
-                           begin - child->first, end - begin, path, views);
-    path.pop_back();
-    if (!valid)
-      return false;
-  }
-  return true;
-}
+// The most views one variable may need before its wait stays as it is.
+constexpr unsigned maxViews = 64;
 
 struct TalosSimRefineContinuousSensitivityPass
     : impl::TalosSimRefineContinuousSensitivityPassBase<
@@ -359,7 +313,7 @@ struct TalosSimRefineContinuousSensitivityPass
         }
         oldBits += found->second.width;
       }
-      llvm::MapVector<uint64_t, SmallVector<View>> planned;
+      llvm::MapVector<uint64_t, SmallVector<sim::StorageView>> planned;
       for (auto &[id, ranges] : reads) {
         auto declaration = declarations.lookup(id);
         if (!declaration ||
@@ -383,9 +337,9 @@ struct TalosSimRefineContinuousSensitivityPass
                 return old.descriptor == descriptor && begin >= old.low &&
                        end <= old.low + old.width;
               });
-          SmallVector<int64_t> path;
-          safe &= covered && planViews(declaration.getType(), low, high - low,
-                                       path, planned[id]);
+          safe &= covered &&
+                  sim::planStorageViews(declaration.getType(), low, high - low,
+                                        maxViews, planned[id]);
           if (high - low > UINT64_MAX - newBits)
             safe = false;
           else
@@ -407,26 +361,9 @@ struct TalosSimRefineContinuousSensitivityPass
             builder, wait->getLoc(),
             sim::RefType::get(&getContext(), declarations.lookup(id).getType()),
             context, id);
-        for (const auto &view : views) {
-          Value reference = root;
-          if (!view.path.empty())
-            reference = sim::SimRefSubelementOp::create(
-                builder, wait->getLoc(),
-                sim::RefType::get(&getContext(), view.type), reference,
-                builder.getDenseI64ArrayAttr(view.path));
-          if (view.width != *sim::getProvenanceSpan(view.type)) {
-            Type scalar = sim::getPackedScalarType(view.type);
-            Type selected =
-                isa<sim::LogicType>(scalar)
-                    ? Type(sim::LogicType::get(&getContext(), view.width))
-                    : Type(builder.getIntegerType(view.width));
-            reference = sim::SimRefExtractOp::create(
-                builder, wait->getLoc(),
-                sim::RefType::get(&getContext(), selected), reference,
-                view.low);
-          }
-          watched.push_back(reference);
-        }
+        for (const auto &view : views)
+          watched.push_back(
+              sim::createStorageView(builder, wait->getLoc(), root, view));
       }
       if (auto any = dyn_cast<sim::SimSuspendAnyOp>(wait)) {
         unsigned count = watched.size();

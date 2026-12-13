@@ -57,9 +57,10 @@ inline constexpr auto staticSuperstep =
 /// Marks the outer implicit wait of an `always @*` process.
 inline constexpr auto topLevelWildcardWait =
     ::talos::schedule::Field::TopLevelWildcardWait;
-/// Marks a source-language procedural event control. Its controlled statement
-/// executes after the wait and cannot reactivate that same wait from within
-/// the active logical process.
+/// Marks a wait its own process cannot reactivate while it runs: a
+/// source-language procedural event control, whose controlled statement
+/// executes after the wait, or an implicit wait that watches a variable the
+/// process also writes (IEEE 1800-2023 9.2.2.2.1).
 inline constexpr auto proceduralEventWait =
     ::talos::schedule::Field::ProceduralEventWait;
 /// Marks an outer explicit event control of a general-purpose `always`

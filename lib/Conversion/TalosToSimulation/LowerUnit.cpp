@@ -1038,6 +1038,13 @@ FailureOr<Value> UnitLowering::loadReference(Value reference,
   return failure();
 }
 
+/// The most views always_comb watches in one unpacked variable it also writes.
+/// Above it the process watches the whole variable and ignores the changes it
+/// makes itself, which only works for blocking assignments: the update of a
+/// nonblocking one comes when the process already waits.
+static constexpr unsigned maxSensitivityViews = 64;
+static constexpr unsigned maxNonblockingSensitivityViews = 4096;
+
 LogicalResult UnitLowering::storeReference(Value reference, Value value,
                                            Location location) {
   // Function output/inout copy-back uses this path without a CapturedLValue.
@@ -1362,16 +1369,24 @@ void UnitLowering::recordContainerSizeRead(Value container, Location location) {
   recordSensitivity(watch);
 }
 
-void UnitLowering::recordImplicitWrite(Value value) {
+void UnitLowering::recordImplicitWrite(Value value, bool nonblocking) {
   if (!observedWrites || !value)
     return;
   // Match a write through a view with reads of the captured declaration-level
-  // reference. A constant view writes its static window (the longest static
-  // prefix, IEEE 1800-2023 11.5.3); a dynamic one may write any bit.
-  std::optional<uint64_t> width = sim::getProvenanceSpan(value.getType());
+  // reference.
+  std::optional<uint64_t> width = sim::getElementStorageSpan(value.getType());
   uint64_t offset = 0;
   bool whole = !width;
-  while (value) {
+  // A select with a dynamic index may name any part of its input. The longest
+  // static prefix ends there (IEEE 1800-2023 11.5.3), so `m[1][i]` names all
+  // of `m[1]` and nothing of `m[0]`.
+  auto widenTo = [&](Value input) {
+    value = input;
+    width = sim::getElementStorageSpan(input.getType());
+    offset = 0;
+    whole = !width;
+  };
+  while (true) {
     if (auto extract = value.getDefiningOp<sim::SimRefExtractOp>()) {
       offset += extract.getLowBit();
       value = extract.getInput();
@@ -1392,21 +1407,22 @@ void UnitLowering::recordImplicitWrite(Value value) {
       continue;
     }
     if (auto extract = value.getDefiningOp<sim::SimRefDynExtractOp>()) {
-      whole = true;
-      value = extract.getInput();
+      widenTo(extract.getInput());
       continue;
     }
     if (auto extract = value.getDefiningOp<sim::SimRefArrayElementOp>()) {
-      whole = true;
-      value = extract.getInput();
+      widenTo(extract.getInput());
       continue;
     }
     break;
   }
-  if (value && isa<sim::RefType>(value.getType()))
-    (*observedWrites)[value].push_back(
-        whole ? std::pair<uint64_t, uint64_t>{0, UINT64_MAX}
-              : std::pair<uint64_t, uint64_t>{offset, *width});
+  if (!isa<sim::RefType>(value.getType()))
+    return;
+  (*observedWrites)[value].push_back(
+      whole ? std::pair<uint64_t, uint64_t>{0, UINT64_MAX}
+            : std::pair<uint64_t, uint64_t>{offset, *width});
+  if (nonblocking)
+    observedNonblockingWrites.insert(value);
 }
 
 Value UnitLowering::createReadWindowView(Value reference, Type scalar,
@@ -7317,9 +7333,9 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
   // always_comb (and, by 9.2.2.3, always_latch) from implicit sensitivity.
   // Expressions are compared by longest static prefix (11.5.3), and 9.2.2.2
   // lets another process assign an element whose prefix does not overlap:
-  // reading `w[0]` while writing `w[1]` keeps watching `w[0]`. A packed
-  // declaration keeps a view of each read window the block does not write;
-  // any other written declaration is excluded whole, as before.
+  // reading `w[0]` while writing `w[1]` keeps watching `w[0]`. A written
+  // declaration, packed or unpacked, keeps a view of each read window the block
+  // does not write.
   for (Value read : virtualInterfaceReadSensitivity)
     sensitivity.insert(read);
   for (Value written : virtualInterfaceWrittenSensitivity)
@@ -7328,30 +7344,30 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
   // not write the declaration. Watching the whole input in that case wakes
   // on unrelated packed fields and can create false combinational feedback
   // through other processes (9.2.2.2.1, 11.5.3).
+  bool watchesOwnWrites = false;
   SmallVector<Value> originalSensitivity(sensitivity.getArrayRef());
   for (Value watched : originalSensitivity) {
     auto writes = implicitProcessWrites.find(watched);
     bool written = writes != implicitProcessWrites.end();
     auto reference = dyn_cast<sim::RefType>(watched.getType());
-    std::optional<unsigned> packedWidth =
-        reference ? sim::getPackedWidth(reference.getElementType())
-                  : std::nullopt;
+    std::optional<uint64_t> span =
+        reference ? sim::getProvenanceSpan(reference) : std::nullopt;
     auto reads = sensitivityReadWindows.find(watched);
-    if (!packedWidth || reads == sensitivityReadWindows.end()) {
+    if (!span || reads == sensitivityReadWindows.end()) {
       if (written)
         sensitivity.remove(watched);
       continue;
     }
+    if (!written && !sim::getPackedWidth(reference.getElementType()))
+      continue;
     // Merge the read and written windows within the declaration, then keep
     // the read bits no write covers.
     auto merged = [&](const ReferenceWindows &windows) {
       SmallVector<std::pair<uint64_t, uint64_t>> spans;
       for (auto [offset, width] : windows)
-        if (offset < *packedWidth)
+        if (offset < *span)
           spans.push_back(
-              {offset, std::min<uint64_t>(*packedWidth, width == UINT64_MAX
-                                                            ? *packedWidth
-                                                            : offset + width)});
+              {offset, width < *span - offset ? offset + width : *span});
       llvm::sort(spans);
       SmallVector<std::pair<uint64_t, uint64_t>> result;
       for (auto span : spans)
@@ -7363,26 +7379,70 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     };
     auto readSpans = merged(reads->second);
     if (!written && readSpans.size() == 1 && readSpans.front().first == 0 &&
-        readSpans.front().second == *packedWidth)
+        readSpans.front().second == *span)
       continue;
-    sensitivity.remove(watched);
     auto covered = written ? merged(writes->second)
                            : SmallVector<std::pair<uint64_t, uint64_t>>{};
-    Type scalar = sim::getPackedScalarType(reference.getElementType());
+    // A packed variable needs at most one view for each part it reads.
+    bool nonblocking = observedNonblockingWrites.contains(watched);
+    unsigned limit =
+        sim::getPackedWidth(reference.getElementType()) ? UINT_MAX
+        : nonblocking ? maxNonblockingSensitivityViews
+                      : maxSensitivityViews;
+    SmallVector<sim::StorageView> views;
+    bool planned = true;
+    auto plan = [&](uint64_t begin, uint64_t end) {
+      planned = planned && sim::planStorageViews(reference.getElementType(),
+                                                 begin, end - begin, limit,
+                                                 views);
+    };
     for (auto [begin, end] : readSpans) {
       for (auto [writeBegin, writeEnd] : covered) {
         if (writeEnd <= begin || writeBegin >= end)
           continue;
-        if (writeBegin > begin) {
-          sensitivity.insert(
-              createReadWindowView(watched, scalar, begin, writeBegin - begin));
-        }
+        if (writeBegin > begin)
+          plan(begin, writeBegin);
         begin = std::max(begin, writeEnd);
       }
       if (begin < end)
-        sensitivity.insert(
-            createReadWindowView(watched, scalar, begin, end - begin));
+        plan(begin, end);
     }
+    // A union without a member that names exactly the read bits is watched
+    // whole, with what the process writes there.
+    auto viewsOwnWrite = [&](const sim::StorageView &view) {
+      uint64_t begin = view.low;
+      Type type = reference.getElementType();
+      for (int64_t index : view.path) {
+        begin += sim::getAggregateProvenanceSubelement(type, index)->first;
+        type = sim::getAggregateElementType(type, index);
+      }
+      auto next = llvm::partition_point(
+          covered, [&](auto span) { return span.second <= begin; });
+      return next != covered.end() && next->first < begin + view.width;
+    };
+    bool ownWrites =
+        written && (!planned || llvm::any_of(views, viewsOwnWrite));
+    // Its nonblocking updates arrive while the process already waits.
+    if (ownWrites && nonblocking) {
+      emitWarning(function.getLoc())
+          << "this process does not wake on every change of a variable that it "
+             "writes in part with a nonblocking assignment, because the rest "
+             "of the variable cannot be watched separately";
+      if (!planned) {
+        sensitivity.remove(watched);
+        continue;
+      }
+      llvm::erase_if(views, viewsOwnWrite);
+      ownWrites = false;
+    }
+    watchesOwnWrites |= ownWrites;
+    // An array too large to watch element by element stays watched whole.
+    if (!planned)
+      continue;
+    sensitivity.remove(watched);
+    for (const sim::StorageView &view : views)
+      sensitivity.insert(sim::createStorageView(builder, function.getLoc(),
+                                                watched, view));
   }
 
   // Managed fields and dynamic containers have mutation identities distinct
@@ -7446,23 +7506,26 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     function.emitError("combinational process has no sensitivity capture");
     return failure();
   }
-  if (sensitivity.size() == 1) {
-    sim::SimSuspendChangeOp::create(
+  auto finishWait = [&](Operation *wait) {
+    if (watchesOwnWrites)
+      ::talos::schedule::set<schedule::metadata::proceduralEventWait>(
+          wait, builder.getUnitAttr());
+    return success();
+  };
+  if (sensitivity.size() == 1)
+    return finishWait(sim::SimSuspendChangeOp::create(
         builder, function.getLoc(), sensitivity.front(),
         nextUdpInputs ? ValueRange{nextUdpInputs} : ValueRange{},
-        schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, loopHeader);
-    return success();
-  }
+        schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, loopHeader));
   SmallVector<int32_t> edges(sensitivity.size(),
                              static_cast<int32_t>(sim::EdgeKind::Change));
   SmallVector<Value> waitValues(sensitivity.getArrayRef());
   if (nextUdpInputs)
     waitValues.push_back(nextUdpInputs);
-  sim::SimSuspendAnyOp::create(builder, function.getLoc(), waitValues,
-                               builder.getDenseI32ArrayAttr(edges),
-                               schedule::ContinuationSiteAttr{},
-                               sim::EventRegionAttr{}, loopHeader);
-  return success();
+  return finishWait(sim::SimSuspendAnyOp::create(
+      builder, function.getLoc(), waitValues,
+      builder.getDenseI32ArrayAttr(edges), schedule::ContinuationSiteAttr{},
+      sim::EventRegionAttr{}, loopHeader));
 }
 
 } // namespace simlowering

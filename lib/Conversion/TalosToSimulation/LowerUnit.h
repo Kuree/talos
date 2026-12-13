@@ -168,6 +168,12 @@ private:
     uint64_t width;
   };
   std::optional<StaticReadWindow> getStaticReadWindow(::mlir::Operation *op);
+  /// The ordinal of the element a constant select of an unpacked array names,
+  /// or of the first element of a constant slice. Empty unless every selected
+  /// element exists.
+  std::optional<unsigned> getConstantElement(::mlir::Operation *op,
+                                             sim::UnpackedArrayType array,
+                                             ::mlir::Type resultType);
   bool recordStaticReadWindow(::mlir::Operation *op);
   ::mlir::FailureOr<PackedSelectionAddress> lowerPackedSelectionAddress(
       ::mlir::Operation *op, ::mlir::Type sourceValueType,
@@ -1082,7 +1088,7 @@ private:
   void emitVPICheckpoint(::mlir::Operation *statement);
 
   ::mlir::InFlightDiagnostic unsupported(::mlir::Operation *op);
-  void recordImplicitWrite(::mlir::Value value);
+  void recordImplicitWrite(::mlir::Value value, bool nonblocking = false);
   /// A view of bits [offset, offset + width) of a packed declaration whose
   /// packed scalar type is `scalar`, created at the current insertion point.
   ::mlir::Value createReadWindowView(::mlir::Value reference,
@@ -1341,6 +1347,8 @@ private:
   using ReferenceWindows =
       ::llvm::SmallVector<std::pair<uint64_t, uint64_t>, 1>;
   ::llvm::MapVector<::mlir::Value, ReferenceWindows> *observedWrites = nullptr;
+  /// The variables among them that a nonblocking assignment writes.
+  ::llvm::DenseSet<::mlir::Value> observedNonblockingWrites;
   ::llvm::DenseMap<::mlir::Value, ReferenceWindows> sensitivityReadWindows;
   /// Set while lowering the root of a constant selection, which records its
   /// own read window instead of the whole reference.
