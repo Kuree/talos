@@ -21,6 +21,7 @@
 #include "talos/Runtime/ClockKernelReadySet.h"
 #include "talos/Runtime/StableHandle.h"
 #include "talos/Runtime/StableHash.h"
+#include "talos/Runtime/StrengthResolution.h"
 
 #include <algorithm>
 #include <array>
@@ -2627,8 +2628,9 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver_strength_pair(
     const uint8_t *transitionValue, const uint8_t *transitionUnknown) {
   if (context && context->saifReferenceModel)
     riseDelay = fallDelay = turnoffDelay = 0;
-  if (!context || !context->execution || !valuePlane || !unknownPlane ||
-      bitWidth == 0 || codeUnit == UINT64_MAX)
+  if (!context || !context->execution || !valuePlane ||
+      (!unknownPlane && !context->twoState()) || bitWidth == 0 ||
+      codeUnit == UINT64_MAX)
     return TALOS_RT_INVALID_ARGUMENT;
   TALOS_RT_TRY {
     ContextTransaction transaction(context);
@@ -2872,11 +2874,12 @@ static talos_rt_status schedulerInertialPathStrengthPair(
     if (pulseError != UINT64_MAX)
       pulseError = 0;
   }
-  if (!context || !context->execution || !valuePlane || !unknownPlane ||
-      bitWidth == 0 || codeUnit == UINT64_MAX || groupCount == 0 ||
-      group >= groupCount || !lowValue || !lowUnknown || !highValue ||
-      !highUnknown || !transitionValue || !transitionUnknown || !activeMask ||
-      !riseMask || !fallMask || !turnoffMask)
+  if (!context || !context->execution || !valuePlane ||
+      (!unknownPlane && !context->twoState()) || bitWidth == 0 ||
+      codeUnit == UINT64_MAX || groupCount == 0 || group >= groupCount ||
+      !lowValue || !lowUnknown || !highValue || !highUnknown ||
+      !transitionValue || !transitionUnknown || !activeMask || !riseMask ||
+      !fallMask || !turnoffMask)
     return TALOS_RT_INVALID_ARGUMENT;
   if constexpr (PulseControlled) {
     if ((pulseFlags & ~(TALOS_RT_INERTIAL_PATH_ON_DETECT |
@@ -3060,21 +3063,10 @@ static talos_rt_status schedulerInertialPathStrengthPair(
              ((plane[absolute / 64] >> (absolute % 64)) & 1) != 0;
     };
     auto currentSymbol = [&](uint64_t bit) -> uint8_t {
-      bool lowValueBit = currentBit(*low, false, bit);
-      bool lowUnknownBit = currentBit(*low, true, bit);
-      bool highValueBit = currentBit(*high, false, bit);
-      bool highUnknownBit = currentBit(*high, true, bit);
-      bool lowZero = !lowUnknownBit && !lowValueBit;
-      bool lowZ = lowUnknownBit && lowValueBit;
-      bool highOne = !highUnknownBit && highValueBit;
-      bool highZ = highUnknownBit && highValueBit;
-      if (lowZero && highZ)
-        return 0;
-      if (lowZ && highOne)
-        return 1;
-      if (lowZ && highZ)
-        return 3;
-      return 2;
+      auto symbol = talos::runtime::strengthPairValue(
+          {currentBit(*low, false, bit), currentBit(*low, true, bit)},
+          {currentBit(*high, false, bit), currentBit(*high, true, bit)});
+      return (symbol.unknown << 1) | symbol.value;
     };
     auto enqueuePairAt = [&](uint64_t bit, uint64_t due, bool lowValueBit,
                              bool lowUnknownBit, bool highValueBit,

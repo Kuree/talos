@@ -264,8 +264,15 @@ void materializeNativeStatePlanes(ModuleOp module,
       }
     }
   }
-  for (const auto &driver : layout.driverLayouts)
-    roots.at(driver.offset).value = !driver.initialX;
+  for (const auto &driver : layout.driverLayouts) {
+    auto &initial = roots.at(driver.offset);
+    initial.value = !driver.initialX;
+    // A released integer low bank holds 1 because its one strength is highz.
+    if (native::get<native::TwoState>(module) && driver.strengthBank) {
+      initial.unknown = 0;
+      initial.value = *driver.strengthBank == 0;
+    }
+  }
   auto resolve = [](Initial state, sim::NetResolutionKind resolution) {
     // IEEE 1800-2023 6.6.5, 6.6.6, 6.7.1: undriven nets start at Z,
     // pull/supply nets at their implicit value, and trireg at X.

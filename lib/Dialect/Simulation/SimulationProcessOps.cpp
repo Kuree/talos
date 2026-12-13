@@ -2698,30 +2698,28 @@ LogicalResult SimMosDriveDelayedOp::verify() {
   return verifyPassSwitchId(*this, getPassSwitchIdAttr());
 }
 
-LogicalResult SimDriverDriveInertialStrengthPairOp::verify() {
-  Type lowType = getLowDriver().getType().getElementType();
-  Type highType = getHighDriver().getType().getElementType();
-  if (lowType != highType || lowType != getLowValue().getType() ||
-      lowType != getHighValue().getType() ||
-      lowType != getTransitionValue().getType())
-    return emitOpError(
-        "requires matching low-bank, high-bank, and transition types");
-  if (!isa<LogicType>(lowType) || !getPackedWidth(lowType))
-    return emitOpError("requires a fixed-width four-state logic element");
+// The bank storage may be integer, but delay selection always observes the
+// logical gate transition, including turn-off.
+template <typename Op> static LogicalResult verifyStrengthPair(Op op) {
+  Type type = op.getLowDriver().getType().getElementType();
+  if (type != op.getHighDriver().getType().getElementType() ||
+      type != op.getLowValue().getType() || type != op.getHighValue().getType())
+    return op.emitOpError("requires matching driver and bank value types");
+  auto transition = dyn_cast<LogicType>(op.getTransitionValue().getType());
+  if (!isa<IntegerType, LogicType>(type) || !transition ||
+      getPackedWidth(type) != transition.getWidth())
+    return op.emitOpError("requires a four-state transition of the bank width");
   return success();
 }
 
+LogicalResult SimDriverDriveInertialStrengthPairOp::verify() {
+  return verifyStrengthPair(*this);
+}
+
 LogicalResult SimDriverDriveInertialPathStrengthPairOp::verify() {
-  Type lowType = getLowDriver().getType().getElementType();
-  Type highType = getHighDriver().getType().getElementType();
-  auto width = getPackedWidth(lowType);
-  if (lowType != highType || lowType != getLowValue().getType() ||
-      lowType != getHighValue().getType() ||
-      lowType != getTransitionValue().getType())
-    return emitOpError(
-        "requires matching low-bank, high-bank, and transition types");
-  if (!isa<LogicType>(lowType) || !width)
-    return emitOpError("requires a fixed-width four-state logic element");
+  if (failed(verifyStrengthPair(*this)))
+    return failure();
+  auto width = getPackedWidth(getLowValue().getType());
   auto sameWidth = [&](Value mask) {
     auto type = dyn_cast<IntegerType>(mask.getType());
     return type && type.getWidth() == *width;

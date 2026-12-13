@@ -2494,6 +2494,10 @@ talos_rt_initialize_design_state(talos_rt_context *context) noexcept {
     NetAliasCache *cache = getNetAliasCache(image, context);
     if (!cache)
       return TALOS_RT_INVALID_DESIGN;
+    // A released integer low bank holds 1 because its one strength is highz.
+    if (context->twoState())
+      for (const auto &pair : cache->strengthDriverPairs)
+        fillPlane(context->stateValue, pair.lowOffset, pair.width, true);
     for (const auto &[root, resolution] : cache->resolutionByRoot) {
       if (resolution < 5)
         continue;

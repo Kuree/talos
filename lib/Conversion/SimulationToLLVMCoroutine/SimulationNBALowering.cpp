@@ -648,6 +648,14 @@ private:
   uint64_t stateBitCount = 0;
 };
 
+static Value spillBankUnknown(OpBuilder &builder, Location loc,
+                              ValueRange planes) {
+  Value unknown = planes.size() == 2
+                      ? planes[1]
+                      : llvmConstant(builder, loc, planes.front().getType(), 0);
+  return spillPlane(builder, loc, unknown);
+}
+
 class InertialStrengthPairConversion final
     : public OpConversionPattern<sim::SimDriverDriveInertialStrengthPairOp> {
 public:
@@ -660,9 +668,8 @@ public:
                   OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     if (adaptor.getLowDriver().size() != 1 ||
-        adaptor.getHighDriver().size() != 1 ||
-        adaptor.getLowValue().size() != 2 ||
-        adaptor.getHighValue().size() != 2 ||
+        adaptor.getHighDriver().size() != 1 || adaptor.getLowValue().empty() ||
+        adaptor.getHighValue().empty() ||
         adaptor.getTransitionValue().size() != 2 ||
         adaptor.getRiseDelay().size() != 1 ||
         adaptor.getFallDelay().size() != 1 ||
@@ -678,10 +685,11 @@ public:
     Type i64 = rewriter.getI64Type();
     Value runtimeContext = loadRuntimeContext(rewriter, location);
     Value lowValue = spillPlane(rewriter, location, adaptor.getLowValue()[0]);
-    Value lowUnknown = spillPlane(rewriter, location, adaptor.getLowValue()[1]);
+    Value lowUnknown =
+        spillBankUnknown(rewriter, location, adaptor.getLowValue());
     Value highValue = spillPlane(rewriter, location, adaptor.getHighValue()[0]);
     Value highUnknown =
-        spillPlane(rewriter, location, adaptor.getHighValue()[1]);
+        spillBankUnknown(rewriter, location, adaptor.getHighValue());
     Value transitionValue =
         spillPlane(rewriter, location, adaptor.getTransitionValue()[0]);
     Value transitionUnknown =
@@ -734,9 +742,8 @@ public:
                   OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     if (adaptor.getLowDriver().size() != 1 ||
-        adaptor.getHighDriver().size() != 1 ||
-        adaptor.getLowValue().size() != 2 ||
-        adaptor.getHighValue().size() != 2 ||
+        adaptor.getHighDriver().size() != 1 || adaptor.getLowValue().empty() ||
+        adaptor.getHighValue().empty() ||
         adaptor.getTransitionValue().size() != 2 ||
         adaptor.getActiveMask().size() != 1 ||
         adaptor.getRiseMask().size() != 1 ||
@@ -791,9 +798,9 @@ public:
         arguments,
         ValueRange{
             spillPlane(rewriter, location, adaptor.getLowValue()[0]),
-            spillPlane(rewriter, location, adaptor.getLowValue()[1]),
+            spillBankUnknown(rewriter, location, adaptor.getLowValue()),
             spillPlane(rewriter, location, adaptor.getHighValue()[0]),
-            spillPlane(rewriter, location, adaptor.getHighValue()[1]),
+            spillBankUnknown(rewriter, location, adaptor.getHighValue()),
             spillPlane(rewriter, location, adaptor.getTransitionValue()[0]),
             spillPlane(rewriter, location, adaptor.getTransitionValue()[1]),
             spillPlane(rewriter, location, adaptor.getActiveMask().front()),

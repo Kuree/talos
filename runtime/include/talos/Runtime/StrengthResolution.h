@@ -124,6 +124,18 @@ inline ResolvedBit resolvedBit(uint16_t strengths) {
   return {z || (!unknown && positive), unknown};
 }
 
+/// Decode a conditional primitive's complementary polarity drivers. A bank
+/// releases on Z or on its known value whose declared strength is highz.
+inline ResolvedBit strengthPairValue(ResolvedBit low, ResolvedBit high) {
+  bool lowOff = low.value;
+  bool highOff = high.value == high.unknown;
+  if (!low.value && !low.unknown && highOff)
+    return {false, false};
+  if (lowOff && high.value && !high.unknown)
+    return {true, false};
+  return {lowOff && highOff, true};
+}
+
 } // namespace talos::runtime
 
 #endif // TALOS_RUNTIME_STRENGTHRESOLUTION_H

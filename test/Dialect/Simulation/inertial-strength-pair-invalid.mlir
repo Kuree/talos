@@ -11,7 +11,7 @@ module {
     %transition = simulation.logic.constant 0 : i1, 0 : i1 :
         !simulation.logic<1>
     %delay = simulation.time.constant 1
-    // expected-error @+1 {{requires matching low-bank, high-bank, and transition types}}
+    // expected-error @+1 {{requires matching driver and bank value types}}
     simulation.driver.drive_inertial_strength_pair
         %low = %low_value, %high = %high_value transition %transition
         after[%delay, %delay, %delay] site 1 : 0 :
@@ -28,7 +28,7 @@ module {
   func.func @two_state_pair(%low: !simulation.driver<i1>,
                             %high: !simulation.driver<i1>, %value: i1) {
     %delay = simulation.time.constant 1
-    // expected-error @+1 {{requires a fixed-width four-state logic element}}
+    // expected-error @+1 {{requires a four-state transition of the bank width}}
     simulation.driver.drive_inertial_strength_pair
         %low = %value, %high = %value transition %value
         after[%delay, %delay, %delay] site 1 : 0 :

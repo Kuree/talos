@@ -656,7 +656,7 @@ bool validIntrinsic(const Image &image, const Function &function,
     return signature.flags == 0 && site.inputCount == 10 &&
            site.outputCount == 0 && numeric(low) && handle(input(1)) &&
            numeric(high) && handle(input(3)) && numeric(transition) &&
-           compatible(*low, *high) && compatible(*low, *transition) &&
+           compatible(*low, *high) && low->width == transition->width &&
            bits(input(5), 64) && bits(input(6), 64) && bits(input(7), 64) &&
            bits(input(8), 64) && bits(input(9), 64);
   }
@@ -668,7 +668,7 @@ bool validIntrinsic(const Image &image, const Function &function,
         (site.inputCount != 16 && site.inputCount != 20) ||
         site.outputCount != 0 || !numeric(low) || !handle(input(1)) ||
         !numeric(high) || !handle(input(3)) || !numeric(transition) ||
-        !compatible(*low, *high) || !compatible(*low, *transition))
+        !compatible(*low, *high) || low->width != transition->width)
       return false;
     for (unsigned index = 5; index != 9; ++index) {
       auto mask = input(index);

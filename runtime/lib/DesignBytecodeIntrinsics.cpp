@@ -12,6 +12,7 @@
 #include "VPIValueChange.h"
 #include "talos/Runtime/OutputItemFlags.h"
 #include "talos/Runtime/StableHash.h"
+#include "talos/Runtime/StrengthResolution.h"
 #include "talos/Runtime/TimingPathDelays.h"
 
 #include <algorithm>
@@ -295,25 +296,17 @@ scheduleInertialStrengthPair(talos_rt_context *context, const Logic &low,
 }
 
 /// The logical value of a conditional primitive's output from its polarity
-/// banks: the low bank drives 0 or z, the high bank 1 or z, and an L or H
-/// result (one bank x) takes the delay of a transition to x (IEEE 1800-2023
-/// 28.6).
+/// banks. Each bank releases at high impedance, including a known bit
+/// whose declared strength is highz. L and H take the delay to X
+/// (IEEE 1800-2023 28.6, 28.16).
 static Logic strengthPairTransition(const Logic &low, const Logic &high) {
   Logic transition = allX(low.width);
   for (uint64_t index = 0; index != low.width; ++index) {
-    bool lowZ = bit(low.value, index) && bit(low.unknown, index);
-    bool highZ = bit(high.value, index) && bit(high.unknown, index);
-    bool lowZero = !bit(low.value, index) && !bit(low.unknown, index);
-    bool highOne = bit(high.value, index) && !bit(high.unknown, index);
-    if (lowZero && highZ) {
-      setBit(transition.value, index, false);
-      setBit(transition.unknown, index, false);
-    } else if (lowZ && highOne) {
-      setBit(transition.value, index, true);
-      setBit(transition.unknown, index, false);
-    } else if (lowZ && highZ) {
-      setBit(transition.value, index, true);
-    }
+    auto symbol = runtime::strengthPairValue(
+        {bit(low.value, index), bit(low.unknown, index)},
+        {bit(high.value, index), bit(high.unknown, index)});
+    setBit(transition.value, index, symbol.value);
+    setBit(transition.unknown, index, symbol.unknown);
   }
   return transition;
 }

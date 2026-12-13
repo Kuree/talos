@@ -4368,6 +4368,16 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
   }
 
   if (strengthResults) {
+    // An integer low bank releases with 1 (its one strength is highz).
+    // An integer high bank releases with 0 (its zero strength is highz).
+    bool integerBanks = isa<IntegerType>(scalarType);
+    if (integerBanks) {
+      Value zero = sim::SimLogicConstantOp::create(
+          builder, location, logicType, builder.getIntegerAttr(scalarType, 0),
+          builder.getIntegerAttr(scalarType, 0));
+      (*strengthResults)[0] = sim::SimLogicCaseDifferenceMaskOp::create(
+          builder, location, scalarType, (*strengthResults)[0], zero);
+    }
     if (strengthDriverLvalues.empty())
       return emitError(location)
              << "conditional primitive has no polarity-specific drivers";
@@ -4444,10 +4454,7 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
         FailureOr<Value> highValue =
             convert((*strengthResults)[1], high->type, false, location,
                     isSignedNode(high->semanticNode));
-        FailureOr<Value> nextLogical =
-            convert(result, low->type, false, location,
-                    isSignedNode(low->semanticNode));
-        if (failed(lowValue) || failed(highValue) || failed(nextLogical))
+        if (failed(lowValue) || failed(highValue))
           return failure();
         std::optional<unsigned> width = sim::getPackedWidth(low->type);
         auto maskType = dyn_cast<IntegerType>(plan->coverageMask.getType());
@@ -4470,8 +4477,8 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
             builder, location, low->type, low->reference));
         FailureOr<Value> previousHigh = toLogic(sim::SimDriverReadOp::create(
             builder, location, high->type, high->reference));
-        FailureOr<Value> nextLogic = toLogic(*nextLogical);
-        if (failed(previousLow) || failed(previousHigh) || failed(nextLogic))
+        Value nextLogic = result;
+        if (failed(previousLow) || failed(previousHigh))
           return function.emitError(
               "strength-pair path values are not packed logic");
         APInt zeroBits = APInt::getZero(*width);
@@ -4529,15 +4536,17 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
           return Value(
               arith::XOrIOp::create(builder, location, difference, onesMask));
         };
+        Value lowOff = integerBanks ? oneLogic : zLogic;
+        Value highOff = integerBanks ? zeroLogic : zLogic;
         Value previousZero = arith::AndIOp::create(
             builder, location, equalMask(*previousLow, zeroLogic),
-            equalMask(*previousHigh, zLogic));
+            equalMask(*previousHigh, highOff));
         Value previousOne = arith::AndIOp::create(
-            builder, location, equalMask(*previousLow, zLogic),
+            builder, location, equalMask(*previousLow, lowOff),
             equalMask(*previousHigh, oneLogic));
         Value previousZ = arith::AndIOp::create(
-            builder, location, equalMask(*previousLow, zLogic),
-            equalMask(*previousHigh, zLogic));
+            builder, location, equalMask(*previousLow, lowOff),
+            equalMask(*previousHigh, highOff));
         // IEEE 1800-2017 28.12.2 defines the L/H strength-pair encoding, and
         // 30.5.1/30.5.2 select module-path delays from the complete 0/1/X/Z
         // transition. Reconstruct Z explicitly; treating a released driver as
@@ -4562,7 +4571,7 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
         Value consumed = zeroMask;
         if (plan->transitionIndependent) {
           Value difference = sim::SimLogicCaseDifferenceMaskOp::create(
-              builder, location, maskType, previousLogical, *nextLogic);
+              builder, location, maskType, previousLogical, nextLogic);
           consumed = difference;
           transitions.fill(difference);
         } else {
@@ -4574,7 +4583,7 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
                              : symbol == 2 ? xLogic
                                            : zLogic;
             oldSymbols[symbol] = equalMask(previousLogical, constant);
-            newSymbols[symbol] = equalMask(*nextLogic, constant);
+            newSymbols[symbol] = equalMask(nextLogic, constant);
           }
           constexpr std::array<unsigned, 12> from = {0, 1, 0, 3, 1, 3,
                                                      0, 2, 1, 2, 2, 3};
@@ -4593,12 +4602,16 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
           // resolved primitive value remains X. Under 30.4.3 that destination
           // evaluation still consumes its sampled source-edge qualification;
           // retain it only where the two-bank contribution did not change.
+          auto lowBits = toLogic(*lowValue);
+          auto highBits = toLogic(*highValue);
+          if (failed(lowBits) || failed(highBits))
+            return failure();
           Value bankDifference = arith::OrIOp::create(
               builder, location,
               sim::SimLogicCaseDifferenceMaskOp::create(
-                  builder, location, maskType, *previousLow, *lowValue),
+                  builder, location, maskType, *previousLow, *lowBits),
               sim::SimLogicCaseDifferenceMaskOp::create(
-                  builder, location, maskType, *previousHigh, *highValue));
+                  builder, location, maskType, *previousHigh, *highBits));
           bankDifference = arith::AndIOp::create(
               builder, location, bankDifference, plan->coverageMask);
           consumed =
@@ -4640,7 +4653,7 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
                                        : Value{};
           sim::SimDriverDriveInertialPathStrengthPairOp::create(
               builder, location, low->reference, *lowValue, high->reference,
-              *highValue, *nextLogical, plan->coverageMask, runtimeMasks[0],
+              *highValue, nextLogic, plan->coverageMask, runtimeMasks[0],
               runtimeMasks[1], runtimeMasks[2], pulseTransitions, group.delay,
               group.delay, group.delay, codeUnitID,
               builder.getI32IntegerAttr(component),
@@ -4723,10 +4736,7 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
         FailureOr<Value> highValue =
             convert((*strengthResults)[1], high->type, false, location,
                     isSignedNode(high->semanticNode));
-        FailureOr<Value> transitionValue =
-            convert(result, low->type, false, location,
-                    isSignedNode(low->semanticNode));
-        if (failed(lowValue) || failed(highValue) || failed(transitionValue))
+        if (failed(lowValue) || failed(highValue))
           return failure();
         if (nextInertialDriveComponent > UINT32_MAX)
           return function.emitError("too many delayed drive sites");
@@ -4734,8 +4744,7 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
         recordImplicitWrite(high->reference);
         sim::SimDriverDriveInertialStrengthPairOp::create(
             builder, location, low->reference, *lowValue, high->reference,
-            *highValue, *transitionValue, riseDelay, fallDelay, turnoffDelay,
-            codeUnitID,
+            *highValue, result, riseDelay, fallDelay, turnoffDelay, codeUnitID,
             builder.getI32IntegerAttr(
                 static_cast<uint32_t>(nextInertialDriveComponent++)));
       }

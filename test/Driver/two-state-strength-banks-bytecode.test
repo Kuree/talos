@@ -1,0 +1,2 @@
+// RUN: talos --two-state --execution-tier=bytecode %S/two-state-strength-banks.sv -o %t
+// RUN: %t | FileCheck %S/two-state-strength-banks.sv

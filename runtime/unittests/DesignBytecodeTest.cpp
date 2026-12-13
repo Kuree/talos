@@ -16,6 +16,7 @@
 #include "talos/Reflection/VPIObjectModel.h"
 #include "talos/Runtime/Runtime.h"
 #include "talos/Runtime/StableHash.h"
+#include "talos/Runtime/StrengthResolution.h"
 #include "talos/Version.h"
 
 #include "sv_vpi_user.h"
@@ -9843,6 +9844,42 @@ TEST(DesignBytecode, SharesCollapsedTriregChargeByDeclaredStrength) {
   EXPECT_EQ((context->stateUnknown[0] & 1) != 0, false);
   EXPECT_EQ((context->stateValue[1] & 2) != 0, true);
   EXPECT_EQ((context->stateUnknown[1] & 2) != 0, false);
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(DesignBytecode, IntegerPolarityBanks) {
+  constexpr uint64_t width = 65; // net, low bank, high bank, ordinary driver
+  Fixture fixture;
+  fixture.bytecode = makeStrengthDriverBytecode();
+  fixture.execution.flags |= TALOS_RT_EXECUTION_TWO_STATE;
+  fixture.execution.bytecode = fixture.bytecode.data();
+  fixture.execution.bytecode_size = fixture.bytecode.size();
+  fixture.execution.state_bit_count = 4 * width;
+  fixture.execution.checksum = imageChecksum(fixture.bytecode);
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+            TALOS_RT_OK);
+
+  using talos::runtime::ResolvedBit;
+  auto read = [&](uint64_t bit) -> ResolvedBit {
+    uint64_t mask = uint64_t{1} << (bit % 64);
+    return {(context->stateValue[bit / 64] & mask) != 0,
+            (context->stateUnknown[bit / 64] & mask) != 0};
+  };
+  auto check = [](ResolvedBit low, ResolvedBit high, ResolvedBit expected) {
+    auto symbol = talos::runtime::strengthPairValue(low, high);
+    EXPECT_EQ(symbol.value, expected.value);
+    EXPECT_EQ(symbol.unknown, expected.unknown);
+  };
+  ResolvedBit zero{false, false}, one{true, false};
+  for (uint64_t bit = 0; bit < width; ++bit) {
+    ResolvedBit lowOff = read(width + bit);
+    ResolvedBit highOff = read(2 * width + bit);
+    check(lowOff, highOff, {true, true}); // both banks released
+    check(zero, highOff, zero);
+    check(lowOff, one, one);
+    check(zero, one, {false, true}); // conflicting contributions
+  }
   talos_rt_v1_context_destroy(context);
 }
 

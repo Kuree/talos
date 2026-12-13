@@ -4,6 +4,7 @@
 #include "ProcessPacking.h"
 #include "ProcessShared.h"
 #include "SAIFInternal.h"
+#include "talos/Runtime/StrengthResolution.h"
 using namespace talos::saifruntime;
 namespace {
 struct Frame {
@@ -422,11 +423,8 @@ TALOS_RT_FEATURE_TEXT void talos_rt_saif_reject_pair_unlocked(
       *hi - *targetHi != *lo - *targetLo)
     return;
   auto symbol = [](bool lv, bool lu, bool hv, bool hu) -> unsigned {
-    if (!lu && !lv && hu && hv)
-      return 0;
-    if (lu && lv && !hu && hv)
-      return 1;
-    return 2;
+    auto result = talos::runtime::strengthPairValue({lv, lu}, {hv, hu});
+    return result.unknown ? 2 : result.value;
   };
   auto bit = [&](const CanonicalPlane &plane, uint64_t index) {
     return ((plane[index / 64] >> (index % 64)) & 1) != 0;
