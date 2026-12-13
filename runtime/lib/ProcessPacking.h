@@ -219,6 +219,23 @@ inline void storePackedBits(Plane &plane, uint64_t bitOffset, uint64_t bitWidth,
   }
 }
 
+// Fill a range in a limb-addressed plane, preserving both boundary words.
+template <typename Plane>
+inline void fillPlane(Plane &plane, uint64_t offset, uint64_t width, bool set) {
+  if (!width || !plane.data())
+    return;
+  uint64_t bits = set ? UINT64_MAX : 0;
+  if (unsigned shift = offset % 64) {
+    uint64_t leading = std::min<uint64_t>(width, 64 - shift);
+    storePackedBits(plane, offset, leading, bits);
+    offset += leading;
+    width -= leading;
+  }
+  std::fill_n(plane.data() + offset / 64, width / 64, bits);
+  if (uint64_t trailing = width % 64)
+    storePackedBits(plane, offset + width - trailing, trailing, bits);
+}
+
 inline void storePackedBytes(uint8_t *plane, uint64_t bitOffset,
                              uint64_t bitWidth, uint64_t value) {
   if (!plane || !bitWidth)

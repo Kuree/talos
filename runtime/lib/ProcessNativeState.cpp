@@ -180,7 +180,7 @@ static talos_rt_status
 initializeNativePlanes(talos_rt_context *context, uint8_t *value,
                        uint8_t *unknown, uint64_t bitCount,
                        const talos_rt_native_state_fill_v1 *fills,
-                       uint64_t fillCount, bool initiallyZero) {
+                       uint64_t fillCount, bool sharedBSS) {
   if (!context || !value || (!unknown && !context->twoState()) ||
       value == unknown ||
       (reinterpret_cast<uintptr_t>(value) % alignof(uint64_t)) ||
@@ -210,7 +210,8 @@ initializeNativePlanes(talos_rt_context *context, uint8_t *value,
   // IEEE 1800-2023 4.5, 6.7.1, 6.8: initialize before design activation,
   // including partial bytes and zero padding outside the canonical state.
   size_t bytes = static_cast<size_t>((bitCount + 7) / 8) + 8;
-  if (!initiallyZero) {
+  static std::atomic_flag usedBSS = ATOMIC_FLAG_INIT;
+  if (!sharedBSS || usedBSS.test_and_set(std::memory_order_relaxed)) {
     std::memset(value, 0, bytes);
     if (unknown)
       std::memset(unknown, 0, bytes);
@@ -237,6 +238,25 @@ initializeNativePlanes(talos_rt_context *context, uint8_t *value,
     if (fill.unknown && unknown)
       set(unknown, fill.bit_offset, fill.bit_width);
   }
+  // An unbound native NBA compares against the private planes. Their
+  // initial value is zero and their unknown bits are all set. Keep untouched
+  // value pages sparse. Bytecode has already initialized its driver state,
+  // and closed shared-image startup binds the generated planes directly.
+  if (!sharedBSS && context->execution && context->stateValue.data() &&
+      !(context->execution->flags & TALOS_RT_EXECUTION_HAS_BYTECODE)) {
+    uint64_t unknownEnd = 0;
+    for (uint64_t i = 0; i < fillCount; ++i) {
+      const auto &fill = fills[i];
+      if (fill.value && (unknown || !fill.unknown))
+        fillPlane(context->stateValue, fill.bit_offset, fill.bit_width, true);
+      if (fill.unknown) {
+        fillPlane(context->stateUnknown, unknownEnd,
+                  fill.bit_offset - unknownEnd, false);
+        unknownEnd = fill.bit_offset + fill.bit_width;
+      }
+    }
+    fillPlane(context->stateUnknown, unknownEnd, bitCount - unknownEnd, false);
+  }
   context->nativeStateInitialized = true;
   return TALOS_RT_OK;
 }
@@ -247,7 +267,7 @@ talos_rt_v1_native_state_initialize(talos_rt_context *context, uint8_t *value,
                                     const talos_rt_native_state_fill_v1 *fills,
                                     uint64_t fillCount) {
   return initializeNativePlanes(context, value, unknown, bitCount, fills,
-                                fillCount, false);
+                                fillCount, /*sharedBSS=*/false);
 }
 
 // Closed executable startup supplies private, loader-zeroed globals. Leave
@@ -257,10 +277,8 @@ extern "C" talos_rt_status talos_rt_v1_native_state_initialize_bss(
     talos_rt_context *context, uint8_t *value, uint8_t *unknown,
     uint64_t bitCount, const talos_rt_native_state_fill_v1 *fills,
     uint64_t fillCount) {
-  static std::atomic_flag used = ATOMIC_FLAG_INIT;
-  const bool initiallyZero = !used.test_and_set(std::memory_order_relaxed);
   return initializeNativePlanes(context, value, unknown, bitCount, fills,
-                                fillCount, initiallyZero);
+                                fillCount, /*sharedBSS=*/true);
 }
 
 //===----------------------------------------------------------------------===//

@@ -7757,6 +7757,12 @@ TEST(Scheduler, NativePlaneFillsPreserveBitsAndInitializeOnce) {
               TALOS_RT_OK);
     EXPECT_EQ(value, expectedValue);
     EXPECT_EQ(unknown, expectedUnknown);
+    // An unbound native NBA reads its old value from the publication image.
+    auto publishedValue = value, publishedUnknown = unknown;
+    ASSERT_TRUE(exportNativeStatePlanesUnlocked(context, publishedValue.data(),
+                                                publishedUnknown.data(), 195));
+    EXPECT_EQ(publishedValue, expectedValue);
+    EXPECT_EQ(publishedUnknown, expectedUnknown);
     value[0] = 0x5a;
     EXPECT_EQ(talos_rt_v1_native_state_initialize(
                   context, value.data(), unknown.data(), 195, fills, 4),

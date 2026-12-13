@@ -5255,6 +5255,7 @@ typedef struct talos_rt_native_state_fill_v1 {
 } talos_rt_native_state_fill_v1;
 
 // Initialize generated planes once per context, before binding or registration.
+// This also seeds a native-only design's private publication image.
 // Each allocation includes ceil(bit_count/8) bytes plus an eight-byte guard.
 talos_rt_status
 talos_rt_v1_native_state_initialize(talos_rt_context *context, uint8_t *value,
