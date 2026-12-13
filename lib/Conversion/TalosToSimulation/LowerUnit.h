@@ -37,6 +37,10 @@ lowerStringLiteralValue(::mlir::OpBuilder &builder,
                         ::mlir::Operation *operation, ::mlir::Type type,
                         ::mlir::Location location);
 
+void collectClockingCapturePaths(::mlir::Operation *nested,
+                                 ::llvm::StringRef path,
+                                 ::llvm::StringSet<> &referencedPaths);
+
 class UnitLowering {
 public:
   UnitLowering(sim::SimFuncOp function,

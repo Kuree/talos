@@ -5405,6 +5405,7 @@ LogicalResult UnitLowering::emitDeferredEventAction(
     }
     if (!path.empty())
       referencedPaths.insert(path);
+    collectClockingCapturePaths(nested, path, referencedPaths);
     if (auto call = dyn_cast<semantic::SVCallExpressionOp>(nested);
         call && sim::has<sim::metadata::ClassInstance>(call)) {
       auto formals = sim::get<sim::metadata::CalleeFormals>(call);
