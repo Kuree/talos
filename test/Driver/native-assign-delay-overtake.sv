@@ -1,10 +1,9 @@
 // RUN: talos -O2 --vpi=off %s -o %t.exe
 // RUN: %t.exe | FileCheck %s
 
-// The delay of an assignment to a vector applies to the whole value. The
-// first value, 00, would arrive at 10 (at 5 on later). A change at 2 whose
-// value arrives first, or at the same time, replaces it (IEEE 1800-2023
-// 10.3.3). Otherwise the first value arrives as well, before the new one.
+// At 2 the new vector cancels every scheduled 00, including the one due
+// at 5 on later. The rising delays give deadlines 3, 3, 10 and 8
+// (IEEE 1800-2023 10.3.3).
 module top;
   logic [1:0] d = 0;
   wire [1:0] #(1,10) declared = d;
@@ -24,6 +23,6 @@ module top;
   end
 endmodule
 
-// CHECK: first 01 01 zz 00
+// CHECK: first 01 01 zz zz
 // CHECK-NEXT: final 01 01 01 01 zeros=0
 // CHECK-NEXT: held 01 01 01 01

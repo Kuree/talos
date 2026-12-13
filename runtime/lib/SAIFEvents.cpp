@@ -363,9 +363,7 @@ TALOS_RT_FEATURE_TEXT void talos_rt_saif_reject_pulse_unlocked(
     talos_rt_context *context, const ScheduledNBA &leading,
     uint64_t destination, uint64_t width, const uint8_t *value,
     const uint8_t *unknown) {
-  if (!leading.saifCause || leading.cancelled ||
-      leading.inertialDriverInitialProjection ||
-      leading.inertialNetInitialProjection || !value ||
+  if (!leading.saifCause || leading.cancelled || !value ||
       leading.dueTime <= context->schedulerTime ||
       leading.saifInputTime > context->schedulerTime ||
       leading.dueTime <= leading.saifInputTime)
@@ -411,8 +409,7 @@ TALOS_RT_FEATURE_TEXT void talos_rt_saif_reject_pair_unlocked(
   if (!low.saifCause || low.cancelled || high.cancelled ||
       low.dueTime <= context->schedulerTime || low.dueTime != high.dueTime ||
       low.saifInputTime > context->schedulerTime ||
-      low.dueTime <= low.saifInputTime || low.inertialDriverInitialProjection ||
-      high.inertialDriverInitialProjection || !low.inlinePacked ||
+      low.dueTime <= low.saifInputTime || !low.inlinePacked ||
       !high.inlinePacked || low.bitWidth != 1 || high.bitWidth != 1 ||
       !lowValue || !highValue)
     return;

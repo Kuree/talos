@@ -205,7 +205,7 @@ NetAliasCache *getNetAliasCache(const Image &image, talos_rt_context *context) {
       }
       cache.nets.push_back({record.valueOffset, record.valueOffset,
                             record.planeSize, (record.argument & 1) != 0,
-                            bitwiseDelay, propagationDelays});
+                            std::move(propagationDelays)});
       uint8_t resolution = decodeNetResolution(record.argument);
       if (resolution == 1)
         resolution = 0; // tri and wire have identical resolution.
@@ -445,26 +445,6 @@ NetAliasCache *getNetAliasCache(const Image &image, talos_rt_context *context) {
                          strength0, strength1, mirrorsNet});
     }
     cache.driverBits.assign(components, driverEntries);
-  }
-  for (const NetAliasRange &net : cache.nets) {
-    if (net.bitwiseDelay || net.propagationDelays.empty() ||
-        !net.propagationDelays.front())
-      continue;
-    std::vector<uint64_t> roots;
-    roots.reserve(net.width);
-    for (uint64_t bit = 0; bit != net.width; ++bit)
-      roots.push_back(cache.rootByBit.at(net.valueOffset + bit));
-    std::sort(roots.begin(), roots.end());
-    roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
-    for (uint64_t root : roots) {
-      auto &expansion = cache.uniformDelayedRootsByRoot[root];
-      expansion.insert(expansion.end(), roots.begin(), roots.end());
-    }
-  }
-  for (auto &[root, expansion] : cache.uniformDelayedRootsByRoot) {
-    std::sort(expansion.begin(), expansion.end());
-    expansion.erase(std::unique(expansion.begin(), expansion.end()),
-                    expansion.end());
   }
   std::unordered_map<uint64_t, std::unordered_set<uint64_t>> dominatedByRoot;
   for (const auto &edge : dominanceEdges)
@@ -715,8 +695,7 @@ bool publishNetBits(talos_rt_context *context, const NetAliasCache &cache,
   return !collection || collection->capture();
 }
 
-void cancelNetBit(talos_rt_context *context, uint64_t destination,
-                  bool preserveInitialProjection = false) {
+void cancelNetBit(talos_rt_context *context, uint64_t destination) {
   // Resolution can run while the scheduler is applying a propagation-
   // delayed driver from this same vector. Marking the superseded net event
   // avoids invalidating the scheduler's current reference; barrier scans
@@ -724,50 +703,24 @@ void cancelNetBit(talos_rt_context *context, uint64_t destination,
   if (context->schedulerApplyingNativeUpdate ||
       context->schedulerDrainingNBAQueues) {
     for (ScheduledNBA &update : context->scheduledNBAs)
-      if (update.inertialNetBit == destination &&
-          (!preserveInitialProjection || !update.inertialNetInitialProjection))
+      if (update.inertialNetBit == destination)
         update.cancelled = true;
   } else {
     context->scheduledNBAs.erase(
         std::remove_if(context->scheduledNBAs.begin(),
                        context->scheduledNBAs.end(),
                        [&](const ScheduledNBA &update) {
-                         return update.inertialNetBit == destination &&
-                                (!preserveInitialProjection ||
-                                 !update.inertialNetInitialProjection);
+                         return update.inertialNetBit == destination;
                        }),
         context->scheduledNBAs.end());
   }
   context->inertialNetPending.erase(destination);
 }
 
-void cancelNetGroup(talos_rt_context *context, uint64_t group) {
-  std::vector<uint64_t> destinations;
-  for (ScheduledNBA &update : context->scheduledNBAs) {
-    if (update.inertialNetCancelGroup != group)
-      continue;
-    destinations.push_back(update.inertialNetBit);
-    if (context->schedulerApplyingNativeUpdate ||
-        context->schedulerDrainingNBAQueues)
-      update.cancelled = true;
-  }
-  if (!context->schedulerApplyingNativeUpdate &&
-      !context->schedulerDrainingNBAQueues)
-    context->scheduledNBAs.erase(
-        std::remove_if(context->scheduledNBAs.begin(),
-                       context->scheduledNBAs.end(),
-                       [&](const ScheduledNBA &update) {
-                         return update.inertialNetCancelGroup == group;
-                       }),
-        context->scheduledNBAs.end());
-  for (uint64_t destination : destinations)
-    context->inertialNetPending.erase(destination);
-}
-
 bool scheduleNetBit(talos_rt_context *context, uint64_t root,
-                    uint64_t cancelGroup, uint64_t destination, bool value,
-                    bool unknown, const std::array<uint64_t, 3> &delays,
-                    uint8_t resolution, bool chargeDecay) {
+                    uint64_t destination, bool value, bool unknown,
+                    const std::array<uint64_t, 3> &delays, uint8_t resolution,
+                    bool chargeDecay) {
   if (auto pending = context->inertialNetPending.find(destination);
       pending != context->inertialNetPending.end() &&
       pending->second.value == value && pending->second.unknown == unknown &&
@@ -820,19 +773,7 @@ bool scheduleNetBit(talos_rt_context *context, uint64_t root,
   update.dueTime = delay > UINT64_MAX - context->schedulerTime
                        ? UINT64_MAX
                        : context->schedulerTime + delay;
-  // Keep the first propagation from Z only if it will arrive before
-  // this one (IEEE 1800-2023, lrm-2023.txt:56476-56482).
-  bool fromZ = !chargeDecay && currentValue && currentUnknown;
-  bool keepInitial =
-      fromZ &&
-      std::any_of(context->scheduledNBAs.begin(), context->scheduledNBAs.end(),
-                  [&](const ScheduledNBA &pending) {
-                    return pending.inertialNetBit == destination &&
-                           pending.inertialNetInitialProjection &&
-                           !pending.cancelled &&
-                           pending.dueTime < update.dueTime;
-                  });
-  cancelNetBit(context, destination, keepInitial);
+  cancelNetBit(context, destination);
   update.execRegion = TALOS_RT_REGION_ACTIVE;
   // Native/generic execution binds compiler-emitted planes during startup.
   // Write those planes as the scheduled destination while applyNative also
@@ -854,8 +795,6 @@ bool scheduleNetBit(talos_rt_context *context, uint64_t root,
   update.inlineUnknown = unknown;
   update.inertialNetBit = destination;
   update.inertialNetGroup = root;
-  update.inertialNetCancelGroup = cancelGroup;
-  update.inertialNetInitialProjection = fromZ && !keepInitial;
   update.inertialNetChargeDecay = chargeDecay;
   if (context->saif)
     talos_rt_saif_event_issued_unlocked(context, update);
@@ -1253,9 +1192,7 @@ static void endDepositHolds(const NetAliasCache &cache,
 }
 
 // Every root resolved together with `affectedRoots`: a switch network is
-// resolved as one component, and a uniform vector net delay rejects
-// transitions as one vector even when only one contributing driver bit
-// changed. Sorted and unique.
+// resolved as one component. Sorted and unique.
 static void expandResolutionRoots(const NetAliasCache &cache,
                                   std::vector<uint64_t> &affectedRoots) {
   std::unordered_set<uint64_t> affectedSet(affectedRoots.begin(),
@@ -1265,14 +1202,6 @@ static void expandResolutionRoots(const NetAliasCache &cache,
     if (component == cache.passComponentByRoot.end())
       continue;
     for (uint64_t root : cache.passComponents.at(component->second).roots)
-      if (affectedSet.insert(root).second)
-        affectedRoots.push_back(root);
-  }
-  for (size_t index = 0; index != affectedRoots.size(); ++index) {
-    auto expansion = cache.uniformDelayedRootsByRoot.find(affectedRoots[index]);
-    if (expansion == cache.uniformDelayedRootsByRoot.end())
-      continue;
-    for (uint64_t root : expansion->second)
       if (affectedSet.insert(root).second)
         affectedRoots.push_back(root);
   }
@@ -1313,17 +1242,6 @@ static bool resolveNetRootsFromDrivers(
     return false;
   expandResolutionRoots(cache, affectedRoots);
   std::vector<NetPublication> publications;
-  struct DelayedNetPublication {
-    uint64_t root = 0;
-    uint64_t cancelGroup = 0;
-    NetPublication publication{};
-    std::array<uint64_t, 3> delays{};
-    uint8_t resolution = 0;
-    bool initiallyHighZ = false;
-    const talos_rt_observer_descriptor_v1 *delayEvaluator = nullptr;
-  };
-  std::vector<DelayedNetPublication> delayedPublications;
-  std::unordered_map<uint64_t, bool> initiallyHighZGroups;
   std::optional<std::unordered_map<const talos_rt_observer_descriptor_v1 *,
                                    std::array<uint64_t, 3>>>
       sampledDelays;
@@ -1519,84 +1437,33 @@ static bool resolveNetRootsFromDrivers(
               return false;
           }
           if (decay && (*times)[2] != UINT64_MAX) {
-            if (!scheduleNetBit(context, root, root, destination, false, true,
-                                *times, resolution, true))
+            if (!scheduleNetBit(context, root, destination, false, true, *times,
+                                resolution, true))
               return false;
           } else {
             cancelNetBit(context, destination);
           }
         } else {
-          bool bitwise =
-              net->bitwiseDelay ||
-              (dynamic && dynamic->hasMixedEvaluators(*net));
-          uint64_t group = bitwise ? destination : net->valueOffset;
-          auto [initial, inserted] =
-              initiallyHighZGroups.try_emplace(group, true);
-          if (inserted)
-            for (uint64_t bit = 0; bit != net->width; ++bit)
-              initial->second &=
-                  talos::designbytecode::bit(context->stateValue,
-                                             net->valueOffset + bit) &&
-                  talos::designbytecode::bit(context->stateUnknown,
-                                             net->valueOffset + bit);
-          delayedPublications.push_back(
-              {root, group, publication, *delays, resolution, initial->second,
-               evaluator});
+          const auto *times = &*delays;
+          if (evaluator && (publication.oldValue != publication.value ||
+                            publication.oldUnknown != publication.unknown)) {
+            auto pending = context->inertialNetPending.find(destination);
+            if (pending != context->inertialNetPending.end() &&
+                pending->second.value == publishValue &&
+                pending->second.unknown == publishUnknown &&
+                !pending->second.chargeDecay)
+              continue;
+            times = sampleDelay(*evaluator, *times);
+            if (!times)
+              return false;
+          }
+          if (!scheduleNetBit(context, root, destination, publishValue,
+                              publishUnknown, *times, resolution, false))
+            return false;
         }
       } else {
         publications.push_back(publication);
       }
-    }
-  }
-  if (!delayedPublications.empty()) {
-    std::unordered_set<uint64_t> groupsToCancel;
-    std::unordered_set<uint64_t> groupsWithPending;
-    for (const ScheduledNBA &update : context->scheduledNBAs)
-      if (update.inertialNetBit != UINT64_MAX &&
-          !update.inertialNetInitialProjection && !update.cancelled)
-        groupsWithPending.insert(update.inertialNetCancelGroup);
-    for (const DelayedNetPublication &delayed : delayedPublications) {
-      if (delayed.initiallyHighZ)
-        continue;
-      auto pending =
-          context->inertialNetPending.find(delayed.publication.destination);
-      bool matchingPending =
-          pending != context->inertialNetPending.end() &&
-          pending->second.value == delayed.publication.value &&
-          pending->second.unknown == delayed.publication.unknown &&
-          !pending->second.chargeDecay;
-      bool targetChanged =
-          delayed.publication.oldValue != delayed.publication.value ||
-          delayed.publication.oldUnknown != delayed.publication.unknown;
-      if ((pending != context->inertialNetPending.end() && !matchingPending) ||
-          (targetChanged && !matchingPending &&
-           groupsWithPending.count(delayed.cancelGroup)))
-        groupsToCancel.insert(delayed.cancelGroup);
-    }
-    for (uint64_t group : groupsToCancel)
-      cancelNetGroup(context, group);
-    for (const DelayedNetPublication &delayed : delayedPublications) {
-      const NetPublication &publication = delayed.publication;
-      const auto *delays = &delayed.delays;
-      if (delayed.delayEvaluator &&
-          (publication.oldValue != publication.value ||
-           publication.oldUnknown != publication.unknown)) {
-        auto pending =
-            context->inertialNetPending.find(publication.destination);
-        if (pending == context->inertialNetPending.end() ||
-            pending->second.value != publication.value ||
-            pending->second.unknown != publication.unknown ||
-            pending->second.chargeDecay) {
-          delays = sampleDelay(*delayed.delayEvaluator, delayed.delays);
-          if (!delays)
-            return false;
-        }
-      }
-      if (!scheduleNetBit(context, delayed.root, delayed.cancelGroup,
-                          publication.destination, publication.value,
-                          publication.unknown, *delays, delayed.resolution,
-                          false))
-        return false;
     }
   }
   if (publications.empty())
@@ -2738,19 +2605,8 @@ extern "C" talos_rt_status talos_rt_v1_net_attach_delay_evaluator(
       uint64_t root = cache->rootByBit.at(coordinate);
       auto [existing, inserted] = delays.evaluatorsByRoot.emplace(
           root, evaluator);
-      if (!inserted) {
-        if (existing->second != evaluator)
-          return TALOS_RT_INVALID_DESIGN;
-        continue;
-      }
-      for (uint64_t member : cache->members.at(root)) {
-        uint64_t view = cache->netContaining(member)->valueOffset;
-        auto &bindings = delays.bindingsByNet[view];
-        if (bindings.count++ == 0)
-          bindings.firstEvaluator = evaluator;
-        else
-          bindings.multipleEvaluators |= bindings.firstEvaluator != evaluator;
-      }
+      if (!inserted && existing->second != evaluator)
+        return TALOS_RT_INVALID_DESIGN;
     }
     return TALOS_RT_OK;
   }
@@ -2895,7 +2751,6 @@ static talos_rt_status validateNetDepositRoot(const NetAliasCache &cache,
   // Switch networks, net delays and charge storage change how and when a
   // net takes its drivers' value; a held put is not modeled for them.
   if (cache.passComponentByRoot.count(root) ||
-      cache.uniformDelayedRootsByRoot.count(root) ||
       cache.delayedMosBySource.count(root) ||
       cache.delayedMosByDestination.count(root) ||
       cache.resolutionByRoot.at(root) == 9 /* trireg */)

@@ -1859,17 +1859,6 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
           context->scheduledNBAs.end());
       context->inertialDriverPending.erase(site);
     };
-    auto preserveInitialProjection = [&] {
-      context->scheduledNBAs.erase(
-          std::remove_if(context->scheduledNBAs.begin(),
-                         context->scheduledNBAs.end(),
-                         [&](const ScheduledNBA &update) {
-                           return update.inertialSite == site &&
-                                  !update.inertialDriverInitialProjection;
-                         }),
-          context->scheduledNBAs.end());
-      context->inertialDriverPending.erase(site);
-    };
     // Dynamic driver selections use the invalid handle as a no-drive value.
     // Re-evaluation still rejects an older pulse from this assignment site.
     if (bitOffset == UINT64_MAX) {
@@ -1967,8 +1956,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
       return newValue ? turnoffDelay
                       : std::min({riseDelay, fallDelay, turnoffDelay});
     };
-    auto enqueue = [&](uint64_t first, uint64_t width, uint64_t delay,
-                       bool initialProjection) {
+    auto enqueue = [&](uint64_t first, uint64_t width, uint64_t delay) {
       if (context->nextSchedulerSequence == 0 ||
           context->nextSchedulerSequence == UINT64_MAX)
         return false;
@@ -1997,12 +1985,9 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
       update.sequence = context->nextSchedulerSequence++;
       update.dueTime = inertialDeadline(context->schedulerTime, delay);
       update.inertialSite = site;
-      update.inertialDriverVector =
-          (flags & TALOS_RT_INERTIAL_DRIVER_VECTOR_DELAY) != 0;
-      update.inertialDriverInitialProjection = initialProjection;
       // Vector events already have a clipped, zero-padded capture. Only
       // independently delayed bits need a projection from it.
-      if (update.inertialDriverVector) {
+      if (flags & TALOS_RT_INERTIAL_DRIVER_VECTOR_DELAY) {
         update.value = targetValue;
         if (unknownPlane)
           update.unknown = targetUnknown;
@@ -2017,10 +2002,11 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
       return true;
     };
 
+    if (hasPending)
+      cancelPending();
     uint64_t scheduled = 0;
     if ((flags & TALOS_RT_INERTIAL_DRIVER_VECTOR_DELAY) != 0) {
       bool changed = false;
-      bool oldHighZ = !realValue;
       bool newZero = true;
       bool newHighZ = true;
       if (realValue) {
@@ -2037,44 +2023,20 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
           bool newValue = byteBit(targetValue.data(), bit);
           bool newUnknown = byteBit(targetUnknown.data(), bit);
           changed |= oldValue != newValue || oldUnknown != newUnknown;
-          oldHighZ &= oldUnknown && oldValue;
           newZero &= !newUnknown && !newValue;
           newHighZ &= newUnknown && newValue;
         }
       }
-      auto decision = decideInertial(hasPending, /*same=*/false, changed);
-      if (decision != InertialDecision::Reject) {
+      if (changed) {
         uint64_t delay = realValue  ? riseDelay
                          : newHighZ ? turnoffDelay
                          : newZero  ? fallDelay
                                     : riseDelay;
-        // The first projected value of a continuous assignment starts from
-        // the net's implicit high-impedance state. It establishes the net
-        // only if it arrives before this one; a later arrival would leave a
-        // value that the right-hand side no longer has (IEEE 1800-2023
-        // 10.3.3). Other pending projections of this site are rejected.
-        uint64_t due = inertialDeadline(context->schedulerTime, delay);
-        bool keepInitial =
-            oldHighZ &&
-            std::any_of(context->scheduledNBAs.begin(),
-                        context->scheduledNBAs.end(),
-                        [&](const ScheduledNBA &update) {
-                          return update.inertialSite == site &&
-                                 update.inertialDriverInitialProjection &&
-                                 update.dueTime < due;
-                        });
-        if (keepInitial)
-          preserveInitialProjection();
-        else if (decision == InertialDecision::Replace ||
-                 !context->scheduledNBAs.empty())
-          cancelPending();
-        if (!enqueue(0, bitWidth, delay, oldHighZ && !keepInitial))
+        if (!enqueue(0, bitWidth, delay))
           return TALOS_RT_OUT_OF_RESOURCES;
         scheduled = 1;
-      } else
-        cancelPending();
+      }
     } else {
-      cancelPending();
       for (uint64_t bit = 0; bit != bitWidth; ++bit) {
         bool newValue = byteBit(targetValue.data(), bit);
         bool newUnknown = byteBit(targetUnknown.data(), bit);
@@ -2092,7 +2054,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
         if (currentBit(false, bit) == newValue &&
             currentBit(true, bit) == newUnknown)
           continue;
-        if (!enqueue(bit, 1, delayFor(newValue, newUnknown), false))
+        if (!enqueue(bit, 1, delayFor(newValue, newUnknown)))
           return TALOS_RT_OUT_OF_RESOURCES;
       }
     }

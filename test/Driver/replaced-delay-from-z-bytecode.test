@@ -1,0 +1,2 @@
+# RUN: talos -O3 --vpi=off --execution-tier=bytecode %S/replaced-delay-from-z.sv -o %t
+# RUN: %t | FileCheck %S/replaced-delay-from-z.sv --match-full-lines

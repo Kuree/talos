@@ -1,9 +1,8 @@
 // RUN: talos -O2 --vpi=off %s -o %t.exe
 // RUN: %t.exe | FileCheck %s
 
-// Each fall from Z would arrive at 10, except on later, where it is
-// due at 5. Only a strictly earlier first event survives a new drive
-// (IEEE 1800-2023, lrm-2023.txt:56476-56482).
+// At 2 the rise cancels each pending fall, including the one due at 5.
+// The new values arrive at 3, 10 and 7 (IEEE 1800-2023 28.16).
 module top;
   logic d = 0;
   wire #(1,10) fast;
@@ -22,5 +21,5 @@ module top;
   end
 endmodule
 
-// CHECK: first 1z0
+// CHECK: first 1zz
 // CHECK-NEXT: final 111 falls=0

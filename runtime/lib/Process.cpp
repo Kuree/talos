@@ -8153,12 +8153,6 @@ talos_rt_status runScheduler(talos_rt_context *context,
               context->inertialDriverPending.find(update.inertialSite);
           if (pending == context->inertialDriverPending.end())
             return;
-          if (update.inertialDriverVector &&
-              (pending->second.destination != update.bitOffset ||
-               pending->second.width != update.bitWidth ||
-               pending->second.value != update.value ||
-               pending->second.unknown != update.unknown))
-            return;
           if (pending->second.remaining <= 1)
             context->inertialDriverPending.erase(pending);
           else

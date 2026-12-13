@@ -1074,8 +1074,6 @@ struct ScheduledNBA {
   std::vector<uint8_t> value;
   std::vector<uint8_t> unknown;
   InertialDriverSite inertialSite{UINT64_MAX, 0, false};
-  bool inertialDriverVector = false;
-  bool inertialDriverInitialProjection = false;
   NBACommitGuard commitGuard = NBACommitGuard::None;
   bool inertialPathStrengthPair = false;
   bool inertialPathStrengthFinal = false;
@@ -1083,8 +1081,6 @@ struct ScheduledNBA {
   uint64_t inertialPathGeneration = 0;
   uint64_t inertialNetBit = UINT64_MAX;
   uint64_t inertialNetGroup = UINT64_MAX;
-  uint64_t inertialNetCancelGroup = UINT64_MAX;
-  bool inertialNetInitialProjection = false;
   bool inertialNetChargeDecay = false;
   bool cancelled = false;
   // An update of a root first watched in this time slot, staged once its
@@ -1930,7 +1926,6 @@ struct NetAliasRange {
   uint64_t targetOffset = 0;
   uint64_t width = 0;
   bool fourState = false;
-  bool bitwiseDelay = false;
   std::vector<std::optional<std::array<uint64_t, 3>>> propagationDelays{};
   // A driver range with TALOS_RT_DB_DRIVER_MIRRORS_NET: its contribution is
   // the net bits at `targetOffset`, and native drives leave the slot stale.
@@ -2012,20 +2007,6 @@ struct DynamicNetDelays {
   std::unordered_set<uint64_t> dominatedBits;
   std::unordered_map<uint64_t, const talos_rt_observer_descriptor_v1 *>
       evaluatorsByRoot;
-  struct NetBindings {
-    const talos_rt_observer_descriptor_v1 *firstEvaluator = nullptr;
-    uint64_t count = 0;
-    bool multipleEvaluators = false;
-  };
-  std::unordered_map<uint64_t, NetBindings> bindingsByNet;
-
-  bool hasMixedEvaluators(const NetAliasRange &net) const {
-    auto found = bindingsByNet.find(net.valueOffset);
-    return found != bindingsByNet.end() &&
-           (found->second.multipleEvaluators ||
-            found->second.count != net.width);
-  }
-
   const talos_rt_observer_descriptor_v1 *forRoot(uint64_t root) const {
     auto found = evaluatorsByRoot.find(root);
     return found == evaluatorsByRoot.end() ? nullptr : found->second;
@@ -2050,7 +2031,6 @@ struct NetAliasCache {
   std::unordered_map<uint32_t, std::vector<uint64_t>> delayedMosByControl;
   std::unordered_map<uint64_t, std::vector<uint64_t>> delayedMosBySource;
   std::unordered_map<uint64_t, std::vector<uint64_t>> delayedMosByDestination;
-  std::unordered_map<uint64_t, std::vector<uint64_t>> uniformDelayedRootsByRoot;
   NetResolutionByRoot resolutionByRoot;
   std::unordered_map<uint64_t, uint8_t> chargeStrengthByBit;
   // The `default_trireg_strength of each trireg bit that has one (IEEE 1800-2023

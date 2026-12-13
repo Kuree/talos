@@ -10158,7 +10158,7 @@ TEST(DesignBytecode, NetBitTablesShareOneComponentIndex) {
   EXPECT_TRUE(none.find(21)->second.empty());
 
   NetAliasCache cache;
-  cache.nets = {{10, 10, 3, true, false, {}}, {20, 20, 2, false, false, {}}};
+  cache.nets = {{10, 10, 3, true, {}}, {20, 20, 2, false, {}}};
   cache.components = components;
   ASSERT_EQ(cache.netContaining(21), &cache.nets[1]);
   EXPECT_EQ(cache.netContaining(10), &cache.nets[0]);
