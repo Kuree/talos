@@ -25,6 +25,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "PackedValue.h"
 #include "WaveformObservation.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -556,11 +557,27 @@ bool isForwarded(Operation *op, unsigned index) {
 /// other functions.
 std::unique_ptr<Summary>
 summarize(sim::SimFuncOp function,
-          const analysis::HandleDataflowAnalysis &analysis, bool waveforms) {
+          const analysis::HandleDataflowAnalysis &analysis, bool waveforms,
+          const std::map<Root, Type> &types) {
   auto summary = std::make_unique<Summary>();
   summary->function = function;
   analysis::HandleFacts facts = analysis.derive(function);
   summary->copy = matchCopy(function, facts, waveforms, summary->why);
+  if (auto &copy = summary->copy; copy && copy->relocation) {
+    auto source = types.find(copy->reads.front().root);
+    uint64_t low = copy->sourceLow;
+    Type leaf = source == types.end()
+                    ? Type{}
+                    : packedArrayLeaf(source->second, low, copy->width);
+    // A two-state member read from a four-state source converts X/Z to zero.
+    // Its expression must be cloned before any reader reinterprets the bits.
+    if (leaf && isa<sim::LogicType>(sim::getPackedScalarType(leaf)) &&
+        !isa<sim::LogicType>(
+            sim::getPackedScalarType(copyValue(copy->write).getType()))) {
+      copy->relocation = false;
+      summary->why = "expression";
+    }
+  }
   for (unsigned i = 0; i < function.getNumArguments(); ++i) {
     auto kind = function.getArgAttrOfType<IntegerAttr>(
         i, sim::metadata::CaptureKind::getNameStr());
@@ -1188,8 +1205,8 @@ public:
       writers.clear();
       for (Summary *summary : summaries) {
         if (changed.contains(summary->function))
-          *summary = std::move(
-              *summarize(summary->function, *state.analysis, state.waveforms));
+          *summary = std::move(*summarize(summary->function, *state.analysis,
+                                          state.waveforms, state.types));
         for (const Write &write : summary->writes)
           writers[write.root].push_back(write.op);
       }
@@ -1909,8 +1926,8 @@ unsigned TalosSimForwardCopyProcessesPass::round(sim::SimDesignOp design,
         missing.push_back(function);
     SmallVector<std::unique_ptr<Summary>> solved(missing.size());
     parallelFor(context, 0, missing.size(), [&](size_t index) {
-      solved[index] =
-          summarize(missing[index], *state.analysis, state.waveforms);
+      solved[index] = summarize(missing[index], *state.analysis,
+                                state.waveforms, state.types);
     });
     for (auto [function, summary] : llvm::zip(missing, solved))
       state.summaries[function] = std::move(summary);
@@ -2863,23 +2880,6 @@ unsigned TalosSimForwardCopyProcessesPass::round(sim::SimDesignOp design,
       return v;
     return sim::SimPackedFlattenOp::create(builder, loc, scalar, v);
   };
-  auto adapt = [&](OpBuilder &builder, Location loc, Value v,
-                   Type target) -> Value {
-    if (v.getType() == target)
-      return v;
-    v = flatten(builder, loc, v);
-    Type scalar = sim::getPackedScalarType(target);
-    assert(scalar && "copy reader values must be packed");
-    if (v.getType() != scalar) {
-      if (isa<sim::LogicType>(scalar))
-        v = sim::SimLogicFromBitsOp::create(builder, loc, scalar, v);
-      else
-        v = sim::SimLogicToBitsOp::create(builder, loc, scalar, v);
-    }
-    if (target == scalar)
-      return v;
-    return sim::SimPackedUnflattenOp::create(builder, loc, target, v);
-  };
   // The value of the piece's copy, cloned at the builder (expression) or
   // read through a view (relocation), restricted to [low, low + width) of
   // the piece.
@@ -2965,9 +2965,13 @@ unsigned TalosSimForwardCopyProcessesPass::round(sim::SimDesignOp design,
     if (parts.size() == 1) {
       value = parts.front();
     } else {
+      Type scalar = sim::getPackedScalarType(sink.type);
       for (Value &part : parts)
-        part = flatten(builder, loc, part);
-      if (isa<sim::LogicType>(sim::getPackedScalarType(sink.type))) {
+        part = sim::adaptPackedValue(
+            builder, loc, part,
+            vectorTypeLike(context, scalar,
+                           *sim::getPackedWidth(part.getType())));
+      if (isa<sim::LogicType>(scalar)) {
         value = sim::SimLogicConcatOp::create(
             builder, loc, sim::LogicType::get(context, unsigned(width)), parts);
       } else {
@@ -2993,7 +2997,7 @@ unsigned TalosSimForwardCopyProcessesPass::round(sim::SimDesignOp design,
         assert(remaining == 0 && "copy pieces cover the requested view");
       }
     }
-    return adapt(builder, loc, value, target);
+    return sim::adaptPackedValue(builder, loc, value, target);
   };
   // The source views a wait on [low, low + width) of the sink must watch.
   auto sourceViews = [&](OpBuilder &builder, Location loc, Operation *function,
@@ -3404,7 +3408,8 @@ void TalosSimForwardCopyProcessesPass::runOnOperation() {
         continue;
       auto &summary = state.summaries[function];
       if (!summary)
-        summary = summarize(function, *state.analysis, state.waveforms);
+        summary =
+            summarize(function, *state.analysis, state.waveforms, state.types);
       summaries.push_back(summary.get());
     }
     FinalReportProof proofs(design, state, summaries);

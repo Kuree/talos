@@ -59,6 +59,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "PackedValue.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/Builders.h"
@@ -769,7 +770,12 @@ private:
         contiguous = other && equivalent(other->first, first->first) &&
                      other->second == first->second + k * w;
       }
-      if (contiguous) {
+      Type handle = first->first.getType();
+      Type element = isa<sim::RefType>(handle)
+                         ? cast<sim::RefType>(handle).getElementType()
+                         : cast<sim::NetType>(handle).getElementType();
+      Type scalar = sim::getPackedScalarType(element);
+      if (contiguous && scalar && isa<sim::LogicType>(scalar) == fourState) {
         auto plan = make(Plan::ViewLeaf, n * w);
         plan->value = first->first;
         plan->offset = first->second;
@@ -786,8 +792,9 @@ private:
       }
       auto width = sim::getPackedWidth(first->first.getType());
       // No new shifts of integers wider than i128 (native lowering limit).
-      if (contiguous && width && *width <= 128 &&
-          first->second + n * w <= *width) {
+      Type scalar = sim::getPackedScalarType(first->first.getType());
+      if (contiguous && scalar && isa<sim::LogicType>(scalar) == fourState &&
+          width && *width <= 128 && first->second + n * w <= *width) {
         auto plan = make(Plan::Extract, n * w);
         plan->value = first->first;
         plan->offset = first->second;
@@ -1780,9 +1787,7 @@ void TalosSimCoalesceContinuousDriversPass::merge(
           }
         }
         Type target = op.getResult(0).getType();
-        if (target != flat.getType())
-          flat = sim::SimPackedUnflattenOp::create(bodyBuilder, op.getLoc(),
-                                                   target, flat);
+        flat = sim::adaptPackedValue(bodyBuilder, op.getLoc(), flat, target);
         mapping.map(op.getResult(0), flat);
         continue;
       }
@@ -1887,14 +1892,23 @@ void TalosSimCoalesceContinuousDriversPass::merge(
   // Drive the run: wide lanes as they are, narrow lanes packed into words.
   // Bit offset of the target capture within its root.
   uint64_t targetLow = argumentLows.lookup(target);
+  Type targetElement =
+      first.variable ? cast<sim::RefType>(target.getType()).getElementType()
+                     : cast<sim::DriverType>(target.getType()).getElementType();
+  bool targetFourState =
+      isa<sim::LogicType>(sim::getPackedScalarType(targetElement));
   auto driveSlice = [&](uint64_t low, Value value) {
+    if (fourState != targetFourState) {
+      unsigned width = *sim::getPackedWidth(value.getType());
+      Type scalar = targetFourState ? Type(sim::LogicType::get(context, width))
+                                    : Type(bodyBuilder.getIntegerType(width));
+      value = sim::adaptPackedValue(bodyBuilder, loc, value, scalar);
+    }
     if (first.variable) {
       // One continuous store of the run (6.5: each written bit has one
       // continuous writer).
       Value view = target;
-      if (low != targetLow ||
-          value.getType() != cast<sim::RefType>(target.getType())
-                                 .getElementType())
+      if (low != targetLow || value.getType() != targetElement)
         view = sim::SimRefExtractOp::create(
             bodyBuilder, loc, sim::RefType::get(context, value.getType()),
             target, low - targetLow);
@@ -1903,9 +1917,7 @@ void TalosSimCoalesceContinuousDriversPass::merge(
       return;
     }
     Value view = target;
-    if (low != targetLow || value.getType() !=
-                                cast<sim::DriverType>(target.getType())
-                                    .getElementType())
+    if (low != targetLow || value.getType() != targetElement)
       view = sim::SimDriverExtractOp::create(
           bodyBuilder, loc,
           sim::DriverType::get(context, value.getType()), target,
