@@ -644,15 +644,15 @@ void ActivationPhaseAnalysis::findCopies(Shared &facts) {
     if (facts.exportWriters.contains(source) ||
         facts.exportWriters.contains(destination))
       continue;
-    const DenseSet<StringAttr> &destinationWriters = writers[destination];
-    bool initialized =
-        facts.rootInitializer &&
-        writers[source].contains(facts.rootInitializer.getSymNameAttr());
-    if (destinationWriters.size() != 1 ||
-        !destinationWriters.contains(function.getSymNameAttr()))
+    auto destinationWriters = writers.find(destination);
+    if (destinationWriters == writers.end() ||
+        destinationWriters->second.size() != 1 ||
+        !destinationWriters->second.contains(function.getSymNameAttr()))
       continue;
     facts.clockCopies[destination] = {source, function.getSymNameAttr()};
-    if (initialized)
+    auto sourceWriters = writers.find(source);
+    if (facts.rootInitializer && sourceWriters != writers.end() &&
+        sourceWriters->second.contains(facts.rootInitializer.getSymNameAttr()))
       continue;
     facts.copies[function.getSymNameAttr()].push_back({destination, source});
     facts.copyRoots[destination] = {source, function.getSymNameAttr()};

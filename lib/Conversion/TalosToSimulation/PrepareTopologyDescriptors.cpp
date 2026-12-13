@@ -1146,13 +1146,14 @@ void DesignDescriptorMaterializer::emitRandModesAndAliasDescriptors() {
       invalid = true;
       continue;
     }
-    descriptors[path] = target->second;
+    DescriptorInfo &descriptor =
+        descriptors.insert_or_assign(path, target->second).first->second;
     if (auto view = portAliases.refViews.find(path);
         view != portAliases.refViews.end()) {
       SmallVector<int64_t> viewIndices;
       for (const StaticStorageView *component : llvm::reverse(viewChain))
         viewIndices.append(component->indices);
-      Type aggregateViewType = target->second.rootType;
+      Type aggregateViewType = descriptor.rootType;
       for (int64_t index : viewIndices) {
         if (index < 0 || static_cast<uint64_t>(index) >
                              std::numeric_limits<unsigned>::max()) {
@@ -1170,12 +1171,11 @@ void DesignDescriptorMaterializer::emitRandModesAndAliasDescriptors() {
         invalid = true;
         continue;
       }
-      descriptors[path].type = view->second.viewType;
-      descriptors[path].rootType = target->second.rootType;
-      descriptors[path].viewOffset = viewOffset;
-      descriptors[path].packedViewOffset = packedViewOffset;
-      descriptors[path].viewIndices = std::move(viewIndices);
-      descriptors[path].aggregateViewType = aggregateViewType;
+      descriptor.type = view->second.viewType;
+      descriptor.viewOffset = viewOffset;
+      descriptor.packedViewOffset = packedViewOffset;
+      descriptor.viewIndices = std::move(viewIndices);
+      descriptor.aggregateViewType = aggregateViewType;
       auto semanticType = op->getAttrOfType<TypeAttr>("semantic_type");
       FailureOr<sim::VPITypeSemanticsAttr> viewType = makeVPITypeSemantics(
           semanticType ? semanticType.getValue() : view->second.viewType,
@@ -1184,7 +1184,7 @@ void DesignDescriptorMaterializer::emitRandModesAndAliasDescriptors() {
         invalid = true;
         continue;
       }
-      descriptors[path].vpiType = *viewType;
+      descriptor.vpiType = *viewType;
     }
   }
 }
@@ -1198,36 +1198,37 @@ void DesignDescriptorMaterializer::emitInterfaceAliasesAndPortRelations() {
       invalid = true;
       continue;
     }
-    descriptors[path] = target->second;
+    DescriptorInfo &descriptor =
+        descriptors.insert_or_assign(path, target->second).first->second;
     auto view = portAliases.interfaceViews.find(path);
     if (view == portAliases.interfaceViews.end())
       continue;
-    if (target->second.kind != DescriptorInfo::Kind::Storage &&
-        target->second.kind != DescriptorInfo::Kind::Net) {
+    if (descriptor.kind != DescriptorInfo::Kind::Storage &&
+        descriptor.kind != DescriptorInfo::Kind::Net) {
       emitError(module.getLoc())
           << "interface modport expression does not select storage or a net: "
           << path;
       invalid = true;
       continue;
     }
-    if (target->second.type != view->second.rootType) {
+    if (descriptor.type != view->second.rootType) {
       emitError(module.getLoc())
           << "interface modport expression view has a mismatched root type: "
           << path;
       invalid = true;
       continue;
     }
-    if (view->second.offset > UINT64_MAX - target->second.viewOffset ||
+    if (view->second.offset > UINT64_MAX - descriptor.viewOffset ||
         view->second.packedOffset >
-            UINT64_MAX - target->second.packedViewOffset) {
+            UINT64_MAX - descriptor.packedViewOffset) {
       emitError(module.getLoc())
           << "interface modport expression view offset overflows: " << path;
       invalid = true;
       continue;
     }
-    SmallVector<int64_t> viewIndices = target->second.viewIndices;
+    SmallVector<int64_t> viewIndices = descriptor.viewIndices;
     llvm::append_range(viewIndices, view->second.indices);
-    Type aggregateViewType = target->second.rootType;
+    Type aggregateViewType = descriptor.rootType;
     for (int64_t index : viewIndices) {
       if (index < 0 ||
           static_cast<uint64_t>(index) > std::numeric_limits<unsigned>::max()) {
@@ -1246,14 +1247,11 @@ void DesignDescriptorMaterializer::emitInterfaceAliasesAndPortRelations() {
       invalid = true;
       continue;
     }
-    descriptors[path].type = view->second.viewType;
-    descriptors[path].rootType = target->second.rootType;
-    descriptors[path].viewOffset =
-        target->second.viewOffset + view->second.offset;
-    descriptors[path].packedViewOffset =
-        target->second.packedViewOffset + view->second.packedOffset;
-    descriptors[path].viewIndices = std::move(viewIndices);
-    descriptors[path].aggregateViewType = aggregateViewType;
+    descriptor.type = view->second.viewType;
+    descriptor.viewOffset += view->second.offset;
+    descriptor.packedViewOffset += view->second.packedOffset;
+    descriptor.viewIndices = std::move(viewIndices);
+    descriptor.aggregateViewType = aggregateViewType;
     FailureOr<ArrayAttr> viewTypedefLayers =
         remapTypedefLayers(semanticRoot, view->second.typedefLayers);
     if (failed(viewTypedefLayers)) {
@@ -1267,7 +1265,7 @@ void DesignDescriptorMaterializer::emitInterfaceAliasesAndPortRelations() {
       invalid = true;
       continue;
     }
-    descriptors[path].vpiType = *viewType;
+    descriptor.vpiType = *viewType;
   }
   struct RefMemberSource {
     uint64_t scopeId = 0;

@@ -2740,8 +2740,8 @@ simlowering::makeDPIAggregateABI(Type semanticType, Type normalizedType,
         return *cached->second;
       return failure();
     }
-    auto finish = [&, &cached = cached](Shape result) -> FailureOr<Shape> {
-      cached->second = result;
+    auto finish = [&](Shape result) -> FailureOr<Shape> {
+      shapeCache[type] = result;
       return result;
     };
     FailureOr<Node> current = node(type);
@@ -2782,9 +2782,8 @@ simlowering::makeDPIAggregateABI(Type semanticType, Type normalizedType,
     auto [cached, inserted] = compactWidthCache.try_emplace(type, std::nullopt);
     if (!inserted)
       return cached->second;
-    auto finish = [&, &cached =
-                          cached](uint64_t result) -> std::optional<uint64_t> {
-      cached->second = result;
+    auto finish = [&](uint64_t result) -> std::optional<uint64_t> {
+      compactWidthCache[type] = result;
       return result;
     };
     FailureOr<Node> current = node(type);
