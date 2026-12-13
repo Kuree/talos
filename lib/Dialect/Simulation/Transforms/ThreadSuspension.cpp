@@ -79,7 +79,8 @@ public:
     if (::talos::schedule::has<::talos::schedule::Field::PrimitiveName>(
             function)) {
       Block &entry = function.getBody().front();
-      auto isStableDesignHandle = [&](Value handle) {
+      auto isWatchedDesignHandle = [&](Value handle, OperandRange watched) {
+        bool covered = llvm::is_contained(watched, handle);
         while (Operation *definition = handle.getDefiningOp()) {
           if (auto extract = dyn_cast<sim::SimRefExtractOp>(definition))
             handle = extract.getInput();
@@ -94,9 +95,10 @@ public:
             handle = extract.getInput();
           else
             return false;
+          covered |= llvm::is_contained(watched, handle);
         }
         auto argument = dyn_cast<BlockArgument>(handle);
-        return argument && argument.getOwner() == &entry;
+        return covered && argument && argument.getOwner() == &entry;
       };
       // IEEE 1800-2023 28.16: a gate's delays time the propagation from its
       // inputs to its output, so the delay cells a VPI-writable gate loads
@@ -113,6 +115,11 @@ public:
         if (!isa_and_nonnull<sim::SimSuspendChangeOp, sim::SimSuspendAnyOp>(
                 terminator))
           continue;
+        // Narrow an existing input watch. Reads of a primitive's private
+        // timing history must never add a trigger for its own writes.
+        auto any = dyn_cast<sim::SimSuspendAnyOp>(terminator);
+        auto watched = terminator->getOperands().take_front(
+            any ? any.getWatched().size() : 1);
         bool safe = true;
         llvm::SetVector<Value> directSensitivity;
         for (Operation &operation : block.without_terminator()) {
@@ -129,7 +136,7 @@ public:
             handle = read.getNet();
           if (!handle || llvm::is_contained(*delayCells, handle))
             continue;
-          if (!isStableDesignHandle(handle)) {
+          if (!isWatchedDesignHandle(handle, watched)) {
             safe = false;
             break;
           }
@@ -137,7 +144,7 @@ public:
         }
         if (!safe || directSensitivity.empty())
           continue;
-        if (auto any = dyn_cast<sim::SimSuspendAnyOp>(terminator)) {
+        if (any) {
           SmallVector<Value> values(directSensitivity.getArrayRef());
           llvm::append_range(values, any.getContinuationOperands());
           any.getValuesMutable().assign(values);
