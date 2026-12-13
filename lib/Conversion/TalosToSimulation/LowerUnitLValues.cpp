@@ -86,15 +86,8 @@ static bool isUserNetDriver(Value value) {
   }
   return false;
 }
-namespace {
 
-Operation *getSingleRegionRoot(Region &region) {
-  if (region.empty() || region.front().empty())
-    return nullptr;
-  return &region.front().front();
-}
-
-bool drivesDelayedNet(sim::SimFuncOp function, Value driver) {
+bool UnitLowering::drivesDelayedNet(Value driver) {
   while (driver) {
     Operation *definition = driver.getDefiningOp();
     if (auto extract = dyn_cast_or_null<sim::SimDriverExtractOp>(definition)) {
@@ -122,6 +115,14 @@ bool drivesDelayedNet(sim::SimFuncOp function, Value driver) {
                            sim::metadata::DelayedNet::getNameStr()));
   }
   return false;
+}
+
+namespace {
+
+Operation *getSingleRegionRoot(Region &region) {
+  if (region.empty() || region.front().empty())
+    return nullptr;
+  return &region.front().front();
 }
 
 /// Whether a dynamic container's element sits under this designator. IEEE
@@ -2051,7 +2052,7 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         return success();
       }
       Operation *driveSite = nullptr;
-      if (drivesDelayedNet(function, destination.reference)) {
+      if (drivesDelayedNet(destination.reference)) {
         auto drive = sim::SimDriverDriveDelayedNetOp::create(
             builder, location, destination.reference, published,
             builder.getBoolAttr(deferDriverResolution || userRaw));
@@ -6023,7 +6024,7 @@ UnitLowering::lowerPortConnection(semantic::SVPortConnectionOp op) {
                                               destination);
       if (continuousStore)
         sim::mark<sim::metadata::ContinuousStore>(store);
-    } else if (drivesDelayedNet(function, destination)) {
+    } else if (drivesDelayedNet(destination)) {
       bool userRaw = isUserNetDriver(destination);
       auto drive = sim::SimDriverDriveDelayedNetOp::create(
           builder, location, destination, *converted,

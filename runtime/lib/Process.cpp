@@ -5487,15 +5487,17 @@ static bool sharesPackedNBAImage(const talos_rt_context *context,
 /// the generated plane before the call, which then reads the plane itself.
 static std::optional<uint64_t>
 generatedOldUnknown(const talos_rt_context *context,
-                    const uint8_t *canonicalUnknown, uint64_t canonicalOld,
+                    const uint8_t *previousPlane, uint64_t previousBits,
                     const uint8_t *updateUnknown, uint64_t bit,
                     uint64_t width) {
   const talos_rt_native_schedule_plan *plan = context->nativeSchedulePlan;
-  if (!plan)
+  if (!plan || !plan->state_unknown)
     return std::nullopt;
-  if (plan->state_unknown == canonicalUnknown)
-    return canonicalOld;
-  if (plan->state_unknown && plan->state_unknown == updateUnknown)
+  if (plan->state_unknown == previousPlane)
+    return previousBits;
+  if (plan->state_unknown == updateUnknown ||
+      plan->state_unknown ==
+          reinterpret_cast<const uint8_t *>(context->stateUnknown.data()))
     return loadPackedBytes(plan->state_unknown, bit, width);
   return std::nullopt;
 }
@@ -7752,6 +7754,14 @@ talos_rt_status runScheduler(talos_rt_context *context,
                 reinterpret_cast<uint8_t *>(context->stateValue.data());
             auto *canonicalUnknown =
                 reinterpret_cast<uint8_t *>(context->stateUnknown.data());
+            // A native driver may have been initialized directly. Bytecode
+            // NBAs with no issuing plane commit to the private image.
+            const uint8_t *previousValue = update.driver && update.valuePlane
+                                               ? update.valuePlane
+                                               : canonicalValue;
+            const uint8_t *previousUnknown =
+                update.driver && update.valuePlane ? update.unknownPlane
+                                                   : canonicalUnknown;
             bool valueChanged = false;
             // One NBA remains one ordered publication. Move its packed planes
             // in words, retaining old X/Z bits until knownness bookkeeping has
@@ -7760,9 +7770,9 @@ talos_rt_status runScheduler(talos_rt_context *context,
               uint64_t width = std::min<uint64_t>(64, update.bitWidth - source);
               uint64_t destination = packedPlaneBit + source;
               uint64_t oldValue =
-                  loadPackedBytes(canonicalValue, destination, width);
+                  loadPackedBytes(previousValue, destination, width);
               uint64_t oldUnknown =
-                  loadPackedBytes(canonicalUnknown, destination, width);
+                  loadPackedBytes(previousUnknown, destination, width);
               uint64_t newValue =
                   update.inlinePacked
                       ? update.inlineValue
@@ -7797,7 +7807,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
               storePackedBytes(transitions.posedge(), source, width, posedge);
               storePackedBytes(transitions.negedge(), source, width, negedge);
               std::optional<uint64_t> nativeOldUnknown =
-                  generatedOldUnknown(context, canonicalUnknown, oldUnknown,
+                  generatedOldUnknown(context, previousUnknown, oldUnknown,
                                       update.unknownPlane, destination, width);
               if (!sharedPacked) {
                 if (update.valuePlane && update.valuePlane != canonicalValue)
@@ -7908,7 +7918,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
                   return !plane.empty() &&
                          (plane[destinationByte] & destinationMask) != 0;
                 }
-                if (canonical) {
+                if (canonical && !(update.driver && update.valuePlane)) {
                   const auto &plane =
                       unknown ? context->stateUnknown : context->stateValue;
                   return ((plane[planeBit / 64] >> (planeBit % 64)) & 1) != 0;
@@ -7959,8 +7969,10 @@ talos_rt_status runScheduler(talos_rt_context *context,
               if (canonical)
                 nativeOldUnknown = generatedOldUnknown(
                     context,
-                    reinterpret_cast<const uint8_t *>(
-                        context->stateUnknown.data()),
+                    update.driver && update.valuePlane
+                        ? update.unknownPlane
+                        : reinterpret_cast<const uint8_t *>(
+                              context->stateUnknown.data()),
                     oldUnknown ? 1 : 0, update.unknownPlane, planeBit, 1);
               apply(update.valuePlane, false, newValue);
               apply(update.unknownPlane, true, newUnknown);

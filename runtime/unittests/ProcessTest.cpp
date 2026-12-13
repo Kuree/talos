@@ -17067,6 +17067,40 @@ TEST(Scheduler, MaximumRepresentableDueTimeIsNotDropped) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, GenericLoadsObserveDirectWritesToBoundPlanes) {
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 8;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 8),
+            TALOS_RT_OK);
+  uint8_t value = 0, unknown = 0;
+  ASSERT_EQ(talos_rt_v1_native_state_sync(context, &value, &unknown, 8),
+            TALOS_RT_OK);
+  // A native UDP initializes its output directly. An outlined table member
+  // reads that drive through the state ABI before the next import.
+  talos_rt_process_instance_v1 actor{};
+  actor.tier = TALOS_RT_TIER_NATIVE;
+  context->activeNativeProcess = &actor;
+  value = 1;
+  uint8_t read = 0;
+  uint64_t driver = talos_rt_v1_native_state_static_handle(1);
+  ASSERT_EQ(talos_rt_v1_native_state_load_plane(context, &value, 8, driver, 1,
+                                                0, 0, &read),
+            TALOS_RT_OK);
+  EXPECT_EQ(read, 1u);
+  // The same bound address does not transfer ownership to a bytecode caller.
+  actor.tier = TALOS_RT_TIER_BYTECODE;
+  ASSERT_EQ(talos_rt_v1_native_state_load_plane(context, &value, 8, driver, 1,
+                                                0, 0, &read),
+            TALOS_RT_OK);
+  EXPECT_EQ(read, 0u);
+  context->activeNativeProcess = nullptr;
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, AOTObserverPlaneAuthorityIsExplicitNotDepthDerived) {
   AOTTestState state;
   state.runHook = runObserverPlaneAuthority;

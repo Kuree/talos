@@ -665,6 +665,9 @@ private:
                  ::mlir::ArrayRef<::mlir::Operation *> operations,
                  ::mlir::Value previousUdpInputs = {},
                  ::mlir::Value *nextUdpInputs = nullptr);
+  /// Whether this driver belongs to a net declared with a delay
+  /// (IEEE 1800-2023 28.16).
+  bool drivesDelayedNet(::mlir::Value driver);
   /// Drive one primitive output terminal, marking the drive of a VPI-writable
   /// gate without delays with its inertial site.
   ::mlir::LogicalResult writeGateOutput(::mlir::Operation *output,

@@ -278,6 +278,15 @@ static Value spillPlane(OpBuilder &r, Location loc, Value plane) {
   return address;
 }
 
+static Value spillUnknown(OpBuilder &builder, Location loc, ValueRange planes) {
+  Value unknown =
+      planes.size() == 2
+          ? planes[1]
+          : LLVM::ZeroOp::create(builder, loc, planes.front().getType())
+                .getResult();
+  return spillPlane(builder, loc, unknown);
+}
+
 class ContinuousUpdateConversion final
     : public OpConversionPattern<sim::SimContinuousUpdateOp> {
 public:
@@ -300,7 +309,6 @@ public:
     if (adaptor.getDelay().size() != 1)
       return failure();
     Value leaves = entryAlloca(r, loc, leaf, count, 8);
-    bool fourState = false;
     auto emitLeaf = [&](unsigned index, Value handle, ValueRange planes,
                         Type type, uint32_t flags) -> LogicalResult {
       auto width = nativeStateWidth(type);
@@ -317,7 +325,6 @@ public:
             ArrayRef<LLVM::GEPArg>{row, static_cast<int32_t>(column)});
         LLVM::StoreOp::create(r, loc, field, address);
       }
-      fourState |= planes.size() == 2;
       return success();
     };
     for (auto [index, target] : llvm::enumerate(op.getTargets())) {
@@ -339,9 +346,8 @@ public:
                           getContinuousLeafFlags(false, false, false, type))))
         return failure();
     }
-    Value unknown = fourState ? detail::createStatePlaneAddress(
-                                    r, loc, schedule::StatePlane::Unknown)
-                              : null;
+    Value unknown =
+        detail::createStatePlaneAddress(r, loc, schedule::StatePlane::Unknown);
     auto region = op->getParentOfType<sim::SimFuncOp>().getHomeRegion();
     Value value =
         detail::createStatePlaneAddress(r, loc, schedule::StatePlane::Value);
@@ -381,18 +387,13 @@ public:
       return failure();
 
     Location location = op.getLoc();
-    Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
     Type i32 = rewriter.getI32Type();
     Type i64 = rewriter.getI64Type();
     Value runtimeContext = loadRuntimeContext(rewriter, location);
     Value value = spillPlane(rewriter, location, adaptor.getValue().front());
-    Value unknown = LLVM::ZeroOp::create(rewriter, location, pointer);
-    Value unknownPlane = LLVM::ZeroOp::create(rewriter, location, pointer);
-    if (adaptor.getValue().size() == 2) {
-      unknown = spillPlane(rewriter, location, adaptor.getValue()[1]);
-      unknownPlane = detail::createStatePlaneAddress(
-          rewriter, location, schedule::StatePlane::Unknown);
-    }
+    Value unknown = spillUnknown(rewriter, location, adaptor.getValue());
+    Value unknownPlane = detail::createStatePlaneAddress(
+        rewriter, location, schedule::StatePlane::Unknown);
     uint32_t flags = getInertialDriverFlags(
         op.getValue().getType(), sim::has<sim::metadata::UserNetRawDrive>(op),
         op.getDeferResolution(), op.getVectorDelay());
@@ -453,18 +454,13 @@ public:
       return failure();
 
     Location location = op.getLoc();
-    Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
     Type i32 = rewriter.getI32Type();
     Type i64 = rewriter.getI64Type();
     Value runtimeContext = loadRuntimeContext(rewriter, location);
     Value value = spillPlane(rewriter, location, adaptor.getValue().front());
-    Value unknown = LLVM::ZeroOp::create(rewriter, location, pointer);
-    Value unknownPlane = LLVM::ZeroOp::create(rewriter, location, pointer);
-    if (adaptor.getValue().size() == 2) {
-      unknown = spillPlane(rewriter, location, adaptor.getValue()[1]);
-      unknownPlane = detail::createStatePlaneAddress(
-          rewriter, location, schedule::StatePlane::Unknown);
-    }
+    Value unknown = spillUnknown(rewriter, location, adaptor.getValue());
+    Value unknownPlane = detail::createStatePlaneAddress(
+        rewriter, location, schedule::StatePlane::Unknown);
     bool pulseControlled = !adaptor.getPulseTransitionMasks().empty();
     uint32_t flags = 0;
     if (op.getDeferResolution())
@@ -562,18 +558,13 @@ public:
       return failure();
 
     Location location = op.getLoc();
-    Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
     Type i32 = rewriter.getI32Type();
     Type i64 = rewriter.getI64Type();
     Value runtimeContext = loadRuntimeContext(rewriter, location);
     Value value = spillPlane(rewriter, location, adaptor.getValue().front());
-    Value unknown = LLVM::ZeroOp::create(rewriter, location, pointer);
-    Value unknownPlane = LLVM::ZeroOp::create(rewriter, location, pointer);
-    if (adaptor.getValue().size() == 2) {
-      unknown = spillPlane(rewriter, location, adaptor.getValue()[1]);
-      unknownPlane = detail::createStatePlaneAddress(
-          rewriter, location, schedule::StatePlane::Unknown);
-    }
+    Value unknown = spillUnknown(rewriter, location, adaptor.getValue());
+    Value unknownPlane = detail::createStatePlaneAddress(
+        rewriter, location, schedule::StatePlane::Unknown);
     bool pulseControlled = !adaptor.getPulseTransitionMasks().empty();
     SmallVector<Value, 24> arguments{
         runtimeContext,
@@ -648,14 +639,6 @@ private:
   uint64_t stateBitCount = 0;
 };
 
-static Value spillBankUnknown(OpBuilder &builder, Location loc,
-                              ValueRange planes) {
-  Value unknown = planes.size() == 2
-                      ? planes[1]
-                      : llvmConstant(builder, loc, planes.front().getType(), 0);
-  return spillPlane(builder, loc, unknown);
-}
-
 class InertialStrengthPairConversion final
     : public OpConversionPattern<sim::SimDriverDriveInertialStrengthPairOp> {
 public:
@@ -686,10 +669,10 @@ public:
     Value runtimeContext = loadRuntimeContext(rewriter, location);
     Value lowValue = spillPlane(rewriter, location, adaptor.getLowValue()[0]);
     Value lowUnknown =
-        spillBankUnknown(rewriter, location, adaptor.getLowValue());
+        spillUnknown(rewriter, location, adaptor.getLowValue());
     Value highValue = spillPlane(rewriter, location, adaptor.getHighValue()[0]);
     Value highUnknown =
-        spillBankUnknown(rewriter, location, adaptor.getHighValue());
+        spillUnknown(rewriter, location, adaptor.getHighValue());
     Value transitionValue =
         spillPlane(rewriter, location, adaptor.getTransitionValue()[0]);
     Value transitionUnknown =
@@ -798,9 +781,9 @@ public:
         arguments,
         ValueRange{
             spillPlane(rewriter, location, adaptor.getLowValue()[0]),
-            spillBankUnknown(rewriter, location, adaptor.getLowValue()),
+            spillUnknown(rewriter, location, adaptor.getLowValue()),
             spillPlane(rewriter, location, adaptor.getHighValue()[0]),
-            spillBankUnknown(rewriter, location, adaptor.getHighValue()),
+            spillUnknown(rewriter, location, adaptor.getHighValue()),
             spillPlane(rewriter, location, adaptor.getTransitionValue()[0]),
             spillPlane(rewriter, location, adaptor.getTransitionValue()[1]),
             spillPlane(rewriter, location, adaptor.getActiveMask().front()),
@@ -1892,8 +1875,8 @@ public:
     Value value = savePlane(adaptor.getValue().front());
     Value unknown = LLVM::ZeroOp::create(rewriter, location, pointer);
     Value unknownPlane = LLVM::ZeroOp::create(rewriter, location, pointer);
-    if (adaptor.getValue().size() == 2) {
-      unknown = savePlane(adaptor.getValue()[1]);
+    if (driverDestination || adaptor.getValue().size() == 2) {
+      unknown = spillUnknown(rewriter, location, adaptor.getValue());
       unknownPlane = detail::createStatePlaneAddress(
           rewriter, location, schedule::StatePlane::Unknown);
     }

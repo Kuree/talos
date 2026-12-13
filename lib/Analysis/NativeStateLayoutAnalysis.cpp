@@ -321,10 +321,11 @@ NativeStateLayoutAnalysis::compute(ModuleOp module) {
       if (std::optional<uint64_t> id =
               getNativeStaticDriverID(drive.getHighDriver()))
         initialXDrivers.insert(*id);
-    } else if (auto drive = dyn_cast<sim::SimDriverDriveChangedOp>(operation);
-               drive && sim::has<sim::metadata::InitialDriverX>(drive)) {
+    } else if (isa<sim::SimDriverDriveChangedOp,
+                   sim::SimDriverDriveDelayedNetOp>(operation) &&
+               sim::has<sim::metadata::InitialDriverX>(operation)) {
       if (std::optional<uint64_t> id =
-              getNativeStaticDriverID(drive.getDriver()))
+              getNativeStaticDriverID(operation->getOperand(0)))
         initialXDrivers.insert(*id);
     } else if (isa<sim::SimPassSwitchDeclOp>(operation)) {
       layout.hasPassSwitch = true;

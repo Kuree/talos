@@ -1754,8 +1754,12 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_continuous_update(
         }
         if (ignored)
           continue;
-        uint64_t v = loadPackedBits(context->stateValue, at, width);
-        uint64_t u = loadPackedBits(context->stateUnknown, at, width);
+        uint64_t v = leaf.driver
+                         ? loadPackedBytes(valuePlane, at, width)
+                         : loadPackedBits(context->stateValue, at, width);
+        uint64_t u = leaf.driver
+                         ? loadPackedBytes(unknownPlane, at, width)
+                         : loadPackedBits(context->stateUnknown, at, width);
         if (!leaf.driver) {
           if (!known)
             seedContinuousHistory(context, at, width, input.unknown != nullptr);
@@ -1943,13 +1947,11 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
     auto currentBit = [&](bool unknownBit, uint64_t bit) {
       uint64_t absolute = (boundedStatic ? state->bitOffset : 0) +
                           static_cast<uint64_t>(offset) + bit;
-      const auto &plane =
-          unknownBit ? context->stateUnknown : context->stateValue;
-      if (absolute / 64 < plane.size())
-        return ((plane[absolute / 64] >> (absolute % 64)) & 1) != 0;
-      const uint8_t *nativePlane = unknownBit ? unknownPlane : valuePlane;
-      return nativePlane && absolute < planeBitCount &&
-             byteBit(nativePlane, absolute);
+      // The value plane is required. An absent unknown plane represents
+      // all zeroes. A four-state caller supplies its live unknown plane
+      // even when the new contribution is a two-state value.
+      const uint8_t *plane = unknownBit ? unknownPlane : valuePlane;
+      return byteBit(plane, absolute);
     };
     auto delayFor = [&](bool newValue, bool newUnknown) {
       if (!newUnknown)
@@ -2209,22 +2211,10 @@ static talos_rt_status schedulerInertialPath(
     auto currentBit = [&](bool unknownBit, uint64_t bit) {
       uint64_t absolute = (boundedStatic ? nativeState->bitOffset : 0) +
                           static_cast<uint64_t>(offset) + bit;
-      if constexpr (Storage) {
-        // Procedural path updates operate on the caller's destination plane.
-        // Coroutine-only native execution can have allocated canonical
-        // vectors without an authoritative canonical image. Reading those
-        // vectors here loses immediate writes and their transition notices.
-        // Bytecode passes its canonical plane directly through the same ABI.
-        const uint8_t *plane = unknownBit ? unknownPlane : valuePlane;
-        return plane && absolute < planeBitCount && byteBit(plane, absolute);
-      }
-      const auto &plane =
-          unknownBit ? context->stateUnknown : context->stateValue;
-      if (absolute / 64 < plane.size())
-        return ((plane[absolute / 64] >> (absolute % 64)) & 1) != 0;
-      const uint8_t *nativePlane = unknownBit ? unknownPlane : valuePlane;
-      return nativePlane && absolute < planeBitCount &&
-             byteBit(nativePlane, absolute);
+      // Read the issuing planes, including prior direct stores. Only a
+      // two-state image can omit the unknown plane, which then reads as zero.
+      return absolute < planeBitCount &&
+             byteBit(unknownBit ? unknownPlane : valuePlane, absolute);
     };
     auto commitImmediateStorage = [&](uint64_t bit, bool nextValue,
                                       bool nextUnknown) {

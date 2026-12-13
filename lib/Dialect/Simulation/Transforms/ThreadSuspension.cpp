@@ -176,35 +176,38 @@ public:
     // duplicate these pure representation casts, never loads or computations
     // that sample state before the event. Bound the chain to keep cloning
     // cheap.
-    auto collectConstantChain = [](Operation *op,
-                                   SmallVectorImpl<Operation *> &chain) {
+    // A static projection of a captured driver is equally stable: every
+    // resume supplies the same root, and the indices are attributes.
+    auto collectChain = [&](Operation *op,
+                            SmallVectorImpl<Operation *> &chain) {
       while (op && chain.size() < 16) {
         if (op->getNumResults() != 1)
           return false;
         chain.push_back(op);
         if (op->hasTrait<OpTrait::ConstantLike>() && op->getNumOperands() == 0)
           return true;
-        if (!isa<sim::SimPackedFlattenOp, sim::SimPackedUnflattenOp>(op))
+        if (isa<sim::SimDriverExtractOp, sim::SimDriverSubelementOp>(op)) {
+          if (auto root = dyn_cast<BlockArgument>(op->getOperand(0)))
+            return root.getOwner() == &function.getBody().front();
+        } else if (!isa<sim::SimPackedFlattenOp, sim::SimPackedUnflattenOp>(op))
           return false;
         op = op->getOperand(0).getDefiningOp();
       }
       return false;
     };
-    SmallVector<OpResult> constants;
+    SmallVector<OpResult> stableValues;
     function.walk([&](Operation *op) {
       SmallVector<Operation *, 4> chain;
-      if (!collectConstantChain(op, chain))
-        return;
-      constants.push_back(cast<OpResult>(op->getResult(0)));
+      if (collectChain(op, chain))
+        stableValues.push_back(cast<OpResult>(op->getResult(0)));
     });
-    for (OpResult constant : constants) {
-      Operation *definition = constant.getOwner();
-      for (OpOperand &use : llvm::make_early_inc_range(constant.getUses())) {
+    for (OpResult value : stableValues) {
+      Operation *definition = value.getOwner();
+      SmallVector<Operation *, 4> chain;
+      collectChain(definition, chain);
+      for (OpOperand &use : llvm::make_early_inc_range(value.getUses())) {
         Operation *consumer = use.getOwner();
         if (consumer->getBlock() == definition->getBlock())
-          continue;
-        SmallVector<Operation *, 4> chain;
-        if (!collectConstantChain(definition, chain))
           continue;
         OpBuilder builder(consumer);
         IRMapping mapping;
@@ -212,7 +215,7 @@ public:
           Operation *clone = builder.clone(*part, mapping);
           sim::mark<sim::metadata::Rematerialized>(clone);
         }
-        use.set(mapping.lookup(constant));
+        use.set(mapping.lookup(value));
       }
     }
 

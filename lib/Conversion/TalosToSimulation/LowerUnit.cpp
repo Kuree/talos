@@ -9,6 +9,7 @@
 
 #include "LowerUnit.h"
 #include "RandomArithmetic.h"
+#include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Runtime/OutputItemFlags.h"
@@ -3814,45 +3815,80 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
           !nextUdpInputs)
         return function.emitError(
             "sequential UDP has no persistent previous-input state");
+      auto atInitializer = [&](auto emit) {
+        OpBuilder::InsertionGuard guard(builder);
+        Block *loop = cast<BlockArgument>(previousUdpInputs).getOwner();
+        builder.setInsertionPoint(
+            loop->getSinglePredecessor()->getTerminator());
+        return emit();
+      };
+      auto capture = [&] { return captureLValue(outputs.front(), location); };
+      bool integerOutput = isa<IntegerType>(scalarType);
       FailureOr<CapturedLValue> output =
-          captureLValue(outputs.front(), location);
+          integerOutput ? atInitializer(capture) : capture();
       if (failed(output) || output->kind != CapturedLValue::Kind::Reference ||
           !isa<sim::DriverType>(output->reference.getType()))
         return function.emitError(
             "sequential UDP output is not a first-class net driver");
+      Type driverElement =
+          cast<sim::DriverType>(output->reference.getType()).getElementType();
       Value rawState = sim::SimDriverReadOp::create(
-          builder, location, logicType, output->reference);
-      Value initialState = outputX;
-      bool initialDriverX = true;
+          builder, location, driverElement, output->reference);
+      if (sim::isAggregateType(driverElement))
+        rawState = sim::SimPackedFlattenOp::create(builder, location,
+                                                   scalarType, rawState);
+      auto publishInitial = [&](Value value) -> Operation * {
+        if (sim::isAggregateType(driverElement))
+          value = sim::SimPackedUnflattenOp::create(builder, location,
+                                                    driverElement, value);
+        if (drivesDelayedNet(output->reference))
+          return sim::SimDriverDriveDelayedNetOp::create(
+              builder, location, output->reference, value,
+              builder.getBoolAttr(false));
+        return sim::SimDriverDriveChangedOp::create(builder, location,
+                                                    output->reference, value);
+      };
+      ParsedConstant initial{APInt(1, 0), APInt(1, 1)};
       if (StringAttr spelling = udp.getInitValue()) {
         FailureOr<ParsedConstant> parsed =
             parseSVInteger(spelling.getValue(), 1, location);
         if (failed(parsed))
           return failure();
-        // A UDP declaration initializer is restricted to 0, 1, or X.  Z is
-        // reserved here as the raw-driver uninitialized sentinel.
         if (!(parsed->value & parsed->unknown).isZero())
           return function.emitError(
               "sequential UDP initial value must be 0, 1, or x");
-        initialState = sim::SimLogicConstantOp::create(
-            builder, location, logicType,
-            builder.getIntegerAttr(scalarPlaneType, parsed->value),
-            builder.getIntegerAttr(scalarPlaneType, parsed->unknown));
-        initialDriverX = !parsed->unknown.isZero();
+        initial = *parsed;
       }
-      Value rawZ = scalarConstant('z');
-      Value uninitialized = sim::SimLogicCompareOp::create(
-          builder, location, builder.getI1Type(), sim::CompareKind::CaseEq,
-          rawState, rawZ);
-      currentState = arith::SelectOp::create(builder, location, uninitialized,
-                                             initialState, rawState);
-      // Publishing the selected value on every activation is a no-op after
-      // initialization.  On the first activation it makes the declaration
-      // initializer visible immediately, independently of propagation delay.
-      auto initialize = sim::SimDriverDriveChangedOp::create(
-          builder, location, output->reference, currentState);
-      if (initialDriverX)
-        sim::mark<sim::metadata::InitialDriverX>(initialize);
+      if (integerOutput) {
+        // Initialize the integer output before the first table lookup,
+        // even for a delayed UDP.
+        atInitializer([&] {
+          Value value = arith::ConstantOp::create(
+              builder, location,
+              builder.getIntegerAttr(scalarType, initial.value));
+          publishInitial(value);
+        });
+        currentState = sim::SimLogicFromBitsOp::create(builder, location,
+                                                       logicType, rawState);
+      } else {
+        Value initialState = sim::SimLogicConstantOp::create(
+            builder, location, logicType,
+            builder.getIntegerAttr(scalarPlaneType, initial.value),
+            builder.getIntegerAttr(scalarPlaneType, initial.unknown));
+        // Z marks an uninitialized driver: IEEE 1800-2023 29.7 permits
+        // only 0, 1 and X as sequential UDP initial values.
+        Value rawZ = scalarConstant('z');
+        Value uninitialized = sim::SimLogicCompareOp::create(
+            builder, location, builder.getI1Type(), sim::CompareKind::CaseEq,
+            rawState, rawZ);
+        currentState = arith::SelectOp::create(builder, location, uninitialized,
+                                               initialState, rawState);
+        // After initialization the selected value is the current drive,
+        // so repeating this publication on later activations has no effect.
+        Operation *initialize = publishInitial(currentState);
+        if (!initial.unknown.isZero())
+          sim::mark<sim::metadata::InitialDriverX>(initialize);
+      }
     }
 
     Value knownTrue = arith::ConstantOp::create(
@@ -6558,10 +6594,14 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       auto previousType =
           sim::LogicType::get(function.getContext(), inputCount);
       auto planeType = IntegerType::get(function.getContext(), inputCount);
+      bool twoState =
+          native::has<native::TwoState>(function->getParentOfType<ModuleOp>());
       Value initialPrevious = sim::SimLogicConstantOp::create(
           builder, function.getLoc(), previousType,
           builder.getIntegerAttr(planeType, APInt::getZero(inputCount)),
-          builder.getIntegerAttr(planeType, APInt::getAllOnes(inputCount)));
+          builder.getIntegerAttr(planeType,
+                                 twoState ? APInt::getZero(inputCount)
+                                          : APInt::getAllOnes(inputCount)));
       previousUdpInputs =
           loopHeader->addArgument(previousType, function.getLoc());
       cf::BranchOp::create(builder, function.getLoc(), loopHeader,

@@ -1800,15 +1800,24 @@ extern "C" talos_rt_status talos_rt_v1_native_state_load_plane(
     bool ownedGeneratedPlane =
         plan && plan->state_bit_count == globalBitCount &&
         globalPlane == (unknownPlane ? plan->state_unknown : plan->state_value);
-    // A native-only generic process has no imported canonical image. Its
-    // generated globals are authoritative even during synchronous observers.
-    bool nativeOnlyGeneric =
-        layoutMatches && context->activeNativeProcess &&
-        context->activeNativeProcess->tier == TALOS_RT_TIER_NATIVE && !plan &&
-        !executionHasBytecodeState(context) &&
-        !hasBoundNativeStatePlanes(context, globalBitCount);
+    // A generic native activation owns its generated plane. If planes
+    // are bound, identify that plane by address and preserve an explicit
+    // canonical observer read. A bytecode caller can pass the same address
+    // while its newer reference value is still in the canonical image.
+    bool nativeGeneric =
+        layoutMatches && !plan && context->activeNativeProcess &&
+        context->activeNativeProcess->tier == TALOS_RT_TIER_NATIVE;
+    if (nativeGeneric) {
+      if (hasBoundNativeStatePlanes(context, globalBitCount))
+        nativeGeneric =
+            !context->observerForcesCanonicalPlane &&
+            globalPlane == (unknownPlane ? context->nativeStateUnknown
+                                         : context->nativeStateValue);
+      else
+        nativeGeneric = !executionHasBytecodeState(context);
+    }
     bool readGlobalPlane =
-        !canonical || ownedGeneratedPlane || nativeOnlyGeneric ||
+        !canonical || ownedGeneratedPlane || nativeGeneric ||
         (!context->observerForcesCanonicalPlane && isStaticControlAOT(context));
     // IEEE 1800-2023 7.4.1: packed arrays are contiguous vectors. Wide packed
     // roots use the same plane layout as scalars. Avoid a bit
