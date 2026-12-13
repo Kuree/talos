@@ -8080,13 +8080,14 @@ talos_rt_status runScheduler(talos_rt_context *context,
               uint64_t end =
                   staticState->bitOffset + static_cast<uint64_t>(last);
               bool resolvedChanged = false;
-              // A mixed assignment shares the bound state planes with
-              // direct native peers. Other NBA drivers use canonical state.
+              // Immediate native peers write the bound planes, regardless
+              // of which kind of scheduled driver update matured.
               if (!talos::designbytecode::resolveDrivenNets(
                       context->designBytecodeImage, context,
                       static_cast<int64_t>(begin), static_cast<int64_t>(end),
                       resolvedChanged,
-                      /*useNativeState=*/update.continuousUpdate)) {
+                      /*useNativeState=*/context->nativeStateValue !=
+                          nullptr)) {
                 context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
                 return;
               }
