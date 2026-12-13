@@ -340,6 +340,7 @@ void DesignDescriptorMaterializer::collectAnchorSources() {
     }
     return std::nullopt;
   };
+  SymbolTableCollection blockSymbols;
   llvm::DenseSet<Operation *> labeledAssertions;
   module.walk([&](Operation *operation) {
     if (isa<semantic::SVConcurrentAssertionStatementOp>(operation))
@@ -352,15 +353,24 @@ void DesignDescriptorMaterializer::collectAnchorSources() {
         label && !label.getValue())
       return;
     SmallVector<Operation *> children = getChildren(block);
-    auto path = block->getAttrOfType<StringAttr>("block_path");
+    // A wrapper without a path has no name to give to the assertion.
+    auto symbol = block.getBlockPathAttr() ? block.getBlockSymbolAttr()
+                                           : SymbolRefAttr{};
     auto assertion = children.size() == 1
                          ? dyn_cast<semantic::SVConcurrentAssertionStatementOp>(
                                children.front())
                          : semantic::SVConcurrentAssertionStatementOp{};
-    if (!path || !assertion)
+    if (!symbol || !assertion)
       return;
     if (auto kind = concurrentAssertionKind(assertion.getAssertionKind())) {
-      labeledAssertionSources[path.getValue()] = {*kind, assertion};
+      auto decl = blockSymbols.lookupSymbolIn<semantic::SVStatementBlockSymbolOp>(
+          module, symbol);
+      if (!decl) {
+        block.emitOpError("assertion label has no statement block declaration");
+        invalid = true;
+        return;
+      }
+      labeledAssertionSources[decl] = {*kind, assertion};
       labeledAssertions.insert(assertion);
     }
   });
@@ -400,7 +410,7 @@ void DesignDescriptorMaterializer::collectAnchorSources() {
             semantic::SVStatementBlockSymbolOp>(operation))
       return std::nullopt;
     if (isa<semantic::SVStatementBlockSymbolOp>(operation)) {
-      auto found = labeledAssertionSources.find(getHierarchyName(operation));
+      auto found = labeledAssertionSources.find(operation);
       return found == labeledAssertionSources.end()
                  ? std::nullopt
                  : std::optional(found->second.first);
@@ -954,7 +964,7 @@ void DesignDescriptorMaterializer::emitAnchorDeclarations() {
     auto assertion =
         dyn_cast<semantic::SVConcurrentAssertionStatementOp>(source);
     if (isa<semantic::SVStatementBlockSymbolOp>(source))
-      if (auto found = labeledAssertionSources.find(getHierarchyName(source));
+      if (auto found = labeledAssertionSources.find(source);
           found != labeledAssertionSources.end())
         assertion = found->second.second;
     if (sim::VPIPropertySetAttr properties =

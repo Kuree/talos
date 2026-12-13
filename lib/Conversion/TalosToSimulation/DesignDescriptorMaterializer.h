@@ -244,8 +244,8 @@ private:
   // The anchor sources and their kinds, the labeled assertions and their
   // clocks, the import sources, the clocking events, expressions and skews, the
   // modport expressions, the defparams, and the default and global clocks.
-  llvm::StringMap<
-      std::pair<VPIKind, semantic::SVConcurrentAssertionStatementOp>>
+  llvm::DenseMap<mlir::Operation *,
+                 std::pair<VPIKind, semantic::SVConcurrentAssertionStatementOp>>
       labeledAssertionSources;
   llvm::DenseMap<mlir::IntegerAttr, mlir::Operation *> assertionClocks;
   llvm::SmallVector<mlir::Operation *> anchorSources;
