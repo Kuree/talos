@@ -1212,7 +1212,8 @@ static bool indexedBlocked(const talos_rt_context &context,
     return true;
   // Only Active-phase delays are kept in the calendar heap.
   if (process.suspendKind == TALOS_RT_SUSPEND_DELAY)
-    return process.phase == 0 && process.wakeTime > context.schedulerTime;
+    return process.phase == 0 && (process.explicitlySuspended ||
+                                  process.wakeTime > context.schedulerTime);
   bool signalSuspend = process.suspendKind == TALOS_RT_SUSPEND_CHANGE ||
                        process.suspendKind == TALOS_RT_SUSPEND_EDGE;
   if (signalSuspend || process.suspendKind == TALOS_RT_SUSPEND_OBSERVER)
@@ -1344,36 +1345,63 @@ static uint32_t schedulerOrderingRegion(const talos_rt_context &context,
              : process.queuedRegion;
 }
 
+static bool activeProcessDelay(const ScheduledProcess &process) {
+  return process.instance && process.started && process.phase == 0 &&
+         process.suspendKind == TALOS_RT_SUSPEND_DELAY;
+}
+
+// An expired delay stays on the process for resume(). Only future delays
+// belong in the calendar, and a due, unsuspended actor belongs in the poll set.
+static bool appendProcessDelay(talos_rt_context *context,
+                               const ScheduledProcess &process) {
+  if (!activeProcessDelay(process))
+    return false;
+  if (process.wakeTime <= context->schedulerTime) {
+    if (!process.explicitlySuspended)
+      context->nativePollCandidates.insert(process.token);
+    return false;
+  }
+  context->scheduledProcessDelayHeap.emplace_back(process.wakeTime,
+                                                  process.token);
+  return true;
+}
+
 void indexScheduledProcessDelayUnlocked(talos_rt_context *context,
                                         const ScheduledProcess &process) {
-  if (process.suspendKind != TALOS_RT_SUSPEND_DELAY || process.phase != 0)
-    return;
   // AOT advances its own calendar and need not query the generic heap, so
   // lazy deletion on nextScheduledProcessDelayUnlocked alone is unbounded.
   // Rebuild amortized O(1) per insertion, retaining exactly the live calendar
-  // needed if execution hands back to the generic scheduler. Do not touch the
-  // ready queues or advance time here (IEEE 1800-2023 4.5).
+  // needed if execution hands back to the generic scheduler.
   auto &heap = context->scheduledProcessDelayHeap;
   if (heap.size() > 64 &&
       heap.size() / 2 > context->scheduledProcesses.size()) {
     heap.clear();
     for (const ScheduledProcess &live : context->scheduledProcesses)
-      if (live.instance && live.started && live.phase == 0 &&
-          live.suspendKind == TALOS_RT_SUSPEND_DELAY)
-        heap.emplace_back(live.wakeTime, live.token);
+      appendProcessDelay(context, live);
     std::make_heap(heap.begin(), heap.end(), std::greater<>());
     return;
   }
-  context->scheduledProcessDelayHeap.emplace_back(process.wakeTime,
-                                                  process.token);
-  std::push_heap(context->scheduledProcessDelayHeap.begin(),
-                 context->scheduledProcessDelayHeap.end(), std::greater<>());
+  if (appendProcessDelay(context, process))
+    std::push_heap(heap.begin(), heap.end(), std::greater<>());
 }
 
-/// Make every Active-phase delay that expires by the current time a poll
-/// candidate again. Called whenever a time slot begins, before any candidate
-/// scan of that slot; delays that expire within a slot (#0) never leave the
-/// candidates.
+// A stale token can already have been compacted away. Use only the index,
+// including on a miss, so pruning the calendar never scans the process table.
+static const ScheduledProcess *processForDeadline(talos_rt_context *context,
+                                                  uint64_t wakeTime,
+                                                  uint64_t token) {
+  auto it = context->scheduledProcessIndices.find(token);
+  if (it == context->scheduledProcessIndices.end() ||
+      it->second >= context->scheduledProcesses.size())
+    return nullptr;
+  const auto &process = context->scheduledProcesses[it->second];
+  return process.token == token && activeProcessDelay(process) &&
+                 process.wakeTime == wakeTime
+             ? &process
+             : nullptr;
+}
+
+// Admit due work before scanning candidates or querying the next deadline.
 static talos_rt_status
 admitDueProcessDelaysUnlocked(talos_rt_context *context) {
   auto &heap = context->scheduledProcessDelayHeap;
@@ -1382,15 +1410,8 @@ admitDueProcessDelaysUnlocked(talos_rt_context *context) {
     auto [wakeTime, token] = heap.front();
     std::pop_heap(heap.begin(), heap.end(), std::greater<>());
     heap.pop_back();
-    auto indexed = context->scheduledProcessIndices.find(token);
-    if (indexed == context->scheduledProcessIndices.end() ||
-        indexed->second >= context->scheduledProcesses.size())
-      continue;
-    const ScheduledProcess &process =
-        context->scheduledProcesses[indexed->second];
-    if (process.instance && process.token == token && process.phase == 0 &&
-        process.started && process.suspendKind == TALOS_RT_SUSPEND_DELAY &&
-        process.wakeTime == wakeTime) {
+    const auto *process = processForDeadline(context, wakeTime, token);
+    if (process && !process->explicitlySuspended) {
       TALOS_RT_TRY { context->nativePollCandidates.insert(token); }
       TALOS_RT_CATCH(const std::bad_alloc &) {
         context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
@@ -1407,20 +1428,12 @@ admitDueProcessDelaysUnlocked(talos_rt_context *context) {
 std::optional<uint64_t>
 nextScheduledProcessDelayUnlocked(talos_rt_context *context) {
   auto &heap = context->scheduledProcessDelayHeap;
+  if (!heap.empty() && heap.front().first <= context->schedulerTime &&
+      admitDueProcessDelaysUnlocked(context) != TALOS_RT_OK)
+    return std::nullopt;
   while (!heap.empty()) {
     auto [wakeTime, token] = heap.front();
-    auto indexed = context->scheduledProcessIndices.find(token);
-    bool current = indexed != context->scheduledProcessIndices.end() &&
-                   indexed->second < context->scheduledProcesses.size();
-    if (current) {
-      const ScheduledProcess &process =
-          context->scheduledProcesses[indexed->second];
-      current = process.instance && process.token == token &&
-                process.phase == 0 && process.started &&
-                process.suspendKind == TALOS_RT_SUSPEND_DELAY &&
-                process.wakeTime == wakeTime;
-    }
-    if (current)
+    if (processForDeadline(context, wakeTime, token))
       return wakeTime;
     std::pop_heap(heap.begin(), heap.end(), std::greater<>());
     heap.pop_back();
@@ -1441,8 +1454,7 @@ talos_rt_snapshot_future_time_queues_unlocked(const talos_rt_context *context,
   };
   TALOS_RT_TRY {
     for (const ScheduledProcess &process : context->scheduledProcesses)
-      if (process.instance && process.phase == 0 && process.started &&
-          process.suspendKind == TALOS_RT_SUSPEND_DELAY)
+      if (activeProcessDelay(process))
         append(process.wakeTime);
     for (const ScheduledDesignTask &task : context->scheduledDesignTasks)
       if (!task.terminated && task.phase == 0 && task.started &&
@@ -1585,10 +1597,7 @@ static void refreshNativeSchedulerReadinessUnlocked(talos_rt_context *context) {
     // Periodic evaluation updates detached deadlines without maintaining the
     // generic calendar. Rebuild it from the restored actors at handoff too,
     // otherwise stale heap entries can hide every future clock edge.
-    if (process.instance && process.started && process.phase == 0 &&
-        process.suspendKind == TALOS_RT_SUSPEND_DELAY)
-      context->scheduledProcessDelayHeap.emplace_back(process.wakeTime,
-                                                      process.token);
+    appendProcessDelay(context, process);
   }
   std::make_heap(context->scheduledProcessDelayHeap.begin(),
                  context->scheduledProcessDelayHeap.end(), std::greater<>());
@@ -6277,9 +6286,9 @@ talos_rt_status runScheduler(talos_rt_context *context,
       !context->nativeStaticEvalIslandCertified;
   // Process creation, rollback and compaction maintain the token maps, and
   // every wake-time change (actions and periodic restore) indexes the delay
-  // heap, so neither needs an O(actors) rescan at each handoff. A wake indexed
-  // after its slot was entered is the one readiness that slot entry did not
-  // admit (IEEE 1800-2023 4.4-4.5); admit it here.
+  // heap, so neither needs an O(actors) rescan at each handoff. Delays that
+  // expired since the last slot entry become poll candidates here
+  // (IEEE 1800-2023 4.4-4.5).
   if (options.nativePlan && !indexedRuntimeCalendar) {
     if (context->scheduledProcessIndices.size() !=
         context->scheduledProcesses.size()) {
@@ -8775,9 +8784,13 @@ talos_rt_status runScheduler(talos_rt_context *context,
           considerTime(*context->nextVPITimeCallback);
         if (context->nextVPISyncCallback)
           considerTime(*context->nextVPISyncCallback);
-        if (std::optional<uint64_t> wakeTime =
-                nextScheduledProcessDelayUnlocked(context))
+        auto generation = context->schedulerSelectionGeneration;
+        if (auto wakeTime = nextScheduledProcessDelayUnlocked(context))
           considerTime(*wakeTime);
+        if (context->schedulerStatus != TALOS_RT_OK)
+          return context->schedulerStatus;
+        if (generation != context->schedulerSelectionGeneration)
+          continue; // The lookup admitted work for this slot.
         for (const ScheduledDesignTask &candidate :
              context->scheduledDesignTasks)
           if (!candidate.terminated && candidate.phase == 0 &&

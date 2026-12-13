@@ -2119,8 +2119,11 @@ uint64_t nextPeriodicRuntimeDeadlineUnlocked(talos_rt_context *context) {
     considerDeadline(*context->nextVPITimeCallback);
   if (context->nextVPISyncCallback)
     considerDeadline(*context->nextVPISyncCallback);
+  auto generation = context->schedulerSelectionGeneration;
   if (auto deadline = nextScheduledProcessDelayUnlocked(context))
     considerDeadline(*deadline);
+  if (generation != context->schedulerSelectionGeneration)
+    return context->schedulerTime; // Drain the newly admitted delay first.
   for (const ScheduledDesignTask &task : context->scheduledDesignTasks)
     if (!task.terminated && task.phase == 0 && task.started &&
         task.suspendKind == TALOS_RT_SUSPEND_DELAY)
@@ -2676,6 +2679,8 @@ static talos_rt_status preparePeriodicClock(
       // own deadline is earlier: the query skips a stale delay entry, and a
       // current one is at least nextTime.
       uint64_t runtimeDeadline = nextPeriodicRuntimeDeadlineUnlocked(context);
+      if (context->schedulerStatus != TALOS_RT_OK)
+        return context->schedulerStatus;
       // A timer coincident with the edge runs before its Active toggle,
       // just as in the shared loop (lrm-2023.txt:4026, 74378-74380).
       status = talos_rt_v1_scheduler_enter_periodic_aot(
@@ -3113,6 +3118,8 @@ static talos_rt_status preparePeriodicClock(
         &context->nativePeriodicTerminationRequested;
     outControl->next_runtime_deadline =
         nextPeriodicRuntimeDeadlineUnlocked(context);
+    if (context->schedulerStatus != TALOS_RT_OK)
+      return context->schedulerStatus;
     outControl->postponed_slot_hooks = &context->postponedSlotHooks;
     // The loop reads the postponed byte afresh after this; a disarm by the
     // bootstrap's own slot dumps above needs no transient handoff.
@@ -3411,7 +3418,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_drain_periodic_aot(
   }
   control->next_runtime_deadline = nextPeriodicRuntimeDeadlineUnlocked(context);
   context->nativePeriodicRuntimeDeadline = control->next_runtime_deadline;
-  return TALOS_RT_OK;
+  return context->schedulerStatus;
 }
 
 extern "C" talos_rt_status

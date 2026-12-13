@@ -9419,6 +9419,35 @@ TEST(Scheduler, RepeatedSuspensionsReuseValidationOnlyForIdenticalWaits) {
   EXPECT_EQ(talos_rt_v1_process_instance_destroy(instance), TALOS_RT_OK);
 }
 
+TEST(Scheduler, ExpiredDelaysDoNotHideFutureDeadlines) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  talos_rt_process_instance_v1 instances[3]{};
+  context->scheduledProcesses.resize(3);
+  for (unsigned index = 0; index != 3; ++index) {
+    auto &process = context->scheduledProcesses[index];
+    process.instance = &instances[index];
+    process.token = index + 1;
+    process.started = true;
+    process.suspendKind = TALOS_RT_SUSPEND_DELAY;
+    process.wakeTime = index == 2 ? 7 : 4;
+    process.explicitlySuspended = index == 0;
+  }
+
+  rebuildNativeSchedulerIndexUnlocked(context);
+  context->schedulerTime = 5;
+  // The query makes the expired, unsuspended process a candidate.
+  EXPECT_EQ(nextScheduledProcessDelayUnlocked(context), 7u);
+  EXPECT_TRUE(context->nativePollCandidates.count(2));
+  // Rebuilding in the same slot must not resurrect the expired deadline.
+  rebuildNativeSchedulerIndexUnlocked(context);
+  EXPECT_EQ(context->scheduledProcessDelayHeap.size(), 1u);
+  EXPECT_EQ(nextScheduledProcessDelayUnlocked(context), 7u);
+  EXPECT_TRUE(context->nativePollCandidates.count(2));
+  context->scheduledProcesses.clear();
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, FutureDelaysLeavePollCandidatesUntilTheirTimeSlot) {
   // IEEE 1800-2023 4.4-4.5: a delayed process becomes runnable only in the
   // time slot of its wake time. The delay calendar admits it there, so no

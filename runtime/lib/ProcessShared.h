@@ -350,6 +350,9 @@ inline uint32_t designTaskOrderingRegion(const ScheduledDesignTask &task,
 }
 void indexScheduledProcessDelayUnlocked(talos_rt_context *context,
                                         const ScheduledProcess &process);
+/// The earliest future delay of an Active-phase process. Delays that have
+/// expired become poll candidates first, which advances
+/// schedulerSelectionGeneration.
 std::optional<uint64_t>
 nextScheduledProcessDelayUnlocked(talos_rt_context *context);
 void rebuildNativeSchedulerIndexUnlocked(talos_rt_context *context);

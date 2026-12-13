@@ -6879,7 +6879,13 @@ extern "C" talos_rt_status talos_rt_v1_process_control(
               found->explicitlySuspended)
             talos_rt_resensitize_process_unlocked(context, *found);
           found->explicitlySuspended = kind == TALOS_RT_PROCESS_CONTROL_SUSPEND;
-          context->nativePollCandidates.insert(nativeToken);
+          if (found->phase == 0 &&
+              found->suspendKind == TALOS_RT_SUSPEND_DELAY &&
+              (found->explicitlySuspended ||
+               found->wakeTime > context->schedulerTime))
+            context->nativePollCandidates.erase(nativeToken);
+          else
+            context->nativePollCandidates.insert(nativeToken);
           // As for a design task (invalidateDesignReadyCohort): readiness
           // changed outside the process's own activation.
           if (++context->schedulerSelectionGeneration == 0)
