@@ -367,6 +367,10 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
                    sourceType.getValue())) {
       right = packed.getRight();
       descending = packed.getLeft() >= packed.getRight();
+    } else if (isa<sim::PackedStructType, sim::PackedUnionType>(
+                   *normalizedSource)) {
+      // A packed record can be selected as a vector with range [N-1:0].
+      right = 0;
     }
     if (!right)
       return false;
