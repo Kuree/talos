@@ -1850,11 +1850,26 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
       return success();
     }
     setCurrent(waitBlock);
-    SmallVector<int32_t> edges(dependencies.size(),
+    // A watch on a dynamic array or class member the statement reads is made
+    // where it reads it, which the wait before the statement does not see.
+    // Make it again at the wait, on the array or object current there (IEEE
+    // 1800-2023 9.4.2.2).
+    SmallVector<Value> waited;
+    waited.reserve(dependencies.size());
+    for (Value dependency : dependencies) {
+      FailureOr<Value> watch = rematerializeManagedWatch(dependency);
+      if (failed(watch))
+        return emitError(location)
+                   << "implicit event dependency cannot be materialized at "
+                      "its wait",
+               failure();
+      waited.push_back(*watch);
+    }
+    SmallVector<int32_t> edges(waited.size(),
                                static_cast<int32_t>(sim::EdgeKind::Change));
-    if (dependencies.size() == 1) {
+    if (waited.size() == 1) {
       auto suspend = sim::SimSuspendChangeOp::create(
-          builder, location, dependencies.front(), ValueRange{},
+          builder, location, waited.front(), ValueRange{},
           schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{},
           continuation);
       ::talos::schedule::set<schedule::metadata::proceduralEventWait>(
@@ -1864,9 +1879,9 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
             suspend, builder.getUnitAttr());
     } else {
       auto suspend = sim::SimSuspendAnyOp::create(
-          builder, location, dependencies.getArrayRef(),
-          builder.getDenseI32ArrayAttr(edges), schedule::ContinuationSiteAttr{},
-          sim::EventRegionAttr{}, continuation);
+          builder, location, waited, builder.getDenseI32ArrayAttr(edges),
+          schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{},
+          continuation);
       ::talos::schedule::set<schedule::metadata::proceduralEventWait>(
           suspend, builder.getUnitAttr());
       if (control == topLevelWildcardControl)
