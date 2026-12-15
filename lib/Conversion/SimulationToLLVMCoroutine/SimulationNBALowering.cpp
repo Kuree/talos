@@ -1005,8 +1005,10 @@ public:
       // context-storage op. A surviving entry argument can be a runtime view;
       // descriptor provenance alone does not prove root-relative offset zero.
       if (auto argument = dyn_cast<BlockArgument>(reference)) {
-        auto owner =
-            dyn_cast<sim::SimFuncOp>(argument.getOwner()->getParentOp());
+        // Converting a block's argument types detaches the old block, so an
+        // argument of it belongs to no function.
+        auto owner = dyn_cast_if_present<sim::SimFuncOp>(
+            argument.getOwner()->getParentOp());
         if (!owner || argument.getOwner() != &owner.getBody().front() ||
             !::talos::schedule::has<::talos::schedule::Field::EvalRawCaptures>(
                 owner) ||
