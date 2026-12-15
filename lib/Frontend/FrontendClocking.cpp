@@ -351,7 +351,9 @@ bool SlangASTImporter::requiresClockingEventMonitor(
     return false;
   bool direct = event->expr.as_if<slang::ast::NamedValueExpression>() ||
                 event->expr.as_if<slang::ast::HierarchicalValueExpression>();
-  return !direct || event->iffCondition;
+  // A named event occurs where it is triggered; the clocking block event it
+  // starts is triggered in the Observed region (IEEE 1800-2023 14.10).
+  return !direct || event->iffCondition || event->expr.type->isEvent();
 }
 
 void SlangASTImporter::addStaticClockingEventDescriptor(
