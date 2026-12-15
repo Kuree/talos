@@ -3830,6 +3830,9 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
     appendObserverArguments(*cyclePrimaryObserver);
     appendObserverArguments(*cycleConditionObserver);
   }
+  // A synchronous drive is no subprocess of the thread that executes it
+  // (IEEE 1800-2023 9.6, 14.16, 24.3): wait fork does not wait for it, and
+  // neither a disable nor the end of its program cancels it.
   SmallVector<NamedAttribute> attributes{
       outlineBuilder.getNamedAttr("code_unit_id",
                                   outlineBuilder.getI64IntegerAttr(codeUnitID)),
@@ -3838,6 +3841,8 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
           "home_region",
           sim::EventRegionAttr::get(context, sim::EventRegion::Reactive)),
       outlineBuilder.getNamedAttr("domain", function.getDomainAttr()),
+      ::talos::schedule::named<::talos::schedule::Field::DetachedControls>(
+          outlineBuilder.getUnitAttr()),
       sim::named<sim::metadata::HierarchicalName>(
           outlineBuilder.getStringAttr(identity))};
   sim::SimFuncOp driver =

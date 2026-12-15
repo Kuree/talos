@@ -15,7 +15,7 @@
 // CHECK-LABEL: simulation.func private @unit_0.$clocking_output.
 // CHECK: %[[TWO:.+]] = arith.constant 2 : i32
 // CHECK: cf.br ^[[WAIT:bb[0-9]+]](%[[TWO]] : i32)
-// CHECK: simulation.suspend.edge posedge %arg2 to ^[[RESUME:bb[0-9]+]]
+// CHECK: simulation.suspend.edge posedge %{{arg[0-9]+}} to ^[[RESUME:bb[0-9]+]]
 // CHECK: ^[[RESUME]](%[[COUNT:.+]]: i32)
 // CHECK: %[[REMAINING:.+]] = arith.subi %[[COUNT]]
 // CHECK: cf.cond_br {{.*}}, ^[[WAIT]](%[[REMAINING]] : i32), ^[[DRIVE:bb[0-9]+]]
@@ -25,7 +25,7 @@
 // The helper's third argument is cb's clock, top.clk (descriptor 0).
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK-SAME: %arg1: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}
-// CHECK: simulation.spawn @unit_0.$clocking_output.{{[0-9]+}}(%arg0, %{{arg[0-9]+}}, %arg1)
+// CHECK: simulation.spawn @unit_0.$clocking_output.{{[0-9]+}}(%arg0, %{{arg[0-9]+}}, %arg1,
 
 module attributes {coverage.language_version = 2023 : i32} {
   talos.sv.symbol.definition @s0.top <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64}> {

@@ -94,7 +94,7 @@ module {
 // STRUCT-DAG: simulation.ref.load
 // STRUCT-DAG: arith.cmpi sgt
 // STRUCT-DAG: cf.cond_br
-// STRUCT-DAG: simulation.spawn @unit_0.$clocking_output.31({{.*}}) : !simulation.context, !simulation.ref<!simulation.logic<1>> -> !simulation.process
+// STRUCT-DAG: simulation.spawn @unit_0.$clocking_output.31({{.*}}) : !simulation.context, !simulation.ref<!simulation.logic<1>>, {{.*}} -> !simulation.process
 // STRUCT-NOT: talos.sv.
 
 // An intra-assignment ## retains its pre-delay RHS and does not add another

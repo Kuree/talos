@@ -20,7 +20,7 @@
 // CHECK: simulation.nba.enqueue %[[KNOWN]] to %arg1 <{clocking_output = {{.*}}}> : (!simulation.logic<2>, !simulation.ref<!simulation.logic<2>>) -> ()
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK: %[[BITS:.*]] = simulation.ref.extract %arg1 from 1 : !simulation.ref<!simulation.packed_struct<{{.*}}>> -> !simulation.ref<!simulation.logic<2>>
-// CHECK: simulation.spawn @unit_0.$clocking_output.17.1(%arg0, %[[BITS]], %arg2)
+// CHECK: simulation.spawn @unit_0.$clocking_output.17.1(%arg0, %[[BITS]], %arg2
 
 module attributes {coverage.language_version = 2023 : i32} {
   talos.sv.symbol.definition @s0.top <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64, original_source_range = !talos.source_range<"jt.sv", 1, 1, "jt.sv", 6, 10, "">, source_end_column = 10 : i64, source_end_line = 6 : i64, source_file = "jt.sv", source_range = !talos.source_range<"jt.sv", 1, 1, "jt.sv", 6, 10, "">}> attributes {simulation.vpi_def_net_type = 1 : i32, simulation.vpi_unconn_drive = 1 : i32} {
