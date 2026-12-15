@@ -1126,6 +1126,10 @@ LogicalResult ConcurrentAssertionLowering::lowerProceduralAttempt() {
   Operation *savedSampledClock = activeSampledClock;
   sampleAssertionValues = true;
   activeSampledClock = clock;
+  // The attempt is a process of its own that runs on the ticks its procedure
+  // reaches, so a sampled value function takes its history from a sampler of
+  // every tick of the clock (16.9.3, 16.14.6).
+  llvm::SaveAndRestore<bool> conditional(conditionalAssertionEvaluation, true);
   llvm::scope_exit restoreSampling([&] {
     sampleAssertionValues = savedSampleAssertionValues;
     activeSampledClock = savedSampledClock;

@@ -1532,6 +1532,17 @@ UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
   };
   auto sampledHistory = [&](Value current, Value gate,
                             uint64_t depth) -> FailureOr<Value> {
+    // The ring holds the samples of this code's own evaluations. Code that
+    // runs only on some ticks of its clock would compare with an older tick
+    // than the most recent prior one (16.9.3).
+    if (conditionalAssertionEvaluation)
+      return emitError(location)
+                 << name
+                 << " in an assertion evaluated only on some clock ticks "
+                    "currently requires a clock on whole signals and an "
+                    "operand of whole packed static variables, constants "
+                    "and automatic variables",
+             failure();
     Value previous = sim::SimSampledHistoryOp::create(
                          builder, location, current.getType(), context, current,
                          gate, builder.getI64IntegerAttr(sampledSiteID()),
