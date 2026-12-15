@@ -605,8 +605,17 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
         return failure();
       Type baseType = base->type;
       unsigned ordinal = ordinalAttr.getValue().getZExtValue();
-      if (isa<sim::PackedUnionType>(baseType) ||
-          (unpackedUnion && unpackedUnion.getIsTagged()) ||
+      // Every member of a packed union holds the union's low bits (IEEE
+      // 1800-2023 7.3.1), so a write to one rewrites those bits of the union.
+      if (isa<sim::PackedUnionType>(baseType)) {
+        if (!sim::getPackedWidth(*destinationType))
+          return failure();
+        captured.kind = CapturedLValue::Kind::PackedValueSlice;
+        captured.lowBit = 0;
+        captured.children.push_back(std::move(*base));
+        return captured;
+      }
+      if ((unpackedUnion && unpackedUnion.getIsTagged()) ||
           sim::getAggregateElementType(baseType, ordinal) != *destinationType)
         return failure();
       captured.kind = CapturedLValue::Kind::AggregateElement;
