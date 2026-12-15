@@ -1418,6 +1418,11 @@ UnitLowering::outlinePostponedDisplay(semantic::SVCallExpressionOp call,
     return failure();
 
   sim::SimFuncOp callback = outlined->first;
+  // A strobed or continuous display is no subprocess of the thread that asks
+  // for it (IEEE 1800-2023 9.6, 21.2.2, 21.2.3, 24.3): wait fork does not wait
+  // for it, and neither a disable nor the end of its program cancels it.
+  ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
+      callback, builder.getUnitAttr());
   if (!persistent)
     return outlined;
   sim::mark<sim::metadata::PersistentMonitor>(callback);
