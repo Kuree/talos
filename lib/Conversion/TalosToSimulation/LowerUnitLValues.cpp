@@ -3550,7 +3550,7 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
   // root initializer and let the outlined helper query its sparse occurrence
   // history before waiting. Through a virtual interface the clock is the
   // clock member of whichever instance the handle selects, so register each.
-  if (!currentOccurrence && !hasIff && !cycleDelay && !distinctEdgeSkew) {
+  if (!currentOccurrence && !hasIff && !distinctEdgeSkew) {
     Type clockElement;
     if (auto reference = dyn_cast<sim::RefType>(clock.getType()))
       clockElement = reference.getElementType();
@@ -3915,13 +3915,17 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
                              cycleZero, ValueRange{});
 
     OpBuilder zeroBuilder = OpBuilder::atBlockEnd(cycleZero);
-    Value occurred =
-        monitoredOccurrence
-            ? sim::SimEventTriggeredOp::create(zeroBuilder, location,
-                                               zeroBuilder.getI1Type(),
-                                               entry.getArgument(2))
-                  .getResult()
-            : Value(entry.getArgument(*synchronizationPredicateIndex));
+    // A ##0 on the right-hand side has no effect (14.11): the drive uses
+    // this time step's clocking event as one without a cycle delay does.
+    Value occurred = entry.getArgument(*synchronizationPredicateIndex);
+    if (trackRuntimeOccurrence)
+      occurred = sim::SimClockingOutputCurrentOp::create(
+          zeroBuilder, location, entry.getArgument(2),
+          static_cast<sim::EdgeKind>(baseSignalEdge), *trackedClockWidth,
+          trackedClockDescriptors);
+    else if (monitoredOccurrence)
+      occurred = sim::SimEventTriggeredOp::create(
+          zeroBuilder, location, zeroBuilder.getI1Type(), entry.getArgument(2));
     cf::CondBranchOp::create(zeroBuilder, location, occurred, afterOccurrence,
                              ValueRange{}, wait, ValueRange{});
 
