@@ -3050,6 +3050,8 @@ LogicalResult UnitLowering::writeLValue(Operation *destination, Value value,
   FailureOr<CapturedLValue> captured = captureLValue(destination, location);
   if (failed(captured))
     return failure();
+  if (captured->kind == CapturedLValue::Kind::Reference)
+    recordWholeContainerWrite(captured->reference, nonblocking);
   return writeCapturedLValue(*captured, value, sourceSigned, nonblocking,
                              location, delay);
 }

@@ -1107,6 +1107,9 @@ private:
   };
   static ReferenceWindow getReferenceWindow(::mlir::Value reference);
   void recordImplicitWrite(::mlir::Value value, bool nonblocking = false);
+  /// Records a variable, or a part of it, that holds a dynamic array and that
+  /// the process replaces whole or changes with a built-in method.
+  void recordWholeContainerWrite(::mlir::Value reference, bool nonblocking);
   /// Record that a called function writes a part of `value` not known here.
   void recordCalleePartWrite(::mlir::Value value, bool nonblocking);
   /// Record a read of what `reference` names, for a subroutine that reads it.
@@ -1376,6 +1379,10 @@ private:
   /// The variables of which a called function writes a part not known here,
   /// and whether it writes them with a nonblocking assignment.
   ::llvm::DenseMap<::mlir::Value, bool> calleePartWrites;
+  /// The windows of each variable whose dynamic arrays the process replaces
+  /// whole or changes with a built-in method. An element store also publishes
+  /// its array whole, so implicit writes do not tell the two apart.
+  ::llvm::DenseMap<::mlir::Value, ReferenceWindows> wholeContainerWrites;
   ::llvm::DenseMap<::mlir::Value, ReferenceWindows> sensitivityReadWindows;
   /// Set while lowering the root of a constant selection, which records its
   /// own read window instead of the whole reference.

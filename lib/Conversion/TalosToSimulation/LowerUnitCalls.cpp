@@ -2997,8 +2997,10 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       bool nonblocking = nonblockingWrittenCaptures.contains(path);
       if (partWrittenCaptures.contains(path))
         recordCalleePartWrite(capture, nonblocking);
-      else if (wholeWrittenCaptures.contains(path))
+      else if (wholeWrittenCaptures.contains(path)) {
         recordImplicitWrite(capture, nonblocking);
+        recordWholeContainerWrite(capture, nonblocking);
+      }
     }
   bool dpiTask = dpi::has<dpi::Task>(op);
   const auto *callable = snapshot.getCallable(callee);

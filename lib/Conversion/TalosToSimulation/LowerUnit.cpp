@@ -1505,6 +1505,18 @@ void UnitLowering::recordImplicitWrite(Value value, bool nonblocking) {
     observedNonblockingWrites.insert(window.root);
 }
 
+void UnitLowering::recordWholeContainerWrite(Value reference,
+                                             bool nonblocking) {
+  if (!observedWrites || !reference ||
+      (nonblocking && !observeNonblockingWrites))
+    return;
+  auto type = dyn_cast<sim::RefType>(reference.getType());
+  ReferenceWindow window = getReferenceWindow(reference);
+  if (type && holdsContainer(type.getElementType()) &&
+      isa<sim::RefType>(window.root.getType()))
+    wholeContainerWrites[window.root].push_back({window.offset, window.width});
+}
+
 void UnitLowering::recordCalleePartWrite(Value value, bool nonblocking) {
   if (!observedWrites || !value)
     return;
@@ -7578,8 +7590,57 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
   // Rebuild every syntactically observed managed path immediately before the
   // implicit wait: this both gives the watch SSA dominance and selects the
   // current object after any whole-value replacement in this activation.
+  //
+  // A dynamic array the block, or a function it calls, replaces whole or
+  // changes with a method is written in the block, and so are its elements:
+  // 9.2.2.2.1(b) leaves them out. A block that stores only some elements
+  // keeps watching the array.
+  auto writtenWhole = [&](sim::SimManagedWatchOp watch) {
+    if (watch.getKind() != sim::ManagedWatchKind::ContainerSize)
+      return false;
+    // The window of the variable the array is loaded from, through constant
+    // extracts of the loaded aggregate.
+    Value value = watch.getInput();
+    SmallVector<int64_t> indices;
+    while (auto extract = value.getDefiningOp<sim::SimAggregateExtractOp>()) {
+      indices.push_back(extract.getIndex());
+      value = extract.getInput();
+    }
+    auto load = value.getDefiningOp<sim::SimRefLoadOp>();
+    if (!load)
+      return false;
+    ReferenceWindow read = getReferenceWindow(load.getReference());
+    Type type = load.getType();
+    for (int64_t index : llvm::reverse(indices)) {
+      auto child = sim::getAggregateProvenanceSubelement(type, index);
+      if (read.width == UINT64_MAX || index < 0 || !child) {
+        read = {read.root, 0, UINT64_MAX};
+        break;
+      }
+      read.offset += child->first;
+      type = sim::getAggregateElementType(type, index);
+    }
+    if (!indices.empty() && read.width != UINT64_MAX) {
+      std::optional<uint64_t> width = sim::getElementStorageSpan(type);
+      read.width = width ? *width : UINT64_MAX;
+      if (!width)
+        read.offset = 0;
+    }
+    auto writes = wholeContainerWrites.find(read.root);
+    if (writes == wholeContainerWrites.end())
+      return false;
+    return llvm::any_of(writes->second, [&](auto window) {
+      auto [offset, width] = window;
+      if (width == UINT64_MAX)
+        return true;
+      return read.width != UINT64_MAX && read.offset >= offset &&
+             read.offset - offset <= width &&
+             read.width <= width - (read.offset - offset);
+    });
+  };
   for (Value dependency : implicitProcessDependencies) {
-    if (!dependency.getDefiningOp<sim::SimManagedWatchOp>())
+    auto managed = dependency.getDefiningOp<sim::SimManagedWatchOp>();
+    if (!managed || writtenWhole(managed))
       continue;
     FailureOr<Value> watch = rematerializeManagedWatch(dependency);
     if (failed(watch)) {

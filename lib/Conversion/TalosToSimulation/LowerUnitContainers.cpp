@@ -599,6 +599,8 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
     FailureOr<Value> allocated = ensureSequentialContainer(updated, location);
     if (failed(allocated))
       return failure();
+    if (captured->kind == CapturedLValue::Kind::Reference)
+      recordWholeContainerWrite(captured->reference, false);
     capturedReceiver.emplace(std::move(*captured));
     receiver = *allocated;
   } else {
