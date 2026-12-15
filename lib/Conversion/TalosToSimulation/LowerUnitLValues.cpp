@@ -1365,8 +1365,9 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                                                 bool nonblocking,
                                                 Location location, Value delay,
                                                 StoredValue stored) {
-  if (!nonblocking || observeNonblockingWrites)
+  if ((!nonblocking || observeNonblockingWrites) && !memberWriteRecorded)
     recordImplicitWrite(destination.reference, nonblocking);
+  llvm::SaveAndRestore<bool> memberRecorded(memberWriteRecorded, false);
   switch (destination.kind) {
   case CapturedLValue::Kind::CovergroupOption:
     if (nonblocking) {
@@ -2754,6 +2755,13 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     Value updated = sim::SimAggregateInsertOp::create(
         builder, location, (*aggregate).getType(), *aggregate, *replacement,
         destination.ordinal);
+    // Storing the aggregate back writes only this member of the variable
+    // (IEEE 1800-2023 11.5.3): a block that reads its other members still
+    // watches them.
+    if (base.kind == CapturedLValue::Kind::Reference &&
+        (!nonblocking || observeNonblockingWrites))
+      memberWriteRecorded = recordImplicitMemberWrite(
+          base.reference, destination.ordinal, nonblocking);
     return writeCapturedLValue(base, updated, false, nonblocking, location,
                                delay, StoredValue::Owned);
   }

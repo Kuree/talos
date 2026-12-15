@@ -1505,6 +1505,33 @@ void UnitLowering::recordImplicitWrite(Value value, bool nonblocking) {
     observedNonblockingWrites.insert(window.root);
 }
 
+bool UnitLowering::recordImplicitMemberWrite(Value reference,
+                                             unsigned ordinal,
+                                             bool nonblocking) {
+  if (!observedWrites || !reference)
+    return false;
+  // A union is one piece of storage that each member names (IEEE 1800-2023
+  // 7.3): writing one member writes all of it. A window widened past a
+  // dynamic index names some element, not this one.
+  auto type = dyn_cast<sim::RefType>(reference.getType());
+  ReferenceWindow window = getReferenceWindow(reference);
+  if (!type || isa<sim::UnpackedUnionType>(type.getElementType()) ||
+      !isa<sim::RefType>(window.root.getType()) ||
+      window.width != sim::getElementStorageSpan(reference.getType()))
+    return false;
+  auto member =
+      sim::getAggregateProvenanceSubelement(type.getElementType(), ordinal);
+  std::optional<uint64_t> width = sim::getElementStorageSpan(
+      sim::getAggregateElementType(type.getElementType(), ordinal));
+  if (!member || !width)
+    return false;
+  (*observedWrites)[window.root].push_back(
+      {window.offset + member->first, *width});
+  if (nonblocking)
+    observedNonblockingWrites.insert(window.root);
+  return true;
+}
+
 void UnitLowering::recordWholeContainerWrite(Value reference,
                                              bool nonblocking) {
   if (!observedWrites || !reference ||
