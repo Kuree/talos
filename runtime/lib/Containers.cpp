@@ -9801,6 +9801,28 @@ static bool aggregateReferenceOffset(const ReferencePathHeader &path,
          width <= path.aggregate.ownerBitWidth - offset;
 }
 
+// Whether each fixed-array element that holds the path's element is at a
+// valid index: an element of an element at an invalid index is at an invalid
+// index too, and reads the default value and ignores writes (IEEE 1800-2023
+// 7.4.6).
+static bool aggregateAncestorsPresent(const ReferencePathHeader &path) {
+  talos_rt_object_v1 *owner = path.watchOwner;
+  uint32_t managed = path.ownerManaged;
+  while (managed == 2 && owner) {
+    ReferencePathHeader parent;
+    if (snapshotReferencePath(owner, parent) != TALOS_RT_OK ||
+        parent.selector != ReferenceSelector::AggregateElement ||
+        parent.detached)
+      return true;
+    uint64_t offset = 0;
+    if (!aggregateReferenceOffset(parent, offset))
+      return false;
+    owner = parent.watchOwner;
+    managed = parent.ownerManaged;
+  }
+  return true;
+}
+
 static void copyBitRange(uint8_t *destination, uint64_t destinationOffset,
                          const uint8_t *source, uint64_t sourceOffset,
                          uint64_t width) {
@@ -10385,7 +10407,10 @@ talos_rt_v1_reference_path_load(talos_rt_object_v1 *path, void *outValue,
   }
   if (snapshot.selector == ReferenceSelector::AggregateElement) {
     uint64_t offset = 0;
-    *outPresent = aggregateReferenceOffset(snapshot, offset) ? 1 : 0;
+    *outPresent = aggregateReferenceOffset(snapshot, offset) &&
+                          aggregateAncestorsPresent(snapshot)
+                      ? 1
+                      : 0;
     if (!*outPresent) {
       initializeElementDefault(snapshot.element, outValue, outUnknown);
       return TALOS_RT_OK;
@@ -10520,7 +10545,8 @@ talos_rt_v1_reference_path_store(talos_rt_gc_lane_v1 *lane,
   }
   if (snapshot.selector == ReferenceSelector::AggregateElement) {
     uint64_t offset = 0;
-    if (!aggregateReferenceOffset(snapshot, offset))
+    if (!aggregateReferenceOffset(snapshot, offset) ||
+        !aggregateAncestorsPresent(snapshot))
       return TALOS_RT_OK;
     std::vector<uint8_t> prepared;
     status = prepareElementValue(lane, talos_rt_managed_lane_context(lane),
