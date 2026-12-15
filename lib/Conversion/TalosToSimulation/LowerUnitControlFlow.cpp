@@ -1341,7 +1341,26 @@ UnitLowering::outlineForkBranch(
     }
     nested.globalFutureCurrentCaptures[cloned] = outlined.getArgument(argument);
   }
+  // IEEE 1800-2023 9.4.2.2: an implicit event list adds the variables the
+  // statement it controls reads, and a fork branch in it is part of that
+  // statement. Collect what the branch reads, then name it in this process.
+  llvm::SetVector<Value> branchDependencies;
+  llvm::DenseSet<Value> branchLocals;
+  bool collectsImplicitEvent =
+      implicitEventDependencies &&
+      observedDependencies == implicitEventDependencies;
+  if (collectsImplicitEvent) {
+    nested.observedDependencies = &branchDependencies;
+    nested.implicitEventDependencies = &branchDependencies;
+    nested.implicitEventActivationLocals = &branchLocals;
+  }
   if (failed(nested.lower({root}))) {
+    outlined.erase();
+    return failure();
+  }
+  if (collectsImplicitEvent &&
+      failed(addBranchDependencies(outlined, captures, branchDependencies,
+                                   branchLocals, location))) {
     outlined.erase();
     return failure();
   }
@@ -1604,6 +1623,72 @@ UnitLowering::outlineAsyncPla(semantic::SVCallExpressionOp call,
     returnOp.erase();
   }
   return outlined;
+}
+
+LogicalResult UnitLowering::addBranchDependencies(
+    sim::SimFuncOp branch, ArrayRef<Value> captures,
+    const llvm::SetVector<Value> &dependencies,
+    const llvm::DenseSet<Value> &branchLocals, Location location) {
+  Block &entry = branch.getBody().front();
+  // The variable a view selects from: @* waits on the variables a statement
+  // reads, not on the parts it selects (9.4.2.2).
+  auto variable = [](Value value) {
+    while (Operation *definition = value.getDefiningOp()) {
+      if (!isa<sim::SimRefExtractOp, sim::SimRefDynExtractOp,
+               sim::SimRefSubelementOp, sim::SimRefArrayElementOp>(definition))
+        break;
+      value = definition->getOperand(0);
+    }
+    return value;
+  };
+  // A value of the branch, made again in this process from what it passes
+  // the branch. Only the loads and selects a watch is made from are made.
+  std::function<FailureOr<Value>(Value)> inParent =
+      [&](Value value) -> FailureOr<Value> {
+    if (auto argument = dyn_cast<BlockArgument>(value)) {
+      if (argument.getOwner() != &entry ||
+          argument.getArgNumber() >= captures.size())
+        return failure();
+      return captures[argument.getArgNumber()];
+    }
+    Operation *definition = value.getDefiningOp();
+    if (!isa<arith::ConstantOp, sim::SimRefLoadOp, sim::SimRefSubelementOp,
+             sim::SimRefArrayElementOp, sim::SimRefExtractOp,
+             sim::SimAggregateExtractOp, sim::SimUnionExtractOp,
+             sim::SimClassFieldRefOp, sim::SimClassBuiltinUpcastOp,
+             sim::SimClassCastOp, sim::SimManagedWatchOp>(definition) ||
+        definition->getNumResults() != 1)
+      return failure();
+    IRMapping mapping;
+    for (Value operand : definition->getOperands()) {
+      FailureOr<Value> mapped = inParent(operand);
+      if (failed(mapped))
+        return failure();
+      mapping.map(operand, *mapped);
+    }
+    return builder.clone(*definition, mapping)->getResult(0);
+  };
+  for (Value dependency : dependencies) {
+    Value read = dependency;
+    if (isa<sim::RefType, sim::NetType>(read.getType()))
+      read = variable(read);
+    // A variable declared in the branch does not exist at the wait, and one
+    // declared in the statement is not on its list.
+    if (branchLocals.contains(read) ||
+        read.getDefiningOp<sim::SimRefAllocOp>())
+      continue;
+    FailureOr<Value> named = inParent(read);
+    if (failed(named))
+      return emitError(location)
+                 << "implicit event dependency of a fork branch cannot be "
+                    "materialized at its wait",
+             failure();
+    if (implicitEventActivationLocals &&
+        implicitEventActivationLocals->contains(variable(*named)))
+      continue;
+    observedDependencies->insert(*named);
+  }
+  return success();
 }
 
 void UnitLowering::inheritProceduralRegion(sim::SimFuncOp child) {

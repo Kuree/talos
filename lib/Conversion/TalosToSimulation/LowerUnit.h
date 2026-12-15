@@ -789,6 +789,14 @@ private:
   ::mlir::LogicalResult lowerFork(semantic::SVBlockStatementOp op);
   ::mlir::LogicalResult lowerBlock(semantic::SVBlockStatementOp op);
   ::mlir::LogicalResult lowerDisable(semantic::SVDisableStatementOp op);
+  /// Adds what an outlined fork branch reads to the implicit event list being
+  /// collected, named in this process (IEEE 1800-2023 9.4.2.2).
+  ::mlir::LogicalResult
+  addBranchDependencies(sim::SimFuncOp branch,
+                        ::mlir::ArrayRef<::mlir::Value> captures,
+                        const ::llvm::SetVector<::mlir::Value> &dependencies,
+                        const ::llvm::DenseSet<::mlir::Value> &branchLocals,
+                        ::mlir::Location location);
   ::mlir::FailureOr<
       std::pair<sim::SimFuncOp, ::mlir::SmallVector<::mlir::Value>>>
   outlineForkBranch(
