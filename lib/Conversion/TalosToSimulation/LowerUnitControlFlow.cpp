@@ -1845,9 +1845,14 @@ LogicalResult UnitLowering::lowerBlock(semantic::SVBlockStatementOp op) {
   // statement block. The label names the assertion instance for assertion
   // control; it is not a procedural `begin : name` activation and must not
   // remain entered while the assertion monitor waits forever on its clock.
-  if (op.getBlockKind() == semantic::SVStatementBlockKind::Sequential &&
-      contents.size() == 1 &&
-      isa<semantic::SVConcurrentAssertionStatementOp>(contents.front()))
+  // An expect statement is no concurrent assertion: the thread that executes
+  // it waits in the block, which a disable ends (IEEE 1800-2023 9.3.5, 16.17).
+  if (auto assertion =
+          dyn_cast_if_present<semantic::SVConcurrentAssertionStatementOp>(
+              contents.size() == 1 ? contents.front() : nullptr);
+      assertion &&
+      op.getBlockKind() == semantic::SVStatementBlockKind::Sequential &&
+      assertion.getAssertionKind() != semantic::SVAssertionKind::Expect)
     return lowerContents();
 
   // A label on an immediate assertion names that assertion, not an enclosing
