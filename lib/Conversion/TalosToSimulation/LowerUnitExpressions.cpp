@@ -5810,25 +5810,48 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
           toArrayIndex(*index, isSignedNode(children[1]), location);
       if (failed(normalized))
         return failure();
+      // An index with an X or Z bit selects no element (IEEE 1800-2023
+      // 7.4.6): compare its known bits, and only when it has no other.
+      Value position = *normalized;
+      Value known;
+      if (auto logic = dyn_cast<sim::LogicType>(position.getType())) {
+        auto bitsType = builder.getIntegerType(logic.getWidth());
+        Value bits =
+            sim::SimLogicToBitsOp::create(builder, location, bitsType, position);
+        Value exact =
+            sim::SimLogicFromBitsOp::create(builder, location, logic, bits);
+        Value unknown = sim::SimLogicCaseDifferenceMaskOp::create(
+            builder, location, bitsType, position, exact);
+        known = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::eq, unknown,
+            arith::ConstantOp::create(builder, location, bitsType,
+                                      builder.getIntegerAttr(bitsType, 0)));
+        position = bits;
+      }
       // Array-index normalization keeps an extra bit for unsigned indices.
       // Check the declared bounds before narrowing, so overflow cannot turn an
-      // invalid index into a valid element of the borrowed array.
+      // invalid index into a valid element of the borrowed array. The index
+      // is wider than 64 bits: sign-extend the bounds, as a negative bound is
+      // no index above 2^63.
       int64_t low = std::min(array.getLeft(), array.getRight());
       int64_t high = std::max(array.getLeft(), array.getRight());
-      unsigned indexWidth =
-          cast<IntegerType>((*normalized).getType()).getWidth();
-      Value lowValue =
-          arith::ConstantIntOp::create(builder, location, low, indexWidth);
-      Value highValue =
-          arith::ConstantIntOp::create(builder, location, high, indexWidth);
+      auto indexType = cast<IntegerType>(position.getType());
+      auto bound = [&](int64_t value) -> Value {
+        return arith::ConstantOp::create(
+            builder, location, indexType,
+            builder.getIntegerAttr(
+                indexType, APInt(indexType.getWidth(),
+                                 static_cast<uint64_t>(value), true)));
+      };
       Value valid = arith::AndIOp::create(
           builder, location,
           arith::CmpIOp::create(builder, location, arith::CmpIPredicate::sge,
-                                *normalized, lowValue),
+                                position, bound(low)),
           arith::CmpIOp::create(builder, location, arith::CmpIPredicate::sle,
-                                *normalized, highValue));
-      auto narrowed =
-          convert(*normalized, builder.getI64Type(), true, location);
+                                position, bound(high)));
+      if (known)
+        valid = arith::AndIOp::create(builder, location, valid, known);
+      auto narrowed = convert(position, builder.getI64Type(), true, location);
       if (failed(narrowed))
         return failure();
       Value invalid = arith::ConstantIntOp::create(
