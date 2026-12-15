@@ -4161,14 +4161,11 @@ void enumerateAssocCloneRoots(void *opaque, ManagedRootVisit visit,
   }
 }
 
-talos_rt_status cloneAssocContainer(talos_rt_gc_lane_v1 *lane,
-                                    talos_rt_object_v1 *container,
-                                    const ContainerHeader &initial,
-                                    talos_rt_object_v1 **outContainer) {
-  uint64_t stride = assocSlotStride(initial.element);
-  uint64_t valueOffset = assocValueOffset(initial.element);
-  std::vector<uint8_t> entries;
-  ContainerHeader snapshot;
+// The occupied slots of an associative array, `stride` bytes each, in
+// storage order.
+talos_rt_status snapshotAssocEntries(talos_rt_object_v1 *container,
+                                     uint64_t stride, ContainerHeader &snapshot,
+                                     std::vector<uint8_t> &entries) {
   while (true) {
     talos_rt_status status = snapshotHeader(container, snapshot);
     if (status != TALOS_RT_OK)
@@ -4224,6 +4221,203 @@ talos_rt_status cloneAssocContainer(talos_rt_gc_lane_v1 *lane,
     if (!copy.retry)
       break;
   }
+  return TALOS_RT_OK;
+}
+
+// How deep storedValuesEqual follows containers held in containers.
+constexpr unsigned maxStoredValueDepth = 64;
+
+bool storedValuesEqual(const talos_rt_element_type_v1 *element,
+                       const uint8_t *left, const uint8_t *right,
+                       unsigned depth);
+
+// Whether two container words hold equal values: the same elements in the
+// same order, or for an associative array the same entries and default. An
+// unallocated array equals an empty one. A mailbox is an identity.
+bool storedContainersEqual(talos_rt_managed_word_v1 leftWord,
+                           talos_rt_managed_word_v1 rightWord, unsigned depth) {
+  if (leftWord == rightWord)
+    return true;
+  struct Side {
+    talos_rt_object_v1 *object = nullptr;
+    ContainerHeader header{};
+  } left, right;
+  auto open = [](talos_rt_managed_word_v1 word, Side &side) {
+    if (word == 0)
+      return true;
+    side.object = talos_rt_object_from_managed_word(word);
+    return side.object && (word & stringTagMask) == 0 &&
+           talos_rt_managed_object_kind(side.object) ==
+               TALOS_RT_MANAGED_CONTAINER &&
+           snapshotHeader(side.object, side.header) == TALOS_RT_OK &&
+           !side.header.isMailbox;
+  };
+  if (depth > maxStoredValueDepth || !open(leftWord, left) ||
+      !open(rightWord, right))
+    return false;
+  if (!left.object || !right.object) {
+    const Side &present = left.object ? left : right;
+    return present.header.size == 0 && !present.header.hasDefault;
+  }
+  const ContainerHeader &header = left.header;
+  if (header.kind != right.header.kind ||
+      header.element != right.header.element ||
+      header.bound != right.header.bound ||
+      header.keyKind != right.header.keyKind ||
+      header.size != right.header.size ||
+      header.hasDefault != right.header.hasDefault)
+    return false;
+  const talos_rt_element_type_v1 *element = header.element;
+  uint64_t stride = elementStride(element);
+  if (header.kind != TALOS_RT_CONTAINER_ASSOCIATIVE_ARRAY) {
+    std::vector<uint8_t> leftValues, rightValues;
+    if (snapshotValues(left.object, left.header, leftValues) != TALOS_RT_OK ||
+        snapshotValues(right.object, right.header, rightValues) !=
+            TALOS_RT_OK ||
+        leftValues.size() != rightValues.size())
+      return false;
+    for (uint64_t index = 0; index * stride != leftValues.size(); ++index)
+      if (!storedValuesEqual(element, leftValues.data() + index * stride,
+                             rightValues.data() + index * stride, depth + 1))
+        return false;
+    return true;
+  }
+  if (header.hasDefault) {
+    std::vector<uint8_t> defaults[2];
+    const Side *sides[2] = {&left, &right};
+    for (unsigned side = 0; side != 2; ++side) {
+      TALOS_RT_TRY { defaults[side].resize(static_cast<size_t>(stride)); }
+      TALOS_RT_CATCH(const std::bad_alloc &) { return false; }
+      if (accessBuffer(sides[side]->header.defaultValue,
+                       [&](uint8_t *data, uint64_t size) {
+                         if (size < stride)
+                           return TALOS_RT_INVALID_HANDLE;
+                         std::memcpy(defaults[side].data(), data,
+                                     static_cast<size_t>(stride));
+                         return TALOS_RT_OK;
+                       }) != TALOS_RT_OK)
+        return false;
+    }
+    if (!storedValuesEqual(element, defaults[0].data(), defaults[1].data(),
+                           depth + 1))
+      return false;
+  }
+  // Entries compare by index, whatever order they were stored in.
+  uint64_t slotStride = assocSlotStride(element);
+  uint64_t valueOffset = assocValueOffset(element);
+  struct Entry {
+    std::vector<uint8_t> key;
+    const uint8_t *value;
+  };
+  std::vector<uint8_t> slots[2];
+  std::vector<Entry> entries[2];
+  Side *sides[2] = {&left, &right};
+  TALOS_RT_TRY {
+    for (unsigned side = 0; side != 2; ++side) {
+      if (snapshotAssocEntries(sides[side]->object, slotStride,
+                               sides[side]->header,
+                               slots[side]) != TALOS_RT_OK ||
+          sides[side]->header.size != header.size)
+        return false;
+      for (uint64_t index = 0; index != header.size; ++index) {
+        const uint8_t *slot = slots[side].data() + index * slotStride;
+        Entry entry{{}, slot + valueOffset};
+        if (serializeStoredAssocKey(sides[side]->header,
+                                    *reinterpret_cast<const AssocSlot *>(slot),
+                                    entry.key, depth + 1) != TALOS_RT_OK)
+          return false;
+        entries[side].push_back(std::move(entry));
+      }
+      std::sort(entries[side].begin(), entries[side].end(),
+                [](const Entry &a, const Entry &b) { return a.key < b.key; });
+    }
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return false; }
+  for (uint64_t index = 0; index != header.size; ++index)
+    if (entries[0][index].key != entries[1][index].key ||
+        !storedValuesEqual(element, entries[0][index].value,
+                           entries[1][index].value, depth + 1))
+      return false;
+  return true;
+}
+
+// Whether the managed words two images of one layout hold are equal values.
+// Clears each equal pair, so that the rest of the images compare bytewise.
+bool tracedSlotsEqual(const talos_rt_trace_layout_v1 *layout, uint8_t *left,
+                      uint8_t *right, unsigned depth) {
+  for (uint64_t index = 0; index != layout->entry_count; ++index) {
+    const talos_rt_trace_entry_v1 &entry = layout->entries[index];
+    for (uint64_t item = 0; item != entry.count; ++item) {
+      uint64_t offset = entry.offset + item * entry.stride;
+      if (entry.kind == TALOS_RT_TRACE_EMBEDDED) {
+        if (entry.child_layout &&
+            !tracedSlotsEqual(entry.child_layout, left + offset,
+                              right + offset, depth))
+          return false;
+        continue;
+      }
+      talos_rt_managed_word_v1 leftWord, rightWord;
+      std::memcpy(&leftWord, left + offset, sizeof(leftWord));
+      std::memcpy(&rightWord, right + offset, sizeof(rightWord));
+      if (leftWord == rightWord)
+        continue;
+      // Strings and containers are values; any other handle is an identity.
+      if (entry.kind != TALOS_RT_TRACE_STRONG)
+        return false;
+      if (entry.slot_kind == TALOS_RT_MANAGED_SLOT_STRING) {
+        StringView leftView, rightView;
+        if (readString(leftWord, leftView) != TALOS_RT_OK ||
+            readString(rightWord, rightView) != TALOS_RT_OK ||
+            leftView.size != rightView.size ||
+            (leftView.size &&
+             std::memcmp(leftView.bytes, rightView.bytes,
+                         static_cast<size_t>(leftView.size)) != 0))
+          return false;
+      } else if (entry.slot_kind != TALOS_RT_MANAGED_SLOT_CONTAINER ||
+                 !storedContainersEqual(leftWord, rightWord, depth)) {
+        return false;
+      }
+      std::memset(left + offset, 0, sizeof(leftWord));
+      std::memset(right + offset, 0, sizeof(rightWord));
+    }
+  }
+  return true;
+}
+
+// Whether two stored values of `element` are equal. A container or string
+// the value holds is compared by what it holds, not by handle: storing a copy
+// of the value already there changes nothing (IEEE 1800-2023 9.4.2).
+bool storedValuesEqual(const talos_rt_element_type_v1 *element,
+                       const uint8_t *left, const uint8_t *right,
+                       unsigned depth) {
+  size_t stride = static_cast<size_t>(elementStride(element));
+  if (std::memcmp(left, right, stride) == 0)
+    return true;
+  if (!element->trace)
+    return false;
+  std::vector<uint8_t> leftCopy, rightCopy;
+  TALOS_RT_TRY {
+    leftCopy.assign(left, left + stride);
+    rightCopy.assign(right, right + stride);
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return false; }
+  return tracedSlotsEqual(element->trace, leftCopy.data(), rightCopy.data(),
+                          depth) &&
+         std::memcmp(leftCopy.data(), rightCopy.data(), stride) == 0;
+}
+
+talos_rt_status cloneAssocContainer(talos_rt_gc_lane_v1 *lane,
+                                    talos_rt_object_v1 *container,
+                                    const ContainerHeader &initial,
+                                    talos_rt_object_v1 **outContainer) {
+  uint64_t stride = assocSlotStride(initial.element);
+  uint64_t valueOffset = assocValueOffset(initial.element);
+  std::vector<uint8_t> entries;
+  ContainerHeader snapshot;
+  if (talos_rt_status status =
+          snapshotAssocEntries(container, stride, snapshot, entries);
+      status != TALOS_RT_OK)
+    return status;
 
   AssocCloneRoots roots{talos_rt_managed_lane_context(lane),
                         entries.data(),
@@ -6059,11 +6253,13 @@ talos_rt_v1_dynamic_array_resize(talos_rt_gc_lane_v1 *lane,
 // Call with the container locked and a complete, independently captured
 // element. Commit the length only after writing its slot (1800-2023 7.10).
 // `changed` tells whether the store changed the container: an append always
-// does, a store of the value already in the slot does not.
+// does, a store of the value already in the slot does not. `equal`, when
+// given, is a value equal to `element`: a slot still holding it keeps it.
 static talos_rt_status writeSequentialSlot(ContainerHeader &header,
                                            uint64_t index, bool append,
                                            const uint8_t *element,
-                                           bool &changed) {
+                                           bool &changed,
+                                           const uint8_t *equal = nullptr) {
   changed = false;
   if (append) {
     if (index != header.size || index >= header.capacity || queueIsFull(header))
@@ -6077,6 +6273,10 @@ static talos_rt_status writeSequentialSlot(ContainerHeader &header,
         uint64_t offset = physicalIndex(header, index) * stride;
         if (offset > size || stride > size - offset)
           return TALOS_RT_INVALID_HANDLE;
+        if (!append && equal &&
+            std::memcmp(data + offset, equal, static_cast<size_t>(stride)) ==
+                0)
+          return TALOS_RT_OK;
         changed = append || std::memcmp(data + offset, element,
                                         static_cast<size_t>(stride)) != 0;
         std::memcpy(data + offset, element, static_cast<size_t>(stride));
@@ -6087,6 +6287,24 @@ static talos_rt_status writeSequentialSlot(ContainerHeader &header,
     ++header.epoch;
   }
   return status;
+}
+
+// Copy the element at `index` under the container lock; none past the end.
+static talos_rt_status readSequentialSlot(ContainerHeader &header,
+                                          uint64_t index,
+                                          std::vector<uint8_t> &element) {
+  element.clear();
+  if (index >= header.size)
+    return TALOS_RT_OK;
+  uint64_t stride = elementStride(header.element);
+  return accessSequentialStorage(header, [&](uint8_t *data, uint64_t size) {
+    uint64_t offset = physicalIndex(header, index) * stride;
+    if (offset > size || stride > size - offset)
+      return TALOS_RT_INVALID_HANDLE;
+    TALOS_RT_TRY { element.assign(data + offset, data + offset + stride); }
+    TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+    return TALOS_RT_OK;
+  });
 }
 
 // Consume an ordinary value under the container lock. A backing allocation
@@ -6179,10 +6397,25 @@ talos_rt_v1_container_write(talos_rt_gc_lane_v1 *lane,
                                prepared);
   if (status != TALOS_RT_OK)
     return status;
+  // The element was copied with new containers and strings: compare it with
+  // the one stored by value.
+  std::vector<uint8_t> previous;
+  if (!append) {
+    status = withContainerHeader(container, [&](ContainerHeader &header) {
+      return readSequentialSlot(header, uint64_t(index), previous);
+    });
+    if (status != TALOS_RT_OK)
+      return status;
+    if (!previous.empty() && !storedValuesEqual(needsPreparation,
+                                                previous.data(),
+                                                prepared.data(), 0))
+      previous.clear();
+  }
   bool changed = false;
   status = withContainerHeader(container, [&](ContainerHeader &header) {
     return writeSequentialSlot(header, uint64_t(index), append,
-                               prepared.data(), changed);
+                               prepared.data(), changed,
+                               previous.empty() ? nullptr : previous.data());
   });
   return changed ? finishQueueMutation(container, mailbox, status) : status;
 }
@@ -7278,12 +7511,59 @@ talos_rt_v1_assoc_write(talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *array,
     candidateSlot->string = storedKey;
   std::memcpy(candidate.data() + assocValueOffset(snapshot.element),
               prepared.data(), prepared.size());
+  // The value was copied with new containers and strings: compare it with
+  // the one stored at this index by value.
+  std::vector<uint8_t> previous;
+  if (snapshot.element->trace) {
+    struct Read {
+      const NormalizedAssocKey *key;
+      std::vector<uint8_t> *value;
+    } read{&normalized, &previous};
+    status = talos_rt_managed_object_access(
+        array, TALOS_RT_MANAGED_CONTAINER,
+        [](void *opaque, uint8_t *object, uint64_t extent) -> talos_rt_status {
+          auto *read = static_cast<Read *>(opaque);
+          if (extent != sizeof(ContainerHeader))
+            return TALOS_RT_INVALID_HANDLE;
+          auto *header = reinterpret_cast<ContainerHeader *>(object);
+          if (!header->buffer)
+            return TALOS_RT_OK;
+          return accessBuffer(header->buffer, [&](uint8_t *data,
+                                                  uint64_t size) {
+            std::optional<uint64_t> found =
+                findAssocSlot(*header, data, size, *read->key);
+            if (!found)
+              return TALOS_RT_OK;
+            uint64_t offset = *found * assocSlotStride(header->element) +
+                              assocValueOffset(header->element);
+            uint64_t valueSize = elementStride(header->element);
+            if (offset > size || valueSize > size - offset)
+              return TALOS_RT_INVALID_HANDLE;
+            TALOS_RT_TRY {
+              read->value->assign(data + offset, data + offset + valueSize);
+            }
+            TALOS_RT_CATCH(const std::bad_alloc &) {
+              return TALOS_RT_OUT_OF_MEMORY;
+            }
+            return TALOS_RT_OK;
+          });
+        },
+        &read);
+    if (status != TALOS_RT_OK)
+      return status;
+    if (!previous.empty() && !storedValuesEqual(snapshot.element,
+                                                previous.data(),
+                                                prepared.data(), 0))
+      previous.clear();
+  }
   struct Write {
     NormalizedAssocKey key;
     std::vector<uint8_t> *candidate;
+    // A value equal to the candidate's: a slot still holding it keeps it.
+    const std::vector<uint8_t> *equal;
     bool inserted = false;
     bool changed = false;
-  } write{normalized, &candidate};
+  } write{normalized, &candidate, &previous};
   status = talos_rt_managed_object_access(
       array, TALOS_RT_MANAGED_CONTAINER,
       [](void *opaque, uint8_t *object, uint64_t extent) -> talos_rt_status {
@@ -7305,6 +7585,10 @@ talos_rt_v1_assoc_write(talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *array,
                 uint64_t valueSize = elementStride(header->element);
                 if (valueOffset > size || valueSize > size - valueOffset)
                   return TALOS_RT_INVALID_HANDLE;
+                if (!write->equal->empty() &&
+                    std::memcmp(data + valueOffset, write->equal->data(),
+                                static_cast<size_t>(valueSize)) == 0)
+                  return TALOS_RT_OK;
                 const uint8_t *value = write->candidate->data() +
                                        assocValueOffset(header->element);
                 write->changed = std::memcmp(data + valueOffset, value,
