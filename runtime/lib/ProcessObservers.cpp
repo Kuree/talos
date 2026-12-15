@@ -428,8 +428,15 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
     // A waiter evaluating one of its clauses is not waiting (ComputedWaits.h).
     const bool evaluating = !context->evaluatingComputedWaits.empty() &&
                             isEvaluatingComputedWait(context, logical);
-    if (!process || (!evaluating && process->signalTriggered &&
-                     !owesComputedEvaluation(context, *process)))
+    // Nor is a process running its body, also while another process's
+    // observer runs within it: it left the event control it resumed from
+    // (IEEE 1800-2023 9.4.2, 9.4.3), whose record its frame may no longer
+    // hold, until it suspends again.
+    if (!process ||
+        (process->instance &&
+         process->instance->lifecycle == TALOS_RT_PROCESS_EXECUTING) ||
+        (!evaluating && process->signalTriggered &&
+         !owesComputedEvaluation(context, *process)))
       continue;
     // The monitor reports at most once per time step (21.2.3): after it ran
     // in this slot's Postponed region, the slot is done for it.
