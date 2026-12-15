@@ -68,6 +68,44 @@ func.func @storage_member(%s: !simulation.ref<!struct>, %b: !simulation.ref<!bit
   return %v : i8
 }
 
+// A nonblocking update of such a member also writes known bits, into the
+// four-state bits, when it matures.
+// CHECK-LABEL: func.func @nonblocking_member(
+// CHECK: %[[ONE:.*]] = simulation.logic.constant true, false : !simulation.logic<1>
+// CHECK: %[[LOW:.*]] = simulation.ref.extract %arg0 from 0 : !simulation.ref<!simulation.packed_struct<{{.*}}>> -> !simulation.ref<!simulation.logic<8>>
+// CHECK: %[[KNOWN:.*]] = simulation.logic.from_bits %arg2 : i8 -> !simulation.logic<8>
+// CHECK: simulation.nba.enqueue %[[KNOWN]] to %[[LOW]] after %arg4 : (!simulation.logic<8>, !simulation.ref<!simulation.logic<8>>, !simulation.time) -> ()
+// CHECK: %[[H:.*]] = simulation.ref.extract %arg1 from 1 : {{.*}} -> !simulation.ref<!simulation.packed_array<3 : 0 x !simulation.logic<1>>>
+// CHECK: %[[BIT:.*]] = simulation.ref.array_element %[[H]][%arg3] : (!simulation.ref<!simulation.packed_array<3 : 0 x !simulation.logic<1>>>, i32) -> !simulation.ref<!simulation.logic<1>>
+// CHECK: simulation.nba.enqueue %[[ONE]] to %[[BIT]] : (!simulation.logic<1>, !simulation.ref<!simulation.logic<1>>) -> ()
+// CHECK-NOT: simulation.ref.subelement
+// CHECK: return
+func.func @nonblocking_member(%s: !simulation.ref<!struct>, %b: !simulation.ref<!bits>, %part: i8, %index: i32, %delay: !simulation.time) {
+  %true = arith.constant true
+  %two = simulation.ref.subelement %s[[0]] : !simulation.ref<!struct> -> !simulation.ref<i8>
+  simulation.nba.enqueue %part to %two after %delay : (i8, !simulation.ref<i8>, !simulation.time) -> ()
+  %h = simulation.ref.subelement %b[[0]] : !simulation.ref<!bits> -> !simulation.ref<!simulation.packed_array<3 : 0 x i1>>
+  %bit = simulation.ref.array_element %h[%index] : (!simulation.ref<!simulation.packed_array<3 : 0 x i1>>, i32) -> !simulation.ref<i1>
+  simulation.nba.enqueue %true to %bit : (i1, !simulation.ref<i1>) -> ()
+  return
+}
+
+// So is a member of a packed aggregate held in an unpacked one.
+// CHECK-LABEL: func.func @contained_member(
+// CHECK: %[[ELEMENT:.*]] = simulation.ref.subelement %arg0{{\[\[}}1{{\]\]}} : !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.packed_struct<{{.*}}>>> -> !simulation.ref<!simulation.packed_struct<{{.*}}>>
+// CHECK: %[[H:.*]] = simulation.ref.extract %[[ELEMENT]] from 1 : {{.*}} -> !simulation.ref<!simulation.packed_array<3 : 0 x !simulation.logic<1>>>
+// CHECK: %[[KNOWN:.*]] = simulation.logic.from_bits %arg1 : i4 -> !simulation.logic<4>
+// CHECK: %[[VALUE:.*]] = simulation.packed.unflatten %[[KNOWN]]
+// CHECK: simulation.ref.store %[[VALUE]] to %[[H]]
+// CHECK-NOT: simulation.ref.subelement
+// CHECK: return
+func.func @contained_member(%a: !simulation.ref<!simulation.unpacked_array<0 : 1 x !bits>>, %part: i4) {
+  %h = simulation.ref.subelement %a[[1, 0]] : !simulation.ref<!simulation.unpacked_array<0 : 1 x !bits>> -> !simulation.ref<!simulation.packed_array<3 : 0 x i1>>
+  %value = simulation.packed.unflatten %part : (i4) -> !simulation.packed_array<3 : 0 x i1>
+  simulation.ref.store %value to %h : !simulation.packed_array<3 : 0 x i1>, !simulation.ref<!simulation.packed_array<3 : 0 x i1>>
+  return
+}
+
 // Packed net slices compose and a whole-width view is the net itself. A view
 // of an unpacked net element is addressed by storage offset and names exactly
 // one element, so a slice of it does not compose with the element view.

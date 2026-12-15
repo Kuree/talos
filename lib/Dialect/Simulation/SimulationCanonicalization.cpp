@@ -2466,13 +2466,26 @@ static Type getFourStateViewType(Type type) {
   return LogicType::get(type.getContext(), *getPackedWidth(type));
 }
 
-/// Rewrite the loads, stores and packed views through a two-state reference
-/// as accesses through the four-state view of the same bits. Any other user
-/// keeps the two-state reference. Returns whether an access moved.
+/// Rewrite the loads, stores, nonblocking updates and packed views through a
+/// two-state reference as accesses through the four-state view of the same
+/// bits. Any other user keeps the two-state reference. Returns whether an
+/// access moved.
 static bool convertTwoStateAccesses(PatternRewriter &rewriter, Value twoState,
                                     Value fourState) {
   MLIRContext *context = rewriter.getContext();
   Type viewed = cast<RefType>(fourState.getType()).getElementType();
+  // A write through the view stores known bits.
+  auto toKnownBits = [&](Value value, Location location) {
+    Type scalar = getPackedScalarType(value.getType());
+    if (value.getType() != scalar)
+      value = SimPackedFlattenOp::create(rewriter, location, scalar, value);
+    value = SimLogicFromBitsOp::create(
+        rewriter, location, LogicType::get(context, *getPackedWidth(scalar)),
+        value);
+    if (viewed != value.getType())
+      value = SimPackedUnflattenOp::create(rewriter, location, viewed, value);
+    return value;
+  };
   bool converted = false;
   for (Operation *user : llvm::make_early_inc_range(twoState.getUsers())) {
     rewriter.setInsertionPoint(user);
@@ -2495,19 +2508,23 @@ static bool convertTwoStateAccesses(PatternRewriter &rewriter, Value twoState,
     if (auto store = dyn_cast<SimRefStoreOp>(user)) {
       if (store.getReference() != twoState)
         continue;
-      Value value = store.getValue();
-      Type scalar = getPackedScalarType(value.getType());
-      if (value.getType() != scalar)
-        value = SimPackedFlattenOp::create(rewriter, location, scalar, value);
-      value = SimLogicFromBitsOp::create(
-          rewriter, location, LogicType::get(context, *getPackedWidth(scalar)),
-          value);
-      if (viewed != value.getType())
-        value = SimPackedUnflattenOp::create(rewriter, location, viewed, value);
+      Value value = toKnownBits(store.getValue(), location);
       auto replacement =
           SimRefStoreOp::create(rewriter, location, value, fourState);
       replacement->setAttrs(store->getAttrs());
       rewriter.eraseOp(store);
+      converted = true;
+      continue;
+    }
+    // A nonblocking update stores known bits too, when it matures.
+    if (auto update = dyn_cast<SimNBAEnqueueOp>(user)) {
+      if (update.getDestination() != twoState)
+        continue;
+      Value value = toKnownBits(update.getValue(), location);
+      rewriter.modifyOpInPlace(update, [&] {
+        update.getValueMutable().assign(value);
+        update.getDestinationMutable().assign(fourState);
+      });
       converted = true;
       continue;
     }
@@ -2602,23 +2619,38 @@ struct FourStatePackedMember final : OpRewritePattern<SimRefSubelementOp> {
 
   LogicalResult matchAndRewrite(SimRefSubelementOp op,
                                 PatternRewriter &rewriter) const override {
-    Type type = op.getInput().getType().getElementType();
     Type member = op.getResult().getType().getElementType();
-    Type parentScalar = getPackedScalarType(type);
     Type memberScalar = getPackedScalarType(member);
-    if (!parentScalar || !memberScalar || !isa<LogicType>(parentScalar) ||
-        isa<LogicType>(memberScalar))
+    if (!memberScalar || isa<LogicType>(memberScalar))
       return failure();
-    std::optional<uint64_t> low = getPackedMemberOffset(type, op.getIndices());
+    // The member may belong to a packed aggregate held in unpacked ones.
+    ArrayRef<int64_t> indices = op.getIndices();
+    Type type = op.getInput().getType().getElementType();
+    size_t unpacked = 0;
+    for (; type && !getPackedWidth(type) && unpacked < indices.size();
+         ++unpacked)
+      type = getAggregateElementType(type, indices[unpacked]);
+    Type parentScalar = type ? getPackedScalarType(type) : Type{};
+    if (!parentScalar || !isa<LogicType>(parentScalar))
+      return failure();
+    std::optional<uint64_t> low =
+        getPackedMemberOffset(type, indices.drop_front(unpacked));
     if (!low)
       return failure();
     rewriter.setInsertionPoint(op);
+    Value parent = op.getInput();
+    if (unpacked)
+      parent = SimRefSubelementOp::create(
+          rewriter, op.getLoc(), RefType::get(op.getContext(), type), parent,
+          rewriter.getDenseI64ArrayAttr(indices.take_front(unpacked)));
     auto view = SimRefExtractOp::create(
         rewriter, op.getLoc(),
-        RefType::get(op.getContext(), getFourStateViewType(member)),
-        op.getInput(), *low);
+        RefType::get(op.getContext(), getFourStateViewType(member)), parent,
+        *low);
     if (!convertTwoStateAccesses(rewriter, op.getResult(), view)) {
       rewriter.eraseOp(view);
+      if (parent != op.getInput())
+        rewriter.eraseOp(parent.getDefiningOp());
       return failure();
     }
     if (op->use_empty())
