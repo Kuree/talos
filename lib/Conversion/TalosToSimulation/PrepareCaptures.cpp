@@ -93,6 +93,56 @@ static bool isWrittenReferenceUse(Operation *reference) {
   return false;
 }
 
+/// How much of its variable a written use names. A plain or concatenated
+/// destination writes it whole. An indexing select of it, or a field select of
+/// a struct or union, writes a part: the one its constant indices name, a
+/// static prefix (IEEE 1800-2023 11.5.3), or with a dynamic index any part. The
+/// longest static prefix of a dynamic select is the variable, but the select
+/// writes only an element of it, and a loop over constant bounds writes some
+/// elements only. Other uses, such as a property reached through a class
+/// handle, stay unclassified.
+enum class WriteExtent { Unknown, Part, Whole };
+static WriteExtent getWriteExtent(Operation *reference) {
+  Operation *parent = reference->getParentOp();
+  if (isa<semantic::SVVariableDeclStatementOp>(reference) ||
+      isa_and_nonnull<semantic::SVAssignmentExpressionOp,
+                      semantic::SVUnaryExpressionOp,
+                      semantic::SVConcatenationExpressionOp>(parent))
+    return WriteExtent::Whole;
+  if (isa_and_nonnull<semantic::SVMemberAccessExpressionOp>(parent)) {
+    auto type = reference->getAttrOfType<TypeAttr>("semantic_type");
+    if (!type || !isa<semantic::SourceAggregateType>(type.getValue()))
+      return WriteExtent::Unknown;
+  } else if (!isa_and_nonnull<semantic::SVElementSelectExpressionOp,
+                              semantic::SVRangeSelectExpressionOp>(parent)) {
+    return WriteExtent::Unknown;
+  }
+  SmallVector<Operation *> children = getChildren(parent);
+  if (children.empty() || children.front() != reference)
+    return WriteExtent::Unknown;
+  return WriteExtent::Part;
+}
+
+/// Whether a written use is the destination of a nonblocking assignment. The
+/// writer is the nearest assignment or increment, as in isWrittenReferenceUse.
+static bool isNonblockingWriteUse(Operation *reference) {
+  for (Operation *ancestor = reference->getParentOp(); ancestor;
+       ancestor = ancestor->getParentOp()) {
+    if (auto assignment =
+            dyn_cast<semantic::SVAssignmentExpressionOp>(ancestor))
+      return assignment.getAssignmentKind() ==
+             semantic::SVAssignmentKind::Nonblocking;
+    if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(ancestor)) {
+      using Unary = semantic::SVUnaryOperator;
+      Unary kind = unary.getOperatorKind();
+      if (kind == Unary::Preincrement || kind == Unary::Predecrement ||
+          kind == Unary::Postincrement || kind == Unary::Postdecrement)
+        return false;
+    }
+  }
+  return false;
+}
+
 static bool isFixedForeachCollectionUse(Operation *reference) {
   for (Operation *ancestor = reference->getParentOp(); ancestor;
        ancestor = ancestor->getParentOp()) {
@@ -563,8 +613,16 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
             referencedSymbol != unit.source &&
             containsNestedOperation(unit.source, referencedSymbol))
           subroutineLocalDescriptors[unit.source].insert(path);
-        if (isWrittenReferenceUse(nested))
+        if (isWrittenReferenceUse(nested)) {
           writtenDescriptors[unit.source].insert(path);
+          WriteExtent extent = getWriteExtent(nested);
+          if (extent == WriteExtent::Part)
+            result.partWrittenDescriptors[unit.source].insert(path);
+          else if (extent == WriteExtent::Whole)
+            result.wholeWrittenDescriptors[unit.source].insert(path);
+          if (isNonblockingWriteUse(nested))
+            result.nonblockingWrittenDescriptors[unit.source].insert(path);
+        }
         if (!isa<semantic::SVVariableDeclStatementOp>(nested) &&
             !isWriteOnlyReferenceUse(nested))
           result.readDescriptors[unit.source].insert(path);
@@ -1121,6 +1179,9 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     size_t descriptorCursor = 0;
     size_t readCursor = 0;
     size_t writtenCursor = 0;
+    size_t partWrittenCursor = 0;
+    size_t wholeWrittenCursor = 0;
+    size_t nonblockingWrittenCursor = 0;
   };
   llvm::DenseMap<Operation *, SmallVector<CaptureDependency>> dependents;
   auto addDependency = [&](Operation *destination, Operation *source) {
@@ -1182,6 +1243,12 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
   numberPaths(result.readDescriptors, readPaths);
   llvm::DenseMap<Operation *, PathSet> writtenPaths;
   numberPaths(writtenDescriptors, writtenPaths);
+  llvm::DenseMap<Operation *, PathSet> partWrittenPaths;
+  numberPaths(result.partWrittenDescriptors, partWrittenPaths);
+  llvm::DenseMap<Operation *, PathSet> wholeWrittenPaths;
+  numberPaths(result.wholeWrittenDescriptors, wholeWrittenPaths);
+  llvm::DenseMap<Operation *, PathSet> nonblockingWrittenPaths;
+  numberPaths(result.nonblockingWrittenDescriptors, nonblockingWrittenPaths);
 
   // Populate every node before taking references to DenseMap values in the
   // propagation loop; inserting a previously empty destination there could
@@ -1190,9 +1257,15 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     (void)result.descriptors[node];
     (void)result.readDescriptors[node];
     (void)writtenDescriptors[node];
+    (void)result.partWrittenDescriptors[node];
+    (void)result.wholeWrittenDescriptors[node];
+    (void)result.nonblockingWrittenDescriptors[node];
     (void)capturedPaths[node];
     (void)readPaths[node];
     (void)writtenPaths[node];
+    (void)partWrittenPaths[node];
+    (void)wholeWrittenPaths[node];
+    (void)nonblockingWrittenPaths[node];
   };
   for (const auto &entry : dependents) {
     prepareNode(entry.first);
@@ -1215,6 +1288,9 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     auto &sourceDescriptors = result.descriptors[source];
     auto &sourceReads = readPaths[source];
     auto &sourceWrites = writtenPaths[source];
+    auto &sourcePartWrites = partWrittenPaths[source];
+    auto &sourceWholeWrites = wholeWrittenPaths[source];
+    auto &sourceNonblockingWrites = nonblockingWrittenPaths[source];
     for (CaptureDependency &dependency : dependents[source]) {
       Operation *destination = dependency.destination;
       bool changed = false;
@@ -1252,15 +1328,25 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
           }
         }
       }
-      PathSet &writes = writtenPaths[destination];
-      for (; dependency.writtenCursor < sourceWrites.ordered.size();
-           ++dependency.writtenCursor) {
-        unsigned written = sourceWrites.ordered[dependency.writtenCursor];
-        if (writes.members.insert(written).second) {
-          writes.ordered.push_back(written);
-          changed = true;
+      // A path the source writes in part, whole or with a nonblocking
+      // assignment is written so by its callers too.
+      auto addPaths = [&](const PathSet &from, PathSet &to, size_t &cursor) {
+        for (; cursor < from.ordered.size(); ++cursor) {
+          unsigned path = from.ordered[cursor];
+          if (to.members.insert(path).second) {
+            to.ordered.push_back(path);
+            changed = true;
+          }
         }
-      }
+      };
+      addPaths(sourceWrites, writtenPaths[destination],
+               dependency.writtenCursor);
+      addPaths(sourcePartWrites, partWrittenPaths[destination],
+               dependency.partWrittenCursor);
+      addPaths(sourceWholeWrites, wholeWrittenPaths[destination],
+               dependency.wholeWrittenCursor);
+      addPaths(sourceNonblockingWrites, nonblockingWrittenPaths[destination],
+               dependency.nonblockingWrittenCursor);
       if (result.mayPublishSchedulerState.contains(source) &&
           result.mayPublishSchedulerState.insert(destination).second)
         changed = true;
@@ -1279,26 +1365,34 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
   // them, as when the loop inserted them itself.
   for (auto [numbers, strings] :
        {std::pair(&readPaths, &result.readDescriptors),
-        std::pair(&writtenPaths, &writtenDescriptors)})
+        std::pair(&writtenPaths, &writtenDescriptors),
+        std::pair(&partWrittenPaths, &result.partWrittenDescriptors),
+        std::pair(&wholeWrittenPaths, &result.wholeWrittenDescriptors),
+        std::pair(&nonblockingWrittenPaths,
+                  &result.nonblockingWrittenDescriptors)})
     for (const auto &[node, paths] : *numbers) {
       llvm::StringSet<> &names = (*strings)[node];
       for (unsigned path : ArrayRef(paths.ordered).drop_front(paths.initial))
         names.insert(pathNames[path]);
     }
 
-  // IEEE 1800-2017 9.2.2.2.1 excludes variables written anywhere in an
-  // always_comb procedure, including through called functions, from its
-  // implicit sensitivity. always_latch uses the same implicit-sensitivity
-  // rules (9.2.2.3). Direct writes are also observed during lowering, but the
-  // transitive callee contract must be filtered here before it is frozen onto
-  // call sites; otherwise a read-modify-write helper makes the process wake on
-  // its own output forever in the same time slot.
+  // IEEE 1800-2023 9.2.2.2.1(b) excludes from the implicit sensitivity of an
+  // always_comb procedure what it writes, including in called functions;
+  // always_latch follows the same rules (9.2.2.3). Direct writes are also
+  // observed during lowering, but the transitive callee contract must be
+  // filtered here before it is frozen onto call sites; otherwise a
+  // read-modify-write helper makes the process wake on its own output forever
+  // in the same time slot. A variable written only in part stays read: its
+  // other parts are still inputs (11.5.3). The process watches it and ignores
+  // the stores it makes itself.
   for (const PreparedUnit &unit : analysisUnits.units) {
     if (unit.entryKind != sim::EntryKind::AlwaysComb &&
         unit.entryKind != sim::EntryKind::AlwaysLatch)
       continue;
     for (const auto &written : writtenDescriptors[unit.source])
-      result.readDescriptors[unit.source].erase(written.getKey());
+      if (!result.partWrittenDescriptors[unit.source].contains(
+              written.getKey()))
+        result.readDescriptors[unit.source].erase(written.getKey());
   }
 
   // Non-callable code units still need the complete transitive read set for

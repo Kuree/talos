@@ -485,7 +485,14 @@ def TalosSimulationDialect : Dialect {
     "::mlir::ArrayAttr":$callee_captures,
     // `#simulation.callee_formal` entries, one per callee formal.
     "::mlir::ArrayAttr":$callee_formals,
+    // The written captures the callee writes with a nonblocking assignment.
+    "::mlir::ArrayAttr":$callee_nonblocking_written_captures,
+    // The written captures the callee writes through a select: a part of them,
+    // not known here.
+    "::mlir::ArrayAttr":$callee_part_written_captures,
     "::mlir::ArrayAttr":$callee_read_captures,
+    // The written captures some write in the callee is known to cover whole.
+    "::mlir::ArrayAttr":$callee_whole_written_captures,
     "::mlir::ArrayAttr":$callee_written_captures,
     "::talos::sim::CaptureKindAttr":$capture_kind,
     // Marks an explicit class-containing bit-stream conversion whose source is

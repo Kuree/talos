@@ -155,6 +155,29 @@ ArrayAttr DesignPreparation::writtenCaptureAttributes(Operation *source) {
   return cached;
 }
 
+ArrayAttr DesignPreparation::partWrittenCaptureAttributes(Operation *source) {
+  ArrayAttr &cached = partWrittenCaptureCache[source];
+  if (!cached)
+    cached = sortedPaths(preparedCaptures.partWrittenDescriptors[source]);
+  return cached;
+}
+
+ArrayAttr DesignPreparation::wholeWrittenCaptureAttributes(Operation *source) {
+  ArrayAttr &cached = wholeWrittenCaptureCache[source];
+  if (!cached)
+    cached = sortedPaths(preparedCaptures.wholeWrittenDescriptors[source]);
+  return cached;
+}
+
+ArrayAttr
+DesignPreparation::nonblockingWrittenCaptureAttributes(Operation *source) {
+  ArrayAttr &cached = nonblockingWrittenCaptureCache[source];
+  if (!cached)
+    cached =
+        sortedPaths(preparedCaptures.nonblockingWrittenDescriptors[source]);
+  return cached;
+}
+
 // The callee captures a caller provides: those not resolved through the
 // context.
 ArrayAttr DesignPreparation::calleeCaptureAttributes(Operation *source) {
@@ -322,6 +345,17 @@ void DesignPreparation::freezeCallContract(semantic::SVCallExpressionOp call) {
       call, readCaptureAttributes(targetSource));
   sim::set<sim::metadata::CalleeWrittenCaptures>(
       call, writtenCaptureAttributes(targetSource));
+  // Most callees write no module variable; an absent list is empty.
+  if (ArrayAttr part = partWrittenCaptureAttributes(targetSource);
+      !part.empty())
+    sim::set<sim::metadata::CalleePartWrittenCaptures>(call, part);
+  if (ArrayAttr whole = wholeWrittenCaptureAttributes(targetSource);
+      !whole.empty())
+    sim::set<sim::metadata::CalleeWholeWrittenCaptures>(call, whole);
+  if (ArrayAttr nonblocking = nonblockingWrittenCaptureAttributes(targetSource);
+      !nonblocking.empty())
+    sim::set<sim::metadata::CalleeNonblockingWrittenCaptures>(call,
+                                                              nonblocking);
   if (!virtualTargets.empty()) {
     SmallVector<Attribute> candidates;
     for (const PreparedVirtualInterfaceCallee *record : virtualTargets) {

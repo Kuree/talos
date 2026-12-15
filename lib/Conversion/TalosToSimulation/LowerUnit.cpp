@@ -1439,6 +1439,14 @@ void UnitLowering::recordImplicitWrite(Value value, bool nonblocking) {
     observedNonblockingWrites.insert(window.root);
 }
 
+void UnitLowering::recordCalleePartWrite(Value value, bool nonblocking) {
+  if (!observedWrites || !value)
+    return;
+  ReferenceWindow window = getReferenceWindow(value);
+  if (isa<sim::RefType>(window.root.getType()))
+    calleePartWrites[window.root] |= nonblocking;
+}
+
 void UnitLowering::recordReferenceRead(Value reference) {
   // A wait watches the captured declaration: a view made to pass a reference
   // need not dominate it.
@@ -7376,13 +7384,16 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
   //
   // A subroutine may write what it gets by ref (13.5.2), and which part it
   // writes is not known here. Such a variable stays watched, for what it only
-  // reads, and the process's own stores must not wake it.
+  // reads, and the process's own stores must not wake it. So does a variable
+  // that a called function writes in a part not known here.
   bool watchesOwnWrites =
       sim::has<sim::metadata::PassesWritableReference>(function);
   SmallVector<Value> originalSensitivity(sensitivity.getArrayRef());
   for (Value watched : originalSensitivity) {
     auto writes = implicitProcessWrites.find(watched);
-    bool written = writes != implicitProcessWrites.end();
+    auto calleePart = calleePartWrites.find(watched);
+    bool calleeWritesPart = calleePart != calleePartWrites.end();
+    bool written = writes != implicitProcessWrites.end() || calleeWritesPart;
     auto reference = dyn_cast<sim::RefType>(watched.getType());
     std::optional<uint64_t> span =
         reference ? sim::getProvenanceSpan(reference) : std::nullopt;
@@ -7418,10 +7429,12 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     if (!written && readSpans.size() == 1 && readSpans.front().first == 0 &&
         readSpans.front().second == *span)
       continue;
-    auto covered = written ? merged(writes->second)
-                           : SmallVector<std::pair<uint64_t, uint64_t>>{};
+    auto covered = writes != implicitProcessWrites.end()
+                       ? merged(writes->second)
+                       : SmallVector<std::pair<uint64_t, uint64_t>>{};
     // A packed variable needs at most one view for each part it reads.
-    bool nonblocking = observedNonblockingWrites.contains(watched);
+    bool nonblocking = observedNonblockingWrites.contains(watched) ||
+                       (calleeWritesPart && calleePart->second);
     unsigned limit =
         sim::getPackedWidth(reference.getElementType()) ? UINT_MAX
         : nonblocking ? maxNonblockingSensitivityViews
@@ -7458,15 +7471,32 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       return next != covered.end() && next->first < begin + view.width;
     };
     bool ownWrites =
-        written && (!planned || llvm::any_of(views, viewsOwnWrite));
+        written && (!planned || (calleeWritesPart && !views.empty()) ||
+                    llvm::any_of(views, viewsOwnWrite));
     // Its nonblocking updates arrive while the process already waits: watching
     // them wakes it on its own update, and not watching them misses the
     // changes other processes make to what it reads (9.2.2.2.1).
-    if (ownWrites && nonblocking)
+    if (ownWrites && nonblocking) {
+      std::string name;
+      for (const llvm::StringMap<Value> *paths : {&values, &lvalues})
+        for (const auto &entry : *paths)
+          if (entry.getValue() == watched &&
+              (name.empty() || entry.getKey() < name))
+            name = entry.getKey().str();
+      name = name.empty() ? "a variable" : "'" + name + "'";
+      if (calleeWritesPart && calleePart->second)
+        return emitError(function.getLoc())
+               << "a process with implicit sensitivity calls a function that "
+                  "writes part of "
+               << name
+               << " with a nonblocking assignment; the part is not known "
+                  "here, so the process cannot watch "
+               << name << " without waking on that update";
       return emitError(function.getLoc())
-             << "a process with implicit sensitivity writes a part of a "
-                "variable with a nonblocking assignment and reads another "
-                "part that cannot be watched separately";
+             << "a process with implicit sensitivity writes part of " << name
+             << " with a nonblocking assignment and cannot watch the rest of "
+                "it separately";
+    }
     watchesOwnWrites |= ownWrites;
     // An array too large to watch element by element stays watched whole.
     if (!planned)

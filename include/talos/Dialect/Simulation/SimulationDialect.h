@@ -602,7 +602,13 @@ using Bindings = TalosSimulationDialect::BindingsAttrHelper;
 using Callee = TalosSimulationDialect::CalleeAttrHelper;
 using CalleeCaptures = TalosSimulationDialect::CalleeCapturesAttrHelper;
 using CalleeFormals = TalosSimulationDialect::CalleeFormalsAttrHelper;
+using CalleeNonblockingWrittenCaptures =
+    TalosSimulationDialect::CalleeNonblockingWrittenCapturesAttrHelper;
+using CalleePartWrittenCaptures =
+    TalosSimulationDialect::CalleePartWrittenCapturesAttrHelper;
 using CalleeReadCaptures = TalosSimulationDialect::CalleeReadCapturesAttrHelper;
+using CalleeWholeWrittenCaptures =
+    TalosSimulationDialect::CalleeWholeWrittenCapturesAttrHelper;
 using CalleeWrittenCaptures =
     TalosSimulationDialect::CalleeWrittenCapturesAttrHelper;
 using CaptureKind = TalosSimulationDialect::CaptureKindAttrHelper;

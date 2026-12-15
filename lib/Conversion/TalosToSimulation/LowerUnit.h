@@ -1102,6 +1102,8 @@ private:
   };
   static ReferenceWindow getReferenceWindow(::mlir::Value reference);
   void recordImplicitWrite(::mlir::Value value, bool nonblocking = false);
+  /// Record that a called function writes a part of `value` not known here.
+  void recordCalleePartWrite(::mlir::Value value, bool nonblocking);
   /// Record a read of what `reference` names, for a subroutine that reads it.
   void recordReferenceRead(::mlir::Value reference);
   /// A view of bits [offset, offset + width) of a packed declaration whose
@@ -1366,6 +1368,9 @@ private:
   ::llvm::DenseSet<::mlir::Value> observedNonblockingWrites;
   /// The variables of which the process passes a part by ref.
   ::llvm::DenseSet<::mlir::Value> referenceActuals;
+  /// The variables of which a called function writes a part not known here,
+  /// and whether it writes them with a nonblocking assignment.
+  ::llvm::DenseMap<::mlir::Value, bool> calleePartWrites;
   ::llvm::DenseMap<::mlir::Value, ReferenceWindows> sensitivityReadWindows;
   /// Set while lowering the root of a constant selection, which records its
   /// own read window instead of the whole reference.

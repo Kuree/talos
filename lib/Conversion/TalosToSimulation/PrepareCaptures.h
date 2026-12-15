@@ -41,6 +41,14 @@ struct PreparedCaptures {
       descriptors;
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> readDescriptors;
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> writtenDescriptors;
+  // Written descriptors that some write names through a select, so that it
+  // writes a part of them, those that some write is known to cover whole, and
+  // those written with a nonblocking assignment. All are transitive through
+  // calls, like writtenDescriptors.
+  llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> partWrittenDescriptors;
+  llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> wholeWrittenDescriptors;
+  llvm::DenseMap<mlir::Operation *, llvm::StringSet<>>
+      nonblockingWrittenDescriptors;
   llvm::DenseMap<mlir::Operation *, mlir::SmallVector<PreparedLocal>> locals;
   llvm::DenseMap<mlir::Operation *, mlir::SmallVector<PreparedConstant>>
       constants;

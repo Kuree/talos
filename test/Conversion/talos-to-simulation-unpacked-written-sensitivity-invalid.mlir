@@ -32,7 +32,7 @@ module {
     simulation.storage.decl 0 in 0 : !sim_tagged design hierarchy "top.u"
     simulation.code_unit.decl 1 in 0 always_latch hierarchy "top.tagged_nonblocking"
 
-    // expected-error@+1 {{a process with implicit sensitivity writes a part of a variable with a nonblocking assignment and reads another part that cannot be watched separately}}
+    // expected-error@+1 {{a process with implicit sensitivity writes part of 'top.u' with a nonblocking assignment and cannot watch the rest of it separately}}
     simulation.func @tagged_nonblocking(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %u: !tag_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 6 : i32, code_unit_id = 1 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.u", argument = 1, kind = direct, copyOut = false>]} {
       talos.sv.statement.expression_statement <{node_id = 6 : i64}> {
         talos.sv.expression.assignment <{node_id = 7 : i64, assignment_kind = 1 : i32, semantic_type = !nibble}> attributes {is_signed = false} {
@@ -74,7 +74,7 @@ module {
     simulation.storage.decl 1 in 0 : i32 design hierarchy "top.i"
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "top.large_array_nonblocking"
 
-    // expected-error@+1 {{a process with implicit sensitivity writes a part of a variable with a nonblocking assignment and reads another part that cannot be watched separately}}
+    // expected-error@+1 {{a process with implicit sensitivity writes part of 'top.mem' with a nonblocking assignment and cannot watch the rest of it separately}}
     simulation.func @large_array_nonblocking(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %mem: !mem_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %i: !idx_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.mem", argument = 1, kind = direct, copyOut = false>, #simulation.argument_binding<path = "top.i", argument = 2, kind = direct, copyOut = false>]} {
       talos.sv.statement.expression_statement <{node_id = 6 : i64}> {
         talos.sv.expression.assignment <{node_id = 7 : i64, assignment_kind = 1 : i32, semantic_type = !nibble}> attributes {is_signed = false} {

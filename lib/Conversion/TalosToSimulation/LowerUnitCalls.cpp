@@ -2922,20 +2922,36 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
   if (auto reads = sim::get<sim::metadata::CalleeReadCaptures>(op))
     for (Attribute read : reads)
       readCaptures.insert(cast<StringAttr>(read).getValue());
-  llvm::StringSet<> writtenCaptures;
-  if (auto writes = sim::get<sim::metadata::CalleeWrittenCaptures>(op))
-    for (Attribute written : writes)
-      writtenCaptures.insert(cast<StringAttr>(written).getValue());
+  auto pathSet = [](ArrayAttr paths) {
+    llvm::StringSet<> set;
+    if (paths)
+      for (Attribute path : paths)
+        set.insert(cast<StringAttr>(path).getValue());
+    return set;
+  };
+  llvm::StringSet<> writtenCaptures =
+      pathSet(sim::get<sim::metadata::CalleeWrittenCaptures>(op));
+  llvm::StringSet<> partWrittenCaptures =
+      pathSet(sim::get<sim::metadata::CalleePartWrittenCaptures>(op));
+  llvm::StringSet<> wholeWrittenCaptures =
+      pathSet(sim::get<sim::metadata::CalleeWholeWrittenCaptures>(op));
+  llvm::StringSet<> nonblockingWrittenCaptures =
+      pathSet(sim::get<sim::metadata::CalleeNonblockingWrittenCaptures>(op));
   bool excludeWrittenSensitivity =
       function.getEntryKind() == sim::EntryKind::AlwaysComb ||
       function.getEntryKind() == sim::EntryKind::AlwaysLatch;
   bool includeCalleeReadSensitivity = calleeBodyReadsAreSensitive(
       sim::has<sim::metadata::IsTask>(op) || dpi::has<dpi::Task>(op));
+  // 9.2.2.2.1(b): what a called function writes is not an input of
+  // always_comb or always_latch. A variable it writes only in part stays one
+  // for its other parts (11.5.3).
+  auto excludedRead = [&](StringRef path) {
+    return excludeWrittenSensitivity && writtenCaptures.contains(path) &&
+           !partWrittenCaptures.contains(path);
+  };
   if (!virtualCallees)
     for (const auto &read : readCaptures) {
-      if (!includeCalleeReadSensitivity ||
-          (excludeWrittenSensitivity &&
-           writtenCaptures.contains(read.getKey())))
+      if (!includeCalleeReadSensitivity || excludedRead(read.getKey()))
         continue;
       Value capture = values.lookup(read.getKey());
       if (!capture)
@@ -2954,10 +2970,28 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
           return failure();
         }
         if (includeCalleeReadSensitivity && readCaptures.contains(path) &&
-            (!excludeWrittenSensitivity || !writtenCaptures.contains(path)))
+            !excludedRead(path))
           recordSensitivity(capture);
         operands.push_back(capture);
       }
+  // The function's stores are the process's own. A variable it writes in part
+  // stays watched, without waking on those stores; one it is known to write
+  // whole leaves the sensitivity, also where the process reads it directly.
+  if (!virtualCallees && excludeWrittenSensitivity &&
+      includeCalleeReadSensitivity)
+    for (const auto &written : writtenCaptures) {
+      StringRef path = written.getKey();
+      Value capture = values.lookup(path);
+      if (!capture)
+        capture = lvalues.lookup(path);
+      if (!capture)
+        continue;
+      bool nonblocking = nonblockingWrittenCaptures.contains(path);
+      if (partWrittenCaptures.contains(path))
+        recordCalleePartWrite(capture, nonblocking);
+      else if (wholeWrittenCaptures.contains(path))
+        recordImplicitWrite(capture, nonblocking);
+    }
   bool dpiTask = dpi::has<dpi::Task>(op);
   const auto *callable = snapshot.getCallable(callee);
   bool voidFunction = callable && callable->voidFunction;

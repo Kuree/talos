@@ -280,6 +280,9 @@ private:
   mlir::ArrayAttr sortedPaths(const llvm::StringSet<> &set);
   mlir::ArrayAttr readCaptureAttributes(mlir::Operation *source);
   mlir::ArrayAttr writtenCaptureAttributes(mlir::Operation *source);
+  mlir::ArrayAttr partWrittenCaptureAttributes(mlir::Operation *source);
+  mlir::ArrayAttr wholeWrittenCaptureAttributes(mlir::Operation *source);
+  mlir::ArrayAttr nonblockingWrittenCaptureAttributes(mlir::Operation *source);
   mlir::ArrayAttr calleeCaptureAttributes(mlir::Operation *source);
   mlir::LogicalResult
   freezeRandomizeHookCaptures(semantic::SVCallExpressionOp call);
@@ -449,7 +452,8 @@ private:
   // Each callee's sorted capture path lists, built once after the capture sets
   // are final: a callee has many call sites.
   llvm::DenseMap<mlir::Operation *, mlir::ArrayAttr> readCaptureCache,
-      writtenCaptureCache, calleeCaptureCache;
+      writtenCaptureCache, partWrittenCaptureCache, wholeWrittenCaptureCache,
+      nonblockingWrittenCaptureCache, calleeCaptureCache;
   llvm::SetVector<mlir::Attribute> retainedCoverageSymbols;
 
   // Code-unit functions and the root initializer's builder.
