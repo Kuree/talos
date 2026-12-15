@@ -926,6 +926,26 @@ private:
   ::mlir::LogicalResult recordCalleeRead(::mlir::Value capture,
                                          bool containers,
                                          ::mlir::Location location);
+  /// Returns `value`, what `op` reads, after watching the dynamic arrays it
+  /// holds when it is read whole and not only selected from.
+  /// Whether reads are being gathered for the implicit sensitivity of
+  /// always_comb, always_latch or always @*.
+  bool observesImplicitSensitivity() const;
+  /// Whether two values a wait watches are equal. Operations made again at
+  /// the wait, in `block` after `start` (from its beginning when null), run
+  /// one after another with no store between them, so equal ones compute
+  /// equal values; any other operation that reads memory equals only itself.
+  static bool computesSameValue(::mlir::Value left, ::mlir::Value right,
+                                ::mlir::Block *block, ::mlir::Operation *start);
+  ::mlir::FailureOr<::mlir::Value>
+  watchWholeContainerRead(::mlir::Operation *op,
+                          ::mlir::FailureOr<::mlir::Value> value, bool lvalue);
+  /// Watches each dynamic array held where `reference` points, whose
+  /// elements are read. `reader` says what reads them, in the refusal when
+  /// they cannot all be watched.
+  ::mlir::LogicalResult recordContainerContentsRead(::mlir::Value reference,
+                                                    ::llvm::StringRef reader,
+                                                    ::mlir::Location location);
 
   ::mlir::FailureOr<::mlir::Value>
   convert(::mlir::Value value, ::mlir::Type targetType, bool sourceSigned,
@@ -1117,7 +1137,8 @@ private:
   /// Record that a called function writes a part of `value` not known here.
   void recordCalleePartWrite(::mlir::Value value, bool nonblocking);
   /// Record a read of what `reference` names, for a subroutine that reads it.
-  void recordReferenceRead(::mlir::Value reference);
+  ::mlir::LogicalResult recordReferenceRead(::mlir::Value reference,
+                                            ::mlir::Location location);
   /// A view of bits [offset, offset + width) of a packed declaration whose
   /// packed scalar type is `scalar`, created at the current insertion point.
   ::mlir::Value createReadWindowView(::mlir::Value reference,
@@ -1359,6 +1380,8 @@ private:
   /// a branch-local merge argument.
   ::llvm::DenseMap<::mlir::Value, ::mlir::Value> materializedContainerSources;
   ::llvm::SetVector<::mlir::Value> *observedDependencies = nullptr;
+  /// What the process being lowered reads for its implicit sensitivity.
+  ::llvm::SetVector<::mlir::Value> *implicitProcessDependencySet = nullptr;
   /// References allocated while lowering the statement controlled by @*.
   /// They do not exist yet at that statement's pre-entry wait point.
   ::llvm::DenseSet<::mlir::Value> *implicitEventActivationLocals = nullptr;

@@ -2856,7 +2856,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
           emitError(location) << "task ref actual must be directly addressable";
           return failure();
         }
-        recordReferenceRead(*destination);
+        if (failed(recordReferenceRead(*destination, location)))
+          return failure();
         operands.push_back(*destination);
         continue;
       }

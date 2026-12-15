@@ -2255,9 +2255,10 @@ LogicalResult UnitLowering::lowerRandSequenceProduction(
                   "reference";
       }
       FailureOr<Value> reference = argument.reference;
-      if (isa<sim::RefType>(argument.reference.getType()))
-        recordReferenceRead(argument.reference);
-      else
+      if (isa<sim::RefType>(argument.reference.getType())) {
+        if (failed(recordReferenceRead(argument.reference, location)))
+          return failure();
+      } else
         reference = toArgumentReference(argument.reference, *type, location);
       if (failed(reference))
         return emitError(location)

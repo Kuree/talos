@@ -1856,6 +1856,7 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
     // 1800-2023 9.4.2.2).
     SmallVector<Value> waited;
     waited.reserve(dependencies.size());
+    Operation *waitStart = waitBlock->empty() ? nullptr : &waitBlock->back();
     for (Value dependency : dependencies) {
       FailureOr<Value> watch = rematerializeManagedWatch(dependency);
       if (failed(watch))
@@ -1863,7 +1864,11 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
                    << "implicit event dependency cannot be materialized at "
                       "its wait",
                failure();
-      waited.push_back(*watch);
+      // Two reads of one dynamic array each watch it: wait on it once.
+      if (llvm::none_of(waited, [&](Value earlier) {
+            return computesSameValue(earlier, *watch, waitBlock, waitStart);
+          }))
+        waited.push_back(*watch);
     }
     SmallVector<int32_t> edges(waited.size(),
                                static_cast<int32_t>(sim::EdgeKind::Change));

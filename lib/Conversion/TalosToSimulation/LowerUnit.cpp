@@ -1042,7 +1042,8 @@ FailureOr<Value> UnitLowering::loadReference(Value reference,
 FailureOr<Value> UnitLowering::bindReferenceArgument(Value actual,
                                                      Type formalType,
                                                      Location location) {
-  recordReferenceRead(actual);
+  if (failed(recordReferenceRead(actual, location)))
+    return failure();
   llvm::SaveAndRestore recorded(sensitivityExcluded, true);
   return toArgumentReference(actual, formalType, location);
 }
@@ -1405,43 +1406,231 @@ LogicalResult UnitLowering::recordCalleeRead(Value capture, bool containers,
   // element select is a static prefix (IEEE 1800-2023 11.5.3), and an element
   // changes in place, without a change of the handle the capture holds: watch
   // each container, as a direct read of it does (9.2.2.2.1).
+  return recordContainerContentsRead(capture, "calls a function that may read",
+                                     location);
+}
+
+/// How many dynamic arrays a value of `type` holds in place, or `limit + 1`
+/// when it holds more than `limit`.
+static uint64_t countContainers(Type type, uint64_t limit) {
+  if (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(type))
+    return 1;
+  if (!holdsContainer(type))
+    return 0;
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type)) {
+    uint64_t each = countContainers(array.getElementType(), limit);
+    uint64_t elements = sim::getAggregateNumElements(type);
+    return elements > limit / each ? limit + 1 : each * elements;
+  }
+  uint64_t count = 0;
+  for (unsigned index = 0, members = sim::getAggregateNumElements(type);
+       index < members && count <= limit; ++index)
+    count += countContainers(sim::getAggregateElementType(type, index), limit);
+  return std::min(count, limit + 1);
+}
+
+bool UnitLowering::observesImplicitSensitivity() const {
+  return observedDependencies &&
+         (observedDependencies == implicitProcessDependencySet ||
+          observedDependencies == implicitEventDependencies);
+}
+
+/// The load a value comes from, the reference it loads, and the constant path
+/// selected in it by ref.subelement before the load and aggregate.extract
+/// after it.
+struct LoadedPath {
+  sim::SimRefLoadOp load;
+  Value reference;
+  SmallVector<int64_t> path;
+};
+static std::optional<LoadedPath> getLoadedPath(Value value) {
+  SmallVector<int64_t> path;
+  while (auto extract = value.getDefiningOp<sim::SimAggregateExtractOp>()) {
+    path.insert(path.begin(), extract.getIndex());
+    value = extract.getInput();
+  }
+  auto load = value.getDefiningOp<sim::SimRefLoadOp>();
+  if (!load)
+    return std::nullopt;
+  Value reference = load.getReference();
+  while (auto select = reference.getDefiningOp<sim::SimRefSubelementOp>()) {
+    ArrayRef<int64_t> indices = select.getIndices();
+    path.insert(path.begin(), indices.begin(), indices.end());
+    reference = select.getInput();
+  }
+  return LoadedPath{load, reference, std::move(path)};
+}
+
+bool UnitLowering::computesSameValue(Value left, Value right, Block *block,
+                                     Operation *start) {
+  if (left == right)
+    return true;
+  auto atWait = [&](Operation *operation) {
+    return operation->getBlock() == block &&
+           (!start || start->isBeforeInBlock(operation));
+  };
+  // Selecting before or after the load reads the same element.
+  if (left.getType() == right.getType())
+    if (auto leftPath = getLoadedPath(left))
+      if (auto rightPath = getLoadedPath(right))
+        return atWait(leftPath->load) && atWait(rightPath->load) &&
+               leftPath->path == rightPath->path &&
+               computesSameValue(leftPath->reference, rightPath->reference,
+                                 block, start);
+  auto leftResult = dyn_cast<OpResult>(left);
+  auto rightResult = dyn_cast<OpResult>(right);
+  if (!leftResult || !rightResult || left.getType() != right.getType() ||
+      leftResult.getResultNumber() != rightResult.getResultNumber())
+    return false;
+  Operation *leftOp = leftResult.getOwner();
+  Operation *rightOp = rightResult.getOwner();
+  if (leftOp->getName() != rightOp->getName() ||
+      leftOp->getAttrDictionary() != rightOp->getAttrDictionary() ||
+      leftOp->getNumOperands() != rightOp->getNumOperands() ||
+      leftOp->getNumRegions() || rightOp->getNumRegions())
+    return false;
+  if (!isMemoryEffectFree(leftOp) && (!atWait(leftOp) || !atWait(rightOp)))
+    return false;
+  return llvm::all_of(llvm::zip_equal(leftOp->getOperands(),
+                                      rightOp->getOperands()),
+                      [&](auto operands) {
+                        return computesSameValue(std::get<0>(operands),
+                                                 std::get<1>(operands), block,
+                                                 start);
+                      });
+}
+
+FailureOr<Value> UnitLowering::watchWholeContainerRead(Operation *op,
+                                                       FailureOr<Value> value,
+                                                       bool lvalue) {
+  if (failed(value) || lvalue || !observesImplicitSensitivity() ||
+      sensitivityExcluded || !holdsContainer((*value).getType()))
+    return value;
+  // A select of the value reads only what it selects, and watches that.
+  auto isSelect = [](Operation *operation) {
+    return isa_and_nonnull<semantic::SVMemberAccessExpressionOp,
+                           semantic::SVRangeSelectExpressionOp,
+                           semantic::SVElementSelectExpressionOp>(operation);
+  };
+  Operation *parent = op->getParentOp();
+  if (isSelect(parent) && &parent->getRegion(0).front().front() == op)
+    return value;
+  auto captured = [&](Value reference) {
+    auto argument = dyn_cast<BlockArgument>(reference);
+    return argument && argument.getOwner() == &function.getBody().front() &&
+           isa<sim::RefType>(argument.getType());
+  };
+  Location location = getSemanticLocation(op);
+  auto watch = [&](Value reference) -> FailureOr<Value> {
+    if (failed(recordContainerContentsRead(reference, "reads", location)))
+      return failure();
+    return value;
+  };
+  // A whole dynamic array read reads its elements, which change in place,
+  // without a change of the handle that holds it: watch them, as a read of
+  // one element does (IEEE 1800-2023 9.2.2.2.1, 9.4.2.2, 11.5.3). The watch
+  // is made again at the wait, through the selects of the variable read.
+  // Select through the reference the value is loaded from, as the value is
+  // selected after the load.
+  Value source = *value;
+  SmallVector<Operation *> selects;
+  while (isa_and_nonnull<sim::SimAggregateExtractOp, sim::SimArrayDynExtractOp>(
+      source.getDefiningOp())) {
+    selects.push_back(source.getDefiningOp());
+    source = selects.back()->getOperand(0);
+  }
+  Value selected;
+  if (auto load = source.getDefiningOp<sim::SimRefLoadOp>()) {
+    selected = load.getReference();
+    for (Operation *select : llvm::reverse(selects)) {
+      auto type = sim::RefType::get(function.getContext(),
+                                    select->getResult(0).getType());
+      if (auto extract = dyn_cast<sim::SimAggregateExtractOp>(select))
+        selected = sim::SimRefSubelementOp::create(
+            builder, location, type, selected,
+            builder.getDenseI64ArrayAttr(
+                {static_cast<int64_t>(extract.getIndex())}));
+      else
+        selected = sim::SimRefArrayElementOp::create(
+            builder, location, type, selected,
+            cast<sim::SimArrayDynExtractOp>(select).getIndex());
+    }
+  }
+  Value root = selected;
+  while (root)
+    if (auto select = root.getDefiningOp<sim::SimRefSubelementOp>())
+      root = select.getInput();
+    else
+      break;
+  if (root && captured(root))
+    return watch(selected);
+  // Past a dynamic index, the longest static prefix is the variable the
+  // selects start from: watch all of its dynamic arrays. When it holds more
+  // than a wait can watch, watch the ones the index selects when the block
+  // waits; the block also waits on the index.
+  Operation *base = op;
+  while (isSelect(base)) {
+    SmallVector<Operation *> children = getChildren(base);
+    if (children.empty())
+      return value;
+    base = children.front();
+  }
+  auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(base);
+  Value variable = named ? values.lookup(named.getReferencedPath()) : Value{};
+  if (!variable || !captured(variable))
+    return value;
+  if (selected &&
+      countContainers(cast<sim::RefType>(variable.getType()).getElementType(),
+                      maxSensitivityViews) > maxSensitivityViews &&
+      getReferenceWindow(selected).root == variable)
+    return watch(selected);
+  return watch(variable);
+}
+
+LogicalResult UnitLowering::recordContainerContentsRead(Value reference,
+                                                        StringRef reader,
+                                                        Location location) {
+  auto type = dyn_cast<sim::RefType>(reference.getType());
+  if (!observedDependencies || !type || !holdsContainer(type.getElementType()))
+    return success();
   unsigned watches = 0;
-  std::function<LogicalResult(Value)> watch = [&](Value value) {
-    Type type = value.getType();
+  std::function<LogicalResult(Value)> watch = [&](Value reference) {
+    Type type = cast<sim::RefType>(reference.getType()).getElementType();
     if (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
             type)) {
       if (++watches > maxSensitivityViews)
         return emitError(location)
-                   << "a process with implicit sensitivity calls a function "
-                      "that may read more than "
-                   << maxSensitivityViews
+                   << "a process with implicit sensitivity " << reader
+                   << " more than " << maxSensitivityViews
                    << " dynamic arrays held in one variable; they cannot "
                       "all be watched",
                failure();
-      recordContainerSizeRead(value, location);
+      recordContainerSizeRead(
+          sim::SimRefLoadOp::create(builder, location, type, reference),
+          location);
       return success();
     }
-    if (!holdsContainer(type))
-      return success();
-    // Only the member a tagged union holds may be read (7.3, 11.9).
-    if (isa<sim::UnpackedUnionType>(type))
+    // A tagged union keeps each member in storage of its own (7.3).
+    if (auto unionType = dyn_cast<sim::UnpackedUnionType>(type);
+        unionType && !unionType.getIsTagged())
       return emitError(location)
-                 << "a process with implicit sensitivity calls a function "
-                    "that may read a dynamic array held in a union; it "
-                    "cannot be watched",
+                 << "a process with implicit sensitivity " << reader
+                 << " a dynamic array held in a union; it cannot be watched",
              failure();
     for (unsigned index = 0, count = sim::getAggregateNumElements(type);
          index < count; ++index) {
-      Value element = sim::SimAggregateExtractOp::create(
-          builder, location, sim::getAggregateElementType(type, index), value,
-          index);
-      if (failed(watch(element)))
+      Type element = sim::getAggregateElementType(type, index);
+      if (!holdsContainer(element))
+        continue;
+      Value selected = sim::SimRefSubelementOp::create(
+          builder, location, sim::RefType::get(function.getContext(), element),
+          reference, builder.getDenseI64ArrayAttr({index}));
+      if (failed(watch(selected)))
         return failure();
     }
     return success();
   };
-  return watch(sim::SimRefLoadOp::create(builder, location,
-                                         reference.getElementType(), capture));
+  return watch(reference);
 }
 
 UnitLowering::ReferenceWindow UnitLowering::getReferenceWindow(Value value) {
@@ -1552,18 +1741,38 @@ void UnitLowering::recordCalleePartWrite(Value value, bool nonblocking) {
     calleePartWrites[window.root] |= nonblocking;
 }
 
-void UnitLowering::recordReferenceRead(Value reference) {
+LogicalResult UnitLowering::recordReferenceRead(Value reference,
+                                                Location location) {
   // A wait watches the captured declaration: a view made to pass a reference
   // need not dominate it.
   ReferenceWindow window = getReferenceWindow(reference);
   if (sensitivityExcluded || !isa<sim::RefType>(window.root.getType()))
-    return;
+    return success();
   referenceActuals.insert(window.root);
-  llvm::SaveAndRestore recordsWindow(selectionRecordsReadWindow, true);
-  recordSensitivity(window.root);
-  if (!recordsWindow.get())
-    sensitivityReadWindows[window.root].push_back(
-        {window.offset, window.width});
+  {
+    llvm::SaveAndRestore recordsWindow(selectionRecordsReadWindow, true);
+    recordSensitivity(window.root);
+    if (!recordsWindow.get())
+      sensitivityReadWindows[window.root].push_back(
+          {window.offset, window.width});
+  }
+  // The subroutine may read the elements of a dynamic array it gets, which
+  // change in place (IEEE 1800-2023 9.2.2.2.1). Past a dynamic index, the
+  // longest static prefix is the declaration's (11.5.3).
+  // When the declaration holds more than a wait can watch, watch the ones
+  // passed now; the block also waits on the index.
+  auto type = dyn_cast<sim::RefType>(reference.getType());
+  auto root = dyn_cast<BlockArgument>(window.root);
+  if (!observesImplicitSensitivity() || !type ||
+      !holdsContainer(type.getElementType()) || !root ||
+      root.getOwner() != &function.getBody().front())
+    return success();
+  bool exact = window.width == sim::getElementStorageSpan(type);
+  bool many =
+      countContainers(cast<sim::RefType>(root.getType()).getElementType(),
+                      maxSensitivityViews) > maxSensitivityViews;
+  return recordContainerContentsRead(exact || many ? reference : window.root,
+                                     "passes by reference", location);
 }
 
 Value UnitLowering::createReadWindowView(Value reference, Type scalar,
@@ -3306,7 +3515,7 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
   if (op->hasAttr(clockingVariableAttrName))
     return lowerStaticClockingVariable(op, lvalue);
   if (auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(op))
-    return lowerNamedValue(named, lvalue);
+    return watchWholeContainerRead(op, lowerNamedValue(named, lvalue), lvalue);
   if (auto interface = dyn_cast<semantic::SVArbitrarySymbolExpressionOp>(op)) {
     if (lvalue) {
       emitError(getSemanticLocation(op))
@@ -3622,7 +3831,7 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
           dyn_cast<semantic::SVStreamingConcatenationExpressionOp>(op))
     return lowerStreaming(streaming);
   if (auto member = dyn_cast<semantic::SVMemberAccessExpressionOp>(op))
-    return lowerMember(member, lvalue);
+    return watchWholeContainerRead(op, lowerMember(member, lvalue), lvalue);
   if (auto tagged = dyn_cast<semantic::SVTaggedUnionExpressionOp>(op))
     return lowerTaggedUnion(tagged);
   if (isa<semantic::SVSimpleAssignmentPatternExpressionOp,
@@ -3633,7 +3842,7 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
     return lowerNewArray(op);
   if (isa<semantic::SVRangeSelectExpressionOp,
           semantic::SVElementSelectExpressionOp>(op))
-    return lowerSelection(op, lvalue);
+    return watchWholeContainerRead(op, lowerSelection(op, lvalue), lvalue);
   if (auto assignment = dyn_cast<semantic::SVAssignmentExpressionOp>(op))
     return lowerAssignment(assignment);
   if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(op))
@@ -7332,6 +7541,8 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
   llvm::MapVector<Value, ReferenceWindows> implicitProcessWrites;
   auto *savedWrites = observedWrites;
   llvm::SetVector<Value> implicitProcessDependencies;
+  llvm::SaveAndRestore implicitSet(implicitProcessDependencySet,
+                                   &implicitProcessDependencies);
   llvm::SetVector<Value> *savedDependencies = observedDependencies;
   bool excludesWrittenSensitivity = entryKind == sim::EntryKind::AlwaysComb ||
                                     entryKind == sim::EntryKind::AlwaysLatch;
@@ -7665,6 +7876,9 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
              read.width <= width - (read.offset - offset);
     });
   };
+  // Two reads of one dynamic array each watch it: wait on it once.
+  Block *waitBlock = current;
+  Operation *waitStart = current->empty() ? nullptr : &current->back();
   for (Value dependency : implicitProcessDependencies) {
     auto managed = dependency.getDefiningOp<sim::SimManagedWatchOp>();
     if (!managed || writtenWhole(managed))
@@ -7676,7 +7890,11 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
              "stable wait point";
       return failure();
     }
-    sensitivity.insert(*watch);
+    if (llvm::none_of(sensitivity, [&](Value watched) {
+          return isa<sim::ManagedWatchType>(watched.getType()) &&
+                 computesSameValue(watched, *watch, waitBlock, waitStart);
+        }))
+      sensitivity.insert(*watch);
   }
   // A net view selected inside a branch does not dominate the wait. Rebuild
   // its constant view chain from the capture at the wait point, and drop it
