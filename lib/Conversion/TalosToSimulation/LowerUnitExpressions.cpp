@@ -3036,9 +3036,13 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
       publish->addArgument(sourceType, location);
       commit.getBody().push_back(publish);
       OpBuilder commitBuilder = OpBuilder::atBlockEnd(&commitEntry);
+      // A clocking event samples the value at the Postponed region of the
+      // time step skew before it (IEEE 1800-2023 14.13): a change is seen by
+      // the clocking events from skew after it on, so it is published at the
+      // end of the time step before those.
       Value delay = sim::SimTimeConstantOp::create(
           commitBuilder, location, sim::TimeType::get(context),
-          commitBuilder.getI64IntegerAttr(skewTicks));
+          commitBuilder.getI64IntegerAttr(skewTicks - 1));
       sim::SimSuspendDelayOp::create(
           commitBuilder, location, delay, schedule::TimingSiteAttr{},
           ValueRange{commitEntry.getArgument(1)},

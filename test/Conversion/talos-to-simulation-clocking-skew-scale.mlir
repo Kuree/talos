@@ -41,8 +41,10 @@ module {
   }
 }
 
+// The input sample is published at the end of the time step before the
+// clocking events that see it (IEEE 1800-2023 14.13), one tick sooner.
 // CHECK-LABEL: simulation.func private @unit_0.$clocking_input_delay.{{[0-9]+}}.commit
-// CHECK: simulation.time.constant 2000{{$|[^0-9]}}
+// CHECK: simulation.time.constant 1999{{$|[^0-9]}}
 // CHECK: simulation.suspend.delay
 
 // CHECK-LABEL: simulation.func private @unit_0.$clocking_output.21

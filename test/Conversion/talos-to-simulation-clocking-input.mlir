@@ -66,8 +66,10 @@ module {
 // A positive skew maintains a transport-delayed mirror of the source. Delayed
 // changes publish after the event's Observed sampling boundary, so an event
 // exactly at source-change-plus-skew still sees the Preponed source value.
+// A skew of 2 publishes a change at the end of the time step 1 before the
+// clocking events that see it (IEEE 1800-2023 14.13).
 // SKEW-LABEL: simulation.func private @unit_0.$clocking_input_delay.{{[0-9]+}}.commit
-// SKEW: simulation.time.constant 2{{$|[^0-9]}}
+// SKEW: simulation.time.constant 1{{$|[^0-9]}}
 // SKEW: simulation.suspend.delay
 // SKEW-SAME: resume_region = 16 : i32
 // SKEW: simulation.assert.clocked_sample_update
@@ -82,7 +84,9 @@ module {
 // SKEW: simulation.assert.clocked_sample_update
 // SKEW-NOT: talos.sv.
 
-// Real skews round to the clocking block's timeprecision.
-// REAL-SKEW: simulation.time.constant 2{{$|[^0-9]}}
+// Real skews round to the clocking block's timeprecision: 1.5 is 2, so a
+// change is published 1 after it.
+// REAL-SKEW-LABEL: simulation.func private @unit_0.$clocking_input_delay.{{[0-9]+}}.commit
+// REAL-SKEW: simulation.time.constant 1{{$|[^0-9]}}
 // BAD-SKEW: clocking input skew is not a known nonnegative value
 // OUTPUT-READ: cannot read an output clocking variable

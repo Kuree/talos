@@ -79,7 +79,7 @@
 // A #2 input skew tracks the input and commits each value two time units
 // later (region 16) so the clocking event reads the value from #2 before.
 // INPUT-SKEW-LABEL: simulation.func private @unit_0.$clocking_input_delay.{{[0-9]+}}.commit(
-// INPUT-SKEW: simulation.time.constant 2{{$|[^0-9]}}
+// INPUT-SKEW: simulation.time.constant 1{{$|[^0-9]}}
 // INPUT-SKEW: simulation.suspend.delay {{.*}}resume_region = 16 : i32
 // INPUT-SKEW: simulation.assert.clocked_sample_update
 // INPUT-SKEW-LABEL: simulation.func private @unit_0.$clocking_input_delay.{{[0-9]+}}(
