@@ -1559,6 +1559,12 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
                    isWokenByClockingEventOnly(current, *clock, clockingEdge);
   std::optional<std::pair<int64_t, unsigned>> trackedClock =
       hasIff ? std::nullopt : getTrackedClock(*clock, clockPath);
+  // The monitor of a clocking event with iff or an event list triggers the
+  // clocking block event itself, in the Observed region (14.10), so that
+  // event has occurred in this time step when it has been triggered.
+  bool monitoredBlockEvent =
+      !hasIff && isa<sim::EventType>((*clock).getType()) &&
+      control->hasAttr(clockingEventMonitorRequiredAttrName);
   bool zeroCount = constantCount && constantCount->isZero();
   if (zeroCount && blockEventOccurred) {
     // Preserve the occurrence rather than cross a boundary.
@@ -1615,6 +1621,15 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
       cf::CondBranchOp::create(settledBuilder, location, occurred,
                                continuation, continuationOperands, next,
                                ValueRange{});
+      OpBuilder nextBuilder = OpBuilder::atBlockEnd(next);
+      return emitClockWait(nextBuilder, continuation, continuationOperands);
+    }
+    if (monitoredBlockEvent) {
+      Block *next = addBlock();
+      Value occurred = sim::SimEventTriggeredOp::create(
+          zeroBuilder, location, zeroBuilder.getI1Type(), *clock);
+      cf::CondBranchOp::create(zeroBuilder, location, occurred, continuation,
+                               continuationOperands, next, ValueRange{});
       OpBuilder nextBuilder = OpBuilder::atBlockEnd(next);
       return emitClockWait(nextBuilder, continuation, continuationOperands);
     }

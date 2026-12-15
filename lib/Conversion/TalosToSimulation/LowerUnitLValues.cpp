@@ -3595,6 +3595,13 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
     trackRuntimeOccurrence = trackedClockWidth && *trackedClockWidth != 0 &&
                              !trackedClockDescriptors.empty();
   }
+  // The monitor of a clocking event with iff or an event list triggers the
+  // clocking block event itself, in the Observed region (14.10). The helper
+  // asks whether it has been triggered in this time step when it starts.
+  bool monitoredOccurrence =
+      !currentOccurrence && !virtualInterface && !hasIff &&
+      isa<sim::EventType>(clock.getType()) &&
+      destination->hasAttr(clockingEventMonitorRequiredAttrName);
   struct ObserverPlan {
     FlatSymbolRefAttr evaluator;
     sim::ObserverType type;
@@ -3908,9 +3915,15 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
                              cycleZero, ValueRange{});
 
     OpBuilder zeroBuilder = OpBuilder::atBlockEnd(cycleZero);
-    cf::CondBranchOp::create(zeroBuilder, location,
-                             entry.getArgument(*synchronizationPredicateIndex),
-                             afterOccurrence, ValueRange{}, wait, ValueRange{});
+    Value occurred =
+        monitoredOccurrence
+            ? sim::SimEventTriggeredOp::create(zeroBuilder, location,
+                                               zeroBuilder.getI1Type(),
+                                               entry.getArgument(2))
+                  .getResult()
+            : Value(entry.getArgument(*synchronizationPredicateIndex));
+    cf::CondBranchOp::create(zeroBuilder, location, occurred, afterOccurrence,
+                             ValueRange{}, wait, ValueRange{});
 
     OpBuilder cycleWaitBuilder = OpBuilder::atBlockEnd(cycleWait);
     BlockArgument forwardedCount = cycleWait->getArgument(0);
@@ -3985,6 +3998,12 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
           trackedClockDescriptors);
       cf::CondBranchOp::create(entryBuilder, location, current, afterOccurrence,
                                wait);
+    } else if (monitoredOccurrence) {
+      Value triggered = sim::SimEventTriggeredOp::create(
+          entryBuilder, location, entryBuilder.getI1Type(),
+          entry.getArgument(2));
+      cf::CondBranchOp::create(entryBuilder, location, triggered,
+                               afterOccurrence, wait);
     } else
       cf::BranchOp::create(entryBuilder, location, wait);
   }
