@@ -1379,14 +1379,19 @@ void UnitLowering::recordContainerSizeRead(Value container, Location location) {
   recordSensitivity(watch);
 }
 
-/// Whether `reference` names storage that outlives the process and that other
-/// processes can change: a variable the unit captures, or one a task or
-/// function body reaches through its context.
-static bool isProcessStorage(Value reference, sim::SimFuncOp function) {
+/// Whether `reference` names storage that other processes can change: a
+/// variable the unit captures, one a task or function body reaches through its
+/// context, or with `locals` an automatic variable of the unit, which a process
+/// it forks can change while it waits. A process with implicit sensitivity
+/// does not wait on its own variables (IEEE 1800-2023 9.2.2.2.1).
+static bool isProcessStorage(Value reference, sim::SimFuncOp function,
+                             bool locals) {
   if (!isa<sim::RefType>(reference.getType()))
     return false;
   if (auto argument = dyn_cast<BlockArgument>(reference))
     return argument.getOwner() == &function.getBody().front();
+  if (auto local = reference.getDefiningOp<sim::SimRefAllocOp>())
+    return locals && local->getParentOfType<sim::SimFuncOp>() == function;
   auto storage = reference.getDefiningOp<sim::SimContextStorageOp>();
   return storage && storage->getBlock() == &function.getBody().front();
 }
@@ -1528,7 +1533,8 @@ FailureOr<Value> UnitLowering::watchWholeContainerRead(Operation *op,
   if (isSelect(parent) && &parent->getRegion(0).front().front() == op)
     return value;
   auto captured = [&](Value reference) {
-    return isProcessStorage(reference, function);
+    return isProcessStorage(reference, function,
+                            !observesImplicitSensitivity());
   };
   Location location = getSemanticLocation(op);
   auto watch = [&](Value reference) -> FailureOr<Value> {
@@ -1784,7 +1790,7 @@ LogicalResult UnitLowering::recordReferenceRead(Value reference,
   Value root = window.root;
   if (!observedDependencies || !type ||
       !holdsContainer(type.getElementType()) ||
-      !isProcessStorage(root, function))
+      !isProcessStorage(root, function, !observesImplicitSensitivity()))
     return success();
   bool exact = window.width == sim::getElementStorageSpan(type);
   bool many =
