@@ -6058,9 +6058,13 @@ talos_rt_v1_dynamic_array_resize(talos_rt_gc_lane_v1 *lane,
 
 // Call with the container locked and a complete, independently captured
 // element. Commit the length only after writing its slot (1800-2023 7.10).
+// `changed` tells whether the store changed the container: an append always
+// does, a store of the value already in the slot does not.
 static talos_rt_status writeSequentialSlot(ContainerHeader &header,
                                            uint64_t index, bool append,
-                                           const uint8_t *element) {
+                                           const uint8_t *element,
+                                           bool &changed) {
+  changed = false;
   if (append) {
     if (index != header.size || index >= header.capacity || queueIsFull(header))
       return TALOS_RT_INVALID_LIFECYCLE;
@@ -6073,6 +6077,8 @@ static talos_rt_status writeSequentialSlot(ContainerHeader &header,
         uint64_t offset = physicalIndex(header, index) * stride;
         if (offset > size || stride > size - offset)
           return TALOS_RT_INVALID_HANDLE;
+        changed = append || std::memcmp(data + offset, element,
+                                        static_cast<size_t>(stride)) != 0;
         std::memcpy(data + offset, element, static_cast<size_t>(stride));
         return TALOS_RT_OK;
       });
@@ -6090,7 +6096,7 @@ static talos_rt_status writeSequentialSlot(ContainerHeader &header,
 static std::optional<talos_rt_status>
 writePlainSequentialSlot(talos_rt_context *context, ContainerHeader &header,
                          uint64_t index, bool append, const void *value,
-                         const void *unknown) {
+                         const void *unknown, bool &changed) {
   bool grow = append && header.size == header.capacity;
   bool beginInline = grow && !header.capacity && supportsInlineQueue(header);
   const auto *element = header.element;
@@ -6110,7 +6116,7 @@ writePlainSequentialSlot(talos_rt_context *context, ContainerHeader &header,
     if (status != TALOS_RT_OK)
       return status;
   }
-  return writeSequentialSlot(header, index, append, capture.data());
+  return writeSequentialSlot(header, index, append, capture.data(), changed);
 }
 
 extern "C" talos_rt_status
@@ -6143,9 +6149,12 @@ talos_rt_v1_container_write(talos_rt_gc_lane_v1 *lane,
         }
         mailbox = header.isMailbox;
         grow = append && header.size == header.capacity;
-        if (auto stored = writePlainSequentialSlot(
-                context, header, uint64_t(index), append, value, unknown)) {
-          notify = *stored == TALOS_RT_OK;
+        // A store of the value already there changes nothing and wakes no
+        // watcher: an event is a change of value (IEEE 1800-2023 9.4.2).
+        if (auto stored =
+                writePlainSequentialSlot(context, header, uint64_t(index),
+                                         append, value, unknown, notify)) {
+          notify &= *stored == TALOS_RT_OK;
           return *stored;
         }
         needsPreparation = header.element;
@@ -6170,11 +6179,12 @@ talos_rt_v1_container_write(talos_rt_gc_lane_v1 *lane,
                                prepared);
   if (status != TALOS_RT_OK)
     return status;
+  bool changed = false;
   status = withContainerHeader(container, [&](ContainerHeader &header) {
     return writeSequentialSlot(header, uint64_t(index), append,
-                               prepared.data());
+                               prepared.data(), changed);
   });
-  return finishQueueMutation(container, mailbox, status);
+  return changed ? finishQueueMutation(container, mailbox, status) : status;
 }
 
 extern "C" talos_rt_status talos_rt_v1_container_write_checked(
@@ -6405,8 +6415,10 @@ static talos_rt_status queuePushImpl(talos_rt_gc_lane_v1 *lane,
         if (queueIsFull(header))
           return TALOS_RT_OK;
         if (!front) {
-          if (auto stored = writePlainSequentialSlot(
-                  context, header, header.size, true, value, unknown)) {
+          bool appended;
+          if (auto stored =
+                  writePlainSequentialSlot(context, header, header.size, true,
+                                           value, unknown, appended)) {
             inserted = *stored == TALOS_RT_OK;
             mailbox = header.isMailbox;
             return *stored;
@@ -7270,6 +7282,7 @@ talos_rt_v1_assoc_write(talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *array,
     NormalizedAssocKey key;
     std::vector<uint8_t> *candidate;
     bool inserted = false;
+    bool changed = false;
   } write{normalized, &candidate};
   status = talos_rt_managed_object_access(
       array, TALOS_RT_MANAGED_CONTAINER,
@@ -7292,9 +7305,12 @@ talos_rt_v1_assoc_write(talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *array,
                 uint64_t valueSize = elementStride(header->element);
                 if (valueOffset > size || valueSize > size - valueOffset)
                   return TALOS_RT_INVALID_HANDLE;
-                std::memcpy(data + valueOffset,
-                            write->candidate->data() +
-                                assocValueOffset(header->element),
+                const uint8_t *value = write->candidate->data() +
+                                       assocValueOffset(header->element);
+                write->changed = std::memcmp(data + valueOffset, value,
+                                             static_cast<size_t>(valueSize)) !=
+                                 0;
+                std::memcpy(data + valueOffset, value,
                             static_cast<size_t>(valueSize));
                 return TALOS_RT_OK;
               }
@@ -7346,7 +7362,7 @@ talos_rt_v1_assoc_write(talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *array,
                 if (trackEndpoints)
                   *endpoints = tracking.indices;
                 ++header->size;
-                write->inserted = true;
+                write->inserted = write->changed = true;
               }
               return inserted;
             });
@@ -7358,7 +7374,8 @@ talos_rt_v1_assoc_write(talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *array,
         return status;
       },
       &write);
-  return finishContainerMutation(array, status);
+  // Storing the value an index already holds wakes no watcher (9.4.2).
+  return write.changed ? finishContainerMutation(array, status) : status;
 }
 
 extern "C" talos_rt_status talos_rt_v1_assoc_write_checked(
