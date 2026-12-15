@@ -609,7 +609,9 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
       // 1800-2023 7.3.1), so a write to one rewrites those bits of the union.
       if (isa<sim::PackedUnionType>(baseType)) {
         if (!sim::getPackedWidth(*destinationType))
-          return failure();
+          return emitError(location)
+                     << "packed union member has no packed width",
+                 failure();
         captured.kind = CapturedLValue::Kind::PackedValueSlice;
         captured.lowBit = 0;
         captured.children.push_back(std::move(*base));
