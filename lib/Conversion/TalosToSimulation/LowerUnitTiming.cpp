@@ -57,6 +57,17 @@ static sim::EventRegionAttr getPostObservedResume(sim::SimFuncOp function) {
                                        : sim::EventRegion::Reactive);
 }
 
+/// The edge an event list member waits for. A virtual interface clocking
+/// block event stands for the edge of its clock that the block's event names
+/// (IEEE 1800-2023 14.10), not for any change of that clock.
+static sim::EdgeKind getMemberEdge(semantic::SVSignalEventControlOp event) {
+  if (auto clockingEdge =
+          getChildren(event).front()->getAttrOfType<semantic::EdgeKindAttr>(
+              "virtual_interface_clock_event_edge"))
+    return static_cast<sim::EdgeKind>(clockingEdge.getValue());
+  return static_cast<sim::EdgeKind>(event.getEdgeKind());
+}
+
 std::optional<std::pair<int64_t, unsigned>>
 UnitLowering::getTrackedClock(Value clock, StringAttr path) const {
   if (!clock || !path)
@@ -514,7 +525,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
         return failure();
       primaries.push_back(*primary);
       initials.push_back(*initial);
-      auto edge = static_cast<int32_t>(event.getEdgeKind());
+      auto edge = static_cast<int32_t>(getMemberEdge(event));
       if (succeeded(primaryType) && isa<sim::EventType>(*primaryType))
         edge = static_cast<int32_t>(sim::EdgeKind::Change);
       edges.push_back(edge);
@@ -1043,7 +1054,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     if (failed(handle))
       return failure();
     watched.push_back(*handle);
-    edges.push_back(static_cast<int32_t>(event.getEdgeKind()));
+    edges.push_back(static_cast<int32_t>(getMemberEdge(event)));
   }
   if (watched.size() == 1) {
     emitDirect(watched.front(), static_cast<sim::EdgeKind>(edges.front()),
@@ -1262,7 +1273,7 @@ LogicalResult UnitLowering::emitCountedEventListSuspend(
         lowerExpression(getChildren(event).front(), /*lvalue=*/true);
     if (failed(handle))
       return failure();
-    auto edge = static_cast<sim::EdgeKind>(event.getEdgeKind());
+    sim::EdgeKind edge = getMemberEdge(event);
     FailureOr<Value> before = sample(*handle, edge);
     if (failed(before))
       return failure();
