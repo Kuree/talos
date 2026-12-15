@@ -546,11 +546,16 @@ LogicalResult ConcurrentAssertionLowering::lowerExpectMonitor() {
       finalBuilder.getStringAttr(finalHierarchy),
       finalBuilder.getStringAttr("expect end-of-simulation coordinator"),
       finalBuilder.getUnitAttr());
+  // The coordinator runs at the end of simulation. It is no thread of the
+  // program whose thread executes expect, which ends without waiting for it
+  // (IEEE 1800-2023 16.17, 24.3).
   SmallVector<NamedAttribute> finalAttributes{
       sim::named<sim::metadata::Bindings>(finalBuilder.getArrayAttr({})),
       finalBuilder.getNamedAttr(
           "code_unit_id", finalBuilder.getI64IntegerAttr(finalCodeUnitID)),
       finalBuilder.getNamedAttr("internal", finalBuilder.getUnitAttr()),
+      ::talos::schedule::named<::talos::schedule::Field::DetachedControls>(
+          finalBuilder.getUnitAttr()),
       finalBuilder.getNamedAttr(
           "home_region", sim::EventRegionAttr::get(function.getContext(),
                                                    sim::EventRegion::Active)),
