@@ -194,6 +194,80 @@ Operation *findClockingOutputRoot(Operation *destination) {
   }
 }
 
+bool isFourStatePacked(Type type) {
+  Type scalar = type ? sim::getPackedScalarType(type) : Type{};
+  return scalar && isa<sim::LogicType>(scalar);
+}
+
+/// A two-state member of a four-state packed aggregate occupies four-state
+/// bits, and a write stores known bits there (IEEE 1800-2023 7.2.1, 7.3.1).
+/// Returns a view of the four-state bits a two-state reference names, a null
+/// value when its storage is two-state, or failure when a dynamic selection
+/// hides where the bits lie.
+FailureOr<Value> viewFourStateBits(OpBuilder &builder, Location location,
+                                   Value reference) {
+  auto type = dyn_cast<sim::RefType>(reference.getType());
+  if (!type || !sim::getPackedWidth(type.getElementType()) ||
+      isFourStatePacked(type.getElementType()))
+    return Value{};
+  MLIRContext *context = builder.getContext();
+  uint64_t low = 0;
+  bool dynamic = false;
+  Value current = reference;
+  while (Operation *view = current.getDefiningOp()) {
+    if (auto extract = dyn_cast<sim::SimRefExtractOp>(view)) {
+      low += extract.getLowBit();
+      current = extract.getInput();
+      continue;
+    }
+    if (isa<sim::SimRefDynExtractOp, sim::SimRefArrayElementOp>(view)) {
+      dynamic = true;
+      current = view->getOperand(0);
+      continue;
+    }
+    auto member = dyn_cast<sim::SimRefSubelementOp>(view);
+    if (!member)
+      break;
+    // The member's packed bits lie in the outermost packed aggregate on its
+    // path; any unpacked ones above it hold that aggregate.
+    ArrayRef<int64_t> indices = member.getIndices();
+    Type parent = member.getInput().getType().getElementType();
+    size_t unpacked = 0;
+    for (; parent && !sim::getPackedWidth(parent) && unpacked < indices.size();
+         ++unpacked)
+      parent = sim::getAggregateElementType(parent, indices[unpacked]);
+    if (!parent || unpacked == indices.size())
+      return Value{};
+    Type selected = parent;
+    for (int64_t index : indices.drop_front(unpacked)) {
+      auto child = sim::getAggregateProvenanceSubelement(selected, index);
+      if (!child)
+        return Value{};
+      low += child->first;
+      selected = sim::getAggregateElementType(selected, index);
+    }
+    if (isFourStatePacked(parent)) {
+      if (dynamic)
+        return failure();
+      Value base = member.getInput();
+      if (unpacked)
+        base = sim::SimRefSubelementOp::create(
+            builder, location, sim::RefType::get(context, parent), base,
+            builder.getDenseI64ArrayAttr(indices.take_front(unpacked)));
+      auto bits = sim::LogicType::get(
+          context, *sim::getPackedWidth(type.getElementType()));
+      return sim::SimRefExtractOp::create(builder, location,
+                                          sim::RefType::get(context, bits),
+                                          base, builder.getI64IntegerAttr(low))
+          .getResult();
+    }
+    if (unpacked)
+      return Value{};
+    current = member.getInput();
+  }
+  return Value{};
+}
+
 } // namespace
 
 FailureOr<UnitLowering::CapturedLValue>
@@ -3349,6 +3423,29 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
   if (!targetRef && !targetDriver)
     return emitError(location)
            << "clocking output target is not variable storage or a net driver";
+  // The drive runs in its own process, which sees only the reference it is
+  // given: give it the four-state bits and the known value to store there.
+  if (targetRef) {
+    FailureOr<Value> bits = viewFourStateBits(builder, location, target);
+    if (failed(bits))
+      return emitError(location)
+             << "clocking output to a dynamically selected two-state part of "
+                "four-state storage is not supported";
+    if (*bits) {
+      Type scalar = sim::getPackedScalarType(value.getType());
+      if (!scalar)
+        return emitError(location)
+               << "clocking output value is not a packed value";
+      if (scalar != value.getType())
+        value =
+            sim::SimPackedFlattenOp::create(builder, location, scalar, value);
+      value = sim::SimLogicFromBitsOp::create(
+          builder, location,
+          cast<sim::RefType>(bits->getType()).getElementType(), value);
+      target = *bits;
+      targetRef = cast<sim::RefType>(target.getType());
+    }
+  }
 
   StringRef eventEdgeName = virtualInterface
                                 ? "virtual_interface_clock_event_edge"
