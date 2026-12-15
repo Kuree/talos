@@ -620,6 +620,7 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
   // stable interior reference across a safepoint. Capture their packed parent
   // and rebuild it on a blocking write. Ordinary references and drivers keep
   // using the first-class subreference operations in lowerSelection.
+  Value capturedBase;
   if (isa<semantic::SVElementSelectExpressionOp,
           semantic::SVRangeSelectExpressionOp>(destination)) {
     SmallVector<Operation *> selection = getChildren(destination);
@@ -716,11 +717,18 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
           captured.children.push_back(std::move(*base));
           return captured;
         }
+        // Select from the base just captured: evaluating it again would call
+        // a function in an index of it twice.
+        capturedBase = base->reference;
       }
     }
   }
 
+  if (capturedBase)
+    capturedSelectionBases[destination] = capturedBase;
   FailureOr<Value> reference = lowerExpression(destination, true);
+  if (capturedBase)
+    capturedSelectionBases.erase(destination);
   if (failed(reference))
     return failure();
   if (continuousProjection && !*reference)

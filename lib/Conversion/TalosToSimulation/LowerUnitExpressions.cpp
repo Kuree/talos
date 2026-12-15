@@ -5712,7 +5712,9 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
             selectedNet = bound;
         }
   FailureOr<Value> input;
-  {
+  if (Value captured = lvalue ? capturedSelectionBases.lookup(op) : Value{}) {
+    input = captured;
+  } else {
     input = selectedNet
                 ? FailureOr<Value>(selectedNet)
                 : lowerExpression(

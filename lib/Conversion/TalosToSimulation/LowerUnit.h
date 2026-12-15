@@ -1250,6 +1250,9 @@ private:
   /// Stable lexical cells used only when binding outlined observers. Ordinary
   /// expressions and fork branches retain their value-oriented bindings.
   ::llvm::StringMap<::mlir::Value> observerCaptureOverrides;
+  /// The base an lvalue select was already captured from, which lowering the
+  /// select uses instead of evaluating the base again.
+  ::llvm::DenseMap<::mlir::Operation *, ::mlir::Value> capturedSelectionBases;
   ::llvm::StringMap<uint64_t> descriptorIDs;
   ::llvm::DenseMap<uint64_t, ::mlir::Value> nodeLvalues;
   bool deferDriverResolution = false;
