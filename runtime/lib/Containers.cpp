@@ -10446,6 +10446,43 @@ talos_rt_v1_reference_path_load(talos_rt_object_v1 *path, void *outValue,
                                     outUnknown);
 }
 
+// A store through `path` changed an element of the dynamic array it
+// selects in. That array is held, through member selects, by a variable or by
+// an element of an enclosing array; that one changes with it, and so on up to
+// a variable: wake their watchers (IEEE 1800-2023 9.4.2). A top-level element
+// signals its variable only when it was there before. An enclosing element
+// that was removed or replaced no longer holds the array (13.5.2): nothing
+// above it changed.
+static void signalReferenceOwners(talos_rt_gc_lane_v1 *lane,
+                                  ReferencePathHeader path, bool present) {
+  for (unsigned depth = 0; depth != maxStoredValueDepth; ++depth) {
+    ReferenceBinding binding;
+    if (path.ownerManaged == 0)
+      binding = {nullptr, path.ownerPayload, 0};
+    else if (!referenceBinding(path, binding) || binding.payload == UINT64_MAX)
+      return;
+    if (binding.managed == 0) {
+      if (present)
+        talos_rt_v1_scheduler_signal(talos_rt_managed_lane_context(lane),
+                                     binding.payload,
+                                     sizeof(talos_rt_managed_word_v1) * 8,
+                                     TALOS_RT_SIGNAL_CHANGE);
+      return;
+    }
+    ReferencePathHeader parent;
+    if (binding.managed != 2 ||
+        snapshotReferencePath(binding.owner, parent) != TALOS_RT_OK ||
+        (parent.selector != ReferenceSelector::Index &&
+         parent.selector != ReferenceSelector::Associative) ||
+        ensureReferencePathCurrent(binding.owner, parent) != TALOS_RT_OK ||
+        parent.detached)
+      return;
+    finishContainerMutation(parent.owner, TALOS_RT_OK);
+    path = parent;
+    present = true;
+  }
+}
+
 extern "C" talos_rt_status
 talos_rt_v1_reference_path_store(talos_rt_gc_lane_v1 *lane,
                                  talos_rt_object_v1 *path, const void *value,
@@ -10542,10 +10579,8 @@ talos_rt_v1_reference_path_store(talos_rt_gc_lane_v1 *lane,
     if (status == TALOS_RT_OK)
       status = writeAssocElement(lane, snapshot.owner, &key, value, unknown,
                                  changed);
-    if (status == TALOS_RT_OK && changed && snapshot.ownerManaged == 0)
-      talos_rt_v1_scheduler_signal(
-          talos_rt_managed_lane_context(lane), snapshot.ownerPayload,
-          sizeof(talos_rt_managed_word_v1) * 8, TALOS_RT_SIGNAL_CHANGE);
+    if (status == TALOS_RT_OK && changed)
+      signalReferenceOwners(lane, snapshot, true);
     return status;
   }
   ContainerHeader owner;
@@ -10557,9 +10592,7 @@ talos_rt_v1_reference_path_store(talos_rt_gc_lane_v1 *lane,
   bool changed = false;
   status = writeContainerElement(lane, snapshot.owner, snapshot.index, value,
                                  unknown, changed);
-  if (status == TALOS_RT_OK && present && changed && snapshot.ownerManaged == 0)
-    talos_rt_v1_scheduler_signal(
-        talos_rt_managed_lane_context(lane), snapshot.ownerPayload,
-        sizeof(talos_rt_managed_word_v1) * 8, TALOS_RT_SIGNAL_CHANGE);
+  if (status == TALOS_RT_OK && changed)
+    signalReferenceOwners(lane, snapshot, present);
   return status;
 }
