@@ -7459,19 +7459,14 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     };
     bool ownWrites =
         written && (!planned || llvm::any_of(views, viewsOwnWrite));
-    // Its nonblocking updates arrive while the process already waits.
-    if (ownWrites && nonblocking) {
-      emitWarning(function.getLoc())
-          << "this process does not wake on every change of a variable that it "
-             "writes in part with a nonblocking assignment, because the rest "
-             "of the variable cannot be watched separately";
-      if (!planned) {
-        sensitivity.remove(watched);
-        continue;
-      }
-      llvm::erase_if(views, viewsOwnWrite);
-      ownWrites = false;
-    }
+    // Its nonblocking updates arrive while the process already waits: watching
+    // them wakes it on its own update, and not watching them misses the
+    // changes other processes make to what it reads (9.2.2.2.1).
+    if (ownWrites && nonblocking)
+      return emitError(function.getLoc())
+             << "a process with implicit sensitivity writes a part of a "
+                "variable with a nonblocking assignment and reads another "
+                "part that cannot be watched separately";
     watchesOwnWrites |= ownWrites;
     // An array too large to watch element by element stays watched whole.
     if (!planned)

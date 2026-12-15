@@ -51,7 +51,6 @@ module {
     simulation.code_unit.decl 6 in 0 always_comb hierarchy "top.large_array_nonblocking"
     simulation.code_unit.decl 7 in 0 always_comb hierarchy "top.bank"
     simulation.code_unit.decl 8 in 0 always_latch hierarchy "top.tagged"
-    simulation.code_unit.decl 9 in 0 always_latch hierarchy "top.tagged_nonblocking"
 
     // m[1].low = m[1].high
     // CHECK-LABEL: simulation.func @field(
@@ -233,28 +232,6 @@ module {
           talos.sv.expression.member_access <{node_id = 75 : i64, referenced_path = "top.high", referenced_symbol = @high, semantic_type = !nibble}> attributes {field_ordinal = 0 : i64} {
             talos.sv.expression.member_access <{node_id = 74 : i64, referenced_path = "top.whole", referenced_symbol = @whole, semantic_type = !record}> attributes {field_ordinal = 0 : i64} {
               talos.sv.expression.named_value <{node_id = 73 : i64, referenced_path = "top.u", referenced_symbol = @u, semantic_type = !tagged}> {}
-            }
-          }
-        }
-      }
-      simulation.return
-    }
-
-    // u.whole.low <= u.whole.high: the update arrives while the process waits,
-    // so it would wake the process again and again. u is not watched.
-    // CHECK-LABEL: simulation.func @tagged_nonblocking(
-    // CHECK-NOT: simulation.suspend.change %arg1
-    simulation.func @tagged_nonblocking(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %u: !tag_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 6 : i32, code_unit_id = 9 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.u", argument = 1, kind = direct, copyOut = false>]} {
-      talos.sv.statement.expression_statement <{node_id = 86 : i64}> {
-        talos.sv.expression.assignment <{node_id = 87 : i64, assignment_kind = 1 : i32, semantic_type = !nibble}> attributes {is_signed = false} {
-          talos.sv.expression.member_access <{node_id = 82 : i64, referenced_path = "top.low", referenced_symbol = @low, semantic_type = !nibble}> attributes {field_ordinal = 1 : i64} {
-            talos.sv.expression.member_access <{node_id = 81 : i64, referenced_path = "top.whole", referenced_symbol = @whole, semantic_type = !record}> attributes {field_ordinal = 0 : i64} {
-              talos.sv.expression.named_value <{node_id = 80 : i64, referenced_path = "top.u", referenced_symbol = @u, semantic_type = !tagged}> {}
-            }
-          }
-          talos.sv.expression.member_access <{node_id = 85 : i64, referenced_path = "top.high", referenced_symbol = @high, semantic_type = !nibble}> attributes {field_ordinal = 0 : i64} {
-            talos.sv.expression.member_access <{node_id = 84 : i64, referenced_path = "top.whole", referenced_symbol = @whole, semantic_type = !record}> attributes {field_ordinal = 0 : i64} {
-              talos.sv.expression.named_value <{node_id = 83 : i64, referenced_path = "top.u", referenced_symbol = @u, semantic_type = !tagged}> {}
             }
           }
         }
