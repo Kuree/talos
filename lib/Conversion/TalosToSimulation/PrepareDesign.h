@@ -281,6 +281,7 @@ private:
   mlir::ArrayAttr readCaptureAttributes(mlir::Operation *source);
   mlir::ArrayAttr writtenCaptureAttributes(mlir::Operation *source);
   mlir::ArrayAttr partWrittenCaptureAttributes(mlir::Operation *source);
+  mlir::ArrayAttr containerReadCaptureAttributes(mlir::Operation *source);
   mlir::ArrayAttr wholeWrittenCaptureAttributes(mlir::Operation *source);
   mlir::ArrayAttr nonblockingWrittenCaptureAttributes(mlir::Operation *source);
   mlir::ArrayAttr calleeCaptureAttributes(mlir::Operation *source);
@@ -453,7 +454,8 @@ private:
   // are final: a callee has many call sites.
   llvm::DenseMap<mlir::Operation *, mlir::ArrayAttr> readCaptureCache,
       writtenCaptureCache, partWrittenCaptureCache, wholeWrittenCaptureCache,
-      nonblockingWrittenCaptureCache, calleeCaptureCache;
+      containerReadCaptureCache, nonblockingWrittenCaptureCache,
+      calleeCaptureCache;
   llvm::SetVector<mlir::Attribute> retainedCoverageSymbols;
 
   // Code-unit functions and the root initializer's builder.

@@ -1378,6 +1378,72 @@ void UnitLowering::recordContainerSizeRead(Value container, Location location) {
   recordSensitivity(watch);
 }
 
+/// Whether a value of `type` holds a dynamic array, queue or associative array
+/// in place: as itself, or as an element or member of fixed unpacked storage.
+static bool holdsContainer(Type type) {
+  if (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(type))
+    return true;
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+    return holdsContainer(array.getElementType());
+  if (!isa<sim::UnpackedStructType, sim::UnpackedUnionType>(type))
+    return false;
+  for (unsigned index = 0, count = sim::getAggregateNumElements(type);
+       index < count; ++index)
+    if (holdsContainer(sim::getAggregateElementType(type, index)))
+      return true;
+  return false;
+}
+
+LogicalResult UnitLowering::recordCalleeRead(Value capture, bool containers,
+                                             Location location) {
+  recordSensitivity(capture);
+  auto reference = dyn_cast<sim::RefType>(capture.getType());
+  if (!containers || !observedDependencies || !reference ||
+      !holdsContainer(reference.getElementType()))
+    return success();
+  // The function may read elements of the containers the capture holds. An
+  // element select is a static prefix (IEEE 1800-2023 11.5.3), and an element
+  // changes in place, without a change of the handle the capture holds: watch
+  // each container, as a direct read of it does (9.2.2.2.1).
+  unsigned watches = 0;
+  std::function<LogicalResult(Value)> watch = [&](Value value) {
+    Type type = value.getType();
+    if (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
+            type)) {
+      if (++watches > maxSensitivityViews)
+        return emitError(location)
+                   << "a process with implicit sensitivity calls a function "
+                      "that may read more than "
+                   << maxSensitivityViews
+                   << " dynamic arrays held in one variable; they cannot "
+                      "all be watched",
+               failure();
+      recordContainerSizeRead(value, location);
+      return success();
+    }
+    if (!holdsContainer(type))
+      return success();
+    // Only the member a tagged union holds may be read (7.3, 11.9).
+    if (isa<sim::UnpackedUnionType>(type))
+      return emitError(location)
+                 << "a process with implicit sensitivity calls a function "
+                    "that may read a dynamic array held in a union; it "
+                    "cannot be watched",
+             failure();
+    for (unsigned index = 0, count = sim::getAggregateNumElements(type);
+         index < count; ++index) {
+      Value element = sim::SimAggregateExtractOp::create(
+          builder, location, sim::getAggregateElementType(type, index), value,
+          index);
+      if (failed(watch(element)))
+        return failure();
+    }
+    return success();
+  };
+  return watch(sim::SimRefLoadOp::create(builder, location,
+                                         reference.getElementType(), capture));
+}
+
 UnitLowering::ReferenceWindow UnitLowering::getReferenceWindow(Value value) {
   std::optional<uint64_t> width = sim::getElementStorageSpan(value.getType());
   uint64_t offset = 0;

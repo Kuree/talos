@@ -2935,6 +2935,10 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       pathSet(sim::get<sim::metadata::CalleePartWrittenCaptures>(op));
   llvm::StringSet<> wholeWrittenCaptures =
       pathSet(sim::get<sim::metadata::CalleeWholeWrittenCaptures>(op));
+  // The dynamic arrays a read variable holds are watched for the function
+  // only when it may read into them.
+  llvm::StringSet<> containerReadCaptures =
+      pathSet(sim::get<sim::metadata::CalleeContainerReadCaptures>(op));
   llvm::StringSet<> nonblockingWrittenCaptures =
       pathSet(sim::get<sim::metadata::CalleeNonblockingWrittenCaptures>(op));
   bool excludeWrittenSensitivity =
@@ -2956,8 +2960,10 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       Value capture = values.lookup(read.getKey());
       if (!capture)
         capture = lvalues.lookup(read.getKey());
-      if (capture)
-        recordSensitivity(capture);
+      if (capture && failed(recordCalleeRead(
+                         capture, containerReadCaptures.contains(read.getKey()),
+                         location)))
+        return failure();
     }
   if (!virtualCallees)
     if (auto captures = sim::get<sim::metadata::CalleeCaptures>(op))
@@ -2970,8 +2976,10 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
           return failure();
         }
         if (includeCalleeReadSensitivity && readCaptures.contains(path) &&
-            !excludedRead(path))
-          recordSensitivity(capture);
+            !excludedRead(path) &&
+            failed(recordCalleeRead(
+                capture, containerReadCaptures.contains(path), location)))
+          return failure();
         operands.push_back(capture);
       }
   // The function's stores are the process's own. A variable it writes in part

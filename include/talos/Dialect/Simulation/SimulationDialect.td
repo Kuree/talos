@@ -483,6 +483,8 @@ def TalosSimulationDialect : Dialect {
     "::mlir::ArrayAttr":$bindings,
     "::mlir::FlatSymbolRefAttr":$callee,
     "::mlir::ArrayAttr":$callee_captures,
+    // The read captures whose dynamic arrays the callee may read into.
+    "::mlir::ArrayAttr":$callee_container_read_captures,
     // `#simulation.callee_formal` entries, one per callee formal.
     "::mlir::ArrayAttr":$callee_formals,
     // The written captures the callee writes with a nonblocking assignment.

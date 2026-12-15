@@ -40,6 +40,10 @@ struct PreparedCaptures {
                  mlir::SmallVector<std::pair<std::string, DescriptorInfo>>>
       descriptors;
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> readDescriptors;
+  // Read descriptors whose queues, dynamic or associative arrays some read may
+  // look into: their contents change in place. Transitive through calls, like
+  // readDescriptors.
+  llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> containerReadDescriptors;
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> writtenDescriptors;
   // Written descriptors that some write names through a select, so that it
   // writes a part of them, those that some write is known to cover whole, and

@@ -607,6 +607,8 @@ using CalleeNonblockingWrittenCaptures =
 using CalleePartWrittenCaptures =
     TalosSimulationDialect::CalleePartWrittenCapturesAttrHelper;
 using CalleeReadCaptures = TalosSimulationDialect::CalleeReadCapturesAttrHelper;
+using CalleeContainerReadCaptures =
+    TalosSimulationDialect::CalleeContainerReadCapturesAttrHelper;
 using CalleeWholeWrittenCaptures =
     TalosSimulationDialect::CalleeWholeWrittenCapturesAttrHelper;
 using CalleeWrittenCaptures =

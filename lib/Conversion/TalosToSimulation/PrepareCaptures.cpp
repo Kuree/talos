@@ -65,11 +65,31 @@ static bool isWriteOnlyReferenceUse(Operation *reference) {
   return false;
 }
 
+/// The receiver of a built-in array method that changes it in place, or null
+/// (IEEE 1800-2023 7.5.3, 7.9.2, 7.10.2, 7.12.2).
+static Operation *getMutatedReceiver(Operation *operation) {
+  auto call = dyn_cast<semantic::SVCallExpressionOp>(operation);
+  if (!call || !call.getIsBuiltinMethod() ||
+      !llvm::is_contained({"delete", "insert", "pop_back", "pop_front",
+                           "push_back", "push_front", "reverse", "rsort",
+                           "shuffle", "sort"},
+                          call.getCalleeName()))
+    return nullptr;
+  SmallVector<Operation *> children = getChildren(call);
+  if (children.empty())
+    return nullptr;
+  return call.getHasIteratorExpression() ? children.back()
+                                         : children.front();
+}
+
 static bool isWrittenReferenceUse(Operation *reference) {
   if (isa<semantic::SVVariableDeclStatementOp>(reference))
     return !getChildren(reference).empty();
   for (Operation *ancestor = reference->getParentOp(); ancestor;
        ancestor = ancestor->getParentOp()) {
+    if (Operation *receiver = getMutatedReceiver(ancestor);
+        receiver && containsNestedOperation(receiver, reference))
+      return isStorageBaseUse(receiver, reference);
     if (auto assignment =
             dyn_cast<semantic::SVAssignmentExpressionOp>(ancestor)) {
       SmallVector<Operation *> children = getChildren(assignment);
@@ -94,9 +114,10 @@ static bool isWrittenReferenceUse(Operation *reference) {
 }
 
 /// How much of its variable a written use names. A plain or concatenated
-/// destination writes it whole. An indexing select of it, or a field select of
-/// a struct or union, writes a part: the one its constant indices name, a
-/// static prefix (IEEE 1800-2023 11.5.3), or with a dynamic index any part. The
+/// destination, or the receiver of a method that changes it, writes it whole.
+/// An indexing select of it, or a field select of a struct or union, writes a
+/// part: the one its constant indices name, a static prefix (IEEE 1800-2023
+/// 11.5.3), or with a dynamic index any part. The
 /// longest static prefix of a dynamic select is the variable, but the select
 /// writes only an element of it, and a loop over constant bounds writes some
 /// elements only. Other uses, such as a property reached through a class
@@ -107,7 +128,8 @@ static WriteExtent getWriteExtent(Operation *reference) {
   if (isa<semantic::SVVariableDeclStatementOp>(reference) ||
       isa_and_nonnull<semantic::SVAssignmentExpressionOp,
                       semantic::SVUnaryExpressionOp,
-                      semantic::SVConcatenationExpressionOp>(parent))
+                      semantic::SVConcatenationExpressionOp>(parent) ||
+      (parent && getMutatedReceiver(parent) == reference))
     return WriteExtent::Whole;
   if (isa_and_nonnull<semantic::SVMemberAccessExpressionOp>(parent)) {
     auto type = reference->getAttrOfType<TypeAttr>("semantic_type");
@@ -123,11 +145,53 @@ static WriteExtent getWriteExtent(Operation *reference) {
   return WriteExtent::Part;
 }
 
+/// Whether a value of `type` is or holds in place a dynamic array, queue or
+/// associative array, as an element or member of fixed unpacked storage.
+static bool holdsContainer(Type type) {
+  if (isa<semantic::QueueType, semantic::DynArrayType,
+          semantic::AssocArrayType>(type))
+    return true;
+  if (auto array = dyn_cast<semantic::RangedUnpackedArrayType>(type))
+    return holdsContainer(array.getElementType());
+  auto aggregate = dyn_cast<semantic::SourceAggregateType>(type);
+  if (!aggregate || aggregate.getIsPacked())
+    return false;
+  return llvm::any_of(aggregate.getFields(), [](Attribute attribute) {
+    auto field = dyn_cast<DictionaryAttr>(attribute);
+    auto fieldType = field ? field.getAs<TypeAttr>("type") : TypeAttr{};
+    return fieldType && holdsContainer(fieldType.getValue());
+  });
+}
+
+/// Whether a read use may read the contents of a dynamic array, queue or
+/// associative array, which change in place: the selects it is the base of
+/// pass through one, or end at a value that is or holds one.
+static bool isContainerReadUse(Operation *reference) {
+  for (Operation *value = reference;;) {
+    auto type = value->getAttrOfType<TypeAttr>("semantic_type");
+    if (!type)
+      return true;
+    if (isa<semantic::QueueType, semantic::DynArrayType,
+            semantic::AssocArrayType>(type.getValue()))
+      return true;
+    Operation *parent = value->getParentOp();
+    if (!isa_and_nonnull<semantic::SVMemberAccessExpressionOp,
+                         semantic::SVElementSelectExpressionOp,
+                         semantic::SVRangeSelectExpressionOp>(parent) ||
+        getChildren(parent).front() != value)
+      return holdsContainer(type.getValue());
+    value = parent;
+  }
+}
+
 /// Whether a written use is the destination of a nonblocking assignment. The
-/// writer is the nearest assignment or increment, as in isWrittenReferenceUse.
+/// writer is the nearest assignment, increment or method that changes its
+/// receiver, as in isWrittenReferenceUse.
 static bool isNonblockingWriteUse(Operation *reference) {
   for (Operation *ancestor = reference->getParentOp(); ancestor;
        ancestor = ancestor->getParentOp()) {
+    if (getMutatedReceiver(ancestor))
+      return false;
     if (auto assignment =
             dyn_cast<semantic::SVAssignmentExpressionOp>(ancestor))
       return assignment.getAssignmentKind() ==
@@ -624,8 +688,11 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
             result.nonblockingWrittenDescriptors[unit.source].insert(path);
         }
         if (!isa<semantic::SVVariableDeclStatementOp>(nested) &&
-            !isWriteOnlyReferenceUse(nested))
+            !isWriteOnlyReferenceUse(nested)) {
           result.readDescriptors[unit.source].insert(path);
+          if (isContainerReadUse(nested))
+            result.containerReadDescriptors[unit.source].insert(path);
+        }
         return;
       }
       if (!referencedSymbol)
@@ -1178,6 +1245,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     Operation *destination;
     size_t descriptorCursor = 0;
     size_t readCursor = 0;
+    size_t containerReadCursor = 0;
     size_t writtenCursor = 0;
     size_t partWrittenCursor = 0;
     size_t wholeWrittenCursor = 0;
@@ -1241,6 +1309,8 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
       };
   llvm::DenseMap<Operation *, PathSet> readPaths;
   numberPaths(result.readDescriptors, readPaths);
+  llvm::DenseMap<Operation *, PathSet> containerReadPaths;
+  numberPaths(result.containerReadDescriptors, containerReadPaths);
   llvm::DenseMap<Operation *, PathSet> writtenPaths;
   numberPaths(writtenDescriptors, writtenPaths);
   llvm::DenseMap<Operation *, PathSet> partWrittenPaths;
@@ -1256,12 +1326,14 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
   auto prepareNode = [&](Operation *node) {
     (void)result.descriptors[node];
     (void)result.readDescriptors[node];
+    (void)result.containerReadDescriptors[node];
     (void)writtenDescriptors[node];
     (void)result.partWrittenDescriptors[node];
     (void)result.wholeWrittenDescriptors[node];
     (void)result.nonblockingWrittenDescriptors[node];
     (void)capturedPaths[node];
     (void)readPaths[node];
+    (void)containerReadPaths[node];
     (void)writtenPaths[node];
     (void)partWrittenPaths[node];
     (void)wholeWrittenPaths[node];
@@ -1287,6 +1359,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     queued.erase(source);
     auto &sourceDescriptors = result.descriptors[source];
     auto &sourceReads = readPaths[source];
+    auto &sourceContainerReads = containerReadPaths[source];
     auto &sourceWrites = writtenPaths[source];
     auto &sourcePartWrites = partWrittenPaths[source];
     auto &sourceWholeWrites = wholeWrittenPaths[source];
@@ -1315,21 +1388,6 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
           changed = true;
         }
       }
-      if (lexicalContinuous) {
-        dependency.readCursor = sourceReads.ordered.size();
-      } else {
-        PathSet &reads = readPaths[destination];
-        for (; dependency.readCursor < sourceReads.ordered.size();
-             ++dependency.readCursor) {
-          unsigned read = sourceReads.ordered[dependency.readCursor];
-          if (reads.members.insert(read).second) {
-            reads.ordered.push_back(read);
-            changed = true;
-          }
-        }
-      }
-      // A path the source writes in part, whole or with a nonblocking
-      // assignment is written so by its callers too.
       auto addPaths = [&](const PathSet &from, PathSet &to, size_t &cursor) {
         for (; cursor < from.ordered.size(); ++cursor) {
           unsigned path = from.ordered[cursor];
@@ -1339,6 +1397,16 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
           }
         }
       };
+      if (lexicalContinuous) {
+        dependency.readCursor = sourceReads.ordered.size();
+        dependency.containerReadCursor = sourceContainerReads.ordered.size();
+      } else {
+        addPaths(sourceReads, readPaths[destination], dependency.readCursor);
+        addPaths(sourceContainerReads, containerReadPaths[destination],
+                 dependency.containerReadCursor);
+      }
+      // A path the source writes in part, whole or with a nonblocking
+      // assignment is written so by its callers too.
       addPaths(sourceWrites, writtenPaths[destination],
                dependency.writtenCursor);
       addPaths(sourcePartWrites, partWrittenPaths[destination],
@@ -1365,6 +1433,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
   // them, as when the loop inserted them itself.
   for (auto [numbers, strings] :
        {std::pair(&readPaths, &result.readDescriptors),
+        std::pair(&containerReadPaths, &result.containerReadDescriptors),
         std::pair(&writtenPaths, &writtenDescriptors),
         std::pair(&partWrittenPaths, &result.partWrittenDescriptors),
         std::pair(&wholeWrittenPaths, &result.wholeWrittenDescriptors),

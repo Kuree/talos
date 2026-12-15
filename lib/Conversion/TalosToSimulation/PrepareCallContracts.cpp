@@ -155,6 +155,14 @@ ArrayAttr DesignPreparation::writtenCaptureAttributes(Operation *source) {
   return cached;
 }
 
+ArrayAttr
+DesignPreparation::containerReadCaptureAttributes(Operation *source) {
+  ArrayAttr &cached = containerReadCaptureCache[source];
+  if (!cached)
+    cached = sortedPaths(preparedCaptures.containerReadDescriptors[source]);
+  return cached;
+}
+
 ArrayAttr DesignPreparation::partWrittenCaptureAttributes(Operation *source) {
   ArrayAttr &cached = partWrittenCaptureCache[source];
   if (!cached)
@@ -345,7 +353,11 @@ void DesignPreparation::freezeCallContract(semantic::SVCallExpressionOp call) {
       call, readCaptureAttributes(targetSource));
   sim::set<sim::metadata::CalleeWrittenCaptures>(
       call, writtenCaptureAttributes(targetSource));
-  // Most callees write no module variable; an absent list is empty.
+  // Most callees read no dynamic array and write no module variable; an
+  // absent list is empty.
+  if (ArrayAttr containers = containerReadCaptureAttributes(targetSource);
+      !containers.empty())
+    sim::set<sim::metadata::CalleeContainerReadCaptures>(call, containers);
   if (ArrayAttr part = partWrittenCaptureAttributes(targetSource);
       !part.empty())
     sim::set<sim::metadata::CalleePartWrittenCaptures>(call, part);

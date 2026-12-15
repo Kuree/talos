@@ -921,6 +921,11 @@ private:
   void recordManagedRead(::mlir::Value reference, ::mlir::Location location);
   void recordContainerSizeRead(::mlir::Value container,
                                ::mlir::Location location);
+  /// Records a capture that a called function reads, with the dynamic arrays
+  /// it holds when the function may read into them.
+  ::mlir::LogicalResult recordCalleeRead(::mlir::Value capture,
+                                         bool containers,
+                                         ::mlir::Location location);
 
   ::mlir::FailureOr<::mlir::Value>
   convert(::mlir::Value value, ::mlir::Type targetType, bool sourceSigned,
