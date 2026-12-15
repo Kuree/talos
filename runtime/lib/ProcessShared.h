@@ -298,6 +298,13 @@ inline bool isReactiveSchedulerRegion(uint32_t region) {
   return region >= TALOS_RT_REGION_REACTIVE && region <= TALOS_RT_REGION_RE_NBA;
 }
 
+/// Whether a thread that a disable resumes after the disabled block runs
+/// before every other ready process. A program thread continues in the
+/// Reactive region instead (IEEE 1800-2023 24.3.1).
+inline bool disableResumesUrgently(uint32_t homeRegion) {
+  return !isReactiveSchedulerRegion(homeRegion);
+}
+
 inline bool schedulerRegionEligible(const talos_rt_context *context,
                                     uint32_t region) {
   return !context->schedulerDrainingReactive ||

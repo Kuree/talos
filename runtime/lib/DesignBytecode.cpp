@@ -7739,7 +7739,7 @@ static talos_rt_status controlDisable(talos_rt_context *context,
           process.waitGenerations.clear();
           process.signalLatch.reset();
           process.signalTriggered = false;
-          process.urgent = true;
+          process.urgent = disableResumesUrgently(process.homeRegion);
           process.queuedRegion = process.homeRegion;
           context->nativePollCandidates.insert(process.token);
           // Its readiness and key changed outside its own activation: a cached
@@ -7793,7 +7793,7 @@ static talos_rt_status controlDisable(talos_rt_context *context,
           process.waitGenerations.clear();
           process.signalLatch.reset();
           process.signalTriggered = false;
-          process.urgent = true;
+          process.urgent = disableResumesUrgently(process.homeRegion);
           process.queuedRegion = process.homeRegion;
           context->nativePollCandidates.insert(process.token);
           // Its readiness and key changed outside its own activation: a cached
@@ -7873,7 +7873,7 @@ static talos_rt_status controlDisable(talos_rt_context *context,
           task.waitGenerations.clear();
           task.signalLatch.reset();
           task.signalTriggered = false;
-          task.urgent = true;
+          task.urgent = disableResumesUrgently(task.homeRegion);
           task.queuedRegion = task.homeRegion;
           context->designPollCandidates.insert(task.id);
           continue;
@@ -7916,7 +7916,7 @@ static talos_rt_status controlDisable(talos_rt_context *context,
           task.waitGenerations.clear();
           task.signalLatch.reset();
           task.signalTriggered = false;
-          task.urgent = true;
+          task.urgent = disableResumesUrgently(task.homeRegion);
           task.queuedRegion = task.homeRegion;
           context->designPollCandidates.insert(task.id);
           continue;
