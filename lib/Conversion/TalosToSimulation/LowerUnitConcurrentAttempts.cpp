@@ -17,10 +17,15 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/IR/Dominance.h"
+#include "mlir/IR/IRMapping.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <utility>
@@ -406,6 +411,65 @@ LogicalResult ConcurrentAssertionLowering::cancelDisabledSample(
                              disableEpoch);
   cf::BranchOp::create(builder, getSemanticLocation(disable), wait);
   unit.setCurrent(evaluateSample);
+  disabledTicks.push_back({cancelSample, evaluateSample, wait});
+  return success();
+}
+
+// A tick whose attempt `disable iff` cancels is still a tick of the assertion
+// clock. A sampled value function at a later tick compares with the value
+// sampled at it, the most recent strictly prior tick (IEEE 1800-2023 16.9.3),
+// so the disabled tick advances the same histories as an enabled one.
+LogicalResult ConcurrentAssertionLowering::advanceDisabledTickHistories() {
+  for (const DisabledTick &tick : disabledTicks) {
+    // The histories an enabled tick advances are those it reaches before it
+    // suspends or waits for the next tick.
+    SmallVector<sim::SimSampledHistoryOp> histories;
+    DenseSet<Block *> visited{tick.wait, tick.cancel};
+    SmallVector<Block *> worklist{tick.evaluate};
+    while (!worklist.empty()) {
+      Block *block = worklist.pop_back_val();
+      if (!visited.insert(block).second)
+        continue;
+      block->walk([&](sim::SimSampledHistoryOp history) {
+        histories.push_back(history);
+      });
+      if (isa<cf::BranchOp, cf::CondBranchOp, cf::SwitchOp>(
+              block->getTerminator()))
+        llvm::append_range(worklist, block->getSuccessors());
+    }
+    if (histories.empty())
+      continue;
+
+    // Recompute each history's sampled operands on the disabled path. They
+    // are pure, or read sampled values, so the disabled path computes the
+    // same values as an enabled one would.
+    Operation *terminator = tick.cancel->getTerminator();
+    DominanceInfo dominance(tick.cancel->getParentOp());
+    OpBuilder cancelBuilder(terminator);
+    IRMapping mapping;
+    std::function<LogicalResult(Value)> materialize =
+        [&](Value value) -> LogicalResult {
+      if (mapping.contains(value) ||
+          dominance.properlyDominates(value, terminator))
+        return success();
+      Operation *definition = value.getDefiningOp();
+      if (!definition || definition->getNumRegions() != 0 ||
+          !(isMemoryEffectFree(definition) ||
+            isa<sim::SimSampledReadOp, sim::SimSampledHistoryOp>(definition)))
+        return failure();
+      for (Value operand : definition->getOperands())
+        if (failed(materialize(operand)))
+          return failure();
+      cancelBuilder.clone(*definition, mapping);
+      return success();
+    };
+    for (sim::SimSampledHistoryOp history : histories)
+      if (failed(materialize(history.getResult())))
+        return emitError(history.getLoc())
+                   << "cannot advance this sampled value history on a clock "
+                      "tick that disable iff cancels",
+               failure();
+  }
   return success();
 }
 

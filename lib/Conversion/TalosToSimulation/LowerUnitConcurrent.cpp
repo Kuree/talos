@@ -5436,7 +5436,10 @@ LogicalResult ConcurrentAssertionLowering::run() {
 
 LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     semantic::SVConcurrentAssertionStatementOp op, bool useAutomaton) {
-  return ConcurrentAssertionLowering(*this, op, useAutomaton).run();
+  ConcurrentAssertionLowering lowering(*this, op, useAutomaton);
+  if (failed(lowering.run()))
+    return failure();
+  return lowering.advanceDisabledTickHistories();
 }
 
 } // namespace talos::simlowering
