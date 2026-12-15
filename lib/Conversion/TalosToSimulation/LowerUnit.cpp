@@ -28,6 +28,7 @@
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Dominance.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/Pass/PassManager.h"
 
@@ -5776,11 +5777,46 @@ LogicalResult UnitLowering::lowerStatement(Operation *op) {
             updateBuilder, location, entry.getArgument(index + 1), part, owner,
             updateBuilder.getBoolAttr(isAssign),
             updateBuilder.getBoolAttr(false));
+      // The variable an array is read from may hold another array by the
+      // next evaluation: watch the elements of the one it holds then, made
+      // again from the evaluator's own arguments (IEEE 1800-2023 9.4.2,
+      // 10.6). A watch made otherwise stays the one made at the assignment.
+      IRMapping evaluatorValues;
+      for (auto [index, operand] : llvm::enumerate(binding.getValues()))
+        evaluatorValues.map(operand,
+                            entry.getArgument(index + 1 + targets.size()));
+      std::function<Value(Value)> rebuildWatchInput = [&](Value value) {
+        if (Value mapped = evaluatorValues.lookupOrNull(value))
+          return mapped;
+        Operation *operation = value.getDefiningOp();
+        auto load = dyn_cast_or_null<sim::SimManagedLoadOp>(operation);
+        if (!operation ||
+            !(operation->hasTrait<OpTrait::ConstantLike>() ||
+              isa<sim::SimRefLoadOp, sim::SimRefSubelementOp,
+                  sim::SimAggregateExtractOp, sim::SimUnionExtractOp,
+                  sim::SimClassFieldRefOp, sim::SimClassBuiltinUpcastOp,
+                  sim::SimClassCastOp>(operation) ||
+              (load &&
+               !sim::isManagedHandleType(load.getResult().getType()))))
+          return Value{};
+        for (Value operand : operation->getOperands())
+          if (!rebuildWatchInput(operand))
+            return Value{};
+        updateBuilder.clone(*operation, evaluatorValues);
+        return evaluatorValues.lookup(value);
+      };
       SmallVector<Value> localDependencies;
       for (unsigned index = binding.getCaptureCount();
-           index != binding.getValues().size(); ++index)
-        localDependencies.push_back(
-            entry.getArgument(index + 1 + targets.size()));
+           index != binding.getValues().size(); ++index) {
+        Value local = entry.getArgument(index + 1 + targets.size());
+        if (auto watch = binding.getValues()[index]
+                             .getDefiningOp<sim::SimManagedWatchOp>())
+          if (Value input = rebuildWatchInput(watch.getInput()))
+            local = sim::SimManagedWatchOp::create(
+                updateBuilder, watch.getLoc(), watch.getResult().getType(),
+                input, watch.getKind());
+        localDependencies.push_back(local);
+      }
       if (watchOverrideResultContainer)
         localDependencies.push_back(sim::SimManagedWatchOp::create(
             updateBuilder, location,
