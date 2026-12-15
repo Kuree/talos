@@ -6337,10 +6337,13 @@ writePlainSequentialSlot(talos_rt_context *context, ContainerHeader &header,
   return writeSequentialSlot(header, index, append, capture.data(), changed);
 }
 
-extern "C" talos_rt_status
-talos_rt_v1_container_write(talos_rt_gc_lane_v1 *lane,
-                            talos_rt_object_v1 *container, int64_t index,
-                            const void *value, const void *unknown) {
+// `outChanged` tells whether the write changed the container.
+static talos_rt_status writeContainerElement(talos_rt_gc_lane_v1 *lane,
+                                             talos_rt_object_v1 *container,
+                                             int64_t index, const void *value,
+                                             const void *unknown,
+                                             bool &outChanged) {
+  outChanged = false;
   if (!lane || !container)
     return TALOS_RT_INVALID_ARGUMENT;
   auto *context = talos_rt_managed_lane_context(lane);
@@ -6378,6 +6381,7 @@ talos_rt_v1_container_write(talos_rt_gc_lane_v1 *lane,
         needsPreparation = header.element;
         return TALOS_RT_OK;
       });
+  outChanged = status == TALOS_RT_OK && !needsPreparation && notify;
   if (status != TALOS_RT_OK ||
       (!needsPreparation && (!notify || (!watched && !mailbox))))
     return status;
@@ -6417,7 +6421,17 @@ talos_rt_v1_container_write(talos_rt_gc_lane_v1 *lane,
                                prepared.data(), changed,
                                previous.empty() ? nullptr : previous.data());
   });
+  outChanged = status == TALOS_RT_OK && changed;
   return changed ? finishQueueMutation(container, mailbox, status) : status;
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_container_write(talos_rt_gc_lane_v1 *lane,
+                            talos_rt_object_v1 *container, int64_t index,
+                            const void *value, const void *unknown) {
+  bool changed;
+  return writeContainerElement(lane, container, index, value, unknown,
+                               changed);
 }
 
 extern "C" talos_rt_status talos_rt_v1_container_write_checked(
@@ -7427,10 +7441,13 @@ static talos_rt_status compareAssocSlotWithKey(const ContainerHeader &header,
                                                const NormalizedAssocKey &key,
                                                int &comparison);
 
-extern "C" talos_rt_status
-talos_rt_v1_assoc_write(talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *array,
-                        const talos_rt_assoc_key_v1 *key, const void *value,
-                        const void *unknown) {
+// `outChanged` tells whether the write changed the array.
+static talos_rt_status writeAssocElement(talos_rt_gc_lane_v1 *lane,
+                                         talos_rt_object_v1 *array,
+                                         const talos_rt_assoc_key_v1 *key,
+                                         const void *value, const void *unknown,
+                                         bool &outChanged) {
+  outChanged = false;
   if (!lane || !array || !key)
     return TALOS_RT_INVALID_ARGUMENT;
   if (talos_rt_managed_object_context(array) !=
@@ -7659,7 +7676,16 @@ talos_rt_v1_assoc_write(talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *array,
       },
       &write);
   // Storing the value an index already holds wakes no watcher (9.4.2).
+  outChanged = status == TALOS_RT_OK && write.changed;
   return write.changed ? finishContainerMutation(array, status) : status;
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_assoc_write(talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *array,
+                        const talos_rt_assoc_key_v1 *key, const void *value,
+                        const void *unknown) {
+  bool changed;
+  return writeAssocElement(lane, array, key, value, unknown, changed);
 }
 
 extern "C" talos_rt_status talos_rt_v1_assoc_write_checked(
@@ -10510,10 +10536,13 @@ talos_rt_v1_reference_path_store(talos_rt_gc_lane_v1 *lane,
     talos_rt_assoc_key_v1 key{};
     status =
         materializeReferenceAssocKey(snapshot, keyStorage, unknownStorage, key);
+    // Storing the value the element already holds is no change (IEEE
+    // 1800-2023 9.4.2): the variable holding the array is not signaled.
+    bool changed = false;
     if (status == TALOS_RT_OK)
-      status =
-          talos_rt_v1_assoc_write(lane, snapshot.owner, &key, value, unknown);
-    if (status == TALOS_RT_OK && snapshot.ownerManaged == 0)
+      status = writeAssocElement(lane, snapshot.owner, &key, value, unknown,
+                                 changed);
+    if (status == TALOS_RT_OK && changed && snapshot.ownerManaged == 0)
       talos_rt_v1_scheduler_signal(
           talos_rt_managed_lane_context(lane), snapshot.ownerPayload,
           sizeof(talos_rt_managed_word_v1) * 8, TALOS_RT_SIGNAL_CHANGE);
@@ -10525,9 +10554,10 @@ talos_rt_v1_reference_path_store(talos_rt_gc_lane_v1 *lane,
     return status;
   bool present =
       snapshot.index >= 0 && static_cast<uint64_t>(snapshot.index) < owner.size;
-  status = talos_rt_v1_container_write(lane, snapshot.owner, snapshot.index,
-                                       value, unknown);
-  if (status == TALOS_RT_OK && present && snapshot.ownerManaged == 0)
+  bool changed = false;
+  status = writeContainerElement(lane, snapshot.owner, snapshot.index, value,
+                                 unknown, changed);
+  if (status == TALOS_RT_OK && present && changed && snapshot.ownerManaged == 0)
     talos_rt_v1_scheduler_signal(
         talos_rt_managed_lane_context(lane), snapshot.ownerPayload,
         sizeof(talos_rt_managed_word_v1) * 8, TALOS_RT_SIGNAL_CHANGE);
