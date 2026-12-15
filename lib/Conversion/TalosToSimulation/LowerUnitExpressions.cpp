@@ -3773,6 +3773,11 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
       if (!lvalue) {
         if (!sensitivityExcluded)
           virtualInterfaceReadSensitivity.insert(selected);
+        // An implicit event list waits on the variables its statement reads
+        // (IEEE 1800-2023 9.4.2.2), here every one the handle can select.
+        if (implicitEventDependencies &&
+            observedDependencies == implicitEventDependencies)
+          recordSensitivity(selected);
       } else if (!isNet)
         virtualInterfaceWrittenSensitivity.insert(selected);
     }
