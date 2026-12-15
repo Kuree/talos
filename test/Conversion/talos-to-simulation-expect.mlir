@@ -51,7 +51,9 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // pass/fail action and then continues normally.
 // CHECK: simulation.func private @[[MONITOR:[^(]+]](
 // CHECK-SAME: domain = 0 : i32
-// CHECK-SAME: home_region = 8 : i32
+// The monitor starts in the region of the program thread that executes
+// expect (Reactive, 10); its waits resume in Observed.
+// CHECK-SAME: home_region = 10 : i32
 // CHECK-SAME: simulation.expect_monitor_actor
 // CHECK: simulation.suspend.edge posedge
 // CHECK-SAME: resume_region = 8 : i32

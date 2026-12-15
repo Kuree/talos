@@ -111,7 +111,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // cubes, and selects exactly one result store and completion trigger.
 // CHECK: simulation.func private @[[MONITOR:[^(]+]](
 // CHECK-SAME: domain = 0 : i32
-// CHECK-SAME: home_region = 8 : i32
+// CHECK-SAME: home_region = 2 : i32
 // CHECK-SAME: simulation.boolean_minimizations = [#simulation.boolean_minimization<property, solver = "z3", queries = {{[0-9]+}}, alternatives = 10 -> 5, literals = 40 -> 15>]
 // CHECK-SAME: simulation.expect_monitor_actor
 // CHECK-SAME: simulation.expect_one_cycle_alternatives = 5 : i64

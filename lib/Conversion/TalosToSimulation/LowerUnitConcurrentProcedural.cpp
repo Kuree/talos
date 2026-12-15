@@ -249,9 +249,15 @@ LogicalResult ConcurrentAssertionLowering::lowerExpect() {
   Value previousResultLValue = lvalues.lookup(resultPath);
   values[donePath] = completed;
   lvalues[resultPath] = resultStorage;
+  // The first evaluation is on the next clocking event after expect executes
+  // (IEEE 1800-2023 16.17), even one that a later update of this time step,
+  // such as a nonblocking assignment, makes. The monitor therefore starts in
+  // the region of the thread that executes expect, where it waits for its
+  // clock; lowerExpectMonitor resumes each of its waits in the monitor's
+  // resume region.
   FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> monitor =
       unit.outlineForkBranch(
-          op, node, /*branchIndex=*/16, monitorHomeRegion,
+          op, node, /*branchIndex=*/16, function.getHomeRegion(),
           /*captureReferences=*/true, {}, {}, cancellationCaptures);
   if (previousDoneValue)
     values[donePath] = previousDoneValue;
@@ -380,6 +386,15 @@ LogicalResult ConcurrentAssertionLowering::lowerExpectMonitor() {
     return emitError(location) << "expect monitor has no completion captures",
            failure();
 
+  // The body is lowered for the monitor's home region; the monitor starts in
+  // the region lowerExpect gave it, that of the thread that executes expect.
+  sim::SimFuncOp monitorFunction = function;
+  sim::EventRegion startRegion = monitorFunction.getHomeRegion();
+  auto restoreStartRegion = llvm::scope_exit([&] {
+    monitorFunction->setAttr(
+        "home_region",
+        sim::EventRegionAttr::get(monitorFunction.getContext(), startRegion));
+  });
   function->setAttr(
       "home_region",
       sim::EventRegionAttr::get(function.getContext(), monitorHomeRegion));

@@ -81,7 +81,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // succeed while the longer trace remains live through its gap; at age two the
 // longer trace decides the result. One compact word carries both alternatives.
 // CHECK: simulation.func private @[[MONITOR:[^(]+]](
-// CHECK-SAME: home_region = 8 : i32
+// CHECK-SAME: home_region = 2 : i32
 // CHECK-SAME: simulation.expect_bounded_alternatives = 2 : i64
 // CHECK-SAME: simulation.expect_bounded_branching
 // CHECK-SAME: simulation.expect_bounded_horizon = 3 : i64
