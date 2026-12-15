@@ -2914,12 +2914,22 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
   // has an exact executor for every admitted fanout entry. A late owner miss
   // must fall back to the generic scheduler, not the legacy hybrid wrapper:
   // the latter cannot claim a partially admitted actor's framed continuation.
-  if (nativeScheduler == schedule::NativeSchedulerMode::Auto &&
+  // Only the eval coordinator gives a runtime checkpoint actor's bytecode the
+  // generated stores. The legacy hybrid would run that bytecode on the
+  // runtime's own state copy, so forced eval without eval falls back the same
+  // way.
+  bool evalCheckpointActors =
+      nativeScheduler == schedule::NativeSchedulerMode::Eval &&
+      !aotEligibility.getRuntimeCheckpointActors().empty();
+  if ((nativeScheduler == schedule::NativeSchedulerMode::Auto ||
+       evalCheckpointActors) &&
       !aotEligibility.isFullyEligible() && !evalScheduler) {
     if (staticNBA) {
       // The static NBA lowering cannot be undone here. When the driver can
-      // compile the design again with the generic scheduler, ask for that.
-      if (::talos::schedule::has<
+      // compile the design again with the generic scheduler, ask for that,
+      // as for forced eval that turned itself off.
+      if (evalCheckpointActors ||
+          ::talos::schedule::has<
               ::talos::schedule::Field::EvalClosureRetryAllowed>(module)) {
         native::reportFallback(module,
                                {"aot-disabled",
