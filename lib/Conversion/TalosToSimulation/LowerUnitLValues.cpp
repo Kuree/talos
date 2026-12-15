@@ -2493,17 +2493,15 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         base.kind == CapturedLValue::Kind::Reference &&
         isa<sim::RefType, sim::ManagedRefType, sim::ArgumentRefType>(
             base.reference.getType());
-    Value wasNull;
-    Value mutableContainer = *currentContainer;
-    if (directStorage) {
-      wasNull = sim::SimManagedIsNullOp::create(
-          builder, location, builder.getI1Type(), *currentContainer);
-      FailureOr<Value> allocated =
-          ensureSequentialContainer(*currentContainer, location);
-      if (failed(allocated))
-        return failure();
-      mutableContainer = *allocated;
-    }
+    // An element that does not exist yet, such as an associative array entry
+    // (IEEE 1800-2023 7.8.7), holds no array: write into an empty one.
+    Value wasNull = sim::SimManagedIsNullOp::create(
+        builder, location, builder.getI1Type(), *currentContainer);
+    FailureOr<Value> allocated =
+        ensureSequentialContainer(*currentContainer, location);
+    if (failed(allocated))
+      return failure();
+    Value mutableContainer = *allocated;
     bool queue = isa<sim::QueueType>((*currentContainer).getType());
     Block *write = addBlock();
     Block *resume = addBlock();
@@ -2527,8 +2525,42 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                                 destination.index, size);
       Value valid =
           arith::AndIOp::create(builder, location, nonnegative, inRange);
-      cf::CondBranchOp::create(builder, location, valid, write, ValueRange{},
-                               resume, ValueRange{mutableContainer});
+      // Through member selects and elements of dynamic arrays, whose own
+      // ignored write allocates the entry in turn. An element of a queue is
+      // not followed: writing it back would append to the queue.
+      auto inAssociativeEntry = [](const CapturedLValue &lvalue) {
+        const CapturedLValue *at = &lvalue;
+        while (!at->children.empty() &&
+               (at->kind == CapturedLValue::Kind::AggregateElement ||
+                (at->kind == CapturedLValue::Kind::ContainerElement &&
+                 isa<sim::DynamicArrayType>(at->container.getType()))))
+          at = &at->children.front();
+        return at->kind == CapturedLValue::Kind::AssociativeElement;
+      };
+      if (directStorage || !inAssociativeEntry(base)) {
+        cf::CondBranchOp::create(builder, location, valid, write, ValueRange{},
+                                 resume, ValueRange{mutableContainer});
+      } else {
+        // An index past the end writes nothing, but the associative array
+        // entry the array is in is still the target of the assignment: one
+        // that did not exist holds the empty array now (7.8.7).
+        Block *ignored = addBlock();
+        Block *allocate = addBlock();
+        cf::CondBranchOp::create(builder, location, valid, write, ValueRange{},
+                                 ignored, ValueRange{});
+        setCurrent(ignored);
+        cf::CondBranchOp::create(builder, location, wasNull, allocate,
+                                 ValueRange{}, resume,
+                                 ValueRange{mutableContainer});
+        setCurrent(allocate);
+        if (failed(writeCapturedLValue(base, mutableContainer, false, false,
+                                       location, Value{}, StoredValue::Owned)))
+          return failure();
+        if (current->empty() ||
+            !current->back().hasTrait<OpTrait::IsTerminator>())
+          cf::BranchOp::create(builder, location, resume,
+                               ValueRange{mutableContainer});
+      }
     }
     setCurrent(write);
     Value updated = directStorage
