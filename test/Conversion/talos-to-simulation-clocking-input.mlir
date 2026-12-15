@@ -75,9 +75,9 @@ module {
 // SKEW: simulation.assert.clocked_sample_update
 // SKEW-LABEL: simulation.func private @unit_0.$clocking_input_delay.{{[0-9]+}}(
 // SKEW: simulation.assert.sampled_read
-// SKEW: simulation.suspend.change
 // SKEW: simulation.ref.load
 // SKEW: simulation.spawn @unit_0.$clocking_input_delay.{{[0-9]+}}.commit
+// SKEW: simulation.suspend.change
 // SKEW-LABEL: simulation.func private @unit_0.$clocking_input.{{[0-9]+}}
 // SKEW: simulation.suspend.edge posedge
 // SKEW: simulation.assert.clocked_sample_read

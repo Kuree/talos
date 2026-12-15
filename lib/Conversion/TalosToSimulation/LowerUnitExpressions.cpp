@@ -3154,7 +3154,9 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
               monitorBuilder, location, monitorEntry.getArgument(0), initial,
               initialGate, delayKey, delayedSiteID, 1, initialUpdatePath)))
         return failure();
-      cf::BranchOp::create(monitorBuilder, location, wait);
+      // A change made before the monitor first waits, such as a continuous
+      // assignment's at time zero, is in the value it reads now.
+      cf::BranchOp::create(monitorBuilder, location, changed);
       OpBuilder waitBuilder = OpBuilder::atBlockEnd(wait);
       if (sourcePlan) {
         Value encounterValue = evaluateSource(waitBuilder);

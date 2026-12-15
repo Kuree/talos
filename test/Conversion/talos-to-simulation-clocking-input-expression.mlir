@@ -61,8 +61,8 @@ module {
 // DELAY-LABEL: simulation.func private @unit_0.$clocking_input_delay.{{[0-9]+}}
 // DELAY: simulation.observer.bind
 // DELAY: simulation.call @observer_{{[^(]+}}
-// DELAY: simulation.suspend.observe
 // DELAY: simulation.spawn @unit_0.$clocking_input_delay.{{[0-9]+}}.commit
+// DELAY: simulation.suspend.observe
 // DELAY-LABEL: simulation.func private @unit_0.$clocking_input.{{[0-9]+}}
 // DELAY: simulation.assert.clocked_sample_read
 // DELAY: simulation.assert.clocked_sample_update

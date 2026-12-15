@@ -84,9 +84,9 @@
 // INPUT-SKEW: simulation.assert.clocked_sample_update
 // INPUT-SKEW-LABEL: simulation.func private @unit_0.$clocking_input_delay.{{[0-9]+}}(
 // INPUT-SKEW: simulation.assert.sampled_read
-// INPUT-SKEW: simulation.suspend.change
 // INPUT-SKEW: simulation.net.read
 // INPUT-SKEW: simulation.spawn @unit_0.$clocking_input_delay.{{[0-9]+}}.commit
+// INPUT-SKEW: simulation.suspend.change
 // INPUT-SKEW-NOT: talos.sv.
 
 // An edge output skew drives at that clock edge after the clocking event.
