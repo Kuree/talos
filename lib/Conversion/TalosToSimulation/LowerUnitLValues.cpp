@@ -3480,6 +3480,9 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
   StringRef eventIffName = virtualInterface
                                ? "virtual_interface_clock_event_has_iff"
                                : StringRef(clockingEventHasIffAttrName);
+  StringRef eventMonitorName =
+      virtualInterface ? "virtual_interface_clock_event_monitor"
+                       : StringRef(clockingEventMonitorRequiredAttrName);
   StringRef rawEventEdgeName = virtualInterface
                                    ? "virtual_interface_clock_raw_event_edge"
                                    : StringRef(clockingEventRawEdgeAttrName);
@@ -3598,10 +3601,11 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
   // The monitor of a clocking event with iff or an event list triggers the
   // clocking block event itself, in the Observed region (14.10). The helper
   // asks whether it has been triggered in this time step when it starts.
-  bool monitoredOccurrence =
-      !currentOccurrence && !virtualInterface && !hasIff &&
-      isa<sim::EventType>(clock.getType()) &&
-      destination->hasAttr(clockingEventMonitorRequiredAttrName);
+  // Through a virtual interface the helper receives the block event of the
+  // instance the handle selects.
+  bool monitoredOccurrence = !currentOccurrence && !hasIff &&
+                             isa<sim::EventType>(clock.getType()) &&
+                             destination->hasAttr(eventMonitorName);
   struct ObserverPlan {
     FlatSymbolRefAttr evaluator;
     sim::ObserverType type;
