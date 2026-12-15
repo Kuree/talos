@@ -1587,8 +1587,13 @@ FailureOr<Value> UnitLowering::watchWholeContainerRead(Operation *op,
       return value;
     base = children.front();
   }
-  auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(base);
-  Value variable = named ? values.lookup(named.getReferencedPath()) : Value{};
+  std::optional<StringRef> path;
+  if (auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(base))
+    path = named.getReferencedPath();
+  else if (auto hierarchical =
+               dyn_cast<semantic::SVHierarchicalValueExpressionOp>(base))
+    path = hierarchical.getReferencedPath();
+  Value variable = path ? values.lookup(*path) : Value{};
   if (!variable || !captured(variable))
     return value;
   if (selected &&
@@ -3592,7 +3597,9 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
   }
   if (auto hierarchical =
           dyn_cast<semantic::SVHierarchicalValueExpressionOp>(op))
-    return lowerReferencedValue(op, hierarchical.getReferencedPath(), lvalue);
+    return watchWholeContainerRead(
+        op, lowerReferencedValue(op, hierarchical.getReferencedPath(), lvalue),
+        lvalue);
   if (isa<semantic::SVIntegerLiteralOp,
           semantic::SVUnbasedUnsizedIntegerLiteralOp>(op))
     return lowerLiteral(op);
