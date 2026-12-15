@@ -5689,9 +5689,6 @@ talos_rt_status resolveClockingDriveConflictsUnlocked(talos_rt_context *context,
     }
     return false;
   };
-  auto fourState = [](const ScheduledNBA &update) {
-    return update.unknownPlane || !update.unknown.empty();
-  };
   auto readBit = [](const ScheduledNBA &update, uint64_t bit,
                     bool unknown) -> bool {
     if (update.inlinePacked)
@@ -5700,20 +5697,23 @@ talos_rt_status resolveClockingDriveConflictsUnlocked(talos_rt_context *context,
     const std::vector<uint8_t> &plane = unknown ? update.unknown : update.value;
     return bit / 8 < plane.size() && byteBit(plane.data(), bit);
   };
+  // The earlier drive takes both planes of the later one: an inline payload
+  // always carries its unknown bits, and an out-of-line payload without an
+  // unknown plane, all known, gains one when it takes an unknown bit.
   auto writeBit = [&](ScheduledNBA &update, uint64_t bit, bool value,
                       bool unknown) {
-    bool hasUnknown = fourState(update);
     if (update.inlinePacked) {
       uint64_t mask = uint64_t{1} << bit;
       update.inlineValue =
           value ? update.inlineValue | mask : update.inlineValue & ~mask;
-      if (hasUnknown)
-        update.inlineUnknown = unknown ? update.inlineUnknown | mask
-                                       : update.inlineUnknown & ~mask;
+      update.inlineUnknown =
+          unknown ? update.inlineUnknown | mask : update.inlineUnknown & ~mask;
       return;
     }
     setByteBit(update.value.data(), bit, value);
-    if (hasUnknown)
+    if (unknown && update.unknown.empty())
+      update.unknown.assign(update.value.size(), 0);
+    if (!update.unknown.empty())
       setByteBit(update.unknown.data(), bit, unknown);
   };
 
