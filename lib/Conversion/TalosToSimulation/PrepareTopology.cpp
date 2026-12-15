@@ -110,6 +110,13 @@ FailureOr<StaticStorageView> getStaticStorageView(Operation *expression) {
     auto ordinal = member->getAttrOfType<IntegerAttr>("field_ordinal");
     if (!ordinal || ordinal.getValue().isNegative())
       return failure();
+    // A 2-state member of a 4-state packed aggregate lives in the aggregate's
+    // four-state bits and converts on each read and write (IEEE 1800-2023
+    // 7.2.1), so a view of the member's own type does not describe it.
+    if (sim::getPackedWidth(base->viewType) &&
+        sim::containsFourStateLeaf(base->viewType) &&
+        !sim::containsFourStateLeaf(*resultType))
+      return failure();
     auto subelement = sim::getAggregateProvenanceSubelement(
         base->viewType, ordinal.getValue().getZExtValue());
     if (!subelement || subelement->first > UINT64_MAX - base->offset)
