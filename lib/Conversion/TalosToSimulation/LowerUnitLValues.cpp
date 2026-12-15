@@ -199,29 +199,39 @@ bool isFourStatePacked(Type type) {
   return scalar && isa<sim::LogicType>(scalar);
 }
 
+/// Where the bits a two-state reference names lie in four-state packed
+/// storage.
+struct FourStateBits {
+  /// The member view whose outermost packed aggregate is four-state.
+  sim::SimRefSubelementOp member;
+  /// How many of the member's indices select unpacked elements above it.
+  size_t unpacked = 0;
+  /// That aggregate's type, and the referenced bits' offset in it.
+  Type aggregate;
+  uint64_t low = 0;
+  /// Whether a dynamic selection lies between the member and the reference.
+  bool dynamic = false;
+};
+
 /// A two-state member of a four-state packed aggregate occupies four-state
 /// bits, and a write stores known bits there (IEEE 1800-2023 7.2.1, 7.3.1).
-/// Returns a view of the four-state bits a two-state reference names, a null
-/// value when its storage is two-state, or failure when a dynamic selection
-/// hides where the bits lie.
-FailureOr<Value> viewFourStateBits(OpBuilder &builder, Location location,
-                                   Value reference) {
+/// Returns where the bits of a two-state reference lie when its storage is
+/// four-state.
+std::optional<FourStateBits> findFourStateBits(Value reference) {
   auto type = dyn_cast<sim::RefType>(reference.getType());
   if (!type || !sim::getPackedWidth(type.getElementType()) ||
       isFourStatePacked(type.getElementType()))
-    return Value{};
-  MLIRContext *context = builder.getContext();
-  uint64_t low = 0;
-  bool dynamic = false;
+    return std::nullopt;
+  FourStateBits bits;
   Value current = reference;
   while (Operation *view = current.getDefiningOp()) {
     if (auto extract = dyn_cast<sim::SimRefExtractOp>(view)) {
-      low += extract.getLowBit();
+      bits.low += extract.getLowBit();
       current = extract.getInput();
       continue;
     }
     if (isa<sim::SimRefDynExtractOp, sim::SimRefArrayElementOp>(view)) {
-      dynamic = true;
+      bits.dynamic = true;
       current = view->getOperand(0);
       continue;
     }
@@ -237,35 +247,52 @@ FailureOr<Value> viewFourStateBits(OpBuilder &builder, Location location,
          ++unpacked)
       parent = sim::getAggregateElementType(parent, indices[unpacked]);
     if (!parent || unpacked == indices.size())
-      return Value{};
+      return std::nullopt;
     Type selected = parent;
     for (int64_t index : indices.drop_front(unpacked)) {
       auto child = sim::getAggregateProvenanceSubelement(selected, index);
       if (!child)
-        return Value{};
-      low += child->first;
+        return std::nullopt;
+      bits.low += child->first;
       selected = sim::getAggregateElementType(selected, index);
     }
     if (isFourStatePacked(parent)) {
-      if (dynamic)
-        return failure();
-      Value base = member.getInput();
-      if (unpacked)
-        base = sim::SimRefSubelementOp::create(
-            builder, location, sim::RefType::get(context, parent), base,
-            builder.getDenseI64ArrayAttr(indices.take_front(unpacked)));
-      auto bits = sim::LogicType::get(
-          context, *sim::getPackedWidth(type.getElementType()));
-      return sim::SimRefExtractOp::create(builder, location,
-                                          sim::RefType::get(context, bits),
-                                          base, builder.getI64IntegerAttr(low))
-          .getResult();
+      bits.member = member;
+      bits.unpacked = unpacked;
+      bits.aggregate = parent;
+      return bits;
     }
     if (unpacked)
-      return Value{};
+      return std::nullopt;
     current = member.getInput();
   }
-  return Value{};
+  return std::nullopt;
+}
+
+/// Returns a view of the four-state bits a two-state reference names, a null
+/// value when its storage is two-state, or failure when a dynamic selection
+/// hides where the bits lie.
+FailureOr<Value> viewFourStateBits(OpBuilder &builder, Location location,
+                                   Value reference) {
+  std::optional<FourStateBits> bits = findFourStateBits(reference);
+  if (!bits)
+    return Value{};
+  if (bits->dynamic)
+    return failure();
+  MLIRContext *context = builder.getContext();
+  Value base = bits->member.getInput();
+  if (bits->unpacked)
+    base = sim::SimRefSubelementOp::create(
+        builder, location, sim::RefType::get(context, bits->aggregate), base,
+        builder.getDenseI64ArrayAttr(
+            bits->member.getIndices().take_front(bits->unpacked)));
+  auto type = sim::LogicType::get(
+      context, *sim::getPackedWidth(
+                   cast<sim::RefType>(reference.getType()).getElementType()));
+  return sim::SimRefExtractOp::create(builder, location,
+                                      sim::RefType::get(context, type), base,
+                                      builder.getI64IntegerAttr(bits->low))
+      .getResult();
 }
 
 } // namespace
@@ -5542,9 +5569,36 @@ LogicalResult UnitLowering::emitDeferredEventAction(
   Value processContext = function.getBody().front().getArgument(0);
   appendCapture(processContext, sim::CaptureKind::Context,
                 /*retainReference=*/false);
-  unsigned payloadStart = inputs.size();
-  for (const DeferredPayload &entry : payload)
-    appendCapture(entry.value, entry.kind, entry.retainReference);
+  // A two-state member view of four-state packed storage does not show where
+  // its bits lie, so the action gets the storage and rebuilds the view: its
+  // writes then store known bits there (IEEE 1800-2023 7.2.1).
+  struct PayloadArgument {
+    unsigned argument = 0;
+    SmallVector<Operation *> views;
+  };
+  SmallVector<PayloadArgument> payloadArguments;
+  llvm::DenseMap<Value, unsigned> viewOperands;
+  for (const DeferredPayload &entry : payload) {
+    PayloadArgument &argument = payloadArguments.emplace_back();
+    std::optional<FourStateBits> bits = findFourStateBits(entry.value);
+    if (!bits) {
+      argument.argument =
+          appendCapture(entry.value, entry.kind, entry.retainReference);
+      continue;
+    }
+    Value storage = bits->member.getInput();
+    argument.argument =
+        appendCapture(storage, entry.kind, entry.retainReference);
+    for (Value view = entry.value; view != storage;
+         view = view.getDefiningOp()->getOperand(0))
+      argument.views.push_back(view.getDefiningOp());
+    std::reverse(argument.views.begin(), argument.views.end());
+    for (Operation *view : argument.views)
+      for (Value index : llvm::drop_begin(view->getOperands()))
+        if (!viewOperands.count(index))
+          viewOperands[index] = appendCapture(index, sim::CaptureKind::Value,
+                                              /*retainReference=*/false);
+  }
   std::optional<unsigned> repeatArgument;
   if (repeatCount)
     repeatArgument = appendCapture(repeatCount, sim::CaptureKind::Value,
@@ -5719,8 +5773,19 @@ LogicalResult UnitLowering::emitDeferredEventAction(
     return failure();
   }
   nested.setCurrent(continuation);
-  if (failed(action(
-          nested, entry.getArguments().slice(payloadStart, payload.size())))) {
+  SmallVector<Value> actionArguments;
+  for (const PayloadArgument &argument : payloadArguments) {
+    Value value = entry.getArgument(argument.argument);
+    for (Operation *view : argument.views) {
+      IRMapping views;
+      views.map(view->getOperand(0), value);
+      for (Value index : llvm::drop_begin(view->getOperands()))
+        views.map(index, entry.getArgument(viewOperands.lookup(index)));
+      value = nested.builder.clone(*view, views)->getResult(0);
+    }
+    actionArguments.push_back(value);
+  }
+  if (failed(action(nested, actionArguments))) {
     deferred.erase();
     declaration.erase();
     return failure();
