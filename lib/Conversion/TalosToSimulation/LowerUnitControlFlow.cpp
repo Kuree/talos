@@ -1652,6 +1652,15 @@ LogicalResult UnitLowering::addBranchDependencies(
       return captures[argument.getArgNumber()];
     }
     Operation *definition = value.getDefiningOp();
+    // A variable a virtual interface can select is named in this process
+    // the way the branch names it.
+    if (auto storage =
+            dyn_cast_if_present<sim::SimContextStorageOp>(definition))
+      return getVirtualInterfaceHandle(storage.getId(), storage.getType(),
+                                       storage.getLoc());
+    if (auto net = dyn_cast_if_present<sim::SimContextNetOp>(definition))
+      return getVirtualInterfaceHandle(net.getId(), net.getType(),
+                                       net.getLoc());
     if (!isa<arith::ConstantOp, sim::SimRefLoadOp, sim::SimRefSubelementOp,
              sim::SimRefArrayElementOp, sim::SimRefExtractOp,
              sim::SimAggregateExtractOp, sim::SimUnionExtractOp,
