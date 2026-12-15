@@ -6022,7 +6022,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
         cf::CondBranchOp::create(builder, location, wasNull, publish,
                                  ValueRange{}, existing, ValueRange{});
         setCurrent(publish);
-        if (failed(storeReference(*input, *materialized, location)))
+        if (failed(publishContainer(*input, *materialized, location)))
           return failure();
         FailureOr<Value> published = loadReference(*input, location);
         if (failed(published))
@@ -6031,6 +6031,8 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
         setCurrent(existing);
         cf::BranchOp::create(builder, location, ready, ValueRange{container});
         setCurrent(ready);
+        materializedContainerSources.try_emplace(ready->getArgument(0),
+                                                 container);
         container = ready->getArgument(0);
         FailureOr<Value> owner =
             toArgumentReference(*input, sourceValueType, location);
@@ -6085,7 +6087,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
       cf::CondBranchOp::create(builder, location, wasNull, publish,
                                ValueRange{}, existing, ValueRange{});
       setCurrent(publish);
-      if (failed(storeReference(*input, *materialized, location)))
+      if (failed(publishContainer(*input, *materialized, location)))
         return failure();
       FailureOr<Value> published = loadReference(*input, location);
       if (failed(published))
@@ -6095,6 +6097,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
       cf::BranchOp::create(builder, location, ready, ValueRange{container});
       setCurrent(ready);
       Value owner = ready->getArgument(0);
+      materializedContainerSources.try_emplace(owner, container);
       Type pathType =
           sim::ReferencePathType::get(function.getContext(), *resultType);
       FailureOr<Value> ownerReference =

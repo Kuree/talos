@@ -1056,6 +1056,16 @@ FailureOr<Value> UnitLowering::bindReferenceArgument(Value actual,
 static constexpr unsigned maxSensitivityViews = 64;
 static constexpr unsigned maxNonblockingSensitivityViews = 4096;
 
+LogicalResult UnitLowering::publishContainer(Value reference, Value container,
+                                             Location location) {
+  // Storing an empty container where the variable holds none leaves its value
+  // as it was, so it is no write of the variable to the process
+  // (IEEE 1800-2023 9.2.2.2.1).
+  llvm::SaveAndRestore<decltype(observedWrites)> unobserved(observedWrites,
+                                                            nullptr);
+  return storeReference(reference, container, location);
+}
+
 LogicalResult UnitLowering::storeReference(Value reference, Value value,
                                            Location location) {
   // Function output/inout copy-back uses this path without a CapturedLValue.
@@ -1769,6 +1779,46 @@ void UnitLowering::recordCalleePartWrite(Value value, bool nonblocking) {
 
 LogicalResult UnitLowering::recordReferenceRead(Value reference,
                                                 Location location) {
+  // A reference to an element of a queue, dynamic or associative array is
+  // made from that array and from the variable that holds it: a change to
+  // either changes what the subroutine reads through the reference (IEEE
+  // 1800-2023 9.2.2.2.1, 9.4.2.2). Watch the arrays held within other arrays
+  // here; the variable, and the arrays it holds, are watched below as if it
+  // were passed itself.
+  while (Operation *definition = reference.getDefiningOp()) {
+    Value container, owner;
+    if (auto index = dyn_cast<sim::SimReferencePathIndexOp>(definition)) {
+      container = index.getContainer();
+      owner = index.getOwnerReference();
+    } else if (auto element =
+                   dyn_cast<sim::SimReferencePathAssocOp>(definition)) {
+      container = element.getArray();
+      owner = element.getOwnerReference();
+    } else if (auto element = dyn_cast<sim::SimReferencePathAggregateElementOp>(
+                   definition)) {
+      owner = element.getOwnerReference();
+    } else if (auto slice = dyn_cast<sim::SimReferencePathAggregateSliceOp>(
+                   definition)) {
+      owner = slice.getOwnerReference();
+    } else if (auto view =
+                   dyn_cast<sim::SimArgumentRefFromPathOp>(definition)) {
+      owner = view.getInput();
+    } else if (auto view = dyn_cast<sim::SimArgumentRefRetypeOp>(definition)) {
+      owner = view.getInput();
+    } else if (auto view = dyn_cast<sim::SimArgumentRefFromRefOp>(definition)) {
+      owner = view.getInput();
+    } else {
+      break;
+    }
+    if (container && !sensitivityExcluded &&
+        !(owner && owner.getDefiningOp<sim::SimArgumentRefFromRefOp>()))
+      recordContainerSizeRead(container, location);
+    if (!owner)
+      break;
+    reference = owner;
+    if (isa<sim::RefType>(reference.getType()))
+      break;
+  }
   // A wait watches the captured declaration: a view made to pass a reference
   // need not dominate it.
   ReferenceWindow window = getReferenceWindow(reference);

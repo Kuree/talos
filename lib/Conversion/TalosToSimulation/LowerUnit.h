@@ -1065,6 +1065,11 @@ private:
   bool isBorrowedAggregate(::mlir::Operation *base);
   ::mlir::FailureOr<::mlir::Value> loadReference(::mlir::Value reference,
                                                  ::mlir::Location location);
+  /// Stores the empty container made for a variable that holds none, so that
+  /// a reference to one of its elements has an owner.
+  ::mlir::LogicalResult publishContainer(::mlir::Value reference,
+                                         ::mlir::Value container,
+                                         ::mlir::Location location);
   ::mlir::LogicalResult storeReference(::mlir::Value reference,
                                        ::mlir::Value value,
                                        ::mlir::Location location);
