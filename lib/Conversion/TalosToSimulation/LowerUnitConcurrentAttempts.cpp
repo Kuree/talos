@@ -441,8 +441,9 @@ LogicalResult ConcurrentAssertionLowering::advanceDisabledTickHistories() {
       continue;
 
     // Recompute each history's sampled operands on the disabled path. They
-    // are pure, or read sampled values, so the disabled path computes the
-    // same values as an enabled one would.
+    // are pure, read sampled values, or call functions, which have no side
+    // effects in an assertion expression (IEEE 1800-2023 16.6), so the
+    // disabled path computes the same values as an enabled one would.
     Operation *terminator = tick.cancel->getTerminator();
     DominanceInfo dominance(tick.cancel->getParentOp());
     OpBuilder cancelBuilder(terminator);
@@ -455,7 +456,8 @@ LogicalResult ConcurrentAssertionLowering::advanceDisabledTickHistories() {
       Operation *definition = value.getDefiningOp();
       if (!definition || definition->getNumRegions() != 0 ||
           !(isMemoryEffectFree(definition) ||
-            isa<sim::SimSampledReadOp, sim::SimSampledHistoryOp>(definition)))
+            isa<sim::SimSampledReadOp, sim::SimSampledHistoryOp,
+                sim::SimCallOp>(definition)))
         return failure();
       for (Value operand : definition->getOperands())
         if (failed(materialize(operand)))
