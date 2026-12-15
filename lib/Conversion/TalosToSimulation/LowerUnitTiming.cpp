@@ -464,6 +464,8 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     // IEEE 1800-2023 9.4.2: a change to an object member, an aggregate
     // element, or the size of a dynamically sized array that the expression
     // reads reevaluates it, not only a change of the declaration's handle.
+    Block *waitBlock = current;
+    Operation *waitStart = waitBlock->empty() ? nullptr : &waitBlock->back();
     for (Value dependency : observed) {
       if (!dependency.getDefiningOp<sim::SimManagedWatchOp>())
         continue;
@@ -473,7 +475,11 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                    << "event expression dependency cannot be materialized at "
                       "its wait",
                failure();
-      dynamicDependencies.push_back(*watch);
+      // Two reads of one dynamic array each watch it: wait on it once.
+      if (llvm::none_of(dynamicDependencies, [&](Value earlier) {
+            return computesSameValue(earlier, *watch, waitBlock, waitStart);
+          }))
+        dynamicDependencies.push_back(*watch);
     }
     return toPackedScalar(*value, getSemanticLocation(expression));
   };
@@ -1986,6 +1992,8 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
   // current when it actually suspends.
   SmallVector<Value> stableDependencies;
   stableDependencies.reserve(dependencies.size());
+  Block *waitBlock = current;
+  Operation *waitStart = waitBlock->empty() ? nullptr : &waitBlock->back();
   for (Value dependency : dependencies) {
     FailureOr<Value> stable = rematerializeManagedWatch(dependency);
     if (failed(stable))
@@ -1993,7 +2001,11 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
                  << "managed wait dependency cannot be materialized at the "
                     "stable condition point",
              failure();
-    stableDependencies.push_back(*stable);
+    // Two reads of one dynamic array each watch it: wait on it once.
+    if (llvm::none_of(stableDependencies, [&](Value earlier) {
+          return computesSameValue(earlier, *stable, waitBlock, waitStart);
+        }))
+      stableDependencies.push_back(*stable);
   }
   if (dependencies.empty()) {
     std::optional<bool> truth = foldConstantTruth(*condition);
