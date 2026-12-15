@@ -1359,9 +1359,8 @@ private:
     ::mlir::Value predicate;
     /// The edge the block was reached on. For an occurrence a plain event
     /// control established, the edge decides whether the process is coincident
-    /// with a clocking block's event. For a clocking block's own event, a
-    /// posedge is not a negedge block's event, or the reverse; Change matches
-    /// any.
+    /// with a clocking block's event. A clocking block's own event is another
+    /// block's event on the same clock when this edge is one of its edges.
     sim::EdgeKind edge = sim::EdgeKind::Change;
     /// Whether @(clocking_block) or ## established the occurrence, rather than
     /// a plain event control that happens to name the same signal and edge.

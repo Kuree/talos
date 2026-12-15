@@ -724,6 +724,15 @@ std::optional<Value> UnitLowering::findClockingOccurrence(
   return reachesOccurrence(block);
 }
 
+/// Whether every occurrence of one edge of a signal is an occurrence of
+/// another: an edge is a posedge or a negedge, and either changes the value
+/// (IEEE 1800-2023 9.4.2).
+static bool edgeImplies(sim::EdgeKind occurred, sim::EdgeKind expected) {
+  if (occurred == expected || expected == sim::EdgeKind::Change)
+    return true;
+  return expected == sim::EdgeKind::Both && occurred != sim::EdgeKind::Change;
+}
+
 std::optional<Value>
 UnitLowering::getCurrentClockingOccurrence(Block *block, Value clock,
                                            std::optional<sim::EdgeKind> edge,
@@ -733,13 +742,12 @@ UnitLowering::getCurrentClockingOccurrence(Block *block, Value clock,
     if (clock && occurrence.clock != clock)
       return false;
     // A clocking block event on the same clock is this clocking block's event
-    // too unless one is a posedge and the other a negedge (IEEE 1800-2023
-    // 14.10, 14.11, 14.16).
+    // too when its edge is one of this block's edges (IEEE 1800-2023 14.10,
+    // 14.16): an edge block's event at a posedge is not a negedge block's.
+    // An event names no edge: its occurrence is the event's.
     if (occurrence.fromClockingBlock)
-      return !edge || !((occurrence.edge == sim::EdgeKind::Posedge &&
-                         *edge == sim::EdgeKind::Negedge) ||
-                        (occurrence.edge == sim::EdgeKind::Negedge &&
-                         *edge == sim::EdgeKind::Posedge));
+      return !edge || isa<sim::EventType>(occurrence.clock.getType()) ||
+             edgeImplies(occurrence.edge, *edge);
     // A plain event control names a signal, not a clocking block, so it stands
     // in for the block's event only when it is the very same edge of the very
     // same signal.
