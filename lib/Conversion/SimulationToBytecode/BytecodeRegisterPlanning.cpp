@@ -123,6 +123,10 @@ planTwoStateRegisters(sim::SimDesignOp design) {
         // store.
         if (auto store = dyn_cast<sim::SimManagedStoreOp>(operation))
           force(store.getValue());
+        // So does the variable a reference argument names, and the store
+        // through it takes the value in the variable's two-plane layout.
+        if (auto store = dyn_cast<sim::SimArgumentRefStoreOp>(operation))
+          force(store.getValue());
         if (auto enqueue = dyn_cast<sim::SimManagedNBAEnqueueOp>(operation))
           force(enqueue.getValue());
         if (auto enqueue =
