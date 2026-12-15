@@ -3433,7 +3433,12 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
             : 0;
     if (task.parent != 0)
       context->logicalProcessParentsWithChildren.insert(task.parent);
-    task.programOwner = context->activeProgramOwner;
+    // A detached waiter is no thread of its spawner's program, as in
+    // talos_rt_v1_scheduler_add (IEEE 1800-2023 24.3, 24.7).
+    task.programOwner =
+        (signature.flags & TALOS_RT_INTRINSIC_SPAWN_DETACHED_CONTROLS) == 0
+            ? context->activeProgramOwner
+            : 0;
     if (!task.programOwner &&
         (signature.flags & TALOS_RT_INTRINSIC_SPAWN_PROGRAM) != 0) {
       auto owner = scalar(callee.argumentCount);

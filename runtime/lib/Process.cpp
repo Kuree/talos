@@ -2522,7 +2522,13 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_add_planned(
                          : 0;
     if (process.parent != 0)
       context->logicalProcessParentsWithChildren.insert(process.parent);
-    process.programOwner = context->activeProgramOwner;
+    // A detached waiter carries out an action of the thread that spawned it,
+    // such as a pending assignment, and is no thread of its program: it
+    // neither keeps the program running nor ends with it (IEEE 1800-2023
+    // 24.3, 24.7).
+    process.programOwner = (flags & TALOS_RT_SCHEDULE_DETACHED_CONTROLS) == 0
+                               ? context->activeProgramOwner
+                               : 0;
     process.initializationRandomScope =
         talos_rt_random_initialization_scope_unlocked(context);
     talos_rt_random_split_unlocked(context, process.random);

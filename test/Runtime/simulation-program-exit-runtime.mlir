@@ -10,7 +10,7 @@
 // IEEE 1800-2017 24.7 gives every program instance its own process domain.
 // A descendant's program.exit terminates its complete program, including
 // sibling roots, without terminating another program. Natural completion of
-// that surviving program waits for its detached descendant, then requests
+// that surviving program waits for its forked descendant, then requests
 // orderly finish and runs final processes before later module work.
 // The ownership query that guards $exit is false for a module thread, which
 // ignores the call, and true for a program descendant.
@@ -103,7 +103,7 @@ module attributes {
         <{
           entry_kind = 13 : i32, code_unit_id = 9940003 : i64,
           domain = 1 : i32, home_region = 10 : i32, internal
-        }> attributes {schedule.detached_controls} {
+        }> {
       %delay = simulation.time.constant 3
       simulation.suspend.delay %delay to ^check
     ^check:
@@ -155,7 +155,7 @@ module attributes {
         <{
           entry_kind = 13 : i32, code_unit_id = 9940006 : i64,
           domain = 1 : i32, home_region = 10 : i32, internal
-        }> attributes {schedule.detached_controls} {
+        }> {
       %delay = simulation.time.constant 7
       simulation.suspend.delay %delay to ^done
     ^done:
