@@ -3322,9 +3322,10 @@ def SimManagedWatchOp : SimOp<"managed.watch", [
   let description = [{
     A field watch is formed from a managed reference and changes only when the
     selected field value changes. A container watch is formed from a dynamic
-    array, queue, or associative array and changes whenever the container is
-    mutated. The stable token is scheduler-owned and contains no managed
-    pointer.
+    array, queue, associative array or mailbox and changes whenever the
+    container is mutated. An event watch is formed from a named event and
+    changes whenever the event is triggered. The stable token is
+    scheduler-owned and contains no managed pointer.
   }];
   let arguments = (ins AnyType:$input, SimManagedWatchKind:$kind);
   let results = (outs SimManagedWatchType:$result);

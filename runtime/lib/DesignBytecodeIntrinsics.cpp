@@ -3172,6 +3172,24 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       object = readManaged(inputRegister(0));
       break;
     }
+    case TALOS_RT_MANAGED_WATCH_EVENT: {
+      Layout event = layoutAt(image, frame.function, inputRegister(0));
+      uint32_t descriptor = 0;
+      int64_t start = -1;
+      const uint8_t *address = frame.data + event.offset;
+      std::memcpy(&descriptor, address, 4);
+      std::memcpy(&start, address + 16, 8);
+      if (descriptor != TALOS_RT_DESCRIPTOR_EVENT || start < -1)
+        return TALOS_RT_INVALID_HANDLE;
+      // The canonical null event carries an all-ones start.
+      uint64_t token =
+          start == -1
+              ? 0
+              : talos_rt_v1_event_watch(context, static_cast<uint64_t>(start));
+      return writeScalar(image, frame, outputRegister(0), token)
+                 ? TALOS_RT_OK
+                 : TALOS_RT_INVALID_BYTECODE;
+    }
     default:
       return TALOS_RT_INVALID_BYTECODE;
     }

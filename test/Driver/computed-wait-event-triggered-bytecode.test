@@ -1,0 +1,6 @@
+// RUN: talos --execution-tier=bytecode %S/computed-wait-event-triggered.sv -o %t
+// RUN: %t | FileCheck %S/computed-wait-event-triggered.sv
+
+// The bytecode tier of computed-wait-event-triggered.sv: a wait condition
+// reading the triggered state of an event an object, an array or a function
+// holds wakes when that event is triggered (IEEE 1800-2023 15.5.3).

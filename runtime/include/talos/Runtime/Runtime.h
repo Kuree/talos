@@ -3033,7 +3033,9 @@ uint64_t talos_rt_v1_object_id(const talos_rt_object_v1 *object);
 typedef uint32_t talos_rt_managed_watch_kind;
 enum {
   TALOS_RT_MANAGED_WATCH_FIELD = 1,
-  TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE = 2
+  TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE = 2,
+  // Bytecode only: the input is a named event (talos_rt_v1_event_watch).
+  TALOS_RT_MANAGED_WATCH_EVENT = 3
 };
 
 // Return a scheduler-stable dependency token for one exact managed value.
@@ -3043,6 +3045,11 @@ enum {
 uint64_t talos_rt_v1_managed_watch(talos_rt_object_v1 *object,
                                    talos_rt_managed_watch_kind kind,
                                    uint64_t selector);
+// Return the dependency token of the named event `event`, which each trigger
+// of the event publishes, so a computed wait reading its triggered state
+// through an object, an array or an event variable watches it (IEEE
+// 1800-2023 15.5.3). The null event produces token zero.
+uint64_t talos_rt_v1_event_watch(talos_rt_context *context, uint64_t event);
 // Report that the observer being evaluated for a computed wait read the
 // managed value `token` names; the wait then watches it (IEEE 1800-2023
 // 9.4.2). Outside such an evaluation, a process evaluating the expressions of

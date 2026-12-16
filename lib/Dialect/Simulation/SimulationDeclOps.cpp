@@ -4217,6 +4217,10 @@ LogicalResult SimManagedWatchOp::verify() {
           "container-size watches require a dynamic, queue, or associative "
           "array or a mailbox handle");
     break;
+  case ManagedWatchKind::Event:
+    if (!isa<EventType>(input))
+      return emitOpError("event watches require a named event");
+    break;
   }
   return success();
 }

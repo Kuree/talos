@@ -278,6 +278,28 @@ public:
   }
 };
 
+class EventWatchConversion final
+    : public OpConversionPattern<sim::SimManagedWatchOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(sim::SimManagedWatchOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    ValueRange event = adaptor.getInput();
+    if (op.getKind() != sim::ManagedWatchKind::Event || event.size() != 1)
+      return failure();
+    rewriter.replaceOp(
+        op, LLVM::CallOp::create(
+                rewriter, op.getLoc(), TypeRange{rewriter.getI64Type()},
+                getNativeRuntimeCallee(rewriter.getContext(),
+                                       NativeRuntimeEntry::EventWatch),
+                ValueRange{loadCurrentRuntimeContext(rewriter, op.getLoc()),
+                           event.front()})
+                .getResults());
+    return success();
+  }
+};
+
 class ObserverReadsBeginConversion final
     : public OpConversionPattern<sim::SimObserverReadsBeginOp> {
 public:
@@ -346,14 +368,14 @@ public:
 
 void populateEventToLLVMConversionPatterns(RewritePatternSet &patterns,
                                            TypeConverter &converter) {
-  patterns
-      .add<EventCreateConversion, EventTriggerConversion,
-           EventTriggeredConversion, ClockingOutputTrackConversion,
-           ClockingOutputCurrentConversion, ClockingBlockEventPendingConversion,
-           WaitOrderFailedConversion, ClockOccurrenceConsumeConversion,
-           ObserverManagedReadConversion, ObserverReadsBeginConversion,
-           NoChangeUpdateConversion, EventEqualConversion>(
-          converter, patterns.getContext());
+  patterns.add<EventCreateConversion, EventTriggerConversion,
+               EventTriggeredConversion, ClockingOutputTrackConversion,
+               ClockingOutputCurrentConversion,
+               ClockingBlockEventPendingConversion, WaitOrderFailedConversion,
+               ClockOccurrenceConsumeConversion, EventWatchConversion,
+               ObserverManagedReadConversion, ObserverReadsBeginConversion,
+               NoChangeUpdateConversion, EventEqualConversion>(
+      converter, patterns.getContext());
 }
 
 } // namespace talos::detail

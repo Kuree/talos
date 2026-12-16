@@ -1264,10 +1264,11 @@ FailureOr<Value> UnitLowering::rematerializeManagedInput(Value value) {
       return failure();
     // A syntactic read may have occurred only on one short-circuit path.
     // Rebuilding it at the common wait point must not turn a skipped null
-    // property dereference into a runtime error. A null managed result
-    // contributes token zero and remains dormant until the enclosing field
-    // or declaration dependency changes.
-    if (sim::isManagedHandleType(load.getResult().getType())) {
+    // property dereference into a runtime error. A null managed result or
+    // event contributes token zero and remains dormant until the enclosing
+    // field or declaration dependency changes.
+    Type loaded = load.getResult().getType();
+    if (sim::isManagedHandleType(loaded) || isa<sim::EventType>(loaded)) {
       if (auto field = (*reference).getDefiningOp<sim::SimClassFieldRefOp>()) {
         Value isNull = sim::SimManagedIsNullOp::create(
             builder, load.getLoc(), builder.getI1Type(), field.getObject());
@@ -1278,8 +1279,11 @@ FailureOr<Value> UnitLowering::rematerializeManagedInput(Value value) {
         cf::CondBranchOp::create(builder, load.getLoc(), isNull, missing,
                                  ValueRange{}, present, ValueRange{});
         setCurrent(missing);
-        Value null = createDefaultValue(builder, load.getLoc(),
-                                        load.getResult().getType());
+        Value null =
+            isa<sim::EventType>(loaded)
+                ? sim::SimEventNullOp::create(builder, load.getLoc(), loaded)
+                      .getResult()
+                : createDefaultValue(builder, load.getLoc(), loaded);
         if (!null)
           return failure();
         cf::BranchOp::create(builder, load.getLoc(), ready, ValueRange{null});

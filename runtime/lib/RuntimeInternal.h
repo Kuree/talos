@@ -3721,6 +3721,9 @@ struct talos_rt_context {
   // without inventing a colliding stable-signal handle namespace.
   std::unordered_map<uint64_t, std::unordered_set<SignalSubscription *>>
       managedWatchWaiters;
+  // The managed-watch token of each named event a computed wait has read
+  // (talos_rt_v1_event_watch), which each trigger of the event publishes.
+  std::unordered_map<uint64_t, uint64_t> eventWatchTokens;
   uint64_t nextManagedWatchToken = 1;
   std::unique_ptr<CoverageState> coverage;
   std::shared_ptr<SAIFState> saif;

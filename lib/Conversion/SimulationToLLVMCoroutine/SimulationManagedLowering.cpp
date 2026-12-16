@@ -386,6 +386,9 @@ public:
       selector = llvmConstant(rewriter, op.getLoc(), rewriter.getI64Type(), 0);
       runtimeKind = TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE;
       break;
+    case sim::ManagedWatchKind::Event:
+      // EventWatchConversion.
+      return failure();
     }
     if (!runtimeKind)
       return rewriter.notifyMatchFailure(op, "unknown managed-watch kind");

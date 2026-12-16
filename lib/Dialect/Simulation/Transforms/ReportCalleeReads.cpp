@@ -365,12 +365,15 @@ private:
     SmallVector<Operation *> reads;
     SmallVector<Operation *> calls;
     SmallVector<sim::SimMailboxNumOp> counts;
+    SmallVector<sim::SimEventTriggeredOp> triggered;
     copy.walk([&](Operation *operation) {
       if (isa<sim::SimCallOp, sim::SimClassDirectCallOp,
               sim::SimClassVirtualCallOp>(operation))
         calls.push_back(operation);
       else if (auto count = dyn_cast<sim::SimMailboxNumOp>(operation))
         counts.push_back(count);
+      else if (auto event = dyn_cast<sim::SimEventTriggeredOp>(operation))
+        triggered.push_back(event);
       else if (isa<sim::SimManagedLoadOp>(operation) ||
                (readsStoredContainer(operation) &&
                 llvm::any_of(operation->getResultTypes(), isContainer)))
@@ -399,6 +402,11 @@ private:
       builder.setInsertionPoint(count);
       report(count.getLoc(), count.getMailbox(),
              sim::ManagedWatchKind::ContainerSize);
+    }
+    // An event's triggered state changes when it is triggered.
+    for (sim::SimEventTriggeredOp event : triggered) {
+      builder.setInsertionPoint(event);
+      report(event.getLoc(), event.getEvent(), sim::ManagedWatchKind::Event);
     }
     for (Operation *call : calls)
       retarget(call, symbols, design, pending);

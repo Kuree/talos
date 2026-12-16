@@ -236,6 +236,24 @@ void UnitLowering::reserveCalleeReads(Operation *root,
         sim::SimManagedWatchNullOp::create(builder, getSemanticLocation(root)));
 }
 
+void UnitLowering::reportManagedWatchWhereMade(Value watch, Block *start,
+                                               Operation *after) {
+  OpBuilder::InsertionGuard guard(builder);
+  Value context = function.getBody().front().getArgument(0);
+  builder.setInsertionPointAfterValue(watch);
+  sim::SimObserverManagedReadOp::create(builder, watch.getLoc(), context,
+                                        watch);
+  Operation *next = after ? after->getNextNode()
+                          : (start->empty() ? nullptr : &start->front());
+  if (isa_and_nonnull<sim::SimObserverReadsBeginOp>(next))
+    return;
+  if (after)
+    builder.setInsertionPointAfter(after);
+  else
+    builder.setInsertionPointToStart(start);
+  sim::SimObserverReadsBeginOp::create(builder, watch.getLoc(), context);
+}
+
 void UnitLowering::forEachVirtualInterfaceInstanceMember(
     Attribute key, Location location, function_ref<void(Value)> each) {
   // IEEE 1800-2023 25.9: a subroutine reaches the member of whichever

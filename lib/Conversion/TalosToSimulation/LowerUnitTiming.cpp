@@ -477,6 +477,9 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                                                          builder.getUnitAttr());
     return binding.getResult();
   };
+  // Where the process starts evaluating the event expressions.
+  Block *readsBlock = nullptr;
+  Operation *readsAfter = nullptr;
   auto evaluateInitial =
       [&](Operation *expression,
           SmallVectorImpl<Value> &dynamicDependencies) -> FailureOr<Value> {
@@ -501,10 +504,16 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     // reads reevaluates it, not only a change of the declaration's handle.
     Block *waitBlock = current;
     Operation *waitStart = waitBlock->empty() ? nullptr : &waitBlock->back();
+    bool reportedWhereMade = false;
     for (Value dependency : observed) {
       if (!dependency.getDefiningOp<sim::SimManagedWatchOp>())
         continue;
       FailureOr<Value> watch = rematerializeManagedWatch(dependency);
+      if (failed(watch) && readsBlock) {
+        reportManagedWatchWhereMade(dependency, readsBlock, readsAfter);
+        reportedWhereMade = true;
+        continue;
+      }
       if (failed(watch))
         return emitError(location)
                    << "event expression dependency cannot be materialized at "
@@ -516,6 +525,12 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
           }))
         dynamicDependencies.push_back(*watch);
     }
+    if (reportedWhereMade &&
+        llvm::none_of(dynamicDependencies, [](Value dependency) {
+          return isa<sim::ManagedWatchType>(dependency.getType());
+        }))
+      dynamicDependencies.push_back(
+          sim::SimManagedWatchNullOp::create(builder, location));
     return toPackedScalar(*value, getSemanticLocation(expression));
   };
   auto emitObserved =
@@ -530,6 +545,8 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       if (SmallVector<Operation *> children = getChildren(event);
           !children.empty())
         roots.push_back(children.front());
+    readsBlock = current;
+    readsAfter = current->empty() ? nullptr : &current->back();
     beginCalleeReads(roots, location);
     for (semantic::SVSignalEventControlOp event : events) {
       SmallVector<Operation *> children = getChildren(event);
@@ -887,6 +904,8 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
         return failure();
       }
       SmallVector<Value> dynamicDependencies;
+      readsBlock = current;
+      readsAfter = current->empty() ? nullptr : &current->back();
       beginCalleeReads(clockingChildren[0], location);
       FailureOr<Value> initial =
           evaluateInitial(clockingChildren[0], dynamicDependencies);
@@ -2044,8 +2063,14 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
   stableDependencies.reserve(dependencies.size());
   Block *waitBlock = current;
   Operation *waitStart = waitBlock->empty() ? nullptr : &waitBlock->back();
+  bool reportedWhereMade = false;
   for (Value dependency : dependencies) {
     FailureOr<Value> stable = rematerializeManagedWatch(dependency);
+    if (failed(stable) && dependency.getDefiningOp<sim::SimManagedWatchOp>()) {
+      reportManagedWatchWhereMade(dependency, conditionBlock, nullptr);
+      reportedWhereMade = true;
+      continue;
+    }
     if (failed(stable))
       return emitError(location)
                  << "managed wait dependency cannot be materialized at the "
@@ -2079,7 +2104,7 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
   // A virtual-interface member that can select several instances' storage
   // depends on the interface handle as well (IEEE 1800-2023 25.9), so one
   // storage cannot decide the condition.
-  if (selectsAmongVirtualInterfaceTargets(children[0]) ||
+  if (reportedWhereMade || selectsAmongVirtualInterfaceTargets(children[0]) ||
       stableDependencies.size() != 1 ||
       isa<sim::ManagedWatchType>(stableDependencies.front().getType()) ||
       !isAddressableExpression(children[0]) ||
@@ -2096,6 +2121,12 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
       if (isa<sim::ManagedWatchType>(dependency.getType()))
         managedDependencies.push_back(dependency);
     reserveCalleeReads(children[0], managedDependencies);
+    if (reportedWhereMade &&
+        llvm::none_of(managedDependencies, [](Value dependency) {
+          return isa<sim::ManagedWatchType>(dependency.getType());
+        }))
+      managedDependencies.push_back(
+          sim::SimManagedWatchNullOp::create(builder, location));
     FailureOr<Value> observer = bindObserver(children[0], managedDependencies);
     if (failed(observer))
       return failure();

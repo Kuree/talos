@@ -3124,6 +3124,20 @@ UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
       return failure();
     }
     recordSensitivity(*event);
+    // IEEE 1800-2023 9.4.2, 15.5.3: an event expression reading the triggered
+    // state of an event that an object, an array or an event variable holds
+    // is evaluated again when that event is triggered, which changes no
+    // variable. Like a method call of a class object, it adds nothing to
+    // always_comb (9.2.2.2.1) or @* (9.4.2.2).
+    auto named = dyn_cast<BlockArgument>(*event);
+    if (observedDependencies &&
+        (!named || named.getOwner() != &function.getBody().front()) &&
+        function.getEntryKind() != sim::EntryKind::AlwaysComb &&
+        function.getEntryKind() != sim::EntryKind::AlwaysLatch &&
+        calleeBodyReadsAreSensitive(/*task=*/false))
+      recordSensitivity(sim::SimManagedWatchOp::create(
+          builder, location, sim::ManagedWatchType::get(function.getContext()),
+          *event, sim::ManagedWatchKind::Event));
     Value triggered = sim::SimEventTriggeredOp::create(
         builder, location, builder.getI1Type(), *event);
     return convertResult(triggered);

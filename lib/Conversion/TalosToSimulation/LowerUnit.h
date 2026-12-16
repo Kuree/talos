@@ -948,6 +948,13 @@ private:
                                            ::mlir::Location location);
   void reserveCalleeReads(::mlir::Operation *root,
                           ::mlir::SmallVectorImpl<::mlir::Value> &dependencies);
+  /// Reports the managed watch `watch`, which the wait point does not see and
+  /// cannot make again, where it is made: the process reports what it reads
+  /// while it evaluates the wait's expressions, from after `after` or the
+  /// start of `start`, and the wait watches that through a placeholder
+  /// dependency (IEEE 1800-2023 9.4.2).
+  void reportManagedWatchWhereMade(::mlir::Value watch, ::mlir::Block *start,
+                                   ::mlir::Operation *after);
   /// Records a read of every source property of `object`'s class and its
   /// bases, which a method called on it may read.
   void recordObjectPropertyReads(::mlir::Value object,
