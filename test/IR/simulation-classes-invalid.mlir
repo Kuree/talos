@@ -545,7 +545,7 @@ module {
       %field = simulation.class.field_ref %this[@C_value] :
         !simulation.class_handle<@C> ->
         !simulation.managed_ref<i64, @C>
-      // expected-error @below {{container-size watches require a dynamic, queue, or associative array or a mailbox handle}}
+      // expected-error @below {{container-size watches require a dynamic, queue, or associative array, a mailbox or a semaphore handle}}
       %watch = simulation.managed.watch container_size %field :
         !simulation.managed_ref<i64, @C>
       simulation.return

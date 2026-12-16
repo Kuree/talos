@@ -364,6 +364,16 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
 
   Location location = getSemanticLocation(op);
   SmallVector<Operation *> children = getChildren(op);
+  // IEEE 1800-2023 9.4.2, 9.4.3: an event expression or wait condition
+  // reading the messages of a mailbox or the keys of a semaphore is evaluated
+  // again when they change. A method call of a class object adds nothing to
+  // always_comb (9.2.2.2.1) or @* (9.4.2.2).
+  auto recordBuiltinStateRead = [&](Value receiver) {
+    if (function.getEntryKind() != sim::EntryKind::AlwaysComb &&
+        function.getEntryKind() != sim::EntryKind::AlwaysLatch &&
+        calleeBodyReadsAreSensitive(/*task=*/false))
+      recordContainerSizeRead(receiver, location);
+  };
   StringRef referencedPath =
       authoredClassPath(op.getReferencedPath().value_or(""));
   if (referencedPath.starts_with("std::semaphore::")) {
@@ -391,6 +401,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
           .getResult();
     }
     if (method == "try_get") {
+      recordBuiltinStateRead(*receiver);
       Value success = sim::SimSemaphoreTryGetOp::create(builder, location,
                                                         *receiver, *keys);
       FailureOr<Type> resultType = getNormalizedSemanticType(op);
@@ -492,13 +503,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         emitError(location) << "mailbox::num accepts no arguments";
         return failure();
       }
-      // IEEE 1800-2023 9.4.2: an event expression reading the count
-      // reevaluates when a message is put or taken. A method call of a class
-      // object adds nothing to always_comb (9.2.2.2.1) or @* (9.4.2.2).
-      if (function.getEntryKind() != sim::EntryKind::AlwaysComb &&
-          function.getEntryKind() != sim::EntryKind::AlwaysLatch &&
-          calleeBodyReadsAreSensitive(/*task=*/false))
-        recordContainerSizeRead(*receiver, location);
+      recordBuiltinStateRead(*receiver);
       Value count = sim::SimMailboxNumOp::create(builder, location, *receiver);
       FailureOr<Type> resultType = getNormalizedSemanticType(op);
       return failed(resultType)
@@ -510,6 +515,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         emitError(location) << "mailbox::try_put requires one message";
         return failure();
       }
+      recordBuiltinStateRead(*receiver);
       FailureOr<Value> value = lowerExpression(children[1]);
       value = succeeded(value)
                   ? (untyped ? boxValue(*value, children[1])
@@ -569,6 +575,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
             << "mailbox::" << method << " requires one output argument";
         return failure();
       }
+      recordBuiltinStateRead(*receiver);
       FailureOr<Value> destination = lowerExpression(children[1], true);
       if (failed(destination))
         return failure();

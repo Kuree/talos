@@ -5877,7 +5877,7 @@ talos_rt_v1_semaphore_put(talos_rt_object_v1 *semaphore, int32_t keys) {
   struct Put {
     int64_t keys;
   } put{keys};
-  return talos_rt_managed_object_access(
+  talos_rt_status status = talos_rt_managed_object_access(
       semaphore, TALOS_RT_MANAGED_CONTAINER,
       [](void *opaque, uint8_t *object, uint64_t extent) {
         if (extent != sizeof(SemaphoreHeader))
@@ -5892,6 +5892,11 @@ talos_rt_v1_semaphore_put(talos_rt_object_v1 *semaphore, int32_t keys) {
         return TALOS_RT_OK;
       },
       &put);
+  // A wait reading the keys is evaluated again (IEEE 1800-2023 9.4.3).
+  if (status == TALOS_RT_OK && keys)
+    talos_rt_notify_managed_watch(semaphore,
+                                  TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE, 0);
+  return status;
 }
 
 talos_rt_status talos_rt_semaphore_try_get_raw(talos_rt_object_v1 *semaphore,
@@ -5912,7 +5917,7 @@ talos_rt_status talos_rt_semaphore_try_get_raw(talos_rt_object_v1 *semaphore,
     int64_t keys;
     uint32_t *success;
   } get{keys, outSuccess};
-  return talos_rt_managed_object_access(
+  talos_rt_status status = talos_rt_managed_object_access(
       semaphore, TALOS_RT_MANAGED_CONTAINER,
       [](void *opaque, uint8_t *object, uint64_t extent) {
         if (extent != sizeof(SemaphoreHeader))
@@ -5928,6 +5933,10 @@ talos_rt_status talos_rt_semaphore_try_get_raw(talos_rt_object_v1 *semaphore,
         return TALOS_RT_OK;
       },
       &get);
+  if (status == TALOS_RT_OK && *outSuccess && keys)
+    talos_rt_notify_managed_watch(semaphore,
+                                  TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE, 0);
+  return status;
 }
 
 talos_rt_status talos_rt_semaphore_keys_ready(talos_rt_object_v1 *semaphore,

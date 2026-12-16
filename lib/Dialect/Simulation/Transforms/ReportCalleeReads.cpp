@@ -364,14 +364,16 @@ private:
     };
     SmallVector<Operation *> reads;
     SmallVector<Operation *> calls;
-    SmallVector<sim::SimMailboxNumOp> counts;
+    SmallVector<Operation *> builtinReads;
     SmallVector<sim::SimEventTriggeredOp> triggered;
     copy.walk([&](Operation *operation) {
       if (isa<sim::SimCallOp, sim::SimClassDirectCallOp,
               sim::SimClassVirtualCallOp>(operation))
         calls.push_back(operation);
-      else if (auto count = dyn_cast<sim::SimMailboxNumOp>(operation))
-        counts.push_back(count);
+      else if (isa<sim::SimMailboxNumOp, sim::SimMailboxTryPutOp,
+                   sim::SimMailboxTryPeekOp, sim::SimMailboxTryGetOp,
+                   sim::SimSemaphoreTryGetOp>(operation))
+        builtinReads.push_back(operation);
       else if (auto event = dyn_cast<sim::SimEventTriggeredOp>(operation))
         triggered.push_back(event);
       else if (isa<sim::SimManagedLoadOp>(operation) ||
@@ -397,10 +399,12 @@ private:
         if (isContainer(result.getType()))
           report(read->getLoc(), result, sim::ManagedWatchKind::ContainerSize);
     }
-    // A mailbox's count changes when a message is put or taken.
-    for (sim::SimMailboxNumOp count : counts) {
-      builder.setInsertionPoint(count);
-      report(count.getLoc(), count.getMailbox(),
+    // A mailbox's messages change when one is put or taken, and a
+    // semaphore's keys when they are put or taken. The mailbox or semaphore
+    // is the first operand.
+    for (Operation *read : builtinReads) {
+      builder.setInsertionPoint(read);
+      report(read->getLoc(), read->getOperand(0),
              sim::ManagedWatchKind::ContainerSize);
     }
     // An event's triggered state changes when it is triggered.

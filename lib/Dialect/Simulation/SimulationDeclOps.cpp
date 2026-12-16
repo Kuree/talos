@@ -4212,10 +4212,11 @@ LogicalResult SimManagedWatchOp::verify() {
       return emitOpError("field watches require a managed reference");
     break;
   case ManagedWatchKind::ContainerSize:
-    if (!isa<DynamicArrayType, QueueType, AssocArrayType, MailboxType>(input))
+    if (!isa<DynamicArrayType, QueueType, AssocArrayType, MailboxType,
+             SemaphoreType>(input))
       return emitOpError(
           "container-size watches require a dynamic, queue, or associative "
-          "array or a mailbox handle");
+          "array, a mailbox or a semaphore handle");
     break;
   case ManagedWatchKind::Event:
     if (!isa<EventType>(input))
