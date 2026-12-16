@@ -1076,6 +1076,9 @@ private:
   bool hasDPIImports = false;
   llvm::SmallVector<std::string, 8> currentSymbolPath;
   llvm::SmallVector<const slang::ast::Scope *, 8> currentScopes;
+  /// Two-state compiles: the operands whose x and z bits are a wildcard
+  /// pattern rather than data, marked by the operation that reads them.
+  llvm::SmallPtrSet<const slang::ast::Expression *, 8> twoStatePatternOperands;
   llvm::SmallVector<const slang::ast::Symbol *, 4> currentProcedures;
   llvm::SmallPtrSet<const slang::ast::TimingControl *, 4>
       synchronousDriveCycles;

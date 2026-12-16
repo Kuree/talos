@@ -141,6 +141,54 @@ bool foldsAlikeInTwoState(const slang::ast::Expression &expression) {
   return !finder.found;
 }
 
+/// Finds what keeps an expression from folding to its elaboration value: a
+/// call of a user subroutine, or a specparam that SDF annotation changes.
+struct PatternFoldBlocker
+    : slang::ast::ASTVisitor<PatternFoldBlocker,
+                             slang::ast::VisitFlags::Expressions> {
+  explicit PatternFoldBlocker(
+      llvm::function_ref<bool(const slang::ast::SpecparamSymbol &)> annotated)
+      : annotated(annotated) {}
+
+  llvm::function_ref<bool(const slang::ast::SpecparamSymbol &)> annotated;
+  bool found = false;
+
+  template <std::derived_from<slang::ast::Expression> T>
+  void handle(const T &node) {
+    if constexpr (std::same_as<T, slang::ast::CallExpression>)
+      found |= !node.isSystemCall();
+    if constexpr (std::derived_from<T, slang::ast::ValueExpressionBase>)
+      if (const auto *specparam =
+              node.symbol.template as_if<slang::ast::SpecparamSymbol>())
+        found |= annotated(*specparam);
+    if (!found)
+      visitDefault(node);
+  }
+};
+
+/// The four-state value of a constant wildcard pattern that Slang did not
+/// fold, when it has x or z bits. A pattern that calls a user subroutine is
+/// data the subroutine computes, which two-state execution computes in two
+/// states. One that reads an SDF-annotated specparam is left to run time,
+/// which reads the annotated value (IEEE 1800-2023 32.4.3).
+std::optional<std::string> foldTwoStatePattern(
+    const slang::ast::Expression &expression, const slang::ast::Scope &scope,
+    llvm::function_ref<bool(const slang::ast::SpecparamSymbol &)> annotated) {
+  if (expression.getConstant() || !expression.type->isIntegral())
+    return std::nullopt;
+  PatternFoldBlocker blocker(annotated);
+  expression.visit(blocker);
+  if (blocker.found)
+    return std::nullopt;
+  slang::ast::EvalContext context(
+      slang::ast::ASTContext(scope, slang::ast::LookupLocation::max),
+      slang::ast::EvalFlags::SpecparamsAllowed);
+  slang::ConstantValue value = expression.eval(context);
+  if (!value.isInteger() || !value.integer().hasUnknown())
+    return std::nullopt;
+  return formatConstant(value);
+}
+
 } // namespace
 
 std::string formatConstant(const slang::ConstantValue &value) {
@@ -1606,6 +1654,21 @@ void SlangASTImporter::addCoverageBinAttributes(
     addRole(slangir::CoverageBinChildRole::CrossSelect);
   for ([[maybe_unused]] const slang::ast::Expression *value : node.getValues())
     addRole(slangir::CoverageBinChildRole::Value);
+  // IEEE 1800-2023 19.5.4, 19.5.7: x and z bits of a bin value are a
+  // wildcard pattern, or make a non-wildcard bin drop the value.
+  auto markPattern = [&](const slang::ast::Expression *value) {
+    if (!twoState)
+      return;
+    twoStatePatternOperands.insert(value);
+    if (const auto *range = value->as_if<slang::ast::ValueRangeExpression>())
+      twoStatePatternOperands.insert({&range->left(), &range->right()});
+  };
+  for (const slang::ast::Expression *value : node.getValues())
+    markPattern(value);
+  for (const auto &set : node.getTransList())
+    for (const auto &range : set)
+      for (const slang::ast::Expression *item : range.items)
+        markPattern(item);
 
   SmallVector<int64_t> transitionSetRangeCounts;
   SmallVector<int64_t> transitionRangeItemCounts;
@@ -2081,6 +2144,16 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
                     ? "elaborated_constant"
                     : foldedConstantAttrName,
                 getFoldedIntegerString(folded->integer()));
+    // A constant pattern Slang did not fold, such as a conditional, a cast or
+    // a select of a parameter, keeps its source bits as a literal does.
+    if (twoState && !currentScopes.empty() &&
+        twoStatePatternOperands.contains(&node))
+      if (std::optional<std::string> pattern = foldTwoStatePattern(
+              node, *currentScopes.back(),
+              [&](const slang::ast::SpecparamSymbol &specparam) {
+                return annotatedSpecparamValue(specparam).has_value();
+              }))
+        attrs.set("two_state_pattern", builder.getStringAttr(*pattern));
   }
 
   if constexpr (std::same_as<T, slang::ast::ParameterSymbol> ||
@@ -2288,6 +2361,10 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
   } else if constexpr (std::same_as<T, slang::ast::BinaryExpression>) {
     SET_OP_ATTR(OperatorKind, slangir::BinaryOperatorAttr::get(
                                   builder.getContext(), convertEnum(node.op)));
+    // IEEE 1800-2023 11.4.6: the right operand's x and z bits do not care.
+    if (twoState && (node.op == slang::ast::BinaryOperator::WildcardEquality ||
+                     node.op == slang::ast::BinaryOperator::WildcardInequality))
+      twoStatePatternOperands.insert(&node.right());
   } else if constexpr (std::same_as<T, slang::ast::ConversionExpression>) {
     attrs.set("is_implicit", builder.getBoolAttr(node.isImplicit()));
     if (node.isConstCast)
@@ -2845,6 +2922,13 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
       itemLabelCounts.push_back(item.expressions.size());
     SET_OP_ATTR(ItemLabelCounts, builder.getDenseI64ArrayAttr(itemLabelCounts));
     SET_OP_ATTR(HasDefault, builder.getBoolAttr(node.defaultCase != nullptr));
+    // IEEE 1800-2023 12.5.1, 12.5.4: casez, casex and case inside items
+    // spell do-not-care bits with z or x.
+    if (twoState &&
+        node.condition != slang::ast::CaseStatementCondition::Normal)
+      for (const auto &item : node.items)
+        twoStatePatternOperands.insert(item.expressions.begin(),
+                                       item.expressions.end());
   } else if constexpr (std::same_as<T, slang::ast::PatternCaseStatement>) {
     SET_OP_ATTR(ConditionKind,
                 slangir::CaseConditionAttr::get(builder.getContext(),
@@ -2924,6 +3008,10 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
     attrs.set("has_default", builder.getBoolAttr(node.defaultItem.has_value()));
   } else if constexpr (std::same_as<T, slang::ast::InsideExpression>) {
     SET_OP_ATTR(ItemCount, builder.getI64IntegerAttr(node.rangeList().size()));
+    // IEEE 1800-2023 11.4.13: a singular item compares with ==?.
+    if (twoState)
+      twoStatePatternOperands.insert(node.rangeList().begin(),
+                                     node.rangeList().end());
   } else if constexpr (std::same_as<T, slang::ast::ValueRangeExpression>) {
     SET_OP_ATTR(RangeKind, slangir::ValueRangeKindAttr::get(
                                builder.getContext(),
