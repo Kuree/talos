@@ -4022,7 +4022,12 @@ talos_rt_v1_process_status(talos_rt_context *context, uint64_t logicalProcess,
     }
     if (context->terminatedDesignTasks.count(logicalProcess) != 0)
       return TALOS_RT_OK;
-    if (context->activeLogicalProcessToken == logicalProcess) {
+    // An executing task leaves scheduledDesignTasks. It is still the one
+    // running while a write it makes evaluates another process's wait
+    // (DesignBytecodeObservers), which makes that process the active one.
+    if (context->activeLogicalProcessToken == logicalProcess ||
+        (context->activeDesignTask &&
+         context->activeDesignTask->id == logicalProcess)) {
       *outState = TALOS_RT_PROCESS_RUNNING;
       return TALOS_RT_OK;
     }
