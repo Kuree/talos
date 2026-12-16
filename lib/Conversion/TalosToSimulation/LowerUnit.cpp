@@ -1357,6 +1357,14 @@ FailureOr<Value> UnitLowering::rematerializeManagedInput(Value value) {
                                      load.getResult().getType(), *input)
         .getResult();
   }
+  if (auto load = value.getDefiningOp<sim::SimArgumentRefLoadOp>()) {
+    FailureOr<Value> input = rematerializeManagedInput(load.getReference());
+    if (failed(input))
+      return failure();
+    return sim::SimArgumentRefLoadOp::create(builder, load.getLoc(),
+                                             load.getResult().getType(), *input)
+        .getResult();
+  }
   if (auto upcast = value.getDefiningOp<sim::SimClassBuiltinUpcastOp>()) {
     FailureOr<Value> object = rematerializeManagedInput(upcast.getObject());
     if (failed(object))
@@ -1634,6 +1642,13 @@ FailureOr<Value> UnitLowering::watchWholeContainerRead(Operation *op,
     selects.push_back(source.getDefiningOp());
     source = selects.back()->getOperand(0);
   }
+  // A ref argument names storage whose dynamic arrays change in place too
+  // (13.5.2): watch those in the value read through it.
+  if (source.getDefiningOp<sim::SimArgumentRefLoadOp>()) {
+    if (failed(recordHeldContainersRead(*value, location)))
+      return failure();
+    return value;
+  }
   Value selected;
   if (auto load = source.getDefiningOp<sim::SimRefLoadOp>()) {
     selected = load.getReference();
@@ -1733,6 +1748,49 @@ LogicalResult UnitLowering::recordContainerContentsRead(Value reference,
     return success();
   };
   return watch(reference);
+}
+
+LogicalResult UnitLowering::recordHeldContainersRead(Value value,
+                                                     Location location) {
+  if (!observedDependencies || sensitivityExcluded ||
+      !holdsContainer(value.getType()))
+    return success();
+  StringRef watcher = observesImplicitSensitivity()
+                          ? "a process with implicit sensitivity "
+                          : "an expression watched for changes ";
+  unsigned watches = 0;
+  std::function<LogicalResult(Value)> watch = [&](Value held) {
+    Type type = held.getType();
+    if (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
+            type)) {
+      if (++watches > maxSensitivityViews)
+        return emitError(location)
+                   << watcher << "reads more than " << maxSensitivityViews
+                   << " dynamic arrays through a ref argument; they cannot "
+                      "all be watched",
+               failure();
+      recordContainerSizeRead(held, location);
+      return success();
+    }
+    if (isa<sim::UnpackedUnionType>(type))
+      return emitError(location)
+                 << watcher
+                 << "reads a dynamic array held in a union through a ref "
+                    "argument; it cannot be watched",
+             failure();
+    for (unsigned index = 0, count = sim::getAggregateNumElements(type);
+         index < count; ++index) {
+      Type element = sim::getAggregateElementType(type, index);
+      if (!holdsContainer(element))
+        continue;
+      Value selected = sim::SimAggregateExtractOp::create(builder, location,
+                                                          element, held, index);
+      if (failed(watch(selected)))
+        return failure();
+    }
+    return success();
+  };
+  return watch(value);
 }
 
 UnitLowering::ReferenceWindow UnitLowering::getReferenceWindow(Value value) {

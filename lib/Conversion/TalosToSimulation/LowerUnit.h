@@ -1010,6 +1010,10 @@ private:
   ::mlir::LogicalResult recordContainerContentsRead(::mlir::Value reference,
                                                     ::llvm::StringRef reader,
                                                     ::mlir::Location location);
+  /// Watches the dynamic arrays in a value read through a ref argument,
+  /// whose elements change in place.
+  ::mlir::LogicalResult recordHeldContainersRead(::mlir::Value value,
+                                                 ::mlir::Location location);
 
   ::mlir::FailureOr<::mlir::Value>
   convert(::mlir::Value value, ::mlir::Type targetType, bool sourceSigned,
