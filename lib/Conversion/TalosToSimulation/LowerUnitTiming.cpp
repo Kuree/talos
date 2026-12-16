@@ -320,6 +320,7 @@ bool UnitLowering::hasWatchableSignalHandle(Operation *expression) {
   // Walk the addressable select chain down to the declaration it starts from,
   // noting whether any step selects out of an unpacked aggregate.
   bool unpackedStep = false;
+  bool selectsWithinValue = false;
   Operation *node = expression;
   while (isa<semantic::SVElementSelectExpressionOp,
              semantic::SVRangeSelectExpressionOp,
@@ -342,10 +343,22 @@ bool UnitLowering::hasWatchableSignalHandle(Operation *expression) {
     if (isa<sim::VirtualInterfaceType>(*sourceType) &&
         selectsAmongVirtualInterfaceTargets(node))
       return false;
+    // A class property is object storage reached through a handle (8.4). The
+    // property itself is watched as a managed field; a select within it has
+    // no handle of its own, so its observer evaluates the selection.
+    if (isa<sim::ClassHandleType>(*sourceType)) {
+      if (selectsWithinValue)
+        return false;
+    } else {
+      selectsWithinValue = true;
+    }
     if (!sim::getPackedWidth(*sourceType))
       unpackedStep = true;
     node = children.front();
   }
+  // So has a select within a property a method names without this.
+  if (selectsWithinValue && sim::get<sim::metadata::ClassField>(node))
+    return false;
   if (!unpackedStep)
     return true;
   // A net is viewed only through the packed windows of its storage, which is
