@@ -61,7 +61,8 @@ bool evaluateBoundObserver(talos_rt_context *context, uint64_t taskID,
                            const talos_rt_computed_capture_v1 *captures,
                            uint32_t captureCount, uint64_t *value,
                            uint64_t *unknown, uint32_t limbCapacity,
-                           bool *outKilled = nullptr) {
+                           bool *outKilled = nullptr,
+                           std::vector<uint64_t> *managedReads = nullptr) {
   ScheduledDesignTask *task = findDesignTask(context, taskID);
   if (!task || (!captures && captureCount != 0) || !value || !unknown)
     return false;
@@ -147,6 +148,8 @@ bool evaluateBoundObserver(talos_rt_context *context, uint64_t taskID,
   uint32_t producerControlBaseDepth = context->observerControlBaseDepth;
   context->observerControlBase = context->activeControls.size();
   context->observerControlBaseDepth = context->observerDepth;
+  std::vector<uint64_t> *producerManagedReads = context->observerManagedReads;
+  context->observerManagedReads = managedReads;
   {
     ContextCallbackUnlock unlock(context);
     status = talos_rt_execute_design_observer(
@@ -156,6 +159,7 @@ bool evaluateBoundObserver(talos_rt_context *context, uint64_t taskID,
   --context->observerDepth;
   context->observerControlBase = producerControlBase;
   context->observerControlBaseDepth = producerControlBaseDepth;
+  context->observerManagedReads = producerManagedReads;
   waiterControls = std::move(context->activeControls);
   if (ScheduledDesignTask *updated = findDesignTask(context, taskID);
       updated && !updated->terminated && updated->suspendKind == waitKind &&
@@ -219,9 +223,20 @@ bool evaluateObserver(talos_rt_context *context, uint64_t taskID,
       static_cast<uint32_t>((uint64_t{descriptor->result_width} + 63) / 64);
   value.assign(limbs, 0);
   unknown.assign(limbs, 0);
-  return evaluateBoundObserver(
-      context, taskID, binding.code_unit_id, captures + binding.capture_begin,
-      binding.capture_count, value.data(), unknown.data(), limbs, outKilled);
+  std::vector<uint64_t> reads;
+  if (!evaluateBoundObserver(context, taskID, binding.code_unit_id,
+                             captures + binding.capture_begin,
+                             binding.capture_count, value.data(),
+                             unknown.data(), limbs, outKilled, &reads))
+    return false;
+  if (reads.empty())
+    return true;
+  // The evaluation may have ended the waiter or moved it out of this wait.
+  ScheduledDesignTask *waiter = findDesignTask(context, taskID);
+  if (!waiter || currentComputedWait(*waiter) != wait)
+    return true;
+  return rearmManagedObserverDependencies(context, *wait, observerIndex, reads,
+                                          nullptr);
 }
 
 // IEEE 1800-2023 9.4.2: before the waiter `taskID` waits on, it reads the

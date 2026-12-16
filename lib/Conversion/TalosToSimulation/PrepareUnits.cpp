@@ -1409,6 +1409,16 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
           candidate.expression, builder.getUnitAttr());
     if (candidate.label == "abort" || candidate.sampled)
       sim::mark<sim::metadata::SampledObserver>(candidate.expression);
+    // A waiting process watches what these expressions read.
+    static constexpr llvm::StringLiteral waitLabels[] = {"wait",
+                                                         "primary",
+                                                         "iff",
+                                                         "clocking_source",
+                                                         "clocking_primary",
+                                                         "clocking_iff",
+                                                         "clocking_event_iff"};
+    if (llvm::is_contained(waitLabels, candidate.label))
+      sim::mark<sim::metadata::ReportsManagedReads>(candidate.expression);
     result.units.push_back({candidate.expression,
                             id,
                             sim::EntryKind::Observer,

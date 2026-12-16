@@ -3146,6 +3146,13 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     return writeManaged(outputRegister(0), object) ? TALOS_RT_OK
                                                    : TALOS_RT_INVALID_BYTECODE;
   }
+  case TALOS_RT_INTRINSIC_V1_OBSERVER_MANAGED_READ: {
+    std::optional<uint64_t> token = scalar(0);
+    if (!token)
+      return TALOS_RT_INVALID_BYTECODE;
+    talos_rt_v1_observer_managed_read(context, *token);
+    return TALOS_RT_OK;
+  }
   case TALOS_RT_INTRINSIC_V1_MANAGED_WATCH: {
     std::optional<uint64_t> encodedKind = scalar(1);
     if (!encodedKind)

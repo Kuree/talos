@@ -256,6 +256,27 @@ public:
   }
 };
 
+class ObserverManagedReadConversion final
+    : public OpConversionPattern<sim::SimObserverManagedReadOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(sim::SimObserverManagedReadOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    ValueRange watch = adaptor.getWatch();
+    if (watch.size() != 1)
+      return rewriter.notifyMatchFailure(op, "managed watch is not one token");
+    LLVM::CallOp::create(
+        rewriter, op.getLoc(), TypeRange{},
+        getNativeRuntimeCallee(rewriter.getContext(),
+                               NativeRuntimeEntry::ObserverManagedRead),
+        ValueRange{loadCurrentRuntimeContext(rewriter, op.getLoc()),
+                   watch.front()});
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
 class NoChangeUpdateConversion final
     : public OpConversionPattern<sim::SimNoChangeUpdateOp> {
 public:
@@ -307,7 +328,7 @@ void populateEventToLLVMConversionPatterns(RewritePatternSet &patterns,
                EventTriggeredConversion, ClockingOutputTrackConversion,
                ClockingOutputCurrentConversion,
                ClockingBlockEventPendingConversion, WaitOrderFailedConversion,
-               ClockOccurrenceConsumeConversion,
+               ClockOccurrenceConsumeConversion, ObserverManagedReadConversion,
                NoChangeUpdateConversion, EventEqualConversion>(
       converter, patterns.getContext());
 }

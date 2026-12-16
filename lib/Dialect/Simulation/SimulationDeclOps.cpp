@@ -4196,6 +4196,13 @@ SimClassFieldRefOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
   return success();
 }
 
+LogicalResult SimObserverManagedReadOp::verify() {
+  auto function = (*this)->getParentOfType<SimFuncOp>();
+  if (!function || function.getEntryKind() != EntryKind::Observer)
+    return emitOpError("must be nested in an observer entry");
+  return success();
+}
+
 LogicalResult SimManagedWatchOp::verify() {
   Type input = getInput().getType();
   switch (getKind()) {

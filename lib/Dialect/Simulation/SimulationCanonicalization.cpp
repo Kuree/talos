@@ -5353,6 +5353,23 @@ void SimDriverDynExtractOp::getCanonicalizationPatterns(
           context);
 }
 
+LogicalResult
+SimObserverManagedReadOp::canonicalize(SimObserverManagedReadOp op,
+                                       PatternRewriter &rewriter) {
+  // An earlier report of the same value in this block runs whenever this one
+  // does.
+  for (Operation *user : op.getWatch().getUsers()) {
+    auto earlier = dyn_cast<SimObserverManagedReadOp>(user);
+    if (earlier && earlier != op && earlier->getBlock() == op->getBlock() &&
+        earlier.getExecutionContext() == op.getExecutionContext() &&
+        earlier->isBeforeInBlock(op)) {
+      rewriter.eraseOp(op);
+      return success();
+    }
+  }
+  return failure();
+}
+
 // IEEE 1800-2023 18.14.1: only static process creation, static initializers
 // and their randomization calls consume an initialization RNG, and each of
 // those has memory effects.

@@ -582,6 +582,10 @@ def TalosSimulationDialect : Dialect {
     "::mlir::UnitAttr":$outermost_scope_disable,
     // Hierarchical path of the variable that holds a function's return value.
     "::mlir::StringAttr":$return_variable_path,
+    // The observer of an event control or wait condition. Its evaluations
+    // report the managed values they read, so the waiting process watches the
+    // objects its variables hold now (IEEE 1800-2023 9.4.2, 9.4.3).
+    "::mlir::UnitAttr":$reports_managed_reads,
     "::mlir::UnitAttr":$sampled_observer,
     "::mlir::UnitAttr":$static_class_property,
     "::mlir::UnitAttr":$static_class_receiver,

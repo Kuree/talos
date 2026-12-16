@@ -3952,6 +3952,10 @@ struct talos_rt_context {
   std::unordered_map<InertialDriverSite, ContinuousAssignmentState,
                      InertialDriverSiteHash>
       continuousAssignments;
+  // The tokens of the managed values the observer being evaluated for a
+  // computed wait reads (talos_rt_v1_observer_managed_read); null outside
+  // such an evaluation.
+  std::vector<uint64_t> *observerManagedReads = nullptr;
   // Release wakes the original evaluator. Keep an identical pending drive's
   // deadline, but allow an otherwise unchanged dormant RHS to propagate.
   void invalidateContinuousSample(InertialDriverSite site) {

@@ -386,6 +386,29 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
           suspend, builder.getUnitAttr());
     }
   };
+  // IEEE 1800-2023 9.4.2: an event expression may name a member through a
+  // chain of class handles, as in h.inner.x. Writing a handle on the chain
+  // selects another object's member, so the observer watches every handle the
+  // chain loads as well as the member; each evaluation then re-arms the wait on
+  // the objects it reached.
+  auto watchManagedPath = [&](Value reference, Location watchLocation) {
+    SmallVector<Value> watches;
+    while (reference && isa<sim::ManagedRefType>(reference.getType())) {
+      watches.push_back(sim::SimManagedWatchOp::create(
+          builder, watchLocation,
+          sim::ManagedWatchType::get(function.getContext()), reference,
+          sim::ManagedWatchKind::Field));
+      auto field = reference.getDefiningOp<sim::SimClassFieldRefOp>();
+      if (!field)
+        break;
+      Value object = field.getObject();
+      while (auto cast = object.getDefiningOp<sim::SimClassCastOp>())
+        object = cast.getObject();
+      auto load = object.getDefiningOp<sim::SimManagedLoadOp>();
+      reference = load ? load.getReference() : Value{};
+    }
+    return watches;
+  };
   auto bindEventPrimary = [&](Value event,
                               Operation *source) -> FailureOr<Value> {
     if (!isa<sim::EventType>(event.getType()))
@@ -889,10 +912,8 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
               : toPackedScalar(*initial, getSemanticLocation(children.front()));
       if (failed(scalar))
         return failure();
-      Value watch = sim::SimManagedWatchOp::create(
-          builder, location, sim::ManagedWatchType::get(function.getContext()),
-          *handle, sim::ManagedWatchKind::Field);
-      FailureOr<Value> observer = bindObserver(children.front(), watch);
+      FailureOr<Value> observer =
+          bindObserver(children.front(), watchManagedPath(*handle, location));
       if (failed(observer))
         return failure();
       SmallVector<Value> values{*observer, *scalar};
@@ -1000,11 +1021,9 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                              Value reference) -> FailureOr<Value> {
         if (!isa<sim::ManagedRefType>(reference.getType()))
           return bindObserver(expression);
-        Value watch = sim::SimManagedWatchOp::create(
-            builder, getSemanticLocation(expression),
-            sim::ManagedWatchType::get(function.getContext()), reference,
-            sim::ManagedWatchKind::Field);
-        return bindObserver(expression, watch);
+        return bindObserver(
+            expression,
+            watchManagedPath(reference, getSemanticLocation(expression)));
       };
       FailureOr<Value> primary = bindManaged(children.front(), *handle);
       FailureOr<Value> guard = bindManaged(children[1], *condition);

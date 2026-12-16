@@ -834,6 +834,8 @@ TALOS_NATIVE_RUNTIME(MailboxTryPut, talos_rt_v1_mailbox_try_put,
                      SIG(I32, Ptr, Ptr, Ptr, Ptr, Ptr), None)
 TALOS_NATIVE_RUNTIME(ManagedWatch, talos_rt_v1_managed_watch,
                      SIG(I64, Ptr, I32, I64), None)
+TALOS_NATIVE_RUNTIME(ObserverManagedRead, talos_rt_v1_observer_managed_read,
+                     SIG(V, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(MethodInvoke, talos_rt_v1_method_invoke,
                      SIG(I32, Ptr, Ptr, I64, I64, Ptr, I32, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(MethodTaskActivate, talos_rt_v1_method_task_activate,

@@ -189,6 +189,8 @@ constexpr uint32_t kIntrinsicClassCast = TALOS_RT_INTRINSIC_V1_CLASS_CAST;
 constexpr uint32_t kIntrinsicClassFieldRef =
     TALOS_RT_INTRINSIC_V1_CLASS_FIELD_REF;
 constexpr uint32_t kIntrinsicManagedWatch = TALOS_RT_INTRINSIC_V1_MANAGED_WATCH;
+constexpr uint32_t kIntrinsicObserverManagedRead =
+    TALOS_RT_INTRINSIC_V1_OBSERVER_MANAGED_READ;
 constexpr uint32_t kIntrinsicManagedLoad = TALOS_RT_INTRINSIC_V1_MANAGED_LOAD;
 constexpr uint32_t kIntrinsicManagedStore = TALOS_RT_INTRINSIC_V1_MANAGED_STORE;
 constexpr uint32_t kIntrinsicManagedOverride =

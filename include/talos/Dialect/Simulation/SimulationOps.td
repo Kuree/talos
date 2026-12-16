@@ -3340,6 +3340,27 @@ def SimManagedWatchNullOp
   let hasFolder = 1;
 }
 
+def SimObserverManagedReadOp : SimOp<"observer.managed_read", [
+    MemoryEffects<[MemRead<SimSchedulerResource>,
+                   MemWrite<SimProcessResource>]>
+  ]> {
+  let summary = "report a managed value an observer evaluation read";
+  let description = [{
+    Reports that the observer entry being evaluated read the managed value
+    `watch` names. A computed wait whose observer reads an element or the size
+    of a dynamic array, queue, or associative array, or a class property, then
+    watches the object the variable holds now, not the one it held when the
+    process suspended (IEEE 1800-2023 9.4.2, 9.4.3). Outside an evaluation for
+    a computed wait the report has no effect. Reporting one value twice in an
+    evaluation is reporting it once.
+  }];
+  let arguments = (ins SimContextType:$execution_context,
+                       SimManagedWatchType:$watch);
+  let assemblyFormat = "$execution_context `,` $watch attr-dict";
+  let hasVerifier = 1;
+  let hasCanonicalizeMethod = 1;
+}
+
 def SimManagedNBAEnqueueOp : SimOp<"managed.nba.enqueue", [
     MemoryEffects<[
       MemWrite<SimHeapResource>, MemWrite<SimSchedulerResource>

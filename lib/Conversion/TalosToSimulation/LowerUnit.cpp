@@ -6759,9 +6759,32 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
                                      entry.getValue().current, snapshot);
       }
     }
-    FailureOr<Value> result = lowerExpression(roots.front());
+    // IEEE 1800-2023 9.4.2: an event expression or wait condition depends on
+    // the managed values it reads now. Record them as the waiting process
+    // does, and report each one the evaluation reads, so the wait watches the
+    // objects the variables hold now rather than those they held when the
+    // process suspended.
+    llvm::SetVector<Value> observed;
+    FailureOr<Value> result;
+    {
+      llvm::SaveAndRestore<llvm::SetVector<Value> *> recording(
+          observedDependencies,
+          sim::has<sim::metadata::ReportsManagedReads>(roots.front())
+              ? &observed
+              : observedDependencies);
+      result = lowerExpression(roots.front());
+    }
     if (failed(result))
       return failure();
+    for (Value read : observed) {
+      if (!isa<sim::ManagedWatchType>(read.getType()))
+        continue;
+      OpBuilder::InsertionGuard guard(builder);
+      builder.setInsertionPointAfterValue(read);
+      sim::SimObserverManagedReadOp::create(
+          builder, read.getLoc(), function.getBody().front().getArgument(0),
+          read);
+    }
     auto resultKind = sim::get<sim::metadata::ObserverResult>(function);
     if (!resultKind) {
       function.emitError("observer entry has no result-kind metadata");

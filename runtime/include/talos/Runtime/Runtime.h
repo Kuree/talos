@@ -1419,6 +1419,7 @@ enum {
   TALOS_RT_INTRINSIC_V1_UPF_ASSERTION_CONTROL = UINT32_C(0x0001025c),
   TALOS_RT_INTRINSIC_V1_CONTINUOUS_UPDATE = UINT32_C(0x0001025d),
   TALOS_RT_INTRINSIC_V1_SPAWN_INHERIT_HOME = UINT32_C(0x0001025e),
+  TALOS_RT_INTRINSIC_V1_OBSERVER_MANAGED_READ = UINT32_C(0x0001025f),
   TALOS_RT_INTRINSIC_V1_IMPORT = UINT32_C(0x00010300),
   TALOS_RT_INTRINSIC_V1_DPI_IMPORT = UINT32_C(0x00010301),
   TALOS_RT_INTRINSIC_V1_CLASS_ALLOC = UINT32_C(0x00010400),
@@ -3041,6 +3042,11 @@ enum {
 uint64_t talos_rt_v1_managed_watch(talos_rt_object_v1 *object,
                                    talos_rt_managed_watch_kind kind,
                                    uint64_t selector);
+// Report that the observer being evaluated for a computed wait read the
+// managed value `token` names; the wait then watches it (IEEE 1800-2023
+// 9.4.2). Has no effect outside such an evaluation.
+void talos_rt_v1_observer_managed_read(talos_rt_context *context,
+                                       uint64_t token);
 
 // Immutable, non-interned managed strings. Zero is the canonical empty string.
 // The view API uses caller scratch for SSO values; heap views remain valid

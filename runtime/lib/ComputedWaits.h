@@ -205,6 +205,22 @@ inline bool computedConditionHolds(const std::vector<uint64_t> &value,
          (unknown.empty() || (unknown[0] & 1) == 0);
 }
 
+// IEEE 1800-2023 9.4.2, 9.4.3: an expression that reads an element or the
+// size of a dynamic array, queue, or associative array, or a class property,
+// depends on the object the variable holds when it is evaluated. Points the
+// managed dependencies of observer `observerIndex` of `wait` at the tokens
+// its evaluation read, `reads`, and lists a native waiter, `indexed`, under
+// exactly the values the wait then watches. Each token keeps a dependency
+// that already names it; the others take those whose token the evaluation
+// did not read, and a dependency left over watches nothing. An observer with
+// no managed dependency, such as an iff guard, ignores its reads. False, with
+// the scheduler status set, when the reads outnumber the dependencies.
+bool rearmManagedObserverDependencies(talos_rt_context *context,
+                                      talos_rt_computed_wait_record_v1 &wait,
+                                      uint32_t observerIndex,
+                                      std::vector<uint64_t> &reads,
+                                      ScheduledProcess *indexed);
+
 } // namespace talos::runtime
 
 #endif // TALOS_RUNTIME_LIB_COMPUTEDWAITS_H

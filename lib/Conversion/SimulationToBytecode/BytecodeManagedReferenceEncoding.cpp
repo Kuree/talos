@@ -188,6 +188,9 @@ Encoder::encodeManagedReferenceOperation(FunctionPlan &plan,
         {reg(plan, op.getInput()), emitU64Constant(plan, *runtimeKind)},
         {reg(plan, op.getResult())});
   }
+  if (auto op = dyn_cast<sim::SimObserverManagedReadOp>(operation))
+    return emitIntrinsicRegisters(plan, kIntrinsicObserverManagedRead,
+                                  {reg(plan, op.getWatch())}, {});
   if (auto op = dyn_cast<sim::SimManagedLoadOp>(operation)) {
     FailureOr<ManagedValueStorage> storage =
         getManagedValueStorage(op.getResult().getType(), dataLayout);

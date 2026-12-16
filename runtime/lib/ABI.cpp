@@ -2071,6 +2071,8 @@ ABI_FUNCTION(talos_rt_v1_scheduler_wait_order_failed,
              uint32_t (*)(talos_rt_context *));
 ABI_FUNCTION(talos_rt_v1_clock_occurrence_consume,
              uint64_t (*)(talos_rt_context *, uint64_t));
+ABI_FUNCTION(talos_rt_v1_observer_managed_read,
+             void (*)(talos_rt_context *, uint64_t));
 ABI_FUNCTION(talos_rt_v1_nochange_update,
              uint64_t (*)(talos_rt_context *, uint64_t, uint64_t, int64_t,
                           int64_t));
