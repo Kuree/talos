@@ -74,7 +74,8 @@ UnitLoweringInputs::Design::Design(sim::SimDesignOp design)
           Callable{function.getFunctionType(),
                    sim::has<sim::metadata::VoidFunction>(function),
                    dpi::get<dpi::ScopeId>(function),
-                   static_cast<unsigned>(functions.size())});
+                   static_cast<unsigned>(functions.size()),
+                   function.getArgAttrsAttr()});
       functions.push_back(function);
     } else if (isa<sim::SimClassDeclOp, sim::SimClassFieldDeclOp,
                    sim::SimClassMethodDeclOp, sim::SimCovergroupDeclOp,

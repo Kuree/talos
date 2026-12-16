@@ -62,6 +62,8 @@ public:
     bool voidFunction;
     mlir::IntegerAttr dpiScope;
     unsigned ordinal;
+    /// The parameters' attributes, such as the descriptor a capture binds.
+    mlir::ArrayAttr argAttrs;
   };
 
   struct CodeUnit {
