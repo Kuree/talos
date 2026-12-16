@@ -7803,6 +7803,10 @@ static talos_rt_status controlDisable(talos_rt_context *context,
             context->schedulerSelectionGeneration = 1;
           continue;
         }
+        // IEEE 1800-2023 9.6.2: the disabled activity ends as a kill ends it,
+        // program membership (24.3) included.
+        talos_rt_program_complete_unlocked(context, token,
+                                           process.programOwner);
         nativeInstances.push_back(process.instance);
         nativeInstances.insert(nativeInstances.end(), process.callers.begin(),
                                process.callers.end());
@@ -7921,6 +7925,7 @@ static talos_rt_status controlDisable(talos_rt_context *context,
           context->designPollCandidates.insert(task.id);
           continue;
         }
+        talos_rt_program_complete_unlocked(context, task.id, task.programOwner);
         designTasks.push_back({task.id, task.function, task.scratchOffset, true,
                                std::move(task.frame)});
         for (DesignActivation &caller : task.callers)
