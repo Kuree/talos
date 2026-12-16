@@ -813,8 +813,33 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       handle =
           lowerVirtualInterfaceClock(virtualClockingAccess, virtualInterface);
     } else {
+      // A select of a net this process drives selects from the net view as
+      // well, for the reason given below.
+      Operation *root = children.front();
+      while (isa<semantic::SVElementSelectExpressionOp,
+                 semantic::SVRangeSelectExpressionOp,
+                 semantic::SVMemberAccessExpressionOp>(root)) {
+        SmallVector<Operation *> selected = getChildren(root);
+        if (selected.empty())
+          break;
+        root = selected.front();
+      }
+      StringAttr drivenPath;
+      Value driver;
+      if (auto path = root->getAttrOfType<StringAttr>("referenced_path");
+          path && root != children.front())
+        if (Value net = values.lookup(path.getValue());
+            net && isa<sim::NetType>(net.getType()))
+          if (Value bound = lvalues.lookup(path.getValue());
+              bound && isa<sim::DriverType>(bound.getType())) {
+            drivenPath = path;
+            driver = bound;
+            lvalues[path.getValue()] = net;
+          }
       handle =
           lowerExpression(children.front(), !isa<sim::EventType>(*watchedType));
+      if (drivenPath)
+        lvalues[drivenPath.getValue()] = driver;
     }
     if (failed(handle))
       return failure();
