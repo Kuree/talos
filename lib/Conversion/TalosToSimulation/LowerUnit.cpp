@@ -7893,8 +7893,8 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
   }
   // Longest-static-prefix sensitivity also applies when this procedure does
   // not write the declaration. Watching the whole input in that case wakes
-  // on unrelated packed fields and can create false combinational feedback
-  // through other processes (9.2.2.2.1, 11.5.3).
+  // on unrelated fields and elements and can create false combinational
+  // feedback through other processes (9.2.2.2.1, 11.5.3).
   //
   // A subroutine may write what it gets by ref (13.5.2), and which part it
   // writes is not known here. Such a variable stays watched, for what it only
@@ -7917,13 +7917,10 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
         sensitivity.remove(watched);
       continue;
     }
-    // Processes that each pass their own element by ref must not wake each
-    // other: the subroutine may write it.
-    if (!written && !referenceActuals.contains(watched) &&
-        !sim::getPackedWidth(reference.getElementType()))
-      continue;
     // Merge the read and written windows within the declaration, then keep
-    // the read bits no write covers.
+    // the read bits no write covers. A process watches only the parts it
+    // reads, so processes that each pass their own element by ref do not wake
+    // each other when the subroutine writes it.
     auto merged = [&](const ReferenceWindows &windows) {
       SmallVector<std::pair<uint64_t, uint64_t>> spans;
       for (auto [offset, width] : windows)

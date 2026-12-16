@@ -10,10 +10,11 @@
 // clocked kernel and the combinational region below each store an unknown
 // constant on one path, so their copies check the inductive roots step and
 // phase alone, which stay known once every inductive root is known. Both keep
-// their copies outside the budget, which still drops four of the six lane
-// copies. Unknown lane bits read inside the copies must still reach q and
-// result (IEEE 1800-2023 6.3.1).
-// TRACE: four-state promotion: local=4 candidates=6 cost={{[0-9]+}} inductive=2
+// their copies outside the budget. The region reads only lane[1], so the
+// assignment of lane[1] joins it, and the budget still drops three of the
+// other five lane copies. Unknown lane bits read inside the copies must still
+// reach q and result (IEEE 1800-2023 6.3.1).
+// TRACE: four-state promotion: local=3 candidates=5 cost={{[0-9]+}} inductive=2
 // IR-DAG: llvm.func @__talos_clocked_{{[0-9_]+}}.__talos_eval_body_0.__talos_two_state_0(
 // IR-DAG: llvm.func @__talos_region_kernel_{{[0-9_]+}}.__talos_eval_body_0.__talos_two_state_0(
 // CHECK: phase=1 q=xxxxxxxx result=xxxxxxxx
