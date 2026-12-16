@@ -788,6 +788,16 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
           !(unit.entryKind == sim::EntryKind::Observer &&
             isa<semantic::SVFormalArgumentSymbolOp>(referencedSymbol)))
         return;
+      // An observer in an instance method already binds `this`, the handle
+      // of the object the method was invoked on (IEEE 1800-2023 8.11), as a
+      // value; naming it reads that binding, not storage to watch.
+      if (unit.entryKind == sim::EntryKind::Observer)
+        if (auto values = result.observerValues.find(unit.source);
+            values != result.observerValues.end() &&
+            llvm::any_of(values->second, [&](const PreparedLocal &value) {
+              return value.path == path;
+            }))
+          return;
       FailureOr<Type> type = getNormalizedSemanticType(referencedSymbol);
       if (failed(type)) {
         invalid = true;
