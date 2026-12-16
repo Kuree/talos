@@ -945,10 +945,24 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     void *unknown = output.kind == TALOS_RT_DBREG_LOGIC
                         ? frame.data + output.offset + storagePlaneSize
                         : nullptr;
-    return talos_rt_v1_container_read_checked(
+    talos_rt_status status = talos_rt_v1_container_read_checked(
         readManaged(inputRegister(0)), static_cast<int64_t>(*index),
         frame.data + output.offset, storagePlaneSize, unknown,
         unknown ? storagePlaneSize : 0);
+    // A null container writes nothing and reads as x (IEEE 1800-2023 7.4.5,
+    // Table 7-1); an element fills only its own bytes. Either way the bits
+    // above the width stay clear, as in every logic register, so a compare
+    // sees the element alone.
+    if (unknown) {
+      auto *bytes = static_cast<uint8_t *>(unknown);
+      uint64_t full = output.width / 8;
+      if (full < storagePlaneSize) {
+        if (output.width % 8)
+          bytes[full++] &= static_cast<uint8_t>((1u << (output.width % 8)) - 1);
+        std::memset(bytes + full, 0, storagePlaneSize - full);
+      }
+    }
+    return status;
   }
   case TALOS_RT_INTRINSIC_V1_CONTAINER_WRITE: {
     auto index = scalar(1);
