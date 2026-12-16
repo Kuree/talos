@@ -1460,6 +1460,7 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
   llvm::DenseSet<Operation *> sourceUnitSet(sourceUnits.begin(),
                                             sourceUnits.end());
   llvm::StringMap<DescriptorInfo> staticClockingDrivers;
+  llvm::StringMap<sim::SimDriverDeclOp> staticClockingDriverDecls;
   for (Operation *unit : sourceUnits) {
     unit->walk<WalkOrder::PreOrder>([&](Operation *nested) -> WalkResult {
       if (nested != unit && sourceUnitSet.contains(nested))
@@ -1566,7 +1567,7 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
           info.rootType = sink->second.type;
           info.delayedNet = sink->second.delayedNet;
           shared = staticClockingDrivers.try_emplace(driverKey, info).first;
-          sim::SimDriverDeclOp::create(
+          staticClockingDriverDecls[driverKey] = sim::SimDriverDeclOp::create(
               builder, getSemanticLocation(destination), id,
               sink->second.scopeId, sink->second.id, sink->second.type,
               sim::Lifetime::Design, leafPath,
@@ -1596,12 +1597,16 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
   // instance at runtime. Give each syntactic output site one driver in every
   // matching instance; unit lowering selects the driver by the handle's scope.
   DenseMap<uint64_t, StringAttr> interfaceScopes;
+  DenseMap<uint64_t, StringRef> interfaceScopePaths;
   llvm::StringMap<SmallVector<sim::SimNetDeclOp>> interfaceNets;
   Block *inventory = builder.getInsertionBlock();
   for (Operation &operation : *inventory)
     if (auto scope = dyn_cast<sim::SimScopeDeclOp>(operation))
-      if (StringAttr identity = scope.getInterfaceTypeAttr())
+      if (StringAttr identity = scope.getInterfaceTypeAttr()) {
         interfaceScopes[scope.getId()] = identity;
+        interfaceScopePaths[scope.getId()] =
+            scope.getHierarchicalName().value_or(StringRef{});
+      }
   for (Operation &operation : *inventory) {
     auto net = dyn_cast<sim::SimNetDeclOp>(operation);
     if (!net)
@@ -1676,6 +1681,37 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
           return WalkResult::interrupt();
         }
         StringRef path = net.getHierarchicalName().value_or(StringRef{});
+        // IEEE 1800-2023 14.16.2: a clocking output drives one value, the
+        // last one driven, whether the drive names the instance's block or
+        // reaches it through a virtual interface.
+        auto block = destination->getAttrOfType<StringAttr>(
+            "virtual_interface_clocking_block");
+        auto clockvar = destination->getAttrOfType<StringAttr>("member_name");
+        StringRef scopePath = interfaceScopePaths.lookup(net.getScopeId());
+        if (block && clockvar && !scopePath.empty()) {
+          std::string staticKey =
+              (Twine(scopePath) + "." + block.getValue() + "." +
+               clockvar.getValue() + "\n" + path + "\n0\n" + Twine(*width))
+                  .str();
+          auto declared = staticClockingDrivers.find(staticKey);
+          sim::SimDriverDeclOp decl =
+              staticClockingDriverDecls.lookup(staticKey);
+          StringAttr bound =
+              decl ? sim::get<sim::metadata::VirtualInterfaceClockingOutput>(
+                         decl)
+                   : StringAttr();
+          if (declared != staticClockingDrivers.end() && decl &&
+              (!bound || bound == clockingPath)) {
+            // Unit lowering finds the driver of a virtual clocking output
+            // by these marks.
+            sim::set<sim::metadata::VirtualInterfaceMember>(decl, member);
+            sim::set<sim::metadata::VirtualInterfaceClockingOutput>(
+                decl, clockingPath);
+            continuousDrivers[destination].push_back(
+                {path.str(), declared->second, std::nullopt, 0, *width});
+            continue;
+          }
+        }
         std::string driverKey =
             (Twine(clockingPath.getValue()) + "\n" + Twine(net.getScopeId()))
                 .str();
