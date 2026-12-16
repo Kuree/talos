@@ -3038,7 +3038,8 @@ enum {
 
 // Return a scheduler-stable dependency token for one exact managed value.
 // `selector` is the byte offset for a field watch and is ignored for a
-// container-size watch. Null inputs produce token zero.
+// container-size watch, which on a mailbox watches its messages. Null inputs
+// produce token zero.
 uint64_t talos_rt_v1_managed_watch(talos_rt_object_v1 *object,
                                    talos_rt_managed_watch_kind kind,
                                    uint64_t selector);

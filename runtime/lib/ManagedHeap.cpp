@@ -4873,6 +4873,13 @@ std::optional<uint64_t> managedWatchSelector(talos_rt_managed_watch_kind kind,
 extern "C" uint64_t talos_rt_v1_managed_watch(talos_rt_object_v1 *object,
                                               talos_rt_managed_watch_kind kind,
                                               uint64_t selector) {
+  // A mailbox's messages are a queue, which a class extending mailbox holds.
+  if (kind == TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE && object &&
+      talos_rt_builtin_class_kind_unlocked(object) ==
+          BuiltinClassKind::Mailbox &&
+      talos_rt_builtin_class_payload(object, BuiltinClassKind::Mailbox,
+                                     &object) != TALOS_RT_OK)
+    return 0;
   ObjectMetadata *metadata = metadataFor(object);
   std::optional<uint64_t> key = managedWatchSelector(kind, selector);
   if (!metadata || !metadata->heap || !key)

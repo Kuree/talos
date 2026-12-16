@@ -364,10 +364,13 @@ private:
     };
     SmallVector<Operation *> reads;
     SmallVector<Operation *> calls;
+    SmallVector<sim::SimMailboxNumOp> counts;
     copy.walk([&](Operation *operation) {
       if (isa<sim::SimCallOp, sim::SimClassDirectCallOp,
               sim::SimClassVirtualCallOp>(operation))
         calls.push_back(operation);
+      else if (auto count = dyn_cast<sim::SimMailboxNumOp>(operation))
+        counts.push_back(count);
       else if (isa<sim::SimManagedLoadOp>(operation) ||
                (readsStoredContainer(operation) &&
                 llvm::any_of(operation->getResultTypes(), isContainer)))
@@ -390,6 +393,12 @@ private:
       for (Value result : read->getResults())
         if (isContainer(result.getType()))
           report(read->getLoc(), result, sim::ManagedWatchKind::ContainerSize);
+    }
+    // A mailbox's count changes when a message is put or taken.
+    for (sim::SimMailboxNumOp count : counts) {
+      builder.setInsertionPoint(count);
+      report(count.getLoc(), count.getMailbox(),
+             sim::ManagedWatchKind::ContainerSize);
     }
     for (Operation *call : calls)
       retarget(call, symbols, design, pending);

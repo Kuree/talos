@@ -1387,8 +1387,8 @@ void UnitLowering::recordManagedRead(Value reference, Location location) {
 
 void UnitLowering::recordContainerSizeRead(Value container, Location location) {
   if (!observedDependencies ||
-      !isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
-          container.getType()))
+      !isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType,
+           sim::MailboxType>(container.getType()))
     return;
   // ensureSequentialContainer/ensureAssocArray introduce a branch-local merge
   // value for the empty-container fallback. That value is right for the read,

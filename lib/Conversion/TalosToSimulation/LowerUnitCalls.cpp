@@ -474,6 +474,13 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         emitError(location) << "mailbox::num accepts no arguments";
         return failure();
       }
+      // IEEE 1800-2023 9.4.2: an event expression reading the count
+      // reevaluates when a message is put or taken. A method call of a class
+      // object adds nothing to always_comb (9.2.2.2.1) or @* (9.4.2.2).
+      if (function.getEntryKind() != sim::EntryKind::AlwaysComb &&
+          function.getEntryKind() != sim::EntryKind::AlwaysLatch &&
+          calleeBodyReadsAreSensitive(/*task=*/false))
+        recordContainerSizeRead(*receiver, location);
       Value count = sim::SimMailboxNumOp::create(builder, location, *receiver);
       FailureOr<Type> resultType = getNormalizedSemanticType(op);
       return failed(resultType)
