@@ -80,6 +80,40 @@ static bool isConstantOperand(Operation *operand) {
          getFirstChild(parent) == operand;
 }
 
+/// Whether this expression is the index of an element select or the base of
+/// an indexed part-select (IEEE 1800-2023 11.5.1). A constant expression there
+/// makes the select a static prefix (11.5.3).
+static bool isSelectIndexOperand(Operation *operand) {
+  Operation *parent = operand->getParentOp();
+  if (isa<semantic::SVElementSelectExpressionOp>(parent))
+    return getFirstChild(parent) != operand;
+  auto select = dyn_cast<semantic::SVRangeSelectExpressionOp>(parent);
+  if (!select ||
+      select.getSelectionKind() == semantic::SVRangeSelectionKind::Simple)
+    return false;
+  SmallVector<Operation *> children = getChildren(parent);
+  return children.size() == 3 && children[1] == operand;
+}
+
+/// Whether the two-state value of `expression` can differ from its
+/// elaboration-time value only through the user function calls it contains:
+/// no constant outside those calls has unknown bits, and operators on known
+/// values agree in both domains. A two-state compile flattens a literal or a
+/// constant symbol with unknown bits and keeps its source in
+/// `two_state_pattern`.
+static bool differsOnlyThroughCalls(Operation *expression) {
+  auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
+  if (call && !call.getIsSystemCall())
+    return true;
+  if (expression->hasAttr("two_state_pattern"))
+    return false;
+  if (std::optional<StringRef> spelling =
+          getElaboratedConstantSpelling(expression);
+      spelling && spelling->find_first_of("xXzZ?") != StringRef::npos)
+    return false;
+  return llvm::all_of(getChildren(expression), differsOnlyThroughCalls);
+}
+
 // IEEE 1800-2023 8.19: an instance constant may be assigned only once, in its
 // class constructor. Count the assignments that can run along one constructor
 // path: a sequence adds, if/case branches take the maximum, and an assignment
@@ -622,6 +656,24 @@ void SemanticInventory::run() {
     if (call && call->hasAttr(arrayQueryDimensionsAttrName))
       staleFold = true;
 
+    // IEEE 1800-2023 13.4.3: a constant function call is evaluated at
+    // elaboration time. An index that elaboration folded through one is a
+    // constant expression (11.2.1), which makes its select a static prefix
+    // (11.5.3), so it keeps the elaboration value. A two-state compile keeps
+    // it as it keeps a parameter's, when only the calls made the frontend
+    // withhold the fold.
+    if (!staleFold && isSemanticExpression(operation) &&
+        isSelectIndexOperand(operation)) {
+      if (callFold && operation->hasAttr(foldedConstantAttrName))
+        callFold = false;
+      else if (auto elaborated = operation->getAttrOfType<StringAttr>(
+                   elaboratedConstantAttrName);
+               elaborated && !operation->hasAttr(foldedConstantAttrName) &&
+               differsOnlyThroughCalls(operation)) {
+        operation->setAttr(foldedConstantAttrName, elaborated);
+        callFold = false;
+      }
+    }
     if ((staleFold || callFold) && isSemanticExpression(operation)) {
       // IEEE 1800-2017 13.4.3 evaluates a constant function call in a
       // constant expression at elaboration, with fresh locals, so a constant
