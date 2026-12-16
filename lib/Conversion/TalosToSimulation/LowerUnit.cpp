@@ -864,8 +864,8 @@ static bool holdsOwnSequentialContainers(Value value, unsigned holders) {
   if (uses != holders)
     return false;
   Operation *definition = value.getDefiningOp();
-  if (isa_and_nonnull<sim::SimContainerCreateOp, sim::SimContainerCloneOp>(
-          definition))
+  if (isa_and_nonnull<sim::SimContainerCreateOp, sim::SimAssocCreateOp,
+                      sim::SimContainerCloneOp>(definition))
     return true;
   if (auto construct =
           dyn_cast_or_null<sim::SimAggregateConstructOp>(definition))

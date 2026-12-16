@@ -15,11 +15,13 @@ module top;
   initial begin
     automatic int n[$] = x;
     automatic int l[$] = '{1, 2};
+    automatic int a[string] = '{"k": 1, default: 2};
     automatic C c = new;
     n[0] = 2;
     l[0] = 3;
+    a["j"] = 3;
     r[1][0] = 4;
-    $display("%p %p %p %p %p", x, r, c.p, n, l);
+    $display("%p %p %p %p %p %p", x, r, c.p, n, l, a);
   end
 endmodule
 
@@ -32,12 +34,14 @@ endmodule
 // CHECK: %[[ARRAY:.*]] = simulation.aggregate.construct %[[COPY0]], %[[COPY1]]
 // CHECK: simulation.ref.store %[[ARRAY]]
 
-// The automatic n copies x; the literal of l is stored as it is.
+// The automatic n copies x; the literals of l and a are stored as they are.
 // CHECK-LABEL: simulation.func private @unit_2(
 // CHECK: %[[X:.*]] = simulation.ref.load %arg1
 // CHECK-NEXT: simulation.container.clone %[[X]]
 // CHECK: %[[LITERAL:.*]] = simulation.container.create
 // CHECK-NOT: simulation.container.clone %[[LITERAL]]
+// CHECK: %[[ASSOC:.*]] = simulation.assoc.create
+// CHECK-NOT: simulation.container.clone %[[ASSOC]]
 // CHECK: simulation.return
 
 // The property initializer copies x.
