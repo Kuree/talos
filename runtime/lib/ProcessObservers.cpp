@@ -258,11 +258,17 @@ bool evaluateNativeObserver(talos_rt_context *context, uint64_t processToken,
                                    binding.capture_count, value.data(),
                                    unknown.data(), limbs, outKilled, &reads))
     return false;
-  if (reads.empty())
+  if (reads.empty() && !hasArgumentRefCaptures(*descriptor))
     return true;
   // The evaluation may have ended the waiter or moved it out of this wait.
   ScheduledProcess *waiter = findScheduledProcess(context, processToken);
   if (!waiter || waiter->instance != instance || computedWait(*waiter) != wait)
+    return true;
+  if (!appendArgumentRefReads(context, *descriptor,
+                              captures + binding.capture_begin,
+                              binding.capture_count, reads))
+    return false;
+  if (reads.empty())
     return true;
   return rearmManagedObserverDependencies(context, *wait, observerIndex, reads,
                                           waiter->computedExtraReads, waiter);

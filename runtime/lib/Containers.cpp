@@ -10579,13 +10579,24 @@ talos_rt_v1_reference_path_store(talos_rt_gc_lane_v1 *lane,
                                  snapshot.element, value, unknown, prepared);
     if (status != TALOS_RT_OK)
       return status;
-    return accessBuffer(snapshot.detachedValue,
-                        [&](uint8_t *data, uint64_t size) {
-                          if (prepared.size() > size)
-                            return TALOS_RT_INVALID_HANDLE;
-                          std::memcpy(data, prepared.data(), prepared.size());
-                          return TALOS_RT_OK;
-                        });
+    bool changed = false;
+    status = accessBuffer(snapshot.detachedValue,
+                          [&](uint8_t *data, uint64_t size) {
+                            if (prepared.size() > size)
+                              return TALOS_RT_INVALID_HANDLE;
+                            changed = std::memcmp(data, prepared.data(),
+                                                  prepared.size()) != 0;
+                            std::memcpy(data, prepared.data(),
+                                        prepared.size());
+                            return TALOS_RT_OK;
+                          });
+    // The element removed from its array still exists for the subroutine
+    // (IEEE 1800-2023 13.5.2). A wait on the reference watches the array it
+    // was removed from (talos_rt_reference_path_watch_target), which a
+    // change of it therefore signals.
+    if (status == TALOS_RT_OK && changed && snapshot.owner)
+      finishContainerMutation(snapshot.owner, TALOS_RT_OK);
+    return status;
   }
   if (snapshot.selector == ReferenceSelector::AggregateElement) {
     uint64_t offset = 0;

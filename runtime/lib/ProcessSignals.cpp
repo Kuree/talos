@@ -1,6 +1,7 @@
 //===- ProcessSignals.cpp - Signal subscription indexing ----------------===//
 
 #include "ProcessSignals.h"
+#include "ComputedWaits.h"
 #include "ProcessContext.h"
 #include "ProcessObservers.h"
 #include "ProcessShared.h"
@@ -723,6 +724,58 @@ bool isValidManagedCapture(talos_rt_context *context,
          talos_rt_managed_object_context(object) == context;
 }
 
+/// What a computed wait watches for the ref argument `capture` of `width`
+/// bits (IEEE 1800-2023 13.5.2): the static signal its actual names, or the
+/// managed value that holds it.
+bool argumentRefWatch(talos_rt_context *context,
+                      const talos_rt_computed_capture_v1 &capture,
+                      uint32_t width, talos_rt_computed_dependency_v1 &watch) {
+  if (capture.payload1 == 0) {
+    if (capture.stable_id != 0 ||
+        !isStaticCoverageSignal(context, capture.payload0, width))
+      return false;
+    watch = {capture.payload0, TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL, width};
+    return true;
+  }
+  if ((capture.payload1 != 1 && capture.payload1 != 2) ||
+      capture.payload2 != 0)
+    return false;
+  talos_rt_object_v1 *object =
+      talos_rt_object_from_managed_word(capture.stable_id);
+  if (!object ||
+      talos_rt_managed_word_from_object(object) != capture.stable_id ||
+      talos_rt_managed_object_context(object) != context)
+    return false;
+  uint64_t token = 0;
+  if (capture.payload1 == 2) {
+    // A ref to an element of a queue, dynamic or associative array, or to
+    // a part of one, names it through a reference path.
+    talos_rt_reference_path_watch target;
+    if (talos_rt_reference_path_watch_target(object, target) != TALOS_RT_OK)
+      return false;
+    if (!target.container && !target.object) {
+      if (!isStaticCoverageSignal(context, target.payload, target.width))
+        return false;
+      watch = {target.payload, TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL,
+               static_cast<uint32_t>(target.width)};
+      return true;
+    }
+    token = target.container
+                ? talos_rt_v1_managed_watch(
+                      target.container, TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE, 0)
+                : talos_rt_v1_managed_watch(
+                      target.object, TALOS_RT_MANAGED_WATCH_FIELD,
+                      target.payload);
+  } else if (talos_rt_managed_object_kind(object) == TALOS_RT_MANAGED_CLASS) {
+    token = talos_rt_v1_managed_watch(object, TALOS_RT_MANAGED_WATCH_FIELD,
+                                      capture.payload0);
+  }
+  if (token == 0)
+    return false;
+  watch = {token, TALOS_RT_OBSERVER_DEPENDENCY_MANAGED, 1};
+  return true;
+}
+
 bool resolveArgumentRefDependenciesUnlocked(
     talos_rt_context *context,
     const talos_rt_execution_descriptor_v1 *execution,
@@ -788,66 +841,11 @@ bool resolveArgumentRefDependenciesUnlocked(
               TALOS_RT_OBSERVER_CAPTURE_ARGUMENT_REF ||
           descriptor->capture_abi[localCapture].width != dependency.width)
         return false;
-      const talos_rt_computed_capture_v1 &capture =
-          captures[dependency.stable_id];
-      if (capture.payload1 == 0) {
-        if (capture.stable_id != 0 ||
-            !isStaticCoverageSignal(context, capture.payload0,
-                                    dependency.width))
-          return false;
-        dependency.stable_id = capture.payload0;
-        dependency.kind = TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL;
-        continue;
-      }
-      if (capture.payload1 == 2 && capture.payload2 == 0) {
-        // A ref to an element of a queue, dynamic or associative array, or to
-        // a part of one, names it through a reference path (13.5.2).
-        talos_rt_object_v1 *path =
-            talos_rt_object_from_managed_word(capture.stable_id);
-        talos_rt_reference_path_watch target;
-        if (!path ||
-            talos_rt_managed_word_from_object(path) != capture.stable_id ||
-            talos_rt_managed_object_context(path) != context ||
-            talos_rt_reference_path_watch_target(path, target) != TALOS_RT_OK)
-          return false;
-        if (!target.container && !target.object) {
-          if (!isStaticCoverageSignal(context, target.payload, target.width))
-            return false;
-          dependency.stable_id = target.payload;
-          dependency.kind = TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL;
-          dependency.width = target.width;
-          continue;
-        }
-        uint64_t token =
-            target.container
-                ? talos_rt_v1_managed_watch(
-                      target.container, TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE, 0)
-                : talos_rt_v1_managed_watch(
-                      target.object, TALOS_RT_MANAGED_WATCH_FIELD,
-                      target.payload);
-        if (token == 0)
-          return false;
-        dependency.stable_id = token;
-        dependency.kind = TALOS_RT_OBSERVER_DEPENDENCY_MANAGED;
-        dependency.width = 1;
-        continue;
-      }
-      if (capture.payload1 != 1 || capture.payload2 != 0)
+      talos_rt_computed_dependency_v1 watch;
+      if (!argumentRefWatch(context, captures[dependency.stable_id],
+                            dependency.width, watch))
         return false;
-      talos_rt_object_v1 *owner =
-          talos_rt_object_from_managed_word(capture.stable_id);
-      if (!owner ||
-          talos_rt_managed_word_from_object(owner) != capture.stable_id ||
-          talos_rt_managed_object_context(owner) != context ||
-          talos_rt_managed_object_kind(owner) != TALOS_RT_MANAGED_CLASS)
-        return false;
-      uint64_t token = talos_rt_v1_managed_watch(
-          owner, TALOS_RT_MANAGED_WATCH_FIELD, capture.payload0);
-      if (token == 0)
-        return false;
-      dependency.stable_id = token;
-      dependency.kind = TALOS_RT_OBSERVER_DEPENDENCY_MANAGED;
-      dependency.width = 1;
+      dependency = watch;
     }
   }
   return true;
@@ -911,6 +909,32 @@ void eraseExactEventRegistrationUnlocked(talos_rt_context *context,
 }
 
 } // namespace
+
+bool talos::runtime::appendArgumentRefReads(
+    talos_rt_context *context,
+    const talos_rt_observer_descriptor_v1 &descriptor,
+    const talos_rt_computed_capture_v1 *captures, uint32_t captureCount,
+    std::vector<uint64_t> &reads) {
+  if (captureCount > descriptor.capture_count)
+    return false;
+  TALOS_RT_TRY {
+    for (uint32_t index = 0; index != captureCount; ++index) {
+      const talos_rt_observer_capture_abi_v1 &abi = descriptor.capture_abi[index];
+      if (abi.kind != TALOS_RT_OBSERVER_CAPTURE_ARGUMENT_REF)
+        continue;
+      talos_rt_computed_dependency_v1 watch;
+      if (!argumentRefWatch(context, captures[index], abi.width, watch))
+        return false;
+      if (watch.kind == TALOS_RT_OBSERVER_DEPENDENCY_MANAGED)
+        reads.push_back(watch.stable_id);
+    }
+    return true;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) {
+    context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
+  }
+  return false;
+}
 
 void talos_rt_unregister_exact_events_unlocked(talos_rt_context *context,
                                                uint64_t logicalToken) {

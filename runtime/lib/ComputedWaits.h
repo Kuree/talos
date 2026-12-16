@@ -225,6 +225,26 @@ bool rearmManagedObserverDependencies(talos_rt_context *context,
                                       ComputedWaitExtraReads &extras,
                                       ScheduledProcess *indexed);
 
+// IEEE 1800-2023 13.5.2: an observer reads its ref arguments' actuals, so
+// each evaluation's `reads` keep watching the managed values they name,
+// however the observer reads through them. Appends those of the `captures`
+// of an observer of `descriptor`.
+bool appendArgumentRefReads(talos_rt_context *context,
+                            const talos_rt_observer_descriptor_v1 &descriptor,
+                            const talos_rt_computed_capture_v1 *captures,
+                            uint32_t captureCount,
+                            std::vector<uint64_t> &reads);
+
+/// Whether an observer of `descriptor` captures a ref argument.
+inline bool
+hasArgumentRefCaptures(const talos_rt_observer_descriptor_v1 &descriptor) {
+  for (uint32_t index = 0; index != descriptor.capture_count; ++index)
+    if (descriptor.capture_abi[index].kind ==
+        TALOS_RT_OBSERVER_CAPTURE_ARGUMENT_REF)
+      return true;
+  return false;
+}
+
 // IEEE 1800-2023 9.4.2: a process evaluates the expressions of a computed
 // wait before it makes it, and the subroutines they call report what they read
 // (TALOS_RT_OBSERVER_READS_BEGIN). Points the managed dependencies of each of
