@@ -60,6 +60,18 @@ Value fromStoragePlane(ConversionPatternRewriter &rewriter, Location location,
   return arith::BitcastOp::create(rewriter, location, floatType, plane);
 }
 
+/// A 2-state member of a 4-state packed aggregate reads its bits converted:
+/// an X or Z bit reads as 0 (IEEE 1800-2023 7.2.1, 6.11.2).
+static Value knownBits(OpBuilder &builder, Location location, Value value,
+                       Value unknown) {
+  auto type = cast<IntegerType>(value.getType());
+  Value ones = arith::ConstantOp::create(
+      builder, location, type,
+      builder.getIntegerAttr(type, APInt::getAllOnes(type.getWidth())));
+  Value known = arith::XOrIOp::create(builder, location, unknown, ones);
+  return arith::AndIOp::create(builder, location, value, known);
+}
+
 class PackedAggregateExtractConversion final
     : public OpConversionPattern<sim::SimAggregateExtractOp> {
 public:
@@ -96,7 +108,7 @@ public:
       if (results.size() != 2)
         return failure();
     } else if (results.size() > 1) {
-      results.resize(1);
+      results = {knownBits(rewriter, op.getLoc(), results[0], results[1])};
     }
     // A real has no unknown plane, so the reinterpretation happens once the
     // surplus planes are gone.
@@ -727,7 +739,7 @@ public:
       if (results.size() != 2)
         return failure();
     } else if (results.size() > 1) {
-      results.resize(1);
+      results = {knownBits(rewriter, op.getLoc(), results[0], results[1])};
     }
     results.front() = fromStoragePlane(
         rewriter, op.getLoc(), op.getResult().getType(), results.front());
