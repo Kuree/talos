@@ -6215,8 +6215,21 @@ UnitLowering::lowerAssignment(semantic::SVAssignmentExpressionOp op) {
   if (nonblocking) {
     FailureOr<CapturedLValue> destinationCapture =
         captureLValue(destination, location);
-    if (failed(destinationCapture) ||
-        failed(emitDeferredNBAEvent(op, control, std::move(*destinationCapture),
+    if (failed(destinationCapture))
+      return failure();
+    // The helper process that waits for the event control makes the update,
+    // but it is this process's assignment: an always_comb or always_latch
+    // does not watch what it writes (IEEE 1800-2023 9.2.2.2.1, 9.2.2.3).
+    // Each part of a concatenation is written, as writeCapturedLValue records.
+    auto recordWritten = [&](auto &&self, const CapturedLValue &target) -> void {
+      recordImplicitWrite(target.reference, /*nonblocking=*/true);
+      if (target.kind == CapturedLValue::Kind::Concatenation)
+        for (const CapturedLValue &child : target.children)
+          self(self, child);
+    };
+    if (observeNonblockingWrites && !memberWriteRecorded)
+      recordWritten(recordWritten, *destinationCapture);
+    if (failed(emitDeferredNBAEvent(op, control, std::move(*destinationCapture),
                                     *value, location)))
       return failure();
     return *value;
