@@ -2225,6 +2225,42 @@ static bool mayProjectReadClocks(
   return !scope.sourceClockPublishing;
 }
 
+// Whether a clocking block tracks the edges of a periodic clock or of a copy
+// of it, which only the runtime's publication of the clock records (IEEE
+// 1800-2023 14.10, 14.11, 14.16).
+static bool
+tracksPeriodicClock(const talos_rt_context *context,
+                    const talos_rt_native_periodic_clock_v1 *clocks,
+                    uint32_t clockCount,
+                    const talos_rt_native_periodic_alias_v1 *aliases,
+                    uint32_t aliasCount) {
+  if (!context->clockOccurrences)
+    return false;
+  for (const auto &[key, tracker] : context->clockOccurrences->clockingOutputs) {
+    (void)key;
+    uint32_t staticID = 0;
+    int64_t offset = 0;
+    if (!tracker || !decodeNativeStatic(tracker->stableID, staticID, offset) ||
+        offset < 0)
+      continue;
+    const NativeStaticState *state = findNativeStaticState(context, staticID);
+    if (!state)
+      continue;
+    uint64_t begin = state->bitOffset + static_cast<uint64_t>(offset);
+    uint64_t width = std::max<uint64_t>(tracker->bitWidth, 1);
+    uint64_t end = width > UINT64_MAX - begin ? UINT64_MAX : begin + width;
+    for (uint32_t index = 0; index != clockCount; ++index)
+      if (clocks[index].bit_offset >= begin && clocks[index].bit_offset < end)
+        return true;
+    for (uint32_t index = 0; index != aliasCount; ++index)
+      if (aliases[index].target_static_state == staticID &&
+          aliases[index].target_bit_offset >= begin &&
+          aliases[index].target_bit_offset < end)
+        return true;
+  }
+  return false;
+}
+
 static talos_rt_status preparePeriodicClock(
     talos_rt_context *context, const talos_rt_native_schedule_node *nodes,
     uint32_t nodeCount, const talos_rt_native_periodic_clock_v1 *clocks,
@@ -2237,6 +2273,11 @@ static talos_rt_status preparePeriodicClock(
       (aliasCount != 0 && !aliases) || !nextEdges || !outControl ||
       activeNativeAOTContext != context || lockedNativeAOTContext != context)
     return TALOS_RT_INVALID_ARGUMENT;
+  if (tracksPeriodicClock(context, clocks, clockCount, aliases, aliasCount)) {
+    if (context->signalDiagnosticsEnabled)
+      std::fprintf(stderr, "talos-periodic-reject=clocking-tracker\n");
+    return TALOS_RT_TIER_UNAVAILABLE;
+  }
   bool staticEvalIsland = context->nativeSchedulePlan &&
                           (context->nativeSchedulePlan->flags &
                            TALOS_RT_NATIVE_SCHEDULE_STATIC_EVAL_ISLAND) != 0;
