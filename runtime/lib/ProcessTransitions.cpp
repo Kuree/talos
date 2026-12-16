@@ -2213,7 +2213,7 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
       continue;
     if ((actor->continuation != entry->continuation && !activeSelf) ||
         scheduled.instance != actor || !scheduled.started ||
-        (scheduled.signalTriggered && !activeSelf) ||
+        (signalWaitWoken(scheduled) && !activeSelf) ||
         (scheduled.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
          scheduled.suspendKind != TALOS_RT_SUSPEND_EDGE))
       continue;
@@ -2549,7 +2549,7 @@ static bool publishPackedNBAChange(talos_rt_context *context, uint32_t id,
         const auto &process = context->scheduledProcesses[index];
         if (actor->continuation == entry.continuation &&
             process.instance == actor && process.started &&
-            !process.signalTriggered &&
+            !signalWaitWoken(process) &&
             (process.suspendKind == TALOS_RT_SUSPEND_CHANGE ||
              process.suspendKind == TALOS_RT_SUSPEND_EDGE))
           armed |= bit;
@@ -2645,7 +2645,7 @@ static void publishMappedNBAChange(talos_rt_context *context, size_t first,
     }
     const auto &process = context->scheduledProcesses[index];
     if (process.instance != actor || !process.started ||
-        process.signalTriggered ||
+        signalWaitWoken(process) ||
         (process.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
          process.suspendKind != TALOS_RT_SUSPEND_EDGE))
       continue;
@@ -4551,7 +4551,7 @@ static void schedulerStaticTransition(talos_rt_context *context,
       continue;
     if ((actor->continuation != entry->continuation && !activeSelf) ||
         scheduled.instance != actor || !scheduled.started ||
-        (scheduled.signalTriggered && !activeSelf) ||
+        (signalWaitWoken(scheduled) && !activeSelf) ||
         (scheduled.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
          scheduled.suspendKind != TALOS_RT_SUSPEND_EDGE))
       continue;
@@ -4706,7 +4706,7 @@ extern "C" void talos_rt_v1_scheduler_activate_static_nodes(
                         (kNativeLogicalProcessTag | scheduled.token);
       if ((actor->continuation != entry.continuation && !activeSelf) ||
           scheduled.instance != actor || !scheduled.started ||
-          (scheduled.signalTriggered && !activeSelf) ||
+          (signalWaitWoken(scheduled) && !activeSelf) ||
           (scheduled.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
            scheduled.suspendKind != TALOS_RT_SUSPEND_EDGE))
         continue;

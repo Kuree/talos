@@ -753,6 +753,14 @@ struct ScheduledProcess {
   uint64_t postponedWakeTime = UINT64_MAX;
 };
 
+// A change or edge wakes a waiting process once (IEEE 1800-2023 9.4.2). A
+// runtime subscription walk marks only the wait's latch, so a later route
+// must check both before it adds another activation.
+inline bool signalWaitWoken(const ScheduledProcess &process) {
+  return process.signalTriggered ||
+         (process.signalLatch && process.signalLatch->triggered);
+}
+
 talos_rt_status talos_rt_mailbox_wait_ready(talos_rt_object_v1 *mailbox,
                                             uint32_t predicate, bool &ready);
 talos_rt_status talos_rt_semaphore_keys_ready(talos_rt_object_v1 *semaphore,
