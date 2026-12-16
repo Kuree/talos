@@ -1062,10 +1062,9 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
       if (elementRegister == kInvalidRegister)
         return op.emitOpError(
             "aggregate element has no bytecode word representation");
-      uint16_t flags =
-          isManagedAggregateWord(plan.layouts[elementRegister].kind)
-              ? TALOS_RT_DB_AGGREGATE_MANAGED
-              : 0;
+      uint16_t flags = isAggregateHandleWord(plan.layouts[elementRegister])
+                           ? TALOS_RT_DB_AGGREGATE_MANAGED
+                           : 0;
       emit({Insert, flags, destination, destination, elementRegister, 0, 0,
             subelement->first});
     }
@@ -1089,7 +1088,7 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
     if (replacement == kInvalidRegister)
       return op.emitOpError(
           "aggregate replacement has no bytecode word representation");
-    uint16_t flags = isManagedAggregateWord(plan.layouts[replacement].kind)
+    uint16_t flags = isAggregateHandleWord(plan.layouts[replacement])
                          ? TALOS_RT_DB_AGGREGATE_MANAGED
                          : 0;
     emit({Insert, flags, reg(plan, op.getResult()), reg(plan, op.getInput()),

@@ -3459,6 +3459,20 @@ FailureOr<sim::FrozenConstantAttr> freezeSemanticConstant(Operation *symbol) {
                                 spelling.getValue(), location);
 }
 
+bool holdsEvent(Type type) {
+  if (isa<sim::EventType>(type))
+    return true;
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+    return holdsEvent(array.getElementType());
+  if (!isa<sim::UnpackedStructType>(type))
+    return false;
+  for (unsigned index = 0, count = sim::getAggregateNumElements(type);
+       index != count; ++index)
+    if (holdsEvent(sim::getAggregateElementType(type, index)))
+      return true;
+  return false;
+}
+
 Value createDefaultValue(OpBuilder &builder, Location location, Type type) {
   if (isa<sim::ProcessType>(type))
     return sim::SimProcessNullOp::create(builder, location);
@@ -3474,8 +3488,27 @@ Value createDefaultValue(OpBuilder &builder, Location location, Type type) {
     return sim::SimEventCreateOp::create(builder, location, type);
   if (sim::isManagedHandleType(type))
     return sim::SimManagedNullOp::create(builder, location, type);
-  if (sim::isAggregateType(type))
-    return sim::SimAggregateDefaultOp::create(builder, location, type);
+  if (sim::isAggregateType(type)) {
+    Value aggregate =
+        sim::SimAggregateDefaultOp::create(builder, location, type);
+    // IEEE 1800-2023 6.17: an event variable declared without an initial
+    // value is initialized to a new synchronization object, so each event an
+    // unpacked array or struct holds is one of its own.
+    if (!holdsEvent(type))
+      return aggregate;
+    for (unsigned index = 0, count = sim::getAggregateNumElements(type);
+         index != count; ++index) {
+      Type element = sim::getAggregateElementType(type, index);
+      if (!holdsEvent(element))
+        continue;
+      Value value = createDefaultValue(builder, location, element);
+      if (!value)
+        return {};
+      aggregate = sim::SimAggregateInsertOp::create(builder, location, type,
+                                                    aggregate, value, index);
+    }
+    return aggregate;
+  }
   if (auto logic = dyn_cast<sim::LogicType>(type)) {
     auto planeType = IntegerType::get(type.getContext(), logic.getWidth());
     return sim::SimLogicConstantOp::create(

@@ -51,6 +51,14 @@ inline bool isManagedAggregateWord(uint8_t kind) {
   return kind == Managed || kind == String;
 }
 
+/// Whether an aggregate element register fills a one-word handle lane of the
+/// aggregate: a class or string handle, or an event, whose lane holds its
+/// stable identity.
+inline bool isAggregateHandleWord(const Layout &layout) {
+  return isManagedAggregateWord(layout.kind) ||
+         (layout.kind == Handle && layout.flags == TALOS_RT_DBREG_EVENT);
+}
+
 struct ManagedValueStorage {
   uint64_t planeSize;
   uint32_t alignment;

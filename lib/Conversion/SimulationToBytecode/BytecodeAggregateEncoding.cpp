@@ -247,7 +247,7 @@ LogicalResult Encoder::encodeAggregateExtractTo(FunctionPlan &plan,
       return anchor->emitOpError("cannot allocate aggregate bitcast register");
   }
   uint16_t flags =
-      isManagedAggregateWord(layout.kind) ? TALOS_RT_DB_AGGREGATE_MANAGED : 0;
+      isAggregateHandleWord(layout) ? TALOS_RT_DB_AGGREGATE_MANAGED : 0;
   emit({Extract, flags, extracted, source, dynamicOffset, 0, 0, staticOffset});
   if (extracted != destination)
     emit({Bitcast, 0, destination, extracted});
@@ -377,7 +377,7 @@ LogicalResult Encoder::encodeArrayInsert(FunctionPlan &plan,
     return op.emitOpError("array element has no bytecode word representation");
   uint8_t kind = plan.layouts[replacement].kind;
   uint16_t flags = TALOS_RT_DB_INSERT_DYNAMIC;
-  if (isManagedAggregateWord(kind))
+  if (isAggregateHandleWord(plan.layouts[replacement]))
     flags |= TALOS_RT_DB_AGGREGATE_MANAGED;
   else if (kind != Bits && kind != Logic)
     return op.emitOpError("array element has no bytecode word representation");
@@ -405,7 +405,7 @@ LogicalResult Encoder::encodeUnionConstruct(FunctionPlan &plan,
   uint32_t value = aggregateInputRegister(plan, op.getValue());
   if (value == kInvalidRegister)
     return op.emitOpError("union member has no bytecode word representation");
-  uint16_t flags = isManagedAggregateWord(plan.layouts[value].kind)
+  uint16_t flags = isAggregateHandleWord(plan.layouts[value])
                        ? TALOS_RT_DB_AGGREGATE_MANAGED
                        : 0;
   emit({Constant, 0, destination, 0, 0, 0, 0,

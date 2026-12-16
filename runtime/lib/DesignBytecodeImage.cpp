@@ -2466,6 +2466,13 @@ bool validateFunctionCode(const Image &image, uint32_t functionIndex,
       uint8_t kind = layoutAt(image, function, index).kind;
       return kind == TALOS_RT_DBREG_REAL32 || kind == TALOS_RT_DBREG_REAL64;
     };
+    // An event register enters and leaves an aggregate as the one-word stable
+    // identity its lane holds.
+    auto eventRegister = [](const Layout &layout) {
+      return layout.kind == TALOS_RT_DBREG_HANDLE &&
+             layout.flags == TALOS_RT_DBREG_EVENT && layout.width == 256 &&
+             layout.size == 32;
+    };
     auto binary = [&] {
       return reg(instruction.destination) && reg(instruction.source0) &&
              reg(instruction.source1) &&
@@ -2590,9 +2597,10 @@ bool validateFunctionCode(const Image &image, uint32_t functionIndex,
                         functionIndex, pc, instruction.opcode);
         Layout destination = layoutAt(image, function, instruction.destination);
         Layout source = layoutAt(image, function, instruction.source0);
-        bool extractHandle = (destination.kind == TALOS_RT_DBREG_MANAGED ||
-                              destination.kind == TALOS_RT_DBREG_STRING) &&
-                             destination.width == 64 &&
+        bool extractHandle = (((destination.kind == TALOS_RT_DBREG_MANAGED ||
+                                destination.kind == TALOS_RT_DBREG_STRING) &&
+                               destination.width == 64) ||
+                              eventRegister(destination)) &&
                              numeric(instruction.source0);
         bool insertHandle =
             numeric(instruction.destination) &&
@@ -2781,9 +2789,10 @@ bool validateFunctionCode(const Image &image, uint32_t functionIndex,
         // 64 bits wide and 64-bit aligned; a dynamic offset is a multiple of
         // the element span, which the compiler keeps aligned, so only the
         // static form can check the position here.
-        if ((inserted.kind != TALOS_RT_DBREG_MANAGED &&
-             inserted.kind != TALOS_RT_DBREG_STRING) ||
-            inserted.width != 64 ||
+        if ((((inserted.kind != TALOS_RT_DBREG_MANAGED &&
+               inserted.kind != TALOS_RT_DBREG_STRING) ||
+              inserted.width != 64) &&
+             !eventRegister(inserted)) ||
             (!dynamic && (instruction.immediate & 63) != 0))
           return reject(__LINE__, "invalid instruction encoding or operands",
                         functionIndex, pc, instruction.opcode);
@@ -2791,9 +2800,10 @@ bool validateFunctionCode(const Image &image, uint32_t functionIndex,
         return reject(__LINE__, "invalid instruction encoding or operands",
                       functionIndex, pc, instruction.opcode);
       }
+      uint64_t insertedWidth = eventRegister(inserted) ? 64 : inserted.width;
       if (!dynamic &&
           (instruction.immediate > destination.width ||
-           inserted.width > destination.width - instruction.immediate))
+           insertedWidth > destination.width - instruction.immediate))
         return reject(__LINE__, "invalid instruction encoding or operands",
                       functionIndex, pc, instruction.opcode);
       break;

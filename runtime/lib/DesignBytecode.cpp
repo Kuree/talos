@@ -3462,6 +3462,29 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
     case TALOS_RT_DB_EXTRACT: {
       Logic input = read(instruction.source0);
       Layout destination = layout(instruction.destination);
+      if (destination.kind == TALOS_RT_DBREG_HANDLE) {
+        // An event lane holds the event's stable identity. An unknown,
+        // negative or otherwise invalid index reads null (IEEE 1800-2023
+        // Table 7-1).
+        uint64_t low = instruction.immediate;
+        if (instruction.source1 != kInvalidRegister) {
+          Logic dynamic = read(instruction.source1);
+          bool valid = !anyUnknown(dynamic) &&
+                       !bit(dynamic.value, dynamic.width - 1) &&
+                       !dynamic.value.empty();
+          for (size_t index = 1; valid && index < dynamic.value.size(); ++index)
+            valid = dynamic.value[index] == 0;
+          low = valid ? dynamic.value[0] : UINT64_MAX;
+        }
+        uint64_t stable = UINT64_MAX;
+        if (low != UINT64_MAX && (low & 63) == 0 && low <= input.width &&
+            uint64_t{64} <= input.width - low)
+          stable = input.value[low / 64];
+        if (!decodeCanonicalEventHandle(stable,
+                                        frame.data + destination.offset))
+          return TALOS_RT_INVALID_HANDLE;
+        break;
+      }
       Logic result{destination.width, destination.kind == TALOS_RT_DBREG_LOGIC,
                    LimbVector(limbCount(destination.width)),
                    LimbVector(limbCount(destination.width))};
@@ -3789,8 +3812,22 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
       break;
     }
     case TALOS_RT_DB_INSERT: {
-      Logic base = read(instruction.source0),
-            inserted = read(instruction.source1);
+      Logic base = read(instruction.source0), inserted;
+      if (Layout lane = layout(instruction.source1);
+          lane.kind == TALOS_RT_DBREG_HANDLE) {
+        // An event enters its aggregate lane as its stable identity.
+        uint32_t laneKind = 0;
+        std::memcpy(&laneKind, frame.data + lane.offset, sizeof(laneKind));
+        uint64_t stable = UINT64_MAX;
+        if ((laneKind & ~(kLocalHandleKind | kAutomaticHandleKind)) !=
+                TALOS_RT_DESCRIPTOR_EVENT ||
+            !encodeCanonicalHandle(frame.data + lane.offset, stable))
+          return TALOS_RT_INVALID_HANDLE;
+        inserted = Logic{64, false, LimbVector(1), LimbVector(1)};
+        inserted.value[0] = stable;
+      } else {
+        inserted = read(instruction.source1);
+      }
       bool negative = false;
       uint64_t low = instruction.immediate;
       uint64_t negativeMagnitude = 0;

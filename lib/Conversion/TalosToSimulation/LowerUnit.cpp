@@ -5362,7 +5362,8 @@ LogicalResult UnitLowering::lowerStatement(Operation *op) {
              sim::SimCovergroupNullOp, sim::SimVirtualInterfaceNullOp,
              sim::SimChandleNullOp, sim::SimManagedNullOp,
              sim::SimProcessNullOp, sim::SimEventCreateOp,
-             sim::SimClassFieldRefOp, sim::SimManagedStoreOp>(op)) {
+             sim::SimAggregateInsertOp, sim::SimClassFieldRefOp,
+             sim::SimManagedStoreOp>(op)) {
       emitError(location) << "unsupported prepared property initializer op: "
                           << op->getName();
       return failure();

@@ -1,0 +1,6 @@
+// RUN: talos --execution-tier=bytecode %S/event-aggregate-default.sv -o %t
+// RUN: %t | FileCheck %S/event-aggregate-default.sv
+
+// The bytecode tier of event-aggregate-default.sv: each event an unpacked
+// array or struct holds is its own synchronization object (IEEE 1800-2023
+// 6.17), carried into and out of aggregate values by its stable identity.
