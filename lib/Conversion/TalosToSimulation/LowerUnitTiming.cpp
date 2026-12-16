@@ -352,6 +352,15 @@ bool UnitLowering::hasWatchableSignalHandle(Operation *expression) {
     } else {
       selectsWithinValue = true;
     }
+    // A 2-state member of a 4-state packed aggregate reads as the conversion
+    // of its bits (IEEE 1800-2023 7.2.1), so its edges and changes are those
+    // of the converted value (9.4.2), not of the bits a handle would watch.
+    if (isa<semantic::SVMemberAccessExpressionOp>(node) &&
+        sim::getPackedWidth(*sourceType) &&
+        sim::containsFourStateLeaf(*sourceType))
+      if (FailureOr<Type> memberType = getNormalizedSemanticType(node);
+          succeeded(memberType) && !sim::containsFourStateLeaf(*memberType))
+        return false;
     if (!sim::getPackedWidth(*sourceType))
       unpackedStep = true;
     node = children.front();

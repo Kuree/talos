@@ -4188,6 +4188,19 @@ bool UnitLowering::recordStaticReadWindow(Operation *op) {
   return true;
 }
 
+/// The element type of a view into a net holding `storage` that selects a
+/// `selected` value. A 2-state member of a 4-state packed aggregate occupies
+/// four-state bits and converts when read (IEEE 1800-2023 7.2.1), so its view
+/// keeps the four-state domain and a read converts the value it loads.
+static Type getNetViewElementType(Type storage, Type selected) {
+  std::optional<unsigned> width = sim::getPackedWidth(selected);
+  if (!width || !sim::getPackedWidth(storage) ||
+      !sim::containsFourStateLeaf(storage) ||
+      sim::containsFourStateLeaf(selected))
+    return selected;
+  return sim::LogicType::get(selected.getContext(), *width);
+}
+
 FailureOr<Value> UnitLowering::lowerStaticNetRead(Operation *op) {
   // A sampled or past value reads the net at its root.
   if (clockedHistoryRead || sampleAssertionValues || sampleAssertionDefaults)
@@ -4470,12 +4483,16 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
                       *resultType)
       return emitError(location)
              << "member ordinal does not match the net type";
+    Type viewType = getNetViewElementType(net.getElementType(), *resultType);
     Value selected = sim::SimNetExtractOp::create(
-        builder, location,
-        sim::NetType::get(function.getContext(), *resultType), *input,
-        builder.getI64IntegerAttr(field->first));
-    return lvalue ? FailureOr<Value>(selected)
-                  : loadReference(selected, location);
+        builder, location, sim::NetType::get(function.getContext(), viewType),
+        *input, builder.getI64IntegerAttr(field->first));
+    if (lvalue)
+      return selected;
+    FailureOr<Value> loaded = loadReference(selected, location);
+    if (failed(loaded) || viewType == *resultType)
+      return loaded;
+    return convert(*loaded, *resultType, false, location);
   }
   if (auto driver = dyn_cast<sim::DriverType>(inputValueType)) {
     if (sim::getAggregateElementType(driver.getElementType(), ordinal) !=
@@ -6010,12 +6027,17 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
         lowBit = address->lowBit;
     }
     if (lowBit) {
+      Type viewType = getNetViewElementType(
+          cast<sim::NetType>(selectedNet.getType()).getElementType(),
+          *resultType);
       Value view = sim::SimNetExtractOp::create(
-          builder, location,
-          sim::NetType::get(function.getContext(), *resultType), selectedNet,
-          builder.getI64IntegerAttr(*lowBit));
+          builder, location, sim::NetType::get(function.getContext(), viewType),
+          selectedNet, builder.getI64IntegerAttr(*lowBit));
       recordNetViewSensitivity(view, selectedNet);
-      return loadReference(view, location);
+      FailureOr<Value> loaded = loadReference(view, location);
+      if (failed(loaded) || viewType == *resultType)
+        return loaded;
+      return convert(*loaded, *resultType, false, location);
     }
     // An unknown or out-of-range constant selects no stable window: read the
     // whole net and apply the ordinary value selection below.
@@ -6569,10 +6591,17 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
           << "force and release require constant built-in net selects";
       return failure();
     }
-    Type selected = sim::NetType::get(function.getContext(), *resultType);
+    Type viewType = getNetViewElementType(
+        cast<sim::NetType>((*input).getType()).getElementType(), *resultType);
     Value view = sim::SimNetExtractOp::create(
-        builder, location, selected, *input, builder.getI64IntegerAttr(lowBit));
-    return lvalue ? FailureOr<Value>(view) : loadReference(view, location);
+        builder, location, sim::NetType::get(function.getContext(), viewType),
+        *input, builder.getI64IntegerAttr(lowBit));
+    if (lvalue)
+      return view;
+    FailureOr<Value> loaded = loadReference(view, location);
+    if (failed(loaded) || viewType == *resultType)
+      return loaded;
+    return convert(*loaded, *resultType, false, location);
   }
   if (isa<sim::DriverType>((*input).getType())) {
     Type selected = sim::DriverType::get(function.getContext(), *resultType);
