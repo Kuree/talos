@@ -1433,6 +1433,12 @@ private:
   ::llvm::DenseSet<::mlir::Value> observedNonblockingWrites;
   /// The variables of which the process passes a part by ref.
   ::llvm::DenseSet<::mlir::Value> referenceActuals;
+  /// The actual being lowered for a ref formal. Passing it is no write by the
+  /// process: the subroutine reads it, and what it writes through the
+  /// reference is its own (IEEE 1800-2023 13.5.2, 9.2.2.2.1).
+  ::mlir::Operation *referenceActual = nullptr;
+  /// Whether `operation` is `referenceActual` or the base it selects from.
+  bool isReferenceActualBase(::mlir::Operation *operation) const;
   /// The variables of which a called function writes a part not known here,
   /// and whether it writes them with a nonblocking assignment.
   ::llvm::DenseMap<::mlir::Value, bool> calleePartWrites;

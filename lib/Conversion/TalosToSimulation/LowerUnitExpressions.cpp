@@ -3635,6 +3635,20 @@ bool UnitLowering::selectsAmongVirtualInterfaceTargets(Operation *expression) {
   return result.wasInterrupted();
 }
 
+bool UnitLowering::isReferenceActualBase(Operation *operation) const {
+  for (Operation *node = referenceActual; node;) {
+    if (node == operation)
+      return true;
+    if (!isa<semantic::SVElementSelectExpressionOp,
+             semantic::SVRangeSelectExpressionOp,
+             semantic::SVMemberAccessExpressionOp>(node))
+      return false;
+    SmallVector<Operation *> children = getChildren(node);
+    node = children.empty() ? nullptr : children.front();
+  }
+  return false;
+}
+
 FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
     semantic::SVMemberAccessExpressionOp op, Value interface, Type elementType,
     bool lvalue) {
@@ -3770,13 +3784,16 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
   SmallVector<Value> staticTargets;
   if (targets)
     staticTargets.reserve(targets->size());
+  // A member passed by ref is read by the subroutine, as a variable passed
+  // by ref is (recordReferenceRead), and is no write of this process.
+  bool passedByReference = lvalue && isReferenceActualBase(op);
   if (!compositeClockedRead) {
     for (auto [scopeID, descriptorID] : *targets) {
       (void)scopeID;
       Value selected =
           getVirtualInterfaceHandle(descriptorID, selectedType, location);
       staticTargets.push_back(selected);
-      if (!lvalue) {
+      if (!lvalue || passedByReference) {
         if (!sensitivityExcluded)
           virtualInterfaceReadSensitivity.insert(selected);
         // An implicit event list waits on the variables its statement reads

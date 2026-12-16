@@ -2213,6 +2213,7 @@ LogicalResult UnitLowering::lowerRandSequenceProduction(
         argument.value = cloneSequentialValue(*value, location);
       } else if (direction.getInt() ==
                  static_cast<int64_t>(semantic::SVArgumentDirection::Ref)) {
+        llvm::SaveAndRestore passed(referenceActual, actual);
         FailureOr<Value> reference = lowerExpression(actual, /*lvalue=*/true);
         if (failed(reference))
           return failure();

@@ -2226,6 +2226,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
 
       Operation *destination = getCopyOutActual(actual);
       if (direction == sim::FormalDirection::Ref) {
+        llvm::SaveAndRestore passed(referenceActual, destination);
         FailureOr<Value> destinationRef = lowerExpression(destination, true);
         if (failed(destinationRef))
           return failure();
@@ -2861,7 +2862,10 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
     }
 
     if (direction == sim::FormalDirection::Ref) {
-      FailureOr<Value> destination = lowerExpression(actual, true);
+      FailureOr<Value> destination = [&] {
+        llvm::SaveAndRestore passed(referenceActual, actual);
+        return lowerExpression(actual, true);
+      }();
       if (failed(destination))
         return failure();
       bool argumentRef = formal.getArgumentRef();
@@ -3498,7 +3502,10 @@ UnitLowering::lowerNewClass(semantic::SVNewClassExpressionOp op) {
 
     Operation *destination = getCopyOutActual(actual);
     if (direction == sim::FormalDirection::Ref) {
-      FailureOr<Value> destinationRef = lowerExpression(destination, true);
+      FailureOr<Value> destinationRef = [&] {
+        llvm::SaveAndRestore passed(referenceActual, destination);
+        return lowerExpression(destination, true);
+      }();
       if (failed(destinationRef))
         return failure();
       if (!getReferenceElementType(*destinationRef))
