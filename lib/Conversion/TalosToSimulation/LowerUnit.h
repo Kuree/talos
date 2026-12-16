@@ -841,6 +841,11 @@ private:
   /// `expression` is not such an instance.
   ::mlir::FailureOr<::mlir::Value>
   lowerSequenceEndpoint(::mlir::Operation *expression);
+  /// Lowers the expression an event control watches, as an lvalue handle when
+  /// `lvalue`: a net this process also drives is watched through its net
+  /// view, not the process's own driver (IEEE 1800-2023 9.4.2, 6.6).
+  ::mlir::FailureOr<::mlir::Value>
+  lowerWatchedHandle(::mlir::Operation *expression, bool lvalue);
   ::mlir::LogicalResult
   emitRepeatedEventSuspend(::mlir::Operation *control,
                            ::mlir::Block *continuation,

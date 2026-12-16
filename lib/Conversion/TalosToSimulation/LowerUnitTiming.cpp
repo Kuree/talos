@@ -391,6 +391,37 @@ bool UnitLowering::hasWatchableSignalHandle(Operation *expression) {
   return !declaration || !isa<sim::NetType>(declaration.getType());
 }
 
+FailureOr<Value> UnitLowering::lowerWatchedHandle(Operation *expression,
+                                                  bool lvalue) {
+  // IEEE 1800-2023 9.4.2 detects an edge on the value of the expression an
+  // event control names, and 6.6 makes a net's value the resolution of every
+  // driver on it. A process that also drives the net -- through a clocking
+  // block output, a continuous assignment, or a force -- resolves its name to
+  // the driver it writes, which carries only its own contribution and no
+  // resolved value to compare. The wait, and a select within it, takes the
+  // net view of the same signal; the driver stays what the writes go through.
+  Operation *root = expression;
+  while (isa<semantic::SVElementSelectExpressionOp,
+             semantic::SVRangeSelectExpressionOp,
+             semantic::SVMemberAccessExpressionOp>(root)) {
+    SmallVector<Operation *> selected = getChildren(root);
+    if (selected.empty())
+      break;
+    root = selected.front();
+  }
+  auto path = root->getAttrOfType<StringAttr>("referenced_path");
+  Value net = path ? values.lookup(path.getValue()) : Value();
+  Value driver = net && isa<sim::NetType>(net.getType())
+                     ? lvalues.lookup(path.getValue())
+                     : Value();
+  if (!driver || !isa<sim::DriverType>(driver.getType()))
+    return lowerExpression(expression, lvalue);
+  lvalues[path.getValue()] = net;
+  FailureOr<Value> handle = lowerExpression(expression, lvalue);
+  lvalues[path.getValue()] = driver;
+  return handle;
+}
+
 LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                                              Block *continuation,
                                              ValueRange continuationOperands) {
@@ -813,49 +844,11 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       handle =
           lowerVirtualInterfaceClock(virtualClockingAccess, virtualInterface);
     } else {
-      // A select of a net this process drives selects from the net view as
-      // well, for the reason given below.
-      Operation *root = children.front();
-      while (isa<semantic::SVElementSelectExpressionOp,
-                 semantic::SVRangeSelectExpressionOp,
-                 semantic::SVMemberAccessExpressionOp>(root)) {
-        SmallVector<Operation *> selected = getChildren(root);
-        if (selected.empty())
-          break;
-        root = selected.front();
-      }
-      StringAttr drivenPath;
-      Value driver;
-      if (auto path = root->getAttrOfType<StringAttr>("referenced_path");
-          path && root != children.front())
-        if (Value net = values.lookup(path.getValue());
-            net && isa<sim::NetType>(net.getType()))
-          if (Value bound = lvalues.lookup(path.getValue());
-              bound && isa<sim::DriverType>(bound.getType())) {
-            drivenPath = path;
-            driver = bound;
-            lvalues[path.getValue()] = net;
-          }
-      handle =
-          lowerExpression(children.front(), !isa<sim::EventType>(*watchedType));
-      if (drivenPath)
-        lvalues[drivenPath.getValue()] = driver;
+      handle = lowerWatchedHandle(children.front(),
+                                  !isa<sim::EventType>(*watchedType));
     }
     if (failed(handle))
       return failure();
-    // IEEE 1800-2017 9.4.2 detects an edge on the value of the expression the
-    // event control names, and 6.6 makes a net's value the resolution of every
-    // driver on it. A process that also drives this net -- through a clocking
-    // block output, a continuous assignment, or a force -- resolves the name to
-    // the driver handle it writes, which carries only its own contribution and
-    // no resolved value to compare. Take the net view of the same signal for
-    // the wait; the driver stays what the writes go through.
-    if (isa<sim::DriverType>((*handle).getType()))
-      if (auto path =
-              children.front()->getAttrOfType<StringAttr>("referenced_path"))
-        if (Value net = values.lookup(path.getValue());
-            net && isa<sim::NetType>(net.getType()))
-          handle = net;
     auto edge = static_cast<sim::EdgeKind>(event.getEdgeKind());
     if (auto clockingEdge =
             children.front()->getAttrOfType<semantic::EdgeKindAttr>(
@@ -1083,7 +1076,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       setCurrent(wait);
       return success();
     }
-    FailureOr<Value> condition = lowerExpression(children[1], true);
+    FailureOr<Value> condition = lowerWatchedHandle(children[1], true);
     if (failed(condition))
       return failure();
     if (isa<sim::ManagedRefType>((*handle).getType()) ||
@@ -1154,7 +1147,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
   SmallVector<int32_t> edges;
   for (semantic::SVSignalEventControlOp event : events) {
     Operation *expression = getChildren(event).front();
-    FailureOr<Value> handle = lowerExpression(expression, true);
+    FailureOr<Value> handle = lowerWatchedHandle(expression, true);
     if (failed(handle))
       return failure();
     watched.push_back(*handle);
@@ -1321,7 +1314,7 @@ LogicalResult UnitLowering::emitCountedEventSuspend(
   SmallVector<int32_t> edges;
   for (semantic::SVSignalEventControlOp event : events) {
     FailureOr<Value> handle =
-        lowerExpression(getChildren(event).front(), /*lvalue=*/true);
+        lowerWatchedHandle(getChildren(event).front(), /*lvalue=*/true);
     if (failed(handle))
       return failure();
     if (!isa<sim::RefType, sim::NetType, sim::DriverType>(handle->getType()))
