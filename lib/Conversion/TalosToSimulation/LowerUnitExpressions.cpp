@@ -4260,12 +4260,27 @@ FailureOr<Value> UnitLowering::lowerStaticNetRead(Operation *op) {
   }
   Location location = getSemanticLocation(op);
   Value view = net;
-  for (auto [type, lowBit] : views)
+  Type viewSource = cast<sim::NetType>(net.getType()).getElementType();
+  for (auto [type, lowBit] : views) {
+    // A 2-state member of a 4-state packed aggregate occupies four-state bits
+    // and converts when read (IEEE 1800-2023 7.2.1), so its view keeps the
+    // parent's domain.
+    Type viewType = type;
+    if (sim::getPackedWidth(viewSource) &&
+        sim::containsFourStateLeaf(viewSource) &&
+        !sim::containsFourStateLeaf(type))
+      viewType = sim::LogicType::get(function.getContext(),
+                                     *sim::getPackedWidth(type));
     view = sim::SimNetExtractOp::create(
-        builder, location, sim::NetType::get(function.getContext(), type), view,
-        builder.getI64IntegerAttr(lowBit));
+        builder, location, sim::NetType::get(function.getContext(), viewType),
+        view, builder.getI64IntegerAttr(lowBit));
+    viewSource = viewType;
+  }
   recordNetViewSensitivity(view, net);
-  return loadReference(view, location);
+  FailureOr<Value> loaded = loadReference(view, location);
+  if (failed(loaded) || viewSource == views.back().first)
+    return loaded;
+  return convert(*loaded, views.back().first, false, location);
 }
 
 FailureOr<Value>
