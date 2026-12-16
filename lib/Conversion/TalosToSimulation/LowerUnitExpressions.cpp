@@ -5242,8 +5242,51 @@ FailureOr<Value> UnitLowering::lowerNewArray(Operation *op) {
       builder.getDenseI64ArrayAttr(descriptor->traceOffsets),
       builder.getDenseI32ArrayAttr(descriptor->traceKinds),
       sim::ContainerKind::DynamicArray, 0);
-  if (children.size() == 1)
+  // Runs `body` for each index in [from, to).
+  auto forEachIndex = [&](Value from, Value to,
+                          llvm::function_ref<void(Value)> body) {
+    Block *header = addBlock();
+    header->addArgument(builder.getI64Type(), location);
+    Block *loop = addBlock();
+    Block *exit = addBlock();
+    cf::BranchOp::create(builder, location, header, ValueRange{from});
+    setCurrent(header);
+    Value index = header->getArgument(0);
+    Value more = arith::CmpIOp::create(builder, location,
+                                       arith::CmpIPredicate::ult, index, to);
+    cf::CondBranchOp::create(builder, location, more, loop, ValueRange{}, exit,
+                             ValueRange{});
+    setCurrent(loop);
+    body(index);
+    Value one = arith::ConstantOp::create(
+        builder, location, builder.getI64Type(), builder.getI64IntegerAttr(1));
+    Value next = arith::AddIOp::create(builder, location, index, one);
+    cf::BranchOp::create(builder, location, header, ValueRange{next});
+    setCurrent(exit);
+  };
+  // IEEE 1800-2023 7.5.1: elements the initializer does not provide take the
+  // default value of their type, which Table 6-7 makes a new event for each
+  // event an element holds. The runtime fills a new element with null events,
+  // so create them here, past the elements copied from the initializer. The
+  // created array's own size bounds the loop, which a negative size leaves
+  // empty.
+  auto createEvents = [&](Value from) {
+    if (!holdsEvent(array.getElementType()))
+      return;
+    Value created = sim::SimContainerSizeOp::create(
+        builder, location, builder.getI64Type(), result);
+    forEachIndex(from, created, [&](Value index) {
+      Value element =
+          createDefaultValue(builder, location, array.getElementType());
+      sim::SimContainerWriteOp::create(builder, location, result, index,
+                                       element);
+    });
+  };
+  if (children.size() == 1) {
+    createEvents(arith::ConstantOp::create(
+        builder, location, builder.getI64Type(), builder.getI64IntegerAttr(0)));
     return result;
+  }
 
   FailureOr<Value> source = lowerExpression(children[1]);
   if (failed(source))
@@ -5258,28 +5301,14 @@ FailureOr<Value> UnitLowering::lowerNewArray(Operation *op) {
       builder, location, arith::CmpIPredicate::ult, sourceSize, *size);
   Value copySize = arith::SelectOp::create(builder, location, sourceShorter,
                                            sourceSize, *size);
-  Block *header = addBlock();
-  header->addArgument(builder.getI64Type(), location);
-  Block *body = addBlock();
-  Block *exit = addBlock();
   Value zero = arith::ConstantOp::create(
       builder, location, builder.getI64Type(), builder.getI64IntegerAttr(0));
-  cf::BranchOp::create(builder, location, header, ValueRange{zero});
-  setCurrent(header);
-  Value index = header->getArgument(0);
-  Value more = arith::CmpIOp::create(
-      builder, location, arith::CmpIPredicate::ult, index, copySize);
-  cf::CondBranchOp::create(builder, location, more, body, ValueRange{}, exit,
-                           ValueRange{});
-  setCurrent(body);
-  Value element = sim::SimContainerReadOp::create(
-      builder, location, array.getElementType(), *convertedSource, index);
-  sim::SimContainerWriteOp::create(builder, location, result, index, element);
-  Value one = arith::ConstantOp::create(builder, location, builder.getI64Type(),
-                                        builder.getI64IntegerAttr(1));
-  Value next = arith::AddIOp::create(builder, location, index, one);
-  cf::BranchOp::create(builder, location, header, ValueRange{next});
-  setCurrent(exit);
+  forEachIndex(zero, copySize, [&](Value index) {
+    Value element = sim::SimContainerReadOp::create(
+        builder, location, array.getElementType(), *convertedSource, index);
+    sim::SimContainerWriteOp::create(builder, location, result, index, element);
+  });
+  createEvents(copySize);
   return result;
 }
 

@@ -1,0 +1,6 @@
+// RUN: talos --execution-tier=bytecode %S/event-dynamic-array-new.sv -o %t
+// RUN: %t | FileCheck %S/event-dynamic-array-new.sv
+
+// The bytecode tier of event-dynamic-array-new.sv: new[] gives each element
+// the initializer does not provide a new event for each event it holds
+// (IEEE 1800-2023 7.5.1, Table 6-7).
