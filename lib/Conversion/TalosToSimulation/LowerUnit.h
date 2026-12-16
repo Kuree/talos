@@ -858,6 +858,9 @@ private:
   /// Whether the runtime records every occurrence of `event`: a packed
   /// signal the wait watches directly, without `iff`.
   bool isCountedSignalEvent(semantic::SVSignalEventControlOp event);
+  /// Whether `expression` reads an instance class property, which lives in
+  /// an object and is watched through its managed field (IEEE 1800-2023 8.4).
+  bool readsInstanceProperty(::mlir::Operation *expression);
   /// Waits for `count` occurrences of the OR'd `events` of the repeat event
   /// control `control`, counting each one the runtime recorded.
   ::mlir::LogicalResult emitCountedEventSuspend(

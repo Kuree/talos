@@ -1224,7 +1224,8 @@ FailureOr<bool> UnitLowering::classifyEventList(
                 eventChildren.front()->hasAttr(clockingVariableAttrName) ||
                 eventChildren.front()->hasAttr("virtual_interface_clocking") ||
                 !isAddressableExpression(eventChildren.front()) ||
-                !hasWatchableSignalHandle(eventChildren.front());
+                !hasWatchableSignalHandle(eventChildren.front()) ||
+                readsInstanceProperty(eventChildren.front());
     FailureOr<Type> watchedType =
         eventChildren.front()->hasAttr("virtual_interface_clocking_block_event")
             ? FailureOr<Type>(sim::LogicType::get(function.getContext(), 1))
@@ -1241,6 +1242,26 @@ FailureOr<bool> UnitLowering::classifyEventList(
     return failure();
   }
   return computed;
+}
+
+bool UnitLowering::readsInstanceProperty(Operation *expression) {
+  for (Operation *node = expression;;) {
+    if (sim::get<sim::metadata::ClassField>(node))
+      return true;
+    if (!isa<semantic::SVElementSelectExpressionOp,
+             semantic::SVRangeSelectExpressionOp,
+             semantic::SVMemberAccessExpressionOp>(node))
+      return false;
+    SmallVector<Operation *> steps = getChildren(node);
+    if (steps.empty())
+      return false;
+    if (isa<semantic::SVMemberAccessExpressionOp>(node) &&
+        !sim::has<sim::metadata::StaticClassProperty>(node))
+      if (FailureOr<Type> source = getNormalizedSemanticType(steps.front());
+          succeeded(source) && isa<sim::ClassHandleType>(*source))
+        return true;
+    node = steps.front();
+  }
 }
 
 bool UnitLowering::isCountedSignalEvent(
