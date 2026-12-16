@@ -609,6 +609,14 @@ using CalleePartWrittenCaptures =
 using CalleeReadCaptures = TalosSimulationDialect::CalleeReadCapturesAttrHelper;
 using CalleeContainerReadCaptures =
     TalosSimulationDialect::CalleeContainerReadCapturesAttrHelper;
+using CalleeVirtualInterfaceNonblockingWrites =
+    TalosSimulationDialect::CalleeVirtualInterfaceNonblockingWritesAttrHelper;
+using CalleeVirtualInterfacePartWrites =
+    TalosSimulationDialect::CalleeVirtualInterfacePartWritesAttrHelper;
+using CalleeVirtualInterfaceReads =
+    TalosSimulationDialect::CalleeVirtualInterfaceReadsAttrHelper;
+using CalleeVirtualInterfaceWholeWrites =
+    TalosSimulationDialect::CalleeVirtualInterfaceWholeWritesAttrHelper;
 using CalleeWholeWrittenCaptures =
     TalosSimulationDialect::CalleeWholeWrittenCapturesAttrHelper;
 using CalleeWrittenCaptures =

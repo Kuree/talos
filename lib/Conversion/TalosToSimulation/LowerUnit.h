@@ -936,6 +936,16 @@ private:
   /// `root` one that the values the subroutines it calls read can take, when
   /// it has none. An iff guard needs none: what it reads cannot wake the
   /// waiter.
+  /// Calls `each` with the storage or net of `key`, an "interface\nmember"
+  /// name, in every instance of the interface.
+  void forEachVirtualInterfaceInstanceMember(
+      ::mlir::Attribute key, ::mlir::Location location,
+      ::llvm::function_ref<void(::mlir::Value)> each);
+  /// Watches the interface members a called subroutine reads through a
+  /// virtual interface handle in every instance, and with `writes` records
+  /// what it writes there as the process's own writes.
+  void recordCalleeVirtualInterfaceMembers(::mlir::Operation *call, bool writes,
+                                           ::mlir::Location location);
   void reserveCalleeReads(::mlir::Operation *root,
                           ::mlir::SmallVectorImpl<::mlir::Value> &dependencies);
   /// Records a read of every source property of `object`'s class and its

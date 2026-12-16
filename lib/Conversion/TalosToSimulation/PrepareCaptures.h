@@ -53,6 +53,19 @@ struct PreparedCaptures {
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> wholeWrittenDescriptors;
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>>
       nonblockingWrittenDescriptors;
+  // The interface members a unit reads through a virtual interface handle,
+  // writes there in a part not known here, writes whole, and writes with a
+  // nonblocking assignment, each named by the interface and member as unit
+  // lowering names it. Transitive through calls, like readDescriptors and
+  // writtenDescriptors.
+  llvm::DenseMap<mlir::Operation *, llvm::StringSet<>>
+      virtualInterfaceReadMembers;
+  llvm::DenseMap<mlir::Operation *, llvm::StringSet<>>
+      virtualInterfacePartWrittenMembers;
+  llvm::DenseMap<mlir::Operation *, llvm::StringSet<>>
+      virtualInterfaceWholeWrittenMembers;
+  llvm::DenseMap<mlir::Operation *, llvm::StringSet<>>
+      virtualInterfaceNonblockingWrittenMembers;
   llvm::DenseMap<mlir::Operation *, mlir::SmallVector<PreparedLocal>> locals;
   llvm::DenseMap<mlir::Operation *, mlir::SmallVector<PreparedConstant>>
       constants;

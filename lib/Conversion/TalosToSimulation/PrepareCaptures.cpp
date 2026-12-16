@@ -23,15 +23,60 @@ static bool containsNestedOperation(Operation *root, Operation *nested) {
   return false;
 }
 
+/// The interface and member that a member access through a virtual interface
+/// handle names, keyed as unit lowering keys it, or none for any other
+/// expression, a clocking member, or a nested interface instance.
+static std::optional<std::string>
+getVirtualInterfaceMemberKey(Operation *operation) {
+  auto access = dyn_cast<semantic::SVMemberAccessExpressionOp>(operation);
+  if (!access || access->hasAttr("virtual_interface_clocking") ||
+      access->hasAttr("virtual_interface_clocking_block_event"))
+    return std::nullopt;
+  SmallVector<Operation *> children = getChildren(access);
+  auto receiverType =
+      children.empty()
+          ? TypeAttr{}
+          : children.front()->getAttrOfType<TypeAttr>("semantic_type");
+  auto interface =
+      receiverType
+          ? dyn_cast<semantic::VirtualInterfaceType>(receiverType.getValue())
+          : semantic::VirtualInterfaceType{};
+  auto member = access->getAttrOfType<StringAttr>("member_name");
+  auto resultType = access->getAttrOfType<TypeAttr>("semantic_type");
+  if (!interface || !member ||
+      (resultType &&
+       isa<semantic::VirtualInterfaceType>(resultType.getValue())))
+    return std::nullopt;
+  // A member of an interface instantiated in the selected one is named by
+  // the innermost interface.
+  Attribute identity = interface.getInterfaceName();
+  if (auto members =
+          sim::get<sim::metadata::VirtualInterfaceReceiverMembers>(access);
+      members && !members.empty())
+    identity =
+        cast<sim::VirtualInterfaceMemberAttr>(members[members.size() - 1])
+            .getInterface();
+  std::string key;
+  llvm::raw_string_ostream stream(key);
+  stream << identity << "\n" << member.getValue();
+  return key;
+}
+
 static bool isStorageBaseUse(Operation *lvalue, Operation *reference) {
   if (lvalue == reference)
     return isa<semantic::SVNamedValueExpressionOp,
                semantic::SVHierarchicalValueExpressionOp>(lvalue) ||
-           sim::has<sim::metadata::StaticClassProperty>(lvalue);
+           sim::has<sim::metadata::StaticClassProperty>(lvalue) ||
+           getVirtualInterfaceMemberKey(lvalue).has_value();
   // A static class property selected through an object expression is its own
   // storage root. The object qualifier is evaluated, but is neither read as
   // the property's value nor written by an assignment to the property.
   if (sim::has<sim::metadata::StaticClassProperty>(lvalue))
+    return false;
+  // So is a member reached through a virtual interface handle (IEEE
+  // 1800-2023 25.9): the handle is read to select the instance, and is not
+  // written by an assignment to the member.
+  if (getVirtualInterfaceMemberKey(lvalue))
     return false;
   SmallVector<Operation *> children = getChildren(lvalue);
   if (isa<semantic::SVMemberAccessExpressionOp,
@@ -1038,6 +1083,27 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
         }
     });
   }
+  // A member reached through a virtual interface handle is the member of
+  // whichever instance the handle selects (IEEE 1800-2023 25.9). A caller of
+  // the unit watches it in each instance.
+  for (const PreparedUnit &unit : analysisUnits.units)
+    unit.source->walk([&](semantic::SVMemberAccessExpressionOp access) {
+      std::optional<std::string> key = getVirtualInterfaceMemberKey(access);
+      if (!key)
+        return;
+      if (isWrittenReferenceUse(access)) {
+        (getWriteExtent(access) == WriteExtent::Whole
+             ? result.virtualInterfaceWholeWrittenMembers
+             : result.virtualInterfacePartWrittenMembers)[unit.source]
+            .insert(*key);
+        if (isNonblockingWriteUse(access))
+          result.virtualInterfaceNonblockingWrittenMembers[unit.source].insert(
+              *key);
+      }
+      if (!isWriteOnlyReferenceUse(access))
+        result.virtualInterfaceReadMembers[unit.source].insert(*key);
+    });
+
   // An extern fork/join stub is a compile-time-generated task whose body calls
   // every provider concurrently. Model those synthetic edges before capture
   // closure so callers retain the exact aggregate read/write contract without
@@ -1250,6 +1316,10 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     size_t partWrittenCursor = 0;
     size_t wholeWrittenCursor = 0;
     size_t nonblockingWrittenCursor = 0;
+    size_t virtualReadCursor = 0;
+    size_t virtualPartWrittenCursor = 0;
+    size_t virtualWholeWrittenCursor = 0;
+    size_t virtualNonblockingWrittenCursor = 0;
   };
   llvm::DenseMap<Operation *, SmallVector<CaptureDependency>> dependents;
   auto addDependency = [&](Operation *destination, Operation *source) {
@@ -1319,6 +1389,17 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
   numberPaths(result.wholeWrittenDescriptors, wholeWrittenPaths);
   llvm::DenseMap<Operation *, PathSet> nonblockingWrittenPaths;
   numberPaths(result.nonblockingWrittenDescriptors, nonblockingWrittenPaths);
+  llvm::DenseMap<Operation *, PathSet> virtualReadPaths;
+  numberPaths(result.virtualInterfaceReadMembers, virtualReadPaths);
+  llvm::DenseMap<Operation *, PathSet> virtualPartWrittenPaths;
+  numberPaths(result.virtualInterfacePartWrittenMembers,
+              virtualPartWrittenPaths);
+  llvm::DenseMap<Operation *, PathSet> virtualWholeWrittenPaths;
+  numberPaths(result.virtualInterfaceWholeWrittenMembers,
+              virtualWholeWrittenPaths);
+  llvm::DenseMap<Operation *, PathSet> virtualNonblockingWrittenPaths;
+  numberPaths(result.virtualInterfaceNonblockingWrittenMembers,
+              virtualNonblockingWrittenPaths);
 
   // Populate every node before taking references to DenseMap values in the
   // propagation loop; inserting a previously empty destination there could
@@ -1331,6 +1412,10 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     (void)result.partWrittenDescriptors[node];
     (void)result.wholeWrittenDescriptors[node];
     (void)result.nonblockingWrittenDescriptors[node];
+    (void)result.virtualInterfaceReadMembers[node];
+    (void)result.virtualInterfacePartWrittenMembers[node];
+    (void)result.virtualInterfaceWholeWrittenMembers[node];
+    (void)result.virtualInterfaceNonblockingWrittenMembers[node];
     (void)capturedPaths[node];
     (void)readPaths[node];
     (void)containerReadPaths[node];
@@ -1338,6 +1423,10 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     (void)partWrittenPaths[node];
     (void)wholeWrittenPaths[node];
     (void)nonblockingWrittenPaths[node];
+    (void)virtualReadPaths[node];
+    (void)virtualPartWrittenPaths[node];
+    (void)virtualWholeWrittenPaths[node];
+    (void)virtualNonblockingWrittenPaths[node];
   };
   for (const auto &entry : dependents) {
     prepareNode(entry.first);
@@ -1364,6 +1453,11 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     auto &sourcePartWrites = partWrittenPaths[source];
     auto &sourceWholeWrites = wholeWrittenPaths[source];
     auto &sourceNonblockingWrites = nonblockingWrittenPaths[source];
+    auto &sourceVirtualReads = virtualReadPaths[source];
+    auto &sourceVirtualPartWrites = virtualPartWrittenPaths[source];
+    auto &sourceVirtualWholeWrites = virtualWholeWrittenPaths[source];
+    auto &sourceVirtualNonblockingWrites =
+        virtualNonblockingWrittenPaths[source];
     for (CaptureDependency &dependency : dependents[source]) {
       Operation *destination = dependency.destination;
       bool changed = false;
@@ -1400,10 +1494,13 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
       if (lexicalContinuous) {
         dependency.readCursor = sourceReads.ordered.size();
         dependency.containerReadCursor = sourceContainerReads.ordered.size();
+        dependency.virtualReadCursor = sourceVirtualReads.ordered.size();
       } else {
         addPaths(sourceReads, readPaths[destination], dependency.readCursor);
         addPaths(sourceContainerReads, containerReadPaths[destination],
                  dependency.containerReadCursor);
+        addPaths(sourceVirtualReads, virtualReadPaths[destination],
+                 dependency.virtualReadCursor);
       }
       // A path the source writes in part, whole or with a nonblocking
       // assignment is written so by its callers too.
@@ -1415,6 +1512,13 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
                dependency.wholeWrittenCursor);
       addPaths(sourceNonblockingWrites, nonblockingWrittenPaths[destination],
                dependency.nonblockingWrittenCursor);
+      addPaths(sourceVirtualPartWrites, virtualPartWrittenPaths[destination],
+               dependency.virtualPartWrittenCursor);
+      addPaths(sourceVirtualWholeWrites, virtualWholeWrittenPaths[destination],
+               dependency.virtualWholeWrittenCursor);
+      addPaths(sourceVirtualNonblockingWrites,
+               virtualNonblockingWrittenPaths[destination],
+               dependency.virtualNonblockingWrittenCursor);
       if (result.mayPublishSchedulerState.contains(source) &&
           result.mayPublishSchedulerState.insert(destination).second)
         changed = true;
@@ -1438,7 +1542,14 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
         std::pair(&partWrittenPaths, &result.partWrittenDescriptors),
         std::pair(&wholeWrittenPaths, &result.wholeWrittenDescriptors),
         std::pair(&nonblockingWrittenPaths,
-                  &result.nonblockingWrittenDescriptors)})
+                  &result.nonblockingWrittenDescriptors),
+        std::pair(&virtualReadPaths, &result.virtualInterfaceReadMembers),
+        std::pair(&virtualPartWrittenPaths,
+                  &result.virtualInterfacePartWrittenMembers),
+        std::pair(&virtualWholeWrittenPaths,
+                  &result.virtualInterfaceWholeWrittenMembers),
+        std::pair(&virtualNonblockingWrittenPaths,
+                  &result.virtualInterfaceNonblockingWrittenMembers)})
     for (const auto &[node, paths] : *numbers) {
       llvm::StringSet<> &names = (*strings)[node];
       for (unsigned path : ArrayRef(paths.ordered).drop_front(paths.initial))

@@ -455,7 +455,9 @@ private:
   llvm::DenseMap<mlir::Operation *, mlir::ArrayAttr> readCaptureCache,
       writtenCaptureCache, partWrittenCaptureCache, wholeWrittenCaptureCache,
       containerReadCaptureCache, nonblockingWrittenCaptureCache,
-      calleeCaptureCache;
+      calleeCaptureCache, virtualInterfaceReadCache,
+      virtualInterfacePartWrittenCache, virtualInterfaceWholeWrittenCache,
+      virtualInterfaceNonblockingWrittenCache;
   llvm::SetVector<mlir::Attribute> retainedCoverageSymbols;
 
   // Code-unit functions and the root initializer's builder.

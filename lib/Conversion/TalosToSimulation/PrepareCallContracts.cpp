@@ -368,6 +368,34 @@ void DesignPreparation::freezeCallContract(semantic::SVCallExpressionOp call) {
       !nonblocking.empty())
     sim::set<sim::metadata::CalleeNonblockingWrittenCaptures>(call,
                                                               nonblocking);
+  // What the callee reaches through a virtual interface handle; most callees
+  // reach nothing.
+  auto members =
+      [&](const llvm::DenseMap<Operation *, llvm::StringSet<>> &units,
+          llvm::DenseMap<Operation *, ArrayAttr> &cache) {
+        auto [cached, inserted] = cache.try_emplace(targetSource);
+        if (inserted)
+          if (auto found = units.find(targetSource);
+              found != units.end() && !found->second.empty())
+            cached->second = sortedPaths(found->second);
+        return cached->second;
+      };
+  if (ArrayAttr reads = members(preparedCaptures.virtualInterfaceReadMembers,
+                                virtualInterfaceReadCache))
+    sim::set<sim::metadata::CalleeVirtualInterfaceReads>(call, reads);
+  if (ArrayAttr part =
+          members(preparedCaptures.virtualInterfacePartWrittenMembers,
+                  virtualInterfacePartWrittenCache))
+    sim::set<sim::metadata::CalleeVirtualInterfacePartWrites>(call, part);
+  if (ArrayAttr whole =
+          members(preparedCaptures.virtualInterfaceWholeWrittenMembers,
+                  virtualInterfaceWholeWrittenCache))
+    sim::set<sim::metadata::CalleeVirtualInterfaceWholeWrites>(call, whole);
+  if (ArrayAttr nonblocking =
+          members(preparedCaptures.virtualInterfaceNonblockingWrittenMembers,
+                  virtualInterfaceNonblockingWrittenCache))
+    sim::set<sim::metadata::CalleeVirtualInterfaceNonblockingWrites>(
+        call, nonblocking);
   if (!virtualTargets.empty()) {
     SmallVector<Attribute> candidates;
     for (const PreparedVirtualInterfaceCallee *record : virtualTargets) {

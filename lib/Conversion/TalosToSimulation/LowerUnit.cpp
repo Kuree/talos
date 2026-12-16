@@ -1935,19 +1935,33 @@ FailureOr<Value> UnitLowering::bindObserver(
   // IEEE 1800-2023 25.9: a member read through a virtual interface selects
   // one interface instance's storage at a time, which no captured path names.
   // Watch every storage it can select, so the evaluator runs again when the
-  // selected one changes; it also runs when the interface handle changes.
+  // selected one changes; it also runs when the interface handle changes. So
+  // does a subroutine the expression calls (9.4.2).
   if (includeStaticDependencies) {
-    WalkResult walked =
-        expression->walk([&](semantic::SVMemberAccessExpressionOp member) {
-          FailureOr<SmallVector<Value>> targets =
-              getVirtualInterfaceReadTargets(member);
-          if (failed(targets))
-            return WalkResult::interrupt();
-          for (Value target : *targets)
-            if (!llvm::is_contained(dependencies, target))
-              dependencies.push_back(target);
-          return WalkResult::advance();
-        });
+    WalkResult walked = expression->walk([&](Operation *nested) {
+      if (isa<semantic::SVCallExpressionOp>(nested)) {
+        if (auto keys =
+                sim::get<sim::metadata::CalleeVirtualInterfaceReads>(nested))
+          for (Attribute key : keys)
+            forEachVirtualInterfaceInstanceMember(
+                key, location, [&](Value target) {
+                  if (!llvm::is_contained(dependencies, target))
+                    dependencies.push_back(target);
+                });
+        return WalkResult::advance();
+      }
+      auto member = dyn_cast<semantic::SVMemberAccessExpressionOp>(nested);
+      if (!member)
+        return WalkResult::advance();
+      FailureOr<SmallVector<Value>> targets =
+          getVirtualInterfaceReadTargets(member);
+      if (failed(targets))
+        return WalkResult::interrupt();
+      for (Value target : *targets)
+        if (!llvm::is_contained(dependencies, target))
+          dependencies.push_back(target);
+      return WalkResult::advance();
+    });
     if (walked.wasInterrupted())
       return failure();
   }

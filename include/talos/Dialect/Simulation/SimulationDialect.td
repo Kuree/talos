@@ -493,6 +493,14 @@ def TalosSimulationDialect : Dialect {
     // not known here.
     "::mlir::ArrayAttr":$callee_part_written_captures,
     "::mlir::ArrayAttr":$callee_read_captures,
+    // The interface members the callee reads through a virtual interface
+    // handle, writes in a part not known here, writes whole, and writes with
+    // a nonblocking assignment, each named by the interface and member as
+    // "interface\nmember".
+    "::mlir::ArrayAttr":$callee_virtual_interface_nonblocking_writes,
+    "::mlir::ArrayAttr":$callee_virtual_interface_part_writes,
+    "::mlir::ArrayAttr":$callee_virtual_interface_reads,
+    "::mlir::ArrayAttr":$callee_virtual_interface_whole_writes,
     // The written captures some write in the callee is known to cover whole.
     "::mlir::ArrayAttr":$callee_whole_written_captures,
     "::mlir::ArrayAttr":$callee_written_captures,

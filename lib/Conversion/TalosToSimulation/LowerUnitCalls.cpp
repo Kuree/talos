@@ -236,6 +236,79 @@ void UnitLowering::reserveCalleeReads(Operation *root,
         sim::SimManagedWatchNullOp::create(builder, getSemanticLocation(root)));
 }
 
+void UnitLowering::forEachVirtualInterfaceInstanceMember(
+    Attribute key, Location location, function_ref<void(Value)> each) {
+  // IEEE 1800-2023 25.9: a subroutine reaches the member of whichever
+  // instance the handle it uses selects, so any instance may be the one.
+  ensureVirtualInterfaceInventory();
+  StringRef name = cast<StringAttr>(key).getValue();
+  if (auto found = virtualInterfaceStorageMembers.find(name);
+      found != virtualInterfaceStorageMembers.end())
+    for (auto [scopeID, descriptorID] : found->second) {
+      (void)scopeID;
+      if (Type type = virtualInterfaceStorageTypes.lookup(descriptorID))
+        each(getVirtualInterfaceHandle(
+            descriptorID, sim::RefType::get(function.getContext(), type),
+            location));
+    }
+  if (auto found = virtualInterfaceNetMembers.find(name);
+      found != virtualInterfaceNetMembers.end())
+    for (auto [scopeID, descriptorID] : found->second) {
+      (void)scopeID;
+      if (Type type = virtualInterfaceNetTypes.lookup(descriptorID))
+        each(getVirtualInterfaceHandle(
+            descriptorID, sim::NetType::get(function.getContext(), type),
+            location));
+    }
+}
+
+void UnitLowering::recordCalleeVirtualInterfaceMembers(Operation *call,
+                                                       bool writes,
+                                                       Location location) {
+  ArrayAttr reads = sim::get<sim::metadata::CalleeVirtualInterfaceReads>(call);
+  if (reads)
+    for (Attribute key : reads)
+      forEachVirtualInterfaceInstanceMember(key, location, [&](Value member) {
+        recordSensitivity(member);
+        virtualInterfaceReadSensitivity.insert(member);
+        if (isa<sim::RefType>(member.getType()))
+          sensitivityReadWindows[member].push_back({0, UINT64_MAX});
+      });
+  if (!writes)
+    return;
+  // IEEE 1800-2023 9.2.2.2.1(b): a member the function writes is not an
+  // input. One it writes in part stays watched for its other parts, without
+  // waking on the process's own stores; one it only writes whole leaves the
+  // sensitivity, as a variable the function writes does.
+  ArrayAttr part =
+      sim::get<sim::metadata::CalleeVirtualInterfacePartWrites>(call);
+  ArrayAttr whole =
+      sim::get<sim::metadata::CalleeVirtualInterfaceWholeWrites>(call);
+  ArrayAttr nonblocking =
+      sim::get<sim::metadata::CalleeVirtualInterfaceNonblockingWrites>(call);
+  auto record = [&](ArrayAttr keys, bool wholeWrite) {
+    if (keys)
+      for (Attribute key : keys) {
+        if (wholeWrite && part && llvm::is_contained(part, key))
+          continue;
+        bool nonblockingWrite =
+            nonblocking && llvm::is_contained(nonblocking, key);
+        forEachVirtualInterfaceInstanceMember(key, location, [&](Value member) {
+          if (!isa<sim::RefType>(member.getType()))
+            return;
+          if (!wholeWrite) {
+            recordCalleePartWrite(member, nonblockingWrite);
+            return;
+          }
+          recordImplicitWrite(member, nonblockingWrite);
+          recordWholeContainerWrite(member, nonblockingWrite);
+        });
+      }
+  };
+  record(part, /*wholeWrite=*/false);
+  record(whole, /*wholeWrite=*/true);
+}
+
 FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
   const bool reportingCall = reportsCalleeReads(op);
   auto retainCallSite = [&](auto lowered) {
@@ -2223,6 +2296,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
               failed(recordCalleeRead(capture, /*containers=*/true, location)))
             return failure();
         }
+      recordCalleeVirtualInterfaceMembers(op, /*writes=*/false, location);
     }
     struct ClassCopyOut {
       Operation *actual;
@@ -3064,6 +3138,11 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         recordWholeContainerWrite(capture, nonblocking);
       }
     }
+  // What the function reaches through a virtual interface handle is read and
+  // written as a variable it captures is.
+  if (includeCalleeReadSensitivity)
+    recordCalleeVirtualInterfaceMembers(op, excludeWrittenSensitivity,
+                                        location);
   bool dpiTask = dpi::has<dpi::Task>(op);
   const auto *callable = snapshot.getCallable(callee);
   bool voidFunction = callable && callable->voidFunction;
