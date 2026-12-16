@@ -84,4 +84,4 @@ module attributes {coverage.language_version = 2023 : i32} {
 // CHECK: %[[EVENT_N:.*]] = arith.select %[[EVENT_KNOWN]], %[[EVENT_WIDE]], %{{.*}} : i64
 // CHECK: %[[WAIT:.*]] = arith.cmpi sgt, %[[EVENT_N]]
 // CHECK: cf.cond_br %[[WAIT]], ^{{bb[0-9]+}}(%[[EVENT_N]] : i64)
-// CHECK: simulation.suspend.edge posedge
+// CHECK: simulation.suspend.clock_set %{{.+}} conditions 0 edges [1] indices [-1] site {{[0-9]+}} to ^{{bb[0-9]+}} <{repeat_event}>

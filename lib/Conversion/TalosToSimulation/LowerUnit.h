@@ -842,9 +842,13 @@ private:
   ::mlir::FailureOr<bool> classifyEventList(
       semantic::SVEventListControlOp list,
       ::llvm::SmallVectorImpl<semantic::SVSignalEventControlOp> &events);
-  /// Waits for `count` occurrences of OR'd direct signal events, counting
-  /// every event that occurred by each resumption.
-  ::mlir::LogicalResult emitCountedEventListSuspend(
+  /// Whether the runtime records every occurrence of `event`: a packed
+  /// signal the wait watches directly, without `iff`.
+  bool isCountedSignalEvent(semantic::SVSignalEventControlOp event);
+  /// Waits for `count` occurrences of the OR'd `events` of the repeat event
+  /// control `control`, counting each one the runtime recorded.
+  ::mlir::LogicalResult emitCountedEventSuspend(
+      ::mlir::Operation *control,
       ::llvm::ArrayRef<semantic::SVSignalEventControlOp> events,
       ::mlir::Value count, ::mlir::Location location,
       ::mlir::Block *continuation, ::mlir::ValueRange continuationOperands);

@@ -56,7 +56,8 @@ module {
 }
 
 // The repeated NBA has a detached child whose count is a value capture. The
-// child loops over the event, then stages the already captured RHS.
+// child counts every occurrence the runtime recorded, then stages the already
+// captured RHS (IEEE 1800-2023 9.4.5).
 // CHECK-LABEL: simulation.func private @{{.*nba_event.*}}(
 // CHECK-SAME: %[[CHILD_COUNT:[a-zA-Z0-9_]+]]: i64
 // CHECK-SAME: schedule.detached_controls
@@ -64,11 +65,15 @@ module {
 // CHECK: ^[[REPEAT_COMMIT]]:
 // CHECK: simulation.nba.enqueue
 // CHECK: ^[[REPEAT_HEADER]](%[[REPEAT_COUNT:.*]]: i64):
-// CHECK: simulation.suspend.edge posedge {{.*}} to ^[[REPEAT_STEP:[a-zA-Z0-9_]+]](%[[REPEAT_COUNT]]
-// CHECK: ^[[REPEAT_STEP]](%[[STEP_COUNT:.*]]: i64):
-// CHECK: %[[NEXT_COUNT:.*]] = arith.subi %[[STEP_COUNT]]
+// CHECK: simulation.suspend.clock_set %{{.+}}, %[[REPEAT_COUNT]] conditions 0 edges [1] indices [-1] site [[REPEAT_SITE:[0-9]+]] to ^[[REPEAT_DRAIN:[a-zA-Z0-9_]+]] <{repeat_event}>
+// CHECK: ^[[REPEAT_DRAIN]](%[[DRAIN_COUNT:.*]]: i64):
+// CHECK: %[[COHORT:.*]] = simulation.assert.clock_occurrence.consume %arg0 site [[REPEAT_SITE]]
+// CHECK: cf.cond_br %{{.*}}, ^[[REPEAT_STEP:[a-zA-Z0-9_]+]](%[[DRAIN_COUNT]], %[[COHORT]] : i64, i64), ^[[REPEAT_HEADER]](%[[DRAIN_COUNT]] : i64)
+// CHECK: ^[[REPEAT_STEP]](%[[STEP_COUNT:.*]]: i64, %[[STEP_MASK:.*]]: i64):
+// CHECK: %[[OCCURRED:.*]] = math.ctpop %[[STEP_MASK]]
+// CHECK: %[[NEXT_COUNT:.*]] = arith.subi %[[STEP_COUNT]], %[[OCCURRED]]
 // CHECK: %[[CONTINUE:.*]] = arith.cmpi sgt, %[[NEXT_COUNT]]
-// CHECK: cf.cond_br %[[CONTINUE]], ^[[REPEAT_HEADER]](%[[NEXT_COUNT]] {{.*}}), ^[[REPEAT_COMMIT]]
+// CHECK: cf.cond_br %[[CONTINUE]], ^[[REPEAT_DRAIN]](%[[NEXT_COUNT]] : i64), ^[[REPEAT_COMMIT]]
 // The first assignment is blocking: its caller carries the RHS through the
 // wait and stores it in the continuation. It then evaluates the repeated
 // NBA's count, RHS, and LHS before dispatching.

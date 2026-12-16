@@ -282,3 +282,42 @@ module {
     simulation.return
   }
 }
+
+// -----
+
+module {
+  simulation.func private @repeat_event_resume_region(
+      %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+      %clock: !simulation.ref<!simulation.logic<1>>
+          {simulation.capture_kind = 1 : i32})
+      <{entry_kind = 1 : i32}> {
+    // A repeat event count (IEEE 1800-2023 9.4.5) resumes its own process in
+    // that process's home region.
+    // expected-error @+1 {{a repeat event count resumes in its process's home region and has no conditions}}
+    simulation.suspend.clock_set %clock conditions 0 edges [1]
+        indices [-1] site 1 to ^done <{repeat_event, resume_region = 9 : i32}> :
+        !simulation.ref<!simulation.logic<1>>
+  ^done:
+    simulation.return
+  }
+}
+
+// -----
+
+module {
+  simulation.func private @repeat_event_condition(
+      %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+      %clock: !simulation.ref<!simulation.logic<1>>
+          {simulation.capture_kind = 1 : i32},
+      %condition: !simulation.ref<!simulation.logic<1>>
+          {simulation.capture_kind = 1 : i32})
+      <{entry_kind = 1 : i32}> {
+    // expected-error @+1 {{a repeat event count resumes in its process's home region and has no conditions}}
+    simulation.suspend.clock_set %clock, %condition conditions 1 edges [1]
+        indices [0] site 1 to ^done <{repeat_event}> :
+        !simulation.ref<!simulation.logic<1>>,
+        !simulation.ref<!simulation.logic<1>>
+  ^done:
+    simulation.return
+  }
+}

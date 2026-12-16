@@ -1177,7 +1177,7 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
       builder.getI32IntegerAttr(conditionHandles.size()),
       builder.getDenseI32ArrayAttr(edges),
       builder.getDenseI32ArrayAttr(conditionIndices), DenseI32ArrayAttr{},
-      builder.getI64IntegerAttr(occurrenceSite), UnitAttr{},
+      builder.getI64IntegerAttr(occurrenceSite), UnitAttr{}, UnitAttr{},
       schedule::ContinuationSiteAttr{},
       sim::EventRegionAttr::get(function.getContext(),
                                 sim::EventRegion::Observed),

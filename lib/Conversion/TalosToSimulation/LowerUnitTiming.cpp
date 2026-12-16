@@ -8,6 +8,7 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/IR/Dominance.h"
 
 #include "llvm/ADT/SetVector.h"
@@ -1146,76 +1147,60 @@ FailureOr<bool> UnitLowering::classifyEventList(
   return computed;
 }
 
-/// Whether `previous` -> `current` is an occurrence of `edge` (IEEE 1800-2023
-/// 9.4.2, Table 9-2): an edge looks at the least significant bit, a change at
-/// the whole packed value.
-static Value emitSampledOccurrence(OpBuilder &builder, Location location,
-                                   Value previous, Value current,
-                                   sim::EdgeKind edge) {
-  Type i1 = builder.getI1Type();
-  if (edge == sim::EdgeKind::Change) {
-    if (isa<sim::LogicType>(current.getType()))
-      return sim::SimLogicCompareOp::create(
-          builder, location, i1, sim::CompareKind::CaseNe, previous, current);
-    return arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
-                                 previous, current);
+bool UnitLowering::isCountedSignalEvent(
+    semantic::SVSignalEventControlOp event) {
+  SmallVector<Operation *> children = getChildren(event);
+  if (event.getHasIff() || children.size() != 1)
+    return false;
+  Operation *watched = children.front();
+  if (watched->hasAttr(clockingVariableAttrName) ||
+      watched->hasAttr("virtual_interface_clocking") ||
+      watched->hasAttr("virtual_interface_clocking_block_event") ||
+      isa<semantic::SVAssertionInstanceExpressionOp>(watched) ||
+      !isAddressableExpression(watched) || !hasWatchableSignalHandle(watched))
+    return false;
+  // A class property lives in a managed object, not in a signal the runtime
+  // records occurrences of.
+  ModuleOp module =
+      designOp ? designOp->getParentOfType<ModuleOp>() : ModuleOp{};
+  for (Operation *node = watched;;) {
+    auto symbol = node->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+    if (symbol && module &&
+        lookupNearestSymbolFrom<semantic::SVClassPropertySymbolOp>(module,
+                                                                   symbol))
+      return false;
+    if (!isa<semantic::SVElementSelectExpressionOp,
+             semantic::SVRangeSelectExpressionOp,
+             semantic::SVMemberAccessExpressionOp>(node))
+      break;
+    SmallVector<Operation *> steps = getChildren(node);
+    if (steps.empty())
+      break;
+    FailureOr<Type> source = getNormalizedSemanticType(steps.front());
+    if (failed(source) || isa<sim::ClassHandleType>(*source))
+      return false;
+    node = steps.front();
   }
-  Value one = arith::ConstantOp::create(builder, location, i1,
-                                        builder.getBoolAttr(true));
-  auto invert = [&](Value value) -> Value {
-    return arith::XOrIOp::create(builder, location, value, one);
-  };
-  Value previousZero, previousOne, currentZero, currentOne;
-  if (auto logic = dyn_cast<sim::LogicType>(current.getType())) {
-    auto level = [&](Value bit, bool high) -> Value {
-      Value target = sim::SimLogicConstantOp::create(
-          builder, location, logic, builder.getIntegerAttr(i1, high),
-          builder.getIntegerAttr(i1, 0));
-      return sim::SimLogicCompareOp::create(
-          builder, location, i1, sim::CompareKind::CaseEq, bit, target);
-    };
-    previousZero = level(previous, false);
-    previousOne = level(previous, true);
-    currentZero = level(current, false);
-    currentOne = level(current, true);
-  } else {
-    previousOne = previous;
-    previousZero = invert(previous);
-    currentOne = current;
-    currentZero = invert(current);
-  }
-  // posedge: 0 -> {1, x, z} or {x, z} -> 1; negedge mirrors it.
-  auto rising = [&]() -> Value {
-    return arith::OrIOp::create(
-        builder, location,
-        arith::AndIOp::create(builder, location, previousZero,
-                              invert(currentZero)),
-        arith::AndIOp::create(builder, location, invert(previousOne),
-                              currentOne));
-  };
-  auto falling = [&]() -> Value {
-    return arith::OrIOp::create(
-        builder, location,
-        arith::AndIOp::create(builder, location, previousOne,
-                              invert(currentOne)),
-        arith::AndIOp::create(builder, location, invert(previousZero),
-                              currentZero));
-  };
-  if (edge == sim::EdgeKind::Posedge)
-    return rising();
-  if (edge == sim::EdgeKind::Negedge)
-    return falling();
-  return arith::OrIOp::create(builder, location, rising(), falling());
+  FailureOr<Type> type = getNormalizedSemanticType(watched);
+  return succeeded(type) && sim::getPackedScalarType(*type);
 }
 
-LogicalResult UnitLowering::emitCountedEventListSuspend(
-    ArrayRef<semantic::SVSignalEventControlOp> events, Value count,
-    Location location, Block *continuation, ValueRange continuationOperands) {
+LogicalResult UnitLowering::emitCountedEventSuspend(
+    Operation *control, ArrayRef<semantic::SVSignalEventControlOp> events,
+    Value count, Location location, Block *continuation,
+    ValueRange continuationOperands) {
   Type countType = builder.getI64Type();
-  Block *wait = addBlock();
-  wait->addArgument(countType, location);
-  for (Value operand : continuationOperands)
-    wait->addArgument(operand.getType(), location);
+  auto addCountBlock = [&] {
+    Block *block = addBlock();
+    block->addArgument(countType, location);
+    for (Value operand : continuationOperands)
+      block->addArgument(operand.getType(), location);
+    return block;
+  };
+  Block *wait = addCountBlock();
+  Block *drain = addCountBlock();
+  Block *tally = addCountBlock();
+  tally->addArgument(countType, location);
   Value zero = arith::ConstantOp::create(builder, location, countType,
                                          builder.getI64IntegerAttr(0));
   Value positive = arith::CmpIOp::create(
@@ -1226,106 +1211,68 @@ LogicalResult UnitLowering::emitCountedEventListSuspend(
                            initialWaitOperands, continuation,
                            continuationOperands);
 
-  // Sample what each event watches immediately before the wait. The sample
-  // travels through the suspension so the resumption can tell which events
-  // occurred, however many changed together.
+  // The runtime records every occurrence of each event from this wait on,
+  // including those before the process runs again (IEEE 1800-2023 9.4.5).
   setCurrent(wait);
-  SmallVector<Value> handles;
+  SmallVector<Value> values;
   SmallVector<int32_t> edges;
-  auto sample = [&](Value handle, sim::EdgeKind edge) -> FailureOr<Value> {
-    Value value;
-    if (auto net = dyn_cast<sim::NetType>(handle.getType()))
-      value = sim::SimNetReadOp::create(builder, location, net.getElementType(),
-                                        handle);
-    else if (auto reference = dyn_cast<sim::RefType>(handle.getType()))
-      value = sim::SimRefLoadOp::create(builder, location,
-                                        reference.getElementType(), handle);
-    else if (FailureOr<Value> loaded = loadReference(handle, location);
-             succeeded(loaded))
-      value = *loaded;
-    Type scalarType =
-        value ? sim::getPackedScalarType(value.getType()) : Type{};
-    if (!scalarType)
-      return emitError(location)
-                 << "repeat event control cannot sample " << handle.getType(),
-             failure();
-    if (scalarType != value.getType())
-      value =
-          sim::SimPackedFlattenOp::create(builder, location, scalarType, value);
-    if (edge == sim::EdgeKind::Change)
-      return value;
-    if (auto logic = dyn_cast<sim::LogicType>(scalarType))
-      return logic.getWidth() == 1
-                 ? value
-                 : sim::SimLogicExtractOp::create(
-                       builder, location,
-                       sim::LogicType::get(function.getContext(), 1), value, 0)
-                       .getResult();
-    return scalarType.getIntOrFloatBitWidth() == 1
-               ? value
-               : arith::TruncIOp::create(builder, location, builder.getI1Type(),
-                                         value)
-                     .getResult();
-  };
-  SmallVector<Value> previous;
   for (semantic::SVSignalEventControlOp event : events) {
     FailureOr<Value> handle =
         lowerExpression(getChildren(event).front(), /*lvalue=*/true);
     if (failed(handle))
       return failure();
-    sim::EdgeKind edge = getMemberEdge(event);
-    FailureOr<Value> before = sample(*handle, edge);
-    if (failed(before))
-      return failure();
-    handles.push_back(*handle);
-    edges.push_back(static_cast<int32_t>(edge));
-    previous.push_back(*before);
+    if (!isa<sim::RefType, sim::NetType, sim::DriverType>(handle->getType()))
+      return emitError(location)
+                 << "cannot count the occurrences of a repeat event control "
+                    "on "
+                 << handle->getType(),
+             failure();
+    values.push_back(*handle);
+    edges.push_back(static_cast<int32_t>(getMemberEdge(event)));
   }
-  Block *resume = addBlock();
-  resume->addArgument(countType, location);
-  for (Value value : previous)
-    resume->addArgument(value.getType(), location);
-  for (Value operand : continuationOperands)
-    resume->addArgument(operand.getType(), location);
-  SmallVector<Value> values(handles);
-  values.push_back(wait->getArgument(0));
-  llvm::append_range(values, previous);
-  llvm::append_range(values, wait->getArguments().drop_front());
-  auto suspend = sim::SimSuspendAnyOp::create(
-      builder, location, values, builder.getDenseI32ArrayAttr(edges),
-      schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, resume);
-  ::talos::schedule::set<schedule::metadata::proceduralEventWait>(
-      suspend, builder.getUnitAttr());
+  llvm::append_range(values, wait->getArguments());
+  auto nodeAttr = control->getAttrOfType<IntegerAttr>("node_id");
+  uint64_t node = nodeAttr ? nodeAttr.getValue().getZExtValue() : 0;
+  uint32_t site = static_cast<uint32_t>(stableCodeUnitID(
+      (function.getSymName() + ".$repeat_event." + Twine(node)).str()));
+  if (site == 0)
+    site = 1;
+  sim::SimSuspendClockSetOp::create(
+      builder, location, values, builder.getI32IntegerAttr(0),
+      builder.getDenseI32ArrayAttr(edges),
+      builder.getDenseI32ArrayAttr(SmallVector<int32_t>(events.size(), -1)),
+      DenseI32ArrayAttr{}, builder.getI64IntegerAttr(site), UnitAttr{},
+      builder.getUnitAttr(), schedule::ContinuationSiteAttr{},
+      sim::EventRegionAttr{}, drain);
 
-  // A resumption is at least one occurrence, even when a glitch returned
-  // every sampled value to where it was.
-  setCurrent(resume);
-  Value occurrences = arith::ConstantOp::create(builder, location, countType,
-                                                builder.getI64IntegerAttr(0));
-  for (auto [index, handle] : llvm::enumerate(handles)) {
-    auto edge = static_cast<sim::EdgeKind>(edges[index]);
-    FailureOr<Value> after = sample(handle, edge);
-    if (failed(after))
-      return failure();
-    Value occurred = emitSampledOccurrence(
-        builder, location, resume->getArgument(1 + index), *after, edge);
-    occurrences = arith::AddIOp::create(
-        builder, location, occurrences,
-        arith::ExtUIOp::create(builder, location, countType, occurred));
-  }
-  Value one = arith::ConstantOp::create(builder, location, countType,
-                                        builder.getI64IntegerAttr(1));
-  occurrences = arith::MaxUIOp::create(builder, location, occurrences, one);
-  Value remaining = arith::SubIOp::create(builder, location,
-                                          resume->getArgument(0), occurrences);
-  Value resumeZero = arith::ConstantOp::create(builder, location, countType,
-                                               builder.getI64IntegerAttr(0));
+  // Each cohort holds one bit for every event that occurred in it, once per
+  // occurrence of that event.
+  setCurrent(drain);
+  Value context = function.getBody().front().getArgument(0);
+  Value cohort = sim::SimClockOccurrenceConsumeOp::create(
+      builder, location, countType, context, builder.getI64IntegerAttr(site));
+  Value drainZero = arith::ConstantOp::create(builder, location, countType,
+                                              builder.getI64IntegerAttr(0));
+  Value recorded = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::ne, cohort, drainZero);
+  SmallVector<Value> tallyOperands(drain->getArguments());
+  tallyOperands.push_back(cohort);
+  cf::CondBranchOp::create(builder, location, recorded, tally, tallyOperands,
+                           wait, drain->getArguments());
+
+  setCurrent(tally);
+  Value occurred =
+      math::CtPopOp::create(builder, location, tally->getArguments().back());
+  Value remaining =
+      arith::SubIOp::create(builder, location, tally->getArgument(0), occurred);
+  Value tallyZero = arith::ConstantOp::create(builder, location, countType,
+                                              builder.getI64IntegerAttr(0));
   Value more = arith::CmpIOp::create(
-      builder, location, arith::CmpIPredicate::sgt, remaining, resumeZero);
-  ValueRange carried = resume->getArguments().drop_front(1 + handles.size());
-  SmallVector<Value> nextWaitOperands{remaining};
-  llvm::append_range(nextWaitOperands, carried);
-  cf::CondBranchOp::create(builder, location, more, wait, nextWaitOperands,
+      builder, location, arith::CmpIPredicate::sgt, remaining, tallyZero);
+  ValueRange carried = tally->getArguments().drop_front().drop_back();
+  SmallVector<Value> nextDrainOperands{remaining};
+  llvm::append_range(nextDrainOperands, carried);
+  cf::CondBranchOp::create(builder, location, more, drain, nextDrainOperands,
                            continuation, carried);
   setCurrent(continuation);
   return success();
@@ -1346,24 +1293,27 @@ UnitLowering::emitRepeatedEventSuspend(Operation *control, Block *continuation,
   FailureOr<Value> normalized = lowerRepeatedEventCount(control);
   if (failed(normalized))
     return failure();
-  // IEEE 1800-2023 9.4.5: OR'd events that occur at the same simulation time
-  // are each counted. Count them directly when every event is a packed signal
-  // the wait watches; otherwise each resumption counts once.
+  // IEEE 1800-2023 9.4.5: every occurrence of the events counts, several at
+  // the same simulation time included, even of one signal. The runtime
+  // records them when every event is a packed signal the wait watches;
+  // otherwise each resumption counts once.
+  SmallVector<semantic::SVSignalEventControlOp> events;
   if (auto list = dyn_cast<semantic::SVEventListControlOp>(children[1])) {
-    SmallVector<semantic::SVSignalEventControlOp> events;
     FailureOr<bool> computed = classifyEventList(list, events);
     if (failed(computed))
       return failure();
-    bool sampled = !*computed && events.size() > 1 &&
-                   llvm::all_of(events, [&](auto event) {
-                     FailureOr<Type> type =
-                         getNormalizedSemanticType(getChildren(event).front());
-                     return succeeded(type) && sim::getPackedScalarType(*type);
-                   });
-    if (sampled)
-      return emitCountedEventListSuspend(events, *normalized, location,
-                                         continuation, continuationOperands);
+    if (*computed)
+      events.clear();
+  } else if (auto event =
+                 dyn_cast<semantic::SVSignalEventControlOp>(children[1])) {
+    events.push_back(event);
   }
+  if (!events.empty() && events.size() <= 64 &&
+      llvm::all_of(events, [&](semantic::SVSignalEventControlOp event) {
+        return isCountedSignalEvent(event);
+      }))
+    return emitCountedEventSuspend(control, events, *normalized, location,
+                                   continuation, continuationOperands);
   Type countType = builder.getI64Type();
   Value zero = arith::ConstantOp::create(builder, location, countType,
                                          builder.getI64IntegerAttr(0));

@@ -22,7 +22,8 @@
 // CHECK-SAME: %arg1: !simulation.event
 // CHECK-SAME: %arg2: i64
 // CHECK: simulation.event.trigger %arg1 nonblocking = true
-// CHECK: simulation.suspend.edge posedge %arg3
+// CHECK: simulation.suspend.clock_set %arg3, %{{.+}} conditions 0 edges [1] indices [-1] site [[SITE:[0-9]+]] to ^{{bb[0-9]+}} <{repeat_event}>
+// CHECK: simulation.assert.clock_occurrence.consume %arg0 site [[SITE]]
 
 // The caller only spawns the deferred triggers.
 // CHECK-LABEL: simulation.func private @unit_0(

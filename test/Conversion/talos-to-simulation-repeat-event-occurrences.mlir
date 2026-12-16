@@ -2,10 +2,10 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 // IEEE 1800-2023 9.4.5: a repeat event control counts each OR'd event that
-// occurs, including several at the same simulation time. The wait carries
-// what each event watches, and the resumption counts every term whose
-// transition qualifies: posedge on the least significant bit, a change on the
-// whole value.
+// occurs, including several at the same simulation time. The wait records
+// every occurrence of each event, posedge on the least significant bit and a
+// change on the whole value, and the resumption counts the events of each
+// recorded cohort.
 //
 // module top;
 //   bit a;
@@ -59,26 +59,19 @@ module attributes {coverage.language_version = 2023 : i32} {
 
 
 // CHECK-LABEL: simulation.func private @unit_0(
+// CHECK-SAME: %[[CTX:[a-z0-9]+]]: !simulation.context
 // CHECK-SAME: %[[A:[a-z0-9]+]]: !simulation.ref<i1>
 // CHECK-SAME: %[[B:[a-z0-9]+]]: !simulation.ref<!simulation.packed_array<1 : 0 x !simulation.logic<1>>>
 // CHECK: ^[[WAIT:bb[0-9]+]](%[[COUNT:.*]]: i64):
-// CHECK: %[[A_OLD:.*]] = simulation.ref.load %[[A]]
-// CHECK: %[[B_LOAD:.*]] = simulation.ref.load %[[B]]
-// CHECK: %[[B_OLD:.*]] = simulation.packed.flatten %[[B_LOAD]]
-// CHECK: simulation.suspend.any %[[A]], %[[B]], %[[COUNT]], %[[A_OLD]], %[[B_OLD]] edges [1, 0] to ^[[RESUME:bb[0-9]+]]
-// CHECK: ^[[RESUME]](%[[LEFT:.*]]: i64, %[[A_PREV:.*]]: i1, %[[B_PREV:.*]]: !simulation.logic<2>):
-// CHECK: %[[A_NEW:.*]] = simulation.ref.load %[[A]]
-// CHECK: %[[A_LOW:.*]] = arith.xori %[[A_PREV]]
-// CHECK: %[[ROSE:.*]] = arith.andi %[[A_LOW]], %[[A_NEW]]
-// CHECK: %[[ROSE_COUNT:.*]] = arith.extui %[[ROSE]] : i1 to i64
-// CHECK: %[[B_NEW:.*]] = simulation.packed.flatten
-// CHECK: %[[CHANGED:.*]] = simulation.logic.compare case_ne %[[B_PREV]], %[[B_NEW]]
-// CHECK: %[[CHANGED_COUNT:.*]] = arith.extui %[[CHANGED]] : i1 to i64
-// CHECK: %[[SUM:.*]] = arith.addi %[[ROSE_COUNT]], %[[CHANGED_COUNT]]
-// CHECK: %[[OCCURRED:.*]] = arith.maxui %[[SUM]]
-// CHECK: %[[REMAINING:.*]] = arith.subi %[[LEFT]], %[[OCCURRED]]
+// CHECK-NEXT: simulation.suspend.clock_set %[[A]], %[[B]], %[[COUNT]] conditions 0 edges [1, 0] indices [-1, -1] site [[SITE:[0-9]+]] to ^[[DRAIN:bb[0-9]+]] <{repeat_event}>
+// CHECK-NEXT: ^[[DRAIN]](%[[LEFT:.*]]: i64):
+// CHECK-NEXT: %[[COHORT:.*]] = simulation.assert.clock_occurrence.consume %[[CTX]] site [[SITE]]
+// CHECK: cf.cond_br %{{.+}}, ^[[TALLY:bb[0-9]+]](%[[LEFT]], %[[COHORT]] : i64, i64), ^[[WAIT]](%[[LEFT]] : i64)
+// CHECK-NEXT: ^[[TALLY]](%[[HELD:.*]]: i64, %[[MASK:.*]]: i64):
+// CHECK-NEXT: %[[OCCURRED:.*]] = math.ctpop %[[MASK]]
+// CHECK-NEXT: %[[REMAINING:.*]] = arith.subi %[[HELD]], %[[OCCURRED]]
 // CHECK: %[[MORE:.*]] = arith.cmpi sgt, %[[REMAINING]]
-// CHECK: cf.cond_br %[[MORE]], ^[[WAIT]](%[[REMAINING]] : i64)
+// CHECK: cf.cond_br %[[MORE]], ^[[DRAIN]](%[[REMAINING]] : i64)
 
 // The assignment owns a repeat control, which owns its exact event control.
 // No statement is invented for the repeat count or individual event operands.

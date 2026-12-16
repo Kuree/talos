@@ -931,6 +931,13 @@ LogicalResult SimSuspendClockSetOp::verify() {
   if (llvm::is_contained(usedConditions, false))
     return emitOpError("contains an unreferenced condition handle");
   auto function = (*this)->getParentOfType<SimFuncOp>();
+  if (getRepeatEventAttr()) {
+    if (getSlotFinalAttr() || getResumeRegionAttr() || !getConditions().empty())
+      return emitOpError("a repeat event count resumes in its process's home "
+                         "region and has no conditions");
+    return verifyContinuation(*this, getContinuationOperands(),
+                              getContinuation());
+  }
   bool assertionCoordinator =
       function &&
       sim::has<sim::metadata::MulticlockSequenceCoordinator>(function) &&

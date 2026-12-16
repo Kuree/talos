@@ -533,6 +533,18 @@ bool isRuntimeClockCoordinator(sim::SimFuncOp function) {
 
 NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
   NativeAOTAnalysis result;
+  // A process counting the occurrences of a repeat event control (IEEE
+  // 1800-2023 9.4.5) waits on exact occurrence cohorts like a coordinator.
+  llvm::SmallDenseSet<Operation *> repeatEventCounters;
+  module.walk([&](sim::SimSuspendClockSetOp clocks) {
+    if (clocks.getRepeatEvent())
+      if (auto function = clocks->getParentOfType<sim::SimFuncOp>())
+        repeatEventCounters.insert(function);
+  });
+  auto isRuntimeClockActor = [&](sim::SimFuncOp function) {
+    return isRuntimeClockCoordinator(function) ||
+           (function && repeatEventCounters.contains(function));
+  };
   bool invalidPlan = false;
   bool onlyConcurrentColdBoundaries = true;
   bool hasRuntimePathPublication = false;
@@ -572,7 +584,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
     // both require exact event-cohort ordering. Keep only their coordinator
     // actors as feature-local bytecode islands; surrounding ordinary actors
     // retain the generated AOT plan.
-    if (isRuntimeClockCoordinator(function))
+    if (isRuntimeClockActor(function))
       return true;
     if (isNegativeTimingDelayMonitor(function))
       return true;
@@ -887,7 +899,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
       result.runtimeOwnedFanoutActors.insert(function.getOperation());
     if (isCovergroupClockingSamplerActor(function))
       result.runtimeOwnedFanoutActors.insert(function.getOperation());
-    if (isRuntimeClockCoordinator(function)) {
+    if (isRuntimeClockActor(function)) {
       result.runtimeOwnedFanoutActors.insert(function.getOperation());
       if (sim::has<sim::metadata::NegativeTimingAdjusted>(function))
         result.negativeTimingFanoutActors.insert(function.getOperation());
@@ -955,7 +967,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
     sim::SimFuncOp function =
         fragment ? lookupFunction(fragment.getFunction().getValue())
                  : sim::SimFuncOp{};
-    if (!fragment || !function || isRuntimeClockCoordinator(function) ||
+    if (!fragment || !function || isRuntimeClockActor(function) ||
         isNegativeTimingDelayMonitor(function) ||
         function.getEntryKind() == sim::EntryKind::RootInitializer)
       continue;
@@ -1582,7 +1594,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
       // Exact occurrence cohorts retain publication-wave state in the generic
       // scheduler. Keep only the feature coordinator in hybrid bytecode; all
       // ordinary assertion and procedural actors remain statically eligible.
-      if (!isRuntimeClockCoordinator(findContainingFunction(operation))) {
+      if (!isRuntimeClockActor(findContainingFunction(operation))) {
         rejectPlan("clock cohort wait lacks exact coordinator provenance");
       } else {
         requireBytecodeFragment(operation,

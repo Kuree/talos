@@ -7034,6 +7034,10 @@ def SimSuspendClockSetOp : SimOp<"suspend.clock_set", [
     whose simultaneous-event decision needs every producer region at the
     current numeric simulation time. It changes scheduler admission only; the
     occurrence ABI and queue representation remain identical.
+    The optional `repeat_event` marker makes this the wait of a repeat event
+    control (IEEE 1800-2023 9.4.5) in an ordinary process instead of a
+    coordinator's. It resumes in the process's home region, and the process
+    consumes the occurrences recorded meanwhile to count each one.
   }];
   let arguments = (ins Variadic<AnyType>:$values,
                        I32Attr:$condition_count,
@@ -7042,6 +7046,7 @@ def SimSuspendClockSetOp : SimOp<"suspend.clock_set", [
                        OptionalAttr<DenseI32ArrayAttr>:$condition_predicates,
                        I64Attr:$occurrence_site,
                        OptionalAttr<UnitAttr>:$slot_final,
+                       OptionalAttr<UnitAttr>:$repeat_event,
                        OptionalAttr<SimContinuationSiteAttr>:$site,
                        OptionalAttr<SimEventRegion>:$resume_region);
   let successors = (successor AnySuccessor:$continuation);

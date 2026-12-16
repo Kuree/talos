@@ -525,7 +525,7 @@ UnitLowering::lowerSystemTimingCheck(ArrayRef<Operation *> roots) {
           ? DenseI32ArrayAttr{}
           : builder.getDenseI32ArrayAttr(conditionPredicates),
       builder.getI64IntegerAttr(occurrenceSite),
-      slotFinal ? builder.getUnitAttr() : UnitAttr{},
+      slotFinal ? builder.getUnitAttr() : UnitAttr{}, UnitAttr{},
       schedule::ContinuationSiteAttr{},
       sim::EventRegionAttr::get(function.getContext(),
                                 sim::EventRegion::Observed),

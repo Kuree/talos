@@ -246,7 +246,12 @@ public:
       // Control boundaries execute their body synchronously, but the resume
       // edge is a real scheduler entry after a hierarchical disable. Values
       // used there require the same explicit continuation lanes.
-      if ((isSuspensionTerminator(op) || isa<sim::SimControlBoundaryOp>(op)) &&
+      // A clock-set wait is no compute-graph suspension, but a repeat event
+      // count (IEEE 1800-2023 9.4.5) resumes its own process with values
+      // live across it.
+      auto clocks = dyn_cast<sim::SimSuspendClockSetOp>(op);
+      if ((isSuspensionTerminator(op) || isa<sim::SimControlBoundaryOp>(op) ||
+           (clocks && clocks.getRepeatEvent())) &&
           !(function.getEntryKind() == sim::EntryKind::Function &&
             isa<sim::SimProcessControlOp>(op)))
         suspensions.push_back(op);
