@@ -4188,6 +4188,86 @@ bool UnitLowering::recordStaticReadWindow(Operation *op) {
   return true;
 }
 
+FailureOr<Value> UnitLowering::lowerStaticNetRead(Operation *op) {
+  // A sampled or past value reads the net at its root.
+  if (clockedHistoryRead || sampleAssertionValues || sampleAssertionDefaults)
+    return Value{};
+  // IEEE 1800-2023 9.2.2.2.1, 11.5.3: the longest static prefix of a chain
+  // of constant selects is all of it, so a combinational process watches only
+  // the part it names. Each view names one field, element or packed window of
+  // the one before; a tagged union member also reads the tag, and a slice of
+  // an unpacked array has no view of its own.
+  SmallVector<Operation *> chain;
+  Operation *base = op;
+  while (isa<semantic::SVMemberAccessExpressionOp,
+             semantic::SVElementSelectExpressionOp,
+             semantic::SVRangeSelectExpressionOp>(base)) {
+    SmallVector<Operation *> children = getChildren(base);
+    bool member = isa<semantic::SVMemberAccessExpressionOp>(base);
+    if (children.size() != (member ? 1u
+                            : isa<semantic::SVElementSelectExpressionOp>(base)
+                                ? 2u
+                                : 3u) ||
+        !llvm::all_of(ArrayRef(children).drop_front(), getConstantSpelling))
+      return Value{};
+    chain.push_back(base);
+    base = children.front();
+  }
+  auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(base);
+  if (!named || chain.empty() ||
+      coverageInputs.lookup(named.getReferencedPath()).formal)
+    return Value{};
+  Value net = values.lookup(named.getReferencedPath());
+  if (!net || !isa<sim::NetType>(net.getType()))
+    return Value{};
+  SmallVector<std::pair<Type, uint64_t>> views;
+  Type source = cast<sim::NetType>(net.getType()).getElementType();
+  for (Operation *select : llvm::reverse(chain)) {
+    FailureOr<Type> resultType = getNormalizedSemanticType(select);
+    if (failed(resultType))
+      return failure();
+    std::optional<uint64_t> lowBit;
+    if (auto member = dyn_cast<semantic::SVMemberAccessExpressionOp>(select)) {
+      auto ordinal = member->getAttrOfType<IntegerAttr>("field_ordinal");
+      if (!ordinal || ordinal.getValue().isNegative() ||
+          ordinal.getValue().getActiveBits() > 32 || isTaggedUnionType(source))
+        return Value{};
+      unsigned field = ordinal.getValue().getZExtValue();
+      if (field >= sim::getAggregateNumElements(source) ||
+          sim::getAggregateElementType(source, field) != *resultType)
+        return Value{};
+      if (auto span = sim::getAggregateProvenanceSubelement(source, field))
+        lowBit = span->first;
+    } else if (auto array = dyn_cast<sim::UnpackedArrayType>(source)) {
+      if (isa<semantic::SVElementSelectExpressionOp>(select))
+        if (auto element = getConstantElement(select, array, *resultType);
+            element &&
+            sim::getAggregateElementType(array, *element) == *resultType)
+          if (auto span =
+                  sim::getAggregateProvenanceSubelement(array, *element))
+            lowBit = span->first;
+    } else if (sim::getPackedWidth(source) &&
+               sim::getPackedWidth(*resultType)) {
+      FailureOr<PackedSelectionAddress> address = lowerPackedSelectionAddress(
+          select, source, *resultType, /*constantOnly=*/true);
+      if (succeeded(address) && address->constant && !address->padding)
+        lowBit = address->lowBit;
+    }
+    if (!lowBit)
+      return Value{};
+    views.push_back({*resultType, *lowBit});
+    source = *resultType;
+  }
+  Location location = getSemanticLocation(op);
+  Value view = net;
+  for (auto [type, lowBit] : views)
+    view = sim::SimNetExtractOp::create(
+        builder, location, sim::NetType::get(function.getContext(), type), view,
+        builder.getI64IntegerAttr(lowBit));
+  recordNetViewSensitivity(view, net);
+  return loadReference(view, location);
+}
+
 FailureOr<Value>
 UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
                           bool lvalue) {
@@ -4274,6 +4354,11 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
       return failure();
     return lowerVirtualInterfaceMember(op, *virtualInput, *virtualResultType,
                                        lvalue);
+  }
+  if (!lvalue) {
+    FailureOr<Value> view = lowerStaticNetRead(op);
+    if (failed(view) || *view)
+      return view;
   }
   auto ordinalAttr = op->getAttrOfType<IntegerAttr>("field_ordinal");
   if (!ordinalAttr || ordinalAttr.getValue().isNegative() ||
@@ -5798,6 +5883,11 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
   Location location = getSemanticLocation(op);
   if (auto leafPath = sim::get<sim::metadata::InterconnectLeafPath>(op))
     return lowerReferencedValue(op, leafPath.getValue(), lvalue);
+  if (!lvalue) {
+    FailureOr<Value> view = lowerStaticNetRead(op);
+    if (failed(view) || *view)
+      return view;
+  }
   SmallVector<Operation *> children = getChildren(op);
   bool element = isa<semantic::SVElementSelectExpressionOp>(op);
   if (children.size() != (element ? 2u : 3u)) {
@@ -5820,9 +5910,10 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
         succeeded(baseType) && isa<sim::UnpackedArrayType>(*baseType);
   }
   // A constant rvalue select of a built-in net reads, and in a combinational
-  // process watches, only its selected window instead of the whole net. A
-  // variable still reads the whole value; recordStaticReadWindow separately
-  // records its longest static prefix for implicit sensitivity (9.2.2.2.1).
+  // process watches, only its selected window instead of the whole net;
+  // lowerStaticNetRead reads one outside a sampled value. A variable still
+  // reads the whole value; recordStaticReadWindow separately records its
+  // longest static prefix for implicit sensitivity (9.2.2.2.1).
   Value selectedNet;
   if (!lvalue && !clockedHistoryRead && !sampleAssertionDefaults &&
       !fixedArrayElement &&

@@ -181,6 +181,10 @@ private:
                                              sim::UnpackedArrayType array,
                                              ::mlir::Type resultType);
   bool recordStaticReadWindow(::mlir::Operation *op);
+  /// Reads the part of a built-in net that a chain of constant member and
+  /// element selects names through one view for each select, and watches only
+  /// that part. Null when `op` is not such a chain.
+  ::mlir::FailureOr<::mlir::Value> lowerStaticNetRead(::mlir::Operation *op);
   ::mlir::FailureOr<PackedSelectionAddress> lowerPackedSelectionAddress(
       ::mlir::Operation *op, ::mlir::Type sourceValueType,
       ::mlir::Type resultType, bool constantOnly = false,
