@@ -857,8 +857,10 @@ UnitLowering::lowerVariableDeclaration(semantic::SVVariableDeclStatementOp op) {
           builder, getSemanticLocation(child),
           sim::RefType::get(function.getContext(), fieldType), destination,
           builder.getDenseI64ArrayAttr({ordinal}));
-      sim::SimRefStoreOp::create(builder, getSemanticLocation(child),
-                                 *converted, fieldReference);
+      sim::SimRefStoreOp::create(
+          builder, getSemanticLocation(child),
+          copyInitialValue(*converted, getSemanticLocation(child)),
+          fieldReference);
     }
     return success();
   };
@@ -882,7 +884,7 @@ UnitLowering::lowerVariableDeclaration(semantic::SVVariableDeclStatementOp op) {
                   location);
       if (failed(converted))
         return failure();
-      initial = *converted;
+      initial = copyInitialValue(*converted, location);
     }
     Value destination = sim::SimRefAllocOp::create(
         builder, location,
@@ -944,7 +946,9 @@ UnitLowering::lowerVariableDeclaration(semantic::SVVariableDeclStatementOp op) {
           isSignedNode(children.front()), location);
       if (failed(converted))
         return failure();
-      sim::SimRefStoreOp::create(builder, location, *converted, destination);
+      sim::SimRefStoreOp::create(builder, location,
+                                 copyInitialValue(*converted, location),
+                                 destination);
     }
     cf::BranchOp::create(builder, location, continuation);
     setCurrent(continuation);
@@ -961,7 +965,7 @@ UnitLowering::lowerVariableDeclaration(semantic::SVVariableDeclStatementOp op) {
         isSignedNode(children.front()), location);
     if (failed(converted))
       return failure();
-    initial = *converted;
+    initial = copyInitialValue(*converted, location);
   }
   if (initial)
     sim::SimRefStoreOp::create(builder, location, initial, destination);

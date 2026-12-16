@@ -841,6 +841,52 @@ Value UnitLowering::cloneSequentialValue(Value value, Location location) {
                                               elements);
 }
 
+/// Whether the queues, dynamic arrays and associative arrays in `value` are
+/// held by `holders` uses of it and nothing else: each was created or cloned
+/// here and since only filled (a container or associative-array write copies
+/// the element it stores), and an aggregate holds each such operand once.
+static bool holdsOwnSequentialContainers(Value value, unsigned holders) {
+  if (!containsSequentialContainer(value.getType()))
+    return true;
+  unsigned uses = 0;
+  for (OpOperand &use : value.getUses()) {
+    Operation *user = use.getOwner();
+    bool fills = false;
+    if (auto write = dyn_cast<sim::SimContainerWriteOp>(user))
+      fills = write.getContainer() == value && write.getValue() != value;
+    else if (auto write = dyn_cast<sim::SimAssocWriteOp>(user))
+      fills = write.getArray() == value && write.getValue() != value &&
+              write.getKey() != value;
+    else if (auto fallback = dyn_cast<sim::SimAssocSetDefaultOp>(user))
+      fills = fallback.getArray() == value && fallback.getValue() != value;
+    uses += !fills;
+  }
+  if (uses != holders)
+    return false;
+  Operation *definition = value.getDefiningOp();
+  if (isa_and_nonnull<sim::SimContainerCreateOp, sim::SimContainerCloneOp>(
+          definition))
+    return true;
+  if (auto construct =
+          dyn_cast_or_null<sim::SimAggregateConstructOp>(definition))
+    return llvm::all_of(construct->getOperands(), [](Value operand) {
+      return holdsOwnSequentialContainers(operand, 1);
+    });
+  return false;
+}
+
+Value UnitLowering::copyInitialValue(Value value, Location location) {
+  // A declaration initializer is a procedural assignment (IEEE 1800-2023
+  // 10.5) that assigns each element of an array (7.6), so the variable holds
+  // its own copy of every queue, dynamic array and associative array the
+  // initial value names: `int n[$] = q;` must not alias q, nor the elements
+  // of `'{2{'{1}}}` one another (10.9.1: same as '{'{1}, '{1}}). A value
+  // built here for the initializer alone is already the variable's own.
+  if (holdsOwnSequentialContainers(value, 0))
+    return value;
+  return cloneSequentialValue(value, location);
+}
+
 FailureOr<Value> UnitLowering::ensureSequentialContainer(Value value,
                                                          Location location) {
   Type type = value.getType();
@@ -5427,7 +5473,9 @@ LogicalResult UnitLowering::lowerStatement(Operation *op) {
                                          isSignedNode(op), location);
     if (failed(converted))
       return failure();
-    sim::SimRefStoreOp::create(builder, location, *converted, destination);
+    sim::SimRefStoreOp::create(builder, location,
+                               copyInitialValue(*converted, location),
+                               destination);
     if (auto owner = sim::get<sim::metadata::InitializeTypeOptionOwner>(op)) {
       auto kind = sim::get<sim::metadata::InitializeTypeOptionKind>(op);
       auto module = designOp->getParentOfType<ModuleOp>();
@@ -5516,7 +5564,9 @@ LogicalResult UnitLowering::lowerStatement(Operation *op) {
         function.getContext(), property.getType(), objectType.getClassName());
     Value reference = sim::SimClassFieldRefOp::create(
         builder, location, referenceType, thisObject, field);
-    sim::SimManagedStoreOp::create(builder, location, *converted, reference);
+    sim::SimManagedStoreOp::create(builder, location,
+                                   copyInitialValue(*converted, location),
+                                   reference);
     return success();
   }
   if (isa<semantic::SVEmptyStatementOp>(op))
