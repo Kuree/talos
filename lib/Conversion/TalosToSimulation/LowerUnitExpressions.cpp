@@ -609,6 +609,24 @@ bool UnitLowering::isBorrowedAggregate(Operation *base) {
              reference.getType());
 }
 
+bool UnitLowering::selectsContainerElement(Operation *base) {
+  while (isa<semantic::SVMemberAccessExpressionOp,
+             semantic::SVElementSelectExpressionOp>(base)) {
+    SmallVector<Operation *> children = getChildren(base);
+    if (children.empty())
+      return false;
+    if (isa<semantic::SVElementSelectExpressionOp>(base)) {
+      FailureOr<Type> type = getNormalizedSemanticType(children.front());
+      if (succeeded(type) &&
+          isa<sim::QueueType, sim::DynamicArrayType, sim::AssocArrayType>(
+              *type))
+        return true;
+    }
+    base = children.front();
+  }
+  return false;
+}
+
 FailureOr<Value>
 UnitLowering::lowerReferencedValue(Operation *op, StringRef path, bool lvalue) {
   Location location = getSemanticLocation(op);
@@ -4224,7 +4242,8 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
   // would diagnose one without a value type, such as a coverpoint.
   bool structMember = false;
   if (isBorrowedAggregate(children.front()) &&
-      !getConstantSpelling(children.front())) {
+      !getConstantSpelling(children.front()) &&
+      (lvalue || !selectsContainerElement(children.front()))) {
     FailureOr<Type> baseType = getNormalizedSemanticType(children.front());
     structMember =
         succeeded(baseType) && isa<sim::UnpackedStructType>(*baseType);
@@ -5713,10 +5732,15 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
   }
   FailureOr<Type> resultType = getNormalizedSemanticType(op);
   // Borrowed fixed arrays are addressed in place below; ordinary storage and
-  // nets keep reading the selected element from the aggregate value.
+  // nets keep reading the selected element from the aggregate value. So does
+  // a read within an element of a queue, dynamic or associative array:
+  // addressing that element in place first stores a container where none is,
+  // and cannot when an enclosing index is invalid, where the read returns the
+  // default value (IEEE 1800-2023 7.4.6).
   bool fixedArrayElement = false;
   if (element && isBorrowedAggregate(children.front()) &&
-      !getConstantSpelling(children.front())) {
+      !getConstantSpelling(children.front()) &&
+      (lvalue || !selectsContainerElement(children.front()))) {
     FailureOr<Type> baseType = getNormalizedSemanticType(children.front());
     fixedArrayElement =
         succeeded(baseType) && isa<sim::UnpackedArrayType>(*baseType);

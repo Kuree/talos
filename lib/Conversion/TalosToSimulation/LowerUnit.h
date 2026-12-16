@@ -1076,6 +1076,9 @@ private:
   /// Whether selections of \p base address storage this unit only borrows
   /// through a coverage snapshot or a managed, formal or escaping reference.
   bool isBorrowedAggregate(::mlir::Operation *base);
+  /// Whether `base` selects within an element of a queue, dynamic array or
+  /// associative array.
+  bool selectsContainerElement(::mlir::Operation *base);
   ::mlir::FailureOr<::mlir::Value> loadReference(::mlir::Value reference,
                                                  ::mlir::Location location);
   /// Stores the empty container made for a variable that holds none, so that
