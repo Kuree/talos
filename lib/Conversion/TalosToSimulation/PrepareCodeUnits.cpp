@@ -591,6 +591,21 @@ void DesignPreparation::materializeCodeUnits() {
           plannedDriver ? sim::UnitArgumentKind::LValueOnly
                         : sim::UnitArgumentKind::Direct,
           /*copyOut=*/false, lvalueNode, /*copyIn=*/true));
+      // A driver several sites share, such as a clocking output's, binds
+      // each site: the path alone may name another driver of the same net,
+      // such as another block's output (14.16).
+      if (plannedDriver && plannedDriver->nodeId &&
+          !plannedDriver->strengthBank) {
+        llvm::SmallDenseSet<uint64_t, 4> bound{*plannedDriver->nodeId};
+        for (const DriverInfo &driver :
+             continuousDrivers.find(unit.source)->second)
+          if (driver.descriptor.id == capture.second.id && driver.nodeId &&
+              !driver.strengthBank && bound.insert(*driver.nodeId).second)
+            bindings.push_back(sim::ArgumentBindingAttr::get(
+                context, builder.getStringAttr(capture.first), argument,
+                sim::UnitArgumentKind::LValueOnly, /*copyOut=*/false,
+                builder.getI64IntegerAttr(*driver.nodeId), /*copyIn=*/true));
+      }
     }
     for (const PreparedLocal &local : locals) {
       auto subroutine = dyn_cast<semantic::SVSubroutineSymbolOp>(unit.source);

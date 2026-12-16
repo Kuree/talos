@@ -358,11 +358,23 @@ LogicalResult verifyUnitBindings(SimFuncOp function,
              << ": context argument cannot carry a source binding";
 
     unsigned argumentIndex = argument.getArgument();
-    if (argumentBindings[argumentIndex])
+    if (argumentBindings[argumentIndex]) {
+      // A driver several sites share, such as a clocking output's, binds
+      // each site's node to its one argument.
+      auto first =
+          cast<ArgumentBindingAttr>(bindings[*argumentBindings[argumentIndex]]);
+      if (argument.getKind() == UnitArgumentKind::LValueOnly &&
+          first.getKind() == UnitArgumentKind::LValueOnly &&
+          first.getPath() == argument.getPath() && first.getLvalueNode() &&
+          argument.getLvalueNode() &&
+          first.getLvalueNode() != argument.getLvalueNode() &&
+          isa<DriverType>(type.getInput(argumentIndex)))
+        continue;
       return function.emitOpError()
              << "has malformed " << sim::metadata::Bindings::getNameStr()
              << " entries #" << *argumentBindings[argumentIndex] << " and #"
              << index << ": both bind function argument #" << argumentIndex;
+    }
     argumentBindings[argumentIndex] = index;
 
     Type argumentType = type.getInput(argument.getArgument());
