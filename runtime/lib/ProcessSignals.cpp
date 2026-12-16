@@ -799,6 +799,39 @@ bool resolveArgumentRefDependenciesUnlocked(
         dependency.kind = TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL;
         continue;
       }
+      if (capture.payload1 == 2 && capture.payload2 == 0) {
+        // A ref to an element of a queue, dynamic or associative array, or to
+        // a part of one, names it through a reference path (13.5.2).
+        talos_rt_object_v1 *path =
+            talos_rt_object_from_managed_word(capture.stable_id);
+        talos_rt_reference_path_watch target;
+        if (!path ||
+            talos_rt_managed_word_from_object(path) != capture.stable_id ||
+            talos_rt_managed_object_context(path) != context ||
+            talos_rt_reference_path_watch_target(path, target) != TALOS_RT_OK)
+          return false;
+        if (!target.container && !target.object) {
+          if (!isStaticCoverageSignal(context, target.payload, target.width))
+            return false;
+          dependency.stable_id = target.payload;
+          dependency.kind = TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL;
+          dependency.width = target.width;
+          continue;
+        }
+        uint64_t token =
+            target.container
+                ? talos_rt_v1_managed_watch(
+                      target.container, TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE, 0)
+                : talos_rt_v1_managed_watch(
+                      target.object, TALOS_RT_MANAGED_WATCH_FIELD,
+                      target.payload);
+        if (token == 0)
+          return false;
+        dependency.stable_id = token;
+        dependency.kind = TALOS_RT_OBSERVER_DEPENDENCY_MANAGED;
+        dependency.width = 1;
+        continue;
+      }
       if (capture.payload1 != 1 || capture.payload2 != 0)
         return false;
       talos_rt_object_v1 *owner =

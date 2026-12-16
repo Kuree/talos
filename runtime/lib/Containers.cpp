@@ -8807,6 +8807,41 @@ static talos_rt_status snapshotReferencePath(talos_rt_object_v1 *path,
       &environment);
 }
 
+talos_rt_status
+talos_rt_reference_path_watch_target(talos_rt_object_v1 *path,
+                                     talos_rt_reference_path_watch &watch) {
+  // A part of a value climbs to what holds the value, as a store through it
+  // does (signalReferenceOwners).
+  for (unsigned depth = 0; depth != maxStoredValueDepth; ++depth) {
+    ReferencePathHeader snapshot;
+    talos_rt_status status = snapshotReferencePath(path, snapshot);
+    if (status != TALOS_RT_OK)
+      return status;
+    if (snapshot.selector == ReferenceSelector::Index ||
+        snapshot.selector == ReferenceSelector::Associative) {
+      watch = {snapshot.owner, nullptr, 0, 0};
+      return TALOS_RT_OK;
+    }
+    if (isCovergroupReference(snapshot.selector))
+      return TALOS_RT_INVALID_HANDLE;
+    switch (snapshot.ownerManaged) {
+    case 0:
+      watch = {nullptr, nullptr, snapshot.ownerPayload,
+               snapshot.selector == ReferenceSelector::StringCharacter
+                   ? 64
+                   : snapshot.aggregate.ownerBitWidth};
+      return TALOS_RT_OK;
+    case 1:
+      watch = {nullptr, snapshot.watchOwner, snapshot.ownerPayload, 0};
+      return TALOS_RT_OK;
+    default:
+      path = snapshot.watchOwner;
+      break;
+    }
+  }
+  return TALOS_RT_INVALID_HANDLE;
+}
+
 talos_rt_status talos_rt_reference_path_shape(talos_rt_object_v1 *path,
                                               uint64_t valueSize,
                                               uint64_t bitWidth,

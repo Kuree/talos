@@ -1214,7 +1214,10 @@ InFlightDiagnostic UnitLowering::unsupported(Operation *op) {
 void UnitLowering::recordSensitivity(Value value) {
   if (sensitivityExcluded)
     return;
-  if (isa<sim::EventType, sim::ManagedWatchType>(value.getType())) {
+  // A ref argument of a method reaches its actual through an argument
+  // reference (IEEE 1800-2023 13.5.2), which an observer watches.
+  if (isa<sim::EventType, sim::ManagedWatchType, sim::ArgumentRefType>(
+          value.getType())) {
     if (observedDependencies)
       observedDependencies->insert(value);
     return;

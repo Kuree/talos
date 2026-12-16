@@ -1625,6 +1625,29 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
         result.observerValues[unit.source],
         [](const auto &lhs, const auto &rhs) { return lhs.path < rhs.path; });
   }
+  // An observer reaches a ref formal the way its subroutine's body does (see
+  // PrepareCodeUnits): through a plain reference only in a direct task that
+  // is no instance class method and has no indirect actual, and through an
+  // argument reference otherwise.
+  for (auto &entry : result.observerLocals)
+    for (PreparedLocal &local : entry.second) {
+      auto formal =
+          dyn_cast_or_null<semantic::SVFormalArgumentSymbolOp>(local.source);
+      if (!formal || local.argumentRef ||
+          formal.getDirection() != semantic::SVArgumentDirection::Ref)
+        continue;
+      auto subroutine =
+          formal->getParentOfType<semantic::SVSubroutineSymbolOp>();
+      if (!subroutine)
+        continue;
+      bool directTask = !subroutine.getIsDpiImport().value_or(false) &&
+                        subroutine.getSubroutineKind() ==
+                            semantic::SVSubroutineKind::Task;
+      bool instanceClassMethod = getOwningClass(subroutine) &&
+                                 !subroutine.getIsStatic().value_or(false);
+      local.argumentRef = !directTask || instanceClassMethod ||
+                          result.indirectRefTasks.contains(subroutine);
+    }
   return result;
 }
 

@@ -4769,6 +4769,20 @@ talos_rt_status talos_rt_reference_path_shape(talos_rt_object_v1 *path,
 talos_rt_status
 talos_rt_reference_path_element(talos_rt_object_v1 *path,
                                 const talos_rt_element_type_v1 **outElement);
+// What a wait on the element or part a reference path names watches, since
+// a store to it wakes that watch (IEEE 1800-2023 9.4.2, 13.5.2): the queue,
+// dynamic or associative array holding the element (`container`); else the
+// class property (`object` at byte offset `payload`) or the variable (static
+// handle `payload` of `width` bits) the part belongs to.
+struct talos_rt_reference_path_watch {
+  talos_rt_object_v1 *container = nullptr;
+  talos_rt_object_v1 *object = nullptr;
+  uint64_t payload = 0;
+  uint64_t width = 0;
+};
+talos_rt_status
+talos_rt_reference_path_watch_target(talos_rt_object_v1 *path,
+                                     talos_rt_reference_path_watch &watch);
 talos_rt_managed_word_v1 talos_rt_sampled_string_root(
     const talos_rt_context *context,
     uint64_t canonicalBitOffset) noexcept;

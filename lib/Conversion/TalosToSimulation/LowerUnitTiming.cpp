@@ -368,6 +368,13 @@ bool UnitLowering::hasWatchableSignalHandle(Operation *expression) {
   // So has a select within a property a method names without this.
   if (selectsWithinValue && sim::get<sim::metadata::ClassField>(node))
     return false;
+  // A formal passed by reference into a method names the caller's storage
+  // through an argument reference (13.5.2), which a direct wait cannot watch.
+  if (auto path = node->getAttrOfType<StringAttr>("referenced_path"))
+    for (Value bound :
+         {values.lookup(path.getValue()), lvalues.lookup(path.getValue())})
+      if (bound && isa<sim::ArgumentRefType>(bound.getType()))
+        return false;
   if (!unpackedStep)
     return true;
   // A net is viewed only through the packed windows of its storage, which is
@@ -1954,6 +1961,12 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
     waited.reserve(dependencies.size());
     Operation *waitStart = waitBlock->empty() ? nullptr : &waitBlock->back();
     for (Value dependency : dependencies) {
+      // An argument reference has no handle a wait can watch directly.
+      if (isa<sim::ArgumentRefType>(dependency.getType()))
+        return emitError(location)
+                   << "an implicit event control cannot watch a ref argument "
+                      "of a method; name it in an event expression",
+               failure();
       FailureOr<Value> watch = rematerializeManagedWatch(dependency);
       if (failed(watch))
         return emitError(location)
@@ -2126,9 +2139,11 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
   // A virtual-interface member that can select several instances' storage
   // depends on the interface handle as well (IEEE 1800-2023 25.9), so one
   // storage cannot decide the condition.
+  // Nor can a wait watch a ref argument of a method directly (13.5.2).
   if (reportedWhereMade || selectsAmongVirtualInterfaceTargets(children[0]) ||
       stableDependencies.size() != 1 ||
-      isa<sim::ManagedWatchType>(stableDependencies.front().getType()) ||
+      isa<sim::ManagedWatchType, sim::ArgumentRefType>(
+          stableDependencies.front().getType()) ||
       !isAddressableExpression(children[0]) ||
       !storageDecidesTruth(children[0])) {
     if (!sim::has<sim::metadata::Observer>(children[0])) {

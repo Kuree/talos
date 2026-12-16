@@ -1,6 +1,7 @@
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 //===- PrepareUnits.cpp - Simulation code-unit planning -------------------===//
 
+#include "PrepareDeclarations.h"
 #include "PrepareExpressions.h"
 #include "PrepareTopology.h"
 #include "PrepareUnits.h"
@@ -881,8 +882,21 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
             symbol != semanticSymbols.end()
                 ? dyn_cast<semantic::SVClassPropertySymbolOp>(symbol->second)
                 : semantic::SVClassPropertySymbolOp{};
-        return property && property.getLifetime() !=
-                               semantic::SVVariableLifetime::Static
+        // So does a ref formal of an instance method, which names its actual
+        // through an argument reference (13.5.2).
+        auto formal =
+            symbol != semanticSymbols.end()
+                ? dyn_cast<semantic::SVFormalArgumentSymbolOp>(symbol->second)
+                : semantic::SVFormalArgumentSymbolOp{};
+        auto method =
+            formal && formal.getDirection() == semantic::SVArgumentDirection::Ref
+                ? formal->getParentOfType<semantic::SVSubroutineSymbolOp>()
+                : semantic::SVSubroutineSymbolOp{};
+        bool instanceMethodRef = method && getOwningClass(method) &&
+                                 !method.getIsStatic().value_or(false);
+        return instanceMethodRef ||
+                       (property && property.getLifetime() !=
+                                        semantic::SVVariableLifetime::Static)
                    ? WalkResult::interrupt()
                    : WalkResult::advance();
       }

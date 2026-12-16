@@ -736,10 +736,12 @@ UnitLowering::lowerReferencedValue(Operation *op, StringRef path, bool lvalue) {
                                      value)
         .getResult();
   }
-  if (auto ref = dyn_cast<sim::ArgumentRefType>(value.getType()))
+  if (auto ref = dyn_cast<sim::ArgumentRefType>(value.getType())) {
+    recordSensitivity(value);
     return sim::SimArgumentRefLoadOp::create(builder, location,
                                              ref.getElementType(), value)
         .getResult();
+  }
   if (isa<sim::ReferencePathType>(value.getType()))
     return loadReference(value, location);
   if (isa<sim::NetType>(value.getType())) {
