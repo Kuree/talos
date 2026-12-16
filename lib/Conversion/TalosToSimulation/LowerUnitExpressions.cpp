@@ -4452,6 +4452,10 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
           failed(guardTaggedUnionMember(*loaded, ordinal, location)))
         return failure();
     }
+    // A member or element read through a ref argument reads the actual
+    // (IEEE 1800-2023 13.5.2), which an event control's observer watches.
+    if (!lvalue && isa<sim::ArgumentRefType>((*input).getType()))
+      recordSensitivity(*input);
     auto owner = toArgumentReference(*input, aggregate, location);
     if (failed(owner))
       return failure();
@@ -6057,6 +6061,8 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
       isa<sim::ManagedRefType, sim::ArgumentRefType, sim::ReferencePathType>(
           (*input).getType())) {
     if (auto array = dyn_cast<sim::UnpackedArrayType>(sourceValueType)) {
+      if (!lvalue && isa<sim::ArgumentRefType>((*input).getType()))
+        recordSensitivity(*input);
       auto owner = toArgumentReference(*input, sourceValueType, location);
       auto descriptor =
           describeContainerElement(array.getElementType(), location);
@@ -6290,6 +6296,8 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
         materializedContainerSources.try_emplace(ready->getArgument(0),
                                                  container);
         container = ready->getArgument(0);
+        if (!lvalue && isa<sim::ArgumentRefType>((*input).getType()))
+          recordSensitivity(*input);
         FailureOr<Value> owner =
             toArgumentReference(*input, sourceValueType, location);
         if (failed(owner))
@@ -6356,6 +6364,8 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
       materializedContainerSources.try_emplace(owner, container);
       Type pathType =
           sim::ReferencePathType::get(function.getContext(), *resultType);
+      if (!lvalue && isa<sim::ArgumentRefType>((*input).getType()))
+        recordSensitivity(*input);
       FailureOr<Value> ownerReference =
           toArgumentReference(*input, sourceValueType, location);
       if (failed(ownerReference))
