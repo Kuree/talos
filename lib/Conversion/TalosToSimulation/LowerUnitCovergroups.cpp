@@ -2,6 +2,7 @@
 
 #include "CoverageOrdering.h"
 #include "LowerUnit.h"
+#include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 
@@ -1084,6 +1085,34 @@ UnitLowering::lowerNewCovergroup(semantic::SVNewCovergroupExpressionOp op,
         expression->emitError(
             "constructor expression has an invalid integral result width");
         return failure();
+      }
+      // A bin value is part of the coverage model, not data: two-state
+      // execution keeps the x and z bits its constant spells, which a wildcard
+      // bin treats as both 0 and 1 and for which any other bin drops the value
+      // (IEEE 1800-2023 19.5.4, 19.5.7).
+      auto role = cov::get<cov::FunctionalExpressionRole>(expression);
+      auto scalarType = dyn_cast<IntegerType>((*scalar).getType());
+      if (scalarType && role &&
+          native::has<native::TwoState>(
+              function->getParentOfType<ModuleOp>()) &&
+          llvm::is_contained(
+              {static_cast<uint64_t>(
+                   coverage::FunctionalExpressionRole::ValueAtomSingleton),
+               static_cast<uint64_t>(
+                   coverage::FunctionalExpressionRole::ValueAtomLower),
+               static_cast<uint64_t>(
+                   coverage::FunctionalExpressionRole::ValueAtomUpper)},
+              role.getValue().getZExtValue())) {
+        FailureOr<std::optional<TwoStatePattern>> pattern =
+            getTwoStatePattern(expression, scalarType.getWidth());
+        if (failed(pattern))
+          return failure();
+        if (*pattern && (**pattern).dynamic.isZero())
+          *scalar = sim::SimLogicConstantOp::create(
+              builder, getSemanticLocation(expression),
+              sim::LogicType::get(function.getContext(), scalarType.getWidth()),
+              builder.getIntegerAttr(scalarType, (**pattern).value),
+              builder.getIntegerAttr(scalarType, (**pattern).unknown));
       }
       Type targetType =
           isa<sim::LogicType>((*scalar).getType())
