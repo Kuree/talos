@@ -366,6 +366,7 @@ private:
     SmallVector<Operation *> calls;
     SmallVector<Operation *> builtinReads;
     SmallVector<sim::SimEventTriggeredOp> triggered;
+    SmallVector<sim::SimProcessStatusOp> statuses;
     copy.walk([&](Operation *operation) {
       if (isa<sim::SimCallOp, sim::SimClassDirectCallOp,
               sim::SimClassVirtualCallOp>(operation))
@@ -376,6 +377,8 @@ private:
         builtinReads.push_back(operation);
       else if (auto event = dyn_cast<sim::SimEventTriggeredOp>(operation))
         triggered.push_back(event);
+      else if (auto status = dyn_cast<sim::SimProcessStatusOp>(operation))
+        statuses.push_back(status);
       else if (isa<sim::SimManagedLoadOp>(operation) ||
                (readsStoredContainer(operation) &&
                 llvm::any_of(operation->getResultTypes(), isContainer)))
@@ -411,6 +414,12 @@ private:
     for (sim::SimEventTriggeredOp event : triggered) {
       builder.setInsertionPoint(event);
       report(event.getLoc(), event.getEvent(), sim::ManagedWatchKind::Event);
+    }
+    // A process's status changes as it runs, waits, is suspended or ends.
+    for (sim::SimProcessStatusOp status : statuses) {
+      builder.setInsertionPoint(status);
+      report(status.getLoc(), status.getProcess(),
+             sim::ManagedWatchKind::ProcessState);
     }
     for (Operation *call : calls)
       retarget(call, symbols, design, pending);

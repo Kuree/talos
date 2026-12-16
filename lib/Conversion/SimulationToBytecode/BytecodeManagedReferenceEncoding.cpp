@@ -181,6 +181,9 @@ Encoder::encodeManagedReferenceOperation(FunctionPlan &plan,
     case sim::ManagedWatchKind::Event:
       runtimeKind = TALOS_RT_MANAGED_WATCH_EVENT;
       break;
+    case sim::ManagedWatchKind::ProcessState:
+      runtimeKind = TALOS_RT_MANAGED_WATCH_PROCESS_STATE;
+      break;
     }
     if (!runtimeKind) {
       op.emitOpError("has an unknown managed-watch kind");

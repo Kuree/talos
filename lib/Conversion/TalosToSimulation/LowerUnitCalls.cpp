@@ -365,13 +365,20 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
   Location location = getSemanticLocation(op);
   SmallVector<Operation *> children = getChildren(op);
   // IEEE 1800-2023 9.4.2, 9.4.3: an event expression or wait condition
-  // reading the messages of a mailbox or the keys of a semaphore is evaluated
-  // again when they change. A method call of a class object adds nothing to
-  // always_comb (9.2.2.2.1) or @* (9.4.2.2).
+  // reading the messages of a mailbox, the keys of a semaphore or the status
+  // of a process is evaluated again when they change. A method call of a
+  // class object adds nothing to always_comb (9.2.2.2.1) or @* (9.4.2.2).
   auto recordBuiltinStateRead = [&](Value receiver) {
-    if (function.getEntryKind() != sim::EntryKind::AlwaysComb &&
-        function.getEntryKind() != sim::EntryKind::AlwaysLatch &&
-        calleeBodyReadsAreSensitive(/*task=*/false))
+    if (!observedDependencies ||
+        function.getEntryKind() == sim::EntryKind::AlwaysComb ||
+        function.getEntryKind() == sim::EntryKind::AlwaysLatch ||
+        !calleeBodyReadsAreSensitive(/*task=*/false))
+      return;
+    if (isa<sim::ProcessType>(receiver.getType()))
+      recordSensitivity(sim::SimManagedWatchOp::create(
+          builder, location, sim::ManagedWatchType::get(function.getContext()),
+          receiver, sim::ManagedWatchKind::ProcessState));
+    else
       recordContainerSizeRead(receiver, location);
   };
   StringRef referencedPath =
@@ -821,6 +828,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       if (failed(receiver) || failed(resultType) ||
           !isa<sim::ProcessType>((*receiver).getType()))
         return failure();
+      recordBuiltinStateRead(*receiver);
       Value status = sim::SimProcessStatusOp::create(
           builder, location, builder.getI32Type(), *receiver);
       return convert(status, *resultType, true, location, true);

@@ -3724,6 +3724,15 @@ struct talos_rt_context {
   // The managed-watch token of each named event a computed wait has read
   // (talos_rt_v1_event_watch), which each trigger of the event publishes.
   std::unordered_map<uint64_t, uint64_t> eventWatchTokens;
+  // The managed-watch token of each process whose status() a computed wait
+  // has read (talos_rt_v1_process_watch), with the status last published.
+  // The scheduler publishes each change between two process steps.
+  struct ProcessStateWatch {
+    uint64_t token = 0;
+    // UINT32_MAX until the process has a status.
+    talos_rt_process_state state = UINT32_MAX;
+  };
+  std::unordered_map<uint64_t, ProcessStateWatch> processStateWatches;
   uint64_t nextManagedWatchToken = 1;
   std::unique_ptr<CoverageState> coverage;
   std::shared_ptr<SAIFState> saif;
@@ -5339,6 +5348,9 @@ bool talos_rt_notify_managed_waiters_unlocked(talos_rt_context *context,
                                               uint64_t token);
 bool talos_rt_notify_observer_event_unlocked(talos_rt_context *context,
                                              uint64_t stableID);
+/// Publishes the token of each watched process whose status() changed since
+/// it was last published, and forgets the processes that have ended.
+bool talos_rt_publish_process_states_unlocked(talos_rt_context *context);
 bool talos_rt_initialize_event_order_wait_unlocked(
     talos_rt_context *context, const talos_rt_wait_record_v1 *wait,
     uint32_t &index, bool &ready, bool &failed);

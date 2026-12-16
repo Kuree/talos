@@ -387,7 +387,8 @@ public:
       runtimeKind = TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE;
       break;
     case sim::ManagedWatchKind::Event:
-      // EventWatchConversion.
+    case sim::ManagedWatchKind::ProcessState:
+      // IdentityWatchConversion.
       return failure();
     }
     if (!runtimeKind)

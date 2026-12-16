@@ -1,0 +1,6 @@
+// RUN: talos --execution-tier=bytecode %S/computed-wait-process-status.sv -o %t
+// RUN: %t | FileCheck %S/computed-wait-process-status.sv
+
+// The bytecode tier of computed-wait-process-status.sv: a wait condition
+// reading the status() of a process wakes when that status changes (IEEE
+// 1800-2023 9.4.3, 9.7).

@@ -3035,7 +3035,9 @@ enum {
   TALOS_RT_MANAGED_WATCH_FIELD = 1,
   TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE = 2,
   // Bytecode only: the input is a named event (talos_rt_v1_event_watch).
-  TALOS_RT_MANAGED_WATCH_EVENT = 3
+  TALOS_RT_MANAGED_WATCH_EVENT = 3,
+  // Bytecode only: the input is a process (talos_rt_v1_process_watch).
+  TALOS_RT_MANAGED_WATCH_PROCESS_STATE = 4
 };
 
 // Return a scheduler-stable dependency token for one exact managed value.
@@ -3050,6 +3052,12 @@ uint64_t talos_rt_v1_managed_watch(talos_rt_object_v1 *object,
 // through an object, an array or an event variable watches it (IEEE
 // 1800-2023 15.5.3). The null event produces token zero.
 uint64_t talos_rt_v1_event_watch(talos_rt_context *context, uint64_t event);
+// Return the dependency token of the process `logicalProcess`, which each
+// change of its status() publishes, so a computed wait reading that status
+// is evaluated again when it changes (IEEE 1800-2023 9.4.3, 9.7). The null
+// process produces token zero.
+uint64_t talos_rt_v1_process_watch(talos_rt_context *context,
+                                   uint64_t logicalProcess);
 // Report that the observer being evaluated for a computed wait read the
 // managed value `token` names; the wait then watches it (IEEE 1800-2023
 // 9.4.2). Outside such an evaluation, a process evaluating the expressions of

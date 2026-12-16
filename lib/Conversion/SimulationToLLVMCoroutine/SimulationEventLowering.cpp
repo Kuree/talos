@@ -278,23 +278,30 @@ public:
   }
 };
 
-class EventWatchConversion final
+/// An event or process watch: the runtime token of its i64 identity.
+class IdentityWatchConversion final
     : public OpConversionPattern<sim::SimManagedWatchOp> {
 public:
   using OpConversionPattern::OpConversionPattern;
   LogicalResult
   matchAndRewrite(sim::SimManagedWatchOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    ValueRange event = adaptor.getInput();
-    if (op.getKind() != sim::ManagedWatchKind::Event || event.size() != 1)
+    ValueRange input = adaptor.getInput();
+    NativeRuntimeEntry entry;
+    if (op.getKind() == sim::ManagedWatchKind::Event)
+      entry = NativeRuntimeEntry::EventWatch;
+    else if (op.getKind() == sim::ManagedWatchKind::ProcessState)
+      entry = NativeRuntimeEntry::ProcessWatch;
+    else
+      return failure();
+    if (input.size() != 1)
       return failure();
     rewriter.replaceOp(
         op, LLVM::CallOp::create(
                 rewriter, op.getLoc(), TypeRange{rewriter.getI64Type()},
-                getNativeRuntimeCallee(rewriter.getContext(),
-                                       NativeRuntimeEntry::EventWatch),
+                getNativeRuntimeCallee(rewriter.getContext(), entry),
                 ValueRange{loadCurrentRuntimeContext(rewriter, op.getLoc()),
-                           event.front()})
+                           input.front()})
                 .getResults());
     return success();
   }
@@ -372,7 +379,7 @@ void populateEventToLLVMConversionPatterns(RewritePatternSet &patterns,
                EventTriggeredConversion, ClockingOutputTrackConversion,
                ClockingOutputCurrentConversion,
                ClockingBlockEventPendingConversion, WaitOrderFailedConversion,
-               ClockOccurrenceConsumeConversion, EventWatchConversion,
+               ClockOccurrenceConsumeConversion, IdentityWatchConversion,
                ObserverManagedReadConversion, ObserverReadsBeginConversion,
                NoChangeUpdateConversion, EventEqualConversion>(
       converter, patterns.getContext());

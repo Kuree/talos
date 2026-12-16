@@ -4222,6 +4222,10 @@ LogicalResult SimManagedWatchOp::verify() {
     if (!isa<EventType>(input))
       return emitOpError("event watches require a named event");
     break;
+  case ManagedWatchKind::ProcessState:
+    if (!isa<ProcessType>(input))
+      return emitOpError("process-state watches require a process");
+    break;
   }
   return success();
 }

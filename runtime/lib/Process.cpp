@@ -6380,6 +6380,13 @@ talos_rt_status runScheduler(talos_rt_context *context,
       if (context->signalDiagnosticsEnabled)
         ++context->signalDiagnostics.schedulerIterations;
       verifyNativeUnknownSummaryUnlocked(context);
+      // IEEE 1800-2023 9.4.3, 9.7: a wait reading the status of a process
+      // the last step finished, killed, suspended, resumed, blocked or woke
+      // is evaluated again before anything else is selected.
+      if (!context->processStateWatches.empty() &&
+          !talos_rt_publish_process_states_unlocked(context) &&
+          context->schedulerStatus == TALOS_RT_OK)
+        context->schedulerStatus = TALOS_RT_INVALID_ARGUMENT;
       if (context->schedulerStatus != TALOS_RT_OK)
         return context->schedulerStatus;
       if (context->schedulerPreponedTime != context->schedulerTime) {

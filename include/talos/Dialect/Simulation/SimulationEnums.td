@@ -280,9 +280,12 @@ def SimManagedWatchContainerSize
     : I32EnumAttrCase<"ContainerSize", 2, "container_size">;
 def SimManagedWatchEvent
     : I32EnumAttrCase<"Event", 3, "event">;
+def SimManagedWatchProcessState
+    : I32EnumAttrCase<"ProcessState", 4, "process_state">;
 def SimManagedWatchKind
     : I32EnumAttr<"ManagedWatchKind", "managed mutation dependency", [
-        SimManagedWatchField, SimManagedWatchContainerSize, SimManagedWatchEvent
+        SimManagedWatchField, SimManagedWatchContainerSize, SimManagedWatchEvent,
+        SimManagedWatchProcessState
       ]> {
   let cppNamespace = "::talos::sim";
 }

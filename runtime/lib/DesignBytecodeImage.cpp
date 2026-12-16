@@ -1034,7 +1034,8 @@ bool validIntrinsic(const Image &image, const Function &function,
   case TALOS_RT_INTRINSIC_V1_MANAGED_WATCH:
     return signature.flags == 0 && site.inputCount == 2 &&
            site.outputCount == 1 &&
-           (managedRef(input(0)) || managed(input(0)) || handle(input(0))) &&
+           (managedRef(input(0)) || managed(input(0)) || handle(input(0)) ||
+            twoStateBits(input(0), 64)) &&
            twoStateBits(input(1), 64) && twoStateBits(output(0), 64);
   case TALOS_RT_INTRINSIC_V1_MANAGED_LOAD:
     return signature.flags == 0 && site.inputCount == 2 &&

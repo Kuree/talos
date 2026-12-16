@@ -855,6 +855,69 @@ extern "C" uint64_t talos_rt_v1_event_watch(talos_rt_context *context,
   return 0;
 }
 
+extern "C" uint64_t talos_rt_v1_process_watch(talos_rt_context *context,
+                                              uint64_t logicalProcess) {
+  if (!context || logicalProcess == 0)
+    return 0;
+  ContextMutexLock lock(context);
+  TALOS_RT_TRY {
+    auto [watch, inserted] =
+        context->processStateWatches.try_emplace(logicalProcess);
+    if (!inserted)
+      return watch->second.token;
+    if (context->nextManagedWatchToken == 0 ||
+        context->nextManagedWatchToken >= kClassWatchGroupBit) {
+      context->processStateWatches.erase(watch);
+      return 0;
+    }
+    watch->second.token = context->nextManagedWatchToken++;
+    talos_rt_process_state state = TALOS_RT_PROCESS_FINISHED;
+    if (talos_rt_v1_process_status(context, logicalProcess, &state) ==
+        TALOS_RT_OK)
+      watch->second.state = state;
+    return watch->second.token;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) {
+    context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
+  }
+  return 0;
+}
+
+bool talos_rt_publish_process_states_unlocked(talos_rt_context *context) {
+  std::vector<uint64_t> changed;
+  TALOS_RT_TRY {
+    for (auto watch = context->processStateWatches.begin();
+         watch != context->processStateWatches.end();) {
+      talos_rt_process_state state = TALOS_RT_PROCESS_FINISHED;
+      if (talos_rt_v1_process_status(context, watch->first, &state) !=
+          TALOS_RT_OK) {
+        ++watch;
+        continue;
+      }
+      if (state != watch->second.state) {
+        watch->second.state = state;
+        changed.push_back(watch->second.token);
+      }
+      // A process that has ended keeps its status (IEEE 1800-2023 9.7).
+      if (state == TALOS_RT_PROCESS_FINISHED ||
+          state == TALOS_RT_PROCESS_KILLED)
+        watch = context->processStateWatches.erase(watch);
+      else
+        ++watch;
+    }
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) {
+    context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
+    return true;
+  }
+  // Evaluating a waiter can watch another process.
+  for (uint64_t token : changed)
+    if (!talos_rt_notify_managed_waiters_unlocked(context, token) ||
+        !talos_rt_notify_observer_managed_unlocked(context, token))
+      return false;
+  return true;
+}
+
 extern "C" void talos_rt_v1_observer_managed_read(talos_rt_context *context,
                                                   uint64_t token) {
   if (!context)

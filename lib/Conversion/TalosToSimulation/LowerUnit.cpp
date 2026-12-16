@@ -1264,11 +1264,12 @@ FailureOr<Value> UnitLowering::rematerializeManagedInput(Value value) {
       return failure();
     // A syntactic read may have occurred only on one short-circuit path.
     // Rebuilding it at the common wait point must not turn a skipped null
-    // property dereference into a runtime error. A null managed result or
-    // event contributes token zero and remains dormant until the enclosing
-    // field or declaration dependency changes.
+    // property dereference into a runtime error. A null managed result,
+    // event or process contributes token zero and remains dormant until the
+    // enclosing field or declaration dependency changes.
     Type loaded = load.getResult().getType();
-    if (sim::isManagedHandleType(loaded) || isa<sim::EventType>(loaded)) {
+    if (sim::isManagedHandleType(loaded) ||
+        isa<sim::EventType, sim::ProcessType>(loaded)) {
       if (auto field = (*reference).getDefiningOp<sim::SimClassFieldRefOp>()) {
         Value isNull = sim::SimManagedIsNullOp::create(
             builder, load.getLoc(), builder.getI1Type(), field.getObject());
