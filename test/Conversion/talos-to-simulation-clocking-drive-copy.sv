@@ -24,6 +24,6 @@ module clocking_drive_copy;
 endmodule
 
 // The drive follows the ##1 wait.
-// CHECK: simulation.suspend.edge
+// CHECK: simulation.clocking_block_event.pending
 // CHECK: [[COPY:%[0-9]+]] = simulation.container.clone
 // CHECK-NEXT: simulation.spawn @{{.*}}$clocking_output.{{[0-9]+}}({{.*}}, [[COPY]])
