@@ -8872,7 +8872,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
                 context, task.signalSubscriptions, task.id, true);
           if (!talos_rt_register_computed_signal_wait_unlocked(
                   context, computed, task.id, true, task.signalSubscriptions,
-                  task.signalLatch))
+                  task.signalLatch, task.computedExtraReads))
             finalizeStatus = context->schedulerStatus;
           break;
         }

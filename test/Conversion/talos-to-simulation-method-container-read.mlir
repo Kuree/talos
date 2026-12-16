@@ -4,6 +4,8 @@
 // an element or the size of an array the method reads changes. The elements
 // of a queue change in place, without a change of the handle the variable
 // holds: the process watches the queue's elements as well as the variable.
+// The process and the observer call a copy of the method that reports the
+// queue it reads.
 //
 //   module top;
 //     int q[$];
@@ -15,8 +17,13 @@
 //     always @(c.rl()) n++;
 //   endmodule
 
+// CHECK: simulation.func private @[[COPY:unit_0\.__talos_reports_reads_[0-9]+]](%arg0
+// CHECK: %[[READ:[0-9]+]] = simulation.managed.watch container_size
+// CHECK-NEXT: simulation.observer.managed_read %arg0, %[[READ]]
+
 // CHECK-LABEL: simulation.func private @unit_2(
-// CHECK: simulation.class.direct_call @unit_0
+// CHECK: simulation.observer.reads_begin %arg0
+// CHECK: simulation.call @[[COPY]](%arg0,
 // CHECK: %[[Q:[0-9]+]] = simulation.ref.load %arg1 : !simulation.ref<!simulation.queue<i32, 0>>
 // CHECK-NEXT: %[[W:[0-9]+]] = simulation.managed.watch container_size %[[Q]]
 // CHECK-NEXT: simulation.observer.bind @observer_{{[0-9_]+}} values(%arg1, %arg2, %arg1, %arg2, %[[W]] :

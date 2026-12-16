@@ -3340,6 +3340,22 @@ def SimManagedWatchNullOp
   let hasFolder = 1;
 }
 
+def SimObserverReadsBeginOp : SimOp<"observer.reads_begin", [
+    MemoryEffects<[MemRead<SimSchedulerResource>,
+                   MemWrite<SimProcessResource>]>
+  ]> {
+  let summary = "start the reports of a process evaluating a wait condition";
+  let description = [{
+    A process evaluates the expressions of a computed wait before it makes the
+    wait. The subroutines they call report the managed values they read
+    (`observer.managed_read`) from here on, and the computed wait the process
+    makes next watches them (IEEE 1800-2023 9.4.2). Within an observer
+    evaluation it has no effect.
+  }];
+  let arguments = (ins SimContextType:$execution_context);
+  let assemblyFormat = "$execution_context attr-dict";
+}
+
 def SimObserverManagedReadOp : SimOp<"observer.managed_read", [
     MemoryEffects<[MemRead<SimSchedulerResource>,
                    MemWrite<SimProcessResource>]>
@@ -3350,9 +3366,10 @@ def SimObserverManagedReadOp : SimOp<"observer.managed_read", [
     `watch` names. A computed wait whose observer reads an element or the size
     of a dynamic array, queue, or associative array, or a class property, then
     watches the object the variable holds now, not the one it held when the
-    process suspended (IEEE 1800-2023 9.4.2, 9.4.3). Outside an evaluation for
-    a computed wait the report has no effect. Reporting one value twice in an
-    evaluation is reporting it once.
+    process suspended (IEEE 1800-2023 9.4.2, 9.4.3). A subroutine that the
+    expression calls reports what it reads too, also when the waiting process
+    calls it after `observer.reads_begin`. Otherwise the report has no effect.
+    Reporting one value twice in an evaluation is reporting it once.
   }];
   let arguments = (ins SimContextType:$execution_context,
                        SimManagedWatchType:$watch);

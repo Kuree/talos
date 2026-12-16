@@ -16,6 +16,7 @@ add_mlir_dialect_library(TalosSimulationTransforms
   Inline.cpp
   PropagateInitializedStorage.cpp
   RefineContinuousSensitivity.cpp
+  ReportCalleeReads.cpp
   SCCP.cpp
   SimplifyBodies.cpp
   ResolveCallerRegions.cpp

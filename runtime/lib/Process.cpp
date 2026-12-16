@@ -5198,7 +5198,8 @@ adoptScheduledSuspendUnlocked(talos_rt_context *context,
   if (action.suspend_kind == TALOS_RT_SUSPEND_OBSERVER &&
       !talos_rt_register_computed_signal_wait_unlocked(
           context, computedWait(scheduled), scheduled.token, false,
-          scheduled.signalSubscriptions, scheduled.signalLatch))
+          scheduled.signalSubscriptions, scheduled.signalLatch,
+          scheduled.computedExtraReads))
     return context->schedulerStatus;
   bool sameSignalWait =
       wait && talos_rt_is_clock_occurrence_wait_flags(wait->flags)

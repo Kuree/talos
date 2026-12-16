@@ -525,6 +525,12 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     SmallVector<Value> conditions;
     SmallVector<int32_t> edges;
     SmallVector<int32_t> conditionIndices;
+    SmallVector<Operation *> roots;
+    for (semantic::SVSignalEventControlOp event : events)
+      if (SmallVector<Operation *> children = getChildren(event);
+          !children.empty())
+        roots.push_back(children.front());
+    beginCalleeReads(roots, location);
     for (semantic::SVSignalEventControlOp event : events) {
       SmallVector<Operation *> children = getChildren(event);
       size_t expected = event.getHasIff() ? 2 : 1;
@@ -540,11 +546,14 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
           isa<semantic::SVAssertionInstanceExpressionOp>(children.front())
               ? FailureOr<Type>(sim::EventType::get(function.getContext()))
               : getNormalizedSemanticType(children.front());
+      const bool eventPrimary = succeeded(primaryType) &&
+                                isa<sim::EventType>(*primaryType) &&
+                                dynamicDependencies.size() == 1;
+      if (!eventPrimary)
+        reserveCalleeReads(children.front(), dynamicDependencies);
       FailureOr<Value> primary =
-          succeeded(primaryType) && isa<sim::EventType>(*primaryType) &&
-                  dynamicDependencies.size() == 1
-              ? bindEventPrimary(dynamicDependencies.front(), event)
-              : bindObserver(children.front(), dynamicDependencies);
+          eventPrimary ? bindEventPrimary(dynamicDependencies.front(), event)
+                       : bindObserver(children.front(), dynamicDependencies);
       if (failed(initial) || failed(primary))
         return failure();
       primaries.push_back(*primary);
@@ -878,8 +887,10 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
         return failure();
       }
       SmallVector<Value> dynamicDependencies;
+      beginCalleeReads(clockingChildren[0], location);
       FailureOr<Value> initial =
           evaluateInitial(clockingChildren[0], dynamicDependencies);
+      reserveCalleeReads(clockingChildren[0], dynamicDependencies);
       FailureOr<Value> primary =
           bindObserver(clockingChildren[0], dynamicDependencies);
       FailureOr<Value> condition = bindObserver(clockingChildren[1]);
@@ -2014,6 +2025,7 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
   llvm::SetVector<Value> dependencies;
   llvm::SetVector<Value> *saved = observedDependencies;
   observedDependencies = &dependencies;
+  beginCalleeReads(children[0], location);
   FailureOr<Value> conditionValue = lowerExpression(children[0]);
   observedDependencies = saved;
   if (failed(conditionValue))
@@ -2045,7 +2057,8 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
         }))
       stableDependencies.push_back(*stable);
   }
-  if (dependencies.empty()) {
+  // What a subroutine the condition calls reads is known when it runs.
+  if (dependencies.empty() && !callsReportingSubroutine(children[0])) {
     std::optional<bool> truth = foldConstantTruth(*condition);
     if (!truth) {
       unsupported(op)
@@ -2082,6 +2095,7 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
     for (Value dependency : stableDependencies)
       if (isa<sim::ManagedWatchType>(dependency.getType()))
         managedDependencies.push_back(dependency);
+    reserveCalleeReads(children[0], managedDependencies);
     FailureOr<Value> observer = bindObserver(children[0], managedDependencies);
     if (failed(observer))
       return failure();

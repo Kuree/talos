@@ -188,6 +188,10 @@ Encoder::encodeManagedReferenceOperation(FunctionPlan &plan,
         {reg(plan, op.getInput()), emitU64Constant(plan, *runtimeKind)},
         {reg(plan, op.getResult())});
   }
+  if (isa<sim::SimObserverReadsBeginOp>(operation))
+    return emitIntrinsicRegisters(
+        plan, kIntrinsicObserverManagedRead,
+        {emitU64Constant(plan, TALOS_RT_OBSERVER_READS_BEGIN)}, {});
   if (auto op = dyn_cast<sim::SimObserverManagedReadOp>(operation))
     return emitIntrinsicRegisters(plan, kIntrinsicObserverManagedRead,
                                   {reg(plan, op.getWatch())}, {});

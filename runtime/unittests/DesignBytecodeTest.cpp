@@ -18457,9 +18457,10 @@ static void registerComputedWait(DepositWait &computed, uint64_t low) {
   record.wait.dependency_count = 1;
   record.wait.dependencies_offset = sizeof(record.wait);
   record.dependency = {low, TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL, 1};
+  std::vector<std::vector<uint64_t>> extraReads;
   ASSERT_TRUE(talos_rt_register_computed_signal_wait_unlocked(
       computed.context, &record.wait, computed.token, computed.design,
-      computed.subscriptions, computed.latch));
+      computed.subscriptions, computed.latch, extraReads));
 }
 
 TEST_P(BoundaryDepositTest, DirectWaitCannotHideComputedWait) {

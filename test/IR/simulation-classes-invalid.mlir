@@ -1112,34 +1112,3 @@ module {
     }
   }
 }
-
-// -----
-
-module {
-  simulation.design @managed_read_outside_observer {
-    simulation.scope.decl 0
-    simulation.code_unit.decl 1 in 0 function hierarchy "C.f"
-    simulation.class.decl @C id 1 <{
-      is_abstract = false, is_final = false, is_interface = false
-    }>
-    simulation.class.field @C_value of @C at 0 offset 8 : i64 <{
-      is_static = false, is_weak = false
-    }>
-    simulation.func @f(
-        %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
-        %this: !simulation.class_handle<@C>
-          {simulation.capture_kind = 1 : i32})
-        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
-      %field = simulation.class.field_ref %this[@C_value] :
-        !simulation.class_handle<@C> ->
-        !simulation.managed_ref<i64, @C>
-      %watch = simulation.managed.watch field %field :
-        !simulation.managed_ref<i64, @C>
-      // Only an observer evaluation reports what it reads (IEEE 1800-2023
-      // 9.4.2).
-      // expected-error @below {{must be nested in an observer entry}}
-      simulation.observer.managed_read %ctx, %watch
-      simulation.return
-    }
-  }
-}

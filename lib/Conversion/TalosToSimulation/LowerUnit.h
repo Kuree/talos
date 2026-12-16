@@ -916,6 +916,24 @@ private:
   void recordImplicitEventActivationLocal(::mlir::Value reference);
   void bindVPILocal(::mlir::FlatSymbolRefAttr declaration,
                     ::mlir::Value reference, ::mlir::Location location);
+  /// Whether `call` is made by an event control or wait condition, whose
+  /// evaluations report the managed values they read: the callee's copy that
+  /// reports its own reads is called instead (IEEE 1800-2023 9.4.2).
+  static bool reportsCalleeReads(::mlir::Operation *call);
+  /// Whether the observer expression `root` calls a subroutine that reports
+  /// what it reads.
+  static bool callsReportingSubroutine(::mlir::Operation *root);
+  /// Before the waiting process evaluates `roots`, the expressions of the
+  /// computed wait it makes next, starts the reports of the subroutines they
+  /// call, which that wait watches.
+  void beginCalleeReads(::mlir::ArrayRef<::mlir::Operation *> roots,
+                        ::mlir::Location location);
+  /// Adds to the managed `dependencies` of the computed wait expression
+  /// `root` one that the values the subroutines it calls read can take, when
+  /// it has none. An iff guard needs none: what it reads cannot wake the
+  /// waiter.
+  void reserveCalleeReads(::mlir::Operation *root,
+                          ::mlir::SmallVectorImpl<::mlir::Value> &dependencies);
   /// Records a read of every source property of `object`'s class and its
   /// bases, which a method called on it may read.
   void recordObjectPropertyReads(::mlir::Value object,

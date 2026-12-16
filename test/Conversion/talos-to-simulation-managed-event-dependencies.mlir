@@ -3,8 +3,9 @@
 
 // IEEE 1800-2023 9.4.2: an event expression reevaluates when an object
 // member, aggregate element, or dynamic array size that it reads changes,
-// not only when the declaration's handle is replaced. A method call watches
-// the properties of its receiver.
+// not only when the declaration's handle is replaced. A method call calls a
+// copy of the method that reports the properties it reads, which the wait
+// then watches; a built-in method needs no copy.
 //
 // class C;
 //   int v;
@@ -115,14 +116,20 @@ module attributes {coverage.language_version = 2023 : i32} {
 }
 
 
+// CHECK: simulation.func private @[[COPY:unit_0\.__talos_reports_reads_[0-9]+]](%arg0
+// CHECK: %[[PROPERTY:.*]] = simulation.class.field_ref %arg1[@__talos_class_s3_C_field_0]
+// CHECK-NEXT: %[[READ:.*]] = simulation.managed.watch field %[[PROPERTY]]
+// CHECK-NEXT: simulation.observer.managed_read %arg0, %[[READ]]
+
 // CHECK-LABEL: simulation.func private @unit_1(
+// CHECK-NOT: simulation.observer.reads_begin
 // CHECK: %[[ARRAY:.*]] = simulation.ref.load %arg1 : !simulation.ref<!simulation.dynamic_array<i32>>
 // CHECK: %[[SIZE:.*]] = simulation.managed.watch container_size %[[ARRAY]]
 // CHECK: simulation.observer.bind {{.*}}values(%arg1, %arg1, %[[SIZE]] :
 
 // CHECK-LABEL: simulation.func private @unit_2(
-// CHECK: simulation.class.direct_call @unit_0
-// CHECK: %[[OBJECT:.*]] = simulation.ref.load %arg1
-// CHECK: %[[FIELD:.*]] = simulation.class.field_ref %[[OBJECT]][@__talos_class_s3_C_field_0]
-// CHECK: %[[WATCH:.*]] = simulation.managed.watch field %[[FIELD]]
-// CHECK: simulation.observer.bind {{.*}}values(%arg1, %arg1, %[[WATCH]] :
+// CHECK: simulation.observer.reads_begin %arg0
+// CHECK-NEXT: %[[OBJECT:.*]] = simulation.ref.load %arg1
+// CHECK-NEXT: simulation.call @[[COPY]](%arg0, %[[OBJECT]])
+// CHECK: %[[NULL:.*]] = simulation.managed.watch.null
+// CHECK-NEXT: simulation.observer.bind {{.*}}values(%arg1, %arg1, %[[NULL]] :

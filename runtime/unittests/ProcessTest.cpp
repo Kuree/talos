@@ -2347,9 +2347,10 @@ TEST(RuntimeInternals, SignalSubscriptionsAreRangeIndexedStableAndBounded) {
   computed.dependencies[1] = {4096, TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL, 1};
   std::vector<std::unique_ptr<SignalSubscription>> computedSubscriptions;
   std::unique_ptr<SignalWaitLatch> computedLatch;
+  std::vector<std::vector<uint64_t>> computedExtraReads;
   ASSERT_TRUE(talos_rt_register_computed_signal_wait_unlocked(
-      context, &computed.wait, 42, false, computedSubscriptions,
-      computedLatch));
+      context, &computed.wait, 42, false, computedSubscriptions, computedLatch,
+      computedExtraReads));
   EXPECT_EQ(context->activeComputedObserverWaiterCount, 0u);
   examinedBefore = context->signalDiagnostics.subscribersExamined;
   ASSERT_TRUE(talos_rt_publish_signal_occurrence_unlocked(
@@ -3731,11 +3732,12 @@ TEST(RuntimeInternals, ObserverWaiterIndexFollowsTheLatestRegistration) {
   index.sweepAt = 2;
   std::vector<std::unique_ptr<SignalSubscription>> subscriptions;
   std::unique_ptr<SignalWaitLatch> latch;
+  std::vector<std::vector<uint64_t>> extraReads;
   using List = talos_rt_context::NativeObserverWaiters::List;
 
   computed.dependency = {37, TALOS_RT_OBSERVER_DEPENDENCY_EVENT, 1};
   ASSERT_TRUE(talos_rt_register_computed_signal_wait_unlocked(
-      context, &computed.wait, 1, false, subscriptions, latch));
+      context, &computed.wait, 1, false, subscriptions, latch, extraReads));
   uint64_t first = context->scheduledProcesses.front().observerIndexSerial;
   EXPECT_NE(first, 0u);
   EXPECT_EQ(index.events.at(37), (List{{1, first}}));
@@ -3744,7 +3746,7 @@ TEST(RuntimeInternals, ObserverWaiterIndexFollowsTheLatestRegistration) {
   talos_rt_unregister_signal_wait_unlocked(context, subscriptions, 1, false);
   computed.dependency = {41, TALOS_RT_OBSERVER_DEPENDENCY_MANAGED, 64};
   ASSERT_TRUE(talos_rt_register_computed_signal_wait_unlocked(
-      context, &computed.wait, 1, false, subscriptions, latch));
+      context, &computed.wait, 1, false, subscriptions, latch, extraReads));
   uint64_t second = context->scheduledProcesses.front().observerIndexSerial;
   EXPECT_NE(second, first);
   EXPECT_EQ(index.managed.at(41), (List{{1, second}}));
@@ -8233,6 +8235,7 @@ TEST(Scheduler, AOTObserverInventoryTracksLiveComputedWaitsOnly) {
   computed.wait.dependencies_offset = sizeof(computed.wait);
   std::vector<std::unique_ptr<SignalSubscription>> subscriptions;
   std::unique_ptr<SignalWaitLatch> latch;
+  std::vector<std::vector<uint64_t>> extraReads;
 
   context->scheduledProcesses.emplace_back();
   context->scheduledProcesses.back().token = 43;
@@ -8243,14 +8246,14 @@ TEST(Scheduler, AOTObserverInventoryTracksLiveComputedWaitsOnly) {
   // the static fast path until exact unregister.
   computed.dependency = {37, TALOS_RT_OBSERVER_DEPENDENCY_EVENT, 1};
   ASSERT_TRUE(talos_rt_register_computed_signal_wait_unlocked(
-      context, &computed.wait, 43, false, subscriptions, latch));
+      context, &computed.wait, 43, false, subscriptions, latch, extraReads));
   EXPECT_FALSE(nativeStaticSpecializationEnvironmentClean(context));
   talos_rt_unregister_signal_wait_unlocked(context, subscriptions, 43, false);
   EXPECT_TRUE(nativeStaticSpecializationEnvironmentClean(context));
 
   computed.dependency = {41, TALOS_RT_OBSERVER_DEPENDENCY_MANAGED, 64};
   ASSERT_TRUE(talos_rt_register_computed_signal_wait_unlocked(
-      context, &computed.wait, 43, false, subscriptions, latch));
+      context, &computed.wait, 43, false, subscriptions, latch, extraReads));
   EXPECT_FALSE(nativeStaticSpecializationEnvironmentClean(context));
   talos_rt_unregister_signal_wait_unlocked(context, subscriptions, 43, false);
   EXPECT_TRUE(nativeStaticSpecializationEnvironmentClean(context));
@@ -16153,7 +16156,8 @@ TEST(Scheduler, DominatingNetDelayPublishesEveryCollapsedAlias) {
   context->scheduledProcessIndices.emplace(1, 0);
   ASSERT_TRUE(talos_rt_register_computed_signal_wait_unlocked(
       context, &record.wait, scheduled.token, false,
-      scheduled.signalSubscriptions, scheduled.signalLatch));
+      scheduled.signalSubscriptions, scheduled.signalLatch,
+      scheduled.computedExtraReads));
 
   collapsedAliasObserverSamples.clear();
   context->stateValue[0] = (uint64_t{1} << 8) | 3;
@@ -22482,7 +22486,8 @@ TEST(SampledValues, PreponedObserverRunsOncePerTimeSlot) {
   context->scheduledProcessIndices.emplace(1, 0);
   ASSERT_TRUE(talos_rt_register_computed_signal_wait_unlocked(
       context, &record.wait, scheduled.token, false,
-      scheduled.signalSubscriptions, scheduled.signalLatch));
+      scheduled.signalSubscriptions, scheduled.signalLatch,
+      scheduled.computedExtraReads));
   ASSERT_TRUE(context->preponedSlotHooks & kPreponedObserverSlotHook);
 
   preponedObserverSamples.clear();

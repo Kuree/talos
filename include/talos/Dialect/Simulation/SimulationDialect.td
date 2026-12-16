@@ -586,6 +586,10 @@ def TalosSimulationDialect : Dialect {
     // report the managed values they read, so the waiting process watches the
     // objects its variables hold now (IEEE 1800-2023 9.4.2, 9.4.3).
     "::mlir::UnitAttr":$reports_managed_reads,
+    // A call that an event control or wait condition makes. It calls a copy of
+    // its callee that reports the managed values it reads, so the condition is
+    // evaluated again when one of them changes (IEEE 1800-2023 9.4.2).
+    "::mlir::UnitAttr":$reports_callee_reads,
     "::mlir::UnitAttr":$sampled_observer,
     "::mlir::UnitAttr":$static_class_property,
     "::mlir::UnitAttr":$static_class_receiver,

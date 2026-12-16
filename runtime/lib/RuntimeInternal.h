@@ -751,6 +751,10 @@ struct ScheduledProcess {
   // The slot in which the postponed pass last woke it (21.2.3: one report per
   // time step).
   uint64_t postponedWakeTime = UINT64_MAX;
+  // The managed values its computed wait watches beyond the dependencies of
+  // its record, by observer: what the subroutines its expressions call read
+  // (rearmManagedObserverDependencies).
+  std::vector<std::vector<uint64_t>> computedExtraReads;
 };
 
 // A change or edge wakes a waiting process once (IEEE 1800-2023 9.4.2). A
@@ -1325,6 +1329,8 @@ struct ScheduledDesignTask {
   bool explicitlySuspended = false;
   bool computedObserverWaitRegistered = false;
   uint64_t vpiSourceCallID = 0;
+  // See ScheduledProcess::computedExtraReads.
+  std::vector<std::vector<uint64_t>> computedExtraReads;
 };
 
 // The generated sampler ranks precede the qualifier. Post-Observed
@@ -3956,6 +3962,11 @@ struct talos_rt_context {
   // computed wait reads (talos_rt_v1_observer_managed_read); null outside
   // such an evaluation.
   std::vector<uint64_t> *observerManagedReads = nullptr;
+  // The managed values the subroutines read that a process calls while it
+  // evaluates the expressions of the computed wait it is about to make
+  // (TALOS_RT_OBSERVER_READS_BEGIN); that wait starts watching them.
+  std::vector<uint64_t> armingManagedReads;
+  bool armingManaged = false;
   // Release wakes the original evaluator. Keep an identical pending drive's
   // deadline, but allow an otherwise unchanged dormant RHS to propagate.
   void invalidateContinuousSample(InertialDriverSite site) {
@@ -5298,11 +5309,14 @@ bool talos_rt_register_signal_wait_unlocked(
     std::vector<std::unique_ptr<SignalSubscription>> &subscriptions,
     std::unique_ptr<SignalWaitLatch> &latch, uint64_t waiterToken = 0,
     bool designWaiter = false);
+// `extraReads` is the waiter's ScheduledProcess or ScheduledDesignTask
+// computedExtraReads.
 bool talos_rt_register_computed_signal_wait_unlocked(
     talos_rt_context *context, talos_rt_computed_wait_record_v1 *wait,
     uint64_t waiterToken, bool designWaiter,
     std::vector<std::unique_ptr<SignalSubscription>> &subscriptions,
-    std::unique_ptr<SignalWaitLatch> &latch);
+    std::unique_ptr<SignalWaitLatch> &latch,
+    std::vector<std::vector<uint64_t>> &extraReads);
 void talos_rt_unregister_signal_wait_unlocked(
     talos_rt_context *context,
     std::vector<std::unique_ptr<SignalSubscription>> &subscriptions,

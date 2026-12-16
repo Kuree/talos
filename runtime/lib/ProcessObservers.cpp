@@ -265,7 +265,7 @@ bool evaluateNativeObserver(talos_rt_context *context, uint64_t processToken,
   if (!waiter || waiter->instance != instance || computedWait(*waiter) != wait)
     return true;
   return rearmManagedObserverDependencies(context, *wait, observerIndex, reads,
-                                          waiter);
+                                          waiter->computedExtraReads, waiter);
 }
 
 // Whether `process` was woken only to make the evaluations its computed wait
@@ -468,7 +468,13 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
         wait, wait->clauses_offset, wait->clause_count);
     if (!observers || !dependencies || !clauses)
       return false;
-    auto primaryAffected = [&](const talos_rt_computed_observer_v1 &primary) {
+    auto primaryAffected = [&](uint32_t observerIndex) {
+      const talos_rt_computed_observer_v1 &primary = observers[observerIndex];
+      // Also what the subroutines its expression calls read (9.4.2).
+      if (dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_MANAGED &&
+          watchesExtraRead(process->computedExtraReads, observerIndex,
+                           publishedHandle))
+        return true;
       if (dependencyKind == kPostponedEvaluation)
         return true;
       for (uint32_t dependencyIndex = 0;
@@ -490,7 +496,7 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
       bool affected = false;
       for (uint32_t clauseIndex = 0; clauseIndex != wait->clause_count;
            ++clauseIndex) {
-        if (primaryAffected(observers[clauses[clauseIndex].primary_observer])) {
+        if (primaryAffected(clauses[clauseIndex].primary_observer)) {
           affected = true;
           break;
         }
@@ -521,7 +527,7 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
         process->signalLatch->affected = false;
       for (uint32_t clauseIndex = 0; clauseIndex != wait->clause_count;
            ++clauseIndex)
-        if (primaryAffected(observers[clauses[clauseIndex].primary_observer]) &&
+        if (primaryAffected(clauses[clauseIndex].primary_observer) &&
             !deferred(clauses[clauseIndex].primary_observer) &&
             !isEvaluatingComputedClause(context, logical, clauseIndex)) {
           clauses[clauseIndex].flags |= kComputedClauseStale;
@@ -550,7 +556,7 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
       talos_rt_computed_clause_v1 clause = clauses[clauseIndex];
       talos_rt_computed_observer_v1 primary =
           observers[clause.primary_observer];
-      if (!primaryAffected(primary))
+      if (!primaryAffected(clause.primary_observer))
         continue;
       bool eventTriggered =
           dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_EVENT;
@@ -643,10 +649,66 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
 
 } // namespace
 
+bool talos::runtime::armComputedWaitReads(
+    talos_rt_context *context, talos_rt_computed_wait_record_v1 &wait,
+    ComputedWaitExtraReads &extras, ScheduledProcess *indexed) {
+  extras.clear();
+  if (!context->armingManaged)
+    return true;
+  context->armingManaged = false;
+  std::vector<uint64_t> armed;
+  armed.swap(context->armingManagedReads);
+  if (armed.empty())
+    return true;
+  auto *observers = computedWaitSpan<talos_rt_computed_observer_v1>(
+      &wait, wait.observers_offset, wait.observer_count);
+  auto *dependencies = computedWaitSpan<talos_rt_computed_dependency_v1>(
+      &wait, wait.dependencies_offset, wait.dependency_count);
+  if (!observers || !dependencies) {
+    context->schedulerStatus = TALOS_RT_INVALID_DESIGN;
+    return false;
+  }
+  TALOS_RT_TRY {
+    for (uint32_t observerIndex = 0; observerIndex != wait.observer_count;
+         ++observerIndex) {
+      const talos_rt_computed_observer_v1 &binding = observers[observerIndex];
+      if (binding.dependency_begin > wait.dependency_count ||
+          binding.dependency_count >
+              wait.dependency_count - binding.dependency_begin) {
+        context->schedulerStatus = TALOS_RT_INVALID_DESIGN;
+        return false;
+      }
+      // What the observer's own expression read stays watched.
+      std::vector<uint64_t> reads;
+      bool managed = false;
+      for (uint32_t index = 0; index != binding.dependency_count; ++index) {
+        const talos_rt_computed_dependency_v1 &dependency =
+            dependencies[binding.dependency_begin + index];
+        if (dependency.kind != TALOS_RT_OBSERVER_DEPENDENCY_MANAGED)
+          continue;
+        managed = true;
+        if (dependency.stable_id != 0)
+          reads.push_back(dependency.stable_id);
+      }
+      if (!managed)
+        continue;
+      reads.insert(reads.end(), armed.begin(), armed.end());
+      if (!rearmManagedObserverDependencies(context, wait, observerIndex, reads,
+                                            extras, indexed))
+        return false;
+    }
+    return true;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) {
+    context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
+  }
+  return false;
+}
+
 bool talos::runtime::rearmManagedObserverDependencies(
     talos_rt_context *context, talos_rt_computed_wait_record_v1 &wait,
     uint32_t observerIndex, std::vector<uint64_t> &reads,
-    ScheduledProcess *indexed) {
+    ComputedWaitExtraReads &extras, ScheduledProcess *indexed) {
   auto *observers = computedWaitSpan<talos_rt_computed_observer_v1>(
       &wait, wait.observers_offset, wait.observer_count);
   auto *dependencies = computedWaitSpan<talos_rt_computed_dependency_v1>(
@@ -669,6 +731,9 @@ bool talos::runtime::rearmManagedObserverDependencies(
     return true;
   std::sort(reads.begin(), reads.end());
   reads.erase(std::unique(reads.begin(), reads.end()), reads.end());
+  // A null container or object has no token to watch.
+  if (!reads.empty() && reads.front() == 0)
+    reads.erase(reads.begin());
   std::vector<bool> kept(reads.size(), false);
   std::vector<talos_rt_computed_dependency_v1 *> unused;
   TALOS_RT_TRY {
@@ -693,6 +758,8 @@ bool talos::runtime::rearmManagedObserverDependencies(
         if (dependencies[index].kind == TALOS_RT_OBSERVER_DEPENDENCY_MANAGED &&
             dependencies[index].stable_id != 0)
           tokens.push_back(dependencies[index].stable_id);
+      for (const std::vector<uint64_t> &more : extras)
+        tokens.insert(tokens.end(), more.begin(), more.end());
       std::sort(tokens.begin(), tokens.end());
       tokens.erase(std::unique(tokens.begin(), tokens.end()), tokens.end());
       return tokens;
@@ -700,14 +767,19 @@ bool talos::runtime::rearmManagedObserverDependencies(
     std::vector<uint64_t> before;
     if (indexed)
       before = watched();
+    if (extras.size() < wait.observer_count)
+      extras.resize(wait.observer_count);
+    std::vector<uint64_t> &more = extras[observerIndex];
+    more.clear();
     for (size_t position = 0; position != reads.size(); ++position) {
       if (kept[position])
         continue;
+      // The subroutines an expression calls may read any number of values
+      // (IEEE 1800-2023 9.4.2); those beyond its dependencies are kept here,
+      // sorted as `reads` is.
       if (unused.empty()) {
-        // The waiting process watched every managed value its expression
-        // can read; an evaluation cannot read more.
-        context->schedulerStatus = TALOS_RT_INVALID_DESIGN;
-        return false;
+        more.push_back(reads[position]);
+        continue;
       }
       unused.back()->stable_id = reads[position];
       unused.pop_back();
@@ -770,7 +842,19 @@ extern "C" void talos_rt_v1_observer_managed_read(talos_rt_context *context,
     return;
   ContextMutexLock lock(context);
   std::vector<uint64_t> *reads = context->observerManagedReads;
-  if (!reads)
+  if (!reads) {
+    // The process evaluates the expressions of a computed wait before it
+    // makes it; that wait watches what their subroutines read.
+    if (token == TALOS_RT_OBSERVER_READS_BEGIN) {
+      context->armingManagedReads.clear();
+      context->armingManaged = true;
+      return;
+    }
+    if (!context->armingManaged)
+      return;
+    reads = &context->armingManagedReads;
+  }
+  if (token == TALOS_RT_OBSERVER_READS_BEGIN)
     return;
   TALOS_RT_TRY { reads->push_back(token); }
   TALOS_RT_CATCH(const std::bad_alloc &) {

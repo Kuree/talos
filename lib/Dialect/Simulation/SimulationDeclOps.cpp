@@ -4197,9 +4197,10 @@ SimClassFieldRefOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
 }
 
 LogicalResult SimObserverManagedReadOp::verify() {
-  auto function = (*this)->getParentOfType<SimFuncOp>();
-  if (!function || function.getEntryKind() != EntryKind::Observer)
-    return emitOpError("must be nested in an observer entry");
+  // An observer reports its reads, and so does a subroutine it calls; the
+  // waiting process calls it too when it evaluates the condition first.
+  if (!(*this)->getParentOfType<SimFuncOp>())
+    return emitOpError("must be nested in a simulation function");
   return success();
 }
 

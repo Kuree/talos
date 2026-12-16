@@ -14,6 +14,7 @@
 #include "SignalSemantics.h"
 #include "talos/Runtime/Runtime.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -212,14 +213,36 @@ inline bool computedConditionHolds(const std::vector<uint64_t> &value,
 // its evaluation read, `reads`, and lists a native waiter, `indexed`, under
 // exactly the values the wait then watches. Each token keeps a dependency
 // that already names it; the others take those whose token the evaluation
-// did not read, and a dependency left over watches nothing. An observer with
-// no managed dependency, such as an iff guard, ignores its reads. False, with
-// the scheduler status set, when the reads outnumber the dependencies.
+// did not read, and a dependency left over watches nothing. The tokens
+// beyond the dependencies, which the subroutines the expression calls read,
+// go to `extras[observerIndex]`. An observer with no managed dependency, such
+// as an iff guard, ignores its reads.
+using ComputedWaitExtraReads = std::vector<std::vector<uint64_t>>;
 bool rearmManagedObserverDependencies(talos_rt_context *context,
                                       talos_rt_computed_wait_record_v1 &wait,
                                       uint32_t observerIndex,
                                       std::vector<uint64_t> &reads,
+                                      ComputedWaitExtraReads &extras,
                                       ScheduledProcess *indexed);
+
+// IEEE 1800-2023 9.4.2: a process evaluates the expressions of a computed
+// wait before it makes it, and the subroutines they call report what they read
+// (TALOS_RT_OBSERVER_READS_BEGIN). Points the managed dependencies of each of
+// the new `wait`'s observers that has any at those reads too, and empties the
+// waiter's `extras` from its previous wait first.
+bool armComputedWaitReads(talos_rt_context *context,
+                          talos_rt_computed_wait_record_v1 &wait,
+                          ComputedWaitExtraReads &extras,
+                          ScheduledProcess *indexed);
+
+// Whether the computed wait watches `token` for observer `observerIndex`
+// beyond the dependencies of its record. Each list is sorted.
+inline bool watchesExtraRead(const ComputedWaitExtraReads &extras,
+                             uint32_t observerIndex, uint64_t token) {
+  return observerIndex < extras.size() &&
+         std::binary_search(extras[observerIndex].begin(),
+                            extras[observerIndex].end(), token);
+}
 
 } // namespace talos::runtime
 

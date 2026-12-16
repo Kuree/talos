@@ -456,6 +456,26 @@ def TalosSimCaptureObserverValuesPass
   ];
 }
 
+def TalosSimReportCalleeReadsPass
+    : Pass<"talos-sim-report-callee-reads", "talos::sim::SimDesignOp"> {
+  let summary = "Call copies of a wait's subroutines that report what they "
+                "read";
+  let description = [{
+    An event expression or wait condition is evaluated again when an object
+    member, an aggregate element, or the size of a dynamically sized array
+    that a method or function it calls reads changes (IEEE 1800-2023 9.4.2).
+    A call marked `reports_callee_reads` calls a copy of its callee that
+    reports each class property it loads and each dynamic array, queue or
+    associative array it reads, and whose own calls call such copies. A
+    virtual call tests the receiver's dynamic class and calls the copy of the
+    implementation it selects.
+  }];
+  let dependentDialects = [
+    "talos::sim::TalosSimulationDialect",
+    "mlir::cf::ControlFlowDialect"
+  ];
+}
+
 def TalosSimCopyRefArgumentsPass
     : Pass<"talos-sim-copy-ref-arguments", "talos::sim::SimDesignOp"> {
   let summary = "Pass a private automatic to a function's ref formal by "

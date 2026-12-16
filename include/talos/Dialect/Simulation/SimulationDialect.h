@@ -683,6 +683,7 @@ using OutermostScopeDisable =
 using ReturnVariablePath = TalosSimulationDialect::ReturnVariablePathAttrHelper;
 using ReportsManagedReads =
     TalosSimulationDialect::ReportsManagedReadsAttrHelper;
+using ReportsCalleeReads = TalosSimulationDialect::ReportsCalleeReadsAttrHelper;
 using SampledObserver = TalosSimulationDialect::SampledObserverAttrHelper;
 using StaticClassProperty =
     TalosSimulationDialect::StaticClassPropertyAttrHelper;

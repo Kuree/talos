@@ -1964,7 +1964,8 @@ bool talos_rt_register_computed_signal_wait_unlocked(
     talos_rt_context *context, talos_rt_computed_wait_record_v1 *wait,
     uint64_t waiterToken, bool designWaiter,
     std::vector<std::unique_ptr<SignalSubscription>> &subscriptions,
-    std::unique_ptr<SignalWaitLatch> &latch) {
+    std::unique_ptr<SignalWaitLatch> &latch,
+    std::vector<std::vector<uint64_t>> &extraReads) {
   if (!context || !wait || waiterToken == 0)
     return false;
   const talos_rt_execution_descriptor_v1 *execution = context->execution;
@@ -1978,11 +1979,15 @@ bool talos_rt_register_computed_signal_wait_unlocked(
     context->schedulerStatus = TALOS_RT_INVALID_DESIGN;
     return false;
   }
-  if (!designWaiter)
-    if (ScheduledProcess *process = findScheduledProcess(context, waiterToken);
-        process &&
-        !talos_rt_index_native_observer_wait_unlocked(context, *process, *wait))
-      return false;
+  ScheduledProcess *indexed =
+      designWaiter ? nullptr : findScheduledProcess(context, waiterToken);
+  if (indexed &&
+      !talos_rt_index_native_observer_wait_unlocked(context, *indexed, *wait))
+    return false;
+  // IEEE 1800-2023 9.4.2: the waiter watches what the subroutines read that
+  // the expressions it evaluated before waiting call.
+  if (!armComputedWaitReads(context, *wait, extraReads, indexed))
+    return false;
   // IEEE 1800-2023 21.2.3: the $monitor reports at the end of a time step in
   // which one of its arguments changed value, from the Postponed region
   // (4.4.2.9). Comparing the arguments there, once per slot, needs no

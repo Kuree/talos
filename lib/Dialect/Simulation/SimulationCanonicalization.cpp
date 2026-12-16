@@ -5357,12 +5357,21 @@ LogicalResult
 SimObserverManagedReadOp::canonicalize(SimObserverManagedReadOp op,
                                        PatternRewriter &rewriter) {
   // An earlier report of the same value in this block runs whenever this one
-  // does.
+  // does, unless the reports of a waiting process start again in between.
   for (Operation *user : op.getWatch().getUsers()) {
     auto earlier = dyn_cast<SimObserverManagedReadOp>(user);
-    if (earlier && earlier != op && earlier->getBlock() == op->getBlock() &&
-        earlier.getExecutionContext() == op.getExecutionContext() &&
-        earlier->isBeforeInBlock(op)) {
+    if (!earlier || earlier == op || earlier->getBlock() != op->getBlock() ||
+        earlier.getExecutionContext() != op.getExecutionContext() ||
+        !earlier->isBeforeInBlock(op))
+      continue;
+    bool restarted = false;
+    for (Operation *between = earlier->getNextNode(); between != op;
+         between = between->getNextNode())
+      if (isa<SimObserverReadsBeginOp>(between)) {
+        restarted = true;
+        break;
+      }
+    if (!restarted) {
       rewriter.eraseOp(op);
       return success();
     }

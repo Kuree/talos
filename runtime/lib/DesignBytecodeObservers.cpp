@@ -236,7 +236,7 @@ bool evaluateObserver(talos_rt_context *context, uint64_t taskID,
   if (!waiter || currentComputedWait(*waiter) != wait)
     return true;
   return rearmManagedObserverDependencies(context, *wait, observerIndex, reads,
-                                          nullptr);
+                                          waiter->computedExtraReads, nullptr);
 }
 
 // IEEE 1800-2023 9.4.2: before the waiter `taskID` waits on, it reads the
@@ -499,7 +499,13 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
         wait, wait->clauses_offset, wait->clause_count);
     if (!observers || !dependencies || !clauses)
       return false;
-    auto primaryAffected = [&](const talos_rt_computed_observer_v1 &primary) {
+    auto primaryAffected = [&](uint32_t observerIndex) {
+      const talos_rt_computed_observer_v1 &primary = observers[observerIndex];
+      // Also what the subroutines its expression calls read (9.4.2).
+      if (dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_MANAGED &&
+          watchesExtraRead(task->computedExtraReads, observerIndex,
+                           publishedHandle))
+        return true;
       for (uint32_t dependencyIndex = 0;
            dependencyIndex != primary.dependency_count; ++dependencyIndex) {
         const talos_rt_computed_dependency_v1 &dependency =
@@ -519,7 +525,7 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
       bool affected = false;
       for (uint32_t clauseIndex = 0; clauseIndex != wait->clause_count;
            ++clauseIndex) {
-        if (primaryAffected(observers[clauses[clauseIndex].primary_observer])) {
+        if (primaryAffected(clauses[clauseIndex].primary_observer)) {
           affected = true;
           break;
         }
@@ -552,7 +558,7 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
         task->signalLatch->affected = false;
       for (uint32_t clauseIndex = 0; clauseIndex != wait->clause_count;
            ++clauseIndex)
-        if (primaryAffected(observers[clauses[clauseIndex].primary_observer]) &&
+        if (primaryAffected(clauses[clauseIndex].primary_observer) &&
             !deferred(clauses[clauseIndex].primary_observer) &&
             !isEvaluatingComputedClause(context, taskID, clauseIndex)) {
           clauses[clauseIndex].flags |= kComputedClauseStale;
@@ -580,7 +586,7 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
       talos_rt_computed_clause_v1 clause = clauses[clauseIndex];
       talos_rt_computed_observer_v1 primary =
           observers[clause.primary_observer];
-      if (!primaryAffected(primary))
+      if (!primaryAffected(clause.primary_observer))
         continue;
       bool eventTriggered =
           dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_EVENT;

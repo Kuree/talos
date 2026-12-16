@@ -200,10 +200,51 @@ LogicalResult UnitLowering::copyOutToActual(Operation *actual,
   return storeReference(*destination, *converted, location);
 }
 
+bool UnitLowering::reportsCalleeReads(Operation *call) {
+  for (Operation *node = call; node; node = node->getParentOp())
+    if (sim::has<sim::metadata::ReportsManagedReads>(node))
+      return true;
+  return false;
+}
+
+bool UnitLowering::callsReportingSubroutine(Operation *root) {
+  // A system function or built-in method reads its arguments, which the
+  // expression's own reads cover.
+  return sim::has<sim::metadata::ReportsManagedReads>(root) &&
+         root->walk([](semantic::SVCallExpressionOp call) {
+               return call.getIsSystemCall() ? WalkResult::advance()
+                                             : WalkResult::interrupt();
+             })
+             .wasInterrupted();
+}
+
+void UnitLowering::beginCalleeReads(ArrayRef<Operation *> roots,
+                                    Location location) {
+  if (function.getEntryKind() != sim::EntryKind::Observer &&
+      llvm::any_of(roots, callsReportingSubroutine))
+    sim::SimObserverReadsBeginOp::create(
+        builder, location, function.getBody().front().getArgument(0));
+}
+
+void UnitLowering::reserveCalleeReads(Operation *root,
+                                      SmallVectorImpl<Value> &dependencies) {
+  if (callsReportingSubroutine(root) &&
+      llvm::none_of(dependencies, [](Value dependency) {
+        return isa<sim::ManagedWatchType>(dependency.getType());
+      }))
+    dependencies.push_back(
+        sim::SimManagedWatchNullOp::create(builder, getSemanticLocation(root)));
+}
+
 FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
+  const bool reportingCall = reportsCalleeReads(op);
   auto retainCallSite = [&](auto lowered) {
     if (auto site = sim::get<sim::metadata::VpiCallSite>(op))
       sim::set<sim::metadata::VpiCallSite>(lowered, site);
+    if (reportingCall &&
+        isa<sim::SimCallOp, sim::SimClassDirectCallOp,
+            sim::SimClassVirtualCallOp>(lowered.getOperation()))
+      sim::mark<sim::metadata::ReportsCalleeReads>(lowered);
     if (hasVPIFrameInstrumentation() &&
         isa<sim::SimCallOp, sim::SimClassDirectCallOp,
             sim::SimClassVirtualCallOp, sim::SimDPICallOp>(
@@ -2168,7 +2209,9 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
     if (function.getEntryKind() != sim::EntryKind::AlwaysComb &&
         function.getEntryKind() != sim::EntryKind::AlwaysLatch &&
         calleeBodyReadsAreSensitive(sim::has<sim::metadata::IsTask>(op))) {
-      recordObjectPropertyReads(*receiver, location);
+      // A copy of the method that reports what it reads is called instead.
+      if (!reportingCall)
+        recordObjectPropertyReads(*receiver, location);
       if (auto containers =
               sim::get<sim::metadata::CalleeContainerReadCaptures>(op))
         for (Attribute pathAttr : containers) {

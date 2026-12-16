@@ -3,6 +3,7 @@
 #include "SimulationToLLVMCoroutinePrivate.h"
 
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Runtime/Runtime.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -277,6 +278,27 @@ public:
   }
 };
 
+class ObserverReadsBeginConversion final
+    : public OpConversionPattern<sim::SimObserverReadsBeginOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(sim::SimObserverReadsBeginOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Value begin = LLVM::ConstantOp::create(
+        rewriter, op.getLoc(), rewriter.getI64Type(),
+        rewriter.getI64IntegerAttr(
+            static_cast<int64_t>(TALOS_RT_OBSERVER_READS_BEGIN)));
+    LLVM::CallOp::create(
+        rewriter, op.getLoc(), TypeRange{},
+        getNativeRuntimeCallee(rewriter.getContext(),
+                               NativeRuntimeEntry::ObserverManagedRead),
+        ValueRange{loadCurrentRuntimeContext(rewriter, op.getLoc()), begin});
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
 class NoChangeUpdateConversion final
     : public OpConversionPattern<sim::SimNoChangeUpdateOp> {
 public:
@@ -324,13 +346,14 @@ public:
 
 void populateEventToLLVMConversionPatterns(RewritePatternSet &patterns,
                                            TypeConverter &converter) {
-  patterns.add<EventCreateConversion, EventTriggerConversion,
-               EventTriggeredConversion, ClockingOutputTrackConversion,
-               ClockingOutputCurrentConversion,
-               ClockingBlockEventPendingConversion, WaitOrderFailedConversion,
-               ClockOccurrenceConsumeConversion, ObserverManagedReadConversion,
-               NoChangeUpdateConversion, EventEqualConversion>(
-      converter, patterns.getContext());
+  patterns
+      .add<EventCreateConversion, EventTriggerConversion,
+           EventTriggeredConversion, ClockingOutputTrackConversion,
+           ClockingOutputCurrentConversion, ClockingBlockEventPendingConversion,
+           WaitOrderFailedConversion, ClockOccurrenceConsumeConversion,
+           ObserverManagedReadConversion, ObserverReadsBeginConversion,
+           NoChangeUpdateConversion, EventEqualConversion>(
+          converter, patterns.getContext());
 }
 
 } // namespace talos::detail
