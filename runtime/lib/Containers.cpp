@@ -8817,9 +8817,11 @@ talos_rt_reference_path_watch_target(talos_rt_object_v1 *path,
     talos_rt_status status = snapshotReferencePath(path, snapshot);
     if (status != TALOS_RT_OK)
       return status;
+    // An element removed from its array is watched by itself (13.5.2).
     if (snapshot.selector == ReferenceSelector::Index ||
         snapshot.selector == ReferenceSelector::Associative) {
-      watch = {snapshot.owner, nullptr, 0, 0};
+      watch = {snapshot.detached ? snapshot.detachedValue : snapshot.owner,
+               nullptr, 0, 0};
       return TALOS_RT_OK;
     }
     if (isCovergroupReference(snapshot.selector))
@@ -9887,6 +9889,27 @@ static void copyBitRange(uint8_t *destination, uint64_t destinationOffset,
   }
 }
 
+// Whether `width` bits at `offset` of `plane` differ from the first `width`
+// bits of `replacement`, or from zeros without one.
+static bool bitRangeDiffers(const uint8_t *plane, uint64_t offset,
+                            const uint8_t *replacement, uint64_t width) {
+  if (((offset | width) & 7) == 0) {
+    const uint8_t *current = plane + offset / 8;
+    size_t bytes = static_cast<size_t>(width / 8);
+    if (replacement)
+      return std::memcmp(current, replacement, bytes) != 0;
+    return std::any_of(current, current + bytes,
+                       [](uint8_t byte) { return byte != 0; });
+  }
+  for (uint64_t bit = 0; bit != width; ++bit) {
+    bool before = (plane[(offset + bit) / 8] >> ((offset + bit) & 7)) & 1;
+    bool after = replacement && ((replacement[bit / 8] >> (bit & 7)) & 1);
+    if (before != after)
+      return true;
+  }
+  return false;
+}
+
 extern "C" talos_rt_status talos_rt_v1_container_import_fixed(
     talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *container, const void *value,
     const void *unknown, uint64_t planeSize, uint64_t bitWidth,
@@ -9993,13 +10016,12 @@ extern "C" talos_rt_status talos_rt_v1_container_export_fixed(
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
 }
 
-static talos_rt_status
-ensureReferencePathCurrent(talos_rt_object_v1 *path,
-                           ReferencePathHeader &snapshot) {
-  if (snapshot.selector == ReferenceSelector::StringCharacter ||
-      snapshot.selector == ReferenceSelector::AggregateElement ||
-      isCovergroupReference(snapshot.selector) || snapshot.detached)
-    return TALOS_RT_OK;
+// The array that the variable an element path selects from holds now. It
+// differs from the path's owner once that array has been replaced as a whole.
+static talos_rt_status currentReferenceOwner(talos_rt_object_v1 *path,
+                                             const ReferencePathHeader &snapshot,
+                                             talos_rt_object_v1 *&current) {
+  current = snapshot.owner;
   if (snapshot.ownerManaged == 0 && !snapshot.stateValue)
     return TALOS_RT_OK;
   talos_rt_managed_word_v1 currentWord = 0;
@@ -10010,7 +10032,36 @@ ensureReferencePathCurrent(talos_rt_object_v1 *path,
       snapshot.ownerManaged, sizeof(talos_rt_managed_word_v1) * 8,
       sizeof(talos_rt_managed_word_v1), 0, TALOS_RT_ARGUMENT_VALUE_CLASS,
       &currentWord, nullptr);
-  talos_rt_object_v1 *current = talos_rt_object_from_managed_word(currentWord);
+  if (status == TALOS_RT_OK)
+    current = talos_rt_object_from_managed_word(currentWord);
+  return status;
+}
+
+// A change of an element removed from its array signals a wait through the
+// reference (13.5.2): one that began after the removal watches the element
+// (talos_rt_reference_path_watch_target), and one that began before an
+// assignment of the whole array still watches the array replaced, which
+// nothing else holds.
+static void signalDetachedElement(talos_rt_object_v1 *path,
+                                  const ReferencePathHeader &snapshot) {
+  if (snapshot.detachedValue)
+    finishContainerMutation(snapshot.detachedValue, TALOS_RT_OK);
+  talos_rt_object_v1 *current = nullptr;
+  if (snapshot.owner &&
+      currentReferenceOwner(path, snapshot, current) == TALOS_RT_OK &&
+      current != snapshot.owner)
+    finishContainerMutation(snapshot.owner, TALOS_RT_OK);
+}
+
+static talos_rt_status
+ensureReferencePathCurrent(talos_rt_object_v1 *path,
+                           ReferencePathHeader &snapshot) {
+  if (snapshot.selector == ReferenceSelector::StringCharacter ||
+      snapshot.selector == ReferenceSelector::AggregateElement ||
+      isCovergroupReference(snapshot.selector) || snapshot.detached)
+    return TALOS_RT_OK;
+  talos_rt_object_v1 *current = nullptr;
+  talos_rt_status status = currentReferenceOwner(path, snapshot, current);
   if (status != TALOS_RT_OK || current == snapshot.owner)
     return status;
   status =
@@ -10155,6 +10206,9 @@ storeCoverageOptionReference(talos_rt_gc_lane_v1 *lane,
       &value, nullptr);
 }
 
+static void signalReferenceOwners(talos_rt_gc_lane_v1 *lane,
+                                  ReferencePathHeader path, bool present);
+
 // A projection touches only its selected bits. Parent projections compose
 // offsets until a state slot, class field, or container element is reached.
 // No whole-owner temporary is needed for a member read or write.
@@ -10170,10 +10224,19 @@ static talos_rt_status accessReferenceWindow(
       (fourState && (!ownerFourState || !unknown)))
     return TALOS_RT_INVALID_ARGUMENT;
   uint64_t size = width / 8 + ((width & 7) != 0);
+  // Whether a store changed a bit of either plane: an event is a change of
+  // value (IEEE 1800-2023 9.4.2).
+  bool changed = false;
+  auto differs = [&](const uint8_t *plane, const uint8_t *replacement) {
+    return bitRangeDiffers(plane, offset, replacement, width);
+  };
   auto accessPlanes = [&](uint8_t *data, uint8_t *bval) -> talos_rt_status {
     if (ownerFourState && !bval)
       return TALOS_RT_INVALID_HANDLE;
     if (store) {
+      changed =
+          changed || differs(data, value) ||
+          (ownerFourState && differs(bval, fourState ? unknown : nullptr));
       copyBitRange(data, offset, value, 0, width);
       if (ownerFourState) {
         if (fourState)
@@ -10244,6 +10307,12 @@ static talos_rt_status accessReferenceWindow(
     if (status == TALOS_RT_OK && ownerFourState)
       status = talos_rt_v1_object_write(owner, address + ownerSize, bval.data(),
                                         windowSize);
+    // A wait on the property watches the field it starts at; the writes
+    // above name only the bytes they cover.
+    if (status == TALOS_RT_OK && changed)
+      talos_rt_notify_managed_watch(owner, TALOS_RT_MANAGED_WATCH_FIELD,
+                                    payload,
+                                    ownerFourState ? 2 * ownerSize : ownerSize);
     return status;
   }
   if (managed != 2 || !owner ||
@@ -10271,6 +10340,26 @@ static talos_rt_status accessReferenceWindow(
         path.aggregate.ownerFourState, parentOffset + offset, width, fourState,
         value, unknown, store);
   }
+  // A changed element changes the array holding it and what holds that
+  // array, as a store of the whole element does. An element removed from its
+  // array still exists for the subroutine, but a change of it is not visible
+  // outside (13.5.2): only a wait on the reference sees it.
+  auto signalStored = [&](talos_rt_status status) {
+    if (status != TALOS_RT_OK || !store || !changed ||
+        (path.selector != ReferenceSelector::Index &&
+         path.selector != ReferenceSelector::Associative))
+      return status;
+    if (path.detached) {
+      signalDetachedElement(owner, path);
+      return status;
+    }
+    if (!path.owner)
+      return status;
+    finishContainerMutation(path.owner, TALOS_RT_OK);
+    if (lane)
+      signalReferenceOwners(lane, path, true);
+    return status;
+  };
   auto accessSlot = [&](uint8_t *data, uint64_t extent,
                         uint64_t start) -> talos_rt_status {
     uint64_t stride = elementStride(path.element);
@@ -10280,10 +10369,10 @@ static talos_rt_status accessReferenceWindow(
                         ownerFourState ? data + start + ownerSize : nullptr);
   };
   if (path.detached)
-    return accessBuffer(path.detachedValue,
-                        [&](uint8_t *data, uint64_t extent) {
-                          return accessSlot(data, extent, 0);
-                        });
+    return signalStored(accessBuffer(path.detachedValue,
+                                     [&](uint8_t *data, uint64_t extent) {
+                                       return accessSlot(data, extent, 0);
+                                     }));
   ContainerHeader container;
   status = snapshotHeader(path.owner, container);
   if (status != TALOS_RT_OK)
@@ -10344,7 +10433,7 @@ static talos_rt_status accessReferenceWindow(
                 });
           });
       if (status != TALOS_RT_OK || accessed)
-        return status;
+        return signalStored(status);
     }
     if (path.index < 0 || static_cast<uint64_t>(path.index) >= container.size) {
       if (store) {
@@ -10364,9 +10453,10 @@ static talos_rt_status accessReferenceWindow(
     uint64_t start =
         physicalIndex(container, static_cast<uint64_t>(path.index)) *
         elementStride(path.element);
-    return accessBuffer(container.buffer, [&](uint8_t *data, uint64_t extent) {
-      return accessSlot(data, extent, start);
-    });
+    return signalStored(
+        accessBuffer(container.buffer, [&](uint8_t *data, uint64_t extent) {
+          return accessSlot(data, extent, start);
+        }));
   }
   if (path.selector == ReferenceSelector::Associative) {
     std::vector<uint8_t> keyStorage, unknownStorage;
@@ -10395,7 +10485,9 @@ static talos_rt_status accessReferenceWindow(
                            assocValueOffset(path.element);
           return accessSlot(data, extent, start);
         });
-    return status == TALOS_RT_OK && absent ? accessAbsent() : status;
+    if (status == TALOS_RT_OK && absent)
+      return accessAbsent();
+    return signalStored(status);
   }
   return TALOS_RT_INVALID_ARGUMENT;
 }
@@ -10590,12 +10682,11 @@ talos_rt_v1_reference_path_store(talos_rt_gc_lane_v1 *lane,
                                         prepared.size());
                             return TALOS_RT_OK;
                           });
-    // The element removed from its array still exists for the subroutine
-    // (IEEE 1800-2023 13.5.2). A wait on the reference watches the array it
-    // was removed from (talos_rt_reference_path_watch_target), which a
-    // change of it therefore signals.
-    if (status == TALOS_RT_OK && changed && snapshot.owner)
-      finishContainerMutation(snapshot.owner, TALOS_RT_OK);
+    // The element removed from its array still exists for the subroutine,
+    // but a change of it is not visible outside (IEEE 1800-2023 13.5.2): it
+    // signals only a wait on the reference.
+    if (status == TALOS_RT_OK && changed)
+      signalDetachedElement(path, snapshot);
     return status;
   }
   if (snapshot.selector == ReferenceSelector::AggregateElement) {
