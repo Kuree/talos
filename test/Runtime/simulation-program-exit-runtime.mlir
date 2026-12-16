@@ -9,15 +9,15 @@
 
 // IEEE 1800-2017 24.7 gives every program instance its own process domain.
 // A descendant's program.exit terminates its complete program, including
-// sibling roots, without terminating another program. Natural completion of
-// that surviving program waits for its forked descendant, then requests
-// orderly finish and runs final processes before later module work.
+// sibling roots, without terminating another program. When the initial
+// procedures of that surviving program have all ended, it terminates their
+// forked descendant (IEEE 1800-2023 24.3), then requests orderly finish and
+// runs final processes before later module work.
 // The ownership query that guards $exit is false for a module thread, which
 // ignores the call, and true for a program descendant.
 // CHECK: module-not-owned
 // CHECK-NEXT: exit-descendant-3
 // CHECK-NEXT: survivor-root-5
-// CHECK-NEXT: survivor-descendant-7
 // CHECK-NEXT: final-ran
 // CHECK-NOT: FAIL
 

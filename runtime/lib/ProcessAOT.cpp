@@ -2075,6 +2075,11 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
     if (status != TALOS_RT_OK)
       return status;
   }
+  if (destroy) {
+    status = talos_rt_end_programs_if_any(context);
+    if (status != TALOS_RT_OK)
+      return status;
+  }
   return requestFallback ? TALOS_RT_TIER_UNAVAILABLE : TALOS_RT_OK;
 }
 

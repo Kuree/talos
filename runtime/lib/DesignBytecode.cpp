@@ -9262,7 +9262,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
     if (finalizeStatus != TALOS_RT_OK)
       return abandonTask(finalizeStatus);
     *outProgress = true;
-    return TALOS_RT_OK;
+    return talos_rt_end_programs_if_any(context);
   }
   TALOS_RT_CATCH(const std::bad_alloc &) {
     return abandonTask(TALOS_RT_OUT_OF_MEMORY);

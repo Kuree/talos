@@ -3517,6 +3517,13 @@ struct talos_rt_context {
   // registered once and removed once, so ordinary scheduler selection never
   // scans for 24.7 completion.
   std::unordered_map<uint64_t, std::unordered_set<uint64_t>> programProcesses;
+  // The live initial procedures of each program. When the last one ends, the
+  // program terminates its remaining threads (IEEE 1800-2023 24.3): its owner
+  // waits in endedPrograms for talos_rt_end_programs, which kills them once
+  // the ending activation has returned, before any other process runs.
+  std::unordered_map<uint64_t, std::unordered_set<uint64_t>> programRoots;
+  std::vector<uint64_t> endedPrograms;
+  std::atomic<bool> programsEnded{false};
   uint64_t liveProgramInstances = 0;
   bool programTrackingSeen = false;
   bool programTrackingSealed = false;
@@ -4959,13 +4966,24 @@ void talos_rt_release_control_unlocked(talos_rt_context *context,
 void talos_rt_release_controls_unlocked(talos_rt_context *context,
                                         const std::vector<uint64_t> &controls);
 
+// `root` marks one of the program's initial procedures (IEEE 1800-2023 24.3).
 void talos_rt_program_register_unlocked(talos_rt_context *context,
                                         uint64_t logicalProcess,
-                                        uint64_t programOwner);
+                                        uint64_t programOwner,
+                                        bool root = false);
 void talos_rt_program_complete_unlocked(talos_rt_context *context,
                                         uint64_t logicalProcess,
                                         uint64_t programOwner);
 void talos_rt_program_seal_unlocked(talos_rt_context *context);
+/// Kills the remaining threads of every program whose initial procedures have
+/// all ended (IEEE 1800-2023 24.3). Call without the context lock, after the
+/// activation that ended the last of them.
+talos_rt_status talos_rt_end_programs(talos_rt_context *context);
+inline talos_rt_status talos_rt_end_programs_if_any(talos_rt_context *context) {
+  return context->programsEnded.load(std::memory_order_relaxed)
+             ? talos_rt_end_programs(context)
+             : TALOS_RT_OK;
+}
 
 /// Whether every-bit-known truth holds for any watched bit of a level wait
 /// entry, reading through the current publication snapshot.

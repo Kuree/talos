@@ -3439,12 +3439,16 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         (signature.flags & TALOS_RT_INTRINSIC_SPAWN_DETACHED_CONTROLS) == 0
             ? context->activeProgramOwner
             : 0;
+    // A program procedure spawned outside its program is one of its initial
+    // procedures (24.3).
+    bool programRoot = false;
     if (!task.programOwner &&
         (signature.flags & TALOS_RT_INTRINSIC_SPAWN_PROGRAM) != 0) {
       auto owner = scalar(callee.argumentCount);
       if (!owner || !*owner)
         return TALOS_RT_INVALID_BYTECODE;
       task.programOwner = *owner;
+      programRoot = true;
     }
     task.initializationRandomScope =
         talos_rt_random_initialization_scope_unlocked(context);
@@ -3556,7 +3560,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
           if (context->scheduledDesignTasks.back().programOwner)
             talos_rt_program_register_unlocked(
                 context, scheduledID,
-                context->scheduledDesignTasks.back().programOwner);
+                context->scheduledDesignTasks.back().programOwner, programRoot);
         }
         TALOS_RT_CATCH_ALL {
           if (context->scheduledDesignTasks.back().programOwner)

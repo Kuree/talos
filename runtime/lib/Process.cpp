@@ -2191,7 +2191,7 @@ static void requestImplicitProgramFinishUnlocked(talos_rt_context *context) {
 
 void talos_rt_program_register_unlocked(talos_rt_context *context,
                                         uint64_t logicalProcess,
-                                        uint64_t programOwner) {
+                                        uint64_t programOwner, bool root) {
   if (!context || !logicalProcess || !programOwner)
     return;
   auto [owner, insertedOwner] =
@@ -2199,6 +2199,8 @@ void talos_rt_program_register_unlocked(talos_rt_context *context,
   if (insertedOwner)
     ++context->liveProgramInstances;
   owner->second.insert(logicalProcess);
+  if (root)
+    context->programRoots[programOwner].insert(logicalProcess);
   context->programTrackingSeen = true;
 }
 
@@ -2214,6 +2216,17 @@ void talos_rt_program_complete_unlocked(talos_rt_context *context,
   if (owner == context->programProcesses.end() ||
       owner->second.erase(logicalProcess) == 0)
     return;
+  // IEEE 1800-2023 24.3: when all initial procedures of a program have
+  // reached their end, the program terminates their descendant threads.
+  if (auto roots = context->programRoots.find(programOwner);
+      roots != context->programRoots.end() &&
+      roots->second.erase(logicalProcess) != 0 && roots->second.empty()) {
+    context->programRoots.erase(roots);
+    if (!owner->second.empty()) {
+      context->endedPrograms.push_back(programOwner);
+      context->programsEnded.store(true, std::memory_order_relaxed);
+    }
+  }
   if (owner->second.empty()) {
     context->programProcesses.erase(owner);
     if (context->liveProgramInstances != 0)
@@ -2227,6 +2240,40 @@ void talos_rt_program_seal_unlocked(talos_rt_context *context) {
     return;
   context->programTrackingSealed = true;
   requestImplicitProgramFinishUnlocked(context);
+}
+
+talos_rt_status talos_rt_end_programs(talos_rt_context *context) {
+  TALOS_RT_TRY {
+    std::vector<uint64_t> members;
+    for (;;) {
+      {
+        ContextMutexLock lock(context);
+        if (context->endedPrograms.empty()) {
+          context->programsEnded.store(false, std::memory_order_relaxed);
+          return TALOS_RT_OK;
+        }
+        uint64_t owner = context->endedPrograms.back();
+        context->endedPrograms.pop_back();
+        members.clear();
+        if (auto found = context->programProcesses.find(owner);
+            found != context->programProcesses.end())
+          members.assign(found->second.begin(), found->second.end());
+      }
+      // Each kill also ends the target's descendants (9.7), as $exit does
+      // (24.7); a member a previous kill ended is already terminated.
+      std::sort(members.begin(), members.end());
+      for (uint64_t member : members) {
+        talos_rt_process_control_disposition disposition =
+            TALOS_RT_PROCESS_CONTROL_CONTINUE;
+        talos_rt_status status = talos_rt_v1_process_control(
+            context, member, TALOS_RT_PROCESS_CONTROL_KILL, &disposition);
+        if (status != TALOS_RT_OK)
+          return status;
+      }
+    }
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
 }
 
 extern "C" talos_rt_status talos_rt_v1_scheduler_program_register(
@@ -2253,7 +2300,8 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_program_register(
     if (process.programOwner)
       return TALOS_RT_OK;
     process.programOwner = programOwner;
-    talos_rt_program_register_unlocked(context, logicalProcess, programOwner);
+    talos_rt_program_register_unlocked(context, logicalProcess, programOwner,
+                                       /*root=*/true);
     return TALOS_RT_OK;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
@@ -9305,6 +9353,11 @@ static talos_rt_status executeSelectedDescriptor(
   for (auto caller = terminatedCallers.rbegin();
        caller != terminatedCallers.rend(); ++caller) {
     status = talos_rt_v1_process_instance_destroy(*caller);
+    if (status != TALOS_RT_OK)
+      return status;
+  }
+  if (destroy) {
+    status = talos_rt_end_programs_if_any(context);
     if (status != TALOS_RT_OK)
       return status;
   }
