@@ -1489,6 +1489,11 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       if (!clockingPath || !node)
         return WalkResult::advance();
       SmallVector<std::pair<StringAttr, uint64_t>> netLeaves;
+      // IEEE 1800-2023 14.16: the created driver is updated as if by a
+      // continuous assignment to the output expression, so it drives only
+      // the bits that expression selects. A net leaf with one exact run keeps
+      // that run; any other leaf drives its whole net.
+      DenseMap<uint64_t, std::optional<NetRun>> leafRuns;
       if (path) {
         netLeaves.emplace_back(path, node.getValue().getZExtValue());
       } else {
@@ -1504,7 +1509,15 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
               });
         SmallVector<Operation *> declarationChildren =
             declaration ? getChildren(declaration) : SmallVector<Operation *>{};
-        if (declarationChildren.size() == 1)
+        if (declarationChildren.size() == 1) {
+          SmallVector<NetRun> runs;
+          collectDriverRuns(declarationChildren.front(), runs);
+          for (NetRun &run : runs)
+            if (run.nodeId) {
+              auto [entry, inserted] = leafRuns.try_emplace(*run.nodeId, run);
+              if (!inserted)
+                entry->second.reset();
+            }
           declarationChildren.front()->walk([&](Operation *expression) {
             auto leafPath =
                 expression->getAttrOfType<StringAttr>("referenced_path");
@@ -1517,6 +1530,7 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
               netLeaves.emplace_back(leafPath,
                                      leafNode.getValue().getZExtValue());
           });
+        }
       }
       for (auto [leafPath, leafNode] : netLeaves) {
         auto sink = descriptors.find(leafPath.getValue());
@@ -1531,8 +1545,18 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
           invalid = true;
           return WalkResult::interrupt();
         }
+        uint64_t drivenLow = 0;
+        uint64_t drivenWidth = *width;
+        auto leafRun = leafRuns.find(leafNode);
+        if (leafRun != leafRuns.end() && leafRun->second &&
+            leafRun->second->path == leafPath.getValue()) {
+          drivenLow = leafRun->second->offset;
+          drivenWidth = leafRun->second->width;
+        }
         std::string driverKey =
-            (Twine(clockingPath.getValue()) + "\n" + leafPath.getValue()).str();
+            (Twine(clockingPath.getValue()) + "\n" + leafPath.getValue() +
+             "\n" + Twine(drivenLow) + "\n" + Twine(drivenWidth))
+                .str();
         auto shared = staticClockingDrivers.find(driverKey);
         if (shared == staticClockingDrivers.end()) {
           uint64_t id = nextDriverId++;
@@ -1547,7 +1571,8 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
               sink->second.scopeId, sink->second.id, sink->second.type,
               sim::Lifetime::Design, leafPath,
               builder.getStringAttr("clocking output"),
-              builder.getI64IntegerAttr(0), builder.getI64IntegerAttr(*width));
+              builder.getI64IntegerAttr(drivenLow),
+              builder.getI64IntegerAttr(drivenWidth));
         } else if (shared->second.type != sink->second.type ||
                    shared->second.scopeId != sink->second.scopeId) {
           emitError(getSemanticLocation(destination))
@@ -1555,8 +1580,9 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
           invalid = true;
           return WalkResult::interrupt();
         }
-        continuousDrivers[unit].push_back(
-            {leafPath.getValue().str(), shared->second, leafNode, 0, *width});
+        continuousDrivers[unit].push_back({leafPath.getValue().str(),
+                                           shared->second, leafNode, drivenLow,
+                                           drivenWidth});
       }
       return WalkResult::advance();
     });
