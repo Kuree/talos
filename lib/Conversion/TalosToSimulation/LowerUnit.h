@@ -168,6 +168,10 @@ private:
     ::mlir::Value reference;
     uint64_t offset;
     uint64_t width;
+    /// A member access through a virtual interface handle, when the window
+    /// is within that member of each instance the handle can select; then
+    /// `reference` is null.
+    ::mlir::Operation *virtualMember = nullptr;
   };
   std::optional<StaticReadWindow> getStaticReadWindow(::mlir::Operation *op);
   /// The ordinal of the element a constant select of an unpacked array names,
@@ -1379,6 +1383,10 @@ private:
   ::llvm::DenseMap<uint64_t, ::mlir::Type> virtualInterfaceNetTypes;
   ::llvm::SetVector<::mlir::Value> virtualInterfaceReadSensitivity;
   ::llvm::SetVector<::mlir::Value> virtualInterfaceWrittenSensitivity;
+  /// The reference a virtual interface member written through the handle
+  /// selects, with the storage of each instance it can select.
+  ::llvm::MapVector<::mlir::Value, ::llvm::SmallVector<::mlir::Value>>
+      virtualInterfaceWrittenSelections;
   struct ClockingOccurrence {
     ::mlir::Value clock;
     /// Null means that every path into the block is clock-synchronized.

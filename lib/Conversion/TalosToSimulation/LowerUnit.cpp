@@ -7849,6 +7849,29 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     sensitivity.insert(read);
   for (Value written : virtualInterfaceWrittenSensitivity)
     implicitProcessWrites[written].push_back({0, UINT64_MAX});
+  // A write through a virtual interface handle writes the same part of the
+  // member of whichever instance the handle selects (IEEE 1800-2023 25.9).
+  // A write whose part is not known here writes all of it.
+  for (auto &[selection, targets] : virtualInterfaceWrittenSelections) {
+    ReferenceWindows windows;
+    if (auto found = implicitProcessWrites.find(selection);
+        found != implicitProcessWrites.end())
+      windows = found->second;
+    auto calleePart = calleePartWrites.find(selection);
+    bool calleeWritesPart = calleePart != calleePartWrites.end();
+    bool calleeNonblocking = calleeWritesPart && calleePart->second;
+    if (windows.empty() && !calleeWritesPart)
+      windows.push_back({0, UINT64_MAX});
+    bool nonblocking = observedNonblockingWrites.contains(selection);
+    for (Value target : targets) {
+      if (!windows.empty())
+        llvm::append_range(implicitProcessWrites[target], windows);
+      if (nonblocking)
+        observedNonblockingWrites.insert(target);
+      if (calleeWritesPart)
+        calleePartWrites[target] |= calleeNonblocking;
+    }
+  }
   // Longest-static-prefix sensitivity also applies when this procedure does
   // not write the declaration. Watching the whole input in that case wakes
   // on unrelated packed fields and can create false combinational feedback

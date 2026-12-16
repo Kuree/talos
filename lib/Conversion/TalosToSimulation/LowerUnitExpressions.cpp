@@ -3805,6 +3805,10 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
   // A member passed by ref is read by the subroutine, as a variable passed
   // by ref is (recordReferenceRead), and is no write of this process.
   bool passedByReference = lvalue && isReferenceActualBase(op);
+  // What the process writes through the handle; which part of the member it
+  // writes is known where the select of it is stored (implicit sensitivity).
+  bool writesSelection = lvalue && !passedByReference &&
+                         isa<sim::RefType>(selectedType) && !clockedRead;
   if (!compositeClockedRead) {
     for (auto [scopeID, descriptorID] : *targets) {
       (void)scopeID;
@@ -3812,14 +3816,19 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
           getVirtualInterfaceHandle(descriptorID, selectedType, location);
       staticTargets.push_back(selected);
       if (!lvalue || passedByReference) {
-        if (!sensitivityExcluded)
+        if (!sensitivityExcluded) {
           virtualInterfaceReadSensitivity.insert(selected);
+          // A select of the member with a static index has recorded the
+          // part it reads (recordStaticReadWindow).
+          if (!isNet && !selectionRecordsReadWindow)
+            sensitivityReadWindows[selected].push_back({0, UINT64_MAX});
+        }
         // An implicit event list waits on the variables its statement reads
         // (IEEE 1800-2023 9.4.2.2), here every one the handle can select.
         if (implicitEventDependencies &&
             observedDependencies == implicitEventDependencies)
           recordSensitivity(selected);
-      } else if (!isNet)
+      } else if (!isNet && !writesSelection)
         virtualInterfaceWrittenSensitivity.insert(selected);
     }
   }
@@ -4010,8 +4019,11 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
   Value selected = merge->getArgument(0);
   if (clockedRead)
     return selected;
-  if (lvalue)
+  if (lvalue) {
+    if (writesSelection && !staticTargets.empty())
+      virtualInterfaceWrittenSelections[selected] = staticTargets;
     return selected;
+  }
   if (isNet)
     return sim::SimNetReadOp::create(builder, location, elementType, selected)
         .getResult();
@@ -4080,6 +4092,27 @@ UnitLowering::getStaticReadWindow(Operation *op) {
   auto children = getChildren(op);
   if (children.size() != (member ? 1u : element ? 2u : 3u))
     return std::nullopt;
+  // A member through a virtual interface handle is the member of whichever
+  // instance the handle selects (IEEE 1800-2023 25.9), and a select of it
+  // names the same part of each; its longest static prefix starts there
+  // (11.5.3).
+  if (auto receiverType =
+          member ? children.front()->getAttrOfType<TypeAttr>("semantic_type")
+                 : TypeAttr{};
+      receiverType &&
+      isa<semantic::VirtualInterfaceType>(receiverType.getValue())) {
+    auto lookup = lookupVirtualInterfaceReadTargets(
+        cast<semantic::SVMemberAccessExpressionOp>(op));
+    if (failed(lookup) || !lookup->first || !isa<sim::RefType>(lookup->second))
+      return std::nullopt;
+    auto resultType = getNormalizedSemanticType(op);
+    if (failed(resultType))
+      return std::nullopt;
+    auto width = sim::getElementStorageSpan(*resultType);
+    if (!width)
+      return std::nullopt;
+    return StaticReadWindow{Value{}, 0, *width, op};
+  }
   auto base = getStaticReadWindow(children.front());
   if (!base)
     return std::nullopt;
@@ -4114,7 +4147,7 @@ UnitLowering::getStaticReadWindow(Operation *op) {
       if (!selected)
         return std::nullopt;
       return StaticReadWindow{base->reference, base->offset + selected->first,
-                              *width};
+                              *width, base->virtualMember};
     }
     if (!sim::getPackedWidth(*sourceType) || !sim::getPackedWidth(*resultType))
       return std::nullopt;
@@ -4126,7 +4159,8 @@ UnitLowering::getStaticReadWindow(Operation *op) {
   }
   if (offset > base->width || *width > base->width - offset)
     return std::nullopt;
-  return StaticReadWindow{base->reference, base->offset + offset, *width};
+  return StaticReadWindow{base->reference, base->offset + offset, *width,
+                          base->virtualMember};
 }
 
 bool UnitLowering::recordStaticReadWindow(Operation *op) {
@@ -4136,6 +4170,17 @@ bool UnitLowering::recordStaticReadWindow(Operation *op) {
   auto window = getStaticReadWindow(op);
   if (!window)
     return false;
+  if (window->virtualMember) {
+    FailureOr<SmallVector<Value>> targets = getVirtualInterfaceReadTargets(
+        cast<semantic::SVMemberAccessExpressionOp>(window->virtualMember));
+    if (failed(targets))
+      return false;
+    for (Value target : *targets) {
+      virtualInterfaceReadSensitivity.insert(target);
+      sensitivityReadWindows[target].push_back({window->offset, window->width});
+    }
+    return true;
+  }
   llvm::SaveAndRestore recordsWindow(selectionRecordsReadWindow, true);
   recordSensitivity(window->reference);
   sensitivityReadWindows[window->reference].push_back(
