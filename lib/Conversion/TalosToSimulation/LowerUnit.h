@@ -18,6 +18,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
@@ -1369,6 +1370,16 @@ private:
   ::llvm::DenseMap<::mlir::Block *, ClockingOccurrence>
       clockingEventContinuations;
   ::llvm::DenseSet<::mlir::Block *> timingBoundaryContinuations;
+  /// Blocks with paths into them that are not emitted yet: loop headers
+  /// before their back edges and recursive randsequence production entries
+  /// before all their calls. Lowering does not see every path into them.
+  ::llvm::DenseSet<::mlir::Block *> openLoopHeaders;
+  /// Mark `header` open until the returned guard is destroyed.
+  [[nodiscard]] auto openLoopHeader(::mlir::Block *header) {
+    openLoopHeaders.insert(header);
+    return ::llvm::scope_exit(
+        [this, header] { openLoopHeaders.erase(header); });
+  }
   // Whether emitEventSuspend lowers a procedural event control, which may
   // become more than one wait, rather than an assertion's clock, whose single
   // wait the caller then gives the monitor's resume region.

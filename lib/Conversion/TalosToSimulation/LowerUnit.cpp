@@ -684,6 +684,10 @@ std::optional<Value> UnitLowering::findClockingOccurrence(
   DenseSet<Block *> visiting;
   std::function<std::optional<Value>(Block *)> reachesOccurrence =
       [&](Block *candidate) -> std::optional<Value> {
+    // The back edge of a loop whose body is being lowered is still to come,
+    // so not every path into its header is known yet.
+    if (openLoopHeaders.contains(candidate))
+      return std::nullopt;
     if (auto occurrence = clockingEventContinuations.find(candidate);
         occurrence != clockingEventContinuations.end())
       return matches(occurrence->second)

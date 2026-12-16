@@ -1980,7 +1980,11 @@ UnitLowering::lowerRandSequence(semantic::SVRandSequenceStatementOp op) {
     setCurrent(start);
   }
   randSequenceContexts.push_back(std::move(context));
-  llvm::scope_exit popContext([&] { randSequenceContexts.pop_back(); });
+  llvm::scope_exit popContext([&] {
+    for (auto &entry : randSequenceContexts.back().recursiveBodies)
+      openLoopHeaders.erase(entry.second.entry);
+    randSequenceContexts.pop_back();
+  });
   if (recursive)
     randSequenceContexts.back().returnStack =
         createRandSequenceStack(builder.getI64Type(), location);
@@ -3092,6 +3096,9 @@ UnitLowering::getRecursiveProductionBody(
     return &body;
   body.production = production;
   body.entry = addBlock();
+  // Calls reach the body until the whole statement is lowered, including
+  // calls in bodies lowered after it.
+  openLoopHeaders.insert(body.entry);
   body.exit = addBlock();
   body.frame = context.frames.size();
   context.frames.push_back({context.recursiveComponents.lookup(identity), {}});
@@ -3554,6 +3561,7 @@ LogicalResult UnitLowering::lowerRandSequenceNode(Operation *node) {
     header->addArgument(i64, location);
     Block *body = addBlock();
     Block *exit = addBlock();
+    auto openHeader = openLoopHeader(header);
     cf::BranchOp::create(builder, location, header, ValueRange{zero});
     setCurrent(header);
     Value index = header->getArgument(0);

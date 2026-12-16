@@ -54,6 +54,7 @@ LogicalResult UnitLowering::lowerWhile(Operation *op) {
   Block *conditionBlock = addBlock();
   Block *bodyBlock = addBlock();
   Block *exitBlock = addBlock();
+  auto openHeader = openLoopHeader(conditionBlock);
   emitBranch(conditionBlock);
   setCurrent(conditionBlock);
   emitVPICheckpoint(op);
@@ -91,6 +92,7 @@ LogicalResult UnitLowering::lowerDoWhile(Operation *op) {
   Block *bodyBlock = addBlock();
   Block *conditionBlock = addBlock();
   Block *exitBlock = addBlock();
+  auto openHeader = openLoopHeader(bodyBlock);
   emitBranch(bodyBlock);
 
   loopTargets.push_back({exitBlock,
@@ -156,6 +158,7 @@ LogicalResult UnitLowering::lowerFor(semantic::SVForLoopStatementOp op) {
   Block *bodyBlock = addBlock();
   Block *stepBlock = addBlock();
   Block *exitBlock = addBlock();
+  auto openHeader = openLoopHeader(conditionBlock);
   emitBranch(conditionBlock);
 
   setCurrent(conditionBlock);
@@ -200,6 +203,7 @@ LogicalResult UnitLowering::lowerForever(Operation *op) {
   }
   Block *bodyBlock = addBlock();
   Block *exitBlock = addBlock();
+  auto openHeader = openLoopHeader(bodyBlock);
   emitBranch(bodyBlock);
 
   loopTargets.push_back(
@@ -393,6 +397,7 @@ UnitLowering::lowerForeach(semantic::SVForeachLoopStatementOp op) {
         Block *step = addBlock();
         step->addArgument(keyType, location);
         Block *localExit = !parentStep ? exit : addBlock();
+        auto openHeader = openLoopHeader(header);
         cf::BranchOp::create(builder, location, header,
                              ValueRange{first->first, first->second});
         setCurrent(header);
@@ -483,6 +488,7 @@ UnitLowering::lowerForeach(semantic::SVForeachLoopStatementOp op) {
       Block *body = addBlock();
       Block *step = addBlock();
       Block *localExit = !parentStep ? exit : addBlock();
+      auto openHeader = openLoopHeader(header);
       cf::BranchOp::create(builder, location, header, ValueRange{constant(0)});
       setCurrent(header);
       Value ordinal = header->getArgument(0);
@@ -679,6 +685,7 @@ UnitLowering::lowerForeach(semantic::SVForeachLoopStatementOp op) {
   Block *step = addBlock();
   step->addArgument(indexType, location);
   Block *exit = addBlock();
+  auto openHeader = openLoopHeader(header);
   cf::BranchOp::create(builder, location, header, ValueRange{indexConstant(0)});
 
   setCurrent(header);
@@ -771,6 +778,7 @@ LogicalResult UnitLowering::lowerRepeat(Operation *op) {
   Block *step = addBlock();
   step->addArgument(countType, location);
   Block *exit = addBlock();
+  auto openHeader = openLoopHeader(header);
   cf::BranchOp::create(builder, location, header, ValueRange{*normalized});
 
   setCurrent(header);
