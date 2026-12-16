@@ -1882,7 +1882,25 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
       }
       return value;
     };
-    auto isLocallyConsumedReference = [](Value root) {
+    // Whether an argument reference is only passed to calls, through
+    // retypes, or read and written in place.
+    auto passedOnlyToCalls = [](Value argument) {
+      SmallVector<Value> pending{argument};
+      while (!pending.empty()) {
+        Value reference = pending.pop_back_val();
+        for (Operation *user : reference.getUsers()) {
+          if (isa<sim::SimCallOp, sim::SimTaskCallOp, sim::SimArgumentRefLoadOp,
+                  sim::SimArgumentRefStoreOp>(user))
+            continue;
+          auto retype = dyn_cast<sim::SimArgumentRefRetypeOp>(user);
+          if (!retype)
+            return false;
+          pending.push_back(retype.getResult());
+        }
+      }
+      return true;
+    };
+    auto isLocallyConsumedReference = [&](Value root) {
       llvm::DenseSet<Value> visited;
       SmallVector<Value> pending{root};
       while (!pending.empty()) {
@@ -1894,6 +1912,14 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
           if (isa<sim::SimRefLoadOp, sim::SimRefStoreOp, sim::SimRefCopyOp,
                   sim::SimRefReleaseOwnerOp>(user))
             continue;
+          // A call returns before the statement goes on, and a ref formal
+          // cannot outlive it: no detached fork may name it, and a ref
+          // static one takes no automatic (IEEE 1800-2023 9.3.2, 13.5.2).
+          if (auto argument = dyn_cast<sim::SimArgumentRefFromRefOp>(user)) {
+            if (!passedOnlyToCalls(argument.getResult()))
+              return false;
+            continue;
+          }
           Value view;
           if (auto extract = dyn_cast<sim::SimRefExtractOp>(user))
             view = extract.getResult();
