@@ -747,6 +747,18 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
       // the stable automatic cell that owns the iterator during this loop.
       if (unit.entryKind == sim::EntryKind::Observer &&
           isa<semantic::SVIteratorSymbolOp>(referencedSymbol)) {
+        // An array method's `with` clause in the observed expression binds
+        // its own iterator (IEEE 1800-2023 7.12).
+        auto reference =
+            nested->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+        for (Operation *ancestor = nested->getParentOp(); reference && ancestor;
+             ancestor = ancestor->getParentOp()) {
+          if (auto call = dyn_cast<semantic::SVCallExpressionOp>(ancestor);
+              call && call.getIteratorVariableSymbolAttr() == reference)
+            return;
+          if (ancestor == unit.source)
+            break;
+        }
         FailureOr<Type> type = getNormalizedSemanticType(referencedSymbol);
         if (failed(type)) {
           invalid = true;
