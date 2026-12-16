@@ -93,13 +93,18 @@ static bool isStorageBaseUse(Operation *lvalue, Operation *reference) {
   return false;
 }
 
-static bool isWriteOnlyReferenceUse(Operation *reference) {
+/// Whether a use only stores to its storage. An actual of an inout formal is
+/// an argument assignment too, but the formal copies it in (IEEE 1800-2023
+/// 13.5.1), which `copiesIn` tells.
+static bool isWriteOnlyReferenceUse(
+    Operation *reference,
+    llvm::function_ref<bool(semantic::SVAssignmentExpressionOp)> copiesIn) {
   for (Operation *ancestor = reference->getParentOp(); ancestor;
        ancestor = ancestor->getParentOp()) {
     auto assignment = dyn_cast<semantic::SVAssignmentExpressionOp>(ancestor);
     if (!assignment)
       continue;
-    if (assignment.getOperatorKind())
+    if (assignment.getOperatorKind() || copiesIn(assignment))
       return false;
     SmallVector<Operation *> children = getChildren(assignment);
     size_t destinationIndex = assignment.getHasTimingControl() ? 1u : 0u;
@@ -408,6 +413,48 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
   SmallVector<StringRef> reservedPaths;
   for (const auto &entry : descriptors)
     reservedPaths.push_back(entry.getKey());
+  // An argument assignment whose formal is inout: the call reads the actual
+  // before it writes it back (IEEE 1800-2023 13.5.1).
+  auto copiesInOutActual = [&](semantic::SVAssignmentExpressionOp assignment) {
+    auto call = dyn_cast_or_null<semantic::SVCallExpressionOp>(
+        assignment->getParentOp());
+    // The formal's value, converted to the actual's type if they differ.
+    SmallVector<Operation *> sides = getChildren(assignment);
+    Operation *formalValue = sides.size() == 2 ? sides[1] : nullptr;
+    while (isa_and_nonnull<semantic::SVConversionExpressionOp>(formalValue)) {
+      SmallVector<Operation *> operands = getChildren(formalValue);
+      formalValue = operands.size() == 1 ? operands.front() : nullptr;
+    }
+    if (!call ||
+        !isa_and_nonnull<semantic::SVEmptyArgumentExpressionOp>(formalValue))
+      return false;
+    Operation *callee = analysisUnits.resolveDirectCallee(call, semanticSymbols);
+    if (!callee) {
+      SmallVector<const PreparedVirtualInterfaceCallee *> candidates =
+          analysisUnits.resolveVirtualInterfaceCallees(call);
+      if (!candidates.empty())
+        callee = candidates.front()->source;
+    }
+    auto subroutine = dyn_cast_or_null<semantic::SVSubroutineSymbolOp>(callee);
+    if (!subroutine)
+      return false;
+    SmallVector<semantic::SVFormalArgumentSymbolOp> formals;
+    for (Operation *child : getChildren(subroutine))
+      if (auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(child))
+        formals.push_back(formal);
+    // A receiver precedes the actuals, which follow the formals' order.
+    SmallVector<Operation *> actuals = getChildren(call);
+    auto found = llvm::find(actuals, assignment.getOperation());
+    if (actuals.size() < formals.size() || found == actuals.end())
+      return false;
+    size_t index = found - actuals.begin();
+    size_t receivers = actuals.size() - formals.size();
+    return index >= receivers && formals[index - receivers].getDirection() ==
+                                     semantic::SVArgumentDirection::InOut;
+  };
+  auto isWriteOnly = [&](Operation *reference) {
+    return isWriteOnlyReferenceUse(reference, copiesInOutActual);
+  };
   for (const PreparedUnit &unit : analysisUnits.units) {
     auto module = unit.source->getParentOfType<ModuleOp>();
     if (!module || !sourceModules.insert(module).second)
@@ -545,7 +592,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
               {path.getValue().str(), descriptor->second});
         if (isWrittenReferenceUse(nested))
           writtenDescriptors[unit.source].insert(path.getValue());
-        if (!isWriteOnlyReferenceUse(nested))
+        if (!isWriteOnly(nested))
           result.readDescriptors[unit.source].insert(path.getValue());
         return;
       }
@@ -589,7 +636,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
         if (auto path = nested->getAttrOfType<StringAttr>("referenced_path"))
           publication = descriptors.find(getClockingSamplePath(path));
         bool published = publication != descriptors.end() &&
-                         !isWriteOnlyReferenceUse(nested);
+                         !isWriteOnly(nested);
         bool publicationDependency =
             published && (unit.entryKind == sim::EntryKind::Observer ||
                           unit.entryKind == sim::EntryKind::Function);
@@ -602,7 +649,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
         }
         captureDescriptor(clockingSourcePathAttrName,
                           !publicationDependency &&
-                              !isWriteOnlyReferenceUse(nested),
+                              !isWriteOnly(nested),
                           written);
         captureDescriptor(clockingEventPathAttrName, !publicationDependency,
                           /*written=*/false);
@@ -733,7 +780,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
             result.nonblockingWrittenDescriptors[unit.source].insert(path);
         }
         if (!isa<semantic::SVVariableDeclStatementOp>(nested) &&
-            !isWriteOnlyReferenceUse(nested)) {
+            !isWriteOnly(nested)) {
           result.readDescriptors[unit.source].insert(path);
           if (isContainerReadUse(nested))
             result.containerReadDescriptors[unit.source].insert(path);
@@ -836,7 +883,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
             });
       }
       if (unit.entryKind == sim::EntryKind::Observer &&
-          !isWriteOnlyReferenceUse(nested))
+          !isWriteOnly(nested))
         result.observerReadLocals[unit.source].insert(path);
     };
 
@@ -1122,7 +1169,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
           result.virtualInterfaceNonblockingWrittenMembers[unit.source].insert(
               *key);
       }
-      if (!isWriteOnlyReferenceUse(access))
+      if (!isWriteOnly(access))
         result.virtualInterfaceReadMembers[unit.source].insert(*key);
     });
 
