@@ -8,6 +8,7 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/IR/Dominance.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
@@ -1459,7 +1460,16 @@ UnitLowering::outlinePostponedDisplay(semantic::SVCallExpressionOp call,
   for (BlockArgument argument : entry.getArguments().drop_front())
     if (isa<sim::RefType, sim::NetType>(argument.getType()))
       watched.push_back(argument);
+  DominanceInfo dominance(callback);
   for (sim::SimReturnOp returnOp : returns) {
+    // A return the observations do not reach follows a call that latched
+    // termination (IEEE 1800-2023 20.2): the monitor ends there.
+    if (observationComplete &&
+        llvm::any_of(observations, [&](const MonitorObservation &observation) {
+          return !dominance.properlyDominates(observation.observer, returnOp) ||
+                 !dominance.properlyDominates(observation.initial, returnOp);
+        }))
+      continue;
     OpBuilder waitBuilder(returnOp);
     // IEEE 1800-2023 21.2.3: the monitor waits on a change of its arguments'
     // values, also when every argument is a plain variable. One observer wait
