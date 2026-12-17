@@ -1033,11 +1033,19 @@ UnitLowering::loadCapturedLValue(const CapturedLValue &destination,
       return failure();
     if (auto unionType =
             dyn_cast<sim::UnpackedUnionType>((*aggregate).getType())) {
-      // A tagged union member is read only while it is active (11.9).
-      if (unionType.getIsTagged() &&
-          failed(guardTaggedUnionMember(*aggregate, destination.ordinal,
-                                        location)))
-        return failure();
+      // A tagged union member is read only while it is active (11.9). A write
+      // that loads it through an invalid index writes nothing (7.4.5).
+      if (unionType.getIsTagged()) {
+        FailureOr<Value> denotesStorage =
+            writingCapturedLValue
+                ? capturedLValueDenotesStorage(destination.children.front(),
+                                               location)
+                : FailureOr<Value>(Value{});
+        if (failed(denotesStorage) ||
+            failed(guardTaggedUnionMember(*aggregate, destination.ordinal,
+                                          location, *denotesStorage)))
+          return failure();
+      }
       Value extracted = sim::SimUnionExtractOp::create(
           builder, location, destination.type, *aggregate, destination.ordinal);
       if (isa<sim::ClassHandleType>(destination.type))
@@ -1327,6 +1335,110 @@ const UnitLowering::CapturedLValue *UnitLowering::getClassBackedSelectionRoot(
   return root;
 }
 
+static Value conjoin(OpBuilder &builder, Location location, Value left,
+                     Value right) {
+  if (!left || !right)
+    return left ? left : right;
+  return arith::AndIOp::create(builder, location, left, right);
+}
+
+Value UnitLowering::arrayIndexDenotesStorage(Value index, Type arrayType,
+                                             Location location) {
+  auto array = dyn_cast<sim::UnpackedArrayType>(arrayType);
+  if (!array || !index)
+    return Value{};
+  auto [bits, known] = splitKnownBits(index, location);
+  auto integer = dyn_cast<IntegerType>(bits.getType());
+  if (!integer)
+    return Value{};
+  unsigned width = integer.getWidth();
+  auto bound = [&](int64_t value) {
+    return arith::ConstantOp::create(
+        builder, location, integer,
+        builder.getIntegerAttr(integer, APInt(width, value, true)));
+  };
+  Value low = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::sge, bits,
+      bound(std::min(array.getLeft(), array.getRight())));
+  Value high = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::sle, bits,
+      bound(std::max(array.getLeft(), array.getRight())));
+  return conjoin(builder, location, known,
+                 conjoin(builder, location, low, high));
+}
+
+Value UnitLowering::referenceDenotesStorage(Value reference,
+                                            Location location) {
+  Value valid;
+  while (reference) {
+    if (auto element = reference.getDefiningOp<sim::SimRefArrayElementOp>()) {
+      auto input = cast<sim::RefType>(element.getInput().getType());
+      valid = conjoin(builder, location, valid,
+                      arrayIndexDenotesStorage(element.getIndex(),
+                                               input.getElementType(),
+                                               location));
+      reference = element.getInput();
+    } else if (auto member =
+                   reference.getDefiningOp<sim::SimRefSubelementOp>()) {
+      reference = member.getInput();
+    } else {
+      break;
+    }
+  }
+  return valid;
+}
+
+FailureOr<Value>
+UnitLowering::capturedLValueDenotesStorage(const CapturedLValue &destination,
+                                           Location location) {
+  auto both = [&](Value left, Value right) {
+    return conjoin(builder, location, left, right);
+  };
+  Value valid;
+  const CapturedLValue *level = &destination;
+  while (true) {
+    switch (level->kind) {
+    case CapturedLValue::Kind::Reference:
+      return both(valid, referenceDenotesStorage(level->reference, location));
+    case CapturedLValue::Kind::AggregateDynamicElement:
+      if (level->children.size() != 1)
+        return valid;
+      valid = both(valid, arrayIndexDenotesStorage(
+                              level->index, level->children.front().type,
+                              location));
+      break;
+    case CapturedLValue::Kind::ContainerElement: {
+      if (level->children.size() != 1)
+        return valid;
+      // A dynamic array index is below the size, and a queue index at most
+      // the size, where a write appends (7.10.1); an unknown one is all ones
+      // (toContainerIndex).
+      FailureOr<Value> container =
+          loadCapturedLValue(level->children.front(), location);
+      if (failed(container))
+        return failure();
+      Value size = sim::SimContainerSizeOp::create(
+          builder, location, builder.getI64Type(), *container);
+      valid = both(valid, arith::CmpIOp::create(
+                              builder, location,
+                              isa<sim::QueueType>((*container).getType())
+                                  ? arith::CmpIPredicate::ule
+                                  : arith::CmpIPredicate::ult,
+                              level->index, size));
+      break;
+    }
+    case CapturedLValue::Kind::AggregateElement:
+    case CapturedLValue::Kind::AssociativeElement:
+      if (level->children.size() != 1)
+        return valid;
+      break;
+    default:
+      return valid;
+    }
+    level = &level->children.front();
+  }
+}
+
 bool UnitLowering::isClassBackedSelection(const CapturedLValue &destination) {
   SmallVector<const CapturedLValue *> levels;
   return hasFixedBitLayout(destination.type) &&
@@ -1490,6 +1602,7 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                                                 bool nonblocking,
                                                 Location location, Value delay,
                                                 StoredValue stored) {
+  llvm::SaveAndRestore<bool> writing(writingCapturedLValue, true);
   if ((!nonblocking || observeNonblockingWrites) && !memberWriteRecorded)
     recordImplicitWrite(destination.reference, nonblocking);
   llvm::SaveAndRestore<bool> memberRecorded(memberWriteRecorded, false);
@@ -2930,8 +3043,12 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                       "supported only in a variable's own storage, since "
                       "here it would commit the whole union",
                failure();
-      if (failed(guardTaggedUnionMember(*aggregate, destination.ordinal,
-                                        location)))
+      // A write through an invalid index writes nothing (7.4.5).
+      FailureOr<Value> denotesStorage =
+          capturedLValueDenotesStorage(base, location);
+      if (failed(denotesStorage) ||
+          failed(guardTaggedUnionMember(*aggregate, destination.ordinal,
+                                        location, *denotesStorage)))
         return failure();
       updated = sim::SimUnionConstructOp::create(builder, location, unionType,
                                                  *replacement,
@@ -3238,10 +3355,18 @@ LogicalResult UnitLowering::replaceCapturedValues(CapturedLValue &destination,
   return success();
 }
 
+FailureOr<UnitLowering::CapturedLValue>
+UnitLowering::captureWriteTarget(Operation *destination, Location location) {
+  // A plain write does not read its target (7.4.5); a compound or increment
+  // write captures its target with captureLValue and reads it.
+  llvm::SaveAndRestore<bool> capturing(capturingWriteTarget, true);
+  return captureLValue(destination, location);
+}
+
 LogicalResult UnitLowering::writeLValue(Operation *destination, Value value,
                                         bool sourceSigned, bool nonblocking,
                                         Location location, Value delay) {
-  FailureOr<CapturedLValue> captured = captureLValue(destination, location);
+  FailureOr<CapturedLValue> captured = captureWriteTarget(destination, location);
   if (failed(captured))
     return failure();
   if (captured->kind == CapturedLValue::Kind::Reference)
@@ -4592,7 +4717,7 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
       return writeLValue(target, value, false, nonblocking, targetLocation,
                          nbaDelay);
     FailureOr<CapturedLValue> destination =
-        captureLValue(target, targetLocation);
+        captureWriteTarget(target, targetLocation);
     if (failed(destination))
       return failure();
     deferTarget(std::move(*destination), ValueRange{value},
@@ -6248,7 +6373,7 @@ UnitLowering::lowerAssignment(semantic::SVAssignmentExpressionOp op) {
 
   if (nonblocking) {
     FailureOr<CapturedLValue> destinationCapture =
-        captureLValue(destination, location);
+        captureWriteTarget(destination, location);
     if (failed(destinationCapture))
       return failure();
     // The helper process that waits for the event control makes the update,

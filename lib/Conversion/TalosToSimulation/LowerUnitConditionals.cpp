@@ -2219,12 +2219,17 @@ LogicalResult UnitLowering::lowerRandSequenceProduction(
           return failure();
         argument.reference = *reference;
       } else {
-        FailureOr<CapturedLValue> destination = captureLValue(actual, location);
+        // An inout actual is read on entry (13.3), so it keeps the read's
+        // checks; an output actual is only written.
+        bool inOut = direction.getInt() ==
+                     static_cast<int64_t>(semantic::SVArgumentDirection::InOut);
+        FailureOr<CapturedLValue> destination =
+            inOut ? captureLValue(actual, location)
+                  : captureWriteTarget(actual, location);
         if (failed(destination))
           return failure();
         argument.destination = *destination;
-        if (direction.getInt() ==
-            static_cast<int64_t>(semantic::SVArgumentDirection::InOut)) {
+        if (inOut) {
           FailureOr<Value> value = loadCapturedLValue(*destination, location);
           if (failed(value))
             return failure();
@@ -3314,7 +3319,7 @@ LogicalResult UnitLowering::lowerRecursiveProductionCall(
   // Output actuals are addressed when the call returns.
   for (auto [output, value] : llvm::zip_equal(outputs, outputValues)) {
     FailureOr<CapturedLValue> destination =
-        captureLValue(output.actual, location);
+        captureWriteTarget(output.actual, location);
     if (failed(destination))
       return failure();
     bool destinationSigned = isSignedNode(output.actual);

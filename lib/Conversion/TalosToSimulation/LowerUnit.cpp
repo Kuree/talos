@@ -3695,6 +3695,10 @@ FailureOr<Value> UnitLowering::lowerSequenceEndpoint(Operation *expression) {
 }
 
 FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
+  // An expression lowered for its value inside a write target, such as an
+  // index, reads: only the target's own selection chain is written.
+  llvm::SaveAndRestore<bool> writeTarget(capturingWriteTarget,
+                                         capturingWriteTarget && lvalue);
   if (!lvalue && isa<semantic::SVAssertionInstanceExpressionOp>(op)) {
     FailureOr<Value> endpoint = lowerSequenceEndpoint(op);
     if (failed(endpoint) || *endpoint)

@@ -298,9 +298,12 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   lowerVirtualInterfaceClock(semantic::SVMemberAccessExpressionOp op,
                              ::mlir::Value interface);
-  ::mlir::LogicalResult guardTaggedUnionMember(::mlir::Value input,
-                                               unsigned ordinal,
-                                               ::mlir::Location location);
+  /// Stop with a run-time error unless the tagged union `input` holds member
+  /// `ordinal`, or, when `denotesStorage` is given, it is false.
+  ::mlir::LogicalResult
+  guardTaggedUnionMember(::mlir::Value input, unsigned ordinal,
+                         ::mlir::Location location,
+                         ::mlir::Value denotesStorage = {});
   ::mlir::FailureOr<::mlir::Value>
   lowerTaggedUnion(semantic::SVTaggedUnionExpressionOp op);
   ::mlir::FailureOr<::mlir::Value>
@@ -361,6 +364,9 @@ private:
       semantic::SVCycleDelayControlOp cycleDelay = {}, unsigned component = 0);
   ::mlir::FailureOr<CapturedLValue>
   captureLValue(::mlir::Operation *destination, ::mlir::Location location);
+  /// Capture the target of a plain write, which writes it without reading it.
+  ::mlir::FailureOr<CapturedLValue>
+  captureWriteTarget(::mlir::Operation *destination, ::mlir::Location location);
   ::mlir::FailureOr<::mlir::Value>
   loadCapturedLValue(const CapturedLValue &destination,
                      ::mlir::Location location);
@@ -504,6 +510,20 @@ private:
       ::llvm::SmallVectorImpl<const CapturedLValue *> &levels);
   /// Whether `destination` is a fixed selection of class-backed storage.
   static bool isClassBackedSelection(const CapturedLValue &destination);
+  /// An i1 that is false when an unknown or out-of-range array or queue index
+  /// on the way to `destination` selects no storage (IEEE 1800-2023 7.4.5),
+  /// or a null value when every index is valid.
+  ::mlir::FailureOr<::mlir::Value>
+  capturedLValueDenotesStorage(const CapturedLValue &destination,
+                               ::mlir::Location location);
+  /// The same for a reference through fixed array element views.
+  ::mlir::Value referenceDenotesStorage(::mlir::Value reference,
+                                        ::mlir::Location location);
+  /// An i1 that is true when `index` has no X or Z bit and is in the declared
+  /// range of `arrayType`, or a null value when that is not an unpacked array.
+  ::mlir::Value arrayIndexDenotesStorage(::mlir::Value index,
+                                         ::mlir::Type arrayType,
+                                         ::mlir::Location location);
   /// Enqueue a nonblocking update of a fixed selection of class-backed storage
   /// as a masked merge at commit.
   ::mlir::LogicalResult
@@ -1517,6 +1537,11 @@ private:
   /// Set while writing an aggregate back after one member changed, when that
   /// member's window is already recorded as written.
   bool memberWriteRecorded = false;
+  /// Whether a write is loading the destination it updates.
+  bool writingCapturedLValue = false;
+  /// Whether the target of a plain assignment, which only writes it, is
+  /// being captured.
+  bool capturingWriteTarget = false;
   /// The windows of each variable whose dynamic arrays the process replaces
   /// whole or changes with a built-in method. An element store also publishes
   /// its array whole, so implicit writes do not tell the two apart.

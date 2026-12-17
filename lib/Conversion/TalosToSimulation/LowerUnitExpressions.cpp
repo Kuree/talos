@@ -4475,7 +4475,12 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
     if (isTaggedUnionType(aggregateType)) {
       Value aggregate =
           sim::SimRefLoadOp::create(builder, location, aggregateType, *input);
-      if (failed(guardTaggedUnionMember(aggregate, ordinal, location)))
+      // A write through an invalid array index writes nothing (7.4.5).
+      Value denotesStorage = lvalue && capturingWriteTarget
+                                 ? referenceDenotesStorage(*input, location)
+                                 : Value{};
+      if (failed(guardTaggedUnionMember(aggregate, ordinal, location,
+                                        denotesStorage)))
         return failure();
     }
     Type selected = sim::RefType::get(function.getContext(), *resultType);
@@ -4589,9 +4594,18 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
 
 LogicalResult UnitLowering::guardTaggedUnionMember(Value input,
                                                    unsigned ordinal,
-                                                   Location location) {
+                                                   Location location,
+                                                   Value denotesStorage) {
   Value active = sim::SimUnionIsActiveOp::create(
       builder, location, builder.getI1Type(), input, ordinal);
+  if (denotesStorage) {
+    Value one = arith::ConstantOp::create(builder, location,
+                                          builder.getI1Type(),
+                                          builder.getBoolAttr(true));
+    Value absent =
+        arith::XOrIOp::create(builder, location, denotesStorage, one);
+    active = arith::OrIOp::create(builder, location, active, absent);
+  }
   Block *valid = addBlock();
   Block *invalid = addBlock();
   cf::CondBranchOp::create(builder, location, active, valid, ValueRange{},

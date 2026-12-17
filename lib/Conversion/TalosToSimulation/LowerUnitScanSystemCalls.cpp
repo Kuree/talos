@@ -399,7 +399,7 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
           actual = outputChildren.front();
       }
       FailureOr<CapturedLValue> captured =
-          captureLValue(actual, getSemanticLocation(actual));
+          captureWriteTarget(actual, getSemanticLocation(actual));
       if (failed(captured)) {
         emitError(getSemanticLocation(actual))
             << name << " destination must be a writable variable";
@@ -772,7 +772,7 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
           actual = outputChildren.front();
       }
       FailureOr<CapturedLValue> captured =
-          captureLValue(actual, getSemanticLocation(actual));
+          captureWriteTarget(actual, getSemanticLocation(actual));
       if (failed(captured)) {
         emitError(getSemanticLocation(actual))
             << name << " destination must be a writable variable";
