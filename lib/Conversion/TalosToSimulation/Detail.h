@@ -264,6 +264,9 @@ std::optional<bool> getCompileTimeOnlyDecision(::mlir::Operation *op);
 /// unpacked elements in between. IEEE 1800-2023 16.5.1 samples such a value
 /// in Preponed, where the state snapshot holds no container contents.
 bool readsDynamicContainerValue(::mlir::Operation *expression);
+/// Whether `expression` or a subexpression reads a packed value from a
+/// dynamic container.
+bool readsDynamicContainerValueWithin(::mlir::Operation *expression);
 
 /// Lossless view of the heterogeneous direct children of a coverage-bin
 /// symbol.  The frontend records source roles and transition grouping in

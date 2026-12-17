@@ -321,6 +321,15 @@ bool readsDynamicContainerValue(Operation *expression) {
   return reaches(expression);
 }
 
+bool readsDynamicContainerValueWithin(Operation *expression) {
+  return expression
+      ->walk([](Operation *nested) {
+        return readsDynamicContainerValue(nested) ? WalkResult::interrupt()
+                                                  : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
 FailureOr<CoverageBinChildren>
 decodeCoverageBinChildren(semantic::SVCoverageBinSymbolOp bin) {
   auto malformed = [&](const Twine &detail) -> FailureOr<CoverageBinChildren> {

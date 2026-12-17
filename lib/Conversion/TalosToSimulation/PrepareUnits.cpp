@@ -1052,9 +1052,14 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
           return;
         }
         if (sourceCount) {
+          // A dynamic container is not in the Preponed snapshot: the
+          // clocking sampler reads such a source through a helper that keeps
+          // its value at the end of each time step (16.5.1).
           bool sampled =
-              nested->hasAttr(clockingInputSkewOneStepAttrName) ||
-              nested->hasAttr("virtual_interface_clock_input_skew_one_step");
+              (nested->hasAttr(clockingInputSkewOneStepAttrName) ||
+               nested->hasAttr(
+                   "virtual_interface_clock_input_skew_one_step")) &&
+              !readsDynamicContainerValueWithin(children[expressionOffset]);
           observerCandidates.push_back(
               {children[expressionOffset], ObserverResult::Value,
                "clocking_source", unit.id, unit.hierarchy, sampled});

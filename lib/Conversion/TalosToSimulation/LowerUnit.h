@@ -617,13 +617,21 @@ private:
   /// reads a dynamic container, which the Preponed snapshot does not hold.
   ::mlir::FailureOr<::mlir::Value>
   lowerSampledDynamicValue(::mlir::Operation *expression);
+  /// The helper that keeps an observer's value at the end of every time step
+  /// in which it changes, created once per evaluator and captures; returns
+  /// its sample site and sets `key` to its plan key.
+  ::mlir::FailureOr<uint64_t> getSampledDynamicSampler(
+      ::mlir::Location location, sim::ObserverType observerType,
+      ::mlir::FlatSymbolRefAttr evaluator, ::mlir::IntegerAttr captureCount,
+      ::mlir::ArrayRef<::mlir::Value> values,
+      ::mlir::ArrayRef<::mlir::DictionaryAttr> valueAttrs, std::string &key);
   ::mlir::FailureOr<::mlir::Value> lowerClockingInputSample(
       ::mlir::Value source, uint64_t sourceDescriptor, ::mlir::Value clock,
       uint64_t clockDescriptor, sim::EdgeKind edge, bool oneStep,
       uint64_t skewTicks, ::mlir::Location location,
       ::mlir::Value sourceObserver = {}, ::mlir::Value primaryObserver = {},
       ::mlir::Value conditionObserver = {}, ::mlir::Value publication = {},
-      uint64_t publicationDescriptor = 0);
+      uint64_t publicationDescriptor = 0, bool dynamicSource = false);
   ::mlir::FailureOr<::mlir::Value>
   lowerArrayQuerySystemCall(semantic::SVCallExpressionOp op);
   ::mlir::FailureOr<::mlir::Value>

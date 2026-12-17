@@ -237,11 +237,13 @@ FailureOr<Value> UnitLowering::lowerStaticClockingVariable(Operation *op,
   SmallVector<Operation *> children = getChildren(op);
   size_t childIndex = 0;
   Value sourceObserver;
+  bool dynamicSource = false;
   if (op->hasAttr("clocking_source_expression")) {
     if (children.empty()) {
       emitError(location) << "clocking input has no frozen source expression";
       return failure();
     }
+    dynamicSource = readsDynamicContainerValueWithin(children[childIndex]);
     FailureOr<Value> source = bindObserver(children[childIndex++]);
     if (failed(source))
       return failure();
@@ -352,7 +354,7 @@ FailureOr<Value> UnitLowering::lowerStaticClockingVariable(Operation *op,
       sourceDescriptor == descriptorIDs.end() ? 0 : sourceDescriptor->second,
       *clock, clockDescriptor->second, static_cast<sim::EdgeKind>(selectedEdge),
       oneStep, skewTicks, location, sourceObserver, primaryObserver,
-      conditionObserver, publication, publicationDescriptor);
+      conditionObserver, publication, publicationDescriptor, dynamicSource);
   if (failed(sample) || !sourceObserver)
     return sample;
   FailureOr<Type> resultType = getNormalizedSemanticType(op);
@@ -2743,7 +2745,6 @@ FailureOr<Value> UnitLowering::lowerSampledDynamicValue(Operation *expression) {
   IntegerAttr captureCount = binding.getCaptureCountAttr();
   SmallVector<Value> values(binding.getValues());
   SmallVector<DictionaryAttr> valueAttrs;
-  std::string key = (Twine("sampled-dynamic|") + evaluator.getValue()).str();
   for (Value value : values) {
     DictionaryAttr attrs;
     if (auto storage = value.getDefiningOp<sim::SimContextStorageOp>())
@@ -2755,6 +2756,28 @@ FailureOr<Value> UnitLowering::lowerSampledDynamicValue(Operation *expression) {
     else if (auto argument = dyn_cast<BlockArgument>(value);
              argument && argument.getOwner() == &function.getBody().front())
       attrs = function.getArgAttrDict(argument.getArgNumber());
+    valueAttrs.push_back(attrs);
+  }
+  binding.erase();
+  std::string key;
+  FailureOr<uint64_t> site = getSampledDynamicSampler(
+      location, observerType, evaluator, captureCount, values, valueAttrs, key);
+  if (failed(site))
+    return failure();
+  SmallVector<unsigned> path;
+  return emitClockedSampleRead(builder, location,
+                               function.getBody().front().getArgument(0), type,
+                               key, *site, 1, 0, path);
+}
+
+FailureOr<uint64_t> UnitLowering::getSampledDynamicSampler(
+    Location location, sim::ObserverType observerType,
+    FlatSymbolRefAttr evaluator, IntegerAttr captureCount,
+    ArrayRef<Value> values, ArrayRef<DictionaryAttr> valueAttrs,
+    std::string &key) {
+  Type type = observerType.getResultType();
+  key = (Twine("sampled-dynamic|") + evaluator.getValue()).str();
+  for (DictionaryAttr attrs : valueAttrs) {
     auto kind = attrs ? dyn_cast_or_null<sim::CaptureKindAttr>(
                             attrs.get(sim::metadata::CaptureKind::getNameStr()))
                       : sim::CaptureKindAttr{};
@@ -2768,12 +2791,10 @@ FailureOr<Value> UnitLowering::lowerSampledDynamicValue(Operation *expression) {
                  << "a sampled dynamic container value requires statically "
                     "descriptor-bound signals",
              failure();
-    valueAttrs.push_back(attrs);
     key += (Twine("|") + Twine(static_cast<uint32_t>(kind.getValue())) + ":" +
             Twine(descriptor.getValue().getZExtValue()))
                .str();
   }
-  binding.erase();
   uint64_t siteID = stableCodeUnitID(key);
   if (!alternateClockSamplePlans.contains(key)) {
     alternateClockSamplePlans[key] = {siteID, 1, type};
@@ -2865,10 +2886,7 @@ FailureOr<Value> UnitLowering::lowerSampledDynamicValue(Operation *expression) {
     cf::BranchOp::create(changedBuilder, location, wait);
     sim::mark<sim::metadata::Lowered>(sampler);
   }
-  SmallVector<unsigned> path;
-  return emitClockedSampleRead(builder, location,
-                               function.getBody().front().getArgument(0), type,
-                               key, siteID, 1, 0, path);
+  return siteID;
 }
 
 FailureOr<Value> UnitLowering::lowerClockingInputSample(
@@ -2876,7 +2894,7 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
     uint64_t clockDescriptor, sim::EdgeKind edge, bool oneStep,
     uint64_t skewTicks, Location location, Value sourceObserver,
     Value primaryObserver, Value conditionObserver, Value publication,
-    uint64_t publicationDescriptor) {
+    uint64_t publicationDescriptor, bool dynamicSource) {
   Type sourceType =
       sourceObserver
           ? cast<sim::ObserverType>(sourceObserver.getType()).getResultType()
@@ -3413,6 +3431,22 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
       if (failed(delayed))
         return failure();
       sampled = *delayed;
+    } else if (sourcePlan && oneStep && dynamicSource) {
+      // The source's value at the start of this time step (14.13).
+      std::string helperKey;
+      FailureOr<uint64_t> helper = getSampledDynamicSampler(
+          location, sourcePlan->type, sourcePlan->evaluator,
+          sourcePlan->captureCount, sourcePlan->values, sourcePlan->valueAttrs,
+          helperKey);
+      if (failed(helper))
+        return failure();
+      SmallVector<unsigned> helperPath;
+      FailureOr<Value> preponed = emitClockedSampleRead(
+          sampleBuilder, location, entry.getArgument(0), sourceType, helperKey,
+          *helper, 1, 0, helperPath);
+      if (failed(preponed))
+        return failure();
+      sampled = *preponed;
     } else if (sourcePlan)
       sampled = evaluateSourceInSampler(sampleBuilder);
     else if (oneStep) {
@@ -3984,7 +4018,9 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
           compositeClockedRead ? 0 : target.second, clockHandle,
           clockDescriptor, static_cast<sim::EdgeKind>(selectedEdge), oneStep,
           skewTicks, location, sourceObserver, primaryObserver,
-          conditionObserver);
+          conditionObserver, Value{}, 0,
+          compositeClockedRead &&
+              readsDynamicContainerValueWithin(clockingChildren[1]));
       if (failed(sample))
         return failure();
       Value converted = *sample;
