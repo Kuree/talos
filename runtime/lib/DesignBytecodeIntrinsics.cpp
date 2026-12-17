@@ -388,6 +388,15 @@ talos_rt_status driveVPIGateSite(talos_rt_context *context, const Logic &value,
                                static_cast<uint32_t>(component), 0);
 }
 
+// IEEE 1800-2023 9.6.2, 9.7: whether a disable the running design task made
+// ended that task, a fork child of the disabled task or block; it terminates
+// as a kill in its body does.
+static bool disableKilledCurrent(talos_rt_context *context) {
+  std::lock_guard<TalosContextMutex> lock(context->mutex);
+  uint64_t current = context->activeLogicalProcessToken;
+  return current != 0 && context->killedDesignTasks.count(current) != 0;
+}
+
 static talos_rt_status scheduleContinuousUpdate(const Image &image,
                                                 Frame &frame,
                                                 talos_rt_context *context,
@@ -4697,9 +4706,12 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         ((signature.flags >> 31) ? TALOS_RT_CONTROL_DISABLE_ALL : 0) |
         (((signature.flags >> 30) & 1) ? TALOS_RT_CONTROL_DISABLE_OUTERMOST_SCOPE
                                        : 0);
-    return talos_rt_v1_control_disable(
+    talos_rt_status status = talos_rt_v1_control_disable(
         context, signature.flags & ((UINT32_C(1) << 30) - 1), activation,
         flags);
+    return status == TALOS_RT_OK && disableKilledCurrent(context)
+               ? TALOS_RT_PROCESS_KILLED_CURRENT
+               : status;
   }
   case TALOS_RT_INTRINSIC_V1_CONTROL_DISABLE_SELECTED: {
     auto target = scalar(0), activation = scalar(1), flags = scalar(2);
@@ -4711,6 +4723,8 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     auto status = talos_rt_v1_control_disable_selected(
         context, *target, *activation, static_cast<uint32_t>(*flags),
         &selected);
+    if (status == TALOS_RT_OK && disableKilledCurrent(context))
+      return TALOS_RT_PROCESS_KILLED_CURRENT;
     return status == TALOS_RT_OK ? sentinel(0, selected) : status;
   }
   case TALOS_RT_INTRINSIC_V1_CONTROL_ESCAPE_PENDING:

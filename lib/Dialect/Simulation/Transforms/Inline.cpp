@@ -791,10 +791,20 @@ void TalosSimInlinePass::runOnOperation() {
     }
     if (function.getEntryKind() != sim::EntryKind::Function) {
       // With no locally dominating target, the escape edge is reachable only
-      // in a task whose runtime has prepared an older caller boundary. For a
-      // process entry the condition stays false (the target is inactive or
-      // belongs to another logical process), so its inlined return edge is
-      // simply the ordinary call continuation.
+      // in a task whose runtime has prepared an older caller boundary, or in
+      // a fork child, or a task it runs, that the disable killed with the
+      // task or block it inherited (IEEE 1800-2023 9.6.2, 9.7). Either way
+      // the activation ends here, a task without copying out its formals.
+      // For a process entry the condition stays false (the target is
+      // inactive or belongs to another logical process), so its inlined
+      // return edge is simply the ordinary call continuation.
+      if (function.getEntryKind() == sim::EntryKind::Task ||
+          function.getEntryKind() == sim::EntryKind::Fork) {
+        Operation *terminator = exit->getBlock()->getTerminator();
+        OpBuilder builder(terminator);
+        sim::SimReturnOp::create(builder, exit.getLoc(), ValueRange{});
+        terminator->erase();
+      }
       exit.erase();
       continue;
     }

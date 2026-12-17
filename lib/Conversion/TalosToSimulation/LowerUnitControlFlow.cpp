@@ -2138,6 +2138,21 @@ LogicalResult UnitLowering::lowerDisable(semantic::SVDisableStatementOp op) {
       sim::SimReturnOp::create(builder, location, ValueRange{});
     }
     setCurrent(continuation);
+  } else if (function.getEntryKind() == sim::EntryKind::Fork) {
+    // IEEE 1800-2023 9.6.2, 9.7: a fork child inherits the activations of the
+    // process that forked it. Disabling one of them, such as the task that
+    // forked it, kills this child too, which ends here.
+    Value escape = sim::SimControlEscapePendingOp::create(builder, location);
+    Block *abandon = addBlock();
+    Block *continuation = addBlock();
+    cf::CondBranchOp::create(builder, location, escape, abandon, ValueRange{},
+                             continuation, ValueRange{});
+    setCurrent(abandon);
+    if (hasVPIFrameInstrumentation())
+      sim::SimVPIFrameObservationEndOp::create(builder, location,
+                                               getVPIObservedRefs());
+    sim::SimReturnOp::create(builder, location, ValueRange{});
+    setCurrent(continuation);
   }
   return success();
 }

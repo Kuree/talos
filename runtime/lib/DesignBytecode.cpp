@@ -7562,8 +7562,24 @@ static talos_rt_status controlDisable(talos_rt_context *context,
       }
       size_t nativeActivationCount = 0;
       size_t designActivationCount = 0;
+      // IEEE 1800-2023 9.6.2, 9.7: a process the disabled task or block
+      // enabled, such as a fork child, ends with it, also when it runs the
+      // disable itself. It inherited the target from the process that entered
+      // it, so no frame of its own resumes after the target: it is killed and
+      // its running frame takes the escape edge out.
+      bool killCurrent = false;
+      if (!activeResume && !activeEscape && !cancelCurrent &&
+          trim != context->activeControls.size()) {
+        auto found = targetControls.find(context->activeControls[trim]);
+        killCurrent =
+            found != targetControls.end() && found->second.owner != current;
+      }
       size_t nativeTaskCount = 0;
       size_t designTaskCount = 0;
+      if (killCurrent)
+        ++((current & TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG) != 0
+               ? nativeTaskCount
+               : designTaskCount);
       if (activeEscape) {
         if (activeEscape->kind == ActiveControlEscape::Kind::Native) {
           auto scheduled = std::find_if(context->scheduledProcesses.begin(),
@@ -7659,6 +7675,15 @@ static talos_rt_status controlDisable(talos_rt_context *context,
       context->killedDesignTasks.reserveRanges(checkedSizeSum(
           context->killedDesignTasks.rangeCount(), designTaskCount));
       TALOS_RT_TRY {
+        if (killCurrent) {
+          if ((current & TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG) != 0) {
+            uint64_t token = current & ~TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG;
+            if (context->killedNativeProcesses.insert(token).second)
+              insertedNativeKills.push_back(token);
+          } else if (context->killedDesignTasks.insert(current).second) {
+            insertedDesignKills.push_back(current);
+          }
+        }
         for (const ScheduledProcess &process : context->scheduledProcesses) {
           uint64_t token = (UINT64_C(1) << 63) | process.token;
           if (!process.instance || (token == current && !cancelCurrent) ||
@@ -7814,7 +7839,7 @@ static talos_rt_status controlDisable(talos_rt_context *context,
           }
         }
       }
-      if (currentNonlocalExit)
+      if (currentNonlocalExit || killCurrent)
         context->controlEscapePending = true;
 
       if (!cancelCurrent && trim != context->activeControls.size()) {
