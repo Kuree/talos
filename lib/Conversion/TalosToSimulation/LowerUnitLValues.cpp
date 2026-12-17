@@ -1436,8 +1436,20 @@ UnitLowering::capturedLValueDenotesStorage(const CapturedLValue &destination,
                               level->index, size));
       break;
     }
+    case CapturedLValue::Kind::AssociativeElement: {
+      if (level->children.size() != 1)
+        return valid;
+      // A write through a key with X or Z bits is ignored (7.8.6).
+      if (isa_and_nonnull<sim::LogicType>(
+              sim::getPackedScalarType(level->index.getType()))) {
+        FailureOr<Value> key = toPackedScalar(level->index, location);
+        if (failed(key))
+          return failure();
+        valid = both(valid, splitKnownBits(*key, location).second);
+      }
+      break;
+    }
     case CapturedLValue::Kind::AggregateElement:
-    case CapturedLValue::Kind::AssociativeElement:
       if (level->children.size() != 1)
         return valid;
       break;
