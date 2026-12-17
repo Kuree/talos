@@ -374,7 +374,9 @@ lowerAssocValueMutation(Op op, Adaptor adaptor,
     bytes = sizeof(uint64_t);
   else if (auto floating = dyn_cast<FloatType>(op.getValue().getType()))
     bytes = floating.getWidth() / 8;
-  else if (auto span = sim::getProvenanceSpan(op.getValue().getType()))
+  // An element is stored with its tag when it is a tagged union, as the
+  // array's element descriptor sizes it.
+  else if (auto span = sim::getElementStorageSpan(op.getValue().getType()))
     bytes = (*span + 7) / 8;
   if (bytes == 0)
     return failure();
