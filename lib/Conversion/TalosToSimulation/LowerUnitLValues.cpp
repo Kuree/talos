@@ -558,6 +558,8 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
         captured.kind = CapturedLValue::Kind::AssociativeElement;
         captured.container = *container;
         captured.index = *convertedKey;
+        if (isa<sim::BoxType>(array.getKeyType()))
+          captured.wildcardKey = *key;
         captured.children.push_back(std::move(*base));
         return captured;
       }
@@ -1495,10 +1497,12 @@ UnitLowering::capturedLValueDenotesStorage(const CapturedLValue &destination,
     case CapturedLValue::Kind::AssociativeElement: {
       if (level->children.size() != 1)
         return valid;
-      // A write through a key with X or Z bits is ignored (7.8.6).
-      if (isa_and_nonnull<sim::LogicType>(
-              sim::getPackedScalarType(level->index.getType()))) {
-        FailureOr<Value> key = toPackedScalar(level->index, location);
+      // A write through a key with X or Z bits is ignored (7.8.6). A
+      // wildcard key is checked as written, before it was boxed.
+      Value written = level->wildcardKey ? level->wildcardKey : level->index;
+      if (written && isa_and_nonnull<sim::LogicType>(
+                         sim::getPackedScalarType(written.getType()))) {
+        FailureOr<Value> key = toPackedScalar(written, location);
         if (failed(key))
           return failure();
         valid = both(valid, splitKnownBits(*key, location).second);
@@ -3353,6 +3357,8 @@ void UnitLowering::appendCapturedValues(const CapturedLValue &destination,
       destination.kind == CapturedLValue::Kind::AssociativeElement) {
     values.push_back(destination.container);
     values.push_back(destination.index);
+    if (destination.wildcardKey)
+      values.push_back(destination.wildcardKey);
   } else if (destination.kind == CapturedLValue::Kind::StringCharacter ||
              destination.kind == CapturedLValue::Kind::PackedDynamicSlice ||
              destination.kind ==
@@ -3398,10 +3404,13 @@ LogicalResult UnitLowering::replaceCapturedValues(CapturedLValue &destination,
   }
   if (destination.kind == CapturedLValue::Kind::ContainerElement ||
       destination.kind == CapturedLValue::Kind::AssociativeElement) {
-    if (next > values.size() || values.size() - next < 2)
+    if (next > values.size() ||
+        values.size() - next < (destination.wildcardKey ? 3u : 2u))
       return failure();
     destination.container = values[next++];
     destination.index = values[next++];
+    if (destination.wildcardKey)
+      destination.wildcardKey = values[next++];
   } else if (destination.kind == CapturedLValue::Kind::StringCharacter ||
              destination.kind == CapturedLValue::Kind::PackedDynamicSlice ||
              destination.kind ==

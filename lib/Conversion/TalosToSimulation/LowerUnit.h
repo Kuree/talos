@@ -124,6 +124,9 @@ private:
     ::mlir::Value container;
     ::mlir::Value index;
     ::mlir::Value limit;
+    /// A wildcard associative array element's key as written, before it was
+    /// boxed into `index`: a write through a key with x or z bits is ignored.
+    ::mlir::Value wildcardKey;
     /// Coverage members have logical storage in the runtime. Static members
     /// additionally retain their ordinary design reference for field reads.
     semantic::SVCovergroupTypeOp coverageGroup;
