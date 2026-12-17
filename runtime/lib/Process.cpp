@@ -1041,28 +1041,9 @@ nativeWaitReadyImpl(talos_rt_context &context,
     return terminationWaitReady(context, process.suspendKind, *wait);
   case TALOS_RT_SUSPEND_FRONTIER:
     return process.observedEpoch != context.schedulerEpoch;
-  case TALOS_RT_SUSPEND_CHILDREN: {
-    // IEEE 1800-2023 9.6.1: the children of the waiting thread, which an
-    // exported task runs as (35.5.1.5).
-    uint64_t thread = talos_rt_dpi_thread_of(
-        &context, kNativeLogicalProcessTag | process.token);
-    for (const ScheduledProcess &child : context.scheduledProcesses)
-      if (child.instance &&
-          talos_rt_thread_child(&context,
-                                kNativeLogicalProcessTag | child.token,
-                                child.parent, thread))
-        return false;
-    for (const ScheduledDesignTask &child : context.scheduledDesignTasks)
-      if (!child.terminated &&
-          talos_rt_thread_child(&context, child.id, child.parent, thread))
-        return false;
-    // A child parked in an import call runs on in an exported task; a
-    // bytecode one is outside the scheduler vectors meanwhile.
-    for (const auto &host : context.dpiHostActivations)
-      if (talos_rt_thread_child(&context, host.logical, host.parent, thread))
-        return false;
-    return true;
-  }
+  case TALOS_RT_SUSPEND_CHILDREN:
+    return !hasLiveChildUnlocked(&context,
+                                 kNativeLogicalProcessTag | process.token);
   case TALOS_RT_SUSPEND_FOREVER:
     return false;
   default:
@@ -5178,6 +5159,27 @@ talos_rt_collect_process_tree_unlocked(talos_rt_context *context, uint64_t root,
   return tree;
 }
 
+bool hasLiveChildUnlocked(const talos_rt_context *context,
+                          uint64_t logicalProcess) {
+  // An exported task runs as the thread that called it (35.5.1.5).
+  uint64_t thread = talos_rt_dpi_thread_of(context, logicalProcess);
+  for (const ScheduledProcess &child : context->scheduledProcesses)
+    if (child.instance &&
+        talos_rt_thread_child(context, kNativeLogicalProcessTag | child.token,
+                              child.parent, thread))
+      return true;
+  for (const ScheduledDesignTask &child : context->scheduledDesignTasks)
+    if (!child.terminated &&
+        talos_rt_thread_child(context, child.id, child.parent, thread))
+      return true;
+  // A child parked in an import call runs on in an exported task; a bytecode
+  // one is outside the scheduler vectors meanwhile.
+  for (const auto &host : context->dpiHostActivations)
+    if (talos_rt_thread_child(context, host.logical, host.parent, thread))
+      return true;
+  return false;
+}
+
 talos_rt_status
 adoptScheduledSuspendUnlocked(talos_rt_context *context,
                               ScheduledProcess &scheduled,
@@ -5268,6 +5270,12 @@ adoptScheduledSuspendUnlocked(talos_rt_context *context,
     scheduled.signalLatch->armed = true;
   if (terminationWait(scheduled.suspendKind))
     talos_rt_park_termination_wait_unlocked(context, scheduled);
+  // IEEE 1800-2023 9.6.1, 16.4.2: without a live child, a wait fork does not
+  // suspend the process, so it is no flush point of its deferred reports.
+  if (action.suspend_kind == TALOS_RT_SUSPEND_CHILDREN &&
+      !hasLiveChildUnlocked(context,
+                            kNativeLogicalProcessTag | scheduled.token))
+    scheduled.suspendKind = TALOS_RT_SUSPEND_NONE;
   return TALOS_RT_OK;
 }
 

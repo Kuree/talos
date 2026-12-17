@@ -6770,14 +6770,15 @@ LogicalResult UnitLowering::materializeProceduralAssertionFlushPoints() {
             sim::SimSuspendAnyOp, sim::SimSuspendEventOp,
             sim::SimSuspendEventOrderOp, sim::SimSuspendObserveOp>(operation);
     // The same resumptions as the runtime's deferred report flush, including
-    // a clocking event and wait fork (9.6.1).
-    bool deferred =
-        deferredAssertionEpoch &&
-        isa<sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp,
-            sim::SimSuspendEdgeIffOp, sim::SimSuspendLevelOp,
-            sim::SimSuspendAnyOp, sim::SimSuspendClockSetOp,
-            sim::SimSuspendEventOp, sim::SimSuspendEventOrderOp,
-            sim::SimSuspendObserveOp, sim::SimSuspendChildrenOp>(operation);
+    // a clocking event. A wait fork suspends only for a live child (9.6.1),
+    // which the runtime alone knows; it schedules every such process and
+    // flushes the reports itself.
+    bool deferred = deferredAssertionEpoch &&
+                    isa<sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp,
+                        sim::SimSuspendEdgeIffOp, sim::SimSuspendLevelOp,
+                        sim::SimSuspendAnyOp, sim::SimSuspendClockSetOp,
+                        sim::SimSuspendEventOp, sim::SimSuspendEventOrderOp,
+                        sim::SimSuspendObserveOp>(operation);
     if (procedural || deferred)
       resumptions.push_back({operation, procedural});
   });

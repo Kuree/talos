@@ -8319,28 +8319,8 @@ inspectDesignTaskReadiness(talos_rt_context *context,
     }
   }
 
-  if (task.started && task.suspendKind == TALOS_RT_SUSPEND_CHILDREN) {
-    // IEEE 1800-2023 9.6.1: the children of the waiting thread, which an
-    // exported task runs as (35.5.1.5).
-    uint64_t thread = talos_rt_dpi_thread_of(context, task.id);
-    childrenDone = true;
-    for (const ScheduledDesignTask &child : context->scheduledDesignTasks)
-      childrenDone &= child.terminated ||
-                      !talos_rt_thread_child(context, child.id, child.parent,
-                                             thread);
-    for (const ScheduledProcess &child : context->scheduledProcesses)
-      childrenDone &=
-          !child.instance ||
-          !talos_rt_thread_child(context,
-                                 TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG |
-                                     child.token,
-                                 child.parent, thread);
-    // A child parked in an import call runs on in an exported task; a
-    // bytecode one is outside the scheduler vectors meanwhile.
-    for (const auto &host : context->dpiHostActivations)
-      childrenDone &= !talos_rt_thread_child(context, host.logical,
-                                             host.parent, thread);
-  }
+  if (task.started && task.suspendKind == TALOS_RT_SUSPEND_CHILDREN)
+    childrenDone = !hasLiveChildUnlocked(context, task.id);
 
   return finish(!task.started || awaited || eventTriggered || eventOrderReady ||
                 mailboxReady || semaphoreReady || result.signalTriggered ||
@@ -9325,6 +9305,14 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
           finalizeStatus = context->schedulerStatus;
         if (signalWait && task.signalLatch)
           task.signalLatch->armed = true;
+        // Without a live child, a wait fork does not suspend the process
+        // (see adoptScheduledSuspendUnlocked).
+        if (action.suspend_kind == TALOS_RT_SUSPEND_CHILDREN &&
+            !hasLiveChildUnlocked(context, task.id)) {
+          task.suspendKind = TALOS_RT_SUSPEND_NONE;
+          task.waitOffset = 0;
+          task.waitSize = 0;
+        }
         break;
       }
       case TALOS_RT_FRAGMENT_PROCESS_SUSPEND:

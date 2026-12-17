@@ -388,6 +388,10 @@ uint32_t nativeAOTContinuationRank(const ScheduledProcess &scheduled,
                                    uint32_t continuation);
 void updateNativeAOTContinuationRank(ScheduledProcess &scheduled,
                                      uint32_t continuation);
+/// Whether the thread `logicalProcess` runs as has a live child process, for
+/// which its wait fork waits (IEEE 1800-2023 9.6.1).
+bool hasLiveChildUnlocked(const talos_rt_context *context,
+                          uint64_t logicalProcess);
 talos_rt_status
 adoptScheduledSuspendUnlocked(talos_rt_context *context,
                               ScheduledProcess &scheduled,
