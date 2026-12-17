@@ -1258,6 +1258,10 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   bindReferenceArgument(::mlir::Value actual, ::mlir::Type formalType,
                         ::mlir::Location location);
+  /// Allocates the nonexistent associative array entry that the actual of a
+  /// ref formal names or selects from (IEEE 1800-2023 7.8.7).
+  ::mlir::LogicalResult allocateReferencedEntry(::mlir::Value actual,
+                                                ::mlir::Location location);
   ::mlir::LogicalResult
   emitFunctionReturn(::mlir::Location location,
                      std::optional<::mlir::Value> explicitResult,

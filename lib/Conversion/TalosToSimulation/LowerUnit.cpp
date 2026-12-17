@@ -1312,7 +1312,60 @@ FailureOr<Value> UnitLowering::bindReferenceArgument(Value actual,
   if (failed(recordReferenceRead(actual, location)))
     return failure();
   llvm::SaveAndRestore recorded(sensitivityExcluded, true);
+  if (failed(allocateReferencedEntry(actual, location)))
+    return failure();
   return toArgumentReference(actual, formalType, location);
+}
+
+LogicalResult UnitLowering::allocateReferencedEntry(Value actual,
+                                                    Location location) {
+  // Look through the members selected from the entry.
+  sim::SimReferencePathAssocOp entry;
+  while (Operation *definition = actual.getDefiningOp()) {
+    if ((entry = dyn_cast<sim::SimReferencePathAssocOp>(definition)))
+      break;
+    if (auto element =
+            dyn_cast<sim::SimReferencePathAggregateElementOp>(definition))
+      actual = element.getOwnerReference();
+    else if (auto slice =
+                 dyn_cast<sim::SimReferencePathAggregateSliceOp>(definition))
+      actual = slice.getOwnerReference();
+    else if (auto view = dyn_cast<sim::SimArgumentRefFromPathOp>(definition))
+      actual = view.getInput();
+    else if (auto view = dyn_cast<sim::SimArgumentRefRetypeOp>(definition))
+      actual = view.getInput();
+    else
+      break;
+  }
+  if (!entry)
+    return success();
+  Block *resume = addBlock();
+  // A key with x or z bits names no entry (7.8.6).
+  if (isa<sim::LogicType>(entry.getKey().getType())) {
+    Value known = splitKnownBits(entry.getKey(), location).second;
+    Block *valid = addBlock();
+    cf::CondBranchOp::create(builder, location, known, valid, ValueRange{},
+                             resume, ValueRange{});
+    setCurrent(valid);
+  }
+  Value exists = sim::SimAssocExistsOp::create(
+      builder, location, builder.getI1Type(), entry.getArray(), entry.getKey());
+  Block *allocate = addBlock();
+  cf::CondBranchOp::create(builder, location, exists, resume, ValueRange{},
+                           allocate, ValueRange{});
+  setCurrent(allocate);
+  FailureOr<Value> value =
+      loadAssocEntry(entry.getArray(), entry.getKey(),
+                     getReferenceElementType(entry.getResult()), location);
+  // Passing the entry is no write by the process (9.2.2.2.1).
+  llvm::SaveAndRestore<decltype(observedWrites)> unobserved(observedWrites,
+                                                            nullptr);
+  if (failed(value) ||
+      failed(storeReference(entry.getResult(), *value, location)))
+    return failure();
+  cf::BranchOp::create(builder, location, resume);
+  setCurrent(resume);
+  return success();
 }
 
 /// The most views always_comb watches in one unpacked variable it also writes.
