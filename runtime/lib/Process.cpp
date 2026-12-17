@@ -4191,6 +4191,40 @@ talos_rt_v1_monitor_register_logical(talos_rt_context *context,
 }
 
 extern "C" talos_rt_status
+talos_rt_v1_file_monitor_register_logical(talos_rt_context *context,
+                                          uint64_t logicalProcess) {
+  if (!context || logicalProcess == 0)
+    return TALOS_RT_INVALID_ARGUMENT;
+  TALOS_RT_TRY {
+    ContextMutexLock lock(context);
+    context->fileMonitors[logicalProcess] = {};
+    return TALOS_RT_OK;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
+}
+
+void talos_rt_cancel_file_monitors_unlocked(talos_rt_context *context,
+                                            uint32_t descriptor) {
+  constexpr uint32_t fileDescriptorTag = uint32_t{1} << 31;
+  for (auto monitor = context->fileMonitors.begin();
+       monitor != context->fileMonitors.end();) {
+    uint32_t written = monitor->second.descriptor;
+    bool cancelled =
+        (descriptor & fileDescriptorTag) != 0
+            ? written == descriptor
+            : (written & fileDescriptorTag) == 0 && (written & descriptor) != 0;
+    if (!cancelled) {
+      ++monitor;
+      continue;
+    }
+    uint64_t token = monitor->first;
+    monitor = context->fileMonitors.erase(monitor);
+    wakeMonitorProcessUnlocked(context, token);
+  }
+}
+
+extern "C" talos_rt_status
 talos_rt_v1_monitor_control(talos_rt_context *context, uint32_t enabled) {
   if (!context || enabled > 1)
     return TALOS_RT_INVALID_ARGUMENT;
@@ -4209,9 +4243,9 @@ extern "C" uint32_t talos_rt_v1_monitor_current(talos_rt_context *context) {
     return 0;
   TALOS_RT_TRY {
     ContextMutexLock lock(context);
-    return context->activeLogicalProcessToken != 0 &&
-                   context->activeLogicalProcessToken ==
-                       context->monitorLogicalProcessToken
+    uint64_t active = context->activeLogicalProcessToken;
+    return active != 0 && (active == context->monitorLogicalProcessToken ||
+                           context->fileMonitors.count(active) != 0)
                ? 1
                : 0;
   }

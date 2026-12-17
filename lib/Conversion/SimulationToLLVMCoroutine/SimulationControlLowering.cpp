@@ -866,13 +866,15 @@ public:
       return failure();
     Location location = operation.getLoc();
     Value context = loadCurrentRuntimeContext(rewriter, location);
-    Value status =
-        LLVM::CallOp::create(
-            rewriter, location, TypeRange{rewriter.getI32Type()},
-            getNativeRuntimeCallee(rewriter.getContext(),
-                                   NativeRuntimeEntry::MonitorRegisterLogical),
-            ValueRange{context, adaptor.getProcess().front()})
-            .getResult();
+    Value status = LLVM::CallOp::create(
+                       rewriter, location, TypeRange{rewriter.getI32Type()},
+                       getNativeRuntimeCallee(
+                           rewriter.getContext(),
+                           operation.getFile()
+                               ? NativeRuntimeEntry::FileMonitorRegisterLogical
+                               : NativeRuntimeEntry::MonitorRegisterLogical),
+                       ValueRange{context, adaptor.getProcess().front()})
+                       .getResult();
     reportRuntimeControlStatus(rewriter, location, context, status);
     rewriter.eraseOp(operation);
     return success();

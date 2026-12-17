@@ -1388,6 +1388,8 @@ ABI_FUNCTION(talos_rt_v1_monitor_register,
              talos_rt_status (*)(talos_rt_context *, uint64_t, uint32_t));
 ABI_FUNCTION(talos_rt_v1_monitor_register_logical,
              talos_rt_status (*)(talos_rt_context *, uint64_t));
+ABI_FUNCTION(talos_rt_v1_file_monitor_register_logical,
+             talos_rt_status (*)(talos_rt_context *, uint64_t));
 ABI_FUNCTION(talos_rt_v1_monitor_control,
              talos_rt_status (*)(talos_rt_context *, uint32_t));
 ABI_FUNCTION(talos_rt_v1_monitor_current, uint32_t (*)(talos_rt_context *));

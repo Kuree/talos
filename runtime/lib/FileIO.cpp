@@ -933,6 +933,7 @@ extern "C" talos_rt_status talos_rt_v1_file_close(talos_rt_context *context,
       entry->stream = nullptr;
       std::string{}.swap(entry->pendingInput);
       entry->name.clear();
+      talos_rt_cancel_file_monitors_unlocked(context, descriptor);
       if (result != 0) {
         recordIOError(context, *entry, "fclose failed");
         return TALOS_RT_IO_ERROR;
@@ -954,6 +955,7 @@ extern "C" talos_rt_status talos_rt_v1_file_close(talos_rt_context *context,
       context->mcd[bit].stream = nullptr;
       context->mcd[bit].name.clear();
       context->freeMCDs.push_back(bit);
+      talos_rt_cancel_file_monitors_unlocked(context, uint32_t{1} << bit);
       if (result != 0) {
         recordIOError(context, context->mcd[bit], "fclose failed");
         status = TALOS_RT_IO_ERROR;

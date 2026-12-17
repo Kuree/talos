@@ -5305,9 +5305,15 @@ def SimMonitorRegisterOp : SimOp<"monitor.register", [
     MemoryEffects<[MemWrite<SimSchedulerResource>,
                    MemWrite<SimProcessResource>]>
   ]> {
-  let summary = "replace the context-wide SystemVerilog monitor process";
-  let arguments = (ins SimProcessType:$process);
-  let assemblyFormat = "$process attr-dict";
+  let summary = "register a SystemVerilog $monitor or $fmonitor process";
+  let description = [{
+    Without `file` the process replaces the context-wide $monitor process
+    (IEEE 1800-2023 21.2.3). With `file` it is one more $fmonitor process:
+    any number are active at once, $monitoron and $monitoroff do not control
+    them, and an $fclose of the descriptor one writes to cancels it (21.3.2).
+  }];
+  let arguments = (ins SimProcessType:$process, UnitAttr:$file);
+  let assemblyFormat = "$process (`file` $file^)? attr-dict";
 }
 
 def SimMonitorControlOp : SimOp<"monitor.control", [

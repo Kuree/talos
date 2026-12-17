@@ -463,6 +463,11 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
     // in this slot's Postponed region, the slot is done for it.
     if (postponed && process->postponedWakeTime == context->schedulerTime)
       continue;
+    // $monitoroff suspends the reports of the $monitor, not of an $fmonitor
+    // (21.3.2); $monitoron wakes the monitor itself.
+    if (postponed && !context->monitorEnabled &&
+        logical == context->monitorLogicalProcessToken)
+      continue;
     talos_rt_computed_wait_record_v1 *wait = computedWait(*process);
     if (!wait)
       continue;
@@ -1285,8 +1290,9 @@ bool talos_rt_evaluate_postponed_observers_unlocked(talos_rt_context *context,
     }
     return true;
   }
-  // $monitoroff suspends reporting; $monitoron wakes the monitor itself.
-  if (!context->monitorEnabled)
+  // $monitoroff suspends the $monitor's reports; with no $fmonitor waiting
+  // there is nothing else to evaluate.
+  if (!context->monitorEnabled && context->fileMonitors.empty())
     return true;
   // Report only waiters this evaluation woke: one woken earlier may wait for
   // its region, and must not make the caller loop.

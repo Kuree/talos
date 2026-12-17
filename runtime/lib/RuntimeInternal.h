@@ -3999,6 +3999,15 @@ struct talos_rt_context {
   // (TALOS_RT_OBSERVER_READS_BEGIN); that wait starts watching them.
   std::vector<uint64_t> armingManagedReads;
   bool armingManaged = false;
+  // IEEE 1800-2023 21.3.2: the active $fmonitor processes, by logical
+  // process. Each reports on its own; an $fclose of the descriptor it last
+  // wrote to cancels it.
+  struct FileMonitor {
+    std::string report;
+    bool reported = false;
+    uint32_t descriptor = 0;
+  };
+  std::unordered_map<uint64_t, FileMonitor> fileMonitors;
   // Release wakes the original evaluator. Keep an identical pending drive's
   // deadline, but allow an otherwise unchanged dormant RHS to propagate.
   void invalidateContinuousSample(InertialDriverSite site) {
@@ -4190,6 +4199,10 @@ inline void talos_rt_unregister_unstarted_actor(talos_rt_context *context,
   talos_rt_unstarted_actors(context, phase).erase(logicalToken);
 }
 
+// Cancels the $fmonitor processes writing to a descriptor $fclose closed
+// (IEEE 1800-2023 21.3.1, 21.3.2).
+void talos_rt_cancel_file_monitors_unlocked(talos_rt_context *context,
+                                            uint32_t descriptor);
 inline bool talos_rt_logical_process_terminated(const talos_rt_context *context,
                                                 uint64_t logicalToken) {
   if (!context || logicalToken == 0)

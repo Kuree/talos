@@ -4614,6 +4614,12 @@ talos_rt_status talos_rt_v1_monitor_register(talos_rt_context *context,
 // Register a monitor using the shared tagged logical-process identity.
 talos_rt_status talos_rt_v1_monitor_register_logical(talos_rt_context *context,
                                                      uint64_t logical_process);
+// Register one more $fmonitor process, by its tagged logical-process identity:
+// it reports independently of $monitor and of every other $fmonitor, ignores
+// $monitoron/$monitoroff, and ends when its descriptor is closed.
+talos_rt_status
+talos_rt_v1_file_monitor_register_logical(talos_rt_context *context,
+                                          uint64_t logical_process);
 talos_rt_status talos_rt_v1_monitor_control(talos_rt_context *context,
                                             uint32_t enabled);
 uint32_t talos_rt_v1_monitor_current(talos_rt_context *context);

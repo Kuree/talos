@@ -1581,10 +1581,13 @@ talos_rt_v1_display(talos_rt_context *context, uint32_t descriptor,
     if (descriptor == 0)
       return TALOS_RT_OK;
     std::lock_guard<TalosContextMutex> lock(context->mutex);
-    bool monitorReport = context->activeLogicalProcessToken != 0 &&
-                         context->activeLogicalProcessToken ==
-                             context->monitorLogicalProcessToken;
-    if (monitorReport) {
+    uint64_t active = context->activeLogicalProcessToken;
+    bool monitorReport =
+        active != 0 && active == context->monitorLogicalProcessToken;
+    auto fileMonitor = active != 0 ? context->fileMonitors.find(active)
+                                   : context->fileMonitors.end();
+    bool fileMonitorReport = fileMonitor != context->fileMonitors.end();
+    if (monitorReport || fileMonitorReport) {
       // IEEE 1800-2017 21.2.3: the simulation time arguments never trigger a
       // report, so they are held at zero while rendering what the report is
       // compared against.
@@ -1606,22 +1609,34 @@ talos_rt_v1_display(talos_rt_context *context, uint32_t descriptor,
                          keyWarnings) == TALOS_RT_OK)
           report = std::move(keyed);
       }
-      if (context->monitorReported && context->monitorReport == report)
+      // IEEE 1800-2023 21.3.2: each $fmonitor reports on its own.
+      std::string &last =
+          monitorReport ? context->monitorReport : fileMonitor->second.report;
+      bool &reported = monitorReport ? context->monitorReported
+                                     : fileMonitor->second.reported;
+      if (reported && last == report)
         return TALOS_RT_OK;
-      context->monitorReport = std::move(report);
-      context->monitorReported = true;
+      last = std::move(report);
+      reported = true;
+      if (fileMonitorReport)
+        fileMonitor->second.descriptor = descriptor;
     }
     talos_rt_status written = writeUnlocked(context, descriptor, output.data(),
                                             output.size(), nullptr);
     if (written != TALOS_RT_INVALID_HANDLE)
       return written;
     if (monitorReport) {
-      // IEEE 1800-2017 21.3.5: closing a channel disables the $fmonitor
-      // writing to it. Unregistering the monitor here stops the report the
-      // clause drops and leaves the monitor process nothing to resume for.
+      // A $monitor whose channel is no longer open stops: unregistering it
+      // leaves the monitor process nothing to resume for.
       context->monitorLogicalProcessToken = 0;
       context->monitorReported = false;
       context->monitorReport.clear();
+      return TALOS_RT_OK;
+    }
+    // IEEE 1800-2023 21.3.1: so does an $fmonitor whose descriptor was
+    // closed.
+    if (fileMonitorReport) {
+      context->fileMonitors.erase(fileMonitor);
       return TALOS_RT_OK;
     }
     // 21.3.4 leaves an output task on a channel that is not open undefined.

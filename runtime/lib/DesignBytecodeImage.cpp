@@ -472,6 +472,7 @@ bool validIntrinsic(const Image &image, const Function &function,
       signature.id != TALOS_RT_INTRINSIC_V1_ASSERTION_CONTROL &&
       signature.id != TALOS_RT_INTRINSIC_V1_UPF_ASSERTION_CONTROL &&
       signature.id != TALOS_RT_INTRINSIC_V1_MONITOR_CONTROL &&
+      signature.id != TALOS_RT_INTRINSIC_V1_MONITOR_REGISTER &&
       signature.id != TALOS_RT_INTRINSIC_V1_DUMP_CONTROL &&
       signature.id != TALOS_RT_INTRINSIC_V1_DUMP_PORTS_CONTROL &&
       signature.id != TALOS_RT_INTRINSIC_V1_REAL_FROM_INTEGER &&
@@ -940,7 +941,7 @@ bool validIntrinsic(const Image &image, const Function &function,
            site.outputCount == 0 && string(input(0)) &&
            twoStateBits(input(1), 64);
   case TALOS_RT_INTRINSIC_V1_MONITOR_REGISTER:
-    return signature.flags == 0 && site.inputCount == 1 &&
+    return signature.flags <= 1 && site.inputCount == 1 &&
            site.outputCount == 0 &&
            (twoStateBits(input(0), 64) || handle(input(0)));
   case TALOS_RT_INTRINSIC_V1_PROCESS_CURRENT:

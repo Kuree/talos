@@ -1439,8 +1439,9 @@ UnitLowering::lowerDisplaySystemCall(semantic::SVCallExpressionOp op) {
         builder, location, callback->first.getSymNameAttr(), callback->second,
         ArrayAttr{}, ArrayAttr{});
     if (persistentMonitor)
-      sim::SimMonitorRegisterOp::create(builder, location,
-                                        spawned.getProcess());
+      sim::SimMonitorRegisterOp::create(
+          builder, location, spawned.getProcess(),
+          name.starts_with("$fmonitor") ? builder.getUnitAttr() : UnitAttr{});
     else
       sim::mark<sim::metadata::PostponedDisplay>(spawned);
     return dummyTaskResult();

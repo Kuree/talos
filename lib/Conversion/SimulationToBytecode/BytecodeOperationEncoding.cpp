@@ -1322,8 +1322,8 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
                          {op.getPath(), op.getValue()}, {},
                          static_cast<uint32_t>(op.getAction()));
   if (auto op = dyn_cast<sim::SimMonitorRegisterOp>(operation))
-    return emitIntrinsic(plan, kIntrinsicMonitorRegister, {op.getProcess()},
-                         {});
+    return emitIntrinsic(plan, kIntrinsicMonitorRegister, {op.getProcess()}, {},
+                         op.getFile() ? 1 : 0);
   if (auto op = dyn_cast<sim::SimMonitorControlOp>(operation))
     return emitIntrinsic(plan, kIntrinsicMonitorControl, {}, {},
                          op.getEnabled() ? 1 : 0);

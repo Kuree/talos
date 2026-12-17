@@ -567,6 +567,7 @@ void declareProcessSpawnRuntimeABI(ModuleOp module) {
                          NativeRuntimeEntry::AssertionActionState,
                          NativeRuntimeEntry::AssertionKillEpoch,
                          NativeRuntimeEntry::MonitorRegisterLogical,
+                         NativeRuntimeEntry::FileMonitorRegisterLogical,
                          NativeRuntimeEntry::MonitorControl,
                          NativeRuntimeEntry::MonitorCurrent,
                          NativeRuntimeEntry::ProcessInstanceDestroy});
