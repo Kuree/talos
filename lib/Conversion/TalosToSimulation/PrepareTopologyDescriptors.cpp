@@ -544,7 +544,11 @@ void DesignDescriptorMaterializer::emitDescriptors() {
               UnitAttr{}, StringAttr{}, UnitAttr{});
         }
       }
-      cov::mark<cov::SourceAuthored>(declaration);
+      // A covergroup's option and type_option are implicit structures (IEEE
+      // 1800-2023 19.10), not declarations of the source.
+      auto property = dyn_cast<semantic::SVClassPropertySymbolOp>(op);
+      if (!property || !property.getIsCompilerGenerated().value_or(false))
+        cov::mark<cov::SourceAuthored>(declaration);
       if (retainCoverageSourceTypes)
         cov::set<cov::SourceType>(declaration,
                                   op->getAttrOfType<TypeAttr>("semantic_type"));
