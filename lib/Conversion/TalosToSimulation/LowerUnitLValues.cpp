@@ -1396,6 +1396,56 @@ Value UnitLowering::referenceDenotesStorage(Value reference,
     } else if (auto member =
                    reference.getDefiningOp<sim::SimRefSubelementOp>()) {
       reference = member.getInput();
+    } else if (auto path =
+                   reference.getDefiningOp<sim::SimArgumentRefFromPathOp>()) {
+      reference = path.getInput();
+    } else if (auto slice = reference.getDefiningOp<
+                            sim::SimReferencePathAggregateSliceOp>()) {
+      reference = slice.getOwnerReference();
+    } else if (auto element = reference.getDefiningOp<
+                              sim::SimReferencePathAggregateElementOp>()) {
+      // A fixed array element through a ref formal: its index is the
+      // declared one, and an invalid index lies outside the bounds.
+      Type i64 = builder.getI64Type();
+      auto bound = [&](int64_t value) -> Value {
+        return arith::ConstantOp::create(builder, location, i64,
+                                         builder.getI64IntegerAttr(value));
+      };
+      int64_t low = std::min(element.getLeft(), element.getRight());
+      int64_t high = std::max(element.getLeft(), element.getRight());
+      Value index = element.getIndex();
+      valid = conjoin(builder, location, valid,
+                      conjoin(builder, location,
+                              arith::CmpIOp::create(builder, location,
+                                                    arith::CmpIPredicate::sge,
+                                                    index, bound(low)),
+                              arith::CmpIOp::create(builder, location,
+                                                    arith::CmpIPredicate::sle,
+                                                    index, bound(high))));
+      reference = element.getOwnerReference();
+    } else if (auto element =
+                   reference.getDefiningOp<sim::SimReferencePathIndexOp>()) {
+      // A dynamic array index is below the size, and a queue index at most
+      // the size, where a write appends (7.10.1); an unknown one is all ones
+      // (toContainerIndex).
+      Value size = sim::SimContainerSizeOp::create(
+          builder, location, builder.getI64Type(), element.getContainer());
+      valid = conjoin(builder, location, valid,
+                      arith::CmpIOp::create(
+                          builder, location,
+                          isa<sim::QueueType>(element.getContainer().getType())
+                              ? arith::CmpIPredicate::ule
+                              : arith::CmpIPredicate::ult,
+                          element.getIndex(), size));
+      break;
+    } else if (auto element =
+                   reference.getDefiningOp<sim::SimReferencePathAssocOp>()) {
+      // An associative array element is written for any key without x or z
+      // bits (7.8.6).
+      if (isa<sim::LogicType>(element.getKey().getType()))
+        valid = conjoin(builder, location, valid,
+                        splitKnownBits(element.getKey(), location).second);
+      break;
     } else {
       break;
     }

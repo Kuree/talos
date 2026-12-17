@@ -4503,8 +4503,12 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
     }
     if (isTaggedUnionType(aggregate)) {
       auto loaded = loadReference(*input, location);
-      if (failed(loaded) ||
-          failed(guardTaggedUnionMember(*loaded, ordinal, location)))
+      // A write through an invalid index writes nothing (7.4.5, 7.8.6).
+      Value denotesStorage = lvalue && capturingWriteTarget
+                                 ? referenceDenotesStorage(*input, location)
+                                 : Value{};
+      if (failed(loaded) || failed(guardTaggedUnionMember(
+                                *loaded, ordinal, location, denotesStorage)))
         return failure();
     }
     // A member or element read through a ref argument reads the actual
