@@ -1673,8 +1673,8 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
         context->schedulerFinishRequested.load(std::memory_order_relaxed);
     if (terminationRequested)
       enterFinalPhaseUnlocked(context);
-    if (!terminationRequested && status == TALOS_RT_OK && generatedActions &&
-        action.kind == TALOS_RT_FRAGMENT_SUSPEND &&
+    if (!terminationRequested && !killRequested && status == TALOS_RT_OK &&
+        generatedActions && action.kind == TALOS_RT_FRAGMENT_SUSPEND &&
         (action.suspend_kind == TALOS_RT_SUSPEND_DELAY ||
          action.suspend_kind == TALOS_RT_SUSPEND_CHANGE ||
          action.suspend_kind == TALOS_RT_SUSPEND_EDGE)) {
@@ -1733,7 +1733,7 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
   }
   if (!terminationRequested && status != TALOS_RT_OK)
     return status;
-  if (terminationRequested)
+  if (terminationRequested || killRequested)
     action = {TALOS_RT_FRAGMENT_TERMINATE, TALOS_RT_SUSPEND_NONE, 0, 0, 0, 0};
   if (handledGeneratedSuspend)
     return TALOS_RT_OK;

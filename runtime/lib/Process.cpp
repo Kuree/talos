@@ -9233,7 +9233,9 @@ static talos_rt_status executeSelectedDescriptor(
     if (callStatus != TALOS_RT_OK)
       return callStatus;
   }
-  if (terminationRequested)
+  // A process killed while it runs ends at its next wait or task call at the
+  // latest (IEEE 1800-2023 9.6.2, 9.7).
+  if (terminationRequested || killRequested)
     action = {TALOS_RT_FRAGMENT_TERMINATE, TALOS_RT_SUSPEND_NONE, 0, 0, 0, 0};
   bool destroy = false;
   std::vector<talos_rt_process_instance_v1 *> terminatedCallers;
