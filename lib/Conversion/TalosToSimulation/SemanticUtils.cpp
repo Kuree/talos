@@ -3482,6 +3482,21 @@ bool holdsEvent(Type type) {
   return false;
 }
 
+void markPreparedInitializer(Value value) {
+  // A default value may take several operations, such as the events created
+  // in an aggregate default; it uses no other values.
+  UnitAttr marker = UnitAttr::get(value.getContext());
+  SmallVector<Operation *> pending{value.getDefiningOp()};
+  while (!pending.empty()) {
+    Operation *operation = pending.pop_back_val();
+    if (!operation || sim::has<sim::metadata::PreparedInitializer>(operation))
+      continue;
+    sim::set<sim::metadata::PreparedInitializer>(operation, marker);
+    for (Value operand : operation->getOperands())
+      pending.push_back(operand.getDefiningOp());
+  }
+}
+
 Value createDefaultValue(OpBuilder &builder, Location location, Type type) {
   if (isa<sim::ProcessType>(type))
     return sim::SimProcessNullOp::create(builder, location);

@@ -610,6 +610,9 @@ bool holdsEvent(::mlir::Type type);
 /// type holds.
 ::mlir::Value createDefaultValue(::mlir::OpBuilder &builder,
                                  ::mlir::Location location, ::mlir::Type type);
+/// Marks each operation that computes `value`, a createDefaultValue result,
+/// as part of a prepared class property initializer.
+void markPreparedInitializer(::mlir::Value value);
 
 /// Argument metadata describing how an entry argument is bound.
 ::mlir::DictionaryAttr

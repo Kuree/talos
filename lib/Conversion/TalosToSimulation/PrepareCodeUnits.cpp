@@ -1503,8 +1503,7 @@ void DesignPreparation::materializeCodeUnits() {
                   initializerBuilder, getSemanticLocation(property), value,
                   reference);
               UnitAttr marker = builder.getUnitAttr();
-              sim::set<sim::metadata::PreparedInitializer>(
-                  value.getDefiningOp(), marker);
+              markPreparedInitializer(value);
               sim::set<sim::metadata::PreparedInitializer>(reference, marker);
               sim::set<sim::metadata::PreparedInitializer>(store, marker);
             }
