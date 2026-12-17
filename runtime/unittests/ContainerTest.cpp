@@ -9,6 +9,7 @@
 #include <array>
 #include <cstring>
 #include <initializer_list>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -539,6 +540,41 @@ TEST_F(ManagedValueTest, CreatesTypedContainersAndFormatsPatterns) {
                 TALOS_RT_ELEMENT_BITS, 0, sizeof(uint32_t), 1, 32, nullptr, 0,
                 UINT64_MAX, 0, &negativeSize),
             TALOS_RT_INVALID_ARGUMENT);
+}
+
+TEST_F(ManagedValueTest, CreatesEventsAtBitOffsetsOfAValue) {
+  // A logic [3:0] member takes bits 0..3, so the first event starts at bit 4;
+  // the other two are byte aligned. Bits outside the events keep their value.
+  std::array<uint8_t, 26> value;
+  value.fill(0xa5);
+  const uint64_t offsets[] = {4, 72, 136};
+  ASSERT_EQ(
+      talos_rt_v1_scheduler_events_create_at(context, value.data(), offsets, 3),
+      TALOS_RT_OK);
+  auto bitAt = [&](uint64_t bit) { return (value[bit / 8] >> (bit % 8)) & 1; };
+  auto eventAt = [&](uint64_t offset) {
+    uint64_t event = 0;
+    for (unsigned bit = 0; bit != 64; ++bit)
+      event |= static_cast<uint64_t>(bitAt(offset + bit)) << bit;
+    return event;
+  };
+  std::set<uint64_t> events;
+  for (uint64_t offset : offsets) {
+    EXPECT_NE(eventAt(offset), UINT64_MAX);
+    events.insert(eventAt(offset));
+  }
+  EXPECT_EQ(events.size(), 3u);
+  for (uint64_t bit : {0, 1, 2, 3, 68, 69, 70, 71, 200, 207})
+    EXPECT_EQ(bitAt(bit), (0xa5u >> (bit % 8)) & 1) << bit;
+  EXPECT_EQ(
+      talos_rt_v1_scheduler_events_create_at(context, nullptr, nullptr, 0),
+      TALOS_RT_OK);
+  EXPECT_EQ(
+      talos_rt_v1_scheduler_events_create_at(nullptr, value.data(), offsets, 3),
+      TALOS_RT_INVALID_ARGUMENT);
+  EXPECT_EQ(
+      talos_rt_v1_scheduler_events_create_at(context, value.data(), nullptr, 1),
+      TALOS_RT_INVALID_ARGUMENT);
 }
 
 TEST_F(ManagedValueTest, ReusesInternedTracedElementTypes) {

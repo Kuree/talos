@@ -2,6 +2,7 @@
 
 #include "BytecodeEncoder.h"
 #include "BytecodeSerialization.h"
+#include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 
 using namespace mlir;
@@ -16,6 +17,19 @@ Encoder::encodeStateOperation(FunctionPlan &plan, Operation *operation) {
         {reg(plan, op.getTarget()), emitU64Constant(plan, op.getWidth())}, {});
   if (auto op = dyn_cast<sim::SimEventCreateOp>(operation))
     return emitIntrinsic(plan, kIntrinsicEventCreate, {}, {op.getResult()});
+  if (auto op = dyn_cast<sim::SimAggregateCreateEventsOp>(operation)) {
+    // The bit offsets of the events in the value plane, which has the
+    // aggregate's packed provenance layout, as a native value has.
+    SmallVector<int64_t> offsets;
+    analysis::appendEventOffsets(op.getResult().getType(), 0, offsets);
+    SmallVector<uint8_t> table(offsets.size() * sizeof(uint64_t));
+    for (auto [index, offset] : llvm::enumerate(offsets))
+      write64(table, index * sizeof(uint64_t), static_cast<uint64_t>(offset));
+    return emitIntrinsicRegisters(
+        plan, kIntrinsicAggregateCreateEvents,
+        {reg(plan, op.getInput()), emitBytesConstant(plan, table)},
+        {reg(plan, op.getResult())});
+  }
   if (isa<sim::SimEventNullOp>(operation)) {
     uint32_t destination = reg(plan, operation->getResult(0));
     const Layout &layout = plan.layouts[destination];

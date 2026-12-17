@@ -1315,6 +1315,26 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     std::memcpy(frame.data + output.offset + 24, &end, sizeof(end));
     return TALOS_RT_OK;
   }
+  case TALOS_RT_INTRINSIC_V1_AGGREGATE_CREATE_EVENTS: {
+    Layout input = layoutAt(image, frame.function, inputRegister(0));
+    Layout output = layoutAt(image, frame.function, outputRegister(0));
+    auto table = bytes(1);
+    if (!context || !table || table->size % sizeof(uint64_t) != 0)
+      return TALOS_RT_INVALID_BYTECODE;
+    std::vector<uint64_t> offsets(table->size / sizeof(uint64_t));
+    if (!offsets.empty())
+      std::memcpy(offsets.data(), table->data, table->size);
+    // Events live in the value plane, ahead of a four-state unknown plane.
+    uint64_t planeSize =
+        output.kind == TALOS_RT_DBREG_LOGIC ? output.size / 2 : output.size;
+    for (uint64_t offset : offsets)
+      if (offset > planeSize * 8 || planeSize * 8 - offset < 64)
+        return TALOS_RT_INVALID_BYTECODE;
+    std::memmove(frame.data + output.offset, frame.data + input.offset,
+                 output.size);
+    return talos_rt_v1_scheduler_events_create_at(
+        context, frame.data + output.offset, offsets.data(), offsets.size());
+  }
   case TALOS_RT_INTRINSIC_V1_ARRAY_UNIQUE_KEY: {
     Layout input = layoutAt(image, frame.function, inputRegister(0));
     auto plan = bytes(1);

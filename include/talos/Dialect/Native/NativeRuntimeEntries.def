@@ -1132,6 +1132,9 @@ TALOS_NATIVE_RUNTIME(SchedulerEventAfter, talos_rt_v1_scheduler_event_after,
                      SIG(V, Ptr, I64, I32, I64), None)
 TALOS_NATIVE_RUNTIME(SchedulerEventCreate, talos_rt_v1_scheduler_event_create,
                      SIG(I32, Ptr, Ptr), None)
+TALOS_NATIVE_RUNTIME(SchedulerEventsCreateAt,
+                     talos_rt_v1_scheduler_events_create_at,
+                     SIG(I32, Ptr, Ptr, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(SchedulerEventReplaceAfter,
                      talos_rt_v1_scheduler_event_replace_after,
                      SIG(V, Ptr, I64, I32, I64), None)

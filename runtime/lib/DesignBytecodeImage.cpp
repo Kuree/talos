@@ -1260,6 +1260,13 @@ bool validIntrinsic(const Image &image, const Function &function,
   case TALOS_RT_INTRINSIC_V1_EVENT_CREATE:
     return signature.flags == 0 && site.inputCount == 0 &&
            site.outputCount == 1 && handle(output(0));
+  case TALOS_RT_INTRINSIC_V1_AGGREGATE_CREATE_EVENTS: {
+    std::optional<Layout> value = input(0), result = output(0);
+    return signature.flags == 0 && site.inputCount == 2 &&
+           site.outputCount == 1 && numeric(value) && bytes(input(1)) &&
+           numeric(result) && value->kind == result->kind &&
+           value->width == result->width && value->size == result->size;
+  }
   case TALOS_RT_INTRINSIC_V1_RANDOM_BOUNDED:
     return signature.flags == 0 && site.inputCount == 1 &&
            site.outputCount == 1 && twoStateBits(input(0), 64) &&

@@ -4854,6 +4854,31 @@ talos_rt_v1_scheduler_event_create(talos_rt_context *context,
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
 }
 
+extern "C" talos_rt_status talos_rt_v1_scheduler_events_create_at(
+    talos_rt_context *context, uint8_t *value, const uint64_t *bitOffsets,
+    uint64_t count) {
+  if (!context || (count != 0 && (!value || !bitOffsets)))
+    return TALOS_RT_INVALID_ARGUMENT;
+  for (uint64_t index = 0; index != count; ++index) {
+    uint64_t event = UINT64_MAX;
+    talos_rt_status status =
+        talos_rt_v1_scheduler_event_create(context, &event);
+    if (status != TALOS_RT_OK)
+      return status;
+    uint64_t offset = bitOffsets[index];
+    if (offset % 8 == 0) {
+      std::memcpy(value + offset / 8, &event, sizeof(event));
+      continue;
+    }
+    for (unsigned bit = 0; bit != 64; ++bit) {
+      uint8_t mask = static_cast<uint8_t>(1u << ((offset + bit) % 8));
+      uint8_t &byte = value[(offset + bit) / 8];
+      byte = ((event >> bit) & 1) ? (byte | mask) : (byte & ~mask);
+    }
+  }
+  return TALOS_RT_OK;
+}
+
 extern "C" void talos_rt_v1_scheduler_event_after(talos_rt_context *context,
                                                   uint64_t stableID,
                                                   uint32_t nonblocking,

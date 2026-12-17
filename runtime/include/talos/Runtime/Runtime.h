@@ -1521,6 +1521,7 @@ enum {
   TALOS_RT_INTRINSIC_V1_SEMAPHORE_PUT = UINT32_C(0x00010459),
   TALOS_RT_INTRINSIC_V1_SEMAPHORE_TRY_GET = UINT32_C(0x0001045a),
   TALOS_RT_INTRINSIC_V1_EVENT_CREATE = UINT32_C(0x0001045b),
+  TALOS_RT_INTRINSIC_V1_AGGREGATE_CREATE_EVENTS = UINT32_C(0x00010491),
   TALOS_RT_INTRINSIC_V1_STRING_PARSE_LOGIC = UINT32_C(0x0001045c),
   TALOS_RT_INTRINSIC_V1_CONTAINER_SWAP = UINT32_C(0x0001045d),
   TALOS_RT_INTRINSIC_V1_STOCHASTIC_QUEUE = UINT32_C(0x00010463),
@@ -5234,6 +5235,12 @@ void talos_rt_v1_scheduler_event(talos_rt_context *context, uint64_t stable_id,
 // remain valid for the lifetime of the simulation context.
 talos_rt_status talos_rt_v1_scheduler_event_create(talos_rt_context *context,
                                                    uint64_t *out_stable_id);
+// Store a fresh named-event identity, as talos_rt_v1_scheduler_event_create
+// allocates one, at each of the `count` bit offsets of `value`, a value plane
+// whose bit k is bit k % 8 of byte k / 8.
+talos_rt_status talos_rt_v1_scheduler_events_create_at(
+    talos_rt_context *context, uint8_t *value, const uint64_t *bit_offsets,
+    uint64_t count);
 // Trigger immediately, or enqueue a nonblocking named-event occurrence after
 // `delay` design-precision ticks. A nonzero delay with a blocking trigger is
 // invalid and records a scheduler failure.

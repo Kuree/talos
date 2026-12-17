@@ -63,6 +63,7 @@ void declareNativeRuntimeABI(ModuleOp module) {
     declareNativeRuntime(module, Entry::NetAttachDelayEvaluator);
   declareNativeRuntimes(module, {Entry::SchedulerEvent,
                                  Entry::SchedulerEventCreate,
+                                 Entry::SchedulerEventsCreateAt,
                                  Entry::SchedulerEventAfter,
                                  Entry::SchedulerEventReplaceAfter,
                                  Entry::SchedulerEventTriggered,

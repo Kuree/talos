@@ -2243,6 +2243,23 @@ def SimEventCreateOp : SimOp<"event.create", [
   let assemblyFormat = "prop-dict attr-dict";
 }
 
+def SimAggregateCreateEventsOp : SimOp<"aggregate.create_events", [
+    MemoryEffects<[MemWrite<SimSchedulerResource>]>,
+    AllTypesMatch<["input", "result"]>
+  ]> {
+  let summary = "replace each event an unpacked aggregate holds by a new one";
+  let description = [{
+    Returns `input` with each event it holds, in nested unpacked arrays and
+    structs too, replaced by a fresh synchronization object, as the default
+    value of such an aggregate requires (IEEE 1800-2023 6.17). One operation
+    creates all of them, so its size does not grow with their number.
+  }];
+  let arguments = (ins AnyType:$input);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "$input attr-dict `:` type($result)";
+  let hasVerifier = 1;
+}
+
 //===----------------------------------------------------------------------===//
 // Managed sequential containers
 //===----------------------------------------------------------------------===//

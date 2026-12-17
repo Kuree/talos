@@ -2,6 +2,7 @@
 
 #include "SimulationToLLVMCoroutinePrivate.h"
 
+#include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/Runtime.h"
 
@@ -48,6 +49,62 @@ public:
     rewriter.replaceOp(operation,
                        LLVM::LoadOp::create(rewriter, location,
                                             rewriter.getI64Type(), output, 8));
+    return success();
+  }
+};
+
+/// One runtime call stores every new event into the value plane, whose bit
+/// layout is the aggregate's packed provenance layout.
+class AggregateCreateEventsConversion final
+    : public OpConversionPattern<sim::SimAggregateCreateEventsOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(sim::SimAggregateCreateEventsOp operation,
+                  OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Location location = operation.getLoc();
+    Type type = operation.getResult().getType();
+    std::optional<unsigned> width = nativeStateWidth(type);
+    ValueRange planes = adaptor.getInput();
+    if (!width || planes.empty())
+      return failure();
+    auto planeType = dyn_cast<IntegerType>(planes.front().getType());
+    if (!planeType || planeType.getWidth() != *width)
+      return failure();
+    SmallVector<int64_t> offsets;
+    analysis::appendEventOffsets(type, 0, offsets);
+    SmallVector<Value> results(planes.begin(), planes.end());
+    if (!offsets.empty()) {
+      Type i64 = rewriter.getI64Type();
+      auto tableType = LLVM::LLVMArrayType::get(i64, offsets.size());
+      Value table = beginTemporary(rewriter, location, tableType, 8);
+      LLVM::StoreOp::create(
+          rewriter, location,
+          LLVM::ConstantOp::create(rewriter, location, tableType,
+                                   rewriter.getI64TensorAttr(offsets)),
+          table, 8);
+      Value value = beginTemporary(rewriter, location, planeType, 8);
+      LLVM::StoreOp::create(rewriter, location, planes.front(), value, 8);
+      Value context = loadCurrentRuntimeContext(rewriter, location);
+      Value status =
+          LLVM::CallOp::create(
+              rewriter, location, TypeRange{rewriter.getI32Type()},
+              getNativeRuntimeCallee(
+                  rewriter.getContext(),
+                  NativeRuntimeEntry::SchedulerEventsCreateAt),
+              ValueRange{context, value, table,
+                         llvmConstant(rewriter, location, i64, offsets.size())})
+              .getResult();
+      reportManagedStatus(rewriter, location, context, status);
+      results.front() =
+          LLVM::LoadOp::create(rewriter, location, planeType, value, 8);
+      endTemporary(rewriter, location, value);
+      endTemporary(rewriter, location, table);
+    }
+    SmallVector<ValueRange> replacements{ValueRange(results)};
+    rewriter.replaceOpWithMultiple(operation, replacements);
     return success();
   }
 };
@@ -375,9 +432,9 @@ public:
 
 void populateEventToLLVMConversionPatterns(RewritePatternSet &patterns,
                                            TypeConverter &converter) {
-  patterns.add<EventCreateConversion, EventTriggerConversion,
-               EventTriggeredConversion, ClockingOutputTrackConversion,
-               ClockingOutputCurrentConversion,
+  patterns.add<EventCreateConversion, AggregateCreateEventsConversion,
+               EventTriggerConversion, EventTriggeredConversion,
+               ClockingOutputTrackConversion, ClockingOutputCurrentConversion,
                ClockingBlockEventPendingConversion, WaitOrderFailedConversion,
                ClockOccurrenceConsumeConversion, IdentityWatchConversion,
                ObserverManagedReadConversion, ObserverReadsBeginConversion,
