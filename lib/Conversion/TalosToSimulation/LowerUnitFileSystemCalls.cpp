@@ -766,7 +766,7 @@ UnitLowering::lowerFileSystemCall(semantic::SVCallExpressionOp op) {
     Value memory;
     SmallVector<Value> sliceReferences;
     if (isa<semantic::SVRangeSelectExpressionOp>(actual)) {
-      FailureOr<CapturedLValue> slice = captureLValue(actual, location);
+      FailureOr<CapturedLValue> slice = captureWriteTarget(actual, location);
       if (failed(slice) ||
           slice->kind != CapturedLValue::Kind::AggregateSlice ||
           slice->children.empty()) {
@@ -783,7 +783,7 @@ UnitLowering::lowerFileSystemCall(semantic::SVCallExpressionOp op) {
         sliceReferences.push_back(element.reference);
       }
     } else {
-      FailureOr<Value> memoryReference = lowerExpression(actual, true);
+      FailureOr<Value> memoryReference = lowerWriteTarget(actual);
       if (failed(memoryReference) ||
           !isa<sim::RefType, sim::ManagedRefType, sim::ArgumentRefType>(
               (*memoryReference).getType())) {

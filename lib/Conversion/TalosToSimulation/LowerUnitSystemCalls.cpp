@@ -1207,7 +1207,7 @@ UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
             actual = outputChildren.front();
         }
       }
-      FailureOr<Value> destination = lowerExpression(actual, true);
+      FailureOr<Value> destination = lowerWriteTarget(actual);
       Type destinationType = succeeded(destination)
                                  ? getReferenceElementType(*destination)
                                  : Type{};
@@ -1455,7 +1455,7 @@ UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
     auto storeOutput = [&](Operation *actual, Value value,
                            bool sourceSigned = false) -> LogicalResult {
       Operation *target = outputTarget(actual);
-      FailureOr<Value> destination = lowerExpression(target, true);
+      FailureOr<Value> destination = lowerWriteTarget(target);
       Type destinationType = succeeded(destination)
                                  ? getReferenceElementType(*destination)
                                  : Type{};
@@ -2014,7 +2014,7 @@ UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
       }
     }
 
-    FailureOr<Value> destinationRef = lowerExpression(destination, true);
+    FailureOr<Value> destinationRef = lowerWriteTarget(destination);
     if (failed(destinationRef))
       return failure();
     Type destinationType = getReferenceElementType(*destinationRef);

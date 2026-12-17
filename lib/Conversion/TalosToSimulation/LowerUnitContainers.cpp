@@ -2068,7 +2068,10 @@ UnitLowering::lowerAssociativeArrayMethod(semantic::SVCallExpressionOp op) {
     FailureOr<Value> receiver = endpoint || keyAlwaysValid
                                     ? lowerExpression(children.front())
                                     : receiverValue();
-    FailureOr<Value> destination = lowerExpression(children[1], true);
+    // next() and prev() read the key they replace (7.9.6, 7.9.7).
+    FailureOr<Value> destination = endpoint
+                                       ? lowerWriteTarget(children[1])
+                                       : lowerExpression(children[1], true);
     if (failed(receiver) || failed(destination))
       return failure();
     Value inputKey;
