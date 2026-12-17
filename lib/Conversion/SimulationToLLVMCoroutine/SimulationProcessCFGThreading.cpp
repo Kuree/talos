@@ -640,6 +640,42 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
   function.walk([&](sim::SimControlBoundaryOp boundary) {
     synchronousControlBodies.push_back(boundary.getBody());
   });
+  // A control body runs synchronously only up to its first suspension: the
+  // blocks a value reaches after one, without being defined again, are
+  // entered from the frame. A boundary's body edge itself is synchronous;
+  // its resume edge is taken after a disable, from a suspension.
+  DenseMap<Value, llvm::SmallPtrSet<Block *, 16>> suspendedReach;
+  auto reachedAfterSuspension = [&](Value value, Block *block) {
+    auto [found, inserted] = suspendedReach.try_emplace(value);
+    llvm::SmallPtrSet<Block *, 16> &suspended = found->second;
+    if (inserted) {
+      Block *definition = value.getParentBlock();
+      llvm::SmallPtrSet<Block *, 16> synchronous;
+      SmallVector<std::pair<Block *, bool>> worklist;
+      auto visitSuccessors = [&](Block *from, bool afterSuspension) {
+        Operation *terminator = from->getTerminator();
+        Block *body = nullptr;
+        if (auto boundary = dyn_cast<sim::SimControlBoundaryOp>(terminator))
+          body = boundary.getBody();
+        else if (auto boundary =
+                     dyn_cast<schedule::NativeControlBoundaryOp>(terminator))
+          body = boundary.getBody();
+        bool suspends = sim::isSuspensionOp(terminator);
+        for (Block *successor : terminator->getSuccessors())
+          if (successor != definition)
+            worklist.push_back(
+                {successor,
+                 afterSuspension || (suspends && successor != body)});
+      };
+      visitSuccessors(definition, false);
+      while (!worklist.empty()) {
+        auto [current, afterSuspension] = worklist.pop_back_val();
+        if ((afterSuspension ? suspended : synchronous).insert(current).second)
+          visitSuccessors(current, afterSuspension);
+      }
+    }
+    return suspended.contains(block);
+  };
   bool changed;
   do {
     changed = false;
@@ -767,7 +803,8 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
               dominatingBlock = candidateBlock;
             }
           }
-          if (dominating && (!restoredPath || controlBoundaryEntryBody)) {
+          if (dominating && (!restoredPath || controlBoundaryEntryBody) &&
+              !reachedAfterSuspension(dominating, &block)) {
             replaceExternalUses(dominating);
             continue;
           }
@@ -782,6 +819,28 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
           continue;
         }
 
+        // A control body takes no successor operands: its boundary enters it
+        // synchronously. Thread the value into the boundary's block instead.
+        Block *target = &block;
+        while (Block *predecessor = target->getSinglePredecessor()) {
+          auto boundary =
+              dyn_cast<sim::SimControlBoundaryOp>(predecessor->getTerminator());
+          if (!boundary || boundary.getBody() != target)
+            break;
+          target = predecessor;
+        }
+        if (target != &block) {
+          if (root.getParentBlock() == target) {
+            replaceExternalUses(root);
+            continue;
+          }
+          auto lane = threadedValues[target].find(root);
+          if (lane != threadedValues[target].end()) {
+            replaceExternalUses(lane->second);
+            continue;
+          }
+        }
+
         // Block::getPredecessors() visits predecessor edges, so a cond_br with
         // both destinations equal yields the same block twice. Update every
         // successor edge during one visit to each predecessor; otherwise each
@@ -794,7 +853,7 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
         SmallVector<IncomingEdge> incomingEdges;
         bool unavailable = false;
         llvm::SmallPtrSet<Block *, 4> seenPredecessors;
-        for (Block *predecessor : block.getPredecessors()) {
+        for (Block *predecessor : target->getPredecessors()) {
           if (!seenPredecessors.insert(predecessor).second)
             continue;
           auto branch =
@@ -803,6 +862,12 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
             return predecessor->getTerminator()->emitError(
                 "cannot thread suspension-live state through a non-branch "
                 "terminator");
+          if (auto boundary =
+                  dyn_cast<sim::SimControlBoundaryOp>(branch.getOperation());
+              boundary && boundary.getBody() == target)
+            return boundary.emitOpError(
+                "cannot thread suspension-live state into a control body "
+                "with several predecessors");
           FailureOr<Value> incoming =
               !resumeReachable[root].contains(predecessor) &&
                       dominance.dominates(root, predecessor->getTerminator())
@@ -815,7 +880,7 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
           bool found = false;
           for (auto [index, successor] :
                llvm::enumerate(predecessor->getSuccessors())) {
-            if (successor != &block)
+            if (successor != target)
               continue;
             incomingEdges.push_back(
                 {branch, static_cast<unsigned>(index), *incoming});
@@ -826,7 +891,7 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
                 "predecessor is missing its CFG successor");
         }
         if (unavailable || incomingEdges.empty()) {
-          if (!block.hasNoPredecessors()) {
+          if (!target->hasNoPredecessors()) {
             unresolvedUse = &block.front();
             unresolvedRoot = root;
           }
@@ -834,11 +899,11 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
         }
 
         BlockArgument argument =
-            block.addArgument(root.getType(), root.getLoc());
+            target->addArgument(root.getType(), root.getLoc());
         // `tryMakeAvailable` above may insert entries for predecessor blocks
         // and rehash the outer map. Do not retain a reference to this inner
         // map across that recursion.
-        threadedValues[&block].insert({root, argument});
+        threadedValues[target].insert({root, argument});
         threadedRoots.try_emplace(argument, root);
         replaceExternalUses(argument);
         for (IncomingEdge &incoming : incomingEdges)
