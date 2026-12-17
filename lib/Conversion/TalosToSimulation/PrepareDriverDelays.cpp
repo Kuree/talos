@@ -249,6 +249,14 @@ void DesignPreparation::prepareDriverDelays() {
       if (invalid)
         break;
     }
+    // The driver map is keyed by operation address; order its spans by driver
+    // node and bit range so that the storages created below get the same ids
+    // on every compilation.
+    llvm::stable_sort(
+        spans, [](const TimingDriverSpan &left, const TimingDriverSpan &right) {
+          return std::tie(left.nodeID, left.low, left.width) <
+                 std::tie(right.nodeID, right.low, right.width);
+        });
     bool sawProceduralWriter = false;
     bool sawContinuousStorageWriter = false;
     // IEEE 1800-2023 30.4.1 allows a variable as the destination of any module
