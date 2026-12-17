@@ -243,7 +243,8 @@ Value rematerializeBefore(Value value, Operation *point,
 // live across one of its suspensions is therefore allocated where the
 // activation begins, before the block's control boundary, so that the resume
 // edge releases it as it does an owner of the enclosing scope. The store that
-// initializes it stays where the block declares it.
+// initializes it stays where the block declares it; an initializer the block
+// computes, such as a load of another local, is stored there explicitly.
 void hoistSuspendedActivationOwners(sim::SimFuncOp function,
                                     ArrayRef<sim::SimRefAllocOp> allocations) {
   SmallVector<sim::SimControlBoundaryOp> boundaries;
@@ -309,10 +310,18 @@ void hoistSuspendedActivationOwners(sim::SimFuncOp function,
       });
       if (!suspended)
         continue;
-      Value initial = rematerializeBefore(allocation.getInitialValue(),
-                                          boundary, dominance);
-      if (!initial)
-        continue;
+      Value declared = allocation.getInitialValue();
+      Value initial = rematerializeBefore(declared, boundary, dominance);
+      if (!initial) {
+        OpBuilder builder(boundary);
+        initial = sim::materializeDefaultValue(builder, allocation.getLoc(),
+                                               declared.getType());
+        if (!initial)
+          continue;
+        builder.setInsertionPointAfter(allocation);
+        sim::SimRefStoreOp::create(builder, allocation.getLoc(), declared,
+                                   allocation.getResult());
+      }
       allocation->moveBefore(boundary);
       allocation.getInitialValueMutable().assign(initial);
       break;

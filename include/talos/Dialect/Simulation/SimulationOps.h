@@ -188,6 +188,12 @@ inline constexpr auto computedEventStartupAttrName =
 /// Computed-observer waits use their own variable-sized record.
 uint32_t getWaitEntryCount(::mlir::Operation *operation);
 
+/// Materializes the default value of \p type at \p location, or returns a
+/// null value for a type without one.
+::mlir::Value materializeDefaultValue(::mlir::OpBuilder &builder,
+                                      ::mlir::Location location,
+                                      ::mlir::Type type);
+
 } // namespace talos::sim
 
 #endif // TALOS_DIALECT_SIMULATION_SIMULATIONOPS_H

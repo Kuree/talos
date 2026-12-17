@@ -58,10 +58,6 @@ std::optional<CaptureKind> getCaptureKind(mlir::DictionaryAttr attrs);
 mlir::IntegerAttr getSubelementIndexAttr(mlir::MLIRContext *context,
                                          unsigned index);
 
-/// Materializes the default value of \p type at \p location.
-mlir::Value materializeDefaultValue(mlir::OpBuilder &builder,
-                                    mlir::Location location, mlir::Type type);
-
 /// Verifies that \p continuationOperands match the arguments of the block a
 /// suspension or task-call op resumes into.
 mlir::LogicalResult verifyContinuation(mlir::Operation *op,
