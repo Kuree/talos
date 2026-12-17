@@ -2250,8 +2250,9 @@ def SimAggregateCreateEventsOp : SimOp<"aggregate.create_events", [
   let summary = "replace each event an unpacked aggregate holds by a new one";
   let description = [{
     Returns `input` with each event it holds, in nested unpacked arrays and
-    structs too, replaced by a fresh synchronization object, as the default
-    value of such an aggregate requires (IEEE 1800-2023 6.17). One operation
+    structs and in the first member of an untagged union too, replaced by a
+    fresh synchronization object, as the default value of such an aggregate
+    requires (IEEE 1800-2023 6.17, 7.3). One operation
     creates all of them, so its size does not grow with their number.
   }];
   let arguments = (ins AnyType:$input);

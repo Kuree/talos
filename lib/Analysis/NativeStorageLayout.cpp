@@ -168,6 +168,11 @@ bool hasExplicitDefault(Type type) {
       auto field = cast<sim::FieldAttr>(attribute);
       return field.getInitializer() || hasExplicitDefault(field.getType());
     });
+  // IEEE 1800-2023 7.3: an unpacked union starts as its first member. An
+  // uninitialized tagged union is undefined (11.9).
+  if (auto choice = dyn_cast<sim::UnpackedUnionType>(type))
+    return !choice.getIsTagged() && sim::getAggregateNumElements(type) != 0 &&
+           hasExplicitDefault(sim::getAggregateElementType(type, 0));
   return false;
 }
 
@@ -217,6 +222,13 @@ DefaultStoragePlanes getDefaultStoragePlanes(Type type) {
       place(child, sim::getAggregateProvenanceSubelement(type, index)->first);
     return planes;
   }
+  if (isa<sim::UnpackedUnionType>(type)) {
+    // The bits past the first member keep the default of the union's storage.
+    planes.unknown = getDefaultUnknownMask(type);
+    place(getDefaultStoragePlanes(sim::getAggregateElementType(type, 0)),
+          sim::getAggregateProvenanceSubelement(type, 0)->first);
+    return planes;
+  }
   auto record = cast<sim::UnpackedStructType>(type);
   for (auto [index, fieldAttr] : llvm::enumerate(record.getFields())) {
     auto field = cast<sim::FieldAttr>(fieldAttr);
@@ -236,6 +248,14 @@ void appendEventOffsets(Type type, uint64_t offset,
                         SmallVectorImpl<int64_t> &offsets) {
   if (isa<sim::EventType>(type)) {
     offsets.push_back(static_cast<int64_t>(offset));
+    return;
+  }
+  if (auto choice = dyn_cast<sim::UnpackedUnionType>(type)) {
+    if (!choice.getIsTagged() && sim::getAggregateNumElements(type) != 0)
+      appendEventOffsets(
+          sim::getAggregateElementType(type, 0),
+          offset + sim::getAggregateProvenanceSubelement(type, 0)->first,
+          offsets);
     return;
   }
   if (!isa<sim::UnpackedArrayType, sim::UnpackedStructType>(type))

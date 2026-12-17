@@ -3473,6 +3473,11 @@ bool holdsEvent(Type type) {
     return true;
   if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
     return holdsEvent(array.getElementType());
+  // IEEE 1800-2023 7.3: an unpacked union starts as its first member. An
+  // uninitialized tagged union is undefined (11.9).
+  if (auto choice = dyn_cast<sim::UnpackedUnionType>(type))
+    return !choice.getIsTagged() && sim::getAggregateNumElements(type) != 0 &&
+           holdsEvent(sim::getAggregateElementType(type, 0));
   if (!isa<sim::UnpackedStructType>(type))
     return false;
   for (unsigned index = 0, count = sim::getAggregateNumElements(type);

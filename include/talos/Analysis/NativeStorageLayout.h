@@ -67,7 +67,8 @@ DefaultStoragePlanes getDefaultStoragePlanes(mlir::Type type);
 bool hasExplicitDefault(mlir::Type type);
 
 /// Appends the bit offset, from `offset`, of each event that the fixed storage
-/// of `type` holds, in ascending order.
+/// of `type` holds, in ascending order. An untagged unpacked union holds those
+/// of its first member, as which it starts.
 void appendEventOffsets(mlir::Type type, uint64_t offset,
                         llvm::SmallVectorImpl<int64_t> &offsets);
 

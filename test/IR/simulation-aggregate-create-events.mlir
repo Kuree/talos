@@ -21,7 +21,7 @@ func.func @create() -> !record {
 // -----
 
 func.func @scalar(%event: !simulation.event) -> !simulation.event {
-  // expected-error @+1 {{result must be an unpacked array or struct}}
+  // expected-error @+1 {{result must be an unpacked array, struct or union}}
   %created = simulation.aggregate.create_events %event : !simulation.event
   return %created : !simulation.event
 }
