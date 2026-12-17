@@ -2128,6 +2128,19 @@ Value materializeDefaultValue(OpBuilder &builder, Location location,
   if (isa<TimeType>(type))
     return SimTimeConstantOp::create(builder, location, type,
                                      builder.getI64IntegerAttr(0));
+  // IEEE 1800-2023 6.8 Table 6-7: a class handle, chandle or virtual
+  // interface is null and a string empty; 7.5, 7.8, 7.10: a dynamic array,
+  // associative array or queue starts empty. The null managed handle is the
+  // empty string or container. An event defaults to a new event instead.
+  if (isa<ClassHandleType>(type))
+    return SimClassNullOp::create(builder, location, type);
+  if (isa<ChandleType>(type))
+    return SimChandleNullOp::create(builder, location);
+  if (isa<VirtualInterfaceType>(type))
+    return SimVirtualInterfaceNullOp::create(builder, location, type);
+  if (isa<StringType, DynamicArrayType, QueueType, AssocArrayType, MailboxType,
+          SemaphoreType>(type))
+    return SimManagedNullOp::create(builder, location, type);
   return {};
 }
 

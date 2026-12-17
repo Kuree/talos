@@ -331,7 +331,8 @@ bool isMergeable(Type type) {
   return sim::getManagedHandleSlots(type, slots) && slots.empty();
 }
 
-/// Whether `sim::materializeDefaultValue` supports `type`.
+/// The types whose default `sim::materializeDefaultValue` forms as plain
+/// data, with no managed or handle value.
 bool hasDefaultValue(Type type) {
   return sim::isAggregateType(type) ||
          isa<IntegerType, FloatType, sim::LogicType, sim::TimeType>(type);
