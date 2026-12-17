@@ -5642,7 +5642,12 @@ LogicalResult UnitLowering::lowerStatement(Operation *op) {
         snapshot = sim::SimRefSubelementOp::create(
             builder, location, destination.getType(), snapshot,
             builder.getDenseI64ArrayAttr({ordinal.getInt()}));
-      sim::SimRefStoreOp::create(builder, location, *converted, snapshot);
+      // The variable holds the containers it was initialized with, and its
+      // later element writes change them in place; the default sampled value
+      // keeps the declaration's value (IEEE 1800-2023 16.5.1).
+      sim::SimRefStoreOp::create(builder, location,
+                                 cloneSequentialValue(*converted, location),
+                                 snapshot);
     }
     return success();
   }
