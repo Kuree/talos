@@ -584,9 +584,13 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
         }
         FailureOr<Value> base = lowerExpression(selection.front(), true);
         FailureOr<Value> index = lowerExpression(selection[1]);
-        if (failed(base) || failed(index) ||
-            !isa<sim::StringType>(getReferenceElementType(*base)))
+        if (failed(base) || failed(index))
           return failure();
+        if (!isa_and_nonnull<sim::StringType>(getReferenceElementType(*base)))
+          return emitError(location)
+                     << "a character of this string cannot be written in "
+                        "place; assign the whole string instead",
+                 failure();
         FailureOr<Value> index64 = convert(
             *index, builder.getI64Type(), isSignedNode(selection[1]), location);
         if (failed(index64))
