@@ -7414,9 +7414,12 @@ static talos_rt_status controlDisable(talos_rt_context *context,
         std::optional<size_t> control = targetedControl(process.controls);
         if (!control || process.callerDepths.size() != process.callers.size())
           return std::nullopt;
-        for (size_t index = 0; index != process.callerDepths.size(); ++index)
-          if (process.callerDepths[index].controlDepth == *control)
-            return UnwindBoundary{index, *control};
+        // The task owning the control was called by the last frame that
+        // called at that control depth; earlier frames at the same depth
+        // entered no control and resume after their own calls (9.6.2).
+        for (size_t index = process.callerDepths.size(); index != 0; --index)
+          if (process.callerDepths[index - 1].controlDepth == *control)
+            return UnwindBoundary{index - 1, *control};
         return std::nullopt;
       };
       auto designUnwind = [&](const ScheduledDesignTask &task)
@@ -7424,9 +7427,9 @@ static talos_rt_status controlDisable(talos_rt_context *context,
         std::optional<size_t> control = targetedControl(task.controls);
         if (!control)
           return std::nullopt;
-        for (size_t index = 0; index != task.callers.size(); ++index)
-          if (task.callers[index].controlDepth == *control)
-            return UnwindBoundary{index, *control};
+        for (size_t index = task.callers.size(); index != 0; --index)
+          if (task.callers[index - 1].controlDepth == *control)
+            return UnwindBoundary{index - 1, *control};
         return std::nullopt;
       };
       auto nativeResumeOwner = [](const ScheduledProcess &process,
@@ -7478,6 +7481,8 @@ static talos_rt_status controlDisable(talos_rt_context *context,
         enum class Kind { Native, Design } kind;
         size_t owner;
         uint32_t continuation;
+        // The owner called the disabled task and resumes after that call.
+        bool afterCall = false;
       };
       std::optional<ActiveControlEscape> activeEscape;
       std::optional<ResumeBoundary> activeResume =
@@ -7510,6 +7515,48 @@ static talos_rt_status controlDisable(talos_rt_context *context,
               activeEscape =
                   ActiveControlEscape{ActiveControlEscape::Kind::Native, owner,
                                       resume.continuation};
+          }
+        }
+      }
+      // A task in this process's own call chain, entered by a suspended
+      // caller frame rather than the current one: the frames from its
+      // activation up end, and the frame that called it resumes after the
+      // task-enabling statement (9.6.2). The current frame follows its
+      // escape edge out.
+      if (!activeResume && !cancelCurrent &&
+          trim != context->activeControls.size()) {
+        if (context->activeDesignTask &&
+            context->activeDesignTask->id == current) {
+          const std::vector<DesignActivation> &callers =
+              context->activeDesignTask->callers;
+          if (!callers.empty() && trim < callers.back().controlDepth)
+            for (size_t index = callers.size(); index != 0; --index)
+              if (callers[index - 1].controlDepth == trim) {
+                activeEscape = ActiveControlEscape{
+                    ActiveControlEscape::Kind::Design, index - 1,
+                    callers[index - 1].continuation, true};
+                break;
+              }
+        } else if (context->activeNativeProcess) {
+          auto scheduled = std::find_if(
+              context->scheduledProcesses.begin(),
+              context->scheduledProcesses.end(),
+              [&](const ScheduledProcess &process) {
+                return process.instance == context->activeNativeProcess &&
+                       ((UINT64_C(1) << 63) | process.token) == current;
+              });
+          if (scheduled != context->scheduledProcesses.end()) {
+            if (scheduled->callerDepths.size() != scheduled->callers.size())
+              return TALOS_RT_INVALID_LIFECYCLE;
+            const auto &depths = scheduled->callerDepths;
+            if (!depths.empty() && trim < depths.back().controlDepth)
+              for (size_t index = depths.size(); index != 0; --index)
+                if (depths[index - 1].controlDepth == trim) {
+                  activeEscape = ActiveControlEscape{
+                      ActiveControlEscape::Kind::Native, index - 1,
+                      scheduled->callers[index - 1]->continuation, true};
+                  break;
+                }
           }
         }
       }
@@ -7720,12 +7767,15 @@ static talos_rt_status controlDisable(talos_rt_context *context,
             return TALOS_RT_INVALID_LIFECYCLE;
           talos_rt_process_instance_v1 *owner =
               scheduled->callers[activeEscape->owner];
-          if (owner->native_handle) {
-            owner->descriptor->native_destroy(owner);
-            if (owner->native_handle)
-              return TALOS_RT_INVALID_LIFECYCLE;
+          // A caller of the disabled task keeps its suspended call.
+          if (!activeEscape->afterCall) {
+            if (owner->native_handle) {
+              owner->descriptor->native_destroy(owner);
+              if (owner->native_handle)
+                return TALOS_RT_INVALID_LIFECYCLE;
+            }
+            owner->continuation = activeEscape->continuation;
           }
-          owner->continuation = activeEscape->continuation;
           for (size_t index = scheduled->callers.size();
                index != activeEscape->owner + 1; --index)
             nativeInstances.push_back(scheduled->callers[index - 1]);
