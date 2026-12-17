@@ -240,13 +240,18 @@ LogicalResult insertAutomaticOwnerReleases(sim::SimFuncOp function,
   // A disabled named block resumes after the block (9.6.2): from any
   // suspension in its activation, the blocks its control boundary's body
   // successor dominates, through the boundary's resume edge.
-  SmallVector<std::pair<Block *, SmallVector<Block *>>> activations;
+  struct Activation {
+    Block *body;
+    Block *resume;
+    SmallVector<Block *> blocks;
+  };
+  SmallVector<Activation> activations;
   function.walk([&](sim::SimControlBoundaryOp boundary) {
-    auto &[body, blocks] =
-        activations.emplace_back(boundary.getBody(), SmallVector<Block *>{});
+    Activation &activation = activations.emplace_back(
+        Activation{boundary.getBody(), boundary.getResume(), {}});
     for (Block &block : function.getBody())
-      if (dominance.dominates(body, &block))
-        blocks.push_back(&block);
+      if (dominance.dominates(activation.body, &block))
+        activation.blocks.push_back(&block);
   });
   struct Release {
     sim::SimRefAllocOp allocation;
@@ -318,14 +323,22 @@ LogicalResult insertAutomaticOwnerReleases(sim::SimFuncOp function,
       }
     }
 
-    // An owner live into an activation stays owned until it ends: a release
-    // inside it would precede the resume edge's release after a disable.
+    // An owner live into an activation, or into the block a disable resumes
+    // at, stays owned until the activation ends: a release inside it would
+    // precede the resume edge's release, or a use after the block, after a
+    // disable.
+    auto reaches = [&](Block *block) {
+      return llvm::any_of(family, [&](Value reference) {
+        auto argument = dyn_cast<BlockArgument>(reference);
+        return liveness.isLiveIn(reference, block) ||
+               (argument && argument.getOwner() == block);
+      });
+    };
     llvm::SmallPtrSet<Block *, 16> owningActivation;
-    for (auto &[body, blocks] : activations)
-      if (llvm::any_of(family, [&, body = body](Value reference) {
-            return liveness.isLiveIn(reference, body);
-          }))
-        owningActivation.insert(blocks.begin(), blocks.end());
+    for (Activation &activation : activations)
+      if (reaches(activation.body) || reaches(activation.resume))
+        owningActivation.insert(activation.blocks.begin(),
+                                activation.blocks.end());
     auto isLiveInto = [&](Block *block) {
       if (owningActivation.contains(block))
         return true;
