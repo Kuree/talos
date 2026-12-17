@@ -524,7 +524,7 @@ private:
   ::mlir::Value referenceDenotesStorage(::mlir::Value reference,
                                         ::mlir::Location location);
   /// An i1 that is true when `index` has no X or Z bit and is in the declared
-  /// range of `arrayType`, or a null value when that is not an unpacked array.
+  /// range of `arrayType`, or a null value when that is not a fixed array.
   ::mlir::Value arrayIndexDenotesStorage(::mlir::Value index,
                                          ::mlir::Type arrayType,
                                          ::mlir::Location location);

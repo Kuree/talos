@@ -1348,9 +1348,14 @@ static Value conjoin(OpBuilder &builder, Location location, Value left,
 
 Value UnitLowering::arrayIndexDenotesStorage(Value index, Type arrayType,
                                              Location location) {
-  auto array = dyn_cast<sim::UnpackedArrayType>(arrayType);
-  if (!array || !index)
+  std::optional<std::pair<int64_t, int64_t>> range;
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(arrayType))
+    range = {array.getLeft(), array.getRight()};
+  else if (auto array = dyn_cast<sim::PackedArrayType>(arrayType))
+    range = {array.getLeft(), array.getRight()};
+  if (!range || !index)
     return Value{};
+  auto [left, right] = *range;
   auto [bits, known] = splitKnownBits(index, location);
   auto integer = dyn_cast<IntegerType>(bits.getType());
   if (!integer)
@@ -1363,10 +1368,10 @@ Value UnitLowering::arrayIndexDenotesStorage(Value index, Type arrayType,
   };
   Value low = arith::CmpIOp::create(
       builder, location, arith::CmpIPredicate::sge, bits,
-      bound(std::min(array.getLeft(), array.getRight())));
-  Value high = arith::CmpIOp::create(
-      builder, location, arith::CmpIPredicate::sle, bits,
-      bound(std::max(array.getLeft(), array.getRight())));
+      bound(std::min(left, right)));
+  Value high = arith::CmpIOp::create(builder, location,
+                                     arith::CmpIPredicate::sle, bits,
+                                     bound(std::max(left, right)));
   return conjoin(builder, location, known,
                  conjoin(builder, location, low, high));
 }
