@@ -57,5 +57,6 @@ module attributes {
 // NATIVE-LABEL: llvm.func @main(
 // NATIVE: %[[IMAGE:.*]] = llvm.mlir.addressof @__talos_element_default_[[TYPE]]
 // NATIVE-NEXT: %[[SIZE:.*]] = llvm.mlir.constant(16 : i64) : i64
-// NATIVE-NEXT: llvm.call @talos_rt_v1_element_type_define_default(%{{.*}}, %{{.*}}, %[[IMAGE]], %[[SIZE]])
+// NATIVE-NEXT: %[[EVENTS:.*]] = llvm.mlir.constant(0 : i64) : i64
+// NATIVE-NEXT: llvm.call @talos_rt_v1_element_type_define_default(%{{.*}}, %{{.*}}, %[[IMAGE]], %[[SIZE]], %{{.*}}, %[[EVENTS]])
 // NATIVE: llvm.mlir.global internal constant @__talos_element_default_[[TYPE]]("\07\00\00\00\0A\00\00\00\00\00\00\00\00\00\00\00")

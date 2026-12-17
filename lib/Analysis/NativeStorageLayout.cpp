@@ -156,15 +156,17 @@ getLogicalStorageRuns(Type type, size_t limit) {
   return runs;
 }
 
-bool hasMemberDefaults(Type type) {
+bool hasExplicitDefault(Type type) {
+  if (isa<sim::EventType>(type))
+    return true;
   // A container or class handle owns its elements elsewhere; only fixed
   // storage carries its members' defaults inline.
   if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
-    return hasMemberDefaults(array.getElementType());
+    return hasExplicitDefault(array.getElementType());
   if (auto record = dyn_cast<sim::UnpackedStructType>(type))
     return llvm::any_of(record.getFields(), [](Attribute attribute) {
       auto field = cast<sim::FieldAttr>(attribute);
-      return field.getInitializer() || hasMemberDefaults(field.getType());
+      return field.getInitializer() || hasExplicitDefault(field.getType());
     });
   return false;
 }
@@ -198,8 +200,10 @@ static void placeConstant(sim::FrozenConstantAttr constant, unsigned offset,
 
 DefaultStoragePlanes getDefaultStoragePlanes(Type type) {
   unsigned width = *getSimulationStorageBitWidth(type);
-  if (!hasMemberDefaults(type))
+  if (!hasExplicitDefault(type))
     return {APInt::getZero(width), getDefaultUnknownMask(type)};
+  if (isa<sim::EventType>(type))
+    return {APInt::getAllOnes(width), APInt::getZero(width)};
   DefaultStoragePlanes planes{APInt::getZero(width), APInt::getZero(width)};
   auto place = [&](const DefaultStoragePlanes &child, unsigned offset) {
     planes.value.insertBits(child.value, offset);
@@ -226,6 +230,22 @@ DefaultStoragePlanes getDefaultStoragePlanes(Type type) {
       place(getDefaultStoragePlanes(field.getType()), offset);
   }
   return planes;
+}
+
+void appendEventOffsets(Type type, uint64_t offset,
+                        SmallVectorImpl<int64_t> &offsets) {
+  if (isa<sim::EventType>(type)) {
+    offsets.push_back(static_cast<int64_t>(offset));
+    return;
+  }
+  if (!isa<sim::UnpackedArrayType, sim::UnpackedStructType>(type))
+    return;
+  for (unsigned index = 0, count = sim::getAggregateNumElements(type);
+       index != count; ++index)
+    appendEventOffsets(
+        sim::getAggregateElementType(type, index),
+        offset + sim::getAggregateProvenanceSubelement(type, index)->first,
+        offsets);
 }
 
 llvm::Type *NativeStorageLayout::getType(Type type) {

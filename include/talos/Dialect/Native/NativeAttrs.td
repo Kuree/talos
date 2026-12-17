@@ -36,10 +36,12 @@ def NativeElementDefaultAttr
     of IEEE 1800 Table 6-7, as an unpacked struct with member
     initializers does (7.2.2). `image` is the element's value plane followed,
     for a four-state element, by its unknown plane, in the runtime's
-    `default_image` layout.
+    `default_image` layout. `events` are the ascending bit offsets in the
+    value plane of the events the element holds, which are null in `image`.
   }];
   let parameters = (ins "uint64_t":$typeId,
-      "::mlir::DenseI8ArrayAttr":$image);
+      "::mlir::DenseI8ArrayAttr":$image,
+      OptionalParameter<"::mlir::DenseI64ArrayAttr">:$events);
   let assemblyFormat = "`<` struct(params) `>`";
   let genVerifyDecl = 1;
 }

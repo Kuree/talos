@@ -1052,26 +1052,28 @@ Value UnitLowering::chooseStoredElement(Value exists, Value stored,
   return choice;
 }
 
-Value UnitLowering::getStoredElement(Value value) const {
+arith::SelectOp UnitLowering::getStoredElementChoice(Value value) const {
   return storedElementChoices.contains(value)
-             ? value.getDefiningOp<arith::SelectOp>().getTrueValue()
-             : value;
+             ? value.getDefiningOp<arith::SelectOp>()
+             : arith::SelectOp{};
 }
 
-/// Whether IEEE 1800-2023 Table 7-1 gives an array element of `type` that does
-/// not exist another value than its storage read does: a declared member
-/// initial value or a null event.
-static bool needsMissingValue(Type type) {
-  return analysis::hasMemberDefaults(type) || holdsEvent(type);
+Value UnitLowering::getStoredElement(Value value) const {
+  while (arith::SelectOp choice = getStoredElementChoice(value))
+    value = choice.getTrueValue();
+  return value;
 }
 
-/// needsMissingValue for the member `ordinal` of `type`.
-static bool needsMissingMember(Type type, unsigned ordinal) {
+/// Whether IEEE 1800-2023 Table 7-1 gives the member `ordinal` of an array
+/// element of `type` that does not exist another value than its storage read
+/// does: a declared initial value or a null event.
+static bool hasExplicitMemberDefault(Type type, unsigned ordinal) {
   auto record = dyn_cast<sim::UnpackedStructType>(type);
   if (!record)
-    return needsMissingValue(type);
+    return analysis::hasExplicitDefault(type);
   auto field = cast<sim::FieldAttr>(record.getFields()[ordinal]);
-  return field.getInitializer() || needsMissingValue(field.getType());
+  return field.getInitializer() ||
+         analysis::hasExplicitDefault(field.getType());
 }
 
 /// The value of an array element of `type` that does not exist.
@@ -1079,18 +1081,9 @@ static Value createMissingElement(OpBuilder &builder, Location location,
                                   Type type) {
   if (isa<sim::EventType>(type))
     return sim::SimEventNullOp::create(builder, location, type);
-  Value missing = sim::SimAggregateDefaultOp::create(builder, location, type);
-  if (!holdsEvent(type))
-    return missing;
-  for (unsigned index = 0, count = sim::getAggregateNumElements(type);
-       index != count; ++index) {
-    Type element = sim::getAggregateElementType(type, index);
-    if (holdsEvent(element))
-      missing = sim::SimAggregateInsertOp::create(
-          builder, location, type, missing,
-          createMissingElement(builder, location, element), index);
-  }
-  return missing;
+  if (sim::isAggregateType(type))
+    return sim::SimAggregateDefaultOp::create(builder, location, type);
+  return createDefaultValue(builder, location, type);
 }
 
 SmallVector<UnitLowering::ReadSelect>
@@ -1151,24 +1144,15 @@ Value UnitLowering::readElementOrDefault(Value reference, Value loaded,
   // read, so its choice comes last.
   for (size_t position = selects.size(); position-- != 0;) {
     const ReadSelect &element = selects[position];
-    if (!element.index || !needsMissingValue(element.result))
+    if (!element.index || !analysis::hasExplicitDefault(element.result))
       continue;
     ArrayRef<ReadSelect> inner = ArrayRef(selects).drop_front(position + 1);
     if (!inner.empty() &&
-        !needsMissingMember(element.result, inner.front().ordinal))
+        !hasExplicitMemberDefault(element.result, inner.front().ordinal))
       continue;
     Value missing = createMissingElement(builder, location, element.result);
-    for (const ReadSelect &select : inner) {
-      if (select.index)
-        missing =
-            readArrayElement(missing, select.index, select.result, location);
-      else if (isa<sim::UnpackedUnionType>(select.input))
-        missing = sim::SimUnionExtractOp::create(
-            builder, location, select.result, missing, select.ordinal);
-      else
-        missing = sim::SimAggregateExtractOp::create(
-            builder, location, select.result, missing, select.ordinal);
-    }
+    for (const ReadSelect &select : inner)
+      missing = readMissingPart(missing, select, location);
     Value exists =
         arrayIndexDenotesStorage(element.index, element.input, location);
     if (exists)
@@ -1177,31 +1161,67 @@ Value UnitLowering::readElementOrDefault(Value reference, Value loaded,
   return loaded;
 }
 
+Value UnitLowering::readMissingPart(Value missing, const ReadSelect &select,
+                                    Location location) {
+  bool isUnion = isa<sim::UnpackedUnionType>(select.input);
+  auto record = dyn_cast<sim::UnpackedStructType>(select.input);
+  bool initialized =
+      record &&
+      cast<sim::FieldAttr>(record.getFields()[select.ordinal]).getInitializer();
+  // Any other part of a default is the default of its own type. Make only
+  // that, as the aggregate may be large.
+  if (missing.getDefiningOp<sim::SimAggregateDefaultOp>() && !isUnion &&
+      !initialized)
+    return createMissingElement(builder, location, select.result);
+  if (select.index)
+    return readArrayElement(missing, select.index, select.result, location);
+  if (isUnion)
+    return sim::SimUnionExtractOp::create(builder, location, select.result,
+                                          missing, select.ordinal);
+  return sim::SimAggregateExtractOp::create(builder, location, select.result,
+                                            missing, select.ordinal);
+}
+
 Value UnitLowering::readMember(Value aggregate, unsigned ordinal,
                                Type memberType, Location location) {
-  auto extract = [&](Value input) -> Value {
+  arith::SelectOp choice = getStoredElementChoice(aggregate);
+  if (!choice)
     return sim::SimAggregateExtractOp::create(builder, location, memberType,
-                                              input, ordinal);
-  };
-  Value stored = getStoredElement(aggregate);
-  if (stored == aggregate)
-    return extract(aggregate);
+                                              aggregate, ordinal);
   // Select the member first, so that it alone is read and chosen.
-  auto choice = aggregate.getDefiningOp<arith::SelectOp>();
+  Value stored =
+      readMember(choice.getTrueValue(), ordinal, memberType, location);
   Value missing = choice.getFalseValue();
-  if (isa_and_nonnull<sim::SimAggregateDefaultOp, sim::SimAggregateInsertOp>(
-          missing.getDefiningOp()) &&
-      !needsMissingMember(aggregate.getType(), ordinal))
-    return extract(stored);
-  return chooseStoredElement(choice.getCondition(), extract(stored),
-                             extract(missing), location);
+  if (missing.getDefiningOp<sim::SimAggregateDefaultOp>() &&
+      !hasExplicitMemberDefault(aggregate.getType(), ordinal))
+    return stored;
+  return chooseStoredElement(
+      choice.getCondition(), stored,
+      readMissingPart(missing,
+                      {Value{}, ordinal, aggregate.getType(), memberType},
+                      location),
+      location);
 }
 
 Value UnitLowering::readArrayElement(Value array, Value index, Type elementType,
                                      Location location) {
+  if (arith::SelectOp choice = getStoredElementChoice(array)) {
+    // As for a member, select the element first.
+    Value stored =
+        readArrayElement(choice.getTrueValue(), index, elementType, location);
+    Value missing = choice.getFalseValue();
+    if (missing.getDefiningOp<sim::SimAggregateDefaultOp>() &&
+        !analysis::hasExplicitDefault(elementType))
+      return stored;
+    return chooseStoredElement(
+        choice.getCondition(), stored,
+        readMissingPart(missing, {index, 0, array.getType(), elementType},
+                        location),
+        location);
+  }
   Value element = sim::SimArrayDynExtractOp::create(builder, location,
                                                     elementType, array, index);
-  if (!needsMissingValue(elementType))
+  if (!analysis::hasExplicitDefault(elementType))
     return element;
   Value exists = arrayIndexDenotesStorage(index, array.getType(), location);
   if (!exists)
@@ -1214,7 +1234,7 @@ Value UnitLowering::readContainerElement(Value container, Value index,
                                          Type elementType, Location location) {
   Value element = sim::SimContainerReadOp::create(
       builder, location, elementType, container, index);
-  if (!needsMissingValue(elementType))
+  if (!analysis::hasExplicitDefault(elementType))
     return element;
   Value size = sim::SimContainerSizeOp::create(builder, location,
                                                builder.getI64Type(), container);

@@ -1492,6 +1492,7 @@ enum {
   TALOS_RT_INTRINSIC_V1_ASSOC_DELETE = UINT32_C(0x0001043c),
   TALOS_RT_INTRINSIC_V1_ASSOC_DEFAULT = UINT32_C(0x0001043d),
   TALOS_RT_INTRINSIC_V1_ASSOC_TRAVERSE = UINT32_C(0x0001043e),
+  TALOS_RT_INTRINSIC_V1_ASSOC_HAS_DEFAULT = UINT32_C(0x0001048f),
   TALOS_RT_INTRINSIC_V1_REFERENCE_PATH_ASSOC = UINT32_C(0x0001043f),
   TALOS_RT_INTRINSIC_V1_RANDOM_NEXT = UINT32_C(0x00010440),
   TALOS_RT_INTRINSIC_V1_RANDOM_SEED = UINT32_C(0x00010441),
@@ -2926,10 +2927,12 @@ talos_rt_v1_element_type_register(talos_rt_context *context,
 // Table 6-7's, such as an unpacked struct with member initializers
 // (IEEE 1800-2023 7.2.2). Containers of that type created afterwards use it
 // for every element they create and every nonexistent entry they read.
-talos_rt_status
-talos_rt_v1_element_type_define_default(talos_rt_context *context,
-                                        uint64_t type_id, const uint8_t *image,
-                                        uint64_t image_size);
+// `events` holds the ascending bit offsets in the value plane of the events an
+// element holds. They are null events in `image`; an element that a write
+// creates gets new ones (6.17, 7.8.7).
+talos_rt_status talos_rt_v1_element_type_define_default(
+    talos_rt_context *context, uint64_t type_id, const uint8_t *image,
+    uint64_t image_size, const uint64_t *events, uint64_t event_count);
 
 // Register one 64-bit-aligned class managed-word slot in the pointer-free
 // design state. This is used by the bytecode tier; the backing state allocation
@@ -3463,6 +3466,9 @@ talos_rt_status talos_rt_v1_assoc_create_element_keyed(
 talos_rt_status talos_rt_v1_assoc_exists(talos_rt_object_v1 *array,
                                          const talos_rt_assoc_key_v1 *key,
                                          uint32_t *out_exists);
+// Whether the array has a user-specified default (IEEE 1800-2023 7.9.11). A
+// null array has none.
+uint32_t talos_rt_v1_assoc_has_default(talos_rt_object_v1 *array);
 talos_rt_status talos_rt_v1_assoc_key_info(talos_rt_object_v1 *array,
                                            talos_rt_assoc_key_kind_v1 *out_kind,
                                            uint64_t *out_width);

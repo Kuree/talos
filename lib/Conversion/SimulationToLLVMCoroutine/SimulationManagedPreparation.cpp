@@ -1135,11 +1135,13 @@ void expandManagedSelectsToCFG(ModuleOp module) {
 } // namespace
 
 /// IEEE 1800-2023 7.2.2 and Table 7-1: an element whose unpacked struct type
-/// declares member defaults starts from them, whether the runtime creates it
-/// or reads a nonexistent entry. Record each such container element default
-/// so the executable declares it before any process runs.
+/// declares member defaults starts from them, and an event of an element from
+/// a null event, whether the runtime creates the element or reads a
+/// nonexistent entry. Record each such container element default so the
+/// executable declares it before any process runs.
 static LogicalResult collectElementDefaults(ModuleOp module) {
-  std::map<uint64_t, SmallVector<int8_t>> images;
+  std::map<uint64_t, native::ElementDefaultAttr> defaults;
+  MLIRContext *context = module.getContext();
   WalkResult walked = module.walk([&](Operation *operation) {
     Type element;
     uint64_t typeID = 0, valueSize = 0;
@@ -1156,7 +1158,7 @@ static LogicalResult collectElementDefaults(ModuleOp module) {
       describe(create, sim::getContainerElement(create.getResult().getType()));
     else if (auto create = dyn_cast<sim::SimMailboxCreateOp>(operation))
       describe(create, create.getResult().getType().getElementType());
-    if (!element || !analysis::hasMemberDefaults(element))
+    if (!element || !analysis::hasExplicitDefault(element))
       return WalkResult::advance();
     analysis::DefaultStoragePlanes planes =
         analysis::getDefaultStoragePlanes(element);
@@ -1176,8 +1178,14 @@ static LogicalResult collectElementDefaults(ModuleOp module) {
         image.push_back(
             static_cast<int8_t>(bits.extractBitsAsZExtValue(8, byte * 8)));
     }
-    auto [found, inserted] = images.try_emplace(typeID, image);
-    if (!inserted && found->second != image) {
+    SmallVector<int64_t> events;
+    analysis::appendEventOffsets(element, 0, events);
+    auto declared = native::ElementDefaultAttr::get(
+        context, typeID, DenseI8ArrayAttr::get(context, image),
+        events.empty() ? DenseI64ArrayAttr{}
+                       : DenseI64ArrayAttr::get(context, events));
+    auto [found, inserted] = defaults.try_emplace(typeID, declared);
+    if (!inserted && found->second != declared) {
       operation->emitOpError("element type ID has conflicting defaults");
       return WalkResult::interrupt();
     }
@@ -1185,15 +1193,13 @@ static LogicalResult collectElementDefaults(ModuleOp module) {
   });
   if (walked.wasInterrupted())
     return failure();
-  if (images.empty())
+  if (defaults.empty())
     return success();
-  MLIRContext *context = module.getContext();
-  SmallVector<Attribute> defaults;
-  for (const auto &[typeID, image] : images)
-    defaults.push_back(native::ElementDefaultAttr::get(
-        context, typeID, DenseI8ArrayAttr::get(context, image)));
+  SmallVector<Attribute> entries;
+  for (const auto &[typeID, declared] : defaults)
+    entries.push_back(declared);
   native::set<native::ElementDefaults>(module,
-                                       ArrayAttr::get(context, defaults));
+                                       ArrayAttr::get(context, entries));
   return success();
 }
 

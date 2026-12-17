@@ -227,7 +227,7 @@ void materializeNativeStatePlanes(ModuleOp module,
     }
     // IEEE 1800-2023 7.2.2: struct member defaults are part of the type's
     // default value, so such storage starts from its exact default planes.
-    if (analysis::hasMemberDefaults(bound.type)) {
+    if (analysis::hasExplicitDefault(bound.type)) {
       analysis::DefaultStoragePlanes planes =
           analysis::getDefaultStoragePlanes(bound.type);
       roots.erase(bound.offset);

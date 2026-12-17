@@ -1267,7 +1267,7 @@ static std::optional<APInt> shapeState(StorageBits *state, Type type) {
       !isElementwise(type)) {
     state->shape(*width, 0, 1);
     state->setPadding(~getLogicalStorageMask(type).zextOrTrunc(*width));
-    APInt unknown = hasMemberDefaults(type)
+    APInt unknown = hasExplicitDefault(type)
                         ? getDefaultStoragePlanes(type).unknown
                         : getDefaultUnknownMask(type);
     return ~unknown.zextOrTrunc(*width);

@@ -546,6 +546,9 @@ Encoder::encodeContainerOperation(FunctionPlan &plan, Operation *operation) {
   if (auto op = dyn_cast<sim::SimAssocExistsOp>(operation))
     return emitIntrinsic(plan, kIntrinsicAssocExists,
                          {op.getArray(), op.getKey()}, {op.getResult()});
+  if (auto op = dyn_cast<sim::SimAssocHasDefaultOp>(operation))
+    return emitIntrinsic(plan, kIntrinsicAssocHasDefault, {op.getArray()},
+                         {op.getResult()});
   if (auto op = dyn_cast<sim::SimAssocDeleteOp>(operation))
     return emitIntrinsic(plan, kIntrinsicAssocDelete,
                          {op.getArray(), op.getKey()}, {});

@@ -43,6 +43,8 @@ module attributes {
         (!simulation.assoc_array<i32, i64, true, false>, i32) -> i64
       %exists = simulation.assoc.exists %array, %key :
         (!simulation.assoc_array<i32, i64, true, false>, i32) -> i1
+      %has_default = simulation.assoc.has_default %array :
+        (!simulation.assoc_array<i32, i64, true, false>) -> i1
       simulation.assoc.set_default %array, %value :
         (!simulation.assoc_array<i32, i64, true, false>, i64) -> ()
       %next, %valid = simulation.assoc.traverse %array, %key <{
@@ -236,6 +238,7 @@ module attributes {
 // NATIVE-DAG: llvm.call @talos_rt_v1_assoc_write_checked
 // NATIVE-DAG: llvm.call @talos_rt_v1_assoc_read_checked
 // NATIVE-DAG: llvm.call @talos_rt_v1_assoc_exists
+// NATIVE-DAG: llvm.call @talos_rt_v1_assoc_has_default
 // NATIVE-DAG: llvm.call @talos_rt_v1_assoc_set_default_checked
 // NATIVE-DAG: llvm.call @talos_rt_v1_assoc_next
 // NATIVE-DAG: llvm.call @talos_rt_v1_reference_path_assoc_create

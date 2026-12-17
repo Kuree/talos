@@ -605,8 +605,12 @@ LogicalResult makeSchedulerMain(ModuleOp module,
   if (ArrayAttr defaults = native::get<native::ElementDefaults>(module))
     for (auto entry : defaults.getAsRange<native::ElementDefaultAttr>()) {
       ArrayRef<int8_t> image = entry.getImage().asArrayRef();
+      ArrayRef<int64_t> events;
+      if (DenseI64ArrayAttr offsets = entry.getEvents())
+        events = offsets.asArrayRef();
       std::string name =
           "__talos_element_default_" + std::to_string(entry.getTypeId());
+      std::string eventsName = name + "_events";
       if (!module.lookupSymbol(name)) {
         OpBuilder::InsertionGuard guard(builder);
         builder.setInsertionPointToEnd(module.getBody());
@@ -617,7 +621,17 @@ LogicalResult makeSchedulerMain(ModuleOp module,
             builder.getStringAttr(StringRef(
                 reinterpret_cast<const char *>(image.data()), image.size())),
             1);
+        if (!events.empty())
+          LLVM::GlobalOp::create(
+              builder, location, LLVM::LLVMArrayType::get(i64, events.size()),
+              /*isConstant=*/true, LLVM::Linkage::Internal, eventsName,
+              builder.getI64TensorAttr(events), 8);
       }
+      Value eventOffsets =
+          events.empty()
+              ? Value(LLVM::ZeroOp::create(builder, location, pointer))
+              : Value(LLVM::AddressOfOp::create(builder, location, pointer,
+                                                eventsName));
       Value status =
           LLVM::CallOp::create(
               builder, location, TypeRange{i32},
@@ -633,7 +647,12 @@ LogicalResult makeSchedulerMain(ModuleOp module,
                   LLVM::ConstantOp::create(
                       builder, location, i64,
                       builder.getI64IntegerAttr(
-                          static_cast<int64_t>(image.size())))})
+                          static_cast<int64_t>(image.size()))),
+                  eventOffsets,
+                  LLVM::ConstantOp::create(
+                      builder, location, i64,
+                      builder.getI64IntegerAttr(
+                          static_cast<int64_t>(events.size())))})
               .getResult();
       LLVM::CallOp::create(
           builder, location, TypeRange{},

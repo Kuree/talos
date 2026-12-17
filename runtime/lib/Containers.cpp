@@ -5386,13 +5386,18 @@ static talos_rt_status internElementType(
   const talos_rt_element_type_v1 *element = nullptr;
   TALOS_RT_TRY {
     std::lock_guard<TalosContextMutex> lock(context->mutex);
-    if (auto image = context->elementDefaultImages.find(typeID);
-        image != context->elementDefaultImages.end()) {
-      if (image->second->size() !=
-          valueSize * ((elementFlags & TALOS_RT_ELEMENT_FOUR_STATE) ? 2 : 1))
+    if (auto declared = context->elementDefaults.find(typeID);
+        declared != context->elementDefaults.end()) {
+      const ElementDefault &elementDefault = *declared->second;
+      if (elementDefault.image.size() !=
+              valueSize *
+                  ((elementFlags & TALOS_RT_ELEMENT_FOUR_STATE) ? 2 : 1) ||
+          (!elementDefault.events.empty() &&
+           (valueSize < sizeof(uint64_t) ||
+            elementDefault.events.back() > (valueSize - sizeof(uint64_t)) * 8)))
         return TALOS_RT_INVALID_DESIGN;
-      owned->defaultImage = image->second;
-      owned->descriptor.default_image = owned->defaultImage->data();
+      owned->elementDefault = declared->second;
+      owned->descriptor.default_image = elementDefault.image.data();
     }
     auto found = context->managedElementTypes.find(typeID);
     if (found != context->managedElementTypes.end()) {
@@ -5438,26 +5443,27 @@ static talos_rt_status internElementType(
   return TALOS_RT_OK;
 }
 
-extern "C" talos_rt_status
-talos_rt_v1_element_type_define_default(talos_rt_context *context,
-                                        uint64_t typeID, const uint8_t *image,
-                                        uint64_t imageSize) {
-  if (!context || typeID == 0 || !image || imageSize == 0)
+extern "C" talos_rt_status talos_rt_v1_element_type_define_default(
+    talos_rt_context *context, uint64_t typeID, const uint8_t *image,
+    uint64_t imageSize, const uint64_t *events, uint64_t eventCount) {
+  if (!context || typeID == 0 || !image || imageSize == 0 ||
+      (eventCount != 0 && !events))
     return TALOS_RT_INVALID_ARGUMENT;
+  for (uint64_t index = 1; index < eventCount; ++index)
+    if (events[index] <= events[index - 1])
+      return TALOS_RT_INVALID_ARGUMENT;
   TALOS_RT_TRY {
-    auto bytes =
-        std::make_shared<const std::vector<uint8_t>>(image, image + imageSize);
+    auto declared = std::make_shared<const ElementDefault>(ElementDefault{
+        {image, image + imageSize}, {events, events + eventCount}});
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     // A container interned before its default was declared would already
     // have created elements without it.
     if (context->managedElementTypes.count(typeID))
       return TALOS_RT_INVALID_DESIGN;
     auto [found, inserted] =
-        context->elementDefaultImages.try_emplace(typeID, std::move(bytes));
-    return inserted || *found->second ==
-                           std::vector<uint8_t>(image, image + imageSize)
-               ? TALOS_RT_OK
-               : TALOS_RT_INVALID_DESIGN;
+        context->elementDefaults.try_emplace(typeID, declared);
+    return inserted || *found->second == *declared ? TALOS_RT_OK
+                                                   : TALOS_RT_INVALID_DESIGN;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
 }
@@ -7336,6 +7342,13 @@ talos_rt_v1_assoc_key_info(talos_rt_object_v1 *array,
   *outKind = snapshot.keyKind;
   *outWidth = snapshot.keyWidth;
   return TALOS_RT_OK;
+}
+
+extern "C" uint32_t talos_rt_v1_assoc_has_default(talos_rt_object_v1 *array) {
+  ContainerHeader snapshot;
+  return array && snapshotHeader(array, snapshot) == TALOS_RT_OK &&
+         snapshot.kind == TALOS_RT_CONTAINER_ASSOCIATIVE_ARRAY &&
+         snapshot.hasDefault;
 }
 
 extern "C" talos_rt_status
@@ -10209,6 +10222,25 @@ storeCoverageOptionReference(talos_rt_gc_lane_v1 *lane,
 static void signalReferenceOwners(talos_rt_gc_lane_v1 *lane,
                                   ReferencePathHeader path, bool present);
 
+// Give an element that a write creates from its type's default new events: an
+// event declared without an initial value is initialized to a new one (IEEE
+// 1800-2023 6.17, 7.8.7), while the default holds null events.
+static talos_rt_status
+createElementEvents(talos_rt_context *context,
+                    const talos_rt_element_type_v1 *element, uint8_t *value) {
+  std::shared_ptr<const ElementDefault> elementDefault;
+  {
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    auto declared = context->elementDefaults.find(element->type_id);
+    if (declared == context->elementDefaults.end())
+      return TALOS_RT_OK;
+    elementDefault = declared->second;
+  }
+  return talos_rt_v1_scheduler_events_create_at(context, value,
+                                                elementDefault->events.data(),
+                                                elementDefault->events.size());
+}
+
 // A projection touches only its selected bits. Parent projections compose
 // offsets until a state slot, class field, or container element is reached.
 // No whole-owner temporary is needed for a member read or write.
@@ -10395,8 +10427,13 @@ static talos_rt_status accessReferenceWindow(
           if (prepared.size() > extent)
             return TALOS_RT_INVALID_HANDLE;
           std::memcpy(prepared.data(), data, prepared.size());
-          return accessSlot(prepared.data(), prepared.size(), 0);
+          return TALOS_RT_OK;
         });
+    // A user-specified default supplies its own events (7.9.11).
+    if (result == TALOS_RT_OK && !container.hasDefault)
+      result = createElementEvents(context, path.element, prepared.data());
+    if (result == TALOS_RT_OK)
+      result = accessSlot(prepared.data(), prepared.size(), 0);
     if (result != TALOS_RT_OK)
       return result;
     return talos_rt_v1_reference_path_store(

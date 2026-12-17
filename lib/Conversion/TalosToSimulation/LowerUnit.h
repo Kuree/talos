@@ -381,6 +381,12 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   loadCapturedLValue(const CapturedLValue &destination,
                      ::mlir::Location location);
+  /// Read the entry `key` of an associative array before a write to part of
+  /// it. A nonexistent entry gives the value it is allocated with.
+  ::mlir::FailureOr<::mlir::Value> loadAssocEntry(::mlir::Value array,
+                                                  ::mlir::Value key,
+                                                  ::mlir::Type type,
+                                                  ::mlir::Location location);
   /// Whether a stored value may share sequential containers with other
   /// storage. Assignment copies a borrowed value, including containers nested
   /// in fixed aggregates (IEEE 1800-2023 7.6). A write-back rebuilt from the
@@ -1216,9 +1222,15 @@ private:
   ::mlir::Value chooseStoredElement(::mlir::Value exists, ::mlir::Value stored,
                                     ::mlir::Value missing,
                                     ::mlir::Location location);
+  /// The choice, when chooseStoredElement made `value`.
+  ::mlir::arith::SelectOp getStoredElementChoice(::mlir::Value value) const;
   /// The element read from storage, when chooseStoredElement made `value`. An
   /// element that does not exist holds nothing to watch.
   ::mlir::Value getStoredElement(::mlir::Value value) const;
+  /// The part `select` reads of `missing`, the value of an array element that
+  /// does not exist.
+  ::mlir::Value readMissingPart(::mlir::Value missing, const ReadSelect &select,
+                                ::mlir::Location location);
   /// The member or constant element `ordinal` of `aggregate`.
   ::mlir::Value readMember(::mlir::Value aggregate, unsigned ordinal,
                            ::mlir::Type memberType, ::mlir::Location location);

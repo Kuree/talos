@@ -87,7 +87,16 @@ FailureOr<Value> UnitLowering::copyInFromActual(Operation *actual,
                                                 Type formalType,
                                                 bool formalSigned,
                                                 Location location) {
-  FailureOr<Value> value = lowerExpression(actual);
+  FailureOr<Value> value = failure();
+  if (holdsEvent(formalType)) {
+    // The call reads and writes the actual, so a nonexistent element is
+    // created, with its own events, before it is read (7.8.7).
+    FailureOr<CapturedLValue> target = captureLValue(actual, location);
+    if (succeeded(target))
+      value = loadCapturedLValue(*target, location);
+  } else {
+    value = lowerExpression(actual);
+  }
   if (failed(value))
     return failure();
   return convert(*value, formalType, isSignedNode(actual), location,

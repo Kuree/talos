@@ -424,6 +424,8 @@ constexpr uint32_t kIntrinsicAssocWrite = TALOS_RT_INTRINSIC_V1_ASSOC_WRITE;
 constexpr uint32_t kIntrinsicAssocExists = TALOS_RT_INTRINSIC_V1_ASSOC_EXISTS;
 constexpr uint32_t kIntrinsicAssocDelete = TALOS_RT_INTRINSIC_V1_ASSOC_DELETE;
 constexpr uint32_t kIntrinsicAssocDefault = TALOS_RT_INTRINSIC_V1_ASSOC_DEFAULT;
+constexpr uint32_t kIntrinsicAssocHasDefault =
+    TALOS_RT_INTRINSIC_V1_ASSOC_HAS_DEFAULT;
 constexpr uint32_t kIntrinsicAssocTraverse =
     TALOS_RT_INTRINSIC_V1_ASSOC_TRAVERSE;
 constexpr uint32_t kIntrinsicReferencePathAssoc =

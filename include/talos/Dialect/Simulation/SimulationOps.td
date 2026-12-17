@@ -2897,6 +2897,14 @@ def SimAssocExistsOp : SimOp<"assoc.exists", [
   let hasVerifier = 1;
 }
 
+def SimAssocHasDefaultOp : SimOp<"assoc.has_default", [
+    MemoryEffects<[MemRead<SimHeapResource>]>
+  ]> {
+  let summary = "test whether an associative array has a user-specified default";
+  let arguments = (ins SimAssocArrayType:$array);
+  let results = (outs I1:$result);
+}
+
 def SimAssocDeleteOp : SimOp<"assoc.delete", [
     MemoryEffects<[MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>
   ]> {
@@ -5443,9 +5451,10 @@ def SimPackedUnflattenOp : SimOp<"packed.unflatten", [
 def SimAggregateDefaultOp : SimOp<"aggregate.default", [Pure]> {
   let summary = "SystemVerilog default value of a fixed aggregate";
   let description = [{
-    Struct and array elements default recursively. Union defaults retain their
-    language-level active-member or tag state; in particular, an unpacked
-    tagged union has no active member and a four-state packed tag is unknown.
+    Struct and array elements default recursively; an event defaults to a null
+    event. Union defaults retain their language-level active-member or tag
+    state; in particular, an unpacked tagged union has no active member and a
+    four-state packed tag is unknown.
   }];
   let results = (outs AnyType:$result);
   let assemblyFormat = "attr-dict `:` type($result)";

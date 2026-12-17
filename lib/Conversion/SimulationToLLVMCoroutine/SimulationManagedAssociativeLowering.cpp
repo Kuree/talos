@@ -468,6 +468,29 @@ public:
   }
 };
 
+class AssocHasDefaultConversion final
+    : public OpConversionPattern<sim::SimAssocHasDefaultOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(sim::SimAssocHasDefaultOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (adaptor.getArray().size() != 1)
+      return failure();
+    Value result =
+        LLVM::CallOp::create(
+            rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
+            getNativeRuntimeCallee(rewriter.getContext(),
+                                   NativeRuntimeEntry::AssocHasDefault),
+            managedObjectPointer(rewriter, op.getLoc(),
+                                 adaptor.getArray().front()))
+            .getResult();
+    rewriter.replaceOpWithNewOp<arith::TruncIOp>(op, rewriter.getI1Type(),
+                                                 result);
+    return success();
+  }
+};
+
 class AssocDeleteConversion final
     : public OpConversionPattern<sim::SimAssocDeleteOp> {
 public:
@@ -597,11 +620,11 @@ public:
 void populateManagedAssociativeToLLVMConversionPatterns(
     RewritePatternSet &patterns, TypeConverter &converter) {
   MLIRContext *context = patterns.getContext();
-  patterns.add<ArrayUniqueKeyConversion, AssocCreateConversion,
-               AssocReadConversion, AssocWriteConversion,
-               AssocDefaultConversion, AssocExistsConversion,
-               AssocDeleteConversion, AssocTraverseConversion>(converter,
-                                                               context);
+  patterns
+      .add<ArrayUniqueKeyConversion, AssocCreateConversion, AssocReadConversion,
+           AssocWriteConversion, AssocDefaultConversion, AssocExistsConversion,
+           AssocHasDefaultConversion, AssocDeleteConversion,
+           AssocTraverseConversion>(converter, context);
 }
 
 } // namespace talos::detail

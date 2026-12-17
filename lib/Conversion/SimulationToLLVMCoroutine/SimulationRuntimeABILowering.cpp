@@ -253,6 +253,7 @@ void declareNativeRuntimeABI(ModuleOp module) {
                                  Entry::AssocWriteChecked,
                                  Entry::ArrayUniqueKey,
                                  Entry::AssocExists,
+                                 Entry::AssocHasDefault,
                                  Entry::AssocDelete,
                                  Entry::AssocSetDefaultChecked});
   for (NativeRuntimeEntry entry : {Entry::AssocFirst, Entry::AssocLast,

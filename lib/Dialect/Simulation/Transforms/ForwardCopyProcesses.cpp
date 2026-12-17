@@ -1236,7 +1236,7 @@ private:
     auto defaultNeverZ = [&](Type type) {
       auto [it, inserted] = defaults.try_emplace(type, false);
       if (inserted) {
-        if (!analysis::hasMemberDefaults(type))
+        if (!analysis::hasExplicitDefault(type))
           it->second = true;
         else {
           auto planes = analysis::getDefaultStoragePlanes(type);

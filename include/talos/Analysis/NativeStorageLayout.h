@@ -54,15 +54,22 @@ getLogicalStorageRuns(mlir::Type type, size_t limit);
 /// The storage planes of a type's default value (IEEE 1800-2023 Table 6-7 and
 /// Table 7-1). Unlike getDefaultUnknownMask, which only marks four-state
 /// bits, these carry the constant member defaults of unpacked structs
-/// (7.2.2): an initialized member holds its initializer's bits instead.
+/// (7.2.2): an initialized member holds its initializer's bits instead. The
+/// default of an event is a null event, all ones.
 struct DefaultStoragePlanes {
   llvm::APInt value;
   llvm::APInt unknown;
 };
 DefaultStoragePlanes getDefaultStoragePlanes(mlir::Type type);
 
-/// Whether the fixed storage of `type` holds a declared struct member default.
-bool hasMemberDefaults(mlir::Type type);
+/// Whether the default of `type` is more than zero or unknown bits: its fixed
+/// storage holds a declared struct member default or an event.
+bool hasExplicitDefault(mlir::Type type);
+
+/// Appends the bit offset, from `offset`, of each event that the fixed storage
+/// of `type` holds, in ascending order.
+void appendEventOffsets(mlir::Type type, uint64_t offset,
+                        llvm::SmallVectorImpl<int64_t> &offsets);
 
 /// Reject stored layout encodings from a different target before either
 /// execution backend consumes their physical offsets.

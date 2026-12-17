@@ -239,12 +239,24 @@ talos_rt_status talos_rt_dynamic_scan_plan(
     talos_rt_context *context, talos_rt_string_v1 format,
     std::shared_ptr<const DynamicScanPlan> &plan) noexcept;
 
+// The declared default of a container element type.
+struct ElementDefault {
+  // The value plane, and the unknown plane of a four-state type.
+  std::vector<uint8_t> image;
+  // The bit offsets in the value plane of the events the element holds.
+  std::vector<uint64_t> events;
+
+  bool operator==(const ElementDefault &other) const {
+    return image == other.image && events == other.events;
+  }
+};
+
 struct OwnedElementTypeDescriptor {
   talos_rt_element_type_v1 descriptor{};
   talos_rt_trace_layout_v1 trace{};
   std::vector<talos_rt_trace_entry_v1> entries;
   std::shared_ptr<const std::vector<uint64_t>> pattern;
-  std::shared_ptr<const std::vector<uint8_t>> defaultImage;
+  std::shared_ptr<const ElementDefault> elementDefault;
 };
 
 // Append an IEEE-style recursive assignment-pattern representation of a
@@ -3732,9 +3744,9 @@ struct talos_rt_context {
       managedElementTypes;
   std::unordered_map<uint64_t, std::unique_ptr<OwnedElementTypeDescriptor>>
       managedOwnedElementTypes;
-  // Declared default element images by stable element type ID.
-  std::unordered_map<uint64_t, std::shared_ptr<const std::vector<uint8_t>>>
-      elementDefaultImages;
+  // Declared element defaults by stable element type ID.
+  std::unordered_map<uint64_t, std::shared_ptr<const ElementDefault>>
+      elementDefaults;
   // Associative-array element-key equality plans by stable key type ID.
   std::unordered_map<uint64_t, std::unique_ptr<const std::vector<uint64_t>>>
       assocKeyPlans;

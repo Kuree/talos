@@ -1486,6 +1486,9 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     talos_rt_status status = talos_rt_v1_assoc_exists(array, &key, &exists);
     return status == TALOS_RT_OK ? sentinel(0, exists) : status;
   }
+  case TALOS_RT_INTRINSIC_V1_ASSOC_HAS_DEFAULT:
+    return sentinel(
+        0, talos_rt_v1_assoc_has_default(readManaged(inputRegister(0))));
   case TALOS_RT_INTRINSIC_V1_ASSOC_DELETE: {
     talos_rt_object_v1 *array = readManaged(inputRegister(0));
     talos_rt_assoc_key_v1 key{};

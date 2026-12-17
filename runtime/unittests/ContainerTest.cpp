@@ -675,7 +675,7 @@ TEST_F(ManagedValueTest, CreatesElementsFromDeclaredDefaults) {
   // differ from Table 6-7. Value plane {7, 0xa}, then a known unknown plane.
   const uint8_t image[] = {7, 0xa, 0, 0};
   ASSERT_EQ(talos_rt_v1_element_type_define_default(context, 779, image,
-                                                    sizeof(image)),
+                                                    sizeof(image), nullptr, 0),
             TALOS_RT_OK);
   talos_rt_object_v1 *array = nullptr;
   ASSERT_EQ(talos_rt_v1_container_create_typed(
@@ -693,11 +693,91 @@ TEST_F(ManagedValueTest, CreatesElementsFromDeclaredDefaults) {
   // not apply to elements that already exist.
   const uint8_t other[] = {1, 0, 0, 0};
   EXPECT_EQ(talos_rt_v1_element_type_define_default(context, 779, other,
-                                                    sizeof(other)),
+                                                    sizeof(other), nullptr, 0),
             TALOS_RT_INVALID_DESIGN);
   EXPECT_EQ(talos_rt_v1_element_type_define_default(context, 779, image,
-                                                    sizeof(image)),
+                                                    sizeof(image), nullptr, 0),
             TALOS_RT_INVALID_DESIGN);
+}
+
+TEST_F(ManagedValueTest, ElementsCreatedThroughReferencesHaveNewEvents) {
+  // struct { int k; event e; }: k in bits 0..31, e in bits 32..95. The
+  // default holds a null event.
+  std::array<uint8_t, 12> image;
+  image.fill(0xff);
+  std::fill_n(image.begin(), 4, uint8_t{0});
+  const uint64_t events[] = {32}, unordered[] = {32, 32}, outside[] = {33};
+  EXPECT_EQ(talos_rt_v1_element_type_define_default(context, 780, image.data(),
+                                                    image.size(), unordered, 2),
+            TALOS_RT_INVALID_ARGUMENT);
+  ASSERT_EQ(talos_rt_v1_element_type_define_default(context, 780, image.data(),
+                                                    image.size(), events, 1),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_element_type_define_default(context, 781, image.data(),
+                                                    image.size(), outside, 1),
+            TALOS_RT_OK);
+  talos_rt_object_v1 *array = nullptr;
+  EXPECT_EQ(talos_rt_v1_assoc_create_typed(
+                lane, 781, TALOS_RT_ELEMENT_AGGREGATE, 0, 12, 1, 96, nullptr, 0,
+                TALOS_RT_ASSOC_KEY_UNSIGNED, 32, &array),
+            TALOS_RT_INVALID_DESIGN);
+  ASSERT_EQ(talos_rt_v1_assoc_create_typed(
+                lane, 780, TALOS_RT_ELEMENT_AGGREGATE, 0, 12, 1, 96, nullptr, 0,
+                TALOS_RT_ASSOC_KEY_UNSIGNED, 32, &array),
+            TALOS_RT_OK);
+  talos_rt_gc_root_v1 arrayRoot{};
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &arrayRoot, &array), TALOS_RT_OK);
+  auto eventAfterWrite = [&](uint64_t index) {
+    talos_rt_assoc_key_v1 key{};
+    key.kind = TALOS_RT_ASSOC_KEY_UNSIGNED;
+    key.width = 32;
+    key.value = index;
+    talos_rt_object_v1 *entry = nullptr, *member = nullptr;
+    EXPECT_EQ(talos_rt_v1_reference_path_assoc_create(lane, array, &key,
+                                                      nullptr, 0, 0, nullptr,
+                                                      nullptr, 0, &entry),
+              TALOS_RT_OK);
+    talos_rt_gc_root_v1 entryRoot{}, memberRoot{};
+    EXPECT_EQ(talos_rt_v1_gc_root_push(lane, &entryRoot, &entry), TALOS_RT_OK);
+    EXPECT_EQ(talos_rt_v1_reference_path_aggregate_element_create(
+                  lane, entry, 0, 2, nullptr, nullptr, 0, 0, 0, 0, 32, 96, 12,
+                  0, 9302, TALOS_RT_ELEMENT_BITS, 0, 4, 1, 32, nullptr, 0,
+                  &member),
+              TALOS_RT_OK);
+    EXPECT_EQ(talos_rt_v1_gc_root_push(lane, &memberRoot, &member),
+              TALOS_RT_OK);
+    uint32_t k = 5;
+    EXPECT_EQ(talos_rt_v1_reference_path_store(lane, member, &k, nullptr),
+              TALOS_RT_OK);
+    std::array<uint8_t, 12> value{};
+    uint32_t present = 0;
+    EXPECT_EQ(
+        talos_rt_v1_assoc_read(array, &key, value.data(), nullptr, &present),
+        TALOS_RT_OK);
+    EXPECT_EQ(present, 1u);
+    uint32_t stored = 0;
+    std::memcpy(&stored, value.data(), sizeof(stored));
+    EXPECT_EQ(stored, k);
+    uint64_t event = 0;
+    std::memcpy(&event, value.data() + 4, sizeof(event));
+    EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &memberRoot), TALOS_RT_OK);
+    EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &entryRoot), TALOS_RT_OK);
+    return event;
+  };
+  uint64_t first = eventAfterWrite(1), second = eventAfterWrite(2);
+  EXPECT_NE(first, UINT64_MAX);
+  EXPECT_NE(second, UINT64_MAX);
+  EXPECT_NE(first, second);
+
+  // A user-specified default supplies the events of a new entry, null ones
+  // included.
+  EXPECT_EQ(talos_rt_v1_assoc_has_default(nullptr), 0u);
+  EXPECT_EQ(talos_rt_v1_assoc_has_default(array), 0u);
+  ASSERT_EQ(talos_rt_v1_assoc_set_default(lane, array, image.data(), nullptr),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_assoc_has_default(array), 1u);
+  EXPECT_EQ(eventAfterWrite(3), UINT64_MAX);
+  EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &arrayRoot), TALOS_RT_OK);
 }
 
 TEST_F(ManagedValueTest, FormatsFixedArrayElementsAsNestedPatterns) {

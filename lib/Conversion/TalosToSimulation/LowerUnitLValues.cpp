@@ -953,8 +953,34 @@ UnitLowering::loadCapturedLValue(const CapturedLValue &destination,
         loadCapturedLValue(destination.children.front(), location);
     if (failed(container))
       return failure();
-    return readContainerElement(*container, destination.index, destination.type,
-                                location);
+    if (!isa<sim::QueueType>((*container).getType()) ||
+        !holdsEvent(destination.type))
+      return readContainerElement(*container, destination.index,
+                                  destination.type, location);
+    // IEEE 1800-2023 6.17, 7.10.1: a write to the element after the last one
+    // appends it, and each of its events is a new one. A read of it would give
+    // null events.
+    Value size = sim::SimContainerSizeOp::create(
+        builder, location, builder.getI64Type(), *container);
+    Value exists = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::ult, destination.index, size);
+    Block *stored = addBlock();
+    Block *missing = addBlock();
+    Block *resume = addBlock();
+    resume->addArgument(destination.type, location);
+    cf::CondBranchOp::create(builder, location, exists, stored, ValueRange{},
+                             missing, ValueRange{});
+    setCurrent(stored);
+    Value element = sim::SimContainerReadOp::create(
+        builder, location, destination.type, *container, destination.index);
+    cf::BranchOp::create(builder, location, resume, ValueRange{element});
+    setCurrent(missing);
+    Value created = createDefaultValue(builder, location, destination.type);
+    if (!created)
+      return failure();
+    cf::BranchOp::create(builder, location, resume, ValueRange{created});
+    setCurrent(resume);
+    return resume->getArgument(0);
   }
   case CapturedLValue::Kind::ContainerSlice: {
     if (destination.children.size() != 1)
@@ -1012,26 +1038,8 @@ UnitLowering::loadCapturedLValue(const CapturedLValue &destination,
         loadCapturedLValue(destination.children.front(), location);
     if (failed(container))
       return failure();
-    Value isNull = sim::SimManagedIsNullOp::create(
-        builder, location, builder.getI1Type(), *container);
-    Block *missing = addBlock();
-    Block *present = addBlock();
-    Block *resume = addBlock();
-    resume->addArgument(destination.type, location);
-    cf::CondBranchOp::create(builder, location, isNull, missing, ValueRange{},
-                             present, ValueRange{});
-    setCurrent(missing);
-    Value defaultValue =
-        createDefaultValue(builder, location, destination.type);
-    if (!defaultValue)
-      return failure();
-    cf::BranchOp::create(builder, location, resume, ValueRange{defaultValue});
-    setCurrent(present);
-    Value value = sim::SimAssocReadOp::create(
-        builder, location, destination.type, *container, destination.index);
-    cf::BranchOp::create(builder, location, resume, ValueRange{value});
-    setCurrent(resume);
-    return resume->getArgument(0);
+    return loadAssocEntry(*container, destination.index, destination.type,
+                          location);
   }
   case CapturedLValue::Kind::AggregateElement: {
     if (destination.children.size() != 1)
@@ -1448,6 +1456,44 @@ Value UnitLowering::referenceDenotesStorage(Value reference,
     }
   }
   return valid;
+}
+
+FailureOr<Value> UnitLowering::loadAssocEntry(Value array, Value key, Type type,
+                                              Location location) {
+  Value isNull = sim::SimManagedIsNullOp::create(builder, location,
+                                                 builder.getI1Type(), array);
+  Block *missing = addBlock();
+  Block *present = addBlock();
+  Block *resume = addBlock();
+  resume->addArgument(type, location);
+  cf::CondBranchOp::create(builder, location, isNull, missing, ValueRange{},
+                           present, ValueRange{});
+  setCurrent(missing);
+  Value defaultValue = createDefaultValue(builder, location, type);
+  if (!defaultValue)
+    return failure();
+  cf::BranchOp::create(builder, location, resume, ValueRange{defaultValue});
+  setCurrent(present);
+  // IEEE 1800-2023 6.17, 7.8.7: each event of an entry that a write allocates
+  // is a new one, unless the array has a user-specified default (7.9.11). A
+  // read of the nonexistent entry would give null events.
+  if (holdsEvent(type)) {
+    Value exists = sim::SimAssocExistsOp::create(
+        builder, location, builder.getI1Type(), array, key);
+    Value hasDefault = sim::SimAssocHasDefaultOp::create(
+        builder, location, builder.getI1Type(), array);
+    Value readable =
+        arith::OrIOp::create(builder, location, exists, hasDefault);
+    Block *stored = addBlock();
+    cf::CondBranchOp::create(builder, location, readable, stored, ValueRange{},
+                             missing, ValueRange{});
+    setCurrent(stored);
+  }
+  Value value =
+      sim::SimAssocReadOp::create(builder, location, type, array, key);
+  cf::BranchOp::create(builder, location, resume, ValueRange{value});
+  setCurrent(resume);
+  return Value(resume->getArgument(0));
 }
 
 FailureOr<Value>

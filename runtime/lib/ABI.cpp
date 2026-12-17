@@ -2253,7 +2253,7 @@ ABI_FUNCTION(talos_rt_v1_element_type_register,
                                  const talos_rt_element_type_v1 *));
 ABI_FUNCTION(talos_rt_v1_element_type_define_default,
              talos_rt_status (*)(talos_rt_context *, uint64_t, const uint8_t *,
-                                 uint64_t));
+                                 uint64_t, const uint64_t *, uint64_t));
 ABI_FUNCTION(talos_rt_v1_gc_design_root_register,
              talos_rt_status (*)(talos_rt_context *, uint64_t));
 ABI_FUNCTION(talos_rt_v1_object_allocate,
@@ -2534,6 +2534,7 @@ ABI_FUNCTION(talos_rt_v1_assoc_create_element_keyed,
 ABI_FUNCTION(talos_rt_v1_assoc_exists,
              talos_rt_status (*)(talos_rt_object_v1 *,
                                  const talos_rt_assoc_key_v1 *, uint32_t *));
+ABI_FUNCTION(talos_rt_v1_assoc_has_default, uint32_t (*)(talos_rt_object_v1 *));
 ABI_FUNCTION(talos_rt_v1_assoc_key_info,
              talos_rt_status (*)(talos_rt_object_v1 *,
                                  talos_rt_assoc_key_kind_v1 *, uint64_t *));

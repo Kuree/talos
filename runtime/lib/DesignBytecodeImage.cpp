@@ -1595,6 +1595,10 @@ bool validIntrinsic(const Image &image, const Function &function,
     return signature.flags == 0 && site.inputCount == 2 &&
            site.outputCount == 1 && managed(input(0)) && assocKey(input(1)) &&
            twoStateBits(output(0), 1);
+  case TALOS_RT_INTRINSIC_V1_ASSOC_HAS_DEFAULT:
+    return signature.flags == 0 && site.inputCount == 1 &&
+           site.outputCount == 1 && managed(input(0)) &&
+           twoStateBits(output(0), 1);
   case TALOS_RT_INTRINSIC_V1_ASSOC_DELETE:
     return signature.flags == 0 && site.inputCount == 2 &&
            site.outputCount == 0 && managed(input(0)) && assocKey(input(1));

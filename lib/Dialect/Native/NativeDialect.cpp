@@ -148,11 +148,15 @@ NativeDialect::verifyOperationAttribute(Operation *operation,
 
 LogicalResult
 ElementDefaultAttr::verify(function_ref<InFlightDiagnostic()> emitError,
-                           uint64_t typeId, DenseI8ArrayAttr image) {
+                           uint64_t typeId, DenseI8ArrayAttr image,
+                           DenseI64ArrayAttr events) {
   if (typeId == 0)
     return emitError() << "element default requires a nonzero type ID";
   if (!image || image.empty())
     return emitError() << "element default requires a nonempty image";
+  if (events && (events.empty() || events[0] < 0 ||
+                 !llvm::is_sorted(events.asArrayRef(), std::less_equal<>())))
+    return emitError() << "element default events must be ascending offsets";
   return success();
 }
 
