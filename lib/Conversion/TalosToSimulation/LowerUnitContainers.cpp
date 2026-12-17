@@ -618,7 +618,10 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
   else if ((fixedArray = dyn_cast<sim::UnpackedArrayType>(receiverType)))
     elementType = fixedArray.getElementType();
   else
-    return failure();
+    return emitError(location)
+               << "array method '" << methodName
+               << "' receiver did not lower to an array value",
+           failure();
 
   // Sequential containers have value semantics. Mutating a selected queue or
   // dynamic array therefore operates on a cloned value and commits that value

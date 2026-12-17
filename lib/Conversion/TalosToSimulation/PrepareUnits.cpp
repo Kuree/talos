@@ -917,6 +917,29 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
   const size_t ordinaryUnitCount = result.units.size();
   for (size_t unitIndex = 0; unitIndex != ordinaryUnitCount; ++unitIndex) {
     PreparedUnit &unit = result.units[unitIndex];
+    // IEEE 1800-2023 16.5.1, 16.13.6: a sequence endpoint monitor samples the
+    // sequence's expressions as an assertion does, so a packed value read
+    // from a dynamic container is sampled through an observer. Only the
+    // expanded body is evaluated; the instance's other children are inventory.
+    if (sim::has<sim::metadata::SequenceEndpointEvent>(unit.source))
+      for (Operation *child : getChildren(unit.source)) {
+        auto instance =
+            dyn_cast<semantic::SVAssertionInstanceExpressionOp>(child);
+        SmallVector<Operation *> instanceChildren =
+            instance && instance.getHasExpandedBody() ? getChildren(instance)
+                                                      : SmallVector<Operation *>{};
+        if (instanceChildren.empty())
+          continue;
+        instanceChildren.front()->walk<WalkOrder::PreOrder>(
+            [&](Operation *expression) {
+              if (!readsDynamicContainerValue(expression))
+                return WalkResult::advance();
+              observerCandidates.push_back(
+                  {expression, ObserverResult::Value, "sampled_dynamic",
+                   unit.id, unit.hierarchy});
+              return WalkResult::skip();
+            });
+      }
     unit.source->walk<WalkOrder::PreOrder>([&](Operation *nested) {
       if (auto override =
               dyn_cast<semantic::SVProceduralAssignStatementOp>(nested)) {
