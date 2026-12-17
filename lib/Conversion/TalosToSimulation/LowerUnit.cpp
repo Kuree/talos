@@ -1458,6 +1458,12 @@ void UnitLowering::recordContainerSizeRead(Value container, Location location) {
   // every activation and therefore needs the stable pre-normalization path.
   while (auto source = materializedContainerSources.lookup(container))
     container = source;
+  for (Value recorded : *observedDependencies)
+    if (auto existing = recorded.getDefiningOp<sim::SimManagedWatchOp>();
+        existing &&
+        existing.getKind() == sim::ManagedWatchKind::ContainerSize &&
+        existing.getInput() == container)
+      return;
   Value watch = sim::SimManagedWatchOp::create(
       builder, location, sim::ManagedWatchType::get(function.getContext()),
       container, sim::ManagedWatchKind::ContainerSize);
@@ -1647,6 +1653,14 @@ FailureOr<Value> UnitLowering::watchWholeContainerRead(Operation *op,
   if (source.getDefiningOp<sim::SimArgumentRefLoadOp>()) {
     if (failed(recordHeldContainersRead(*value, location)))
       return failure();
+    return value;
+  }
+  // So does a class property that is a dynamic array (8.4). A write to one
+  // held in an aggregate property changes the property, which its field
+  // watch sees.
+  if (source.getDefiningOp<sim::SimManagedLoadOp>()) {
+    if (selects.empty())
+      recordContainerSizeRead(*value, location);
     return value;
   }
   Value selected;
