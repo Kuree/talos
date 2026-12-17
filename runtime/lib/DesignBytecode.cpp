@@ -8482,6 +8482,16 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
     return TALOS_RT_INVALID_ARGUMENT;
   *outProgress = false;
   ScheduledDesignTask task;
+  // The collector traces the activations that called the running one here.
+  struct RunningScope {
+    talos_rt_context *context;
+    talos_rt_context::RunningDesignTask running;
+    RunningScope(talos_rt_context *context, const ScheduledDesignTask &task)
+        : context(context), running{task, context->runningDesignTasks} {
+      context->runningDesignTasks = &running;
+    }
+    ~RunningScope() { context->runningDesignTasks = running.outer; }
+  } runningScope(context, task);
   bool taskDequeued = false;
   bool currentFrameReleased = false;
   // Its own event expression killed the selected waiter (9.7).

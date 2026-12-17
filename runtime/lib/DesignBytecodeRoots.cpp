@@ -333,97 +333,103 @@ void talos_rt_enumerate_design_managed_roots(
             visitorEnvironment);
     if (!hasBytecode)
       return;
-    for (ScheduledDesignTask &task : context->scheduledDesignTasks) {
-      if (task.terminated)
-        continue;
-      auto visitActivation = [&](uint32_t functionIndex,
-                                 const std::vector<uint8_t> &frame,
-                                 uint64_t scratchOffset) {
-        if (functionIndex >= image.functionCount)
+    auto visitActivation = [&](uint32_t functionIndex,
+                               const std::vector<uint8_t> &frame,
+                               uint64_t scratchOffset) {
+      if (functionIndex >= image.functionCount)
+        return;
+      Function function = functionAt(image, functionIndex);
+      uint64_t canonicalSize = std::min<uint64_t>(scratchOffset, frame.size());
+      auto visitOffset = [&](uint64_t offset) {
+        if (offset > canonicalSize ||
+            sizeof(talos_rt_managed_word_v1) > canonicalSize - offset)
           return;
-        Function function = functionAt(image, functionIndex);
-        uint64_t canonicalSize =
-            std::min<uint64_t>(scratchOffset, frame.size());
-        auto visitOffset = [&](uint64_t offset) {
-          if (offset > canonicalSize ||
-              sizeof(talos_rt_managed_word_v1) > canonicalSize - offset)
-            return;
-          visitManagedWord(frame.data() + offset, visit, visitorEnvironment);
-        };
-        const auto [firstCapture, endCapture] =
-            processCaptures(image, functionIndex, function);
-        for (uint64_t index = firstCapture; index != endCapture; ++index) {
-          CaptureRecord capture = captureAt(image, index);
-          if (capture.argument >= function.layoutCount ||
-              capture.valueOffset == UINT64_MAX)
-            continue;
-          uint8_t kind = layoutAt(image, function, capture.argument).kind;
-          if (kind == TALOS_RT_DBREG_STRING) {
-            if (capture.valueOffset <= canonicalSize &&
-                sizeof(talos_rt_managed_word_v1) <=
-                    canonicalSize - capture.valueOffset)
-              visitManagedWord(frame.data() + capture.valueOffset, visit,
-                               visitorEnvironment);
-          } else if (kind == TALOS_RT_DBREG_MANAGED ||
-                     kind == TALOS_RT_DBREG_MANAGED_REF ||
-                     kind == TALOS_RT_DBREG_ARGUMENT_REF)
-            visitOffset(capture.valueOffset);
-        }
-        // Executed functions keep their decoded instructions.
-        const std::vector<Instruction> *decoded =
-            context->designBytecodeImage.data == image.data &&
-                    functionIndex <
-                        context->designBytecodeInstructions.size() &&
-                    context->designBytecodeInstructions[functionIndex].size() ==
-                        function.instructionCount
-                ? &context->designBytecodeInstructions[functionIndex]
-                : nullptr;
-        uint64_t end = function.firstInstruction + function.instructionCount;
-        for (uint64_t pc = function.firstInstruction; pc != end; ++pc) {
-          Instruction instruction =
-              decoded ? (*decoded)[pc - function.firstInstruction]
-                      : instructionAt(image, pc);
-          if (instruction.opcode == TALOS_RT_DB_FRAME_ROOT ||
-              instruction.opcode == TALOS_RT_DB_CLEAR_FRAME_ROOT) {
-            if (instruction.immediate <= canonicalSize &&
-                sizeof(talos_rt_managed_word_v1) <=
-                    canonicalSize - instruction.immediate) {
-              const uint8_t *address = frame.data() + instruction.immediate;
-              if (instruction.flags == 0) {
-                visitManagedWord(address, visit, visitorEnvironment);
-              } else {
-                talos_rt_managed_word_v1 word = 0;
-                std::memcpy(&word, address, sizeof(word));
-                word = talos_rt_v1_gc_candidate_root(context, word,
-                                                     instruction.destination);
-                if (talos_rt_object_v1 *object =
-                        talos_rt_object_from_managed_word(word)) {
-                  visit(visitorEnvironment, &object);
-                }
+        visitManagedWord(frame.data() + offset, visit, visitorEnvironment);
+      };
+      const auto [firstCapture, endCapture] =
+          processCaptures(image, functionIndex, function);
+      for (uint64_t index = firstCapture; index != endCapture; ++index) {
+        CaptureRecord capture = captureAt(image, index);
+        if (capture.argument >= function.layoutCount ||
+            capture.valueOffset == UINT64_MAX)
+          continue;
+        uint8_t kind = layoutAt(image, function, capture.argument).kind;
+        if (kind == TALOS_RT_DBREG_STRING) {
+          if (capture.valueOffset <= canonicalSize &&
+              sizeof(talos_rt_managed_word_v1) <=
+                  canonicalSize - capture.valueOffset)
+            visitManagedWord(frame.data() + capture.valueOffset, visit,
+                             visitorEnvironment);
+        } else if (kind == TALOS_RT_DBREG_MANAGED ||
+                   kind == TALOS_RT_DBREG_MANAGED_REF ||
+                   kind == TALOS_RT_DBREG_ARGUMENT_REF)
+          visitOffset(capture.valueOffset);
+      }
+      // Executed functions keep their decoded instructions.
+      const std::vector<Instruction> *decoded =
+          context->designBytecodeImage.data == image.data &&
+                  functionIndex < context->designBytecodeInstructions.size() &&
+                  context->designBytecodeInstructions[functionIndex].size() ==
+                      function.instructionCount
+              ? &context->designBytecodeInstructions[functionIndex]
+              : nullptr;
+      uint64_t end = function.firstInstruction + function.instructionCount;
+      for (uint64_t pc = function.firstInstruction; pc != end; ++pc) {
+        Instruction instruction =
+            decoded ? (*decoded)[pc - function.firstInstruction]
+                    : instructionAt(image, pc);
+        if (instruction.opcode == TALOS_RT_DB_FRAME_ROOT ||
+            instruction.opcode == TALOS_RT_DB_CLEAR_FRAME_ROOT) {
+          if (instruction.immediate <= canonicalSize &&
+              sizeof(talos_rt_managed_word_v1) <=
+                  canonicalSize - instruction.immediate) {
+            const uint8_t *address = frame.data() + instruction.immediate;
+            if (instruction.flags == 0) {
+              visitManagedWord(address, visit, visitorEnvironment);
+            } else {
+              talos_rt_managed_word_v1 word = 0;
+              std::memcpy(&word, address, sizeof(word));
+              word = talos_rt_v1_gc_candidate_root(context, word,
+                                                   instruction.destination);
+              if (talos_rt_object_v1 *object =
+                      talos_rt_object_from_managed_word(word)) {
+                visit(visitorEnvironment, &object);
               }
             }
-            continue;
           }
-          if (instruction.opcode != TALOS_RT_DB_STORE_FRAME ||
-              instruction.source0 >= function.layoutCount)
-            continue;
-          uint8_t kind = layoutAt(image, function, instruction.source0).kind;
-          if (kind == TALOS_RT_DBREG_STRING) {
-            if (instruction.immediate <= canonicalSize &&
-                sizeof(talos_rt_managed_word_v1) <=
-                    canonicalSize - instruction.immediate)
-              visitManagedWord(frame.data() + instruction.immediate, visit,
-                               visitorEnvironment);
-          } else if (kind == TALOS_RT_DBREG_MANAGED ||
-                     kind == TALOS_RT_DBREG_MANAGED_REF ||
-                     kind == TALOS_RT_DBREG_ARGUMENT_REF)
-            visitOffset(instruction.immediate);
+          continue;
         }
-      };
-      visitActivation(task.function, task.frame, task.scratchOffset);
+        if (instruction.opcode != TALOS_RT_DB_STORE_FRAME ||
+            instruction.source0 >= function.layoutCount)
+          continue;
+        uint8_t kind = layoutAt(image, function, instruction.source0).kind;
+        if (kind == TALOS_RT_DBREG_STRING) {
+          if (instruction.immediate <= canonicalSize &&
+              sizeof(talos_rt_managed_word_v1) <=
+                  canonicalSize - instruction.immediate)
+            visitManagedWord(frame.data() + instruction.immediate, visit,
+                             visitorEnvironment);
+        } else if (kind == TALOS_RT_DBREG_MANAGED ||
+                   kind == TALOS_RT_DBREG_MANAGED_REF ||
+                   kind == TALOS_RT_DBREG_ARGUMENT_REF)
+          visitOffset(instruction.immediate);
+      }
+    };
+    auto visitCallers = [&](const ScheduledDesignTask &task) {
       for (const DesignActivation &caller : task.callers)
         visitActivation(caller.function, caller.frame, caller.scratchOffset);
+    };
+    for (const ScheduledDesignTask &task : context->scheduledDesignTasks) {
+      if (task.terminated)
+        continue;
+      visitActivation(task.function, task.frame, task.scratchOffset);
+      visitCallers(task);
     }
+    // A running activation registers its own frame (ScopedBytecodeFrameRoots).
+    for (const talos_rt_context::RunningDesignTask *running =
+             context->runningDesignTasks;
+         running; running = running->outer)
+      visitCallers(running->task);
   }
   TALOS_RT_CATCH_ALL {
     // The image was validated when the context was created. A collector cannot

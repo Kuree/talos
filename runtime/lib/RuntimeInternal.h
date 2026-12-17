@@ -4018,6 +4018,15 @@ struct talos_rt_context {
   std::unordered_map<uint64_t, FileMonitor> fileMonitors;
   // The number of files opened and closed so far.
   uint64_t fileEpoch = 0;
+  // The design tasks running now, innermost first: one runs inside another
+  // that starts a fork child (talos_rt_prime_design_task) or calls an import
+  // whose exported task runs the scheduler (IEEE 1800-2023 35.5.1.5). They are
+  // not among scheduledDesignTasks meanwhile.
+  struct RunningDesignTask {
+    const ScheduledDesignTask &task;
+    const RunningDesignTask *outer;
+  };
+  const RunningDesignTask *runningDesignTasks = nullptr;
   // Release wakes the original evaluator. Keep an identical pending drive's
   // deadline, but allow an otherwise unchanged dormant RHS to propagate.
   void invalidateContinuousSample(InertialDriverSite site) {
