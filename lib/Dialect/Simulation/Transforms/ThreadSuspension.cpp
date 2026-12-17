@@ -358,6 +358,33 @@ public:
     DenseMap<Block *, DenseMap<Value, BlockArgument>> threadedValues;
     DenseMap<Value, Value> threadedRoots;
     DenseMap<Block *, DenseSet<Value>> suspensionReentryRoots;
+    // Whether every edge into `continuation` fills `argument` with `value` or
+    // a restored copy of it. Only then is the argument that value itself. A
+    // control boundary's resume block also joins the exits of its body, which
+    // pass the values the body computed (IEEE 1800-2023 9.6.2); a join reached
+    // by another edge likewise holds a different value on that edge.
+    auto rootOf = [&](Value value) {
+      Value root = threadedRoots.lookup(value);
+      return root ? root : value;
+    };
+    auto restoresValue = [&](Block *continuation, BlockArgument argument,
+                             Value value) {
+      for (Block *predecessor : continuation->getPredecessors()) {
+        Operation *terminator = predecessor->getTerminator();
+        auto branch = dyn_cast<BranchOpInterface>(terminator);
+        if (!branch)
+          return false;
+        for (unsigned index = 0, end = terminator->getNumSuccessors();
+             index != end; ++index)
+          if (terminator->getSuccessor(index) == continuation) {
+            Value incoming =
+                branch.getSuccessorOperands(index)[argument.getArgNumber()];
+            if (!incoming || rootOf(incoming) != rootOf(value))
+              return false;
+          }
+      }
+      return true;
+    };
     auto markSuspensionReentry = [&](Operation *suspension, Block *continuation,
                                      Value root) {
       for (Block *predecessor : suspension->getBlock()->getPredecessors())
@@ -395,13 +422,18 @@ public:
             !(previousArgument &&
               previousArgument.getOwner() == continuation) &&
             dominance.dominates(continuation, value.getParentBlock());
+        // A join of different values is its own state, like a fresh loop
+        // state: the forwarded value and the argument stay distinct roots.
+        bool joinedState =
+            !freshLoopState && !restoresValue(continuation, argument, value);
         // On a loop backedge the incoming value is this iteration's freshly
         // computed state while the block argument is the previous iteration's
         // state.  They are deliberately distinct roots until the suspension
         // occurs; equating them here would leak the previous state into side
         // blocks that execute before the suspension.
-        Value root =
-            freshLoopState ? Value(argument) : threadedRoots.lookup(value);
+        Value root = freshLoopState || joinedState
+                         ? Value(argument)
+                         : threadedRoots.lookup(value);
         if (!root)
           root = value;
         markSuspensionReentry(suspension, continuation, root);
@@ -413,7 +445,7 @@ public:
         // blocks) and the resume edge.  Explicit SSA already distinguishes
         // those uses from the previous-state block argument, so there is
         // nothing to rewrite for this shape.
-        if (!freshLoopState)
+        if (!freshLoopState && !joinedState)
           value.replaceUsesWithIf(argument, [&](OpOperand &use) {
             return dominance.dominates(continuation,
                                        use.getOwner()->getBlock());
@@ -443,9 +475,15 @@ public:
       auto branch = cast<BranchOpInterface>(suspension);
       Block *continuation = suspension->getSuccessor(0);
 
+      // A value forwarded into a joined argument is not saved by that lane.
       DenseSet<Value> alreadyForwarded;
-      for (Value value : branch.getSuccessorOperands(0).getForwardedOperands())
-        alreadyForwarded.insert(value);
+      SuccessorOperands successorOperands = branch.getSuccessorOperands(0);
+      for (auto [value, argument] :
+           llvm::zip_equal(successorOperands.getForwardedOperands(),
+                           continuation->getArguments().drop_front(
+                               successorOperands.getProducedOperandCount())))
+        if (restoresValue(continuation, argument, value))
+          alreadyForwarded.insert(value);
 
       SmallVector<Value> toThread;
       for (Value value : orderedValues) {
