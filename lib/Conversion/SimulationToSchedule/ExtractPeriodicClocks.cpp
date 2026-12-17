@@ -217,8 +217,10 @@ void TalosSimExtractPeriodicClocksPass::runOnOperation() {
   design.walk([&](Operation *operation) {
     overrides |= isa<sim::SimOverrideOp, sim::SimDynamicOverrideOp,
                      sim::SimReleaseOverrideOp>(operation);
-    controlled |= isa<sim::SimProcessControlOp, sim::SimControlDisableOp,
-                      sim::SimDisableChildrenOp>(operation);
+    controlled |=
+        isa<sim::SimProcessControlOp, sim::SimControlDisableOp,
+            sim::SimControlDisableSelectedOp, sim::SimDisableChildrenOp>(
+            operation);
     if (auto spawn = dyn_cast<sim::SimSpawnOp>(operation))
       spawns[spawn.getCalleeAttr().getAttr()].push_back(spawn);
   });

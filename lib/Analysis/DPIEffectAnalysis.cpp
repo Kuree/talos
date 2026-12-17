@@ -68,9 +68,9 @@ bool isTransparentOperation(Operation *operation) {
     return true;
   if (sim::isSuspensionOp(operation) || mayRunForeignDesignCode(operation) ||
       isa<sim::SimSpawnOp, sim::SimProcessControlOp, sim::SimControlDisableOp,
-          sim::SimTaskCallOp, sim::SimClassDirectCallOp,
-          sim::SimClassVirtualCallOp, sim::SimClassVirtualTaskCallOp>(
-          operation))
+          sim::SimControlDisableSelectedOp, sim::SimTaskCallOp,
+          sim::SimClassDirectCallOp, sim::SimClassVirtualCallOp,
+          sim::SimClassVirtualTaskCallOp>(operation))
     return false;
   auto interface = dyn_cast<MemoryEffectOpInterface>(operation);
   if (!interface)

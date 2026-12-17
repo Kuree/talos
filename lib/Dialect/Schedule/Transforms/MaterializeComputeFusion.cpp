@@ -5810,6 +5810,8 @@ void TalosSimMaterializeComputeFusionPass::runOnOperation() {
   design.walk([&](Operation *operation) {
     if (auto disable = dyn_cast<sim::SimControlDisableOp>(operation))
       controlTargets.insert(disable.getTargetId());
+    if (auto disable = dyn_cast<sim::SimControlDisableSelectedOp>(operation))
+      controlTargets.insert(disable.getTargetId());
     if (isa<sim::SimControlDisableSelectedOp, sim::SimObserverBindOp>(
             operation))
       guardedReadControls = false;

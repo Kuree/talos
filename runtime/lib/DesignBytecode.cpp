@@ -7383,14 +7383,19 @@ static talos_rt_status controlDisable(talos_rt_context *context,
         size_t control;
         uint32_t continuation;
       };
+      // IEEE 1800-2023 9.6.2: the outermost disabled activation decides. A
+      // process that inherited it, such as a fork child of a block that it
+      // has entered again itself, ends with it and resumes nowhere.
       auto resumeBoundary = [&](uint64_t logicalProcess,
                                 const std::vector<uint64_t> &controls)
           -> std::optional<ResumeBoundary> {
         for (size_t index = 0; index != controls.size(); ++index) {
           auto found = targetControls.find(controls[index]);
-          if (found != targetControls.end() &&
-              found->second.owner == logicalProcess &&
-              found->second.continuation != 0)
+          if (found == targetControls.end())
+            continue;
+          if (found->second.owner != logicalProcess)
+            return std::nullopt;
+          if (found->second.continuation != 0)
             return ResumeBoundary{index, found->second.continuation};
         }
         return std::nullopt;

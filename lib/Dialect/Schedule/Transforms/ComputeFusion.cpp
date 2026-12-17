@@ -555,9 +555,10 @@ CombinationalFusionAnalysis::CombinationalFusionAnalysis(
   unsupported |= dpi.anyCallMayAccessDesign() &&
                  !(schedulingReadOnlyActivations && dpi.exportsAreTransparent());
   design.walk([&](Operation *op) {
-    unsupported |= isa<sim::SimOverrideOp, sim::SimReleaseOverrideOp,
-                       sim::SimDynamicOverrideOp, sim::SimProcessControlOp,
-                       sim::SimControlDisableOp>(op);
+    unsupported |=
+        isa<sim::SimOverrideOp, sim::SimReleaseOverrideOp,
+            sim::SimDynamicOverrideOp, sim::SimProcessControlOp,
+            sim::SimControlDisableOp, sim::SimControlDisableSelectedOp>(op);
   });
   if (unsupported)
     return;
@@ -2563,9 +2564,10 @@ computeNBATransientObservers(sim::SimDesignOp design, bool guardedVPI) {
   llvm::StringMap<unsigned> spawns;
   llvm::StringSet<> spawnedOutsideRoot, called, calledOutsideRoot;
   design.walk([&](Operation *op) {
-    processControl |= isa<sim::SimProcessControlOp, sim::SimControlDisableOp,
-                          sim::SimOverrideOp, sim::SimReleaseOverrideOp,
-                          sim::SimDynamicOverrideOp>(op);
+    processControl |=
+        isa<sim::SimProcessControlOp, sim::SimControlDisableOp,
+            sim::SimControlDisableSelectedOp, sim::SimOverrideOp,
+            sim::SimReleaseOverrideOp, sim::SimDynamicOverrideOp>(op);
     if (auto spawn = dyn_cast<sim::SimSpawnOp>(op)) {
       ++spawns[spawn.getCallee()];
       auto owner = spawn->getParentOfType<sim::SimFuncOp>();

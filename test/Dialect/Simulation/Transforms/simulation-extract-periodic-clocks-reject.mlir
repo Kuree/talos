@@ -392,3 +392,46 @@ module {
     }
   }
 }
+
+// -----
+
+// A clock with other periodic work gets a private timer, except when a disable
+// may end its process (IEEE 1800-2023 9.6.2), also one that returns the
+// activation it selected.
+// CHECK: simulation.design @disabled_scope
+module {
+  simulation.design @disabled_scope {
+    simulation.scope.decl 0
+    simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
+    simulation.code_unit.decl 2 in 0 initial hierarchy "clock"
+    simulation.storage.decl 0 in 0 : i1 design
+    simulation.storage.decl 1 in 0 : i1 design
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
+      %ref = simulation.context.storage %ctx[0] : !simulation.ref<i1>
+      %other = simulation.context.storage %ctx[1] : !simulation.ref<i1>
+      %p = simulation.spawn @clock(%ctx, %ref, %other) : !simulation.context, !simulation.ref<i1>, !simulation.ref<i1> -> !simulation.process
+      %selected = simulation.control.disable_selected 7 <{hierarchical = true}>
+      simulation.return
+    }
+    simulation.func private @clock(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+        %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
+        %other: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
+      cf.br ^wait
+    ^wait:
+      %a = simulation.time.constant 4
+      simulation.suspend.delay %a to ^low
+    ^low:
+      %zero = arith.constant false
+      simulation.ref.store %zero to %clock : i1, !simulation.ref<i1>
+      %b = simulation.time.constant 4
+      simulation.suspend.delay %b to ^high
+    ^high:
+      %one = arith.constant true
+      simulation.ref.store %one to %clock : i1, !simulation.ref<i1>
+      simulation.ref.store %one to %other : i1, !simulation.ref<i1>
+      cf.br ^wait
+    }
+  }
+}

@@ -128,6 +128,8 @@ ControlActivationAnalysis::ControlActivationAnalysis(sim::SimDesignOp design) {
   design.walk([&](Operation *op) {
     if (auto disable = dyn_cast<sim::SimControlDisableOp>(op))
       targets.insert(disable.getTargetId());
+    else if (auto disable = dyn_cast<sim::SimControlDisableSelectedOp>(op))
+      targets.insert(disable.getTargetId());
     else if (auto exit = dyn_cast<sim::SimControlNonlocalExitOp>(op))
       targets.insert(exit.getTargetId());
   });

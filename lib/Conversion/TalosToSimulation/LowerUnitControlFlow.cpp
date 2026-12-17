@@ -2065,6 +2065,31 @@ LogicalResult UnitLowering::lowerDisable(semantic::SVDisableStatementOp op) {
   }
   for (const ControlScope &scope : llvm::reverse(controlScopes)) {
     if (scope.path == path.getValue()) {
+      // IEEE 1800-2023 9.6.2: a hierarchical name disables every activation.
+      // A task that reaches itself again, directly or in a fork child, may
+      // hold an older one than this scope's. The exit below leaves only this
+      // scope; with an older one selected this code ends, and the runtime
+      // resumes the activation that owns it or has killed this fork child.
+      if (hierarchical && (function.getEntryKind() == sim::EntryKind::Task ||
+                           function.getEntryKind() == sim::EntryKind::Fork)) {
+        auto disable = sim::SimControlDisableSelectedOp::create(
+            builder, location, builder.getI64IntegerAttr(targetID), Value{},
+            builder.getBoolAttr(true));
+        disable.setOutermostScope(outermostScope);
+        Value matches = sim::SimControlMatchOp::create(
+            builder, location, disable.getSelected(), scope.activation);
+        Block *leave = addBlock();
+        Block *abandon = addBlock();
+        cf::CondBranchOp::create(builder, location, matches, leave, abandon);
+        setCurrent(abandon);
+        sim::SimReturnOp::create(builder, location, ValueRange{});
+        setCurrent(leave);
+        auto branch = cf::BranchOp::create(builder, location, scope.exit);
+        if (scope.exit == outermostScopeExit)
+          outermostScopeDisables.push_back(branch);
+        setCurrent(addBlock());
+        return success();
+      }
       sim::SimControlDisableOp::create(
           builder, location, builder.getI64IntegerAttr(targetID),
           hierarchical ? Value{} : scope.activation,
