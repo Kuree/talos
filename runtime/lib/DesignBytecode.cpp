@@ -4520,6 +4520,14 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
         bool equalStringContents = false;
         if (valueLayout.kind == TALOS_RT_DBREG_STRING && !isLoad &&
             !handleNetWord) {
+          // A view whose window falls outside the storage denotes no
+          // element -- an invalid index of a fixed-size array (IEEE
+          // 1800-2023 7.4.5) -- so the store is dropped, as for a managed
+          // word above.
+          if (!local && descriptorKind == TALOS_RT_DESCRIPTOR_STORAGE &&
+              valueLayout.width == 64 &&
+              (start == kInvalidHandleStart || start < 0 || end - start < 64))
+            break;
           if (local || descriptorKind != TALOS_RT_DESCRIPTOR_STORAGE ||
               valueLayout.width != 64 || start < 0 || start % 64 != 0 ||
               end - start < 64)
