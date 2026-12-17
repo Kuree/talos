@@ -3361,11 +3361,10 @@ struct talos_rt_context {
   uint64_t activeLogicalProcessToken = 0;
   uint64_t activeProgramOwner = 0;
   bool controlEscapePending = false;
-  // Cold Clause 35.9 bookkeeping for the one exported task currently being
-  // serviced by a nested scheduler. Ordinary scheduler dispatch never reads
-  // these fields.
-  uint64_t activeDpiExportTaskLogical = 0;
-  bool activeDpiExportTaskDisabled = false;
+  // IEEE 1800-2023 35.9: the control activation whose disable the import call
+  // that just returned reports. The dispatch of its caller takes it and ends
+  // what the target holds of that caller (9.6.2).
+  uint64_t dpiDisabledControl = 0;
   // IEEE 1800-2023 35.5.1.5, 35.8: the callers that context import calls
   // left on the host stack while the exported tasks they called run
   // (innermost last). An exported task runs on its caller's thread, so a kill
@@ -3377,6 +3376,12 @@ struct talos_rt_context {
     uint64_t parent = 0;
     // The logical process running the exported task the call entered.
     uint64_t exportTask = 0;
+    // The caller's controls, outermost first, while it is parked, and the
+    // outermost of them that a disable has targeted (35.9): the exported task
+    // then returns 1, and the caller leaves that control once the import
+    // call returns.
+    const std::vector<uint64_t> *controls = nullptr;
+    uint64_t disabledControl = 0;
   };
   std::vector<DpiHostActivation> dpiHostActivations;
   // Bytecode tasks are removed from the scheduler vector while executing.
@@ -5279,6 +5284,13 @@ talos_rt_status talos_rt_execute_design_export_task(
     talos_rt_import_output_v1 *outputs, uint32_t outputCount,
     const uint8_t *directions, const int64_t *const *aggregatePlans,
     const uint64_t *aggregatePlanWords) noexcept;
+/// IEEE 1800-2023 35.9, 9.6.2: ends what a disable targeted of a process whose
+/// import call, parked when the disable ran, has returned: the process resumes
+/// after its own disabled block or task, or ends with one it inherited.
+/// `activation` is the outermost disabled control of the process, which is
+/// scheduled again and not running.
+talos_rt_status talos_rt_disable_import_caller(talos_rt_context *context,
+                                               uint64_t activation);
 talos_rt_status talos_rt_run_dpi_export_task_logical(talos_rt_context *context,
                                                      uint64_t logical) noexcept;
 talos_rt_status

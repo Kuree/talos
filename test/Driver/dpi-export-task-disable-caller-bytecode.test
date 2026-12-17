@@ -1,0 +1,11 @@
+// RUN: %target_clang %target_pic -c \
+// RUN:   %S/Inputs/dpi_export_task_disable_caller.c \
+// RUN:   -I%resource_dir/include -o %t.o
+// RUN: talos -O0 --execution-tier=bytecode \
+// RUN:   %S/dpi-export-task-disable-caller.sv %t.o -o %t
+// RUN: %t | FileCheck %S/dpi-export-task-disable-caller.sv
+
+// The bytecode tier of dpi-export-task-disable-caller.sv: an exported task
+// returns 1 when a disable targets the import call it was called from, and
+// the calling thread goes on after its disabled block or task (IEEE
+// 1800-2023 35.9, 9.6.2).

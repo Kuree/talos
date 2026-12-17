@@ -9144,7 +9144,7 @@ static talos_rt_status executeSelectedDescriptor(
     preparedCallStatus = talos_rt_vpi_pending_call(context, &preparedCallID);
   bool terminationRequested = false;
   bool killRequested = false;
-  auto clearActiveProcess = [&](bool dpiDisabled) {
+  auto clearActiveProcess = [&] {
     ContextMutexLock lock(context);
     // A nested DPI export can finish other processes and compact the
     // schedule while this process is executing. Recover its current index
@@ -9162,9 +9162,6 @@ static talos_rt_status executeSelectedDescriptor(
           context->killedNativeProcesses.count(
               context->scheduledProcesses[selectedIndex].token) != 0;
     }
-    if (dpiDisabled && context->activeDpiExportTaskLogical ==
-                           context->activeLogicalProcessToken)
-      context->activeDpiExportTaskDisabled = true;
     context->activeControls.clear();
     context->activeNativeProcess = nullptr;
     context->activeHomeRegion = UINT32_MAX;
@@ -9178,9 +9175,27 @@ static talos_rt_status executeSelectedDescriptor(
         context->schedulerFinishRequested.load(std::memory_order_relaxed);
   };
   if (status != TALOS_RT_OK) [[unlikely]] {
-    bool dpiDisabled = status == TALOS_RT_DPI_DISABLE_UNSUPPORTED;
-    clearActiveProcess(dpiDisabled);
-    if (dpiDisabled) {
+    clearActiveProcess();
+    if (status == TALOS_RT_DPI_DISABLE_UNSUPPORTED) {
+      uint64_t control = std::exchange(context->dpiDisabledControl, 0);
+      if (control != 0 && !terminationRequested && !killRequested) {
+        // IEEE 1800-2023 35.9, 9.6.2: the disable moves or ends the process
+        // as it does any suspended one.
+        status = talos_rt_disable_import_caller(context, control);
+        if (status != TALOS_RT_OK)
+          return status;
+        {
+          ContextMutexLock lock(context);
+          auto indexed = context->scheduledProcessIndices.find(selectedToken);
+          if (indexed != context->scheduledProcessIndices.end() &&
+              indexed->second < context->scheduledProcesses.size() &&
+              context->scheduledProcesses[indexed->second].instance)
+            readmitNativeCandidate(context->scheduledProcesses[indexed->second],
+                                   indexed->second, wasCached);
+        }
+        status = talos_rt_end_programs_if_any(context);
+        return status != TALOS_RT_OK ? status : recordSlotProgress(context);
+      }
       killRequested = true;
       status = TALOS_RT_OK;
       action = {
@@ -9189,7 +9204,7 @@ static talos_rt_status executeSelectedDescriptor(
       return status;
     }
   } else {
-    clearActiveProcess(false);
+    clearActiveProcess();
   }
   auto destroyPendingCallee =
       [](talos_rt_process_instance_v1 *instance) noexcept {
@@ -9640,8 +9655,6 @@ talos_rt_run_dpi_export_task_logical(talos_rt_context *context,
     bool escapePending = context->controlEscapePending;
     talos_rt_random_state_v1 *random = context->activeRandom;
     uint64_t programOwner = context->activeProgramOwner;
-    uint64_t dpiLogical = context->activeDpiExportTaskLogical;
-    bool dpiDisabled = context->activeDpiExportTaskDisabled;
     bool nativeWasExplicitlySuspended = false;
     uint32_t nativeSuspendKind = TALOS_RT_SUSPEND_NONE;
     bool nativeWasScheduled = false;
@@ -9655,6 +9668,12 @@ talos_rt_run_dpi_export_task_logical(talos_rt_context *context,
                  ? context->killedNativeProcesses.count(
                        logical & ~TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG) != 0
                  : context->killedDesignTasks.count(logical) != 0;
+    }
+    // The outermost control of the calling thread that a disable targeted
+    // while the task ran (IEEE 1800-2023 35.9), or zero.
+    uint64_t disabledControl() const {
+      return hostPushed ? context->dpiHostActivations.back().disabledControl
+                        : 0;
     }
 
     ~ActiveStateGuard() noexcept {
@@ -9674,8 +9693,6 @@ talos_rt_run_dpi_export_task_logical(talos_rt_context *context,
       context->controlEscapePending = escapePending;
       context->activeRandom = random;
       context->activeProgramOwner = programOwner;
-      context->activeDpiExportTaskLogical = dpiLogical;
-      context->activeDpiExportTaskDisabled = dpiDisabled;
       if (nativeWasScheduled)
         for (ScheduledProcess &process : context->scheduledProcesses)
           if (process.instance == native) {
@@ -9690,7 +9707,7 @@ talos_rt_run_dpi_export_task_logical(talos_rt_context *context,
     if (active.logical != 0) {
       TALOS_RT_TRY {
         context->dpiHostActivations.push_back(
-            {active.logical, active.logicalParent, logical});
+            {active.logical, active.logicalParent, logical, &active.controls});
         active.hostPushed = true;
       }
       TALOS_RT_CATCH_ALL { return TALOS_RT_OUT_OF_MEMORY; }
@@ -9722,8 +9739,6 @@ talos_rt_run_dpi_export_task_logical(talos_rt_context *context,
     context->activeRandom = nullptr;
     context->activeProgramOwner = 0;
     context->activeControls.clear();
-    context->activeDpiExportTaskLogical = logical;
-    context->activeDpiExportTaskDisabled = false;
   }
 
   // Suspend the caller's executor restriction as well as its activation.
@@ -9736,13 +9751,15 @@ talos_rt_run_dpi_export_task_logical(talos_rt_context *context,
         talos_rt_v1_process_status(context, logical, &state);
     if (status != TALOS_RT_OK)
       return status;
-    if (context->activeDpiExportTaskDisabled)
-      return TALOS_RT_DPI_DISABLE_UNSUPPORTED;
+    // IEEE 1800-2023 35.9: a disable of a control of the calling thread ended
+    // the task too, which returns 1. The caller leaves the control when its
+    // import call has returned.
+    uint64_t disabledControl = active.disabledControl();
     // IEEE 1800-2023 9.7, 9.6.3, 24.7: a kill of the calling thread, by the
     // task or by another thread, also ended the task, which runs on that
     // thread (35.5.1.5); the import call reports the kill, and the caller's
     // status check ends the caller.
-    if (state == TALOS_RT_PROCESS_FINISHED ||
+    if (disabledControl != 0 || state == TALOS_RT_PROCESS_FINISHED ||
         state == TALOS_RT_PROCESS_KILLED) {
       // IEEE 1800-2023 18.14.1: the thread goes on with the generator state
       // its exported task left.
@@ -9765,9 +9782,13 @@ talos_rt_run_dpi_export_task_logical(talos_rt_context *context,
         else
           context->terminatedDesignTasks.eraseRandomState(logical);
       }
-      return active.logical != 0 && active.callerKilled()
-                 ? TALOS_RT_PROCESS_KILLED_CURRENT
-                 : TALOS_RT_OK;
+      if (active.logical != 0 && active.callerKilled())
+        return TALOS_RT_PROCESS_KILLED_CURRENT;
+      if (disabledControl != 0) {
+        context->dpiDisabledControl = disabledControl;
+        return TALOS_RT_DPI_DISABLE_UNSUPPORTED;
+      }
+      return TALOS_RT_OK;
     }
     uint64_t progress = 0, time = 0, epoch = 0, selectionGeneration = 0;
     uint64_t enteredSlot = 0;

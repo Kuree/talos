@@ -7253,9 +7253,12 @@ talos_rt_v1_scheduler_disable_children(talos_rt_context *context) {
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
 }
 
+// With `importCaller` no process runs: `activation` is the outermost disabled
+// control of a process whose import call has returned (IEEE 1800-2023 35.9).
 static talos_rt_status controlDisable(talos_rt_context *context,
                                       uint64_t targetID, uint64_t activation,
-                                      uint32_t flags, uint64_t *outSelected) {
+                                      uint32_t flags, uint64_t *outSelected,
+                                      bool importCaller = false) {
   if (outSelected)
     *outSelected = 0;
   uint64_t selected = 0;
@@ -7300,10 +7303,12 @@ static talos_rt_status controlDisable(talos_rt_context *context,
       std::lock_guard<TalosContextMutex> lock(context->mutex);
       invalidateDesignReadyCohort(context);
       uint64_t current = context->activeLogicalProcessToken;
-      if (current == 0)
+      if ((current == 0) != importCaller)
         return TALOS_RT_INVALID_LIFECYCLE;
       context->controlEscapePending = false;
-      if (activation != 0) {
+      if (importCaller) {
+        targets.push_back(activation);
+      } else if (activation != 0) {
         auto found = context->controlActivations.find(activation);
         if (found == context->controlActivations.end() ||
             found->second.target != targetID ||
@@ -7333,8 +7338,9 @@ static talos_rt_status controlDisable(talos_rt_context *context,
       // A labeled assertion is a stable assertion identity rather than a
       // live procedural control activation. Its report may therefore be
       // pending even when no dynamic activation with this target remains.
-      talos_rt_cancel_deferred_immediate_assertion_unlocked(
-          context, targetID, allActivations ? 0 : current);
+      if (!importCaller)
+        talos_rt_cancel_deferred_immediate_assertion_unlocked(
+            context, targetID, allActivations ? 0 : current);
       if (targets.empty())
         return TALOS_RT_OK;
       std::unordered_map<uint64_t, ControlActivation> targetControls;
@@ -7349,36 +7355,22 @@ static talos_rt_status controlDisable(talos_rt_context *context,
               return targetControls.find(control) != targetControls.end();
             });
       };
-      auto disablesDPIImport = [&](const std::vector<uint64_t> &controls,
-                                   uint64_t dpiLogical) {
-        return std::any_of(controls.begin(), controls.end(),
-                           [&](uint64_t control) {
-                             auto found = targetControls.find(control);
-                             return found != targetControls.end() &&
-                                    found->second.owner != dpiLogical;
-                           });
-      };
-      if (context->activeDpiExportTaskLogical != 0) {
-        uint64_t dpiLogical = context->activeDpiExportTaskLogical;
-        if ((dpiLogical & TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG) != 0) {
-          uint64_t token =
-              dpiLogical & ~uint64_t{TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG};
-          for (const ScheduledProcess &process : context->scheduledProcesses)
-            if (process.instance && process.token == token &&
-                disablesDPIImport(process.controls, dpiLogical)) {
-              context->activeDpiExportTaskDisabled = true;
-              break;
-            }
-        } else {
-          auto indexed = context->scheduledDesignTaskIndices.find(dpiLogical);
-          if (indexed != context->scheduledDesignTaskIndices.end() &&
-              indexed->second < context->scheduledDesignTasks.size() &&
-              disablesDPIImport(
-                  context->scheduledDesignTasks[indexed->second].controls,
-                  dpiLogical))
-            context->activeDpiExportTaskDisabled = true;
+      // IEEE 1800-2023 35.9: a caller parked in an import call is disabled by
+      // a disable of any control it holds, whoever runs it, the exported task
+      // itself included. Its C code returns first; the caller leaves the
+      // outermost such control after that (9.6.2).
+      for (auto &host : context->dpiHostActivations)
+        for (uint64_t control : *host.controls) {
+          if (control == host.disabledControl)
+            break;
+          if (!targetControls.count(control))
+            continue;
+          host.disabledControl = control;
+          if (outermostScope)
+            talos_rt_flush_deferred_immediate_reports_unlocked(context,
+                                                               host.logical);
+          break;
         }
-      }
       struct ResumeBoundary {
         size_t control;
         uint32_t continuation;
@@ -8190,6 +8182,21 @@ extern "C" talos_rt_status talos_rt_v1_control_disable_selected(
   return controlDisable(context, targetID, activation, flags, outSelected);
 }
 
+talos_rt_status talos_rt_disable_import_caller(talos_rt_context *context,
+                                               uint64_t activation) {
+  uint64_t target = 0;
+  {
+    ContextMutexLock lock(context);
+    auto found = context->controlActivations.find(activation);
+    if (found == context->controlActivations.end())
+      return TALOS_RT_INVALID_LIFECYCLE;
+    target = found->second.target;
+  }
+  // The disable itself flushed the caller's reports if it had to (16.4.4).
+  return controlDisable(context, target, activation, 0, nullptr,
+                        /*importCaller=*/true);
+}
+
 struct DesignTaskReadiness {
   bool runnable = false;
   bool signalTriggered = false;
@@ -8938,15 +8945,24 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
     bool terminationRequested =
         context->schedulerFinishRequested.load(std::memory_order_relaxed) != 0;
     bool killRequested = false;
+    uint64_t disabledControl = 0;
     {
       std::lock_guard<TalosContextMutex> lock(context->mutex);
       killRequested |= context->killedDesignTasks.count(task.id) != 0;
     }
     if (status != TALOS_RT_OK) [[unlikely]] {
       if (status == TALOS_RT_DPI_DISABLE_UNSUPPORTED) {
-        if (context->activeDpiExportTaskLogical == task.id)
-          context->activeDpiExportTaskDisabled = true;
-        killRequested = true;
+        // IEEE 1800-2023 35.9, 9.6.2: the task is requeued where it is, and
+        // the disable then moves or ends it as it does any suspended process.
+        disabledControl = std::exchange(context->dpiDisabledControl, 0);
+        if (disabledControl != 0 && !terminationRequested && !killRequested) {
+          action = {};
+          action.kind = TALOS_RT_FRAGMENT_CONTINUE;
+          action.continuation = task.continuation;
+          status = TALOS_RT_OK;
+        } else {
+          killRequested = true;
+        }
       } else if (!terminationRequested) {
         return abandonTask(status);
       }
@@ -9450,6 +9466,11 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
     if (finalizeStatus != TALOS_RT_OK)
       return abandonTask(finalizeStatus);
     *outProgress = true;
+    if (disabledControl != 0 && !killRequested && !terminationRequested) {
+      status = talos_rt_disable_import_caller(context, disabledControl);
+      if (status != TALOS_RT_OK)
+        return status;
+    }
     return talos_rt_end_programs_if_any(context);
   }
   TALOS_RT_CATCH(const std::bad_alloc &) {
