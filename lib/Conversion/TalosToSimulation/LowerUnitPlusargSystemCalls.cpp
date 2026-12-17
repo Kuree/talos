@@ -168,7 +168,7 @@ UnitLowering::lowerPlusargSystemCall(semantic::SVCallExpressionOp op) {
         isa<semantic::SVEmptyArgumentExpressionOp>(outputChildren[1]))
       actual = outputChildren.front();
   }
-  FailureOr<Value> destination = lowerExpression(actual, true);
+  FailureOr<Value> destination = lowerWriteTarget(actual);
   if (failed(destination)) {
     emitError(getSemanticLocation(actual))
         << "$value$plusargs destination must be a writable variable";

@@ -181,7 +181,7 @@ LogicalResult UnitLowering::copyOutToActual(Operation *actual,
   if (scopeObject)
     thisObject = scopeObject;
   llvm::scope_exit restoreThisObject([&] { thisObject = savedThisObject; });
-  FailureOr<Value> destination = lowerExpression(actual, /*lvalue=*/true);
+  FailureOr<Value> destination = lowerWriteTarget(actual);
   if (failed(destination))
     return failure();
   Type destinationType = getReferenceElementType(*destination);
@@ -583,7 +583,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         return failure();
       }
       recordBuiltinStateRead(*receiver);
-      FailureOr<Value> destination = lowerExpression(children[1], true);
+      FailureOr<Value> destination = lowerWriteTarget(children[1]);
       if (failed(destination))
         return failure();
       Type destinationType = getReferenceElementType(*destination);
@@ -676,7 +676,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
             << "mailbox::" << method << " requires one output argument";
         return failure();
       }
-      FailureOr<Value> destination = lowerExpression(children[1], true);
+      FailureOr<Value> destination = lowerWriteTarget(children[1]);
       if (failed(destination))
         return failure();
       Type destinationType = getReferenceElementType(*destination);
@@ -2165,7 +2165,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       if ((name == "itoa" || name == "hextoa" || name == "octtoa" ||
            name == "bintoa") &&
           children.size() == 2) {
-        FailureOr<Value> destination = lowerExpression(children.front(), true);
+        FailureOr<Value> destination = lowerWriteTarget(children.front());
         FailureOr<Value> input = integerArgument(1, builder.getI64Type());
         if (failed(destination) || failed(input))
           return failure();
@@ -2191,7 +2191,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
             .getResult();
       }
       if (name == "realtoa" && children.size() == 2) {
-        FailureOr<Value> destination = lowerExpression(children.front(), true);
+        FailureOr<Value> destination = lowerWriteTarget(children.front());
         FailureOr<Value> input = lowerExpression(children[1]);
         if (failed(destination) || failed(input))
           return failure();

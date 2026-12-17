@@ -1089,7 +1089,7 @@ UnitLowering::lowerStringFormatSystemCall(semantic::SVCallExpressionOp op) {
       return failure();
     destinationNode = assignmentChildren.front();
   }
-  FailureOr<Value> destination = lowerExpression(destinationNode, true);
+  FailureOr<Value> destination = lowerWriteTarget(destinationNode);
   if (failed(destination)) {
     emitError(getSemanticLocation(destinationNode))
         << "$sformat destination must be a writable variable";
@@ -1646,7 +1646,7 @@ UnitLowering::lowerDisplaySystemCall(semantic::SVCallExpressionOp op) {
         if (!assignmentChildren.empty())
           destinationNode = assignmentChildren.front();
       }
-      FailureOr<Value> destination = lowerExpression(destinationNode, true);
+      FailureOr<Value> destination = lowerWriteTarget(destinationNode);
       if (failed(destination)) {
         emitError(getSemanticLocation(destinationNode))
             << name << " destination must be a writable variable";

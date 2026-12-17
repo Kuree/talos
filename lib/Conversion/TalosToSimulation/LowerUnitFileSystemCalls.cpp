@@ -1588,7 +1588,7 @@ UnitLowering::lowerFileSystemCall(semantic::SVCallExpressionOp op) {
           isa<semantic::SVEmptyArgumentExpressionOp>(outputChildren[1]))
         actual = outputChildren.front();
     }
-    FailureOr<Value> destination = lowerExpression(actual, true);
+    FailureOr<Value> destination = lowerWriteTarget(actual);
     if (failed(destination))
       return failure();
     // IEEE 1800-2017 21.3.7: the description is written into `str`, which
@@ -1641,7 +1641,7 @@ UnitLowering::lowerFileSystemCall(semantic::SVCallExpressionOp op) {
           isa<semantic::SVEmptyArgumentExpressionOp>(outputChildren[1]))
         actual = outputChildren.front();
     }
-    FailureOr<Value> destination = lowerExpression(actual, true);
+    FailureOr<Value> destination = lowerWriteTarget(actual);
     FailureOr<Value> descriptor = lowerInteger(children[1], i32);
     if (failed(destination) || failed(descriptor))
       return failure();

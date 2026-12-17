@@ -3367,6 +3367,12 @@ UnitLowering::captureWriteTarget(Operation *destination, Location location) {
   return captureLValue(destination, location);
 }
 
+FailureOr<Value> UnitLowering::lowerWriteTarget(Operation *destination) {
+  // Like captureWriteTarget, for a destination stored through directly.
+  llvm::SaveAndRestore<bool> capturing(capturingWriteTarget, true);
+  return lowerExpression(destination, /*lvalue=*/true);
+}
+
 LogicalResult UnitLowering::writeLValue(Operation *destination, Value value,
                                         bool sourceSigned, bool nonblocking,
                                         Location location, Value delay) {

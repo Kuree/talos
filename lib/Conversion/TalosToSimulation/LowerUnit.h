@@ -367,6 +367,10 @@ private:
   /// Capture the target of a plain write, which writes it without reading it.
   ::mlir::FailureOr<CapturedLValue>
   captureWriteTarget(::mlir::Operation *destination, ::mlir::Location location);
+  /// Lower the reference a plain write stores through, such as an output
+  /// actual or a system task destination: it is written without being read.
+  ::mlir::FailureOr<::mlir::Value>
+  lowerWriteTarget(::mlir::Operation *destination);
   ::mlir::FailureOr<::mlir::Value>
   loadCapturedLValue(const CapturedLValue &destination,
                      ::mlir::Location location);
