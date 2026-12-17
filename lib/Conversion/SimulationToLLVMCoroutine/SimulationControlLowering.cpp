@@ -866,15 +866,18 @@ public:
       return failure();
     Location location = operation.getLoc();
     Value context = loadCurrentRuntimeContext(rewriter, location);
-    Value status = LLVM::CallOp::create(
-                       rewriter, location, TypeRange{rewriter.getI32Type()},
-                       getNativeRuntimeCallee(
-                           rewriter.getContext(),
-                           operation.getFile()
-                               ? NativeRuntimeEntry::FileMonitorRegisterLogical
-                               : NativeRuntimeEntry::MonitorRegisterLogical),
-                       ValueRange{context, adaptor.getProcess().front()})
-                       .getResult();
+    SmallVector<Value> arguments{context, adaptor.getProcess().front()};
+    NativeRuntimeEntry entry = NativeRuntimeEntry::MonitorRegisterLogical;
+    if (operation.getDescriptor()) {
+      entry = NativeRuntimeEntry::FileMonitorRegisterLogical;
+      llvm::append_range(arguments, adaptor.getDescriptor());
+      llvm::append_range(arguments, adaptor.getEpoch());
+    }
+    Value status =
+        LLVM::CallOp::create(
+            rewriter, location, TypeRange{rewriter.getI32Type()},
+            getNativeRuntimeCallee(rewriter.getContext(), entry), arguments)
+            .getResult();
     reportRuntimeControlStatus(rewriter, location, context, status);
     rewriter.eraseOp(operation);
     return success();
@@ -902,6 +905,46 @@ public:
             .getResult();
     reportRuntimeControlStatus(rewriter, location, context, status);
     rewriter.eraseOp(operation);
+    return success();
+  }
+};
+
+class FileEpochConversion final
+    : public OpConversionPattern<sim::SimFileEpochOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(sim::SimFileEpochOp operation, OneToNOpAdaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Value context = loadCurrentRuntimeContext(rewriter, operation.getLoc());
+    rewriter.replaceOpWithNewOp<LLVM::CallOp>(
+        operation, TypeRange{rewriter.getI64Type()},
+        getNativeRuntimeCallee(rewriter.getContext(),
+                               NativeRuntimeEntry::FileEpoch),
+        ValueRange{context});
+    return success();
+  }
+};
+
+class FileBoundChannelsConversion final
+    : public OpConversionPattern<sim::SimFileBoundChannelsOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(sim::SimFileBoundChannelsOp operation,
+                  OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (adaptor.getDescriptor().size() != 1 || adaptor.getEpoch().size() != 1)
+      return failure();
+    Value context = loadCurrentRuntimeContext(rewriter, operation.getLoc());
+    rewriter.replaceOpWithNewOp<LLVM::CallOp>(
+        operation, TypeRange{rewriter.getI32Type()},
+        getNativeRuntimeCallee(rewriter.getContext(),
+                               NativeRuntimeEntry::FileBoundChannels),
+        ValueRange{context, adaptor.getDescriptor().front(),
+                   adaptor.getEpoch().front()});
     return success();
   }
 };
@@ -956,7 +999,8 @@ void populateControlToLLVMConversionPatterns(RewritePatternSet &patterns,
                ProcessStatusConversion, ProcessEventPendingConversion,
                ProcessRandomStateConversion, ProcessSetRandomStateConversion,
                MonitorRegisterConversion, MonitorControlConversion,
-               MonitorCurrentConversion>(converter, context);
+               MonitorCurrentConversion, FileEpochConversion,
+               FileBoundChannelsConversion>(converter, context);
   patterns.add<OnceConversion<sim::SimStaticOnceOp>>(
       converter, context,
       getNativeRuntimeSymbol(NativeRuntimeEntry::StaticOnce));

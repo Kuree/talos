@@ -84,6 +84,9 @@ constexpr uint32_t kIntrinsicFileEof = TALOS_RT_INTRINSIC_V1_FILE_EOF;
 constexpr uint32_t kIntrinsicFileSeek = TALOS_RT_INTRINSIC_V1_FILE_SEEK;
 constexpr uint32_t kIntrinsicFileTell = TALOS_RT_INTRINSIC_V1_FILE_TELL;
 constexpr uint32_t kIntrinsicFileRewind = TALOS_RT_INTRINSIC_V1_FILE_REWIND;
+constexpr uint32_t kIntrinsicFileEpoch = TALOS_RT_INTRINSIC_V1_FILE_EPOCH;
+constexpr uint32_t kIntrinsicFileBoundChannels =
+    TALOS_RT_INTRINSIC_V1_FILE_BOUND_CHANNELS;
 constexpr uint32_t kIntrinsicSpawn = TALOS_RT_INTRINSIC_V1_SPAWN;
 constexpr uint32_t kIntrinsicProcessCurrent =
     TALOS_RT_INTRINSIC_V1_PROCESS_CURRENT;

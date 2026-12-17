@@ -941,9 +941,12 @@ bool validIntrinsic(const Image &image, const Function &function,
            site.outputCount == 0 && string(input(0)) &&
            twoStateBits(input(1), 64);
   case TALOS_RT_INTRINSIC_V1_MONITOR_REGISTER:
-    return signature.flags <= 1 && site.inputCount == 1 &&
+    return signature.flags <= 1 &&
+           site.inputCount == (signature.flags ? 3 : 1) &&
            site.outputCount == 0 &&
-           (twoStateBits(input(0), 64) || handle(input(0)));
+           (twoStateBits(input(0), 64) || handle(input(0))) &&
+           (!signature.flags ||
+            (twoStateBits(input(1), 32) && twoStateBits(input(2), 64)));
   case TALOS_RT_INTRINSIC_V1_PROCESS_CURRENT:
     return signature.flags == 0 && site.inputCount == 0 &&
            site.outputCount == 1 && twoStateBits(output(0), 64);
@@ -1915,6 +1918,13 @@ bool validIntrinsic(const Image &image, const Function &function,
     return site.inputCount == 3 && site.outputCount == 1 &&
            bits(input(0), 32) && bits(input(1), 64) && bits(input(2), 32) &&
            bits(output(0), 32);
+  case TALOS_RT_INTRINSIC_V1_FILE_EPOCH:
+    return site.inputCount == 0 && site.outputCount == 1 &&
+           twoStateBits(output(0), 64);
+  case TALOS_RT_INTRINSIC_V1_FILE_BOUND_CHANNELS:
+    return site.inputCount == 2 && site.outputCount == 1 &&
+           twoStateBits(input(0), 32) && twoStateBits(input(1), 64) &&
+           twoStateBits(output(0), 32);
   case TALOS_RT_INTRINSIC_V1_FILE_TELL:
     return site.inputCount == 1 && site.outputCount == 1 &&
            bits(input(0), 32) && bits(output(0), 64);

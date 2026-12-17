@@ -185,6 +185,8 @@ struct FileEntry {
   // is opened, so dormant VPI support adds no scheduler-side work.
   std::string name{};
   Direction direction = Direction::None;
+  // The talos_rt_context::fileEpoch at which this entry last opened or closed.
+  uint64_t changedAt = 0;
 };
 
 bool talos_rt_file_name_unlocked(talos_rt_context *context, uint32_t descriptor,
@@ -4005,14 +4007,17 @@ struct talos_rt_context {
   std::vector<uint64_t> armingManagedReads;
   bool armingManaged = false;
   // IEEE 1800-2023 21.3.2: the active $fmonitor processes, by logical
-  // process. Each reports on its own; an $fclose of the descriptor it last
-  // wrote to cancels it.
+  // process. Each reports on its own to the channels its descriptor named at
+  // the call (`epoch`); closing the last of them cancels it (21.3.1).
   struct FileMonitor {
     std::string report;
     bool reported = false;
     uint32_t descriptor = 0;
+    uint64_t epoch = 0;
   };
   std::unordered_map<uint64_t, FileMonitor> fileMonitors;
+  // The number of files opened and closed so far.
+  uint64_t fileEpoch = 0;
   // Release wakes the original evaluator. Keep an identical pending drive's
   // deadline, but allow an otherwise unchanged dormant RHS to propagate.
   void invalidateContinuousSample(InertialDriverSite site) {
@@ -4204,10 +4209,13 @@ inline void talos_rt_unregister_unstarted_actor(talos_rt_context *context,
   talos_rt_unstarted_actors(context, phase).erase(logicalToken);
 }
 
-// Cancels the $fmonitor processes writing to a descriptor $fclose closed
+// The channels of `descriptor` that still name the files they named at `epoch`
+// (talos_rt_v1_file_bound_channels).
+uint32_t talos_rt_bound_channels_unlocked(const talos_rt_context *context,
+                                          uint32_t descriptor, uint64_t epoch);
+// Cancels the $fmonitor processes left without a channel by an $fclose
 // (IEEE 1800-2023 21.3.1, 21.3.2).
-void talos_rt_cancel_file_monitors_unlocked(talos_rt_context *context,
-                                            uint32_t descriptor);
+void talos_rt_cancel_file_monitors_unlocked(talos_rt_context *context);
 inline bool talos_rt_logical_process_terminated(const talos_rt_context *context,
                                                 uint64_t logicalToken) {
   if (!context || logicalToken == 0)

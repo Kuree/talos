@@ -32,6 +32,11 @@ module attributes {
       simulation.monitor.register %child
       simulation.monitor.control true
       %current = simulation.monitor.current
+      %descriptor = arith.constant 2 : i32
+      %epoch = simulation.file.epoch %ctx : (!simulation.context) -> i64
+      %open = simulation.file.bound_channels %ctx, %descriptor, %epoch
+          : (!simulation.context, i32, i64) -> i32
+      simulation.monitor.register %child file %open epoch %epoch
       simulation.children.disable
       simulation.return
     }
@@ -72,6 +77,9 @@ module attributes {
 // NATIVE: llvm.call @talos_rt_v1_monitor_register_logical
 // NATIVE: llvm.call @talos_rt_v1_monitor_control
 // NATIVE: llvm.call @talos_rt_v1_monitor_current
+// NATIVE: %[[EPOCH:.*]] = llvm.call @talos_rt_v1_file_epoch(%{{.*}}) : (!llvm.ptr) -> i64
+// NATIVE: %[[OPEN:.*]] = llvm.call @talos_rt_v1_file_bound_channels(%{{.*}}, %{{.*}}, %[[EPOCH]])
+// NATIVE: llvm.call @talos_rt_v1_file_monitor_register_logical(%{{.*}}, %{{.*}}, %[[OPEN]], %[[EPOCH]])
 // NATIVE: llvm.call @talos_rt_v1_scheduler_disable_children
 // NATIVE-NOT: simulation.control
 // NATIVE-NOT: simulation.static.once

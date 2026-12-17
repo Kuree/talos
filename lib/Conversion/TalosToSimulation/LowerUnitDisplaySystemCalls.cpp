@@ -1431,17 +1431,34 @@ UnitLowering::lowerDisplaySystemCall(semantic::SVCallExpressionOp op) {
     persistentMonitor = true;
   }
   if (!postponedDisplay.empty()) {
+    // IEEE 1800-2023 21.3.1: an $fclose cancels the $fstrobe and $fmonitor
+    // tasks writing to the closed file, and a later $fopen may reuse its
+    // channel. The task therefore names the files its descriptor names at the
+    // call, whatever the descriptor's variable or channels become later.
+    Value descriptor, epoch;
+    if (name.starts_with("$f")) {
+      if (children.empty()) {
+        emitError(location) << name << " requires a descriptor";
+        return failure();
+      }
+      FailureOr<Value> lowered = lowerInteger(children.front(), i32);
+      if (failed(lowered))
+        return failure();
+      descriptor = *lowered;
+      epoch = sim::SimFileEpochOp::create(builder, location,
+                                          builder.getI64Type(), context);
+    }
     FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> callback =
-        outlinePostponedDisplay(op, postponedDisplay, persistentMonitor);
+        outlinePostponedDisplay(op, postponedDisplay, persistentMonitor,
+                                descriptor, epoch);
     if (failed(callback))
       return failure();
     sim::SimSpawnOp spawned = sim::SimSpawnOp::create(
         builder, location, callback->first.getSymNameAttr(), callback->second,
         ArrayAttr{}, ArrayAttr{});
     if (persistentMonitor)
-      sim::SimMonitorRegisterOp::create(
-          builder, location, spawned.getProcess(),
-          name.starts_with("$fmonitor") ? builder.getUnitAttr() : UnitAttr{});
+      sim::SimMonitorRegisterOp::create(builder, location, spawned.getProcess(),
+                                        descriptor, epoch);
     else
       sim::mark<sim::metadata::PostponedDisplay>(spawned);
     return dummyTaskResult();
@@ -1539,6 +1556,9 @@ UnitLowering::lowerDisplaySystemCall(semantic::SVCallExpressionOp op) {
       if (failed(lowered))
         return failure();
       descriptor = *lowered;
+      if (Value epoch = values.lookup(fileEpochPath))
+        descriptor = sim::SimFileBoundChannelsOp::create(
+            builder, location, i32, context, descriptor, epoch);
     }
     SmallVector<Value> items;
     SmallVector<int32_t> flags;

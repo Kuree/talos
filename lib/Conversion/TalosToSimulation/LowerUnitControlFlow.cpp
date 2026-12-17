@@ -1389,8 +1389,8 @@ UnitLowering::outlineForkBranch(
 
 FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>>
 UnitLowering::outlinePostponedDisplay(semantic::SVCallExpressionOp call,
-                                      StringRef immediateName,
-                                      bool persistent) {
+                                      StringRef immediateName, bool persistent,
+                                      Value descriptor, Value epoch) {
   uint64_t ordinal = nextPostponedOrdinal++;
   uint64_t node = call->getAttrOfType<IntegerAttr>("node_id")
                       ? call->getAttrOfType<IntegerAttr>("node_id")
@@ -1411,11 +1411,17 @@ UnitLowering::outlinePostponedDisplay(semantic::SVCallExpressionOp call,
     sim::mark<sim::metadata::MonitorCallback>(call);
   SmallVector<MonitorObservation> observations;
   bool observationComplete = false;
+  SmallVector<std::pair<Operation *, Value>> expressionCaptures;
+  SmallVector<std::pair<StringRef, Value>> explicitCaptures;
+  if (epoch) {
+    expressionCaptures.emplace_back(getChildren(call).front(), descriptor);
+    explicitCaptures.emplace_back(fileEpochPath, epoch);
+  }
   FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> outlined =
       outlineForkBranch(call, node, static_cast<unsigned>(ordinal),
                         sim::EventRegion::Postponed,
-                        /*captureReferences=*/true, {}, {}, {},
-                        persistent ? &observations : nullptr,
+                        /*captureReferences=*/true, expressionCaptures, {},
+                        explicitCaptures, persistent ? &observations : nullptr,
                         persistent ? &observationComplete : nullptr);
   call->setAttr("callee_name", previousName);
   if (previousMonitorCallback)

@@ -570,6 +570,8 @@ void declareProcessSpawnRuntimeABI(ModuleOp module) {
                          NativeRuntimeEntry::FileMonitorRegisterLogical,
                          NativeRuntimeEntry::MonitorControl,
                          NativeRuntimeEntry::MonitorCurrent,
+                         NativeRuntimeEntry::FileEpoch,
+                         NativeRuntimeEntry::FileBoundChannels,
                          NativeRuntimeEntry::ProcessInstanceDestroy});
 }
 

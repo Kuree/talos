@@ -1315,6 +1315,8 @@ enum {
   TALOS_RT_INTRINSIC_V1_PLUSARG_PARSE_REAL = UINT32_C(0x00010117),
   TALOS_RT_INTRINSIC_V1_SDF_ANNOTATION_LOG = UINT32_C(0x00010118),
   TALOS_RT_INTRINSIC_V1_SDF_ANNOTATE = UINT32_C(0x00010119),
+  TALOS_RT_INTRINSIC_V1_FILE_EPOCH = UINT32_C(0x0001011a),
+  TALOS_RT_INTRINSIC_V1_FILE_BOUND_CHANNELS = UINT32_C(0x0001011b),
   TALOS_RT_INTRINSIC_V1_SPAWN = UINT32_C(0x00010200),
   TALOS_RT_INTRINSIC_V1_NBA = UINT32_C(0x00010201),
   // Statically planned NBA. The final i64 input is the NBASiteAttr identity;
@@ -4616,10 +4618,12 @@ talos_rt_status talos_rt_v1_monitor_register_logical(talos_rt_context *context,
                                                      uint64_t logical_process);
 // Register one more $fmonitor process, by its tagged logical-process identity:
 // it reports independently of $monitor and of every other $fmonitor, ignores
-// $monitoron/$monitoroff, and ends when its descriptor is closed.
+// $monitoron/$monitoroff, and ends when the last channel `descriptor` named at
+// `epoch` is closed (talos_rt_v1_file_bound_channels).
 talos_rt_status
 talos_rt_v1_file_monitor_register_logical(talos_rt_context *context,
-                                          uint64_t logical_process);
+                                          uint64_t logical_process,
+                                          uint32_t descriptor, uint64_t epoch);
 talos_rt_status talos_rt_v1_monitor_control(talos_rt_context *context,
                                             uint32_t enabled);
 uint32_t talos_rt_v1_monitor_current(talos_rt_context *context);
@@ -6813,6 +6817,13 @@ talos_rt_status talos_rt_v1_file_tell(talos_rt_context *context,
                                       uint32_t descriptor, int64_t *out_offset);
 talos_rt_status talos_rt_v1_file_rewind(talos_rt_context *context,
                                         uint32_t descriptor);
+// The number of files opened and closed so far. An $fstrobe or $fmonitor call
+// records it with its descriptor (IEEE 1800-2023 21.3.1, 21.3.2).
+uint64_t talos_rt_v1_file_epoch(talos_rt_context *context);
+// `descriptor` without the channels closed or opened after `epoch`: they no
+// longer name the files they named then. Zero when none is left.
+uint32_t talos_rt_v1_file_bound_channels(talos_rt_context *context,
+                                         uint32_t descriptor, uint64_t epoch);
 
 #ifdef __cplusplus
 } // extern "C"

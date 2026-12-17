@@ -1618,8 +1618,6 @@ talos_rt_v1_display(talos_rt_context *context, uint32_t descriptor,
         return TALOS_RT_OK;
       last = std::move(report);
       reported = true;
-      if (fileMonitorReport)
-        fileMonitor->second.descriptor = descriptor;
     }
     talos_rt_status written = writeUnlocked(context, descriptor, output.data(),
                                             output.size(), nullptr);

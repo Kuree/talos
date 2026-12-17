@@ -285,6 +285,11 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
   if (auto op = dyn_cast<sim::SimFileTellOp>(operation))
     return emitIntrinsic(plan, kIntrinsicFileTell, {op.getDescriptor()},
                          {op.getResult()});
+  if (auto op = dyn_cast<sim::SimFileEpochOp>(operation))
+    return emitIntrinsic(plan, kIntrinsicFileEpoch, {}, {op.getResult()});
+  if (auto op = dyn_cast<sim::SimFileBoundChannelsOp>(operation))
+    return emitIntrinsic(plan, kIntrinsicFileBoundChannels,
+                         {op.getDescriptor(), op.getEpoch()}, {op.getResult()});
   if (auto op = dyn_cast<sim::SimFileRewindOp>(operation))
     return emitIntrinsic(plan, kIntrinsicFileRewind, {op.getDescriptor()},
                          {op.getResult()});
@@ -1322,8 +1327,9 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
                          {op.getPath(), op.getValue()}, {},
                          static_cast<uint32_t>(op.getAction()));
   if (auto op = dyn_cast<sim::SimMonitorRegisterOp>(operation))
-    return emitIntrinsic(plan, kIntrinsicMonitorRegister, {op.getProcess()}, {},
-                         op.getFile() ? 1 : 0);
+    return emitIntrinsic(plan, kIntrinsicMonitorRegister,
+                         SmallVector<Value>(op.getOperands()), {},
+                         op.getDescriptor() ? 1 : 0);
   if (auto op = dyn_cast<sim::SimMonitorControlOp>(operation))
     return emitIntrinsic(plan, kIntrinsicMonitorControl, {}, {},
                          op.getEnabled() ? 1 : 0);

@@ -703,15 +703,18 @@ TALOS_NATIVE_RUNTIME(ExportCallGuarded, talos_rt_v1_export_call_guarded,
                      SIG(I32, I32, I32, I64, Ptr, I32, Ptr, I32), None)
 TALOS_NATIVE_RUNTIME(ExportString, talos_rt_v1_export_string, SIG(Ptr, I32),
                      None)
+TALOS_NATIVE_RUNTIME(FileBoundChannels, talos_rt_v1_file_bound_channels,
+                     SIG(I32, Ptr, I32, I64), None)
 TALOS_NATIVE_RUNTIME(FileClose, talos_rt_v1_file_close, SIG(I32, Ptr, I32),
                      None)
 TALOS_NATIVE_RUNTIME(FileEof, talos_rt_v1_file_eof, SIG(I32, Ptr, I32, Ptr),
                      None)
+TALOS_NATIVE_RUNTIME(FileEpoch, talos_rt_v1_file_epoch, SIG(I64, Ptr), None)
 TALOS_NATIVE_RUNTIME(FileErrorString, talos_rt_v1_file_error_string,
                      SIG(I32, Ptr, Ptr, I32, Ptr, Ptr), None)
 TALOS_NATIVE_RUNTIME(FileMonitorRegisterLogical,
                      talos_rt_v1_file_monitor_register_logical,
-                     SIG(I32, Ptr, I64), None)
+                     SIG(I32, Ptr, I64, I32, I64), None)
 TALOS_NATIVE_RUNTIME(FileFlush, talos_rt_v1_file_flush, SIG(I32, Ptr, I32),
                      EvalInline | PendingTransparent | ReadinessTransparent |
                          CutQuiet | QueueStable)

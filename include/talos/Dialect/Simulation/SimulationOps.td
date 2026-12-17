@@ -4644,6 +4644,25 @@ def SimFileTellOp : SimFileOp<"file.tell",
   let summary = "read the current file position";
 }
 
+def SimFileEpochOp : SimFileOp<"file.epoch",
+    (ins SimContextType:$execution_context), (outs I64:$result),
+    [MemRead<SimIOResource>]> {
+  let summary = "count the files opened and closed so far";
+}
+
+def SimFileBoundChannelsOp : SimFileOp<"file.bound_channels",
+    (ins SimContextType:$execution_context, I32:$descriptor, I64:$epoch),
+    (outs I32:$result), [MemRead<SimIOResource>]> {
+  let summary = "select the channels of a descriptor unchanged since an epoch";
+  let description = [{
+    An `$fclose` cancels the `$fstrobe` and `$fmonitor` tasks writing to the
+    closed file, and a later `$fopen` may reuse its channel for another file
+    (IEEE 1800-2023 21.3.1). `result` is `descriptor` without the channels
+    that were closed or opened after `simulation.file.epoch` returned `epoch`,
+    and zero when none is left.
+  }];
+}
+
 def SimFileRewindOp : SimFileOp<"file.rewind",
     (ins SimContextType:$execution_context, I32:$descriptor), (outs I32:$result)> {
   let summary = "rewind a file and clear its error indicators";
@@ -5302,6 +5321,7 @@ def SimAssertionKillEpochOp : SimOp<"assert.kill_epoch", [
 }
 
 def SimMonitorRegisterOp : SimOp<"monitor.register", [
+    AttrSizedOperandSegments,
     MemoryEffects<[MemWrite<SimSchedulerResource>,
                    MemWrite<SimProcessResource>]>
   ]> {
@@ -5310,10 +5330,13 @@ def SimMonitorRegisterOp : SimOp<"monitor.register", [
     Without `file` the process replaces the context-wide $monitor process
     (IEEE 1800-2023 21.2.3). With `file` it is one more $fmonitor process:
     any number are active at once, $monitoron and $monitoroff do not control
-    them, and an $fclose of the descriptor one writes to cancels it (21.3.2).
+    them, and closing the last of the channels `descriptor` named at `epoch`
+    (see `simulation.file.epoch`) cancels it (21.3.1, 21.3.2).
   }];
-  let arguments = (ins SimProcessType:$process, UnitAttr:$file);
-  let assemblyFormat = "$process (`file` $file^)? attr-dict";
+  let arguments = (ins SimProcessType:$process, Optional<I32>:$descriptor,
+                       Optional<I64>:$epoch);
+  let assemblyFormat =
+      "$process (`file` $descriptor^ `epoch` $epoch)? attr-dict";
 }
 
 def SimMonitorControlOp : SimOp<"monitor.control", [

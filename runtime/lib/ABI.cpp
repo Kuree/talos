@@ -1389,7 +1389,8 @@ ABI_FUNCTION(talos_rt_v1_monitor_register,
 ABI_FUNCTION(talos_rt_v1_monitor_register_logical,
              talos_rt_status (*)(talos_rt_context *, uint64_t));
 ABI_FUNCTION(talos_rt_v1_file_monitor_register_logical,
-             talos_rt_status (*)(talos_rt_context *, uint64_t));
+             talos_rt_status (*)(talos_rt_context *, uint64_t, uint32_t,
+                                 uint64_t));
 ABI_FUNCTION(talos_rt_v1_monitor_control,
              talos_rt_status (*)(talos_rt_context *, uint32_t));
 ABI_FUNCTION(talos_rt_v1_monitor_current, uint32_t (*)(talos_rt_context *));
@@ -1544,6 +1545,9 @@ ABI_FUNCTION(talos_rt_v1_file_tell,
              talos_rt_status (*)(talos_rt_context *, uint32_t, int64_t *));
 ABI_FUNCTION(talos_rt_v1_file_rewind,
              talos_rt_status (*)(talos_rt_context *, uint32_t));
+ABI_FUNCTION(talos_rt_v1_file_epoch, uint64_t (*)(talos_rt_context *));
+ABI_FUNCTION(talos_rt_v1_file_bound_channels,
+             uint32_t (*)(talos_rt_context *, uint32_t, uint64_t));
 ABI_FUNCTION(talos_rt_v1_fragment_execute,
              talos_rt_status (*)(const talos_rt_fragment_descriptor_v1 *,
                                  talos_rt_context *, void *, uint64_t, uint32_t,

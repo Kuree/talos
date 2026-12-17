@@ -4818,17 +4818,25 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
   case TALOS_RT_INTRINSIC_V1_MONITOR_REGISTER: {
     if (!context)
       return TALOS_RT_INVALID_ARGUMENT;
+    uint32_t descriptor = 0;
+    uint64_t epoch = 0;
+    if (signature.flags) {
+      auto channels = scalar(1), changes = scalar(2);
+      if (!channels || !changes)
+        return TALOS_RT_INVALID_BYTECODE;
+      descriptor = static_cast<uint32_t>(*channels);
+      epoch = *changes;
+    }
     Layout process = layoutAt(image, frame.function, inputRegister(0));
     if (process.kind == TALOS_RT_DBREG_BITS && process.width == 64 &&
         process.size == sizeof(uint64_t)) {
       uint64_t logicalProcess = 0;
       std::memcpy(&logicalProcess, frame.data + process.offset,
                   sizeof(logicalProcess));
-      return signature.flags
-                 ? talos_rt_v1_file_monitor_register_logical(context,
-                                                             logicalProcess)
-                 : talos_rt_v1_monitor_register_logical(context,
-                                                        logicalProcess);
+      return signature.flags ? talos_rt_v1_file_monitor_register_logical(
+                                   context, logicalProcess, descriptor, epoch)
+                             : talos_rt_v1_monitor_register_logical(
+                                   context, logicalProcess);
     }
     if (process.kind != TALOS_RT_DBREG_HANDLE || process.size < 32)
       return TALOS_RT_INVALID_BYTECODE;
@@ -4842,10 +4850,11 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     if (kind != TALOS_RT_DESCRIPTOR_PROCESS || begin <= 0 || begin != start ||
         end != begin + 1)
       return TALOS_RT_INVALID_HANDLE;
-    return signature.flags ? talos_rt_v1_file_monitor_register_logical(
-                                 context, static_cast<uint64_t>(begin))
-                           : talos_rt_v1_monitor_register(
-                                 context, static_cast<uint64_t>(begin), 1);
+    return signature.flags
+               ? talos_rt_v1_file_monitor_register_logical(
+                     context, static_cast<uint64_t>(begin), descriptor, epoch)
+               : talos_rt_v1_monitor_register(context,
+                                              static_cast<uint64_t>(begin), 1);
   }
   case TALOS_RT_INTRINSIC_V1_PROCESS_CURRENT:
     return sentinel(0, talos_rt_v1_process_current(context));
@@ -6699,6 +6708,16 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         context, static_cast<uint32_t>(*descriptor), &offset);
     return sentinel(0, status == TALOS_RT_OK ? static_cast<uint64_t>(offset)
                                              : UINT64_MAX);
+  }
+  case TALOS_RT_INTRINSIC_V1_FILE_EPOCH:
+    return sentinel(0, talos_rt_v1_file_epoch(context));
+  case TALOS_RT_INTRINSIC_V1_FILE_BOUND_CHANNELS: {
+    auto descriptor = scalar(0), epoch = scalar(1);
+    if (!descriptor || !epoch)
+      return TALOS_RT_INVALID_BYTECODE;
+    return sentinel(0,
+                    talos_rt_v1_file_bound_channels(
+                        context, static_cast<uint32_t>(*descriptor), *epoch));
   }
   case TALOS_RT_INTRINSIC_V1_FILE_REWIND: {
     auto descriptor = scalar(0);

@@ -42,6 +42,10 @@ void collectClockingCapturePaths(::mlir::Operation *nested,
                                  ::llvm::StringRef path,
                                  ::llvm::StringSet<> &referencedPaths);
 
+/// Names the `file.epoch` at which an $fstrobe or $fmonitor was called in the
+/// process that displays for it.
+inline constexpr ::llvm::StringLiteral fileEpochPath = "$file.epoch";
+
 class UnitLowering {
 public:
   UnitLowering(sim::SimFuncOp function,
@@ -856,10 +860,13 @@ private:
           nullptr,
       bool *monitorObservationComplete = nullptr,
       ::mlir::ArrayRef<::llvm::StringRef> liveReferencePaths = {});
+  /// Outlines the display of `call` into a Postponed process. With `epoch` it
+  /// writes to the channels `descriptor` named at that `file.epoch`.
   ::mlir::FailureOr<
       std::pair<sim::SimFuncOp, ::mlir::SmallVector<::mlir::Value>>>
   outlinePostponedDisplay(semantic::SVCallExpressionOp call,
-                          ::mlir::StringRef immediateName, bool persistent);
+                          ::mlir::StringRef immediateName, bool persistent,
+                          ::mlir::Value descriptor, ::mlir::Value epoch);
   ::mlir::FailureOr<
       std::pair<sim::SimFuncOp, ::mlir::SmallVector<::mlir::Value>>>
   outlineAsyncPla(semantic::SVCallExpressionOp call,

@@ -79,6 +79,11 @@ bool getOutputsUnlocked(talos_rt_context *context, uint32_t descriptor,
   return !outputs.empty();
 }
 
+// Marks that a descriptor now names another file, or none.
+void changeFile(talos_rt_context *context, FileEntry &entry) {
+  entry.changedAt = ++context->fileEpoch;
+}
+
 // IEEE 1800-2023 21.3.7 (lrm-2023.txt:44483-44489) describes the latest
 // I/O operation. Talos interprets that as the latest operation on the file
 // descriptor supplied to $ferror.
@@ -712,6 +717,7 @@ extern "C" talos_rt_status talos_rt_v1_file_open_mcd(talos_rt_context *context,
     uint32_t bit = context->freeMCDs.back();
     context->freeMCDs.pop_back();
     context->mcd[bit] = {stream, 0, true, false, {}, std::move(*pathString)};
+    changeFile(context, context->mcd[bit]);
     *outDescriptor = uint32_t{1} << bit;
     return TALOS_RT_OK;
   });
@@ -798,6 +804,7 @@ talos_rt_v1_file_open(talos_rt_context *context, const char *path,
       context->files.push_back(
           {stream.get(), 0, writable, readable, {}, std::move(*pathString)});
     }
+    changeFile(context, context->files[index]);
     stream.release();
     *outDescriptor = kFDTag | index;
     return TALOS_RT_OK;
@@ -933,7 +940,8 @@ extern "C" talos_rt_status talos_rt_v1_file_close(talos_rt_context *context,
       entry->stream = nullptr;
       std::string{}.swap(entry->pendingInput);
       entry->name.clear();
-      talos_rt_cancel_file_monitors_unlocked(context, descriptor);
+      changeFile(context, *entry);
+      talos_rt_cancel_file_monitors_unlocked(context);
       if (result != 0) {
         recordIOError(context, *entry, "fclose failed");
         return TALOS_RT_IO_ERROR;
@@ -955,14 +963,46 @@ extern "C" talos_rt_status talos_rt_v1_file_close(talos_rt_context *context,
       context->mcd[bit].stream = nullptr;
       context->mcd[bit].name.clear();
       context->freeMCDs.push_back(bit);
-      talos_rt_cancel_file_monitors_unlocked(context, uint32_t{1} << bit);
+      changeFile(context, context->mcd[bit]);
       if (result != 0) {
         recordIOError(context, context->mcd[bit], "fclose failed");
         status = TALOS_RT_IO_ERROR;
       }
     }
+    talos_rt_cancel_file_monitors_unlocked(context);
     return status;
   });
+}
+
+uint32_t talos_rt_bound_channels_unlocked(const talos_rt_context *context,
+                                          uint32_t descriptor, uint64_t epoch) {
+  if (descriptor & kFDTag) {
+    uint32_t index = descriptor & kFDIndexMask;
+    return index < context->files.size() &&
+                   context->files[index].changedAt > epoch
+               ? 0
+               : descriptor;
+  }
+  for (uint32_t bit = 0; bit < 31; ++bit)
+    if (context->mcd[bit].changedAt > epoch)
+      descriptor &= ~(uint32_t{1} << bit);
+  return descriptor;
+}
+
+extern "C" uint64_t talos_rt_v1_file_epoch(talos_rt_context *context) {
+  if (!context)
+    return 0;
+  std::lock_guard<TalosContextMutex> lock(context->mutex);
+  return context->fileEpoch;
+}
+
+extern "C" uint32_t talos_rt_v1_file_bound_channels(talos_rt_context *context,
+                                                    uint32_t descriptor,
+                                                    uint64_t epoch) {
+  if (!context)
+    return 0;
+  std::lock_guard<TalosContextMutex> lock(context->mutex);
+  return talos_rt_bound_channels_unlocked(context, descriptor, epoch);
 }
 
 extern "C" talos_rt_status talos_rt_v1_file_flush(talos_rt_context *context,

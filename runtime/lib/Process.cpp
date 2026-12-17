@@ -4192,29 +4192,24 @@ talos_rt_v1_monitor_register_logical(talos_rt_context *context,
 
 extern "C" talos_rt_status
 talos_rt_v1_file_monitor_register_logical(talos_rt_context *context,
-                                          uint64_t logicalProcess) {
+                                          uint64_t logicalProcess,
+                                          uint32_t descriptor, uint64_t epoch) {
   if (!context || logicalProcess == 0)
     return TALOS_RT_INVALID_ARGUMENT;
   TALOS_RT_TRY {
     ContextMutexLock lock(context);
-    context->fileMonitors[logicalProcess] = {};
+    context->fileMonitors[logicalProcess] = {{}, false, descriptor, epoch};
     return TALOS_RT_OK;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
 }
 
-void talos_rt_cancel_file_monitors_unlocked(talos_rt_context *context,
-                                            uint32_t descriptor) {
-  constexpr uint32_t fileDescriptorTag = uint32_t{1} << 31;
+void talos_rt_cancel_file_monitors_unlocked(talos_rt_context *context) {
   for (auto monitor = context->fileMonitors.begin();
        monitor != context->fileMonitors.end();) {
-    uint32_t written = monitor->second.descriptor;
-    bool cancelled =
-        (descriptor & fileDescriptorTag) != 0
-            ? written == descriptor
-            : (written & fileDescriptorTag) == 0 && (written & descriptor) != 0;
-    if (!cancelled) {
+    if (talos_rt_bound_channels_unlocked(context, monitor->second.descriptor,
+                                         monitor->second.epoch) != 0) {
       ++monitor;
       continue;
     }
