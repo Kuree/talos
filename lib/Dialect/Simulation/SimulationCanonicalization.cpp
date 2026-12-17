@@ -2424,9 +2424,10 @@ struct ExplicitReenteredLocalInitialization final
   using OpRewritePattern::OpRewritePattern;
   LogicalResult matchAndRewrite(SimRefAllocOp op,
                                 PatternRewriter &rewriter) const override {
-    // No promotable slot means a reentered allocation without a reset.
+    // Test reentry itself: a slot can be unpromotable for other reasons, and
+    // the store below must make this pattern stop matching.
     if (!getProvenanceSpan(op.getResult().getType().getElementType()) ||
-        !op.getPromotableSlots().empty())
+        !needsReentryReset(op))
       return failure();
     rewriter.setInsertionPointAfter(op);
     SimRefStoreOp::create(rewriter, op.getLoc(), op.getInitialValue(),

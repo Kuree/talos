@@ -40,6 +40,10 @@ mlir::LogicalResult verifyVPICallSite(mlir::Operation *operation,
                                       mlir::SymbolTableCollection &symbols,
                                       bool isTask);
 
+/// True when \p allocation lies on a cycle and no store resets it before its
+/// first use, so its initial value must be stored on every reentry (LRM 6.21).
+bool needsReentryReset(SimRefAllocOp allocation);
+
 /// True when \p type is a four-state logic type or an aggregate containing one.
 bool containsFourStateLeaf(mlir::Type type);
 

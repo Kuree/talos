@@ -22,6 +22,7 @@
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
+#include "mlir/IR/Dominance.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
@@ -2000,12 +2001,64 @@ static bool isResetBeforeFirstUse(SimRefAllocOp allocation) {
   return false;
 }
 
+bool needsReentryReset(SimRefAllocOp allocation) {
+  return isReenteredAllocation(allocation) &&
+         !isResetBeforeFirstUse(allocation);
+}
+
+// A disabled named block resumes after the block from the suspension it was
+// waiting at (IEEE 1800-2023 9.6.2), with the values its variables have then.
+// Generic mem2reg models the boundary's resume edge as leaving the boundary
+// itself and would forward the value the slot had when the block was entered.
+// A slot declared outside such a block and written inside it, when the block
+// can suspend, therefore stays in memory.
+static bool isWrittenAcrossControlResume(SimRefAllocOp allocation) {
+  Region *region = allocation->getParentRegion();
+  SmallVector<SimControlBoundaryOp> boundaries;
+  for (Block &block : *region)
+    if (auto boundary = dyn_cast<SimControlBoundaryOp>(block.getTerminator()))
+      boundaries.push_back(boundary);
+  if (boundaries.empty())
+    return false;
+  DominanceInfo dominance(region->getParentOp());
+  for (SimControlBoundaryOp boundary : boundaries) {
+    Block *body = boundary.getBody();
+    if (dominance.dominates(body, allocation->getBlock()))
+      continue;
+    bool suspends = llvm::any_of(*region, [&](Block &block) {
+      Operation *terminator = block.getTerminator();
+      return dominance.dominates(body, &block) && isSuspensionOp(terminator) &&
+             !isa<SimControlBoundaryOp>(terminator);
+    });
+    if (!suspends)
+      continue;
+    SmallVector<Value> references{allocation.getResult()};
+    while (!references.empty()) {
+      Value reference = references.pop_back_val();
+      for (Operation *user : reference.getUsers()) {
+        if (auto load = dyn_cast<SimRefLoadOp>(user);
+            load && load.getReference() == reference)
+          continue;
+        Operation *ancestor = region->findAncestorOpInRegion(*user);
+        if (ancestor && dominance.dominates(body, ancestor->getBlock()))
+          return true;
+        for (Value result : user->getResults())
+          if (isa<RefType>(result.getType()))
+            references.push_back(result);
+      }
+    }
+  }
+  return false;
+}
+
 SmallVector<MemorySlot> SimRefAllocOp::getPromotableSlots() {
   // The initial value belongs to each execution of ref.alloc, not merely to
   // the first entry into its function. Generic mem2reg models an allocator as
   // one definition. A cyclic allocation is therefore only safe to promote
   // when an explicit store resets it before its first use on every reentry.
-  if (isReenteredAllocation(*this) && !isResetBeforeFirstUse(*this))
+  if (needsReentryReset(*this))
+    return {};
+  if (isWrittenAcrossControlResume(*this))
     return {};
   return {{getResult(), getResult().getType().getElementType()}};
 }
@@ -2026,7 +2079,7 @@ static std::optional<unsigned> getUnionSelectedInitializer(Value value) {
 }
 
 SmallVector<DestructurableMemorySlot> SimRefAllocOp::getDestructurableSlots() {
-  if (isReenteredAllocation(*this) && !isResetBeforeFirstUse(*this))
+  if (needsReentryReset(*this))
     return {};
   Type elementType = getResult().getType().getElementType();
   auto destructurable = dyn_cast<DestructurableTypeInterface>(elementType);
