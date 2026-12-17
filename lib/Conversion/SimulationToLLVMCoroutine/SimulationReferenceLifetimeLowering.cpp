@@ -22,6 +22,8 @@
 
 #include "llvm/ADT/SetVector.h"
 
+#include <map>
+
 using namespace mlir;
 
 namespace talos {
@@ -552,6 +554,23 @@ LogicalResult insertAutomaticOwnerReleases(sim::SimFuncOp function,
     // The edge block exists only for bytecode's releases.
     if (bytecodeLocal)
       native::mark<native::BytecodeOwnerRelease>(forward);
+  }
+  // Suspensions that resumed in one block share its continuation ID. Where
+  // they now resume in blocks of their own, one keeps the ID, and the frame
+  // layout gives each other one an unused ID.
+  if (!edgeOrder.empty()) {
+    std::map<uint32_t, Block *> resumeBlocks;
+    for (Block &block : function.getBody()) {
+      Operation *terminator = block.getTerminator();
+      auto site =
+          terminator->getAttrOfType<schedule::ContinuationSiteAttr>("site");
+      if (!site)
+        continue;
+      Block *resume = terminator->getSuccessor(0);
+      if (resumeBlocks.try_emplace(site.getId(), resume).first->second !=
+          resume)
+        terminator->removeAttr("site");
+    }
   }
   for (sim::SimRefAllocOp allocation : plannedAllocations) {
     if (bytecodeLocal)
