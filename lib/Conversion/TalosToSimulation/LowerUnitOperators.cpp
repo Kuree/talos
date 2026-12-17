@@ -1875,9 +1875,65 @@ FailureOr<Value> UnitLowering::logicalEqual(Value lhs, Value rhs, Type type,
     return equal;
   }
 
-  // Tagged and untagged union comparison first requires matching active
-  // alternatives. The existing exact comparator supplies a known result for
-  // that structural check.
+  // An unknown bit of a union member makes the relation ambiguous (11.4.5).
+  // Tags are exact: tagged unions with different active members differ, and
+  // otherwise compare their active member. An untagged union compares every
+  // member.
+  if (auto unionType = dyn_cast<sim::UnpackedUnionType>(type)) {
+    unsigned count = sim::getAggregateNumElements(unionType);
+    auto memberEqual = [&](unsigned index) -> FailureOr<Value> {
+      Type elementType = sim::getAggregateElementType(unionType, index);
+      if (!elementType)
+        return failure();
+      Value left = sim::SimUnionExtractOp::create(builder, location,
+                                                  elementType, lhs, index);
+      Value right = sim::SimUnionExtractOp::create(builder, location,
+                                                   elementType, rhs, index);
+      return logicalEqual(left, right, elementType, location);
+    };
+    if (!unionType.getIsTagged()) {
+      Value equal = known(true);
+      for (unsigned index = 0; index < count; ++index) {
+        FailureOr<Value> member = memberEqual(index);
+        if (failed(member))
+          return failure();
+        equal = conjunction(equal, *member);
+      }
+      return equal;
+    }
+    Block *falseBlock = addBlock();
+    Block *resultBlock = addBlock();
+    resultBlock->addArgument(logicType, location);
+    for (unsigned index = 0; index < count; ++index) {
+      Value leftActive = sim::SimUnionIsActiveOp::create(
+          builder, location, builder.getI1Type(), lhs, index);
+      Value rightActive = sim::SimUnionIsActiveOp::create(
+          builder, location, builder.getI1Type(), rhs, index);
+      Value sameActive = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq, leftActive, rightActive);
+      Block *sameBlock = addBlock();
+      Block *compareBlock = addBlock();
+      Block *nextBlock = addBlock();
+      cf::CondBranchOp::create(builder, location, sameActive, sameBlock,
+                               ValueRange{}, falseBlock, ValueRange{});
+      setCurrent(sameBlock);
+      cf::CondBranchOp::create(builder, location, leftActive, compareBlock,
+                               ValueRange{}, nextBlock, ValueRange{});
+      setCurrent(compareBlock);
+      FailureOr<Value> member = memberEqual(index);
+      if (failed(member))
+        return failure();
+      cf::BranchOp::create(builder, location, resultBlock, ValueRange{*member});
+      setCurrent(nextBlock);
+    }
+    cf::BranchOp::create(builder, location, resultBlock,
+                         ValueRange{known(true)});
+    setCurrent(falseBlock);
+    cf::BranchOp::create(builder, location, resultBlock,
+                         ValueRange{known(false)});
+    setCurrent(resultBlock);
+    return resultBlock->getArgument(0);
+  }
   FailureOr<Value> equal = conditionalEqual(lhs, rhs, type, location);
   if (failed(equal))
     return failure();
