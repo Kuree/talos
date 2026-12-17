@@ -14,7 +14,9 @@
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/Dominance.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/DialectConversion.h"
 
@@ -213,6 +215,111 @@ public:
   }
 };
 
+// Clones the pure computation of `value` before `point` when `value` does not
+// already dominate it. Returns a null value when it cannot.
+Value rematerializeBefore(Value value, Operation *point,
+                          DominanceInfo &dominance, unsigned depth = 0) {
+  if (dominance.properlyDominates(value, point))
+    return value;
+  Operation *definition = value.getDefiningOp();
+  if (depth == 8 || !definition || definition->getNumRegions() != 0 ||
+      !isMemoryEffectFree(definition))
+    return {};
+  IRMapping mapping;
+  for (Value operand : definition->getOperands()) {
+    Value available = rematerializeBefore(operand, point, dominance, depth + 1);
+    if (!available)
+      return {};
+    mapping.map(operand, available);
+  }
+  OpBuilder builder(point);
+  Operation *clone = builder.clone(*definition, mapping);
+  return clone->getResult(cast<OpResult>(value).getResultNumber());
+}
+
+// A disable that ends a named block while the block waits resumes after the
+// block, from the suspension (IEEE 1800-2023 9.6.2): no release inside the
+// block runs. An owner the block allocates once per activation and that is
+// live across one of its suspensions is therefore allocated where the
+// activation begins, before the block's control boundary, so that the resume
+// edge releases it as it does an owner of the enclosing scope. The store that
+// initializes it stays where the block declares it.
+void hoistSuspendedActivationOwners(sim::SimFuncOp function,
+                                    ArrayRef<sim::SimRefAllocOp> allocations) {
+  SmallVector<sim::SimControlBoundaryOp> boundaries;
+  function.walk([&](sim::SimControlBoundaryOp boundary) {
+    boundaries.push_back(boundary);
+  });
+  if (boundaries.empty())
+    return;
+  DominanceInfo dominance(function);
+  analysis::ValueLiveness liveness;
+  Region &body = function.getBody();
+  for (sim::SimRefAllocOp allocation : allocations) {
+    if (native::has<native::OwnerReleaseInstrumented>(allocation))
+      continue;
+    Block *home = allocation->getBlock();
+    // The enclosing activations, outermost first: their bodies form a chain
+    // in the dominator tree.
+    SmallVector<std::pair<unsigned, sim::SimControlBoundaryOp>> enclosing;
+    for (sim::SimControlBoundaryOp boundary : boundaries)
+      if (dominance.dominates(boundary.getBody(), home))
+        enclosing.push_back({0, boundary});
+    if (enclosing.empty())
+      continue;
+    for (auto &[depth, boundary] : enclosing) {
+      Block *entry = boundary.getBody();
+      depth = llvm::count_if(enclosing, [&](auto &other) {
+        return dominance.properlyDominates(other.second.getBody(), entry);
+      });
+    }
+    llvm::sort(enclosing, llvm::less_first());
+    llvm::SetVector<Value> family =
+        collectReferenceFamily(allocation.getResult());
+    for (auto &[depth, boundary] : enclosing) {
+      Block *entry = boundary.getBody();
+      auto inActivation = [&](Block *block) {
+        return dominance.dominates(entry, block);
+      };
+      // Once per activation: no path from the allocation back to it stays
+      // inside the activation.
+      bool cyclic = false;
+      llvm::SmallPtrSet<Block *, 16> seen;
+      SmallVector<Block *> worklist(home->getSuccessors());
+      while (!worklist.empty() && !cyclic) {
+        Block *block = worklist.pop_back_val();
+        if (!inActivation(block) || !seen.insert(block).second)
+          continue;
+        cyclic = block == home;
+        llvm::append_range(worklist, block->getSuccessors());
+      }
+      if (cyclic)
+        continue;
+      bool suspended = llvm::any_of(body, [&](Block &block) {
+        Operation *terminator = block.getTerminator();
+        if (!inActivation(&block) || !sim::isSuspensionOp(terminator) ||
+            isa<sim::SimControlBoundaryOp>(terminator))
+          return false;
+        return llvm::any_of(family, [&](Value reference) {
+          return llvm::is_contained(terminator->getOperands(), reference) ||
+                 llvm::any_of(terminator->getSuccessors(), [&](Block *next) {
+                   return liveness.isLiveIn(reference, next);
+                 });
+        });
+      });
+      if (!suspended)
+        continue;
+      Value initial = rematerializeBefore(allocation.getInitialValue(),
+                                          boundary, dominance);
+      if (!initial)
+        continue;
+      allocation->moveBefore(boundary);
+      allocation.getInitialValueMutable().assign(initial);
+      break;
+    }
+  }
+}
+
 } // namespace
 
 LogicalResult insertAutomaticOwnerReleases(sim::SimFuncOp function,
@@ -231,6 +338,8 @@ LogicalResult insertAutomaticOwnerReleases(sim::SimFuncOp function,
   });
   if (allocations.empty())
     return success();
+  if (!bytecodeLocal)
+    hoistSuspendedActivationOwners(function, allocations);
 
   // LRM 6.21: an automatic owner must survive every live spawned/continued
   // use. Plan all exits against one immutable CFG, then split shared edges
