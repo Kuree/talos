@@ -1134,6 +1134,9 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
     return emitIntrinsicRegisters(plan, intrinsic, inputs,
                                   {reg(plan, op.getResult())});
   }
+  if (auto op = dyn_cast<sim::SimRefReleaseOwnerOp>(operation))
+    return emitIntrinsicRegisters(plan, kIntrinsicStateReleaseOwner,
+                                  {reg(plan, op.getReference())}, {});
   if (isa<sim::SimVPIFrameObservationEndOp>(operation))
     return success();
   if (auto op = dyn_cast<sim::SimVPICallPrepareOp>(operation)) {

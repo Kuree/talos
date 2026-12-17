@@ -801,6 +801,13 @@ bool validIntrinsic(const Image &image, const Function &function,
       if (!twoStateBits(input(index), 64))
         return false;
     return true;
+  case TALOS_RT_INTRINSIC_V1_STATE_RELEASE_OWNER:
+    return signature.flags == 0 && site.inputCount == 1 &&
+           site.outputCount == 0 && handle(input(0));
+  case TALOS_RT_INTRINSIC_V1_ARGUMENT_REF_FRAME_RETAIN:
+  case TALOS_RT_INTRINSIC_V1_ARGUMENT_REF_FRAME_RELEASE:
+    return signature.flags == 0 && site.inputCount == 1 &&
+           site.outputCount == 0 && argumentRef(input(0));
   case TALOS_RT_INTRINSIC_V1_STATE_ALLOC_TYPED:
     if (signature.flags != 0 || site.inputCount < 4 ||
         ((site.inputCount - 1) % 3) != 0 || site.outputCount != 1 ||

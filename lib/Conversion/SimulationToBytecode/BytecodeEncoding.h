@@ -134,6 +134,8 @@ constexpr uint32_t kIntrinsicPassSwitchControlDelayed =
 constexpr uint32_t kIntrinsicMosDriveDelayed =
     TALOS_RT_INTRINSIC_V1_MOS_DRIVE_DELAYED;
 constexpr uint32_t kIntrinsicStateAlloc = TALOS_RT_INTRINSIC_V1_STATE_ALLOC;
+constexpr uint32_t kIntrinsicStateReleaseOwner =
+    TALOS_RT_INTRINSIC_V1_STATE_RELEASE_OWNER;
 constexpr uint32_t kIntrinsicStateAllocTyped =
     TALOS_RT_INTRINSIC_V1_STATE_ALLOC_TYPED;
 constexpr uint32_t kIntrinsicDisableChildren =
@@ -273,6 +275,10 @@ constexpr uint32_t kIntrinsicCoverageDatabaseMerge =
     TALOS_RT_INTRINSIC_V1_COVERAGE_DATABASE_MERGE;
 constexpr uint32_t kIntrinsicArgumentRefFromRef =
     TALOS_RT_INTRINSIC_V1_ARGUMENT_REF_FROM_REF;
+constexpr uint32_t kIntrinsicArgumentRefFrameRetain =
+    TALOS_RT_INTRINSIC_V1_ARGUMENT_REF_FRAME_RETAIN;
+constexpr uint32_t kIntrinsicArgumentRefFrameRelease =
+    TALOS_RT_INTRINSIC_V1_ARGUMENT_REF_FRAME_RELEASE;
 constexpr uint32_t kIntrinsicArgumentRefFromManaged =
     TALOS_RT_INTRINSIC_V1_ARGUMENT_REF_FROM_MANAGED;
 constexpr uint32_t kIntrinsicArgumentRefLoad =

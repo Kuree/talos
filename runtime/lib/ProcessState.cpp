@@ -114,8 +114,22 @@ talos_rt_status publishNativeAutomaticState(talos_rt_context *context,
       }
       owned.ids.push_back(id);
     }
-    if (state.designOwner != 0)
-      context->designTaskAutomaticStates[state.designOwner].push_back(id);
+    if (state.designOwner != 0) {
+      // As for a native process above.
+      auto &owned = context->designTaskAutomaticStates[state.designOwner];
+      if (owned.ids.size() >= owned.compactAt) {
+        auto stale = [&](uint32_t old) {
+          auto live = context->nativeAutomaticStates.find(old);
+          return live == context->nativeAutomaticStates.end() ||
+                 live->second.designOwner != state.designOwner;
+        };
+        owned.ids.erase(
+            std::remove_if(owned.ids.begin(), owned.ids.end(), stale),
+            owned.ids.end());
+        owned.compactAt = std::max<size_t>(64, 2 * owned.ids.size());
+      }
+      owned.ids.push_back(id);
+    }
     if (!context->nativeAutomaticStates.emplace(id, std::move(state)).second)
       return TALOS_RT_INVALID_LIFECYCLE;
     ++context->nextNativeAutomaticID;
@@ -539,7 +553,7 @@ talos_rt_v1_native_state_release(talos_rt_context *context, uint64_t handle,
         if (auto owned = context->designTaskAutomaticStates.find(
                 found->second.designOwner);
             owned != context->designTaskAutomaticStates.end())
-          popOwned(owned->second);
+          popOwned(owned->second.ids);
       if (nativeOwner)
         if (auto owned =
                 context->nativeProcessAutomaticStates.find(found->second.owner);

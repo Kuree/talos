@@ -3452,7 +3452,13 @@ struct talos_rt_context {
   // releases them without walking every automatic state (two-tier B5). An
   // entry may be stale (state released early, or a failed publication whose id
   // a later state reuses); release skips states not owned by the task.
-  std::unordered_map<uint64_t, std::vector<uint32_t>> designTaskAutomaticStates;
+  struct DesignTaskAutomaticStates {
+    std::vector<uint32_t> ids;
+    // Publication drops stale ids once the list reaches this size.
+    size_t compactAt = 64;
+  };
+  std::unordered_map<uint64_t, DesignTaskAutomaticStates>
+      designTaskAutomaticStates;
   // Holds on a state can belong to a different activation than its owner.
   using FrameReferenceHolds = std::unordered_map<uint32_t, uint64_t>;
   struct FrameReferences {

@@ -271,7 +271,7 @@ void releaseDesignTaskOwnedStatesUnlocked(talos_rt_context *context,
   auto owned = context->designTaskAutomaticStates.find(taskID);
   if (owned == context->designTaskAutomaticStates.end())
     return;
-  std::vector<uint32_t> ids = std::move(owned->second);
+  std::vector<uint32_t> ids = std::move(owned->second.ids);
   context->designTaskAutomaticStates.erase(owned);
   for (uint32_t id : ids) {
     auto state = context->nativeAutomaticStates.find(id);
@@ -8772,6 +8772,15 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
       if (resuming &&
           talos_rt_resume_flushes_deferred_reports(task.suspendKind))
         talos_rt_flush_deferred_immediate_reports_unlocked(context, task.id);
+      // Its computed wait has completed (9.4.2): a write its body makes does
+      // not test the wait again, which would read automatic storage released
+      // after its last use, the wait. Its registration ends at the boundary.
+      if (resuming && !killedWaiting &&
+          task.suspendKind == TALOS_RT_SUSPEND_OBSERVER) {
+        task.suspendKind = TALOS_RT_SUSPEND_NONE;
+        task.waitOffset = 0;
+        task.waitSize = 0;
+      }
       context->activeControls = std::move(task.controls);
     }
     talos_rt_design_bytecode_entry_v1 entry{context->execution, task.function,

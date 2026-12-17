@@ -4614,6 +4614,35 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     (void)begin;
     return TALOS_RT_OK;
   }
+  case TALOS_RT_INTRINSIC_V1_STATE_RELEASE_OWNER: {
+    // The allocating frame gives up its owner reference to automatic storage
+    // after the storage's last use; references held elsewhere keep it.
+    if (!context)
+      return TALOS_RT_INVALID_ARGUMENT;
+    Layout reference = layoutAt(image, frame.function, inputRegister(0));
+    uint64_t stable = UINT64_MAX;
+    if (!encodeCanonicalHandle(frame.data + reference.offset, stable))
+      return TALOS_RT_INVALID_HANDLE;
+    return talos_rt_v1_native_state_release(context, stable, 1);
+  }
+  case TALOS_RT_INTRINSIC_V1_ARGUMENT_REF_FRAME_RETAIN:
+  case TALOS_RT_INTRINSIC_V1_ARGUMENT_REF_FRAME_RELEASE: {
+    // A reference to automatic storage held past its owner's release keeps
+    // the storage until this activation releases it or ends. Managed and path
+    // references are kept by their owning objects instead.
+    if (!context)
+      return TALOS_RT_INVALID_ARGUMENT;
+    talos_rt_object_v1 *owner = nullptr;
+    uint64_t payload = 0;
+    uint32_t managed = 0;
+    if (!readArgumentRef(inputRegister(0), owner, payload, managed))
+      return TALOS_RT_INVALID_BYTECODE;
+    if (managed != 0)
+      return TALOS_RT_OK;
+    return signature.id == TALOS_RT_INTRINSIC_V1_ARGUMENT_REF_FRAME_RETAIN
+               ? talos_rt_v1_native_state_frame_retain(context, payload)
+               : talos_rt_v1_native_state_frame_release(context, payload);
+  }
   case TALOS_RT_INTRINSIC_V1_DISABLE_CHILDREN:
     if (!context)
       return TALOS_RT_INVALID_ARGUMENT;

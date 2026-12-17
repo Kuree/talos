@@ -1,0 +1,6 @@
+// RUN: talos --execution-tier=bytecode %S/native-wait-loop-local-fork.sv -o %t
+// RUN: %t | FileCheck %S/native-wait-loop-local-fork.sv
+
+// The bytecode tier of native-wait-loop-local-fork.sv: the variable a wait
+// read is released after the wait, its last use (6.21), and the process's
+// own writes after the wait do not evaluate the completed wait again (9.4.2).

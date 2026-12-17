@@ -7072,6 +7072,40 @@ TEST(NativeState, AutomaticViewsCopyWholeWordsInBoundsAndBitsOutside) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(NativeState, DesignTaskOwnerIndexStaysProportionalToLiveStates) {
+  // A design task that calls a task with two automatics forever releases
+  // them in allocation order, so the first one's id stays indexed each call.
+  // Publication compacts the index as it does a native process's.
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  uint8_t initial = 0;
+  auto alloc = [&]() {
+    context->activeDesignTaskID = 7;
+    uint64_t handle = UINT64_MAX;
+    EXPECT_EQ(
+        talos_rt_v1_native_state_alloc(context, 8, &initial, nullptr, &handle),
+        TALOS_RT_OK);
+    return handle;
+  };
+  for (unsigned call = 0; call != 1000; ++call) {
+    uint64_t first = alloc(), second = alloc();
+    ASSERT_EQ(talos_rt_v1_native_state_release(context, first, 1),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_native_state_release(context, second, 1),
+              TALOS_RT_OK);
+  }
+  context->activeDesignTaskID = 0;
+  EXPECT_TRUE(context->nativeAutomaticStates.empty());
+  ASSERT_EQ(context->designTaskAutomaticStates.count(7), 1u);
+  EXPECT_LE(context->designTaskAutomaticStates[7].ids.size(), 64u);
+  {
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    talos_rt_release_design_task_states_unlocked(context, 7);
+  }
+  EXPECT_TRUE(context->designTaskAutomaticStates.empty());
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(NativeState, FinishedDesignTasksReleaseOnlyTheStatesTheyOwn) {
   // Two-tier B5: a design task's automatic states are indexed by owner, so
   // its termination visits only them: states another task owns stay, a state
@@ -7102,7 +7136,7 @@ TEST(NativeState, FinishedDesignTasksReleaseOnlyTheStatesTheyOwn) {
   context->activeDesignTaskID = 0;
   ASSERT_EQ(context->nativeAutomaticStates.size(), 4u);
   // The last-published state released by its owner leaves no index entry.
-  EXPECT_EQ(context->designTaskAutomaticStates[7].size(), 2u);
+  EXPECT_EQ(context->designTaskAutomaticStates[7].ids.size(), 2u);
   {
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     talos_rt_release_design_task_states_unlocked(context, 7);
@@ -7110,7 +7144,7 @@ TEST(NativeState, FinishedDesignTasksReleaseOnlyTheStatesTheyOwn) {
   EXPECT_EQ(context->nativeAutomaticStates.size(), 3u);
   EXPECT_EQ(context->designTaskAutomaticStates.count(7), 0u);
   ASSERT_EQ(context->designTaskAutomaticStates.count(9), 1u);
-  EXPECT_EQ(context->designTaskAutomaticStates[9].size(), 2u);
+  EXPECT_EQ(context->designTaskAutomaticStates[9].ids.size(), 2u);
   // The retained state is the only one left without an owner.
   unsigned unowned = 0;
   for (const auto &[id, state] : context->nativeAutomaticStates)

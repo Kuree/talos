@@ -1162,9 +1162,15 @@ LogicalResult lowerToLLVM(ModuleOp module, TargetMachine &targetMachine,
     // Bytecode and native lowering must observe the same suspension-safe SSA
     // shape. The coroutine pass also runs this canonicalization for native
     // lowering, but bytecode is frozen before that pass starts.
+    // Bytecode frames, like native ones, release automatic storage after its
+    // last use; the native pipeline skips the allocations released here. As
+    // there, the releases are placed before the CFG is threaded, so a
+    // release after a suspension uses the threaded reference.
     OpPassManager &designManager = manager.nest<talos::sim::SimDesignOp>();
-    designManager.nest<talos::sim::SimFuncOp>().addPass(
-        createTalosSimThreadProcessCFGPass());
+    OpPassManager &functionManager =
+        designManager.nest<talos::sim::SimFuncOp>();
+    functionManager.addPass(createTalosSimInstrumentReferenceLifetimesPass());
+    functionManager.addPass(createTalosSimThreadProcessCFGPass());
     markContributionMirrors();
     EncodeTalosSimToBytecodePassOptions options;
     options.vpi = vpi.str();
