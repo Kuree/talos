@@ -6775,7 +6775,6 @@ talos_rt_status cancelLogicalProcessTree(talos_rt_context *context,
           killedParents.emplace_back(token, process.parent);
         if (!process.started)
           talos_rt_unregister_unstarted_actor(context, process.phase, token);
-        talos_rt_flush_deferred_immediate_reports_unlocked(context, token);
         nativeInstances.push_back(process.instance);
         nativeInstances.insert(nativeInstances.end(), process.callers.begin(),
                                process.callers.end());
@@ -6803,7 +6802,6 @@ talos_rt_status cancelLogicalProcessTree(talos_rt_context *context,
           killedParents.emplace_back(task.id, task.parent);
         if (!task.started)
           talos_rt_unregister_unstarted_actor(context, task.phase, task.id);
-        talos_rt_flush_deferred_immediate_reports_unlocked(context, task.id);
         designActivations.push_back({task.id, task.function, task.scratchOffset,
                                      std::move(task.frame)});
         for (DesignActivation &caller : task.callers)
@@ -7155,13 +7153,13 @@ talos_rt_v1_scheduler_disable_children(talos_rt_context *context) {
         if (!process.instance || !contains(token) || kept(token))
           continue;
         // IEEE 1800-2023 9.6.3: the disabled subprocesses end as a kill ends
-        // them (cancelLogicalProcessTree), program membership (24.3) and
-        // pending deferred reports (16.4.4) included.
+        // them (cancelLogicalProcessTree), program membership (24.3)
+        // included. Neither is a flush point of their pending deferred
+        // reports (16.4.2).
         talos_rt_program_complete_unlocked(context, token,
                                            process.programOwner);
         if (!process.started)
           talos_rt_unregister_unstarted_actor(context, process.phase, token);
-        talos_rt_flush_deferred_immediate_reports_unlocked(context, token);
         nativeInstances.push_back(process.instance);
         nativeInstances.insert(nativeInstances.end(), process.callers.begin(),
                                process.callers.end());
@@ -7186,7 +7184,6 @@ talos_rt_v1_scheduler_disable_children(talos_rt_context *context) {
         talos_rt_program_complete_unlocked(context, task.id, task.programOwner);
         if (!task.started)
           talos_rt_unregister_unstarted_actor(context, task.phase, task.id);
-        talos_rt_flush_deferred_immediate_reports_unlocked(context, task.id);
         designTasks.push_back({task.id, task.function, task.scratchOffset,
                                std::move(task.frame)});
         for (DesignActivation &activation : task.callers)
@@ -7751,11 +7748,11 @@ static talos_rt_status controlDisable(talos_rt_context *context,
           return status;
       }
 
-      // Clause 16.4.4 flushes reports when the outermost scope of the
-      // procedure is disabled. A canceled observer has no static exit edge
-      // and likewise cannot retain a pending report.
-      if (cancelCurrent ||
-          (outermostScope && trim != context->activeControls.size()))
+      // IEEE 1800-2023 16.4.2, 16.4.4: only a disable of the outermost scope
+      // of a procedure flushes pending deferred reports. A process that a
+      // disable of a task or an inner scope ends keeps the reports it queued,
+      // which mature without it.
+      if (outermostScope && trim != context->activeControls.size())
         talos_rt_flush_deferred_immediate_reports_unlocked(context, current);
 
       // Only outermost scopes with pending-assertion bookkeeping bind an
@@ -7915,10 +7912,8 @@ static talos_rt_status controlDisable(talos_rt_context *context,
             context->schedulerSelectionGeneration = 1;
           continue;
         }
-        // A process that only leaves a disabled task keeps its reports; one
-        // that ends with the disable has none left to report.
         std::optional<UnwindBoundary> unwind = nativeUnwind(process);
-        if (outermostScope || !unwind)
+        if (outermostScope)
           talos_rt_flush_deferred_immediate_reports_unlocked(context, token);
         if (unwind) {
           auto status =
@@ -8051,7 +8046,7 @@ static talos_rt_status controlDisable(talos_rt_context *context,
           continue;
         }
         std::optional<UnwindBoundary> unwind = designUnwind(task);
-        if (outermostScope || !unwind)
+        if (outermostScope)
           talos_rt_flush_deferred_immediate_reports_unlocked(context, task.id);
         if (unwind) {
           auto status =
