@@ -38,9 +38,9 @@ public:
     EnablesTask = 1 << 1,
     /// Has to keep a task activation of its own when it is enabled: it may
     /// end its program (24.7); exits a named block outside it (9.6.2)
-    /// through the caller's frame; formats %m without a frozen scope
-    /// (21.2.1.5); is a class method, which has synchronous native bodies of
-    /// its own; or enables such a task.
+    /// through the caller's frame, itself or through a function it calls;
+    /// formats %m without a frozen scope (21.2.1.5); is a class method, which
+    /// has synchronous native bodies of its own; or enables such a task.
     KeepsActivation = 1 << 2,
     /// May end the simulation, whose rest its caller must not run (20.2,
     /// 20.10; $stop under the batch policy): requests termination itself,
@@ -55,6 +55,10 @@ public:
     /// activation, disable fork or end its program with $exit, itself or
     /// through a subroutine it calls or enables or a status it checks.
     ControlsProcesses = 1 << 5,
+    /// May exit a named block that encloses the call of it (9.6.2), itself or
+    /// through a function it calls. The task that runs that call keeps an
+    /// activation, whose frame the exit leaves.
+    ExitsCaller = 1 << 6,
   };
 
   /// `dpiMayReenter` tells whether a DPI call may reenter the design (35.5.3)

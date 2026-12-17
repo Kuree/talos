@@ -16,13 +16,15 @@ namespace {
 
 using Fact = TaskActivationAnalysis::Fact;
 
-/// Facts a task enable passes from the task to its caller, and those an
-/// ordinary call or a dynamic dispatch passes through the status the callee
-/// returns.
+/// Facts a task enable passes from the task to its caller, those a dynamic
+/// dispatch or a DPI reentry passes through the status the callee returns,
+/// and those an ordinary call passes, which the inliner can also give the
+/// block exits of its callee.
 constexpr uint8_t enableFacts = Fact::Suspends | Fact::KeepsActivation |
                                 Fact::LatchesTermination |
                                 Fact::ControlsProcesses;
-constexpr uint8_t callFacts = Fact::KillsCaller | Fact::ControlsProcesses;
+constexpr uint8_t indirectFacts = Fact::KillsCaller | Fact::ControlsProcesses;
+constexpr uint8_t callFacts = indirectFacts | Fact::ExitsCaller;
 
 class SubroutineAnchor final
     : public GenericLatticeAnchorBase<SubroutineAnchor, Operation *> {
@@ -94,8 +96,8 @@ struct Subroutines {
 /// facts of the tasks it enables and the call facts of the functions it
 /// calls. A subroutine's entry depends on its callees' anchors. A dynamic
 /// dispatch anchors the join of every class method body's facts, and a DPI
-/// reentry that of every exported subroutine's; each passes its call facts
-/// to the subroutines that make such calls.
+/// reentry that of every exported subroutine's; each passes its
+/// indirect facts to the subroutines that make such calls.
 class SubroutineFactsAnalysis final : public DataFlowAnalysis {
 public:
   SubroutineFactsAnalysis(DataFlowSolver &solver,
@@ -136,9 +138,11 @@ private:
     for (Operation *function : summary.called)
       facts |= of(getLatticeAnchor<SubroutineAnchor>(function)) & callFacts;
     if (summary.dispatches)
-      facts |= of(indirect(IndirectCall::Dispatch)) & callFacts;
+      facts |= of(indirect(IndirectCall::Dispatch)) & indirectFacts;
     if (summary.reenters)
-      facts |= of(indirect(IndirectCall::DPIReentry)) & callFacts;
+      facts |= of(indirect(IndirectCall::DPIReentry)) & indirectFacts;
+    if (facts & Fact::ExitsCaller)
+      facts |= Fact::KeepsActivation;
     auto *state = getOrCreate<SubroutineFacts>(
         getLatticeAnchor<SubroutineAnchor>(subroutine));
     join(state, facts);
@@ -180,8 +184,10 @@ uint8_t localFacts(Operation *operation,
   auto format = dyn_cast<sim::SimStringOutputFormatOp>(operation);
   if ((display && !display.getScopeAttr()) ||
       (format && !format.getScopeAttr()) ||
-      isa<sim::SimProgramExitOp, sim::SimControlNonlocalExitOp>(operation))
+      isa<sim::SimProgramExitOp>(operation))
     facts |= Fact::KeepsActivation;
+  if (isa<sim::SimControlNonlocalExitOp>(operation))
+    facts |= Fact::ExitsCaller;
   // IEEE 1800-2023 20.2, 20.10: $finish and $fatal end the simulation; $stop
   // suspends it, which ends it under the batch policy that the synchronous
   // task rewrite requires (no interactive VPI client). The rest of the caller
@@ -316,15 +322,15 @@ TaskActivationAnalysis::TaskActivationAnalysis(
     if (const auto *state = solver.lookupState<SubroutineFacts>(
             solver.getLatticeAnchor<SubroutineAnchor>(subroutine)))
       facts[subroutine] = state->facts;
-  auto indirectFacts = [&](IndirectCall kind) -> uint8_t {
+  auto factsOf = [&](IndirectCall kind) -> uint8_t {
     const auto *state =
         solver.lookupState<SubroutineFacts>(solver.getLatticeAnchor<
                                             IndirectCallAnchor>(
             std::pair{symbolTable, unsigned(kind)}));
     return state ? state->facts : 0;
   };
-  dispatchFacts = indirectFacts(IndirectCall::Dispatch);
-  reentryFacts = indirectFacts(IndirectCall::DPIReentry);
+  dispatchFacts = factsOf(IndirectCall::Dispatch);
+  reentryFacts = factsOf(IndirectCall::DPIReentry);
 }
 
 uint8_t TaskActivationAnalysis::getFacts(Operation *subroutine) const {

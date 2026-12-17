@@ -39,6 +39,13 @@
 // calls it included, so its caller is killed too.
 // CHECK-NEXT: @exits_program: keeps-activation kills-caller controls-processes{{$}}
 // CHECK-NEXT: @calls_exit: kills-caller controls-processes{{$}}
+// IEEE 1800-2023 9.6.2: a function that exits a block enclosing the call of
+// it, itself or through a function it calls, leaves it through the frame of
+// the task that made the call, which so keeps its activation.
+// CHECK-NEXT: @exits_block: suspends keeps-activation controls-processes exits-caller{{$}}
+// CHECK-NEXT: @calls_exits_block: keeps-activation controls-processes exits-caller{{$}}
+// CHECK-NEXT: @task_calls_exits: keeps-activation controls-processes exits-caller nonsuspending leaf{{$}}
+// CHECK-NEXT: @enables_exits: enables-task keeps-activation controls-processes nonsuspending{{$}}
 
 // A dynamic dispatch that may run a method without a body may do anything.
 // CHECK-NEXT: @opaque_dispatcher: kills-caller controls-processes{{$}}
@@ -73,6 +80,10 @@ module {
     simulation.code_unit.decl 26 in 0 function hierarchy "exits_own"
     simulation.code_unit.decl 27 in 0 function hierarchy "exits_program"
     simulation.code_unit.decl 28 in 0 function hierarchy "calls_exit"
+    simulation.code_unit.decl 29 in 0 function hierarchy "exits_block"
+    simulation.code_unit.decl 30 in 0 function hierarchy "calls_exits_block"
+    simulation.code_unit.decl 31 in 0 task hierarchy "task_calls_exits"
+    simulation.code_unit.decl 32 in 0 task hierarchy "enables_exits"
     simulation.class.decl @cls id 1 <{
       is_abstract = false, is_final = false, is_interface = false}>
     simulation.class.method @cls_run of @cls implemented_by @method :
@@ -315,6 +326,41 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
         <{entry_kind = 8 : i32, code_unit_id = 28 : i64}> {
       simulation.call @exits_program(%ctx) : (!simulation.context) -> ()
+      simulation.return
+    }
+
+    simulation.func private @exits_block(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        <{entry_kind = 8 : i32, code_unit_id = 29 : i64}> {
+      simulation.control.disable 7 <{hierarchical = true}>
+      %escape = simulation.control.escape_pending
+      cf.cond_br %escape, ^abandon, ^continue
+    ^abandon:
+      simulation.control.nonlocal_exit 7
+      simulation.return
+    ^continue:
+      simulation.return
+    }
+
+    simulation.func private @calls_exits_block(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        <{entry_kind = 8 : i32, code_unit_id = 30 : i64}> {
+      simulation.call @exits_block(%ctx) : (!simulation.context) -> ()
+      simulation.return
+    }
+
+    simulation.func private @task_calls_exits(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        <{entry_kind = 12 : i32, code_unit_id = 31 : i64}> {
+      simulation.call @calls_exits_block(%ctx) : (!simulation.context) -> ()
+      simulation.return
+    }
+
+    simulation.func private @enables_exits(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        <{entry_kind = 12 : i32, code_unit_id = 32 : i64}> {
+      simulation.task.call @task_calls_exits(%ctx) arguments 1 to ^done : !simulation.context
+    ^done:
       simulation.return
     }
 
