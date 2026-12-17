@@ -718,8 +718,7 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
         captured.children.push_back(std::move(*base));
         return captured;
       }
-      if ((unpackedUnion && unpackedUnion.getIsTagged()) ||
-          sim::getAggregateElementType(baseType, ordinal) != *destinationType)
+      if (sim::getAggregateElementType(baseType, ordinal) != *destinationType)
         return failure();
       captured.kind = CapturedLValue::Kind::AggregateElement;
       captured.ordinal = ordinal;
@@ -1032,7 +1031,13 @@ UnitLowering::loadCapturedLValue(const CapturedLValue &destination,
         sim::getAggregateElementType((*aggregate).getType(),
                                      destination.ordinal) != destination.type)
       return failure();
-    if (isa<sim::UnpackedUnionType>((*aggregate).getType())) {
+    if (auto unionType =
+            dyn_cast<sim::UnpackedUnionType>((*aggregate).getType())) {
+      // A tagged union member is read only while it is active (11.9).
+      if (unionType.getIsTagged() &&
+          failed(guardTaggedUnionMember(*aggregate, destination.ordinal,
+                                        location)))
+        return failure();
       Value extracted = sim::SimUnionExtractOp::create(
           builder, location, destination.type, *aggregate, destination.ordinal);
       if (isa<sim::ClassHandleType>(destination.type))
@@ -2904,9 +2909,38 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
       return failure();
     if (stored == StoredValue::Borrowed)
       replacement = cloneSequentialValue(*replacement, location);
-    Value updated = sim::SimAggregateInsertOp::create(
-        builder, location, (*aggregate).getType(), *aggregate, *replacement,
-        destination.ordinal);
+    Value updated;
+    // A tagged union member is assigned only while it is active (11.9).
+    if (auto unionType =
+            dyn_cast<sim::UnpackedUnionType>((*aggregate).getType());
+        unionType && unionType.getIsTagged()) {
+      // Here a nonblocking write commits the whole union, tag included,
+      // read now. Only a variable's own storage commits just the member, so
+      // elsewhere a later blocking write to the union, or a re-tag, would be
+      // lost (10.4.2, 11.9).
+      const CapturedLValue *root = &base;
+      while ((root->kind == CapturedLValue::Kind::AggregateElement ||
+              root->kind == CapturedLValue::Kind::AggregateDynamicElement) &&
+             root->children.size() == 1)
+        root = &root->children.front();
+      if (nonblocking && (root->kind != CapturedLValue::Kind::Reference ||
+                          !isa<sim::RefType>(root->reference.getType())))
+        return emitError(location)
+                   << "a nonblocking write to a member of a tagged union is "
+                      "supported only in a variable's own storage, since "
+                      "here it would commit the whole union",
+               failure();
+      if (failed(guardTaggedUnionMember(*aggregate, destination.ordinal,
+                                        location)))
+        return failure();
+      updated = sim::SimUnionConstructOp::create(builder, location, unionType,
+                                                 *replacement,
+                                                 destination.ordinal);
+    } else {
+      updated = sim::SimAggregateInsertOp::create(
+          builder, location, (*aggregate).getType(), *aggregate, *replacement,
+          destination.ordinal);
+    }
     // Storing the aggregate back writes only this member of the variable
     // (IEEE 1800-2023 11.5.3): a block that reads its other members still
     // watches them.
