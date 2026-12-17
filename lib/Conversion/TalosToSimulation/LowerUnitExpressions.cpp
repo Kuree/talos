@@ -2841,12 +2841,20 @@ FailureOr<Value> UnitLowering::lowerSampledDynamicValue(Operation *expression) {
       return failure();
     cf::BranchOp::create(entryBuilder, location, wait);
     // The computed wait record is sized from the binding at the suspension.
+    // The evaluator reports the dynamic arrays it reads, as a wait condition
+    // does, so the wait watches the elements of those it reads now and the
+    // runtime watches them again at each evaluation (16.5.1, 9.4.2).
     OpBuilder waitBuilder = OpBuilder::atBlockEnd(wait);
+    sim::SimObserverReadsBeginOp::create(waitBuilder, location,
+                                         entry.getArgument(0));
+    Value current = evaluate(waitBuilder);
+    SmallVector<Value> observed(entry.getArguments().drop_front());
+    observed.push_back(sim::SimManagedWatchNullOp::create(waitBuilder, location));
     Value localObserver = sim::SimObserverBindOp::create(
-        waitBuilder, location, observerType, evaluator,
-        entry.getArguments().drop_front(), captureCount);
+        waitBuilder, location, observerType, evaluator, observed,
+        captureCount);
     sim::SimSuspendObserveOp::create(
-        waitBuilder, location, ValueRange{localObserver, evaluate(waitBuilder)},
+        waitBuilder, location, ValueRange{localObserver, current},
         0, ArrayRef<int32_t>{static_cast<int32_t>(sim::EdgeKind::Change)},
         ArrayRef<int32_t>{-1}, schedule::ContinuationSiteAttr{},
         sim::EventRegionAttr::get(context, sim::EventRegion::Postponed),

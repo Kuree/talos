@@ -1430,7 +1430,8 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
                                                          "clocking_source",
                                                          "clocking_primary",
                                                          "clocking_iff",
-                                                         "clocking_event_iff"};
+                                                         "clocking_event_iff",
+                                                         "sampled_dynamic"};
     if (llvm::is_contained(waitLabels, candidate.label))
       sim::mark<sim::metadata::ReportsManagedReads>(candidate.expression);
     result.units.push_back({candidate.expression,
