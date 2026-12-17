@@ -85,6 +85,16 @@ static bool isStatefulResolutionSystemCall(StringRef name) {
       .Default(false);
 }
 
+/// The number of leading members of an aggregate that its default value
+/// initializes: an unpacked union starts as its first member (IEEE 1800-2023
+/// 7.3), and an uninitialized tagged union is undefined (11.9).
+static unsigned getInitializedMemberCount(Type type) {
+  unsigned count = sim::getAggregateNumElements(type);
+  if (auto choice = dyn_cast<sim::UnpackedUnionType>(type))
+    return choice.getIsTagged() ? 0 : std::min(count, 1u);
+  return count;
+}
+
 /// Whether a fixed aggregate holds an event anywhere in its element
 /// inventory. IEEE 1800-2017 6.17 gives every such element its own
 /// synchronization object, which the root initializer materializes.
@@ -97,7 +107,7 @@ static bool typeContainsEvent(Type type) {
     return typeContainsEvent(array.getElementType());
   if (!sim::isAggregateType(type))
     return false;
-  unsigned count = sim::getAggregateNumElements(type);
+  unsigned count = getInitializedMemberCount(type);
   for (unsigned index = 0; index != count; ++index)
     if (typeContainsEvent(sim::getAggregateElementType(type, index)))
       return true;
@@ -973,7 +983,7 @@ void DesignPreparation::materializeNetsAndTimers() {
           }
           if (!sim::isAggregateType(type))
             return;
-          unsigned count = sim::getAggregateNumElements(type);
+          unsigned count = getInitializedMemberCount(type);
           for (unsigned index = 0; index != count; ++index) {
             indices.push_back(index);
             initializeEvents(storage, sim::getAggregateElementType(type, index),
