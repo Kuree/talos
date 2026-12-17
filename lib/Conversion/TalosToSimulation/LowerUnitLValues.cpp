@@ -953,9 +953,8 @@ UnitLowering::loadCapturedLValue(const CapturedLValue &destination,
         loadCapturedLValue(destination.children.front(), location);
     if (failed(container))
       return failure();
-    return sim::SimContainerReadOp::create(builder, location, destination.type,
-                                           *container, destination.index)
-        .getResult();
+    return readContainerElement(*container, destination.index, destination.type,
+                                location);
   }
   case CapturedLValue::Kind::ContainerSlice: {
     if (destination.children.size() != 1)
@@ -1065,10 +1064,8 @@ UnitLowering::loadCapturedLValue(const CapturedLValue &destination,
                                                 destination.type, extracted);
       return extracted;
     }
-    return sim::SimAggregateExtractOp::create(builder, location,
-                                              destination.type, *aggregate,
-                                              destination.ordinal)
-        .getResult();
+    return readMember(*aggregate, destination.ordinal, destination.type,
+                      location);
   }
   case CapturedLValue::Kind::AggregateDynamicElement: {
     if (destination.children.size() != 1)
@@ -1078,10 +1075,8 @@ UnitLowering::loadCapturedLValue(const CapturedLValue &destination,
     if (failed(aggregate) || sim::getAggregateElementType(
                                  (*aggregate).getType(), 0) != destination.type)
       return failure();
-    return sim::SimArrayDynExtractOp::create(builder, location,
-                                             destination.type, *aggregate,
-                                             destination.index)
-        .getResult();
+    return readArrayElement(*aggregate, destination.index, destination.type,
+                            location);
   }
   case CapturedLValue::Kind::AggregateSlice: {
     if (!destination.indices.empty()) {
@@ -1100,8 +1095,8 @@ UnitLowering::loadCapturedLValue(const CapturedLValue &destination,
       SmallVector<Value> elements;
       elements.reserve(destination.indices.size());
       for (auto [ordinal, index] : llvm::enumerate(destination.indices)) {
-        Value element = sim::SimArrayDynExtractOp::create(
-            builder, location, source.getElementType(), *aggregate, index);
+        Value element = readArrayElement(*aggregate, index,
+                                         source.getElementType(), location);
         FailureOr<Value> converted = convert(
             element, sim::getAggregateElementType(destination.type, ordinal),
             false, location);

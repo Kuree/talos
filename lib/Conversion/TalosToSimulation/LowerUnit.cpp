@@ -9,6 +9,7 @@
 
 #include "LowerUnit.h"
 #include "RandomArithmetic.h"
+#include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
@@ -1043,8 +1044,173 @@ bool UnitLowering::isSampledReference(Value reference) {
   return true;
 }
 
+Value UnitLowering::chooseStoredElement(Value exists, Value stored,
+                                        Value missing, Location location) {
+  Value choice =
+      arith::SelectOp::create(builder, location, exists, stored, missing);
+  storedElementChoices.insert(choice);
+  return choice;
+}
+
+Value UnitLowering::getStoredElement(Value value) const {
+  return storedElementChoices.contains(value)
+             ? value.getDefiningOp<arith::SelectOp>().getTrueValue()
+             : value;
+}
+
+/// Whether the default of `type` gives its member `ordinal` a declared initial
+/// value. Reads of an element that does not exist already yield the default
+/// of any other member.
+static bool hasDeclaredDefault(Type type, unsigned ordinal) {
+  auto record = dyn_cast<sim::UnpackedStructType>(type);
+  if (!record)
+    return analysis::hasMemberDefaults(type);
+  auto field = cast<sim::FieldAttr>(record.getFields()[ordinal]);
+  return field.getInitializer() || analysis::hasMemberDefaults(field.getType());
+}
+
+SmallVector<UnitLowering::ReadSelect>
+UnitLowering::getReadSelects(Value reference) const {
+  SmallVector<ReadSelect> selects;
+  while (Operation *operation = reference.getDefiningOp()) {
+    Type result = getReferenceElementType(reference);
+    if (auto element = dyn_cast<sim::SimRefArrayElementOp>(operation)) {
+      reference = element.getInput();
+      selects.push_back(
+          {element.getIndex(), 0, getReferenceElementType(reference), result});
+    } else if (auto member = dyn_cast<sim::SimRefSubelementOp>(operation)) {
+      reference = member.getInput();
+      SmallVector<ReadSelect> members;
+      Type input = getReferenceElementType(reference);
+      for (int64_t index : member.getIndices()) {
+        Type selected =
+            sim::getAggregateElementType(input, static_cast<unsigned>(index));
+        members.push_back(
+            {Value{}, static_cast<unsigned>(index), input, selected});
+        input = selected;
+      }
+      llvm::append_range(selects, llvm::reverse(members));
+    } else if (auto path = dyn_cast<sim::SimArgumentRefFromPathOp>(operation)) {
+      reference = path.getInput();
+    } else if (auto element = dyn_cast<sim::SimReferencePathAggregateElementOp>(
+                   operation)) {
+      reference = element.getOwnerReference();
+      selects.push_back(
+          {element.getIndex(), 0, getReferenceElementType(reference), result});
+    } else if (auto slice =
+                   dyn_cast<sim::SimReferencePathAggregateSliceOp>(operation)) {
+      reference = slice.getOwnerReference();
+      Type input = getReferenceElementType(reference);
+      const auto *layout = loweringInputs.getAggregateMembers(input);
+      if (!layout)
+        break;
+      auto ordinals = llvm::seq<unsigned>(0, layout->members.size());
+      auto ordinal = llvm::find_if(ordinals, [&](unsigned candidate) {
+        return layout->members[candidate].bitOffset == slice.getBitOffset() &&
+               sim::getAggregateElementType(input, candidate) == result;
+      });
+      if (ordinal == ordinals.end())
+        break;
+      selects.push_back({Value{}, *ordinal, input, result});
+    } else {
+      break;
+    }
+  }
+  std::reverse(selects.begin(), selects.end());
+  return selects;
+}
+
+Value UnitLowering::readDeclaredDefault(Value reference, Value loaded,
+                                        Location location) {
+  SmallVector<ReadSelect> selects = getReadSelects(reference);
+  // The element nearest to the variable that does not exist decides what is
+  // read, so its choice comes last.
+  for (size_t position = selects.size(); position-- != 0;) {
+    const ReadSelect &element = selects[position];
+    if (!element.index || !analysis::hasMemberDefaults(element.result))
+      continue;
+    ArrayRef<ReadSelect> inner = ArrayRef(selects).drop_front(position + 1);
+    if (!inner.empty() &&
+        !hasDeclaredDefault(element.result, inner.front().ordinal))
+      continue;
+    Value missing =
+        sim::SimAggregateDefaultOp::create(builder, location, element.result);
+    for (const ReadSelect &select : inner) {
+      if (select.index)
+        missing =
+            readArrayElement(missing, select.index, select.result, location);
+      else if (isa<sim::UnpackedUnionType>(select.input))
+        missing = sim::SimUnionExtractOp::create(
+            builder, location, select.result, missing, select.ordinal);
+      else
+        missing = sim::SimAggregateExtractOp::create(
+            builder, location, select.result, missing, select.ordinal);
+    }
+    Value exists =
+        arrayIndexDenotesStorage(element.index, element.input, location);
+    if (exists)
+      loaded = chooseStoredElement(exists, loaded, missing, location);
+  }
+  return loaded;
+}
+
+Value UnitLowering::readMember(Value aggregate, unsigned ordinal,
+                               Type memberType, Location location) {
+  auto extract = [&](Value input) -> Value {
+    return sim::SimAggregateExtractOp::create(builder, location, memberType,
+                                              input, ordinal);
+  };
+  Value stored = getStoredElement(aggregate);
+  if (stored == aggregate)
+    return extract(aggregate);
+  // Select the member first, so that it alone is read and chosen.
+  auto choice = aggregate.getDefiningOp<arith::SelectOp>();
+  Value missing = choice.getFalseValue();
+  if (missing.getDefiningOp<sim::SimAggregateDefaultOp>() &&
+      !hasDeclaredDefault(aggregate.getType(), ordinal))
+    return extract(stored);
+  return chooseStoredElement(choice.getCondition(), extract(stored),
+                             extract(missing), location);
+}
+
+Value UnitLowering::readArrayElement(Value array, Value index, Type elementType,
+                                     Location location) {
+  Value element = sim::SimArrayDynExtractOp::create(builder, location,
+                                                    elementType, array, index);
+  if (!analysis::hasMemberDefaults(elementType))
+    return element;
+  Value exists = arrayIndexDenotesStorage(index, array.getType(), location);
+  if (!exists)
+    return element;
+  Value missing =
+      sim::SimAggregateDefaultOp::create(builder, location, elementType);
+  return chooseStoredElement(exists, element, missing, location);
+}
+
+Value UnitLowering::readContainerElement(Value container, Value index,
+                                         Type elementType, Location location) {
+  Value element = sim::SimContainerReadOp::create(
+      builder, location, elementType, container, index);
+  if (!analysis::hasMemberDefaults(elementType))
+    return element;
+  Value size = sim::SimContainerSizeOp::create(builder, location,
+                                               builder.getI64Type(), container);
+  Value exists = arith::CmpIOp::create(builder, location,
+                                       arith::CmpIPredicate::ult, index, size);
+  Value missing =
+      sim::SimAggregateDefaultOp::create(builder, location, elementType);
+  return chooseStoredElement(exists, element, missing, location);
+}
+
 FailureOr<Value> UnitLowering::loadReference(Value reference,
                                              Location location) {
+  FailureOr<Value> loaded = loadStorage(reference, location);
+  if (failed(loaded))
+    return failure();
+  return readDeclaredDefault(reference, *loaded, location);
+}
+
+FailureOr<Value> UnitLowering::loadStorage(Value reference, Location location) {
   if (auto type = dyn_cast<sim::RefType>(reference.getType())) {
     if (sampleAssertionValues && isSampledReference(reference) &&
         isa<sim::StringType>(type.getElementType()))
@@ -1271,6 +1437,7 @@ bool UnitLowering::calleeBodyReadsAreSensitive(bool task) {
 }
 
 FailureOr<Value> UnitLowering::rematerializeManagedInput(Value value) {
+  value = getStoredElement(value);
   if (auto extract = value.getDefiningOp<sim::SimAggregateExtractOp>()) {
     FailureOr<Value> input = rematerializeManagedInput(extract.getInput());
     if (failed(input))
@@ -1641,12 +1808,12 @@ FailureOr<Value> UnitLowering::watchWholeContainerRead(Operation *op,
   // 10.6). The watch is made again at the wait, through the selects of the
   // variable read. Select through the reference the value is loaded from, as
   // the value is selected after the load.
-  Value source = *value;
+  Value source = getStoredElement(*value);
   SmallVector<Operation *> selects;
   while (isa_and_nonnull<sim::SimAggregateExtractOp, sim::SimArrayDynExtractOp>(
       source.getDefiningOp())) {
     selects.push_back(source.getDefiningOp());
-    source = selects.back()->getOperand(0);
+    source = getStoredElement(selects.back()->getOperand(0));
   }
   // A ref argument names storage whose dynamic arrays change in place too
   // (13.5.2): watch those in the value read through it.
@@ -8272,11 +8439,11 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       return false;
     // The window of the variable the array is loaded from, through constant
     // extracts of the loaded aggregate.
-    Value value = watch.getInput();
+    Value value = getStoredElement(watch.getInput());
     SmallVector<int64_t> indices;
     while (auto extract = value.getDefiningOp<sim::SimAggregateExtractOp>()) {
       indices.push_back(extract.getIndex());
-      value = extract.getInput();
+      value = getStoredElement(extract.getInput());
     }
     auto load = value.getDefiningOp<sim::SimRefLoadOp>();
     if (!load)

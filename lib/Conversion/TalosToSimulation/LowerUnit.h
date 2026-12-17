@@ -1186,6 +1186,46 @@ private:
   bool selectsContainerElement(::mlir::Operation *base);
   ::mlir::FailureOr<::mlir::Value> loadReference(::mlir::Value reference,
                                                  ::mlir::Location location);
+  /// One select between a variable and the value read from it.
+  struct ReadSelect {
+    /// The index of an array element, or null for a member.
+    ::mlir::Value index;
+    unsigned ordinal = 0;
+    ::mlir::Type input;
+    ::mlir::Type result;
+  };
+  /// The selects through which `reference` names its storage, starting at the
+  /// one nearest to the variable.
+  ::llvm::SmallVector<ReadSelect> getReadSelects(::mlir::Value reference) const;
+  /// Reads what `reference` names, without the initial values an unpacked
+  /// struct declares for the members of an element that does not exist.
+  ::mlir::FailureOr<::mlir::Value> loadStorage(::mlir::Value reference,
+                                               ::mlir::Location location);
+  /// `loaded`, the value read through `reference`, or, where an array index on
+  /// the way names no element, the initial value the element type declares for
+  /// what was read (IEEE 1800-2023 Table 7-1).
+  ::mlir::Value readDeclaredDefault(::mlir::Value reference,
+                                    ::mlir::Value loaded,
+                                    ::mlir::Location location);
+  /// `exists ? stored : missing`, remembered as a read of one element.
+  ::mlir::Value chooseStoredElement(::mlir::Value exists, ::mlir::Value stored,
+                                    ::mlir::Value missing,
+                                    ::mlir::Location location);
+  /// The element read from storage, when chooseStoredElement made `value`. An
+  /// element that does not exist holds nothing to watch.
+  ::mlir::Value getStoredElement(::mlir::Value value) const;
+  /// The member or constant element `ordinal` of `aggregate`.
+  ::mlir::Value readMember(::mlir::Value aggregate, unsigned ordinal,
+                           ::mlir::Type memberType, ::mlir::Location location);
+  /// `array[index]` of a fixed array value.
+  ::mlir::Value readArrayElement(::mlir::Value array, ::mlir::Value index,
+                                 ::mlir::Type elementType,
+                                 ::mlir::Location location);
+  /// `container[index]` of a dynamic array or queue.
+  ::mlir::Value readContainerElement(::mlir::Value container,
+                                     ::mlir::Value index,
+                                     ::mlir::Type elementType,
+                                     ::mlir::Location location);
   /// Stores the empty container made for a variable that holds none, so that
   /// a reference to one of its elements has an owner.
   ::mlir::LogicalResult publishContainer(::mlir::Value reference,
@@ -1521,6 +1561,7 @@ private:
   /// rebuild its mutation watch at the stable wait point instead of retaining
   /// a branch-local merge argument.
   ::llvm::DenseMap<::mlir::Value, ::mlir::Value> materializedContainerSources;
+  ::llvm::DenseSet<::mlir::Value> storedElementChoices;
   ::llvm::SetVector<::mlir::Value> *observedDependencies = nullptr;
   /// What the process being lowered reads for its implicit sensitivity.
   ::llvm::SetVector<::mlir::Value> *implicitProcessDependencySet = nullptr;

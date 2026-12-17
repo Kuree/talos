@@ -4591,9 +4591,7 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
                                               extracted);
     return extracted;
   }
-  return sim::SimAggregateExtractOp::create(builder, location, *resultType,
-                                            *input, ordinal)
-      .getResult();
+  return readMember(*input, ordinal, *resultType, location);
 }
 
 LogicalResult UnitLowering::guardTaggedUnionMember(Value input,
@@ -6302,8 +6300,8 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
     SmallVector<Value> elements;
     elements.reserve(count);
     for (Value index : *indices) {
-      Value elementValue = sim::SimArrayDynExtractOp::create(
-          builder, location, sourceArray.getElementType(), aggregate, index);
+      Value elementValue = readArrayElement(
+          aggregate, index, sourceArray.getElementType(), location);
       FailureOr<Value> converted =
           convert(elementValue, resultArray.getElementType(), false, location);
       if (failed(converted))
@@ -6445,9 +6443,8 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
           .getResult();
     }
     recordContainerSizeRead(container, location);
-    return sim::SimContainerReadOp::create(builder, location, *resultType,
-                                           container, *resolvedIndex)
-        .getResult();
+    return readContainerElement(container, *resolvedIndex, *resultType,
+                                location);
   }
 
   if (isa<sim::StringType>(sourceValueType)) {
@@ -6576,9 +6573,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
                    builder.getDenseI64ArrayAttr(
                        {static_cast<int64_t>(*ordinal)}))
             .getResult();
-      return sim::SimAggregateExtractOp::create(builder, location, *resultType,
-                                                *input, *ordinal)
-          .getResult();
+      return readMember(*input, *ordinal, *resultType, location);
     }
 
     FailureOr<Value> index = lowerExpression(children[1]);
@@ -6617,9 +6612,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
                  sim::DriverType::get(function.getContext(), *resultType),
                  *input, *widened)
           .getResult();
-    return sim::SimArrayDynExtractOp::create(builder, location, *resultType,
-                                             *input, *widened)
-        .getResult();
+    return readArrayElement(*input, *widened, *resultType, location);
   }
 
   FailureOr<PackedSelectionAddress> address =
