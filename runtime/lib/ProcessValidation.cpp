@@ -822,9 +822,11 @@ bool talos_rt_validate_computed_wait_record(
       // Runtime-created named events use the disjoint dynamic-event
       // namespace, not the state-handle namespace. They are nevertheless a
       // canonical event capture and the observer evaluator reconstructs the
-      // event handle from this exact word.
+      // event handle from this exact word. So is the null event, all ones,
+      // which never triggers.
       if (abi.kind == TALOS_RT_OBSERVER_CAPTURE_EVENT &&
-          talos_rt_stable_handle_is_dynamic_event(stable))
+          (stable == UINT64_MAX ||
+           talos_rt_stable_handle_is_dynamic_event(stable)))
         continue;
       talos_rt_stable_handle_v1 decoded;
       if (!talos_rt_stable_handle_decode(stable, &decoded))

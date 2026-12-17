@@ -1197,16 +1197,14 @@ private:
   /// The selects through which `reference` names its storage, starting at the
   /// one nearest to the variable.
   ::llvm::SmallVector<ReadSelect> getReadSelects(::mlir::Value reference) const;
-  /// Reads what `reference` names, without the initial values an unpacked
-  /// struct declares for the members of an element that does not exist.
+  /// Reads the storage `reference` names.
   ::mlir::FailureOr<::mlir::Value> loadStorage(::mlir::Value reference,
                                                ::mlir::Location location);
   /// `loaded`, the value read through `reference`, or, where an array index on
-  /// the way names no element, the initial value the element type declares for
-  /// what was read (IEEE 1800-2023 Table 7-1).
-  ::mlir::Value readDeclaredDefault(::mlir::Value reference,
-                                    ::mlir::Value loaded,
-                                    ::mlir::Location location);
+  /// the way names no element, what IEEE 1800-2023 Table 7-1 gives instead.
+  ::mlir::Value readElementOrDefault(::mlir::Value reference,
+                                     ::mlir::Value loaded,
+                                     ::mlir::Location location);
   /// `exists ? stored : missing`, remembered as a read of one element.
   ::mlir::Value chooseStoredElement(::mlir::Value exists, ::mlir::Value stored,
                                     ::mlir::Value missing,

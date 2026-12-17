@@ -20162,10 +20162,11 @@ TEST(RuntimeInternals, ComputedWaitAcceptsDynamicEventCapture) {
   EXPECT_TRUE(talos_rt_validate_computed_wait_record(&execution, &record.wait,
                                                      sizeof(record)));
 
-  // The all-ones null sentinel is not a schedulable event capture.
+  // So is the null event, all ones: a wait on it blocks (IEEE 1800-2023
+  // 15.5.5.2).
   record.capture.stable_id = UINT64_MAX;
-  EXPECT_FALSE(talos_rt_validate_computed_wait_record(&execution, &record.wait,
-                                                      sizeof(record)));
+  EXPECT_TRUE(talos_rt_validate_computed_wait_record(&execution, &record.wait,
+                                                     sizeof(record)));
 }
 
 TEST(RuntimeInternals, ValueCapturesAreNarrowAndCarryOnlyTheirBits) {

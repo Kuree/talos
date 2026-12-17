@@ -1058,15 +1058,39 @@ Value UnitLowering::getStoredElement(Value value) const {
              : value;
 }
 
-/// Whether the default of `type` gives its member `ordinal` a declared initial
-/// value. Reads of an element that does not exist already yield the default
-/// of any other member.
-static bool hasDeclaredDefault(Type type, unsigned ordinal) {
+/// Whether IEEE 1800-2023 Table 7-1 gives an array element of `type` that does
+/// not exist another value than its storage read does: a declared member
+/// initial value or a null event.
+static bool needsMissingValue(Type type) {
+  return analysis::hasMemberDefaults(type) || holdsEvent(type);
+}
+
+/// needsMissingValue for the member `ordinal` of `type`.
+static bool needsMissingMember(Type type, unsigned ordinal) {
   auto record = dyn_cast<sim::UnpackedStructType>(type);
   if (!record)
-    return analysis::hasMemberDefaults(type);
+    return needsMissingValue(type);
   auto field = cast<sim::FieldAttr>(record.getFields()[ordinal]);
-  return field.getInitializer() || analysis::hasMemberDefaults(field.getType());
+  return field.getInitializer() || needsMissingValue(field.getType());
+}
+
+/// The value of an array element of `type` that does not exist.
+static Value createMissingElement(OpBuilder &builder, Location location,
+                                  Type type) {
+  if (isa<sim::EventType>(type))
+    return sim::SimEventNullOp::create(builder, location, type);
+  Value missing = sim::SimAggregateDefaultOp::create(builder, location, type);
+  if (!holdsEvent(type))
+    return missing;
+  for (unsigned index = 0, count = sim::getAggregateNumElements(type);
+       index != count; ++index) {
+    Type element = sim::getAggregateElementType(type, index);
+    if (holdsEvent(element))
+      missing = sim::SimAggregateInsertOp::create(
+          builder, location, type, missing,
+          createMissingElement(builder, location, element), index);
+  }
+  return missing;
 }
 
 SmallVector<UnitLowering::ReadSelect>
@@ -1120,21 +1144,20 @@ UnitLowering::getReadSelects(Value reference) const {
   return selects;
 }
 
-Value UnitLowering::readDeclaredDefault(Value reference, Value loaded,
-                                        Location location) {
+Value UnitLowering::readElementOrDefault(Value reference, Value loaded,
+                                         Location location) {
   SmallVector<ReadSelect> selects = getReadSelects(reference);
   // The element nearest to the variable that does not exist decides what is
   // read, so its choice comes last.
   for (size_t position = selects.size(); position-- != 0;) {
     const ReadSelect &element = selects[position];
-    if (!element.index || !analysis::hasMemberDefaults(element.result))
+    if (!element.index || !needsMissingValue(element.result))
       continue;
     ArrayRef<ReadSelect> inner = ArrayRef(selects).drop_front(position + 1);
     if (!inner.empty() &&
-        !hasDeclaredDefault(element.result, inner.front().ordinal))
+        !needsMissingMember(element.result, inner.front().ordinal))
       continue;
-    Value missing =
-        sim::SimAggregateDefaultOp::create(builder, location, element.result);
+    Value missing = createMissingElement(builder, location, element.result);
     for (const ReadSelect &select : inner) {
       if (select.index)
         missing =
@@ -1166,8 +1189,9 @@ Value UnitLowering::readMember(Value aggregate, unsigned ordinal,
   // Select the member first, so that it alone is read and chosen.
   auto choice = aggregate.getDefiningOp<arith::SelectOp>();
   Value missing = choice.getFalseValue();
-  if (missing.getDefiningOp<sim::SimAggregateDefaultOp>() &&
-      !hasDeclaredDefault(aggregate.getType(), ordinal))
+  if (isa_and_nonnull<sim::SimAggregateDefaultOp, sim::SimAggregateInsertOp>(
+          missing.getDefiningOp()) &&
+      !needsMissingMember(aggregate.getType(), ordinal))
     return extract(stored);
   return chooseStoredElement(choice.getCondition(), extract(stored),
                              extract(missing), location);
@@ -1177,13 +1201,12 @@ Value UnitLowering::readArrayElement(Value array, Value index, Type elementType,
                                      Location location) {
   Value element = sim::SimArrayDynExtractOp::create(builder, location,
                                                     elementType, array, index);
-  if (!analysis::hasMemberDefaults(elementType))
+  if (!needsMissingValue(elementType))
     return element;
   Value exists = arrayIndexDenotesStorage(index, array.getType(), location);
   if (!exists)
     return element;
-  Value missing =
-      sim::SimAggregateDefaultOp::create(builder, location, elementType);
+  Value missing = createMissingElement(builder, location, elementType);
   return chooseStoredElement(exists, element, missing, location);
 }
 
@@ -1191,14 +1214,13 @@ Value UnitLowering::readContainerElement(Value container, Value index,
                                          Type elementType, Location location) {
   Value element = sim::SimContainerReadOp::create(
       builder, location, elementType, container, index);
-  if (!analysis::hasMemberDefaults(elementType))
+  if (!needsMissingValue(elementType))
     return element;
   Value size = sim::SimContainerSizeOp::create(builder, location,
                                                builder.getI64Type(), container);
   Value exists = arith::CmpIOp::create(builder, location,
                                        arith::CmpIPredicate::ult, index, size);
-  Value missing =
-      sim::SimAggregateDefaultOp::create(builder, location, elementType);
+  Value missing = createMissingElement(builder, location, elementType);
   return chooseStoredElement(exists, element, missing, location);
 }
 
@@ -1207,7 +1229,7 @@ FailureOr<Value> UnitLowering::loadReference(Value reference,
   FailureOr<Value> loaded = loadStorage(reference, location);
   if (failed(loaded))
     return failure();
-  return readDeclaredDefault(reference, *loaded, location);
+  return readElementOrDefault(reference, *loaded, location);
 }
 
 FailureOr<Value> UnitLowering::loadStorage(Value reference, Location location) {
