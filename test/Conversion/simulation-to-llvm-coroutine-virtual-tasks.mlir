@@ -105,7 +105,10 @@ module attributes {
 // CHECK: llvm.call @base_run.__talos_activate_checked
 // CHECK: llvm.call @talos_rt_v1_scheduler_fail
 // CHECK-LABEL: llvm.func @caller.__talos_coro_ramp(
-// CHECK-COUNT-2: llvm.call @talos_rt_v1_native_state_retain
+// The call passes on one reference to the variable, which the task releases,
+// and the failure path does when no task starts.
+// CHECK: llvm.call @talos_rt_v1_native_state_retain
+// CHECK-NOT: llvm.call @talos_rt_v1_native_state_retain
 // CHECK-NOT: llvm.alloca
 // CHECK: %[[ROOT:.*]] = llvm.load {{.*}} : !llvm.ptr -> i64
 // CHECK: llvm.store %[[ROOT]], {{.*}} : i64, !llvm.ptr
@@ -120,6 +123,8 @@ module attributes {
 // CHECK: llvm.mlir.constant(3 : i32)
 // CHECK: llvm.intr.coro.suspend
 // CHECK: ^[[FAILURE]]
-// CHECK-COUNT-2: llvm.call @talos_rt_v1_native_state_release
+// CHECK: %[[RELEASED:.*]] = llvm.call @talos_rt_v1_native_state_release
+// CHECK-NEXT: llvm.call @talos_rt_v1_scheduler_fail({{.*}}, %[[RELEASED]])
+// CHECK-NOT: llvm.call @talos_rt_v1_native_state_release
 // CHECK: llvm.call @talos_rt_v1_scheduler_fail
 // CHECK-NOT: simulation.class.virtual_task_call

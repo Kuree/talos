@@ -1568,21 +1568,9 @@ LogicalResult lowerPackedSimulationOperations(
           }
           for (unsigned plane = 0; plane != planes; ++plane)
             sizes.push_back(storage->size);
-          physicalIndex += planes;
-        }
-        physicalIndex = 0;
-        for (Value value : call.getValues()) {
-          FailureOr<analysis::SimulationStorageProperties> storage =
-              analysis::getSimulationStorageProperties(
-                  value.getType(), localDataLayout, llvmContext);
-          if (failed(storage)) {
-            call.emitOpError("value has no canonical native ABI");
-            return WalkResult::interrupt();
-          }
-          if (isa<sim::RefType>(value.getType()))
+          if (isa<sim::RefType>(argument.getType()))
             references.push_back(physicalIndex);
-          physicalIndex +=
-              analysis::getSimulationPhysicalStorageCount(*storage);
+          physicalIndex += planes;
         }
         native::set<native::MethodArgumentSizes>(
             call, DenseI64ArrayAttr::get(context, sizes));

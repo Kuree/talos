@@ -216,6 +216,21 @@ private:
   const llvm::DenseSet<Value> *twoStateValues;
 };
 
+/// Retains the references a called task consumes. The continuation's operands
+/// are the caller's own references, held in its frame across the call as
+/// across any other suspension: the caller releases each once.
+void retainTaskArguments(OpBuilder &builder, Operation *call,
+                         OperandRange arguments,
+                         ArrayRef<ValueRange> converted) {
+  // A synchronous helper call already transferred them to the callee.
+  if (native::has<native::SynchronousTaskCall>(call))
+    return;
+  for (auto [argument, values] :
+       llvm::zip_equal(arguments, converted.take_front(arguments.size())))
+    if (isa<sim::RefType>(argument.getType()) && values.size() == 1)
+      emitNativeStateRetain(builder, call->getLoc(), values.front());
+}
+
 class TaskCallTypeConversion final
     : public OpConversionPattern<sim::SimTaskCallOp> {
 public:
@@ -231,18 +246,8 @@ public:
     for (ValueRange values :
          ArrayRef(adaptor.getOperands()).take_front(logicalArguments))
       physicalArguments += values.size();
-    auto operands = operation.getOperands();
-    auto convertedOperands = ArrayRef(adaptor.getOperands());
-    // A synchronous helper call already transfers the callee's references.
-    // This retained terminator owns only the continuation's copies.
-    unsigned first = native::has<native::SynchronousTaskCall>(operation)
-                         ? logicalArguments
-                         : 0;
-    for (unsigned index = first; index != operands.size(); ++index)
-      if (isa<sim::RefType>(operands[index].getType()) &&
-          convertedOperands[index].size() == 1)
-        emitNativeStateRetain(rewriter, operation.getLoc(),
-                              convertedOperands[index].front());
+    retainTaskArguments(rewriter, operation, operation.getArguments(),
+                        adaptor.getOperands());
     OperationState state(operation.getLoc(),
                          schedule::NativeTaskCallOp::getOperationName());
     state.addOperands(flatten(adaptor.getOperands()));
@@ -272,16 +277,8 @@ public:
     for (ValueRange values :
          ArrayRef(adaptor.getValues()).take_front(logicalArguments))
       physicalArguments += values.size();
-    unsigned first = native::has<native::SynchronousTaskCall>(operation)
-                         ? logicalArguments
-                         : 0;
-    auto values = operation.getValues();
-    auto convertedValues = ArrayRef(adaptor.getValues());
-    for (unsigned index = first; index != values.size(); ++index)
-      if (isa<sim::RefType>(values[index].getType()) &&
-          convertedValues[index].size() == 1)
-        emitNativeStateRetain(rewriter, operation.getLoc(),
-                              convertedValues[index].front());
+    retainTaskArguments(rewriter, operation, operation.getArguments(),
+                        adaptor.getValues());
     OperationState state(
         operation.getLoc(),
         schedule::NativeClassVirtualTaskCallOp::getOperationName());
