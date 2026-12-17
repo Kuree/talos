@@ -3161,7 +3161,6 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
       monitor.getBody().push_back(wait);
       monitor.getBody().push_back(changed);
       OpBuilder monitorBuilder = OpBuilder::atBlockEnd(&monitorEntry);
-      Value localSourceObserver;
       auto evaluateSource = [&](OpBuilder &evaluateBuilder) -> Value {
         SmallVector<Value> operands{monitorEntry.getArgument(0)};
         unsigned captureCount =
@@ -3176,13 +3175,6 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
       };
       Value initial;
       if (sourcePlan) {
-        SmallVector<Value> observerOperands;
-        observerOperands.reserve(sourceMonitorArgumentIndices.size());
-        for (unsigned index : sourceMonitorArgumentIndices)
-          observerOperands.push_back(monitorEntry.getArgument(index));
-        localSourceObserver = sim::SimObserverBindOp::create(
-            monitorBuilder, location, sourcePlan->type, sourcePlan->evaluator,
-            observerOperands, sourcePlan->captureCount);
         initial = evaluateSource(monitorBuilder);
       } else {
         FailureOr<Value> initialSample = emitPreponedSampleRead(
@@ -3205,7 +3197,21 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
       cf::BranchOp::create(monitorBuilder, location, changed);
       OpBuilder waitBuilder = OpBuilder::atBlockEnd(wait);
       if (sourcePlan) {
+        // The computed wait record is sized from the binding at the
+        // suspension. The evaluator reports the dynamic arrays it reads, so
+        // the wait watches the elements of those it reads now.
+        sim::SimObserverReadsBeginOp::create(waitBuilder, location,
+                                             monitorEntry.getArgument(0));
         Value encounterValue = evaluateSource(waitBuilder);
+        SmallVector<Value> observerOperands;
+        observerOperands.reserve(sourceMonitorArgumentIndices.size() + 1);
+        for (unsigned index : sourceMonitorArgumentIndices)
+          observerOperands.push_back(monitorEntry.getArgument(index));
+        observerOperands.push_back(
+            sim::SimManagedWatchNullOp::create(waitBuilder, location));
+        Value localSourceObserver = sim::SimObserverBindOp::create(
+            waitBuilder, location, sourcePlan->type, sourcePlan->evaluator,
+            observerOperands, sourcePlan->captureCount);
         sim::SimSuspendObserveOp::create(
             waitBuilder, location,
             ValueRange{localSourceObserver, encounterValue}, 0,
