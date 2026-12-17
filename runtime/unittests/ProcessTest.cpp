@@ -2041,6 +2041,57 @@ TEST(Scheduler, EndingAnActivationEarlyReleasesItsPassedReferences) {
   schedulerWaitOffset = 0;
 }
 
+TEST(Scheduler, AKillDuringAnImportCallReleasesThePassedReferences) {
+  // IEEE 1800-2023 9.7, 35.5.1.5: a kill that reaches a process while its
+  // import runs an exported task ends the process when the import returns.
+  for (talos_rt_status result :
+       {TALOS_RT_OK, TALOS_RT_PROCESS_KILLED_CURRENT}) {
+    SCOPED_TRACE(result);
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+    SchedulerFixture fixture(22);
+    fixture.fields[0] = {
+        TALOS_RT_FRAME_CAPTURE, TALOS_RT_FRAME_OWNED_REFERENCE, 0, 8, 8, 0};
+    fixture.layout.checksum = checksum(fixture.layout);
+    talos_rt_process_instance_v1 *instance = makeSchedulerInstance(fixture);
+    ASSERT_NE(instance, nullptr);
+
+    const uint8_t value = 1;
+    uint64_t variable = 0;
+    ASSERT_EQ(
+        talos_rt_v1_native_state_alloc(context, 8, &value, nullptr, &variable),
+        TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_native_state_retain(context, variable), TALOS_RT_OK);
+    std::memcpy(instance->frame, &variable, sizeof(variable));
+
+    auto import = [](talos_rt_context *caller, uint32_t,
+                     const talos_rt_import_input_v1 *, uint32_t,
+                     talos_rt_import_output_v1 *, uint32_t, void *userData) {
+      // The C code may use the variable until it returns.
+      EXPECT_EQ(caller->nativeAutomaticStates.begin()->second.referenceCount,
+                2u);
+      return *static_cast<talos_rt_status *>(userData);
+    };
+    ASSERT_EQ(
+        talos_rt_v1_context_register_import(context, 123, import, &result),
+        TALOS_RT_OK);
+    talos_rt_import_site_v1 site{};
+    site.version = TALOS_RT_VERSION;
+    site.flags = TALOS_RT_IMPORT_CONTEXT;
+    site.import_id = 123;
+    site.scope_id = UINT64_MAX;
+    context->activeNativeProcess = instance;
+    EXPECT_EQ(talos_rt_v1_import_call(context, &site, nullptr, 0, nullptr, 0),
+              result);
+    context->activeNativeProcess = nullptr;
+    ASSERT_EQ(context->nativeAutomaticStates.size(), 1u);
+    EXPECT_EQ(context->nativeAutomaticStates.begin()->second.referenceCount,
+              result == TALOS_RT_OK ? 2u : 1u);
+    EXPECT_EQ(talos_rt_v1_process_instance_destroy(instance), TALOS_RT_OK);
+    talos_rt_v1_context_destroy(context);
+  }
+}
+
 TEST(Scheduler, InstancesOutlivingTheirContextForgetIt) {
   // A host may keep an instance it created for a context past the context's
   // destruction; destroying the instance afterwards must not touch the freed

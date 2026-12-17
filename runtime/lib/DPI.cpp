@@ -1,5 +1,6 @@
 //===- DPI.cpp - Shared native and bytecode DPI-C boundary ---------------===//
 
+#include "ProcessShared.h"
 #include "RuntimeInternal.h"
 #include "VPIValueChange.h"
 #if defined(_MSC_VER) || defined(__MINGW32__) || defined(__CYGWIN__)
@@ -332,6 +333,11 @@ extern "C" talos_rt_status talos_rt_v1_import_call(
     caller.emplace(context);
   talos_rt_status status = importCallImpl(context, site, inputs, inputCount,
                                           outputs, outputCount, exposeContext);
+  // A kill of the calling process while its import ran an exported subroutine
+  // ends the process without returning (IEEE 1800-2023 9.7, 35.5.1.5).
+  if (status == TALOS_RT_PROCESS_KILLED_CURRENT && context &&
+      context->activeNativeProcess)
+    releasePassedReferences(context, context->activeNativeProcess);
   return context && context->vpiState
              ? talos_rt_vpi_after_client_return(context, status)
              : status;
