@@ -23127,4 +23127,34 @@ TEST(RuntimeInternals, NativeProcessesReleaseOnlyTheStatesTheyOwn) {
   talos_rt_v1_context_destroy(context);
 }
 
+// IEEE 1800-2023 9.7, 18.13.4: a finished process can be asked for its random
+// state only through a handle, which process::self() returned while it ran.
+// The import call that entered an exported task reads the state the task left
+// (18.14.1, 35.5.1.5). Any other process keeps only its termination.
+TEST(Scheduler, FinishedProcessKeepsRandomStateOnlyWhenNamed) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  talos_rt_random_state_v1 state{};
+  talos_rt_v1_random_state_seed(&state, 17, 9);
+  EXPECT_TRUE(talos_rt_record_termination_unlocked(context, 11, state));
+  context->activeLogicalProcessToken = 12;
+  EXPECT_EQ(talos_rt_v1_process_current(context), 12u);
+  context->activeLogicalProcessToken = 0;
+  EXPECT_TRUE(talos_rt_record_termination_unlocked(context, 12, state));
+  EXPECT_TRUE(context->exposedProcessHandles.empty());
+  context->dpiHostActivations.push_back({5, 0, 13});
+  EXPECT_TRUE(talos_rt_record_termination_unlocked(context, 13, state));
+  context->dpiHostActivations.clear();
+  EXPECT_EQ(context->terminatedDesignTasks.count(11), 1u);
+  EXPECT_EQ(context->terminatedDesignTasks.count(12), 1u);
+  EXPECT_EQ(context->terminatedDesignTasks.randomState(11), nullptr);
+  ASSERT_NE(context->terminatedDesignTasks.randomState(12), nullptr);
+  ASSERT_NE(context->terminatedDesignTasks.randomState(13), nullptr);
+  EXPECT_EQ(context->terminatedDesignTasks.randomStateCount(), 2u);
+  context->terminatedDesignTasks.eraseRandomState(13);
+  EXPECT_EQ(context->terminatedDesignTasks.count(13), 1u);
+  EXPECT_EQ(context->terminatedDesignTasks.randomState(13), nullptr);
+  talos_rt_v1_context_destroy(context);
+}
+
 } // namespace

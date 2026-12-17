@@ -1265,13 +1265,23 @@ void talos_rt_park_termination_wait_unlocked(talos_rt_context *context,
 bool talos_rt_record_termination_unlocked(
     talos_rt_context *context, uint64_t logicalToken,
     const talos_rt_random_state_v1 &randomState) {
-  bool inserted =
+  // A handle can ask a finished process for its random state (18.13.4), and
+  // the caller of an import call goes on with the state the exported task it
+  // entered left (18.14.1, 35.5.1.5). Any other process keeps only its status.
+  TerminatedTokenSet &terminated =
       (logicalToken & kNativeLogicalProcessTag) != 0
           ? context->terminatedNativeProcesses
-                .insert(logicalToken & ~kNativeLogicalProcessTag, randomState)
-                .second
-          : context->terminatedDesignTasks.insert(logicalToken, randomState)
-                .second;
+          : context->terminatedDesignTasks;
+  uint64_t token = logicalToken & ~kNativeLogicalProcessTag;
+  bool keepsRandomState =
+      context->exposedProcessHandles.erase(logicalToken) != 0 ||
+      std::any_of(context->dpiHostActivations.begin(),
+                  context->dpiHostActivations.end(), [&](const auto &host) {
+                    return host.exportTask == logicalToken;
+                  });
+  bool inserted = keepsRandomState
+                      ? terminated.insert(token, randomState).second
+                      : terminated.insert(token).second;
   if (!inserted || context->terminationWaiters.empty())
     return inserted;
   auto found = context->terminationWaiters.find(logicalToken);
@@ -3953,8 +3963,11 @@ extern "C" uint64_t talos_rt_v1_process_current(talos_rt_context *context) {
     ContextMutexLock lock(context);
     // IEEE 1800-2023 9.7, 35.5.1.5, 35.8: an exported task runs on the thread
     // of its import task's caller, which process::self() names there too.
-    return talos_rt_dpi_thread_of(context,
-                                  context->activeLogicalProcessToken);
+    uint64_t thread =
+        talos_rt_dpi_thread_of(context, context->activeLogicalProcessToken);
+    if (thread != 0)
+      context->exposedProcessHandles.insert(thread);
+    return thread;
   }
   TALOS_RT_CATCH_ALL { return 0; }
 }
@@ -9711,6 +9724,12 @@ talos_rt_run_dpi_export_task_logical(talos_rt_context *context,
                 talos_rt_process_random_state_unlocked(context, logical);
             caller && task)
           *caller = *task;
+        // The task kept its state only for this copy: no handle names it.
+        if ((logical & TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG) != 0)
+          context->terminatedNativeProcesses.eraseRandomState(
+              logical & ~TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG);
+        else
+          context->terminatedDesignTasks.eraseRandomState(logical);
       }
       return active.logical != 0 && active.callerKilled()
                  ? TALOS_RT_PROCESS_KILLED_CURRENT

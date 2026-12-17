@@ -420,6 +420,14 @@ public:
   }
   size_t rangeCount() const { return ranges.size(); }
   size_t randomStateCount() const { return randomStates.size(); }
+  /// Drop the random state kept for `token`, which stays terminated.
+  void eraseRandomState(uint64_t token) {
+    auto found = std::lower_bound(
+        randomStates.begin(), randomStates.end(), token,
+        [](const auto &entry, uint64_t value) { return entry.first < value; });
+    if (found != randomStates.end() && found->first == token)
+      randomStates.erase(found);
+  }
   talos_rt_random_state_v1 *randomState(uint64_t token) {
     auto found = std::lower_bound(
         randomStates.begin(), randomStates.end(), token,
@@ -3407,6 +3415,9 @@ struct talos_rt_context {
   size_t schedulerDeadDesignTaskCount = 0;
   TerminatedTokenSet terminatedDesignTasks;
   TerminatedTokenSet terminatedNativeProcesses;
+  // Logical processes whose handle process::self() returned while they ran.
+  // Only these keep their random state once they end (IEEE 1800-2023 9.7).
+  std::unordered_set<uint64_t> exposedProcessHandles;
   // Forced cancellation is a terminal process::KILLED state, while ordinary
   // completion remains process::FINISHED. These sets are subsets of the two
   // terminated sets above so await/join readiness stays reason-independent.
