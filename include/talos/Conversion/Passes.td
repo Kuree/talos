@@ -226,10 +226,28 @@ def TalosSimInstrumentReferenceLifetimesPass
     Uses MLIR dominance and liveness to insert one owner release on every
     control-flow edge where an automatic simulation reference dies.
   }];
+  let options = [
+    Option<"bytecodeLocal", "bytecode-local", "bool", /*default=*/"false",
+           "Release only private local storage, which native lowering keeps "
+           "on its stack and bytecode on the heap; the releases, their edge "
+           "blocks and the allocations are marked bytecode-only">
+  ];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
     "mlir::cf::ControlFlowDialect"
   ];
+}
+
+def TalosSimEraseBytecodeOwnerReleasesPass
+    : Pass<"talos-sim-erase-bytecode-owner-releases",
+           "talos::sim::SimFuncOp"> {
+  let summary = "Erase the owner releases only bytecode needs";
+  let description = [{
+    Native lowering keeps private local storage on its invocation's stack
+    (LRM 6.21), so the releases the bytecode pipeline placed for it are
+    erased once bytecode is frozen, and the edge blocks that held them are
+    folded back into their edges.
+  }];
 }
 
 def TalosSimInstrumentVPIFramesPass

@@ -13,6 +13,7 @@
 #include "talos/Analysis/SSAValueAnalysis.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationEffectAnalysis.h"
+#include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Runtime/OutputItemFlags.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/IntrusiveRefCntPtr.h"
@@ -1355,6 +1356,12 @@ std::optional<HandleFact> mapCallRead(const HandleFact &read,
   }
   return mapped;
 }
+/// Only bytecode releases a private slot, which native code keeps on its
+/// stack: the release ends the slot and touches no design state.
+bool isBytecodeSlotRelease(Operation *op) {
+  return isa<sim::SimRefReleaseOwnerOp>(op) &&
+         native::has<native::BytecodeOwnerRelease>(op);
+}
 ReadOnlyCallSummary
 summarizeReadOnlyCall(sim::SimFuncOp function, Operation *symbols,
                       SymbolTableCollection &symbolTables,
@@ -1394,6 +1401,8 @@ summarizeReadOnlyCall(sim::SimFuncOp function, Operation *symbols,
     }
     if (auto alloc = dyn_cast<sim::SimRefAllocOp>(op))
       summary.valid = isPlainValueType(alloc.getType().getElementType());
+    else if (isBytecodeSlotRelease(op))
+      return;
     else if (isa<sim::SimRefLoadOp, sim::SimNetReadOp>(op)) {
       auto fact = handles.find(op->getOperand(0));
       if (fact == handles.end())
@@ -2015,6 +2024,8 @@ private:
       }
       return success();
     }
+    if (isBytecodeSlotRelease(op))
+      return success();
     if (!load && !store) {
       // These operations can affect the transcript, status and coverage.
       // Their operands have already been evaluated, and none of them can

@@ -5,6 +5,7 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
+#include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
@@ -108,11 +109,15 @@ public:
               store.getReference().getDefiningOp<sim::SimRefAllocOp>();
           bool privateSlot =
               (allocation &&
-               llvm::all_of(allocation->getUsers(),
-                            [](Operation *user) {
-                              return isa<sim::SimRefLoadOp, sim::SimRefStoreOp>(
-                                  user);
-                            })) ||
+               llvm::all_of(
+                   allocation->getUsers(),
+                   [](Operation *user) {
+                     if (auto release =
+                             dyn_cast<sim::SimRefReleaseOwnerOp>(user))
+                       return native::has<native::BytecodeOwnerRelease>(
+                           release);
+                     return isa<sim::SimRefLoadOp, sim::SimRefStoreOp>(user);
+                   })) ||
               isLocalSlotReference(store.getReference());
           if (!privateSlot)
             summary.effects |= Write | Terminate;
@@ -147,6 +152,11 @@ public:
             summary.effects |= allEffects;
           return;
         }
+        // Only bytecode releases private local storage (native code keeps
+        // it on its stack): no other activation observes that storage.
+        if (auto release = dyn_cast<sim::SimRefReleaseOwnerOp>(op);
+            release && native::has<native::BytecodeOwnerRelease>(release))
+          return;
         if (!isMemoryEffectFree(op))
           summary.effects |= allEffects;
       });

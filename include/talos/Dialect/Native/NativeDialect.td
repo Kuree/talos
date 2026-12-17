@@ -106,6 +106,10 @@ def NativeDialect : Dialect {
     "::mlir::UnitAttr":$runtime_publication_certified,
     "::mlir::UnitAttr":$ranked_signal_writer,
     "::mlir::UnitAttr":$owner_release_instrumented,
+    // An owner release only bytecode needs, the edge block branch holding
+    // one, or the allocation it releases: private local storage, which
+    // native lowering keeps on its invocation's stack.
+    "::mlir::UnitAttr":$bytecode_owner_release,
 
     // Driver lowering certificates.
     "::mlir::IntegerAttr":$driver_id,

@@ -3,6 +3,7 @@
 #include "SimulationToLLVMCoroutinePrivate.h"
 #include "talos/Analysis/LocalStorageAnalysis.h"
 #include "talos/Analysis/SSAValueAnalysis.h"
+#include "talos/Conversion/Passes.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 
 #include "talos/Dialect/Schedule/ScheduleOps.h"
@@ -24,6 +25,7 @@ using namespace mlir;
 namespace talos {
 
 #define GEN_PASS_DEF_TALOSSIMINSTRUMENTREFERENCELIFETIMESPASS
+#define GEN_PASS_DEF_TALOSSIMERASEBYTECODEOWNERRELEASESPASS
 #include "talos/Conversion/Passes.h.inc"
 
 namespace detail {
@@ -69,8 +71,10 @@ llvm::SetVector<Value> collectReferenceFamily(Value root) {
 }
 
 void insertAutomaticOwnerRelease(OpBuilder &builder, Location location,
-                                 Value handle) {
-  sim::SimRefReleaseOwnerOp::create(builder, location, handle);
+                                 Value handle, bool bytecodeOnly) {
+  auto release = sim::SimRefReleaseOwnerOp::create(builder, location, handle);
+  if (bytecodeOnly)
+    native::mark<native::BytecodeOwnerRelease>(release);
 }
 
 void emitNativeStateRelease(OpBuilder &builder, Location location, Value handle,
@@ -211,11 +215,18 @@ public:
 
 } // namespace
 
-LogicalResult insertAutomaticOwnerReleases(sim::SimFuncOp function) {
+LogicalResult insertAutomaticOwnerReleases(sim::SimFuncOp function,
+                                           bool bytecodeLocal) {
   analysis::LocalStorageAnalysis locals(function);
   SmallVector<sim::SimRefAllocOp> allocations;
+  // Native lowering keeps private local storage on its invocation's stack
+  // (LRM 6.21); only bytecode, which keeps it on the heap, releases it. An
+  // allocation bytecode already releases is skipped: that release would make
+  // it look shared.
   function.walk([&](sim::SimRefAllocOp allocation) {
-    if (!locals.lookup(allocation.getResult()))
+    if (!native::has<native::BytecodeOwnerRelease>(allocation) &&
+        static_cast<bool>(locals.lookup(allocation.getResult())) ==
+            bytecodeLocal)
       allocations.push_back(allocation);
   });
   if (allocations.empty())
@@ -382,7 +393,7 @@ LogicalResult insertAutomaticOwnerReleases(sim::SimFuncOp function) {
     OpBuilder builder(terminator);
     for (Release release : blockReleases.lookup(terminator))
       insertAutomaticOwnerRelease(builder, release.allocation.getLoc(),
-                                  release.representative);
+                                  release.representative, bytecodeLocal);
   }
   for (ExitEdge edge : edgeOrder) {
     auto [terminator, successorIndex] = edge;
@@ -407,12 +418,20 @@ LogicalResult insertAutomaticOwnerReleases(sim::SimFuncOp function) {
     for (auto [index, release] : llvm::enumerate(releases))
       insertAutomaticOwnerRelease(
           builder, release.allocation.getLoc(),
-          cleanup->getArgument(forwarded.size() + index));
-    cf::BranchOp::create(builder, terminator->getLoc(), destination,
-                         cleanup->getArguments().take_front(forwarded.size()));
+          cleanup->getArgument(forwarded.size() + index), bytecodeLocal);
+    auto forward = cf::BranchOp::create(
+        builder, terminator->getLoc(), destination,
+        cleanup->getArguments().take_front(forwarded.size()));
+    // The edge block exists only for bytecode's releases.
+    if (bytecodeLocal)
+      native::mark<native::BytecodeOwnerRelease>(forward);
   }
-  for (sim::SimRefAllocOp allocation : plannedAllocations)
-    native::mark<native::OwnerReleaseInstrumented>(allocation);
+  for (sim::SimRefAllocOp allocation : plannedAllocations) {
+    if (bytecodeLocal)
+      native::mark<native::BytecodeOwnerRelease>(allocation);
+    else
+      native::mark<native::OwnerReleaseInstrumented>(allocation);
+  }
   return success();
 }
 
@@ -458,9 +477,63 @@ class TalosSimInstrumentReferenceLifetimesPass
     : public impl::TalosSimInstrumentReferenceLifetimesPassBase<
           TalosSimInstrumentReferenceLifetimesPass> {
 public:
+  using Base::Base;
   void runOnOperation() override {
-    if (failed(detail::insertAutomaticOwnerReleases(getOperation())))
+    if (failed(detail::insertAutomaticOwnerReleases(getOperation(),
+                                                    bytecodeLocal)))
       signalPassFailure();
+  }
+};
+
+class TalosSimEraseBytecodeOwnerReleasesPass
+    : public impl::TalosSimEraseBytecodeOwnerReleasesPassBase<
+          TalosSimEraseBytecodeOwnerReleasesPass> {
+public:
+  void runOnOperation() override {
+    SmallVector<Operation *> releases;
+    SmallVector<cf::BranchOp> edges;
+    getOperation().walk([&](Operation *operation) {
+      if (!native::has<native::BytecodeOwnerRelease>(operation))
+        return;
+      if (isa<sim::SimRefAllocOp>(operation))
+        native::remove<native::BytecodeOwnerRelease>(operation);
+      else if (auto forward = dyn_cast<cf::BranchOp>(operation))
+        edges.push_back(forward);
+      else
+        releases.push_back(operation);
+    });
+    for (Operation *release : releases)
+      release->erase();
+    // Each edge block now only forwards its edge: fold it back into the edge.
+    for (cf::BranchOp forward : edges) {
+      Block *edge = forward->getBlock();
+      if (&edge->front() != forward.getOperation()) {
+        forward.emitError("a bytecode release edge holds other operations");
+        return signalPassFailure();
+      }
+      for (BlockOperand &use : llvm::make_early_inc_range(edge->getUses())) {
+        Operation *terminator = use.getOwner();
+        unsigned successorIndex = use.getOperandNumber();
+        auto branch = dyn_cast<BranchOpInterface>(terminator);
+        if (!branch || branch.getSuccessorOperands(successorIndex)
+                               .getProducedOperandCount() != 0) {
+          terminator->emitError("cannot fold a bytecode release edge");
+          return signalPassFailure();
+        }
+        SuccessorOperands incoming =
+            branch.getSuccessorOperands(successorIndex);
+        SmallVector<Value> operands;
+        for (Value operand : forward.getDestOperands()) {
+          auto argument = dyn_cast<BlockArgument>(operand);
+          operands.push_back(argument && argument.getOwner() == edge
+                                 ? incoming[argument.getArgNumber()]
+                                 : operand);
+        }
+        incoming.getMutableForwardedOperands().assign(operands);
+        terminator->setSuccessor(forward.getDest(), successorIndex);
+      }
+      edge->erase();
+    }
   }
 };
 

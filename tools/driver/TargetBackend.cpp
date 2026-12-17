@@ -1165,12 +1165,21 @@ LogicalResult lowerToLLVM(ModuleOp module, TargetMachine &targetMachine,
     // Bytecode frames, like native ones, release automatic storage after its
     // last use; the native pipeline skips the allocations released here. As
     // there, the releases are placed before the CFG is threaded, so a
-    // release after a suspension uses the threaded reference.
+    // release after a suspension uses the threaded reference. Bytecode keeps
+    // every automatic on the heap, so it also releases the private local
+    // storage native lowering keeps on its stack (6.21). That storage is
+    // never live across a suspension, so its releases are placed after the
+    // CFG is threaded and erased with their edge blocks once bytecode is
+    // frozen: native lowering is unchanged.
     OpPassManager &designManager = manager.nest<talos::sim::SimDesignOp>();
     OpPassManager &functionManager =
         designManager.nest<talos::sim::SimFuncOp>();
     functionManager.addPass(createTalosSimInstrumentReferenceLifetimesPass());
     functionManager.addPass(createTalosSimThreadProcessCFGPass());
+    TalosSimInstrumentReferenceLifetimesPassOptions bytecodeLocal;
+    bytecodeLocal.bytecodeLocal = true;
+    functionManager.addPass(
+        createTalosSimInstrumentReferenceLifetimesPass(bytecodeLocal));
     markContributionMirrors();
     EncodeTalosSimToBytecodePassOptions options;
     options.vpi = vpi.str();
@@ -1178,6 +1187,9 @@ LogicalResult lowerToLLVM(ModuleOp module, TargetMachine &targetMachine,
     options.pruneNative = !needsSAIFReference && bytecodeScope == "required" &&
                           needsHybridBytecode;
     manager.addPass(createEncodeTalosSimToBytecodePass(options));
+    manager.nest<talos::sim::SimDesignOp>()
+        .nest<talos::sim::SimFuncOp>()
+        .addPass(createTalosSimEraseBytecodeOwnerReleasesPass());
   } else if (needsStandaloneStatePlan) {
     SmallVector<talos::sim::SimDesignOp> designs;
     sim::forEachDesignOp(module, [&](talos::sim::SimDesignOp design) {

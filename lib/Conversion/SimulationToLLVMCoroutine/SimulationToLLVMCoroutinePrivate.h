@@ -759,8 +759,11 @@ void notifySignal(
 /// Use the compiler-owned closed state layout for eligible scalar publications.
 void lowerRankedHandleTransitions(mlir::ModuleOp module,
                                   const NativeStateLayout &layout);
-mlir::LogicalResult
-insertAutomaticOwnerReleases(talos::sim::SimFuncOp function);
+/// With `bytecodeLocal`, releases only private local storage, which native
+/// lowering keeps on its stack, marking the allocations, the releases and
+/// their edge blocks bytecode-only.
+mlir::LogicalResult insertAutomaticOwnerReleases(talos::sim::SimFuncOp function,
+                                                 bool bytecodeLocal = false);
 mlir::LogicalResult
 releaseNativeAutomaticState(mlir::ModuleOp module,
                             const ReferenceArgumentMap &referenceArguments);

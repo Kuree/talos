@@ -67,6 +67,7 @@ using RuntimePublicationCertified =
 using RankedSignalWriter = NativeDialect::RankedSignalWriterAttrHelper;
 using OwnerReleaseInstrumented =
     NativeDialect::OwnerReleaseInstrumentedAttrHelper;
+using BytecodeOwnerRelease = NativeDialect::BytecodeOwnerReleaseAttrHelper;
 using DriverId = NativeDialect::DriverIdAttrHelper;
 using DriverLow = NativeDialect::DriverLowAttrHelper;
 using NetId = NativeDialect::NetIdAttrHelper;

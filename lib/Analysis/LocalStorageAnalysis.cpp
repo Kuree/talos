@@ -9,6 +9,7 @@
 #include "mlir/Interfaces/ViewLikeInterface.h"
 #include "talos/Analysis/OrderedDenseAnalysis.h"
 #include "talos/Analysis/SSAValueAnalysis.h"
+#include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/SetVector.h"
@@ -91,6 +92,11 @@ localFamily(sim::SimRefAllocOp allocation, sim::SimFuncOp function,
         if (load.getReference() == reference)
           continue;
       } else if (passesToCalls && isa<sim::SimCallOp>(user)) {
+        continue;
+      } else if (auto release = dyn_cast<sim::SimRefReleaseOwnerOp>(user);
+                 release &&
+                 native::has<native::BytecodeOwnerRelease>(release)) {
+        // Bytecode's own release of this storage ends its lifetime.
         continue;
       } else if (auto store = dyn_cast<sim::SimRefStoreOp>(user)) {
         if (store.getReference() == reference)
