@@ -10,6 +10,7 @@
 #include "TargetBackend.h"
 #include "talos/Conversion/SimulationToSchedule.h"
 #include "talos/Dialect/Native/EmbeddedDesignValidator.h"
+#include "talos/Dialect/Native/FallbackReport.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Native/NativeRuntimeEntries.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
@@ -1591,6 +1592,46 @@ LogicalResult emitTargetOutput(ModuleOp module,
     *nativeScheduler = talos::schedule::NativeSchedulerMode::Generic;
   } else if (*nativeScheduler == talos::schedule::NativeSchedulerMode::Auto &&
              !useBytecode) {
+    // Toggle coverage and SAIF record every committed transition, which the
+    // generated eval form does not publish (NativeSchedulePasses.cpp), so a
+    // design with such an observer never runs it. Decline it before the
+    // admission below, so static supersteps are planned for that admission.
+    bool observesTransitions = false;
+    module.walk([&](Operation *operation) {
+      if (isa<talos::sim::SimStorageDeclOp, talos::sim::SimNetDeclOp>(
+              operation) &&
+          talos::sim::hasTransitionObservers(operation)) {
+        observesTransitions = true;
+        return WalkResult::interrupt();
+      }
+      return WalkResult::advance();
+    });
+    if (observesTransitions) {
+      native::reportFallback(module, {"eval-disabled",
+                                      "transition-observers",
+                                      {},
+                                      module.getLoc(),
+                                      std::nullopt,
+                                      {}});
+      talos::schedule::set<talos::schedule::Field::NativeSchedulerEvalDeclined>(
+          module, UnitAttr::get(module.getContext()));
+    }
+    // Static supersteps were planned for the eval admission; plan them again
+    // for the actors the AOT admission admits.
+    auto replanSupersteps = [&]() -> LogicalResult {
+      bool plannedSupersteps = false;
+      sim::forEachDesignOp(module, [&](talos::sim::SimDesignOp design) {
+        plannedSupersteps |=
+            talos::schedule::has<talos::schedule::metadata::staticSuperstep>(
+                design);
+      });
+      if (!plannedSupersteps)
+        return success();
+      mlir::PassManager superstep(module.getContext());
+      superstep.nest<talos::sim::SimDesignOp>().addPass(
+          createTalosSimPlanStaticSuperstepPass());
+      return superstep.run(module);
+    };
     talos::analysis::NativeAOTAnalysis aot =
         talos::analysis::NativeAOTAnalysis::compute(module);
     if (options.timing) {
@@ -1625,25 +1666,15 @@ LogicalResult emitTargetOutput(ModuleOp module,
       if (options.timing)
         errs() << "talos native eligibility without eval plan: fully_eligible="
                << completeAOT << '\n';
-      bool plannedSupersteps = false;
-      sim::forEachDesignOp(module, [&](talos::sim::SimDesignOp design) {
-        plannedSupersteps |=
-            talos::schedule::has<talos::schedule::metadata::staticSuperstep>(
-                design);
-      });
       if (!completeAOT) {
         talos::schedule::remove<
             talos::schedule::Field::NativeSchedulerEvalDeclined>(module);
         *nativeScheduler = talos::schedule::NativeSchedulerMode::Generic;
-      } else if (plannedSupersteps) {
-        // Static supersteps were planned for the eval admission; plan them
-        // again for the actors the AOT admission admits.
-        mlir::PassManager superstep(module.getContext());
-        superstep.nest<talos::sim::SimDesignOp>().addPass(
-            createTalosSimPlanStaticSuperstepPass());
-        if (failed(superstep.run(module)))
-          return failure();
+      } else if (failed(replanSupersteps())) {
+        return failure();
       }
+    } else if (observesTransitions && failed(replanSupersteps())) {
+      return failure();
     }
     // A structural periodic candidate is only a cheap pipeline-shaping hint.
     // Keep Auto through coroutine lowering, where physical aliases, exact
