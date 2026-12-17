@@ -1395,10 +1395,9 @@ std::optional<ElementDescriptor> getElementDescriptor(Type type) {
       failed(collectExpectedManagedTrace(type, result.traceOffsets,
                                          result.traceKinds)))
     return std::nullopt;
-  bool fourState = false;
-  type.walk([&](LogicType) { fourState = true; });
   result.kind = ElementKind::Aggregate;
-  result.flags = fourState ? ElementFlags::FourState : ElementFlags::None;
+  result.flags = containsFourStateLeaf(type) ? ElementFlags::FourState
+                                             : ElementFlags::None;
   result.valueSize = (*width + 7) / 8;
   result.bitWidth = result.valueSize * 8;
   return result;
