@@ -237,6 +237,17 @@ LogicalResult insertAutomaticOwnerReleases(sim::SimFuncOp function,
   // once, forwarding every departing owner into the same cleanup block.
   DominanceInfo dominance(function);
   analysis::ValueLiveness liveness;
+  // A disabled named block resumes after the block (9.6.2): from any
+  // suspension in its activation, the blocks its control boundary's body
+  // successor dominates, through the boundary's resume edge.
+  SmallVector<std::pair<Block *, SmallVector<Block *>>> activations;
+  function.walk([&](sim::SimControlBoundaryOp boundary) {
+    auto &[body, blocks] =
+        activations.emplace_back(boundary.getBody(), SmallVector<Block *>{});
+    for (Block &block : function.getBody())
+      if (dominance.dominates(body, &block))
+        blocks.push_back(&block);
+  });
   struct Release {
     sim::SimRefAllocOp allocation;
     Value representative;
@@ -307,7 +318,17 @@ LogicalResult insertAutomaticOwnerReleases(sim::SimFuncOp function,
       }
     }
 
+    // An owner live into an activation stays owned until it ends: a release
+    // inside it would precede the resume edge's release after a disable.
+    llvm::SmallPtrSet<Block *, 16> owningActivation;
+    for (auto &[body, blocks] : activations)
+      if (llvm::any_of(family, [&, body = body](Value reference) {
+            return liveness.isLiveIn(reference, body);
+          }))
+        owningActivation.insert(blocks.begin(), blocks.end());
     auto isLiveInto = [&](Block *block) {
+      if (owningActivation.contains(block))
+        return true;
       for (Value reference : family) {
         if (liveness.isLiveIn(reference, block))
           return true;
