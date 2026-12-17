@@ -1286,6 +1286,14 @@ materializeStandaloneEvalBody(sim::SimDesignOp design, SymbolTable &symbols,
   if (suspensionCount != 1 || !wait || wait->getTerminator() == nullptr ||
       !isEvalDirectWait(wait->getTerminator()) || wait->getNumSuccessors() != 1)
     return success();
+  // A disable ends a named block by resuming the actor at the continuation of
+  // the block's control boundary (IEEE 1800-2023 9.6.2), which only the
+  // actor's coroutine has: a synchronous eval body cannot hold the boundary.
+  if (function
+          .walk(
+              [](sim::SimControlBoundaryOp) { return WalkResult::interrupt(); })
+          .wasInterrupted())
+    return success();
   // IEEE 1800-2023 9.2.1: an eval activation runs on every change of what its
   // wait watches. An initial procedure that can finish must keep the
   // activations after that inert: with its live bit, with a clocked control's
