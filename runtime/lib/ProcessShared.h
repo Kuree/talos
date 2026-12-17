@@ -163,6 +163,11 @@ talos_rt_status replayPendingProcessStart(talos_rt_process_instance_v1 *instance
                                           talos_rt_execution_tier tier);
 void releaseOwnedNativeStates(talos_rt_context *context,
                               talos_rt_process_instance_v1 *instance);
+/// Releases the references to automatic storage passed to an activation that
+/// a disable or kill ends before it returns (IEEE 1800-2023 9.6.2, 9.7). An
+/// activation that returns releases them itself.
+void releasePassedReferences(talos_rt_context *context,
+                             talos_rt_process_instance_v1 *instance);
 
 //===----------------------------------------------------------------------===//
 // Native state planes and dirty-root tracking (ProcessNativeState.cpp)

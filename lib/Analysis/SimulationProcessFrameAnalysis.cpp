@@ -197,6 +197,9 @@ SimulationProcessFrameAnalysis::create(sim::SimFuncOp function,
     return success();
   };
 
+  // Only a spawned child or a task can be passed automatic storage.
+  bool ownsReferences = function.getEntryKind() == sim::EntryKind::Fork ||
+                        function.getEntryKind() == sim::EntryKind::Task;
   Block &entry = function.getBody().front();
   for (auto [index, argument] : llvm::enumerate(entry.getArguments())) {
     if (index == 0 && isa<sim::ContextType>(argument.getType())) {
@@ -206,6 +209,8 @@ SimulationProcessFrameAnalysis::create(sim::SimFuncOp function,
     if (failed(allocate(argument.getType(), ProcessFrameFieldKind::Capture,
                         result->entryCaptureLayout)))
       return failure();
+    if (ownsReferences && isa<sim::RefType>(argument.getType()))
+      result->fields.back().flags = ProcessFrameFieldFlags::OwnedReference;
   }
 
   SmallVector<Operation *> suspensionOps;

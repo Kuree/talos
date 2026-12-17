@@ -159,6 +159,11 @@ validateLayout(const talos_rt_process_descriptor_v1 &descriptor) {
           field.alignment < alignof(talos_rt_managed_word_v1))
         return TALOS_RT_LAYOUT_MISMATCH;
       previousEnd = end;
+    } else if (field.flags == TALOS_RT_FRAME_OWNED_REFERENCE) {
+      if (field.kind != TALOS_RT_FRAME_CAPTURE || field.reserved != 0 ||
+          field.size != sizeof(uint64_t))
+        return TALOS_RT_LAYOUT_MISMATCH;
+      previousEnd = end;
     } else if (field.flags != TALOS_RT_FRAME_FIELD_FLAGS_NONE ||
                field.reserved != 0) {
       return TALOS_RT_LAYOUT_MISMATCH;

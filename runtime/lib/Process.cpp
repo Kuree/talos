@@ -2169,8 +2169,10 @@ talos_rt_v1_process_instance_destroy(talos_rt_process_instance_v1 *instance) {
     instance->observer_destroy_pending = 1;
     return TALOS_RT_OK;
   }
-  if (instance->ownership_context)
+  if (instance->ownership_context) {
+    releasePassedReferences(instance->ownership_context, instance);
     releaseOwnedNativeStates(instance->ownership_context, instance);
+  }
   unregisterManagedFrameRoots(instance);
   if (instance->native_handle) {
     instance->descriptor->native_destroy(instance);
@@ -2665,6 +2667,8 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_add_planned(
     }
     talos_rt_retain_controls_unlocked(
         context, context->scheduledProcesses.back().controls);
+    // The scheduler now destroys the instance, before its context.
+    instance->ownership_context = context;
     return TALOS_RT_OK;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
@@ -9219,6 +9223,7 @@ static talos_rt_status executeSelectedDescriptor(
         callee->descriptor->execution != selected->descriptor->execution ||
         (callee->ownership_context && callee->ownership_context != context))
       return TALOS_RT_INVALID_LIFECYCLE;
+    callee->ownership_context = context;
     const uint64_t callID =
         (action.flags & TALOS_RT_ACTION_VPI_CALL_SITE) ? action.auxiliary : 0;
     if (preparedCallStatus != TALOS_RT_OK)

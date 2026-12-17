@@ -1986,6 +1986,61 @@ TEST(Scheduler, DestroyingFramesInAnyOrderKeepsTheOthersTraced) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, EndingAnActivationEarlyReleasesItsPassedReferences) {
+  // IEEE 1800-2023 9.6.2, 9.7: a caller or spawner passes on one reference to
+  // each automatic variable it passes by reference. The activation releases
+  // it when it returns; a kill ends the activation before that, whether or
+  // not it has run.
+  enum class End { KilledBeforeRunning, KilledWaiting, Returned };
+  for (End end :
+       {End::KilledBeforeRunning, End::KilledWaiting, End::Returned}) {
+    SCOPED_TRACE(static_cast<int>(end));
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+    SchedulerFixture fixture(21);
+    fixture.fields[0] = {
+        TALOS_RT_FRAME_CAPTURE, TALOS_RT_FRAME_OWNED_REFERENCE, 0, 8, 8, 0};
+    fixture.layout.checksum = checksum(fixture.layout);
+    schedulerWaitKind = TALOS_RT_SUSPEND_EVENT;
+    schedulerWaitEdge = TALOS_RT_WAIT_EDGE_NONE;
+    schedulerWaitHandle = 0;
+    schedulerWaitOffset = 48;
+
+    const uint8_t value = 1;
+    uint64_t variable = 0;
+    ASSERT_EQ(
+        talos_rt_v1_native_state_alloc(context, 8, &value, nullptr, &variable),
+        TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_native_state_retain(context, variable), TALOS_RT_OK);
+    ASSERT_EQ(context->nativeAutomaticStates.size(), 1u);
+    talos_rt_process_instance_v1 *instance = makeSchedulerInstance(fixture);
+    ASSERT_NE(instance, nullptr);
+    std::memcpy(instance->frame, &variable, sizeof(variable));
+    ASSERT_EQ(talos_rt_v1_scheduler_add(context, instance, 0), TALOS_RT_OK);
+    const uint64_t token =
+        talos_rt_v1_scheduler_process_token(context, instance);
+    if (end != End::KilledBeforeRunning)
+      ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+    if (end == End::Returned) {
+      talos_rt_v1_scheduler_event(context, 0, 0);
+    } else {
+      talos_rt_process_control_disposition disposition{};
+      ASSERT_EQ(talos_rt_v1_process_control(context, token,
+                                            TALOS_RT_PROCESS_CONTROL_KILL,
+                                            &disposition),
+                TALOS_RT_OK);
+    }
+    ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+    // The fixture's entry does not release the reference as a generated one
+    // does, so it shows that the runtime leaves that to the entry.
+    ASSERT_EQ(context->nativeAutomaticStates.size(), 1u);
+    EXPECT_EQ(context->nativeAutomaticStates.begin()->second.referenceCount,
+              end == End::Returned ? 2u : 1u);
+    talos_rt_v1_context_destroy(context);
+  }
+  schedulerWaitOffset = 0;
+}
+
 TEST(Scheduler, InstancesOutlivingTheirContextForgetIt) {
   // A host may keep an instance it created for a context past the context's
   // destruction; destroying the instance afterwards must not touch the freed

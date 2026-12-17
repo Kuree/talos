@@ -2332,7 +2332,12 @@ enum {
   // The field overlaps ordinary union bits. `reserved` carries an
   // TALOS_RT_MANAGED_ROOT_KIND_* mask and the word is traced only when it
   // currently names an allowed live managed object.
-  TALOS_RT_FRAME_CANDIDATE_ROOT = 1u << 3
+  TALOS_RT_FRAME_CANDIDATE_ROOT = 1u << 3,
+  // The capture is a 64-bit stable handle passed by reference. If it names
+  // automatic storage, the caller or spawner passed on one reference to it:
+  // the native entry releases it when it returns, and destroying an activation
+  // that did not return releases it instead.
+  TALOS_RT_FRAME_OWNED_REFERENCE = 1u << 4
 };
 
 typedef struct talos_rt_frame_field_v1 {

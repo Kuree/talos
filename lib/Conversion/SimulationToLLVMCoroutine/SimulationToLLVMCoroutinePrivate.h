@@ -450,6 +450,8 @@ mlir::Value insertValue(mlir::OpBuilder &builder, mlir::Location location,
                         NativeSchedulePlanField field);
 void emitNativeStateRetain(mlir::OpBuilder &builder, mlir::Location location,
                            mlir::Value handle);
+void emitNativeStateRelease(mlir::OpBuilder &builder, mlir::Location location,
+                            mlir::Value handle, bool ownerReference);
 /// Check a runtime status. `callerKill`: the status may report that a callee
 /// killed the calling process (IEEE 1800-2023 9.7).
 mlir::Operation *reportManagedStatus(mlir::OpBuilder &builder,

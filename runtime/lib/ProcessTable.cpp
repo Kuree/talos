@@ -54,7 +54,8 @@ validateTableProcess(const talos_rt_process_descriptor_v1 &descriptor) {
       for (uint32_t k = 0; k < layout.field_count; ++k) {
         const auto &capture = layout.fields[k];
         found |= capture.kind == TALOS_RT_FRAME_CAPTURE &&
-                 capture.flags == TALOS_RT_FRAME_FIELD_FLAGS_NONE &&
+                 (capture.flags == TALOS_RT_FRAME_FIELD_FLAGS_NONE ||
+                  capture.flags == TALOS_RT_FRAME_OWNED_REFERENCE) &&
                  capture.offset == watch.capture_offset &&
                  capture.size == sizeof(uint64_t);
       }

@@ -41,6 +41,7 @@ enum class ProcessFrameFieldFlags : uint32_t {
   FourStateUnknown = 2,
   ManagedRoot = 4,
   CandidateRoot = 8,
+  OwnedReference = 16,
 };
 
 struct ProcessFrameField {

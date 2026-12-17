@@ -26,6 +26,8 @@ struct PreparedOrdinaryNativeFunction {
   bool observer;
   mlir::IntegerAttr observerWidth;
   mlir::BoolAttr observerFourState;
+  /// The arguments whose references the function releases.
+  mlir::DenseI64ArrayAttr transferredReferences;
 };
 
 mlir::FailureOr<PreparedPlainNativeProcess>

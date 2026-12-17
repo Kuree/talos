@@ -79,31 +79,6 @@ void insertAutomaticOwnerRelease(OpBuilder &builder, Location location,
     native::mark<native::BytecodeOwnerRelease>(release);
 }
 
-void emitNativeStateRelease(OpBuilder &builder, Location location, Value handle,
-                            bool ownerReference) {
-  Type pointer = LLVM::LLVMPointerType::get(builder.getContext());
-  Type i32 = builder.getI32Type();
-  Value contextAddress = LLVM::AddressOfOp::create(builder, location, pointer,
-                                                   "__talos_current_context");
-  Value context =
-      LLVM::LoadOp::create(builder, location, pointer, contextAddress, 8);
-  Value owner = arith::ConstantOp::create(
-      builder, location, i32,
-      builder.getI32IntegerAttr(ownerReference ? 1 : 0));
-  Value status =
-      LLVM::CallOp::create(
-          builder, location, TypeRange{i32},
-          getNativeRuntimeCallee(builder.getContext(),
-                                 NativeRuntimeEntry::NativeStateRelease),
-          ValueRange{context, handle, owner})
-          .getResult();
-  LLVM::CallOp::create(
-      builder, location, TypeRange{},
-      getNativeRuntimeCallee(builder.getContext(),
-                             NativeRuntimeEntry::SchedulerFail),
-      ValueRange{context, status});
-}
-
 class RefAllocConversion final
     : public OpConversionPattern<sim::SimRefAllocOp> {
 public:

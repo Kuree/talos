@@ -35,8 +35,10 @@ namespace {
 // ancestor never resumes it: the callable returns
 // TALOS_RT_PROCESS_KILLED_CURRENT and every caller unwinds to the process,
 // which then terminates. Bytecode retains the complete callable-control
-// behavior.
-LogicalResult lowerCallableProcessControls(func::FuncOp function) {
+// behavior. As on a normal return, the callable first releases the argument
+// `references` its caller passed on to it.
+LogicalResult lowerCallableProcessControls(func::FuncOp function,
+                                           ArrayRef<int64_t> references) {
   SmallVector<schedule::NativeProcessControlOp> controls;
   function.walk([&](schedule::NativeProcessControlOp control) {
     controls.push_back(control);
@@ -147,6 +149,9 @@ LogicalResult lowerCallableProcessControls(func::FuncOp function) {
                          continuationOperands);
 
     rewriter.setInsertionPointToStart(killedAction);
+    for (int64_t index : references)
+      emitNativeStateRelease(rewriter, location, function.getArgument(index),
+                             /*ownerReference=*/false);
     if (failed(makeReturn(location,
                           llvmConstant(rewriter, location, i32,
                                        TALOS_RT_PROCESS_KILLED_CURRENT))))
@@ -342,6 +347,8 @@ prepareOrdinaryFunction(sim::SimFuncOp function) {
       ::talos::schedule::get<::talos::schedule::Field::EvalSelectedTwoState>(
           function);
   auto evalRole = ::talos::schedule::get<schedule::Field::EvalRole>(function);
+  auto transferredReferences =
+      native::get<native::TransferredReferences>(function);
   ArrayAttr outlinedPassthrough;
   if (::talos::schedule::has<::talos::schedule::Field::OutlinedPrimitiveMember>(
           function)) {
@@ -409,7 +416,8 @@ prepareOrdinaryFunction(sim::SimFuncOp function) {
       argument.setType(
           convertProcessType(argument.getType(), replacement.getContext()));
   return PreparedOrdinaryNativeFunction{replacement, observer, observerWidth,
-                                        observerFourState};
+                                        observerFourState,
+                                        transferredReferences};
 }
 
 LogicalResult
@@ -421,7 +429,10 @@ lowerPreparedOrdinaryFunction(PreparedOrdinaryNativeFunction &function) {
           replacement, NativeReturnLowering::Preserve,
           NativeCallResultLowering::ConvertProcessTypes)))
     return failure();
-  if (failed(lowerCallableProcessControls(replacement)))
+  if (failed(lowerCallableProcessControls(
+          replacement, function.transferredReferences
+                           ? function.transferredReferences.asArrayRef()
+                           : ArrayRef<int64_t>{})))
     return failure();
   if (function.observer) {
     if (!function.observerWidth || !function.observerFourState)

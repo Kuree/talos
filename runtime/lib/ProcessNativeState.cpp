@@ -145,6 +145,37 @@ talos_rt_status talos_rt_vpi_state_read(talos_rt_context *context,
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
 }
 
+void releasePassedReferences(talos_rt_context *context,
+                             talos_rt_process_instance_v1 *instance) {
+  const talos_rt_frame_layout_v1 &layout = *instance->descriptor->frame_layout;
+  if (!instance->frame)
+    return;
+  ContextMutexLock lock(context);
+  // The captures come first in a frame.
+  for (uint32_t index = 0; index != layout.field_count; ++index) {
+    const talos_rt_frame_field_v1 &field = layout.fields[index];
+    if (field.kind != TALOS_RT_FRAME_CAPTURE)
+      return;
+    if (field.flags != TALOS_RT_FRAME_OWNED_REFERENCE)
+      continue;
+    void *slot = static_cast<uint8_t *>(instance->frame) + field.offset;
+    uint64_t handle = 0;
+    std::memcpy(&handle, slot, sizeof(handle));
+    std::memset(slot, 0, sizeof(handle));
+    talos_rt_stable_handle_v1 decoded;
+    if (!talos_rt_stable_handle_decode(handle, &decoded) ||
+        decoded.kind != TALOS_RT_STABLE_HANDLE_AUTOMATIC)
+      continue;
+    auto state = context->nativeAutomaticStates.find(decoded.id);
+    if (state == context->nativeAutomaticStates.end())
+      continue;
+    if (--state->second.referenceCount == 0) {
+      talos_rt_erase_automatic_bookkeeping_unlocked(context, decoded.id);
+      context->nativeAutomaticStates.erase(state);
+    }
+  }
+}
+
 void releaseOwnedNativeStates(talos_rt_context *context,
                               talos_rt_process_instance_v1 *instance) {
   if (!context || !instance)

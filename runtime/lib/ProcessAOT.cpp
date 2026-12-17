@@ -1755,6 +1755,7 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
         callee->descriptor->execution != selected->descriptor->execution ||
         (callee->ownership_context && callee->ownership_context != context))
       return TALOS_RT_INVALID_LIFECYCLE;
+    callee->ownership_context = context;
     if (preparedCallStatus != TALOS_RT_OK)
       return preparedCallStatus;
     const uint64_t callID =

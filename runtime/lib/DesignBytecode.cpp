@@ -6994,8 +6994,13 @@ extern "C" talos_rt_status talos_rt_v1_process_control(
     bool killedActive = false;
     talos_rt_status status = cancelLogicalProcessTree(
         context, logicalProcess, activeProcess, killedActive);
-    if (status == TALOS_RT_OK && killedActive)
+    if (status == TALOS_RT_OK && killedActive) {
       *outDisposition = TALOS_RT_PROCESS_CONTROL_KILL_CURRENT;
+      // The running activation terminates without returning.
+      if ((activeProcess & TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG) != 0 &&
+          context->activeNativeProcess)
+        releasePassedReferences(context, context->activeNativeProcess);
+    }
     return status;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
