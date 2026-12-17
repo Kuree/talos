@@ -42,8 +42,8 @@ LogicalResult Encoder::normalizeAggregateRegister(FunctionPlan &plan,
     return success();
   // The existing aggregate transport preserves X and Z independently and
   // converts two-state leaves without exposing padding to the interpreter.
-  auto exportPlan = sim::getDPIAggregateBitStreamPlan(type);
-  auto importPlan = sim::getDPIAggregateBitStreamImportPlan(type);
+  auto exportPlan = sim::getAggregateNormalizationPlan(type);
+  auto importPlan = sim::getAggregateNormalizationImportPlan(type);
   if (!exportPlan || !importPlan)
     return value.getDefiningOp()->emitOpError(
         "aggregate has no bytecode normalization plan");

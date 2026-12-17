@@ -499,7 +499,8 @@ Type getPackedArrayLeaf(Type type, uint64_t &low, uint64_t width,
 }
 
 static std::optional<SmallVector<uint64_t>>
-getFixedBitStreamPlanImpl(Type type, bool importing, bool provenanceLayout) {
+getFixedBitStreamPlanImpl(Type type, bool importing, bool provenanceLayout,
+                          bool opaqueUnions = false) {
   if (!isa<UnpackedArrayType, UnpackedStructType>(type))
     return std::nullopt;
 
@@ -534,6 +535,20 @@ getFixedBitStreamPlanImpl(Type type, bool importing, bool provenanceLayout) {
         return std::nullopt;
       records.append({uint64_t{TALOS_RT_AGGREGATE_BITSTREAM_COPY}, offset,
                       *width, 0, 0, *width});
+      return *width;
+    }
+    // The members of an unpacked union share its storage, so its whole
+    // span, with the tag of a tagged union (7.3.2), which is stored above
+    // the members, is one leaf: unknown bits survive when a member has
+    // four-state leaves, as the storage masks of a union say.
+    if (opaqueUnions && isa<UnpackedUnionType>(current)) {
+      std::optional<uint64_t> width = getElementStorageSpan(current);
+      if (!width || *width == 0)
+        return std::nullopt;
+      uint64_t opcode = importing && containsFourStateLeaf(current)
+                            ? TALOS_RT_AGGREGATE_BITSTREAM_COPY_LOGIC
+                            : TALOS_RT_AGGREGATE_BITSTREAM_COPY;
+      records.append({opcode, offset, *width, 0, 0, *width});
       return *width;
     }
     if (auto array = dyn_cast<UnpackedArrayType>(current)) {
@@ -682,6 +697,15 @@ std::optional<SmallVector<uint64_t>> getDPIAggregateBitStreamPlan(Type type) {
 std::optional<SmallVector<uint64_t>>
 getDPIAggregateBitStreamImportPlan(Type type) {
   return getFixedBitStreamPlanImpl(type, true, true);
+}
+
+std::optional<SmallVector<uint64_t>> getAggregateNormalizationPlan(Type type) {
+  return getFixedBitStreamPlanImpl(type, false, true, true);
+}
+
+std::optional<SmallVector<uint64_t>>
+getAggregateNormalizationImportPlan(Type type) {
+  return getFixedBitStreamPlanImpl(type, true, true, true);
 }
 
 uint64_t getClassBitStreamGroupID(ClassHandleType type, bool allowHiddenRoot) {

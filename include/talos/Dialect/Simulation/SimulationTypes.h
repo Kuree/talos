@@ -132,6 +132,14 @@ getDPIAggregateBitStreamPlan(::mlir::Type type);
 std::optional<::llvm::SmallVector<uint64_t>>
 getDPIAggregateBitStreamImportPlan(::mlir::Type type);
 
+/// Build the same plans for a round trip that clears the padding of an
+/// aggregate register and the unknown bits of its two-state leaves. An
+/// unpacked union is one leaf of its whole storage span, tag included.
+std::optional<::llvm::SmallVector<uint64_t>>
+getAggregateNormalizationPlan(::mlir::Type type);
+std::optional<::llvm::SmallVector<uint64_t>>
+getAggregateNormalizationImportPlan(::mlir::Type type);
+
 /// Build the compact preorder plan for a bit-stream source containing at
 /// least one dynamically sized member. Fixed arrays and structures are
 /// represented structurally, while dynamic arrays, queues, typed associative
