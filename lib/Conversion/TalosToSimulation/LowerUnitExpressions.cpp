@@ -6460,10 +6460,9 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
     FailureOr<Value> index = lowerExpression(children[1]);
     if (failed(index))
       return failure();
-    // A string index is the int argument of getc (6.16), so it is not
-    // saturated as a container index is.
-    FailureOr<Value> index64 = toContainerIndex(
-        *index, isSignedNode(children[1]), location, /*saturate=*/false);
+    // A string index is the int argument of getc (6.16.3).
+    FailureOr<Value> index64 =
+        toIntegerArgumentIndex(*index, children[1], location);
     if (failed(index64))
       return failure();
     Value byte = sim::SimStringGetcOp::create(

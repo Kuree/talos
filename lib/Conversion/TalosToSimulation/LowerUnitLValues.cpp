@@ -568,11 +568,11 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
           if (failed(coverage))
             return failure();
           if (*coverage) {
+            // The int argument of putc (6.16.2).
             auto index = lowerExpression(selection[1]);
             auto normalized =
                 succeeded(index)
-                    ? toContainerIndex(*index, isSignedNode(selection[1]),
-                                       location, /*saturate=*/false)
+                    ? toIntegerArgumentIndex(*index, selection[1], location)
                     : FailureOr<Value>(failure());
             if (failed(normalized))
               return failure();
@@ -591,8 +591,14 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
                      << "a character of this string cannot be written in "
                         "place; assign the whole string instead",
                  failure();
-        FailureOr<Value> index64 = convert(
-            *index, builder.getI64Type(), isSignedNode(selection[1]), location);
+        // str[j] = x is str.putc(j, x), whose index is an int (6.16.2).
+        FailureOr<Value> index32 = convert(
+            *index, builder.getI32Type(), isSignedNode(selection[1]), location);
+        FailureOr<Value> index64 =
+            succeeded(index32)
+                ? convert(*index32, builder.getI64Type(), /*sourceSigned=*/true,
+                          location)
+                : FailureOr<Value>(failure());
         if (failed(index64))
           return failure();
         captured.kind = CapturedLValue::Kind::StringCharacter;

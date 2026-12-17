@@ -1095,8 +1095,10 @@ private:
                                                     bool sourceSigned,
                                                     ::mlir::Location location,
                                                     bool saturate = true);
-  /// Convert a queue method's `input integer` index argument (7.10.2.2,
-  /// 7.10.2.3): the actual becomes a 32-bit integer as it is passed (10.8).
+  /// Convert an index that is an integer argument: a queue method's `input
+  /// integer` index (7.10.2.2, 7.10.2.3) or a string character's int index
+  /// (6.16.2, 6.16.3). The actual becomes a 32-bit integer as it is passed
+  /// (10.8); x or z bits in those 32 bits make the index invalid.
   ::mlir::FailureOr<::mlir::Value>
   toIntegerArgumentIndex(::mlir::Value value, ::mlir::Operation *actual,
                          ::mlir::Location location);
