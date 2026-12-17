@@ -1283,6 +1283,9 @@ struct DesignActivation {
   size_t controlDepth = 0;
   uint64_t vpiFrameDepth = 0;
   uint64_t vpiSourceCallID = 0;
+  // For a suspended caller: the first automatic state id the frames it called
+  // can own. UINT32_MAX when unknown.
+  uint32_t automaticWatermark = UINT32_MAX;
 };
 
 struct ScheduledDesignTask {

@@ -262,6 +262,38 @@ PendingDesignActivation::~PendingDesignActivation() noexcept {
   context->designTaskFrames.release(std::move(activation.frame));
 }
 
+// A disable that discards frames a design task called ends their automatic
+// storage, as the end of a native task instance ends its own: drop the task's
+// ownership of the states allocated in [first, end). The owner's list holds
+// ids in allocation order.
+void releaseDesignTaskStatesBetweenUnlocked(talos_rt_context *context,
+                                            uint64_t taskID, uint32_t first,
+                                            uint32_t end) {
+  if (first == UINT32_MAX || first >= end)
+    return;
+  auto owned = context->designTaskAutomaticStates.find(taskID);
+  if (owned == context->designTaskAutomaticStates.end())
+    return;
+  std::vector<uint32_t> &list = owned->second.ids;
+  auto begin = std::lower_bound(list.begin(), list.end(), first);
+  auto stop = std::lower_bound(begin, list.end(), end);
+  std::vector<uint32_t> ids(begin, stop);
+  list.erase(begin, stop);
+  for (uint32_t id : ids) {
+    auto state = context->nativeAutomaticStates.find(id);
+    if (state == context->nativeAutomaticStates.end() ||
+        state->second.designOwner != taskID)
+      continue;
+    state->second.designOwner = 0;
+    if (state->second.referenceCount <= 1) {
+      talos_rt_erase_automatic_bookkeeping_unlocked(context, state->first);
+      context->nativeAutomaticStates.erase(state);
+    } else {
+      --state->second.referenceCount;
+    }
+  }
+}
+
 void releaseDesignTaskOwnedStatesUnlocked(talos_rt_context *context,
                                           uint64_t taskID) {
   if (context->frameReferences)
@@ -7253,6 +7285,14 @@ static talos_rt_status controlDisable(talos_rt_context *context,
     std::vector<uint64_t> targets;
     std::vector<talos_rt_process_instance_v1 *> nativeInstances;
     std::vector<CancelledDesignTask> designTasks;
+    // Design tasks whose called frames a disable discards, with the range of
+    // automatic ids those frames could own.
+    struct DiscardedFrameStates {
+      uint64_t task;
+      uint32_t first;
+      uint32_t end;
+    };
+    std::vector<DiscardedFrameStates> discardedFrameStates;
     std::vector<uint64_t> insertedNativeTerminations;
     std::vector<uint64_t> insertedDesignTerminations;
     std::vector<uint64_t> insertedNativeKills;
@@ -7702,6 +7742,12 @@ static talos_rt_status controlDisable(talos_rt_context *context,
           ScheduledDesignTask &task = *context->activeDesignTask;
           task.callers[activeEscape->owner].continuation =
               activeEscape->continuation;
+          // The disabling frame returns through its own abandon path, which
+          // releases its automatics; the frames between it and the owner end
+          // here.
+          discardedFrameStates.push_back(
+              {task.id, task.callers[activeEscape->owner].automaticWatermark,
+               task.callers.back().automaticWatermark});
           for (size_t index = task.callers.size();
                index != activeEscape->owner + 1; --index) {
             DesignActivation &activation = task.callers[index - 1];
@@ -7902,6 +7948,8 @@ static talos_rt_status controlDisable(talos_rt_context *context,
                                      std::move(activation.frame)});
             }
             DesignActivation selected = std::move(task.callers[owner]);
+            discardedFrameStates.push_back(
+                {task.id, selected.automaticWatermark, UINT32_MAX});
             task.callers.resize(owner);
             task.function = selected.function;
             task.frame = std::move(selected.frame);
@@ -7945,6 +7993,8 @@ static talos_rt_status controlDisable(talos_rt_context *context,
                                    std::move(activation.frame)});
           }
           DesignActivation caller = std::move(task.callers[unwind->caller]);
+          discardedFrameStates.push_back(
+              {task.id, caller.automaticWatermark, UINT32_MAX});
           task.callers.resize(unwind->caller);
           task.function = caller.function;
           task.continuation = caller.continuation;
@@ -8032,6 +8082,9 @@ static talos_rt_status controlDisable(talos_rt_context *context,
           releaseDesignTaskOwnedStatesUnlocked(context, task.id);
           last = task.id;
         }
+      for (const DiscardedFrameStates &discarded : discardedFrameStates)
+        releaseDesignTaskStatesBetweenUnlocked(context, discarded.task,
+                                               discarded.first, discarded.end);
       for (CancelledDesignTask &task : designTasks)
         context->designTaskFrames.release(std::move(task.frame));
     }
@@ -9204,7 +9257,8 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
         task.callers.push_back(
             {task.function, task.continuation, std::move(task.frame),
              task.scratchOffset, task.scratchSize, task.scheduleRank,
-             task.controls.size(), frameDepth, task.vpiSourceCallID});
+             task.controls.size(), frameDepth, task.vpiSourceCallID,
+             context->nextNativeAutomaticID});
         DesignActivation activation = std::move(pendingActivation->activation);
         task.function = activation.function;
         task.continuation = activation.continuation;
