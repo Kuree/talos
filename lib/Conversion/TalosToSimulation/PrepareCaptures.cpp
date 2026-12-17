@@ -877,10 +877,12 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
             {path.str(), *type, isAutomaticLocalSymbol(referencedSymbol),
              isa<semantic::SVPatternVarSymbolOp>(referencedSymbol), observerNet,
              covergroupRef, referencedSymbol});
-        referencedSymbol->walk<WalkOrder::PreOrder>(
-            [&](Operation *initializerNode) {
-              collectBinding(initializerNode);
-            });
+        // An observer reads the local; it never runs its initializer.
+        if (unit.entryKind != sim::EntryKind::Observer)
+          referencedSymbol->walk<WalkOrder::PreOrder>(
+              [&](Operation *initializerNode) {
+                collectBinding(initializerNode);
+              });
       }
       if (unit.entryKind == sim::EntryKind::Observer &&
           !isWriteOnly(nested))

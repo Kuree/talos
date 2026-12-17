@@ -2039,10 +2039,66 @@ FailureOr<Value> UnitLowering::bindObserver(
              failure();
     return value;
   };
-  for (Attribute path : capturePaths) {
+  const auto *callable = snapshot.getCallable(evaluator);
+  for (auto [index, path] : llvm::enumerate(capturePaths)) {
     FailureOr<Value> value = resolve(path);
     if (failed(value))
       return failure();
+    // A fork branch holds a foreach iterator, of any key type, as a value
+    // (12.7.3); the observer reads it through a cell of the branch's own.
+    auto inputs = callable ? callable->type.getInputs() : ArrayRef<Type>{};
+    auto cell = index + 1 < inputs.size()
+                    ? dyn_cast<sim::RefType>(inputs[index + 1])
+                    : sim::RefType{};
+    if (cell && cell.getElementType() == (*value).getType()) {
+      // The branch read the event's triggered state from the value, which
+      // records no watch; the observer wakes when the event is triggered.
+      auto readsTriggered = [&] {
+        auto key = dyn_cast<StringAttr>(path);
+        WalkResult walked = expression->walk([&](semantic::SVCallExpressionOp
+                                                     call) {
+          SmallVector<Operation *> operands = getChildren(call);
+          // A cast of the key names the same event (6.24.1), as do the
+          // selected expression of a min:typ:max (11.11) and an assignment
+          // of it (11.3.6, 6.17).
+          Operation *operand = operands.size() == 1 ? operands[0] : nullptr;
+          while (isa_and_nonnull<semantic::SVConversionExpressionOp,
+                                 semantic::SVMinTypMaxExpressionOp,
+                                 semantic::SVAssignmentExpressionOp>(operand)) {
+            SmallVector<Operation *> inner = getChildren(operand);
+            uint64_t index = inner.size();
+            if (isa<semantic::SVConversionExpressionOp>(operand)) {
+              index = inner.size() == 1 ? 0 : inner.size();
+            } else if (auto assignment =
+                           dyn_cast<semantic::SVAssignmentExpressionOp>(
+                               operand)) {
+              if (!assignment.getHasTimingControl() &&
+                  !assignment.getOperatorKind() && inner.size() == 2)
+                index = 1;
+            } else if (auto selected = operand->getAttrOfType<IntegerAttr>(
+                           "selected_index");
+                       selected && !selected.getValue().isNegative()) {
+              index = selected.getValue().getLimitedValue();
+            }
+            operand = index < inner.size() ? inner[index] : nullptr;
+          }
+          auto named =
+              dyn_cast_or_null<semantic::SVNamedValueExpressionOp>(operand);
+          return call.getIsSystemCall() &&
+                         call.getCalleeName() == "triggered" && named &&
+                         key && named.getReferencedPath() == key.getValue()
+                     ? WalkResult::interrupt()
+                     : WalkResult::advance();
+        });
+        return walked.wasInterrupted();
+      };
+      if (isa<sim::EventType>((*value).getType()) && readsTriggered())
+        dependencies.push_back(sim::SimManagedWatchOp::create(
+            builder, location, sim::ManagedWatchType::get(builder.getContext()),
+            *value, sim::ManagedWatchKind::Event));
+      value = sim::SimRefAllocOp::create(builder, location, cell, *value)
+                  .getResult();
+    }
     captures.push_back(*value);
   }
   if (includeStaticDependencies)
