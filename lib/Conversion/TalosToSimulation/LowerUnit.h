@@ -1089,7 +1089,18 @@ private:
   /// index as invalid, so -1 is the common sentinel for an unknown index.
   ::mlir::FailureOr<::mlir::Value> toContainerIndex(::mlir::Value value,
                                                     bool sourceSigned,
-                                                    ::mlir::Location location);
+                                                    ::mlir::Location location,
+                                                    bool saturate = true);
+  /// Convert a queue method's `input integer` index argument (7.10.2.2,
+  /// 7.10.2.3): the actual becomes a 32-bit integer as it is passed (10.8).
+  ::mlir::FailureOr<::mlir::Value>
+  toIntegerArgumentIndex(::mlir::Value value, ::mlir::Operation *actual,
+                         ::mlir::Location location);
+  /// Convert the two-state bits of an index to i64, saturating a wider value
+  /// so that one past the int64 range stays out of range.
+  ::mlir::FailureOr<::mlir::Value> convertIndexToI64(::mlir::Value bits,
+                                                     bool sourceSigned,
+                                                     ::mlir::Location location);
   /// Widen a fixed-array index to the form the dynamic array operations take:
   /// one bit wider than both the source index and the i64 the declared bounds
   /// are compared in, so a source-range index can neither wrap nor lose its

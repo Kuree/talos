@@ -805,9 +805,8 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
     FailureOr<Value> index = lowerExpression(children[1]);
     FailureOr<Value> value = lowerExpression(children[2]);
     FailureOr<Value> convertedIndex =
-        succeeded(index)
-            ? toContainerIndex(*index, isSignedNode(children[1]), location)
-            : FailureOr<Value>(failure());
+        succeeded(index) ? toIntegerArgumentIndex(*index, children[1], location)
+                         : FailureOr<Value>(failure());
     FailureOr<Value> convertedValue =
         succeeded(value)
             ? convert(*value, elementType, isSignedNode(children[2]), location)
@@ -873,7 +872,7 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
       FailureOr<Value> index = lowerExpression(children[1]);
       FailureOr<Value> converted =
           succeeded(index)
-              ? toContainerIndex(*index, isSignedNode(children[1]), location)
+              ? toIntegerArgumentIndex(*index, children[1], location)
               : FailureOr<Value>(failure());
       if (failed(converted))
         return failure();

@@ -572,7 +572,7 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
             auto normalized =
                 succeeded(index)
                     ? toContainerIndex(*index, isSignedNode(selection[1]),
-                                       location)
+                                       location, /*saturate=*/false)
                     : FailureOr<Value>(failure());
             if (failed(normalized))
               return failure();

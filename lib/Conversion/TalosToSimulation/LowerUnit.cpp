@@ -3181,8 +3181,38 @@ std::pair<Value, Value> UnitLowering::splitKnownBits(Value scalar,
   return {bits, known};
 }
 
+FailureOr<Value> UnitLowering::convertIndexToI64(Value bits, bool sourceSigned,
+                                                 Location location) {
+  auto type = dyn_cast<IntegerType>(bits.getType());
+  if (!type || type.getWidth() <= 64)
+    return convert(bits, builder.getI64Type(), sourceSigned, location);
+  unsigned width = type.getWidth();
+  auto bound = [&](const APInt &value) -> Value {
+    return arith::ConstantOp::create(builder, location, type,
+                                     builder.getIntegerAttr(type, value));
+  };
+  Value maximum = bound(APInt::getSignedMaxValue(64).sext(width));
+  Value above = arith::CmpIOp::create(builder, location,
+                                      sourceSigned ? arith::CmpIPredicate::sgt
+                                                   : arith::CmpIPredicate::ugt,
+                                      bits, maximum);
+  Value saturated =
+      arith::SelectOp::create(builder, location, above, maximum, bits);
+  if (sourceSigned) {
+    Value minimum = bound(APInt::getSignedMinValue(64).sext(width));
+    Value below = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::slt, bits, minimum);
+    saturated =
+        arith::SelectOp::create(builder, location, below, minimum, saturated);
+  }
+  return arith::TruncIOp::create(builder, location, builder.getI64Type(),
+                                 saturated)
+      .getResult();
+}
+
 FailureOr<Value> UnitLowering::toContainerIndex(Value value, bool sourceSigned,
-                                                Location location) {
+                                                Location location,
+                                                bool saturate) {
   FailureOr<Value> scalar = toPackedScalar(value, location);
   if (failed(scalar))
     return failure();
@@ -3193,7 +3223,8 @@ FailureOr<Value> UnitLowering::toContainerIndex(Value value, bool sourceSigned,
     std::tie(index, known) = splitKnownBits(index, location);
 
   FailureOr<Value> converted =
-      convert(index, builder.getI64Type(), sourceSigned, location);
+      saturate ? convertIndexToI64(index, sourceSigned, location)
+               : convert(index, builder.getI64Type(), sourceSigned, location);
   if (failed(converted))
     return failure();
   if (!known)
@@ -3203,6 +3234,23 @@ FailureOr<Value> UnitLowering::toContainerIndex(Value value, bool sourceSigned,
       builder, location, builder.getI64Type(), builder.getI64IntegerAttr(-1));
   return arith::SelectOp::create(builder, location, known, *converted, invalid)
       .getResult();
+}
+
+FailureOr<Value> UnitLowering::toIntegerArgumentIndex(Value value,
+                                                      Operation *actual,
+                                                      Location location) {
+  FailureOr<Value> scalar = toPackedScalar(value, location);
+  if (failed(scalar))
+    return failure();
+  Type integer =
+      isa<sim::LogicType>((*scalar).getType())
+          ? Type(sim::LogicType::get(function.getContext(), 32))
+          : Type(builder.getI32Type());
+  FailureOr<Value> converted =
+      convert(*scalar, integer, isSignedNode(actual), location);
+  if (failed(converted))
+    return failure();
+  return toContainerIndex(*converted, /*sourceSigned=*/true, location);
 }
 
 FailureOr<Value> UnitLowering::toArrayIndex(Value value, bool sourceSigned,

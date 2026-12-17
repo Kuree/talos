@@ -5916,8 +5916,8 @@ UnitLowering::lowerQueueSliceAddress(semantic::SVRangeSelectExpressionOp range,
     if (failed(scalar))
       return failure();
     auto [normalized, known] = splitKnownBits(*scalar, location);
-    FailureOr<Value> converted = convert(normalized, i64, isSignedNode(bound),
-                                         getSemanticLocation(bound));
+    FailureOr<Value> converted = convertIndexToI64(
+        normalized, isSignedNode(bound), getSemanticLocation(bound));
     if (failed(converted))
       return failure();
     return Bound{*converted, known};
@@ -6460,8 +6460,10 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
     FailureOr<Value> index = lowerExpression(children[1]);
     if (failed(index))
       return failure();
-    FailureOr<Value> index64 =
-        toContainerIndex(*index, isSignedNode(children[1]), location);
+    // A string index is the int argument of getc (6.16), so it is not
+    // saturated as a container index is.
+    FailureOr<Value> index64 = toContainerIndex(
+        *index, isSignedNode(children[1]), location, /*saturate=*/false);
     if (failed(index64))
       return failure();
     Value byte = sim::SimStringGetcOp::create(
