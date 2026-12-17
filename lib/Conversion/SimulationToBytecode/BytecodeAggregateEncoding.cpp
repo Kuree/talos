@@ -423,15 +423,19 @@ LogicalResult Encoder::encodeUnionConstruct(FunctionPlan &plan,
     tagBits = llvm::Log2_64_Ceil(
         static_cast<uint64_t>(sim::getAggregateNumElements(unionType)) + 1);
   }
+  // The tag sits above the member bits. Insert it rather than OR it in, so
+  // a Z bit of the member value stays Z.
   if (tagBits != 0) {
-    uint32_t tagRegister = temporary(plan, unionType);
+    if (*payloadSpan + tagBits > *width)
+      return op.emitOpError("union has no room for its tag");
+    uint32_t tagRegister = temporaryLike(
+        plan, sim::LogicType::get(op.getContext(), tagBits), op.getResult());
     if (tagRegister == kInvalidRegister)
       return failure();
-    APInt encoded(*width, tag);
-    encoded <<= *payloadSpan;
     emit({Constant, 0, tagRegister, 0, 0, 0, 0,
-          addConstant(plan.layouts[tagRegister], encoded)});
-    emit({Or, 0, destination, destination, tagRegister});
+          addConstant(plan.layouts[tagRegister], APInt(tagBits, tag))});
+    emit({Insert, 0, destination, destination, tagRegister, 0, 0,
+          *payloadSpan});
   }
   return success();
 }

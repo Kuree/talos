@@ -104,7 +104,7 @@ module attributes {
 // validated by the serialized-image verifier during this pass.
 // BYTECODE: runtime.bytecode_image = array<i8:
 // BYTECODE: simulation.class.field @Holder_value
-// BYTECODE: runtime.bytecode_scratch_size = 312 : i64
+// BYTECODE: runtime.bytecode_scratch_size = 280 : i64
 
 // Managed insertion of arm 0 remains at offset zero. Arm 1 construction and
 // extraction are ordinary numeric INSERT/EXTRACT records at bit offset 64.
