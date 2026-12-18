@@ -2261,6 +2261,28 @@ def SimAggregateCreateEventsOp : SimOp<"aggregate.create_events", [
   let hasVerifier = 1;
 }
 
+def SimAggregateCreateStringsOp : SimOp<"aggregate.create_strings", [
+    SimAllocatesManagedStorage,
+    MemoryEffects<[MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>,
+    AllTypesMatch<["input", "result"]>
+  ]> {
+  let summary = "store the string member defaults an unpacked aggregate holds";
+  let description = [{
+    Returns `input` with each nonempty string that a declared unpacked struct
+    member default holds (IEEE 1800-2023 7.2.2), in nested unpacked arrays and
+    structs and the first member of an untagged unpacked union too, stored at
+    its member. A string is a managed handle, so the storage bits of the
+    type's default hold the empty string there. One operation stores all of
+    them and creates each distinct string once. Nothing but the result can
+    reach those strings, so an unused one is erased.
+  }];
+  let arguments = (ins AnyType:$input);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "$input attr-dict `:` type($result)";
+  let hasVerifier = 1;
+  let hasCanonicalizeMethod = 1;
+}
+
 //===----------------------------------------------------------------------===//
 // Managed sequential containers
 //===----------------------------------------------------------------------===//

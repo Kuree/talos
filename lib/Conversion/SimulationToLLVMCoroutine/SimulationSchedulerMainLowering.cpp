@@ -608,9 +608,13 @@ LogicalResult makeSchedulerMain(ModuleOp module,
       ArrayRef<int64_t> events;
       if (DenseI64ArrayAttr offsets = entry.getEvents())
         events = offsets.asArrayRef();
+      ArrayRef<int64_t> strings;
+      if (DenseI64ArrayAttr table = entry.getStrings())
+        strings = table.asArrayRef();
       std::string name =
           "__talos_element_default_" + std::to_string(entry.getTypeId());
       std::string eventsName = name + "_events";
+      std::string stringsName = name + "_strings";
       if (!module.lookupSymbol(name)) {
         OpBuilder::InsertionGuard guard(builder);
         builder.setInsertionPointToEnd(module.getBody());
@@ -626,6 +630,11 @@ LogicalResult makeSchedulerMain(ModuleOp module,
               builder, location, LLVM::LLVMArrayType::get(i64, events.size()),
               /*isConstant=*/true, LLVM::Linkage::Internal, eventsName,
               builder.getI64TensorAttr(events), 8);
+        if (!strings.empty())
+          LLVM::GlobalOp::create(
+              builder, location, LLVM::LLVMArrayType::get(i64, strings.size()),
+              /*isConstant=*/true, LLVM::Linkage::Internal, stringsName,
+              builder.getI64TensorAttr(strings), 8);
       }
       Value eventOffsets =
           events.empty()
@@ -658,6 +667,31 @@ LogicalResult makeSchedulerMain(ModuleOp module,
           builder, location, TypeRange{},
           getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
           ValueRange{runtimeContext, status});
+      if (strings.empty())
+        continue;
+      // IEEE 1800-2023 7.2.2: the runtime stores the string member defaults,
+      // which are managed handles, into the default it holds.
+      Value stringStatus =
+          LLVM::CallOp::create(
+              builder, location, TypeRange{i32},
+              getNativeRuntimeCallee(
+                  context, NativeRuntimeEntry::ElementTypeDefineStringDefaults),
+              ValueRange{runtimeContext,
+                         LLVM::ConstantOp::create(
+                             builder, location, i64,
+                             builder.getI64IntegerAttr(
+                                 static_cast<int64_t>(entry.getTypeId()))),
+                         LLVM::AddressOfOp::create(builder, location, pointer,
+                                                   stringsName),
+                         LLVM::ConstantOp::create(
+                             builder, location, i64,
+                             builder.getI64IntegerAttr(
+                                 static_cast<int64_t>(strings.size())))})
+              .getResult();
+      LLVM::CallOp::create(
+          builder, location, TypeRange{},
+          getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
+          ValueRange{runtimeContext, stringStatus});
     }
   if (requiresClassBitstreamFeature) {
     Value status = LLVM::CallOp::create(
@@ -1431,6 +1465,7 @@ LogicalResult makeSchedulerMain(ModuleOp module,
                          NativeRuntimeEntry::GcDesignCandidateRootRegister,
                          NativeRuntimeEntry::ClassRegister,
                          NativeRuntimeEntry::ElementTypeDefineDefault,
+                         NativeRuntimeEntry::ElementTypeDefineStringDefaults,
                          NativeRuntimeEntry::ContextRegisterImportSignature,
                          NativeRuntimeEntry::SchedulerFail,
                          NativeRuntimeEntry::SchedulerRun,

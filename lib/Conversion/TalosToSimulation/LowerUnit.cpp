@@ -1076,13 +1076,27 @@ static bool hasExplicitMemberDefault(Type type, unsigned ordinal) {
          analysis::hasExplicitDefault(field.getType());
 }
 
-/// The value of an array element of `type` that does not exist.
+/// Whether `missing` is the default of its type, with any string member
+/// defaults stored, as createMissingElement makes it.
+static bool isTypeDefault(Value missing) {
+  if (auto strings = missing.getDefiningOp<sim::SimAggregateCreateStringsOp>())
+    missing = strings.getInput();
+  return missing.getDefiningOp<sim::SimAggregateDefaultOp>() != nullptr;
+}
+
+/// The value of an array element of `type` that does not exist: its default
+/// with null events.
 static Value createMissingElement(OpBuilder &builder, Location location,
                                   Type type) {
   if (isa<sim::EventType>(type))
     return sim::SimEventNullOp::create(builder, location, type);
-  if (sim::isAggregateType(type))
-    return sim::SimAggregateDefaultOp::create(builder, location, type);
+  if (sim::isAggregateType(type)) {
+    Value missing = sim::SimAggregateDefaultOp::create(builder, location, type);
+    if (!analysis::holdsStringDefault(type))
+      return missing;
+    return sim::SimAggregateCreateStringsOp::create(builder, location, type,
+                                                    missing);
+  }
   return createDefaultValue(builder, location, type);
 }
 
@@ -1169,9 +1183,8 @@ Value UnitLowering::readMissingPart(Value missing, const ReadSelect &select,
       record &&
       cast<sim::FieldAttr>(record.getFields()[select.ordinal]).getInitializer();
   // Any other part of a default is the default of its own type. Make only
-  // that, as the aggregate may be large.
-  if (missing.getDefiningOp<sim::SimAggregateDefaultOp>() && !isUnion &&
-      !initialized)
+  // that, as the aggregate may be large, and with only its own strings.
+  if (isTypeDefault(missing) && !isUnion && !initialized)
     return createMissingElement(builder, location, select.result);
   if (select.index)
     return readArrayElement(missing, select.index, select.result, location);
@@ -1192,7 +1205,7 @@ Value UnitLowering::readMember(Value aggregate, unsigned ordinal,
   Value stored =
       readMember(choice.getTrueValue(), ordinal, memberType, location);
   Value missing = choice.getFalseValue();
-  if (missing.getDefiningOp<sim::SimAggregateDefaultOp>() &&
+  if (isTypeDefault(missing) &&
       !hasExplicitMemberDefault(aggregate.getType(), ordinal))
     return stored;
   return chooseStoredElement(
@@ -1210,8 +1223,7 @@ Value UnitLowering::readArrayElement(Value array, Value index, Type elementType,
     Value stored =
         readArrayElement(choice.getTrueValue(), index, elementType, location);
     Value missing = choice.getFalseValue();
-    if (missing.getDefiningOp<sim::SimAggregateDefaultOp>() &&
-        !analysis::hasExplicitDefault(elementType))
+    if (isTypeDefault(missing) && !analysis::hasExplicitDefault(elementType))
       return stored;
     return chooseStoredElement(
         choice.getCondition(), stored,
@@ -5854,8 +5866,9 @@ LogicalResult UnitLowering::lowerStatement(Operation *op) {
              sim::SimCovergroupNullOp, sim::SimVirtualInterfaceNullOp,
              sim::SimChandleNullOp, sim::SimManagedNullOp,
              sim::SimProcessNullOp, sim::SimEventCreateOp,
-             sim::SimAggregateCreateEventsOp, sim::SimAggregateInsertOp,
-             sim::SimClassFieldRefOp, sim::SimManagedStoreOp>(op)) {
+             sim::SimAggregateCreateEventsOp, sim::SimAggregateCreateStringsOp,
+             sim::SimAggregateInsertOp, sim::SimClassFieldRefOp,
+             sim::SimManagedStoreOp>(op)) {
       emitError(location) << "unsupported prepared property initializer op: "
                           << op->getName();
       return failure();

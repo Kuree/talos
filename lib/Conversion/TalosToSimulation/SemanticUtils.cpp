@@ -2055,8 +2055,10 @@ static FailureOr<ArrayAttr> normalizeSourceFields(ArrayAttr fields,
       return failure();
     Attribute initializer;
     if (auto spelling = field.getAs<StringAttr>("initializer")) {
+      // The frontend escapes a string in a member default's aggregate.
       FailureOr<sim::FrozenConstantAttr> frozen = freezeConstantSpelling(
-          *fieldType, typeAttr.getValue(), spelling.getValue(), location);
+          *fieldType, typeAttr.getValue(), spelling.getValue(), location,
+          /*escapedStrings=*/true);
       if (failed(frozen))
         return failure();
       initializer = *frozen;
@@ -3263,14 +3265,106 @@ FailureOr<ParsedConstant> parseSVInteger(StringRef spelling, unsigned width,
   return resize(value, unknown);
 }
 
-FailureOr<sim::FrozenConstantAttr> freezeConstantSpelling(Type normalized,
-                                                          Type source,
-                                                          StringRef spelling,
-                                                          Location location) {
+/// Splits the spelling of an aggregate constant's elements, `a,[b,c],"d"`, at
+/// its top-level commas; brackets and commas in a string are its own
+/// characters. A string opens at a `"` that starts an element. When
+/// `escaped`, a `\` escapes the character after it, and the next other `"`
+/// closes the string. Otherwise the elaborated spelling quotes a string
+/// without escaping it, and the string closes at the `"` that a separator, a
+/// `]`, or the end follows. Returns false for unbalanced brackets or quotes.
+static bool splitConstantElements(StringRef text,
+                                  SmallVectorImpl<StringRef> &elements,
+                                  bool escaped) {
+  unsigned depth = 0;
+  size_t begin = 0;
+  bool quoted = false;
+  bool elementStart = true;
+  for (size_t index = 0; index != text.size(); ++index) {
+    char character = text[index];
+    if (quoted) {
+      if (escaped && character == '\\') {
+        ++index;
+        continue;
+      }
+      if (character != '"')
+        continue;
+      StringRef rest = text.drop_front(index + 1).ltrim();
+      quoted = !escaped &&
+               !(rest.empty() || rest.front() == ',' || rest.front() == ']');
+      continue;
+    }
+    if (character == ' ')
+      continue;
+    if (character == '"' && elementStart) {
+      quoted = true;
+      elementStart = false;
+      continue;
+    }
+    elementStart = character == '[' || character == ',';
+    if (character == '[') {
+      ++depth;
+    } else if (character == ']') {
+      if (depth == 0)
+        return false;
+      --depth;
+    } else if (character == ',' && depth == 0) {
+      elements.push_back(text.slice(begin, index));
+      begin = index + 1;
+    }
+  }
+  elements.push_back(text.drop_front(begin));
+  return depth == 0 && !quoted;
+}
+
+/// The characters of a string that an aggregate constant's spelling quotes.
+static StringRef unquoteConstantString(StringRef spelling) {
+  StringRef trimmed = spelling.trim();
+  if (trimmed.size() >= 2 && trimmed.front() == '"' && trimmed.back() == '"')
+    return trimmed.drop_front().drop_back();
+  return spelling;
+}
+
+/// The characters of a string that an aggregate constant's spelling quotes
+/// with `\` escapes, or nothing for another spelling.
+static std::optional<std::string> unescapeConstantString(StringRef spelling) {
+  StringRef trimmed = spelling.trim();
+  if (trimmed.size() < 2 || !trimmed.consume_front("\"") ||
+      !trimmed.consume_back("\""))
+    return std::nullopt;
+  std::string characters;
+  characters.reserve(trimmed.size());
+  for (size_t index = 0; index != trimmed.size(); ++index) {
+    if (trimmed[index] == '\\' && ++index == trimmed.size())
+      return std::nullopt;
+    characters += trimmed[index];
+  }
+  return characters;
+}
+
+FailureOr<sim::FrozenConstantAttr>
+freezeConstantSpelling(Type normalized, Type source, StringRef spelling,
+                       Location location, bool escapedStrings) {
   Builder builder(normalized.getContext());
   std::function<FailureOr<sim::FrozenConstantAttr>(Type, Type, StringRef)>
-      freeze = [&](Type normalizedType, Type sourceType,
-                   StringRef text) -> FailureOr<sim::FrozenConstantAttr> {
+      freeze;
+  // An element or member of an aggregate. A string one is quoted, with
+  // escapes when `escapedStrings`.
+  auto freezeElement =
+      [&](Type normalizedType, Type sourceType,
+          StringRef text) -> FailureOr<sim::FrozenConstantAttr> {
+    if (!escapedStrings || !isa<sim::StringType>(normalizedType))
+      return freeze(normalizedType, sourceType, text);
+    std::optional<std::string> characters = unescapeConstantString(text);
+    if (!characters) {
+      emitError(location) << "malformed string constant '" << text << "'";
+      return failure();
+    }
+    return sim::FrozenConstantAttr::get(builder.getContext(), normalizedType,
+                                        builder.getStringAttr(*characters),
+                                        /*isSigned=*/false);
+  };
+  freeze = [&](Type normalizedType, Type sourceType,
+               StringRef text) -> FailureOr<sim::FrozenConstantAttr> {
     Attribute payload;
     if (isa<sim::EventType>(normalizedType)) {
       // IEEE 1800-2023 6.17: the only event constant is null.
@@ -3307,7 +3401,7 @@ FailureOr<sim::FrozenConstantAttr> freezeConstantSpelling(Type normalized,
       }
       unsigned count = sim::getAggregateNumElements(array);
       SmallVector<StringRef> elementSpellings;
-      if (isa<sim::StringType>(array.getElementType())) {
+      if (isa<sim::StringType>(array.getElementType()) && !escapedStrings) {
         // The elaborated spelling wraps each string element in quotes, so a
         // comma inside a string is not a separator: `["a,b", "c"]` has two
         // elements, not three. Walk the quotes instead -- an element opens at
@@ -3342,30 +3436,11 @@ FailureOr<sim::FrozenConstantAttr> freezeConstantSpelling(Type normalized,
         }
         if (!remaining.empty())
           elementSpellings.clear();
-      } else {
-        unsigned depth = 0;
-        size_t begin = 0;
-        for (size_t index = 0; index != text.size(); ++index) {
-          if (text[index] == '[')
-            ++depth;
-          else if (text[index] == ']') {
-            if (depth == 0) {
-              emitError(location)
-                  << "malformed unpacked-array constant '" << text << "'";
-              return failure();
-            }
-            --depth;
-          } else if (text[index] == ',' && depth == 0) {
-            elementSpellings.push_back(text.slice(begin, index));
-            begin = index + 1;
-          }
-        }
-        if (depth != 0) {
-          emitError(location)
-              << "malformed unpacked-array constant '" << text << "'";
-          return failure();
-        }
-        elementSpellings.push_back(text.drop_front(begin));
+      } else if (!splitConstantElements(text, elementSpellings,
+                                        escapedStrings)) {
+        emitError(location)
+            << "malformed unpacked-array constant '" << text << "'";
+        return failure();
       }
       if (elementSpellings.size() != count) {
         emitError(location)
@@ -3376,8 +3451,8 @@ FailureOr<sim::FrozenConstantAttr> freezeConstantSpelling(Type normalized,
       SmallVector<Attribute> elements;
       elements.reserve(count);
       for (StringRef elementSpelling : elementSpellings) {
-        FailureOr<sim::FrozenConstantAttr> element =
-            freeze(array.getElementType(), sourceElementType, elementSpelling);
+        FailureOr<sim::FrozenConstantAttr> element = freezeElement(
+            array.getElementType(), sourceElementType, elementSpelling);
         if (failed(element))
           return failure();
         elements.push_back(*element);
@@ -3396,20 +3471,8 @@ FailureOr<sim::FrozenConstantAttr> freezeConstantSpelling(Type normalized,
         return failure();
       }
       SmallVector<StringRef> memberSpellings;
-      unsigned depth = 0;
-      size_t begin = 0;
-      for (size_t index = 0; index != text.size(); ++index) {
-        if (text[index] == '[')
-          ++depth;
-        else if (text[index] == ']' && depth != 0)
-          --depth;
-        else if (text[index] == ',' && depth == 0) {
-          memberSpellings.push_back(text.slice(begin, index));
-          begin = index + 1;
-        }
-      }
-      memberSpellings.push_back(text.drop_front(begin));
-      if (depth != 0 || memberSpellings.size() != fields.size()) {
+      if (!splitConstantElements(text, memberSpellings, escapedStrings) ||
+          memberSpellings.size() != fields.size()) {
         emitError(location)
             << "malformed unpacked-struct constant '" << text << "'";
         return failure();
@@ -3420,10 +3483,12 @@ FailureOr<sim::FrozenConstantAttr> freezeConstantSpelling(Type normalized,
            llvm::zip(fields, source.getFields(), memberSpellings)) {
         auto sourceTypeAttr =
             cast<DictionaryAttr>(sourceField).getAs<TypeAttr>("type");
-        FailureOr<sim::FrozenConstantAttr> member =
-            freeze(cast<sim::FieldAttr>(fieldAttr).getType(),
-                   sourceTypeAttr ? sourceTypeAttr.getValue() : Type{},
-                   memberSpelling);
+        Type memberType = cast<sim::FieldAttr>(fieldAttr).getType();
+        FailureOr<sim::FrozenConstantAttr> member = freezeElement(
+            memberType, sourceTypeAttr ? sourceTypeAttr.getValue() : Type{},
+            isa<sim::StringType>(memberType) && !escapedStrings
+                ? unquoteConstantString(memberSpelling)
+                : memberSpelling);
         if (failed(member))
           return failure();
         members.push_back(*member);
@@ -3533,10 +3598,15 @@ Value createDefaultValue(OpBuilder &builder, Location location, Type type) {
     // value is initialized to a new synchronization object, so each event an
     // unpacked array or struct holds is one of its own. One operation creates
     // them all, however many there are.
-    if (!holdsEvent(type))
-      return aggregate;
-    return sim::SimAggregateCreateEventsOp::create(builder, location, type,
-                                                   aggregate);
+    if (holdsEvent(type))
+      aggregate = sim::SimAggregateCreateEventsOp::create(builder, location,
+                                                          type, aggregate);
+    // 7.2.2: a string member's declared default is a string, which a
+    // managed handle holds, so it is not part of the default's bits.
+    if (analysis::holdsStringDefault(type))
+      aggregate = sim::SimAggregateCreateStringsOp::create(builder, location,
+                                                           type, aggregate);
+    return aggregate;
   }
   if (auto logic = dyn_cast<sim::LogicType>(type)) {
     auto planeType = IntegerType::get(type.getContext(), logic.getWidth());

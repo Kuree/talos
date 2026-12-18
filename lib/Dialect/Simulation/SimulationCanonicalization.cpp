@@ -5234,6 +5234,15 @@ void SimStringGetcOp::getCanonicalizationPatterns(RewritePatternSet &results,
   results.add<FoldStringGetc>(context);
 }
 
+LogicalResult
+SimAggregateCreateStringsOp::canonicalize(SimAggregateCreateStringsOp op,
+                                          PatternRewriter &rewriter) {
+  if (!op->use_empty())
+    return failure();
+  rewriter.eraseOp(op);
+  return success();
+}
+
 void SimStringToPackedOp::getCanonicalizationPatterns(
     RewritePatternSet &results, MLIRContext *context) {
   results.add<FoldStringToPacked>(context);

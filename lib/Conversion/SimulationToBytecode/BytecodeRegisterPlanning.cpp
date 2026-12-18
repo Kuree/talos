@@ -193,6 +193,9 @@ planTwoStateRegisters(sim::SimDesignOp design) {
         } else if (auto op =
                        dyn_cast<sim::SimAggregateCreateEventsOp>(operation)) {
           constrain(op.getResult(), op.getInput());
+        } else if (auto op =
+                       dyn_cast<sim::SimAggregateCreateStringsOp>(operation)) {
+          constrain(op.getResult(), op.getInput());
         } else if (auto op = dyn_cast<sim::SimArrayDynInsertOp>(operation)) {
           constrain(op.getResult(), op.getInput());
           force(op.getIndex());

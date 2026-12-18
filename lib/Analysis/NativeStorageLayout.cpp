@@ -4,6 +4,7 @@
 #include "mlir/IR/AttrTypeSubElements.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "talos/Analysis/SimulationAnalysis.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/Support/Error.h"
 
@@ -193,6 +194,10 @@ static void placeConstant(sim::FrozenConstantAttr constant, unsigned offset,
     value.insertBits(APInt::getAllOnes(width), offset);
     return;
   }
+  // A string is a managed handle: the bits hold the empty string, and the
+  // runtime stores the string itself (see appendStringDefaults).
+  if (isa<sim::StringType>(type))
+    return;
   if (isa<sim::UnpackedArrayType, sim::UnpackedStructType>(type)) {
     for (auto [index, element] :
          llvm::enumerate(cast<ArrayAttr>(constant.getValue())))
@@ -279,6 +284,113 @@ void appendEventOffsets(Type type, uint64_t offset,
           sim::getAggregateElementType(type, index),
           offset + sim::getAggregateProvenanceSubelement(type, index)->first,
           offsets);
+}
+
+bool holdsString(sim::FrozenConstantAttr constant) {
+  if (isa<sim::StringType>(constant.getType()))
+    return !cast<StringAttr>(constant.getValue()).getValue().empty();
+  if (!isa<sim::UnpackedArrayType, sim::UnpackedStructType>(constant.getType()))
+    return false;
+  return llvm::any_of(
+      cast<ArrayAttr>(constant.getValue()), [](Attribute element) {
+        return holdsString(cast<sim::FrozenConstantAttr>(element));
+      });
+}
+
+bool holdsStringDefault(Type type) {
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+    return holdsStringDefault(array.getElementType());
+  if (auto choice = dyn_cast<sim::UnpackedUnionType>(type))
+    return !choice.getIsTagged() && sim::getAggregateNumElements(type) != 0 &&
+           holdsStringDefault(sim::getAggregateElementType(type, 0));
+  auto record = dyn_cast<sim::UnpackedStructType>(type);
+  if (!record)
+    return false;
+  return llvm::any_of(record.getFields(), [](Attribute attribute) {
+    auto field = cast<sim::FieldAttr>(attribute);
+    if (auto initializer =
+            dyn_cast_or_null<sim::FrozenConstantAttr>(field.getInitializer()))
+      return holdsString(initializer);
+    return holdsStringDefault(field.getType());
+  });
+}
+
+/// Appends the nonempty strings of `constant`, from bit `offset`.
+static void appendConstantStrings(sim::FrozenConstantAttr constant,
+                                  uint64_t offset,
+                                  SmallVectorImpl<StringDefault> &defaults) {
+  Type type = constant.getType();
+  if (isa<sim::StringType>(type)) {
+    StringRef value = cast<StringAttr>(constant.getValue()).getValue();
+    if (!value.empty())
+      defaults.push_back({offset, value});
+    return;
+  }
+  if (!isa<sim::UnpackedArrayType, sim::UnpackedStructType>(type))
+    return;
+  for (auto [index, element] :
+       llvm::enumerate(cast<ArrayAttr>(constant.getValue())))
+    appendConstantStrings(cast<sim::FrozenConstantAttr>(element),
+                          offset + sim::getAggregateProvenanceSubelement(
+                                       type, static_cast<unsigned>(index))
+                                       ->first,
+                          defaults);
+}
+
+void appendStringDefaults(Type type, uint64_t offset,
+                          SmallVectorImpl<StringDefault> &defaults) {
+  if (auto choice = dyn_cast<sim::UnpackedUnionType>(type)) {
+    if (!choice.getIsTagged() && sim::getAggregateNumElements(type) != 0)
+      appendStringDefaults(
+          sim::getAggregateElementType(type, 0),
+          offset + sim::getAggregateProvenanceSubelement(type, 0)->first,
+          defaults);
+    return;
+  }
+  if (!isa<sim::UnpackedArrayType, sim::UnpackedStructType>(type) ||
+      !holdsStringDefault(type))
+    return;
+  auto record = dyn_cast<sim::UnpackedStructType>(type);
+  for (unsigned index = 0, count = sim::getAggregateNumElements(type);
+       index != count; ++index) {
+    uint64_t element =
+        offset + sim::getAggregateProvenanceSubelement(type, index)->first;
+    if (record)
+      if (auto initializer = dyn_cast_or_null<sim::FrozenConstantAttr>(
+              cast<sim::FieldAttr>(record.getFields()[index])
+                  .getInitializer())) {
+        appendConstantStrings(initializer, element, defaults);
+        continue;
+      }
+    appendStringDefaults(sim::getAggregateElementType(type, index), element,
+                         defaults);
+  }
+}
+
+SmallVector<uint64_t> encodeStringDefaults(ArrayRef<StringDefault> defaults) {
+  SmallVector<uint64_t> table{0};
+  llvm::StringMap<uint64_t> indices;
+  for (const StringDefault &entry : defaults) {
+    auto [found, inserted] = indices.try_emplace(entry.value, indices.size());
+    if (!inserted)
+      continue;
+    table.push_back(entry.value.size());
+    for (size_t begin = 0; begin < entry.value.size(); begin += 8) {
+      uint64_t word = 0;
+      for (size_t byte = 0; byte != 8 && begin + byte < entry.value.size();
+           ++byte)
+        word |= uint64_t{static_cast<uint8_t>(entry.value[begin + byte])}
+                << (byte * 8);
+      table.push_back(word);
+    }
+  }
+  table.front() = indices.size();
+  table.push_back(defaults.size());
+  for (const StringDefault &entry : defaults) {
+    table.push_back(entry.offset);
+    table.push_back(indices.lookup(entry.value));
+  }
+  return table;
 }
 
 llvm::Type *NativeStorageLayout::getType(Type type) {

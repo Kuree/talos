@@ -13,12 +13,13 @@ namespace talos::frontend {
 
 namespace {
 
-/// Whether every constant of `type` is a fixed bit pattern: integral, real,
-/// an event (whose only constant is null), or a fixed unpacked array or
-/// unpacked struct of those.
+/// Whether a constant of `type` is plain data that a struct type's default can
+/// hold: integral, real, a string, an event (whose only constant is null), or
+/// a fixed unpacked array or unpacked struct of those.
 bool isPlainDataType(const slang::ast::Type &type) {
   const slang::ast::Type &canonical = type.getCanonicalType();
-  if (canonical.isIntegral() || canonical.isFloating() || canonical.isEvent())
+  if (canonical.isIntegral() || canonical.isFloating() || canonical.isEvent() ||
+      canonical.isString())
     return true;
   if (canonical.kind == slang::ast::SymbolKind::FixedSizeUnpackedArrayType)
     return isPlainDataType(
@@ -29,6 +30,40 @@ bool isPlainDataType(const slang::ast::Type &type) {
                           return isPlainDataType(field->getType());
                         });
   return false;
+}
+
+/// Whether `value` holds a string in an unpacked aggregate.
+bool holdsNestedString(const slang::ConstantValue &value) {
+  return value.isUnpacked() &&
+         llvm::any_of(value.elements(), [](const slang::ConstantValue &item) {
+           return item.isString() || holdsNestedString(item);
+         });
+}
+
+/// The spelling of a struct member's default: formatDataConstant's, a
+/// string's characters as written, and `[e0,e1]` for an unpacked aggregate.
+/// A string in an aggregate is quoted, with `\` before each of its `"` and
+/// `\` characters, so that none of its characters reads as a separator.
+std::string formatMemberDefault(const slang::ConstantValue &value,
+                                bool twoState, bool nested = false) {
+  if (value.isString() && nested) {
+    std::string text = "\"";
+    for (char character : value.str()) {
+      if (character == '"' || character == '\\')
+        text += '\\';
+      text += character;
+    }
+    return text + '"';
+  }
+  if (!holdsNestedString(value))
+    return formatDataConstant(value, twoState);
+  std::string text = "[";
+  for (auto [index, item] : llvm::enumerate(value.elements())) {
+    if (index != 0)
+      text += ',';
+    text += formatMemberDefault(item, twoState, /*nested=*/true);
+  }
+  return text + ']';
 }
 
 } // namespace
@@ -564,7 +599,7 @@ Type SlangTypeConverter::convert(const slang::ast::Type &sourceType) {
       };
       // IEEE 1800-2023 7.2.2: a member's constant initializer is part of
       // the unpacked struct type's default value, wherever that default
-      // arises. Only plain data has a default that is a bit pattern.
+      // arises.
       if (type.kind == SK::UnpackedStructType)
         if (const slang::ast::Expression *initializer = field.getInitializer();
             initializer && isPlainDataType(field.getType())) {
@@ -572,7 +607,8 @@ Type SlangTypeConverter::convert(const slang::ast::Type &sourceType) {
           if (slang::ConstantValue value = initializer->eval(evalContext))
             entries.push_back(NamedAttribute(
                 StringAttr::get(context, "initializer"),
-                StringAttr::get(context, formatDataConstant(value, twoState))));
+                StringAttr::get(context,
+                                formatMemberDefault(value, twoState))));
         }
       fields.push_back(DictionaryAttr::get(context, entries));
     }

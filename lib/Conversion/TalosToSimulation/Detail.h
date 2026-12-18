@@ -601,7 +601,8 @@ freezeSemanticConstant(::mlir::Operation *symbol);
 /// `normalized`, into a typed simulation constant.
 ::mlir::FailureOr<sim::FrozenConstantAttr>
 freezeConstantSpelling(::mlir::Type normalized, ::mlir::Type source,
-                       ::llvm::StringRef spelling, ::mlir::Location location);
+                       ::llvm::StringRef spelling, ::mlir::Location location,
+                       bool escapedStrings = false);
 
 /// Whether a value of `type` holds a named event.
 bool holdsEvent(::mlir::Type type);

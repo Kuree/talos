@@ -2060,6 +2060,12 @@ ABI_FUNCTION(talos_rt_v1_scheduler_event,
              void (*)(talos_rt_context *, uint64_t, uint32_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_event_create,
              talos_rt_status (*)(talos_rt_context *, uint64_t *));
+ABI_FUNCTION(talos_rt_v1_strings_create_at,
+             talos_rt_status (*)(talos_rt_gc_lane_v1 *, uint8_t *, uint64_t,
+                                 const uint64_t *, uint64_t));
+ABI_FUNCTION(talos_rt_v1_element_type_define_string_defaults,
+             talos_rt_status (*)(talos_rt_context *, uint64_t, const uint64_t *,
+                                 uint64_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_events_create_at,
              talos_rt_status (*)(talos_rt_context *, uint8_t *,
                                  const uint64_t *, uint64_t));

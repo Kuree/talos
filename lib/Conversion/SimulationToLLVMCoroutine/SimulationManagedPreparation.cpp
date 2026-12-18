@@ -1180,10 +1180,18 @@ static LogicalResult collectElementDefaults(ModuleOp module) {
     }
     SmallVector<int64_t> events;
     analysis::appendEventOffsets(element, 0, events);
+    SmallVector<analysis::StringDefault> strings;
+    analysis::appendStringDefaults(element, 0, strings);
+    SmallVector<int64_t> stringTable;
+    if (!strings.empty())
+      for (uint64_t word : analysis::encodeStringDefaults(strings))
+        stringTable.push_back(static_cast<int64_t>(word));
     auto declared = native::ElementDefaultAttr::get(
         context, typeID, DenseI8ArrayAttr::get(context, image),
         events.empty() ? DenseI64ArrayAttr{}
-                       : DenseI64ArrayAttr::get(context, events));
+                       : DenseI64ArrayAttr::get(context, events),
+        stringTable.empty() ? DenseI64ArrayAttr{}
+                            : DenseI64ArrayAttr::get(context, stringTable));
     auto [found, inserted] = defaults.try_emplace(typeID, declared);
     if (!inserted && found->second != declared) {
       operation->emitOpError("element type ID has conflicting defaults");

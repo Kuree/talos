@@ -30,6 +30,20 @@ Encoder::encodeStateOperation(FunctionPlan &plan, Operation *operation) {
         {reg(plan, op.getInput()), emitBytesConstant(plan, table)},
         {reg(plan, op.getResult())});
   }
+  if (auto op = dyn_cast<sim::SimAggregateCreateStringsOp>(operation)) {
+    // The string default table, with offsets into the value plane, as a
+    // native value has them.
+    SmallVector<analysis::StringDefault> defaults;
+    analysis::appendStringDefaults(op.getResult().getType(), 0, defaults);
+    SmallVector<uint64_t> words = analysis::encodeStringDefaults(defaults);
+    SmallVector<uint8_t> table(words.size() * sizeof(uint64_t));
+    for (auto [index, word] : llvm::enumerate(words))
+      write64(table, index * sizeof(uint64_t), word);
+    return emitIntrinsicRegisters(
+        plan, kIntrinsicAggregateCreateStrings,
+        {reg(plan, op.getInput()), emitBytesConstant(plan, table)},
+        {reg(plan, op.getResult())});
+  }
   if (isa<sim::SimEventNullOp>(operation)) {
     uint32_t destination = reg(plan, operation->getResult(0));
     const Layout &layout = plan.layouts[destination];

@@ -418,6 +418,8 @@ constexpr uint32_t kIntrinsicSemaphoreTryGet =
 constexpr uint32_t kIntrinsicEventCreate = TALOS_RT_INTRINSIC_V1_EVENT_CREATE;
 constexpr uint32_t kIntrinsicAggregateCreateEvents =
     TALOS_RT_INTRINSIC_V1_AGGREGATE_CREATE_EVENTS;
+constexpr uint32_t kIntrinsicAggregateCreateStrings =
+    TALOS_RT_INTRINSIC_V1_AGGREGATE_CREATE_STRINGS;
 constexpr uint32_t kIntrinsicAssocCreate = TALOS_RT_INTRINSIC_V1_ASSOC_CREATE;
 constexpr uint32_t kIntrinsicAssocRead = TALOS_RT_INTRINSIC_V1_ASSOC_READ;
 constexpr uint32_t kIntrinsicAssocWrite = TALOS_RT_INTRINSIC_V1_ASSOC_WRITE;

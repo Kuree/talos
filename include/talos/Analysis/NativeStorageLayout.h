@@ -77,6 +77,33 @@ bool hasDeclaredMemberDefault(mlir::Type type, unsigned index);
 void appendEventOffsets(mlir::Type type, uint64_t offset,
                         llvm::SmallVectorImpl<int64_t> &offsets);
 
+/// A nonempty string that a declared struct member default (IEEE 1800-2023
+/// 7.2.2) puts at bit `offset` of a value plane. A string is a managed handle,
+/// so the default's storage bits hold the empty string there, and the runtime
+/// stores the string.
+struct StringDefault {
+  uint64_t offset;
+  llvm::StringRef value;
+};
+
+/// Whether the fixed storage of `type` holds a string default.
+bool holdsStringDefault(mlir::Type type);
+
+/// Whether `constant` holds a nonempty string.
+bool holdsString(sim::FrozenConstantAttr constant);
+
+/// Appends the string defaults of `type`, from bit `offset`, in ascending
+/// offset order. An untagged unpacked union holds those of its first member.
+void appendStringDefaults(mlir::Type type, uint64_t offset,
+                          llvm::SmallVectorImpl<StringDefault> &defaults);
+
+/// Encodes string defaults as the table talos_rt_v1_strings_create_at reads:
+/// the count of distinct strings, each as its byte count and its bytes packed
+/// into little-endian words, then the count of placements, each as its bit
+/// offset and the index of its string.
+llvm::SmallVector<uint64_t>
+encodeStringDefaults(llvm::ArrayRef<StringDefault> defaults);
+
 /// Reject stored layout encodings from a different target before either
 /// execution backend consumes their physical offsets.
 mlir::LogicalResult verifyNativeStorageLayouts(mlir::Operation *root,

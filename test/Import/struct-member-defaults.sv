@@ -2,8 +2,7 @@
 
 // IEEE 1800-2023 7.2.2: a member's constant initializer is part of an
 // unpacked struct type's default value, so the importer records it with the
-// member. Only a plain-data member has a default that is a fixed bit pattern;
-// a string member's initializer stays with the variables that use the type.
+// member, a string member's too.
 module top;
   typedef struct {
     int v = 7;
@@ -17,4 +16,4 @@ endmodule
 // CHECK: {initializer = "7", name = "v"
 // CHECK-SAME: {initializer = "1.5", name = "r"
 // CHECK-SAME: {initializer = "[8'sd4,8'sd5]", name = "d"
-// CHECK-SAME: {name = "s", ordinal = 3
+// CHECK-SAME: {initializer = "x", name = "s", ordinal = 3

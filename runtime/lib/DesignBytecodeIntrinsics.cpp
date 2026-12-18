@@ -1335,6 +1335,26 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     return talos_rt_v1_scheduler_events_create_at(
         context, frame.data + output.offset, offsets.data(), offsets.size());
   }
+  case TALOS_RT_INTRINSIC_V1_AGGREGATE_CREATE_STRINGS: {
+    Layout input = layoutAt(image, frame.function, inputRegister(0));
+    Layout output = layoutAt(image, frame.function, outputRegister(0));
+    auto table = bytes(1);
+    if (!context || !table || table->size == 0 ||
+        table->size % sizeof(uint64_t) != 0)
+      return TALOS_RT_INVALID_BYTECODE;
+    std::vector<uint64_t> words(table->size / sizeof(uint64_t));
+    std::memcpy(words.data(), table->data, table->size);
+    // Strings live in the value plane, ahead of a four-state unknown plane.
+    uint64_t planeSize =
+        output.kind == TALOS_RT_DBREG_LOGIC ? output.size / 2 : output.size;
+    std::memmove(frame.data + output.offset, frame.data + input.offset,
+                 output.size);
+    talos_rt_status status = talos_rt_v1_strings_create_at(
+        talos_rt_v1_gc_current_lane(context), frame.data + output.offset,
+        planeSize, words.data(), words.size());
+    return status == TALOS_RT_INVALID_ARGUMENT ? TALOS_RT_INVALID_BYTECODE
+                                               : status;
+  }
   case TALOS_RT_INTRINSIC_V1_ARRAY_UNIQUE_KEY: {
     Layout input = layoutAt(image, frame.function, inputRegister(0));
     auto plan = bytes(1);

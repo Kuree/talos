@@ -1523,6 +1523,7 @@ enum {
   TALOS_RT_INTRINSIC_V1_SEMAPHORE_TRY_GET = UINT32_C(0x0001045a),
   TALOS_RT_INTRINSIC_V1_EVENT_CREATE = UINT32_C(0x0001045b),
   TALOS_RT_INTRINSIC_V1_AGGREGATE_CREATE_EVENTS = UINT32_C(0x00010491),
+  TALOS_RT_INTRINSIC_V1_AGGREGATE_CREATE_STRINGS = UINT32_C(0x00010492),
   TALOS_RT_INTRINSIC_V1_STRING_PARSE_LOGIC = UINT32_C(0x0001045c),
   TALOS_RT_INTRINSIC_V1_CONTAINER_SWAP = UINT32_C(0x0001045d),
   TALOS_RT_INTRINSIC_V1_STOCHASTIC_QUEUE = UINT32_C(0x00010463),
@@ -2933,6 +2934,13 @@ talos_rt_v1_element_type_register(talos_rt_context *context,
 talos_rt_status talos_rt_v1_element_type_define_default(
     talos_rt_context *context, uint64_t type_id, const uint8_t *image,
     uint64_t image_size, const uint64_t *events, uint64_t event_count);
+// Store the strings of a string default table, as for
+// talos_rt_v1_strings_create_at, into the value plane of the default that
+// talos_rt_v1_element_type_define_default declared for `type_id`. The strings
+// live as long as the context, so every element of that type shares them.
+talos_rt_status talos_rt_v1_element_type_define_string_defaults(
+    talos_rt_context *context, uint64_t type_id, const uint64_t *table,
+    uint64_t words);
 
 // Register one 64-bit-aligned class managed-word slot in the pointer-free
 // design state. This is used by the bytecode tier; the backing state allocation
@@ -3092,6 +3100,18 @@ typedef struct talos_rt_string_span_v1 {
 talos_rt_status talos_rt_v1_string_create(talos_rt_gc_lane_v1 *lane,
                                           const char *bytes, uint64_t size,
                                           talos_rt_string_v1 *out_string);
+// Store the strings of a string default table into `value`, a value plane of
+// `value_size` bytes whose bit k is bit k % 8 of byte k / 8, as the default of
+// an unpacked struct with string member initializers holds them (IEEE
+// 1800-2023 7.2.2). The `words` of `table` are the count of distinct strings,
+// each as its byte count and its bytes packed into little-endian words, then
+// the count of placements, each as its bit offset and the index of its string.
+// Each distinct string is created once.
+talos_rt_status talos_rt_v1_strings_create_at(talos_rt_gc_lane_v1 *lane,
+                                              uint8_t *value,
+                                              uint64_t value_size,
+                                              const uint64_t *table,
+                                              uint64_t words);
 talos_rt_status talos_rt_v1_string_concat(talos_rt_gc_lane_v1 *lane,
                                           talos_rt_string_v1 left,
                                           talos_rt_string_v1 right,

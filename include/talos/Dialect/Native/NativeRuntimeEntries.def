@@ -695,6 +695,9 @@ TALOS_NATIVE_RUNTIME(DumpVars, talos_rt_v1_dump_vars,
 TALOS_NATIVE_RUNTIME(ElementTypeDefineDefault,
                      talos_rt_v1_element_type_define_default,
                      SIG(I32, Ptr, I64, Ptr, I64, Ptr, I64), None)
+TALOS_NATIVE_RUNTIME(ElementTypeDefineStringDefaults,
+                     talos_rt_v1_element_type_define_string_defaults,
+                     SIG(I32, Ptr, I64, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(EventSnapshotFlush, talos_rt_v1_event_snapshot_flush,
                      SIG(I32, Ptr), None)
 TALOS_NATIVE_RUNTIME(EventSnapshotMask, talos_rt_v1_event_snapshot_mask,
@@ -1330,6 +1333,8 @@ TALOS_NATIVE_RUNTIME(StringConcatMany, talos_rt_v1_string_concat_many,
                      SIG(I32, Ptr, Ptr, I64, Ptr), EvalInline)
 TALOS_NATIVE_RUNTIME(StringCreate, talos_rt_v1_string_create,
                      SIG(I32, Ptr, Ptr, I64, Ptr), EvalInline)
+TALOS_NATIVE_RUNTIME(StringsCreateAt, talos_rt_v1_strings_create_at,
+                     SIG(I32, Ptr, Ptr, I64, Ptr, I64), EvalInline)
 TALOS_NATIVE_RUNTIME(StringFormatInteger, talos_rt_v1_string_format_integer,
                      SIG(I32, Ptr, I64, I32, I32, Ptr), EvalInline)
 TALOS_NATIVE_RUNTIME(StringFormatReal, talos_rt_v1_string_format_real,

@@ -1737,6 +1737,13 @@ LogicalResult SimAggregateCreateEventsOp::verify() {
   return success();
 }
 
+LogicalResult SimAggregateCreateStringsOp::verify() {
+  if (!isa<UnpackedArrayType, UnpackedStructType, UnpackedUnionType>(
+          getResult().getType()))
+    return emitOpError("result must be an unpacked array, struct or union");
+  return success();
+}
+
 LogicalResult SimAggregateConstructOp::verify() {
   Type type = getResult().getType();
   if (!isStructOrArrayAggregate(type))

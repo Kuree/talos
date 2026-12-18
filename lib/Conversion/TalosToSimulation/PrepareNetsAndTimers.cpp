@@ -996,27 +996,71 @@ void DesignPreparation::materializeNetsAndTimers() {
             indices.pop_back();
           }
         };
+    // IEEE 1800-2023 7.2.2: a string member's declared default is a string,
+    // which a managed handle holds rather than the storage's initial bits.
+    // Store each such member's default into it.
+    std::function<void(Value, Type, SmallVectorImpl<int64_t> &)>
+        initializeStrings = [&](Value storage, Type type,
+                                SmallVectorImpl<int64_t> &indices) {
+          if (!analysis::holdsStringDefault(type))
+            return;
+          Location loc = rootInitializer.getLoc();
+          auto record = dyn_cast<sim::UnpackedStructType>(type);
+          unsigned count = getInitializedMemberCount(type);
+          for (unsigned index = 0; index != count; ++index) {
+            indices.push_back(index);
+            Type member = sim::getAggregateElementType(type, index);
+            auto initializer =
+                record ? dyn_cast_or_null<sim::FrozenConstantAttr>(
+                             cast<sim::FieldAttr>(record.getFields()[index])
+                                 .getInitializer())
+                       : sim::FrozenConstantAttr{};
+            if (!initializer) {
+              initializeStrings(storage, member, indices);
+            } else if (analysis::holdsString(initializer)) {
+              FailureOr<Value> value =
+                  sim::materializeFrozenConstant(rootBuilder, loc, initializer);
+              if (failed(value)) {
+                emitError(loc) << "cannot materialize the declared default of "
+                                  "a string member";
+                invalid = true;
+              } else {
+                Value slot = sim::SimRefSubelementOp::create(
+                    rootBuilder, loc, sim::RefType::get(context, member),
+                    storage, rootBuilder.getDenseI64ArrayAttr(indices));
+                sim::SimRefStoreOp::create(rootBuilder, loc, *value, slot);
+              }
+            }
+            indices.pop_back();
+          }
+        };
     // Walk the emitted declarations rather than the descriptor map: their IR
     // order is stable, and only design-lifetime storage is elaborated here.
     for (sim::SimStorageDeclOp declaration :
          design.getBody().front().getOps<sim::SimStorageDeclOp>()) {
       Type type = declaration.getType();
-      if ((declaration.getLifetime() != sim::Lifetime::Design &&
-           declaration.getLifetime() != sim::Lifetime::Static) ||
-          !typeContainsEvent(type))
+      if (declaration.getLifetime() != sim::Lifetime::Design &&
+          declaration.getLifetime() != sim::Lifetime::Static)
         continue;
+      bool events = typeContainsEvent(type);
+      bool strings = analysis::holdsStringDefault(type);
       // An explicit scalar initializer supplies either an alias or null. It
       // does not create a fresh synchronization object first (6.17), and the
       // marked initializer function runs below before any process is spawned.
       if (isa<sim::EventType>(type) &&
           sim::has<sim::metadata::EventExplicitInitializer>(declaration))
+        events = false;
+      if (!events && !strings)
         continue;
       Value storage = sim::SimContextStorageOp::create(
           rootBuilder, rootInitializer.getLoc(),
           sim::RefType::get(context, type), simContext,
           rootBuilder.getI64IntegerAttr(declaration.getId()));
       SmallVector<int64_t> indices;
-      initializeEvents(storage, type, indices);
+      if (events)
+        initializeEvents(storage, type, indices);
+      if (strings)
+        initializeStrings(storage, type, indices);
     }
   }
 

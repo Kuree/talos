@@ -700,6 +700,96 @@ TEST_F(ManagedValueTest, CreatesElementsFromDeclaredDefaults) {
             TALOS_RT_INVALID_DESIGN);
 }
 
+TEST_F(ManagedValueTest, StoresStringDefaults) {
+  // IEEE 1800-2023 7.2.2: string member defaults. The table holds "a long
+  // default" (14 bytes) and "ab", placed at bits 0, 68 and 136.
+  const uint64_t table[] = {2,
+                            14,
+                            0x6420676e6f6c2061ull,
+                            0x746c75616665ull,
+                            2,
+                            0x6261ull,
+                            3,
+                            0,
+                            0,
+                            68,
+                            1,
+                            136,
+                            0};
+  auto view = [](talos_rt_string_v1 string) {
+    char scratch[8];
+    const char *bytes = nullptr;
+    uint64_t size = 0;
+    EXPECT_EQ(talos_rt_v1_string_view(string, scratch, &bytes, &size),
+              TALOS_RT_OK);
+    return std::string(bytes, size);
+  };
+  auto wordAt = [](const uint8_t *value, uint64_t offset) {
+    uint64_t word = 0;
+    for (unsigned bit = 0; bit != 64; ++bit)
+      word |= uint64_t{(value[(offset + bit) / 8] >> ((offset + bit) % 8)) & 1u}
+              << bit;
+    return word;
+  };
+  // The bits around an unaligned string keep their values.
+  std::array<uint8_t, 26> value;
+  value.fill(0xff);
+  ASSERT_EQ(talos_rt_v1_strings_create_at(lane, value.data(), value.size(),
+                                          table, std::size(table)),
+            TALOS_RT_OK);
+  EXPECT_EQ(wordAt(value.data(), 0), wordAt(value.data(), 136));
+  EXPECT_EQ(view(wordAt(value.data(), 0)), "a long default");
+  EXPECT_EQ(view(wordAt(value.data(), 68)), "ab");
+  EXPECT_EQ(value[8] & 0x0f, 0x0f);
+  EXPECT_EQ(value[16] & 0xf0, 0xf0);
+  EXPECT_EQ(value[25], 0xff);
+
+  // A table that does not match its own counts, or that places a string
+  // outside the value, is rejected.
+  const uint64_t emptyLiteral[] = {1, 0, 1, 0, 0};
+  const uint64_t shortLiteral[] = {1, 14, 0};
+  const uint64_t badIndex[] = {1, 2, 0x6261ull, 1, 0, 1};
+  const uint64_t trailing[] = {1, 2, 0x6261ull, 1, 0, 0, 7};
+  for (const auto &bad :
+       {std::vector<uint64_t>(std::begin(emptyLiteral), std::end(emptyLiteral)),
+        std::vector<uint64_t>(std::begin(shortLiteral), std::end(shortLiteral)),
+        std::vector<uint64_t>(std::begin(badIndex), std::end(badIndex)),
+        std::vector<uint64_t>(std::begin(trailing), std::end(trailing))})
+    EXPECT_EQ(talos_rt_v1_strings_create_at(lane, value.data(), value.size(),
+                                            bad.data(), bad.size()),
+              TALOS_RT_INVALID_ARGUMENT);
+  EXPECT_EQ(talos_rt_v1_strings_create_at(lane, value.data(), 22, table,
+                                          std::size(table)),
+            TALOS_RT_INVALID_ARGUMENT);
+
+  // An element default holds the strings for as long as the context lives,
+  // through collections, and every element created from it shares them. A
+  // type without a declared default has nothing to store them into.
+  EXPECT_EQ(talos_rt_v1_element_type_define_string_defaults(context, 782, table,
+                                                            std::size(table)),
+            TALOS_RT_INVALID_DESIGN);
+  const std::array<uint8_t, 26> image{};
+  ASSERT_EQ(talos_rt_v1_element_type_define_default(context, 782, image.data(),
+                                                    image.size(), nullptr, 0),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_element_type_define_string_defaults(context, 782, table,
+                                                            std::size(table)),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+  talos_rt_object_v1 *array = nullptr;
+  ASSERT_EQ(
+      talos_rt_v1_container_create_typed(lane, TALOS_RT_CONTAINER_DYNAMIC_ARRAY,
+                                         782, TALOS_RT_ELEMENT_AGGREGATE, 0, 26,
+                                         1, 208, nullptr, 0, 2, 0, &array),
+      TALOS_RT_OK);
+  std::array<uint8_t, 26> element{};
+  ASSERT_EQ(talos_rt_v1_container_read(array, 1, element.data(), nullptr),
+            TALOS_RT_OK);
+  EXPECT_EQ(view(wordAt(element.data(), 0)), "a long default");
+  EXPECT_EQ(view(wordAt(element.data(), 68)), "ab");
+  EXPECT_EQ(view(wordAt(element.data(), 136)), "a long default");
+}
+
 TEST_F(ManagedValueTest, ElementsCreatedThroughReferencesHaveNewEvents) {
   // struct { int k; event e; }: k in bits 0..31, e in bits 32..95. The
   // default holds a null event.

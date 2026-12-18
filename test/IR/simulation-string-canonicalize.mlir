@@ -160,3 +160,18 @@ func.func @string_pack_empty() -> i65 {
   %r = simulation.string.to_packed %s : (!simulation.string) -> i65
   return %r : i65
 }
+
+// IEEE 1800-2023 7.2.2: only the result reaches the strings that a struct's
+// member defaults hold, so storing them into a default that nothing uses is
+// erased, while a used one stays.
+// CHECK-LABEL: func.func @member_default_strings
+// CHECK: %[[DEFAULT:.*]] = simulation.aggregate.default
+// CHECK-NEXT: %[[USED:.*]] = simulation.aggregate.create_strings %[[DEFAULT]]
+// CHECK-NOT: simulation.aggregate.create_strings
+// CHECK: return %[[USED]]
+func.func @member_default_strings() -> !simulation.unpacked_struct<[#simulation.field<name = "s", type = !simulation.string, ordinal = 0, packedOffset = 0, initializer = #simulation.frozen_constant<value = "a long string default", isSigned = false> : !simulation.string>]> {
+  %default = simulation.aggregate.default : !simulation.unpacked_struct<[#simulation.field<name = "s", type = !simulation.string, ordinal = 0, packedOffset = 0, initializer = #simulation.frozen_constant<value = "a long string default", isSigned = false> : !simulation.string>]>
+  %used = simulation.aggregate.create_strings %default : !simulation.unpacked_struct<[#simulation.field<name = "s", type = !simulation.string, ordinal = 0, packedOffset = 0, initializer = #simulation.frozen_constant<value = "a long string default", isSigned = false> : !simulation.string>]>
+  %unused = simulation.aggregate.create_strings %default : !simulation.unpacked_struct<[#simulation.field<name = "s", type = !simulation.string, ordinal = 0, packedOffset = 0, initializer = #simulation.frozen_constant<value = "a long string default", isSigned = false> : !simulation.string>]>
+  return %used : !simulation.unpacked_struct<[#simulation.field<name = "s", type = !simulation.string, ordinal = 0, packedOffset = 0, initializer = #simulation.frozen_constant<value = "a long string default", isSigned = false> : !simulation.string>]>
+}

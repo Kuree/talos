@@ -1794,6 +1794,127 @@ talos_rt_v1_string_create(talos_rt_gc_lane_v1 *lane, const char *bytes,
   return createString(lane, bytes, size, outString);
 }
 
+namespace {
+
+/// Roots the heap strings a string default table has created so far.
+struct CreatedStringRoots {
+  std::vector<talos_rt_object_v1 *> objects;
+
+  static void enumerate(void *opaque, ManagedRootVisit visit,
+                        void *environment) {
+    for (talos_rt_object_v1 *&object :
+         static_cast<CreatedStringRoots *>(opaque)->objects)
+      visit(environment, &object);
+  }
+};
+
+/// Stores `word` at bit `offset` of `value`, whose bit k is bit k % 8 of
+/// byte k / 8.
+void storeWordAtBit(uint8_t *value, uint64_t offset, uint64_t word) {
+  if (offset % 8 == 0) {
+    std::memcpy(value + offset / 8, &word, sizeof(word));
+    return;
+  }
+  for (unsigned bit = 0; bit != 64; ++bit) {
+    uint8_t mask = static_cast<uint8_t>(1u << ((offset + bit) % 8));
+    uint8_t &byte = value[(offset + bit) / 8];
+    byte = ((word >> bit) & 1) ? (byte | mask) : (byte & ~mask);
+  }
+}
+
+/// Stores the strings of a string default table (see
+/// talos_rt_v1_strings_create_at) into `value`, and appends the heap objects
+/// it creates to `created`, if given, while they are still rooted.
+talos_rt_status createStringsAt(talos_rt_gc_lane_v1 *lane, uint8_t *value,
+                                uint64_t valueSize, const uint64_t *table,
+                                uint64_t words,
+                                std::vector<talos_rt_object_v1 *> *created) {
+  if (!table || words == 0 || (!value && valueSize != 0) ||
+      valueSize > UINT64_MAX / 8)
+    return TALOS_RT_INVALID_ARGUMENT;
+  uint64_t position = 0;
+  auto next = [&](uint64_t &word) {
+    if (position == words)
+      return false;
+    word = table[position++];
+    return true;
+  };
+  uint64_t literalCount = 0;
+  if (!next(literalCount) || literalCount > words)
+    return TALOS_RT_INVALID_ARGUMENT;
+  TALOS_RT_TRY {
+    std::vector<std::string> literals(static_cast<size_t>(literalCount));
+    for (std::string &literal : literals) {
+      uint64_t size = 0;
+      if (!next(size) || size == 0 || (size - 1) / 8 >= words - position)
+        return TALOS_RT_INVALID_ARGUMENT;
+      literal.resize(static_cast<size_t>(size));
+      for (uint64_t begin = 0; begin < size; begin += 8) {
+        uint64_t word = 0;
+        if (!next(word))
+          return TALOS_RT_INVALID_ARGUMENT;
+        for (uint64_t byte = 0; byte != 8 && begin + byte < size; ++byte)
+          literal[static_cast<size_t>(begin + byte)] =
+              static_cast<char>(word >> (byte * 8));
+      }
+    }
+    uint64_t placementCount = 0;
+    if (!next(placementCount) || placementCount > (words - position) / 2 ||
+        (words - position) != placementCount * 2)
+      return TALOS_RT_INVALID_ARGUMENT;
+    for (uint64_t index = 0; index != placementCount; ++index) {
+      uint64_t offset = table[position + index * 2];
+      if (offset > valueSize * 8 || valueSize * 8 - offset < 64 ||
+          table[position + index * 2 + 1] >= literalCount)
+        return TALOS_RT_INVALID_ARGUMENT;
+    }
+    // Allocating a string may collect, so the strings already created stay
+    // rooted until they are stored.
+    CreatedStringRoots roots;
+    roots.objects.reserve(literals.size());
+    ManagedRootProvider provider{};
+    if (lane) {
+      talos_rt_status pushed = talos_rt_managed_roots_push(
+          lane, &provider, CreatedStringRoots::enumerate, &roots);
+      if (pushed != TALOS_RT_OK)
+        return pushed;
+    }
+    std::vector<talos_rt_string_v1> strings(literals.size(), 0);
+    talos_rt_status status = TALOS_RT_OK;
+    for (size_t index = 0; index != literals.size() && status == TALOS_RT_OK;
+         ++index) {
+      status = createString(lane, literals[index].data(),
+                            literals[index].size(), &strings[index]);
+      if (status == TALOS_RT_OK && (strings[index] & stringTagMask) == 0)
+        roots.objects.push_back(heapStringObject(strings[index]));
+    }
+    if (status == TALOS_RT_OK) {
+      for (uint64_t index = 0; index != placementCount; ++index)
+        storeWordAtBit(value, table[position + index * 2],
+                       strings[table[position + index * 2 + 1]]);
+      if (created)
+        created->insert(created->end(), roots.objects.begin(),
+                        roots.objects.end());
+    }
+    if (lane) {
+      talos_rt_status popped = talos_rt_managed_roots_pop(lane, &provider);
+      if (status == TALOS_RT_OK)
+        status = popped;
+    }
+    return status;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+}
+
+} // namespace
+
+extern "C" talos_rt_status
+talos_rt_v1_strings_create_at(talos_rt_gc_lane_v1 *lane, uint8_t *value,
+                              uint64_t valueSize, const uint64_t *table,
+                              uint64_t words) {
+  return createStringsAt(lane, value, valueSize, table, words, nullptr);
+}
+
 extern "C" talos_rt_status
 talos_rt_v1_string_concat(talos_rt_gc_lane_v1 *lane, talos_rt_string_v1 left,
                           talos_rt_string_v1 right,
@@ -5464,6 +5585,55 @@ extern "C" talos_rt_status talos_rt_v1_element_type_define_default(
         context->elementDefaults.try_emplace(typeID, declared);
     return inserted || *found->second == *declared ? TALOS_RT_OK
                                                    : TALOS_RT_INVALID_DESIGN;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+}
+
+extern "C" talos_rt_status talos_rt_v1_element_type_define_string_defaults(
+    talos_rt_context *context, uint64_t typeID, const uint64_t *table,
+    uint64_t words) {
+  if (!context || typeID == 0 || !table || words == 0)
+    return TALOS_RT_INVALID_ARGUMENT;
+  TALOS_RT_TRY {
+    std::shared_ptr<const ElementDefault> declared;
+    {
+      std::lock_guard<TalosContextMutex> lock(context->mutex);
+      auto found = context->elementDefaults.find(typeID);
+      if (found == context->elementDefaults.end() ||
+          context->managedElementTypes.count(typeID))
+        return TALOS_RT_INVALID_DESIGN;
+      declared = found->second;
+    }
+    ElementDefault patched = *declared;
+    // No process runs yet, so a lane of its own creates the strings. Each is
+    // pinned, as the default image that holds it is no root.
+    talos_rt_gc_lane_v1 *lane = nullptr;
+    talos_rt_status status = talos_rt_v1_gc_lane_create(context, &lane);
+    if (status != TALOS_RT_OK)
+      return status;
+    status = talos_rt_v1_gc_lane_enter(lane);
+    if (status == TALOS_RT_OK) {
+      std::vector<talos_rt_object_v1 *> created;
+      status = createStringsAt(lane, patched.image.data(), patched.image.size(),
+                               table, words, &created);
+      for (talos_rt_object_v1 *object : created)
+        if (status == TALOS_RT_OK)
+          status = talos_rt_v1_gc_pin(context, object);
+      talos_rt_status left = talos_rt_v1_gc_lane_leave(lane);
+      if (status == TALOS_RT_OK)
+        status = left;
+    }
+    talos_rt_status destroyed = talos_rt_v1_gc_lane_destroy(lane);
+    if (status == TALOS_RT_OK)
+      status = destroyed;
+    if (status != TALOS_RT_OK)
+      return status;
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    if (context->managedElementTypes.count(typeID))
+      return TALOS_RT_INVALID_DESIGN;
+    context->elementDefaults[typeID] =
+        std::make_shared<const ElementDefault>(std::move(patched));
+    return TALOS_RT_OK;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
 }

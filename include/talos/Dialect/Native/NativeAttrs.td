@@ -38,10 +38,14 @@ def NativeElementDefaultAttr
     for a four-state element, by its unknown plane, in the runtime's
     `default_image` layout. `events` are the ascending bit offsets in the
     value plane of the events the element holds, which are null in `image`.
+    `strings` is the table of string member defaults the runtime stores into
+    the value plane, as `talos_rt_v1_strings_create_at` reads it; they are
+    empty strings in `image`.
   }];
   let parameters = (ins "uint64_t":$typeId,
       "::mlir::DenseI8ArrayAttr":$image,
-      OptionalParameter<"::mlir::DenseI64ArrayAttr">:$events);
+      OptionalParameter<"::mlir::DenseI64ArrayAttr">:$events,
+      OptionalParameter<"::mlir::DenseI64ArrayAttr">:$strings);
   let assemblyFormat = "`<` struct(params) `>`";
   let genVerifyDecl = 1;
 }
