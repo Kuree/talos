@@ -4748,6 +4748,21 @@ FailureOr<int64_t> UnitLowering::declaredIndexOrdinal(Type aggregate,
   return static_cast<int64_t>(ordinal.getZExtValue());
 }
 
+FailureOr<Value> UnitLowering::lowerPatternElement(Operation *node,
+                                                   Type target) {
+  Location location = getSemanticLocation(node);
+  if (isa<semantic::SVNullLiteralOp>(node)) {
+    if (Value null = createNullValue(builder, location, target))
+      return null;
+    emitError(location) << "null is not a value of type " << target;
+    return failure();
+  }
+  FailureOr<Value> value = lowerExpression(node);
+  if (failed(value))
+    return failure();
+  return convert(*value, target, isSignedNode(node), location);
+}
+
 FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
   Location location = getSemanticLocation(op);
   FailureOr<Type> resultType = getNormalizedSemanticType(op);
@@ -4784,15 +4799,13 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
       Operation *keyNode = children[index * 2];
       Operation *valueNode = children[index * 2 + 1];
       FailureOr<Value> key = lowerExpression(keyNode);
-      FailureOr<Value> value = lowerExpression(valueNode);
-      if (failed(key) || failed(value))
+      if (failed(key))
         return failure();
       FailureOr<Value> convertedKey =
           convert(*key, array.getKeyType(), isSignedNode(keyNode),
                   getSemanticLocation(keyNode), array.getSignedKey());
       FailureOr<Value> convertedValue =
-          convert(*value, array.getElementType(), isSignedNode(valueNode),
-                  getSemanticLocation(valueNode));
+          lowerPatternElement(valueNode, array.getElementType());
       if (failed(convertedKey) || failed(convertedValue))
         return failure();
       sim::SimAssocWriteOp::create(builder, getSemanticLocation(valueNode),
@@ -4800,12 +4813,8 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
     }
     if (structured.getHasDefaultSetter()) {
       Operation *defaultNode = children.back();
-      FailureOr<Value> value = lowerExpression(defaultNode);
-      if (failed(value))
-        return failure();
       FailureOr<Value> converted =
-          convert(*value, array.getElementType(), isSignedNode(defaultNode),
-                  getSemanticLocation(defaultNode));
+          lowerPatternElement(defaultNode, array.getElementType());
       if (failed(converted))
         return failure();
       sim::SimAssocSetDefaultOp::create(
@@ -4826,11 +4835,7 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
     SmallVector<std::pair<uint64_t, Value>> compactIndexed;
     uint64_t resultElementCount = 0;
     auto lowerElement = [&](Operation *child) -> FailureOr<Value> {
-      FailureOr<Value> value = lowerExpression(child);
-      if (failed(value))
-        return failure();
-      return convert(*value, elementType, isSignedNode(child),
-                     getSemanticLocation(child));
+      return lowerPatternElement(child, elementType);
     };
     if (structured) {
       if (structured.getMemberSetterCount() != 0 ||
@@ -5254,9 +5259,14 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
         return failure();
     }
     Operation *defaultNode = hasDefault ? children[cursor++] : nullptr;
-    FailureOr<Value> defaultValue = defaultNode ? lowerExpression(defaultNode)
-                                                : FailureOr<Value>(failure());
-    if (defaultNode && failed(defaultValue))
+    // A `default: null` setter has no type of its own: it is null of each
+    // element type it applies to (10.9.2).
+    bool nullDefault =
+        defaultNode && isa<semantic::SVNullLiteralOp>(defaultNode);
+    FailureOr<Value> defaultValue = defaultNode && !nullDefault
+                                        ? lowerExpression(defaultNode)
+                                        : FailureOr<Value>(failure());
+    if (defaultNode && !nullDefault && failed(defaultValue))
       return failure();
 
     // IEEE 1800-2017 10.9.1 and 10.9.2: the last matching type key wins.
@@ -5274,12 +5284,16 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
                        getSemanticLocation(setter.source));
       }
 
-      bool directDefault =
-          defaultNode && (isSimpleBitVectorType(elementType) ||
-                          defaultValue->getType() == elementType ||
-                          !sim::isAggregateType(elementType));
+      if (nullDefault)
+        if (Value null = createNullValue(
+                builder, getSemanticLocation(defaultNode), elementType))
+          return null;
+      bool directDefault = defaultNode && !nullDefault &&
+                           (isSimpleBitVectorType(elementType) ||
+                            defaultValue->getType() == elementType ||
+                            !sim::isAggregateType(elementType));
       if (directDefault ||
-          (defaultNode &&
+          (defaultNode && !nullDefault &&
            isa<sim::PackedUnionType, sim::UnpackedUnionType>(elementType)))
         return convert(
             *defaultValue, elementType,
@@ -5303,9 +5317,14 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
             .getResult();
       }
 
-      if (defaultNode)
+      if (defaultNode && !nullDefault)
         return convert(*defaultValue, elementType, isSignedNode(defaultNode),
                        getSemanticLocation(defaultNode));
+      if (nullDefault) {
+        emitError(getSemanticLocation(defaultNode))
+            << "null is not a value of type " << elementType;
+        return failure();
+      }
       emitError(location) << "assignment pattern leaves nested element of type "
                           << elementType << " unset";
       return failure();

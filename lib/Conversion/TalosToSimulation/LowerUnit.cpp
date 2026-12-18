@@ -4268,34 +4268,10 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
         isa<semantic::SVStringLiteralOp>(children.front()))
       return lowerStringLiteralValue(builder, children.front(), *target,
                                      getSemanticLocation(op));
-    if (isa<semantic::SVNullLiteralOp>(children.front())) {
-      if (isa<sim::ProcessType>(*target))
-        return sim::SimProcessNullOp::create(builder, getSemanticLocation(op))
-            .getResult();
-      if (isa<sim::ClassHandleType>(*target))
-        return sim::SimClassNullOp::create(builder, getSemanticLocation(op),
-                                           *target)
-            .getResult();
-      if (isa<sim::CovergroupHandleType>(*target))
-        return sim::SimCovergroupNullOp::create(
-                   builder, getSemanticLocation(op), *target)
-            .getResult();
-      if (isa<sim::EventType>(*target))
-        return sim::SimEventNullOp::create(builder, getSemanticLocation(op),
-                                           *target)
-            .getResult();
-      if (isa<sim::VirtualInterfaceType>(*target))
-        return sim::SimVirtualInterfaceNullOp::create(
-                   builder, getSemanticLocation(op), *target)
-            .getResult();
-      if (isa<sim::ChandleType>(*target))
-        return sim::SimChandleNullOp::create(builder, getSemanticLocation(op))
-            .getResult();
-      if (isa<sim::SemaphoreType, sim::MailboxType>(*target))
-        return sim::SimManagedNullOp::create(builder, getSemanticLocation(op),
-                                             *target)
-            .getResult();
-    }
+    if (isa<semantic::SVNullLiteralOp>(children.front()))
+      if (Value null =
+              createNullValue(builder, getSemanticLocation(op), *target))
+        return null;
     // IEEE 1800-2017 11.4.11 leaves a null/null conditional typed as the
     // literal null. The surrounding conversion is what supplies a concrete
     // handle representation for both arms and the merge block.

@@ -3576,6 +3576,24 @@ void markPreparedInitializer(Value value) {
   }
 }
 
+Value createNullValue(OpBuilder &builder, Location location, Type type) {
+  if (isa<sim::ProcessType>(type))
+    return sim::SimProcessNullOp::create(builder, location);
+  if (isa<sim::ClassHandleType>(type))
+    return sim::SimClassNullOp::create(builder, location, type);
+  if (isa<sim::CovergroupHandleType>(type))
+    return sim::SimCovergroupNullOp::create(builder, location, type);
+  if (isa<sim::EventType>(type))
+    return sim::SimEventNullOp::create(builder, location, type);
+  if (isa<sim::VirtualInterfaceType>(type))
+    return sim::SimVirtualInterfaceNullOp::create(builder, location, type);
+  if (isa<sim::ChandleType>(type))
+    return sim::SimChandleNullOp::create(builder, location);
+  if (isa<sim::SemaphoreType, sim::MailboxType>(type))
+    return sim::SimManagedNullOp::create(builder, location, type);
+  return {};
+}
+
 Value createDefaultValue(OpBuilder &builder, Location location, Type type) {
   if (isa<sim::ProcessType>(type))
     return sim::SimProcessNullOp::create(builder, location);
