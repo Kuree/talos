@@ -1730,6 +1730,92 @@ UnitLowering::enqueueClassBackedSelectionNBA(const CapturedLValue &destination,
 static Value extractBitStreamWindow(OpBuilder &builder, Location location,
                                     Value packed, unsigned low, unsigned width);
 
+// The storage reference of a member or element of a variable, reached through
+// struct members and fixed array elements at fixed positions, or null.
+Value UnitLowering::nonblockingPartReference(const CapturedLValue &captured,
+                                             Location location) {
+  if (captured.kind == CapturedLValue::Kind::Reference)
+    return isa<sim::RefType>(captured.reference.getType()) ? captured.reference
+                                                           : Value{};
+  if (captured.kind != CapturedLValue::Kind::AggregateElement ||
+      captured.children.size() != 1 ||
+      !isa<sim::UnpackedStructType, sim::UnpackedArrayType>(
+          captured.children.front().type))
+    return {};
+  Value parent = nonblockingPartReference(captured.children.front(), location);
+  if (!parent)
+    return {};
+  return sim::SimRefSubelementOp::create(
+      builder, location, sim::RefType::get(builder.getContext(), captured.type),
+      parent,
+      builder.getDenseI64ArrayAttr({static_cast<int64_t>(captured.ordinal)}));
+}
+
+// IEEE 1800-2023 10.4.2: a nonblocking assignment evaluates its value when
+// it executes and updates the target in the NBA region. The scheduler roots
+// the managed handle of one update, so a struct or fixed array holding
+// handles, such as a struct with a dynamic array member, is enqueued as one
+// update per member or element, from that one value. They commit in order
+// in the same NBA region, as the whole update would.
+void UnitLowering::enqueueNonblockingStore(Value value, Value reference,
+                                           Value delay, Location location) {
+  Type type = value.getType();
+  SmallVector<sim::ManagedHandleSlot> slots;
+  if (!isa<sim::UnpackedStructType, sim::UnpackedArrayType>(type) ||
+      !sim::getManagedHandleSlots(type, slots) || slots.empty()) {
+    sim::SimNBAEnqueueOp::create(builder, location, value, reference, delay,
+                                 schedule::NBASiteAttr{}, IntegerAttr{});
+    return;
+  }
+  MLIRContext *context = builder.getContext();
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type)) {
+    // An array of any size takes one loop over its declared range.
+    Type elementType = array.getElementType();
+    Type i64 = builder.getI64Type();
+    auto constant = [&](int64_t number) -> Value {
+      return arith::ConstantOp::create(builder, location, i64,
+                                       builder.getI64IntegerAttr(number));
+    };
+    Value last = constant(std::max(array.getLeft(), array.getRight()));
+    Block *header = addBlock();
+    header->addArgument(i64, location);
+    Block *body = addBlock();
+    Block *exit = addBlock();
+    cf::BranchOp::create(
+        builder, location, header,
+        ValueRange{constant(std::min(array.getLeft(), array.getRight()))});
+    setCurrent(header);
+    Value index = header->getArgument(0);
+    Value more = arith::CmpIOp::create(builder, location,
+                                       arith::CmpIPredicate::sle, index, last);
+    cf::CondBranchOp::create(builder, location, more, body, exit);
+    setCurrent(body);
+    Value element = sim::SimArrayDynExtractOp::create(
+        builder, location, elementType, value, index);
+    Value elementReference = sim::SimRefArrayElementOp::create(
+        builder, location, sim::RefType::get(context, elementType), reference,
+        index);
+    enqueueNonblockingStore(element, elementReference, delay, location);
+    cf::BranchOp::create(
+        builder, location, header,
+        ValueRange{arith::AddIOp::create(builder, location, index, constant(1))
+                       .getResult()});
+    setCurrent(exit);
+    return;
+  }
+  for (unsigned index = 0, count = sim::getAggregateNumElements(type);
+       index != count; ++index) {
+    Type elementType = sim::getAggregateElementType(type, index);
+    Value element = sim::SimAggregateExtractOp::create(
+        builder, location, elementType, value,
+        builder.getI64IntegerAttr(index));
+    Value elementReference = sim::SimRefSubelementOp::create(
+        builder, location, sim::RefType::get(context, elementType), reference,
+        builder.getDenseI64ArrayAttr({static_cast<int64_t>(index)}));
+    enqueueNonblockingStore(element, elementReference, delay, location);
+  }
+}
+
 LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                                                 Value value, bool sourceSigned,
                                                 bool nonblocking,
@@ -2106,9 +2192,8 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         return success();
       }
       if (nonblocking)
-        sim::SimNBAEnqueueOp::create(builder, location, published,
-                                     destination.reference, delay,
-                                     schedule::NBASiteAttr{}, IntegerAttr{});
+        enqueueNonblockingStore(published, destination.reference, delay,
+                                location);
       else {
         auto store = sim::SimRefStoreOp::create(builder, location, published,
                                                 destination.reference);
@@ -3145,6 +3230,41 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
       return enqueueClassBackedSelectionNBA(destination, *member, location,
                                             delay);
     }
+    // IEEE 1800-2023 10.4.2: a nonblocking write updates only its target. A
+    // member that holds a string or container is captured by value, so name
+    // its storage here: rewriting the whole aggregate from the value read now
+    // would revert a later write to another member.
+    if (Value part = nonblocking
+                         ? nonblockingPartReference(destination, location)
+                         : Value{}) {
+      FailureOr<Value> replacement =
+          convert(value, destination.type, sourceSigned, location,
+                  isSignedNode(destination.semanticNode));
+      if (failed(replacement))
+        return failure();
+      if (stored == StoredValue::Borrowed)
+        replacement = cloneSequentialValue(*replacement, location);
+      // A block's implicit sensitivity leaves out what it writes (9.2.2.2.1).
+      if (observeNonblockingWrites)
+        recordImplicitWrite(part, nonblocking);
+      enqueueNonblockingStore(*replacement, part, delay, location);
+      return success();
+    }
+    // Elsewhere in a variable, the aggregate would be enqueued whole.
+    const CapturedLValue *root = &base;
+    while (root->kind != CapturedLValue::Kind::Reference &&
+           root->children.size() == 1)
+      root = &root->children.front();
+    SmallVector<sim::ManagedHandleSlot> managedSlots;
+    if (nonblocking && root->kind == CapturedLValue::Kind::Reference &&
+        isa<sim::RefType>(root->reference.getType()) &&
+        !isa<sim::UnpackedUnionType>(base.type) &&
+        sim::getManagedHandleSlots(base.type, managedSlots) &&
+        !managedSlots.empty())
+      return emitError(location)
+                 << "a nonblocking write to this member of an aggregate that "
+                    "holds strings or containers is not supported",
+             failure();
     FailureOr<Value> aggregate = loadCapturedLValue(base, location);
     FailureOr<Value> replacement =
         convert(value, destination.type, sourceSigned, location,

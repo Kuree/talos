@@ -398,6 +398,15 @@ private:
   /// destination's own value and already copied parts is owned: storing it
   /// keeps the identity of the containers it holds.
   enum class StoredValue { Borrowed, Owned };
+  /// Enqueues a nonblocking update of variable storage. A value holding
+  /// managed handles inside a struct or fixed array is enqueued as one update
+  /// per member or element.
+  void enqueueNonblockingStore(::mlir::Value value, ::mlir::Value reference,
+                               ::mlir::Value delay, ::mlir::Location location);
+  /// The storage reference of a captured member or element of a variable,
+  /// reached through fixed positions in structs and arrays, or null.
+  ::mlir::Value nonblockingPartReference(const CapturedLValue &captured,
+                                         ::mlir::Location location);
   ::mlir::LogicalResult writeCapturedLValue(CapturedLValue &destination,
                                             ::mlir::Value value,
                                             bool sourceSigned, bool nonblocking,
