@@ -1202,8 +1202,8 @@ sim::VPIPropertySetAttr DesignDescriptorMaterializer::identityProperties(
   if (auto method = dyn_cast<semantic::SVSourceClassMethodSymbolOp>(source))
     isAutomatic =
         method.getDefaultLifetime() == semantic::SVVariableLifetime::Automatic;
-  // Named event anchors preserve the declaration lifetime even when no
-  // activation frame currently exists.
+  // A named event anchor takes the lifetime of its own declaration, such as a
+  // static event in an automatic task. Automatic events are frame locals.
   if (auto variable = dyn_cast<semantic::SVVariableSymbolOp>(source))
     isAutomatic =
         variable.getLifetime() == semantic::SVVariableLifetime::Automatic;

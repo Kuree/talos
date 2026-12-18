@@ -5,6 +5,7 @@
 // RUN: FileCheck %s --check-prefix=PACKAGE --input-file=%t/frontend.mlir
 // RUN: FileCheck %s --check-prefix=LOCATION --input-file=%t/frontend.mlir
 // RUN: FileCheck %s --check-prefix=SELECTED --input-file=%t/frontend.mlir
+// RUN: FileCheck %s --check-prefix=AUTOMATIC --input-file=%t/frontend.mlir
 
 // Nested module, interface, and program array members are not top instances.
 // Their definition names remain available from legacy referenced definitions
@@ -175,12 +176,13 @@ endpackage
 // FRONTEND-DAG: simulation.vpi_definition.decl @[[INTERFACE:[^ ]+]] type 601 name "iftop"
 // FRONTEND-DAG: simulation.scope.decl {{.*}} hierarchy "top.i" {{.*}} vpi_kind 601 definition @[[INTERFACE]]
 // FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 32 {{.*}} hierarchy "top" {{.*}}vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 7 : i32, value = true>, #simulation.vpi_property<selector = 9 : i32, value = "top">, #simulation.vpi_property<selector = 50 : i32, value = true>, #simulation.vpi_property<selector = 600 : i32, value = true>]>
-// The automatic task and named events freeze declaration-specific lifetime.
-// Events remain queryable even when no activation frame is alive.
+// The automatic task freezes its declaration-specific lifetime. Its named
+// events belong to its frames (IEEE 1800-2023 37.43): they are frame locals,
+// listed without a live frame, and have no static anchor beside them.
 // FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 59 {{.*}} hierarchy "top.work" {{.*}}vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 50 : i32, value = true>, #simulation.vpi_property<selector = 620 : i32, value = 1 : i32>, #simulation.vpi_property<selector = 635 : i32, value = false>]>
-// FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 34 {{.*}} hierarchy "top.work.ready" {{.*}}vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 50 : i32, value = true>]>
-// FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 129 {{.*}} hierarchy "top.work.events" {{.*}}vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 50 : i32, value = true>]>
-// FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 34 {{.*}} hierarchy "top.work.events[0]" {{.*}}vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 50 : i32, value = true>]>
+// FRONTEND-DAG: simulation.vpi_local.decl {{.*}} hierarchy "top.work.ready" debug "ready" : !simulation.event
+// FRONTEND-DAG: simulation.vpi_local.decl {{.*}} hierarchy "top.work.events" debug "events" : !simulation.unpacked_array<0 : 1 x !simulation.event>
+// AUTOMATIC-NOT: simulation.vpi_object.anchor {{.*}} hierarchy "top.work.
 // FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 32 {{.*}} hierarchy "top.u" {{.*}}vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 8 : i32, value = true>, #simulation.vpi_property<selector = 9 : i32, value = "cellmod">]>
 // FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 32 {{.*}} hierarchy "top.v" {{.*}}vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 8 : i32, value = true>, #simulation.vpi_property<selector = 9 : i32, value = "cellmod">]>
 // FRONTEND-DAG: simulation.vpi_object.anchor {{.*}} type 601 {{.*}} hierarchy "top.i" {{.*}}vpi_properties = #simulation.vpi_properties<[#simulation.vpi_property<selector = 9 : i32, value = "iftop">]>

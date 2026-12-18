@@ -277,6 +277,11 @@ void DesignDescriptorMaterializer::collectArrayShapes() {
     }
   });
   module.walk([&](semantic::SVVariableSymbolOp variable) {
+    // An automatic event or event array belongs to the frame of each
+    // activation (IEEE 1800-2023 37.43), which lists it as a frame local. A
+    // static anchor beside it would be a second declaration of the same event.
+    if (variable.getLifetime() == semantic::SVVariableLifetime::Automatic)
+      return;
     TypeAttr semanticType = variable->getAttrOfType<TypeAttr>("semantic_type");
     if (!semanticType)
       return;
