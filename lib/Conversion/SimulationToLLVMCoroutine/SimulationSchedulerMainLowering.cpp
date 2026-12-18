@@ -850,8 +850,13 @@ LogicalResult makeSchedulerMain(ModuleOp module,
   // large designs from producing a single basic block with tens of thousands
   // of calls (and quadratic register-allocation work). The helpers preserve
   // each bound's registration, managed roots and status reporting in place.
+  // A single large array of strings has a root per element, so count the
+  // roots as well as the bounds.
   constexpr size_t registrationBatchSize = 256;
-  if (stateLayout.bounds.size() <= registrationBatchSize) {
+  size_t registrations = stateLayout.bounds.size();
+  for (const NativeStateLayout::Bound &bound : stateLayout.bounds)
+    registrations += bound.managedRootSlots.size();
+  if (registrations <= registrationBatchSize) {
     for (const NativeStateLayout::Bound &bound : stateLayout.bounds)
       if (mlir::failed(emitBoundRegistration(builder, runtimeContext, bound)))
         return failure();
