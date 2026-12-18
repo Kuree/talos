@@ -40,6 +40,8 @@ materializeProceduralLocals(sim::SimDesignOp design, const PreparedUnits &units,
   auto module = design->getParentOfType<ModuleOp>();
   uint64_t nextID = 1;
   uint64_t nextAnchorID = sim::nextVPISourceInventoryID(design);
+  // The VPI object kind of each local declared below, by its symbol.
+  llvm::DenseMap<StringAttr, uint32_t> localKinds;
   llvm::DenseMap<FlatSymbolRefAttr, uint64_t> nextChildOrdinal;
   for (auto anchor : design.getOps<sim::SimVPIObjectAnchorOp>())
     if (auto parent = anchor.getParentAttr()) {
@@ -282,6 +284,7 @@ materializeProceduralLocals(sim::SimDesignOp design, const PreparedUnits &units,
           builder.getStringAttr(getDebugName(candidate.source)),
           TypeAttr::get(*type), semantic,
           builder.getI32IntegerAttr(sourceOrdinals[scope]++));
+      localKinds[declaration.getSymNameAttr()] = kind;
       sim::set<sim::metadata::VpiLocal>(
           candidate.source,
           FlatSymbolRefAttr::get(declaration.getSymNameAttr()));
@@ -340,19 +343,35 @@ materializeProceduralLocals(sim::SimDesignOp design, const PreparedUnits &units,
             sourceSymbols.lookupSymbolIn(module, reference));
         auto anchor = sim::get<sim::metadata::VpiAnchor>(routine);
         sim::VPIObjectRefAttr target;
+        uint32_t targetKind = 0;
         if (variable && variable->getParentOp() == routine && anchor) {
-          if (auto local = sim::get<sim::metadata::VpiLocal>(variable))
+          if (auto local = sim::get<sim::metadata::VpiLocal>(variable)) {
             target = sim::VPIObjectRefAttr::get(
                 builder.getContext(), sim::VPIObjectRefKind::Symbol, {}, local);
-          else if (auto found = descriptors.find(getHierarchyName(variable));
-                   found != descriptors.end() &&
-                   isContextResolvableStorage(found->second) &&
-                   unscopedStaticBindings.contains(
-                       {owner.getId(), found->second.id}))
+            targetKind = localKinds.lookup(local.getAttr());
+          } else if (auto found = descriptors.find(getHierarchyName(variable));
+                     found != descriptors.end() &&
+                     isContextResolvableStorage(found->second) &&
+                     unscopedStaticBindings.contains(
+                         {owner.getId(), found->second.id})) {
             target = sim::VPIObjectRefAttr::get(
                 builder.getContext(), sim::VPIObjectRefKind::Storage,
                 builder.getI64IntegerAttr(found->second.id));
+            if (found->second.vpiType)
+              targetKind = sim::vpiKindForStorage(found->second.vpiType);
+          }
         }
+        // IEEE 1800-2023 37.41: vpiReturn leads to a variable. A function
+        // that returns an event or an array of events returns a named event
+        // or a named event array (37.27), which is none, so it has no
+        // vpiReturn handle.
+        const auto *returnEdge =
+            reflection::findVPITraversal(static_cast<uint32_t>(Kind::Function),
+                                         static_cast<uint32_t>(Rel::ReturnRel),
+                                         reflection::VPITraversalMode::Handle);
+        if (returnEdge && targetKind &&
+            !reflection::vpiObjectSetContains(returnEdge->targets, targetKind))
+          target = {};
         if (target)
           sim::SimVPIRelationDeclOp::create(
               builder, getSemanticLocation(routine),
