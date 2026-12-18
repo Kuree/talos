@@ -3272,7 +3272,14 @@ FailureOr<sim::FrozenConstantAttr> freezeConstantSpelling(Type normalized,
       freeze = [&](Type normalizedType, Type sourceType,
                    StringRef text) -> FailureOr<sim::FrozenConstantAttr> {
     Attribute payload;
-    if (isa<sim::StringType>(normalizedType)) {
+    if (isa<sim::EventType>(normalizedType)) {
+      // IEEE 1800-2023 6.17: the only event constant is null.
+      if (text.trim() != "null") {
+        emitError(location) << "invalid event constant '" << text << "'";
+        return failure();
+      }
+      payload = builder.getUnitAttr();
+    } else if (isa<sim::StringType>(normalizedType)) {
       // IEEE 1800-2017 5.9 makes a string literal's value exactly the
       // characters it encloses, so its spelling is taken as written -- padding
       // is part of the value, not layout around it.
@@ -3480,9 +3487,11 @@ bool holdsEvent(Type type) {
            holdsEvent(sim::getAggregateElementType(type, 0));
   if (!isa<sim::UnpackedStructType>(type))
     return false;
+  // A member that declares a default holds what it declares: a null event.
   for (unsigned index = 0, count = sim::getAggregateNumElements(type);
        index != count; ++index)
-    if (holdsEvent(sim::getAggregateElementType(type, index)))
+    if (!analysis::hasDeclaredMemberDefault(type, index) &&
+        holdsEvent(sim::getAggregateElementType(type, index)))
       return true;
   return false;
 }

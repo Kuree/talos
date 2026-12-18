@@ -16,6 +16,7 @@
 #include "PrepareCaptures.h"
 #include "PrepareTopology.h"
 #include "PrepareUnits.h"
+#include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 
@@ -109,7 +110,8 @@ static bool typeContainsEvent(Type type) {
     return false;
   unsigned count = getInitializedMemberCount(type);
   for (unsigned index = 0; index != count; ++index)
-    if (typeContainsEvent(sim::getAggregateElementType(type, index)))
+    if (!analysis::hasDeclaredMemberDefault(type, index) &&
+        typeContainsEvent(sim::getAggregateElementType(type, index)))
       return true;
   return false;
 }
@@ -985,6 +987,9 @@ void DesignPreparation::materializeNetsAndTimers() {
             return;
           unsigned count = getInitializedMemberCount(type);
           for (unsigned index = 0; index != count; ++index) {
+            // A member that declares a default starts as it: a null event.
+            if (analysis::hasDeclaredMemberDefault(type, index))
+              continue;
             indices.push_back(index);
             initializeEvents(storage, sim::getAggregateElementType(type, index),
                              indices);

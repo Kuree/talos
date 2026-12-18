@@ -176,11 +176,23 @@ bool hasExplicitDefault(Type type) {
   return false;
 }
 
+bool hasDeclaredMemberDefault(Type type, unsigned index) {
+  auto record = dyn_cast<sim::UnpackedStructType>(type);
+  return record &&
+         cast<sim::FieldAttr>(record.getFields()[index]).getInitializer() !=
+             nullptr;
+}
+
 /// Writes the storage bits of `constant` at bit `offset` of the planes.
 static void placeConstant(sim::FrozenConstantAttr constant, unsigned offset,
                           APInt &value, APInt &unknown) {
   Type type = constant.getType();
   unsigned width = *getSimulationStorageBitWidth(type);
+  // The only event constant is null, whose handle has every bit set.
+  if (isa<sim::EventType>(type)) {
+    value.insertBits(APInt::getAllOnes(width), offset);
+    return;
+  }
   if (isa<sim::UnpackedArrayType, sim::UnpackedStructType>(type)) {
     for (auto [index, element] :
          llvm::enumerate(cast<ArrayAttr>(constant.getValue())))
@@ -262,10 +274,11 @@ void appendEventOffsets(Type type, uint64_t offset,
     return;
   for (unsigned index = 0, count = sim::getAggregateNumElements(type);
        index != count; ++index)
-    appendEventOffsets(
-        sim::getAggregateElementType(type, index),
-        offset + sim::getAggregateProvenanceSubelement(type, index)->first,
-        offsets);
+    if (!hasDeclaredMemberDefault(type, index))
+      appendEventOffsets(
+          sim::getAggregateElementType(type, index),
+          offset + sim::getAggregateProvenanceSubelement(type, index)->first,
+          offsets);
 }
 
 llvm::Type *NativeStorageLayout::getType(Type type) {

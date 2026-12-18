@@ -13,11 +13,12 @@ namespace talos::frontend {
 
 namespace {
 
-/// Whether every value of `type` is a fixed bit pattern: integral, real, or
-/// a fixed unpacked array or unpacked struct of those.
+/// Whether every constant of `type` is a fixed bit pattern: integral, real,
+/// an event (whose only constant is null), or a fixed unpacked array or
+/// unpacked struct of those.
 bool isPlainDataType(const slang::ast::Type &type) {
   const slang::ast::Type &canonical = type.getCanonicalType();
-  if (canonical.isIntegral() || canonical.isFloating())
+  if (canonical.isIntegral() || canonical.isFloating() || canonical.isEvent())
     return true;
   if (canonical.kind == slang::ast::SymbolKind::FixedSizeUnpackedArrayType)
     return isPlainDataType(

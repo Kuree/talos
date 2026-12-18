@@ -66,9 +66,14 @@ DefaultStoragePlanes getDefaultStoragePlanes(mlir::Type type);
 /// storage holds a declared struct member default or an event.
 bool hasExplicitDefault(mlir::Type type);
 
+/// Whether member `index` of `type`, an unpacked struct, declares its own
+/// default (IEEE 1800-2023 7.2.2), which replaces that of the member's type.
+bool hasDeclaredMemberDefault(mlir::Type type, unsigned index);
+
 /// Appends the bit offset, from `offset`, of each event that the fixed storage
-/// of `type` holds, in ascending order. An untagged unpacked union holds those
-/// of its first member, as which it starts.
+/// of `type` holds, in ascending order, other than one a declared member
+/// default makes null. An untagged unpacked union holds those of its first
+/// member, as which it starts.
 void appendEventOffsets(mlir::Type type, uint64_t offset,
                         llvm::SmallVectorImpl<int64_t> &offsets);
 

@@ -2691,3 +2691,14 @@ module {
     return
   }
 }
+
+// -----
+
+// IEEE 1800-2023 6.17: the only event constant is null.
+// expected-error @+3 {{event frozen constant requires a unit payload}}
+// expected-error @+2 {{failed to parse SimFieldAttr parameter 'initializer'}}
+// expected-error @+1 {{failed to parse SimUnpackedStructType parameter 'fields'}}
+!record = !simulation.unpacked_struct<[#simulation.field<name = "a", type = !simulation.event, ordinal = 0, packedOffset = 0, initializer = #simulation.frozen_constant<value = [0 : i64, 0 : i64], isSigned = false> : !simulation.event>]>
+func.func @event_constant(%value: !record) -> !record {
+  return %value : !record
+}

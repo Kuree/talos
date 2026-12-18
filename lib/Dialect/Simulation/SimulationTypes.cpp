@@ -179,6 +179,12 @@ FrozenConstantAttr::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
              << "string frozen constant requires a string attribute payload";
     return success();
   }
+  // The only event constant is null, a unit payload.
+  if (isa<EventType>(type)) {
+    if (!isa<UnitAttr>(value))
+      return emitError() << "event frozen constant requires a unit payload";
+    return success();
+  }
   if (isa<FloatType>(type)) {
     auto floating = dyn_cast<FloatAttr>(value);
     if (!floating || floating.getType() != type)
@@ -219,9 +225,9 @@ FrozenConstantAttr::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
 
   Type scalar = getPackedScalarType(type);
   if (!scalar)
-    return emitError() << "frozen constant type must be floating, a fixed "
-                          "unpacked array or struct, or a fixed packed value, "
-                          "got "
+    return emitError() << "frozen constant type must be a string, an event, "
+                          "floating, a fixed unpacked array or struct, or a "
+                          "fixed packed value, got "
                        << type;
   std::optional<unsigned> width = getPackedWidth(scalar);
   auto planes = dyn_cast<ArrayAttr>(value);
@@ -328,6 +334,11 @@ FailureOr<Value> materializeFrozenConstant(OpBuilder &builder,
       return failure();
     return SimStringLiteralOp::create(builder, location, type, value)
         .getResult();
+  }
+  if (isa<EventType>(type)) {
+    if (!isa<UnitAttr>(constant.getValue()))
+      return failure();
+    return SimEventNullOp::create(builder, location, type).getResult();
   }
   if (isa<FloatType>(type)) {
     auto value = dyn_cast<FloatAttr>(constant.getValue());
